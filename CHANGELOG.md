@@ -2,6 +2,67 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.42.1] - 2026-07-05
+
+### Fix — correlation detection gap, AI tenant-isolation, and auth hardening
+
+A fourth adversarial review pass (auth/session/enrollment, correlation/offense
+engine, AI/LLM integration, client XSS) surfaced one detection-correctness bug
+and several isolation/robustness gaps. The client review found no XSS. All
+changes are server-side (agent runtime unchanged at 1.29.2).
+
+- **Grouped correlation rules fired for only ONE group per time window**
+  (`server/realtimePipeline.ts`, MED/HIGH — silent missed detections). Grouped
+  rules (`groupByField` set — "5 failed logins from the *same* source IP", the
+  core of brute-force / password-spray / port-scan detection) are meant to skip
+  the rule's global `last_triggered` cooldown and rely on the in-memory per-group
+  cooldown. The `SELECT ... FOR UPDATE` honored that, but the follow-up `UPDATE`
+  hard-coded the global `last_triggered < windowStart` guard for every rule — so
+  once *any* group fired, `last_triggered = NOW()` made every other group's
+  `UPDATE` match zero rows and **produce no alert**. A second attacker IP (or
+  sprayed account) in the same window was silently dropped. Fixed by giving
+  grouped rules a dedicated path that fires each qualifying group directly
+  (per-group idempotency is already guaranteed by `isGroupOnCooldown`/
+  `markGroupFired` plus alert-level `ON CONFLICT(fingerprint)` dedup); non-grouped
+  rules keep the row-lock + global-cooldown transaction. Verified against a live
+  DB: with a prior group already fired, the old query fired the second group 0×,
+  the fixed query fires it.
+- **Cross-tenant log content commingled in one shared AI classifier prompt**
+  (`server/aiStreamClassifier.ts`, MED — tenant isolation). The batch classifier
+  spliced 100 queued logs regardless of tenant and sent them in a single Ollama
+  prompt, so one tenant's raw log lines shared an LLM context with another's (and
+  a crafted log line from tenant A could steer tenant B's classification) — the
+  exact cross-tenant model bleed the rest of the pipeline explicitly guards.
+  Fixed by grouping each batch by `tenantId` and classifying one group per call.
+- **AI model call in `invokeOnce` had no timeout** (`server/aiModelProvider.ts`,
+  LOW — availability). `chat()`/`chatWithModel` race the SDK call against a
+  timeout, but `invokeOnce` did not, so a hung provider could wedge the caller —
+  notably the serialized incident-narrative queue — indefinitely. Added the same
+  60 s `Promise.race` timeout.
+- **Timing-unsafe comparison of a per-node cluster secret**
+  (`server/nodeRegistry.ts`, LOW/MED). The register endpoint decided whether to
+  echo back an existing node's secret using a plain `===` against the
+  attacker-presented secret, a timing side-channel (every other node-secret check
+  in the file already uses `timingSafeEqual`). Switched to a length-guarded
+  `timingSafeEqual`.
+- **`/api/auth/mfa-enterprise-setup` was reachable by any authenticated user**
+  (`server/routes.ts`, LOW). Added `requireAdmin` so a viewer/analyst can't drive
+  the enterprise-MFA provider setup/probe flow (consistent with the other admin
+  MFA routes).
+
+The review confirmed the auth/session/enrollment layer is otherwise
+well-hardened (bcrypt cost 12 + constant-time dummy-hash anti-enumeration,
+reachable login lockout mirrored on MFA-verify, session regeneration on every
+login path, timing-safe secret compares, agent tokens stored hashed, mTLS
+enrollment fingerprint-pinned), and that the offense lifecycle, dedup, tenant
+scoping, and correlation-rule ReDoS guard are sound. Cluster node registration
+trusting a body `tenantId` was reviewed and left as-is: it sits entirely inside
+the operator-level `CLUSTER_KEY` trust boundary (the forward path already ignores
+body `tenantId` and binds to the registered node), so per-tenant cluster
+enrollment would be an architecture change, not a bug fix. Full suite green: tsc,
+smoke (13,882), the AI ACL/tenant-lock/domain-lock suites, and the rule-API
+suites.
+
 ## [2.42.0] - 2026-07-05
 
 ### Fix — broad security & correctness sweep (9 real defects across server + agent)

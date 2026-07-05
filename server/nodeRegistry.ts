@@ -172,9 +172,18 @@ export function registerNodeRegistryRoutes(app: Express): void {
       //     knows it (proves they own the slot), safe to re-confirm
       // Otherwise: the row's secret stays server-side. The caller
       // already lost it OR is impersonating a different node.
+      // Constant-time compare: presentedSecret is attacker-controlled and is
+      // being matched against the stored node secret, so a plain === leaks a
+      // timing side-channel on that secret (every other node-secret check in
+      // this file already uses timingSafeEqual).
+      const secretsMatch = (a: string, b: string): boolean => {
+        const ab = Buffer.from(a), bb = Buffer.from(b);
+        return ab.length === bb.length && timingSafeEqual(ab, bb);
+      };
       const callerIsLegitimateOwner = !isFreshlyInserted &&
         presentedSecret !== null &&
-        row?.node_secret === presentedSecret;
+        !!row?.node_secret &&
+        secretsMatch(row.node_secret, presentedSecret);
       const reveal = isFreshlyInserted || callerIsLegitimateOwner;
 
       if (!reveal) {

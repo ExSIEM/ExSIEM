@@ -461,17 +461,28 @@ export class AIModelProvider {
   ): Promise<string> {
     const finalMessages = this.assembleMessages(messages, config);
 
+    // Bound every SDK call: a hung provider must not stall the caller forever.
+    // The narrative queue (incidentNarrativeEngine) is serialized, so one wedged
+    // call would block all subsequent narratives without this. Mirrors chat().
+    const timeoutMs = 60_000;
+    const timeout = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error("inference_timeout")), timeoutMs).unref()
+    );
+
     if (config.client.kind === 'anthropic') {
       // Anthropic SDK: system message is a top-level field, not in messages array
       const systemContent = finalMessages.find(m => m.role === 'system')?.content;
       const nonSystemMessages = finalMessages.filter(m => m.role !== 'system');
 
-      const response = await config.client.sdk.messages.create({
-        model: config.model,
-        messages: nonSystemMessages as Array<{ role: 'user' | 'assistant'; content: string }>,
-        max_tokens: options?.maxTokens || config.maxTokens,
-        ...(systemContent ? { system: systemContent } : {}),
-      });
+      const response = await Promise.race([
+        config.client.sdk.messages.create({
+          model: config.model,
+          messages: nonSystemMessages as Array<{ role: 'user' | 'assistant'; content: string }>,
+          max_tokens: options?.maxTokens || config.maxTokens,
+          ...(systemContent ? { system: systemContent } : {}),
+        }),
+        timeout,
+      ]);
 
       const content = response.content[0]?.type === 'text' ? response.content[0].text : '';
       if (options?.tenantId) {

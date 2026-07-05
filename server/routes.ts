@@ -11460,7 +11460,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post('/api/auth/mfa-enterprise-setup', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.post('/api/auth/mfa-enterprise-setup', apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
     try {
       const { provider, clientId, clientSecret, tenantId, domain, integrationKey, secretKey } = req.body;
       

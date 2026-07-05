@@ -211,7 +211,23 @@ class AIStreamClassifier {
     let results: HeuristicResult[];
     try {
       if (useAI) {
-        results = await callOllamaClassify(batch);
+        // Classify per-tenant: one tenant's raw log lines must never share an
+        // LLM prompt with another tenant's (cross-tenant model bleed + a log
+        // line from tenant A steering tenant B's classification). Group the
+        // batch by tenantId, call Ollama once per group, reassemble in order.
+        const grouped: HeuristicResult[] = new Array(batch.length);
+        const byTenant = new Map<string, number[]>();
+        for (let i = 0; i < batch.length; i++) {
+          const t = batch[i].tenantId || "";
+          const idxs = byTenant.get(t);
+          if (idxs) idxs.push(i); else byTenant.set(t, [i]);
+        }
+        await Promise.all(Array.from(byTenant.values()).map(async (idxs) => {
+          const sub = idxs.map(i => batch[i]);
+          const subResults = await callOllamaClassify(sub);
+          idxs.forEach((origIdx, j) => { grouped[origIdx] = subResults[j]; });
+        }));
+        results = grouped;
         this.stats.aiCalls++;
         // Close circuit if it was previously open
         this.circuitOpen = false;

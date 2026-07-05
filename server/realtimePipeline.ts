@@ -418,40 +418,52 @@ async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promi
        ${groupByClause}
   )`;
 
-  // Use a transaction with SELECT FOR UPDATE to serialize concurrent workers on
-  // the same rule row, preventing MVCC snapshot races where multiple workers
-  // all see last_triggered IS NULL before any commit fires the update.
-  // For grouped rules the DB lock is still used for global trigger_count bookkeeping;
-  // per-group cooldown is handled by groupLastFired above.
   let fired = false;
-  await db.transaction(async (tx: typeof db) => {
-    // For non-grouped rules, lock the row and enforce cooldown via DB last_triggered.
-    // For grouped rules, skip the global last_triggered check (per-group map handles it).
-    const cooldownClause = rule.groupByField
-      ? sql`1=1`
-      : sql`(last_triggered IS NULL OR last_triggered < ${windowStart})`;
-
-    // Lock the rule row — other workers block here until this tx commits
-    const lockResult = await tx.execute(sql`
-      SELECT id FROM correlation_rules
-       WHERE id = ${rule.id}
-         AND ${cooldownClause}
-       FOR UPDATE SKIP LOCKED
-    `);
-    if ((lockResult as any).rows?.length === 0) return; // another worker holds the lock or already fired
-
-    // Now count with READ COMMITTED snapshot (safe — we hold the row lock)
-    const result = await tx.execute(sql`
+  if (rule.groupByField) {
+    // Grouped rules: last_triggered is a single global column and cannot express
+    // per-group cooldown. Gating the shared rule row here (via the global
+    // last_triggered guard AND the shared-row FOR UPDATE SKIP LOCKED) suppressed
+    // every group but the first per window — silently dropping brute-force /
+    // password-spray / port-scan from every source except one. Per-group
+    // idempotency is already provided by isGroupOnCooldown()/markGroupFired()
+    // above (in-memory) plus alert-level ON CONFLICT(fingerprint) dedup, so fire
+    // each qualifying group directly. Different groups touch the same row but
+    // their group-restricted counts are independent, so all qualifying groups
+    // fire; the trigger_count bump stays atomic.
+    const result = await db.execute(sql`
       UPDATE correlation_rules
          SET last_triggered = NOW(),
              trigger_count  = COALESCE(trigger_count, 0) + 1
        WHERE id = ${rule.id}
-         AND (last_triggered IS NULL OR last_triggered < ${windowStart})
          AND ${countSubquery} >= ${rule.threshold}
       RETURNING id
     `);
     fired = ((result as any).rowCount ?? (result as any).rows?.length ?? 0) > 0;
-  });
+  } else {
+    // Non-grouped rules: serialize concurrent workers on the rule row and enforce
+    // the global cooldown via last_triggered, preventing MVCC snapshot races where
+    // multiple workers all see last_triggered IS NULL before any commit fires.
+    await db.transaction(async (tx: typeof db) => {
+      const lockResult = await tx.execute(sql`
+        SELECT id FROM correlation_rules
+         WHERE id = ${rule.id}
+           AND (last_triggered IS NULL OR last_triggered < ${windowStart})
+         FOR UPDATE SKIP LOCKED
+      `);
+      if ((lockResult as any).rows?.length === 0) return; // another worker holds the lock or already fired
+
+      const result = await tx.execute(sql`
+        UPDATE correlation_rules
+           SET last_triggered = NOW(),
+               trigger_count  = COALESCE(trigger_count, 0) + 1
+         WHERE id = ${rule.id}
+           AND (last_triggered IS NULL OR last_triggered < ${windowStart})
+           AND ${countSubquery} >= ${rule.threshold}
+        RETURNING id
+      `);
+      fired = ((result as any).rowCount ?? (result as any).rows?.length ?? 0) > 0;
+    });
+  }
 
   if (fired) {
     pipelineStats.alertsCreated++;
