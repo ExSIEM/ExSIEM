@@ -17,8 +17,11 @@
 //     credential-theft primitive, T1003)
 //   * syscalls/sys_enter_setuid  (a process changing its uid = privilege
 //     change, T1548)
-// The sched/sock probes are regular tracepoints (present everywhere ≥5.8); the
-// syscalls probes attach best-effort (some containers hide the syscalls group).
+//   * signal/signal_generate     (one process sending a terminate/stop signal
+//     to another = killing a security tool T1562.001 / stopping a service T1489)
+// The sched/sock/signal probes are regular tracepoints (present everywhere
+// ≥5.8); the syscalls probes attach best-effort (some containers hide the
+// syscalls group).
 // The tracepoint field layouts are read from the kernel's own format files and
 // hard-defined below (offsets verified against /sys/kernel/tracing/events/.../
 // format). This deliberately AVOIDS CO-RE / vmlinux.h, so the object compiles
@@ -38,15 +41,16 @@ char LICENSE[] SEC("license") = "GPL";
 #define KTEL_EXIT 3
 #define KTEL_PTRACE 4
 #define KTEL_SETUID 5
+#define KTEL_SIGNAL 6
 
 struct ktel_event {
-    __u32 kind;      // KTEL_EXEC | KTEL_CONNECT | KTEL_EXIT | KTEL_PTRACE | KTEL_SETUID
-    __u32 pid;       // tgid (userland pid)
+    __u32 kind;      // KTEL_EXEC | KTEL_CONNECT | KTEL_EXIT | KTEL_PTRACE | KTEL_SETUID | KTEL_SIGNAL
+    __u32 pid;       // tgid (sender/current task pid)
     __u32 uid;
-    __u32 rport;     // connect: remote port; ptrace: target pid; setuid: new uid; else 0
-    __u32 family;    // connect: 4|6; else 0
-    __u8  comm[16];  // current task comm
-    __u8  arg[ARGSZ];// exec: filename; connect: raw remote-address bytes; else empty
+    __u32 rport;     // connect: remote port; ptrace/signal: target pid; setuid: new uid; else 0
+    __u32 family;    // connect: 4|6; signal: signal number; else 0
+    __u8  comm[16];  // current (sender) task comm
+    __u8  arg[ARGSZ];// exec: filename; connect: raw remote-address bytes; signal: target comm; else empty
 };
 
 struct {
@@ -236,6 +240,57 @@ int ktel_setuid(struct sys_enter_setuid_ctx *ctx)
     e->family = 0;
     bpf_get_current_comm(&e->comm, sizeof(e->comm));
     e->arg[0] = 0;
+    bpf_ringbuf_submit(e, 0);
+    return 0;
+}
+
+// ── signal/signal_generate ──────────────────────────────────────────────────
+// One task delivering a signal to another. The SENDER is `current`; the target
+// (comm + pid) is carried in the tracepoint record. We keep only cross-process
+// terminate/stop control signals — the primitive behind killing a security tool
+// (T1562.001) or stopping a service (T1489). Regular tracepoint (no syscalls
+// group), so it attaches broadly like exec/connect/exit.
+// Field layout from events/signal/signal_generate/format.
+struct signal_gen_ctx {
+    unsigned short common_type;
+    unsigned char  common_flags;
+    unsigned char  common_preempt_count;
+    int            common_pid;
+    int            sig;         // @8
+    int            errno_;      // @12
+    int            code;        // @16
+    char           comm[16];    // @20  (target task comm)
+    int            pid;         // @36  (target pid)
+    int            group;       // @40
+    int            result;      // @44
+};
+
+SEC("tracepoint/signal/signal_generate")
+int ktel_signal(struct signal_gen_ctx *ctx)
+{
+    // Only control/terminate signals — the ones used to kill or halt a process.
+    // (2 INT, 3 QUIT, 6 ABRT, 9 KILL, 15 TERM, 19 STOP)
+    int sig = ctx->sig;
+    if (sig != 2 && sig != 3 && sig != 6 && sig != 9 && sig != 15 && sig != 19)
+        return 0;
+
+    __u32 sender = bpf_get_current_pid_tgid() >> 32;
+    __u32 target = (__u32)ctx->pid;
+    // Skip self-directed signals (a process signalling its own group is noise).
+    if (target == sender || target == 0)
+        return 0;
+
+    struct ktel_event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+    if (!e)
+        return 0;
+    e->kind = KTEL_SIGNAL;
+    e->pid = sender;
+    e->uid = bpf_get_current_uid_gid() & 0xffffffff;
+    e->rport = target;       // target pid
+    e->family = (__u32)sig;  // signal number
+    bpf_get_current_comm(&e->comm, sizeof(e->comm)); // sender comm
+    __builtin_memset(&e->arg, 0, sizeof(e->arg));
+    __builtin_memcpy(&e->arg[0], ctx->comm, sizeof(ctx->comm)); // target comm
     bpf_ringbuf_submit(e, 0);
     return 0;
 }

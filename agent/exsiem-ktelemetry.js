@@ -30,11 +30,11 @@
  * ── Sidecar wire contract (NDJSON — one JSON event per line on the sidecar's
  *    stdout) ───────────────────────────────────────────────────────────────────
  * The future compiled sidecars MUST emit newline-delimited JSON, one event per line:
- *   { "t": "exec"|"exit"|"connect"|"file_open"|"ptrace"|"module_load"|"setuid"|"mount",
+ *   { "t": "exec"|"exit"|"connect"|"file_open"|"ptrace"|"module_load"|"setuid"|"mount"|"kill",
  *     "ts": <unix ms>, "pid": N, "ppid": N, "comm": "...", "exe": "...",
  *     "args": "...", "user": "...", "raddr": "...", "rport": N, "proto": "tcp",
  *     "direction": "outbound", "path": "...", "module": "...", "target": N,
- *     "newuid": N, "source": "...", ... }
+ *     "newuid": N, "signal": N, "targetcomm": "...", "source": "...", ... }
  * Unknown / extra fields are ignored; a malformed line is dropped (never throws);
  * an unknown `t` becomes a generic process info event. The t→{category,level,mitre,
  * evalAs} mapping is the KTEL_EVENT_MAP table below — the events reuse the agent's
@@ -144,7 +144,45 @@ const KTEL_EVENT_MAP = {
     mitre: { techniqueId: "T1611", techniqueName: "Escape to Host" },
     evalAs: null,
   },
+  // kill — one process sending a terminate/stop signal to another. Elevated to a
+  // warning (defense-evasion / tamper, T1562.001) when the target is a security
+  // or monitoring tool; otherwise plain process telemetry.
+  kill: {
+    category: "process",
+    level: "info",
+    mitre: { techniqueId: "T1562.001", techniqueName: "Impair Defenses: Disable or Modify Tools" },
+    evalAs: null,
+  },
 };
+
+// Signal-number → name, for readable `kill` messages. Only the control/terminate
+// signals the sidecar forwards are listed; anything else renders as "SIG<n>".
+const SIGNAL_NAMES = { 2: "SIGINT", 3: "SIGQUIT", 6: "SIGABRT", 9: "SIGKILL", 15: "SIGTERM", 19: "SIGSTOP" };
+function sigName(n) {
+  if (n == null) return "signal";
+  return Object.prototype.hasOwnProperty.call(SIGNAL_NAMES, n) ? SIGNAL_NAMES[n] : "SIG" + n;
+}
+
+// Comm (≤15 chars, kernel-truncated) substrings of common security / monitoring
+// agents. A terminate signal aimed at one of these is treated as a tamper /
+// defense-evasion attempt (T1562.001) rather than routine process churn.
+const SECURITY_TOOL_COMMS = [
+  "exsiem", "exsiem-ktel", "wazuh", "ossec", "osquery", "auditd", "falcon",
+  "sentinel", "carbonblack", "cbagent", "mfetp", "mcafee", "sophos", "savd",
+  "clamd", "clamav", "crowdstrike", "cortex", "traps", "elastic-agent",
+  "metricbeat", "filebeat", "auditbeat", "splunkd", "nessus", "qualys",
+  "defender", "mdatp", "rapid7", "insight",
+];
+/** True when a signalled target comm looks like a security / monitoring tool. */
+function isSecurityToolTarget(comm) {
+  if (comm == null) return false;
+  const c = String(comm).toLowerCase();
+  if (!c) return false;
+  for (const m of SECURITY_TOOL_COMMS) {
+    if (c.indexOf(m) !== -1) return true;
+  }
+  return false;
+}
 
 // ── Pure helpers (exported for tests) ─────────────────────────────────────────
 
@@ -352,6 +390,22 @@ function normalizeEvent(ev, options) {
         ...base,
         message: `kernel exit: ${comm || "pid " + pid}${code != null ? ` (code ${code})` : ""}`,
         metadata: { pid, ppid, comm, exitCode: code, stream: "kernel" },
+      };
+      break;
+    }
+    case "kill": {
+      const target = toInt(ev.target != null ? ev.target : ev.tpid);
+      const targetComm = clampField(ev.targetcomm != null ? ev.targetcomm : ev.targetComm);
+      const signal = toInt(ev.signal);
+      const tamper = isSecurityToolTarget(targetComm);
+      event = {
+        ...base,
+        level: tamper ? "warning" : "info",
+        message: `kernel kill: ${comm || "pid " + pid} → ${sigName(signal)} ${targetComm || "pid " + (target != null ? target : "?")}${tamper ? " (possible defense evasion / agent tamper)" : ""}`,
+        metadata: {
+          pid, comm, exe, targetPid: target, targetComm, signal, tamper,
+          user, stream: "kernel", mitre: tamper ? mitre : null,
+        },
       };
       break;
     }
@@ -695,4 +749,6 @@ module.exports = {
   parseSidecarEvent,
   normalizeEvent,
   isSuspiciousMount,
+  isSecurityToolTarget,
+  sigName,
 };

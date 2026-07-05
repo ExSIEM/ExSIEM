@@ -126,6 +126,27 @@ func TestDecodeSetuid(t *testing.T) {
 	}
 }
 
+func TestDecodeSignal(t *testing.T) {
+	// pid 100 (bash) sending SIGKILL(9) to target pid 200 (wazuh-agentd)
+	target := mkComm("wazuh-agentd")
+	l, ok := decode(ktelEvent{
+		Kind: ktelSignal, Pid: 100, Rport: 200, Family: 9,
+		Comm: mkComm("bash"), Arg: mkArg(target[:]),
+	})
+	if !ok || l.T != "kill" {
+		t.Fatalf("signal decode: %+v ok=%v", l, ok)
+	}
+	if l.Target != 200 || l.Signal != 9 {
+		t.Fatalf("signal target/sig: target=%d sig=%d", l.Target, l.Signal)
+	}
+	if l.TargetComm != "wazuh-agentd" {
+		t.Fatalf("signal targetcomm: got %q", l.TargetComm)
+	}
+	if l.Process != "bash" {
+		t.Fatalf("signal process: got %q", l.Process)
+	}
+}
+
 func TestDecodeUnknownKind(t *testing.T) {
 	if _, ok := decode(ktelEvent{Kind: 99}); ok {
 		t.Fatal("unknown kind should return !ok")

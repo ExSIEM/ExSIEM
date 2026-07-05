@@ -40,7 +40,7 @@ import (
 //go:embed bpf/exsiem_ktel.bpf.o
 var bpfObject []byte
 
-const version = "0.2.0"
+const version = "0.3.0"
 
 // Mirrors struct ktel_event in bpf/exsiem_ktel.bpf.c (packed, little-endian).
 //
@@ -61,6 +61,7 @@ const (
 	ktelExit    = 3
 	ktelPtrace  = 4
 	ktelSetuid  = 5
+	ktelSignal  = 6
 )
 
 // KTEL NDJSON line — matches the contract exsiem-ktelemetry.js consumes.
@@ -78,9 +79,11 @@ type ktelLine struct {
 	Rport     int    `json:"rport,omitempty"`
 	Proto     string `json:"proto,omitempty"`
 	Direction string `json:"direction,omitempty"`
-	Target    int    `json:"target,omitempty"` // ptrace: target pid
-	Newuid    int    `json:"newuid,omitempty"` // setuid: new uid
-	Source    string `json:"source,omitempty"`
+	Target     int    `json:"target,omitempty"`     // ptrace/signal: target pid
+	Newuid     int    `json:"newuid,omitempty"`     // setuid: new uid
+	Signal     int    `json:"signal,omitempty"`     // signal: signal number
+	TargetComm string `json:"targetcomm,omitempty"` // signal: target task comm
+	Source     string `json:"source,omitempty"`
 }
 
 func cstr(b []byte) string {
@@ -184,6 +187,12 @@ func decode(ev ktelEvent) (ktelLine, bool) {
 			T: "setuid", Pid: int(ev.Pid), Comm: comm, Process: comm,
 			Newuid: int(ev.Rport), User: resolveUser(ev.Uid),
 		}, true
+	case ktelSignal:
+		return ktelLine{
+			T: "kill", Pid: int(ev.Pid), Comm: comm, Process: comm,
+			Exe: procExe(ev.Pid), Target: int(ev.Rport), Signal: int(ev.Family),
+			TargetComm: cstr(ev.Arg[:16]), User: resolveUser(ev.Uid),
+		}, true
 	}
 	return ktelLine{}, false
 }
@@ -264,6 +273,7 @@ func run() error {
 	attach("ktel_exit", "sched", "sched_process_exit")       // lineage exit
 	attach("ktel_ptrace", "syscalls", "sys_enter_ptrace")    // T1003 credential access
 	attach("ktel_setuid", "syscalls", "sys_enter_setuid")    // T1548 priv change
+	attach("ktel_signal", "signal", "signal_generate")       // T1562.001/T1489 kill
 	if len(attached) == 0 {
 		return fmt.Errorf("no tracepoints could be attached; last errors: %v", skipped)
 	}

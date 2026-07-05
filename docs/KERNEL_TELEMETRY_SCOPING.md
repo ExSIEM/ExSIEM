@@ -1,6 +1,6 @@
 # Kernel-Level Telemetry — Scoping (Linux eBPF + Windows)
 
-**Status: Linux eBPF add-on BUILT & live-verified (`agent-addons/ebpf-linux/` v0.2.0 — 5 tracepoints: exec/connect/exit/ptrace/setuid, platform 2.36.0) + the agent-side consumer (`exsiem-ktelemetry.js`, agent 1.26.0). Both off by default. Windows ETW + inline-prevention phases below remain proposal / not yet built.** This document scopes two future capabilities
+**Status: Linux eBPF add-on BUILT & live-verified (`agent-addons/ebpf-linux/` v0.3.0 — 6 tracepoints: exec/connect/exit/kill/ptrace/setuid, platform 2.37.0) + the agent-side consumer (`exsiem-ktelemetry.js`, agent 1.27.0). Both off by default. Windows ETW + inline-prevention phases below remain proposal / not yet built.** This document scopes two future capabilities
 that would move the ExSIEM agent from *userland poll-and-tail* toward *kernel-level
 real-time telemetry* — the single biggest architectural gap between our lean agent
 and kernel-EDR products (CrowdStrike, SentinelOne, Defender for Endpoint).
@@ -47,18 +47,20 @@ hash+HMAC-verified add-on* rather than a rewrite.
 
 ## 2. Wave K-1 — Linux eBPF telemetry
 
-> **✅ BUILT & LIVE-VERIFIED (`agent-addons/ebpf-linux/`, v0.2.0).** A real Go +
+> **✅ BUILT & LIVE-VERIFIED (`agent-addons/ebpf-linux/`, v0.3.0).** A real Go +
 > `cilium/ebpf` sidecar that attaches (best-effort, per-probe) to
 > `sched:sched_process_exec`, `sock:inet_sock_set_state`,
-> `sched:sched_process_exit`, `syscalls:sys_enter_ptrace`, and
-> `syscalls:sys_enter_setuid`, drains a BPF ring buffer, and emits the KTEL NDJSON
-> contract. Confirmed end-to-end on a live kernel: real `exec`/`connect`/`exit`
-> events were captured and flowed through the agent's `exsiem-ktelemetry.js`
-> consumer into pre-detection (the syscalls-group probes attach where the host
-> exposes them). It is an **optional add-on** (off by default; the agent
-> degrades to polling without it). Remaining below: more tracepoints
-> (module-load/mount/sensitive file opens) and the optional LSM-BPF prevention
-> phase.
+> `sched:sched_process_exit`, `signal:signal_generate`,
+> `syscalls:sys_enter_ptrace`, and `syscalls:sys_enter_setuid`, drains a BPF ring
+> buffer, and emits the KTEL NDJSON contract. Confirmed end-to-end on a live
+> kernel: real `exec`/`connect`/`exit`/`kill` events were captured and flowed
+> through the agent's `exsiem-ktelemetry.js` consumer into pre-detection (the
+> syscalls-group probes attach where the host exposes them). The `kill` probe
+> gives kernel-level **tamper visibility** — a terminate signal aimed at a
+> security/monitoring tool is promoted to a T1562.001 warning. It is an
+> **optional add-on** (off by default; the agent degrades to polling without it).
+> Remaining below: more tracepoints (module-load/mount/sensitive file opens) and
+> the optional LSM-BPF prevention phase.
 
 ### Approach options considered
 
@@ -80,6 +82,7 @@ Attach points (tracepoints preferred for stability; kprobes where needed):
 |---|---|---|---|---|
 | Process exec (every one, with argv/cwd/creds) | `tracepoint/sched/sched_process_exec` | proctree between-poll misses | T1059, T1055 | ✅ shipped 0.1.0 |
 | Process exit | `tracepoint/sched/sched_process_exit` | lineage completeness | — | ✅ shipped 0.2.0 |
+| Signal / kill (one process → another) | `tracepoint/signal/signal_generate` | real-time tamper (kill a security tool) / service stop | T1562.001, T1489 | ✅ shipped 0.3.0 |
 | Outbound/inbound connect | `tracepoint/sock` or kprobe `tcp_connect` | netmon real-time + short-lived conns | T1071, T1571 | ✅ shipped 0.1.0 |
 | File open on sensitive paths | `tracepoint/syscalls/sys_enter_openat` (path-filtered in BPF) | FIM real-time who-touched | T1552, T1005 | planned |
 | `ptrace` / `process_vm_readv` | syscall tracepoints | credguard real-time (LSASS-equiv) | T1003 | ✅ shipped 0.2.0 (ptrace) |

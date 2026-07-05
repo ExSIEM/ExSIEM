@@ -271,6 +271,29 @@ section("normalizeEvent — exit + unknown + null");
   assert(noT && noT.event && noT.event.category === "process", "normalizeEvent(no t) -> generic process event");
 }
 
+section("normalizeEvent — kill (signal)");
+{
+  // Killing a security tool → warning + T1562.001 tamper.
+  const tamper = normalizeEvent({ t: "kill", pid: 100, comm: "bash", target: 200, targetcomm: "wazuh-agentd", signal: 9 }, {});
+  assertEq(tamper.event.category, "process", "kill(tamper): category process");
+  assertEq(tamper.event.level, "warning", "kill(tamper): level warning");
+  assertEq(tamper.event.metadata.mitre.techniqueId, "T1562.001", "kill(tamper): mitre T1562.001");
+  assertEq(tamper.event.metadata.targetPid, 200, "kill(tamper): targetPid");
+  assertEq(tamper.event.metadata.signal, 9, "kill(tamper): signal number");
+  assertEq(tamper.event.metadata.tamper, true, "kill(tamper): tamper flag set");
+  assert(/SIGKILL/.test(tamper.event.message), "kill(tamper): message names SIGKILL");
+  assert(/tamper/.test(tamper.event.message), "kill(tamper): message flags tamper");
+
+  // Killing an ordinary process → info, no elevated mitre.
+  const benign = normalizeEvent({ t: "kill", pid: 100, comm: "make", target: 300, targetcomm: "cc1", signal: 15 }, {});
+  assertEq(benign.event.level, "info", "kill(benign): level info");
+  assert(benign.event.metadata.mitre == null, "kill(benign): no mitre for ordinary target");
+  assertEq(benign.event.metadata.tamper, false, "kill(benign): tamper flag false");
+  assert(/SIGTERM/.test(benign.event.message), "kill(benign): message names SIGTERM");
+  assertEq(benign.procRecord, null, "kill: no procRecord");
+  assertEq(benign.connRecord, null, "kill: no connRecord");
+}
+
 // ── isSuspiciousMount ───────────────────────────────────────────────────────────
 section("isSuspiciousMount");
 {

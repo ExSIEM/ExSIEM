@@ -13,20 +13,27 @@ support eBPF, the agent degrades gracefully to its userland poll/tail modules.
 ## What it does
 
 It loads a small eBPF program (embedded in the binary) that attaches to up to
-five stable kernel tracepoints and streams events over a BPF ring buffer:
+six stable kernel tracepoints and streams events over a BPF ring buffer:
 
 | Kernel tracepoint | Event | Emitted as (`t`) | MITRE |
 |---|---|---|---|
 | `sched:sched_process_exec` | every successful `execve` (no sampling gaps) | `exec` | T1059 |
 | `sock:inet_sock_set_state` (SYN_SENT) | every outbound TCP connect | `connect` | T1071 |
 | `sched:sched_process_exit` | process death (completes exec→exit lineage) | `exit` | — |
+| `signal:signal_generate` | one process sending a terminate/stop signal to another (kill a security tool / stop a service) | `kill` | T1562.001 / T1489 |
 | `syscalls:sys_enter_ptrace` | a process attaching to/reading another (Linux cred-theft primitive) | `ptrace` | T1003 |
 | `syscalls:sys_enter_setuid` | a process changing its uid (privilege change) | `setuid` | T1548 |
 
-The first three are **regular tracepoints** (present on every Linux ≥ 5.8). The
+The first four are **regular tracepoints** (present on every Linux ≥ 5.8). The
 last two are **syscall tracepoints**; on hosts that don't expose the `syscalls`
 tracepoint group (some containers) they are skipped best-effort while the rest
 keep streaming — a missing probe never disables the others.
+
+The `kill` probe forwards only **cross-process control/terminate signals**
+(`SIGINT`/`SIGQUIT`/`SIGABRT`/`SIGKILL`/`SIGTERM`/`SIGSTOP`; self-signals filtered
+in-kernel). The agent consumer elevates a `kill` to a **warning (T1562.001
+tamper)** when the target process looks like a security / monitoring tool, and
+treats the rest as low-noise process telemetry.
 
 Each event is enriched in userland (`ppid`, real `exe` path, resolved `user`
 from `/proc` + `/etc/passwd`) and written to **stdout as the KTEL NDJSON
@@ -98,7 +105,7 @@ path every other capability uses.
 
 - More tracepoints behind the same contract: `process_vm_readv` (T1003),
   `finit_module` (T1547.006), `mount` (T1611), file opens on sensitive paths
-  (T1552). (`ptrace`/`setuid` shipped in 0.2.0.)
+  (T1552). (`ptrace`/`setuid` shipped in 0.2.0; `kill`/`signal` in 0.3.0.)
 - Optional **LSM-BPF prevention** (kernel ≥ 5.7) — *deny* a flagged `execve`
   before it runs. Gated separately; observation ships first. See
   [../../docs/KERNEL_TELEMETRY_SCOPING.md](../../docs/KERNEL_TELEMETRY_SCOPING.md).

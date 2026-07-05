@@ -2,6 +2,36 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.37.0] - 2026-07-05
+
+### eBPF add-on gains kernel-level tamper visibility (`signal_generate`, v0.3.0)
+
+The Linux eBPF sidecar grows to **6 stable kernel tracepoints** with a new
+`signal:signal_generate` probe, and the agent consumer learns a `kill` event
+type — giving ExSIEM real-time, kernel-level visibility into one process
+terminating another (the primitive behind killing a security tool or stopping a
+service).
+
+- **New `signal:signal_generate` probe** (`bpf/exsiem_ktel.bpf.c`, a regular
+  tracepoint — attaches everywhere ≥ 5.8, alongside exec/connect/exit even on
+  hosts without the syscalls group). It forwards **only cross-process
+  control/terminate signals** (`SIGINT`/`SIGQUIT`/`SIGABRT`/`SIGKILL`/`SIGTERM`/
+  `SIGSTOP`); self-directed signals are filtered in-kernel to keep the stream
+  low-noise. The sender is `current`; the target pid + comm ride the tracepoint
+  record.
+- **New `kill` KTEL event** in `exsiem-ktelemetry.js`: carries sender pid/comm,
+  `targetPid`, `targetComm`, and the signal number. The consumer elevates a
+  `kill` to a **warning tagged T1562.001 (Impair Defenses)** when the target
+  looks like a security / monitoring tool (`isSecurityToolTarget` — matches
+  ExSIEM's own processes plus common EDR/AV/audit daemons); ordinary kills are
+  low-noise `process` telemetry. Signal numbers render as names (`SIGKILL`, …).
+- **Sidecar bumped to v0.3.0**; `signal`/`targetcomm` fields added to the KTEL
+  line; Go decode + JS `normalizeEvent` unit tests extended for `kill`
+  (199 kernel-telemetry asserts green).
+- **Agent runtime → 1.27.0** (consumer changed), platform → 2.37.0.
+- **Live-verified** on a real kernel: `bash → SIGTERM → sleep` captured
+  end-to-end through the sidecar and consumer.
+
 ## [2.36.0] - 2026-07-05
 
 ### eBPF add-on grows to 5 kernel tracepoints (`agent-addons/ebpf-linux/` v0.2.0)
