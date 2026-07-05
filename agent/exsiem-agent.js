@@ -35,6 +35,7 @@ const { createNetMon } = require("./exsiem-netmon");
 const { createContainerMonitor } = require("./exsiem-container");
 const { createLiveQuery } = require("./exsiem-livequery");
 const { createSelfUpdate } = require("./exsiem-selfupdate");
+const { createSidecarProvisioner } = require("./exsiem-ktelfetch");
 const { createSelfProtect } = require("./exsiem-selfprotect");
 const { createMtls } = require("./exsiem-mtls");
 const { createLogPipeline, isAgentOwnEvent } = require("./exsiem-logpipe");
@@ -54,7 +55,7 @@ const dns = require("dns");
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.28.0";
+const AGENT_VERSION = "1.29.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -284,6 +285,11 @@ function loadConfig() {
     // the agent will execute it — sourced from the server's signed add-ons
     // manifest (GET /api/agents/addons). Empty = no pin (spawns unverified).
     kernelTelemetrySidecarSha256: get("KERNEL_TELEMETRY_SIDECAR_SHA256", "kernelTelemetrySidecarSha256", null),
+    // Turnkey provisioning: when on (and kernel telemetry is enabled), the agent
+    // fetches the signed add-ons manifest, downloads the sidecar matching this
+    // host's os/arch into INSTALL_DIR, verifies its sha256, and auto-wires the
+    // verified path + pin — no manual binary placement. Off by default.
+    kernelTelemetryAutoProvision: getBool("KERNEL_TELEMETRY_AUTO_PROVISION", "kernelTelemetryAutoProvision", false),
     fimPaths,
     fimIntervalSecs: parseInt(get("FIM_INTERVAL_SECS", "fimIntervalSecs", "300"), 10),
     enableFim: getBool("ENABLE_FIM", "enableFim", true),
@@ -458,7 +464,7 @@ const REMOTE_CONFIG_KEYS = [
   "enableKernelMonitor", "kernelMonPollSecs",
   "enableDnsMonitor", "dnsMonPollSecs", "dnsQueryLogPath", "dnsBlocklist",
   "enableCryptominerMonitor", "cryptoMonPollSecs", "cryptoCpuThreshold", "minerSignatures",
-  "enableKernelTelemetry", "kernelTelemetrySidecarPath", "kernelTelemetryEvents", "kernelTelemetrySidecarSha256",
+  "enableKernelTelemetry", "kernelTelemetrySidecarPath", "kernelTelemetryEvents", "kernelTelemetrySidecarSha256", "kernelTelemetryAutoProvision",
   "enableSca", "scaIntervalSecs", "scaPolicies",
   "enableInventory", "inventoryIntervalSecs", "queueMaxDiskMb",
   "enableDepScan", "depScanPaths",
@@ -1700,26 +1706,76 @@ async function cryptoMineTick() {
 // starts/stops the source, modelling proctree's self-driven auditd case. With no
 // sidecar configured/present start() is a silent, safe no-op (graceful degradation
 // to userland polling). preDetect exposes evalConnection, so we wire it directly.
-const kTelemetry = createKTelemetry({
-  platform: PLATFORM,
-  sidecarPath: config.kernelTelemetrySidecarPath,
-  expectedSha256: config.kernelTelemetrySidecarSha256,
-  eventAllowlist: config.kernelTelemetryEvents,
-  log: (m) => console.warn("[kernel-telemetry] " + m),
-  emit: (ev) => enqueue(ev),
-  evalProcess: (rec) => (config.enableLocalDetection ? preDetect.evalProcess(rec) : []),
-  evalConnection: (rec) => (config.enableLocalDetection && preDetect.evalConnection ? preDetect.evalConnection(rec) : []),
-});
+// Rebuildable so auto-provisioning can swap in the resolved sidecar path + pin
+// before start (the consumer captures path/pin at construction time).
+function buildKTelemetry() {
+  return createKTelemetry({
+    platform: PLATFORM,
+    sidecarPath: config.kernelTelemetrySidecarPath,
+    expectedSha256: config.kernelTelemetrySidecarSha256,
+    eventAllowlist: config.kernelTelemetryEvents,
+    log: (m) => console.warn("[kernel-telemetry] " + m),
+    emit: (ev) => enqueue(ev),
+    evalProcess: (rec) => (config.enableLocalDetection ? preDetect.evalProcess(rec) : []),
+    evalConnection: (rec) => (config.enableLocalDetection && preDetect.evalConnection ? preDetect.evalConnection(rec) : []),
+  });
+}
+let kTelemetry = buildKTelemetry();
 let kTelemetryStarted = false;
+
+// Turnkey sidecar provisioner: fetches the SIGNED add-ons manifest, downloads the
+// binary matching this host's os/arch into INSTALL_DIR, verifies its sha256, and
+// hands back the verified { path, sha256 }. Injected I/O reuses the agent's own
+// authenticated HTTP helpers (identical to the self-upgrade path).
+const sidecarProvisioner = createSidecarProvisioner({
+  installDir: __dirname, // == INSTALL_DIR (defined later); avoid its TDZ here
+  platform: PLATFORM,
+  enabled: () => !!(config.enableKernelTelemetry && config.kernelTelemetryAutoProvision),
+  verifyToken: () => config.updateVerifyToken,
+  fetchAddonsManifest: async () => {
+    const res = await sendWithRetry(`${config.url}/api/agents/addons`, "GET", {});
+    return JSON.parse(res.body || "{}");
+  },
+  downloadAddon: (name, destPath) => downloadToFile(`${config.url}/downloads/agent-addons/${name}`, destPath),
+  emit: (ev) => enqueue(ev),
+  log: (m) => console.log("[kernel-telemetry] " + m),
+});
+
+// Provision (if enabled) the sidecar before starting, wiring the verified path +
+// pin into config so the consumer's verify-before-spawn gate has the right hash.
+// Never throws; on any failure it leaves config as-is and the consumer degrades.
+async function provisionKTelemetry() {
+  if (!(config.enableKernelTelemetry && config.kernelTelemetryAutoProvision)) return;
+  try {
+    const r = await sidecarProvisioner.ensure();
+    if (r && (r.status === "installed" || r.status === "current") && r.path) {
+      const changed = config.kernelTelemetrySidecarPath !== r.path || config.kernelTelemetrySidecarSha256 !== r.sha256;
+      config.kernelTelemetrySidecarPath = r.path;
+      config.kernelTelemetrySidecarSha256 = r.sha256;
+      if (changed) {
+        // Rebuild + restart so the consumer picks up the new path/pin.
+        if (kTelemetryStarted) { try { kTelemetry.stop(); } catch {} kTelemetryStarted = false; }
+        kTelemetry = buildKTelemetry();
+        console.log(`[kernel-telemetry] auto-provisioned sidecar (${r.status}): ${r.name} v${r.version}`);
+      }
+    } else if (r && r.status !== "current" && r.status !== "disabled") {
+      console.log(`[kernel-telemetry] auto-provision: ${r.status}${r.reason ? " (" + r.reason + ")" : ""}`);
+    }
+  } catch (e) {
+    console.warn("[kernel-telemetry] auto-provision failed (continuing):", e.message);
+  }
+}
 
 // Bring kernel telemetry in line with the current config — called at startup and
 // whenever a remote push touches enableKernelTelemetry / the sidecar path / the
 // event allowlist. Because the source is STREAM-driven (not poll-driven) this only
 // starts/stops it — it never arms a managed interval (mirrors syncProcExec's
-// self-driven auditd branch where isPollDriven() is false). Idempotent.
-function syncKTelemetry() {
+// self-driven auditd branch where isPollDriven() is false). Idempotent. Async so
+// it can auto-provision the sidecar first when that is enabled.
+async function syncKTelemetry() {
   try {
     if (config.enableKernelTelemetry) {
+      await provisionKTelemetry();
       if (!kTelemetryStarted) {
         const src = kTelemetry.start();
         kTelemetryStarted = true;
@@ -2966,7 +3022,7 @@ async function pullRemoteConfig() {
     // sidecar path + event allowlist are baked into the module at construction (like
     // the cryptominer signature list), so a change to those re-syncs the toggle but
     // needs an agent restart to fully re-spawn against the new path/allowlist.
-    if (changedKeys.some((k) => ["enableKernelTelemetry", "kernelTelemetrySidecarPath", "kernelTelemetryEvents"].includes(k))) {
+    if (changedKeys.some((k) => ["enableKernelTelemetry", "kernelTelemetrySidecarPath", "kernelTelemetryEvents", "kernelTelemetrySidecarSha256", "kernelTelemetryAutoProvision"].includes(k))) {
       syncKTelemetry();
     }
     if (changedKeys.some((k) => ["kernelTelemetrySidecarPath", "kernelTelemetryEvents"].includes(k))) {

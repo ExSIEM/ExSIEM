@@ -102,6 +102,8 @@ jobs:
         run: npx tsx tests/agent-ktelemetry.test.ts
       - name: Signed add-on (sidecar) distribution manifest (canonical/sha256/HMAC, download whitelist)
         run: npx tsx tests/agent-addons.test.ts
+      - name: Agent sidecar auto-provisioner (manifest fetch, os/arch select, download+verify, fail-closed, idempotent)
+        run: npx tsx tests/agent-ktelfetch.test.ts
       - name: Hardware harness simulation
         run: npx tsx tests/harness-hardware.test.ts
       - name: UI ↔ API integration audit

@@ -2,6 +2,42 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.40.0] - 2026-07-05
+
+### Turnkey sidecar auto-provisioning + packaging-drift fix
+
+Make the signed sidecar supply chain **zero-touch**: the agent now deploys and
+verifies the kernel-telemetry sidecar itself, and a latent installer packaging
+drift is fixed so every module the agent requires is always shipped.
+
+- **New module `agent/exsiem-ktelfetch.js`** — the sidecar auto-provisioner. When
+  `kernelTelemetryAutoProvision` is on (and kernel telemetry is enabled), the
+  agent fetches the signed `GET /api/agents/addons` manifest, selects the
+  artifact matching this host's **os + arch** (`process.platform`/`process.arch`
+  → linux/windows · amd64/arm64), downloads it from `/downloads/agent-addons/`
+  into the install dir, **verifies its sha256**, chmod +x's it (POSIX), atomically
+  installs it, and wires the verified path + pin into the verify-before-spawn
+  gate. **Fail-closed** on any mismatch (staged file deleted, nothing installed,
+  agent stays on polling); **idempotent** (`current` → no re-download); honours
+  the optional end-to-end manifest signature (`verifyToken`). Every external
+  effect is injected → fully unit-testable (44 asserts, no network/fs/binary).
+- **Agent integration** (`exsiem-agent.js`): new config
+  `kernelTelemetryAutoProvision` (+ `kernelTelemetrySidecarSha256` from the prior
+  change), remote-config-toggleable; `syncKTelemetry` provisions before start and
+  rebuilds the consumer with the resolved path/pin.
+- **Packaging-drift fix** (`server/routes.ts`): the `/downloads/agent/` whitelist
+  AND the `.deb` embed list are now **derived from the authoritative
+  `agentInstaller.RUNTIME_JS`** instead of hand-maintained subsets that had
+  fallen behind (they were missing the Wave 10–18 modules + the kernel-telemetry
+  consumer). A missing entry would 404 at install time / omit the file from the
+  `.deb` and crash the agent on `require`. Adding `exsiem-ktelfetch.js` to
+  `RUNTIME_JS` now propagates everywhere automatically.
+- **Tests**: new `tests/agent-ktelfetch.test.ts` (mapOs/mapArch, isSafeName,
+  canonical+signature, ensure() across disabled/unsupported/no-artifact/invalid/
+  bad-entry/installed/current/sha256-mismatch/signature-gate/download-error).
+  Wired into CI.
+- **Agent runtime → 1.29.0** (30 runtime files), platform → 2.40.0.
+
 ## [2.39.0] - 2026-07-05
 
 ### Signed sidecar distribution + verify-before-spawn (supply-chain integrity)

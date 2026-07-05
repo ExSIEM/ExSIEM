@@ -125,7 +125,7 @@ import { soarActions, soarPlaybookSteps as soarPlaybookStepsTable, iocEntries as
 import { gte } from 'drizzle-orm';
 import { resolve as pathResolve, dirname as pathDirname, sep as pathSep } from 'path';
 import { existsSync, readFileSync } from 'fs';
-import { generateInstaller, INSTALLER_OS_LIST, AGENT_VERSION, type InstallerOs, type RuntimeFile } from './agentInstaller';
+import { generateInstaller, INSTALLER_OS_LIST, AGENT_VERSION, RUNTIME_JS, type InstallerOs, type RuntimeFile } from './agentInstaller';
 import { fileURLToPath } from 'url';
 import { loadAllCollectors, loadCollectorById, createCollector, updateCollector, deleteCollector, testCollectorConnectivity, runCollectorPoll } from './edrCollectors';
 import { applySecurityMiddleware } from './securityHardening';
@@ -1940,28 +1940,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       pathResolve(_serverDir, '..', '..', 'agent'),
     ].find((p) => existsSync(p));
     if (agentDir) {
-      const AGENT_DOWNLOADABLES = new Set([
-        'exsiem-agent.js',
-        'exsiem-sca.js',
-        'exsiem-inventory.js',
-        'exsiem-deps.js',
-        'exsiem-spool.js',
-        'exsiem-rootcheck.js',
-        'exsiem-whodata.js',
-        'exsiem-regfim.js',
-        'exsiem-actions.js',
-        'exsiem-threatscan.js',
-        'exsiem-predetect.js',
-        'exsiem-netmon.js',
-        'exsiem-container.js',
-        'exsiem-selfupdate.js',
-        'exsiem-selfprotect.js',
-        'exsiem-livequery.js',
-        'exsiem-mtls.js',
-        'exsiem-logpipe.js',
-        'exsiem-cloudmeta.js',
-        'exsiem-proctree.js',
-        'exsiem-credguard.js',
+      // Derived from the AUTHORITATIVE runtime manifest (agentInstaller.RUNTIME_JS)
+      // so the download whitelist can never drift behind newly-added modules — the
+      // installer downloads exactly these files, and the agent requires them, so a
+      // missing entry would 404 at install time and crash the agent on require.
+      const AGENT_DOWNLOADABLES = new Set<string>([
+        ...RUNTIME_JS,
         'sca-policies/linux-baseline.json',
       ]);
       app.get('/downloads/agent/:file(*)', apiLimiter, (req, res) => {
@@ -4475,7 +4459,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
           pathResolve(_serverDir, "..", "..", "agent"),
         ].find((p) => existsSync(p));
         if (!agentDir) return res.status(500).json({ message: "Agent runtime files not found on server" });
-        const names = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js", "exsiem-livequery.js", "exsiem-mtls.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js", "exsiem-proctree.js", "exsiem-credguard.js", "sca-policies/linux-baseline.json"];
+        // Embed the FULL authoritative runtime manifest (agentInstaller.RUNTIME_JS)
+        // + the SCA policy so the .deb ships every module the agent requires; a
+        // stale subset would omit modules and crash the agent on require.
+        const names = [...RUNTIME_JS, "sca-policies/linux-baseline.json"];
         for (const name of names) {
           const p = pathResolve(agentDir, name);
           if (existsSync(p)) runtimeFiles.push({ name, content: readFileSync(p) });
