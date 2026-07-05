@@ -92,6 +92,45 @@ and the CDN-fan-out tunneling negative case.
   formula-injection defanging, SQL parameterization, and tenant-scoped DELETE/UPDATE
   paths all sound.
 
+**Round-2 review addendum** (log-ingestion / parsing pass):
+
+- **Quadratic (O(n²)) parse-cost DoS in the vendor key=value extractors**
+  (`server/logParsers.ts`, HIGH). ~20 vendor parsers run unbounded
+  `while (re.exec(line))` `key=value` loops; a single crafted log line with a
+  long delimiter-free token drove them into quadratic backtracking (~3 s of
+  100% CPU per line, measured), and because the whole gate→parse pipeline is
+  synchronous on one event loop, one such line blocks ingest for *all* tenants —
+  reachable by any authenticated tenant via `/api/logs/ingest`, `/v1/logs`, or
+  the API batch. Fixed with a linear `LONG_UNBROKEN_RUN` guard that routes any
+  line carrying a ≥2048-char non-whitespace token straight to a raw
+  normalization before the parser chain (the full original text is still
+  preserved by the caller in `rawPayload.originalMessage`), plus tightening the
+  field-extraction window from 64 KB → 16 KB. Worst-case parse for the original
+  proof-of-concept drops from ~3000 ms to ~8 ms; legitimate lines (including a
+  1.5 KB base64 field) parse unchanged. New regression test asserts the guard
+  fires and is fast.
+- **Tenant gate keep/drop rules silently skipped on HTTP/OTLP/API ingest**
+  (`server/routes.ts`, `server/routes/socOperations.ts`, MED). `gateLog`'s
+  Layer-2 tenant keep/drop rules are gated on a `tenantId` argument that three of
+  the four ingestion callers never passed (only syslog did), so tenant "drop"
+  rules (noise suppression / quota) and "keep" rules (force-retain a
+  security-relevant event past the low-score/dedup/rate-limit layers) never ran
+  for HTTP/OTLP/API ingest. Fixed by threading `tenantId` (already in scope) into
+  all three `gateLog` calls.
+- **Deduplication cache was process-global, not tenant-scoped**
+  (`server/logGate.ts`, MED). The dedup LRU key was `sha256(message[:500])` with
+  no tenant component, so within the 60 s TTL one tenant's identical log text
+  suppressed another tenant's genuine event (cross-tenant detection-evasion /
+  data loss — an attacker on tenant A could pre-seed common security strings to
+  dedup away tenant B's matching events). Fixed by including the tenant in the
+  dedup key.
+
+The parsing pass otherwise confirmed (empirically, across all ~8,900 regex
+literals) no exponential/catastrophic backtracking exists, the top-level parser
+is try/caught, and per-request work is bounded. Full suite green after the
+fixes: tsc, smoke (13,882), parser-completeness (195), parser-corpus, and OTLP
+ingest (23).
+
 ## [2.41.1] - 2026-07-05
 
 ### Fix — kernel-telemetry anti-tamper bypass on restart + provisioning race

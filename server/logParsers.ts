@@ -90429,7 +90429,23 @@ export function setCustomParserHook(
 // cap added previously, and (c) the largest legitimate Windows EventLog
 // payload we see in the wild. Truncated lines keep the suffix marker so
 // operators can spot them in stored payloads.
-const _MAX_PARSE_BYTES = 65536;
+// Field-extraction window. This bounds ONLY how much of a line the vendor
+// parsers scan — the caller preserves the full original text separately
+// (rawPayload.originalMessage), so nothing is lost from storage. Lowered from
+// 64 KB to 16 KB: real log lines that need structured parsing front-load their
+// fields well inside 16 KB (syslog, CEF/LEEF, Windows EventLog, JSON), and the
+// smaller window caps the worst-case cost of the O(n^2) key=value extractors
+// (see LONG_UNBROKEN_RUN below) to a few tens of ms instead of ~3 s per line.
+const _MAX_PARSE_BYTES = 16384;
+
+// A run of thousands of non-whitespace characters with no delimiter is never a
+// legitimate structured log line — real KV/CEF/syslog/JSON breaks every few
+// dozen chars — but such a run forces the vendor `while (re.exec(line))`
+// key=value loops into quadratic backtracking, blocking the single-threaded
+// ingest loop for every tenant. Lines matching this are routed straight to a
+// raw normalization (full text still preserved by the caller). The test is a
+// single bounded, non-backtracking scan → linear in line length.
+const LONG_UNBROKEN_RUN = /[^\s]{2048,}/;
 
 function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // @ts-ignore TS2563: file intentionally contains 4000+ parsers; module size exceeds TS control-flow limit
@@ -90442,6 +90458,26 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     // don't get a null bucket — empty-after-trim is a real ingest signal
     // (TCP keepalive padding, blank lines in batches) worth counting.
     return { timestamp: new Date(), source: "unknown", level: "info", category: "unknown", message: "", rawLine: line, parserUsed: "empty" };
+  }
+
+  // DoS guard (see LONG_UNBROKEN_RUN): bail out before the vendor parser chain
+  // on lines carrying a huge delimiter-free token, which would otherwise drive
+  // the key=value extractors quadratic. Level/IP heuristics run on a bounded
+  // prefix so the guard itself stays linear.
+  if (LONG_UNBROKEN_RUN.test(trimmed)) {
+    const head = trimmed.slice(0, 2048);
+    return {
+      timestamp: new Date(),
+      source: "unknown",
+      level: /\b(?:error|fail|crit|emerg|alert|fatal|panic)\b/i.test(head) ? "error"
+           : /\b(?:warn|denied|blocked|reject|drop|unauthorized)\b/i.test(head) ? "warn"
+           : /\b(?:debug|trace|verbose)\b/i.test(head) ? "debug" : "info",
+      category: "raw",
+      message: trimmed,
+      sourceIp: extractIPs(head)[0],
+      rawLine: line,
+      parserUsed: "raw-oversized-token",
+    };
   }
 
   // Fast-path raw exit. Plain English text with no structural markers can't

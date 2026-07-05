@@ -345,9 +345,14 @@ setInterval(() => {
 
 const dedupLru = new Map<string, number>();
 
-function checkDedup(message: string, score: number): boolean {
+function checkDedup(message: string, score: number, tenantId?: string): boolean {
   if (score >= DEDUP_HIGH_SCORE) return false;
-  const key = createHash('sha256').update(message.substring(0, 500)).digest('base64').substring(0, 22);
+  // Key MUST include the tenant: the LRU is process-global, so a tenant-agnostic
+  // key lets one tenant's identical log text suppress another tenant's genuine
+  // event within the TTL window (cross-tenant detection-evasion / data loss).
+  const key = createHash('sha256')
+    .update((tenantId || '') + '\0' + message.substring(0, 500))
+    .digest('base64').substring(0, 22);
   const now  = Date.now();
   if (dedupLru.size >= DEDUP_MAX) {
     const cutoff = now - DEDUP_TTL_MS;
@@ -685,7 +690,7 @@ export async function gateLog(
     }
 
     // ── Deduplication ────────────────────────────────────────────────────
-    if (checkDedup(parsed.message, score)) {
+    if (checkDedup(parsed.message, score, tenantId)) {
       gateStats.droppedDuplicate++;
       return {
         action: 'drop', reason: 'duplicate',

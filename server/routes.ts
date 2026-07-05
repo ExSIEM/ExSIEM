@@ -1602,7 +1602,7 @@ async function processIngestedLogs(
   let accepted = 0, dropped = 0;
   const kafkaBatch: import('./kafkaClient').RawLogMessage[] = [];
   await Promise.all(logs.map(async (log) => {
-    const gate = await gateLog(log.message, log.source, log.level, log.category);
+    const gate = await gateLog(log.message, log.source, log.level, log.category, tenantId);
     if (gate.action === 'drop') { dropped++; return; }
     accepted++;
     const rp = { ...(log.rawPayload as any), parserUsed: gate.parserUsed, gateReason: gate.reason,
@@ -15667,7 +15667,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       let gateDropped  = 0;
       const kafkaBatch: import('./kafkaClient').RawLogMessage[] = [];
       await Promise.all(logs.map(async (log) => {
-        const gate = await gateLog(log.message, log.source, log.level, log.category);
+        const gate = await gateLog(log.message, log.source, log.level, log.category, tenantId as string);
         if (gate.action === 'drop') { gateDropped++; return; }
         gateAccepted++;
         const rp = { ...(log.rawPayload as any), parserUsed: gate.parserUsed, gateReason: gate.reason, originalMessage: (gate.message && log.message && gate.message !== log.message) ? log.message : undefined };
