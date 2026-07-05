@@ -21,7 +21,12 @@ sensors without touching env vars or config files.
   (hex string). Without these, Zod would have silently stripped the new keys and
   the toggles wouldn't have persisted — so this makes the UI controls real.
 - Platform → 2.41.0 (UI + schema; agent runtime unchanged at 1.29.0). Verified:
-  tsc clean + full production `vite build` clean.
+  tsc clean + full production `vite build` clean, then **live-verified against a
+  running stack** (real Postgres + server) — headless-Chromium drive of the
+  Configure dialog confirmed the section renders, the enable/auto-provision
+  switches reactively enable/disable the manual path + sha256 fields, and a
+  `PATCH /api/agents/:id/config` round-trip persists the new keys (proving the
+  schema addition works). Screenshot: `docs/kernel-telemetry-config-ui.png`.
 
 ## [2.40.0] - 2026-07-05
 
