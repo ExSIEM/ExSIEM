@@ -250,6 +250,27 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
         }
       }
 
+      // A matched offense is only eligible to absorb the alert if it is still
+      // active and under the alert cap. Otherwise stitching would (a) silently
+      // reopen a closed/resolved/false-positive incident by adding new alerts
+      // to it, or (b) grow an unbounded "mega-offense" — the very thing
+      // MAX_ALERTS_PER_OFFENSE is meant to prevent but never actually enforced
+      // on the stitch path. If ineligible, drop the stale mapping and fall
+      // through to create a fresh offense.
+      if (matchedOffenseId) {
+        const [target] = await db.select({ status: offenses.status, logCount: offenses.logCount })
+          .from(offenses).where(eq(offenses.id, matchedOffenseId)).limit(1);
+        const terminal = target && (target.status === "closed" || target.status === "resolved" || target.status === "false_positive");
+        const full = target && (target.logCount ?? 0) >= MAX_ALERTS_PER_OFFENSE;
+        if (!target || terminal || full) {
+          for (const key of keys) {
+            const e = stitchIndex.get(key);
+            if (e && e.offenseId === matchedOffenseId) stitchIndex.delete(key);
+          }
+          matchedOffenseId = null;
+        }
+      }
+
       if (matchedOffenseId) {
         // Wrap both writes in a transaction so a mid-flight crash can't leave
         // an alert linked but the offense log_count un-incremented.
