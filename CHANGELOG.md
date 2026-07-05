@@ -2,6 +2,35 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.36.0] - 2026-07-05
+
+### eBPF add-on grows to 5 kernel tracepoints (`agent-addons/ebpf-linux/` v0.2.0)
+
+The Linux eBPF sidecar extends from 2 to **5 stable kernel tracepoints**, moving
+closer to CrowdStrike / SentinelOne-class coverage while keeping the same KTEL
+NDJSON contract, add-on model, and pure-JS agent core.
+
+- **Three new probes** in `bpf/exsiem_ktel.bpf.c`, all behind the existing
+  ring-buffer + KTEL contract (no consumer changes needed —
+  `exsiem-ktelemetry.js` already maps these event types):
+  - `sched:sched_process_exit` → `exit` events, completing the exec→exit
+    process lineage in real time (thread exits are filtered out in-kernel; only
+    the thread-group leader's death is emitted).
+  - `syscalls:sys_enter_ptrace` → `ptrace` events (one process attaching to /
+    reading another — the Linux credential-theft primitive, **T1003**), carrying
+    the target pid.
+  - `syscalls:sys_enter_setuid` → `setuid` events (a process changing its uid —
+    privilege change, **T1548**), carrying the new uid.
+- **Best-effort per-probe attach.** The sidecar now attaches each tracepoint
+  independently and requires only that at least one succeed. Hosts that don't
+  expose the `syscalls` tracepoint group (some containers) still stream
+  exec/connect/exit; a missing probe never disables the others. The attached set
+  is logged to stderr at startup.
+- **Sidecar bumped to v0.2.0**; new `target`/`newuid` fields added to the KTEL
+  line; decode unit tests extended (`main_test.go`) for exit/ptrace/setuid.
+- **Live-verified** on a real kernel: exec/connect/exit captured and flowed
+  end-to-end; ptrace/setuid attach where the host exposes the syscalls group.
+
 ## [2.35.0] - 2026-07-04
 
 ### Real Linux eBPF kernel-telemetry add-on (`agent-addons/ebpf-linux/`)
