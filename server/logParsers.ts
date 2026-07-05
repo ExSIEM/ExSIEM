@@ -104,8 +104,13 @@ function extractIPs(line: string): string[] {
   const v6: string[] = [];
   // Match tokens that look like IPv6: hex+colon runs surrounded by
   // non-IPv6 chars. Use lookarounds instead of \b because \b doesn't
-  // fire before/after ':' (which is what ::1 and 2001::1 need).
-  for (const tok of (line.match(/(?<![0-9a-fA-F:])[0-9a-fA-F:]{2,45}(?![0-9a-fA-F:])/g) ?? [])) {
+  // fire before/after ':' (which is what ::1 and 2001::1 need). The
+  // boundary excludes ALL ASCII letters/digits (not just hex) so an
+  // IPv6-shaped fragment embedded in a word is not mistaken for an
+  // address — e.g. `sekurlsa::logonpasswords` must not yield `a::`
+  // (which URL parses as the valid address 000a::). Real addresses in
+  // logs are delimited by whitespace/brackets/quotes/=/, not letters.
+  for (const tok of (line.match(/(?<![0-9A-Za-z:])[0-9a-fA-F:]{2,45}(?![0-9A-Za-z:])/g) ?? [])) {
     if (!tok.includes(":")) continue;
     if (tok.includes(":::")) continue;
     // Reject things that are clearly NOT IPv6: only digits+colons but
