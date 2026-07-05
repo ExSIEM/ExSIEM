@@ -73,6 +73,25 @@ action/live-query/log-pipe/DNS suites, with new regression assertions for the
 fail-closed TTL, the Bearer/JSON credential redaction, the normalized DGA gate,
 and the CDN-fan-out tunneling negative case.
 
+**Round-2 review addendum** (realtime/reporting + storage passes):
+
+- **DNS-rebinding SSRF in the alert-notification webhook channel**
+  (`server/realtimePipeline.ts`, MED). The pipeline's `webhook` notification
+  channel validated the destination with a synchronous literal-hostname check
+  that never resolved DNS, so a channel URL whose A record points at
+  `169.254.169.254`/an internal host bypassed it (and the `fetch` followed
+  redirects). Every other notification sender already routes through the shared
+  async guard; this one path was migrated to `isPublicFetchUrlSafe` (resolves and
+  re-checks every A/AAAA record) plus `redirect:"error"`, and the dead sync helper
+  was removed.
+- **Defensive pagination clamp** (`server/storage.ts`, LOW). `getSecurityLogsPaginated`
+  now clamps `page`/`limit` internally (a negative page would compute a negative
+  SQL OFFSET → 500). Both current callers already clamp; this keeps the method
+  safe on its own. The realtime/reporting and storage/Drizzle review passes
+  otherwise found the websocket/SSE tenant partitioning, report generation, CSV
+  formula-injection defanging, SQL parameterization, and tenant-scoped DELETE/UPDATE
+  paths all sound.
+
 ## [2.41.1] - 2026-07-05
 
 ### Fix — kernel-telemetry anti-tamper bypass on restart + provisioning race

@@ -1621,8 +1621,11 @@ export class DatabaseStorage implements IStorage {
     sourceIp?: string;
     storageTier?: string;
   }): Promise<{ logs: SecurityLog[]; total: number; page: number; totalPages: number }> {
-    const page = options.page || 1;
-    const limit = Math.min(options.limit || 50, 500);
+    // Clamp defensively: a negative/zero page would produce a negative OFFSET
+    // (Postgres error → 500). Callers already clamp, but keep the method safe on
+    // its own so a future caller can't reintroduce the bug.
+    const page = Math.max(1, Math.floor(options.page || 1));
+    const limit = Math.min(Math.max(1, options.limit || 50), 500);
     const offset = (page - 1) * limit;
 
     const conditions: any[] = [];
