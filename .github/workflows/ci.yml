@@ -98,6 +98,10 @@ jobs:
         run: npx tsx tests/agent-mtls.test.ts
       - name: Agent mTLS server (fingerprint normalize/validate/PEM, peer-cert vs trusted-proxy-header priority, pin verdict matrix, enroll/unpin lifecycle, TOFU gate, RBAC)
         run: npx tsx tests/agent-mtls-api.test.ts
+      - name: Agent kernel-telemetry sidecar consumer (KTEL NDJSON map, verify-before-spawn integrity gate, supervision)
+        run: npx tsx tests/agent-ktelemetry.test.ts
+      - name: Signed add-on (sidecar) distribution manifest (canonical/sha256/HMAC, download whitelist)
+        run: npx tsx tests/agent-addons.test.ts
       - name: Hardware harness simulation
         run: npx tsx tests/harness-hardware.test.ts
       - name: UI ↔ API integration audit

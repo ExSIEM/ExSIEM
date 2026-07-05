@@ -83,6 +83,8 @@ function makeKtel(opts: {
   evalProcess?: (rec: any) => any[];
   evalConnection?: (rec: any) => any[];
   startAt?: number;
+  expectedSha256?: string | null;
+  computeSha256?: (p: string) => string;
 } = {}): Harness {
   const events: any[] = [];
   const logs: string[] = [];
@@ -114,6 +116,8 @@ function makeKtel(opts: {
     sidecarPath: "sidecarPath" in opts ? opts.sidecarPath : "/opt/exsiem/ktel-sidecar",
     eventAllowlist: opts.eventAllowlist,
     maxEventsPerSec: opts.maxEventsPerSec,
+    expectedSha256: opts.expectedSha256,
+    computeSha256: opts.computeSha256,
     now: () => clock.t,
     log: (m: string) => logs.push(m),
     emit: (ev: any) => events.push(ev),
@@ -342,6 +346,37 @@ section("Graceful no-sidecar default");
   assertEq(h2.kt.start(), "ktel-disabled(no-sidecar)", "absent-binary: start returns disabled");
   assertEq(h2.spawnArgs.length, 0, "absent-binary: spawn NEVER called");
   assertEq(h2.events.length, 0, "absent-binary: emits nothing");
+}
+
+// ── Verify-before-spawn integrity gate (signed-distribution / anti-tamper) ──────
+section("Integrity gate — verify sidecar sha256 before spawn");
+{
+  const GOOD = "a".repeat(64);
+  const BAD = "b".repeat(64);
+
+  // Matching hash → the sidecar is spawned and active.
+  const ok = makeKtel({ expectedSha256: GOOD, computeSha256: () => GOOD });
+  assertEq(ok.kt.start(), "ktel-active", "pin-match: spawns (ktel-active)");
+  assertEq(ok.spawnArgs.length, 1, "pin-match: spawn called exactly once");
+  assert(ok.logs.some((l) => /integrity verified/.test(l)), "pin-match: logs integrity-verified");
+  assertEq(ok.kt.summary().integrityPinned, true, "pin-match: summary reports pinned");
+
+  // Mismatched hash → FAIL CLOSED: refuse to spawn, degrade to polling.
+  const bad = makeKtel({ expectedSha256: GOOD, computeSha256: () => BAD });
+  assertEq(bad.kt.start(), "ktel-disabled(hash-mismatch)", "pin-mismatch: refuses (hash-mismatch)");
+  assertEq(bad.spawnArgs.length, 0, "pin-mismatch: spawn NEVER called (tamper blocked)");
+  assertEq(bad.events.length, 0, "pin-mismatch: emits nothing");
+  assert(bad.logs.some((l) => /SHA256 mismatch/.test(l) && /refusing to spawn/.test(l)), "pin-mismatch: honest tamper log");
+
+  // Hash computation throws (unreadable) → FAIL CLOSED too.
+  const err = makeKtel({ expectedSha256: GOOD, computeSha256: () => { throw new Error("EACCES"); } });
+  assertEq(err.kt.start(), "ktel-disabled(hash-error)", "pin-error: refuses (hash-error)");
+  assertEq(err.spawnArgs.length, 0, "pin-error: spawn NEVER called");
+
+  // No pin configured → unchanged behavior (spawns), summary reports not pinned.
+  const none = makeKtel({});
+  assertEq(none.kt.start(), "ktel-active", "no-pin: spawns as before");
+  assertEq(none.kt.summary().integrityPinned, false, "no-pin: summary reports not pinned");
 }
 
 // ── Streaming: spawn + NDJSON ingest ────────────────────────────────────────────

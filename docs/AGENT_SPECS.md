@@ -1,6 +1,6 @@
 # ExSIEM Endpoint Agent — Specifications
 
-**Agent version 1.27.0** · Platform 2.37.0 · GPLv2 open source
+**Agent version 1.28.0** · Platform 2.39.0 · GPLv2 open source
 
 The ExSIEM endpoint agent is a single, zero-dependency Node.js program that turns
 a host into an XDR sensor: it collects telemetry and runs on-device detections

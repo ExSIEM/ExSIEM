@@ -54,7 +54,7 @@ const dns = require("dns");
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.27.0";
+const AGENT_VERSION = "1.28.0";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -280,6 +280,10 @@ function loadConfig() {
     enableKernelTelemetry: getBool("ENABLE_KERNEL_TELEMETRY", "enableKernelTelemetry", false),
     kernelTelemetrySidecarPath: get("KERNEL_TELEMETRY_SIDECAR_PATH", "kernelTelemetrySidecarPath", null),
     kernelTelemetryEvents: getList("KERNEL_TELEMETRY_EVENTS", "kernelTelemetryEvents"),
+    // Optional integrity pin (hex sha256) the sidecar binary must match before
+    // the agent will execute it — sourced from the server's signed add-ons
+    // manifest (GET /api/agents/addons). Empty = no pin (spawns unverified).
+    kernelTelemetrySidecarSha256: get("KERNEL_TELEMETRY_SIDECAR_SHA256", "kernelTelemetrySidecarSha256", null),
     fimPaths,
     fimIntervalSecs: parseInt(get("FIM_INTERVAL_SECS", "fimIntervalSecs", "300"), 10),
     enableFim: getBool("ENABLE_FIM", "enableFim", true),
@@ -454,7 +458,7 @@ const REMOTE_CONFIG_KEYS = [
   "enableKernelMonitor", "kernelMonPollSecs",
   "enableDnsMonitor", "dnsMonPollSecs", "dnsQueryLogPath", "dnsBlocklist",
   "enableCryptominerMonitor", "cryptoMonPollSecs", "cryptoCpuThreshold", "minerSignatures",
-  "enableKernelTelemetry", "kernelTelemetrySidecarPath", "kernelTelemetryEvents",
+  "enableKernelTelemetry", "kernelTelemetrySidecarPath", "kernelTelemetryEvents", "kernelTelemetrySidecarSha256",
   "enableSca", "scaIntervalSecs", "scaPolicies",
   "enableInventory", "inventoryIntervalSecs", "queueMaxDiskMb",
   "enableDepScan", "depScanPaths",
@@ -1699,6 +1703,7 @@ async function cryptoMineTick() {
 const kTelemetry = createKTelemetry({
   platform: PLATFORM,
   sidecarPath: config.kernelTelemetrySidecarPath,
+  expectedSha256: config.kernelTelemetrySidecarSha256,
   eventAllowlist: config.kernelTelemetryEvents,
   log: (m) => console.warn("[kernel-telemetry] " + m),
   emit: (ev) => enqueue(ev),

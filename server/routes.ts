@@ -99,6 +99,7 @@ import { assembleThreatScanBlock, validateThreatRuleDefinition } from './threatS
 import { assembleLogPipelineBlock, validatePipelineRule } from './logPipeline';
 import { resolveAgentConfig, effectiveConfigUpdatedAt } from './agentConfig';
 import { buildAgentVersionManifest } from './agentVersion';
+import { buildAgentAddonsManifest, ADDON_DOWNLOADABLES } from './agentAddons';
 import { assembleDetectionRuleBlock, validateDetectionRule } from './predetect';
 import { subscribeLiveLogs, liveSubscriberCount } from './liveLogBus';
 import { seedCloudDetectionRules } from './cloudDetectionRules';
@@ -1982,6 +1983,41 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   }
 
+  // Serve the optional native kernel-telemetry sidecar binaries (add-ons) so
+  // installers / agents can fetch them. These are public GPLv2 build artifacts
+  // with NO secrets; whitelisted to the known artifact basenames, no traversal.
+  // The agent verifies each binary's sha256 against the signed /api/agents/addons
+  // manifest before executing it. The dist directory is populated from the signed
+  // CI release (see .github/workflows/agent-addons.yml) — absent by default, in
+  // which case these links simply 404 and the agent stays on polling.
+  {
+    const _serverDir2 = pathDirname(fileURLToPath(import.meta.url));
+    const addonsDir = [
+      process.env.EXSIEM_ADDONS_DIR,
+      pathResolve(process.cwd(), 'agent-addons', 'dist'),
+      pathResolve(_serverDir2, '..', 'agent-addons', 'dist'),
+      pathResolve(_serverDir2, '..', '..', 'agent-addons', 'dist'),
+    ].find((p) => p && existsSync(p));
+    if (addonsDir) {
+      app.get('/downloads/agent-addons/:file(*)', apiLimiter, (req, res) => {
+        const rel = String(req.params.file || '');
+        if (!ADDON_DOWNLOADABLES.has(rel)) {
+          return res.status(404).json({ message: 'Not found' });
+        }
+        const filePath = pathResolve(addonsDir, rel);
+        // Defense in depth: ensure the resolved path is still inside addonsDir.
+        if (filePath !== addonsDir && !filePath.startsWith(addonsDir + pathSep)) {
+          return res.status(404).json({ message: 'Not found' });
+        }
+        res.setHeader('Content-Type', 'application/octet-stream');
+        res.sendFile(filePath);
+      });
+      routeLog.info(`Serving agent add-on sidecars from ${addonsDir} at /downloads/agent-addons/`);
+    } else {
+      routeLog.info('agent-addons/dist not present — /downloads/agent-addons/ links will 404 (optional sidecars)');
+    }
+  }
+
   // Production SIEM Routes (alerts, correlation rules, compliance, integrations)
   app.use('/api/siem', productionSiemRoutes);
 
@@ -3201,6 +3237,34 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       routeLog.error(`GET /api/agents/version failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to build agent version manifest" });
+    }
+  });
+
+  // Machine endpoint: the agent polls this (Bearer auth) to discover the signed
+  // manifest of available OPTIONAL native kernel-telemetry sidecars (add-ons) —
+  // { version, addons:[{name,os,arch,version,sha256,size}], signature }. The
+  // agent verifies a downloaded sidecar's sha256 against this manifest BEFORE
+  // executing it. Binaries are served from /downloads/agent-addons/. When no
+  // sidecar binaries are present the manifest lists none and the agent stays on
+  // userland polling. Registered before GET /api/agents/:id (literal path).
+  app.get("/api/agents/addons", apiLimiter, async (req, res) => {
+    try {
+      const agent = await authenticateAgent(req, res);
+      if (!agent) return;
+      const _serverDir = pathDirname(fileURLToPath(import.meta.url));
+      const addonsDir = [
+        process.env.EXSIEM_ADDONS_DIR,
+        pathResolve(process.cwd(), "agent-addons", "dist"),
+        pathResolve(_serverDir, "..", "agent-addons", "dist"),
+        pathResolve(_serverDir, "..", "..", "agent-addons", "dist"),
+      ].find((p) => p && existsSync(p));
+      // No dist dir → an empty (still signed) manifest; the agent degrades cleanly.
+      const manifest = buildAgentAddonsManifest(addonsDir || pathResolve(process.cwd(), "agent-addons", "dist"));
+      await storage.updateAgentLastSeen(agent.id, req.ip);
+      res.json(manifest);
+    } catch (error: any) {
+      routeLog.error(`GET /api/agents/addons failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to build agent add-ons manifest" });
     }
   });
 

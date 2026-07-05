@@ -60,6 +60,7 @@
 
 const child_process = require("child_process");
 const fs = require("fs");
+const crypto = require("crypto");
 
 // ── Bounds / defaults ─────────────────────────────────────────────────────────
 // Kernel streams are HIGH-VOLUME, so the emit cap is much higher than the
@@ -437,6 +438,8 @@ function normalizeEvent(ev, options) {
  *   now?: () => number,
  *   sidecarPath?: string|null,
  *   sidecarArgs?: string[],
+ *   expectedSha256?: string|null,             // pin: verify binary hash before spawn
+ *   computeSha256?: (path: string) => string, // injectable (tests); defaults to fs+sha256
  *   eventAllowlist?: string[],                // if set, only these `t` types pass
  *   maxEventsPerSec?: number,
  * }} options
@@ -456,6 +459,18 @@ function createKTelemetry(options = {}) {
   const clearTimeoutFn = typeof options.clearTimeout === "function" ? options.clearTimeout : ((h) => clearTimeout(h));
   const sidecarPath = options.sidecarPath || null;
   const sidecarArgs = Array.isArray(options.sidecarArgs) ? options.sidecarArgs : [];
+  // Optional integrity pin: a hex sha256 the on-disk sidecar binary MUST match
+  // before the agent will execute it. Sourced from the server's signed
+  // /api/agents/addons manifest. A mismatch (tamper / corruption / wrong arch)
+  // refuses the spawn and the agent stays on polling — the native binary runs
+  // with the agent's privileges, so this is a real anti-tamper control.
+  const expectedSha256 = typeof options.expectedSha256 === "string" && /^[0-9a-f]{64}$/i.test(options.expectedSha256)
+    ? options.expectedSha256.toLowerCase()
+    : null;
+  // Injectable for tests; defaults to a real fs read + sha256.
+  const computeSha256 = typeof options.computeSha256 === "function"
+    ? options.computeSha256
+    : ((p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex"));
   const maxEventsPerSec = options.maxEventsPerSec > 0 ? options.maxEventsPerSec : DEFAULT_MAX_EVENTS_PER_SEC;
   // An allowlist of `t` types; empty/absent means "all events pass".
   const allowSet = Array.isArray(options.eventAllowlist) && options.eventAllowlist.length
@@ -669,6 +684,25 @@ function createKTelemetry(options = {}) {
         log("kernel-telemetry sidecar not configured/present — staying on userland polling; see docs/KERNEL_TELEMETRY_SCOPING.md");
         return source;
       }
+      // Integrity gate: refuse to execute a sidecar whose bytes don't match the
+      // pinned sha256 from the signed server manifest. Fail CLOSED (degrade to
+      // polling) — a tampered/corrupt native binary must never be spawned.
+      if (expectedSha256) {
+        let actual = null;
+        try {
+          actual = String(computeSha256(sidecarPath)).toLowerCase();
+        } catch (e) {
+          source = "ktel-disabled(hash-error)";
+          log(`kernel-telemetry sidecar hash check failed to read ${sidecarPath} (${e && e.message ? e.message : e}) — refusing to spawn; staying on polling`);
+          return source;
+        }
+        if (actual !== expectedSha256) {
+          source = "ktel-disabled(hash-mismatch)";
+          log(`kernel-telemetry sidecar SHA256 mismatch (expected ${expectedSha256.slice(0, 12)}…, got ${actual.slice(0, 12)}…) — refusing to spawn (possible tamper/corruption); staying on polling`);
+          return source;
+        }
+        log("kernel-telemetry sidecar integrity verified (sha256 pinned) — proceeding");
+      }
       source = "ktel-active";
       restartCount = 0;
       spawnChild();
@@ -724,6 +758,7 @@ function createKTelemetry(options = {}) {
       badLines,
       filteredByAllowlist: filtered,
       allowlist: allowSet ? Array.from(allowSet) : null,
+      integrityPinned: expectedSha256 != null,
     };
   }
 

@@ -2,6 +2,41 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.39.0] - 2026-07-05
+
+### Signed sidecar distribution + verify-before-spawn (supply-chain integrity)
+
+Close the supply-chain gap on the optional native kernel-telemetry sidecars: the
+agent now **verifies a sidecar binary's hash before executing it**, delivered
+through a signed server manifest and a cross-arch, keyless-signed CI pipeline.
+
+- **Server: signed add-ons manifest** (`server/agentAddons.ts`, new). `GET
+  /api/agents/addons` (Bearer auth) returns `{ version, addons:[{name, os, arch,
+  version, sha256, size}], signature }` — each sidecar binary hashed at request
+  time (cached by mtime/size) and the manifest HMAC-signed with the **same server
+  secret** the agent self-upgrade manifest + active-response signatures use. The
+  binaries are served at `/downloads/agent-addons/<name>` (whitelisted to the
+  known artifact basenames, path-traversal guarded). An absent/empty dist dir
+  yields a signed empty manifest so the agent degrades cleanly. Populated from the
+  signed CI release; set `EXSIEM_ADDONS_DIR` to point at the dist directory.
+- **Agent: verify-before-spawn integrity gate** (`exsiem-ktelemetry.js`). A new
+  `expectedSha256` pin (config `kernelTelemetrySidecarSha256`, from the signed
+  manifest) is checked against the on-disk sidecar bytes **before spawn**. A
+  mismatch, or an unreadable binary, **fails closed** — the sidecar is not
+  executed and the agent stays on userland polling. This is a real anti-tamper
+  control: the native sidecar runs with the agent's privileges. `summary()` now
+  reports `integrityPinned`.
+- **CI: cross-arch build + keyless signing** (`.github/workflows/agent-addons.yml`,
+  added in the prior change). Builds + unit-tests the eBPF and ETW sidecars for
+  amd64/arm64; on a published release, emits `SHA256SUMS` + `addons-manifest.json`
+  and **cosign keyless (Fulcio/Rekor) signatures** over them, attached to the
+  GitHub Release.
+- **Tests**: new `tests/agent-addons.test.ts` (canonical determinism, sha256 +
+  HMAC, download whitelist, empty-dir); `tests/agent-ktelemetry.test.ts` extended
+  with the verify-before-spawn matrix (match → spawn, mismatch/error → fail
+  closed, no-pin → unchanged) — 211 asserts green. Both wired into CI.
+- **Agent runtime → 1.28.0**, platform → 2.39.0.
+
 ## [2.38.0] - 2026-07-05
 
 ### Windows ETW kernel-telemetry add-on (`agent-addons/etw-windows/`, v0.1.0)
