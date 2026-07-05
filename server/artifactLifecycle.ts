@@ -152,11 +152,16 @@ async function correlateArtifactsAcrossCases(): Promise<{ correlated: number; of
     for (const row of validRows) {
       const offenseIds: string[] = row.offense_ids || [];
 
-      // Update linkedOffenseCount on all artifacts with this value
+      // Update linkedOffenseCount on all artifacts with this value.
+      // Do NOT bump last_seen here: this correlation job runs every ~5 min and
+      // would otherwise reset last_seen = NOW() for every cross-case artifact on
+      // each pass, pinning its age at ~0 so the relevance-decay curve never
+      // decays (relevance stuck at 100 forever, and the cleanup path unreachable).
+      // Recurrence is already rewarded by the linked_offense_count boost in the
+      // relevance score; last_seen must reflect genuine last observation only.
       await db.execute(sql`
         UPDATE offense_artifacts
-        SET linked_offense_count = ${offenseIds.length},
-            last_seen = GREATEST(last_seen, NOW())
+        SET linked_offense_count = ${offenseIds.length}
         WHERE value = ${row.value}
           AND artifact_type = ${row.artifact_type}
           AND tenant_id = ${row.tenant_id}

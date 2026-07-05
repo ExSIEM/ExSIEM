@@ -71,7 +71,28 @@ const DEFAULT_TAIL_BYTES = 256 * 1024;   // Linux query-log tail window (last N 
 const DEFAULT_MAX_DOMAINS_PER_POLL = 20_000; // cap domains parsed per cycle
 const MAX_FIELD_LEN = 300;               // per-field string cap (a FQDN is ≤253)
 const DEFAULT_DGA_THRESHOLD = 0.75;      // scoreDga gate (0..1)
-const TUNNEL_SUBDOMAIN_CARDINALITY = 30; // distinct subdomains/parent → tunneling
+const TUNNEL_SUBDOMAIN_CARDINALITY = 30; // distinct TUNNEL-SHAPED subdomains/parent → tunneling
+const MAX_TUNNEL_PARENTS = 4096;         // bound the cardinality map (memory)
+
+// True when a subdomain (the labels left of the registrable parent) THEMSELVES
+// look like DNS-tunnel/exfil payload — long, hex/base32, or high-entropy. Only
+// such subdomains count toward the cardinality signal, so a high-fanout CDN
+// (googlevideo/cloudfront/s3 with hundreds of ORDINARY distinct subdomains) does
+// not trip a false "exfil channel" alert; a real tunnel emits payload-shaped
+// labels. Defined here so both detection and the seen-set bookkeeping agree.
+function looksTunnelSubdomain(sub) {
+  if (!sub) return false;
+  for (const l of String(sub).split(".")) {
+    if (l.length >= 20) return true;
+    if (/^[a-f0-9]{20,}$/i.test(l)) return true;
+    if (/^[a-z2-7]{25,}$/i.test(l)) return true;
+    if (l.length >= 12) {
+      const e = shannonEntropy(l);
+      if (e / Math.log2(l.length) >= 0.93) return true; // near-max entropy
+    }
+  }
+  return false;
+}
 
 // MITRE ATT&CK technique names for every technique this module surfaces.
 const TECHNIQUES = {
@@ -244,9 +265,15 @@ function scoreDga(fqdn, dgaThreshold) {
 
   const reasons = [];
   let score = 0;
-  // High entropy — the single strongest DGA signal.
-  if (entropy >= 3.8) { score += 0.4; reasons.push(`high-entropy(${entropy.toFixed(2)})`); }
-  else if (entropy >= 3.3) { score += 0.2; reasons.push(`elevated-entropy(${entropy.toFixed(2)})`); }
+  // High entropy — the single strongest DGA signal. Scored on the NORMALIZED
+  // ratio entropy/log2(len), not raw bits/char: the max Shannon entropy of an
+  // N-char label is log2(N), so a raw ">= 3.8" threshold is UNREACHABLE for
+  // labels ≤ 13 chars (log2(13)=3.70) — classic 12-char pure-alpha DGAs
+  // (Conficker/Necurs shape) could never reach the high tier. The ratio is ~1.0
+  // for a max-entropy label of any length, so short random labels now qualify.
+  const entRatio = st.length > 1 ? entropy / Math.log2(st.length) : 0;
+  if (entRatio >= 0.93) { score += 0.4; reasons.push(`high-entropy(${entropy.toFixed(2)})`); }
+  else if (entRatio >= 0.82) { score += 0.2; reasons.push(`elevated-entropy(${entropy.toFixed(2)})`); }
   // Length ≥ 12 — DGAs favour long labels.
   if (st.length >= 12) { score += 0.15; reasons.push(`long(${st.length})`); }
   // Long consonant run — unpronounceable, random-looking.
@@ -586,12 +613,27 @@ function createDnsMon(options = {}) {
     if (seen.has(domain)) return false;
     seen.add(domain);
     seenOrder.push(domain);
-    // Track the distinct subdomain under its registrable parent.
+    // Track the distinct subdomain under its registrable parent — but ONLY when
+    // the subdomain itself looks tunnel-shaped (long/hex/base32/high-entropy).
+    // This kills the false-positive flood on high-fanout CDNs while keeping the
+    // signal for real tunnels, and it naturally bounds the map (ordinary CDN
+    // subdomains no longer accumulate).
     const parts = registrableDomain(domain);
-    if (parts.registrable && parts.subdomain) {
+    if (parts.registrable && parts.subdomain && looksTunnelSubdomain(parts.subdomain)) {
       let set = subdomainsByParent.get(parts.registrable);
-      if (!set) { set = new Set(); subdomainsByParent.set(parts.registrable, set); }
-      set.add(parts.subdomain);
+      if (!set) {
+        // Bound the number of tracked parents (evict oldest-inserted) so a burst
+        // of distinct tunnel-shaped parents can't grow the map without limit.
+        if (subdomainsByParent.size >= MAX_TUNNEL_PARENTS) {
+          const oldest = subdomainsByParent.keys().next().value;
+          if (oldest !== undefined) subdomainsByParent.delete(oldest);
+        }
+        set = new Set();
+        subdomainsByParent.set(parts.registrable, set);
+      }
+      // We only need to know the count crossed the threshold; cap per-parent at
+      // 2× so a single parent's Set can't grow unbounded either.
+      if (set.size < TUNNEL_SUBDOMAIN_CARDINALITY * 2) set.add(parts.subdomain);
     }
     // Evict oldest while over the cap.
     while (seenOrder.length > seenCap) {

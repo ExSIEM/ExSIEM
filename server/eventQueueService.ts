@@ -403,19 +403,25 @@ export class EventQueueService {
   /**
    * Get dead letter queue contents
    */
-  getDeadLetterQueue(limit = 100): QueuedEvent[] {
-    return this.deadLetterQueue.slice(0, limit);
+  // tenantId scopes the result to a single tenant (multi-tenant isolation — the
+  // dead-letter queue is a process-global array carrying every tenant's raw
+  // payloads). Pass null/undefined ONLY for a superadmin cross-tenant view.
+  getDeadLetterQueue(limit = 100, tenantId?: string | null): QueuedEvent[] {
+    const src = tenantId ? this.deadLetterQueue.filter(e => e.tenantId === tenantId) : this.deadLetterQueue;
+    return src.slice(0, limit);
   }
-  
+
   /**
-   * Retry dead letter queue events
+   * Retry dead letter queue events. tenantId scopes which events may be acted on
+   * (an admin can only retry their OWN tenant's events); null = superadmin/all.
    */
-  retryDeadLetter(eventIds?: string[]): number {
+  retryDeadLetter(eventIds?: string[], tenantId?: string | null): number {
     let retried = 0;
-    
+    const owned = (e: QueuedEvent) => !tenantId || e.tenantId === tenantId;
+
     if (eventIds) {
       for (const id of eventIds) {
-        const index = this.deadLetterQueue.findIndex(e => e.id === id);
+        const index = this.deadLetterQueue.findIndex(e => e.id === id && owned(e));
         if (index !== -1) {
           const event = this.deadLetterQueue.splice(index, 1)[0];
           event.retryCount = 0;
@@ -424,9 +430,10 @@ export class EventQueueService {
         }
       }
     } else {
-      // Retry all
-      while (this.deadLetterQueue.length > 0) {
-        const event = this.deadLetterQueue.shift()!;
+      // Retry all (that the caller owns).
+      for (let i = this.deadLetterQueue.length - 1; i >= 0; i--) {
+        if (!owned(this.deadLetterQueue[i])) continue;
+        const event = this.deadLetterQueue.splice(i, 1)[0];
         event.retryCount = 0;
         this.enqueue(event);
         retried++;

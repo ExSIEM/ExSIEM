@@ -77,6 +77,19 @@ assert(!validateStructure(action("kill_process", { pid: -3 })).ok, "kill_process
 {
   const expired = action("block_ip", { ip: "203.0.113.9" }, { ttlSecs: 60, createdAt: new Date(Date.now() - 120_000).toISOString() });
   assert(!validateStructure(expired).ok, "expired-TTL action rejected");
+
+  // Fail-closed: an action with no parseable createdAt cannot be TTL-bounded, so
+  // it must be rejected (a missing timestamp used to fall through as un-expired).
+  const noStamp = action("block_ip", { ip: "203.0.113.9" }, { createdAt: undefined });
+  assert(!validateStructure(noStamp).ok, "action without createdAt rejected (replay cannot be bounded)");
+  const badStamp = action("block_ip", { ip: "203.0.113.9" }, { createdAt: "not-a-date" });
+  assert(!validateStructure(badStamp).ok, "action with unparseable createdAt rejected");
+  // A createdAt far in the future is a bogus/forged timestamp and must be rejected.
+  const future = action("block_ip", { ip: "203.0.113.9" }, { createdAt: new Date(Date.now() + 3_600_000).toISOString() });
+  assert(!validateStructure(future).ok, "action with future createdAt rejected (bogus timestamp)");
+  // An oversized TTL is clamped so it cannot be used to extend the replay window indefinitely.
+  const huge = action("block_ip", { ip: "203.0.113.9" }, { ttlSecs: 999999, createdAt: new Date(Date.now() - 7_200_000).toISOString() });
+  assert(!validateStructure(huge).ok, "oversized TTL is clamped (2h-old action still expired)");
 }
 
 // ── Guardrails ──────────────────────────────────────────────────────────────────

@@ -8,7 +8,7 @@ const entLog = createChildLogger('enterprise-routes');
 import { Router } from 'express';
 import { isAuthenticated } from './auth';
 import { enforceTenantIsolation } from './security';
-import { requireAdmin } from './rbac';
+import { requireAdmin, requireRole } from './rbac';
 import { eventQueue, EventQueueService } from './eventQueueService';
 import { aiLoadBalancer } from './aiLoadBalancer';
 import { cache, invalidateTenantCache } from './cacheService';
@@ -23,6 +23,14 @@ const router = Router();
 // Apply authentication and tenant isolation to all routes
 router.use(isAuthenticated);
 router.use(enforceTenantIsolation);
+
+// Tenant scope for cross-tenant-capable service reads: a superadmin sees all
+// tenants (null); everyone else is pinned to their own tenant. Used to prevent
+// process-global stores (dead-letter queue, AI budgets) from leaking across
+// tenants to a per-tenant admin.
+function scopeTenant(req: any): string | null {
+  return roleAtLeast(req.user?.role, "superadmin") ? null : ((req as any).tenantId ?? null);
+}
 
 
 /**
@@ -82,7 +90,7 @@ router.post('/queue/enqueue', requireAdmin, async (req, res) => {
 router.get('/queue/dead-letter', requireAdmin, async (req, res) => {
   try {
     const limit = Math.min(Math.max(parseInt(req.query.limit as string) || 100, 1), 1000);
-    const events = eventQueue.getDeadLetterQueue(limit);
+    const events = eventQueue.getDeadLetterQueue(limit, scopeTenant(req));
     return res.json({ events, count: events.length });
   } catch (error: any) {
     entLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -100,7 +108,7 @@ router.post('/queue/dead-letter/retry', requireAdmin, async (req, res) => {
     if (eventIds !== undefined && (!Array.isArray(eventIds) || eventIds.some(id => typeof id !== 'string'))) {
       return res.status(400).json({ error: 'eventIds must be an array of strings' });
     }
-    const retried = eventQueue.retryDeadLetter(eventIds);
+    const retried = eventQueue.retryDeadLetter(eventIds, scopeTenant(req));
     return res.json({ success: true, retried });
   } catch (error: any) {
     entLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -176,7 +184,12 @@ router.post('/ai/budget', requireAdmin, async (req, res) => {
  */
 router.get('/ai/budgets', requireAdmin, async (req, res) => {
   try {
-    const budgets = aiLoadBalancer.getAllBudgets();
+    // Cross-tenant view is superadmin-only; a per-tenant admin sees only their
+    // own budget (getAllBudgets() returns every tenant's budget + spend).
+    const scope = scopeTenant(req);
+    const budgets = scope === null
+      ? aiLoadBalancer.getAllBudgets()
+      : [aiLoadBalancer.getTenantBudget(scope)].filter(Boolean);
     return res.json({ budgets });
   } catch (error: any) {
     entLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -393,8 +406,10 @@ router.get('/ai-resource', isAuthenticated, async (req, res) => {
   }
 });
 
-/** POST /api/enterprise/ai-resource/mode — set override mode */
-router.post('/ai-resource/mode', requireAdmin, async (req, res) => {
+/** POST /api/enterprise/ai-resource/mode — set override mode.
+ *  superadmin-only: setMode() is a process-GLOBAL override (affects every
+ *  tenant's AI processing), so a per-tenant admin must not be able to flip it. */
+router.post('/ai-resource/mode', requireRole("superadmin"), async (req, res) => {
   const { mode } = req.body;
   const valid = ['auto', 'cpu_only', 'gpu_always', 'rule_based'];
   if (!valid.includes(mode)) {

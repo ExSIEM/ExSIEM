@@ -57,6 +57,10 @@ const NAME_RE = /^[A-Za-z0-9._@+\-]+$/;
 function isSafeName(n) {
   return typeof n === "string" && n.length > 0 && n.length <= 256 && NAME_RE.test(n);
 }
+// Hard local bound on a server-supplied query TTL — a compromised server cannot
+// widen the replay window. Live queries are meant to be answered promptly.
+const MAX_QUERY_TTL_SECS = 3600;
+const MAX_QUERY_CLOCK_SKEW_MS = 5 * 60 * 1000;
 // A filename glob: letters, digits, dot, dash, underscore, and '*'/'?'
 // wildcards only. No path separators — search is scoped to the given dir tree.
 const NAME_PATTERN_RE = /^[A-Za-z0-9._*?\-]+$/;
@@ -93,8 +97,20 @@ function validateStructure(query, now) {
   }
   const nowMs = typeof now === "number" ? now : Date.now();
   const createdMs = query.createdAt ? new Date(query.createdAt).getTime() : NaN;
-  const ttl = Number(query.ttlSecs) > 0 ? Number(query.ttlSecs) : 300;
-  if (Number.isFinite(createdMs) && (nowMs - createdMs) / 1000 >= ttl) {
+  // TTL is the only replay bound the agent enforces locally (no local signature
+  // verification), so a missing/unparseable createdAt must FAIL CLOSED — else a
+  // captured/forged query replays forever by omitting the field.
+  if (!Number.isFinite(createdMs)) {
+    return { ok: false, reason: "query has no valid createdAt (cannot bound replay)" };
+  }
+  // Clamp the server-supplied TTL to a hard local maximum; reject future-dated.
+  let ttl = Number(query.ttlSecs);
+  if (!(ttl > 0)) ttl = 300;
+  if (ttl > MAX_QUERY_TTL_SECS) ttl = MAX_QUERY_TTL_SECS;
+  if (createdMs - nowMs > MAX_QUERY_CLOCK_SKEW_MS) {
+    return { ok: false, reason: "query createdAt is in the future (bogus timestamp)" };
+  }
+  if ((nowMs - createdMs) / 1000 >= ttl) {
     return { ok: false, reason: "query expired (past TTL)" };
   }
   const p = query.params || {};

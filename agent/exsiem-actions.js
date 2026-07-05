@@ -61,6 +61,12 @@ const PROTECTED_USERS = new Set([
 const WIN_BLOCK_RULE = (ip) => `ExSIEM Block ${ip}`;
 const WIN_ISOLATE_PREFIX = "ExSIEM Isolate";
 
+// Hard local bound on a server-supplied action TTL — a compromised/hostile
+// server cannot widen the replay window beyond this. Actions are meant to be
+// acted on promptly; 1h is generous. Small clock-skew allowance for future dates.
+const MAX_ACTION_TTL_SECS = 3600;
+const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
+
 // ── Pure helpers (exported for tests) ─────────────────────────────────────────
 
 function isValidIp(ip) {
@@ -93,8 +99,23 @@ function validateStructure(action, now) {
   }
   const nowMs = typeof now === "number" ? now : Date.now();
   const createdMs = action.createdAt ? new Date(action.createdAt).getTime() : NaN;
-  const ttl = Number(action.ttlSecs) > 0 ? Number(action.ttlSecs) : 900;
-  if (Number.isFinite(createdMs) && (nowMs - createdMs) / 1000 >= ttl) {
+  // The agent does NOT verify the server signature locally (by design), so the
+  // TTL is the only replay bound it enforces. A missing/unparseable createdAt
+  // therefore must FAIL CLOSED — otherwise a captured/forged action could be
+  // replayed forever simply by omitting the field.
+  if (!Number.isFinite(createdMs)) {
+    return { ok: false, reason: "action has no valid createdAt (cannot bound replay)" };
+  }
+  // Clamp the server-supplied TTL to a hard local maximum so a compromised
+  // server cannot set an unbounded replay window; reject clearly future-dated
+  // actions (bogus clock / attempt to defer expiry).
+  let ttl = Number(action.ttlSecs);
+  if (!(ttl > 0)) ttl = 900;
+  if (ttl > MAX_ACTION_TTL_SECS) ttl = MAX_ACTION_TTL_SECS;
+  if (createdMs - nowMs > MAX_CLOCK_SKEW_MS) {
+    return { ok: false, reason: "action createdAt is in the future (bogus timestamp)" };
+  }
+  if ((nowMs - createdMs) / 1000 >= ttl) {
     return { ok: false, reason: "action expired (past TTL)" };
   }
   const p = action.params || {};

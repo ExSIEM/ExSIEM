@@ -158,6 +158,7 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload),
+            redirect: "error", // don't follow 3xx to an internal/metadata address
             signal: AbortSignal.timeout(10000),
           });
           output = { sent: resp.ok, status: resp.status };
@@ -204,6 +205,11 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
           method,
           headers: safeHeaders,
           body: method !== "GET" ? JSON.stringify(config.body || context.triggerData || {}) : undefined,
+          // redirect:"error" — the URL was SSRF-validated above, but the default
+          // redirect:"follow" would let a validated public endpoint 3xx to an
+          // internal/metadata address (169.254.169.254, loopback) that bypasses
+          // the guard. Refuse to follow redirects (matches cloudApiPoller.ts).
+          redirect: "error",
           signal: AbortSignal.timeout(config.timeoutMs || 30000),
         });
         const body = await resp.text();
@@ -339,6 +345,10 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
               ...(config.apiToken ? { Authorization: `Bearer ${config.apiToken}` } : {}),
             },
             body: JSON.stringify({ username, action: "disable", reason: config.reason || "SOAR auto-disable" }),
+            // redirect:"error" — critical here: this request carries a Bearer
+            // token, so following a 3xx to an attacker/internal host would leak
+            // the credential and hit internal services. Refuse redirects.
+            redirect: "error",
             signal: AbortSignal.timeout(15000),
           });
           output = { action: "user_disabled", username, apiStatus: resp.status, ok: resp.ok };

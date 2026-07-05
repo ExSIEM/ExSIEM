@@ -2,6 +2,77 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.42.0] - 2026-07-05
+
+### Fix — broad security & correctness sweep (9 real defects across server + agent)
+
+A wider adversarial bug hunt (five parallel code-review passes over the agent
+detection/response modules and the server auth, tenant-isolation, detection, and
+crypto paths) surfaced nine genuine defects. All are fixed and covered by
+regression tests (agent runtime → 1.29.2). No behavior in the kernel-telemetry
+stack changed.
+
+**Server**
+
+- **SSRF via redirect in the SOAR engine** (`server/soarEngine.ts`, HIGH). The
+  `api_call`, `send_notification` (webhook), and `disable_user` actions validated
+  the destination URL with `isAllowedSoarUrl` but then followed HTTP redirects, so
+  an allow-listed host could 302 the request to `169.254.169.254` (cloud IMDS) or
+  an internal service — and `disable_user` forwards a Bearer token, so the token
+  would leak to the redirect target. Fixed by adding `redirect: "error"` to all
+  three `fetch` sites (same fail-closed pattern already used in `cloudApiPoller`).
+- **Cross-tenant dead-letter queue exposure** (`server/eventQueueService.ts` +
+  `server/enterpriseRoutes.ts`, HIGH). `GET /queue/dead-letter` and its
+  `/retry` returned and re-injected *every tenant's* failed events to any admin.
+  `getDeadLetterQueue`/`retryDeadLetter` now take a `tenantId` scope, and the
+  routes pass `scopeTenant(req)` (null only for superadmin) so a tenant admin
+  sees and retries only their own events.
+- **Global AI-budget read + resource-mode write not restricted to superadmin**
+  (`server/enterpriseRoutes.ts`). `/ai/budgets` now returns only the caller's
+  tenant budget unless superadmin; the process-wide `/ai-resource/mode` setter is
+  gated `requireRole("superadmin")` instead of `requireAdmin`.
+- **Login-event audit log readable by any authenticated user**
+  (`server/securityRoutes.ts`, LOW-MED). `/login-events` and `/login-events/count`
+  are now `requireAdmin` — they expose usernames, source IPs, and failure reasons.
+- **Artifact relevance never decayed** (`server/artifactLifecycle.ts`, MED). The
+  cross-case correlation job (every 5 min) re-stamped `last_seen = NOW()` on every
+  linked artifact, pinning `relevance_score` at 100 forever and defeating age
+  decay. Recurrence is already rewarded by the `linked_offense_count` boost, so the
+  `last_seen` bump was removed.
+
+**Agent runtime**
+
+- **Replay TTL failed open on a missing/forged timestamp**
+  (`agent/exsiem-actions.js`, `agent/exsiem-livequery.js`, MED). An active-response
+  action or live-query with no parseable `createdAt` skipped the TTL check entirely
+  (the only replay bound the agent has, by design), so a captured command could be
+  replayed indefinitely. Now fail-closed: missing/unparseable `createdAt` is
+  rejected, a far-future timestamp (beyond a 5-min skew allowance) is rejected as
+  bogus, and `ttlSecs` is clamped to 1 hour so it can't extend the replay window.
+- **Credential redaction leaked the secret value**
+  (`agent/exsiem-logpipe.js`, MED-HIGH). The built-in `secret` pattern masked only
+  the scheme keyword, so `Authorization: Bearer <jwt>` left the JWT in cleartext,
+  and it missed JSON-quoted forms like `"password":"…"`. The pattern now absorbs
+  optional quotes and an optional auth-scheme word so the whole credential value is
+  masked.
+- **DNS DGA scoring used an unreachable raw-entropy threshold**
+  (`agent/exsiem-dnsmon.js`, MED). The Shannon-entropy gate compared raw bits/char
+  against a fixed threshold that short random labels can never reach, so real DGA
+  domains slipped through. Entropy is now normalized by `log2(len)` (a 0..1 ratio),
+  restoring detection of short high-entropy labels.
+- **DNS tunneling cardinality: false positives + unbounded memory**
+  (`agent/exsiem-dnsmon.js`, MED-HIGH). Ordinary CDN/analytics fan-out (many short
+  subdomains under one parent) tripped the T1048.003 exfil heuristic, and the
+  per-parent subdomain sets grew without bound. Only tunnel-shaped labels
+  (≥20 chars, long hex/base32, or ≥12-char high-entropy) now count toward
+  cardinality; parent tracking is capped (LRU-evicted at 4096) and per-parent sets
+  are bounded.
+
+Full suite green after the fixes: tsc, smoke (13,882), and the agent
+action/live-query/log-pipe/DNS suites, with new regression assertions for the
+fail-closed TTL, the Bearer/JSON credential redaction, the normalized DGA gate,
+and the CDN-fan-out tunneling negative case.
+
 ## [2.41.1] - 2026-07-05
 
 ### Fix — kernel-telemetry anti-tamper bypass on restart + provisioning race

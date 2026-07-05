@@ -118,6 +118,10 @@ async function main() {
   assert(!validateStructure(mk("find_file", { dir: "/etc", namePattern: "a/b" }), Date.now()).ok, "find_file rejects namePattern with separator");
   const expired = { id: "q", queryType: "processes", params: {}, createdAt: new Date(Date.now() - 999_000).toISOString(), ttlSecs: 60 };
   assert(!validateStructure(expired, Date.now()).ok, "TTL-expired query rejected");
+  // Fail-closed: a query that cannot be TTL-bounded (missing/bogus createdAt) is refused.
+  assert(!validateStructure({ id: "q", queryType: "processes", params: {}, ttlSecs: 300 }, Date.now()).ok, "query without createdAt rejected");
+  assert(!validateStructure({ id: "q", queryType: "processes", params: {}, createdAt: "nope", ttlSecs: 300 }, Date.now()).ok, "query with unparseable createdAt rejected");
+  assert(!validateStructure({ id: "q", queryType: "processes", params: {}, createdAt: new Date(Date.now() + 3_600_000).toISOString(), ttlSecs: 300 }, Date.now()).ok, "query with future createdAt rejected");
 
   // ── Execute each query type ──────────────────────────────────────────────────
   section("Query execution (injected collectors)");

@@ -20,7 +20,10 @@ const router = Router();
 router.use(isAuthenticated);
 router.use(enforceTenantIsolation);
 
-router.get('/login-events', isAuthenticated, async (req: any, res) => {
+// Admin-only: returns EVERY user's login events in the tenant (a viewer/analyst
+// must not read others' auth activity — self-history is /login-events/my-history,
+// and the sibling /audit-events is likewise requireAdmin).
+router.get('/login-events', requireAdmin, async (req: any, res) => {
   try {
     const tenantId = req.tenantId;
     const { userId, success, suspicious, limit, offset } = req.query;
@@ -40,7 +43,7 @@ router.get('/login-events', isAuthenticated, async (req: any, res) => {
   }
 });
 
-router.get('/login-events/count', isAuthenticated, async (req: any, res) => {
+router.get('/login-events/count', requireAdmin, async (req: any, res) => {
   try {
     const tenantId = req.tenantId;
     const { success, since } = req.query;

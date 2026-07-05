@@ -199,9 +199,9 @@ section("scoreDga");
   assertEq(scoreDga("abc.com").score, 0, "dga: 3-char SLD scores 0");
 
   // Threshold is tunable — a low threshold flags a borderline label.
-  const borderline = scoreDga("kq3v9z7xw2p8j.com");
+  const borderline = scoreDga("zxprtk8q.com");
   assert(!borderline.isDga, "dga: borderline label below default threshold");
-  assert(scoreDga("kq3v9z7xw2p8j.com", 0.5).isDga, "dga: same label flagged at a lower threshold");
+  assert(scoreDga("zxprtk8q.com", 0.5).isDga, "dga: same label flagged at a lower threshold");
 
   assertEq(scoreDga(null as any).isDga, false, "dga: null -> not DGA (no throw)");
   assertEq(scoreDga("notadomain").isDga, false, "dga: bare label -> not DGA");
@@ -482,17 +482,40 @@ section("Linux subdomain-cardinality -> tunneling / exfil");
   h.p.start();
   h.p.poll(); // baseline (one benign domain)
 
-  // A burst of 40 distinct short subdomains under one parent in a single poll.
+  // A burst of 40 distinct TUNNEL-SHAPED subdomains (20-char alpha labels) under
+  // one parent. These pass the tunnel-shape gate (len >= 20) but are NOT
+  // hex/base32/>=40, so the per-label tunneling rules DON'T fire — the
+  // cardinality signal is exercised in isolation.
+  const base = "qwertyuiopasdfghjkl"; // 19 distinct-ish chars
   const lines: string[] = [];
-  for (let i = 0; i < 40; i++) lines.push(`query[A] s${i}.exfil.example from 10.0.0.5`);
+  for (let i = 0; i < 40; i++) lines.push(`query[A] ${base}${i}.exfil.example from 10.0.0.5`);
   h.files[LOG] = lines.join("\n") + "\n";
   h.p.poll();
   const det = detections(h);
-  assert(det.length >= 1, "cardinality: at least one tunneling event emitted for the burst");
-  const tunnel = det.find((e) => e.metadata.techniqueId === "T1048.003");
-  assert(!!tunnel, "cardinality: a T1048.003 exfil event is present");
-  assert(tunnel.metadata.reasons.some((r: string) => /subdomain-cardinality/.test(r)), "cardinality: reason names the cardinality");
-  assertEq(h.p.subdomainCounts()["exfil.example"], 40, "cardinality: 40 distinct subdomains tracked under the parent");
+  assert(det.length >= 1, "cardinality: at least one tunneling event emitted once cardinality crosses the threshold");
+  const tunnel = det.find((e) => e.metadata.techniqueId === "T1048.003" &&
+    (e.metadata.reasons || []).some((r: string) => /subdomain-cardinality/.test(r)));
+  assert(!!tunnel, "cardinality: a T1048.003 exfil event with the cardinality reason is present");
+  assertEq(h.p.subdomainCounts()["exfil.example"], 40, "cardinality: 40 distinct tunnel-shaped subdomains tracked under the parent");
+}
+
+// ── Ordinary high-fanout CDN subdomains must NOT trip exfil (false-positive fix) ─
+section("Linux subdomain-cardinality — no false positive on ordinary CDN fan-out");
+{
+  const LOG = "/var/log/dnsmasq.log";
+  const h = makeDns({ platform: "linux", queryLogPath: LOG, files: { [LOG]: "query[A] www.example.com from 10.0.0.5\n" } });
+  h.p.start();
+  h.p.poll(); // baseline
+  // 60 distinct SHORT subdomains (CDN shape, e.g. rr1---sn-...) under one parent.
+  const lines: string[] = [];
+  for (let i = 0; i < 60; i++) lines.push(`query[A] rr${i}.cdnedge.example from 10.0.0.5`);
+  h.files[LOG] = lines.join("\n") + "\n";
+  h.p.poll();
+  const det = detections(h);
+  assert(!det.some((e) => e.metadata.techniqueId === "T1048.003"),
+    "cdn-fanout: ordinary short subdomains do NOT raise a T1048.003 exfil event");
+  assertEq(h.p.subdomainCounts()["cdnedge.example"] || 0, 0,
+    "cdn-fanout: short subdomains are not counted toward cardinality");
 }
 
 // ── macOS best-effort ─────────────────────────────────────────────────────────
