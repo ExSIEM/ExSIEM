@@ -1573,11 +1573,12 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
             dupSet = new Set(recentAnomalies.map((r: any) => `${r.username}:${r.type}`));
           });
 
-          // Step 4d: Build and filter anomaly rows, accumulate risk deltas
+          // Step 4d: Build and filter anomaly rows. The dupSet read above is a
+          // PRE-filter (cheap, avoids wasting AI triage on likely dupes); the
+          // AUTHORITATIVE dedup happens under the lock in step 4e together with
+          // the insert, so a concurrent run can't slip a duplicate in between.
           const anomalyRows: any[] = [];
-          const alertRows: any[] = [];
-          const escalate: Array<{ anomaly: any; row: any }> = [];
-          const riskDeltas = new Map<string, { profileId: string; delta: number; profile: typeof existingProfiles[0] }>();
+          const escalate: Array<{ anomaly: any; row: any; alertRow: any }> = [];
 
           for (const anomaly of toWrite) {
             const profile = profileMap.get(anomaly.entityId);
@@ -1610,26 +1611,20 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
             anomalyRows.push(arow);
 
             if (anomaly.severity === "critical" || anomaly.severity === "high") {
-              escalate.push({ anomaly, row: arow });
-              alertRows.push({
-                tenantId,
-                title: `BLADE: ${anomaly.detectorName.replace(/_/g, " ")}`,
-                description: `Behavioral anomaly detected by BLADE engine.\n\nEntity: ${anomaly.entityId}\nTactic: ${anomaly.mitreTactic}\nTechnique: ${anomaly.mitreTechniqueName || anomaly.mitreTechniqueId || "N/A"}\nDeviation: ${anomaly.baselineDeviation?.toFixed(1)}σ from baseline\n\n${anomaly.description}`,
-                severity: anomaly.severity,
-                status: "new",
-                category: (["reconnaissance", "data_exfil"].includes(anomaly.mitreTactic) ? anomaly.mitreTactic : "intrusion"),
-                sourceLogIds: anomaly.relatedLogIds || [],
-                mitreTechniqueIds: anomaly.mitreTechniqueId ? [anomaly.mitreTechniqueId] : [],
+              escalate.push({
+                anomaly,
+                row: arow,
+                alertRow: {
+                  tenantId,
+                  title: `BLADE: ${anomaly.detectorName.replace(/_/g, " ")}`,
+                  description: `Behavioral anomaly detected by BLADE engine.\n\nEntity: ${anomaly.entityId}\nTactic: ${anomaly.mitreTactic}\nTechnique: ${anomaly.mitreTechniqueName || anomaly.mitreTechniqueId || "N/A"}\nDeviation: ${anomaly.baselineDeviation?.toFixed(1)}σ from baseline\n\n${anomaly.description}`,
+                  severity: anomaly.severity,
+                  status: "new",
+                  category: (["reconnaissance", "data_exfil"].includes(anomaly.mitreTactic) ? anomaly.mitreTactic : "intrusion"),
+                  sourceLogIds: anomaly.relatedLogIds || [],
+                  mitreTechniqueIds: anomaly.mitreTechniqueId ? [anomaly.mitreTechniqueId] : [],
+                },
               });
-            }
-
-            // Accumulate risk delta per profile
-            const contrib = riskContribution(anomaly.severity);
-            const existing = riskDeltas.get(profile.id);
-            if (existing) {
-              existing.delta += contrib;
-            } else {
-              riskDeltas.set(profile.id, { profileId: profile.id, delta: contrib, profile });
             }
           }
 
@@ -1650,46 +1645,84 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
           }));
           const triageByAnomaly = new Map<any, any>(triagePairs.map((p, i) => [p.anomaly, triageResults[i]]));
 
-          // Step 4e: Batch insert anomalies and alerts (2 queries)
-          if (anomalyRows.length > 0) {
-            await db.insert(uebaAnomalies).values(anomalyRows as any[]);
-            totalAnomalies += anomalyRows.length;
-            tenantAnomalies += anomalyRows.length;
-          }
-          if (alertRows.length > 0) {
-            await db.insert(alerts).values(alertRows as any[]).catch((alertErr: any) =>
+          // Step 4e: AUTHORITATIVE dedup + anomaly insert + risk update, all under
+          // ONE advisory lock so a concurrent run (manual /ueba/analyze racing the
+          // scheduler) can't double-insert anomalies or double-count risk. The
+          // previous code built the dupSet under a lock but committed/released it
+          // BEFORE inserting, leaving the read→insert gap open. AI triage stays
+          // OUTSIDE the lock (it does network I/O) — only the DB writes are locked.
+          // Dedup key is (userProfileId, anomalyType): profile resolution above is
+          // deterministic (oldest wins), so the id is stable per entity.
+          const survivedKeys = new Set<string>();
+          let insertedRows: any[] = [];
+          await db.transaction(async (tx: any) => {
+            await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantLockKey})`);
+
+            const cycleStart = new Date(Date.now() - CONFIG.ANALYSIS_WINDOW_MINUTES * 60 * 1000);
+            const profileIds = [...new Set(anomalyRows.map(r => r.userProfileId))];
+            const committed = profileIds.length > 0
+              ? await tx.select({ pid: uebaAnomalies.userProfileId, type: uebaAnomalies.anomalyType })
+                  .from(uebaAnomalies)
+                  .where(and(
+                    eq(uebaAnomalies.tenantId, tenantId),
+                    inArray(uebaAnomalies.userProfileId, profileIds),
+                    gte(uebaAnomalies.detectedAt as any, cycleStart),
+                  ))
+              : [];
+            const committedKeys = new Set(committed.map((r: any) => `${r.pid}:${r.type}`));
+
+            insertedRows = anomalyRows.filter((r) => {
+              const k = `${r.userProfileId}:${r.anomalyType}`;
+              if (committedKeys.has(k) || survivedKeys.has(k)) return false;
+              survivedKeys.add(k);
+              return true;
+            });
+
+            if (insertedRows.length === 0) return;
+
+            await tx.insert(uebaAnomalies).values(insertedRows as any[]);
+
+            // Risk deltas from the rows that actually survived dedup, so the
+            // increment matches what was inserted. Atomic SQL arithmetic reads
+            // the live column at write time (no stale read-modify-write).
+            const deltas = new Map<string, number>();
+            for (const r of insertedRows) {
+              deltas.set(r.userProfileId, (deltas.get(r.userProfileId) ?? 0) + (r.riskContribution ?? 0));
+            }
+            for (const [profileId, delta] of deltas) {
+              await tx.execute(sql`
+                UPDATE ueba_user_profiles SET
+                  risk_score = LEAST(100, COALESCE(risk_score, 0) + ${delta}),
+                  risk_level = CASE
+                    WHEN LEAST(100, COALESCE(risk_score, 0) + ${delta}) >= 80 THEN 'critical'
+                    WHEN LEAST(100, COALESCE(risk_score, 0) + ${delta}) >= 60 THEN 'high'
+                    WHEN LEAST(100, COALESCE(risk_score, 0) + ${delta}) >= 30 THEN 'medium'
+                    ELSE 'low'
+                  END,
+                  last_anomaly_at = NOW(),
+                  anomaly_count_30_days = COALESCE(anomaly_count_30_days, 0) + 1,
+                  updated_at = NOW()
+                WHERE id = ${profileId} AND tenant_id = ${tenantId}
+              `);
+            }
+          });
+
+          totalAnomalies += insertedRows.length;
+          tenantAnomalies += insertedRows.length;
+
+          // Step 4f: Alerts + offenses only for anomalies that actually survived
+          // dedup (a raced-out duplicate must not spawn a phantom alert/offense).
+          const survivingEscalate = escalate.filter(
+            ({ row }) => survivedKeys.has(`${row.userProfileId}:${row.anomalyType}`),
+          );
+          if (survivingEscalate.length > 0) {
+            await db.insert(alerts).values(survivingEscalate.map(e => e.alertRow) as any[]).catch((alertErr: any) =>
               log.warn(`Failed to batch-insert BLADE alerts: ${alertErr?.message ?? String(alertErr)}`, { stack: alertErr?.stack })
             );
+            for (const { anomaly } of survivingEscalate) {
+              await createBladeOffense(anomaly, triageByAnomaly.get(anomaly) ?? null, tenantId);
+            }
           }
-
-          // Step 4e-bis: Create offenses (with AI narrative) for high/critical
-          // anomalies so BLADE produces offenses, not just alerts.
-          for (const { anomaly } of escalate) {
-            await createBladeOffense(anomaly, triageByAnomaly.get(anomaly) ?? null, tenantId);
-          }
-
-          // Step 4f: Apply risk score updates in parallel using atomic SQL arithmetic.
-          // Using SET risk_score = LEAST(100, COALESCE(risk_score, 0) + delta) avoids
-          // the non-atomic read-modify-write race: TypeScript would compute a stale
-          // value from the pre-advisory-lock SELECT; concurrent writers would both
-          // base their writes on the same stale riskScore and last-write-wins loses
-          // one delta. The SQL expression reads the live column value at write time.
-          await Promise.all([...riskDeltas.values()].map(({ profileId, delta }) => {
-            return db.execute(sql`
-              UPDATE ueba_user_profiles SET
-                risk_score = LEAST(100, COALESCE(risk_score, 0) + ${delta}),
-                risk_level = CASE
-                  WHEN LEAST(100, COALESCE(risk_score, 0) + ${delta}) >= 80 THEN 'critical'
-                  WHEN LEAST(100, COALESCE(risk_score, 0) + ${delta}) >= 60 THEN 'high'
-                  WHEN LEAST(100, COALESCE(risk_score, 0) + ${delta}) >= 30 THEN 'medium'
-                  ELSE 'low'
-                END,
-                last_anomaly_at = NOW(),
-                anomaly_count_30_days = COALESCE(anomaly_count_30_days, 0) + 1,
-                updated_at = NOW()
-              WHERE id = ${profileId} AND tenant_id = ${tenantId}
-            `);
-          }));
         } catch (err: any) {
           log.error(`Failed to write UEBA anomalies batch: ${err?.message ?? String(err)}`, { stack: err?.stack });
         }

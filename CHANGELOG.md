@@ -2,6 +2,23 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+### Fix — UEBA anomaly write race (double-counted anomalies and risk scores)
+
+Closed the concurrency race flagged in the previous UEBA round. The dedup set
+was built under a per-tenant advisory lock, but the lock was released before the
+anomaly INSERT and risk-score UPDATE ran — so two runs for the same tenant (a
+manual `POST /api/ueba/analyze` racing the 5-minute scheduler) both saw an empty
+dedup set and both inserted the same anomalies and applied the same risk-score
+increment. The authoritative dedup, anomaly insert, and risk update now all run
+inside a single advisory-locked transaction (dedup keyed on the stable
+`userProfileId`), while the slow AI-triage step stays outside the lock so no
+network I/O is held under it. Alerts and offenses are created only for anomalies
+that actually survived dedup, so a raced-out duplicate no longer spawns a phantom
+alert or offense. Verified with two concurrent `runUebaAnalysis` calls against a
+seeded connection-spike: exactly one anomaly row is written (the second run
+dedups to zero) and the risk score is incremented once — the pre-fix code wrote
+two.
+
 ### Fix — UEBA/BLADE baselines were built from stale data and understated spikes
 
 An audit of the behavioral-anomaly engine surfaced several defects that quietly
