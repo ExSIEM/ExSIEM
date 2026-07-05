@@ -316,6 +316,7 @@ async function loadZip(zipBuf: Buffer, editionId: string): Promise<number> {
       const b = csvRows(blk.getData());
       const bNet = colIndex(b.header, "network");
       const bGeo = colIndex(b.header, "geoname_id");
+      const bRegGeo = colIndex(b.header, "registered_country_geoname_id");
       const bLat = colIndex(b.header, "latitude");
       const bLon = colIndex(b.header, "longitude");
       const bAcc = colIndex(b.header, "accuracy_radius");
@@ -343,7 +344,11 @@ async function loadZip(zipBuf: Buffer, editionId: string): Promise<number> {
       for (const r of b.rows()) {
         const network = r[bNet];
         if (!network) continue;
-        const geo = locations.get(r[bGeo]);
+        // GeoLite2-City blocks often carry a blank geoname_id (MaxMind knows
+        // only the registered country for that range, not a city). Fall back
+        // to registered_country_geoname_id so those networks still resolve to
+        // a country instead of being stored with no geo at all.
+        const geo = locations.get(r[bGeo]) || (bRegGeo >= 0 ? locations.get(r[bRegGeo]) : undefined);
         const lat = bLat >= 0 && r[bLat] ? Number(r[bLat]) : null;
         const lon = bLon >= 0 && r[bLon] ? Number(r[bLon]) : null;
         const acc = bAcc >= 0 && r[bAcc] ? parseInt(r[bAcc], 10) : null;
