@@ -717,7 +717,7 @@ export async function syncCommunityFeed(tenantId: string): Promise<{ received: n
  * Enrich a specific IOC value with community data.
  * Returns how many community installations have seen it, plus metadata.
  */
-export async function enrichWithCommunityData(iocValue: string): Promise<{
+export async function enrichWithCommunityData(iocValue: string, tenantId: string): Promise<{
   seenByOthers: number;
   communityFirstSeen: Date | null;
   communityLatestSeen: Date | null;
@@ -736,6 +736,12 @@ export async function enrichWithCommunityData(iocValue: string): Promise<{
 
   try {
     const hash = sha256(iocValue);
+    // Scope to the CALLER's own received community feed. ioc_value_hash is
+    // sha256 of the RAW value, so an unscoped match (the previous query had no
+    // tenant_id / is_received filter) let any authenticated user probe an exact
+    // value and read another tenant's contributed IOC metadata — a cross-tenant
+    // existence oracle + data leak. Mirror the tenant scope every other
+    // community read uses (tenant_id = ... AND is_received = TRUE).
     const result = await db.execute(sql`
       SELECT
         COALESCE(MAX(community_seen_count), 0) AS seen_count,
@@ -745,11 +751,13 @@ export async function enrichWithCommunityData(iocValue: string): Promise<{
         MAX(threat_level) AS threat_level,
         (
           SELECT tags FROM community_shares
-          WHERE ioc_value_hash = ${hash}
+          WHERE ioc_value_hash = ${hash} AND tenant_id = ${tenantId} AND is_received = TRUE
           LIMIT 1
         ) AS tags
       FROM community_shares
       WHERE ioc_value_hash = ${hash}
+        AND tenant_id = ${tenantId}
+        AND is_received = TRUE
     `);
 
     if (!result.rows.length || !result.rows[0]) return defaultResult;
