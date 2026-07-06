@@ -17,7 +17,6 @@ import {
   credentialMonitoringDomains, credentialBreaches, alerts,
 } from "@shared/schema";
 import { eq, and, desc, sql, inArray } from "drizzle-orm";
-import { executePlaybook } from "../soarEngine";
 import { runUebaAnalysis } from "../uebaEngine";
 import { scanDomainNow } from "../darkWebMonitor";
 import { storage } from "../storage";

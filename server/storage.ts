@@ -1537,7 +1537,10 @@ export class DatabaseStorage implements IStorage {
       const categories   = logs.map(l => l.category ?? 'general');
       const threatScores = logs.map(l => l.threatScore ?? null);
       const iocArrays    = logs.map(l =>
-        l.iocs == null ? null : `{${(l.iocs as string[]).map(v => `"${v.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}`).join(',')}}`
+        // Each element must be wrapped in BOTH quotes; the missing closing quote
+        // produced an unparseable text[] literal (e.g. {"a,"b}), throwing at
+        // insert and forcing the slow chunked fallback for any log carrying iocs.
+        l.iocs == null ? null : `{${(l.iocs as string[]).map(v => `"${String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`).join(',')}}`
       );
       const tenantIds    = logs.map(l => l.tenantId ?? null);
       const storageTiers = logs.map(l => l.storageTier ?? null);

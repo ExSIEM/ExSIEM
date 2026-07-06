@@ -231,8 +231,9 @@ async function processCsvImport(csvUrl: string, importType: 'assets' | 'segments
     if (!isAllowedFetchUrl(csvUrl)) {
       throw new Error('CSV URL is not allowed (must be a public HTTPS URL)');
     }
-    // Parse CSV URL to get the actual file content
-    const response = await fetch(csvUrl, { signal: AbortSignal.timeout(15000) });
+    // Parse CSV URL to get the actual file content. redirect:"error" so a
+    // validated public host cannot 302 to loopback/metadata (SSRF bypass).
+    const response = await fetch(csvUrl, { signal: AbortSignal.timeout(15000), redirect: "error" });
     if (!response.ok) {
       throw new Error(`Failed to fetch CSV: ${response.statusText}`);
     }
@@ -8108,9 +8109,17 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ message: "CSV URL and import type are required" });
       }
 
+      // Validate the URL BEFORE any side-effect. trySetObjectEntityAclPolicy
+      // below treats an `/objects/<id>` path as a stored object and stamps the
+      // caller as its owner; running the SSRF/allow-list check first prevents an
+      // internal object path or private address from reaching that side-effect.
+      if (!isAllowedFetchUrl(csvUrl)) {
+        return res.status(400).json({ message: "CSV URL is not allowed (must be a public HTTPS URL)" });
+      }
+
       const userId = req.user?.claims?.sub || req.user?.id;
       const user = await storage.getUser(userId);
-      
+
       if (!user?.tenantId) {
         return res.status(400).json({ message: "User tenant not found" });
       }
@@ -15823,15 +15832,27 @@ Be specific, actionable, and concise. Use security terminology.`;
             message: `Too many log entries (${items.length}); cap is ${MAX_LOGS_PER_REQUEST} per request. Split into smaller batches.`,
           });
         }
-        logs = items.map((item: any): LogEntry => ({
-          timestamp: item.timestamp ? new Date(item.timestamp) : (item["@timestamp"] ? new Date(item["@timestamp"]) : new Date()),
-          source: item.host?.name ?? item.hostname ?? item.source ?? item.host ?? "http-ingest",
-          level: normalizeLevel(item.level ?? item.severity ?? item.log?.level ?? ""),
-          category: item.log?.logger ?? item.type ?? item.category ?? "ingested",
-          message: item.message ?? item.msg ?? item.log?.message ?? JSON.stringify(item),
-          rawPayload: item,
-          sourceIp: item.host?.ip ?? item.source_ip ?? req.ip,
-        }));
+        logs = items.map((item: any): LogEntry => {
+          // The message field is untrusted (any JSON shape). gateLog() → raw.trim()
+          // throws TypeError on a non-string, which rejects the whole Promise.all
+          // and 500s the request, silently dropping every other log in the batch.
+          // Coerce to a string, mirroring the /api/agents/logs sibling endpoint.
+          const rawMsg = item.message ?? item.msg ?? item.log?.message;
+          const message = typeof rawMsg === "string"
+            ? rawMsg
+            : (rawMsg == null
+                ? JSON.stringify(item)
+                : (() => { try { return typeof rawMsg === "object" ? JSON.stringify(rawMsg) : String(rawMsg); } catch { return String(rawMsg); } })());
+          return {
+            timestamp: item.timestamp ? new Date(item.timestamp) : (item["@timestamp"] ? new Date(item["@timestamp"]) : new Date()),
+            source: item.host?.name ?? item.hostname ?? item.source ?? item.host ?? "http-ingest",
+            level: normalizeLevel(item.level ?? item.severity ?? item.log?.level ?? ""),
+            category: item.log?.logger ?? item.type ?? item.category ?? "ingested",
+            message,
+            rawPayload: item,
+            sourceIp: item.host?.ip ?? item.source_ip ?? req.ip,
+          };
+        });
       } else {
         // Plain text / syslog lines
         const text = typeof req.body === "string" ? req.body : (req.body?.toString?.() ?? "");

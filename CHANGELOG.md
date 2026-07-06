@@ -2,6 +2,46 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.54.0] - 2026-07-06
+
+### Fix — HTTP-ingest batch crash, malformed IOC array, OTLP count crash, GeoIP LFI, CSV-import SSRF ordering
+
+Fifteenth adversarial review pass (real-time/WebSocket, SOAR/active-response,
+file-upload/archive/export, ingestion parsers/syslog/OTLP). The WebSocket and
+SOAR surfaces came back fully clean; the ingestion and file surfaces yielded five
+verified defects (one MED, four LOW). Security gate expanded to 28 invariants.
+
+- **A single non-string `message` in an `/api/logs/ingest` batch 500'd and silently
+  dropped every other log in the request** (`server/routes.ts`, MED). The JSON
+  ingest path built `message` with no string coercion, then `gateLog` → `raw.trim()`
+  threw a `TypeError` on a non-string, rejecting the whole `Promise.all`. An
+  authenticated shipper sending one structured (object) message — or a
+  misconfigured shipper — silently lost the entire batch. Now coerces `message` to
+  a string, mirroring the already-hardened `/api/agents/logs` sibling.
+- **Malformed Postgres array literal for `iocs` forced the slow insert fallback**
+  (`server/storage.ts`, LOW). The unnest-path builder opened each element with a
+  double-quote but never closed it, producing an unparseable `text[]` literal;
+  any log carrying `iocs` threw at insert and fell back to chunked inserts. Fixed
+  to wrap each element in both quotes (matching the COPY-path helper), verified to
+  round-trip through Postgres.
+- **`countOtlpLogRecords` threw a 500 on a non-array OTLP field instead of a 400**
+  (`server/otlpIngest.ts`, LOW). It ran before the transform and iterated
+  `resourceLogs`/`scopeLogs`/`logRecords` with no `Array.isArray` guard, so a
+  payload like `{"resourceLogs":5}` crashed the handler rather than returning the
+  intended "Malformed OTLP" 400. Now guards every level.
+- **Admin arbitrary host-file read via MaxMind offline-load** (`server/maxmindService.ts`,
+  LOW). `POST /api/geoip/maxmind/sync` passed `req.body.fromFile` straight to
+  `fs.readFileSync` with no base-dir constraint (a weak LFI building block for an
+  admin). `fromFile` is now confined to `GEOIP_IMPORT_DIR` (default `<cwd>/data/geoip`)
+  with a resolved-path prefix check; anything escaping the base is rejected.
+- **CSV bulk-import validated the URL after an owner-stamping side-effect**
+  (`server/routes.ts`, LOW). `POST /api/assets/bulk-import` called
+  `trySetObjectEntityAclPolicy(csvUrl, {owner})` before any URL check; the
+  `isAllowedFetchUrl` guard now runs first so an internal `/objects/<id>` path or
+  private address can't reach that side-effect. The CSV fetch also gained
+  `redirect:"error"` to close a validated-host → redirect-to-metadata SSRF bypass.
+- **Cleanup**: removed a dead `executePlaybook` import in `featureRoutes.ts`.
+
 ## [2.53.0] - 2026-07-06
 
 ### Fix — agent fleet-wide RCE, deleted-SSO-user access, ClickHouse enrichment no-op, privileged-log disclosure

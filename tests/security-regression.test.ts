@@ -169,6 +169,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "updateService.ts: GET /api/system/update/history must require admin (leaks build log)");
 }
 
+// ── 15. bulk-import must validate the CSV URL before the ACL side-effect ────────
+{
+  const rt = stripComments(read("server/routes.ts"));
+  // The isAllowedFetchUrl(csvUrl) check must precede trySetObjectEntityAclPolicy
+  // so an internal /objects/<id> path or private address can't reach the
+  // owner-stamping side-effect.
+  ok(/CSV URL and import type are required[\s\S]{0,400}isAllowedFetchUrl\(csvUrl\)[\s\S]{0,600}trySetObjectEntityAclPolicy/.test(rt),
+    "routes.ts: /api/assets/bulk-import must validate csvUrl before trySetObjectEntityAclPolicy");
+}
+
+// ── 16. MaxMind offline load must confine fromFile to the import dir ───────────
+{
+  const mm = stripComments(read("server/maxmindService.ts"));
+  ok(/GEOIP_IMPORT_DIR[\s\S]{0,200}startsWith\(baseDir \+ path\.sep\)/.test(mm),
+    "maxmindService.ts: fromFile must be confined to GEOIP_IMPORT_DIR (no arbitrary host-file read)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

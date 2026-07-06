@@ -21,6 +21,7 @@
  */
 import AdmZip from "adm-zip";
 import fs from "fs";
+import path from "path";
 import { pool, db } from "./db";
 import { sql } from "drizzle-orm";
 import { encryptField, decryptField } from "./security";
@@ -247,8 +248,18 @@ export async function sync(opts: { fromFile?: string } = {}): Promise<SyncStatus
 
     let zipBuf: Buffer;
     if (opts.fromFile) {
-      if (!fs.existsSync(opts.fromFile)) throw new Error(`File not found: ${opts.fromFile}`);
-      zipBuf = fs.readFileSync(opts.fromFile);
+      // Confine the offline-load path to a single import directory. Without this,
+      // an admin could point fromFile at any file on the host (weak LFI building
+      // block via an HTTP param). The operator drops the GeoLite2 zip under
+      // GEOIP_IMPORT_DIR (default <cwd>/data/geoip) and passes a name/relative
+      // path resolved against it; anything escaping the base is rejected.
+      const baseDir = path.resolve(process.env.GEOIP_IMPORT_DIR || path.join(process.cwd(), "data", "geoip"));
+      const resolved = path.resolve(baseDir, opts.fromFile);
+      if (resolved !== baseDir && !resolved.startsWith(baseDir + path.sep)) {
+        throw new Error("fromFile must resolve inside the GeoIP import directory");
+      }
+      if (!fs.existsSync(resolved)) throw new Error(`File not found under import dir: ${opts.fromFile}`);
+      zipBuf = fs.readFileSync(resolved);
     } else {
       const licenseKey = await getLicenseKey();
       if (!licenseKey) throw new Error("No MaxMind license key linked. Save a license or pass a local file.");
