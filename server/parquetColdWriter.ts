@@ -149,8 +149,15 @@ export async function writeParquet(
   const compression = opts.compression ?? "BROTLI";
   const rowGroupSize = opts.rowGroupSize ?? 128_000;
 
-  // Pre-sort: source → source_ip → timestamp. Clusters low-cardinality
-  // values into the same Parquet pages so dictionary encoding wins.
+  // Pre-sort a COPY: source → source_ip → timestamp. Clusters low-cardinality
+  // values into the same Parquet pages so dictionary encoding wins. Sorting the
+  // caller's array in place is a side effect the tiering engine can't see — it
+  // passes its timestamp-ordered warmLogs and, after this call, reads
+  // warmLogs[0]/[last] as the min/max timestamps for log_object_references. A
+  // source-sort would make those the source-extreme rows (often an inverted
+  // [min,max]), which cold-tier query pruning and the retention purge then trust,
+  // silently skipping files that actually contain matching data.
+  rows = rows.slice();
   rows.sort((a: any, b: any) => {
     const sa = String(a.source ?? "");
     const sb = String(b.source ?? "");
