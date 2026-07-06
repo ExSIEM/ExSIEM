@@ -330,34 +330,46 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
           continue;
         }
 
-        // Extract and add any new IOCs as artifacts (ignore conflicts — idempotent).
-        // Count the rows that actually INSERTED (onConflictDoNothing returns []
-        // on a duplicate) so we can bump the offense's ioc/artifact counters by
-        // the number of genuinely-new artifacts. Those counters feed SmartScore's
-        // iocDensity; left at their creation value they made iocDensity ≈ 0.
+        // Extract and add any new IOCs as artifacts, counting only the rows that
+        // genuinely INSERT so we can bump the offense's ioc/artifact counters by
+        // that amount. Those counters feed SmartScore's iocDensity.
+        //
+        // offense_artifacts has NO unique constraint on (offense_id,
+        // artifact_type, value) — only the id PK — so the previous
+        // `.onConflictDoNothing()` (no target) never fired: every stitch cycle
+        // re-inserted the same recurring IOC (duplicate rows piling up) and
+        // counted it as new (ioc_count/artifact_count inflating each cycle).
+        // Guard with NOT EXISTS so a repeated IOC neither re-inserts nor
+        // re-counts. Dedupe (type,value) within this alert first to avoid two
+        // concurrent inserts of the same pair both passing the NOT EXISTS check.
         const iocs = extractIOCs(alert.description || "");
-        const artifactInserts: Promise<any[]>[] = [];
+        const artifactPairs = new Map<string, { artifactType: string; value: string }>();
         for (const [type, values] of Object.entries(iocs)) {
           for (const value of (values as string[]).slice(0, 5)) {
             const artifactType = type === "ip" ? "ip_address" : type === "domain" ? "domain" : type === "url" ? "url" : type === "email" ? "email" : "file_hash";
-            artifactInserts.push(
-              db.insert(offenseArtifacts).values({
-                offenseId: matchedOffenseId,
-                artifactType: artifactType as any,
-                value,
-                source: "alert_stitching",
-                confidence: 75,
-                tenantId: alert.tenantId,
-              } as any).onConflictDoNothing().returning({ id: offenseArtifacts.id })
-            );
+            artifactPairs.set(`${artifactType} ${value}`, { artifactType, value });
           }
         }
-        // Run artifact inserts in parallel — each is idempotent via onConflictDoNothing
+        const artifactInserts = Array.from(artifactPairs.values()).map(({ artifactType, value }) =>
+          db.execute(sql`
+            INSERT INTO offense_artifacts (id, offense_id, artifact_type, value, source, confidence, tenant_id)
+            SELECT gen_random_uuid(), ${matchedOffenseId}, ${artifactType}, ${value}, 'alert_stitching', 75, ${alert.tenantId}
+            WHERE NOT EXISTS (
+              SELECT 1 FROM offense_artifacts
+              WHERE offense_id = ${matchedOffenseId} AND artifact_type = ${artifactType} AND value = ${value}
+            )
+            RETURNING id
+          `)
+        );
+        // Run artifact inserts in parallel — each returns a row only if it inserted.
         let newArtifacts = 0;
         if (artifactInserts.length > 0) {
           const settled = await Promise.allSettled(artifactInserts);
           for (const s of settled) {
-            if (s.status === "fulfilled" && Array.isArray(s.value)) newArtifacts += s.value.length;
+            if (s.status === "fulfilled") {
+              const rows = (s.value as any)?.rows ?? [];
+              newArtifacts += Array.isArray(rows) ? rows.length : 0;
+            }
           }
         }
         if (newArtifacts > 0) {
