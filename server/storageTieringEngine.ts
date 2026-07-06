@@ -464,7 +464,13 @@ async function purgeFrozenData(tenantId: string, config: TierConfig): Promise<nu
     .where(and(
       eq(logObjectReferences.tenantId, tenantId),
       eq(logObjectReferences.storageTier, "frozen"),
-      lt(logObjectReferences.minTimestamp, cutoff),
+      // Gate the DESTRUCTIVE purge on the NEWEST row (maxTimestamp), not the
+      // oldest. Each object bundles a batch spanning [minTimestamp, maxTimestamp];
+      // deleting it when only its oldest row aged out (minTimestamp < cutoff)
+      // hard-deletes every newer row in the same object that is still inside the
+      // retention window — silent data loss. An object may only be purged once
+      // all of its rows are past retention, i.e. maxTimestamp < cutoff.
+      lt(logObjectReferences.maxTimestamp, cutoff),
     ))
     .limit(50);
 
