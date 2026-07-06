@@ -304,11 +304,19 @@ function tryW3cIis(line: string): RuleResult | null {
   if (line.startsWith("#")) {
     return { detectedFormat: "w3c_iis_header", confidence: 0.82, fields: { header: line }, message: line, source: "iis", level: "info" };
   }
-  const re = /^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)/;
+  // IIS W3C default field order (see server/logParsers.ts):
+  //   date time s-ip cs-method cs-uri-stem cs-uri-query s-port cs-username
+  //   c-ip cs(User-Agent) sc-status sc-substatus sc-win32-status time-taken
+  // cs-uri-query (usually "-") was missing here, so the (\d+) s-port group
+  // tried to match the query token and the whole line failed to parse — it
+  // then degraded to bestEffortParse, which reads ips[0] (the server s-ip) as
+  // sourceIp and ips[1] (the client c-ip) as destinationIp, inverting attacker
+  // and server on every standard IIS request.
+  const re = /^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)/;
   const m = re.exec(line);
   if (!m) return null;
-  const [, date, time, sip, method, uriStem, port, username, cip, userAgent, status, substatus, win32, timetaken] = m;
-  const fields: Record<string, string> = { method, uriStem, port, userAgent, status, substatus, win32, timetaken };
+  const [, date, time, sip, method, uriStem, uriQuery, port, username, cip, userAgent, status, substatus, win32, timetaken] = m;
+  const fields: Record<string, string> = { method, uriStem, uriQuery, port, userAgent, status, substatus, win32, timetaken };
   const code = Number(status);
   const level = code >= 500 ? "error" : code >= 400 ? "warning" : "info";
   return { detectedFormat: "w3c_iis", confidence: 0.85, fields, timestamp: `${date}T${time}`, source: sip, level, message: `${method} ${uriStem} ${status}`, sourceIp: cip, destinationIp: sip, user: username === "-" ? "" : username, eventType: "http_request" };
