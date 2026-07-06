@@ -215,7 +215,14 @@ reg({
     const t0 = Date.now();
     const [offense] = await db.select().from(offenses).where(and(eq(offenses.id, params.offenseId), eq(offenses.tenantId, ctx.tenantId)));
     if (!offense) return { actionName: "get_offense", success: false, duration: Date.now() - t0, summary: "Offense not found", data: null };
-    const notes = await db.select().from(offenseNotes).where(and(eq(offenseNotes.offenseId, params.offenseId), eq(offenseNotes.tenantId, ctx.tenantId))).orderBy(desc(offenseNotes.createdAt)).limit(10);
+    // Only notes flagged aiAccessible may reach the AI. Analysts can toggle a
+    // note off-limits to the model (aiAccessible=false) for PII/legal-hold/
+    // insider-threat content; this note content is serialized into the
+    // synthesis prompt sent to the external LLM, so the filter that every other
+    // AI-facing notes reader enforces (storage.getAiAccessibleNotes,
+    // /api/ai/offense-notes) must be applied here too — a raw select without it
+    // leaked withheld notes into the model context.
+    const notes = await db.select().from(offenseNotes).where(and(eq(offenseNotes.offenseId, params.offenseId), eq(offenseNotes.tenantId, ctx.tenantId), eq(offenseNotes.aiAccessible, true))).orderBy(desc(offenseNotes.createdAt)).limit(10);
     return { actionName: "get_offense", success: true, duration: Date.now() - t0,
       summary: `"${offense.title}" — ${offense.severity}/${offense.status}, risk ${offense.riskScore}/100`,
       data: { ...offense, notes: notes.map((n: any) => ({ content: n.content, createdAt: n.createdAt })) },
