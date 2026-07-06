@@ -1538,6 +1538,38 @@ async function ensureAgentsUniqueConstraint(): Promise<void> {
   }
 }
 
+// Idempotently add the columns later waves added to `agents` (remote-config,
+// cloud identity, group membership, fleet-health SLA, mTLS auth mode) so
+// upgraded installs work without a manual `drizzle-kit push`. Same pattern as
+// ensureApiKeyColumns / ensureAlertsMetadataColumn. Without this, getAgents()
+// (SELECT of all columns) and every agent register/heartbeat/logs handler 500
+// on an install whose `agents` table predates these columns.
+let _agentColumnsEnsured = false;
+async function ensureAgentColumns(): Promise<void> {
+  if (_agentColumnsEnsured) return;
+  try {
+    await db.execute(sql`
+      ALTER TABLE agents
+        ADD COLUMN IF NOT EXISTS config jsonb DEFAULT '{}'::jsonb,
+        ADD COLUMN IF NOT EXISTS config_updated_at timestamp DEFAULT now(),
+        ADD COLUMN IF NOT EXISTS cloud_metadata jsonb,
+        ADD COLUMN IF NOT EXISTS group_id varchar,
+        ADD COLUMN IF NOT EXISTS last_heartbeat_at timestamp,
+        ADD COLUMN IF NOT EXISTS health_status text DEFAULT 'unknown',
+        ADD COLUMN IF NOT EXISTS last_health jsonb,
+        ADD COLUMN IF NOT EXISTS auth_method text NOT NULL DEFAULT 'api_key'
+    `);
+    // api_key is deprecated + no longer persisted (auth uses api_key_hash), so
+    // the current schema makes it nullable and createAgent omits it. Older
+    // installs still have it NOT NULL, which rejects every new insert. Drop the
+    // constraint to match the schema. (IF EXISTS-style guard via catch above.)
+    await db.execute(sql`ALTER TABLE agents ALTER COLUMN api_key DROP NOT NULL`);
+    _agentColumnsEnsured = true;
+  } catch (err: any) {
+    routeLog.warn(`failed to ensure agent columns: ${err?.message ?? String(err)}`);
+  }
+}
+
 // Runtime dedupe + unique constraint on ioc_entries. Pre-this-fix installs
 // could have N rows for the same (tenant, type, value) because no DB-level
 // constraint prevented duplicates and POST /api/iocs never checked. We
@@ -1647,6 +1679,7 @@ async function processIngestedLogs(
 export async function registerRoutes(app: Express): Promise<Server> {
   // Ensure schema columns referenced by handlers below exist on upgraded installs.
   await ensureAlertsMetadataColumn();
+  await ensureAgentColumns();
   await ensureAgentsUniqueConstraint();
   ensureExqlLearningTable().catch(() => {}); // AI-ExQL active-learning store
   ensureBladeAITable().catch(() => {});      // BLADE AI triage / feedback store
