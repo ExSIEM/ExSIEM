@@ -64,8 +64,16 @@ export async function setupTimescaleDB(): Promise<void> {
     // 7. Add retention policy if configured
     const retentionDays = parseInt(process.env.TIMESCALEDB_RETENTION_DAYS ?? "365", 10);
     if (retentionDays > 0) {
+      // ${retentionDays} in a Drizzle sql`` template is a BOUND PARAMETER, but
+      // the old form placed it inside the string literal 'INTERVAL '${x} days'',
+      // i.e. '$1 days' — the $1 sits inside a quoted literal, so Postgres sees 0
+      // parameters while Bind supplies 1 and the statement throws ("bind message
+      // supplies 1 parameters, but prepared statement requires 0"). The .catch
+      // swallowed it, so the retention policy was NEVER installed (unbounded
+      // hypertable growth) while startup still logged retention as active. Keep
+      // the value parameterized but OUTSIDE the literal: INTERVAL '1 day' * $1.
       await db.execute(sql`
-        SELECT add_retention_policy('security_logs', INTERVAL '${retentionDays} days', if_not_exists => true)
+        SELECT add_retention_policy('security_logs', INTERVAL '1 day' * ${retentionDays}, if_not_exists => true)
       `).catch(() => {});
     }
 
