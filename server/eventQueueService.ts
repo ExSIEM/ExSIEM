@@ -290,12 +290,23 @@ export class EventQueueService {
           try {
             const result = await processor(events);
             
-            if (!result.success && result.failedIds) {
-              const failed = events.filter(e => result.failedIds!.includes(e.id));
+            if (!result.success) {
+              // failedIds enumerates a PARTIAL failure; its ABSENCE on a
+              // !success result means the WHOLE batch failed (e.g. downstream
+              // down). The old `&& result.failedIds` guard skipped the body in
+              // that case, so a whole-batch failure re-queued nothing — the
+              // events (already spliced out of the live queue) were lost, never
+              // retried or dead-lettered, counted as processed, and the circuit
+              // breaker was reset as if it had succeeded. Treat missing failedIds
+              // as "all events failed".
+              const failed = result.failedIds
+                ? events.filter(e => result.failedIds!.includes(e.id))
+                : events;
               failedEvents.push(...failed);
+              this.handleProcessorFailure();
+            } else {
+              this.circuitBreaker.failures = 0; // Reset only on real success
             }
-            
-            this.circuitBreaker.failures = 0; // Reset on success
           } catch (error) {
             queueLog.error(`[EventQueue] Processor error for ${eventType}: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
             failedEvents.push(...events);
