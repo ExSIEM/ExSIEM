@@ -132,6 +132,15 @@ export async function readParquetFile(
       const row = (await cursor.next()) as ColdRow | null;
       if (!row) break;
 
+      // parquetjs returns INT64 columns (port, threat_score) as BigInt.
+      // Normalize to Number: BigInt is not JSON-serializable (JSON.stringify
+      // throws, which 500s the cold-search HTTP response) and would also break
+      // the numeric exact-match filter below. Values here (ports, small scores,
+      // ms timestamps) are all within Number's safe-integer range.
+      for (const k in row) {
+        if (typeof (row as any)[k] === "bigint") (row as any)[k] = Number((row as any)[k]);
+      }
+
       // Time filter — Parquet stores INT64 millis; parquetjs hands it back
       // as a Date object for TIMESTAMP_MILLIS columns.
       if (row.timestamp) {
@@ -147,10 +156,12 @@ export async function readParquetFile(
       // (two tenants writing to the same bucket prefix).
       if (q.tenantId && row.tenant_id && row.tenant_id !== q.tenantId) continue;
 
-      // Exact-match filters
+      // Exact-match filters. Compare as strings so a string filter value from
+      // the query (e.g. port:"443") matches a numeric column value (443) —
+      // strict !== would never match INT64 columns.
       let skip = false;
       for (const [k, v] of filterPairs) {
-        if ((row as any)[k] !== v) { skip = true; break; }
+        if (String((row as any)[k]) !== String(v)) { skip = true; break; }
       }
       if (skip) continue;
 
