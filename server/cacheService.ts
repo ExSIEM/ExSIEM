@@ -6,6 +6,7 @@
  * - AI response deduplication
  * - Frequent query results
  */
+import { createHash } from "crypto";
 
 interface CacheEntry<T> {
   data: T;
@@ -281,13 +282,13 @@ export class CacheService {
    * Generate hash for AI input (for deduplication)
    */
   static hashInput(input: string): string {
-    let hash = 0;
-    for (let i = 0; i < input.length; i++) {
-      const char = input.charCodeAt(i);
-      hash = ((hash << 5) - hash) + char;
-      hash = hash & hash; // Convert to 32-bit integer
-    }
-    return hash.toString(36);
+    // Must be collision-resistant: this hash is the ENTIRE input-discriminating
+    // part of the AI cache key (tenantId:taskType:inputHash). A 32-bit rolling
+    // hash (Java String.hashCode) collides trivially — e.g. any "Aa"/"BB" pair —
+    // so two different prompts in the same tenant+taskType would share a key and
+    // the second request would be served the first prompt's cached verdict. Use
+    // SHA-256 like the sibling aiCacheService.
+    return createHash("sha256").update(input).digest("hex");
   }
   
   /**
