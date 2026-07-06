@@ -362,6 +362,7 @@ export interface IStorage {
     tenantId?: string;
     page?: number;
     limit?: number;
+    maxLimit?: number;
     level?: string;
     search?: string;
     startDate?: Date;
@@ -1621,6 +1622,7 @@ export class DatabaseStorage implements IStorage {
     tenantId?: string;
     page?: number;
     limit?: number;
+    maxLimit?: number;
     level?: string;
     search?: string;
     startDate?: Date;
@@ -1632,9 +1634,12 @@ export class DatabaseStorage implements IStorage {
   }): Promise<{ logs: SecurityLog[]; total: number; page: number; totalPages: number }> {
     // Clamp defensively: a negative/zero page would produce a negative OFFSET
     // (Postgres error → 500). Callers already clamp, but keep the method safe on
-    // its own so a future caller can't reintroduce the bug.
+    // its own so a future caller can't reintroduce the bug. The default ceiling
+    // is 500 (the paginated management view pages through with ?page=), but a
+    // bulk one-shot caller (e.g. /api/logs/export) can raise it via maxLimit so
+    // its request isn't silently truncated to 500.
     const page = Math.max(1, Math.floor(options.page || 1));
-    const limit = Math.min(Math.max(1, options.limit || 50), 500);
+    const limit = Math.min(Math.max(1, options.limit || 50), Math.max(1, options.maxLimit ?? 500));
     const offset = (page - 1) * limit;
 
     const conditions: any[] = [];

@@ -5679,6 +5679,9 @@ Be specific, actionable, and concise. Use security terminology.`;
         tenantId,
         page: 1,
         limit: Math.max(1, Math.min(parseInt(limit as string) || 1000, 10000)),
+        // This is a bulk one-shot export (no ?page paging), so allow the storage
+        // method to return the requested rows instead of its default 500/page cap.
+        maxLimit: 10000,
         level: level as string,
         search: search as string,
         startDate: queryStartDate,
