@@ -7,6 +7,7 @@ import { Router, Request, Response } from "express";
 import { z } from "zod";
 import { db } from "../db";
 import { isAuthenticated } from "../auth";
+import { requireContentDev } from "../rbac";
 import { enforceTenantIsolation, apiLimiter, aiSearchLimiter } from "../security";
 import { createChildLogger } from "../logger";
 const featureLog = createChildLogger("features");
@@ -267,7 +268,7 @@ const customParserSchema = z.object({
   overridesBuiltIn: z.string().optional(),
 });
 
-router.post("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/custom-parsers", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.claims?.sub;
@@ -309,7 +310,7 @@ router.post("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (r
 });
 
 // Update a custom parser
-router.patch("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.patch("/custom-parsers/:id", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const [existing] = await db.select().from(customParsers).where(eq(customParsers.id, req.params.id)).limit(1);
@@ -344,7 +345,7 @@ router.patch("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, asy
 });
 
 // Delete a custom parser
-router.delete("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.delete("/custom-parsers/:id", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const [existing] = await db.select().from(customParsers).where(eq(customParsers.id, req.params.id)).limit(1);

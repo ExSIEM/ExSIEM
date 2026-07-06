@@ -3977,7 +3977,7 @@ router.get("/ai-task-assignments", isAuthenticated, enforceTenantIsolation, asyn
 });
 
 // Create a new AI task assignment
-router.post("/ai-task-assignments", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/ai-task-assignments", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = configTenantId(req);
     const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
@@ -4016,7 +4016,7 @@ router.post("/ai-task-assignments", isAuthenticated, enforceTenantIsolation, asy
 });
 
 // Update an AI task assignment
-router.patch("/ai-task-assignments/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.patch("/ai-task-assignments/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const tenantId = configTenantId(req);
@@ -4043,7 +4043,7 @@ router.patch("/ai-task-assignments/:id", isAuthenticated, enforceTenantIsolation
 });
 
 // Delete an AI task assignment
-router.delete("/ai-task-assignments/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.delete("/ai-task-assignments/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const tenantId = configTenantId(req);
