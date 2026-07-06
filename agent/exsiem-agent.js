@@ -477,7 +477,13 @@ const REMOTE_CONFIG_KEYS = [
   "enableKernelMonitor", "kernelMonPollSecs",
   "enableDnsMonitor", "dnsMonPollSecs", "dnsQueryLogPath", "dnsBlocklist",
   "enableCryptominerMonitor", "cryptoMonPollSecs", "cryptoCpuThreshold", "minerSignatures",
-  "enableKernelTelemetry", "kernelTelemetrySidecarPath", "kernelTelemetryEvents", "kernelTelemetrySidecarSha256", "kernelTelemetryAutoProvision",
+  // NOTE: kernelTelemetrySidecarPath and kernelTelemetrySidecarSha256 are
+  // deliberately NOT remote-pushable. They are the verify-before-spawn integrity
+  // pin for a root-privileged sidecar; accepting the path AND its expected hash
+  // from the same server the gate is meant to distrust would let that server
+  // re-point the sidecar at an arbitrary on-disk binary and supply a matching
+  // hash. They must come only from local env / agent-config.json.
+  "enableKernelTelemetry", "kernelTelemetryEvents", "kernelTelemetryAutoProvision",
   "enableSca", "scaIntervalSecs", "scaPolicies",
   "enableInventory", "inventoryIntervalSecs", "queueMaxDiskMb",
   "enableDepScan", "depScanPaths",
@@ -490,7 +496,14 @@ const REMOTE_CONFIG_KEYS = [
   "enableLogPipeline", "logPipelineRules",
   "enableNetworkMonitor", "netMonitorIntervalSecs", "netMonitorIncludeInternal",
   "enableContainerMonitor", "containerMonitorIntervalSecs",
-  "enableAutoUpgrade", "upgradeCheckSecs", "updateVerifyToken",
+  // NOTE: updateVerifyToken is deliberately NOT remote-pushable. It is the
+  // operator's pre-shared HMAC secret that self-update uses to verify an upgrade
+  // manifest was signed by the real SIEM — its whole purpose is to defend against
+  // a malicious/impersonating server pushing root-privileged binaries. Accepting
+  // it over the very channel it distrusts would let that server overwrite the
+  // signing secret and then serve an attacker-signed update → fleet-wide RCE as
+  // root. It must come only from local env / agent-config.json, like url/apiKey.
+  "enableAutoUpgrade", "upgradeCheckSecs",
   "enableSelfProtection", "selfProtectionIntervalSecs",
   "enableMtls",
   "enableCloudMetadata", "cloudMetadataRefreshSecs",

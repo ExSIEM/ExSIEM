@@ -156,8 +156,12 @@ export function detectSQLInjection(req: Request, res: Response, next: NextFuncti
 export function preventPathTraversal(req: Request, res: Response, next: NextFunction): void {
   const suspicious = /\.\.\//g;
   const fullUrl = req.originalUrl || req.url;
+  // decodeURIComponent throws on a malformed %-sequence (e.g. `%`, `%zz`); a
+  // crafted URL must not 500 the middleware — fall back to the raw string.
+  let decoded = fullUrl;
+  try { decoded = decodeURIComponent(fullUrl); } catch { /* keep raw */ }
 
-  if (suspicious.test(fullUrl) || suspicious.test(decodeURIComponent(fullUrl))) {
+  if (suspicious.test(fullUrl) || suspicious.test(decoded)) {
     log.warn("Path traversal attempt blocked", { url: fullUrl, ip: req.ip });
     return res.status(400).json({ error: "Invalid path" }) as any;
   }

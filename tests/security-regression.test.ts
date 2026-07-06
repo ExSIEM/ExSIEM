@@ -125,6 +125,50 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "storageTieringEngine.ts: frozen purge must only delete the reference once bytes are confirmed gone");
 }
 
+// ── 11. Agent REMOTE_CONFIG_KEYS must not carry integrity secrets/pins ─────────
+{
+  // The agent distrusts the config channel; letting the server push the HMAC
+  // self-update signing secret (updateVerifyToken) or the verify-before-spawn
+  // sidecar integrity pin (kernelTelemetrySidecarSha256/Path) over that same
+  // channel would be fleet-wide RCE as root. These must be local-only.
+  const agent = stripComments(read("agent/exsiem-agent.js"));
+  const keysMatch = agent.match(/REMOTE_CONFIG_KEYS\s*=\s*(?:new Set\()?\[([\s\S]*?)\]/);
+  const keysBlock = keysMatch ? keysMatch[1] : "";
+  ok(keysMatch && !/updateVerifyToken/.test(keysBlock),
+    "exsiem-agent.js: updateVerifyToken must NOT be a server-pushable REMOTE_CONFIG_KEY (fleet-wide RCE)");
+  ok(keysMatch && !/kernelTelemetrySidecarSha256/.test(keysBlock),
+    "exsiem-agent.js: kernelTelemetrySidecarSha256 integrity pin must NOT be a REMOTE_CONFIG_KEY");
+  ok(keysMatch && !/kernelTelemetrySidecarPath/.test(keysBlock),
+    "exsiem-agent.js: kernelTelemetrySidecarPath must NOT be a REMOTE_CONFIG_KEY");
+}
+
+// ── 12. Agent active-response NAME_RE must reject mid-string $ (shell expansion) ─
+{
+  // Params flow into /bin/sh -c; a mid-string $ (e.g. root$IFS) enables shell
+  // expansion. $ is allowed ONLY as a single trailing char (Windows MACHINE$).
+  const actions = read("agent/exsiem-actions.js"); // keep regex literal intact
+  ok(/NAME_RE\s*=\s*\/\^\[[^\]]*\]\+\\\$\?\$\//.test(actions),
+    "exsiem-actions.js: NAME_RE must allow $ only as a single trailing char (no mid-string $IFS expansion)");
+}
+
+// ── 13. Deleting a user must revoke their live sessions ────────────────────────
+{
+  // OIDC/SSO sessions cache role/tenant and are not re-read per request; a
+  // hard-deleted SSO user otherwise keeps full access until token expiry.
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/deleteUser\(id\);[\s\S]{0,600}DELETE FROM sessions/.test(rt),
+    "routes.ts: DELETE /api/users/:id must revoke the deleted user's sessions");
+}
+
+// ── 14. Privileged self-update read routes must be admin-gated ──────────────────
+{
+  const upd = stripComments(read("server/updateService.ts"));
+  ok(/update\/stream"[\s\S]{0,200}roleAtLeast\([^,]+,\s*"admin"\)/.test(upd),
+    "updateService.ts: GET /api/system/update/stream must require admin (leaks build output)");
+  ok(/update\/history"[\s\S]{0,200}roleAtLeast\([^,]+,\s*"admin"\)/.test(upd),
+    "updateService.ts: GET /api/system/update/history must require admin (leaks build log)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

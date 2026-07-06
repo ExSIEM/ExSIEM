@@ -307,7 +307,7 @@ class AIStreamClassifier {
         ai_mitre_technique: result.mitreTechnique,
         ai_confidence:      result.confidence,
         ai_action:          result.recommendedAction,
-      }).catch(err =>
+      }, result.tenantId).catch(err =>
         aiLog.error(`ClickHouse AI enrichment write failed: ${err?.message ?? String(err)}`, { stack: err?.stack })
       );
     }

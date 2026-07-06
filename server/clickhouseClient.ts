@@ -115,6 +115,13 @@ class ClickHouseService {
       await this.client.insert({
         table: "security_logs",
         values: logs.map(l => ({
+          // Honor a caller-supplied row id so post-hoc AI enrichment
+          // (updateAIEnrichment) can target the SAME row. Without this the
+          // insert omitted id, ClickHouse assigned its own generateUUIDv4(), and
+          // the classifier's enrichment update — keyed on the ingest-side id —
+          // never matched any row (a permanent silent no-op). Omit when absent so
+          // the schema DEFAULT still applies.
+          ...(l.id ? { id: l.id } : {}),
           tenant_id:          l.tenant_id,
           timestamp:          l.timestamp.toISOString(),
           source:             l.source || "unknown",
@@ -313,11 +320,14 @@ class ClickHouseService {
     ai_mitre_technique: string;
     ai_confidence: number;
     ai_action: string;
-  }): Promise<void> {
+  }, tenantId?: string): Promise<void> {
     if (!this.client || !ids.length) return;
     const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const validIds = ids.filter(id => UUID_RE.test(id));
     if (!validIds.length) return;
+    // Scope the mutation to the tenant when known (defense-in-depth): a mutation
+    // must never touch another tenant's row even if an id ever collides.
+    const tenantPredicate = tenantId ? " AND tenant_id = {tenantId:String}" : "";
     await this.client.command({
       query: `
         ALTER TABLE security_logs UPDATE
@@ -326,7 +336,7 @@ class ClickHouseService {
           ai_mitre_technique = {mitre:String},
           ai_confidence      = {confidence:Float32},
           ai_action          = {action:String}
-        WHERE id IN {ids:Array(String)}
+        WHERE id IN {ids:Array(String)}${tenantPredicate}
       `,
       query_params: {
         score:      enrichment.ai_threat_score,
@@ -335,6 +345,7 @@ class ClickHouseService {
         confidence: enrichment.ai_confidence,
         action:     enrichment.ai_action,
         ids:        validIds,
+        ...(tenantId ? { tenantId } : {}),
       },
     });
   }

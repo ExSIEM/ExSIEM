@@ -83,11 +83,14 @@ function isLoopbackIp(ip) {
 // These names ARE interpolated into command strings run via a shell
 // (buildLinux/buildWindows → execSync in defaultExec), so this regex is the
 // primary barrier against command injection: it excludes ; | & ` ( ) < > $( )
-// {} space and newline. It intentionally permits `\` and `$` for Windows
-// DOMAIN\user / MACHINE$ accounts (neither can inject without the excluded
-// `(`/backtick/`{`). A leading `-` is refused so the value can't be parsed as a
-// flag by the target tool (argument injection, e.g. username "--help").
-const NAME_RE = /^[A-Za-z0-9._\-\\$@]+$/;
+// {} space and newline. `$` is NOT allowed mid-string: POSIX shell variable
+// expansion needs only `$NAME` (no parens), so a value like "root$IFS" would
+// pass, expand under /bin/sh to "root" (whitespace) and defeat the PROTECTED_USERS
+// guard, re-introduce word-splitting, and enable argument injection. `$` is
+// permitted ONLY as a single trailing char, for Windows MACHINE$ accounts — a
+// trailing `$` at end-of-word is literal to the shell and cannot expand. A
+// leading `-` is refused so the value can't be parsed as a flag (arg injection).
+const NAME_RE = /^[A-Za-z0-9._\-\\@]+\$?$/;
 function isSafeName(n) {
   return typeof n === "string" && n.length > 0 && n.length <= 256 && n[0] !== "-" && NAME_RE.test(n);
 }

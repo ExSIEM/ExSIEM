@@ -1655,7 +1655,13 @@ async function processIngestedLogs(
     accepted++;
     const rp = { ...(log.rawPayload as any), parserUsed: gate.parserUsed, gateReason: gate.reason,
       originalMessage: (gate.message && log.message && gate.message !== log.message) ? log.message : undefined };
+    // One stable UUID per log, shared by the row we insert (PG + ClickHouse) AND
+    // the AI classifier, so the classifier's ClickHouse enrichment update targets
+    // this exact row. The old synthetic `batchId + "-" + accepted` id was never a
+    // UUID and never matched a stored row, so enrichment was a silent no-op.
+    const logId = randomUUID();
     batchLogWriter.enqueue({
+      id: logId,
       tenantId, source: log.source, level: gate.level, category: gate.category, message: gate.message,
       timestamp: log.timestamp,
       sourceIp: gate.parsedFields.sourceIp ?? log.sourceIp,
@@ -1668,7 +1674,7 @@ async function processIngestedLogs(
     } as any);
     kafkaBatch.push({ tenantId, line: gate.message, receivedAt: log.timestamp.toISOString(), ingestSource });
     aiClassifier.enqueueFireAndForget({
-      id: batchId + "-" + accepted, tenantId, message: gate.message, level: gate.level,
+      id: logId, tenantId, message: gate.message, level: gate.level,
       source: log.source, category: gate.category, sourceIp: gate.parsedFields.sourceIp ?? log.sourceIp,
     });
   }));
@@ -2864,6 +2870,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       
       await storage.deleteUser(id);
+      // Revoke the deleted user's live sessions. The OIDC/SSO branch of
+      // isAuthenticated proceeds on the cached role/tenantId until token expiry
+      // and never re-reads the DB, so a hard-deleted SSO user otherwise keeps
+      // full authenticated access (with their old privileges) until their
+      // session TTL elapses. Mirrors the role-change/deactivate revocation above.
+      try {
+        await db.execute(sql`
+          DELETE FROM sessions
+          WHERE sess->>'nativeUserId' = ${id}
+             OR sess->'passport'->>'user' = ${id}
+             OR sess->'passport'->'user'->'claims'->>'sub' = ${id}
+        `);
+      } catch (revokeErr: any) {
+        routeLog.warn(`Could not revoke sessions on user delete: ${revokeErr?.message ?? String(revokeErr)}`);
+      }
       auditLog(SecurityEvents.USER_DELETED, { userId: id, lockdownContext: isLockdownMode }, req);
       CacheService.getInstance().delete('query', `users:${(req as any).tenantId}`);
       res.status(204).send();
@@ -7632,6 +7653,9 @@ Be specific, actionable, and concise. Use security terminology.`;
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(testPayload),
                 signal: AbortSignal.timeout(10000),
+                // A validated public host can still 302 to 169.254.169.254 /
+                // loopback; refuse redirects so the SSRF guard can't be bypassed.
+                redirect: "error",
               });
               result = { success: resp.ok, message: resp.ok ? "Webhook delivered" : `HTTP ${resp.status}` };
             }
@@ -16072,13 +16096,14 @@ Be specific, actionable, and concise. Use security terminology.`;
   // Scans localhost for all known AI server types + any URLs in LOCAL_AI_ENDPOINTS.
   // Works with any OpenAI-compatible server (Ollama, LM Studio, vLLM, llama.cpp,
   // Jan, GPT4All, LocalAI, Koboldcpp, TabbyAPI, llamafile, text-gen-webui, ...).
-  app.get("/api/ai/discover-local", apiLimiter, isAuthenticated, async (_req, res) => {
+  // Admin-only + tenant-scoped: this route registers discovered models and runs
+  // localhost port scans on demand. Without the gate any authenticated user
+  // could trigger platform-wide (null-tenant) model writes visible to every
+  // tenant, plus repeated local scans. Mirrors the sibling POST probe-endpoint.
+  app.get("/api/ai/discover-local", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
-      
-      
-
       const [discovery, hw] = await Promise.all([
-        autoDiscoverLocalAi(),
+        autoDiscoverLocalAi((req as any).tenantId ?? null),
         Promise.resolve(detectHardware()),
       ]);
 

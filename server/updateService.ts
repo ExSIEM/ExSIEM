@@ -536,7 +536,14 @@ export function registerUpdateRoutes(app: Express): void {
   });
 
   // ── GET /api/system/update/stream ─────────────────────────────────────────
+  // Admin-only: streams the live output of a privileged self-update (git pull /
+  // npm build) which can surface filesystem paths, remote URLs, and build
+  // secrets. Matches the admin gate on the POST that triggers the update.
   app.get("/api/system/update/stream", isAuthenticated, (req: any, res) => {
+    const streamRole = req.user?.role ?? req.user?.claims?.role;
+    if (!roleAtLeast(streamRole, "admin")) {
+      return res.status(403).json({ error: "Admin access required to view update output" });
+    }
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache");
     res.setHeader("Connection", "keep-alive");
@@ -587,7 +594,13 @@ export function registerUpdateRoutes(app: Express): void {
   });
 
   // ── GET /api/system/update/history ────────────────────────────────────────
-  app.get("/api/system/update/history", isAuthenticated, (_req: any, res) => {
+  // Admin-only: returns the raw self-update/build log verbatim (internal paths,
+  // git remotes, build output). Same gate as the update trigger + live stream.
+  app.get("/api/system/update/history", isAuthenticated, (req: any, res) => {
+    const histRole = req.user?.role ?? req.user?.claims?.role;
+    if (!roleAtLeast(histRole, "admin")) {
+      return res.status(403).json({ error: "Admin access required to view update history" });
+    }
     const logPaths = [
       "/var/log/exsiem-installer/update.log",
       "/tmp/exsiem-update.log",

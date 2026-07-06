@@ -2,6 +2,75 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.53.0] - 2026-07-06
+
+### Fix — agent fleet-wide RCE, deleted-SSO-user access, ClickHouse enrichment no-op, privileged-log disclosure
+
+Fourteenth adversarial review pass (endpoint agent runtime, request middleware,
+user lifecycle, AI discovery, report/maintenance dispatch, ClickHouse ingest).
+Closes one fleet-wide-RCE class and one broken-access-control HIGH plus five
+lower findings. Security gate expanded to 26 invariants.
+
+- **Server could push the agent's own self-update signing secret and integrity pins**
+  (`agent/exsiem-agent.js`, HIGH — fleet-wide RCE). `REMOTE_CONFIG_KEYS` (the
+  allowlist of config values the server may push to an agent) included
+  `updateVerifyToken` — the operator's pre-shared HMAC secret the agent uses to
+  *verify* self-update packages — plus `kernelTelemetrySidecarPath` /
+  `kernelTelemetrySidecarSha256`, the verify-before-spawn integrity pin. A
+  compromised or malicious control plane could overwrite the very secret/pin the
+  agent uses to distrust it, then ship a forged update or sidecar and gain root
+  code execution across the entire fleet. These three keys are now local-only and
+  can never arrive over the config channel.
+- **`$IFS` shell-expansion bypass in agent active-response parameters**
+  (`agent/exsiem-actions.js`, MED). Active-response params flow into `/bin/sh -c`;
+  the `NAME_RE` guard permitted `$` anywhere, so a value like `root$IFS` survived
+  validation and expanded in the shell. `$` is now accepted only as a single
+  trailing character (legitimate Windows `MACHINE$` account names); any mid-string
+  `$` is rejected.
+- **A hard-deleted OIDC/SSO user kept full authenticated access until token expiry**
+  (`server/routes.ts`, HIGH — broken access control). `DELETE /api/users/:id`
+  removed the user row but never revoked their live sessions. Because the OIDC/SSO
+  branch of `isAuthenticated` proceeds on the cached role/tenant until token
+  expiry and never re-reads the DB, the deleted user retained their privileges for
+  the full session TTL. Now revokes the target's sessions on delete, mirroring the
+  existing role-change/deactivate revocation.
+- **Privileged self-update log + live stream readable by any authenticated user**
+  (`server/updateService.ts`, MED). `GET /api/system/update/history` (returns the
+  raw build/update log — internal paths, git remotes, build output) and
+  `GET /api/system/update/stream` (live self-update output) were gated on
+  `isAuthenticated` only, while the POST that *triggers* the update requires admin.
+  Both reads now require admin, matching the write path.
+- **Any authenticated user could trigger platform-wide AI-model registration + local scans**
+  (`server/routes.ts`, `server/localAiDiscovery.ts`, MED). `GET /api/ai/discover-local`
+  had no role gate and registered discovered models with a null (platform-wide)
+  tenant, visible to every tenant — while the sibling `POST /api/ai/probe-endpoint`
+  had already been hardened to admin + tenant scope. Added `requireAdmin` +
+  `enforceTenantIsolation` and threaded the caller's tenantId through
+  `autoDiscoverLocalAi` (startup discovery stays platform-wide by design).
+- **ClickHouse AI enrichment was a silent no-op** (`server/routes.ts`,
+  `server/clickhouseClient.ts`, `server/batchLogWriter.ts`,
+  `server/aiStreamClassifier.ts`, MED). On ClickHouse ingest the post-hoc AI
+  classifier keyed its `ALTER TABLE UPDATE` on a synthetic `batchId-index` string
+  that never matched a stored row, so severity/category enrichment silently never
+  landed. Ingest now mints one shared UUID per log, writes it as the CH row `id`,
+  and the classifier updates by that id (with a `tenant_id` predicate so the
+  enrichment write stays tenant-scoped).
+- **Maintenance alerts emailed to per-tenant admins; duplicate alerts under multi-node**
+  (`server/maintenanceMonitor.ts`, LOW). Platform maintenance alerts (install
+  paths, TLS cert CN, DB/ClickHouse health, license/backup status) were sent to
+  every `admin`, but `admin` is a per-tenant role — leaking shared-infrastructure
+  detail to individual tenants. Now restricted to `superadmin` (the only
+  cross-tenant platform operator). Separately, on a healthy→problem transition the
+  `INSERT ... ON CONFLICT DO NOTHING` now uses `RETURNING id` so only the node that
+  actually created the row dispatches, preventing duplicate "opened" alerts when
+  several cluster nodes race.
+- **Hardening**: query-param NUL sanitiser stored a raw `0x00` byte in source
+  (making `server/index.ts` a binary file — an editor/git/tooling hazard); replaced
+  with the `\u0000` escape (behaviour unchanged). `preventPathTraversal` now guards
+  `decodeURIComponent` against a malformed `%`-sequence throwing a 500. Generic
+  webhook *test* fetch gained `redirect:"error"` to close a validated-host →
+  redirect-to-metadata SSRF bypass.
+
 ## [2.52.0] - 2026-07-06
 
 ### Fix — retention false-destruction, purple-team viewer escalation, UEBA recon miss, plaintext poll creds

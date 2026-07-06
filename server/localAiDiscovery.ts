@@ -355,7 +355,7 @@ export async function registerDiscoveredModels(
 
 // ── Startup auto-discovery ────────────────────────────────────────────────────
 
-export async function autoDiscoverLocalAi(): Promise<{
+export async function autoDiscoverLocalAi(tenantId: string | null = null): Promise<{
   serversFound: number;
   modelsRegistered: number;
   servers: DiscoveredServer[];
@@ -383,6 +383,10 @@ export async function autoDiscoverLocalAi(): Promise<{
     servers: servers.map(s => `${s.serverType}@${s.endpoint}`),
   });
 
-  const { registered } = await registerDiscoveredModels(servers);
+  // Scope the registered models to the requesting admin's tenant. Startup
+  // discovery passes null (legitimate platform-wide operator registration);
+  // the on-demand API route passes the caller's tenantId so a tenant admin
+  // cannot trigger a platform-wide model write visible to every tenant.
+  const { registered } = await registerDiscoveredModels(servers, tenantId);
   return { serversFound: servers.length, modelsRegistered: registered, servers };
 }

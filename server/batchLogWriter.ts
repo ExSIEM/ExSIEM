@@ -256,6 +256,9 @@ class BatchLogWriter {
       if (clickhouse.isEnabled && freshEntries.length > 0) {
         try {
           await clickhouse.insertLogs(freshEntries.map(log => ({
+            // Carry the entry's id into ClickHouse so post-hoc AI enrichment can
+            // target this exact row (enqueue() assigns a UUID id to every entry).
+            id:          (log as any).id,
             tenant_id:   (log as any).tenantId ?? "",
             timestamp:   log.timestamp ?? new Date(),
             source:      log.source ?? "unknown",
