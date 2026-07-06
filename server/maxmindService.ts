@@ -279,6 +279,18 @@ export async function sync(opts: { fromFile?: string } = {}): Promise<SyncStatus
 }
 
 // Parse the CSV bundle (Locations + Blocks) and replace geoip_networks rows.
+// Uncompressed-size ceiling per CSV entry. Real GeoLite2 City blocks are
+// ~250 MB; 1 GB gives ample headroom while refusing a zip bomb before we
+// decompress it into memory (getData materializes the whole entry as a Buffer).
+const MAX_ZIP_ENTRY_BYTES = 1024 * 1024 * 1024;
+
+function readZipEntry(e: { header: { size: number }; getData(): Buffer; entryName: string }): Buffer {
+  if (e.header && e.header.size > MAX_ZIP_ENTRY_BYTES) {
+    throw new Error(`archive entry ${e.entryName} is ${e.header.size} bytes uncompressed — exceeds ${MAX_ZIP_ENTRY_BYTES} cap (possible zip bomb)`);
+  }
+  return e.getData();
+}
+
 async function loadZip(zipBuf: Buffer, editionId: string): Promise<number> {
   const zip = new AdmZip(zipBuf);
   const entries = zip.getEntries();
@@ -290,7 +302,7 @@ async function loadZip(zipBuf: Buffer, editionId: string): Promise<number> {
   if (blockEntries.length === 0) throw new Error("Blocks CSV not found in archive");
 
   // geoname_id -> { countryCode, countryName, city }
-  const loc = csvRows(locEntry.getData());
+  const loc = csvRows(readZipEntry(locEntry));
   const lGeo = colIndex(loc.header, "geoname_id");
   const lIso = colIndex(loc.header, "country_iso_code");
   const lCountry = colIndex(loc.header, "country_name");
@@ -313,7 +325,7 @@ async function loadZip(zipBuf: Buffer, editionId: string): Promise<number> {
     await client.query("BEGIN");
     await client.query("TRUNCATE geoip_networks");
     for (const blk of blockEntries) {
-      const b = csvRows(blk.getData());
+      const b = csvRows(readZipEntry(blk));
       const bNet = colIndex(b.header, "network");
       const bGeo = colIndex(b.header, "geoname_id");
       const bRegGeo = colIndex(b.header, "registered_country_geoname_id");

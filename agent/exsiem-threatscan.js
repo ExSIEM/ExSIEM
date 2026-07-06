@@ -271,6 +271,13 @@ function validateYaraRule(rule) {
       const h = parseHexPattern(s.hex);
       if (!h.ok) return { ok: false, reason: `string ${s.id}: ${h.reason}` };
     } else if (kind === "regex") {
+      // Reject catastrophic-backtracking patterns: a YARA regex is .test()'d
+      // against up to maxBytes of file content with no execution timeout (JS
+      // has no regex preemption), so a nested-quantifier rule like `(a+)+$`
+      // would hang the FIM-driven scan for minutes on a matching file.
+      if (/(\([^)]*[+*][^)]*\)|\{\d+,?\d*\})\s*[+*{]/.test(s.regex) || /[+*]\s*[+*]/.test(s.regex)) {
+        return { ok: false, reason: `string ${s.id}: regex risks catastrophic backtracking (nested quantifier)` };
+      }
       try { new RegExp(s.regex, s.nocase ? "i" : ""); }
       catch (e) { return { ok: false, reason: `string ${s.id}: invalid regex — ${e.message}` }; }
     }
@@ -355,8 +362,10 @@ function createThreatScan(deps = {}) {
   let cycleEvents = 0;
   let cycleCapNoted = false;
   const loggedOnce = new Set();
+  const LOGGED_ONCE_MAX = 4096; // bound growth: keyed by file path, could accumulate forever otherwise
   function logOnce(key, msg) {
     if (loggedOnce.has(key)) return;
+    if (loggedOnce.size >= LOGGED_ONCE_MAX) loggedOnce.clear(); // coarse eviction; worst case re-logs once
     loggedOnce.add(key);
     log(msg);
   }

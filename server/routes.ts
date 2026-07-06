@@ -16266,7 +16266,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       const [iocHits, recentLogs, alertHits] = await Promise.all([
         db.execute(sql`SELECT value, threat_level as severity, tags, last_seen FROM ioc_entries WHERE tenant_id = ${tenantId} AND value = ${ip} LIMIT 1`),
         db.execute(sql`SELECT timestamp, level, category, message, source FROM security_logs WHERE tenant_id = ${tenantId} AND (source_ip = ${ip} OR destination_ip = ${ip}) ORDER BY timestamp DESC LIMIT 10`),
-        db.execute(sql`SELECT COUNT(*) as cnt, MAX(created_at) as last_seen FROM alerts WHERE tenant_id = ${tenantId}`),
+        // Scope to alerts actually involving THIS IP — without the metadata
+        // predicate this returned the tenant's ENTIRE alert count/last-seen for
+        // every IP, badly skewing triage. Matches the reputation engine's key.
+        db.execute(sql`SELECT COUNT(*) as cnt, MAX(created_at) as last_seen FROM alerts WHERE tenant_id = ${tenantId} AND (metadata->>'sourceIp' = ${ip} OR metadata->>'destinationIp' = ${ip})`),
       ]);
       let geo: any = null;
       // Prefer the locally-synced MaxMind DB; fall back to ip-api.com.
@@ -16292,7 +16295,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = req.tenantId as string;
       const ip = req.params.ip;
-      if (!ip || !/^[\d.:a-fA-F]+$/.test(ip)) {
+      if (!ip || ip.length > 45 || !/^[\d.:a-fA-F]+$/.test(ip)) {
         return res.status(400).json({ error: "Invalid IP address" });
       }
       

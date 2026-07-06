@@ -141,9 +141,12 @@ async function fetchGeoIp(ip: string): Promise<GeoData | null> {
   }
 }
 
-function isPrivateIp(ip: string): boolean {
-  // IPv6 loopback / link-local / unique-local (fc00::/7)
-  if (ip === '::1' || ip.startsWith('fe80:') || ip.startsWith('fc') || ip.startsWith('fd')) return true;
+function isPrivateIp(ipRaw: string): boolean {
+  // IPv6 is case-insensitive and legally upper/mixed-case; lowercase once so
+  // FE80::1 / FC00::1 aren't misclassified as public and leaked to ip-api.com.
+  const ip = String(ipRaw || "").toLowerCase();
+  // IPv6 loopback / link-local (fe80::/10 = fe8/fe9/fea/feb) / unique-local (fc00::/7)
+  if (ip === '::1' || /^fe[89ab][0-9a-f]:/.test(ip) || ip.startsWith('fc') || ip.startsWith('fd')) return true;
   return ip.startsWith('10.') || ip.startsWith('192.168.') ||
     /^172\.(1[6-9]|2\d|3[01])\./.test(ip) ||   // 172.16.0.0/12
     /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip) || // CGNAT 100.64.0.0/10

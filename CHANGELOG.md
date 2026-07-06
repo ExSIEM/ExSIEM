@@ -2,6 +2,79 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.46.0] - 2026-07-05
+
+### Fix — dead UEBA detector, fabricated compliance scores, GeoIP + agent FPs
+
+Seventh adversarial review pass (UEBA/risk engine, compliance/reporting, the
+freshly-merged GeoIP/ip-reputation code, and the remaining agent detection
+modules). Agent runtime → 1.29.5.
+
+**UEBA (`server/uebaEngine.ts`)**
+
+- **Lateral-movement detector was permanently dead** (HIGH). `detectLateralHopping`
+  (T1021 — the always-on tripwire for a user touching many hosts) filtered on
+  `l.hostname`, but `security_logs` has no `hostname` column, so the guard skipped
+  *every* log and the detector returned `[]` on every cycle — a silent blind spot.
+  It now groups on `destinationIp` (the accessed host). Host-based detectors
+  (credential-dumping, security-tool-disabled, suspicious-exec, persistence) had
+  the same root cause and collapsed all endpoints into a single "unknown" entity;
+  `source` (the reporting host) is now projected and used as the entity.
+- **Connection-spike / outbound-volume false positives** (MED). The
+  `outboundConnsPerHour` baseline counts only logs with a `destinationIp`, but the
+  detectors counted *every* `sourceIp` log (auth/local events too) — a strictly
+  larger population — inflating the z-score into false T1135/T1048 detections.
+  Observed metric now counts the same outbound-only population as the baseline.
+
+**Compliance reporting (`server/routes/productionSiem.ts`)**
+
+- **Compliance report generation fabricated a passing score** (MED/HIGH — false
+  assurance). `POST /compliance-reports/:id/generate` wrote a hardcoded
+  `overallScore: 80, passedControls: 45, …` `completed` run for *every* tenant and
+  framework, independent of actual posture — a downloadable attestation with no
+  basis in evidence. Replaced with a real evidence-based evaluation of concrete,
+  tenant-scoped controls (log visibility, detection coverage, continuous
+  monitoring, incident-response resolution rate, alerting integration) over the
+  report period; on evaluation failure the run is marked `failed`, never a
+  fabricated pass. Verified the queries against a live DB.
+
+**GeoIP / IP-reputation (recently-merged code)**
+
+- **`/api/enrich/ip` reported the tenant's ENTIRE alert count for every IP** (MED,
+  `server/routes.ts`) — the alerts query lacked an IP predicate. Now scoped to
+  alerts whose metadata sourceIp/destinationIp matches the queried IP.
+- **`isPrivateIp` was case-sensitive for IPv6** (MED, `ipReputationEngine.ts` +
+  `alertEnrichmentPipeline.ts`) — `FE80::1`/`FC00::1` classified as public and
+  were sent to the external ip-api.com (internal-address info leak). Now lowercased
+  first, with the full `fe80::/10` + `fc00::/7` ranges (and full CGNAT `100.64/10`).
+- **Unbounded zip decompression in the MaxMind sync** (LOW/MED,
+  `maxmindService.ts`) — `getData()` materialized each CSV with no size cap (zip
+  bomb → OOM). Added a 1 GB per-entry uncompressed ceiling. Reputation route now
+  caps the IP param length.
+
+**Agent detection modules**
+
+- **Cryptominer false positives on toolchain dirs** (MED, `exsiem-cryptomine.js`) —
+  any path segment starting with `.` marked an exe "suspicious", flagging busy
+  legit binaries under `~/.nvm`/`~/.cargo`/`~/.pyenv`/etc. as miners. Those
+  interpreter/version-manager dot-dirs are now allowlisted (general caches like
+  `~/.cache` stay suspicious).
+- **Kernel-module monitor escalated legit drivers to ERROR** (LOW/MED,
+  `exsiem-kmod.js`) — proprietary (`P`, NVIDIA) / out-of-tree (`O`, VirtualBox/DKMS)
+  / GPL (`G`) taints triggered the "possible rootkit/BYOVD" error. Only a genuinely
+  unsigned (`E`) load now escalates; the rest stay informational warnings.
+- **Threat-scan YARA ReDoS + unbounded log set** (LOW/MED, `exsiem-threatscan.js`) —
+  a catastrophic-backtracking YARA regex could hang the FIM-driven scan (no
+  execution timeout); such patterns are now rejected at compile time, and the
+  one-time-log set is bounded.
+
+Tests updated to the corrected behavior (kmod taint semantics, BLADE lateral-hop
+trigger now uses `destinationIp` — the mock `hostname` had masked the production
+bug). Green: tsc, smoke (13,882), BLADE detectors (44)/engine/AI, and the agent
+cryptomine (148)/kmod (167)/threatscan/netmon suites. Deferred (noted): fwmon
+English-only netsh parsing (needs a PowerShell rewrite); executive-risk report's
+heuristic per-framework percentages.
+
 ## [2.45.0] - 2026-07-05
 
 ### Fix — retention data-loss/encryption, SOAR & agent injection, agent detection loss

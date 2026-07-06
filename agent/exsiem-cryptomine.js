@@ -226,12 +226,24 @@ function isSuspiciousExePath(exe) {
   if (/^\/tmp(\/|$)/.test(p)) return true;
   if (/(^|\/)var\/tmp(\/|$)/.test(p)) return true;
   if (/(^|\/)dev\/shm(\/|$)/.test(p)) return true;
-  // A hidden directory or hidden executable anywhere in the path.
+  // A hidden directory / hidden executable anywhere in the path — BUT skip the
+  // well-known interpreter/toolchain dot-dirs. nvm/cargo/pyenv/asdf/etc. install
+  // busy, legitimate binaries under ~/.<tool>, and flagging any dotted segment
+  // made a compiler/test run from ~/.nvm/.../node a "suspicious exe path" miner —
+  // exactly the low-false-positive requirement this module is built around.
   for (const seg of p.split("/")) {
-    if (seg.startsWith(".") && seg !== "." && seg !== "..") return true;
+    if (seg.startsWith(".") && seg !== "." && seg !== ".." && !TOOLCHAIN_DOTDIRS.has(seg)) return true;
   }
   return false;
 }
+// Legitimate hidden interpreter / version-manager / toolchain BIN directories
+// (they hold busy real executables). Deliberately excludes general caches like
+// ~/.cache and ~/.npm — those are common miner staging dirs, so they must stay
+// suspicious.
+const TOOLCHAIN_DOTDIRS = new Set([
+  ".nvm", ".cargo", ".rustup", ".pyenv", ".rbenv", ".nodenv", ".goenv",
+  ".asdf", ".sdkman", ".volta", ".local", ".dotnet",
+]);
 
 /**
  * Classify one process record for cryptomining. `proc`: { name, cmd, exe,

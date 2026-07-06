@@ -4,6 +4,7 @@
 declare module "adm-zip" {
   interface IZipEntry {
     entryName: string;
+    header: { size: number; compressedSize: number };
     getData(): Buffer;
   }
   class AdmZip {

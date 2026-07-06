@@ -285,6 +285,11 @@ const BLADE_COLS = {
   id: securityLogs.id,
   timestamp: securityLogs.timestamp,
   user: securityLogs.user,
+  // `source` is the reporting host/agent identity — the closest thing
+  // security_logs has to a hostname (there is no hostname column). Host-based
+  // detectors use it as the endpoint entity; without it they collapsed all
+  // host telemetry into a single "unknown" bucket.
+  source: securityLogs.source,
   sourceIp: securityLogs.sourceIp,
   destinationIp: securityLogs.destinationIp,
   port: securityLogs.port,
@@ -299,6 +304,7 @@ type BladeLog = {
   id: string;
   timestamp: Date;
   user: string | null;
+  source: string;
   sourceIp: string | null;
   destinationIp: string | null;
   port: number | null;
@@ -703,7 +709,12 @@ function detectConnectionSpike(tenantId: string, logs: any[]): DetectedAnomaly[]
   const logsBySource = new Map<string, any[]>();
 
   for (const l of logs) {
-    if (!l.sourceIp) continue;
+    // Count only OUTBOUND (has destinationIp) logs — the outboundConnsPerHour
+    // baseline is built from the same population (see buildBaseline). Counting
+    // every sourceIp log (auth/local events too) drew the observed metric from a
+    // strictly larger population than the baseline, inflating the z-score into
+    // false-positive connection spikes.
+    if (!l.sourceIp || !l.destinationIp) continue;
     bySource.set(l.sourceIp, (bySource.get(l.sourceIp) || 0) + 1);
     if (!logsBySource.has(l.sourceIp)) logsBySource.set(l.sourceIp, []);
     logsBySource.get(l.sourceIp)!.push(l);
@@ -941,7 +952,11 @@ function detectUnusualOutboundVolume(tenantId: string, logs: any[]): DetectedAno
   const eventCountBySource = new Map<string, number>();
   const logsBySource = new Map<string, any[]>();
   for (const l of logs) {
-    if (!l.sourceIp) continue;
+    // Outbound-only (has destinationIp) to match the outboundConnsPerHour
+    // baseline this is z-scored against — otherwise non-connection logs inflate
+    // the count into a false Exfiltration/T1048 detection (same fix as
+    // detectConnectionSpike).
+    if (!l.sourceIp || !l.destinationIp) continue;
     volumeBySource.set(l.sourceIp, (volumeBySource.get(l.sourceIp) || 0) + (l.message || "").length);
     eventCountBySource.set(l.sourceIp, (eventCountBySource.get(l.sourceIp) || 0) + 1);
     if (!logsBySource.has(l.sourceIp)) logsBySource.set(l.sourceIp, []);
@@ -1048,7 +1063,7 @@ function detectCredentialDumping(tenantId: string, logs: any[]): DetectedAnomaly
   if (suspiciousLogs.length > 0) {
     const bySource = new Map<string, any[]>();
     for (const l of suspiciousLogs) {
-      const src = l.sourceIp || l.hostname || "unknown";
+      const src = l.sourceIp || l.source || "unknown";
       if (!bySource.has(src)) bySource.set(src, []);
       bySource.get(src)!.push(l);
     }
@@ -1088,7 +1103,7 @@ function detectLogClearing(tenantId: string, logs: any[]): DetectedAnomaly[] {
       severity: "critical",
       description: `Log clearing detected: ${l.message?.substring(0, 200)}`,
       baselineDeviation: 10,
-      evidence: { source: l.source, user: l.user, hostname: l.hostname },
+      evidence: { source: l.source, user: l.user, hostname: l.source },
       sourceIp: l.sourceIp, relatedLogIds: [l.id],
     });
   }
@@ -1105,13 +1120,13 @@ function detectSecurityToolDisabled(tenantId: string, logs: any[]): DetectedAnom
 
   for (const l of disabledLogs) {
     anomalies.push({
-      entityId: l.hostname || l.sourceIp || "unknown", entityType: "endpoint",
+      entityId: l.source || l.sourceIp || "unknown", entityType: "endpoint",
       detectorName: "security_tool_disabled", mitreTactic: "Defense Evasion",
       mitreTechniqueId: "T1562.001", mitreTechniqueName: "Disable or Modify Tools",
       severity: "high",
       description: `Security tool disabled: ${l.message?.substring(0, 200)}`,
       baselineDeviation: 8,
-      evidence: { source: l.source, hostname: l.hostname },
+      evidence: { source: l.source, hostname: l.source },
       sourceIp: l.sourceIp, relatedLogIds: [l.id],
     });
   }
@@ -1131,13 +1146,13 @@ function detectSuspiciousExecution(tenantId: string, logs: any[]): DetectedAnoma
 
   for (const l of execLogs) {
     anomalies.push({
-      entityId: l.hostname || l.sourceIp || "unknown", entityType: "endpoint",
+      entityId: l.source || l.sourceIp || "unknown", entityType: "endpoint",
       detectorName: "suspicious_execution", mitreTactic: "Execution",
       mitreTechniqueId: "T1059", mitreTechniqueName: "Command and Scripting Interpreter",
       severity: "high",
       description: `Suspicious command execution: ${l.message?.substring(0, 200)}`,
       baselineDeviation: 8,
-      evidence: { command: l.message?.substring(0, 500), user: l.user, hostname: l.hostname },
+      evidence: { command: l.message?.substring(0, 500), user: l.user, hostname: l.source },
       sourceIp: l.sourceIp, relatedLogIds: [l.id],
     });
   }
@@ -1157,13 +1172,13 @@ function detectPersistenceMechanisms(tenantId: string, logs: any[]): DetectedAno
 
   for (const l of persistLogs) {
     anomalies.push({
-      entityId: l.hostname || l.sourceIp || "unknown", entityType: "endpoint",
+      entityId: l.source || l.sourceIp || "unknown", entityType: "endpoint",
       detectorName: "persistence_mechanism", mitreTactic: "Persistence",
       mitreTechniqueId: "T1053", mitreTechniqueName: "Scheduled Task/Job",
       severity: "medium",
       description: `Persistence mechanism detected: ${l.message?.substring(0, 200)}`,
       baselineDeviation: 5,
-      evidence: { source: l.source, hostname: l.hostname, user: l.user },
+      evidence: { source: l.source, hostname: l.source, user: l.user },
       sourceIp: l.sourceIp, relatedLogIds: [l.id],
     });
   }
@@ -1327,12 +1342,18 @@ function detectLateralHopping(tenantId: string, logs: any[]): DetectedAnomaly[] 
   // Same N×K → N×1 pattern as #187: track per-user logs in the same
   // aggregation pass so relatedLogIds is an O(1) Map lookup, not an
   // O(N) filter() per anomaly.
+  // The "host" a user reached is the destination of the remote-service log.
+  // security_logs has no `hostname` column, so the previous `!l.source` guard
+  // skipped EVERY log and this T1021 detector never fired. Group on
+  // destinationIp (the accessed host); fall back to source (the reporting
+  // host/agent) so host telemetry without a dest IP still counts.
   const byUser = new Map<string, Set<string>>();
   const remoteLogsByUser = new Map<string, any[]>();
   for (const l of remoteLogs) {
-    if (!l.user || !l.hostname) continue;
+    const host = l.destinationIp || l.source;
+    if (!l.user || !host) continue;
     if (!byUser.has(l.user)) byUser.set(l.user, new Set());
-    byUser.get(l.user)!.add(l.hostname);
+    byUser.get(l.user)!.add(host);
     if (!remoteLogsByUser.has(l.user)) remoteLogsByUser.set(l.user, []);
     remoteLogsByUser.get(l.user)!.push(l);
   }
