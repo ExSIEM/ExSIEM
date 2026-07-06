@@ -373,6 +373,22 @@ function signAwsRequest(opts: {
 
 // ── Normalizer helpers ─────────────────────────────────────────────────────────
 
+// Pick the first IP-shaped value from a list of candidate fields (each may be a
+// string, an array of strings, or absent). Returns undefined rather than a
+// non-address value, so a wrong/missing field can never inject garbage into
+// sourceIp. Handles IPv4 and colon-bearing IPv6.
+const EDR_IP_RE = /^(\d{1,3}\.){3}\d{1,3}$|^[0-9a-fA-F:]*:[0-9a-fA-F:]+$/;
+function firstIpValue(...vals: unknown[]): string | undefined {
+  for (const v of vals) {
+    if (typeof v === "string" && EDR_IP_RE.test(v.trim())) return v.trim();
+    if (Array.isArray(v)) {
+      const s = v.find((x) => typeof x === "string" && EDR_IP_RE.test(x.trim()));
+      if (s) return (s as string).trim();
+    }
+  }
+  return undefined;
+}
+
 function toNormalizedLog(
   tenantId: string,
   overrides: Partial<BatchLogEntry> & { source: string; message: string }
@@ -964,7 +980,12 @@ export async function pollPaloAlto(c: EdrCollector): Promise<{ events: BatchLogE
       category: "Malware",
       level,
       message:  (alert.description as string | undefined) ?? `XDR alert: ${alert.alert_name ?? "unknown"}`,
-      sourceIp: (alert.local_insert_job_id as string | undefined) ?? undefined,
+      // Was `local_insert_job_id` — a Cortex internal ingestion job counter, not
+      // an address. It corrupted sourceIp for every Palo Alto event (breaking
+      // correlation, geo/IOC enrichment, IP rules). Use the host/endpoint IP
+      // like the sibling pollers; host_ip may be a string or array. Fall back to
+      // undefined (honest "no IP") rather than a non-address value.
+      sourceIp: firstIpValue(alert.host_ip, alert.action_local_ip, alert.local_ip),
     } as Partial<BatchLogEntry> & { source: string; message: string });
   });
 
