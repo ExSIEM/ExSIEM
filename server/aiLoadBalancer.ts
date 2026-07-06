@@ -336,14 +336,22 @@ export class AILoadBalancer {
    */
   private async processRequest(request: QueuedRequest): Promise<void> {
     const startTime = Date.now();
-    
+    // Captured in the outer scope so the catch can attribute a failure to the
+    // model that was ACTUALLY selected. Previously the failure path used
+    // request.options?.preferredModel, which is undefined for normal auto-routing
+    // — so recordFailure never ran, the circuit breaker never tripped on a dead
+    // model, and failover never happened; and when a preferredModel WAS passed
+    // but selectModel chose a different one, the failure was mischarged to the
+    // innocent preferred model.
+    let selectedModel: AiModel | null = null;
+
     // Check timeout
     if (Date.now() - request.enqueueTime > request.timeout) {
       this.stats.failedRequests++;
       request.reject(new Error('Request timed out in queue'));
       return;
     }
-    
+
     try {
       const model = await this.selectModel(request.tenantId, request.taskType, {
         preferredModel: request.options?.preferredModel,
@@ -353,7 +361,8 @@ export class AILoadBalancer {
       if (!model) {
         throw new Error('No AI model available');
       }
-      
+      selectedModel = model;
+
       // Increment rate limit counter
       this.incrementRateLimit(model.id);
       
@@ -390,8 +399,9 @@ export class AILoadBalancer {
     } catch (error: any) {
       this.stats.failedRequests++;
 
-      // Record failed job for historical reporting (use preferredModel if known, avoid extra selectModel call)
-      const failedModelId = request.options?.preferredModel;
+      // Attribute the failure to the model that was actually selected (falling
+      // back to preferredModel only if selection itself failed before assigning).
+      const failedModelId = selectedModel?.id ?? request.options?.preferredModel;
       if (failedModelId) {
         db.insert(inferenceJobs).values({
           modelId: failedModelId,
@@ -402,11 +412,11 @@ export class AILoadBalancer {
           errorMessage: this.sanitizeErrorMessage(error?.message ?? 'Unknown error'),
           tenantId: request.tenantId,
         } as any).catch(() => { /* non-critical */ });
-      }
 
-      // Record failure for circuit breaker
-      if (request.options?.preferredModel) {
-        this.recordFailure(request.options.preferredModel);
+        // Record failure for the circuit breaker against the real model, so it
+        // trips after failureThreshold consecutive failures and selectModel
+        // fails over to the next healthy model.
+        this.recordFailure(failedModelId);
       }
 
       request.reject(error);
