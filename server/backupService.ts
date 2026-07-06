@@ -2,6 +2,29 @@ import { db } from './db';
 import { randomBytes } from "crypto";
 import { createChildLogger } from "./logger";
 const backupLog = createChildLogger("backup");
+
+// Sensitive columns that must never appear in an UNENCRYPTED backup/export.
+// Shared by createDatabaseBackup and exportTableData so the two export paths
+// can't drift (exportTableData previously had no redaction and leaked these).
+// For full-fidelity export including these, use the encrypted secure-backup path.
+const BACKUP_REDACTED_FIELDS: Record<string, string[]> = {
+  users: ["passwordHash", "mfaSecret", "backupCodes"],
+  api_keys: ["keyHash"],
+  integration_connectors: ["credentials", "apiKey", "apiSecret"],
+};
+function redactBackupRecords(tableName: string, records: any[]): any[] {
+  const redactList = BACKUP_REDACTED_FIELDS[tableName];
+  if (!redactList) return records;
+  return records.map((r: any) => {
+    const copy = { ...r };
+    for (const field of redactList) {
+      if (copy[field] !== undefined && copy[field] !== null) {
+        copy[field] = "[REDACTED — use secure backup for full export]";
+      }
+    }
+    return copy;
+  });
+}
 import { storage } from './storage';
 import { 
   users, tenants, uploadedFiles, offenses, alerts, correlationRules, 
@@ -119,23 +142,7 @@ export async function createDatabaseBackup(createdBy?: string, tenantId?: string
         // SECURITY: Redact sensitive authentication fields from the legacy
         // unencrypted backup. For full fidelity (including hashes for restore),
         // use createSecureBackup() which encrypts them with a passphrase.
-        const REDACTED_FIELDS: Record<string, string[]> = {
-          users: ["passwordHash", "mfaSecret", "backupCodes"],
-          api_keys: ["keyHash"],
-          integration_connectors: ["credentials", "apiKey", "apiSecret"],
-        };
-        const redactList = REDACTED_FIELDS[name];
-        const sanitized = redactList
-          ? records.map((r: any) => {
-              const copy = { ...r };
-              for (const field of redactList) {
-                if (copy[field] !== undefined && copy[field] !== null) {
-                  copy[field] = "[REDACTED — use secure backup for full export]";
-                }
-              }
-              return copy;
-            })
-          : records;
+        const sanitized = redactBackupRecords(name, records);
 
         tableExports[name] = sanitized;
         metadata.tables.push(name);
@@ -222,6 +229,12 @@ export async function exportTableData(tableName: string, format: 'json' | 'csv' 
     } else {
       return null;
     }
+
+    // Strip auth secrets (passwordHash/mfaSecret/backupCodes for users, keyHash,
+    // connector credentials) before serialising — this per-table export is an
+    // unencrypted download and previously returned these columns in cleartext,
+    // unlike createDatabaseBackup which already redacts them.
+    records = redactBackupRecords(tableName, records);
 
     if (format === 'csv' && records.length > 0) {
       const headers = Object.keys(records[0]);
