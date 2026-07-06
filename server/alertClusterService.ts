@@ -105,7 +105,14 @@ export function clusterAlerts(rows: RawAlertRow[]): AlertCluster[] {
   for (const row of rows) {
     const msgSource = (row.title || "") + " " + (row.description || "");
     const normalized = normalizeMessage(msgSource);
-    const clusterId = buildClusterId(row.tenantId, row.category, normalized);
+    // normalizeMessage strips IPs to "<IP>", so alerts from different source
+    // networks would otherwise collapse into one cluster. Per the module
+    // contract, fold the /24 subnet into the key when the row has a valid IP
+    // so distinct networks stay in distinct clusters; IP-less alerts are keyed
+    // by message alone.
+    const subnet = row.sourceIp ? getSubnet24(row.sourceIp) : null;
+    const clusterKey = subnet ? `${normalized}|net:${subnet}` : normalized;
+    const clusterId = buildClusterId(row.tenantId, row.category, clusterKey);
 
     const createdAt = row.createdAt instanceof Date ? row.createdAt : new Date(row.createdAt);
 
