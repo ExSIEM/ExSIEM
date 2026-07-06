@@ -2306,11 +2306,19 @@ export class DatabaseStorage implements IStorage {
     let query = db.select().from(customDashboards);
     
     if (tenantId && userId) {
-      // Get dashboards created by the user OR shared with the user
+      // Dashboards created by the user OR shared, WITHIN this tenant. The OR must
+      // be its own parenthesized group: a raw `created_by = U OR is_shared = true`
+      // fragment inside and() emits `tenant_id = T AND created_by = U OR
+      // is_shared = true`, and since AND binds tighter than OR that is
+      // `(tenant_id = T AND created_by = U) OR is_shared = true` — the is_shared
+      // branch loses the tenant filter and leaks every tenant's shared dashboards.
       query = db.select().from(customDashboards).where(
         and(
           eq(customDashboards.tenantId, tenantId),
-          sql`${customDashboards.createdBy} = ${userId} OR ${customDashboards.isShared} = true`
+          or(
+            eq(customDashboards.createdBy, userId),
+            eq(customDashboards.isShared, true),
+          )
         )
       );
     } else if (tenantId) {
