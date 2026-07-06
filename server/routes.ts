@@ -4427,7 +4427,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const metrics = normalizeHealthMetrics(req.body ?? {});
         const policy = resolveHealthPolicy(await storage.getAgentHealthPolicy((agent as any).tenantId).catch(() => undefined));
         const prevAlerted = ((agent as any).lastHealth?.alertedState as HealthStatus) || undefined;
-        const lastHealth = buildLastHealth(metrics, policy, now, prevAlerted);
+        const prevQuarantined = (agent as any).lastHealth?.quarantineEnqueued === true;
+        const lastHealth = buildLastHealth(metrics, policy, now, prevAlerted, prevQuarantined);
         await storage.updateAgent(agent.id, {
           lastHeartbeatAt: now,
           healthStatus: lastHealth.derivedStatus,

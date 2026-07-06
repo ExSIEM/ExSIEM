@@ -135,15 +135,17 @@ export function deriveHeartbeatHealth(metrics: HealthMetrics, policy: HealthPoli
 }
 
 /**
- * Build the `lastHealth` jsonb blob a heartbeat persists. `prevAlertedState` is
- * carried through untouched so the heartbeat writer never clobbers the sweep's
- * debounce marker.
+ * Build the `lastHealth` jsonb blob a heartbeat persists. The sweep-owned
+ * markers (`prevAlertedState` debounce, `prevQuarantineEnqueued` auto-quarantine
+ * latch) are carried through untouched so the heartbeat writer never clobbers
+ * them — otherwise the next sweep re-fires the corresponding action.
  */
 export function buildLastHealth(
   metrics: HealthMetrics,
   policy: HealthPolicyLike,
   now: Date,
   prevAlertedState?: HealthStatus,
+  prevQuarantineEnqueued?: boolean,
 ): Record<string, any> {
   const derived = deriveHeartbeatHealth(metrics, policy);
   return {
@@ -157,8 +159,11 @@ export function buildLastHealth(
     healthy: derived.healthy,
     derivedStatus: derived.status,
     degradedReasons: derived.degradedReasons,
-    // Preserve the sweep-owned marker across heartbeat writes.
+    // Preserve the sweep-owned markers across heartbeat writes. Dropping
+    // quarantineEnqueued let the next sweep see alreadyQuarantined=false and
+    // re-enqueue isolate_host on every heartbeat for one sustained tamper.
     ...(prevAlertedState ? { alertedState: prevAlertedState } : {}),
+    ...(prevQuarantineEnqueued ? { quarantineEnqueued: true } : {}),
   };
 }
 
