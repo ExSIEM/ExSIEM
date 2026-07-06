@@ -139,12 +139,20 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
           output = { sent: false, message: "Webhook URL is not allowed (private/loopback addresses blocked)" };
           break;
         }
+        // Spread triggerData FIRST so the entity's fields provide context
+        // (sourceIp, hostname, ...) but the operator-configured title/message/
+        // severity below take precedence. Previously the spread came last and
+        // clobbered config.* with the triggering alert's own title/description/
+        // severity — so a step configured to escalate ("CRITICAL: IP blocked")
+        // was silently sent with the alert's original (e.g. "low") values.
+        // Each explicit field still falls back to the entity value, then a
+        // generic default, when the operator left it unset.
         const payload = {
-          title: config.title || `SOAR Alert: ${context.playbookName}`,
-          description: config.message || `Playbook "${context.playbookName}" triggered.`,
-          severity: config.severity || "high",
-          timestamp: new Date().toISOString(),
           ...context.triggerData,
+          title: config.title || context.triggerData?.title || `SOAR Alert: ${context.playbookName}`,
+          description: config.message || context.triggerData?.description || `Playbook "${context.playbookName}" triggered.`,
+          severity: config.severity || context.triggerData?.severity || "high",
+          timestamp: new Date().toISOString(),
         };
 
         if (channel === "slack" && config.webhookUrl) {
