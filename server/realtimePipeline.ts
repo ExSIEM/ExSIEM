@@ -444,7 +444,7 @@ function markGroupFired(ruleId: string, groupValue: string): void {
 // → the caller emits no filter (count-all: fires early, never misses a detection).
 const COUNT_CLAUSE_COL: Record<string, { col: string; numeric?: boolean }> = {
   source: { col: "source" }, sourceIp: { col: "source_ip" }, destinationIp: { col: "destination_ip" },
-  user: { col: "user_field" }, category: { col: "category" }, level: { col: "level" }, message: { col: "message" },
+  user: { col: '"user"' }, category: { col: "category" }, level: { col: "level" }, message: { col: "message" },
   port: { col: "port", numeric: true }, threatScore: { col: "threat_score", numeric: true },
 };
 
@@ -535,7 +535,7 @@ async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promi
       // Map camelCase field names to DB column names — only whitelisted fields allowed
       const colMap: Record<string, string> = {
         source: "source", sourceIp: "source_ip", destinationIp: "destination_ip",
-        user: "user_field", category: "category", level: "level",
+        user: '"user"', category: "category", level: "level",
       };
       const col = colMap[rule.groupByField];
       if (col) {
