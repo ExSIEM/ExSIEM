@@ -716,7 +716,7 @@ function buildRecommendations(metrics: ReportMetrics): string[] {
     );
   }
 
-  if (metrics.falsePositiveRate > 10) {
+  if (metrics.falsePositiveRate > 5) {
     recs.push(
       `The ${metrics.falsePositiveRate}% false positive rate is above the recommended 5% threshold. Conduct a tuning sprint on the top noisy detection rules to reduce alert fatigue and improve analyst efficiency.`
     );
