@@ -181,6 +181,17 @@ function validateFreeText(
     }
   }
 
+  // attack_chain_reasoning's ≥200-char coherence gate lives in validateOutput
+  // but is only reached when policy.requireJson is true; its shipped default is
+  // requireJson:false, which returns here first, so the gate never ran and a
+  // 1-char "analysis" validated as coherent with no escalation. Enforce the
+  // same floor on the free-text path so short/garbage reasoning is rejected.
+  if (taskType === "attack_chain_reasoning") {
+    if (rawOutput.trim().length < 200) {
+      errors.push("reasoning output too short");
+    }
+  }
+
   const confidence = extractConfidence(rawOutput, null);
   const finalConfidence = confidence >= 0 ? confidence : 0.85;
   const valid = errors.length === 0;
