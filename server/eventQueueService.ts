@@ -446,9 +446,16 @@ export class EventQueueService {
     const priorities: EventPriority[] = ['critical', 'high', 'medium', 'low'];
     
     for (const priority of priorities) {
-      while (this.queues.get(priority)!.length > 0) {
+      const queue = this.queues.get(priority)!;
+      while (queue.length > 0) {
+        const before = queue.length;
         await this.processQueue(priority);
-        processed += this.config.batchSize[priority];
+        // If the queue didn't shrink, processQueue made no progress (e.g. the
+        // circuit breaker is open and it returned early). Stop draining this
+        // priority instead of busy-spinning; the leftover count is reported
+        // in `remaining` below.
+        if (queue.length >= before) break;
+        processed += before - queue.length;
       }
     }
     
