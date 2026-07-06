@@ -186,6 +186,25 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "maxmindService.ts: fromFile must be confined to GEOIP_IMPORT_DIR (no arbitrary host-file read)");
 }
 
+// ── 17. Creating a tenant must be superadmin-only ─────────────────────────────
+{
+  const rt = stripComments(read("server/routes.ts"));
+  // POST /api/tenants fans out heavy per-tenant seeding; a plain tenant admin
+  // creating tenants is an authz asymmetry + resource-amplification DoS.
+  ok(/post\("\/api\/tenants"[\s\S]{0,400}isSuperAdmin[\s\S]{0,120}Superadmin access required/.test(rt),
+    "routes.ts: POST /api/tenants must require superadmin (not any tenant admin)");
+}
+
+// ── 18. Notification-channel webhook test must use the DNS-aware SSRF guard ────
+{
+  const rt = stripComments(read("server/routes.ts"));
+  // The webhook *test* branch must use the async isPublicFetchUrlSafe (DNS-
+  // resolving) like the real send path — the sync isAllowedFetchUrl leaves a
+  // DNS-rebinding hole redirect:"error" can't close.
+  ok(/config\.webhookUrl \|\| config\.url[\s\S]{0,200}await isPublicFetchUrlSafe\(webhookUrl\)/.test(rt),
+    "routes.ts: notification-channel webhook test must use await isPublicFetchUrlSafe (DNS-aware SSRF guard)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

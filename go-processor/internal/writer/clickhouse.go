@@ -119,6 +119,12 @@ func (w *BatchWriter) WriteBatch(rows []LogRow) {
 func (w *BatchWriter) Flush() {
 	w.mu.Lock()
 	if len(w.batch) == 0 {
+		// Re-arm the one-shot timer even when there's nothing to flush. Otherwise
+		// the very first timer fire before any message arrives (Kafka startup
+		// handshake reliably exceeds flushTimeout) kills the periodic flush for
+		// the whole process — after that, batches only flush at flushSize or on
+		// Close, silently breaking the sub-second write SLA for low-volume tenants.
+		w.resetTimerLocked()
 		w.mu.Unlock()
 		return
 	}

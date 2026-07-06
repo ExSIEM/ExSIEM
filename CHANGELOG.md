@@ -2,6 +2,55 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.55.0] - 2026-07-06
+
+### Fix — webhook-test DNS-rebinding SSRF, tenant-create authz, Go processor flush/OOM, secret disclosure
+
+Sixteenth adversarial review pass (tenant/billing lifecycle, mobile/push/notification,
+the Go log processor, auth/session edge cases). The auth/session spine came back
+fully clean; the other three surfaces yielded six verified defects (three MED,
+three LOW). Security gate expanded to 30 invariants.
+
+- **DNS-rebinding SSRF in the notification-channel webhook test** (`server/routes.ts`,
+  MED). `POST /api/notification-channels/:id/test` guarded the outbound webhook
+  fetch with the *synchronous* `isAllowedFetchUrl` (literal host check only),
+  while the real alert-delivery path uses the DNS-resolving async
+  `isPublicFetchUrlSafe`. A tenant admin could store a webhook whose hostname
+  resolves to `169.254.169.254`/an internal service and hit "test" to make the
+  server POST there — `redirect:"error"` can't help since no redirect is involved.
+  The test branch now uses the same DNS-aware guard as the send path.
+- **Creating a tenant was allowed for any tenant `admin`, not just superadmin**
+  (`server/routes.ts`, MED). `POST /api/tenants` performs install-level,
+  cross-tenant provisioning with heavy per-tenant seeding fan-out, yet accepted a
+  plain tenant admin — an authorization asymmetry (the tenant *list* and
+  install-wide license activation are superadmin-only) and a resource-amplification
+  DoS (unbounded tenant-table + seed-row growth). Now superadmin-only.
+- **Go processor: periodic flush silently died after the first empty timer fire**
+  (`go-processor/internal/writer/clickhouse.go`, MED). The flush timer is a
+  one-shot `time.AfterFunc` re-armed only on non-empty flush/close; the empty-batch
+  early-return path never re-armed it. Since the Kafka startup handshake reliably
+  exceeds the 100ms flush timeout, the very first fire found an empty batch and
+  killed periodic flushing for the whole process — thereafter batches only flushed
+  at 5000 rows or on shutdown, breaking the sub-second write SLA for low-volume
+  tenants. Now re-arms on the empty path too.
+- **Go processor: batch memory bounded by row count, not bytes (OOM)**
+  (`go-processor/main.go`, MED→LOW). Kafka messages up to ~10MB were stored
+  untruncated in `RawLine` and accumulated 5000 rows/batch (~50GB worst case); a
+  misbehaving producer could OOM the processor. `RawLine` is now capped at 64KiB
+  (rune-safe), bounding a batch to a few hundred MB.
+- **Integration `apiEndpoint` returned in cleartext to any tenant user**
+  (`server/integrationRoutes.ts`, LOW). `GET /api/integrations[/:id]` masked
+  `config` secrets but spread the top-level `apiEndpoint` column unmasked; for
+  chat/webhook providers that column is itself a bearer secret (a Slack/Discord
+  incoming-webhook URL). Now masked for those providers.
+- **Go processor: byte-boundary string truncation could emit invalid UTF-8**
+  (`go-processor/internal/parser/parser.go`, LOW). Two `msg[:N]` cuts could split
+  a multi-byte rune; replaced with rune-safe truncation so downstream JSON
+  consumers don't choke.
+- **Cleanup**: the Go processor still trusts `tenantId` from the Kafka payload
+  (by design — the `exsiem.raw-logs` topic ACL is the trust boundary); documented,
+  no code change.
+
 ## [2.54.0] - 2026-07-06
 
 ### Fix — HTTP-ingest batch crash, malformed IOC array, OTLP count crash, GeoIP LFI, CSV-import SSRF ordering

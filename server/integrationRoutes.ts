@@ -24,10 +24,7 @@ router.get('/', isAuthenticated, async (req: Request, res: Response) => {
       .where(eq(integrationConnectors.tenantId, tenantId))
       .orderBy(desc(integrationConnectors.createdAt));
 
-    const sanitizedConnectors = connectors.map((c: any) => ({
-      ...c,
-      config: sanitizeConfig(c.config as Record<string, any>, c.provider),
-    }));
+    const sanitizedConnectors = connectors.map((c: any) => sanitizeConnector(c));
 
     return res.json(sanitizedConnectors);
   } catch (error: any) {
@@ -54,10 +51,7 @@ router.get('/:id', isAuthenticated, async (req: Request, res: Response) => {
       return res.status(404).json({ error: 'Integration not found' });
     }
 
-    return res.json({
-      ...connector,
-      config: sanitizeConfig(connector.config as Record<string, any>, connector.provider),
-    });
+    return res.json(sanitizeConnector(connector));
   } catch (error: any) {
     intRouteLog.error(`Error fetching integration: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     intRouteLog.error(`GET /:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -469,14 +463,34 @@ router.get('/providers/available', isAuthenticated, async (req: Request, res: Re
 function sanitizeConfig(config: Record<string, any>, provider: string): Record<string, any> {
   const sensitiveFields = ['password', 'botToken', 'authHeader', 'apiKey', 'apiToken', 'routingKey', 'secret', 'webhookUrl', 'token'];
   const sanitized = { ...config };
-  
+
   for (const field of sensitiveFields) {
     if (sanitized[field]) {
       sanitized[field] = '••••••••';
     }
   }
-  
+
   return sanitized;
+}
+
+// For chat/webhook providers the top-level apiEndpoint column IS a bearer secret
+// (e.g. a Slack/Discord incoming-webhook URL embeds an unguessable token). The
+// send path treats apiEndpoint as an alternative webhook target, so it must be
+// masked in read responses just like config.webhookUrl — otherwise any
+// authenticated tenant user (incl. viewer) could read another operator's secret.
+const WEBHOOK_SECRET_PROVIDERS = new Set(['slack', 'discord', 'teams', 'mattermost', 'custom_webhook']);
+
+// Mask the full connector row for a GET response: config secrets + the
+// apiEndpoint column when the provider's endpoint is itself a credential.
+function sanitizeConnector(connector: any): any {
+  const out = {
+    ...connector,
+    config: sanitizeConfig(connector.config as Record<string, any>, connector.provider),
+  };
+  if (out.apiEndpoint && WEBHOOK_SECRET_PROVIDERS.has(connector.provider)) {
+    out.apiEndpoint = '••••••••';
+  }
+  return out;
 }
 
 export default router;

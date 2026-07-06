@@ -125,7 +125,7 @@ import { requireScope } from './apiKeyService';
 import { initReportScheduler, scheduleReport, cancelScheduledReport, runReportNow, validateCronExpression } from './reportScheduler';
 import { getAllThreatActors, getThreatActorById, attributeThreatActors } from './threatActorAttribution';
 import { logManager, emergencyLogCleanup } from './lib/log-management';
-import { isPrivateHost } from './lib/ssrfGuard';
+import { isPrivateHost, isPublicFetchUrlSafe } from './lib/ssrfGuard';
 import { aiDashboardService } from './aiDashboardService';
 import { enrichAlert } from './alertEnrichmentPipeline';
 import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, isAllowedWebhookUrl } from './integrationService';
@@ -2936,9 +2936,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/tenants", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
+      // Creating a tenant is an install-level, cross-tenant provisioning action
+      // (it fans out heavy per-tenant seeding). It must be superadmin-only, like
+      // the tenant LIST and install-wide license activation — a plain tenant
+      // admin creating tenants is an authorization asymmetry and a resource-
+      // amplification/DoS vector (unbounded tenant-table + seed-row growth).
       const callerUser = await storage.getUser(req.user?.claims?.sub);
-      if (!['admin','superadmin'].includes(callerUser?.role || '')) {
-        return res.status(403).json({ message: "Admin access required" });
+      if (!(req as any).isSuperAdmin && callerUser?.role !== 'superadmin') {
+        return res.status(403).json({ message: "Superadmin access required to create tenants" });
       }
       // safeParse so validation failures return a clean 400 with field-level
       // detail instead of throwing into the generic catch (which logs at
@@ -7644,8 +7649,13 @@ Be specific, actionable, and concise. Use security terminology.`;
           try {
             const webhookUrl = config.webhookUrl || config.url || (channel as any).webhookUrl;
             if (webhookUrl) {
-              // SSRF guard: reject private/loopback addresses
-              if (!isAllowedFetchUrl(webhookUrl)) {
+              // SSRF guard: use the DNS-resolving async check (same as the real
+              // alert-delivery path). The sync isAllowedFetchUrl only inspects the
+              // literal host, so a public hostname whose A record resolves to
+              // 169.254.169.254 / an internal service (DNS rebinding) would slip
+              // through — redirect:"error" below can't help since no redirect is
+              // involved. isPublicFetchUrlSafe re-checks every resolved address.
+              if (!(await isPublicFetchUrlSafe(webhookUrl))) {
                 result = { success: false, message: "Webhook URL is not allowed (must be a public HTTPS/HTTP URL, not a private address)" };
                 break;
               }
