@@ -123,10 +123,27 @@ export async function readParquetFile(
   const out: ColdRow[] = [];
   try {
     // Default projection avoids the slow LIST column. Explicit `columns`
-    // wins so callers that need `iocs` get it.
-    const cursor = q.columns?.length
-      ? reader.getCursor(q.columns)
-      : reader.getCursor(FAST_COLUMNS);
+    // wins so callers that need `iocs` get it — BUT the per-row guards below
+    // read row.tenant_id / row.timestamp / row[filterKey] / row.message
+    // directly, so a projection that omits any of them would leave the value
+    // undefined and silently NO-OP that guard: dropping tenant_id disables the
+    // defense-in-depth tenant re-check (cross-tenant leak when two tenants share
+    // a bucket prefix), dropping timestamp disables the time-range filter. Always
+    // decode the columns the query needs to evaluate, on top of the caller's
+    // projection (restricted to known schema columns so getCursor never sees an
+    // unknown one, and without pulling the slow iocs LIST unless requested).
+    let decodeCols: string[];
+    if (q.columns?.length) {
+      const s = new Set<string>(q.columns);
+      s.add("tenant_id");
+      s.add("timestamp");
+      if (textNeedle) s.add("message");
+      for (const [k] of filterPairs) if (FAST_COLUMNS.includes(k)) s.add(k);
+      decodeCols = Array.from(s);
+    } else {
+      decodeCols = FAST_COLUMNS;
+    }
+    const cursor = reader.getCursor(decodeCols);
 
     for (;;) {
       const row = (await cursor.next()) as ColdRow | null;
