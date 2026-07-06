@@ -226,11 +226,12 @@ class ClickHouseService {
     if (!this.client) throw new Error("ClickHouse not enabled");
     const result = await this.client.query({
       query: `
-        SELECT minute, level, count
+        SELECT minute, level, sum(count) AS count
         FROM eps_counters
         WHERE tenant_id = {tenantId:String}
           AND minute >= {since:DateTime}
           AND minute <= {until:DateTime}
+        GROUP BY minute, level
         ORDER BY minute ASC
       `,
       query_params: {
