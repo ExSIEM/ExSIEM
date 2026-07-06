@@ -366,7 +366,14 @@ function tryKeyValue(line: string): RuleResult | null {
   }
   for (let bi = 0; bi < boundaries.length; bi++) {
     const start = boundaries[bi].valueStart;
-    const end = bi + 1 < boundaries.length ? boundaries[bi + 1].matchStart : line.length;
+    let end = bi + 1 < boundaries.length ? boundaries[bi + 1].matchStart : line.length;
+    // A quoted key=value pair between this boundary and the next unquoted key
+    // was skipped when building `boundaries`, so `end` would otherwise run past
+    // it and absorb the quoted pair's raw text into this (unquoted) value —
+    // e.g. `act=deny msg="C2 beaconing" src=…` stored act as
+    // `deny msg="C2 beaconing"`, breaking action-based detection. Clamp `end`
+    // to the start of the nearest already-consumed quoted span after `start`.
+    for (const [a] of consumed) { if (a >= start && a < end) end = a; }
     const raw = line.slice(start, end).trim();
     // Don't overwrite a quoted value we already stored
     if (raw && fields[boundaries[bi].key] === undefined) {
