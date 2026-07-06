@@ -336,18 +336,18 @@ router.get('/playbooks', isAuthenticated, async (req: Request, res: Response) =>
   }
 });
 
-router.post('/playbooks/:id/execute', isAuthenticated, async (req: Request, res: Response) => {
+router.post('/playbooks/:id/execute', isAuthenticated, requireAnalyst, async (req: Request, res: Response) => {
   try {
     const user = getMobileUser(req);
     if (!user) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
 
-    const userRole = (req as any).user?.role ?? (req as any).user?.claims?.role;
-    if (!["admin", "analyst", "superadmin"].includes(userRole)) {
-      return res.status(403).json({ error: "Insufficient permissions to execute playbooks" });
-    }
-
+    // Authorization is handled by requireAnalyst above (like the sibling mobile
+    // mutations and the web /playbooks/:id/execute route). The previous inline
+    // check read the untrusted IdP claims.role as a fallback and omitted
+    // content_developer — the persona that authors playbooks — so it wrongly
+    // 403'd content_developer users that the web path allows.
     const tenantId = getTenantId(req);
     if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
     const { id } = req.params;
