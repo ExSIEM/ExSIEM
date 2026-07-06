@@ -308,9 +308,16 @@ export async function sendMaintenanceAlertEmail(
   const text = `ExSIEM Maintenance [${tag}]: ${alert.title}\n\n${alert.message}\n\nCheck: ${alert.checkKey}\nState: ${resolved ? "resolved" : alert.status}`;
 
   try {
+    // recipients is a distribution list (operators/admins, which span tenants).
+    // Passing an array as `to` makes SendGrid build ONE personalization whose
+    // visible To header exposes every operator's address to all the others —
+    // leaking one tenant's admin email to unrelated tenants. Put them in bcc
+    // (hidden from each other) with a neutral visible To.
+    const neutral = process.env.EMAIL_FROM || "alerts@exsiem.io";
     await mailService.send({
-      to: recipients,
-      from: process.env.EMAIL_FROM || "alerts@exsiem.io",
+      to: neutral,
+      bcc: recipients,
+      from: neutral,
       subject,
       text,
       html,
