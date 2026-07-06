@@ -26,6 +26,7 @@ import {
   deceptionEventsTable as deceptionEvents,
   createHoneypot,
   deactivateHoneypot,
+  reconcileHoneypotRoute,
   testTriggerHoneypot,
   getHoneypotStats,
   type Honeypot,
@@ -179,9 +180,14 @@ export function registerDeceptionRoutes(app: Express): void {
         return res.status(404).json({ message: "Honeypot not found" });
       }
 
-      // If deactivated, remove from active routes
+      // Reconcile the live-route registry with the new row. Deactivation removes
+      // the trap; any other change (reactivation, path change, etc.) rebuilds it
+      // — previously only the deactivate case was wired, so reactivating or
+      // moving a honeypot left it silently 404'ing despite isActive=true.
       if (body.isActive === false) {
         await deactivateHoneypot(id, tenantId);
+      } else {
+        reconcileHoneypotRoute(updated as Honeypot);
       }
 
       res.json(updated);

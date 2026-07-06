@@ -214,6 +214,15 @@ const BUILT_IN_TRAPS: TrapTemplate[] = [
 // Keyed by path → array so multiple tenants can each have a honeypot at the same path
 const activeRoutes = new Map<string, Array<{ honeypotId: string; tenantId: string }>>();
 
+// Paths whose Express `app.all(path, …)` handler has been registered. Express
+// routes can't be removed, so this is tracked separately from activeRoutes
+// (which holds the currently-ACTIVE metas): a path may have a live Express
+// handler while activeRoutes has dropped its metas (e.g. after deactivation).
+// This lets reconcileHoneypotRoute re-add metas on reactivation without
+// registering a second Express handler for the same path (which would double-fire
+// events and send the response twice).
+const registeredExpressPaths = new Set<string>();
+
 // Built-in trap paths — always treated as decoys regardless of active state.
 const BUILT_IN_TRAP_PATHS = new Set<string>(BUILT_IN_TRAPS.map((t) => t.path));
 
@@ -376,14 +385,23 @@ function registerHoneypotRoute(app: Express, honeypot: Honeypot): void {
 
   const meta = { honeypotId: honeypot.id, tenantId: honeypot.tenantId };
 
-  if (activeRoutes.has(honeypot.path)) {
-    // Path already has an Express handler — just add this tenant's honeypot to the list
-    activeRoutes.get(honeypot.path)!.push(meta);
+  // Add/refresh this honeypot's active meta for the path (dedup so a re-register
+  // can't create two entries for the same honeypot).
+  const existingMetas = activeRoutes.get(honeypot.path);
+  if (existingMetas) {
+    if (!existingMetas.some(m => m.honeypotId === honeypot.id)) existingMetas.push(meta);
+  } else {
+    activeRoutes.set(honeypot.path, [meta]);
+  }
+
+  // Register the Express handler at most ONCE per path, ever — even if
+  // activeRoutes previously dropped the path (deactivation) and it's being
+  // re-added. Registering app.all twice would attach two handlers that both fire.
+  if (registeredExpressPaths.has(honeypot.path)) {
     log.info(`Added tenant trap for existing path: ${honeypot.path} (${honeypot.name})`);
     return;
   }
-
-  activeRoutes.set(honeypot.path, [meta]);
+  registeredExpressPaths.add(honeypot.path);
 
   // Register once for ALL HTTP methods; each hit fires events for every tenant's honeypot at this path
   app.all(honeypot.path, async (req: Request, res: Response) => {
@@ -430,6 +448,31 @@ function registerHoneypotRoute(app: Express, honeypot: Honeypot): void {
 // ── Public API ────────────────────────────────────────────────────────────────
 
 let _app: Express | null = null;
+
+/**
+ * Reconcile the in-memory live-route registry with a honeypot's current DB row
+ * after an update (reactivation or path change). The PATCH route previously only
+ * wired the deactivation case, so:
+ *   - reactivating a honeypot left it out of activeRoutes → the trap 404'd and
+ *     fired no events despite showing isActive=true; and
+ *   - changing a honeypot's path left the OLD path's meta live and never
+ *     registered the new path.
+ * This drops the honeypot's meta from EVERY path (clearing a stale/old path),
+ * then re-registers it at its current path if it's active. registerHoneypotRoute
+ * only adds a second Express handler via registeredExpressPaths guard, so this is
+ * safe to call repeatedly.
+ */
+export function reconcileHoneypotRoute(honeypot: Honeypot): void {
+  if (!_app) return;
+  for (const [path, metas] of Array.from(activeRoutes.entries())) {
+    const remaining = metas.filter(m => m.honeypotId !== honeypot.id);
+    if (remaining.length !== metas.length) {
+      if (remaining.length === 0) activeRoutes.delete(path);
+      else activeRoutes.set(path, remaining);
+    }
+  }
+  registerHoneypotRoute(_app, honeypot);
+}
 
 /**
  * initDeceptionEngine — registers all active honeypots from DB and seeds
