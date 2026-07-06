@@ -278,8 +278,14 @@ class AIStreamClassifier {
       recommendedAction:  result.recommendedAction,
     };
 
-    // Write to Kafka for downstream consumers
-    if (kafka.isEnabled) {
+    // Write to Kafka for downstream consumers. Skip the PROVISIONAL heuristic
+    // emit for the same reason as the ClickHouse write below: the async AI flush
+    // re-emits authoritatively. Without this guard a benign event that trips a
+    // heuristic keyword publishes a false-high provisional score (e.g. 0.80
+    // "block"), and the authoritative benign correction (<0.1) returns at the
+    // early-return above before it can publish a corrected/retracting message —
+    // leaving alerting/SOAR consumers with a permanent false positive.
+    if (!opts?.provisional && kafka.isEnabled) {
       kafka.publishAIResult(msg).catch(err =>
         aiLog.error(`Kafka AI result publish failed: ${err?.message ?? String(err)}`, { stack: err?.stack })
       );
