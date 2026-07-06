@@ -300,7 +300,15 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
           default: match = actual === value;
         }
         output = { field, operator, value, actual, match };
-        if (!match && step.onFailure === "skip_next") {
+        // A condition step's branch directive ("skip_next") is stored in
+        // onSuccess (schema: on_success enumerates continue|skip_next|goto_step|
+        // end; the editor's "On Success" control is the only writer). onFailure
+        // holds the *error*-path directive (stop|continue|retry|goto_step) and
+        // never carries skip_next, so reading it here made the guard inert:
+        // _skipNext was never set, and the step gated behind the condition
+        // (typically a destructive block_ip / isolate_host / disable_user) ran
+        // unconditionally regardless of whether the condition matched.
+        if (!match && step.onSuccess === "skip_next") {
           context._skipNext = true;
         }
         break;
