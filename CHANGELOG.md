@@ -2,6 +2,76 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.51.0] - 2026-07-06
+
+### Add — CI security gate + detection end-to-end tests; Fix — reserved-word column, cross-tenant AI/decoy defects
+
+Twelfth adversarial review pass (UEBA/BLADE, attack-chain/breach, AI provider/ACL,
+asset/vuln/zero-trust/deception) plus two new test-infrastructure deliverables.
+Server-only.
+
+**New — regression infrastructure (would have caught 2.50.0's detection HIGHs):**
+- `tests/security-regression.test.ts` + a dedicated **`security-gate` CI job** that
+  runs first and blocks the build. 14 static invariants encode shipped security
+  fixes (IdP-claim trust, SSRF `redirect:"error"`, chat-injection escaping, ReDoS
+  guard, secure-backup tenant scoping, response-action gating, reserved-word
+  column) — a failure means a fixed defect regressed.
+- `tests/detection-e2e.test.ts` (wired into the DB integration job) drives the real
+  correlation-rule evaluator against Postgres and asserts the alerts that land:
+  grouped-spray → one alert per user, single-event numeric rule fires, NULL-inclusive
+  negation, and the reserved-word `"user"` column.
+
+**Fixes:**
+- **Grouped-by-user rules never fired — nonexistent `user_field` column**
+  (`server/realtimePipeline.ts`, HIGH). The correlation engine mapped the `user`
+  group/condition field to a `user_field` column that does not exist (the column is
+  literally `user`, a SQL reserved word). Every grouped-by-user count query threw
+  "column user_field does not exist", so password-spray-by-account and any
+  user-grouped rule silently never alerted. Fixed to the quoted `"user"` identifier;
+  the new detection-e2e test proves a 3-user spray now produces 3 alerts.
+- **AI model discovery registered endpoints platform-wide (cross-tenant)**
+  (`server/localAiDiscovery.ts`, `server/routes.ts`, HIGH). `registerDiscoveredModels`
+  inserted models with a NULL tenantId (visible to every tenant via the
+  `isNull(tenantId)` union), and the admin probe route is per-tenant-admin. A tenant
+  admin could register an Ollama endpoint they control as platform-wide and have
+  other tenants' prompts routed to it (data exfiltration + poisoned analysis).
+  Discovered models are now scoped to the registering admin's tenant; the route
+  gained `enforceTenantIsolation`.
+- **Unauthenticated decoy hit fanned a critical alert into every tenant**
+  (`server/deceptionEngine.ts`, HIGH). Built-in honeypot traps are seeded on the
+  same standard paths (`/.env`, `/admin`, …) for every tenant, so one external
+  `curl /.env` created a `critical` alert + event + WS broadcast in *every*
+  customer's SOC — an unauthenticated write-amplification DoS and cross-tenant alert
+  poisoning. Hits now record against a single honeypot and are deduped per
+  (sourceIp, path).
+- **Honeypot stats loaded a week of events into memory** (`server/deceptionEngine.ts`,
+  MED). `getHoneypotStats` fetched every `deception_events` row for the week (an
+  attacker-inflatable table) to compute a distinct-IP count — OOM risk on any stats
+  call. Replaced with `COUNT(DISTINCT …)` / `COUNT(*)` aggregate SQL.
+- **UEBA anomaly dashboards always showed 0** (`server/routes.ts`,
+  `server/mobileRoutes.ts`, `server/storage.ts`, MED). Both the web and mobile
+  "open anomalies" counters queried `status = 'open'`, which is not a valid UEBA
+  anomaly status (anomalies are written `'new'`), so critical behavioral anomalies
+  sat unreviewed while the tile read 0. Now counts the unreviewed set
+  (`new` + `investigating`).
+- **CCPA "likely fine" exceeded its own statutory maximum** (`server/breachCalculator.ts`,
+  MED). The likely fine averaged the min with the *uncapped* raw fine instead of the
+  capped max, producing a headline "likely" fine up to 5.5× above the reported
+  maximum (legally impossible). Averages min and the capped max now.
+- **AI inference-time SSRF guard was a weaker hand-rolled copy** (`server/aiModelProvider.ts`,
+  MED). `getBaseUrl` skipped all validation for local model types and its inline
+  private-range checks missed integer/hex/octal IPs, IPv4-mapped-IPv6 metadata, and
+  CGNAT. Replaced with the shared hardened `isAllowedFetchUrl(endpoint, modelType)`
+  used at the create route / load-balancer / endpoint pool.
+- **LOW:** offense attribution/timeline alert queries now carry the tenant predicate
+  (defense-in-depth; the offense was already tenant-verified).
+
+Known deferred (documented): UEBA network detectors skip entities without a ≥10-sample
+baseline (cold-start recon from a fresh host under-fires); attack-chain merge recomputes
+predictions from the pre-merge tactic set and overwrites accumulated technique history;
+the unused `aiLoadBalancer.executeRequest` path lacks ACL/DB-budget enforcement; UEBA
+baselines have no outlier rejection (slow-ramp poisoning, mitigated by absolute floors).
+
 ## [2.50.0] - 2026-07-06
 
 ### Fix — missed-detection bugs, SOAR run_script escalation, residual IdP-claim trust, IOC cross-tenant leak

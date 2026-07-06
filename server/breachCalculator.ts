@@ -340,7 +340,11 @@ function calculateCCPA(a: BreachAssessment): RegulationExposure | null {
   const rawFine = records * finePerRecord;
   const minFine = Math.min(rawFine * 0.1, 2_500_000);
   const maxFine = Math.min(rawFine, 7_500 * records);
-  const likelyFine = Math.round((minFine + Math.min(rawFine, 50_000_000)) / 2);
+  // Average the min and the CAPPED max — not the uncapped rawFine. Averaging with
+  // rawFine produced a "likely" fine ABOVE the reported statutory max, which is
+  // legally impossible and is the headline number persisted/shown/embedded in the
+  // AI narrative. Guarantee min<=likely<=max.
+  const likelyFine = Math.round((minFine + maxFine) / 2);
 
   const mitigations: string[] = [];
   if (a.hasIncidentResponsePlan) mitigations.push("Documented incident response plan (demonstrates good faith)");

@@ -41,7 +41,7 @@ const plog = createChildLogger("pipeline");
 
 // ── Correlation Rule Engine ──────────────────────────────────────────────────
 
-interface CompiledRule {
+export interface CompiledRule {
   id: string;
   name: string;
   tenantId: string;
@@ -499,7 +499,8 @@ function firstConditionCountClause(firstCond: CompiledRule["conditions"][0] | un
 // DB-backed threshold check — atomic across all cluster workers.
 // Supports optional groupBy: counts matching events only from the same source/host
 // as the triggering log, so "5 failed logins from same host" works correctly.
-async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promise<void> {
+// Exported for the detection end-to-end regression test (tests/detection-e2e.test.ts).
+export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promise<void> {
   const tenantId = log.tenantId || "";
   const windowStart = new Date(Date.now() - rule.timeWindowMs);
 
@@ -532,7 +533,12 @@ async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promi
       // map lets each group have its own cooldown window.
       if (isGroupOnCooldown(rule.id, groupVal, rule.timeWindowMs)) return;
 
-      // Map camelCase field names to DB column names — only whitelisted fields allowed
+      // Map camelCase field names to DB column names — only whitelisted fields allowed.
+      // NOTE: the security_logs column is literally named `user`, a SQL reserved
+      // word, so it must be emitted QUOTED ("user"). The prior mapping to a
+      // nonexistent `user_field` made every grouped-by-user count query throw
+      // ("column user_field does not exist") — so grouped-by-user rules (e.g.
+      // password-spray by account) never fired. Quoted identifier fixes it.
       const colMap: Record<string, string> = {
         source: "source", sourceIp: "source_ip", destinationIp: "destination_ip",
         user: '"user"', category: "category", level: "level",
@@ -924,7 +930,7 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
  * Same rule + same group/source + same rule-window bucket = same fingerprint.
  * Used with a UNIQUE index to deduplicate across cluster workers.
  */
-function alertFingerprint(rule: CompiledRule, log: BatchLogEntry, groupVal?: string): string {
+export function alertFingerprint(rule: CompiledRule, log: BatchLogEntry, groupVal?: string): string {
   // Bucket from the log's timestamp, not processing time, so the same event
   // always maps to the same fingerprint across workers/paths (see IOC dedup).
   const ts = new Date((log as any).timestamp ?? Date.now()).getTime();

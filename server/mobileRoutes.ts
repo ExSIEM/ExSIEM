@@ -6,7 +6,7 @@ import { createChildLogger } from "./logger";
 const mobileLog = createChildLogger("mobile");
 import { db } from './db';
 import { offenses, alerts, uebaAnomalies, soarPlaybooks } from '@shared/schema';
-import { desc, eq, and, gte, count, sql } from 'drizzle-orm';
+import { desc, eq, and, gte, count, sql, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 
 const router = Router();
@@ -403,7 +403,8 @@ router.get('/quick-stats', isAuthenticated, async (req: Request, res: Response) 
         .where(and(eq(alerts.tenantId, tenantId), gte(alerts.createdAt, last24h))),
       db.select({ count: count() })
         .from(uebaAnomalies)
-        .where(and(eq(uebaAnomalies.tenantId, tenantId), eq(uebaAnomalies.status, 'open'))),
+        // 'open' is not a real UEBA anomaly status → always 0. Count unreviewed.
+        .where(and(eq(uebaAnomalies.tenantId, tenantId), inArray(uebaAnomalies.status, ['new', 'investigating']))),
     ]);
 
     return res.json({

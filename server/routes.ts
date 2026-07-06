@@ -8492,7 +8492,11 @@ Be specific, actionable, and concise. Use security terminology.`;
         const alertRows = await db
           .select({ mitreTechniqueIds: alertsTable.mitreTechniqueIds })
           .from(alertsTable)
-          .where(eq(alertsTable.offenseId, id))
+          // Tenant predicate (defense-in-depth): the offense is already tenant-
+          // verified, but scope the alert join too so a future ingest path that
+          // accepts an offense reference can't feed another tenant's technique IDs
+          // into this tenant's threat-actor attribution.
+          .where(and(eq(alertsTable.offenseId, id), eq(alertsTable.tenantId, offense.tenantId as string)))
           .limit(200);
         for (const row of alertRows) {
           if (Array.isArray(row.mitreTechniqueIds)) {
@@ -8583,7 +8587,8 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       const [relatedAlerts, mappedLogs] = await Promise.all([
         db.select().from(alertsTable)
-          .where(eq(alertsTable.offenseId, offenseId))
+          // Tenant predicate (defense-in-depth) — the offense is tenant-verified above.
+          .where(and(eq(alertsTable.offenseId, offenseId), eq(alertsTable.tenantId, (offense as any).tenantId as string)))
           .orderBy(desc(alertsTable.createdAt))
           .limit(500),
         db.select({
@@ -15332,7 +15337,10 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const profiles = await storage.getUebaUserProfiles(tenantId, undefined);
-      const anomalies = await storage.getUebaAnomalies(undefined, tenantId, "open");
+      // "open" is not a valid UEBA anomaly status (valid: new/investigating/
+      // confirmed/false_positive/resolved), so this counter always returned 0 and
+      // the dashboard showed no behavioral anomalies. Count the unreviewed set.
+      const anomalies = await storage.getUebaAnomalies(undefined, tenantId, ["new", "investigating"]);
       const byRisk = { critical: 0, high: 0, medium: 0, low: 0, none: 0 };
       for (const p of profiles as any[]) {
         const r = (p.riskLevel ?? "none") as keyof typeof byRisk;
@@ -16130,7 +16138,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   // POST body: { url: string, autoRegister?: boolean }
   // Tests whether an arbitrary URL hosts an OpenAI-compatible AI server and
   // optionally registers every discovered model. Works with any open-source AI.
-  app.post("/api/ai/probe-endpoint", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+  app.post("/api/ai/probe-endpoint", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { url, autoRegister = false } = req.body || {};
       if (!url || typeof url !== 'string') {
@@ -16167,7 +16175,13 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       let registered = 0;
       if (autoRegister) {
-        const r = await registerDiscoveredModels([result]);
+        // Scope the registered model to THIS admin's tenant (never platform-wide) —
+        // a per-tenant admin must not be able to register a model, pointing at an
+        // endpoint they control, that other tenants' prompts would be routed to.
+        // enforceTenantIsolation sets req.tenantId to the admin's own tenant (or,
+        // for a superadmin in the aggregate view, null → platform-wide, which is
+        // legitimate operator territory).
+        const r = await registerDiscoveredModels([result], (req as any).tenantId ?? null);
         registered = r.registered;
       }
 

@@ -1,0 +1,103 @@
+/**
+ * Security regression gate — fast, static invariant checks over server source
+ * that FAIL if a previously-fixed security defect is reintroduced. No DB, no
+ * network; pure source assertions so it can gate every PR cheaply.
+ *
+ * Each check encodes an invariant established by a shipped fix (see CHANGELOG
+ * 2.44.0–2.50.0). When one of these trips, a regression has landed — read the
+ * message, it names the fix that broke.
+ *
+ * Run:  npx tsx tests/security-regression.test.ts
+ */
+import { readFileSync } from "fs";
+import { join, dirname } from "path";
+import { fileURLToPath } from "url";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
+const stripComments = (s: string) =>
+  s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1"); // block + line comments (keep http://)
+
+let passed = 0, failed = 0;
+const fails: string[] = [];
+function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; fails.push(msg); console.log("  ❌ " + msg); } }
+
+// ── 1. IdP claims.role/tenant_id must not be trusted for authorization ─────────
+{
+  const sec = stripComments(read("server/security.ts"));
+  ok(!/user\.claims\?\.role/.test(sec),
+    "security.ts: enforceTenantIsolation must not read user.claims.role (IdP claim) for authz");
+  ok(!/user\.claims\?\.tenant_id/.test(sec),
+    "security.ts: enforceTenantIsolation must not resolve tenant from user.claims.tenant_id");
+
+  // No authz site may read the IdP claim BEFORE the DB-backed role (claims-first).
+  for (const f of ["server/routes.ts", "server/routes/missingRoutes.ts"]) {
+    const src = stripComments(read(f));
+    ok(!/claims\?\.role\s*\?\?\s*[^;]*\.role/.test(src) && !/claims\?\.role\s*\|\|\s*[^;]*\.role/.test(src),
+      `${f}: authorization must not read claims.role before the DB-backed user.role`);
+  }
+
+  // OIDC session must stamp a server-controlled role (fail-closed), never rely on the claim.
+  const auth = read("server/auth.ts");
+  ok(/user\.role\s*=\s*dbUser\.role/.test(auth),
+    "auth.ts: OIDC verify must stamp user.role from the DB user");
+  ok(/if \(!user\.role\) user\.role = "viewer"/.test(auth),
+    "auth.ts: OIDC session must fail-closed to 'viewer' when no DB role resolved");
+}
+
+// ── 2. Every outbound integration fetch must refuse redirects (SSRF) ───────────
+{
+  const svc = read("server/integrationService.ts");
+  const fetches = (svc.match(/await fetch\(/g) || []).length;
+  const redirects = (svc.match(/redirect:\s*['"]error['"]/g) || []).length;
+  ok(fetches > 0 && redirects >= fetches,
+    `integrationService.ts: every outbound fetch (${fetches}) must set redirect:'error' (found ${redirects})`);
+  // Chat senders must escape attacker-controlled content
+  ok(/escapeSlackMrkdwn\(/.test(svc) && /escapeChatMarkdown\(/.test(svc),
+    "integrationService.ts: chat senders must escape message/source (mrkdwn + markdown)");
+}
+
+// ── 3. Secure backup must not dump the tenants table cross-tenant ──────────────
+{
+  const bk = stripComments(read("server/secureBackupService.ts"));
+  ok(/name === "tenants"/.test(bk) && /where\(eq\(tenants\.id, tenantId\)\)/.test(bk),
+    "secureBackupService.ts: the tenants table must be scoped to the caller's own row");
+}
+
+// ── 4. Detection engine: correct reserved-word column + response-action gating ─
+{
+  const rt = stripComments(read("server/realtimePipeline.ts"));
+  ok(!/user_field/.test(rt),
+    "realtimePipeline.ts: must not reference the nonexistent `user_field` column (use quoted \"user\")");
+  const ai = stripComments(read("server/agenticAI.ts"));
+  ok(/allowResponseActions/.test(ai) && /sideEffect/.test(ai),
+    "agenticAI.ts: state-changing response actions must be gated behind allowResponseActions");
+}
+
+// ── 5. exQL must use the hardened ReDoS guard, not the adjacent-quantifier hack ─
+{
+  const exql = stripComments(read("server/exqlEngine.ts"));
+  ok(/isSafeRegex\(/.test(exql),
+    "exqlEngine.ts: safeRegex must delegate to the hardened isSafeRegex (nested-quantifier walker)");
+}
+
+// ── 6. SAML must not auto-link SSO onto a password-based local account ──────────
+{
+  const saml = stripComments(read("server/samlAuth.ts"));
+  const guards = (saml.match(/existing\[0\]\.passwordHash/g) || []).length;
+  ok(guards >= 2,
+    "samlAuth.ts: both SP- and IdP-initiated paths must refuse to link SSO onto a passwordHash account");
+}
+
+// ── 7. IOC enrichment cache must be tenant-scoped ──────────────────────────────
+{
+  const ioc = stripComments(read("server/iocEnrichmentService.ts"));
+  ok(/\$\{tenantId \?\? "global"\}:\$\{indicator\}/.test(ioc),
+    "iocEnrichmentService.ts: enrichment cache key must include tenantId");
+}
+
+console.log("\n═══════════════════════════════════════════════════");
+console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
+console.log("═══════════════════════════════════════════════════");
+if (failed > 0) { console.log("\nRegressions:\n  - " + fails.join("\n  - ")); process.exit(1); }
+console.log("\n✅ All security-regression invariants hold!");

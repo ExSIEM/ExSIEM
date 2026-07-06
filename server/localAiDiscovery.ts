@@ -296,6 +296,13 @@ export async function discoverEnvEndpoints(): Promise<DiscoveredServer[]> {
 
 export async function registerDiscoveredModels(
   servers: DiscoveredServer[],
+  // Tenant that owns the discovered models. NULL = platform-wide (visible to
+  // every tenant) and is ONLY for the server-side startup auto-discovery of the
+  // operator's own local models. The admin-triggered probe route MUST pass its
+  // own tenantId: otherwise a per-tenant admin could register a model pointing at
+  // an endpoint THEY control as platform-wide, and getAiModels() (which unions
+  // isNull(tenantId)) would then route every other tenant's prompts to it.
+  tenantId: string | null = null,
 ): Promise<{ registered: number; skipped: number }> {
   const hw = detectHardware();
   let registered = 0;
@@ -322,6 +329,7 @@ export async function registerDiscoveredModels(
         displayName: `${server.serverType}: ${modelName}`,
         modelType: server.modelType,
         endpoint: server.inferenceBase,
+        tenantId,
         isEnabled: true,
         priority: 10,
         maxTokens: 4096,

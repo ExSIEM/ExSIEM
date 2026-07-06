@@ -223,6 +223,26 @@ const activeRoutes = new Map<string, Array<{ honeypotId: string; tenantId: strin
 // events and send the response twice).
 const registeredExpressPaths = new Set<string>();
 
+// Per-(sourceIp,path) dedup for decoy hits. The decoy endpoints are
+// unauthenticated (attackers must reach them), so without this a single looped
+// `curl /.env` is an unauthenticated write-amplification DoS (one alert + event
+// + WS broadcast per hit per tenant). Bounded map, oldest-first eviction.
+const DECOY_HIT_TTL_MS = 60_000;
+const DECOY_HIT_MAX = 50_000;
+const recentDecoyHits = new Map<string, number>();
+function decoyHitSeen(sourceIp: string, path: string): boolean {
+  const key = `${sourceIp}:${path}`;
+  const now = Date.now();
+  const prev = recentDecoyHits.get(key);
+  if (prev !== undefined && now - prev < DECOY_HIT_TTL_MS) return true;
+  if (!recentDecoyHits.has(key) && recentDecoyHits.size >= DECOY_HIT_MAX) {
+    const oldest = recentDecoyHits.keys().next().value;
+    if (oldest !== undefined) recentDecoyHits.delete(oldest);
+  }
+  recentDecoyHits.set(key, now);
+  return false;
+}
+
 // Built-in trap paths — always treated as decoys regardless of active state.
 const BUILT_IN_TRAP_PATHS = new Set<string>(BUILT_IN_TRAPS.map((t) => t.path));
 
@@ -434,11 +454,18 @@ function registerHoneypotRoute(app: Express, honeypot: Honeypot): void {
       return;
     }
 
-    // Fire events for all tenants' honeypots in parallel (skipResponse=true so each
-    // handler records the event without touching res), then send a single response.
-    Promise.allSettled(activeHps.map(hp => handleTrapTriggered(req, res, hp, false, true)))
-      .catch(() => {});
-    // Send the actual HTTP response using the first honeypot's config
+    // Cross-tenant fan-out fix: built-in traps are seeded on the SAME standard
+    // paths (/.env, /admin, …) for EVERY tenant, so `activeHps` at a shared path
+    // holds one honeypot per tenant. Firing all of them turned a single external
+    // scanner hit into a `critical` alert in EVERY customer's SOC. Record the hit
+    // against only ONE honeypot (the request has no tenant attribution — for a
+    // tenant-unique custom path there is exactly one honeypot anyway). Plus a
+    // per-(sourceIp,path) dedup so a flood can't amplify writes.
+    const sourceIp = req.ip || req.socket?.remoteAddress || "unknown";
+    if (!decoyHitSeen(sourceIp, req.path)) {
+      handleTrapTriggered(req, res, activeHps[0], false, true).catch(() => {});
+    }
+    // Always send a decoy response (looks live to the attacker even when deduped).
     sendTrapResponse(res, activeHps[0]);
   });
 
@@ -681,8 +708,15 @@ export async function getHoneypotStats(tenantId: string): Promise<{
           eq(deceptionEvents.isTest, false),
         ),
       ),
+    // Aggregate in SQL — the old code fetched EVERY week event into Node to
+    // compute a distinct-IP set and a count. deception_events is attacker-
+    // inflatable (unauthenticated decoy hits), so a busy week could OOM the
+    // process on any /api/deception/stats call. COUNT(DISTINCT …)+COUNT(*) instead.
     db
-      .select({ sourceIp: deceptionEvents.sourceIp })
+      .select({
+        uniqueIps: sql<number>`count(distinct ${deceptionEvents.sourceIp})`,
+        total: count(),
+      })
       .from(deceptionEvents)
       .where(
         and(
@@ -699,7 +733,8 @@ export async function getHoneypotStats(tenantId: string): Promise<{
       .limit(20),
   ]);
 
-  const uniqueIps = new Set(weekEvents.map((e: { sourceIp: string | null }) => e.sourceIp).filter((ip: string | null): ip is string => !!ip)).size;
+  const uniqueIps = Number((weekEvents as any[])[0]?.uniqueIps ?? 0);
+  const weekTriggerCount = Number((weekEvents as any[])[0]?.total ?? 0);
   const activeHoneypots = allHoneypots.filter((h: Honeypot) => h.isActive);
   const totalTriggers = allHoneypots.reduce((s: number, h: Honeypot) => s + (h.triggerCount || 0), 0);
   const top = allHoneypots.sort((a: Honeypot, b: Honeypot) => (b.triggerCount || 0) - (a.triggerCount || 0))[0];
@@ -709,7 +744,7 @@ export async function getHoneypotStats(tenantId: string): Promise<{
     activeHoneypots: activeHoneypots.length,
     totalTriggers,
     triggersToday: Number(todayEvents[0]?.count ?? 0),
-    triggersThisWeek: weekEvents.length,
+    triggersThisWeek: weekTriggerCount,
     uniqueAttackerIps: uniqueIps,
     topTriggeredHoneypot: top
       ? { name: top.name, triggerCount: top.triggerCount || 0 }

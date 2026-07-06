@@ -8,6 +8,7 @@ import { storage } from './storage';
 import { db } from './db';
 import { aiInferenceEvents } from '@shared/schema';
 import { getAllowedModelIds } from './aiModelAcl';
+import { isAllowedFetchUrl } from './security';
 import { isTaskAllowedForUser } from './aiTaskAcl';
 import type { AiModel, AiTaskAssignment, AiTaskType } from '@shared/schema';
 import { tierIndex } from './aiHarnessProfiler';
@@ -140,47 +141,15 @@ export class AIModelProvider {
 
   private getBaseUrl(modelType: string, endpoint?: string | null): string {
     if (endpoint) {
-      // Local self-hosted runtimes: operator's own endpoint is the target, so
-      // skip the SSRF guard entirely — loopback/private is the *expected* host.
-      if (LOCAL_MODEL_TYPES.has(modelType)) {
-        return endpoint;
-      }
-      // SSRF guard: only allow HTTPS endpoints to external hosts
-      let parsed: URL;
-      try { parsed = new URL(endpoint); } catch { return 'https://api.openai.com/v1'; }
-      if (parsed.protocol !== 'https:') return 'https://api.openai.com/v1';
-      // Block private/loopback ranges. IPv6 hostnames arrive bracketed
-      // ([::1]) per RFC 3986; URL.hostname strips the brackets but keeps
-      // the colons, so we match against the unbracketed form.
-      const host = parsed.hostname.toLowerCase();
-      if (
-        host === 'localhost' ||
-        host.startsWith('127.') ||
-        host.startsWith('10.') ||
-        host.startsWith('192.168.') ||
-        host.startsWith('0.') ||                 // 0.0.0.0/8
-        host.startsWith('169.254.') ||           // 169.254.0.0/16 link-local (covers all cloud metadata variants)
-        host.endsWith('.internal') ||
-        host.endsWith('.local') ||
-        host === 'metadata.google.internal' ||
-        // IPv6 loopback, link-local, ULA, IPv4-mapped private
-        host === '::1' ||
-        host === '::' ||
-        host.startsWith('fe80:') || host.startsWith('fe80::') ||  // link-local
-        host.startsWith('fc') || host.startsWith('fd') ||         // ULA fc00::/7
-        host.startsWith('::ffff:127.') ||                         // IPv4-mapped loopback
-        host.startsWith('::ffff:10.') ||
-        host.startsWith('::ffff:192.168.')
-      ) {
-        return 'https://api.openai.com/v1';
-      }
-      // Block 172.16.0.0/12 private range
-      const m = host.match(/^172\.(\d+)\./);
-      if (m && parseInt(m[1]) >= 16 && parseInt(m[1]) <= 31) return 'https://api.openai.com/v1';
-      // Block IPv4-mapped 172.16-31.x.x.x in IPv6 form
-      const m6 = host.match(/^::ffff:172\.(\d+)\./);
-      if (m6 && parseInt(m6[1]) >= 16 && parseInt(m6[1]) <= 31) return 'https://api.openai.com/v1';
-      return endpoint;
+      // Use the SINGLE hardened guard shared by the create route, load-balancer,
+      // and endpoint pool — not a hand-rolled inline copy that missed integer/hex/
+      // octal IPs, IPv4-mapped-IPv6 metadata, and CGNAT, and skipped ALL validation
+      // for local model types. isAllowedFetchUrl(endpoint, modelType) permits an
+      // operator's own loopback endpoint for local runtimes while still blocking
+      // metadata / .internal / rebinding targets. On failure fall back to the
+      // provider default (never dial the disallowed host).
+      if (isAllowedFetchUrl(endpoint, modelType)) return endpoint;
+      return 'https://api.openai.com/v1';
     }
 
     switch (modelType) {
@@ -274,7 +243,7 @@ export class AIModelProvider {
       // silently served the MEDIUM assignment, a quality/safety downgrade on the
       // highest-severity path. Honor the explicit subtype.
       const actualTask =
-        (taskType === 'threat_analysis' ||
+        ((taskType as string) === 'threat_analysis' ||
          (taskType.startsWith('threat_analysis') && options?.threatScore != null))
           ? this.getThreatAnalysisTask(options?.threatScore)
           : taskType;

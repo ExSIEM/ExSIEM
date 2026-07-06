@@ -4122,12 +4122,16 @@ export class DatabaseStorage implements IStorage {
   }
 
 
-  async getUebaAnomalies(userProfileId?: string, tenantId?: string, status?: string, limit = 500): Promise<UebaAnomaly[]> {
+  async getUebaAnomalies(userProfileId?: string, tenantId?: string, status?: string | string[], limit = 500): Promise<UebaAnomaly[]> {
     if (userProfileId) {
       return await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.userProfileId, userProfileId)).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
     }
     if (tenantId && status) {
-      return await db.select().from(uebaAnomalies).where(and(eq(uebaAnomalies.tenantId, tenantId), eq(uebaAnomalies.status, status as any))).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
+      // Accept a single status or a set (e.g. the "unreviewed" set new+investigating).
+      const statusCond = Array.isArray(status)
+        ? inArray(uebaAnomalies.status, status as any[])
+        : eq(uebaAnomalies.status, status as any);
+      return await db.select().from(uebaAnomalies).where(and(eq(uebaAnomalies.tenantId, tenantId), statusCond)).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
     }
     if (tenantId) {
       return await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.tenantId, tenantId)).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
@@ -6372,12 +6376,16 @@ export class MemStorage implements IStorage {
     return result;
   }
 
-  async getUebaAnomalies(userProfileId?: string, tenantId?: string, status?: string, limit = 500): Promise<UebaAnomaly[]> {
+  async getUebaAnomalies(userProfileId?: string, tenantId?: string, status?: string | string[], limit = 500): Promise<UebaAnomaly[]> {
     if (userProfileId) {
       return await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.userProfileId, userProfileId)).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
     }
     if (tenantId && status) {
-      return await db.select().from(uebaAnomalies).where(and(eq(uebaAnomalies.tenantId, tenantId), eq(uebaAnomalies.status, status as any))).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
+      // Accept a single status or a set (e.g. the "unreviewed" set new+investigating).
+      const statusCond = Array.isArray(status)
+        ? inArray(uebaAnomalies.status, status as any[])
+        : eq(uebaAnomalies.status, status as any);
+      return await db.select().from(uebaAnomalies).where(and(eq(uebaAnomalies.tenantId, tenantId), statusCond)).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
     }
     if (tenantId) {
       return await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.tenantId, tenantId)).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
