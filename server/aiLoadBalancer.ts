@@ -344,12 +344,18 @@ export class AILoadBalancer {
       return;
     }
     
+    // Hoisted so the catch block can attribute a failure to the model that
+    // actually ran, not to request.options.preferredModel (which is undefined
+    // on the normal auto-routing path — see the catch block below).
+    let selectedModel: AiModel | null = null;
+
     try {
       const model = await this.selectModel(request.tenantId, request.taskType, {
         preferredModel: request.options?.preferredModel,
         threatScore: request.options?.threatScore
       });
-      
+      selectedModel = model;
+
       if (!model) {
         throw new Error('No AI model available');
       }
@@ -390,8 +396,9 @@ export class AILoadBalancer {
     } catch (error: any) {
       this.stats.failedRequests++;
 
-      // Record failed job for historical reporting (use preferredModel if known, avoid extra selectModel call)
-      const failedModelId = request.options?.preferredModel;
+      // Attribute the failure to the model that actually ran (falling back to
+      // preferredModel only if selection itself failed before choosing one).
+      const failedModelId = selectedModel?.id ?? request.options?.preferredModel;
       if (failedModelId) {
         db.insert(inferenceJobs).values({
           modelId: failedModelId,
@@ -402,11 +409,9 @@ export class AILoadBalancer {
           errorMessage: this.sanitizeErrorMessage(error?.message ?? 'Unknown error'),
           tenantId: request.tenantId,
         } as any).catch(() => { /* non-critical */ });
-      }
 
-      // Record failure for circuit breaker
-      if (request.options?.preferredModel) {
-        this.recordFailure(request.options.preferredModel);
+        // Record failure for circuit breaker
+        this.recordFailure(failedModelId);
       }
 
       request.reject(error);
