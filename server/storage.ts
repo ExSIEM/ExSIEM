@@ -1135,8 +1135,17 @@ export class DatabaseStorage implements IStorage {
         .orderBy(desc(systemMetrics.recordedAt))
         .limit(1);
       if (tenantRow) return tenantRow;
-      // Fall back to the most recent global (null tenantId) snapshot
+      // Fall back to the most recent GLOBAL (null tenantId) snapshot only.
+      // The unfiltered query below would return whichever tenant recorded metrics
+      // most recently — leaking another tenant's system metrics to a tenant that
+      // has none of its own.
+      const [globalRow] = await db.select().from(systemMetrics)
+        .where(isNull(systemMetrics.tenantId))
+        .orderBy(desc(systemMetrics.recordedAt))
+        .limit(1);
+      return globalRow;
     }
+    // No tenant scope requested (intentional platform-wide lookup).
     const [result] = await db.select().from(systemMetrics)
       .orderBy(desc(systemMetrics.recordedAt))
       .limit(1);
