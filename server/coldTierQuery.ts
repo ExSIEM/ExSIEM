@@ -105,13 +105,24 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
   // partition whose distinct-value set doesn't include that value. The
   // `column_stats IS NULL` branch keeps back-compat with older files
   // written before stats existed — those still get opened and scanned.
+  //
+  // The `NOT jsonb_exists(column_stats, col)` branch is equally essential:
+  // the writer DROPS a column's distinct-value set when its cardinality
+  // exceeds STATS_MAX_CARDINALITY (parquetColdWriter droppedHighCard), so
+  // for a high-volume file the stat key is simply absent — yet
+  // `column_stats` itself is non-null (it always carries `_msg_bloom`).
+  // Without this branch `column_stats->col` is SQL NULL, `NULL @> [v]` is
+  // NULL, and the whole predicate is NULL → the row is excluded → the file
+  // is silently pruned even though it very likely contains the value (that
+  // high cardinality is exactly why the stats were dropped). Treat an
+  // absent stat key as "unknown, must scan", never as "not present".
   // GIN index on column_stats keeps this fast as the table grows.
   const statFilters = input.filters || {};
   const STAT_COLS = ["source", "level", "category", "action", "protocol"] as const;
   for (const col of STAT_COLS) {
     const v = (statFilters as any)[col];
     if (v === undefined || v === null || String(v).length === 0) continue;
-    conds.push(sql`(column_stats IS NULL OR column_stats->${col} @> ${JSON.stringify([v])}::jsonb)`);
+    conds.push(sql`(column_stats IS NULL OR NOT jsonb_exists(column_stats, ${col}) OR column_stats->${col} @> ${JSON.stringify([v])}::jsonb)`);
   }
 
   // We don't restrict tier="cold" here on purpose: frozen-tier objects
