@@ -568,7 +568,15 @@ function parseSyslog5424(line: string): NormalizedLog | null {
   // a NILVALUE log fell through and the literal `-` was prepended to the
   // captured message, breaking downstream parsers that try to match the
   // inner CEF/Zeek/etc. text. Accept both forms — bracketed SD OR `-`.
-  const m = line.match(/^<(\d{1,3})>(\d)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(?:-|\[([^\]]*)\])\s*(.*)/);
+  //
+  // The SD element body must also allow MULTIPLE elements (RFC 5424 §6.5
+  // routinely emits `[timeQuality …][origin …]`) and escaped `]` (`\]`, §6.3.3).
+  // A single `[^\]]*` element stopped at the first `]`, spilling every later
+  // SD element — or the text after an escaped `]` — into the message field,
+  // which corrupts full-text detection matches and defeats the inner-payload
+  // re-parse (a syslog-wrapped CEF/Zeek line no longer starts cleanly). Match
+  // one-or-more `[...]` elements, honoring escapes.
+  const m = line.match(/^<(\d{1,3})>(\d)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(?:-|(?:\[(?:[^\]\\]|\\.)*\])+)\s*(.*)/);
   if (!m) return null;
 
   const { level } = parseSeverityFromPRI(parseInt(m[1]));
@@ -589,10 +597,10 @@ function parseSyslog5424(line: string): NormalizedLog | null {
     source: app || host || "syslog",
     level,
     category: "syslog",
-    message: m[9] || "",
+    message: m[8] || "",
     hostname: host,
     application: app,
-    sourceIp: extractIPs(m[9] || "")[0],
+    sourceIp: extractIPs(m[8] || "")[0],
     rawLine: line,
     parserUsed: "syslog5424",
   };
