@@ -2,6 +2,58 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.47.0] - 2026-07-05
+
+### Fix — API-key scope bypass, spool data-loss race, parser ReDoS, ingest-node collision
+
+Eighth adversarial review pass (custom-parser engine, API-key service/scopes,
+Kafka/clustering, agent durable spool). Four HIGH defects plus MED hardening.
+Agent runtime → 1.29.6.
+
+- **API-key scope restriction was a near-total no-op** (`server/auth.ts`,
+  `server/apiKeyService.ts`, HIGH). `requireScope` was wired onto only ~5 routes,
+  so a key with an explicit read-only scope list (e.g. `["read:logs"]`) inherited
+  the owner's full role everywhere else — a "read-only" key could isolate hosts,
+  block IPs, ingest logs, and import IOCs. Added a default-deny: a restricted key
+  with no write-capable scope (`write:`/`manage:`/`respond:`/…) is now rejected on
+  every state-changing method (POST/PUT/PATCH/DELETE). Also enforced the per-key
+  `rateLimitPerMin` (previously stored/advertised but never applied).
+- **Durable spool duplicated AND silently lost events under concurrent flush**
+  (`agent/exsiem-agent.js`, HIGH). `flushQueue()` runs unawaited from ~12 timers
+  with no reentrancy guard; two overlapping flushes read the same shared spool
+  cursor offset, re-sent the same slice, and advanced the offset by both lengths —
+  duplicating some events and permanently losing the segment in between (on the
+  normal "connection restored, drain backlog" path — exactly when the spool must
+  guarantee at-least-once). Added a `flushInProgress` serialization guard. Spool
+  files are also now created `0o700`/`0o600` (they hold raw events / possible
+  secrets and were world-readable).
+- **Custom-parser ReDoS guard was bypassable** (`server/customParserEngine.ts`,
+  `server/routes/featureRoutes.ts`, HIGH). `isSafeRegex`'s `[^)]*` checks stopped
+  at the first `)`, so a double-paren wrap `((a+))+$` (equivalent to the classic
+  evil `(a+)+$`) passed and ran against every ingested line — freezing the
+  single-threaded loop for all tenants. Worse, `/custom-parsers/test` compiled and
+  ran the regex synchronously and was reachable by **any** authenticated user.
+  Added a balanced-paren walker that rejects nested UNBOUNDED quantifiers (while
+  allowing bounded `{n}`/`{n,m}` like the IPv4 `(\d{1,3}\.){3}`), and gated the
+  test route with `requireContentDev`. New regression test (18 assertions).
+- **Multi-worker ingest node dropped ~(N-1)/N of its logs** (`server/index.ts`,
+  `server/ingestForwarder.ts`, HIGH). Every cluster worker registers as a forwarder,
+  but all workers share the `(hostname, ip)` identity — only the one that won the
+  `ON CONFLICT` INSERT got a node secret; the rest could never forward and silently
+  dropped their SO_REUSEPORT share of ingested logs. Each worker now registers under
+  a per-worker identity (`<host>-w<workerId>`) so all of them can forward.
+
+Also: the fire-and-forget Kafka raw-log publish (feeds the ClickHouse path) no
+longer swallows errors silently — a sustained broker outage now emits a throttled
+warning with a dropped-event count (the Postgres/ClickHouse store divergence was
+previously invisible). Deferred (noted): the Go consumer's timer-commit +
+per-message-UUID (at-least-once/dedup) needs a Go-side change; the spool
+poison-batch (permanent 4xx) wedge; the custom-parser broad-match hijack
+(`detectRegex: "."`); and restricting a superadmin-owned key to its bound tenant.
+
+Green: tsc, smoke (13,882), custom-parser ReDoS (18), parser-completeness, and the
+agent suites.
+
 ## [2.46.0] - 2026-07-05
 
 ### Fix — dead UEBA detector, fabricated compliance scores, GeoIP + agent FPs

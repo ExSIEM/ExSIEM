@@ -145,14 +145,23 @@ function createSpool(options = {}) {
       const chunk = lines.join("\n") + "\n";
       const chunkBytes = Buffer.byteLength(chunk);
 
-      fs.mkdirSync(dir, { recursive: true });
+      // 0o700 dir / 0o600 files: spool segments hold raw buffered events (syslog,
+      // tailed files, auth logs, detection payloads) that can contain secrets —
+      // they must not be world-readable on a multi-user host (matches the mTLS
+      // key's 0o600). Default umask would leave 0755/0644.
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       // Segments never grow past min(segment cap, disk cap): keeping every
       // segment at or under the disk bound keeps drop-oldest granular.
       const cap = Math.min(segmentMaxBytes, maxDiskBytes);
       if (!activeSegment || ((sizes.get(activeSegment) || 0) > 0 && (sizes.get(activeSegment) || 0) + chunkBytes > cap)) {
         rollSegment();
       }
-      fs.appendFileSync(path.join(dir, activeSegment), chunk, "utf8");
+      const segPath = path.join(dir, activeSegment);
+      const existedBefore = fs.existsSync(segPath);
+      fs.appendFileSync(segPath, chunk, { encoding: "utf8", mode: 0o600 });
+      // appendFileSync's mode only applies on creation; ensure perms on a segment
+      // created before this fix (or under a permissive umask) are tightened.
+      if (!existedBefore) { try { fs.chmodSync(segPath, 0o600); } catch {} }
       sizes.set(activeSegment, (sizes.get(activeSegment) || 0) + chunkBytes);
       return { appended: lines.length, dropped: enforceBound() };
     },

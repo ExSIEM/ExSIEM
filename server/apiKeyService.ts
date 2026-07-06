@@ -161,6 +161,37 @@ export function keyHasScope(scopes: string[] | null | undefined, required: strin
   return scopes.includes(required);
 }
 
+// Write-capable scope prefixes. Per-route requireScope() is only wired onto a
+// handful of routes, so a restricted (explicit-scope) key otherwise inherited the
+// owner's full role and a read-only key could still mutate (isolate host, block
+// IP, ingest, import). This gates ALL state-changing methods: a key with an
+// explicit scope list may perform writes only if it holds a write-ish scope.
+const WRITE_SCOPE_RE = /^(write|manage|respond|delete|revoke|create|update|use):/i;
+export function keyAllowsWrite(scopes: string[] | null | undefined): boolean {
+  if (!scopes || scopes.length === 0) return true; // unrestricted key — owner role governs
+  if (scopes.includes("admin")) return true;
+  return scopes.some((s) => WRITE_SCOPE_RE.test(String(s)));
+}
+
+// Per-key fixed-window rate limiter. `rateLimitPerMin` was persisted, validated,
+// and shown in the UI but never enforced — an operator's per-key throttle was a
+// phantom control. Keyed on the key id (not IP+user, which all a user's keys
+// shared). Bounded map to cap memory.
+const keyRateBuckets = new Map<string, { windowStart: number; count: number }>();
+const KEY_RATE_MAX_BUCKETS = 50_000;
+export function apiKeyRateExceeded(id: string, perMin: number | null | undefined, nowMs: number): boolean {
+  const limit = Number(perMin);
+  if (!Number.isFinite(limit) || limit <= 0) return false; // no per-key limit configured
+  let b = keyRateBuckets.get(id);
+  if (!b || nowMs - b.windowStart >= 60_000) {
+    if (!b && keyRateBuckets.size >= KEY_RATE_MAX_BUCKETS) keyRateBuckets.clear();
+    b = { windowStart: nowMs, count: 0 };
+    keyRateBuckets.set(id, b);
+  }
+  b.count++;
+  return b.count > limit;
+}
+
 /**
  * Express middleware: require a scope when the request is authenticated by an
  * API KEY. Session-cookie requests are unaffected (the user's role governs).

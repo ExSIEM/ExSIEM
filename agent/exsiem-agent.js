@@ -55,7 +55,7 @@ const dns = require("dns");
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.29.5";
+const AGENT_VERSION = "1.29.6";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin" | "aix"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -806,32 +806,45 @@ async function drainSpool() {
   }
 }
 
+// Reentrancy guard: flushQueue() is invoked unawaited from ~12 independent
+// timers (the 5s flush plus every capability tick). Two overlapping flushes
+// both entered drainSpool()/nextBatch() and read the SAME shared spool cursor
+// offset, so the same slice was sent twice while the offset advanced by both
+// slice lengths — duplicating some events and PERMANENTLY LOSING the segment in
+// between (the spool exists precisely to guarantee at-least-once). Serialize.
+let flushInProgress = false;
 async function flushQueue() {
-  if (logQueue.length > 0) {
-    const batch = logQueue.splice(0, BATCH_SIZE);
-    try {
-      await sendWithRetry(
-        `${config.url}/api/agents/logs`,
-        "POST",
-        batch,
-      );
-      stats.totalSent += batch.length;
-    } catch (err) {
-      stats.lastError = err.message;
-      // Journal the failed batch to disk; fall back to the old in-memory
-      // requeue when spooling is disabled (queueMaxDiskMb=0) or broken.
-      if (!logSpool.enabled() || !spoolFailedBatch(batch)) {
-        if (logQueue.length < 5000) {
-          logQueue = batch.concat(logQueue);
-        } else {
-          stats.totalDropped += batch.length;
+  if (flushInProgress) return; // another flush is draining; this tick's data stays queued
+  flushInProgress = true;
+  try {
+    if (logQueue.length > 0) {
+      const batch = logQueue.splice(0, BATCH_SIZE);
+      try {
+        await sendWithRetry(
+          `${config.url}/api/agents/logs`,
+          "POST",
+          batch,
+        );
+        stats.totalSent += batch.length;
+      } catch (err) {
+        stats.lastError = err.message;
+        // Journal the failed batch to disk; fall back to the old in-memory
+        // requeue when spooling is disabled (queueMaxDiskMb=0) or broken.
+        if (!logSpool.enabled() || !spoolFailedBatch(batch)) {
+          if (logQueue.length < 5000) {
+            logQueue = batch.concat(logQueue);
+          } else {
+            stats.totalDropped += batch.length;
+          }
         }
+        return; // delivery just failed — don't attempt spool replay now
       }
-      return; // delivery just failed — don't attempt spool replay now
     }
+    // Live queue delivered (or empty) — interleave a bounded spool replay.
+    await drainSpool();
+  } finally {
+    flushInProgress = false;
   }
-  // Live queue delivered (or empty) — interleave a bounded spool replay.
-  await drainSpool();
 }
 
 // ── Stats ─────────────────────────────────────────────────────────────────────

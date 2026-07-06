@@ -1,5 +1,6 @@
 import os from "os";
 import { createChildLogger } from "./logger";
+import { workerId } from "./cluster";
 
 const fwdLog = createChildLogger("ingest-forwarder");
 
@@ -207,7 +208,14 @@ export function startHeartbeatCycle(): void {
     return;
   }
 
-  const nodeName = process.env.EXSIEM_NODE_NAME || os.hostname();
+  // Per-worker identity: startHeartbeatCycle() runs in EVERY cluster worker, and
+  // all workers receive syslog via SO_REUSEPORT, so all of them must forward.
+  // With a shared (hostname, ip) identity only ONE worker won the registration
+  // INSERT and got a secret; the others got no secret, could never forward, and
+  // silently dropped their share of ingested logs. Append the stable worker slot
+  // so each worker registers as its own node and gets its own secret.
+  const baseNodeName = process.env.EXSIEM_NODE_NAME || os.hostname();
+  const nodeName = `${baseNodeName}-w${workerId()}`;
   const ipAddress = getLocalIpAddress();
   const port = Number(process.env.PORT ?? 5000);
   const clusterKey = getClusterKey();

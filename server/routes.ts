@@ -9,6 +9,21 @@ import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast } from "./
 import { setupAuth, isAuthenticated } from "./auth";
 
 const routeLog = createChildLogger("routes");
+
+// Throttled reporter for the fire-and-forget Kafka raw-log publish (feeds the
+// ClickHouse path). It used to be `.catch(() => {})` — a sustained broker outage
+// silently diverged the Postgres and ClickHouse stores with zero visibility.
+let _kafkaDropWarnAt = 0;
+let _kafkaDropCount = 0;
+function reportKafkaPublishDrop(err: any, batchLen: number): void {
+  _kafkaDropCount += batchLen;
+  const now = Date.now();
+  if (now - _kafkaDropWarnAt >= 30_000) {
+    _kafkaDropWarnAt = now;
+    routeLog.warn(`Kafka raw-log publish failing — ClickHouse path may be dropping events (~${_kafkaDropCount} since last notice): ${err?.message ?? String(err)}`);
+    _kafkaDropCount = 0;
+  }
+}
 import { setupLocalAuth, hashPassword, verifyPassword, isTotpReplayed, markTotpUsed } from "./localAuth";
 import { healthCheck, readinessCheck, livenessCheck } from "./routes/health";
 import productionSiemRoutes from "./routes/productionSiem";
@@ -1625,7 +1640,7 @@ async function processIngestedLogs(
       source: log.source, category: gate.category, sourceIp: gate.parsedFields.sourceIp ?? log.sourceIp,
     });
   }));
-  if (kafkaBatch.length > 0) kafka.publishRawLogBatch(kafkaBatch).catch(() => { /* non-fatal */ });
+  if (kafkaBatch.length > 0) kafka.publishRawLogBatch(kafkaBatch).catch((e) => reportKafkaPublishDrop(e, kafkaBatch.length));
   return { accepted, dropped, total: logs.length };
 }
 
@@ -15725,7 +15740,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       }));
       // Publish batch to Kafka (fire-and-forget; falls back to no-op when broker unavailable)
       if (kafkaBatch.length > 0) {
-        kafka.publishRawLogBatch(kafkaBatch).catch(() => { /* non-fatal */ });
+        kafka.publishRawLogBatch(kafkaBatch).catch((e) => reportKafkaPublishDrop(e, kafkaBatch.length));
       }
 
       res.json({ accepted: gateAccepted, rejected: gateDropped, batchId, total: logs.length });

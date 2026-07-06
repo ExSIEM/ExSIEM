@@ -526,7 +526,7 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
   if (rawApiKey) {
     try {
       const { createHash } = await import('crypto');
-      const { ipAllowed, recordApiKeyUsage } = await import('./apiKeyService');
+      const { ipAllowed, recordApiKeyUsage, keyAllowsWrite, apiKeyRateExceeded } = await import('./apiKeyService');
       const hash = createHash('sha256').update(rawApiKey).digest('hex');
       const apiKey = await (storage as any).getApiKeyByHash?.(hash);
       if (apiKey && apiKey.isActive && !apiKey.revokedAt && (!apiKey.expiresAt || apiKey.expiresAt > new Date())) {
@@ -554,6 +554,19 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
           // Expose the authenticating key so requireScope() can enforce scopes.
           (req as any).apiKey = apiKey;
           (req as any).authMethod = 'api_key';
+          // Default-deny writes for a restricted (explicit-scope) key that holds
+          // no write-capable scope. Per-route requireScope() covers only a few
+          // routes, so without this a read-only key inherited the owner's full
+          // role and could isolate hosts / block IPs / ingest / import.
+          const m = (req.method || 'GET').toUpperCase();
+          if ((m === 'POST' || m === 'PUT' || m === 'PATCH' || m === 'DELETE') && !keyAllowsWrite(apiKey.scopes)) {
+            authLog.warn(`API key ${apiKey.keyPrefix} denied ${m} ${req.path}: read-only scope`);
+            return res.status(403).json({ error: 'insufficient_scope', message: 'This API key is read-only (no write/manage/respond scope) and cannot perform state-changing requests.' });
+          }
+          // Enforce the per-key rate limit (was stored/advertised but never applied).
+          if (apiKeyRateExceeded(apiKey.id, apiKey.rateLimitPerMin, Date.now())) {
+            return res.status(429).json({ error: 'rate_limited', message: 'API key per-minute rate limit exceeded.' });
+          }
           recordApiKeyUsage(apiKey.id, clientIp, req.headers['user-agent'] as string | undefined);
           performanceLog('auth_check', 0, { userId: dbUser.id, method: 'api_key' });
           return next();

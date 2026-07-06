@@ -97,12 +97,59 @@ const REDOS_PATTERNS = [
   /\(\?=.*\)\+/,                        // quantified lookahead
 ];
 
+// Balanced-paren walk for NESTED quantifiers. The regex heuristics above use
+// `[^)]*`, which stops at the first `)` and so miss a double-paren wrap like
+// `((a+))+$` (matching-equivalent to the classic evil `(a+)+$`). This walks the
+// paren nesting: a group that itself contains a quantifier or alternation and is
+// then quantified is catastrophic regardless of how deeply it's wrapped.
+function hasNestedQuantifier(re: string): boolean {
+  // Only UNBOUNDED quantifiers (`+`, `*`, `{n,}`) or alternation create the
+  // ambiguity that makes nesting exponential — bounded `{n}` / `{n,m}` (e.g. the
+  // IPv4 `(\d{1,3}\.){3}`) are polynomial and safe.
+  const braceInfo = (j: number): { unbounded: boolean; end: number } => {
+    let k = j + 1, body = '';
+    while (k < re.length && re[k] !== '}') { body += re[k]; k++; }
+    return { unbounded: /^\d+,$/.test(body), end: k }; // {n,} is open-ended
+  };
+  const stack: boolean[] = []; // per open group: contains an unbounded quantifier / alternation?
+  for (let i = 0; i < re.length; i++) {
+    const c = re[i];
+    if (c === '\\') { i++; continue; }
+    if (c === '[') { // skip character class (its contents aren't groups)
+      i++;
+      while (i < re.length && re[i] !== ']') { if (re[i] === '\\') i++; i++; }
+      continue;
+    }
+    if (c === '{') { // a quantifier on the preceding atom
+      const info = braceInfo(i);
+      if (info.unbounded && stack.length) stack[stack.length - 1] = true;
+      i = info.end;
+      continue;
+    }
+    if (c === '(') { stack.push(false); continue; }
+    if ((c === '|' || c === '+' || c === '*') && stack.length) {
+      stack[stack.length - 1] = true;
+    }
+    if (c === ')') {
+      const inner = stack.pop() || false;
+      const n = re[i + 1];
+      let quantified = n === '+' || n === '*';
+      if (n === '{') quantified = braceInfo(i + 1).unbounded;
+      else if (n === '?' && (re[i + 2] === '+' || re[i + 2] === '*')) quantified = true;
+      if (inner && quantified) return true;
+      if (inner && stack.length) stack[stack.length - 1] = true; // propagate up the nesting
+    }
+  }
+  return false;
+}
+
 export function isSafeRegex(pattern: string): boolean {
   // Hard length cap — complex alternation can be catastrophic well below 2000 chars
   if (pattern.length > 500) return false;
   for (const check of REDOS_PATTERNS) {
     if (check.test(pattern)) return false;
   }
+  if (hasNestedQuantifier(pattern)) return false;
   // Count total quantifiers — excessive quantifiers increase backtracking risk
   const quantifierCount = (pattern.match(/[+*?]/g) || []).length;
   if (quantifierCount > 10) return false;

@@ -362,7 +362,12 @@ router.delete("/custom-parsers/:id", isAuthenticated, requireContentDev, enforce
 });
 
 // Live test a parser against sample log lines (does NOT save)
-router.post("/custom-parsers/test", apiLimiter, isAuthenticated, async (req: Request, res: Response) => {
+// requireContentDev: testParser compiles + runs the supplied regex SYNCHRONOUSLY
+// in the request handler, so this is the same trust level as creating a parser —
+// it must not be reachable by every authenticated user (a crafted regex could
+// otherwise stall the event loop). isSafeRegex (see customParserEngine) rejects
+// catastrophic patterns, and lines are length-capped below.
+router.post("/custom-parsers/test", apiLimiter, isAuthenticated, requireContentDev, async (req: Request, res: Response) => {
   try {
     const { config, sampleLines } = req.body;
     if (!config || !sampleLines || !Array.isArray(sampleLines)) {
