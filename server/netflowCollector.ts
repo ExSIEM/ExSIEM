@@ -122,6 +122,18 @@ function uint32ToIp(n: number): string {
   ].join(".");
 }
 
+// v9/IPFIX numeric fields (octet/packet counters, switched-times) are often
+// 5–8 bytes wide, which the generic field reader returns as a hex STRING
+// (readUIntBE only handles ≤6 bytes safely). Coerce to a number at the point
+// of use so a hex-string value doesn't silently corrupt byte/packet counts,
+// or — via `epochMs - sysUptime + first` string-concatenation — turn a flow's
+// start/end timestamp into an Invalid Date.
+function toNum(v: number | string | undefined | null): number {
+  if (typeof v === "number") return v;
+  if (typeof v === "string") { const n = parseInt(v, 16); return Number.isFinite(n) ? n : 0; }
+  return 0;
+}
+
 function isRfc1918(ip: string): boolean {
   try {
     const n = ipToUint32(ip);
@@ -439,32 +451,32 @@ function parseNetflowV9(buf: Buffer, senderIp: string): void {
         // 4=PROTOCOL, 1=IN_BYTES, 2=IN_PKTS, 21=LAST_SWITCHED, 22=FIRST_SWITCHED
         const srcIp = record[8] !== undefined ? uint32ToIp(record[8] as number) : "0.0.0.0";
         const dstIp = record[12] !== undefined ? uint32ToIp(record[12] as number) : "0.0.0.0";
-        const proto  = (record[4] as number) || 0;
-        const bytes  = (record[1] as number) || 0;
-        const pkts   = (record[2] as number) || 0;
-        const first  = (record[22] as number) || 0;
-        const last   = (record[21] as number) || 0;
+        const proto  = toNum(record[4]);
+        const bytes  = toNum(record[1]);
+        const pkts   = toNum(record[2]);
+        const first  = toNum(record[22]);
+        const last   = toNum(record[21]);
         const durationMs = last >= first ? last - first : 0;
 
         const f5: Nf5Flow = {
           srcIp,
           dstIp,
           nexthop:  "0.0.0.0",
-          input:    (record[10] as number) || 0,
-          output:   (record[14] as number) || 0,
+          input:    toNum(record[10]),
+          output:   toNum(record[14]),
           packets:  pkts,
           bytes,
           first,
           last,
-          srcPort:  (record[7] as number) || 0,
-          dstPort:  (record[11] as number) || 0,
-          tcpFlags: (record[6] as number) || 0,
+          srcPort:  toNum(record[7]),
+          dstPort:  toNum(record[11]),
+          tcpFlags: toNum(record[6]),
           protocol: proto,
-          tos:      (record[5] as number) || 0,
-          srcAsn:   (record[16] as number) || 0,
-          dstAsn:   (record[17] as number) || 0,
-          srcMask:  (record[9] as number) || 0,
-          dstMask:  (record[13] as number) || 0,
+          tos:      toNum(record[5]),
+          srcAsn:   toNum(record[16]),
+          dstAsn:   toNum(record[17]),
+          srcMask:  toNum(record[9]),
+          dstMask:  toNum(record[13]),
         };
 
         const epochMs = hdr.unixSecs * 1000;
