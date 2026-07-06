@@ -921,14 +921,23 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
 
 /**
  * Compute a deduplication fingerprint for an alert.
- * Same rule + same source IP + same 5-minute window = same fingerprint.
+ * Same rule + same group/source + same rule-window bucket = same fingerprint.
  * Used with a UNIQUE index to deduplicate across cluster workers.
  */
 function alertFingerprint(rule: CompiledRule, log: BatchLogEntry, groupVal?: string): string {
   // Bucket from the log's timestamp, not processing time, so the same event
   // always maps to the same fingerprint across workers/paths (see IOC dedup).
   const ts = new Date((log as any).timestamp ?? Date.now()).getTime();
-  const bucket = Math.floor(ts / (5 * 60 * 1000));
+  // Bucket on the RULE's own time window, not a hard-coded 5 minutes. The
+  // fingerprint ON CONFLICT is the only cross-worker dedup for grouped rules
+  // (isGroupOnCooldown/groupLastFired is per-worker and FIFO-bounded), and the
+  // intended granularity is one alert per group per window (isGroupOnCooldown
+  // uses rule.timeWindowMs). A fixed 5-min bucket meant a rule with a longer
+  // window (e.g. "5 failed logins in 30 min") minted a fresh fingerprint every
+  // 5 minutes → up to 6 duplicate alerts + offense/SOAR/notification fan-outs
+  // for one ongoing attack. Align the bucket to the rule window.
+  const windowMs = rule.timeWindowMs || 5 * 60 * 1000;
+  const bucket = Math.floor(ts / windowMs);
   // For a grouped rule, the discriminator MUST be the group value that gated the
   // fire — not sourceIp. Otherwise every group that shares a source IP (or whose
   // sourceIp is null, e.g. Windows/app auth logs → "") collapses to one
