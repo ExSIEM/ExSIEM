@@ -607,12 +607,16 @@ export async function detectAndNormalize(rawLine: string, tenantId: string): Pro
   const key = cacheKey(trimmed);
   const cached = cacheGet(key);
   if (cached) {
-    const result = bestEffortParse(trimmed);
+    // The cache memoizes the detected FORMAT for lines sharing a prefix — it
+    // must NOT carry field values. Re-extract this line's own fields with the
+    // same cheap rule-based pass; the cache only lets us skip the expensive LLM
+    // fallback. Replaying cached values would stamp the first line's
+    // sourceIp/user/timestamp/message onto every later line whose first 100
+    // chars match (e.g. all Windows Event XML share a constant prefix), silently
+    // corrupting attribution.
+    const result = runRuleBasedDetection(trimmed) ?? bestEffortParse(trimmed);
     result.detectedFormat = cached.detectedFormat;
     result.confidence = cached.confidence;
-    for (const [k, v] of Object.entries(cached.fieldMapping)) {
-      (result as unknown as Record<string, unknown>)[k] = v;
-    }
     return buildNormalizedLog(rawLine, result);
   }
 
@@ -631,16 +635,14 @@ export async function detectAndNormalize(rawLine: string, tenantId: string): Pro
 
   const normalized = buildNormalizedLog(rawLine, ruleResult);
 
-  // Cache the detected pattern for future lines of same format
+  // Cache the detected FORMAT (label + confidence) for future lines sharing
+  // this prefix. Deliberately store NO field values — the cache-hit path
+  // re-extracts each line's own fields; caching values here would replay one
+  // line's sourceIp/user/timestamp onto later prefix-colliding lines.
   if (ruleResult.confidence >= 0.75) {
-    const fieldMapping: Record<string, string> = {};
-    for (const k of ["timestamp", "source", "level", "message", "sourceIp", "destinationIp", "user", "eventType", "category"] as const) {
-      const v = (ruleResult as unknown as Record<string, unknown>)[k];
-      if (typeof v === "string" && v) fieldMapping[k] = v;
-    }
     cacheSet(key, {
       detectedFormat: ruleResult.detectedFormat,
-      fieldMapping,
+      fieldMapping: {},
       confidence: ruleResult.confidence,
       lastUsed: Date.now(),
     });
