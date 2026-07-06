@@ -1410,14 +1410,23 @@ function detectMassFileAccess(tenantId: string, logs: any[]): DetectedAnomaly[] 
     // Gate at <10 to match zScore's minimum-sample requirement; a <7 gate left
     // counts 7–9 running the detector but zScore always returned 0 (dead zone).
     if (!baseline || baseline.count < 10) continue;
-    const z = zScore(fileCount, baseline);
-    if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && fileCount > 50) {
+    // fileAccessPerHour baselines mean/stddev PER HOUR, but fileCount is the sum
+    // over the 10-min ANALYSIS_WINDOW. Scale the observed count up to the hourly
+    // scale before scoring (mirrors detectConnectionSpike / detectUnusualOutbound
+    // Volume / detectAbnormalDNS); comparing a raw 10-min count against an hourly
+    // baseline massively overstated z. And zScore is absolute, so require the
+    // HIGH side (scaledCount > baseline.mean): without it a quiet, below-baseline
+    // user trips a large z and is falsely flagged critical (spawning an alert +
+    // BLADE offense and inflating entity risk).
+    const scaledCount = fileCount * (60 / CONFIG.ANALYSIS_WINDOW_MINUTES);
+    const z = zScore(scaledCount, baseline);
+    if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && scaledCount > baseline.mean && fileCount > 50) {
       anomalies.push({
         entityId: user, entityType: "user",
         detectorName: "mass_file_access", mitreTactic: "Collection",
         mitreTechniqueId: "T1005", mitreTechniqueName: "Data from Local System",
         severity: severityFromZScore(z),
-        description: `User "${user}" accessed ${fileCount} files (baseline: ${Math.round(baseline.mean)} ± ${Math.round(baseline.stddev)})`,
+        description: `User "${user}" accessed ${fileCount} files in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min (baseline: ~${Math.round(baseline.mean * (CONFIG.ANALYSIS_WINDOW_MINUTES / 60))} per window)`,
         baselineDeviation: z,
         evidence: { fileCount, baselineMean: Math.round(baseline.mean), zScore: Math.round(z * 10) / 10 },
         relatedLogIds: (fileLogsByUser.get(user) ?? []).slice(0, 10).map(l => l.id),
