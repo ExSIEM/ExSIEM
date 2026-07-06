@@ -490,18 +490,50 @@ async function purgeFrozenData(tenantId: string, config: TierConfig): Promise<nu
 
   for (const obj of expiredObjects) {
     try {
-      // Delete the actual file/object (best-effort local delete)
-      const basePath = path.resolve(FROZEN_EXPORT_DIR);
-      const localPath = path.resolve(basePath, obj.objectKey || "");
-      if (!localPath.startsWith(basePath + path.sep)) {
-        tlog.error(`Path traversal blocked for objectKey: ${obj.objectKey}`);
-      } else {
-        await fs.unlink(localPath).catch(() => {});
+      const backend = (obj as any).storageBackend || "local";
+
+      // Remote (S3/GCS/MinIO) byte deletion is NOT wired in the tiering engine
+      // yet. The old code deleted the DB reference regardless of where the bytes
+      // actually lived — attesting destruction that never happened and orphaning
+      // tenant PII with no record left to ever find it (a GDPR/PCI "right to
+      // erasure" failure). Retain the reference for remote backends so the data
+      // stays tracked/queryable until remote purge is implemented; never fake it.
+      if (backend !== "local") {
+        tlog.warn(`Frozen purge skipped for ${obj.objectKey}: remote backend '${backend}' delete not implemented — reference retained (no false destruction attestation)`);
+        continue;
       }
 
-      // Remove the object reference
-      await db.delete(logObjectReferences).where(eq(logObjectReferences.id, obj.id));
+      // Local backend: the bytes live under the object's bucket basePath, or
+      // COLD_EXPORT_DIR for label-only frozen objects (the tier LABEL changed but
+      // the file never physically moved out of the cold dir). The old code looked
+      // under FROZEN_EXPORT_DIR, which almost never held the bytes.
+      let basePath = COLD_EXPORT_DIR;
+      if ((obj as any).bucketId) {
+        const [bucket] = await db.select().from(logStorageBuckets)
+          .where(eq(logStorageBuckets.id, (obj as any).bucketId)).limit(1);
+        if (bucket?.basePath) basePath = bucket.basePath;
+      }
+      const baseResolved = path.resolve(basePath);
+      const localPath = path.resolve(baseResolved, obj.objectKey || "");
+      if (!localPath.startsWith(baseResolved + path.sep)) {
+        tlog.error(`Path traversal blocked for objectKey: ${obj.objectKey} — reference retained`);
+        continue;
+      }
 
+      // Only delete the DB reference once the bytes are actually gone (deleted
+      // now, or confirmed already-absent). A transient error leaves the reference
+      // in place for the next cycle to retry rather than silently losing track.
+      let bytesGone = false;
+      try {
+        await fs.unlink(localPath);
+        bytesGone = true;
+      } catch (e: any) {
+        if (e?.code === "ENOENT") bytesGone = true;
+        else tlog.error(`Frozen purge: byte deletion failed for ${localPath}: ${e?.message ?? String(e)} — reference retained for retry`);
+      }
+      if (!bytesGone) continue;
+
+      await db.delete(logObjectReferences).where(eq(logObjectReferences.id, obj.id));
       totalPurged += obj.rowCount || 0;
     } catch (err: any) {
       tlog.error(`Purge error for ${obj.objectKey}: ${err?.message ?? String(err)}`, { stack: err?.stack });

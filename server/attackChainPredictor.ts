@@ -474,15 +474,37 @@ export async function analyzeAttackChains(tenantId: string): Promise<void> {
         const mergedSourceIps = [...new Set([...(existing.sourceIps as string[]), ...sourceIps])];
         const mergedTargets = [...new Set([...(existing.targetAssets as string[]), ...targetAssets])];
 
+        // Union-merge the technique evidence by techniqueId (min firstSeen / max
+        // lastSeen). The old code REPLACED the chain's accumulated techniques with
+        // only this group's, erasing the forensic timeline every 5-min cycle as
+        // earlier-tactic alerts aged out of the 24h window.
+        const techById = new Map<string, ObservedTechnique>();
+        for (const t of ((existing.observedTechniques as ObservedTechnique[]) ?? [])) techById.set(t.techniqueId, t);
+        for (const t of observedTechniques) {
+          const prev = techById.get(t.techniqueId);
+          if (!prev) { techById.set(t.techniqueId, t); continue; }
+          techById.set(t.techniqueId, {
+            ...prev,
+            firstSeen: prev.firstSeen < t.firstSeen ? prev.firstSeen : t.firstSeen,
+            lastSeen: prev.lastSeen > t.lastSeen ? prev.lastSeen : t.lastSeen,
+            evidence: [...new Set([...(prev.evidence ?? []), ...(t.evidence ?? [])])].slice(0, 10),
+          });
+        }
+        const mergedTechniques = [...techById.values()];
+
         const newKillChainProgress = calculateKillChainProgress(mergedTactics);
         const newAttackerProfile = inferAttackerProfile(mergedTactics, mergedAlertIds.length, mergedSourceIps.length);
         const newConfidence = calculateConfidence(mergedAlertIds.length, mergedSourceIps.length, mergedTactics.length, timeSpanHours);
+        // Predict from the MERGED tactic set, not the pre-merge group's tactics —
+        // otherwise a chain already at Exfiltration regresses its predictions to an
+        // earlier stage when a new group of earlier-tactic alerts merges in.
+        const mergedPredictions = predictNextMoves({ observedTactics: mergedTactics } as any);
 
         const updatedChain: AttackChain = {
           ...existing,
           observedTactics: mergedTactics,
-          observedTechniques: observedTechniques,
-          predictedNextTactics: predictions,
+          observedTechniques: mergedTechniques,
+          predictedNextTactics: mergedPredictions,
           sourceIps: mergedSourceIps,
           targetAssets: mergedTargets,
           alertIds: mergedAlertIds,
@@ -497,8 +519,8 @@ export async function analyzeAttackChains(tenantId: string): Promise<void> {
           .update(attackChains)
           .set({
             observedTactics: mergedTactics,
-            observedTechniques: observedTechniques,
-            predictedNextTactics: predictions,
+            observedTechniques: mergedTechniques,
+            predictedNextTactics: mergedPredictions,
             sourceIps: mergedSourceIps,
             targetAssets: mergedTargets,
             alertIds: mergedAlertIds,

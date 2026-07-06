@@ -2,6 +2,53 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.52.0] - 2026-07-06
+
+### Fix — retention false-destruction, purple-team viewer escalation, UEBA recon miss, plaintext poll creds
+
+Thirteenth adversarial review pass (retention/compliance, investigator/case/purple-team,
+federated/ClickHouse, session/crypto). Server-only. Closes the deferred detection-quality
+items from 2.51.0 plus two new HIGHs. Security gate expanded to 19 invariants.
+
+- **Frozen-tier purge attested destruction that never happened** (`server/storageTieringEngine.ts`,
+  HIGH). `purgeFrozenData` unlinked only under `FROZEN_EXPORT_DIR` (where the bytes almost
+  never live — label-only frozen objects stay in the cold dir; bucket-backed objects were
+  never resolved), swallowed the failure, then deleted the DB reference regardless. So at
+  retention expiry the record disappeared (data "gone") while the plaintext/encrypted tenant
+  PII stayed on disk/in the bucket forever with no record left to find it — a GDPR/PCI
+  right-to-erasure failure and unbounded orphaned-data growth. Now resolves the object's real
+  local path (bucket basePath or cold dir), deletes the bytes, and only removes the reference
+  once the bytes are confirmed gone; remote-backend objects retain their reference (no false
+  attestation) until remote purge is wired.
+- **A read-only `viewer` could run purple-team attack simulations** (`server/purpleTeamRoutes.ts`,
+  HIGH). `POST /api/purple-team/run` had no role gate, so a read-only user could inject ~170
+  fabricated MITRE attack-telemetry rows per run into their tenant's live ingest pipeline —
+  firing alerts, skewing coverage metrics, and generating noise that could mask a real
+  intrusion. Added `requireAnalyst` (every other mutation route already gates on it).
+- **UEBA recon detectors skipped any host without a ≥10-sample baseline** (`server/uebaEngine.ts`,
+  MED). The port-scan and network-sweep detectors gated on the z-score baseline *before* their
+  magnitude floor, so recon from a fresh/rarely-seen host produced no anomaly. Added cold-start
+  absolute floors (100 distinct ports / 50 distinct hosts) that fire when no baseline exists.
+- **Attack-chain merge regressed predictions and erased technique history**
+  (`server/attackChainPredictor.ts`, MED). On merge, predictions were computed from the
+  pre-merge group's tactics (a chain at Exfiltration regressed to earlier-stage advice) and
+  `observedTechniques` were *replaced* with only the latest group's — wiping the forensic
+  timeline every cycle. Now predicts from the merged tactic set and union-merges techniques.
+- **Cloud-API poll credentials stored plaintext at rest** (`server/cloudApiPoller.ts`,
+  `server/routes/productionSiem.ts`, MED). The bearer token / api-key value / basic password
+  used for external log-source polling were written to JSONB in cleartext (every sibling
+  integration secret is field-encrypted). Now encrypted on write and decrypted on read,
+  mirroring the EDR-collector pattern.
+- **LOW:** install-wide license activation now requires superadmin (was any tenant admin,
+  who could swap the deployment-wide license for every tenant).
+
+Known deferred (documented): ClickHouse AI-enrichment is a silent no-op (the classifier's
+synthetic log id never matches the CH row's UUID) and logs double-write to ClickHouse when
+both Kafka and ClickHouse are enabled — both conditional on the optional ClickHouse/Kafka
+deployment; Kafka consumer lacks idempotency; the inbound webhook/ingest token is stored
+plaintext (should be hashed like API keys — needs a schema migration); the remaining UEBA
+volume detectors lack cold-start floors; UEBA baselines lack outlier rejection.
+
 ## [2.51.0] - 2026-07-06
 
 ### Add — CI security gate + detection end-to-end tests; Fix — reserved-word column, cross-tenant AI/decoy defects

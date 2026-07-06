@@ -96,6 +96,35 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "iocEnrichmentService.ts: enrichment cache key must include tenantId");
 }
 
+// ── 8. State-changing / install-wide routes must carry a role gate ─────────────
+{
+  const pt = stripComments(read("server/purpleTeamRoutes.ts"));
+  ok(/"\/api\/purple-team\/run"[\s\S]{0,120}requireAnalyst/.test(pt),
+    "purpleTeamRoutes.ts: POST /run (injects attack telemetry) must gate on requireAnalyst");
+  const lic = stripComments(read("server/licenseRoutes.ts"));
+  ok(/license\/activate"[\s\S]{0,80}requireRole\("superadmin"\)/.test(lic),
+    "licenseRoutes.ts: install-wide license activate must gate on superadmin");
+}
+
+// ── 9. External-service poll credentials must be encrypted at rest ─────────────
+{
+  const psiem = stripComments(read("server/routes/productionSiem.ts"));
+  ok(/encryptPollCredentials\(/.test(psiem),
+    "productionSiem.ts: cloud-API pollCredentials must be encrypted on write (encryptPollCredentials)");
+  const poller = stripComments(read("server/cloudApiPoller.ts"));
+  ok(/decryptPollCredentials\(/.test(poller),
+    "cloudApiPoller.ts: pollCredentials must be decrypted on read (decryptPollCredentials)");
+}
+
+// ── 10. Frozen retention purge must not delete the DB ref without deleting bytes ─
+{
+  const tier = stripComments(read("server/storageTieringEngine.ts"));
+  // The reference delete must be guarded (bytesGone) — never unconditional after
+  // a swallowed unlink. Assert the guard variable gates the delete.
+  ok(/if \(!bytesGone\) continue;/.test(tier),
+    "storageTieringEngine.ts: frozen purge must only delete the reference once bytes are confirmed gone");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

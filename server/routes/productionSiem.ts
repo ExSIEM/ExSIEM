@@ -7,7 +7,7 @@ import { isSafeRegex } from "../customParserEngine";
 import { batchLogWriter } from "../batchLogWriter";
 import { normalizeLog } from "../logNormalizer";
 import { CacheService } from "../cacheService";
-import { pollSourceById, validateCloudApiEndpoint, isAllowedCloudApiUrl } from "../cloudApiPoller";
+import { pollSourceById, validateCloudApiEndpoint, isAllowedCloudApiUrl, encryptPollCredentials } from "../cloudApiPoller";
 
 const siemLog = createChildLogger("siem-routes");
 import { enforceTenantIsolation, configTenantId, auditLog, SecurityEvents, apiLimiter, aiSearchLimiter } from "../security";
@@ -347,6 +347,12 @@ router.post("/log-sources", isAuthenticated, requireAdmin, enforceTenantIsolatio
 
     const [source] = await db.insert(logIngestionSources).values({
       ...validation.data,
+      // Encrypt the external-service secrets in pollCredentials at rest (bearer
+      // token / api-key value / basic password) — mirrors EDR-collector secret
+      // encryption. They were previously stored plaintext in JSONB.
+      pollCredentials: validation.data.pollCredentials
+        ? encryptPollCredentials(validation.data.pollCredentials)
+        : validation.data.pollCredentials,
       tenantId,
       webhookToken,
       status: initialStatus,
@@ -389,6 +395,10 @@ router.patch("/log-sources/:id", isAuthenticated, requireAdmin, enforceTenantIso
 
     // Sync isEnabled with status: pausing a source must also disable ingest
     const updateData: Record<string, any> = { ...validation.data, updatedAt: new Date() };
+    // Encrypt pollCredentials secrets at rest on update too (idempotent).
+    if (validation.data.pollCredentials) {
+      updateData.pollCredentials = encryptPollCredentials(validation.data.pollCredentials);
+    }
     if (validation.data.status === 'paused') updateData.isEnabled = false;
     else if (validation.data.status === 'active') updateData.isEnabled = true;
 

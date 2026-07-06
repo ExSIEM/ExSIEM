@@ -31,6 +31,7 @@ import {
   type SimulationRun,
   type ScenarioResult,
 } from "./purpleTeamEngine";
+import { requireAnalyst } from "./rbac";
 
 const log = createChildLogger("purple-team-routes");
 
@@ -251,6 +252,11 @@ export function registerPurpleTeamRoutes(
     "/api/purple-team/run",
     apiLimiter,
     isAuthenticated,
+    // Running a simulation INJECTS fabricated attack telemetry into the tenant's
+    // live ingest pipeline (fires alerts, skews coverage metrics). A read-only
+    // `viewer` must not be able to do that — gate on analyst, like every other
+    // mutation route in the codebase.
+    requireAnalyst,
     enforceTenantIsolation,
     async (req: Request, res: Response) => {
       try {

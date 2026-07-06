@@ -132,6 +132,14 @@ const CONFIG = {
   ANALYSIS_WINDOW_MINUTES: 10,              // Look at last 10 minutes of logs per cycle
   MAX_ANOMALIES_PER_CYCLE: 50,              // Cap per cycle to prevent alert storms
   RISK_SCORE_DECAY_RATE: 0.95,              // Risk decays 5% per cycle if no new anomalies
+  // Cold-start absolute floors: recon from a fresh/rarely-seen host has NO
+  // ≥10-sample baseline, so the z-score detectors would skip it entirely — the
+  // classic "recon from an unknown host evades UEBA" miss. When no baseline
+  // exists, fire on a high absolute count alone (well above the z-gated floors,
+  // to keep cold-start false positives low). A host contacting this many distinct
+  // ports/hosts in a 10-minute window is unambiguous scanning regardless of history.
+  COLD_START_PORTS_FLOOR: 100,              // distinct dst ports from one src, no baseline → port scan
+  COLD_START_DESTS_FLOOR: 50,               // distinct dst hosts from one src, no baseline → sweep
 };
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -649,18 +657,24 @@ function detectPortScan(tenantId: string, logs: any[]): DetectedAnomaly[] {
   for (const [srcIp, ports] of bySource) {
     const profile = profileCache.get(`endpoint:${tenantId}:${srcIp}`);
     const baseline = profile?.baselines.distinctPortsPerHour;
-    if (!baseline || baseline.count < 10) continue;
-
-    const z = zScore(ports.size, baseline);
-    if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && ports.size > 20) {
+    const hasBaseline = !!baseline && baseline.count >= 10;
+    const z = hasBaseline ? zScore(ports.size, baseline!) : 0;
+    // With a baseline: z-score AND the magnitude floor. Cold-start (no baseline):
+    // a high absolute floor alone, so recon from a fresh host isn't skipped.
+    const fires = hasBaseline
+      ? (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && ports.size > 20)
+      : (ports.size >= CONFIG.COLD_START_PORTS_FLOOR);
+    if (fires) {
       anomalies.push({
         entityId: srcIp, entityType: "endpoint",
         detectorName: "port_scan", mitreTactic: "Discovery",
         mitreTechniqueId: "T1046", mitreTechniqueName: "Network Service Discovery",
-        severity: severityFromZScore(z),
-        description: `${srcIp} contacted ${ports.size} distinct ports (baseline: ${Math.round(baseline.mean)} ± ${Math.round(baseline.stddev)})`,
+        severity: hasBaseline ? severityFromZScore(z) : "medium",
+        description: hasBaseline
+          ? `${srcIp} contacted ${ports.size} distinct ports (baseline: ${Math.round(baseline!.mean)} ± ${Math.round(baseline!.stddev)})`
+          : `${srcIp} contacted ${ports.size} distinct ports (no baseline yet — cold-start absolute threshold)`,
         baselineDeviation: z,
-        evidence: { distinctPorts: ports.size, baseline: baseline.mean, topPorts: [...ports].slice(0, 20) },
+        evidence: { distinctPorts: ports.size, baseline: hasBaseline ? baseline!.mean : null, coldStart: !hasBaseline, topPorts: [...ports].slice(0, 20) },
         sourceIp: srcIp, relatedLogIds: (logsBySource.get(srcIp) ?? []).slice(0, 10).map(l => l.id),
       });
     }
@@ -684,18 +698,22 @@ function detectNetworkSweep(tenantId: string, logs: any[]): DetectedAnomaly[] {
   for (const [srcIp, dests] of bySource) {
     const profile = profileCache.get(`endpoint:${tenantId}:${srcIp}`);
     const baseline = profile?.baselines.distinctDestsPerHour;
-    if (!baseline || baseline.count < 10) continue;
-
-    const z = zScore(dests.size, baseline);
-    if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && dests.size > 15) {
+    const hasBaseline = !!baseline && baseline.count >= 10;
+    const z = hasBaseline ? zScore(dests.size, baseline!) : 0;
+    const fires = hasBaseline
+      ? (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && dests.size > 15)
+      : (dests.size >= CONFIG.COLD_START_DESTS_FLOOR); // cold-start: recon from a fresh host
+    if (fires) {
       anomalies.push({
         entityId: srcIp, entityType: "endpoint",
         detectorName: "network_sweep", mitreTactic: "Discovery",
         mitreTechniqueId: "T1018", mitreTechniqueName: "Remote System Discovery",
-        severity: severityFromZScore(z),
-        description: `${srcIp} contacted ${dests.size} distinct hosts (baseline: ${Math.round(baseline.mean)})`,
+        severity: hasBaseline ? severityFromZScore(z) : "medium",
+        description: hasBaseline
+          ? `${srcIp} contacted ${dests.size} distinct hosts (baseline: ${Math.round(baseline!.mean)})`
+          : `${srcIp} contacted ${dests.size} distinct hosts (no baseline yet — cold-start absolute threshold)`,
         baselineDeviation: z,
-        evidence: { distinctDests: dests.size, baseline: baseline.mean },
+        evidence: { distinctDests: dests.size, baseline: hasBaseline ? baseline!.mean : null, coldStart: !hasBaseline },
         sourceIp: srcIp, relatedLogIds: (logsBySource.get(srcIp) ?? []).slice(0, 10).map(l => l.id),
       });
     }

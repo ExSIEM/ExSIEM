@@ -21,6 +21,7 @@ import { eq, and, lte, sql, or, isNull } from "drizzle-orm";
 import { batchLogWriter } from "./batchLogWriter";
 import { createChildLogger } from "./logger";
 import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
+import { encryptField, decryptField, isEncrypted } from "./security";
 
 const log = createChildLogger("cloud-api-poller");
 
@@ -44,6 +45,42 @@ interface PollCredentials {
   messageField?: string;    // field name for message (default: "message")
   cursorField?: string;     // field name used for cursor pagination (default: "id")
   cursorParam?: string;     // query param name for cursor (default: "after")
+}
+
+// Secret sub-fields of pollCredentials that must be encrypted at rest — these
+// are live external-service credentials (bearer token, api-key value, basic
+// password) used to build outbound Authorization headers. Mirrors the field
+// encryption applied to EDR-collector / object-storage / MaxMind secrets.
+const POLL_SECRET_FIELDS = ["token", "apiKeyValue", "password"] as const;
+
+/** Encrypt secret fields for storage. Idempotent (skips already-encrypted). */
+export function encryptPollCredentials(creds: any): any {
+  if (!creds || typeof creds !== "object") return creds;
+  const out = { ...creds };
+  for (const f of POLL_SECRET_FIELDS) {
+    const v = out[f];
+    if (typeof v === "string" && v && !isEncrypted(v)) out[f] = encryptField(v);
+  }
+  if (out.customHeaders && typeof out.customHeaders === "object") {
+    out.customHeaders = Object.fromEntries(Object.entries(out.customHeaders).map(
+      ([k, v]) => [k, (typeof v === "string" && v && !isEncrypted(v)) ? encryptField(v) : v]));
+  }
+  return out;
+}
+
+/** Decrypt secret fields for use. Tolerant of legacy plaintext + bad blobs. */
+export function decryptPollCredentials(creds: any): any {
+  if (!creds || typeof creds !== "object") return creds;
+  const out = { ...creds };
+  for (const f of POLL_SECRET_FIELDS) {
+    const v = out[f];
+    if (typeof v === "string" && isEncrypted(v)) { try { out[f] = decryptField(v); } catch { /* leave as-is */ } }
+  }
+  if (out.customHeaders && typeof out.customHeaders === "object") {
+    out.customHeaders = Object.fromEntries(Object.entries(out.customHeaders).map(
+      ([k, v]) => { if (typeof v === "string" && isEncrypted(v)) { try { return [k, decryptField(v)]; } catch { /* */ } } return [k, v]; }));
+  }
+  return out;
 }
 
 function buildAuthHeaders(creds: PollCredentials): Record<string, string> {
@@ -140,7 +177,7 @@ function _recordSuccess(sourceId: string): void {
 }
 
 async function pollSource(source: any): Promise<void> {
-  const creds: PollCredentials = (source.pollCredentials as PollCredentials) || { authType: "none" };
+  const creds: PollCredentials = decryptPollCredentials((source.pollCredentials as PollCredentials) || { authType: "none" });
   const endpoint = source.apiEndpoint;
 
   if (!endpoint) {
@@ -390,7 +427,7 @@ export async function validateCloudApiEndpoint(config: {
     return { ok: false, eventCount: 0, sample: [], error: "Endpoint URL is not allowed (private/loopback addresses blocked)" };
   }
 
-  const creds: PollCredentials = pollCredentials || { authType: "none" };
+  const creds: PollCredentials = decryptPollCredentials(pollCredentials || { authType: "none" });
   const headers = buildAuthHeaders(creds);
 
   let url = apiEndpoint;
