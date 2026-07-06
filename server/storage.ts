@@ -1278,6 +1278,22 @@ export class DatabaseStorage implements IStorage {
 
   async createAlert(alert: InsertAlert): Promise<Alert> {
     const [result] = await db.insert(alerts).values(alert as any).returning();
+    // Kick the automatic enrichment pipeline (tenant-scoped IOC match, high-risk
+    // GeoIP flag, MITRE mapping, threat-score uplift). The pipeline was fully
+    // implemented and documented as "called after alert creation" but its only
+    // entrypoint, enqueueAlertEnrichment, had no callers anywhere — so new
+    // alerts were never auto-enriched and known-bad-IOC alerts looked identical
+    // to benign ones until an analyst manually hit /enrich. This is the central
+    // creation helper, so wiring it here covers every path that goes through
+    // storage.createAlert. Fire-and-forget + dynamic import: enrichment runs in
+    // the background and must never block or fail alert creation, and the
+    // dynamic import avoids a module load-order cycle (storage is imported very
+    // early and widely).
+    if (result?.id && result?.tenantId) {
+      void import("./alertEnrichmentPipeline")
+        .then(m => m.enqueueAlertEnrichment(result.id, result.tenantId as string))
+        .catch(e => dbLog.warn(`alert enrichment enqueue failed: ${(e as any)?.message ?? String(e)}`));
+    }
     return result;
   }
 
