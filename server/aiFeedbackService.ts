@@ -326,11 +326,21 @@ async function checkRepeatedInvalidJson(tenantId: string): Promise<void> {
   );
 }
 
-// Average correctedSeverity consistently lower than AI scores → over-scoring
+// Model over-scores severity_score → recommend lowering the base severity.
+//
+// Detection is gated on the false-positive signal (analysts marking a scored
+// event as "not a threat"), NOT on avgCorrectedSeverity. aiInferenceEvents stores
+// no original score, so there is nothing to compute a downward delta against —
+// the previous `avgCorrected > 0` gate was effectively "any corrections exist"
+// (correctedSeverity is a positive integer) and fired this "lower severity"
+// recommendation even when analysts were correcting UPWARD (the model was
+// under-scoring), i.e. the exact opposite of the analyst signal. A high
+// false-positive rate is an unambiguous, data-available over-scoring indicator.
 async function checkOverScoring(tenantId: string): Promise<void> {
   const [row] = await db
     .select({
       avgCorrected: avg(aiFeedbackEvents.correctedSeverity),
+      fpCount: sql<number>`SUM(CASE WHEN ${aiFeedbackEvents.falsePositive} = true THEN 1 ELSE 0 END)::int`,
       cnt: count(),
     })
     .from(aiFeedbackEvents)
@@ -341,25 +351,27 @@ async function checkOverScoring(tenantId: string): Promise<void> {
     .where(
       and(
         eq(aiFeedbackEvents.tenantId, tenantId),
-        eq(aiInferenceEvents.taskType, "severity_score"),
-        sql`${aiFeedbackEvents.correctedSeverity} IS NOT NULL`
+        eq(aiInferenceEvents.taskType, "severity_score")
       )
     );
 
   if (!row || (row.cnt ?? 0) < MIN_FEEDBACK_THRESHOLD) return;
-  const avgCorrected = Number(row.avgCorrected ?? 0);
-  if (avgCorrected <= 0) return;
+  const cnt = row.cnt ?? 0;
+  const fpCount = row.fpCount ?? 0;
+  const fpRate = cnt > 0 ? fpCount / cnt : 0;
+  // Only flag when the model genuinely over-flags (majority false positives).
+  if (fpRate <= 0.5) return;
+  const avgCorrected = row.avgCorrected != null ? Number(row.avgCorrected) : null;
 
-  // If analysts consistently correct downward by more than 1.5 points, flag it
   await upsertRecommendation(
     tenantId,
     "adjust_threshold",
     "severity_score",
     null,
-    `Analysts have corrected severity scores ${(row.cnt ?? 0)} times. Average corrected severity: ${avgCorrected.toFixed(1)}. The model may be over-scoring threats.`,
-    `avg_corrected_severity:${avgCorrected.toFixed(1)}`,
+    `${Math.round(fpRate * 100)}% of severity_score results (${cnt} reviewed) were marked false positives${avgCorrected != null ? `; average analyst-corrected severity ${avgCorrected.toFixed(1)}` : ""}. The model may be over-scoring threats.`,
+    `severity_fp_rate:${fpRate.toFixed(2)}`,
     "lower_base_severity",
-    row.cnt ?? 0
+    fpCount
   );
 }
 
