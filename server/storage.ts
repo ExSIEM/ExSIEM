@@ -3199,6 +3199,29 @@ export class DatabaseStorage implements IStorage {
       revokedBy,
       revokeReason: 'Bulk session revocation',
     }).where(and(...conditions));
+    // Marking sessionAudit.revokedAt alone does NOT log the other devices out —
+    // isAuthenticated validates the connect-pg-simple session row, not the audit
+    // marker. Actually delete the user's session-store rows (except the current
+    // one) so "log out all other devices" takes effect immediately. Mirrors the
+    // proven password-change revocation in localAuth (native + passport shapes).
+    try {
+      if (excludeSessionId) {
+        await db.execute(sql`
+          DELETE FROM sessions
+          WHERE sid <> ${excludeSessionId}
+            AND (sess->>'nativeUserId' = ${userId} OR sess->'passport'->>'user' = ${userId})
+        `);
+      } else {
+        await db.execute(sql`
+          DELETE FROM sessions
+          WHERE sess->>'nativeUserId' = ${userId} OR sess->'passport'->>'user' = ${userId}
+        `);
+      }
+    } catch (err: any) {
+      // Best-effort: the audit rows are already marked; a store-cleanup failure
+      // must not fail the whole revoke-all.
+      dbLog.warn(`revokeAllUserSessions: session-store cleanup failed: ${err?.message ?? String(err)}`);
+    }
     return countRows.length;
   }
 
@@ -6571,6 +6594,29 @@ export class MemStorage implements IStorage {
       revokedBy,
       revokeReason: 'Bulk session revocation',
     }).where(and(...conditions));
+    // Marking sessionAudit.revokedAt alone does NOT log the other devices out —
+    // isAuthenticated validates the connect-pg-simple session row, not the audit
+    // marker. Actually delete the user's session-store rows (except the current
+    // one) so "log out all other devices" takes effect immediately. Mirrors the
+    // proven password-change revocation in localAuth (native + passport shapes).
+    try {
+      if (excludeSessionId) {
+        await db.execute(sql`
+          DELETE FROM sessions
+          WHERE sid <> ${excludeSessionId}
+            AND (sess->>'nativeUserId' = ${userId} OR sess->'passport'->>'user' = ${userId})
+        `);
+      } else {
+        await db.execute(sql`
+          DELETE FROM sessions
+          WHERE sess->>'nativeUserId' = ${userId} OR sess->'passport'->>'user' = ${userId}
+        `);
+      }
+    } catch (err: any) {
+      // Best-effort: the audit rows are already marked; a store-cleanup failure
+      // must not fail the whole revoke-all.
+      dbLog.warn(`revokeAllUserSessions: session-store cleanup failed: ${err?.message ?? String(err)}`);
+    }
     return countRows.length;
   }
 
