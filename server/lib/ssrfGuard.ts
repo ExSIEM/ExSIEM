@@ -47,7 +47,21 @@ export function isPrivateHost(host: string): boolean {
   if (/^f[cd][0-9a-f][0-9a-f]:/i.test(h)) return true; // fc00::/7 ULA (fc & fd)
   if (/^fe[89ab][0-9a-f]:/i.test(h)) return true; // fe80::/10 link-local
   if (h.startsWith("::ffff:")) {
-    const mapped = h.slice(7);
+    // The IPv4-mapped tail may be dotted ("127.0.0.1") or the hex-group form
+    // Node's URL parser actually emits — new URL("https://[::ffff:127.0.0.1]/")
+    // .hostname is "[::ffff:7f00:1]". Convert the hex-group form to dotted so
+    // a mapped loopback/private address can't slip past the dotted-only checks.
+    const tail = h.slice(7);
+    let mapped = tail;
+    if (!tail.includes(".")) {
+      const g = tail.split(":");
+      if (g.length === 2) {
+        const hi = parseInt(g[0] || "0", 16), lo = parseInt(g[1] || "0", 16);
+        if (Number.isFinite(hi) && Number.isFinite(lo)) {
+          mapped = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+        }
+      }
+    }
     if (mapped === "127.0.0.1" || mapped.startsWith("127.") || ipv4Private.some((p) => p.test(mapped))) return true;
   }
 
