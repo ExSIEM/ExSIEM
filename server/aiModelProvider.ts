@@ -264,9 +264,20 @@ export class AIModelProvider {
     options?: { threatScore?: number; userId?: string | null }
   ): Promise<AIClientConfig | null> {
     try {
-      const actualTask = taskType.startsWith('threat_analysis')
-        ? this.getThreatAnalysisTask(options?.threatScore)
-        : taskType;
+      // Derive the severity subtype from threatScore ONLY for a generic
+      // 'threat_analysis' request, or when a score is actually supplied. The
+      // previous `startsWith('threat_analysis')` also matched callers that
+      // already named a specific subtype (threat_analysis_high/critical/…), and
+      // getThreatAnalysisTask defaults to 'threat_analysis_medium' when no score
+      // is present — so a threat_analysis_high request with no score (every real
+      // caller: agenticAI, autonomousInvestigator, threat-hunt, routes) was
+      // silently served the MEDIUM assignment, a quality/safety downgrade on the
+      // highest-severity path. Honor the explicit subtype.
+      const actualTask =
+        (taskType === 'threat_analysis' ||
+         (taskType.startsWith('threat_analysis') && options?.threatScore != null))
+          ? this.getThreatAnalysisTask(options?.threatScore)
+          : taskType;
 
       const assignments = await storage.getAiTaskAssignments(tenantId, actualTask);
       const allowed = await getAllowedModelIds(options?.userId);
