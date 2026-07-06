@@ -190,7 +190,7 @@ class AIStreamClassifier {
       tenantId: log.tenantId,
       aiUsed: false,
       ...heuristic,
-    });
+    }, { provisional: true });
 
     // Queue for AI enrichment async
     this.queue.push(log);
@@ -265,7 +265,7 @@ class AIStreamClassifier {
     }
   }
 
-  private async emitResult(result: ClassificationResult): Promise<void> {
+  private async emitResult(result: ClassificationResult, opts?: { provisional?: boolean }): Promise<void> {
     if (result.threatScore < 0.1) return; // skip benign, save I/O
 
     const msg: AIResultMessage = {
@@ -285,8 +285,15 @@ class AIStreamClassifier {
       );
     }
 
-    // Write directly to ClickHouse for high-confidence threats
-    if (clickhouse.isEnabled && result.threatScore >= 0.5) {
+    // Write directly to ClickHouse for high-confidence threats. Skip the
+    // PROVISIONAL heuristic emit from enqueueFireAndForget: the same logId is
+    // re-emitted authoritatively by the async AI flush. updateAIEnrichment is an
+    // absolute-overwrite ClickHouse mutation gated to >=0.5, so a high heuristic
+    // score written here that the AI later down-classifies to benign (<0.5)
+    // would never be overwritten — stranding a stale high threat score on a
+    // benign event. Deferring to the flush emit avoids the stale write entirely
+    // (and adds no extra mutations).
+    if (!opts?.provisional && clickhouse.isEnabled && result.threatScore >= 0.5) {
       clickhouse.updateAIEnrichment([result.logId], {
         ai_threat_score:    result.threatScore,
         ai_category:        result.category,
