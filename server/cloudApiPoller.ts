@@ -372,12 +372,36 @@ async function runPollCycle(): Promise<void> {
 
     if (dueSources.length === 0) return;
 
-    log.debug("Polling cloud API sources", { count: dueSources.length });
+    // Atomically claim each due source before polling. In a multi-node cluster
+    // sharing one Postgres, every node's poller sees the same source as due;
+    // without a claim they all poll the same cursor window concurrently and
+    // enqueue the SAME events, producing duplicate security_logs rows and
+    // double-counted event stats. The conditional UPDATE flips last_polled_at
+    // only while the source is still due, so exactly one node wins per window.
+    const claimedSources: typeof dueSources = [];
+    for (const source of dueSources) {
+      const claimed = await db.update(logIngestionSources)
+        .set({ lastPolledAt: new Date() })
+        .where(and(
+          eq(logIngestionSources.id, source.id),
+          eq(logIngestionSources.isEnabled, true),
+          or(
+            isNull(logIngestionSources.lastPolledAt),
+            sql`${logIngestionSources.lastPolledAt} + (${logIngestionSources.pollIntervalMinutes} * interval '1 minute') <= NOW()`,
+          ),
+        ))
+        .returning({ id: logIngestionSources.id });
+      if (claimed.length > 0) claimedSources.push(source);
+    }
 
-    // Poll all due sources concurrently (max 10 at a time)
+    if (claimedSources.length === 0) return;
+
+    log.debug("Polling cloud API sources", { count: claimedSources.length });
+
+    // Poll all claimed sources concurrently (max 10 at a time)
     const CONCURRENCY = 10;
-    for (let i = 0; i < dueSources.length; i += CONCURRENCY) {
-      const batch = dueSources.slice(i, i + CONCURRENCY);
+    for (let i = 0; i < claimedSources.length; i += CONCURRENCY) {
+      const batch = claimedSources.slice(i, i + CONCURRENCY);
       await Promise.allSettled(batch.map(pollSource));
     }
   } catch (err: any) {

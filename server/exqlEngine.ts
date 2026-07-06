@@ -6041,20 +6041,20 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
       // and must NOT be cached. (#189 missed that distinction.)
       const fieldVsField = (f.value in row);
       if (fieldVsField) {
-        return new RegExp("^" + cmpStr.toLowerCase().replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$").test(rowStr.toLowerCase());
+        return new RegExp("^" + cmpStr.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$").test(rowStr.toLowerCase());
       }
       if (!f._ilikeRegex) {
-        f._ilikeRegex = new RegExp("^" + cmpStr.toLowerCase().replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$");
+        f._ilikeRegex = new RegExp("^" + cmpStr.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$");
       }
       return f._ilikeRegex.test(rowStr.toLowerCase());
     }
     case "not_ilike": {
       const fieldVsField = (f.value in row);
       if (fieldVsField) {
-        return !new RegExp("^" + cmpStr.toLowerCase().replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$").test(rowStr.toLowerCase());
+        return !new RegExp("^" + cmpStr.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$").test(rowStr.toLowerCase());
       }
       if (!f._ilikeRegex) {
-        f._ilikeRegex = new RegExp("^" + cmpStr.toLowerCase().replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$");
+        f._ilikeRegex = new RegExp("^" + cmpStr.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$");
       }
       return !f._ilikeRegex.test(rowStr.toLowerCase());
     }
@@ -6085,6 +6085,15 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
     case "regex": {
       if (f._userRegex === undefined) f._userRegex = safeRegex(f.value, "i");
       return f._userRegex ? f._userRegex.test(rowStr) : false;
+    }
+    case "not_regex": {
+      // Mirror the SQL path (which fails closed to 1=0 on an unsafe/invalid
+      // pattern). Without this case, not_regex fell through to `default: return
+      // true`, so a not_regex exclusion on a computed/eval field silently passed
+      // every row — a detection-evasion gap in the same class as NULL-inclusive
+      // negation.
+      if (f._userRegex === undefined) f._userRegex = safeRegex(f.value, "i");
+      return f._userRegex ? !f._userRegex.test(rowStr) : false;
     }
     default:             return true; // unknown operator — pass through
   }

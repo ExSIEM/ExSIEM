@@ -311,8 +311,17 @@ async function reconcile(r: ProbeResult & { key: string }): Promise<void> {
 
   if (r.status === "ok") {
     if (open) {
-      await db.execute(sql`UPDATE maintenance_alerts SET resolved_at = NOW(), last_seen = NOW() WHERE id = ${open.id}`);
-      void dispatch({ checkKey: r.key, status: open.status as Status, title: r.title, message: r.message, details: r.details }, "resolved");
+      // Make the resolve UPDATE authoritative for dispatch (same multi-node race
+      // as the opened path): only the node whose UPDATE actually flips
+      // resolved_at from NULL wins the RETURNING row and dispatches, so the
+      // recovery notification isn't sent once per cluster node.
+      const upd: any = await db.execute(sql`
+        UPDATE maintenance_alerts SET resolved_at = NOW(), last_seen = NOW()
+        WHERE id = ${open.id} AND resolved_at IS NULL
+        RETURNING id`);
+      if ((upd.rows ?? []).length > 0) {
+        void dispatch({ checkKey: r.key, status: open.status as Status, title: r.title, message: r.message, details: r.details }, "resolved");
+      }
     }
     return;
   }
@@ -335,12 +344,28 @@ async function reconcile(r: ProbeResult & { key: string }): Promise<void> {
     }
   } else {
     const escalated = open.status === "warning" && r.status === "critical";
-    await db.execute(sql`
-      UPDATE maintenance_alerts
-      SET status = ${r.status}, title = ${r.title}, message = ${r.message},
-          details = ${JSON.stringify(r.details)}::jsonb, last_seen = NOW()
-      WHERE id = ${open.id}`);
-    if (escalated) void dispatch({ checkKey: r.key, status: r.status, title: r.title, message: r.message, details: r.details }, "escalated");
+    // On escalation, gate the UPDATE on the pre-transition status so exactly one
+    // node flips warning→critical and dispatches; the losing nodes' UPDATE
+    // matches no row (status already critical) and returns nothing. Non-escalation
+    // updates (status refresh / last_seen touch) never dispatch, so they don't
+    // need the guard and run unconditionally.
+    if (escalated) {
+      const upd: any = await db.execute(sql`
+        UPDATE maintenance_alerts
+        SET status = ${r.status}, title = ${r.title}, message = ${r.message},
+            details = ${JSON.stringify(r.details)}::jsonb, last_seen = NOW()
+        WHERE id = ${open.id} AND status = 'warning'
+        RETURNING id`);
+      if ((upd.rows ?? []).length > 0) {
+        void dispatch({ checkKey: r.key, status: r.status, title: r.title, message: r.message, details: r.details }, "escalated");
+      }
+    } else {
+      await db.execute(sql`
+        UPDATE maintenance_alerts
+        SET status = ${r.status}, title = ${r.title}, message = ${r.message},
+            details = ${JSON.stringify(r.details)}::jsonb, last_seen = NOW()
+        WHERE id = ${open.id}`);
+    }
   }
 }
 

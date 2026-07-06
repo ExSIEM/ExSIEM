@@ -2,6 +2,65 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.56.0] - 2026-07-06
+
+### Fix — exQL in-memory ReDoS, not_regex evasion gap, compliance-report RBAC, multi-node duplicate execution
+
+Seventeenth adversarial review pass (exQL compiler, React client, report/PDF,
+cron/scheduler). The React client (XSS surface) came back fully clean; the other
+three yielded one HIGH, five MED, and three LOW. Security gate expanded to 35
+invariants.
+
+- **exQL in-memory `ilike`/`not_ilike` ReDoS → whole-process DoS** (`server/exqlEngine.ts`,
+  HIGH). The pattern-to-RegExp builder escaped regex metacharacters but omitted
+  `*` and `?`, so a user-supplied literal `*` survived as a live quantifier with
+  no `isSafeRegex` guard or length cap. An authenticated tenant user running an
+  `ilike` on a computed/`eval` field with a pattern like `a*a*a*…*b` against a
+  non-matching string triggers catastrophic backtracking, blocking the Node event
+  loop for every tenant. Added `*` and `?` to the escape class so only the
+  intended `%`/`_` translations create wildcards (verified: malicious input now
+  matches in 0ms, `%`/`_` wildcards still work).
+- **exQL `not_regex` silently voided the exclusion on the in-memory path**
+  (`server/exqlEngine.ts`, MED). `applyInMemoryFilter` had no `not_regex` case, so
+  it fell to `default: return true` and every row passed — a detection-evasion gap
+  (an analyst's `not_regex` exclusion on a computed field matched everything). Now
+  implemented, failing closed like the SQL path's `1=0`.
+- **A read-only viewer could create and generate compliance reports**
+  (`server/routes/productionSiem.ts`, MED). `POST /compliance-reports`,
+  `/from-template`, `/:id/generate`, and the CSV/JSON `/compliance/report` export
+  were gated only by `isAuthenticated` — no RBAC — while every sibling report
+  route gates writes on `requireContentDev`/`requireAnalyst`. Added the matching
+  gates (broken access control, own-tenant).
+- **Maintenance-alert resolve/escalate dispatched once per cluster node**
+  (`server/maintenanceMonitor.ts`, MED). The 2.53.0 opened-path fix made the
+  INSERT authoritative, but the resolve and escalate paths still ran an id-only
+  UPDATE then dispatched unconditionally, so every node sent a duplicate recovery/
+  escalation email + notification. Both UPDATEs are now conditional
+  (`resolved_at IS NULL` / `status = 'warning'`) with `RETURNING id`; only the
+  winning node dispatches.
+- **Cloud-API poller ingested duplicate events across nodes** (`server/cloudApiPoller.ts`,
+  MED). Every node saw the same source as due and polled the same cursor window
+  concurrently, enqueuing duplicate `security_logs` rows and double-counting event
+  stats. Each source is now atomically claimed (conditional `UPDATE … RETURNING`)
+  before polling; only the winning node polls it that window.
+- **Scheduled saved-searches ran on every node** (`server/savedSearches.ts`, LOW).
+  Added the same atomic run-claim (conditional UPDATE on the exact `last_run_at`
+  read) so a scheduled search — and any notification it fires — executes once per
+  window cluster-wide.
+- **Source-health monitor raised duplicate dead/silent alerts across nodes**
+  (`server/sourceHealthMonitor.ts`, LOW). Dedup was in-memory (per-process), so
+  each node alerted independently and a worker restart re-alerted every still-dead
+  source. Added a cross-node DB check for an existing unresolved alert before
+  insert, plus a `.limit()` on the previously-unbounded source sweep.
+- **Manual asset-discovery could spawn a stray background loop on a non-leader
+  worker** (`server/routes.ts`, `server/assetDiscovery.ts`, LOW). `POST
+  /api/network-assets/discover` called `startAssetDiscovery`, which on a non-leader
+  worker started an ungated 24h `setInterval`. Now calls the newly-exported
+  `discoverFromLogs` for a genuine one-shot pass.
+- **Note** (LOW, not fixed): the executive-report AI narrative interpolates
+  attacker-influenceable alert-category strings into the prompt — same-tenant,
+  free-text-narrative only; flagged for a future delimiter/sanitization pass.
+
 ## [2.55.0] - 2026-07-06
 
 ### Fix — webhook-test DNS-rebinding SSRF, tenant-create authz, Go processor flush/OOM, secret disclosure

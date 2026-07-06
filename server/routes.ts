@@ -86,7 +86,7 @@ import * as OTPAuth from 'otpauth';
 import QRCode from 'qrcode';
 import { callAIForAnalysis, performRuleBasedAnalysis as aiPerformRuleBasedAnalysis, discoverOllamaModels } from './aiService';
 import { gateLog, getGateStats, invalidateTenantRuleCache } from './logGate';
-import { startAssetDiscovery } from './assetDiscovery';
+import { discoverFromLogs } from './assetDiscovery';
 import { calcAssetRiskScore } from './assetRiskEngine';
 import { getClusterStats } from './cluster';
 import { gateRules, insertGateRuleSchema, offenseArtifacts, offenseActivities, offenseNotes as offenseNotesTable, logOffenseMapping } from '@shared/schema';
@@ -8158,8 +8158,12 @@ Be specific, actionable, and concise. Use security terminology.`;
   // Manually trigger asset auto-discovery for the current tenant (scans last 24h of logs)
   app.post('/api/network-assets/discover', apiLimiter, isAuthenticated, enforceTenantIsolation, async (_req: any, res) => {
     try {
-      // Run a one-shot discovery pass covering the last 24 hours
-      startAssetDiscovery(24 * 60 * 60 * 1000);
+      // Run a genuine one-shot discovery pass over the last 24h. Do NOT call
+      // startAssetDiscovery here: on a non-leader worker (where its _timer is
+      // null) that would spin up an ungated 24h setInterval that then runs
+      // indefinitely on that worker. discoverFromLogs does exactly one pass.
+      discoverFromLogs(24 * 60 * 60 * 1000).catch((e: any) =>
+        routeLog.error(`Manual asset discovery failed: ${e?.message ?? String(e)}`, { stack: e?.stack }));
       res.json({ message: "Asset discovery scan triggered. New assets will appear within a few seconds." });
     } catch (error: any) {
       routeLog.error(`POST /api/network-assets/discover failed: ${error?.message ?? String(error)}`, { stack: error?.stack });

@@ -29,7 +29,7 @@ function isRoutablePublicIP(ip: string): boolean {
 // Simple IP validation
 const IP_RE = /^(\d{1,3}\.){3}\d{1,3}$|^[0-9a-fA-F:]{2,39}$/;
 
-async function discoverFromLogs(lookbackMs: number = 5 * 60 * 1000) {
+export async function discoverFromLogs(lookbackMs: number = 5 * 60 * 1000) {
   const since = new Date(Date.now() - lookbackMs);
 
   // Fetch distinct (tenantId, sourceIp) pairs seen in the lookback window

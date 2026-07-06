@@ -205,6 +205,34 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes.ts: notification-channel webhook test must use await isPublicFetchUrlSafe (DNS-aware SSRF guard)");
 }
 
+// ── 19. exQL in-memory ilike must escape * and ? (ReDoS) ──────────────────────
+{
+  const exql = read("server/exqlEngine.ts"); // keep regex literals intact
+  // The ilike/not_ilike pattern-to-RegExp builder must escape * and ? so a
+  // user-supplied literal wildcard can't survive as a live quantifier
+  // (catastrophic backtracking → whole-process event-loop DoS).
+  ok(!/replace\(\/\[\.\+\^\$\{\}/.test(exql),
+    "exqlEngine.ts: in-memory ilike escape class must include * and ? (no bare /[.+^${}.../ ReDoS)");
+  ok(/\/\[\.\*\+\?\^\$\{\}\(\)\|\[\\\]\\\\\]\/g/.test(exql),
+    "exqlEngine.ts: in-memory ilike must use the *,?-inclusive escape class");
+}
+
+// ── 20. exQL in-memory filter must handle not_regex (fail closed) ─────────────
+{
+  const exql = stripComments(read("server/exqlEngine.ts"));
+  ok(/case "not_regex":[\s\S]{0,220}!f\._userRegex\.test/.test(exql),
+    "exqlEngine.ts: applyInMemoryFilter must implement not_regex (else exclusion silently voids)");
+}
+
+// ── 21. Compliance-report write/generate routes must be RBAC-gated ────────────
+{
+  const ps = stripComments(read("server/routes/productionSiem.ts"));
+  ok(/"\/compliance-reports"[\s\S]{0,80}requireContentDev/.test(ps),
+    "productionSiem.ts: POST /compliance-reports must require contentDev (viewer must not create)");
+  ok(/"\/compliance-reports\/:id\/generate"[\s\S]{0,80}requireAnalyst/.test(ps),
+    "productionSiem.ts: POST /compliance-reports/:id/generate must require analyst");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -2725,7 +2725,7 @@ router.get("/compliance-frameworks/:framework/controls", isAuthenticated, async 
 });
 
 // Create a compliance report from a framework template
-router.post("/compliance-reports/from-template", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/compliance-reports/from-template", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
@@ -2799,7 +2799,7 @@ router.get("/compliance-reports", isAuthenticated, enforceTenantIsolation, async
   }
 });
 
-router.post("/compliance-reports", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/compliance-reports", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
@@ -2832,7 +2832,7 @@ router.post("/compliance-reports", isAuthenticated, enforceTenantIsolation, asyn
   }
 });
 
-router.post("/compliance-reports/:id/generate", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/compliance-reports/:id/generate", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
@@ -4951,7 +4951,7 @@ router.get("/correlation-rules/noisy", isAuthenticated, enforceTenantIsolation, 
 // ===== TASK 2: COMPLIANCE REPORT GENERATION =====
 
 // POST /api/siem/compliance/report — generate a structured compliance report
-router.post("/compliance/report", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/compliance/report", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const { framework, format, tenantId: bodyTenantId } = req.body;
