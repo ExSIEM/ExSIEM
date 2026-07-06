@@ -1868,7 +1868,12 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         const renamePairs = renamePart.split(/\s*,\s*/);
         for (const pair of renamePairs) {
           const m = pair.match(/^(\w+)\s+as\s+(\w+)$/i);
-          if (m) pipes.push({ type: "eval", args: { name: m[2], expression: m[1], rename: true } });
+          // Normalize the SOURCE field to its DB key like every other command
+          // (fields/where/sort/stats/eval all do). Without this, `rename
+          // threat_score as risk` read r["threat_score"] — but rows are keyed
+          // camelCase (threatScore), so risk came back undefined and the source
+          // column was never removed. The target alias (m[2]) stays as authored.
+          if (m) pipes.push({ type: "eval", args: { name: m[2], expression: normalizeField(m[1]), rename: true } });
         }
         break;
       }
