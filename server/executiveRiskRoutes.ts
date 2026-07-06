@@ -206,7 +206,12 @@ async function buildRiskSummary(tenantId: string): Promise<RiskSummary> {
       const now = new Date();
       const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
       const sevenDaysAgo  = new Date(now.getTime() -  7 * 24 * 60 * 60 * 1000);
-      const prevWeekStart = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
+      // Prior 30-day period (days 60→30), DISJOINT from the current 30-day
+      // window. Previously this was `now - 14d` with no upper bound — the last
+      // 14 days, a SUBSET of the current 30-day counts. That made prevScore <=
+      // riskScore for every tenant, so the trend could never be "improving" and
+      // read "worsening" even for a perfectly steady alert rate.
+      const sixtyDaysAgo  = new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000);
 
       // ── Alert counts by severity (last 30 days) ───────────────────────────
       let criticalAlerts = 0;
@@ -214,7 +219,7 @@ async function buildRiskSummary(tenantId: string): Promise<RiskSummary> {
       let mediumAlerts = 0;
       let totalAlerts = 0;
 
-      // ── Previous period alert counts (days 31-14) for trend ──────────────
+      // ── Previous period alert counts (days 60-30, disjoint) for trend ─────
       let prevCritical = 0;
       let prevHigh = 0;
       let prevMedium = 0;
@@ -263,7 +268,9 @@ async function buildRiskSummary(tenantId: string): Promise<RiskSummary> {
             COUNT(*) FILTER (WHERE severity = 'high')::int     AS high,
             COUNT(*) FILTER (WHERE severity = 'medium')::int   AS medium
           FROM alerts
-          WHERE tenant_id = ${tenantId} AND created_at >= ${prevWeekStart}
+          WHERE tenant_id = ${tenantId}
+            AND created_at >= ${sixtyDaysAgo}
+            AND created_at <  ${thirtyDaysAgo}
         `);
         const prev = (prevRes.rows as any[])[0];
         if (prev) {
