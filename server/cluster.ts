@@ -201,6 +201,24 @@ interface WorkerStats {
 
 const workerStats = new Map<number, WorkerStats>();
 
+// getClusterStats() runs only in WORKERS (the primary has no HTTP server), but
+// workerStats is populated only in the PRIMARY — so in a worker the map is
+// always empty and the cluster-stats API returned all zeros in multi-worker
+// mode. The primary broadcasts its aggregated snapshot to every worker on its
+// stats timer; each worker caches the latest snapshot here and getClusterStats()
+// reads it instead of the (empty) local workerStats.
+let workerCachedSnapshot: WorkerStats[] = [];
+let _workerStatsReceiverInit = false;
+function ensureWorkerStatsReceiver(): void {
+  if (_workerStatsReceiverInit || !cluster.worker) return;
+  _workerStatsReceiverInit = true;
+  process.on("message", (msg: any) => {
+    if (msg?.type === "CLUSTER_STATS_SNAPSHOT" && Array.isArray(msg.snapshot)) {
+      workerCachedSnapshot = msg.snapshot as WorkerStats[];
+    }
+  });
+}
+
 function setupPrimaryMetrics(): void {
   cluster.on("message", (worker, msg: any) => {
     // v13 QA #7: license activation only updated the cache of the worker
@@ -245,9 +263,17 @@ function setupPrimaryMetrics(): void {
   // Periodically log aggregated stats when EPS > 0.
   // Handle stored so it can be cleared on graceful shutdown.
   const _statsTimer = setInterval(() => {
+    // Broadcast the current per-worker snapshot to every worker so
+    // getClusterStats() (which only runs in workers) can report fleet-wide
+    // totals instead of zeros. Workers apply their own staleness filter, so
+    // send the raw map.
+    const snapshot = Array.from(workerStats.values());
+    for (const id in cluster.workers) {
+      try { cluster.workers[id]?.send({ type: "CLUSTER_STATS_SNAPSHOT", snapshot }); } catch { /* worker dying */ }
+    }
     // Apply the same staleness filter as getClusterStats() so a worker that died
     // between heartbeats can't keep contributing its last EPS to the total.
-    const stats = Array.from(workerStats.values()).filter(w => Date.now() - w.lastSeen < 15_000);
+    const stats = snapshot.filter(w => Date.now() - w.lastSeen < 15_000);
     if (stats.length === 0) return;
     const totalEps = stats.reduce((s, w) => s + w.eps, 0);
     const totalWritten = stats.reduce((s, w) => s + w.totalWritten, 0);
@@ -271,6 +297,7 @@ export function reportWorkerStats(stats: {
   totalWritten: number; totalDropped: number;
 }): void {
   if (!cluster.worker) return; // single-process mode: no IPC needed
+  ensureWorkerStatsReceiver(); // start caching the primary's broadcast snapshot
   const mem = process.memoryUsage();
   // Read gate stats via registry (avoids require() on a top-level-await module)
   let gateSnap: any = {};
@@ -309,8 +336,11 @@ export function getClusterStats(): {
   configuredWorkers: number;
   gate: Record<string, number>;
 } {
-  const workers = Array.from(workerStats.values())
-    .filter(w => Date.now() - w.lastSeen < 15_000); // exclude stale workers
+  // In a worker, read the snapshot the primary broadcast (workerStats is only
+  // populated in the primary). In the primary / single-process, read the local
+  // map directly.
+  const source = cluster.worker ? workerCachedSnapshot : Array.from(workerStats.values());
+  const workers = source.filter(w => Date.now() - w.lastSeen < 15_000); // exclude stale workers
 
   const sum = (f: keyof WorkerStats) => workers.reduce((s, w) => s + ((w[f] as number) || 0), 0);
   return {
