@@ -242,12 +242,20 @@ class BatchLogWriter {
       // Isolation: CH and PG failures are handled independently to prevent duplicates on retry.
       let chWritten = false;
 
-      // Skip CH for batches already written there (pgOnly retry path)
-      const isPgOnlyBatch = batch[0]?._pgOnly === true;
+      // _pgOnly is a PER-ENTRY flag: a prior flush already wrote these rows to
+      // ClickHouse and only the PG metadata write must be retried. Retry
+      // entries are PREPENDED onto the still-growing lane buffer (see the PG
+      // failure path below), so a flush batch is routinely MIXED —
+      // [pgOnly retries…, fresh logs…]. Sampling batch[0] misclassified the
+      // whole batch: fresh logs sitting behind a pgOnly retry were skipped from
+      // ClickHouse AND had their rawPayload nulled in PG, permanently losing the
+      // raw log line (CH is the raw store; PG keeps metadata only). Partition by
+      // the flag so only genuine retries skip CH.
+      const freshEntries = batch.filter(log => (log as any)._pgOnly !== true);
 
-      if (clickhouse.isEnabled && !isPgOnlyBatch) {
+      if (clickhouse.isEnabled && freshEntries.length > 0) {
         try {
-          await clickhouse.insertLogs(batch.map(log => ({
+          await clickhouse.insertLogs(freshEntries.map(log => ({
             tenant_id:   (log as any).tenantId ?? "",
             timestamp:   log.timestamp ?? new Date(),
             source:      log.source ?? "unknown",
@@ -268,11 +276,17 @@ class BatchLogWriter {
         }
       }
 
-      // PostgreSQL write: metadata-only if CH succeeded, full payload if CH failed/disabled
-      // Skip CH write for _pgOnly entries (already in CH from a prior attempt)
-      const pgBatch = (chWritten || batch[0]?._pgOnly)
-        ? batch.map(log => ({ ...log, rawPayload: null, _pgOnly: undefined }))
-        : batch;
+      // PostgreSQL write: null rawPayload only for rows whose raw line is
+      // already durably in ClickHouse — the pgOnly retries (already there) and,
+      // when the CH insert above succeeded, the fresh rows we just wrote. If CH
+      // is disabled or its insert failed (chWritten=false), fresh rows keep
+      // their payload so PG serves as the raw store; genuine _pgOnly rows are
+      // still nulled since CH already holds them.
+      const pgBatch = batch.map(log =>
+        ((log as any)._pgOnly === true || chWritten)
+          ? { ...log, rawPayload: null, _pgOnly: undefined }
+          : log
+      );
 
       try {
         await (storage as any).createSecurityLogBatch(pgBatch);
