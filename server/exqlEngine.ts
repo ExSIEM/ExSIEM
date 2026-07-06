@@ -3685,7 +3685,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // Apply head/tail pipes in pipe order (supports chaining: | head 50 | tail 20)
         for (const pipe of parsed.pipes) {
           if (pipe.type === "head") rows = rows.slice(0, pipe.args.n);
-          else if (pipe.type === "tail") rows = rows.slice(-pipe.args.n);
+          else if (pipe.type === "tail") rows = pipe.args.n > 0 ? rows.slice(-pipe.args.n) : [];
         }
 
         // ── ClickHouse fan-out: query cold data for long-range queries ──────
@@ -5730,7 +5730,7 @@ function exprFunction(name: string, args: any[], row: Record<string, any>): any 
       return len !== undefined ? str.substr(start, len) : str.substr(start);
     }
     case 'left':   return s0().slice(0, Number(args[1]) || 0);
-    case 'right':  return s0().slice(-(Number(args[1]) || 0));
+    case 'right':  { const k = Number(args[1]) || 0; return k > 0 ? s0().slice(-k) : ''; }
     case 'replace': {
       const re = safeRegex(String(args[1] ?? ''), 'gi');
       return re ? s0().replace(re, String(args[2] ?? '')) : s0();
@@ -6634,7 +6634,7 @@ async function executeAggregation(
   if (allPipes) {
     for (const pipe of allPipes) {
       if (pipe.type === "head") rows = rows.slice(0, pipe.args.n);
-      else if (pipe.type === "tail") rows = rows.slice(-pipe.args.n);
+      else if (pipe.type === "tail") rows = pipe.args.n > 0 ? rows.slice(-pipe.args.n) : [];
     }
   }
 
@@ -6702,7 +6702,7 @@ async function executeTimechart(
     if (postPipes.length > 0) rows = applyPostProcessing(rows, postPipes);
     for (const pipe of allPipes) {
       if (pipe.type === "head") rows = rows.slice(0, pipe.args.n);
-      else if (pipe.type === "tail") rows = rows.slice(-pipe.args.n);
+      else if (pipe.type === "tail") rows = pipe.args.n > 0 ? rows.slice(-pipe.args.n) : [];
     }
   }
 
