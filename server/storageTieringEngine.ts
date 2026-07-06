@@ -642,34 +642,39 @@ export async function getStorageTierStats(tenantId: string): Promise<{
   frozen: { count: number; objectCount: number; sizeBytes: number };
 }> {
   // Hot + Warm counts from PostgreSQL
+  // Counts are cast to bigint (not int): sum(row_count) / count(*) return
+  // bigint in Postgres, and casting a value > 2^31-1 to int raises
+  // "integer out of range". A busy tenant easily exceeds that over the
+  // cold-tier retention window. bigint comes back as a string, so read
+  // every count through Number() (as sizeBytes already does).
   const hotStats = await db.select({
-    count: sql<number>`count(*)::int`,
+    count: sql<number>`count(*)::bigint`,
     oldest: sql<string>`min(timestamp)`,
   }).from(securityLogs).where(and(eq(securityLogs.tenantId, tenantId), eq(securityLogs.storageTier, "hot")));
 
   const warmStats = await db.select({
-    count: sql<number>`count(*)::int`,
+    count: sql<number>`count(*)::bigint`,
     oldest: sql<string>`min(timestamp)`,
   }).from(securityLogs).where(and(eq(securityLogs.tenantId, tenantId), eq(securityLogs.storageTier, "warm")));
 
   // Cold + Frozen counts from object references
   const coldRefs = await db.select({
-    count: sql<number>`COALESCE(sum(row_count), 0)::int`,
-    objectCount: sql<number>`count(*)::int`,
+    count: sql<number>`COALESCE(sum(row_count), 0)::bigint`,
+    objectCount: sql<number>`count(*)::bigint`,
     sizeBytes: sql<number>`COALESCE(sum(file_size_bytes), 0)::bigint`,
   }).from(logObjectReferences).where(and(eq(logObjectReferences.tenantId, tenantId), eq(logObjectReferences.storageTier, "cold")));
 
   const frozenRefs = await db.select({
-    count: sql<number>`COALESCE(sum(row_count), 0)::int`,
-    objectCount: sql<number>`count(*)::int`,
+    count: sql<number>`COALESCE(sum(row_count), 0)::bigint`,
+    objectCount: sql<number>`count(*)::bigint`,
     sizeBytes: sql<number>`COALESCE(sum(file_size_bytes), 0)::bigint`,
   }).from(logObjectReferences).where(and(eq(logObjectReferences.tenantId, tenantId), eq(logObjectReferences.storageTier, "frozen")));
 
   return {
-    hot: { count: hotStats[0]?.count || 0, oldestTimestamp: hotStats[0]?.oldest ? new Date(hotStats[0].oldest) : null },
-    warm: { count: warmStats[0]?.count || 0, oldestTimestamp: warmStats[0]?.oldest ? new Date(warmStats[0].oldest) : null },
-    cold: { count: coldRefs[0]?.count || 0, objectCount: coldRefs[0]?.objectCount || 0, sizeBytes: Number(coldRefs[0]?.sizeBytes || 0) },
-    frozen: { count: frozenRefs[0]?.count || 0, objectCount: frozenRefs[0]?.objectCount || 0, sizeBytes: Number(frozenRefs[0]?.sizeBytes || 0) },
+    hot: { count: Number(hotStats[0]?.count || 0), oldestTimestamp: hotStats[0]?.oldest ? new Date(hotStats[0].oldest) : null },
+    warm: { count: Number(warmStats[0]?.count || 0), oldestTimestamp: warmStats[0]?.oldest ? new Date(warmStats[0].oldest) : null },
+    cold: { count: Number(coldRefs[0]?.count || 0), objectCount: Number(coldRefs[0]?.objectCount || 0), sizeBytes: Number(coldRefs[0]?.sizeBytes || 0) },
+    frozen: { count: Number(frozenRefs[0]?.count || 0), objectCount: Number(frozenRefs[0]?.objectCount || 0), sizeBytes: Number(frozenRefs[0]?.sizeBytes || 0) },
   };
 }
 
