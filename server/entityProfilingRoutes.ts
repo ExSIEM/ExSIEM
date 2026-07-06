@@ -6,6 +6,7 @@ import { createChildLogger } from "./logger";
 const entityLog = createChildLogger("entity");
 import { storage } from "./storage";
 import { db } from "./db";
+import { and, eq, ne } from "drizzle-orm";
 import { entitySightings } from "@shared/schema";
 import { z } from "zod";
 
@@ -315,17 +316,32 @@ router.post("/entity-profiling/aggregate", isAuthenticated, async (req: Request,
         }
 
         if (data.sources.length > 0) {
-          await db.insert(entitySightings).values(
-            data.sources.map((source: any) => ({
-              entityProfileId: profile.id,
-              tenantId,
-              sourceType: source.sourceType,
-              sourceId: source.sourceId,
-              context: source.context,
-              confidence: source.confidence,
-              severity: source.severity,
-            }))
-          );
+          // Idempotent replace: this aggregate regenerates the full set of
+          // aggregate-owned sightings for the profile on every run. Previously it
+          // only INSERTed, with no unique constraint or prior delete, so a
+          // scheduled re-run (autoProfile) re-inserted the same
+          // (profileId, sourceType, sourceId) rows each cycle — unbounded
+          // duplicate growth, and totalSightings (a per-run snapshot count)
+          // diverged from the actual row count. Clear this profile's non-manual
+          // sightings and re-insert the fresh snapshot, atomically; manually
+          // added sightings (sourceType 'manual') are preserved.
+          await db.transaction(async (tx: any) => {
+            await tx.delete(entitySightings).where(and(
+              eq(entitySightings.entityProfileId, profile.id),
+              ne(entitySightings.sourceType, "manual"),
+            ));
+            await tx.insert(entitySightings).values(
+              data.sources.map((source: any) => ({
+                entityProfileId: profile.id,
+                tenantId,
+                sourceType: source.sourceType,
+                sourceId: source.sourceId,
+                context: source.context,
+                confidence: source.confidence,
+                severity: source.severity,
+              }))
+            );
+          });
           results.sightingsAdded += data.sources.length;
         }
       }
