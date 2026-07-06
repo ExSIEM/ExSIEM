@@ -258,9 +258,17 @@ export function classifyAgentDetection(
   // category + technique + a per-event discriminator (metadata.id when present,
   // else changeType + first 120 chars of the message).
   const md = entry.metadata || {};
+  // metadata.id is a stable per-RESOURCE id (FIM/persistence/identity detectors
+  // emit added/changed/removed lifecycle events for the same id), so the id
+  // alone is not per-event unique — it must carry changeType too, like the
+  // no-id fallback below. Without it, a "changed" (attacker modifies a live
+  // persistence mechanism) or "removed" event collides with the original
+  // "added" fingerprint and is deduped away (duplicate_count>1 → no alert/SOAR/
+  // offense). Prefixing changeType keeps identical re-reports deduping while
+  // letting distinct lifecycle events through.
   const discriminator =
     md.id != null
-      ? String(md.id)
+      ? `${md.changeType ?? ""}:${String(md.id)}`
       : `${md.changeType ?? ""}:${String(entry.message ?? "").slice(0, 120)}`;
   const fingerprintKey = [
     ctx?.tenantId ?? "",
