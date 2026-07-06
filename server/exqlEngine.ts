@@ -4852,17 +4852,25 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   for (const pipe of pipes) {
     if ((pipe.type as string) === "streamstats") {
       const { fn, fnField, as: asName, byField } = pipe.args;
-      const running = new Map<string, { sum: number; count: number; min: number; max: number }>();
+      const running = new Map<string, { sum: number; count: number; min: number; max: number; total: number }>();
       result = result.map(r => {
         const key = byField ? String(r[byField] ?? "_") : "_all";
-        const val = fnField ? (Number(r[fnField]) || 0) : 1;
-        const prev = running.get(key) ?? { sum: 0, count: 0, min: Infinity, max: -Infinity };
-        const next = {
-          sum: prev.sum + val,
-          count: prev.count + 1,
-          min: Math.min(prev.min, val),
-          max: Math.max(prev.max, val),
-        };
+        const prev = running.get(key) ?? { sum: 0, count: 0, min: Infinity, max: -Infinity, total: 0 };
+        // `total` counts every row (for the count fn). Numeric stats fold in only
+        // non-null/numeric values — matching eventstats. Previously a null field
+        // became Number(null)||0 = 0 and was counted, dragging the running avg
+        // toward 0 and letting a null reset min to 0.
+        const next = { ...prev, total: prev.total + 1 };
+        if (fnField !== undefined) {
+          const raw = r[fnField];
+          if (raw !== null && raw !== undefined && !isNaN(Number(raw))) {
+            const val = Number(raw);
+            next.sum = prev.sum + val;
+            next.count = prev.count + 1;
+            next.min = Math.min(prev.min, val);
+            next.max = Math.max(prev.max, val);
+          }
+        }
         running.set(key, next);
         let stat: number;
         switch (fn) {
@@ -4870,7 +4878,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
           case "avg":   stat = next.count > 0 ? next.sum / next.count : 0; break;
           case "min":   stat = next.min === Infinity ? 0 : next.min; break;
           case "max":   stat = next.max === -Infinity ? 0 : next.max; break;
-          default:      stat = next.count; break;
+          default:      stat = next.total; break;
         }
         return { ...r, [asName]: parseFloat(stat.toFixed(4)) };
       });
