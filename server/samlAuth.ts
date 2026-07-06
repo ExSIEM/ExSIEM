@@ -53,6 +53,17 @@ export function registerSamlStrategy() {
         const existing = await db.select().from(users).where(eq(users.email, email)).limit(1);
         let userId: string;
         if (existing.length > 0) {
+          // Refuse to auto-link a SAML login onto a pre-existing PASSWORD-based
+          // local account matched only by the IdP's (possibly user-editable)
+          // email attribute. Doing so would let anyone who can set that email at
+          // the IdP log in AS a native admin/superadmin — bypassing the password
+          // check, account-lockout, the user's TOTP MFA, and the tenant-wide MFA
+          // requirement (none of which the passport SAML branch enforces). Only
+          // SSO-managed accounts (no passwordHash) may be linked by email alone.
+          if (existing[0].passwordHash) {
+            log.warn("SAML login refused: email matches an existing password-based local account", { email });
+            return done(new Error("This email belongs to a password-based account; SSO auto-link is not permitted"));
+          }
           userId = existing[0].id;
         } else {
           // Role from SAML assertion is never trusted to grant admin — JIT provisioned users always start as analyst.
@@ -84,7 +95,15 @@ export function registerSamlStrategy() {
         const email = profile[SAML_EMAIL_CLAIM] || profile.email || profile.nameID;
         if (!email) return done(new Error("No email in SAML assertion"));
         const existing = await db.select().from(users).where(eq(users.email, email)).limit(1);
-        if (existing.length > 0) return done(null, existing[0]);
+        if (existing.length > 0) {
+          // Same guard as the SP-initiated path: never bind an IdP-initiated
+          // SAML login onto an existing password-based local account by email.
+          if (existing[0].passwordHash) {
+            log.warn("IdP-initiated SAML login refused: email matches a password-based local account", { email });
+            return done(new Error("This email belongs to a password-based account; SSO auto-link is not permitted"));
+          }
+          return done(null, existing[0]);
+        }
         done(new Error("User not found for IdP-initiated SSO"));
       } catch (err) {
         done(err);

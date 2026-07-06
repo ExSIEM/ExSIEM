@@ -42,6 +42,14 @@ export interface InvestigationContext {
   tenantId: string;
   userId?: string;
   offenseId?: string;
+  // When false/absent, state-changing "response" actions (block_ip, isolate_host,
+  // create_ticket, run_playbook) are NOT executed — they are returned as PROPOSED
+  // actions for an explicit second human confirmation. Only a deliberate UI
+  // affordance (not prompt text, not pasted log content) may set this true, so a
+  // model that plans a destructive action off attacker-influenced input cannot
+  // fire it. The prompt-level "only if the user asks" rule is advisory; this is
+  // the enforced boundary.
+  allowResponseActions?: boolean;
 }
 
 export interface ActionResult {
@@ -56,6 +64,10 @@ interface ActionDef {
   name: string;
   description: string;
   parameters: string;
+  // State-changing "response" actions (writes a blocklist IOC, an alert, an
+  // offense, or fires a playbook). Gated behind ctx.allowResponseActions — the
+  // planner LLM may NAME these, but they only run on an explicit human confirm.
+  sideEffect?: boolean;
   execute: (params: Record<string, any>, ctx: InvestigationContext) => Promise<ActionResult>;
 }
 
@@ -288,7 +300,7 @@ reg({
 
 reg({
   name: "block_ip", description: "Add IP to blocklist IOC",
-  parameters: "ip: string, reason: string",
+  parameters: "ip: string, reason: string", sideEffect: true,
   execute: async (params, ctx) => {
     const t0 = Date.now();
     await db.insert(iocEntries).values({ tenantId: ctx.tenantId, value: params.ip, type: "IP", threatLevel: "high", source: "ai-analyst", isActive: true, description: `Blocked by AI: ${params.reason}` } as any);
@@ -298,7 +310,7 @@ reg({
 
 reg({
   name: "isolate_host", description: "Request host isolation",
-  parameters: "hostname: string, reason: string",
+  parameters: "hostname: string, reason: string", sideEffect: true,
   execute: async (params, ctx) => {
     const t0 = Date.now();
     await db.insert(alerts).values({ tenantId: ctx.tenantId, title: `Host Isolation: ${params.hostname}`, description: `AI: ${params.reason}`, severity: "critical", status: "new", category: "intrusion" } as any);
@@ -308,7 +320,7 @@ reg({
 
 reg({
   name: "create_ticket", description: "Create offense from findings",
-  parameters: "title: string, description: string, severity: string",
+  parameters: "title: string, description: string, severity: string", sideEffect: true,
   execute: async (params, ctx) => {
     const t0 = Date.now();
     const [offense] = await db.insert(offenses).values({ tenantId: ctx.tenantId, title: params.title, description: params.description, severity: params.severity || "medium", status: "open", category: "ai_investigation", createdBy: ctx.userId, source: "ai-analyst" } as any).returning();
@@ -319,7 +331,7 @@ reg({
 
 reg({
   name: "run_playbook", description: "Execute a SOAR playbook",
-  parameters: "playbookId: string",
+  parameters: "playbookId: string", sideEffect: true,
   execute: async (params, ctx) => {
     const t0 = Date.now();
     try {
@@ -490,7 +502,10 @@ export async function investigate(query: string, context: InvestigationContext):
       if (llm.modelUsed) modelUsed = llm.modelUsed;
       const cleaned = llm.content.replace(/```json?\s*|\s*```/g, "").trim();
       const parsed = JSON.parse(cleaned);
-      if (Array.isArray(parsed)) plan = parsed.filter(p => p.action && actions.has(p.action));
+      // Cap the plan length: the prompt requests "1-8 actions" but the model
+      // (or injected text steering it) can return more, each a sequential DB
+      // round-trip. Enforce the bound in code rather than trusting the prompt.
+      if (Array.isArray(parsed)) plan = parsed.filter(p => p.action && actions.has(p.action)).slice(0, 8);
       log.info("LLM plan", { actions: plan.length, model: modelUsed });
     }
   } catch (err: any) {
@@ -509,6 +524,19 @@ export async function investigate(query: string, context: InvestigationContext):
   for (const step of plan) {
     const action = actions.get(step.action);
     if (!action) continue;
+    // Enforced authorization boundary: a state-changing response action the
+    // planner named only runs when the request explicitly opted in via a
+    // deliberate UI affordance. Otherwise it is surfaced as a PROPOSED action
+    // for a second human confirmation — never auto-executed off model output
+    // (which can be steered by attacker-authored text pasted into the query).
+    if (action.sideEffect && !context.allowResponseActions) {
+      results.push({
+        actionName: step.action, success: false, duration: 0,
+        summary: `Proposed response action "${step.action}" requires explicit confirmation — not executed`,
+        data: { proposed: true, action: step.action, params: step.params || {} },
+      });
+      continue;
+    }
     try {
       const result = await action.execute(step.params || {}, context);
       results.push(result);

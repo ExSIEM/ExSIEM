@@ -147,11 +147,13 @@ export function configTenantId(req: any): string | null {
   // Writes always need a concrete tenant. Anything that can't be resolved lands
   // in the shared default tenant so "data flowing in without a tenant" still has
   // a home that the superadmin/unassigned users can see.
+  // Never resolve from req.user.claims.tenant_id — that raw IdP value is
+  // untrusted for authorization (see enforceTenantIsolation). user.tenantId is
+  // DB-backed (stamped at login), so it is the server-controlled fallback.
   return req.tenantId
     ?? req.body?.tenantId
     ?? req.query?.tenantId
     ?? req.user?.tenantId
-    ?? req.user?.claims?.tenant_id
     ?? DEFAULT_TENANT_ID;
 }
 
@@ -170,7 +172,13 @@ export const enforceTenantIsolation = (req: Request, res: Response, next: NextFu
   // provided, otherwise the superadmin's own tenant — which is where their
   // demo data and their API-key-ingested logs land. isSuperAdmin stays true so
   // per-resource access checks (assertTenantAccess) still permit any tenant.
-  const userRole = user.role || user.claims?.role;
+  // Authorization role must come from the server-controlled session field
+  // (populated from the DB at login for both native and OIDC/SAML users), NOT
+  // from user.claims.role — the raw IdP id_token, which a user-influenceable
+  // IdP attribute could set to "superadmin". rbac.ts already reads only
+  // user.role; trusting claims.role here would silently break that invariant
+  // and hand any OIDC user with a crafted role claim a cross-tenant bypass.
+  const userRole = user.role;
   if (userRole === "superadmin") {
     (req as any).isSuperAdmin = true;
     user.isSuperAdmin = true;
@@ -197,12 +205,15 @@ export const enforceTenantIsolation = (req: Request, res: Response, next: NextFu
     return next();
   }
 
-  // Extract tenant context from user claims or user object (multiple auth strategies)
-  // Priority: claims.tenant_id > user.tenantId. A user with no assigned tenant
-  // falls back to the shared default tenant (rather than null, which matched no
-  // rows) so unassigned users see the default domain — "viewable by all" until
-  // real tenants are created. Never fall back to user.id/sub (those are user UUIDs).
-  const userTenantId = user.claims?.tenant_id || user.tenantId || DEFAULT_TENANT_ID;
+  // Extract tenant context from the server-controlled session field. tenantId is
+  // populated from the DB at login (native + OIDC/SAML), so it reflects the
+  // user's real tenant assignment. We deliberately do NOT read claims.tenant_id:
+  // that raw IdP value, if user-influenceable, would scope the caller into an
+  // arbitrary (victim) tenant and the cross-tenant guard below could not catch
+  // it (the injected value would BE the effective tenant). A user with no
+  // assigned tenant falls back to the shared default tenant (rather than null,
+  // which matched no rows). Never fall back to user.id/sub (those are user UUIDs).
+  const userTenantId = user.tenantId || DEFAULT_TENANT_ID;
   const requestedTenantId = req.query.tenantId || req.body?.tenantId;
 
   // Reject explicit cross-tenant requests

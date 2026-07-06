@@ -16093,7 +16093,12 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ error: "query is required (also accepts 'question')" });
       }
 
-      const context = { tenantId, userId, offenseId };
+      // State-changing response actions (block_ip/isolate_host/create_ticket/
+      // run_playbook) only execute when the caller deliberately opts in AND is
+      // an admin. Absent this, the planner may propose them but they are not
+      // run — so untrusted text pasted into `query` can't drive a real block.
+      const allowResponseActions = req.body.allowResponseActions === true && roleAtLeast(req.user?.role, "admin");
+      const context = { tenantId, userId, offenseId, allowResponseActions };
       const result = await agenticInvestigate(query.trim(), context);
 
       await auditLog(SecurityEvents.AI_SEARCH_QUERY, { query: query.substring(0, 200), tenantId });

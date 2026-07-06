@@ -224,9 +224,24 @@ export async function setupAuth(app: Express) {
         throw new Error('No claims received from OIDC provider');
       }
 
-      const user = {};
+      const user: any = {};
       updateUserSession(user, tokens);
       await upsertUser(claims);
+      // Stamp the DB-resolved role and tenant onto the session NOW, so
+      // authorization (enforceTenantIsolation / requireRole) reads a
+      // server-controlled value — never the raw IdP id_token claims, which a
+      // user-influenceable IdP attribute could set to "superadmin" or another
+      // tenant's id. The rest of the codebase already treats claims.role as
+      // untrusted (rbac.ts reads only user.role); this keeps that invariant.
+      try {
+        const dbUser = await storage.getUser(claims.sub);
+        if (dbUser) {
+          user.role = dbUser.role;
+          user.tenantId = dbUser.tenantId;
+        }
+      } catch (e: any) {
+        authLog.warn(`[Auth] could not resolve DB role/tenant for OIDC user: ${e?.message ?? String(e)}`);
+      }
       
       // Log successful authentication
       auditLog(

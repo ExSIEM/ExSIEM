@@ -33,6 +33,13 @@ const log = createChildLogger("alert-stitching");
 const STITCH_WINDOW_MS = 30 * 60 * 1000;  // 30-minute stitching window
 const STITCH_CYCLE_MS = 60 * 1000;         // Run stitching every 60 seconds
 const MAX_ALERTS_PER_OFFENSE = 500;        // Cap to prevent mega-offenses
+
+// Ordinal severity ranking, so an offense's severity can only ever be rolled UP
+// when a higher-severity alert is stitched onto it (never silently downgraded).
+const SEVERITY_RANK: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1 };
+const NORMALIZED_SEVERITY: Record<string, string> = {
+  critical: "critical", high: "high", medium: "medium", low: "low", informational: "low",
+};
 const MAX_CONCURRENT_CAUSALITY = 3;        // Max parallel analyzeOffense calls
 
 let causalityInFlight = 0;
@@ -172,20 +179,27 @@ function getStitchingKeys(alert: any): string[] {
     keys.push(`${tenantId}:ip:${ipMatch[1]}`);
   }
 
-  // Key 2: Same MITRE technique
+  // All coarse keys are time-bucketed so only alerts within the same stitching
+  // window merge. Without this, a single MITRE technique / correlation rule /
+  // category acts as an all-time collector, folding unrelated incidents months
+  // apart into one perpetual mega-offense (and hiding a fresh incident inside a
+  // stale one). The stitch index already expires entries after ~2 windows, but
+  // the KEY itself must also be window-scoped or two live windows still collide.
+  const timeBucket = Math.floor(Date.now() / STITCH_WINDOW_MS);
+
+  // Key 2: Same MITRE technique (within the window)
   const techniqueIds = alert.mitreTechniqueIds || [];
   for (const tid of techniqueIds) {
-    keys.push(`${tenantId}:mitre:${tid}`);
+    keys.push(`${tenantId}:mitre:${tid}:${timeBucket}`);
   }
 
-  // Key 3: Same correlation rule
+  // Key 3: Same correlation rule (within the window)
   if (alert.correlationRuleId) {
-    keys.push(`${tenantId}:rule:${alert.correlationRuleId}`);
+    keys.push(`${tenantId}:rule:${alert.correlationRuleId}:${timeBucket}`);
   }
 
-  // Key 4: Same category (time-bucketed to avoid grouping all-time category events)
+  // Key 4: Same category (within the window)
   if (alert.category) {
-    const timeBucket = Math.floor(Date.now() / STITCH_WINDOW_MS);
     keys.push(`${tenantId}:cat:${alert.category}:${timeBucket}`);
   }
 
@@ -272,24 +286,57 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
       }
 
       if (matchedOffenseId) {
+        // Severity to roll the offense UP to (never down): the incoming alert's
+        // normalized severity vs the offense's stored one. Without this, a
+        // critical alert stitched onto a "low" offense leaves it "low" forever —
+        // SmartScore (below) reads the STORED offense.severity, so the incident's
+        // score stays suppressed. Incident-hiding, so we escalate on attach.
+        const incomingSeverity = NORMALIZED_SEVERITY[alert.severity] || "medium";
+        const incomingRank = SEVERITY_RANK[incomingSeverity] ?? 2;
+
         // Wrap both writes in a transaction so a mid-flight crash can't leave
-        // an alert linked but the offense log_count un-incremented.
-        await db.transaction(async (tx: typeof db) => {
+        // an alert linked but the offense log_count un-incremented. Order the
+        // offense UPDATE FIRST and gate it on a still-active status: the
+        // eligibility read above is outside the transaction (TOCTOU), so the
+        // offense may have been closed/resolved in between. If the guarded
+        // UPDATE matches 0 rows the offense went terminal — link nothing and
+        // leave the alert unstitched so the next cycle opens a fresh offense
+        // (no detection is dropped).
+        const linked = await db.transaction(async (tx: typeof db) => {
+          const res: any = await tx.execute(sql`
+            UPDATE offenses SET
+              log_count = COALESCE(log_count, 0) + 1,
+              severity = CASE
+                WHEN (CASE severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END) >= ${incomingRank}
+                THEN severity ELSE ${incomingSeverity} END,
+              last_updated = NOW()
+            WHERE id = ${matchedOffenseId}
+              AND status NOT IN ('closed', 'resolved', 'false_positive')
+          `);
+          if ((res?.rowCount ?? 0) === 0) return false;
           await tx.update(alerts).set({
             offenseId: matchedOffenseId,
           }).where(eq(alerts.id, alert.id));
-
-          await tx.execute(sql`
-            UPDATE offenses SET
-              log_count = COALESCE(log_count, 0) + 1,
-              last_updated = NOW()
-            WHERE id = ${matchedOffenseId}
-          `);
+          return true;
         });
 
-        // Extract and add any new IOCs as artifacts (ignore conflicts — idempotent)
+        if (!linked) {
+          // Offense is no longer eligible — drop its stale mappings so this and
+          // later alerts don't keep matching it, and leave this alert unlinked.
+          for (const key of keys) {
+            const e = stitchIndex.get(key);
+            if (e && e.offenseId === matchedOffenseId) stitchIndex.delete(key);
+          }
+          continue;
+        }
+
+        // Extract and add any new IOCs as artifacts (ignore conflicts — idempotent).
+        // Count the rows that actually INSERTED (onConflictDoNothing returns []
+        // on a duplicate) so we can bump the offense's ioc/artifact counters by
+        // the number of genuinely-new artifacts. Those counters feed SmartScore's
+        // iocDensity; left at their creation value they made iocDensity ≈ 0.
         const iocs = extractIOCs(alert.description || "");
-        const artifactInserts: Promise<any>[] = [];
+        const artifactInserts: Promise<any[]>[] = [];
         for (const [type, values] of Object.entries(iocs)) {
           for (const value of (values as string[]).slice(0, 5)) {
             const artifactType = type === "ip" ? "ip_address" : type === "domain" ? "domain" : type === "url" ? "url" : type === "email" ? "email" : "file_hash";
@@ -301,13 +348,25 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
                 source: "alert_stitching",
                 confidence: 75,
                 tenantId: alert.tenantId,
-              } as any).onConflictDoNothing()
+              } as any).onConflictDoNothing().returning({ id: offenseArtifacts.id })
             );
           }
         }
         // Run artifact inserts in parallel — each is idempotent via onConflictDoNothing
+        let newArtifacts = 0;
         if (artifactInserts.length > 0) {
-          await Promise.allSettled(artifactInserts);
+          const settled = await Promise.allSettled(artifactInserts);
+          for (const s of settled) {
+            if (s.status === "fulfilled" && Array.isArray(s.value)) newArtifacts += s.value.length;
+          }
+        }
+        if (newArtifacts > 0) {
+          await db.execute(sql`
+            UPDATE offenses SET
+              ioc_count = COALESCE(ioc_count, 0) + ${newArtifacts},
+              artifact_count = COALESCE(artifact_count, 0) + ${newArtifacts}
+            WHERE id = ${matchedOffenseId}
+          `).catch((e: any) => log.debug(`ioc/artifact count bump failed: ${e?.message ?? String(e)}`));
         }
 
         // Update stitch index timestamps only after DB commits succeed

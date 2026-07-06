@@ -2,6 +2,71 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.48.0] - 2026-07-06
+
+### Fix — IdP claim trust, SSO account takeover, agentic auto-actions, chat injection, offense stitching
+
+Ninth adversarial review pass (SSO/OIDC/SAML auth, agentic AI investigation,
+notification connectors, offense stitching/lifecycle). Server-only; agent runtime
+unchanged.
+
+- **OIDC/SAML `role`/`tenant_id` claims were trusted for authorization**
+  (`server/security.ts`, `server/auth.ts`, MED→HIGH). `enforceTenantIsolation`
+  read `user.claims.role` and `user.claims.tenant_id` — the raw IdP id_token — so
+  an OIDC user whose IdP maps a user-influenceable attribute into a `role` claim
+  could set `role:"superadmin"` and read/write every tenant, or set
+  `tenant_id:<victim>` to scope into another tenant (the request-param cross-tenant
+  guard couldn't catch it — the injected value *was* the effective tenant). This
+  silently broke the codebase's own invariant (rbac.ts reads only `user.role`).
+  Authorization role/tenant are now resolved from the **DB user**, stamped onto the
+  session at login for OIDC (native/API-key sessions already were), and
+  `claims.role`/`claims.tenant_id` are no longer consulted anywhere.
+- **SAML auto-linked onto existing password accounts by unverified email**
+  (`server/samlAuth.ts`, MED). A SAML assertion whose `email` attribute matched an
+  existing native account logged the caller in AS that account — with its stored
+  role, including a `superadmin` created via `/api/auth/register` — bypassing the
+  password check, account lockout, the user's TOTP, and the tenant-wide MFA
+  requirement (none enforced on the passport branch). Both the SP- and
+  IdP-initiated paths now refuse to bind SSO onto an account that has a
+  `passwordHash`; only SSO-managed accounts may be linked by email.
+- **AI-analyst planner auto-executed state-changing response actions**
+  (`server/agenticAI.ts`, `server/routes.ts`, MED). The planner LLM's action array
+  was filtered only by an allowlist of action *names*; every returned action —
+  including `block_ip` (writes an active blocklist IOC), `isolate_host`,
+  `create_ticket`, and `run_playbook` — then ran with no human confirmation. The
+  only guardrail was a soft prompt line. Since SOC analysts routinely paste
+  untrusted indicators/log snippets into the analyst chat (which becomes the
+  planner's `query`), attacker-authored text could steer a real block/offense.
+  Response actions are now a code-level opt-in: `block_ip`/`isolate_host`/
+  `create_ticket`/`run_playbook` are surfaced as **proposed** actions unless the
+  request explicitly opts in AND the caller is an admin. Also capped the plan at 8
+  actions (was prompt-only).
+- **Chat-connector markdown/mrkdwn injection** (`server/integrationService.ts`,
+  HIGH). Alert `message`/`source` — which embed raw ingested log fields (log
+  source string, Source-IP line), attacker-influenceable with no admin — were
+  interpolated raw into Slack mrkdwn, Teams/Discord/Mattermost markdown, and
+  Google Chat rich text, allowing a crafted log line to inject a `<url|text>` /
+  `[text](url)` phishing link or a `<!channel>` mass-mention ping into a SOC's
+  alert channel. Added platform-appropriate escaping (Slack/Google-Chat entity
+  escape of `& < >`; markdown metacharacter escaping for the rest).
+- **Outbound connectors followed redirects after the SSRF check**
+  (`server/integrationService.ts`, MED). None of the ~14 outbound webhook/API
+  fetches set `redirect:"error"`, so a 302 from a validated public host to
+  `169.254.169.254` / `127.0.0.1` bypassed the DNS SSRF guard. All now refuse
+  redirects.
+- **Offense stitching didn't escalate severity or count IOCs on attach; coarse
+  stitch keys merged unrelated incidents** (`server/alertStitchingEngine.ts`,
+  MED). A critical alert stitched onto a "low" offense left it "low" (SmartScore
+  reads the stored severity → the incident stayed suppressed); IOC/artifact
+  counters were never incremented so `iocDensity` was always ~0; and the MITRE/rule
+  stitch keys lacked the time bucket that the category key has, so a single
+  technique/rule acted as an all-time collector folding unrelated incidents into
+  one perpetual offense. The attach path now rolls severity **up** (never down),
+  increments `ioc_count`/`artifact_count` by genuinely-new artifacts, time-buckets
+  every coarse key, and re-checks the offense is still active inside the
+  transaction (TOCTOU) — a just-closed offense no longer silently re-absorbs
+  alerts; they fall through to a fresh offense with no detection dropped.
+
 ## [2.47.0] - 2026-07-05
 
 ### Fix — API-key scope bypass, spool data-loss race, parser ReDoS, ingest-node collision
