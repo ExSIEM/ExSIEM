@@ -337,6 +337,12 @@ export function invalidateTenantCache(tenantId: string): number {
   total += cache.deletePattern('ioc', `^${escapedId}:`);
   total += cache.deletePattern('misp', `^${escapedId}:`);
   total += cache.deletePattern('ai', `^${escapedId}:`);
-  total += cache.deletePattern('query', `^${escapedId}:`);
+  // Unlike ioc/misp/ai keys (which are tenant-first, `${tenantId}:…`), query
+  // cache keys are RESOURCE-first with the tenant as a later segment
+  // (`corrules:${tenantId}:…`, `users:${tenantId}`, `offenses:${tenantId}`), so
+  // an anchored `^${tenantId}:` matched none of them and the admin "clear tenant
+  // cache" left every cached query result stale. Match the tenant as a
+  // colon-delimited segment anywhere in the key.
+  total += cache.deletePattern('query', `(^|:)${escapedId}(:|$)`);
   return total;
 }
