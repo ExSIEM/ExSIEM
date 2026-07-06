@@ -339,7 +339,7 @@ function calculateCCPA(a: BreachAssessment): RegulationExposure | null {
 
   const rawFine = records * finePerRecord;
   const minFine = Math.min(rawFine * 0.1, 2_500_000);
-  const maxFine = Math.min(rawFine, 750 * records);
+  const maxFine = Math.min(rawFine, 7_500 * records);
   const likelyFine = Math.round((minFine + Math.min(rawFine, 50_000_000)) / 2);
 
   const mitigations: string[] = [];
