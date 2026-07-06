@@ -145,9 +145,10 @@ export class HLL {
     let zeros = 0;
     for (let i = HEADER_SIZE; i < SKETCH_BYTES; i++) {
       const v = this.buf[i];
-      // 2^-v via the table is microscopically faster but this is plenty
-      // fast for the rollup refresher's needs.
-      sum += 1 / (1 << v);
+      // Use 2**-v rather than 1/(1<<v): the register value (leadingZeros+1)
+      // can reach 32-33, and JS `<<` is a 32-bit shift (mod 32) that wraps to
+      // 1/2 there and goes negative at v=31, grossly corrupting the estimate.
+      sum += 2 ** -v;
       if (v === 0) zeros++;
     }
     let est = ALPHA_MM / sum;
