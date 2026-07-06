@@ -10085,7 +10085,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       const updateData: Record<string, any> = {};
       if (name         !== undefined) updateData.name         = name;
       if (url          !== undefined) updateData.url          = url;
-      if (apiKey       !== undefined) updateData.apiKey       = apiKey;
+      // GET masks apiKey as "***hidden***"; a UI that round-trips the whole
+      // config back would otherwise write that placeholder over the real
+      // key and break MISP auth. Only accept a genuine new key. (Matches the
+      // webhook / notification-channel PATCH handlers.)
+      if (apiKey       !== undefined && apiKey !== "***hidden***") updateData.apiKey = apiKey;
       if (isEnabled    !== undefined) updateData.isEnabled    = isEnabled;
       if (syncDirection !== undefined) updateData.syncDirection = syncDirection;
       if (syncInterval !== undefined) updateData.syncInterval = syncInterval;
