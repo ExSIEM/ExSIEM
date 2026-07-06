@@ -320,6 +320,14 @@ function groupAlertsBySourceIpAndTime(alertList: any[]): AlertGroup[] {
       if (Array.isArray(ips) && ips.length > 0) sourceIp = ips[0];
     }
 
+    // "unknown" is the absence-of-IP sentinel, not a correlating entity —
+    // grouping on it fuses every IP-less alert in the same tenant+hour into
+    // one fabricated attack chain (merged tactics, inflated kill-chain
+    // progress). Skip these, matching causalityEngine's NON_ENTITY_VALUES
+    // contract and the "unknown" special-case already used when emitting
+    // sourceIps below.
+    if (sourceIp === "unknown") continue;
+
     // Build a grouping key: sourceIp + rough time bucket (1h)
     const hour = new Date(alert.createdAt).toISOString().slice(0, 13);
     const key = `${sourceIp}::${hour}`;
