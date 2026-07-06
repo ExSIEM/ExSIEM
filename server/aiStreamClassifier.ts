@@ -206,11 +206,11 @@ class AIStreamClassifier {
     if (!this.queue.length) return;
 
     const batch = this.queue.splice(0, this.batchSize);
-    const useAI = !this.circuitOpen && !!process.env.OLLAMA_BASE_URL;
+    let aiUsed = !this.circuitOpen && !!process.env.OLLAMA_BASE_URL;
 
     let results: HeuristicResult[];
     try {
-      if (useAI) {
+      if (aiUsed) {
         // Classify per-tenant: one tenant's raw log lines must never share an
         // LLM prompt with another tenant's (cross-tenant model bleed + a log
         // line from tenant A steering tenant B's classification). Group the
@@ -238,6 +238,7 @@ class AIStreamClassifier {
     } catch (err: any) {
       aiLog.warn(`AI classification failed, using heuristics: ${err?.message ?? String(err)}`, { stack: err?.stack });
       results = batch.map(l => heuristicClassify(l.message, l.level));
+      aiUsed = false; // these are heuristic fallbacks — don't label them AI-verified
       this.stats.errors++;
       // Open circuit breaker
       this.circuitOpen = true;
@@ -253,7 +254,7 @@ class AIStreamClassifier {
       const result: ClassificationResult = {
         logId: log.id,
         tenantId: log.tenantId,
-        aiUsed: useAI,
+        aiUsed,
         ...results[i],
       };
       const pending = this.pendingResolvers.get(log.id);
