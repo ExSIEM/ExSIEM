@@ -13734,13 +13734,51 @@ Be specific, actionable, and concise. Use security terminology.`;
   // browser — they're operator credentials. Mask uniformly across GET/POST/
   // PATCH responses. The DB still holds the real values so the dispatcher
   // can sign outbound calls.
+  const WEBHOOK_MASK = "***hidden***";
+  // Fields inside `authentication` that describe the auth *shape* (not the
+  // credential) and are safe — and necessary — for the UI to see so it can
+  // render and round-trip the config. Everything else in the object is a
+  // credential and gets masked.
+  const AUTH_VISIBLE_KEYS = new Set(["type", "scheme", "in", "name", "header", "username", "location", "prefix"]);
   const maskWebhook = (w: any) => {
     if (!w) return w;
+    // Custom headers routinely carry outbound-auth credentials
+    // (Authorization, X-Api-Key, Cookie, bearer tokens) under
+    // operator-chosen names, so a key-name denylist can't be trusted to
+    // catch them — mask every header value. Benign header values are
+    // restored from the stored row on PATCH (see unmaskWebhookInto), so
+    // masking them here costs nothing but a hidden display value.
+    const maskHeaders = (h: any) =>
+      h && typeof h === "object" && !Array.isArray(h)
+        ? Object.fromEntries(Object.entries(h).map(([k, v]) =>
+            [k, v != null && v !== "" ? WEBHOOK_MASK : v]))
+        : h;
+    // authentication is credential config: mask every value except the
+    // non-secret shape descriptors above (previously only token/password
+    // were masked, leaking apiKey/value/secret/etc.).
+    const maskAuth = (a: any) =>
+      a && typeof a === "object" && !Array.isArray(a)
+        ? Object.fromEntries(Object.entries(a).map(([k, v]) =>
+            [k, !AUTH_VISIBLE_KEYS.has(k) && v != null && v !== "" ? WEBHOOK_MASK : v]))
+        : a;
     return {
       ...w,
-      secret: w.secret ? "***hidden***" : undefined,
-      authentication: w.authentication ? { ...w.authentication, token: w.authentication.token ? "***hidden***" : undefined, password: w.authentication.password ? "***hidden***" : undefined } : undefined,
+      secret: w.secret ? WEBHOOK_MASK : undefined,
+      headers: w.headers ? maskHeaders(w.headers) : undefined,
+      authentication: w.authentication ? maskAuth(w.authentication) : undefined,
     };
+  };
+  // Reverse the mask on write: wherever a client posted back the placeholder
+  // (an untouched masked field from a prior GET), restore the real stored
+  // value so a PATCH that doesn't edit a credential doesn't overwrite it with
+  // the mask string — and doesn't drop a benign header we masked for display.
+  const unmaskWebhookInto = (incoming: any, stored: any) => {
+    if (incoming && typeof incoming === "object" && stored && typeof stored === "object") {
+      for (const k of Object.keys(incoming)) {
+        if (incoming[k] === WEBHOOK_MASK) incoming[k] = stored[k];
+      }
+    }
+    return incoming;
   };
 
   app.get("/api/webhooks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
@@ -13809,11 +13847,12 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!assertTenantAccess(req, res, (webhook as any).tenantId, "Webhook")) return;
       
       const { tenantId: _, createdBy: __, ...updateData } = req.body;
-      // Reject placeholder-mask round-trip: if the client posts the masked
-      // value back, drop it so we don't overwrite the real secret/token.
-      if (updateData.secret === "***hidden***") delete updateData.secret;
-      if (updateData.authentication?.token === "***hidden***") delete updateData.authentication.token;
-      if (updateData.authentication?.password === "***hidden***") delete updateData.authentication.password;
+      // Reject placeholder-mask round-trip: if the client posts a masked
+      // value back, restore the real stored value so we don't overwrite the
+      // real secret/token (or drop a benign header we masked for display).
+      if (updateData.secret === WEBHOOK_MASK) delete updateData.secret;
+      if (updateData.headers) unmaskWebhookInto(updateData.headers, (webhook as any).headers);
+      if (updateData.authentication) unmaskWebhookInto(updateData.authentication, (webhook as any).authentication);
       // Re-validate URL on PATCH so the SSRF guard can't be bypassed by
       // creating with a public URL and then editing it to a private one.
       if (updateData.url !== undefined
