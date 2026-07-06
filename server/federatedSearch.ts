@@ -14,23 +14,28 @@ import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation } from "./security";
 import { requireAdmin, requireAnalyst } from "./rbac";
 import { randomUUID, createCipheriv, createDecipheriv, randomBytes, createHash, timingSafeEqual } from "crypto";
+import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
 
 const fedLog = createChildLogger("federated");
 
-// SSRF guard for federated instance base URLs — must be HTTPS to a public host
-function isAllowedFederatedUrl(raw: string): boolean {
+// SSRF guard for federated instance base URLs — must be HTTPS to a public host.
+// The private-range checks are delegated to the shared guard, which (unlike the
+// previous IPv4-only regex list) strips IPv6 brackets and blocks loopback,
+// IPv4-mapped, link-local, ULA and cloud-metadata IPv6 literals, AND re-checks
+// every DNS-resolved address so a public hostname that resolves to a private IP
+// (DNS rebinding) is rejected too. The old inline list matched only dotted IPv4
+// and compared against the bracketed hostname URL returns for IPv6, so
+// https://[::1]/ , https://[fd00::1]/ and https://[fd00:ec2::254]/ all slipped
+// through as "public".
+async function isAllowedFederatedUrl(raw: string): Promise<boolean> {
   let url: URL;
   try { url = new URL(raw); } catch { return false; }
+  // Federated instances must be reached over HTTPS (isPublicFetchUrlSafe itself
+  // also permits http, so enforce the stricter scheme here).
   if (url.protocol !== 'https:') return false;
-  const h = url.hostname.toLowerCase();
-  if (h === 'localhost' || h === '::1') return false;
+  const h = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (h.endsWith('.local') || h.endsWith('.internal')) return false;
-  const blocked = [
-    /^10\.\d+\.\d+\.\d+$/, /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/,
-    /^192\.168\.\d+\.\d+$/, /^169\.254\.\d+\.\d+$/, /^127\.\d+\.\d+\.\d+$/,
-    /^0\.0\.0\.0$/,
-  ];
-  return !blocked.some(p => p.test(h));
+  return isPublicFetchUrlSafe(raw);
 }
 
 async function ensureFederatedTables(): Promise<void> {
@@ -232,7 +237,7 @@ export async function federatedSearch(
   const TIMEOUT_MS = 10_000;
 
   const searchPromises = instances.map(async (inst): Promise<FederatedResult[]> => {
-    if (!isAllowedFederatedUrl(`${inst.baseUrl}/api/federated/search`)) {
+    if (!(await isAllowedFederatedUrl(`${inst.baseUrl}/api/federated/search`))) {
       fedLog.warn(`SSRF guard blocked federated search to ${inst.baseUrl}`);
       return [];
     }
@@ -340,7 +345,7 @@ export async function pingInstance(
   const timer = setTimeout(() => controller.abort(), 5_000);
 
   try {
-    if (!isAllowedFederatedUrl(`${instance.baseUrl}/api/health`)) {
+    if (!(await isAllowedFederatedUrl(`${instance.baseUrl}/api/health`))) {
       clearTimeout(timer);
       return { ok: false, ms: 0, error: "SSRF: baseUrl resolves to a blocked address" };
     }
@@ -589,7 +594,7 @@ export function registerFederatedRoutes(app: import("express").Express): void {
         return res.status(400).json({ error: "name, baseUrl, and apiKey are required" });
       }
 
-      if (!isAllowedFederatedUrl(baseUrl)) {
+      if (!(await isAllowedFederatedUrl(baseUrl))) {
         return res.status(400).json({ error: "baseUrl must be an HTTPS URL pointing to a public host" });
       }
 
@@ -641,7 +646,7 @@ export function registerFederatedRoutes(app: import("express").Express): void {
       const { name, description, baseUrl, apiKey, isActive, instanceTenantId, tags } =
         req.body || {};
 
-      if (baseUrl !== undefined && !isAllowedFederatedUrl(baseUrl)) {
+      if (baseUrl !== undefined && !(await isAllowedFederatedUrl(baseUrl))) {
         return res.status(400).json({ error: "baseUrl must be an HTTPS URL pointing to a public host" });
       }
 
