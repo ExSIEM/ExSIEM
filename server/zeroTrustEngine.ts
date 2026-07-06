@@ -130,8 +130,11 @@ const PILLAR_MAX: PillarScores = {
 // ── Log Analysis Helpers ───────────────────────────────────────────────────────
 
 /** Count logs matching a keyword in the message or source, last N days.
- *  Uses ILIKE (compatible with GIN trigram indexes) and caps scan at 101 rows
- *  since all scoring thresholds max out at 100. Returns 0 on query error. */
+ *  Uses ILIKE (compatible with GIN trigram indexes) and caps the counted match
+ *  set at 501 rows — the highest scoring threshold is the firewall pillar's
+ *  `>= 500` tier, so the cap must clear it or that tier (and EDR's `>= 200`
+ *  tier) become unreachable and well-instrumented tenants are under-scored.
+ *  Returns 0 on query error. */
 async function countMatchingLogs(
   tenantId: string,
   patterns: string[],
@@ -162,7 +165,7 @@ async function countMatchingLogs(
           LIMIT 50000
         ) _recent
         WHERE (${sql.join(conditions, sql` OR `)})
-        LIMIT 101
+        LIMIT 501
       ) _zt_match
     `);
     return parseInt((result.rows?.[0] as any)?.cnt ?? "0", 10);
