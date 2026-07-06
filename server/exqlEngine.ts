@@ -159,7 +159,7 @@ interface Filter {
   rawField?: string; // Pre-normalization field name — used to detect user-defined rex/extract field names
   operator: "=" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains" | "in" | "not_in" | "in_numeric" | "not_in_numeric" | "regex"
           | "not_regex" | "between" | "not_between" | "is_null" | "is_not_null" | "starts_with" | "ends_with"
-          | "startswith" | "endswith" | "or_contains" | "ilike" | "not_ilike" | "like" | "not_like";
+          | "startswith" | "endswith" | "not_startswith" | "not_endswith" | "or_contains" | "ilike" | "not_ilike" | "like" | "not_like";
   value: string;
   value2?: string; // used by "between"
   // Lazily compiled at first use, cached on the Filter so subsequent rows
@@ -1586,6 +1586,15 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
               "in": "not_in", "not_in": "in",
               "regex": "not_regex", "not_regex": "regex",
               "is_null": "is_not_null", "is_not_null": "is_null",
+              // Pattern operators had no negated entry, so `NOT x startswith "y"`
+              // fell through to `: inner` below and returned the POSITIVE filter —
+              // silently inverting the analyst's intent. Map them to dedicated
+              // not_* operators (exact NULL-inclusive complements in every
+              // execution path) rather than to not_ilike, whose in-memory
+              // wildcard handling ('_'→'.', '%'→'.*') would mis-negate values
+              // containing '_' (common in usernames/hostnames).
+              "starts_with": "not_startswith", "startswith": "not_startswith",
+              "ends_with": "not_endswith", "endswith": "not_endswith",
             };
             const negOp = negated[inner.operator];
             return negOp ? { ...inner, operator: negOp } : inner;
@@ -6053,6 +6062,10 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
     case "startswith":   return rowStr.toLowerCase().startsWith(cmpStr.toLowerCase());
     case "ends_with":
     case "endswith":     return rowStr.toLowerCase().endsWith(cmpStr.toLowerCase());
+    // NULL-inclusive complements of starts_with/ends_with (a null/absent value
+    // does not start/end with the term, so it belongs in the NOT result).
+    case "not_startswith": return !rowStr.toLowerCase().startsWith(cmpStr.toLowerCase());
+    case "not_endswith":   return !rowStr.toLowerCase().endsWith(cmpStr.toLowerCase());
     case "is_null":      return rawVal === null || rawVal === undefined;
     case "is_not_null":  return rawVal !== null && rawVal !== undefined;
     case "between": {
@@ -6171,6 +6184,8 @@ function buildCondition(table: any, filter: Filter): any {
       case "not_contains":return sql`(${jsonExpr} IS NULL OR ${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value) + "%"})`;
       case "starts_with": return sql`${jsonExpr} ILIKE ${escapeLike(filter.value) + "%"}`;
       case "ends_with":   return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value)}`;
+      case "not_startswith": return sql`(${jsonExpr} IS NULL OR ${jsonExpr} NOT ILIKE ${escapeLike(filter.value) + "%"})`;
+      case "not_endswith":   return sql`(${jsonExpr} IS NULL OR ${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value)})`;
       case ">":           return numericCompare(jsonExpr, ">", filter.value);
       case "<":           return numericCompare(jsonExpr, "<", filter.value);
       case ">=":          return numericCompare(jsonExpr, ">=", filter.value);
@@ -6204,6 +6219,8 @@ function buildCondition(table: any, filter: Filter): any {
       case "startswith":  return sql`${jsonExpr} ILIKE ${escapeLike(filter.value) + "%"}`;
       case "ends_with":
       case "endswith":    return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value)}`;
+      case "not_startswith": return sql`(${jsonExpr} IS NULL OR ${jsonExpr} NOT ILIKE ${escapeLike(filter.value) + "%"})`;
+      case "not_endswith":   return sql`(${jsonExpr} IS NULL OR ${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value)})`;
       case ">":           return numericCompare(jsonExpr, ">", filter.value);
       case "<":           return numericCompare(jsonExpr, "<", filter.value);
       case ">=":          return numericCompare(jsonExpr, ">=", filter.value);
@@ -6310,6 +6327,10 @@ function buildCondition(table: any, filter: Filter): any {
     case "startswith":  return ilike(col, `${escapeLike(filter.value)}%`);
     case "ends_with":
     case "endswith":    return ilike(col, `%${escapeLike(filter.value)}`);
+    // NULL-inclusive complements (see not_contains): a NULL row does not start/
+    // end with the term, so it belongs in the exclusion set.
+    case "not_startswith": return sql`(${col} IS NULL OR ${col} NOT ILIKE ${escapeLike(filter.value) + "%"})`;
+    case "not_endswith":   return sql`(${col} IS NULL OR ${col} NOT ILIKE ${"%" + escapeLike(filter.value)})`;
     case "is_null":     return sql`${col} IS NULL`;
     case "is_not_null": return sql`${col} IS NOT NULL`;
     case "between": {
