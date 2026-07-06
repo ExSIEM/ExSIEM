@@ -2591,6 +2591,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ message: "Access denied" });
       }
 
+      // Caller must outrank (or equal) the target. Without this a tenant admin
+      // could demote/deactivate/edit a MORE-privileged account colocated in the
+      // same tenant (e.g. a superadmin) — and the session-revocation below would
+      // then kick them out, neutralizing oversight. The reset-password and delete
+      // handlers already enforce this; PATCH was the gap. superadmin passes
+      // trivially (roleAtLeast is reflexive at the top level).
+      if (!roleAtLeast(currentUser?.role, ((targetUser as any).role || 'viewer'))) {
+        return res.status(403).json({ message: "You cannot modify a user whose role exceeds your own." });
+      }
+
       // Whitelist allowed fields — prevents mass assignment of passwordHash, tenantId,
       // loginAttempts, lockedUntil, or other sensitive internal fields.
       // Then zod-validate types/shapes so an admin can't push an empty email,
