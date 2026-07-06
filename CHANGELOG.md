@@ -2,6 +2,81 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.50.0] - 2026-07-06
+
+### Fix — missed-detection bugs, SOAR run_script escalation, residual IdP-claim trust, IOC cross-tenant leak
+
+Eleventh adversarial review pass (detection/correlation engine, SOAR execution,
+RBAC edges, real-time transport, cluster coordination, threat-intel/enrichment).
+The React client was reviewed and found clean on XSS (escape-first sanitization),
+token handling (HttpOnly cookie), and redirects. Server-only changes.
+
+- **Grouped-rule alerts collapsed into one** (`server/realtimePipeline.ts`, HIGH).
+  The alert dedup fingerprint keyed on `rule + sourceIp + window` but never the
+  groupBy value, so a password-spray rule grouped by `user` where attempts share
+  a source IP (or have a null sourceIp — Windows/app auth logs) produced ONE alert
+  instead of N: only the first targeted account surfaced, the rest were swallowed
+  as dedup hits before offense/notification. The fingerprint now includes the
+  group discriminator that gated the fire.
+- **Threshold count-gate mis-filtered for numeric/negation conditions → no alert**
+  (`server/realtimePipeline.ts`, HIGH). The DB window-count that gates every alert
+  was built from only the first condition and always emitted `ILIKE '%value%'`
+  regardless of operator. For a negation first-condition it counted the rows the
+  rule wants to EXCLUDE; for a numeric op (e.g. `bytesOut > 1e9`) it ILIKE'd the
+  wrong column — the count returned 0 and the alert was never persisted even though
+  the in-memory match fired. Now builds the count predicate per operator
+  (NULL-inclusive negations, numeric comparisons) and skips the gate entirely for
+  single-event rules (threshold ≤ 1). Verified against live Postgres.
+- **SOAR `run_script` admin gate bypass** (`server/routes.ts`, HIGH). The admin-only
+  restriction on host-script steps was enforced only at playbook creation; the
+  step POST/PATCH sub-routes (requireContentDev) let a content_developer add or
+  rewrite a step to `run_script` and then run it — full bypass to host command
+  execution. The same admin gate now applies on both sub-routes.
+- **Residual IdP `claims.role` trust at 5 authz sites** (`server/routes.ts`,
+  `server/routes/missingRoutes.ts`, `server/auth.ts`, MED→HIGH). Five checks
+  (POST /api/roles, and four admin/superadmin GET gates) read
+  `claims.role ?? user.role` — re-introducing exactly the untrusted-IdP-claim trust
+  removed from `enforceTenantIsolation` in 2.48.0. Dropped `claims.role` at all
+  five; additionally the OIDC session now fails role resolution CLOSED to `viewer`,
+  so no `user.role ?? claims.role` read anywhere can fall through to the IdP claim.
+- **IOC-enrichment cross-tenant leak** (`server/iocEnrichmentService.ts`, MED). The
+  enrichment LRU was keyed on the indicator alone (shared across tenants) and the
+  local heuristic queried `security_logs` unscoped (no caller ever passed a
+  tenantId), so tenant B could learn — via a cached "scanner" verdict — that some
+  other tenant observed scan/brute-force activity from an IP. Cache is now
+  tenant-scoped and the heuristic query is strictly tenant-filtered (skipped
+  entirely when no tenant is known).
+- **CLUSTER_KEY delivered to DB-listed node IPs** (`server/updateService.ts`, MED).
+  The cluster-update push sent the shared `CLUSTER_KEY` (which authenticates a
+  `git pull && build` RCE endpoint) to every `cluster_nodes.ip_address`; an
+  injected/compromised row pointing at an attacker host would harvest the key.
+  Delivery is now restricted to an operator-configured `CLUSTER_NODE_ALLOWLIST`
+  (with a warning when unset).
+- **OIDC/SSO privilege not revoked on role change/deactivate**
+  (`server/routes.ts`, MED). OIDC sessions cache role at login and aren't re-read
+  per request, so a demoted/disabled SSO user kept their privileges until token
+  expiry. Role change / deactivation now revokes the target's sessions (native +
+  OIDC shapes), matching the change-password behavior.
+- **SOAR maxConcurrentExecutions unenforced on the auto-trigger path**
+  (`server/soarEngine.ts`, MED). The concurrency cap only ran on the non-resume
+  branch, which auto-triggers never take — an attacker driving many distinct-entity
+  alerts could spawn unbounded concurrent runs (action storm). The cap is now
+  enforced under the same advisory lock in the auto-trigger transaction.
+- **Cluster worker-stats leak / inflated EPS** (`server/cluster.ts`, MED). Dead
+  workers were never evicted from `workerStats` (keyed by the ever-incrementing
+  worker id), leaking an entry per crash and letting a dead worker's last EPS
+  reading inflate the aggregate-EPS log forever. Evict on exit + apply the
+  staleness filter to the logger.
+- **LOW hardening:** community IOC-share now uses the DNS-resolving SSRF guard +
+  `redirect:"error"`; the maintenance-monitor timers are `unref`'d with a stop
+  path for clean shutdown.
+
+Known deferred (documented, not yet addressed): singleton background work is still
+statically bound to cluster slot 1 with no failover if that slot crash-loops
+(`server/cluster.ts`); the enterprise event-queue's processor is never started
+(admin-only test endpoint); community-enrichment aggregation spans tenants by
+design.
+
 ## [2.49.0] - 2026-07-06
 
 ### Fix — log-write durability, exQL ReDoS/NULL-negation, netflow OOM, backup/forensic/queue isolation

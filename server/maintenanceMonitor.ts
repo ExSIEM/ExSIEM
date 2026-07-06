@@ -380,11 +380,22 @@ export async function runMaintenanceChecks(): Promise<void> {
 }
 
 let _timer: NodeJS.Timeout | null = null;
+let _firstRunTimer: NodeJS.Timeout | null = null;
 /** Start the maintenance monitor. Default: first run after 90s, then every 3 min. */
 export function startMaintenanceMonitor(intervalMs = 3 * 60 * 1000): void {
   if (_timer) return;
   log.info(`Starting maintenance monitor (interval: ${Math.round(intervalMs / 1000)}s)`);
   const tick = () => { void runMaintenanceChecks(); };
-  setTimeout(tick, 90_000);
+  // unref both timers so they never keep the event loop alive on their own —
+  // matches every sibling scheduler (rollupRefresher, node health monitor).
+  _firstRunTimer = setTimeout(tick, 90_000);
+  _firstRunTimer.unref();
   _timer = setInterval(tick, intervalMs);
+  _timer.unref();
+}
+
+/** Stop the maintenance monitor (graceful shutdown / tests). */
+export function stopMaintenanceMonitor(): void {
+  if (_firstRunTimer) { clearTimeout(_firstRunTimer); _firstRunTimer = null; }
+  if (_timer) { clearInterval(_timer); _timer = null; }
 }

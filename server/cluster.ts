@@ -118,6 +118,11 @@ export function startCluster(startServer: () => Promise<void>): void {
     cluster.on("exit", (worker, code, signal) => {
       const slot = workerSlots.get(worker.id) ?? worker.id;
       workerSlots.delete(worker.id);
+      // Also evict the dead worker's stats. worker.id auto-increments on every
+      // respawn, so without this the map leaks one entry per crash for the life
+      // of the primary, and the dead worker's last EPS reading keeps inflating
+      // the aggregate-EPS log forever.
+      workerStats.delete(worker.id);
       const reason = signal ?? `exit code ${code}`;
       clusterLog.warn(`[Cluster] Worker ${worker.id} (slot ${slot}, PID=${worker.process.pid}) died — ${reason}.`);
 
@@ -240,7 +245,9 @@ function setupPrimaryMetrics(): void {
   // Periodically log aggregated stats when EPS > 0.
   // Handle stored so it can be cleared on graceful shutdown.
   const _statsTimer = setInterval(() => {
-    const stats = Array.from(workerStats.values());
+    // Apply the same staleness filter as getClusterStats() so a worker that died
+    // between heartbeats can't keep contributing its last EPS to the total.
+    const stats = Array.from(workerStats.values()).filter(w => Date.now() - w.lastSeen < 15_000);
     if (stats.length === 0) return;
     const totalEps = stats.reduce((s, w) => s + w.eps, 0);
     const totalWritten = stats.reduce((s, w) => s + w.totalWritten, 0);

@@ -2625,6 +2625,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const user = await storage.updateUser(id, updateData);
       auditLog(SecurityEvents.USER_UPDATED, { userId: id, changes: Object.keys(updateData) }, req);
       CacheService.getInstance().delete('query', `users:${(req as any).tenantId}`);
+
+      // Revoke the target's existing sessions when their role changes or they are
+      // deactivated. OIDC/SSO sessions cache role at login and are NOT re-read per
+      // request, so without this a demoted/disabled user keeps their old
+      // privileges until their session/token expires (up to the session TTL).
+      // Native sessions re-read the DB each request, but revoking is harmless and
+      // keeps a single consistent behavior. Mirrors the change-password revocation.
+      if (updateData.role !== undefined || updateData.isActive === false) {
+        try {
+          await db.execute(sql`
+            DELETE FROM sessions
+            WHERE sess->>'nativeUserId' = ${id}
+               OR sess->'passport'->>'user' = ${id}
+               OR sess->'passport'->'user'->'claims'->>'sub' = ${id}
+          `);
+        } catch (revokeErr: any) {
+          routeLog.warn(`Could not revoke sessions on user update: ${revokeErr?.message ?? String(revokeErr)}`);
+        }
+      }
       // Strip sensitive fields from updated user response
       const { passwordHash: _ph2, mfaSecret: _ms2, backupCodes: _bc2, ...safeUpdatedUser } = user as any;
       res.json(safeUpdatedUser);
@@ -5247,7 +5266,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // Get system metrics with detailed performance information — superadmin only (leaks infra details)
   app.get("/api/performance/system", isAuthenticated, apiLimiter, async (req: any, res) => {
-    const callerRole = req.user?.claims?.role ?? req.user?.role;
+    // Authorization role comes ONLY from the DB-backed session field, never the
+    // raw IdP id_token (claims.role) — a user-influenceable IdP attribute could
+    // set claims.role="superadmin". Matches enforceTenantIsolation / requireRole.
+    const callerRole = req.user?.role;
     if (!["superadmin"].includes(callerRole)) {
       return res.status(403).json({ message: "Superadmin access required" });
     }
@@ -13804,7 +13826,8 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   app.get("/api/retention-policies/default", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    const callerRole = (req as any).user?.claims?.role ?? (req as any).user?.role;
+    // Role from the DB-backed session only — never the raw IdP claim (see above).
+    const callerRole = (req as any).user?.role;
     if (!["admin", "superadmin"].includes(callerRole)) {
       return res.status(403).json({ message: "Admin access required" });
     }
@@ -14141,6 +14164,12 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
       const { name, description, actionType, actionConfig, stepOrder, onSuccess, onFailure, retryCount, retryDelaySeconds, timeoutSeconds, isParallel, conditionLogic } = req.body ?? {};
       if (!name || !actionType) return res.status(400).json({ message: "name and actionType are required" });
+      // run_script executes host scripts — same admin gate as the create-playbook
+      // route. Without this, a content_dev could add a run_script step via this
+      // sub-route to sidestep the gate enforced only at playbook creation.
+      if (String(actionType) === 'run_script' && !["admin", "superadmin"].includes(req.user?.role)) {
+        return res.status(403).json({ message: "Only admins can create run_script steps" });
+      }
       const step = await storage.createSoarPlaybookStep({
         playbookId: req.params.id,
         name: String(name).slice(0, 200),
@@ -14170,11 +14199,19 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
       // Verify the step belongs to this playbook (defence-in-depth against ID confusion)
       const steps = await storage.getSoarPlaybookSteps(req.params.id);
-      if (!steps.some(s => s.id === req.params.stepId)) {
+      const existingStep = steps.find(s => s.id === req.params.stepId);
+      if (!existingStep) {
         return res.status(404).json({ message: "Step not found" });
       }
-      const allowed: any = {};
       const { name, description, actionType, actionConfig, stepOrder, onSuccess, onFailure, retryCount, retryDelaySeconds, timeoutSeconds, isParallel, conditionLogic } = req.body ?? {};
+      // Editing a step INTO run_script (or editing an existing run_script step's
+      // config/args) is as sensitive as creating one — same admin gate, so the
+      // PATCH sub-route can't be used to sidestep the creation gate.
+      const effectiveActionType = actionType !== undefined ? String(actionType) : (existingStep as any).actionType;
+      if (effectiveActionType === 'run_script' && !["admin", "superadmin"].includes(req.user?.role)) {
+        return res.status(403).json({ message: "Only admins can modify run_script steps" });
+      }
+      const allowed: any = {};
       if (name !== undefined)               allowed.name = String(name).slice(0, 200);
       if (description !== undefined)        allowed.description = description === null ? null : String(description).slice(0, 2000);
       if (actionType !== undefined)         allowed.actionType = String(actionType).slice(0, 50);
@@ -15843,7 +15880,10 @@ Be specific, actionable, and concise. Use security terminology.`;
   // Returns CPU model, GPU(s) with VRAM, RAM, and recommended AI backend.
   // Result is cached after first call (hardware doesn't change at runtime).
   app.get("/api/system/hardware", isAuthenticated, apiLimiter, async (req: any, res) => {
-    const callerRole = req.user?.claims?.role ?? req.user?.role;
+    // Authorization role comes ONLY from the DB-backed session field, never the
+    // raw IdP id_token (claims.role) — a user-influenceable IdP attribute could
+    // set claims.role="superadmin". Matches enforceTenantIsolation / requireRole.
+    const callerRole = req.user?.role;
     if (!["admin", "superadmin"].includes(callerRole)) {
       return res.status(403).json({ error: "Admin access required" });
     }
@@ -15861,7 +15901,10 @@ Be specific, actionable, and concise. Use security terminology.`;
   // by reason (noise pattern / low security score / duplicate / AI verdict).
   // In cluster mode also returns aggregated stats across all workers.
   app.get("/api/system/gate-stats", isAuthenticated, apiLimiter, (req: any, res) => {
-    const callerRole = req.user?.claims?.role ?? req.user?.role;
+    // Authorization role comes ONLY from the DB-backed session field, never the
+    // raw IdP id_token (claims.role) — a user-influenceable IdP attribute could
+    // set claims.role="superadmin". Matches enforceTenantIsolation / requireRole.
+    const callerRole = req.user?.role;
     if (!["admin", "superadmin"].includes(callerRole)) {
       return res.status(403).json({ error: "Admin access required" });
     }
@@ -16384,15 +16427,16 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ error: "Invalid indicator" });
       }
 
-      // Check cache first — return immediately
-      const cached = getEnrichment(indicator);
+      // Check cache first — return immediately (tenant-scoped)
+      const tenantId = (req as any).tenantId;
+      const cached = getEnrichment(indicator, tenantId);
       if (cached) {
         return res.json(cached);
       }
 
       // Cache miss: trigger async enrichment and return partial data
       // so the caller is not blocked
-      enrichIndicator(indicator).catch(() => {});
+      enrichIndicator(indicator, tenantId).catch(() => {});
 
       return res.json({
         indicator,
@@ -16418,9 +16462,10 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ error: "indicators must be an array" });
       }
       const limited = (indicators as string[]).slice(0, 50);
+      const tenantId = (req as any).tenantId;
 
       // Enrich all in parallel; return whatever we have from cache immediately
-      const results = await Promise.allSettled(limited.map(ind => enrichIndicator(ind)));
+      const results = await Promise.allSettled(limited.map(ind => enrichIndicator(ind, tenantId)));
       const out: Record<string, unknown> = {};
       for (let i = 0; i < limited.length; i++) {
         const r = results[i];

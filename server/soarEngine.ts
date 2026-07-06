@@ -862,6 +862,23 @@ export async function checkPlaybookTriggers(
             }
           }
 
+          // Enforce maxConcurrentExecutions on the AUTO-TRIGGER path. The cap in
+          // executePlaybook only runs on the non-resume branch, which auto-triggers
+          // never take (they always pass a pre-inserted execution id and resume),
+          // so without this an attacker driving many distinct-entity alerts spawns
+          // unbounded concurrent runs of a playbook declared maxConcurrentExecutions:N
+          // — an action storm (block_ip/isolate_host/webhook). Checked under the
+          // same advisory lock so it's race-free with sibling workers.
+          const maxConc = (playbook as any).maxConcurrentExecutions ?? 0;
+          if (maxConc > 0) {
+            const runRes = await tx.execute(sql`
+              SELECT COUNT(*)::int AS n FROM soar_playbook_executions
+              WHERE playbook_id = ${playbook.id} AND status = 'running'
+            `);
+            const running = Number((runRes as any).rows?.[0]?.n ?? 0);
+            if (running >= maxConc) return; // at capacity — don't start another
+          }
+
           const recent = await tx.execute(sql`
             SELECT id FROM soar_playbook_executions
             WHERE playbook_id         = ${playbook.id}

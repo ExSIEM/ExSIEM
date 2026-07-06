@@ -439,6 +439,63 @@ function markGroupFired(ruleId: string, groupValue: string): void {
   groupLastFired.set(key, Date.now());
 }
 
+// Map a condition field to its security_logs column, with a numeric flag.
+// Fields that aren't real columns (e.g. bytesOut lives in JSONB) return undefined
+// → the caller emits no filter (count-all: fires early, never misses a detection).
+const COUNT_CLAUSE_COL: Record<string, { col: string; numeric?: boolean }> = {
+  source: { col: "source" }, sourceIp: { col: "source_ip" }, destinationIp: { col: "destination_ip" },
+  user: { col: "user_field" }, category: { col: "category" }, level: { col: "level" }, message: { col: "message" },
+  port: { col: "port", numeric: true }, threatScore: { col: "threat_score", numeric: true },
+};
+
+// Build the window-count WHERE fragment for a rule's first condition, honoring the
+// operator (NOT always ILIKE). Negations are NULL-inclusive; numeric ops compare
+// numerically; unmappable fields/ops yield an empty clause (count-all, safe).
+function firstConditionCountClause(firstCond: CompiledRule["conditions"][0] | undefined): any {
+  if (!firstCond) return sql``;
+  const meta = COUNT_CLAUSE_COL[firstCond.field];
+  if (!meta) return sql``; // field not a column — don't mis-filter; count all
+  const col = sql.raw(meta.col);
+  const op = firstCond.operator;
+  const v = firstCond.value ?? "";
+  if (op === "regex" && firstCond.regex) return sql`AND ${col} ~* ${firstCond.regex.source}`;
+  if (op === "not_regex" && firstCond.regex) return sql`AND (${col} IS NULL OR NOT (${col} ~* ${firstCond.regex.source}))`;
+  if (meta.numeric) {
+    const n = Number(v);
+    if (isNaN(n)) return sql``;
+    switch (op) {
+      case "gt":  return sql`AND ${col} > ${n}`;
+      case "lt":  return sql`AND ${col} < ${n}`;
+      case "gte": return sql`AND ${col} >= ${n}`;
+      case "lte": return sql`AND ${col} <= ${n}`;
+      case "equals":     return sql`AND ${col} = ${n}`;
+      case "not_equals": return sql`AND (${col} IS NULL OR ${col} <> ${n})`;
+      default: return sql``; // e.g. contains on a numeric col — count all
+    }
+  }
+  const lv = v.toLowerCase();
+  const like = `%${lv}%`;
+  switch (op) {
+    case "contains":     return sql`AND ${col} ILIKE ${like}`;
+    case "not_contains": return sql`AND (${col} IS NULL OR ${col} NOT ILIKE ${like})`;
+    case "equals":       return sql`AND lower(${col}) = ${lv}`;
+    case "not_equals":   return sql`AND (${col} IS NULL OR lower(${col}) <> ${lv})`;
+    case "starts_with":  return sql`AND ${col} ILIKE ${lv + "%"}`;
+    case "ends_with":    return sql`AND ${col} ILIKE ${"%" + lv}`;
+    case "exists":       return sql`AND ${col} IS NOT NULL AND ${col} <> ''`;
+    case "not_exists":   return sql`AND (${col} IS NULL OR ${col} = '')`;
+    case "in": {
+      const parts = v.split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
+      return parts.length ? sql`AND lower(${col}) = ANY(${parts})` : sql``;
+    }
+    case "not_in": {
+      const parts = v.split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
+      return parts.length ? sql`AND (${col} IS NULL OR NOT (lower(${col}) = ANY(${parts})))` : sql``;
+    }
+    default: return sql`AND ${col} ILIKE ${like}`;
+  }
+}
+
 // DB-backed threshold check — atomic across all cluster workers.
 // Supports optional groupBy: counts matching events only from the same source/host
 // as the triggering log, so "5 failed logins from same host" works correctly.
@@ -446,17 +503,22 @@ async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promi
   const tenantId = log.tenantId || "";
   const windowStart = new Date(Date.now() - rule.timeWindowMs);
 
-  // Build the base pattern clause from the first condition, using the condition's
-  // actual field (not always "message"). Unknown fields fall back to "message".
+  // Build the window-count filter from the first condition, HONORING its operator.
+  // The old code always emitted `ILIKE '%value%'` regardless of operator, so a
+  // first condition that was a negation (not_contains/not_in/…) counted exactly
+  // the rows the rule wants to EXCLUDE, and a numeric op (bytesOut > 1e9) degraded
+  // to an ILIKE on the wrong column — the count returned 0 and the alert was
+  // never persisted even though the in-memory match already fired. See
+  // firstConditionCountClause: it emits the correct predicate for the operator,
+  // and returns an empty clause (count-all → fire early, never miss) for fields
+  // it can't express in SQL.
   const firstCond = rule.conditions[0];
-  const condColMap: Record<string, string> = {
-    source: "source", sourceIp: "source_ip", destinationIp: "destination_ip",
-    user: "user_field", category: "category", level: "level", message: "message",
-  };
-  const condCol = firstCond?.field ? (condColMap[firstCond.field] ?? "message") : "message";
-  const patternClause = firstCond?.regex
-    ? sql`AND ${sql.raw(condCol)} ~* ${firstCond.regex.source}`
-    : sql`AND ${sql.raw(condCol)} ILIKE ${'%' + (firstCond?.value || "").toLowerCase() + '%'}`;
+  const patternClause = firstConditionCountClause(firstCond);
+  // Single-event rules (threshold <= 1) don't need a window count at all — the
+  // in-memory evaluator already confirmed THIS event matches the full rule, so
+  // count>=1 is trivially true. Skipping the gate makes single-event numeric /
+  // negation / exists rules (data-exfil, allowlist-violation) fire reliably.
+  const skipCountGate = (rule.threshold ?? 1) <= 1;
 
   // If groupBy is set, restrict the count to events from the same source/host value
   let groupByClause = sql``;
@@ -489,6 +551,9 @@ async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promi
        ${patternClause}
        ${groupByClause}
   )`;
+  // For single-event rules the window count is meaningless (the match already
+  // happened) and the count filter could wrongly return 0 — gate on TRUE instead.
+  const countGate = skipCountGate ? sql`TRUE` : sql`${countSubquery} >= ${rule.threshold}`;
 
   let fired = false;
   if (rule.groupByField) {
@@ -507,7 +572,7 @@ async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promi
          SET last_triggered = NOW(),
              trigger_count  = COALESCE(trigger_count, 0) + 1
        WHERE id = ${rule.id}
-         AND ${countSubquery} >= ${rule.threshold}
+         AND ${countGate}
       RETURNING id
     `);
     fired = ((result as any).rowCount ?? (result as any).rows?.length ?? 0) > 0;
@@ -530,7 +595,7 @@ async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promi
                trigger_count  = COALESCE(trigger_count, 0) + 1
          WHERE id = ${rule.id}
            AND (last_triggered IS NULL OR last_triggered < ${windowStart})
-           AND ${countSubquery} >= ${rule.threshold}
+           AND ${countGate}
         RETURNING id
       `);
       fired = ((result as any).rowCount ?? (result as any).rows?.length ?? 0) > 0;
@@ -540,7 +605,7 @@ async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promi
   if (fired) {
     pipelineStats.alertsCreated++;
     if (rule.groupByField && groupVal) markGroupFired(rule.id, groupVal);
-    await createAlertFromRule(rule, log);
+    await createAlertFromRule(rule, log, groupVal);
   }
 }
 
@@ -859,16 +924,22 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
  * Same rule + same source IP + same 5-minute window = same fingerprint.
  * Used with a UNIQUE index to deduplicate across cluster workers.
  */
-function alertFingerprint(rule: CompiledRule, log: BatchLogEntry): string {
+function alertFingerprint(rule: CompiledRule, log: BatchLogEntry, groupVal?: string): string {
   // Bucket from the log's timestamp, not processing time, so the same event
   // always maps to the same fingerprint across workers/paths (see IOC dedup).
   const ts = new Date((log as any).timestamp ?? Date.now()).getTime();
   const bucket = Math.floor(ts / (5 * 60 * 1000));
-  const key = `${rule.tenantId}:${rule.id}:${log.sourceIp ?? ""}:${bucket}`;
+  // For a grouped rule, the discriminator MUST be the group value that gated the
+  // fire — not sourceIp. Otherwise every group that shares a source IP (or whose
+  // sourceIp is null, e.g. Windows/app auth logs → "") collapses to one
+  // fingerprint, and ON CONFLICT folds all-but-one group's alert into a dedup
+  // hit — silently dropping N-1 targeted accounts of a password spray.
+  const discriminator = rule.groupByField ? (groupVal ?? "") : (log.sourceIp ?? "");
+  const key = `${rule.tenantId}:${rule.id}:${discriminator}:${bucket}`;
   return createHash("sha256").update(key).digest("hex").slice(0, 32);
 }
 
-async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry): Promise<void> {
+async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry, groupVal?: string): Promise<void> {
   const tenantId = triggerLog.tenantId || rule.tenantId;
   if (!tenantId) return;
 
@@ -914,7 +985,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
       }
     } catch (err: any) { plog.warn(`Alert-level suppression check failed: ${err?.message ?? String(err)}`, { stack: err?.stack }); }
 
-    const fingerprint = alertFingerprint(rule, triggerLog);
+    const fingerprint = alertFingerprint(rule, triggerLog, groupVal);
 
     // INSERT … ON CONFLICT: if another worker already inserted this alert in the same
     // 5-minute window, just increment the duplicate_count and return — no new alert row.

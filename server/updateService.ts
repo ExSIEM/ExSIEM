@@ -301,9 +301,28 @@ export async function triggerClusterUpdate(opts: {
     return isIPv4 || isIPv6;
   }
 
+  // The CLUSTER_KEY (a shared secret that authenticates /api/system/update, which
+  // runs `git pull && npm run build` — i.e. RCE) is about to be sent to each
+  // node's ip_address. Those IPs come from the cluster_nodes TABLE; a compromised
+  // node's self-registration or any DB write could point one at an
+  // attacker-controlled host and exfiltrate the key. isSafeClusterIp only blocks
+  // private/metadata ranges — it allows any public IP. Restrict delivery to an
+  // operator-configured allowlist so an injected row can't harvest the key.
+  const allowlist = new Set(
+    (process.env.CLUSTER_NODE_ALLOWLIST ?? "")
+      .split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)
+  );
+  const nodeAllowed = (ip: string): boolean => {
+    if (allowlist.size === 0) {
+      onProgress(`WARNING: CLUSTER_NODE_ALLOWLIST is not set — delivering CLUSTER_KEY to DB-listed node ${ip} without an allowlist. Set CLUSTER_NODE_ALLOWLIST to pin trusted node IPs.`);
+      return true; // preserve existing behavior for un-configured deployments
+    }
+    return allowlist.has(ip.trim().toLowerCase());
+  };
+
   // Separate manager from non-manager nodes
-  const nonManagerNodes = rows.filter((r) => r.node_type !== "manager" && isSafeClusterIp(r.ip_address));
-  const managerNodes = rows.filter((r) => r.node_type === "manager" && isSafeClusterIp(r.ip_address));
+  const nonManagerNodes = rows.filter((r) => r.node_type !== "manager" && isSafeClusterIp(r.ip_address) && nodeAllowed(r.ip_address));
+  const managerNodes = rows.filter((r) => r.node_type === "manager" && isSafeClusterIp(r.ip_address) && nodeAllowed(r.ip_address));
 
   const clusterKey = process.env.CLUSTER_KEY ?? "";
 

@@ -242,6 +242,12 @@ export async function setupAuth(app: Express) {
       } catch (e: any) {
         authLog.warn(`[Auth] could not resolve DB role/tenant for OIDC user: ${e?.message ?? String(e)}`);
       }
+      // Fail CLOSED to the least-privileged role if the DB lookup didn't yield a
+      // role. This guarantees user.role is ALWAYS a server-controlled value, so
+      // no downstream check that reads `user.role ?? user.claims.role` can ever
+      // fall through to the untrusted IdP claim (defense-in-depth for the many
+      // reverse-order role reads across the route layer).
+      if (!user.role) user.role = "viewer";
       
       // Log successful authentication
       auditLog(

@@ -274,17 +274,21 @@ async function localHeuristic(indicator: string, type: 'ip' | 'domain' | 'hash' 
       tags.push('suspicious-range');
     }
 
-    // Check our own security_logs for high port-scan activity from this IP (scoped to caller's tenant)
+    // Check our own security_logs for high port-scan activity from this IP.
+    // STRICTLY tenant-scoped: only run when a tenant is known, and always with
+    // the tenant predicate. Running unscoped would count another tenant's events
+    // and leak (via the returned "scanner" tag) that a different tenant observed
+    // scan/brute-force activity from this IP.
     try {
-      const res = await db.execute(sql`
+      const res = tenantId ? await db.execute(sql`
         SELECT COUNT(*) as cnt
         FROM security_logs
         WHERE source_ip = ${indicator}
           AND category IN ('port-scan', 'scan', 'recon', 'brute-force')
           AND timestamp >= NOW() - INTERVAL '7 days'
-          ${tenantId ? sql`AND tenant_id = ${tenantId}` : sql``}
+          AND tenant_id = ${tenantId}
         LIMIT 1
-      `).then((r: any) => (r.rows ?? r)[0]).catch(() => null);
+      `).then((r: any) => (r.rows ?? r)[0]).catch(() => null) : null;
 
       const scanCount = Number(res?.cnt ?? 0);
       if (scanCount >= 10) {
@@ -312,7 +316,13 @@ async function localHeuristic(indicator: string, type: 'ip' | 'domain' | 'hash' 
 export async function enrichIndicator(indicator: string, tenantId?: string): Promise<EnrichmentResult | null> {
   if (!indicator || indicator.length > 512) return null;
 
-  const cached = cacheGet(indicator);
+  // Cache key is tenant-scoped. The local-heuristic branch reads THIS tenant's
+  // security_logs, so its verdict is tenant-specific — a single global cache
+  // would serve one tenant's "scanner" verdict (and the fact that some other
+  // tenant saw scan activity from the IP) to every other tenant.
+  const cacheKey = `${tenantId ?? "global"}:${indicator}`;
+
+  const cached = cacheGet(cacheKey);
   if (cached) return cached;
 
   const type = detectType(indicator);
@@ -329,7 +339,7 @@ export async function enrichIndicator(indicator: string, tenantId?: string): Pro
       tags: ['private-ip'],
       cachedAt: new Date(),
     };
-    cacheSet(indicator, result);
+    cacheSet(cacheKey, result);
     return result;
   }
 
@@ -393,7 +403,7 @@ export async function enrichIndicator(indicator: string, tenantId?: string): Pro
     cachedAt: new Date(),
   };
 
-  cacheSet(indicator, result);
+  cacheSet(cacheKey, result);
 
   // Update stats
   totalEnriched++;
@@ -404,9 +414,9 @@ export async function enrichIndicator(indicator: string, tenantId?: string): Pro
 
 // ── Public accessors ──────────────────────────────────────────────────────────
 
-/** Get cached enrichment without triggering new API calls */
-export function getEnrichment(indicator: string): EnrichmentResult | null {
-  return cacheGet(indicator);
+/** Get cached enrichment without triggering new API calls (tenant-scoped key). */
+export function getEnrichment(indicator: string, tenantId?: string): EnrichmentResult | null {
+  return cacheGet(`${tenantId ?? "global"}:${indicator}`);
 }
 
 /** Return snapshot of cache & API stats for the /api/ioc/enrichment-stats endpoint */

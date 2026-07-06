@@ -36,6 +36,7 @@ import { eq, and, desc, sql, gte, or } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { randomUUID, createHash } from "crypto";
 import { isAllowedFetchUrl } from "./security";
+import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
 import {
   pgTable,
   uuid,
@@ -578,15 +579,18 @@ export async function shareIOC(iocEntry: any, tenantId: string): Promise<void> {
     try {
       const endpoint = process.env.COMMUNITY_ENDPOINT;
       if (endpoint) {
-        // Validate endpoint is a public HTTPS URL (prevent SSRF via env var)
-        if (!isAllowedFetchUrl(endpoint)) {
+        // DNS-resolving SSRF guard (matches the MISP pattern) — the lexical
+        // isAllowedFetchUrl alone is DNS-rebinding-susceptible. Verify the
+        // resolved host is public before sending the (anonymized) IOC + install id.
+        try { if (new URL(endpoint).protocol !== "https:") throw new Error("COMMUNITY_ENDPOINT must use HTTPS"); } catch (e: any) { throw e; }
+        if (!isAllowedFetchUrl(endpoint) || !(await isPublicFetchUrlSafe(endpoint))) {
           throw new Error("COMMUNITY_ENDPOINT must be a public HTTPS URL");
         }
-        try { if (new URL(endpoint).protocol !== "https:") throw new Error("COMMUNITY_ENDPOINT must use HTTPS"); } catch (e: any) { throw e; }
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 5000);
         await fetch(`${endpoint}/api/v1/contribute`, {
           method: "POST",
+          redirect: "error", // don't let a 3xx redirect the POST (with the body) to an internal host
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             iocType,
