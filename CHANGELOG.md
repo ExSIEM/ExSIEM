@@ -2,6 +2,78 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.49.0] - 2026-07-06
+
+### Fix — log-write durability, exQL ReDoS/NULL-negation, netflow OOM, backup/forensic/queue isolation
+
+Tenth adversarial review pass (log-ingestion durability, exQL query engine,
+real-time transport, export/forensics, backup/crypto, inbound listeners).
+Server-only; agent runtime unchanged. Two HIGH data-integrity/DoS defects plus a
+range of MED/LOW correctness and isolation fixes.
+
+- **Duplicate ClickHouse logs on the CH-success/PG-fail requeue**
+  (`server/batchLogWriter.ts`, HIGH). The inner catch re-queued with
+  `unshift(...spread)`, which throws `RangeError` above ~65-125k args (routinely
+  exceeded on the medium/low lanes). That throw escaped to the outer catch, which
+  re-queued the *original* (un-tagged) batch → the next flush re-sent it to
+  ClickHouse (MergeTree, no id dedup) and permanently duplicated every row,
+  corrupting EPS/correlation/scoring. Switched to `concat` (same fix already on the
+  outer catch).
+- **Graceful shutdown dropped buffered medium/low logs** (`server/batchLogWriter.ts`,
+  HIGH). `flushAll()` (SIGTERM/deploy) called the same `flush()` that defers
+  medium/low lanes holding `<MIN_BATCH_SIZE` entries flushed `<MAX_WAIT_MS` ago —
+  so up to 499 logs per lane were silently lost on every restart, most likely in
+  the low-traffic windows when deploys run. Added a `force` path that bypasses the
+  deferral on shutdown.
+- **exQL ReDoS-guard bypass** (`server/exqlEngine.ts`, HIGH). The old
+  adjacent-quantifier heuristic missed the canonical catastrophic shape — a
+  quantifier on a group that already contains a quantifier/alternation
+  (`(a+)+$`, `(.*a)+$`) — because the `)` between the two quantifiers defeated it.
+  Such a pattern reached both an in-memory `.test()` over the fetch pool (single-
+  thread stall for *all* tenants) and Postgres `~*`. Now reuses the hardened
+  paren-walking `isSafeRegex` guard; also moved the two heavy exQL routes onto the
+  stricter search rate-limiter.
+- **NetFlow collector memory-exhaustion + nondeterministic tenant**
+  (`server/netflowCollector.ts`, HIGH/MED). The per-source lateral/beacon tracker
+  Maps were keyed on the spoofable, unauthenticated `srcIp`/`src|dst|port` with no
+  entry cap — a single UDP flood grows them without bound (the staleness prune
+  never fires on fresh entries) → OOM. Added a hard 200k-entry cap with
+  oldest-first eviction. Also made the flow tenant attribution deterministic
+  (configured `NETFLOW_TENANT_ID` → default tenant → ordered first) instead of an
+  unordered `limit(1)`.
+- **exQL negation operators silently dropped NULL rows** (`server/exqlEngine.ts`,
+  MED). `!=`, `not_in`, `not_contains`, `not_regex`, `not_ilike` (and the JSONB
+  `np.`/`rp.` paths) compiled to predicates that are NULL (excluded) when the field
+  is NULL — so an exclusion hunt like `where user not_in (svc_a,svc_b)` invisibly
+  omitted every event with a NULL/absent field, exactly where sparse attacker
+  telemetry hides. All negations are now NULL-inclusive (`col IS NULL OR …`).
+  Verified against live Postgres.
+- **Forensic bundle over-collected unrelated tenant AI insights**
+  (`server/forensicExporter.ts`, MED). The `ai_insights` fetch was scoped only to
+  the tenant (no offense FK exists), folding up to 50 unrelated internal analyses
+  into an offense evidence bundle that gets handed to regulators/customers.
+  Now includes only insights that reference the offense or one of its
+  artifact/IOC values.
+- **Secure backup dumped the full `tenants` table into a per-tenant backup**
+  (`server/secureBackupService.ts`, MED). The tenant-scoping probe keyed off a
+  `tenantId` column; `tenants` has none, so the fallback ran an unscoped
+  `SELECT * FROM tenants`, writing every other tenant's name/contact-email/config
+  (in plaintext) into the requesting tenant's backup. Special-cased `tenants` to
+  the caller's own row and made the non-tenanted fallback fail closed.
+- **SSE live-log delivery race** (`server/liveLogBus.ts`, MED). The teardown
+  (wired on both `req` and `res` close) ran twice and, via a stale emitter closure,
+  could evict a *newer* same-tenant subscriber's emitter — silently stopping their
+  live logs after a reconnect. Made teardown idempotent and guarded the map delete.
+- **EventQueue critical lane grew unbounded** (`server/eventQueueService.ts`, MED).
+  At capacity the critical branch dropped an unrelated low-priority event and then
+  fell through to push onto the still-full critical queue → no effective cap (OOM
+  under sustained critical burst) plus a needless low-event drop. Now bounds the
+  critical lane by evicting its own oldest entry.
+- **LOW hardening:** role-gated `POST /api/reports/executive` (`requireAnalyst`,
+  parity with sibling exports); scoped the push-subscription upsert to the row
+  owner so an authenticated user can't hijack another user's subscription by
+  endpoint; added a WebSocket `Origin` check (anti-CSWSH defense-in-depth).
+
 ## [2.48.0] - 2026-07-06
 
 ### Fix — IdP claim trust, SSO account takeover, agentic auto-actions, chat injection, offense stitching

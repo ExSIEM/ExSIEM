@@ -177,6 +177,9 @@ async function collectEvidence(
     ? await db
         .select()
         .from(offenseActivities)
+        // offense_activities has no tenant column; it is scoped by the globally-
+        // unique offenseId, and the offense itself is tenant-verified above (throws
+        // if not owned), so this cannot reach another tenant's rows.
         .where(eq(offenseActivities.offenseId, offenseId))
     : [];
 
@@ -200,22 +203,35 @@ async function collectEvidence(
       ) as Record<string, unknown>[];
   }
 
-  // 6. AI insights — scoped to tenant, capped to avoid over-broad bundles
+  // Artifact values for this offense — used to relevance-filter both IOC matches
+  // and AI insights below so nothing unrelated to the offense enters the bundle.
+  const artifactValues: string[] = (artifacts as Array<{ value?: string | null }>)
+    .map((a) => a.value ?? "")
+    .filter((v) => v.length > 0);
+
+  // 6. AI insights. The ai_insights table has NO offense FK, so a plain
+  // tenant-scoped fetch would fold up to 50 UNRELATED tenant-internal analyses
+  // into a bundle that gets handed to regulators / outside counsel / customers —
+  // over-disclosure past the incident's scope, and it pollutes the chain-of-
+  // custody hash chain with non-evidence. Only include insights that actually
+  // reference THIS offense (by id) or one of its artifact/IOC values.
   let insights: Record<string, unknown>[] = [];
   if (opts.includeAiInsights) {
-    insights = await db
+    const candidates = await db
       .select()
       .from(aiInsights)
       .where(eq(aiInsights.tenantId, tenantId))
-      .limit(50) as Record<string, unknown>[];
+      .limit(500) as Record<string, unknown>[];
+    const needles = [offenseId, ...artifactValues].map((s) => String(s).toLowerCase()).filter(Boolean);
+    insights = candidates.filter((ins) => {
+      const hay = `${ins.title ?? ""} ${ins.description ?? ""}`.toLowerCase();
+      return needles.some((n) => hay.includes(n));
+    }).slice(0, 50);
   }
 
   // 7. IOC entries whose values match any artifact value collected above
   let iocMatches: Record<string, unknown>[] = [];
   if (opts.includeIocMatches && artifacts.length > 0) {
-    const artifactValues: string[] = (artifacts as Array<{ value?: string | null }>)
-      .map((a) => a.value ?? "")
-      .filter((v) => v.length > 0);
     if (artifactValues.length > 0) {
       iocMatches = await db
         .select()

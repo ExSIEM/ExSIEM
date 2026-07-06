@@ -507,7 +507,7 @@ function enrichExQLQuery(query: string, timeRange?: string, limit?: number): str
   return q;
 }
 
-router.post("/exql/execute", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/exql/execute", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     // tenantId is null for superadmins (cross-tenant) and a string for regular users
     const tenantId: string | null = (req as any).tenantId ?? null;
@@ -525,7 +525,7 @@ router.post("/exql/execute", isAuthenticated, enforceTenantIsolation, async (req
 });
 
 // /api/logs/exql — UI alias for /api/exql/execute
-router.post("/logs/exql", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/logs/exql", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId: string | null = (req as any).tenantId ?? null;
     const isSuperAdmin = (req as any).isSuperAdmin;

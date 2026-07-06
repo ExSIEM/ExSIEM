@@ -17024,7 +17024,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   }> = [];
 
   // POST /api/reports/executive — Generate and download report
-  app.post('/api/reports/executive', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.post('/api/reports/executive', apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const rawTenantId = getEffectiveTenantId(req);
       if (!rawTenantId) {

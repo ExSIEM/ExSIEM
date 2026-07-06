@@ -138,12 +138,16 @@ export class EventQueueService {
     
     // Check capacity
     if (queue.length >= maxSize) {
-      // Drop low priority if critical event
       if (priority === 'critical') {
-        const lowQueue = this.queues.get('low')!;
-        if (lowQueue.length > 0) {
-          lowQueue.shift(); // Drop oldest low priority
-        }
+        // The critical lane must stay bounded like every other lane. The old
+        // code dropped an unrelated LOW event and then FELL THROUGH to push onto
+        // the still-full critical queue — so critical had no effective cap (a
+        // sustained burst grew it without bound → OOM) AND a low event was shed
+        // for a slot that was never used. Instead, evict the OLDEST critical
+        // event to admit the newest (freshest detections win) and keep memory
+        // bounded at maxSize.
+        queue.shift();
+        this.stats.totalFailed++;
       } else {
         this.stats.totalFailed++;
         return { success: false, dropped: true };

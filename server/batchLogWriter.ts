@@ -210,14 +210,18 @@ class BatchLogWriter {
     return { accepted, dropped };
   }
 
-  private async flush(priority: LogPriority): Promise<void> {
+  private async flush(priority: LogPriority, force = false): Promise<void> {
     const lane = this.lanes[priority];
     if (lane.buffer.length === 0) return;
 
     // Adaptive batching: for medium/low lanes, defer flush if batch is too small
     // and we haven't waited too long. Critical/high lanes always flush immediately
     // (time-sensitive detection). This keeps batch sizes large for COPY efficiency.
-    if (priority === 'medium' || priority === 'low') {
+    // `force` bypasses the deferral (graceful shutdown): otherwise a lane holding
+    // <MIN_BATCH_SIZE entries flushed <MAX_WAIT_MS ago returns without writing and
+    // those buffered logs are lost when the process exits — most likely during the
+    // low-traffic windows when deploys are scheduled.
+    if (!force && (priority === 'medium' || priority === 'low')) {
       const waitedMs = Date.now() - lane.lastFlushedAt;
       if (lane.buffer.length < MIN_BATCH_SIZE && waitedMs < MAX_WAIT_MS) {
         return; // keep accumulating — next interval will check again
@@ -277,8 +281,13 @@ class BatchLogWriter {
           // Data is in CH but PG metadata lost — requeue with pgOnly flag so retry
           // writes to PG only and doesn't re-send to CH (no duplicates)
           writerLog.warn(`[BatchWriter] PG metadata sync failed after CH success (${priority}), requeueing for PG-only retry: ${pgErr?.message}`);
-          const retryEntries = pgBatch.map(log => ({ ...log, _pgOnly: true, priority }));
-          lane.buffer.unshift(...retryEntries);
+          const retryEntries: BatchLogEntry[] = pgBatch.map(log => ({ ...log, _pgOnly: true, priority }));
+          // concat, not unshift(...spread): medium/low lanes routinely exceed the
+          // ~65-125k-arg spread limit, and a RangeError here would escape to the
+          // OUTER catch, which re-queues the ORIGINAL (un-tagged) batch → the next
+          // flush re-sends it to ClickHouse (MergeTree, no id dedup) and PERMANENTLY
+          // duplicates every row. Same fix already applied to the outer catch.
+          lane.buffer = retryEntries.concat(lane.buffer);
           this.stats.queueDepths[priority] = lane.buffer.length;
         } else {
           throw pgErr; // PG-only path — propagate to outer catch for re-queue
@@ -432,10 +441,11 @@ class BatchLogWriter {
   }
   private preWriteCallback: ((entry: BatchLogEntry) => void) | null = null;
 
-  /** Flush all lanes immediately (e.g. on graceful shutdown) */
+  /** Flush all lanes immediately (e.g. on graceful shutdown) — force past the
+   * medium/low adaptive-batch deferral so nothing buffered is left unwritten. */
   async flushAll(): Promise<void> {
     await Promise.all(
-      (Object.keys(this.lanes) as LogPriority[]).map(p => this.flush(p))
+      (Object.keys(this.lanes) as LogPriority[]).map(p => this.flush(p, true))
     );
   }
 

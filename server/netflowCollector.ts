@@ -19,7 +19,8 @@ import { sql } from "drizzle-orm";
 import {
   pgTable, text, varchar, integer, boolean, real, jsonb, timestamp, bigint, index
 } from "drizzle-orm/pg-core";
-import { tenants } from "@shared/schema";
+import { tenants, DEFAULT_TENANT_ID } from "@shared/schema";
+import { eq, asc } from "drizzle-orm";
 import { randomUUID } from "crypto";
 
 // ── Schema (inline, drizzle) ─────────────────────────────────────────────────
@@ -88,6 +89,21 @@ interface BeaconTracker {
   lastSeen: number;
 }
 const beaconTrackers = new Map<string, BeaconTracker>();
+
+// Hard entry cap for the tracker maps. Keys are srcIp / src|dst|port taken
+// straight from the (spoofable, unauthenticated) NetFlow record, so a single
+// UDP sender can enumerate up to 2^32 distinct keys. The 5-minute staleness
+// prune below never fires on entries kept fresh by an ongoing flood, so without
+// a size cap RSS grows without bound → OOM. Evict oldest-first (Map preserves
+// insertion order) once the cap is reached.
+const MAX_TRACKER_ENTRIES = 200_000;
+function capInsert<V>(map: Map<string, V>, key: string, value: V): void {
+  if (!map.has(key) && map.size >= MAX_TRACKER_ENTRIES) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
 
 // Prune stale trackers every 5 minutes to prevent unbounded memory growth
 setInterval(() => {
@@ -162,10 +178,22 @@ function flowDirection(srcIp: string, dstIp: string): string {
 async function getFirstTenantId(): Promise<string | null> {
   if (firstTenantId) return firstTenantId;
   try {
-    const rows = await db.select({ id: tenants.id }).from(tenants).limit(1);
-    if (rows.length > 0) {
-      firstTenantId = rows[0].id;
+    // Deterministic resolution. The old `limit(1)` with no ORDER BY picked an
+    // ARBITRARY tenant, so unauthenticated flows (this UDP listener has no
+    // sender auth) landed in a nondeterministic tenant. Prefer a configured
+    // collector tenant, then the shared default tenant, then the lexicographically
+    // first tenant — never an unordered row. (A configured collector→tenant
+    // allowlist bound to rinfo.address remains the correct long-term fix for the
+    // unauthenticated-injection exposure; this at least makes attribution stable.)
+    const configured = process.env.NETFLOW_TENANT_ID;
+    if (configured) {
+      const [row] = await db.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, configured)).limit(1);
+      if (row) { firstTenantId = row.id; return firstTenantId; }
     }
+    const [def] = await db.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, DEFAULT_TENANT_ID)).limit(1);
+    if (def) { firstTenantId = def.id; return firstTenantId; }
+    const [first] = await db.select({ id: tenants.id }).from(tenants).orderBy(asc(tenants.id)).limit(1);
+    if (first) firstTenantId = first.id;
   } catch {
     // DB not ready yet — will retry on next flow
   }
@@ -242,7 +270,7 @@ function computeThreatScore(f: FlowData): { score: number; tags: string[] } {
     if (tracker.dstPorts.size < 10_000) tracker.dstPorts.add(f.dstPort);
     if (tracker.dstHosts.size < 10_000) tracker.dstHosts.add(f.dstIp);
     tracker.lastSeen = Date.now();
-    lateralTrackers.set(f.srcIp, tracker);
+    capInsert(lateralTrackers, f.srcIp, tracker);
     if (tracker.dstPorts.size >= 15) {
       score += 4;
       tags.push("port-scan");
@@ -269,7 +297,7 @@ function computeThreatScore(f: FlowData): { score: number; tags: string[] } {
       tags.push("beaconing");
     }
   }
-  beaconTrackers.set(pairKey, beacon);
+  capInsert(beaconTrackers, pairKey, beacon);
 
   return { score, tags };
 }

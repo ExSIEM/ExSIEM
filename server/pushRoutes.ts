@@ -54,6 +54,13 @@ export function registerPushRoutes(app: Express): void {
       if (!tenantId) return res.status(400).json({ message: "Tenant context required" });
       const userId = req.user?.claims?.sub;
 
+      // Scope the conflict update to the row's existing owner. Endpoints are
+      // UNIQUE, so without the WHERE any authenticated user who submits an
+      // endpoint that already exists would silently reassign that row's
+      // tenant_id/user_id to themselves — hijacking another user's push
+      // subscription (the victim stops receiving their own alerts and instead
+      // gets the attacker's tenant's broadcasts). Only the original owner may
+      // update their own subscription row.
       await db.execute(sql`
         INSERT INTO push_subscriptions (tenant_id, user_id, endpoint, p256dh, auth, user_agent)
         VALUES (${tenantId}, ${userId}, ${endpoint}, ${keys.p256dh}, ${keys.auth}, ${req.headers["user-agent"] || null})
@@ -63,6 +70,7 @@ export function registerPushRoutes(app: Express): void {
           p256dh = EXCLUDED.p256dh,
           auth = EXCLUDED.auth,
           user_agent = EXCLUDED.user_agent
+        WHERE push_subscriptions.user_id = EXCLUDED.user_id
       `);
 
       res.json({ subscribed: true });

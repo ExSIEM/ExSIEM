@@ -232,9 +232,22 @@ export async function createSecureBackup(
     for (const { name, table } of tablesToExport) {
       try {
         const isTenanted = !globalTables.has(name) && (table as any).tenantId !== undefined;
-        const records = isTenanted
-          ? await db.select().from(table).where(eq((table as any).tenantId, tenantId)).limit(BACKUP_ROW_CAP)
-          : await db.select().from(table).limit(BACKUP_ROW_CAP);
+        let records: any[];
+        if (name === "tenants") {
+          // The `tenants` table is the tenant ENTITY — it has no tenantId column,
+          // so the generic isTenanted probe is false and the old fallback ran
+          // `SELECT * FROM tenants` with no WHERE, folding EVERY other tenant's
+          // name/contact-email/config (in plaintext) into this tenant's backup.
+          // Scope to the requesting tenant's own row.
+          records = await db.select().from(tenants).where(eq(tenants.id, tenantId)).limit(BACKUP_ROW_CAP);
+        } else if (isTenanted) {
+          records = await db.select().from(table).where(eq((table as any).tenantId, tenantId)).limit(BACKUP_ROW_CAP);
+        } else {
+          // Fail CLOSED: never dump an unrecognized non-tenanted table in full
+          // (matches backupService.ts). A new global table must be added to an
+          // explicit superadmin whitelist before it can be backed up.
+          records = [];
+        }
         if (records.length >= BACKUP_ROW_CAP) {
           secureLog.warn(`Secure-backup table ${name} hit row cap (${BACKUP_ROW_CAP}); backup is partial`);
           truncatedTables.push(name);

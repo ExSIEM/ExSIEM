@@ -83,18 +83,26 @@ import {
 import { eq, and, or, desc, asc, sql, gte, lte, ne, ilike, not, inArray } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { escapeLike } from "./storage";
+import { isSafeRegex } from "./customParserEngine";
 import { clickhouse } from "./clickhouseClient";
 
 const CH_FANOUT_DAYS = parseInt(process.env.CH_FANOUT_DAYS ?? "30", 10);
 
 const log = createChildLogger("exql");
 
-// ReDoS protection: reject patterns that are too long or look catastrophic
+// ReDoS protection: reject patterns that are too long or catastrophic.
 const MAX_REGEX_LEN = 500;
 function safeRegex(pattern: string, flags = ""): RegExp | null {
   if (!pattern || pattern.length > MAX_REGEX_LEN) return null;
-  // Reject patterns with nested quantifiers (primary ReDoS vector)
-  if (/(\+|\*|\{[^}]+\})\s*(\+|\*|\?)/.test(pattern)) return null;
+  // The old adjacent-quantifier heuristic (`(\+|\*|\{..\})\s*(\+|\*|\?)`) missed
+  // the canonical ReDoS shape — a quantifier applied to a GROUP that already
+  // contains a quantifier/alternation, e.g. `(a+)+$`, `(a|a)*$`, `(.*a)+$` — the
+  // `)` between the two quantifiers defeated the `\s*`. isSafeRegex walks paren
+  // nesting and rejects nested UNBOUNDED quantifiers while allowing bounded
+  // `{n}`/`{n,m}` repetition. These patterns otherwise reach both an in-memory
+  // `.test()` over the fetch pool (single-thread stall for ALL tenants) and
+  // Postgres `~*`.
+  if (!isSafeRegex(pattern)) return null;
   try { return new RegExp(pattern, flags); } catch { return null; }
 }
 
@@ -6139,9 +6147,9 @@ function buildCondition(table: any, filter: Filter): any {
         return sql`${jsonExpr} ILIKE ${escapeLike(filter.value)}`;
       case "!=":
         if (filter.value === null || filter.value === "null") return sql`${jsonExpr} IS NOT NULL`;
-        return sql`${jsonExpr} NOT ILIKE ${escapeLike(filter.value)}`;
+        return sql`(${jsonExpr} IS NULL OR ${jsonExpr} NOT ILIKE ${escapeLike(filter.value)})`;
       case "contains":    return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
-      case "not_contains":return sql`${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
+      case "not_contains":return sql`(${jsonExpr} IS NULL OR ${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value) + "%"})`;
       case "starts_with": return sql`${jsonExpr} ILIKE ${escapeLike(filter.value) + "%"}`;
       case "ends_with":   return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value)}`;
       case ">":           return numericCompare(jsonExpr, ">", filter.value);
@@ -6170,9 +6178,9 @@ function buildCondition(table: any, filter: Filter): any {
         return sql`${jsonExpr} ILIKE ${escapeLike(filter.value)}`;
       case "!=":
         if (filter.value === null || filter.value === "null") return sql`${jsonExpr} IS NOT NULL`;
-        return sql`${jsonExpr} NOT ILIKE ${escapeLike(filter.value)}`;
+        return sql`(${jsonExpr} IS NULL OR ${jsonExpr} NOT ILIKE ${escapeLike(filter.value)})`;
       case "contains":    return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
-      case "not_contains":return sql`${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
+      case "not_contains":return sql`(${jsonExpr} IS NULL OR ${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value) + "%"})`;
       case "starts_with":
       case "startswith":  return sql`${jsonExpr} ILIKE ${escapeLike(filter.value) + "%"}`;
       case "ends_with":
@@ -6206,7 +6214,11 @@ function buildCondition(table: any, filter: Filter): any {
     case "!=":
       if (filter.value === null || filter.value === "null") return sql`${col} IS NOT NULL`;
       if (isBoolField) return sql`${col} != ${filter.value.toLowerCase() === "true"}`;
-      return ne(col, filter.value);
+      // NULL-inclusive: under SQL 3-valued logic `col <> v` is NULL (excluded)
+      // when col IS NULL, so a plain ne() silently drops every row where the
+      // field is absent — exactly where sparse/malformed attacker telemetry
+      // hides. A security exclusion filter must be exhaustive, so include NULLs.
+      return sql`(${col} IS NULL OR ${col} <> ${filter.value})`;
     // For numeric DB columns (threatScore, port, etc.) cast to ::numeric to support decimal literals.
     // For text/varchar columns with non-numeric values, use plain text comparison instead.
     // Timestamp columns use EXTRACT(EPOCH FROM …) for numeric comparisons.
@@ -6259,15 +6271,17 @@ function buildCondition(table: any, filter: Filter): any {
       return ilike(col, `%${escapeLike(filter.value)}%`);
     }
     case "not_contains": {
+      // NULL-inclusive negation (see `!=`): a NULL field is not "containing" the
+      // term, so it belongs in the exclusion result.
       if (validField === "message" && isSingleTsvectorToken(filter.value)) {
         const tok = filter.value.toLowerCase();
-        return sql`NOT (to_tsvector('simple', ${col}) @@ to_tsquery('simple', ${tok}))`;
+        return sql`(${col} IS NULL OR NOT (to_tsvector('simple', ${col}) @@ to_tsquery('simple', ${tok})))`;
       }
-      return not(ilike(col, `%${escapeLike(filter.value)}%`));
+      return sql`(${col} IS NULL OR ${col} NOT ILIKE ${"%" + escapeLike(filter.value) + "%"})`;
     }
     // ilike/like: user supplies the full pattern (may include % wildcards themselves)
     case "ilike":      return sql`${col} ILIKE ${filter.value}`;
-    case "not_ilike":  return sql`${col} NOT ILIKE ${filter.value}`;
+    case "not_ilike":  return sql`(${col} IS NULL OR ${col} NOT ILIKE ${filter.value})`;
     case "or_contains": {
       const ocTerms = filter.value.split(",").map(t => t.trim()).filter(Boolean);
       if (ocTerms.length === 0) return sql`1=1`;
@@ -6301,7 +6315,8 @@ function buildCondition(table: any, filter: Filter): any {
       // (1=1) silently voids an analyst's exclusion filter when the pattern is
       // rejected by the ReDoS guard, returning the full result set.
       if (!safeRegex(filter.value)) return sql`1=0`;
-      return sql`NOT (${col} ~* ${filter.value})`;
+      // NULL-inclusive negation (see `!=`).
+      return sql`(${col} IS NULL OR NOT (${col} ~* ${filter.value}))`;
     }
     case "in": {
       // Strip surrounding brackets from [a,b,c] or (a,b,c) syntax
@@ -6334,10 +6349,11 @@ function buildCondition(table: any, filter: Filter): any {
       const terms2 = raw2.split(sep2).map(t => t.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
       if (terms2.length === 0) return sql`1=1`;
       const nums2 = terms2.map(Number);
+      // NULL-inclusive negation (see `!=`): NOT IN / <> both drop NULL rows.
       if (nums2.every(n => !isNaN(n) && isFinite(n))) {
-        return not(inArray(col as any, nums2));
+        return sql`(${col} IS NULL OR ${not(inArray(col as any, nums2))})`;
       }
-      return and(...terms2.map(term => ne(col, term)));
+      return sql`(${col} IS NULL OR ${and(...terms2.map(term => ne(col, term)))})`;
     }
     case "in_numeric": {
       // Exact numeric IN list — for port/numeric fields with OR

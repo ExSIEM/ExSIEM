@@ -57,6 +57,25 @@ class WebSocketManager {
         return;
       }
 
+      // Origin check (anti-CSWSH). The session cookie is SameSite=Lax + HttpOnly,
+      // so a script-initiated cross-site handshake already fails auth today — but
+      // that is the ONLY thing standing between a malicious page and the victim's
+      // live tenant feed. Reject a mismatched Origin outright so the defense
+      // survives any future cookie loosening (e.g. SameSite=None for embedding).
+      // Same-origin requests (and non-browser clients that send no Origin) pass.
+      const origin = request.headers.origin;
+      if (origin) {
+        const allowed = (process.env.ALLOWED_ORIGINS || "")
+          .split(",").map((s) => s.trim()).filter(Boolean);
+        let ok = false;
+        try { ok = new URL(origin).host === request.headers.host || allowed.includes(origin); } catch { ok = false; }
+        if (!ok) {
+          socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+          socket.destroy();
+          return;
+        }
+      }
+
       // Authenticate BEFORE completing the WebSocket handshake.
       // Reject the upgrade with 401 so unauthenticated clients never get a
       // WebSocket connection (prevents information leakage via WS messages).
