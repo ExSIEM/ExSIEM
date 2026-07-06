@@ -455,11 +455,22 @@ export class EventQueueService {
     
     let processed = 0;
     const priorities: EventPriority[] = ['critical', 'high', 'medium', 'low'];
-    
+
     for (const priority of priorities) {
-      while (this.queues.get(priority)!.length > 0) {
+      const queue = this.queues.get(priority)!;
+      while (queue.length > 0) {
+        const before = queue.length;
         await this.processQueue(priority);
-        processed += this.config.batchSize[priority];
+        // processQueue can return WITHOUT draining — most importantly when the
+        // circuit breaker is open (it early-returns), but also if every event
+        // in the batch fails and is re-queued for retry. Without a progress
+        // check this loop spins forever (and, since each iteration only awaits
+        // an already-resolved promise, it starves the event loop so timers
+        // never fire) — hanging shutdown, which is exactly when the breaker is
+        // likely open. Stop when a pass makes no progress and let the caller
+        // see the undrained `remaining` count.
+        if (queue.length >= before) break;
+        processed += before - queue.length;
       }
     }
     
