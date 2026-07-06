@@ -748,7 +748,17 @@ export async function enrichWithCommunityData(iocValue: string, tenantId: string
         MIN(community_first_seen) AS first_seen,
         MAX(community_latest_seen) AS latest_seen,
         MAX(malware_family) AS malware_family,
-        MAX(threat_level) AS threat_level,
+        -- threat_level is a text severity enum; MAX(text) is LEXICOGRAPHIC
+        -- ("critical" < "high" < "low" < "medium"), which is not severity order
+        -- and puts the most-severe value first, so MAX never picks it when a
+        -- less-severe-but-higher-sorting level is present (MAX('critical',
+        -- 'medium') = 'medium') — a critical community sighting was silently
+        -- downgraded. Collapse by explicit severity rank instead.
+        (ARRAY['low','medium','high','critical'])[
+          MAX(CASE threat_level
+                WHEN 'critical' THEN 4 WHEN 'high' THEN 3
+                WHEN 'medium'   THEN 2 WHEN 'low'  THEN 1 ELSE 0 END)
+        ] AS threat_level,
         (
           SELECT tags FROM community_shares
           WHERE ioc_value_hash = ${hash} AND tenant_id = ${tenantId} AND is_received = TRUE
