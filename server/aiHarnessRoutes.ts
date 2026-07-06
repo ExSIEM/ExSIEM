@@ -21,6 +21,7 @@ import {
   getFeedbackStats,
 } from "./aiFeedbackService";
 import { createChildLogger } from "./logger";
+import { requireAnalyst } from "./rbac";
 
 const log = createChildLogger("ai-harness-routes");
 
@@ -35,6 +36,10 @@ export function registerAiHarnessRoutes(
 
   const mw = [apiLimiter, isAuthenticated, enforceTenantIsolation];
   const adminMw = requireAdmin ? [apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation] : mw;
+  // Write routes must block the read-only `viewer` role (rbac: viewer cannot
+  // mutate anything), matching every other mutating route in the codebase.
+  // GET routes stay on `mw`; apply/route stay on adminMw.
+  const writeMw = [apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation];
 
   // ── GET /api/ai/harness/hardware ──────────────────────────────────────────
   router.get("/hardware", ...mw, async (req: any, res: any) => {
@@ -183,7 +188,7 @@ export function registerAiHarnessRoutes(
   });
 
   // ── PATCH /api/ai/harness/recommendations/:id ─────────────────────────────
-  router.patch("/recommendations/:id", ...mw, async (req: any, res: any) => {
+  router.patch("/recommendations/:id", ...writeMw, async (req: any, res: any) => {
     try {
       const { id } = req.params;
       const { status } = req.body;
@@ -217,7 +222,7 @@ export function registerAiHarnessRoutes(
   });
 
   // ── POST /api/ai/harness/feedback ─────────────────────────────────────────
-  router.post("/feedback", ...mw, async (req: any, res: any) => {
+  router.post("/feedback", ...writeMw, async (req: any, res: any) => {
     try {
       const {
         inferenceEventId,
