@@ -1665,8 +1665,13 @@ function parseZeek(line: string): NormalizedLog | null {
     const sni    = fields[off + 9] || "";  // server_name field
     zeekMsg = `zeek ssl: ${srcIp}:${srcPort} -> ${dstIp}:${dstPort} ${tlsVer}${sni ? ` sni=${sni}` : ""}`;
   } else if (logTypeResolved === "dns") {
-    const query  = fields[off + 8] || "";
-    const qtype  = fields[off + 11] || "";
+    // dns.log has an extra trans_id column (off+7) that conn/ssl/http lack, so
+    // the payload is shifted one further right: query name is at off+9 (off+8 is
+    // rtt) and the human-readable type qtype_name at off+13 (off+11 is
+    // qclass_name). The old off+8/off+11 surfaced the RTT float and DNS class
+    // instead of the queried domain — defeating the malicious-domain signal.
+    const query  = fields[off + 9]  || "";
+    const qtype  = fields[off + 13] || "";
     zeekMsg = `zeek dns: ${srcIp} -> ${dstIp}${query ? ` query=${query}` : ""}${qtype ? ` type=${qtype}` : ""}`;
   } else if (logTypeResolved === "http") {
     const host = fields[off + 8] || "";
