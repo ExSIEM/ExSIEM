@@ -496,7 +496,13 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
           // so every tenant-FK write (alerts, IOCs on the SOC response routes)
           // 500'd and every tenant-scoped read matched zero rows.
           tenantId: (dbUser as any).tenantId || DEFAULT_TENANT_ID,
-          role: (dbUser as any).role || 'analyst',
+          // Fail CLOSED to viewer when the DB role is missing (nullable column;
+          // reachable via de-provisioning / partial provisioning / legacy rows),
+          // matching the OIDC path above. `|| 'analyst'` fell OPEN, granting a
+          // no-role user write/triage access (requireAnalyst) that the same user
+          // is denied via OIDC. Normally-created users have 'analyst' stored, so
+          // this only changes the missing-role edge.
+          role: (dbUser as any).role || 'viewer',
           claims: {
             sub: dbUser.id,
             email: dbUser.email,
@@ -568,7 +574,10 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
             id: dbUser.id,
             email: dbUser.email,
             tenantId: apiKey.tenantId || (dbUser as any).tenantId || DEFAULT_TENANT_ID,
-            role: (dbUser as any).role || 'analyst',
+            // Fail CLOSED to viewer on a missing DB role (see native path / OIDC
+            // path); the previous `|| 'analyst'` let a no-role key owner reach
+            // write routes the same user is denied via OIDC.
+            role: (dbUser as any).role || 'viewer',
             claims: { sub: dbUser.id, email: dbUser.email, tenant_id: apiKey.tenantId },
             expires_at: Math.floor(Date.now() / 1000) + 3600,
           };
