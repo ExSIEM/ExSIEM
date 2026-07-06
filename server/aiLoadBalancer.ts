@@ -598,6 +598,15 @@ export class AILoadBalancer {
             if (Date.now() - health.circuitOpenedAt > this.circuitConfig.resetTimeout) {
               health.circuitOpen = false;
               health.consecutiveFailures = 0;
+              // Restore to a selectable (half-open) state. recordFailure sets
+              // isHealthy=false when it opens the circuit, but the reset only
+              // cleared circuitOpen — leaving isHealthy=false. selectModel's
+              // filter requires isHealthy && !circuitOpen, and the only path
+              // that sets isHealthy=true is recordSuccess, which can't run until
+              // the model is selected: a recovered endpoint would be excluded
+              // from routing forever. Mark it healthy so it can take a trial
+              // request (and be re-opened by recordFailure if it's still down).
+              health.isHealthy = true;
               lbLog.info(`[LoadBalancer] Circuit reset for model ${model.id}`);
             }
           }
