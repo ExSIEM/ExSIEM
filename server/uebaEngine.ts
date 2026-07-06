@@ -731,7 +731,11 @@ function detectConnectionSpike(tenantId: string, logs: any[]): DetectedAnomaly[]
     // score, missing real spikes.
     const scaledConnCount = connCount * (60 / CONFIG.ANALYSIS_WINDOW_MINUTES);
     const z = zScore(scaledConnCount, baseline);
-    if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD) {
+    // zScore is absolute, so require the HIGH side: a "spike" must be above
+    // baseline. Without this a quiet endpoint (far below its baseline) trips a
+    // large z and raises a false HIGH connection_spike (and inflates entity
+    // risk). Mirrors the count floor in detectPortScan/detectNetworkSweep.
+    if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && scaledConnCount > baseline.mean) {
       anomalies.push({
         entityId: srcIp, entityType: "endpoint",
         detectorName: "connection_spike", mitreTactic: "Discovery",
@@ -922,7 +926,10 @@ function detectAbnormalDNS(tenantId: string, logs: any[]): DetectedAnomaly[] {
     if (baseline && baseline.count >= 10) {
       const scaledTotal = total * (60 / CONFIG.ANALYSIS_WINDOW_MINUTES);
       const z = zScore(scaledTotal, baseline);
-      if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD) {
+      // High side only — a volume "spike" must exceed baseline (see
+      // detectConnectionSpike); an absolute z on below-baseline DNS volume
+      // would raise a false spike.
+      if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && scaledTotal > baseline.mean) {
         anomalies.push({
           entityId: src, entityType: "endpoint",
           detectorName: "dns_volume_spike", mitreTactic: "Command and Control",
@@ -974,7 +981,10 @@ function detectUnusualOutboundVolume(tenantId: string, logs: any[]): DetectedAno
     const scaledEventCount = eventCount * (60 / CONFIG.ANALYSIS_WINDOW_MINUTES);
     const z = zScore(scaledEventCount, baseline);
 
-    if (z >= CONFIG.HIGH_SEVERITY_ZSCORE) {
+    // Exfiltration volume is a HIGH-side anomaly; the absolute z-score must be
+    // paired with an above-baseline check or a quiet endpoint would be flagged
+    // as unusual outbound volume (see detectConnectionSpike).
+    if (z >= CONFIG.HIGH_SEVERITY_ZSCORE && scaledEventCount > baseline.mean) {
       anomalies.push({
         entityId: srcIp, entityType: "endpoint",
         detectorName: "unusual_outbound_volume", mitreTactic: "Exfiltration",
