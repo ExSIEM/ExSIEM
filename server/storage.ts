@@ -2932,12 +2932,23 @@ export class DatabaseStorage implements IStorage {
 
   async createAiModel(model: InsertAiModel): Promise<AiModel> {
     const [result] = await db.insert(aiModels).values(model).onConflictDoNothing().returning();
-    if (!result) {
-      // Model already exists — return the existing one
-      const [existing] = await db.select().from(aiModels).where(eq(aiModels.name, model.name)).limit(1);
-      return existing;
+    if (result) return result;
+    // Insert hit the GLOBAL unique constraint on `name`. Only hand back the
+    // pre-existing row if this caller is allowed to see it — its own tenant's
+    // model or a platform-wide (tenantId IS NULL) catalog entry. Re-fetching
+    // by name alone would return ANOTHER tenant's private row and leak its
+    // endpoint/headers/config (only apiKey is masked at the route), while the
+    // name collision masqueraded as a successful create.
+    const scope = model.tenantId
+      ? or(eq(aiModels.tenantId, model.tenantId), isNull(aiModels.tenantId))
+      : isNull(aiModels.tenantId);
+    const [existing] = await db.select().from(aiModels)
+      .where(and(eq(aiModels.name, model.name), scope))
+      .limit(1);
+    if (!existing) {
+      throw new Error(`AI model name "${model.name}" is already in use`);
     }
-    return result;
+    return existing;
   }
 
   async getAiModel(id: string): Promise<AiModel | undefined> {
