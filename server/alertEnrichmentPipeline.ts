@@ -92,24 +92,21 @@ function isPrivateIp(ipRaw: string): boolean {
 // High-risk country codes for geolocation checks
 const HIGH_RISK_COUNTRIES = new Set(["KP", "IR", "RU", "CN", "SY"]);
 
-// MITRE ATT&CK technique hints by alert category
+// MITRE ATT&CK technique hints by alert category. Keyed by the actual
+// alerts.category enum values (shared/schema.ts) — lowercase codes, NOT
+// Title-Case ATT&CK tactic names. The previous map used display names like
+// "Malware"/"Authentication", so CATEGORY_TO_MITRE[alert.category] was undefined
+// for every alert: MITRE enrichment was dead for 100% of alerts and the +0.5
+// threat-score boost below never fired.
 const CATEGORY_TO_MITRE: Record<string, string[]> = {
-  "Authentication": ["T1078", "T1110"],
-  "Brute Force": ["T1110"],
-  "Privilege Escalation": ["T1068", "T1548"],
-  "Lateral Movement": ["T1021", "T1570"],
-  "Data Exfiltration": ["T1041", "T1048"],
-  "Command and Control": ["T1071", "T1095"],
-  "Execution": ["T1059", "T1569"],
-  "Persistence": ["T1098", "T1136"],
-  "Defense Evasion": ["T1070", "T1562"],
-  "Discovery": ["T1082", "T1046"],
-  "Collection": ["T1005", "T1039"],
-  "Impact": ["T1486", "T1561"],
-  "Credential Access": ["T1003", "T1558"],
-  "Network": ["T1046", "T1040"],
-  "Malware": ["T1566", "T1204"],
-  "Ransomware": ["T1486"],
+  malware:          ["T1204", "T1059", "T1486"], // User Execution, Cmd/Scripting, Data Encrypted for Impact
+  intrusion:        ["T1190", "T1078", "T1021"], // Exploit Public-Facing App, Valid Accounts, Remote Services
+  phishing:         ["T1566", "T1598"],          // Phishing, Phishing for Information
+  dos:              ["T1498", "T1499"],          // Network DoS, Endpoint DoS
+  data_exfil:       ["T1041", "T1048"],          // Exfil over C2, Exfil over Alternative Protocol
+  policy_violation: ["T1078"],                   // Valid Accounts
+  reconnaissance:   ["T1595", "T1046", "T1082"], // Active Scanning, Network Service Discovery, System Info Discovery
+  other:            [],
 };
 
 export async function enrichAlert(alertId: string, tenantId: string): Promise<EnrichmentResult> {
