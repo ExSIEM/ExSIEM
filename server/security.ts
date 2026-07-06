@@ -18,9 +18,22 @@ export const createRateLimiter = (windowMs: number, max: number, message: string
     skipSuccessfulRequests: false,
     // Use default key generator for IPv6 compatibility
     keyGenerator: (req: Request) => {
+      // These limiters (aiSearchLimiter/uploadLimiter) run BEFORE isAuthenticated,
+      // so req.user isn't populated yet — and native (local) login doesn't use
+      // passport, so req.user stays undefined for those users even post-auth.
+      // Fall back to the session identity that IS available at this point
+      // (getSession has run): req.session.nativeUserId for native login, or the
+      // passport session for OIDC/SAML. Without this the key collapsed to
+      // `${ip}:anonymous`, so all users behind one NAT/proxy IP shared a single
+      // (low) bucket and throttled each other.
       const user = (req as any).user;
-      const userId = user?.claims?.sub || 'anonymous';
-      // Use default IP handling with user context
+      const sess = (req as any).session;
+      const userId =
+        user?.claims?.sub ||
+        user?.id ||
+        sess?.nativeUserId ||
+        sess?.passport?.user?.claims?.sub ||
+        'anonymous';
       return `${req.ip}:${userId}`;
     },
     // Disable IPv6 validation warning for custom key generator
@@ -72,8 +85,20 @@ export const apiLimiter = rateLimit({
     return false;
   },
   keyGenerator: (req: Request) => {
+    // Prefer a per-user key. When mounted globally on /api this runs before the
+    // session middleware, so only the IP is available (per-IP by necessity — a
+    // deliberate pre-session DoS guard); when apiLimiter is listed after
+    // isAuthenticated on a route, req.user is set. Fall back through the session
+    // identity (native login / passport) so co-located users aren't merged into
+    // one `${ip}:anonymous` bucket wherever session is available.
     const user = (req as any).user;
-    const userId = user?.claims?.sub || 'anonymous';
+    const sess = (req as any).session;
+    const userId =
+      user?.claims?.sub ||
+      user?.id ||
+      sess?.nativeUserId ||
+      sess?.passport?.user?.claims?.sub ||
+      'anonymous';
     return `${req.ip}:${userId}`;
   },
   validate: { keyGeneratorIpFallback: false }
