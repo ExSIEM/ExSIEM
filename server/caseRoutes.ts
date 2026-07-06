@@ -691,6 +691,12 @@ export function registerCaseRoutes(app: any) {
       const prev = await getCaseWithAccessCheck(req, res, id);
       if (!prev) return;
       const tenantId = prev.tenantId;
+      // Validate the assignee references a user IN this tenant. cases.assignedTo
+      // is an existence-only FK to users.id (no tenant component), so without
+      // this a case could be assigned to another tenant's user id. Create/PATCH
+      // already enforce this via validateCaseFks; this endpoint was the gap.
+      const fkError = await validateCaseFks(tenantId, null, assignedTo);
+      if (fkError) return res.status(400).json({ error: fkError });
       await db.update(cases).set({ assignedTo: assignedTo ?? null, updatedAt: new Date() })
         .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)));
 
@@ -720,6 +726,13 @@ export function registerCaseRoutes(app: any) {
       const c = await getCaseWithAccessCheck(req, res, id);
       if (!c) return;
       const tenantId = c.tenantId;
+
+      // Validate the offense belongs to THIS tenant. cases.offenseId is an
+      // existence-only FK to offenses.id (no tenant component), so without this a
+      // case could be linked to another tenant's offense id. Create/PATCH already
+      // enforce this via validateCaseFks; this endpoint was the gap.
+      const fkError = await validateCaseFks(tenantId, offenseId, null);
+      if (fkError) return res.status(400).json({ error: fkError });
 
       await db.update(cases).set({ offenseId, updatedAt: new Date() })
         .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)));
