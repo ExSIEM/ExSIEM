@@ -442,6 +442,18 @@ async function transitionColdToFrozen(tenantId: string, config: TierConfig): Pro
       await db.update(logObjectReferences).set({
         storageTier: "frozen",
         objectKey: finalKey,
+        // When the bytes were copied to a SEPARATE frozen bucket, the ref must
+        // also point at that bucket. The reader resolves the physical path from
+        // bucketId/storageBackend (coldTierQuery.resolveBucketBasePath), so
+        // leaving these as the cold bucket makes it look for the frozen key
+        // under the cold basePath — fs.access fails and the whole object is
+        // silently skipped from every query (data unreachable). Mirror the
+        // warm→cold reference fields.
+        ...(hasSeparateFrozenBucket ? {
+          bucketId: frozenBucket!.id,
+          storageBackend: frozenBucket!.storageBackend || "local",
+          bucketName: frozenBucket!.bucketName || "local",
+        } : {}),
       }).where(eq(logObjectReferences.id, obj.id));
 
       totalMoved += obj.rowCount || 0;
