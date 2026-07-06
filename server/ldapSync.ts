@@ -183,9 +183,20 @@ export async function syncLdapUsers(config: LdapConfig): Promise<{ synced: numbe
               role: "admin" | "analyst" | "viewer";
             };
             const parsed: ParsedEntry[] = [];
+            let skippedDisabled = 0;
             for (const entry of entries) {
               const email = attr(entry, config.emailAttr);
               if (!email) continue;
+              // Skip disabled AD accounts. userAccountControl is a bitmask;
+              // bit 0x2 (ACCOUNTDISABLE) means the account is disabled. The
+              // attribute was already requested from LDAP but never checked,
+              // so terminated/disabled users were still provisioned (and had
+              // their group-derived role, possibly admin, refreshed) as active
+              // ExSIEM users on every sync. Only applies when the directory
+              // supplies userAccountControl (AD); other directories (blank →
+              // NaN) are unaffected.
+              const uac = parseInt(attr(entry, "userAccountControl"), 10);
+              if (Number.isFinite(uac) && (uac & 0x2) !== 0) { skippedDisabled++; continue; }
               const memberOf = attrAll(entry, config.groupAttr);
               let role: "admin" | "analyst" | "viewer" = "viewer";
               if (config.adminGroupDn && memberOf.includes(config.adminGroupDn)) role = "admin";
@@ -199,7 +210,7 @@ export async function syncLdapUsers(config: LdapConfig): Promise<{ synced: numbe
             }
 
             if (parsed.length === 0) {
-              log.info("LDAP sync complete", result);
+              log.info("LDAP sync complete", { ...result, skippedDisabled });
               resolve(result);
               return;
             }
@@ -250,7 +261,7 @@ export async function syncLdapUsers(config: LdapConfig): Promise<{ synced: numbe
               }
             }
 
-            log.info("LDAP sync complete", result);
+            log.info("LDAP sync complete", { ...result, skippedDisabled });
             resolve(result);
           });
 
