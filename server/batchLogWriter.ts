@@ -244,6 +244,9 @@ class BatchLogWriter {
       if (clickhouse.isEnabled && !isPgOnlyBatch) {
         try {
           await clickhouse.insertLogs(batch.map(log => ({
+            // Carry the enqueue-assigned id (batchLogWriter sets it before this
+            // insert) so post-insert AI enrichment can target these rows.
+            id:          (log as any).id,
             tenant_id:   (log as any).tenantId ?? "",
             timestamp:   log.timestamp ?? new Date(),
             source:      log.source ?? "unknown",

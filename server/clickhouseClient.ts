@@ -115,6 +115,13 @@ class ClickHouseService {
       await this.client.insert({
         table: "security_logs",
         values: logs.map(l => ({
+          // Preserve the caller-assigned id. Without it ClickHouse fills the
+          // column with its own generateUUIDv4() default, and every later
+          // updateAIEnrichment() (ALTER ... UPDATE ... WHERE id IN {ids}) would
+          // match zero rows — AI threat scores/categories would silently never
+          // land in ClickHouse. Only send it when present so rows that genuinely
+          // have no id still fall back to the server-side default.
+          ...(l.id ? { id: l.id } : {}),
           tenant_id:          l.tenant_id,
           timestamp:          l.timestamp.toISOString(),
           source:             l.source || "unknown",

@@ -339,6 +339,7 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
     // Also insert into ClickHouse cold tier (non-blocking if enabled)
     if (clickhouse.isEnabled) {
       const chLogs: CHSecurityLog[] = warmLogs.map((log: SecurityLog) => ({
+        id:          log.id,
         tenant_id:   log.tenantId ?? "",
         timestamp:   log.timestamp instanceof Date ? log.timestamp : new Date(log.timestamp),
         source:      log.source || "unknown",
