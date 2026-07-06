@@ -125,11 +125,21 @@ function matchCondition(
   const val = String(raw);
   switch (cond.operator) {
     case "equals":     return val === cond.value;
-    case "contains":   return val.toLowerCase().includes(cond.value.toLowerCase());
-    case "startsWith": return val.toLowerCase().startsWith(cond.value.toLowerCase());
+    // Use the values compileCondition pre-computed at rule load; lazily compute
+    // + cache on the condition object if a caller bypassed compileCondition, so
+    // the ingest hot path never re-lowercases / re-builds a RegExp / re-runs the
+    // ReDoS check per alert (which the previous matcher did, ignoring _regex).
+    case "contains": {
+      const needle = cond._lowerValue ?? (cond._lowerValue = cond.value.toLowerCase());
+      return val.toLowerCase().includes(needle);
+    }
+    case "startsWith": {
+      const needle = cond._lowerValue ?? (cond._lowerValue = cond.value.toLowerCase());
+      return val.toLowerCase().startsWith(needle);
+    }
     case "regex": {
-      if (!cond.value || !isSafeRegex(cond.value)) return false;
-      try { return new RegExp(cond.value, "i").test(val); } catch { return false; }
+      if (cond._regex === undefined) compileCondition(cond); // compile + cache once
+      return cond._regex ? cond._regex.test(val) : false;    // null = unsafe/malformed → never matches
     }
     default: return false;
   }
