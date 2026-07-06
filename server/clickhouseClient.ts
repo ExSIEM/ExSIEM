@@ -172,16 +172,14 @@ class ClickHouseService {
       params.sourceIp = opts.sourceIp;
     }
     if (opts.search) {
-      // hasToken() throws BAD_ARGUMENTS when the needle contains whitespace
-      // or separator chars ("failed password", "action=blocked", IPs...), so
-      // never pass the raw search string to it. Split into alphanumeric
-      // tokens — each hasToken() still prunes granules via the tokenbf_v1
-      // index — and let position() enforce the exact substring match.
-      const tokens = (opts.search.match(/[A-Za-z0-9]+/g) ?? []).slice(0, 8);
-      tokens.forEach((tok, i) => {
-        conditions.push(`hasToken(message, {searchTok${i}:String})`);
-        params[`searchTok${i}`] = tok;
-      });
+      // Substring search: position(message, search) > 0. Do NOT also AND in
+      // hasToken(message, tok) per alphanumeric run — hasToken is a ROW-LEVEL
+      // predicate (not merely a tokenbf_v1 index hint) that is true only when
+      // the needle is a WHOLE token (delimited by non-alphanumerics). A partial
+      // search like "passw" is a substring of the token "password" but not a
+      // token itself, so hasToken returned 0 and excluded rows that position()
+      // matched — silently dropping legitimate results for any sub-word query
+      // (auth, fail, block, IP fragments…), which analysts routinely use.
       conditions.push("position(message, {search:String}) > 0");
       params.search = opts.search;
     }
