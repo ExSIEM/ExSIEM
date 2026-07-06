@@ -103,7 +103,11 @@ let workerInterval: ReturnType<typeof setInterval> | null = null;
 // ── Validators ────────────────────────────────────────────────────────────────
 
 const IPV4_RE = /^(\d{1,3}\.){3}\d{1,3}$/;
-const IPV6_RE = /^[0-9a-fA-F:]+$/;
+// Must contain at least one colon. A bare hex run (no colon) is NOT IPv6 — it's
+// a hash. Without the colon requirement this matched every 32/40/64-char MD5/
+// SHA1/SHA256 (all hex), so hash IOCs were classified as IPs and enriched via
+// the IP path (AbuseIPDB / VT-IP) instead of VT file lookup — a silent miss.
+const IPV6_RE = /^[0-9a-fA-F:]*:[0-9a-fA-F:]*$/;
 const DOMAIN_RE = /^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z]{2,})+$/;
 const HASH_RE = /^[0-9a-fA-F]{32,64}$/;
 
