@@ -493,12 +493,21 @@ export class AIModelProvider {
       return content;
     }
 
-    const response = await config.client.sdk.chat.completions.create({
-      model: config.model,
-      messages: finalMessages,
-      max_tokens: options?.maxTokens || config.maxTokens,
-      temperature: options?.temperature ?? config.temperature,
-    });
+    // Race the same timeout as the Anthropic branch. Without this the OpenAI /
+    // OpenAI-compatible path (OpenAI, Google, Ollama, vLLM, llamafile, custom)
+    // was NOT bounded at 60s (a hung provider stalled the serialized narrative
+    // queue), AND the `timeout` promise built above was never consumed on this
+    // path — so its setTimeout later fired an unhandled `inference_timeout`
+    // rejection on every OpenAI/local inference.
+    const response = await Promise.race([
+      config.client.sdk.chat.completions.create({
+        model: config.model,
+        messages: finalMessages,
+        max_tokens: options?.maxTokens || config.maxTokens,
+        temperature: options?.temperature ?? config.temperature,
+      }),
+      timeout,
+    ]);
 
     const content = response.choices[0]?.message?.content || '';
     if (options?.tenantId) {
