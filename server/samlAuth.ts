@@ -66,10 +66,17 @@ export function registerSamlStrategy() {
           }
           userId = existing[0].id;
         } else {
-          // Role from SAML assertion is never trusted to grant admin — JIT provisioned users always start as analyst.
-          // Promote to admin via the in-app admin UI after first login.
+          // The IdP-asserted role claim is never trusted to grant a role above
+          // the analyst baseline — JIT-provisioned users always start as analyst.
+          // content_developer carries detection-content WRITE access (rbac.ts:
+          // create/edit correlation rules, playbooks, MITRE mappings, IOC feeds),
+          // so accepting it here let the role claim ELEVATE a brand-new user past
+          // the documented baseline — the same class of user-influenceable IdP
+          // attribute the OIDC path explicitly refuses to trust for elevation.
+          // Only the analyst baseline is provisioned; promote further (content_
+          // developer/admin) via the in-app admin UI after first login.
           const samlRole = profile[SAML_ROLE_CLAIM] || "analyst";
-          const SAFE_ROLES = new Set(["analyst", "content_developer"]);
+          const SAFE_ROLES = new Set(["analyst"]);
           const role = SAFE_ROLES.has(samlRole) ? samlRole : "analyst";
           const id = randomUUID();
           const tenantId = SAML_DEFAULT_TENANT_ID || undefined;
