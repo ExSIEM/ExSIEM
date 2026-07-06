@@ -2093,8 +2093,14 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         const asMatch = seg.match(/\bas\s+(\w+)/i);
         // Parse span with optional time unit → milliseconds for timestamp fields
         const spanNum = parseFloat(spanMatch2?.[1] || "10");
-        const spanUnit = (spanMatch2?.[2] || "").toLowerCase();
-        const spanMs: Record<string, number> = { s: 1000, m: 60000, h: 3600000, d: 86400000, w: 604800000, M: 2592000000 };
+        // Unit case is significant: 'M' = month, 'm' = minute. The regex matches
+        // case-insensitively, so lowercase every OTHER unit (H/D/W/S/Y) to resolve
+        // them, but preserve 'M' — blanket .toLowerCase() turned span=1M (month)
+        // into a 1-minute bin and left the M map entry dead, and span=1y (year)
+        // fell through to a raw numeric bin.
+        const spanUnitRaw = spanMatch2?.[2] || "";
+        const spanUnit = spanUnitRaw === "M" ? "M" : spanUnitRaw.toLowerCase();
+        const spanMs: Record<string, number> = { s: 1000, m: 60000, h: 3600000, d: 86400000, w: 604800000, M: 2592000000, y: 31536000000 };
         const span = spanUnit && spanMs[spanUnit] ? spanNum * spanMs[spanUnit] : spanNum;
         pipes.push({ type: "bin", args: { field: binField, span, spanUnit, as: asMatch?.[1] || `${binField}_bin` } });
         break;
