@@ -65,7 +65,14 @@ async function refresh(): Promise<number> {
         COUNT(*)::int                 AS count,
         NOW()                         AS last_refreshed
       FROM security_logs
-      WHERE timestamp >= NOW() - (${REAGG_HOURS} || ' hours')::interval
+      -- Anchor the trailing window to an HOUR boundary, not NOW(). date_trunc
+      -- groups by whole hours, so a NOW()-anchored start leaves the oldest
+      -- in-window hour only partially covered — and the ON CONFLICT DO UPDATE
+      -- below overwrites that hour's previously-complete count with the
+      -- fragment. As the bucket ages toward the window edge the fragment
+      -- shrinks to minutes, then the bucket falls out of range and is never
+      -- recomputed, permanently undercounting every completed hour.
+      WHERE timestamp >= date_trunc('hour', NOW()) - (${REAGG_HOURS} || ' hours')::interval
         AND tenant_id IS NOT NULL
       GROUP BY tenant_id, date_trunc('hour', timestamp),
                COALESCE(source, 'unknown'),
