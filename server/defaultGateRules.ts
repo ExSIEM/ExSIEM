@@ -37,8 +37,15 @@ export const DEFAULT_GATE_RULES: SeedGateRule[] = [
     priority: 10,
     // No trailing \b on the keyword group so stems match inflections
     // ("authentic" → "Authentication", "logon" → "logon/logged on").
+    // dcui (ESXi Direct Console UI) MUST be here even though it's a drop-listed
+    // daemon: it is the hypervisor's physical/remote console LOGIN path, so it
+    // emits authentication events. Every other auth-capable daemon appears in
+    // both lists so the keep rule rescues its logins while the drop rule
+    // discards its noise; dcui was left out of the keep list, so all DCUI
+    // console logins (prime forensic evidence) were silently dropped by the
+    // priority-20 daemon-only drop rule.
     pattern:
-      "\\b(?:vpxa|hostd|vpxd|vmauthd|sso|rhttpproxy)\\b.*\\b(?:authentic|logon|login|logged|logoff|session|signon|sign-on|password|credential|account|permission|privilege|accepted|denied|locked)",
+      "\\b(?:vpxa|hostd|vpxd|vmauthd|sso|rhttpproxy|dcui)\\b.*\\b(?:authentic|logon|login|logged|logoff|session|signon|sign-on|password|credential|account|permission|privilege|accepted|denied|locked)",
   },
   {
     name: "VMware — drop operational noise",
