@@ -233,13 +233,14 @@ async function checkHighFalseNegativeRate(tenantId: string): Promise<void> {
   const rows = await db
     .select({
       taskType: aiInferenceEvents.taskType,
+      selectedModel: aiInferenceEvents.selectedModel,
       fnCount: sql<number>`SUM(CASE WHEN ${aiFeedbackEvents.falseNegative} = true THEN 1 ELSE 0 END)::int`,
       totalFeedback: count(),
     })
     .from(aiFeedbackEvents)
     .innerJoin(aiInferenceEvents, eq(aiFeedbackEvents.inferenceEventId, aiInferenceEvents.id))
     .where(eq(aiFeedbackEvents.tenantId, tenantId))
-    .groupBy(aiInferenceEvents.taskType)
+    .groupBy(aiInferenceEvents.taskType, aiInferenceEvents.selectedModel)
     .having(sql`COUNT(*) >= ${MIN_FEEDBACK_THRESHOLD}`);
 
   for (const row of rows) {
@@ -253,8 +254,14 @@ async function checkHighFalseNegativeRate(tenantId: string): Promise<void> {
       "use_stronger_model",
       row.taskType,
       null,
-      `${Math.round(fnRate * 100)}% false negative rate for ${row.taskType}. A stronger model may catch more true positives.`,
-      `false_negative_rate:${fnRate.toFixed(2)}`,
+      `Model "${row.selectedModel}" has a ${Math.round(fnRate * 100)}% false negative rate for ${row.taskType}. A stronger model may catch more true positives.`,
+      // currentValue must be the current MODEL name, not a rate string: the
+      // use_stronger_model consumer (applyRecommendation) resolves the current
+      // model by currentValue to pick the next tier up. A rate string resolved
+      // to no model, defaulted curTier to the top tier, and the "stronger model"
+      // escalation silently no-op'd with a false "none available" message.
+      // Mirror checkHighIncorrectRate.
+      row.selectedModel,
       "higher_tier_model",
       fnCount
     );
