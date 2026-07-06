@@ -181,7 +181,13 @@ class WebSocketManager {
 
             if (userId) {
               ws.userId = userId;
-              ws.tenantId = tenantId || userId;
+              // Fall back to the default tenant, NOT the userId: broadcasts go to
+              // broadcastToTenant(tenantId, …) and clients are bucketed only by
+              // ws.tenantId, so a phantom self-id bucket (userId) is never reached
+              // by any tenant broadcast — the user silently gets no realtime feed.
+              // This matches the native path above and enforceTenantIsolation
+              // (security.ts), which both resolve a missing tenant to DEFAULT_TENANT_ID.
+              ws.tenantId = tenantId || DEFAULT_TENANT_ID;
               ws.authenticated = true;
               this.addClient(ws);
 
