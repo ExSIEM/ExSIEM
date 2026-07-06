@@ -95,8 +95,12 @@ OUTPUT FORMAT (JSON only):
         throw new Error('No response from Claude');
       }
 
-      // Parse JSON response
-      const result = JSON.parse(content) as ThreatAnalysisResult;
+      // Parse JSON response. Models routinely wrap JSON in a ```json fence even
+      // when asked for JSON only (temperature is non-zero), and a raw JSON.parse
+      // on a fenced reply throws — dropping a valid analysis and returning the
+      // "Analysis failed" fallback. Strip the fence like generateCorrelationRule.
+      const jsonMatch = content.match(/```(?:json)?\s*([\s\S]*?)```/);
+      const result = JSON.parse((jsonMatch ? jsonMatch[1] : content).trim()) as ThreatAnalysisResult;
       
       // Validate and filter results based on confidence threshold
       if (result.threats) {
@@ -179,7 +183,10 @@ OUTPUT FORMAT (JSON only):
         throw new Error('No response from Claude');
       }
 
-      return JSON.parse(content) as QueryProcessingResult;
+      // Strip a ```json fence if present (see analyzeThreat) so a fenced but
+      // valid reply isn't discarded into the keyword-splitting fallback.
+      const jsonMatch = content.match(/```(?:json)?\s*([\s\S]*?)```/);
+      return JSON.parse((jsonMatch ? jsonMatch[1] : content).trim()) as QueryProcessingResult;
     } catch (error: any) {
       aiLog.error(`Claude query processing failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       
