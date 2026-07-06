@@ -1330,9 +1330,14 @@ function detectLateralHopping(tenantId: string, logs: any[]): DetectedAnomaly[] 
   const byUser = new Map<string, Set<string>>();
   const remoteLogsByUser = new Map<string, any[]>();
   for (const l of remoteLogs) {
-    if (!l.user || !l.hostname) continue;
+    // Key on the remote target (destination IP): security_logs has no
+    // hostname column and BLADE_COLS never projects one, so l.hostname was
+    // always undefined here — the guard skipped every log and this detector
+    // never fired. destinationIp is the projected field that identifies the
+    // host reached via the remote-service session.
+    if (!l.user || !l.destinationIp) continue;
     if (!byUser.has(l.user)) byUser.set(l.user, new Set());
-    byUser.get(l.user)!.add(l.hostname);
+    byUser.get(l.user)!.add(l.destinationIp);
     if (!remoteLogsByUser.has(l.user)) remoteLogsByUser.set(l.user, []);
     remoteLogsByUser.get(l.user)!.push(l);
   }
