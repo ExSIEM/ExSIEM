@@ -11316,6 +11316,27 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       await db.update(tenantsTable).set({ mfaRequired } as any).where(eq(tenantsTable.id, tenantId));
       auditLog(SecurityEvents.CONFIG_CHANGED, { setting: "mfaRequired", value: mfaRequired, tenantId });
+
+      // isAuthenticated gates on req.session.tenantMfaRequired, which is
+      // snapshotted at LOGIN and never refreshed. So enabling org-wide MFA would
+      // NOT apply to users already logged in without MFA — they'd keep full
+      // access for up to the session TTL (12h), exactly when immediate
+      // enforcement matters. Revoke this tenant's sessions so everyone re-auths
+      // and re-reads the fresh policy (non-MFA users get gated into 2FA setup).
+      // Mirrors the role-change session revocation.
+      if (mfaRequired === true) {
+        try {
+          await db.execute(sql`
+            DELETE FROM sessions
+            WHERE (sess->>'nativeUserId') IN (SELECT id FROM users WHERE tenant_id = ${tenantId})
+               OR (sess->'passport'->>'user') IN (SELECT id FROM users WHERE tenant_id = ${tenantId})
+               OR (sess->'passport'->'user'->'claims'->>'sub') IN (SELECT id FROM users WHERE tenant_id = ${tenantId})
+          `);
+        } catch (revokeErr: any) {
+          routeLog.warn(`Could not revoke sessions on MFA policy enable: ${revokeErr?.message ?? String(revokeErr)}`);
+        }
+      }
+
       res.json({ success: true, mfaRequired });
     } catch (e: any) {
       routeLog.error(`MFA policy POST error: ${e?.message ?? String(e)}`, { stack: e?.stack });
