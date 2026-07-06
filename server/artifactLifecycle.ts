@@ -256,13 +256,23 @@ async function enforceArtifactRetention(): Promise<{ expired: number; expiresSet
     `);
     expired = (deleteResult as any).rowCount || 0;
 
-    // Also delete artifacts with relevance score = 0 and age > 365 days (batched)
+    // Also purge stale zero-relevance artifacts — but ONLY once genuinely
+    // expired. relevance_score is a prioritization/decay signal, not the
+    // retention authority, and the decay curve hard-caps at 365 days (ELSE 0),
+    // so EVERY single-offense artifact past a year reads relevance 0 regardless
+    // of its configured retention. Without the expiry guard this deleted
+    // artifacts with a long retention (e.g. a 730-day legal-hold/evidence item)
+    // ~330 days before expires_at — silent evidence loss. Gate on expires_at so
+    // this can never remove an unexpired artifact (Path 1 above is the real
+    // retention delete; this stays a safe subset of it).
     const zeroRelevanceResult = await db.execute(sql`
       DELETE FROM offense_artifacts
       WHERE id IN (
         SELECT id FROM offense_artifacts
         WHERE relevance_score <= 0
           AND created_at < NOW() - INTERVAL '365 days'
+          AND expires_at IS NOT NULL
+          AND expires_at < NOW()
         LIMIT 1000
       )
     `);
