@@ -147,13 +147,16 @@ export function registerNodeRegistryRoutes(app: Express): void {
         )
         ON CONFLICT (node_name, ip_address)
         DO UPDATE SET
-          status = 'online',
-          port = EXCLUDED.port,
-          version = EXCLUDED.version,
-          last_heartbeat = NOW(),
-          -- node_secret intentionally NOT updated here. See comment above
-          -- the INSERT — we never rotate via this endpoint to keep the
-          -- existing node's in-flight heartbeats authenticated.
+          -- Liveness (status/last_heartbeat) and advertised metadata
+          -- (port/version) are deliberately NOT refreshed here. The register
+          -- endpoint is gated only by the shared CLUSTER_KEY, so refreshing them
+          -- unconditionally let any CLUSTER_KEY holder pin a crashed node
+          -- 'online' (bypassing the 90s reap in the health monitor) or rewrite
+          -- another node's port/version — the exact hole /heartbeat was hardened
+          -- against. They are refreshed below, only after the presented per-node
+          -- secret proves ownership (callerIsLegitimateOwner).
+          -- node_secret intentionally NOT updated here either (never rotate via
+          -- this endpoint, so in-flight heartbeats stay authenticated).
           tenant_id = COALESCE(cluster_nodes.tenant_id, EXCLUDED.tenant_id)
         RETURNING id, node_secret
       `);
@@ -185,6 +188,22 @@ export function registerNodeRegistryRoutes(app: Express): void {
         !!row?.node_secret &&
         secretsMatch(row.node_secret, presentedSecret);
       const reveal = isFreshlyInserted || callerIsLegitimateOwner;
+
+      // Refresh liveness/metadata ONLY for a proven owner. Fresh inserts are
+      // already 'online' via the INSERT VALUES above. A CLUSTER_KEY-only caller
+      // (no/invalid secret) leaves the existing row's status/last_heartbeat
+      // untouched, so a crashed node stays reap-eligible instead of being
+      // spoofed back 'online' — fail-closed, matching /heartbeat.
+      if (callerIsLegitimateOwner && row?.id) {
+        await db.execute(sql`
+          UPDATE cluster_nodes
+          SET status = 'online',
+              last_heartbeat = NOW(),
+              port = ${port ?? 5000},
+              version = ${version ?? null}
+          WHERE id = ${row.id}
+        `);
+      }
 
       if (!reveal) {
         log.warn(`Re-register without valid secret: ${nodeName} @ ${ipAddress} — not disclosing secret to caller`);
