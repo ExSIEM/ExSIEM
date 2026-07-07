@@ -78,16 +78,22 @@ export function registerSamlStrategy() {
         done(err);
       }
     },
-    // SAML also requires a "verify" callback for the second argument (used for IdP-initiated SSO)
+    // Third @node-saml/passport-saml Strategy arg is the LOGOUT-verify callback
+    // (invoked for an inbound SAML LogoutRequest), NOT an IdP-initiated login
+    // handler — IdP-initiated logins already flow through the signon callback
+    // above. A LogoutRequest carries only the NameID (no attribute statements),
+    // and must never error (that aborts the logout and leaves the session
+    // alive); resolve the user leniently by NameID and always complete.
     async (profile: any, done: any) => {
       try {
-        const email = profile[SAML_EMAIL_CLAIM] || profile.email || profile.nameID;
-        if (!email) return done(new Error("No email in SAML assertion"));
-        const existing = await db.select().from(users).where(eq(users.email, email)).limit(1);
-        if (existing.length > 0) return done(null, existing[0]);
-        done(new Error("User not found for IdP-initiated SSO"));
+        if (!profile) return done(null);
+        const nameID = profile.nameID;
+        const existing = nameID
+          ? await db.select().from(users).where(eq(users.email, nameID)).limit(1)
+          : [];
+        return done(null, existing[0] ?? {});
       } catch (err) {
-        done(err);
+        return done(err);
       }
     }
   );
