@@ -366,7 +366,15 @@ function tryKeyValue(line: string): RuleResult | null {
   }
   for (let bi = 0; bi < boundaries.length; bi++) {
     const start = boundaries[bi].valueStart;
-    const end = bi + 1 < boundaries.length ? boundaries[bi + 1].matchStart : line.length;
+    let end = bi + 1 < boundaries.length ? boundaries[bi + 1].matchStart : line.length;
+    // Quoted key= spans are excluded from `boundaries`, so the next unquoted
+    // boundary can sit past a quoted pair. Clamp this value's end to the start
+    // of any quoted span that begins within it, otherwise an unquoted value
+    // followed by a quoted key= (e.g. `srcip=10.0.0.1 msg="…"`) swallows the
+    // whole quoted segment.
+    for (const [a] of consumed) {
+      if (a >= start && a < end) end = a;
+    }
     const raw = line.slice(start, end).trim();
     // Don't overwrite a quoted value we already stored
     if (raw && fields[boundaries[bi].key] === undefined) {
