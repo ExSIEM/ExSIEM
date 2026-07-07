@@ -148,7 +148,28 @@ func (w *BatchWriter) Flush() {
 	w.mu.Unlock()
 }
 
+// insertBatch retries a transient ClickHouse error a few times with backoff
+// before giving up. Kafka offsets auto-commit on a timer decoupled from these
+// writes, so a batch dropped on the first transient error (overload/restart) is
+// permanently lost — retrying recovers the common transient case. (Gating offset
+// commit on durable persistence is a larger consume-loop change tracked
+// separately.)
 func (w *BatchWriter) insertBatch(rows []LogRow) error {
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 500 * time.Millisecond)
+		}
+		if err := w.tryInsertBatch(rows); err != nil {
+			lastErr = err
+			continue
+		}
+		return nil
+	}
+	return lastErr
+}
+
+func (w *BatchWriter) tryInsertBatch(rows []LogRow) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -225,8 +246,26 @@ func parseDSNAddr(dsn string) string {
 }
 
 func parseDSNDB(dsn string) string {
-	if idx := lastIndexOf(dsn, "/"); idx >= 0 && idx < len(dsn)-1 {
-		return dsn[idx+1:]
+	// Strip the scheme and any user:pass@host:port authority before looking for
+	// the "/db" path. The old lastIndexOf("/") matched the SECOND slash of
+	// "clickhouse://" when the DSN had no db path — so the shipped default
+	// "clickhouse://localhost:9000" yielded Database "localhost:9000", every
+	// INSERT targeted a nonexistent database, and all batches were dropped.
+	after := dsn
+	if idx := indexOf(after, "://"); idx >= 0 {
+		after = after[idx+3:]
+	}
+	if idx := indexOf(after, "@"); idx >= 0 {
+		after = after[idx+1:]
+	}
+	if idx := indexOf(after, "/"); idx >= 0 && idx < len(after)-1 {
+		db := after[idx+1:]
+		if q := indexOf(db, "?"); q >= 0 {
+			db = db[:q]
+		}
+		if db != "" {
+			return db
+		}
 	}
 	return "exsiem"
 }
