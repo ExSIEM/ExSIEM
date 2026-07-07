@@ -671,7 +671,11 @@ function parseAuthLog(line: string): NormalizedLog | null {
   if (!m) return null;
 
   const body = m[4];
-  const isFailed = /failed|invalid|error|denied/i.test(body);
+  // Match "fail" (not "failed"): PAM's ubiquitous "authentication failure" wording
+  // (sshd/sudo) contains "failure", which /failed/ missed — so a failed privilege
+  // escalation was logged at level "info" while the same line was classified
+  // action:"login_failed" below.
+  const isFailed = /fail|invalid|error|denied/i.test(body);
   // Pick a username with priority: sshd "for invalid user X from", sshd
   // "for X from", sudo "username : TTY=", systemd "Session N of user X",
   // PAM "for user X by Y" (PAM's su:session), and finally a /user|for X/
@@ -3325,7 +3329,10 @@ function parseS3AccessLog(line: string): NormalizedLog | null {
     level: parseInt(m[10]) >= 400 ? "warn" : "info", category: "cloud",
     message: `${operation} ${m[8]} on s3://${m[2]} by ${user || "anon"} → HTTP ${m[10]}`,
     sourceIp: m[4], user,
-    action: normalizeAction(httpAction === "put" ? "allow" : httpAction === "delete" ? "allow" : httpAction),
+    // Keep the actual operation verb (get/put/delete). The old code hard-coded
+    // PUT and DELETE to "allow", losing the verb and — worse — reporting "allow"
+    // on a 403-denied write. The HTTP status (m[10]) already drives level.
+    action: normalizeAction(httpAction),
     application: "s3",
     rawLine: line, parserUsed: "s3-access",
   };
@@ -4086,8 +4093,11 @@ function parseCiscoFTD(line: string): NormalizedLog | null {
   let kvm;
   while ((kvm = re.exec(msg)) !== null) kv[kvm[1]] = kvm[2];
   const msgId = parseInt(m[2]);
-  const isIntrusion = msgId >= 430001 && msgId <= 430006;
+  // Malware IDs (430004–430006) are a subset of the old intrusion range
+  // (430001–430006) which was tested first, so "malware" was dead and FTD
+  // malware events were labeled "ids". Narrow intrusion to the non-malware IDs.
   const isMalware  = msgId >= 430004 && msgId <= 430006;
+  const isIntrusion = msgId >= 430001 && msgId <= 430003;
   return {
     timestamp: new Date(),
     source: "cisco-ftd",
@@ -4492,7 +4502,10 @@ function parseCiscoUmbrellaCSV(line: string): NormalizedLog | null {
   const domainOrUrl = fields[8];
   const categories = isProxy ? fields[10] : fields[9];
   return {
-    timestamp: new Date(ts),
+    // Umbrella CSV exports are UTC, but "YYYY-MM-DD HH:MM:SS" (space, no zone) is
+    // parsed as LOCAL time by V8 — every event landed off by the host's UTC
+    // offset. Pin it to UTC (siblings like the IIS/Exchange parsers do the same).
+    timestamp: new Date(`${ts.replace(" ", "T")}Z`),
     source: "cisco-umbrella",
     level: isBlocked ? "warn" : "info",
     category: isProxy ? "proxy" : "dns",
@@ -4866,7 +4879,12 @@ function parseNagios(line: string): NormalizedLog | null {
   const m = line.match(/\[(\d+)\]\s+(SERVICE|HOST)\s+ALERT:\s+(.*)/i);
   if (!m) return null;
   const parts = m[3].split(";");
-  const host = parts[0], state = parts[1] === "HOST ALERT" ? parts[1] : parts[2];
+  // SERVICE ALERT: host;service;state;...  → state is parts[2]
+  // HOST ALERT:    host;state;...          → state is parts[1]
+  // The old `parts[1] === "HOST ALERT"` was dead (parts is the text AFTER the
+  // "HOST ALERT: " prefix, so it never contains that literal), so HOST alerts
+  // always took parts[2] (the HARD/SOFT state type) — level was always "info".
+  const host = parts[0], state = m[2].toUpperCase() === "HOST" ? parts[1] : parts[2];
   const output = parts[parts.length - 1] || "";
   return {
     timestamp: new Date(parseInt(m[1]) * 1000),
@@ -4968,8 +4986,12 @@ function parseArtifactory(line: string): NormalizedLog | null {
   if (!/ACCEPTED\s+(DOWNLOAD|UPLOAD|DEPLOY)|\bDEPLOY\b.*libs-|REQUEST\s+DENIED|artifactory/i.test(line)) return null;
   const m = line.match(/(ACCEPTED\s+\w+|REQUEST\s+DENIED|DEPLOY|DOWNLOAD|UPLOAD)/i);
   const action = m ? m[1].toLowerCase().trim() : "access";
-  const artifact = m ? m[2] : "";
-  const user = m ? m[3] : "";
+  // request.log columns after the "[ACTION]" bracket: request_thread ip user
+  // /repo:artifact. The old code read m[2]/m[3] from a single-group regex, so
+  // both were always undefined (user — a security field — was never populated).
+  const cols = line.match(/\]\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)/);
+  const user = cols ? cols[3] : "";
+  const artifact = cols ? cols[4] : "";
   return {
     timestamp: new Date(),
     source: "artifactory",
@@ -5565,7 +5587,10 @@ function parseKerberos(line: string): NormalizedLog | null {
   if (!/\b(krb5kdc|kdc|KRB5|TGS_REQ|AS_REQ)\b/.test(line)) return null;
   const principal = line.match(/principal=(\S+?)(?:\s|$)/i)?.[1];
   const fromIp = line.match(/\bfrom\s+(\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:]+\])/i)?.[1] ?? extractIPs(line)[0];
-  const errCode = line.match(/\b(KRB5\w+|KDC_ERR_\w+)\b/i)?.[1];
+  // Require a real error token (…_ERR_…). The old `KRB5\w+` with /i matched the
+  // MIT daemon tag "krb5kdc" on EVERY line, so successful ticket issuances were
+  // scored as failures (level "warn", action "deny").
+  const errCode = line.match(/\b(KRB5?KDC_ERR_\w+|KDC_ERR_\w+|KRB_AP_ERR_\w+)\b/i)?.[1];
   const op = line.match(/\b(AS_REQ|TGS_REQ|AS_REP|TGS_REP)\b/)?.[1];
   const isFail = !!errCode || /fail|error|denied|reject|invalid/i.test(line);
   const tsM = line.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}|\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2})/);
@@ -6366,16 +6391,21 @@ function parseWildFire(line: string): NormalizedLog | null {
   if (!line.includes(",WILDFIRE,") && !line.includes(",WILDFIRE-VIRUS,")) return null;
   const fields = parseCsvLine(line);
   if (fields.length < 30) return null;
-  const verdict = fields[8] || "";
-  const sha = fields[9] || fields[10] || "";
-  const srcIp = fields[3] || "";
-  const dstIp = fields[4] || "";
+  // fields[3]/[4] are the Type/Subtype columns (literally "WILDFIRE"/"virus"),
+  // not addresses. PAN-OS CSV carries source/dest at fields[7]/[8] (as parsePaloAlto
+  // and parsePanorama read them); the old code put "WILDFIRE"/"virus" in src/dst
+  // and read a destination IP (fields[8]) as the verdict, so level was always
+  // "info". The WildFire verdict keyword can sit far along the CSV and shifts by
+  // PAN-OS version, so match it from the line rather than a fixed column.
+  const srcIp = fields[7] || "";
+  const dstIp = fields[8] || "";
+  const verdict = (line.match(/\b(malicious|grayware|phishing|benign)\b/i)?.[1] ?? "").toLowerCase();
   return {
     timestamp: fields[1] ? new Date(fields[1]) : new Date(),
     source: "wildfire",
-    level: /malicious/i.test(verdict) ? "error" : /grayware|phishing/i.test(verdict) ? "warn" : "info",
+    level: verdict === "malicious" ? "error" : verdict === "grayware" || verdict === "phishing" ? "warn" : "info",
     category: "malware",
-    message: `WildFire verdict=${verdict} sha=${sha.substring(0, 20)} src=${srcIp} dst=${dstIp}`,
+    message: `WildFire verdict=${verdict || "unknown"} src=${srcIp} dst=${dstIp}`,
     sourceIp: srcIp || undefined,
     destinationIp: dstIp || undefined,
     rawLine: line,
@@ -7047,7 +7077,10 @@ function parseCiscoIosXE(line: string): NormalizedLog | null {
   const m = line.match(/%([A-Z0-9_]+)-([A-Z0-9_]+)-([A-Z0-9_]+):\s*(.*)/);
   if (!m) return null;
   const facility = m[1];
-  const sevNum = parseInt(m[2]) || 6;
+  // `parseInt(m[2]) || 6` coerced severity 0 (Emergency) to 6 (info) because 0 is
+  // falsy — so %…-0-… messages were logged at "info" instead of "error".
+  const sevParsed = parseInt(m[2], 10);
+  const sevNum = Number.isFinite(sevParsed) ? sevParsed : 6;
   const msgId = m[3];
   const msg = m[4] || "";
   return {

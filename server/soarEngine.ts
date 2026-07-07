@@ -150,7 +150,14 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
         const payload = {
           ...context.triggerData,
           title: config.title || context.triggerData?.title || `SOAR Alert: ${context.playbookName}`,
-          description: config.message || context.triggerData?.description || `Playbook "${context.playbookName}" triggered.`,
+          // The delivery functions (sendSlack/Discord/Teams) read the NotificationPayload
+          // fields `message` and `source`. This built `description` and set no `source`,
+          // so payload.message resolved to triggerData.message — which alerts/offenses
+          // don't have (they carry `description`) — and Slack/Discord/Teams rendered the
+          // literal string "undefined" as the body while the operator's config.message
+          // was dropped. Use the contract's field names.
+          message: config.message || context.triggerData?.description || context.triggerData?.message || `Playbook "${context.playbookName}" triggered.`,
+          source: config.source || context.triggerData?.source || `SOAR: ${context.playbookName}`,
           severity: config.severity || context.triggerData?.severity || "high",
           timestamp: new Date().toISOString(),
         };

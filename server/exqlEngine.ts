@@ -1625,10 +1625,17 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         const parenAwareSplit = (s: string, keyword: string): string[] => {
           const upper = keyword.toUpperCase();
           const parts: string[] = [];
-          let depth = 0, start = 0, i = 0;
+          let depth = 0, start = 0, i = 0, quote = "";
           while (i < s.length) {
-            if (s[i] === "(") { depth++; i++; continue; }
-            if (s[i] === ")") { depth--; i++; continue; }
+            const ch = s[i];
+            // Skip everything inside a quoted string — a boolean keyword that
+            // appears inside a quoted filter value (`contains "failed AND blocked"`)
+            // must not be treated as a top-level connective, which shredded the
+            // value and dropped the rest of the clause.
+            if (quote) { if (ch === quote) quote = ""; i++; continue; }
+            if (ch === '"' || ch === "'") { quote = ch; i++; continue; }
+            if (ch === "(") { depth++; i++; continue; }
+            if (ch === ")") { depth--; i++; continue; }
             if (depth === 0) {
               // Check if s[i..] starts with a word-boundary-delimited keyword
               const ahead = s.slice(i);

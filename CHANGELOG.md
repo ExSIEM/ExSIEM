@@ -2,6 +2,43 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.64.0] - 2026-07-07
+
+### Correctness-fix sweep — round 32 (SOAR delivery, ExQL/Sigma front-end, parsers)
+
+A focused audit of the query LANGUAGE front-end, SOAR action delivery, and the
+hand-written log parsers. Each fix traced to a concrete input→wrong-output and
+verified with the parser suites (parser-corpus 397 / completeness 195 /
+microsoft 80) or a standalone repro; `tsc --noEmit` clean.
+
+**SOAR / notifications:**
+- **`send_notification` rendered the literal string "undefined" to Slack/Discord/
+  Teams.** The payload wrote the operator's text into `description` and set no
+  `source`, but the delivery functions read the `NotificationPayload` fields
+  `message`/`source` — so alerts/offenses (which carry `description`, not
+  `message`) produced `payload.message === undefined` and the escalation text
+  never reached the responder. Use the contract's field names.
+
+**ExQL / Sigma front-end:**
+- **`where` AND/OR split was not quote-aware.** `where message contains "failed
+  AND blocked"` split on the quoted `AND`, silently becoming `contains '"failed'`
+  and dropping the rest. The splitter now skips characters inside quotes.
+- **Sigma `condition: selection and not filter` recursed forever** (the negation
+  strip required trailing whitespace, so the common trailing-`not` form never
+  changed the string) → `RangeError` → the rule was skipped on import. And
+  **`1 of them` / `all of them` matched no selection** (left with the literal
+  "them"), compiling to always-false so the rule never fired. Both fixed.
+
+**Log parsers (8):**
+- WildFire read src/dst from the Type/Subtype columns and a dest IP as the
+  verdict; Artifactory never populated `user`; Nagios HOST-ALERT severity read
+  the wrong column (dead condition); Kerberos flagged every success as a failure
+  (`KRB5\w+` matched the daemon tag `krb5kdc`); auth.log missed PAM's
+  "authentication failure"; Cisco FTD malware events were labeled "ids" (dead
+  branch); S3 PUT/DELETE reported action "allow" even on a 403; Cisco IOS-XE
+  coerced severity 0 (Emergency) to info; Cisco Umbrella CSV parsed UTC exports
+  as local time.
+
 ## [2.63.0] - 2026-07-07
 
 ### Fix — deployment/supply-chain hardening (build context, reverse proxy)
