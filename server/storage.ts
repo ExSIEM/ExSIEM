@@ -2149,7 +2149,33 @@ export class DatabaseStorage implements IStorage {
   }
 
   async createNetworkAsset(asset: InsertNetworkAsset): Promise<NetworkAsset> {
-    const [result] = await db.insert(networkAssets).values(asset).returning();
+    // Idempotent on (tenantId, ipAddress) — the table's unique key. Every other
+    // writer to this table upserts (assetDiscovery) or ignores conflicts
+    // (demoSeeder); a plain INSERT here made re-running an asset-inventory import
+    // (a routine recurring sync) throw a unique-violation on every already-known
+    // IP, which the CSV/import loops catch per-row and report as "failed" — so
+    // existing assets were never refreshed (lastSeen/status/os/hostname went
+    // stale) instead of being updated. Refresh current-state columns on conflict;
+    // preserve the original discoveredAt. The targetWhere mirrors the arbiter
+    // assetDiscovery.ts relies on; a null ipAddress (agent inventory) doesn't
+    // match, so those rows still insert rather than collapsing together.
+    const [result] = await db.insert(networkAssets).values(asset)
+      .onConflictDoUpdate({
+        target: [networkAssets.tenantId, networkAssets.ipAddress],
+        targetWhere: sql`${networkAssets.tenantId} IS NOT NULL AND ${networkAssets.ipAddress} IS NOT NULL`,
+        set: {
+          name: asset.name,
+          assetType: asset.assetType,
+          macAddress: asset.macAddress,
+          hostname: asset.hostname,
+          operatingSystem: asset.operatingSystem,
+          status: asset.status,
+          segmentId: asset.segmentId,
+          lastSeen: asset.lastSeen ?? new Date(),
+          updatedAt: new Date(),
+        },
+      })
+      .returning();
     return result;
   }
 

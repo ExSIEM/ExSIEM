@@ -381,20 +381,28 @@ function calculateNYSHIELD(a: BreachAssessment): RegulationExposure | null {
 
   const records = a.estimatedRecordsAffected || 1;
   const perRecordFine = 20;
-  const maxFine = 250_000;
-  const calcFine = Math.min(records * perRecordFine, maxFine);
-  const likelyFine = Math.round(calcFine * 0.6);
+  const RESIDENT_CAP = 250_000;
+  const minFine = 5_000; // AG civil penalty floor (up to $5,000 per violation)
+  // The $20/resident notification penalty (capped at $250k) can fall BELOW the
+  // $5k floor for a small breach — e.g. 50 records → $1,000. Floor the ceiling at
+  // minFine so the range is never inverted; the old code returned min=5000 >
+  // max=1000, a legally-impossible range that was summed into the exposure
+  // totals and rendered in the AI narrative. Guarantee min <= likely <= max
+  // (same invariant calculateCCPA enforces).
+  const calcFine = Math.min(records * perRecordFine, RESIDENT_CAP);
+  const maxFine = Math.max(calcFine, minFine);
+  const likelyFine = Math.round((minFine + maxFine) / 2);
 
   return {
     regulation: "NY SHIELD Act",
     jurisdiction: "New York, USA",
     applies: true,
-    minFine: 5_000,
-    maxFine: calcFine,
+    minFine,
+    maxFine,
     likelyFine,
     currency: "USD",
-    usdMinFine: 5_000,
-    usdMaxFine: calcFine,
+    usdMinFine: minFine,
+    usdMaxFine: maxFine,
     usdLikelyFine: likelyFine,
     dataTypesTriggering: a.dataTypesExposed.filter(d => ["pii","credentials","financial"].includes(d)) as DataType[],
     notificationDeadlineDays: 30,

@@ -329,7 +329,16 @@ function buildHtmlReport(
       actor: "system",
     });
   }
-  timeline.sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
+  timeline.sort((a, b) => {
+    // Rows with no/invalid timestamp (toIso -> "") sort to the END, not the top.
+    // An empty string is lexicographically below every ISO-8601 value, so the old
+    // comparator hoisted timestamp-less evidence above the genuinely-earliest
+    // events, misrepresenting the chain-of-custody order.
+    if (!a.ts && !b.ts) return 0;
+    if (!a.ts) return 1;
+    if (!b.ts) return -1;
+    return a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0;
+  });
 
   const severityColour: Record<string, string> = {
     critical: "#c0392b",

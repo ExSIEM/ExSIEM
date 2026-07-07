@@ -6022,6 +6022,36 @@ function ilikeMatch(pattern: string, text: string): boolean {
   return p === pn;
 }
 
+// Severity/level are TEXT enums, not numbers. An ordered comparison
+// (`where severity >= high`, an advertised feature) must rank them by severity,
+// not lexicographically (Postgres text order is 'critical' < 'high' < 'low' <
+// 'medium', which both admits low/medium AND drops critical) and not with
+// Number() (NaN in memory, dropping every row). This unified rank spans both the
+// security_logs `level` domain and the alerts/offenses `severity` domain — the
+// pairs that collapse together in LEVEL_TO_SEV share a rank (error/high=3,
+// warn/medium=2, info/low=1, debug/informational=0).
+const SEVERITY_RANK: Record<string, number> = {
+  debug: 0, informational: 0, trace: 0,
+  info: 1, low: 1, notice: 1,
+  warn: 2, warning: 2, medium: 2,
+  error: 3, err: 3, high: 3,
+  critical: 4, crit: 4, fatal: 4,
+  emergency: 5, alert: 5,
+};
+const SEVERITY_LEVEL_FIELDS = new Set(["severity", "level", "outputSeverity", "output_severity", "outputseverity"]);
+const ORDERED_OPS = new Set([">", "<", ">=", "<="]);
+function severityRankSatisfies(op: string, rank: number, target: number): boolean {
+  return op === ">" ? rank > target : op === "<" ? rank < target : op === ">=" ? rank >= target : rank <= target;
+}
+// Stored severity/level tokens (of the given domain) that satisfy `token op value`
+// by rank. Returns null when the value isn't a known severity token (caller falls
+// back to its numeric/text path).
+function severityTokensFor(op: string, value: string, domain: string[]): string[] | null {
+  const target = SEVERITY_RANK[String(value ?? "").toLowerCase()];
+  if (target === undefined) return null;
+  return domain.filter(tok => severityRankSatisfies(op, SEVERITY_RANK[tok], target));
+}
+
 // Apply a single Filter condition against an in-memory row (post-enrichment filtering)
 function applyInMemoryFilter(row: any, f: Filter): boolean {
   // Prefer rawField when it exists in row (handles rex/extract-extracted fields whose name was normalized)
@@ -6047,10 +6077,21 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
       if (cmpStr.toLowerCase() === "false") return rawVal === true || rawVal === "true" || rawVal === 1;
       return rowStr.toLowerCase() !== cmpStr.toLowerCase();
     }
-    case ">":            return Number(rawVal) > Number(resolvedValue);
-    case "<":            return Number(rawVal) < Number(resolvedValue);
-    case ">=":           return Number(rawVal) >= Number(resolvedValue);
-    case "<=":           return Number(rawVal) <= Number(resolvedValue);
+    case ">":
+    case "<":
+    case ">=":
+    case "<=": {
+      // Severity/level fields rank by severity, not Number() — Number('high') is
+      // NaN, so `where severity >= high` on enriched rows dropped every row.
+      if (SEVERITY_LEVEL_FIELDS.has(effectiveField) || SEVERITY_LEVEL_FIELDS.has(f.field)) {
+        const rowRank = SEVERITY_RANK[rowStr.toLowerCase()];
+        const valRank = SEVERITY_RANK[cmpStr.toLowerCase()];
+        if (rowRank === undefined || valRank === undefined) return false;
+        return severityRankSatisfies(f.operator, rowRank, valRank);
+      }
+      const a = Number(rawVal), b = Number(resolvedValue);
+      return f.operator === ">" ? a > b : f.operator === "<" ? a < b : f.operator === ">=" ? a >= b : a <= b;
+    }
     case "contains":     return rowStr.toLowerCase().includes(cmpStr.toLowerCase());
     case "not_contains": return !rowStr.toLowerCase().includes(cmpStr.toLowerCase());
     case "ilike":
@@ -6253,6 +6294,16 @@ function buildCondition(table: any, filter: Filter): any {
   // Boolean columns need explicit casting to avoid string comparison against boolean column
   const BOOLEAN_FIELDS = new Set(["isSecurityRelevant", "isActive", "isEnabled"]);
   const isBoolField = BOOLEAN_FIELDS.has(validField);
+  // Severity/level ordered comparisons rank by severity, not lexicographically.
+  // A raw `${col} >= 'high'` is a TEXT compare in Postgres ('critical' < 'high'),
+  // so `severity >= high` both admitted low/medium AND excluded critical. Expand
+  // to the set of stored tokens that satisfy the rank comparison.
+  const isSeverityField = SEVERITY_LEVEL_FIELDS.has(validField) || SEVERITY_LEVEL_FIELDS.has(filter.field);
+  if (isSeverityField && ORDERED_OPS.has(filter.operator)) {
+    // Union of both domains' tokens; tokens absent from this column simply never match.
+    const toks = severityTokensFor(filter.operator, filter.value, Object.keys(SEVERITY_RANK));
+    if (toks) return toks.length ? inArray(sql`LOWER(${col})` as any, toks) : sql`1=0`;
+  }
   switch (filter.operator) {
     case "=":
       if (filter.value === null || filter.value === "null") return sql`${col} IS NULL`;
@@ -6439,6 +6490,17 @@ function buildAlertCondition(filter: Filter): any {
     low:   ["low"],
   };
   if (filter.field === "severity" || filter.field === "level") {
+    // Ordered comparison (severity >= high) — rank within the alerts.severity
+    // domain instead of falling through to an exact eq() that drops everything
+    // above/below the given level (e.g. `severity >= high` returned only 'high').
+    if (ORDERED_OPS.has(filter.operator)) {
+      const domain = ["informational", "low", "medium", "high", "critical"];
+      const matches = severityTokensFor(filter.operator, filter.value, domain);
+      if (matches) {
+        if (matches.length === 0) return sql`1=0`;
+        return matches.length === 1 ? eq(alerts.severity, matches[0] as any) : or(...matches.map(v => eq(alerts.severity, v as any)));
+      }
+    }
     if (filter.operator === "in") {
       const vals = filter.value.split(",").flatMap(v => ALERT_LEVEL_TO_SEV[v.trim().toLowerCase()] ?? [v.trim()]);
       const unique = [...new Set(vals)];

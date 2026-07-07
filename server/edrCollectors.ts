@@ -1673,16 +1673,27 @@ export async function pollM365Audit(c: EdrCollector): Promise<{ events: BatchLog
   }
 
   // Fetch each content blob — each blob is an array of audit events.
-  // Cap at 50 blobs/poll to keep the cycle bounded.
+  // Process in chronological order (contentCreated is ISO-UTC, so lexicographic
+  // == chronological) and cap at 50 blobs/poll to keep the cycle bounded.
+  // Advance the watermark only across the CONTIGUOUS prefix of fully-processed
+  // blobs: the previous code bumped newCursor to any successful blob's
+  // contentCreated, so if an earlier blob's fetch failed but a LATER one
+  // succeeded, the watermark leapt past the failed blob and its audit events
+  // were never re-fetched — silent, permanent loss of M365 audit evidence.
+  // Stopping at the first gap re-lists the failed blob next poll (no loss); the
+  // cursor never covers a blob we skipped, so no duplicates either.
+  const ordered = blobs.slice().sort((a, b) =>
+    a.contentCreated < b.contentCreated ? -1 : a.contentCreated > b.contentCreated ? 1 : 0
+  ).slice(0, 50);
   let newCursor = cur;
   const events: BatchLogEntry[] = [];
-  for (const blob of blobs.slice(0, 50)) {
+  for (const blob of ordered) {
+    let processed = false;
     try {
       const bRes = await fetch(blob.contentUri, { headers: authHeader, signal: AbortSignal.timeout(15000) });
-      if (!bRes.ok) continue;
+      if (!bRes.ok) break; // gap — stop; retried next poll from the un-advanced watermark
       const auditEvents = await bRes.json() as Record<string, unknown>[];
-      if (!Array.isArray(auditEvents)) continue;
-      if (blob.contentCreated > newCursor) newCursor = blob.contentCreated;
+      if (!Array.isArray(auditEvents)) break;
       for (const ev of auditEvents) {
         const created = (ev.CreationTime as string | undefined) ?? blob.contentCreated;
         const op = (ev.Operation as string | undefined) ?? "";
@@ -1702,7 +1713,10 @@ export async function pollM365Audit(c: EdrCollector): Promise<{ events: BatchLog
           timestamp: new Date(created),
         }));
       }
-    } catch { /* skip this blob, keep going */ }
+      processed = true;
+    } catch { /* fetch/parse failed — treat as a gap below */ }
+    if (!processed) break; // stop at the first gap so the watermark can't skip it
+    if (blob.contentCreated > newCursor) newCursor = blob.contentCreated;
   }
   return { events, cursor: newCursor };
 }

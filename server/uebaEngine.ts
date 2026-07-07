@@ -792,7 +792,12 @@ function detectAbnormalRemoteAccess(tenantId: string, logs: any[]): DetectedAnom
     if (!baseline || baseline.count < 10) continue;
 
     const z = zScore(data.ips.size, baseline);
-    if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && data.ips.size > 3) {
+    // zScore is absolute, so also require the HIGH side (above baseline) — same
+    // guard the sibling detectors (detectConnectionSpike/OutboundVolume/DNS/
+    // MassFileAccess) carry. Without it a user far BELOW their normal remote-host
+    // count trips a large z and raises a false HIGH abnormal_remote_access
+    // anomaly, spawning an alert + BLADE offense and inflating entity risk.
+    if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && data.ips.size > 3 && data.ips.size > baseline.mean) {
       anomalies.push({
         entityId: user, entityType: "user",
         detectorName: "abnormal_remote_access", mitreTactic: "Lateral Movement",
@@ -828,7 +833,10 @@ function detectUnusualCredentialUse(tenantId: string, logs: any[]): DetectedAnom
     if (!baseline || baseline.count < 10) continue;
 
     const z = zScore(ips.size, baseline);
-    if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && ips.size > 3) {
+    // Absolute z needs a high-side guard (see detectAbnormalRemoteAccess): a user
+    // authenticating from FEWER distinct IPs than their baseline must not trip a
+    // false unusual_credential_use anomaly on the below-baseline deviation.
+    if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && ips.size > 3 && ips.size > baseline.mean) {
       anomalies.push({
         entityId: user, entityType: "user",
         detectorName: "unusual_credential_use", mitreTactic: "Lateral Movement",
