@@ -4210,7 +4210,12 @@ export class DatabaseStorage implements IStorage {
       .where(
         and(
           eq(aiQueryCache.tenantId, tenantId),
-          sql`${aiQueryCache.createdAt} >= ${since}`
+          // Window on activity, not creation: hitCount accrues over an entry's life via
+          // updateCacheHit (which stamps lastAccessedAt), so filtering on createdAt
+          // dropped entries created before the window even when all their hits landed
+          // inside it — a "last N days" cache-stats view then showed 0 for an entry
+          // heavily reused in that window.
+          sql`${aiQueryCache.lastAccessedAt} >= ${since}`
         )
       );
 
@@ -5477,7 +5482,12 @@ export class MemStorage implements IStorage {
       .where(
         and(
           eq(aiQueryCache.tenantId, tenantId),
-          sql`${aiQueryCache.createdAt} >= ${since}`
+          // Window on activity, not creation: hitCount accrues over an entry's life via
+          // updateCacheHit (which stamps lastAccessedAt), so filtering on createdAt
+          // dropped entries created before the window even when all their hits landed
+          // inside it — a "last N days" cache-stats view then showed 0 for an entry
+          // heavily reused in that window.
+          sql`${aiQueryCache.lastAccessedAt} >= ${since}`
         )
       );
 
