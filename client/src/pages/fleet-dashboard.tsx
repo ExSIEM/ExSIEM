@@ -203,18 +203,22 @@ function EpsTrendChart({ trend }: { trend: EpsTrend | undefined }) {
     );
   }
 
-  // Merge all data points by time for recharts (needs flat array of { time, nodeA, nodeB, ... })
-  const timeMap = new Map<string, Record<string, number>>();
+  // Merge all data points by time for recharts (needs flat array of { time, nodeA, nodeB, ... }).
+  // Key and sort by the REAL timestamp, not the "HH:MM" label: over a 24h window
+  // that crosses midnight, lexicographic label order put 00:15 before 23:50 (so
+  // post-midnight samples plotted at the left, out of chronological order), and
+  // two different days sharing an HH:MM collapsed into one bucket. HH:MM is kept
+  // only as the axis display label.
+  const timeMap = new Map<string, { ts: number; label: string; vals: Record<string, number> }>();
   trend.series.forEach((s) => {
     s.data.forEach((pt) => {
-      const label = formatHHMM(pt.time);
-      if (!timeMap.has(label)) timeMap.set(label, {});
-      timeMap.get(label)![s.nodeName] = pt.eps;
+      if (!timeMap.has(pt.time)) timeMap.set(pt.time, { ts: new Date(pt.time).getTime(), label: formatHHMM(pt.time), vals: {} });
+      timeMap.get(pt.time)!.vals[s.nodeName] = pt.eps;
     });
   });
-  const chartData = Array.from(timeMap.entries())
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([time, vals]) => ({ time, ...vals }));
+  const chartData = Array.from(timeMap.values())
+    .sort((a, b) => a.ts - b.ts)
+    .map(({ label, vals }) => ({ time: label, ...vals }));
 
   return (
     <ResponsiveContainer width="100%" height={240}>

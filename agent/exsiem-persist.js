@@ -224,21 +224,35 @@ function parseRegValues(text) {
 function parseSchtasksCsv(text) {
   const rows = [];
   let taskToRunIdx = -1;
+  let taskNameIdx = 0;
+  let sawHeader = false;
   for (const raw of String(text || "").split("\n")) {
     const line = raw.replace(/\r$/, "").trim();
     if (!line) continue;
     const cols = parseCsvLine(line);
     if (cols.length < 2) continue;
-    // A header row (present with /v, absent with /nh) tells us the column index.
-    if (/^"?TaskName"?$/i.test(cols[0])) {
-      taskToRunIdx = cols.findIndex((c) => /task to run/i.test(c));
+    // Find the header row by locating the TaskName / Task To Run columns BY NAME,
+    // not by assuming column 0 is TaskName. The verbose (/v) layout leads with
+    // HostName, so TaskName is a later column: the old cols[0] assumption made
+    // `name` the HostName value for every task (all records collided on one id)
+    // and, because /nh had stripped the header, taskToRunIdx stayed -1 so
+    // `command` became the whole volatile row — which flapped "changed" every
+    // time a task's Last Run Time updated. (The caller now omits /nh.)
+    const tnIdx = cols.findIndex((c) => /^"?taskname"?$/i.test(c));
+    const trIdx = cols.findIndex((c) => /^"?task to run"?$/i.test(c));
+    if (tnIdx >= 0 || trIdx >= 0) {
+      if (tnIdx >= 0) taskNameIdx = tnIdx;
+      if (trIdx >= 0) taskToRunIdx = trIdx;
+      sawHeader = true;
       continue;
     }
-    const name = cols[0];
-    if (!name || name === "TaskName") continue;
+    const name = cols[taskNameIdx] ?? cols[0];
+    if (!name) continue;
     let command = "";
     if (taskToRunIdx >= 0 && taskToRunIdx < cols.length) command = cols[taskToRunIdx];
-    if (!command) command = cols.slice(1).join(" ");
+    // Only fall back to the raw row when we never resolved a column map (no
+    // header) — never persist the volatile verbose columns as the command.
+    if (!command && !sawHeader) command = cols.slice(1).join(" ");
     rows.push({ name, command });
   }
   return rows;
@@ -560,7 +574,11 @@ function createPersist(options = {}) {
   }
 
   function collectWindowsSchtasks(out) {
-    const text = safeExec("schtasks /query /fo csv /nh /v", "schtasks");
+    // Keep the header row (no /nh): parseSchtasksCsv resolves the TaskName and
+    // "Task To Run" column indices from it. Without the header the verbose layout
+    // put HostName in column 0, collapsing every task's record id and turning the
+    // command into the whole volatile row.
+    const text = safeExec("schtasks /query /fo csv /v", "schtasks");
     if (!text) return;
     for (const t of parseSchtasksCsv(text)) {
       if (!t.command || t.command === "N/A") continue;

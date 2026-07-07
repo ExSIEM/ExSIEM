@@ -1050,9 +1050,14 @@ export default function ThreatHunting() {
   const { toast } = useToast();
 
   const { data: hunts = [], isLoading, isError: huntsError, refetch } = useQuery<ThreatHunt[]>({
+    // Always fetch the FULL hunt set — the header stats (totalHunts, TP/month,
+    // avgDuration) are global and filteredHunts applies the tab filter
+    // client-side. Sending ?status= while keeping the key static meant a 30s
+    // refetch (or Refresh) wrote the server-filtered subset back under this key,
+    // collapsing the global stats to the active-only view. (The server param was
+    // also semantically wrong: the "active" tab maps to three statuses.)
     queryKey: ["/api/threat-hunts"],
-    queryFn: () =>
-      apiJson<ThreatHunt[]>(`/api/threat-hunts${statusFilter !== "all" ? `?status=${statusFilter}` : ""}`),
+    queryFn: () => apiJson<ThreatHunt[]>(`/api/threat-hunts`),
     refetchInterval: 30_000,
   });
 

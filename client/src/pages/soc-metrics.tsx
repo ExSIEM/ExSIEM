@@ -39,6 +39,7 @@ import {
   ResponsiveContainer,
   RadialBarChart,
   RadialBar,
+  PolarAngleAxis,
   PieChart,
   Pie,
   Cell,
@@ -505,6 +506,10 @@ function MyStatsTab({ myStats }: { myStats: MyStats }) {
                     startAngle={180}
                     endAngle={0}
                   >
+                    {/* Fix the angular scale to 0–100. Without it Recharts infers
+                        the max from the single datum, so the arc filled the whole
+                        semicircle for any MTTR (a 110-min MTTR looked "full"). */}
+                    <PolarAngleAxis type="number" domain={[0, 100]} tick={false} />
                     <RadialBar
                       dataKey="value"
                       cornerRadius={8}

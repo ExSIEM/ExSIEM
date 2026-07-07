@@ -655,7 +655,7 @@ function createNetMon(options = {}) {
         let st = beaconState.get(bkey);
         if (!st) {
           // Parse dest metadata back out of the row set (cheap — small N).
-          st = { timestamps: [], present: false, lastAlertLen: 0, process: null, remoteIp: null, remotePort: null, proto: null, pid: null };
+          st = { timestamps: [], present: false, alerted: false, process: null, remoteIp: null, remotePort: null, proto: null, pid: null };
           beaconState.set(bkey, st);
         }
         const risingEdge = !st.present;
@@ -665,10 +665,24 @@ function createNetMon(options = {}) {
           st.timestamps.push(tScan);
           if (st.timestamps.length > maxBeaconTimestamps) st.timestamps.shift();
           const verdict = evaluateBeacon(st.timestamps, beaconOpts);
-          if (verdict.beacon && st.timestamps.length !== st.lastAlertLen) {
-            st.lastAlertLen = st.timestamps.length;
-            counts.beacon++;
-            events.push(beaconEvent(st, verdict));
+          // Alert once per beaconing episode. The old guard keyed on
+          // timestamps.length, but that array is capped at maxBeaconTimestamps
+          // (64) — once full, every rising edge does push()+shift() so length
+          // stays pinned at 64 and `length !== lastAlertLen` was permanently
+          // false. A steady C2 beacon that reconnects >64 times then went
+          // SILENT forever — the longer it persisted, the less it alerted. Use a
+          // per-destination episode flag: alert when it starts looking like a
+          // beacon, stay quiet while it keeps beaconing, and re-arm only when the
+          // cadence stops looking beacon-like (absence between beacons is normal
+          // and must NOT re-arm, or every interval would re-alert).
+          if (verdict.beacon) {
+            if (!st.alerted) {
+              st.alerted = true;
+              counts.beacon++;
+              events.push(beaconEvent(st, verdict));
+            }
+          } else {
+            st.alerted = false;
           }
         }
       }

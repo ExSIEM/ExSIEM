@@ -388,9 +388,13 @@ export default function SocCommandCenter() {
   const analystWorkload = useMemo(() => buildAnalystWorkload(offenses), [offenses]);
   const mttd            = useMemo(() => computeMTTD(offenses), [offenses]);
 
-  const breach24h  = breachData?.probability24h ?? 0;
-  const breach4h   = breachData?.probability4h  ?? 0;
-  const breach1h   = breachData?.probability1h  ?? 0;
+  // probability1h/4h/24h are 0.0–1.0 fractions from the server; the display below
+  // (toFixed(0)%, the >70/>40 threshold colouring, and the gauges) all expect a
+  // 0–100 percentage, so scale here. Without this a real 60% risk rendered "1%",
+  // anything below 0.5 rendered "0%", and the card/gauges never left green/empty.
+  const breach24h  = (breachData?.probability24h ?? 0) * 100;
+  const breach4h   = (breachData?.probability4h  ?? 0) * 100;
+  const breach1h   = (breachData?.probability1h  ?? 0) * 100;
   const factors    = breachData?.drivingFactors?.slice(0, 3) ?? [];
 
   const handleManualRefresh = useCallback(() => setLastRefresh(new Date()), []);

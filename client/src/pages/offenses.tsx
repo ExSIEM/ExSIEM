@@ -1220,7 +1220,7 @@ export default function OffensesPage() {
                   </div>
                   <div className="ml-4">
                     <p className="text-2xl font-bold">
-                      {filteredOffenses.filter((o: Offense) => o.status === "resolved" || o.status === "closed").length}
+                      {(Array.isArray(offenses) ? offenses : []).filter((o: Offense) => o.status === "resolved" || o.status === "closed").length}
                     </p>
                     <p className="text-sm text-muted-foreground">Resolved</p>
                   </div>

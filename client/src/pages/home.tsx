@@ -32,11 +32,14 @@ interface Offense {
   title: string;
   severity: string;
   status: string;
-  sourceIp?: string;
-  destinationIp?: string;
-  eventCount?: number;
-  startTime?: string;
-  lastUpdatedTime?: string;
+  // Field names must match the offenses table (schema.ts) that /api/offenses
+  // returns verbatim. The old sourceIp/eventCount/startTime/lastUpdatedTime names
+  // don't exist on the row, so every source/count/timestamp rendered as "—".
+  source?: string;
+  logCount?: number;
+  firstSeen?: string;
+  lastUpdated?: string;
+  createdAt?: string;
   assignedTo?: string;
 }
 
@@ -113,12 +116,12 @@ function OffenseRow({ offense }: { offense: Offense }) {
             {offense.title}
           </p>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono">
-            {offense.sourceIp ? `src: ${offense.sourceIp}` : "—"}
-            {offense.eventCount ? ` · ${offense.eventCount} events` : ""}
+            {offense.source ? `src: ${offense.source}` : "—"}
+            {offense.logCount ? ` · ${offense.logCount} logs` : ""}
           </p>
         </div>
         <div className="text-right shrink-0">
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">{timeAgo(offense.lastUpdatedTime || offense.startTime)}</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">{timeAgo(offense.lastUpdated || offense.firstSeen || offense.createdAt)}</p>
           {offense.status !== "open" && (
             <p className="text-[10px] text-slate-600 capitalize">{offense.status}</p>
           )}
@@ -167,16 +170,21 @@ export default function Home() {
   });
 
   /* ─── Derived data ─────────────────────────── */
+  // "Active" is open/investigating. Excluding only "closed" let resolved and
+  // false_positive offenses inflate the critical/high tiles and the priority
+  // queue (a critical offense already marked resolved still counted). Matches
+  // soc-command-center's active-status list.
+  const isActive = (status: string) => status === "open" || status === "investigating";
   const priorityOffenses = [...offenses]
-    .filter((o) => o.status !== "closed")
+    .filter((o) => isActive(o.status))
     .sort((a, b) => severityOrder(a.severity) - severityOrder(b.severity))
     .slice(0, 10);
 
   const criticalCount = offenses.filter(
-    (o) => o.severity === "critical" && o.status !== "closed"
+    (o) => o.severity === "critical" && isActive(o.status)
   ).length;
   const highCount = offenses.filter(
-    (o) => o.severity === "high" && o.status !== "closed"
+    (o) => o.severity === "high" && isActive(o.status)
   ).length;
   const openCount = offenses.filter((o) => o.status === "open").length;
 
