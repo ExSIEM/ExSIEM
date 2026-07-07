@@ -206,7 +206,12 @@ async function buildRiskSummary(tenantId: string): Promise<RiskSummary> {
       const now = new Date();
       const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
       const sevenDaysAgo  = new Date(now.getTime() -  7 * 24 * 60 * 60 * 1000);
-      const prevWeekStart = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
+      // Prior 30-day window [60d, 30d) — a comparable, non-overlapping period for
+      // the trend. The old prevWeekStart (now-14d, no upper bound) was a 14-day
+      // SUBSET of the current 30-day window, so the trend compared a 30-day
+      // cumulative to a 14-day slice of itself and reported nearly every stable
+      // tenant as "worsening".
+      const sixtyDaysAgo  = new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000);
 
       // ── Alert counts by severity (last 30 days) ───────────────────────────
       let criticalAlerts = 0;
@@ -263,7 +268,9 @@ async function buildRiskSummary(tenantId: string): Promise<RiskSummary> {
             COUNT(*) FILTER (WHERE severity = 'high')::int     AS high,
             COUNT(*) FILTER (WHERE severity = 'medium')::int   AS medium
           FROM alerts
-          WHERE tenant_id = ${tenantId} AND created_at >= ${prevWeekStart}
+          WHERE tenant_id = ${tenantId}
+            AND created_at >= ${sixtyDaysAgo}
+            AND created_at <  ${thirtyDaysAgo}
         `);
         const prev = (prevRes.rows as any[])[0];
         if (prev) {
