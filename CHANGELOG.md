@@ -2,6 +2,75 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.62.0] - 2026-07-07
+
+### Correctness-fix sweep (multi-agent audit, rounds 28–31)
+
+A sustained series of adversarial subsystem audits across the whole platform.
+Every fix was traced to a concrete input→wrong-output scenario, typecheck-clean
+(`tsc --noEmit`), and verified against the test suite (13,882 project tests +
+the agent suites) or a standalone repro. Bug fixes only — no feature work.
+
+**Security — credential/tenant isolation:**
+- **AI-model custom `headers` leaked outbound credentials.** `GET/POST/PATCH
+  /api/ai-models` masked only `apiKey` and returned `headers` (Authorization /
+  API-key / bearer tokens spread into the outbound request) verbatim; the GET is
+  not admin-gated and platform-wide models are shared across tenants. Now masked
+  with a PATCH round-trip restore.
+- **EDR-collector `extraConfig` leaked cloud IAM keys in plaintext.** The four
+  collector responses masked `clientSecret`/`apiToken` but returned `extraConfig`
+  (holding `awsSecretAccessKey`, Azure/GCP/Splunk creds, stored as raw JSON)
+  verbatim to any tenant user. Now redacts secret-bearing keys with PUT restore.
+- **Compliance report failed-login count escaped tenant + 30-day scope** via an
+  unparenthesized `OR` fragment inside a Drizzle `and()` (`(tenant AND time AND
+  A) OR B OR C`), pulling other tenants' and out-of-window rows into the
+  attestation.
+- **`getUebaAnomalies` cross-tenant** short-circuit and **`createNetworkAsset`**
+  non-idempotent insert (routine re-import threw instead of upserting).
+
+**Detection accuracy:**
+- **ExQL `where severity >= high` compared severity lexicographically** in all
+  three query paths (SQL text order admitted low/medium and dropped critical; the
+  alert path returned only the exact level; the in-memory path dropped every
+  row). Added a unified severity rank.
+- **ExQL `transaction` pipe ignored `maxspan` and reported 0 duration** (assumed
+  ascending order but received newest-first). Also aligned in-memory percentiles
+  with SQL `percentile_cont` and stopped `sum::bigint` from rounding `real` sums.
+- **UEBA lateral-movement detectors fired on below-baseline activity** (missing
+  the high-side z-score guard the sibling detectors carry).
+- **attackChainPredictor**: merged-chain confidence used the current cycle's time
+  span (inflating the time-clustering bonus), and single external IPs were
+  mislabeled "insider" (degenerate `uniqueIpCount` under per-IP grouping).
+- **Cloud "no-MFA" rule / community IOC severity / IOC subdomain typing**: fixed
+  a rule that fired on every login, a lexicographic severity downgrade, and a
+  domain regex that mislabeled subdomain IOCs as IPs.
+
+**Ingest / data integrity:**
+- **Go syslog severity 3 (Error) was downgraded to "warn"**, mis-lane-ing every
+  error-severity event.
+- **M365 audit poll lost events** when a content blob failed mid-batch (watermark
+  leapt past the gap); **`/api/siem/logs` pagination** duplicated/dropped rows
+  (missing `id` tiebreaker on same-timestamp batches); **EDR collectors had no
+  cross-node/overlap claim**, so each node re-polled the same cursor window and
+  duplicated events (now an atomic claim + in-process guard).
+- **McAfee/Trellix `sourceIp` captured the event timestamp** instead of the IP.
+
+**Endpoint agents:**
+- **netmon** — a persistent C2 beacon went silent after 64 reconnects (de-dup
+  keyed on a saturating array length).
+- **credguard** — LSASS-handle findings always reported `pid 0` (hex Process ID
+  parsed base-10).
+- **persist** — the `schtasks` parser collided all task ids and flapped spurious
+  "changed" alerts (`/nh` stripped the header; column 0 is HostName under `/v`).
+
+**UI / reporting / compliance math:**
+- Six client dashboards showed wrong values: breach risk ~100× too small,
+  priority-offense rows reading nonexistent fields, an always-0 "Resolved" card,
+  threat-hunting stats collapsing on refetch, an EPS trend scrambled across
+  midnight, and an always-full MTTR gauge.
+- **NY SHIELD breach fine** returned an inverted range (min > max) for small
+  breaches; **forensic timeline** hoisted timestamp-less events to the top.
+
 ## [2.61.0] - 2026-07-07
 
 ### Fix — hash log-source ingest tokens at rest

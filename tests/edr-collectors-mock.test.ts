@@ -444,10 +444,13 @@ async function testSentinelOne(): Promise<void> {
   resetRoutes();
   route(/^https:\/\/usea1\.sentinelone\.net\/api\/v2\.1\/threats/, () =>
     jsonResponse(200, { data: [
+      // SentinelOne v2.1 carries the detection-time IP under agentDetectionInfo;
+      // agentRealtimeInfo is current agent state and has no agentIpV4 (the parser
+      // reads agentDetectionInfo — this mock previously used the wrong container).
       { threatInfo: { createdAt: "2024-06-04T03:00:00Z", threatName: "TrojanX", confidenceLevel: "malicious" },
-        agentRealtimeInfo: { agentIpV4: "10.0.0.7" } },
+        agentDetectionInfo: { agentIpV4: "10.0.0.7" } },
       { threatInfo: { createdAt: "2024-06-04T03:30:00Z", threatName: "AdwareY", confidenceLevel: "suspicious" },
-        agentRealtimeInfo: { agentIpV4: "10.0.0.8" } },
+        agentDetectionInfo: { agentIpV4: "10.0.0.8" } },
     ] }));
   const { pollSentinelOne } = await import("../server/edrCollectors");
   const result = await pollSentinelOne(mkCollector({

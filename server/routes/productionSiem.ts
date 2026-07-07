@@ -1091,7 +1091,11 @@ router.get("/logs", isAuthenticated, requireScope("read:logs"), enforceTenantIso
 
     const logs = await db.select().from(securityLogs)
       .where(where)
-      .orderBy(desc(securityLogs.timestamp))
+      // Add the id tiebreaker (matches storage.getSecurityLogsPaginated): batch
+      // ingestion stamps thousands of rows with an identical timestamp, so
+      // ordering by timestamp alone gave LIMIT/OFFSET pages no stable order at the
+      // boundary — a paginating client saw duplicate rows and silently missed logs.
+      .orderBy(desc(securityLogs.timestamp), desc(securityLogs.id))
       .limit(limit)
       .offset(offset);
 
