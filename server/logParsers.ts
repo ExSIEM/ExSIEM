@@ -386,8 +386,33 @@ function parseCsvLine(line: string): string[] {
 //    CEF:Version|Device Vendor|Device Product|Device Version|Signature ID|Name|Severity|Extension
 // ══════════════════════════════════════════════════════════════════════════════
 
+// Split the CEF header honoring escaped \| and \\ within the 6 header fields
+// (vendor, product, device-version, signature-id, name, severity). A plain
+// /[^|]*/ split breaks on an escaped pipe (e.g. product "Threat\|Manager"),
+// shifting every subsequent field — including severity, corrupting the level
+// mapping. Returns an m-shaped array [line, version, ...6 fields, extension] so
+// the existing m[1..8] consumers below are unchanged; null if not a CEF header.
+function splitCefHeader(line: string): string[] | null {
+  const verMatch = line.match(/^CEF:(\d+)\|/);
+  if (!verMatch) return null;
+  const rest = line.slice(verMatch[0].length);
+  const fields: string[] = [];
+  let cur = "";
+  let i = 0;
+  for (; i < rest.length; i++) {
+    if (fields.length === 6) break; // everything remaining is the extension
+    const ch = rest[i];
+    if (ch === "\\" && (rest[i + 1] === "|" || rest[i + 1] === "\\")) { cur += rest[i + 1]; i++; continue; }
+    if (ch === "|") { fields.push(cur); cur = ""; }
+    else cur += ch;
+  }
+  if (fields.length < 6) return null; // malformed — fewer than 6 header fields
+  const ext = rest.slice(i);
+  return [line, verMatch[1]!, fields[0]!, fields[1]!, fields[2]!, fields[3]!, fields[4]!, fields[5]!, ext];
+}
+
 function parseCEF(line: string): NormalizedLog | null {
-  const m = line.match(/CEF:(\d+)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)/);
+  const m = splitCefHeader(line);
   if (!m) return null;
 
   const extensions: Record<string, string> = {};
