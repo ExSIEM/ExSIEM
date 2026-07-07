@@ -53,12 +53,30 @@ export function registerSamlStrategy() {
         const existing = await db.select().from(users).where(eq(users.email, email)).limit(1);
         let userId: string;
         if (existing.length > 0) {
+          // Refuse to auto-link a SAML login onto a pre-existing PASSWORD-based
+          // local account matched only by the IdP's (possibly user-editable)
+          // email attribute. Doing so would let anyone who can set that email at
+          // the IdP log in AS a native admin/superadmin — bypassing the password
+          // check, account-lockout, the user's TOTP MFA, and the tenant-wide MFA
+          // requirement (none of which the passport SAML branch enforces). Only
+          // SSO-managed accounts (no passwordHash) may be linked by email alone.
+          if (existing[0].passwordHash) {
+            log.warn("SAML login refused: email matches an existing password-based local account", { email });
+            return done(new Error("This email belongs to a password-based account; SSO auto-link is not permitted"));
+          }
           userId = existing[0].id;
         } else {
-          // Role from SAML assertion is never trusted to grant admin — JIT provisioned users always start as analyst.
-          // Promote to admin via the in-app admin UI after first login.
+          // The IdP-asserted role claim is never trusted to grant a role above
+          // the analyst baseline — JIT-provisioned users always start as analyst.
+          // content_developer carries detection-content WRITE access (rbac.ts:
+          // create/edit correlation rules, playbooks, MITRE mappings, IOC feeds),
+          // so accepting it here let the role claim ELEVATE a brand-new user past
+          // the documented baseline — the same class of user-influenceable IdP
+          // attribute the OIDC path explicitly refuses to trust for elevation.
+          // Only the analyst baseline is provisioned; promote further (content_
+          // developer/admin) via the in-app admin UI after first login.
           const samlRole = profile[SAML_ROLE_CLAIM] || "analyst";
-          const SAFE_ROLES = new Set(["analyst", "content_developer"]);
+          const SAFE_ROLES = new Set(["analyst"]);
           const role = SAFE_ROLES.has(samlRole) ? samlRole : "analyst";
           const id = randomUUID();
           const tenantId = SAML_DEFAULT_TENANT_ID || undefined;
@@ -78,22 +96,24 @@ export function registerSamlStrategy() {
         done(err);
       }
     },
-    // Third @node-saml/passport-saml Strategy arg is the LOGOUT-verify callback
-    // (invoked for an inbound SAML LogoutRequest), NOT an IdP-initiated login
-    // handler — IdP-initiated logins already flow through the signon callback
-    // above. A LogoutRequest carries only the NameID (no attribute statements),
-    // and must never error (that aborts the logout and leaves the session
-    // alive); resolve the user leniently by NameID and always complete.
+    // SAML also requires a "verify" callback for the second argument (used for IdP-initiated SSO)
     async (profile: any, done: any) => {
       try {
-        if (!profile) return done(null);
-        const nameID = profile.nameID;
-        const existing = nameID
-          ? await db.select().from(users).where(eq(users.email, nameID)).limit(1)
-          : [];
-        return done(null, existing[0] ?? {});
+        const email = profile[SAML_EMAIL_CLAIM] || profile.email || profile.nameID;
+        if (!email) return done(new Error("No email in SAML assertion"));
+        const existing = await db.select().from(users).where(eq(users.email, email)).limit(1);
+        if (existing.length > 0) {
+          // Same guard as the SP-initiated path: never bind an IdP-initiated
+          // SAML login onto an existing password-based local account by email.
+          if (existing[0].passwordHash) {
+            log.warn("IdP-initiated SAML login refused: email matches a password-based local account", { email });
+            return done(new Error("This email belongs to a password-based account; SSO auto-link is not permitted"));
+          }
+          return done(null, existing[0]);
+        }
+        done(new Error("User not found for IdP-initiated SSO"));
       } catch (err) {
-        return done(err);
+        done(err);
       }
     }
   );

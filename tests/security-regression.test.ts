@@ -1,0 +1,321 @@
+/**
+ * Security regression gate — fast, static invariant checks over server source
+ * that FAIL if a previously-fixed security defect is reintroduced. No DB, no
+ * network; pure source assertions so it can gate every PR cheaply.
+ *
+ * Each check encodes an invariant established by a shipped fix (see CHANGELOG
+ * 2.44.0–2.50.0). When one of these trips, a regression has landed — read the
+ * message, it names the fix that broke.
+ *
+ * Run:  npx tsx tests/security-regression.test.ts
+ */
+import { readFileSync } from "fs";
+import { join, dirname } from "path";
+import { fileURLToPath } from "url";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
+const stripComments = (s: string) =>
+  s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1"); // block + line comments (keep http://)
+
+let passed = 0, failed = 0;
+const fails: string[] = [];
+function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; fails.push(msg); console.log("  ❌ " + msg); } }
+
+// ── 1. IdP claims.role/tenant_id must not be trusted for authorization ─────────
+{
+  const sec = stripComments(read("server/security.ts"));
+  ok(!/user\.claims\?\.role/.test(sec),
+    "security.ts: enforceTenantIsolation must not read user.claims.role (IdP claim) for authz");
+  ok(!/user\.claims\?\.tenant_id/.test(sec),
+    "security.ts: enforceTenantIsolation must not resolve tenant from user.claims.tenant_id");
+
+  // No authz site may read the IdP claim BEFORE the DB-backed role (claims-first).
+  for (const f of ["server/routes.ts", "server/routes/missingRoutes.ts"]) {
+    const src = stripComments(read(f));
+    ok(!/claims\?\.role\s*\?\?\s*[^;]*\.role/.test(src) && !/claims\?\.role\s*\|\|\s*[^;]*\.role/.test(src),
+      `${f}: authorization must not read claims.role before the DB-backed user.role`);
+  }
+
+  // OIDC session must stamp a server-controlled role (fail-closed), never rely on the claim.
+  const auth = read("server/auth.ts");
+  ok(/user\.role\s*=\s*dbUser\.role/.test(auth),
+    "auth.ts: OIDC verify must stamp user.role from the DB user");
+  ok(/if \(!user\.role\) user\.role = "viewer"/.test(auth),
+    "auth.ts: OIDC session must fail-closed to 'viewer' when no DB role resolved");
+}
+
+// ── 2. Every outbound integration fetch must refuse redirects (SSRF) ───────────
+{
+  const svc = read("server/integrationService.ts");
+  const fetches = (svc.match(/await fetch\(/g) || []).length;
+  const redirects = (svc.match(/redirect:\s*['"]error['"]/g) || []).length;
+  ok(fetches > 0 && redirects >= fetches,
+    `integrationService.ts: every outbound fetch (${fetches}) must set redirect:'error' (found ${redirects})`);
+  // Chat senders must escape attacker-controlled content
+  ok(/escapeSlackMrkdwn\(/.test(svc) && /escapeChatMarkdown\(/.test(svc),
+    "integrationService.ts: chat senders must escape message/source (mrkdwn + markdown)");
+}
+
+// ── 3. Secure backup must not dump the tenants table cross-tenant ──────────────
+{
+  const bk = stripComments(read("server/secureBackupService.ts"));
+  ok(/name === "tenants"/.test(bk) && /where\(eq\(tenants\.id, tenantId\)\)/.test(bk),
+    "secureBackupService.ts: the tenants table must be scoped to the caller's own row");
+}
+
+// ── 4. Detection engine: correct reserved-word column + response-action gating ─
+{
+  const rt = stripComments(read("server/realtimePipeline.ts"));
+  ok(!/user_field/.test(rt),
+    "realtimePipeline.ts: must not reference the nonexistent `user_field` column (use quoted \"user\")");
+  const ai = stripComments(read("server/agenticAI.ts"));
+  ok(/allowResponseActions/.test(ai) && /sideEffect/.test(ai),
+    "agenticAI.ts: state-changing response actions must be gated behind allowResponseActions");
+}
+
+// ── 5. exQL must use the hardened ReDoS guard, not the adjacent-quantifier hack ─
+{
+  const exql = stripComments(read("server/exqlEngine.ts"));
+  ok(/isSafeRegex\(/.test(exql),
+    "exqlEngine.ts: safeRegex must delegate to the hardened isSafeRegex (nested-quantifier walker)");
+}
+
+// ── 6. SAML must not auto-link SSO onto a password-based local account ──────────
+{
+  const saml = stripComments(read("server/samlAuth.ts"));
+  const guards = (saml.match(/existing\[0\]\.passwordHash/g) || []).length;
+  ok(guards >= 2,
+    "samlAuth.ts: both SP- and IdP-initiated paths must refuse to link SSO onto a passwordHash account");
+}
+
+// ── 7. IOC enrichment cache must be tenant-scoped ──────────────────────────────
+{
+  const ioc = stripComments(read("server/iocEnrichmentService.ts"));
+  ok(/\$\{tenantId \?\? "global"\}:\$\{indicator\}/.test(ioc),
+    "iocEnrichmentService.ts: enrichment cache key must include tenantId");
+}
+
+// ── 8. State-changing / install-wide routes must carry a role gate ─────────────
+{
+  const pt = stripComments(read("server/purpleTeamRoutes.ts"));
+  ok(/"\/api\/purple-team\/run"[\s\S]{0,120}requireAnalyst/.test(pt),
+    "purpleTeamRoutes.ts: POST /run (injects attack telemetry) must gate on requireAnalyst");
+  const lic = stripComments(read("server/licenseRoutes.ts"));
+  ok(/license\/activate"[\s\S]{0,80}requireRole\("superadmin"\)/.test(lic),
+    "licenseRoutes.ts: install-wide license activate must gate on superadmin");
+}
+
+// ── 9. External-service poll credentials must be encrypted at rest ─────────────
+{
+  const psiem = stripComments(read("server/routes/productionSiem.ts"));
+  ok(/encryptPollCredentials\(/.test(psiem),
+    "productionSiem.ts: cloud-API pollCredentials must be encrypted on write (encryptPollCredentials)");
+  const poller = stripComments(read("server/cloudApiPoller.ts"));
+  ok(/decryptPollCredentials\(/.test(poller),
+    "cloudApiPoller.ts: pollCredentials must be decrypted on read (decryptPollCredentials)");
+}
+
+// ── 10. Frozen retention purge must not delete the DB ref without deleting bytes ─
+{
+  const tier = stripComments(read("server/storageTieringEngine.ts"));
+  // The reference delete must be guarded (bytesGone) — never unconditional after
+  // a swallowed unlink. Assert the guard variable gates the delete.
+  ok(/if \(!bytesGone\) continue;/.test(tier),
+    "storageTieringEngine.ts: frozen purge must only delete the reference once bytes are confirmed gone");
+}
+
+// ── 11. Agent REMOTE_CONFIG_KEYS must not carry integrity secrets/pins ─────────
+{
+  // The agent distrusts the config channel; letting the server push the HMAC
+  // self-update signing secret (updateVerifyToken) or the verify-before-spawn
+  // sidecar integrity pin (kernelTelemetrySidecarSha256/Path) over that same
+  // channel would be fleet-wide RCE as root. These must be local-only.
+  const agent = stripComments(read("agent/exsiem-agent.js"));
+  const keysMatch = agent.match(/REMOTE_CONFIG_KEYS\s*=\s*(?:new Set\()?\[([\s\S]*?)\]/);
+  const keysBlock = keysMatch ? keysMatch[1] : "";
+  ok(keysMatch && !/updateVerifyToken/.test(keysBlock),
+    "exsiem-agent.js: updateVerifyToken must NOT be a server-pushable REMOTE_CONFIG_KEY (fleet-wide RCE)");
+  ok(keysMatch && !/kernelTelemetrySidecarSha256/.test(keysBlock),
+    "exsiem-agent.js: kernelTelemetrySidecarSha256 integrity pin must NOT be a REMOTE_CONFIG_KEY");
+  ok(keysMatch && !/kernelTelemetrySidecarPath/.test(keysBlock),
+    "exsiem-agent.js: kernelTelemetrySidecarPath must NOT be a REMOTE_CONFIG_KEY");
+}
+
+// ── 12. Agent active-response NAME_RE must reject mid-string $ (shell expansion) ─
+{
+  // Params flow into /bin/sh -c; a mid-string $ (e.g. root$IFS) enables shell
+  // expansion. $ is allowed ONLY as a single trailing char (Windows MACHINE$).
+  const actions = read("agent/exsiem-actions.js"); // keep regex literal intact
+  ok(/NAME_RE\s*=\s*\/\^\[[^\]]*\]\+\\\$\?\$\//.test(actions),
+    "exsiem-actions.js: NAME_RE must allow $ only as a single trailing char (no mid-string $IFS expansion)");
+}
+
+// ── 13. Deleting a user must revoke their live sessions ────────────────────────
+{
+  // OIDC/SSO sessions cache role/tenant and are not re-read per request; a
+  // hard-deleted SSO user otherwise keeps full access until token expiry.
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/deleteUser\(id\);[\s\S]{0,600}DELETE FROM sessions/.test(rt),
+    "routes.ts: DELETE /api/users/:id must revoke the deleted user's sessions");
+}
+
+// ── 14. Privileged self-update read routes must be admin-gated ──────────────────
+{
+  const upd = stripComments(read("server/updateService.ts"));
+  ok(/update\/stream"[\s\S]{0,200}roleAtLeast\([^,]+,\s*"admin"\)/.test(upd),
+    "updateService.ts: GET /api/system/update/stream must require admin (leaks build output)");
+  ok(/update\/history"[\s\S]{0,200}roleAtLeast\([^,]+,\s*"admin"\)/.test(upd),
+    "updateService.ts: GET /api/system/update/history must require admin (leaks build log)");
+}
+
+// ── 15. bulk-import must validate the CSV URL before the ACL side-effect ────────
+{
+  const rt = stripComments(read("server/routes.ts"));
+  // The isAllowedFetchUrl(csvUrl) check must precede trySetObjectEntityAclPolicy
+  // so an internal /objects/<id> path or private address can't reach the
+  // owner-stamping side-effect.
+  ok(/CSV URL and import type are required[\s\S]{0,400}isAllowedFetchUrl\(csvUrl\)[\s\S]{0,600}trySetObjectEntityAclPolicy/.test(rt),
+    "routes.ts: /api/assets/bulk-import must validate csvUrl before trySetObjectEntityAclPolicy");
+}
+
+// ── 16. MaxMind offline load must confine fromFile to the import dir ───────────
+{
+  const mm = stripComments(read("server/maxmindService.ts"));
+  ok(/GEOIP_IMPORT_DIR[\s\S]{0,200}startsWith\(baseDir \+ path\.sep\)/.test(mm),
+    "maxmindService.ts: fromFile must be confined to GEOIP_IMPORT_DIR (no arbitrary host-file read)");
+}
+
+// ── 17. Creating a tenant must be superadmin-only ─────────────────────────────
+{
+  const rt = stripComments(read("server/routes.ts"));
+  // POST /api/tenants fans out heavy per-tenant seeding; a plain tenant admin
+  // creating tenants is an authz asymmetry + resource-amplification DoS.
+  ok(/post\("\/api\/tenants"[\s\S]{0,400}isSuperAdmin[\s\S]{0,120}Superadmin access required/.test(rt),
+    "routes.ts: POST /api/tenants must require superadmin (not any tenant admin)");
+}
+
+// ── 18. Notification-channel webhook test must use the DNS-aware SSRF guard ────
+{
+  const rt = stripComments(read("server/routes.ts"));
+  // The webhook *test* branch must use the async isPublicFetchUrlSafe (DNS-
+  // resolving) like the real send path — the sync isAllowedFetchUrl leaves a
+  // DNS-rebinding hole redirect:"error" can't close.
+  ok(/config\.webhookUrl \|\| config\.url[\s\S]{0,200}await isPublicFetchUrlSafe\(webhookUrl\)/.test(rt),
+    "routes.ts: notification-channel webhook test must use await isPublicFetchUrlSafe (DNS-aware SSRF guard)");
+}
+
+// ── 19. exQL in-memory ilike must be a linear matcher, NOT a regex (ReDoS) ─────
+{
+  const exql = stripComments(read("server/exqlEngine.ts"));
+  // ilike/not_ilike must use the linear-time ilikeMatch (greedy two-pointer),
+  // not translate the pattern into a RegExp. The old `%`→`.*` translation
+  // produced `^.*a.*a.*…$` shapes that backtrack super-linearly against a
+  // non-matching subject — a whole-process event-loop DoS from one query.
+  ok(/function ilikeMatch\(/.test(exql),
+    "exqlEngine.ts: must define the linear ilikeMatch helper");
+  ok(/case "ilike":[\s\S]{0,200}ilikeMatch\(/.test(exql),
+    "exqlEngine.ts: ilike must use ilikeMatch, not a RegExp translation");
+  ok(!/replace\(\/%\/g, "\.\*"\)/.test(exql),
+    "exqlEngine.ts: must not translate ilike % into .* (ReDoS)");
+}
+
+// ── 20. exQL in-memory filter must handle not_regex (fail closed) ─────────────
+{
+  const exql = stripComments(read("server/exqlEngine.ts"));
+  ok(/case "not_regex":[\s\S]{0,220}!f\._userRegex\.test/.test(exql),
+    "exqlEngine.ts: applyInMemoryFilter must implement not_regex (else exclusion silently voids)");
+}
+
+// ── 21. Compliance-report write/generate routes must be RBAC-gated ────────────
+{
+  const ps = stripComments(read("server/routes/productionSiem.ts"));
+  ok(/"\/compliance-reports"[\s\S]{0,80}requireContentDev/.test(ps),
+    "productionSiem.ts: POST /compliance-reports must require contentDev (viewer must not create)");
+  ok(/"\/compliance-reports\/:id\/generate"[\s\S]{0,80}requireAnalyst/.test(ps),
+    "productionSiem.ts: POST /compliance-reports/:id/generate must require analyst");
+}
+
+// ── 22. Ingest-forward endpoint must chunk its bulk insert ────────────────────
+{
+  const nr = stripComments(read("server/nodeRegistry.ts"));
+  ok(/INSERT_CHUNK/.test(nr) && /rows\.slice\(i, i \+ INSERT_CHUNK\)/.test(nr),
+    "nodeRegistry.ts: forward-endpoint insert must be chunked (bind-param limit / poison-pill)");
+  ok(/isNaN\(ts\.getTime\(\)\)/.test(nr),
+    "nodeRegistry.ts: forwarded timestamp must be Invalid-Date-guarded");
+}
+
+// ── 23. Forwarder retry must send bounded chunks, not the whole buffer ─────────
+{
+  const fw = stripComments(read("server/ingestForwarder.ts"));
+  ok(/splice\(0, MAX_FORWARD_CHUNK\)/.test(fw) && !/splice\(0\)/.test(fw),
+    "ingestForwarder.ts: retry must splice bounded MAX_FORWARD_CHUNK, not the whole buffer");
+}
+
+// ── 24. IOC enrichment-stats must scope topMalicious to the tenant ────────────
+{
+  const ioc = stripComments(read("server/iocEnrichmentService.ts"));
+  ok(/topMalicious[\s\S]{0,200}startsWith\(`\$\{tenantId/.test(ioc),
+    "iocEnrichmentService.ts: getEnrichmentStats topMalicious must filter by tenant prefix");
+}
+
+// ── 25. WebSocket broadcasts must cap outbound send-buffer (OOM DoS) ──────────
+{
+  const ws = stripComments(read("server/websocket.ts"));
+  ok(/MAX_BUFFERED_BYTES/.test(ws) && /bufferedAmount >\s*WebSocketManager\.MAX_BUFFERED_BYTES/.test(ws),
+    "websocket.ts: broadcasts must terminate a client whose send backlog exceeds MAX_BUFFERED_BYTES");
+  ok(!/tenantClients\.forEach\(\(client\) => \{[\s\S]{0,120}client\.send\(messageStr\)/.test(ws),
+    "websocket.ts: broadcastToTenant must route through safeSend, not raw client.send");
+}
+
+// ── 26. Alert-email dispatch must HTML-escape (route through sendEmailNotification) ──
+{
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  ok(/case "email":[\s\S]{0,400}sendEmailNotification\(/.test(rp),
+    "realtimePipeline.ts: email alert dispatch must use sendEmailNotification (HTML-escaped)");
+  ok(!/html:\s*`<h2>\$\{payload\.title\}/.test(rp),
+    "realtimePipeline.ts: must not interpolate raw payload.title/message into email html");
+}
+
+// ── 27. Correlation-rule regex must use canonical isSafeRegex on the hot path ──
+{
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  ok(/isSafeRegex/.test(rp) && !/const REDOS_CHECKS =/.test(rp),
+    "realtimePipeline.ts: safeRegex must use canonical isSafeRegex, not the weak local REDOS_CHECKS");
+  const sig = stripComments(read("server/sigmaImporter.ts"));
+  ok(/isSafeRegex\(/.test(sig),
+    "sigmaImporter.ts: |re modifier must be isSafeRegex-validated before storing");
+}
+
+// ── 28. Rule-backtest ~* sink must be isSafeRegex-guarded ─────────────────────
+{
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/isSafeRegex\(val\)[\s\S]{0,80}Unsafe or oversized regex/.test(rt),
+    "routes.ts: correlation-rule backtest ~* must reject unsafe/oversized regex");
+}
+
+// ── 29. logGate hot-path regex must use canonical isSafeRegex ─────────────────
+{
+  const lg = stripComments(read("server/logGate.ts"));
+  ok(/isSafeRegex/.test(lg) && !/const REDOS_CHECKS =/.test(lg),
+    "logGate.ts: gate-rule regex compile must use canonical isSafeRegex, not a local REDOS_CHECKS");
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/not a safe regex \(ReDoS risk/.test(rt),
+    "routes.ts: POST /api/gate-rules must reject unsafe regex fields at write time");
+}
+
+// ── 30. Agent predetect/logpipe must reject catastrophic-backtracking regex ───
+{
+  const pd = read("agent/exsiem-predetect.js");
+  ok(/catastrophic backtracking/.test(pd) && /\\\(\[\^\)\]\*\[\+\*\]/.test(pd),
+    "exsiem-predetect.js: server-pushed rule regex must be backtracking-guarded before compile");
+  const lp = read("agent/exsiem-logpipe.js");
+  ok(/catastrophic backtracking/.test(lp),
+    "exsiem-logpipe.js: server-pushed pipeline regex must be backtracking-guarded");
+}
+
+console.log("\n═══════════════════════════════════════════════════");
+console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
+console.log("═══════════════════════════════════════════════════");
+if (failed > 0) { console.log("\nRegressions:\n  - " + fails.join("\n  - ")); process.exit(1); }
+console.log("\n✅ All security-regression invariants hold!");

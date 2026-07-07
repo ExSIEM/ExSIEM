@@ -210,14 +210,18 @@ class BatchLogWriter {
     return { accepted, dropped };
   }
 
-  private async flush(priority: LogPriority): Promise<void> {
+  private async flush(priority: LogPriority, force = false): Promise<void> {
     const lane = this.lanes[priority];
     if (lane.buffer.length === 0) return;
 
     // Adaptive batching: for medium/low lanes, defer flush if batch is too small
     // and we haven't waited too long. Critical/high lanes always flush immediately
     // (time-sensitive detection). This keeps batch sizes large for COPY efficiency.
-    if (priority === 'medium' || priority === 'low') {
+    // `force` bypasses the deferral (graceful shutdown): otherwise a lane holding
+    // <MIN_BATCH_SIZE entries flushed <MAX_WAIT_MS ago returns without writing and
+    // those buffered logs are lost when the process exits — most likely during the
+    // low-traffic windows when deploys are scheduled.
+    if (!force && (priority === 'medium' || priority === 'low')) {
       const waitedMs = Date.now() - lane.lastFlushedAt;
       if (lane.buffer.length < MIN_BATCH_SIZE && waitedMs < MAX_WAIT_MS) {
         return; // keep accumulating — next interval will check again
@@ -238,14 +242,22 @@ class BatchLogWriter {
       // Isolation: CH and PG failures are handled independently to prevent duplicates on retry.
       let chWritten = false;
 
-      // Skip CH for batches already written there (pgOnly retry path)
-      const isPgOnlyBatch = batch[0]?._pgOnly === true;
+      // _pgOnly is a PER-ENTRY flag: a prior flush already wrote these rows to
+      // ClickHouse and only the PG metadata write must be retried. Retry
+      // entries are PREPENDED onto the still-growing lane buffer (see the PG
+      // failure path below), so a flush batch is routinely MIXED —
+      // [pgOnly retries…, fresh logs…]. Sampling batch[0] misclassified the
+      // whole batch: fresh logs sitting behind a pgOnly retry were skipped from
+      // ClickHouse AND had their rawPayload nulled in PG, permanently losing the
+      // raw log line (CH is the raw store; PG keeps metadata only). Partition by
+      // the flag so only genuine retries skip CH.
+      const freshEntries = batch.filter(log => (log as any)._pgOnly !== true);
 
-      if (clickhouse.isEnabled && !isPgOnlyBatch) {
+      if (clickhouse.isEnabled && freshEntries.length > 0) {
         try {
-          await clickhouse.insertLogs(batch.map(log => ({
-            // Carry the enqueue-assigned id (batchLogWriter sets it before this
-            // insert) so post-insert AI enrichment can target these rows.
+          await clickhouse.insertLogs(freshEntries.map(log => ({
+            // Carry the entry's id into ClickHouse so post-hoc AI enrichment can
+            // target this exact row (enqueue() assigns a UUID id to every entry).
             id:          (log as any).id,
             tenant_id:   (log as any).tenantId ?? "",
             timestamp:   log.timestamp ?? new Date(),
@@ -267,11 +279,17 @@ class BatchLogWriter {
         }
       }
 
-      // PostgreSQL write: metadata-only if CH succeeded, full payload if CH failed/disabled
-      // Skip CH write for _pgOnly entries (already in CH from a prior attempt)
-      const pgBatch = (chWritten || batch[0]?._pgOnly)
-        ? batch.map(log => ({ ...log, rawPayload: null, _pgOnly: undefined }))
-        : batch;
+      // PostgreSQL write: null rawPayload only for rows whose raw line is
+      // already durably in ClickHouse — the pgOnly retries (already there) and,
+      // when the CH insert above succeeded, the fresh rows we just wrote. If CH
+      // is disabled or its insert failed (chWritten=false), fresh rows keep
+      // their payload so PG serves as the raw store; genuine _pgOnly rows are
+      // still nulled since CH already holds them.
+      const pgBatch = batch.map(log =>
+        ((log as any)._pgOnly === true || chWritten)
+          ? { ...log, rawPayload: null, _pgOnly: undefined }
+          : log
+      );
 
       try {
         await (storage as any).createSecurityLogBatch(pgBatch);
@@ -280,8 +298,13 @@ class BatchLogWriter {
           // Data is in CH but PG metadata lost — requeue with pgOnly flag so retry
           // writes to PG only and doesn't re-send to CH (no duplicates)
           writerLog.warn(`[BatchWriter] PG metadata sync failed after CH success (${priority}), requeueing for PG-only retry: ${pgErr?.message}`);
-          const retryEntries = pgBatch.map(log => ({ ...log, _pgOnly: true, priority }));
-          lane.buffer.unshift(...retryEntries);
+          const retryEntries: BatchLogEntry[] = pgBatch.map(log => ({ ...log, _pgOnly: true, priority }));
+          // concat, not unshift(...spread): medium/low lanes routinely exceed the
+          // ~65-125k-arg spread limit, and a RangeError here would escape to the
+          // OUTER catch, which re-queues the ORIGINAL (un-tagged) batch → the next
+          // flush re-sends it to ClickHouse (MergeTree, no id dedup) and PERMANENTLY
+          // duplicates every row. Same fix already applied to the outer catch.
+          lane.buffer = retryEntries.concat(lane.buffer);
           this.stats.queueDepths[priority] = lane.buffer.length;
         } else {
           throw pgErr; // PG-only path — propagate to outer catch for re-queue
@@ -435,10 +458,11 @@ class BatchLogWriter {
   }
   private preWriteCallback: ((entry: BatchLogEntry) => void) | null = null;
 
-  /** Flush all lanes immediately (e.g. on graceful shutdown) */
+  /** Flush all lanes immediately (e.g. on graceful shutdown) — force past the
+   * medium/low adaptive-batch deferral so nothing buffered is left unwritten. */
   async flushAll(): Promise<void> {
     await Promise.all(
-      (Object.keys(this.lanes) as LogPriority[]).map(p => this.flush(p))
+      (Object.keys(this.lanes) as LogPriority[]).map(p => this.flush(p, true))
     );
   }
 

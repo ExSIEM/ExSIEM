@@ -231,22 +231,22 @@ export async function createSecureBackup(
 
     for (const { name, table } of tablesToExport) {
       try {
+        const isTenanted = !globalTables.has(name) && (table as any).tenantId !== undefined;
         let records: any[];
         if (name === "tenants") {
-          // tenants has no tenantId column; scope by primary key so a tenant's
-          // backup contains only its own row. Falling through to an unfiltered
-          // select here dumped EVERY tenant's row into one tenant's backup —
-          // a cross-tenant leak, and a restore would overwrite other tenants.
+          // The `tenants` table is the tenant ENTITY — it has no tenantId column,
+          // so the generic isTenanted probe is false and the old fallback ran
+          // `SELECT * FROM tenants` with no WHERE, folding EVERY other tenant's
+          // name/contact-email/config (in plaintext) into this tenant's backup.
+          // Scope to the requesting tenant's own row.
           records = await db.select().from(tenants).where(eq(tenants.id, tenantId)).limit(BACKUP_ROW_CAP);
-        } else if (!globalTables.has(name) && (table as any).tenantId !== undefined) {
+        } else if (isTenanted) {
           records = await db.select().from(table).where(eq((table as any).tenantId, tenantId)).limit(BACKUP_ROW_CAP);
-        } else if (globalTables.has(name)) {
-          records = await db.select().from(table).limit(BACKUP_ROW_CAP);
         } else {
-          // A table with no tenant scoping that isn't explicitly allow-listed as
-          // global must not be full-dumped into a per-tenant backup. Skip it.
-          secureLog.warn(`Secure-backup: skipping table ${name} — no tenant scoping and not allow-listed as global`);
-          continue;
+          // Fail CLOSED: never dump an unrecognized non-tenanted table in full
+          // (matches backupService.ts). A new global table must be added to an
+          // explicit superadmin whitelist before it can be backed up.
+          records = [];
         }
         if (records.length >= BACKUP_ROW_CAP) {
           secureLog.warn(`Secure-backup table ${name} hit row cap (${BACKUP_ROW_CAP}); backup is partial`);

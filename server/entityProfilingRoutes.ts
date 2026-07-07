@@ -1,12 +1,12 @@
 import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation } from "./security";
-import { requireAdmin } from "./rbac";
+import { requireAdmin, requireAnalyst } from "./rbac";
 import { Router, Request, Response } from "express";
 import { createChildLogger } from "./logger";
 const entityLog = createChildLogger("entity");
 import { storage } from "./storage";
 import { db } from "./db";
-import { eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { entitySightings } from "@shared/schema";
 import { z } from "zod";
 
@@ -90,7 +90,7 @@ router.get("/entity-profiles/:id/sightings", isAuthenticated, async (req: Reques
   }
 });
 
-router.delete("/entity-profiles/:id", isAuthenticated, async (req: Request, res: Response) => {
+router.delete("/entity-profiles/:id", isAuthenticated, requireAnalyst, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
@@ -106,7 +106,7 @@ router.delete("/entity-profiles/:id", isAuthenticated, async (req: Request, res:
   }
 });
 
-router.patch("/entity-profiles/:id", isAuthenticated, async (req: Request, res: Response) => {
+router.patch("/entity-profiles/:id", isAuthenticated, requireAnalyst, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
@@ -191,7 +191,7 @@ router.delete("/entity-profiling-configs/:id", isAuthenticated, requireAdmin, as
   }
 });
 
-router.post("/entity-profiling/aggregate", isAuthenticated, async (req: Request, res: Response) => {
+router.post("/entity-profiling/aggregate", isAuthenticated, requireAnalyst, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
@@ -298,12 +298,6 @@ router.post("/entity-profiling/aggregate", isAuthenticated, async (req: Request,
             lastSeen: new Date(),
             sourceSummary: { sources: data.sources.map((s: any) => s.sourceType) },
           });
-          // This endpoint re-scans ALL artifacts/IOCs on every run, and the
-          // insert below writes a sighting per source unconditionally. Clear this
-          // entity's prior sightings first so repeated runs don't accumulate
-          // duplicate rows (2*N after N runs) that desync from totalSightings,
-          // which is overwritten to data.sources.length above.
-          await db.delete(entitySightings).where(eq(entitySightings.entityProfileId, profile.id));
           results.profilesUpdated++;
         } else {
           profile = await storage.createEntityProfile({
@@ -322,17 +316,32 @@ router.post("/entity-profiling/aggregate", isAuthenticated, async (req: Request,
         }
 
         if (data.sources.length > 0) {
-          await db.insert(entitySightings).values(
-            data.sources.map((source: any) => ({
-              entityProfileId: profile.id,
-              tenantId,
-              sourceType: source.sourceType,
-              sourceId: source.sourceId,
-              context: source.context,
-              confidence: source.confidence,
-              severity: source.severity,
-            }))
-          );
+          // Idempotent replace: this aggregate regenerates the full set of
+          // aggregate-owned sightings for the profile on every run. Previously it
+          // only INSERTed, with no unique constraint or prior delete, so a
+          // scheduled re-run (autoProfile) re-inserted the same
+          // (profileId, sourceType, sourceId) rows each cycle — unbounded
+          // duplicate growth, and totalSightings (a per-run snapshot count)
+          // diverged from the actual row count. Clear this profile's non-manual
+          // sightings and re-insert the fresh snapshot, atomically; manually
+          // added sightings (sourceType 'manual') are preserved.
+          await db.transaction(async (tx: any) => {
+            await tx.delete(entitySightings).where(and(
+              eq(entitySightings.entityProfileId, profile.id),
+              ne(entitySightings.sourceType, "manual"),
+            ));
+            await tx.insert(entitySightings).values(
+              data.sources.map((source: any) => ({
+                entityProfileId: profile.id,
+                tenantId,
+                sourceType: source.sourceType,
+                sourceId: source.sourceId,
+                context: source.context,
+                confidence: source.confidence,
+                severity: source.severity,
+              }))
+            );
+          });
           results.sightingsAdded += data.sources.length;
         }
       }

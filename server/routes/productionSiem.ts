@@ -7,7 +7,7 @@ import { isSafeRegex } from "../customParserEngine";
 import { batchLogWriter } from "../batchLogWriter";
 import { normalizeLog } from "../logNormalizer";
 import { CacheService } from "../cacheService";
-import { pollSourceById, validateCloudApiEndpoint, isAllowedCloudApiUrl } from "../cloudApiPoller";
+import { pollSourceById, validateCloudApiEndpoint, isAllowedCloudApiUrl, encryptPollCredentials } from "../cloudApiPoller";
 
 const siemLog = createChildLogger("siem-routes");
 import { enforceTenantIsolation, configTenantId, auditLog, SecurityEvents, apiLimiter, aiSearchLimiter } from "../security";
@@ -347,6 +347,12 @@ router.post("/log-sources", isAuthenticated, requireAdmin, enforceTenantIsolatio
 
     const [source] = await db.insert(logIngestionSources).values({
       ...validation.data,
+      // Encrypt the external-service secrets in pollCredentials at rest (bearer
+      // token / api-key value / basic password) — mirrors EDR-collector secret
+      // encryption. They were previously stored plaintext in JSONB.
+      pollCredentials: validation.data.pollCredentials
+        ? encryptPollCredentials(validation.data.pollCredentials)
+        : validation.data.pollCredentials,
       tenantId,
       webhookToken,
       status: initialStatus,
@@ -389,6 +395,10 @@ router.patch("/log-sources/:id", isAuthenticated, requireAdmin, enforceTenantIso
 
     // Sync isEnabled with status: pausing a source must also disable ingest
     const updateData: Record<string, any> = { ...validation.data, updatedAt: new Date() };
+    // Encrypt pollCredentials secrets at rest on update too (idempotent).
+    if (validation.data.pollCredentials) {
+      updateData.pollCredentials = encryptPollCredentials(validation.data.pollCredentials);
+    }
     if (validation.data.status === 'paused') updateData.isEnabled = false;
     else if (validation.data.status === 'active') updateData.isEnabled = true;
 
@@ -644,6 +654,13 @@ router.post("/log-sources/:id/webhook", apiLimiter, async (req: Request, res: Re
 
     // Validate payload — accept array or single object
     const rawLogs = Array.isArray(req.body) ? req.body : [req.body];
+    // Cap the array size like the sibling /ingest endpoint — a single huge array
+    // (bounded only by the 10mb body limit ≈ 100k tiny objects) would otherwise
+    // run a synchronous validate+normalize loop that stalls the event loop.
+    const MAX_BATCH = 5000;
+    if (rawLogs.length > MAX_BATCH) {
+      return res.status(413).json({ error: `Batch too large: ${rawLogs.length} items exceeds max ${MAX_BATCH}. Split into smaller batches.`, maxAllowed: MAX_BATCH });
+    }
     const validatedLogs: any[] = [];
 
     for (const log of rawLogs) {
@@ -936,8 +953,12 @@ router.post("/correlation-rules/:id/test", isAuthenticated, enforceTenantIsolati
     const ruleLogic: any = (rule.ruleLogic as any) || {};
 
     function safeRegex(pattern: string): RegExp | undefined {
-      if (!pattern || pattern.length > 2000) return undefined;
+      if (!pattern) return undefined;
       const cleaned = pattern.replace(/^\(\?[imsx]+\)/i, "");
+      // Use the canonical ReDoS guard (nested-quantifier walk + 500-char cap),
+      // matching realtimePipeline — a naked new RegExp on an unsafe rule pattern
+      // backtracks catastrophically when tested against a crafted log line.
+      if (!isSafeRegex(cleaned)) return undefined;
       try { return new RegExp(cleaned, "i"); } catch { return undefined; }
     }
 
@@ -2715,7 +2736,7 @@ router.get("/compliance-frameworks/:framework/controls", isAuthenticated, async 
 });
 
 // Create a compliance report from a framework template
-router.post("/compliance-reports/from-template", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/compliance-reports/from-template", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
@@ -2789,7 +2810,7 @@ router.get("/compliance-reports", isAuthenticated, enforceTenantIsolation, async
   }
 });
 
-router.post("/compliance-reports", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/compliance-reports", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
@@ -2822,7 +2843,7 @@ router.post("/compliance-reports", isAuthenticated, enforceTenantIsolation, asyn
   }
 });
 
-router.post("/compliance-reports/:id/generate", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/compliance-reports/:id/generate", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;
@@ -2865,25 +2886,56 @@ router.post("/compliance-reports/:id/generate", isAuthenticated, enforceTenantIs
       tenantId
     });
     
-    // Simulate async report generation
-    const _reportTimer = setTimeout(async () => {
+    // Evaluate REAL, evidence-based security-posture controls for this tenant
+    // over the report period (this previously fabricated a fixed 80% / 45-passed
+    // "completed" result for every tenant and framework — a false attestation).
+    // These generic controls map to common requirements across PCI/HIPAA/ISO/
+    // NIST (logging visibility, detection coverage, continuous monitoring,
+    // incident response, alerting). On evaluation failure we mark the run
+    // `failed` rather than invent a passing score.
+    setImmediate(async () => {
       try {
+        const cnt = async (from: any, where: any): Promise<number> => {
+          const r: any = await db.select({ n: count() }).from(from).where(where);
+          return Number(r?.[0]?.n ?? 0);
+        };
+        const checks: Array<{ pass: boolean; partial?: boolean }> = [];
+
+        // 1. Log visibility — at least one active ingestion source.
+        checks.push({ pass: await cnt(logIngestionSources, and(eq(logIngestionSources.tenantId, tenantId), eq(logIngestionSources.status, "active"))) > 0 });
+        // 2. Detection coverage — at least one enabled correlation rule.
+        checks.push({ pass: await cnt(correlationRules, and(eq(correlationRules.tenantId, tenantId), eq(correlationRules.isEnabled, true))) > 0 });
+        // 3. Continuous monitoring — logs actually ingested in the period.
+        checks.push({ pass: await cnt(securityLogs, and(eq(securityLogs.tenantId, tenantId), gte(securityLogs.timestamp, periodStart))) > 0 });
+        // 4. Incident response — offenses in the period are being triaged.
+        const totalOff = await cnt(offenses, and(eq(offenses.tenantId, tenantId), gte(offenses.createdAt, periodStart)));
+        if (totalOff === 0) {
+          checks.push({ pass: true }); // nothing outstanding to respond to
+        } else {
+          const resolvedOff = await cnt(offenses, and(eq(offenses.tenantId, tenantId), gte(offenses.createdAt, periodStart), inArray(offenses.status, ["resolved", "closed", "false_positive"] as any)));
+          const ratio = resolvedOff / totalOff;
+          checks.push({ pass: ratio >= 0.7, partial: ratio > 0 && ratio < 0.7 });
+        }
+        // 5. Alerting / response integration — at least one enabled connector.
+        checks.push({ pass: await cnt(integrationConnectors, and(eq(integrationConnectors.tenantId, tenantId), eq(integrationConnectors.isEnabled, true))) > 0 });
+
+        const passed = checks.filter(c => c.pass).length;
+        const partial = checks.filter(c => !c.pass && c.partial).length;
+        const failed = checks.length - passed - partial;
+        const overallScore = Math.round((100 * (passed + 0.5 * partial)) / checks.length);
+
         await db.update(complianceReportRuns)
-          .set({
-            status: 'completed',
-            completedAt: new Date(),
-            overallScore: 80,
-            passedControls: 45,
-            failedControls: 5,
-            partialControls: 8,
-            notApplicableControls: 2
-          })
+          .set({ status: 'completed', completedAt: new Date(), overallScore, passedControls: passed, failedControls: failed, partialControls: partial, notApplicableControls: 0 })
           .where(and(eq(complianceReportRuns.id, run.id), eq(complianceReportRuns.tenantId, tenantId)));
       } catch (e) {
-        siemLog.error(`Error completing report run: ${(e as any)?.message ?? String((e as any))}`, { stack: (e as any)?.stack });
+        siemLog.error(`Error evaluating compliance report run: ${(e as any)?.message ?? String((e as any))}`, { stack: (e as any)?.stack });
+        // Fail honestly — never leave a fabricated passing result.
+        await db.update(complianceReportRuns)
+          .set({ status: 'failed', completedAt: new Date() })
+          .where(and(eq(complianceReportRuns.id, run.id), eq(complianceReportRuns.tenantId, tenantId)))
+          .catch(() => {});
       }
-    }, 5000);
-    _reportTimer.unref();
+    });
     
     res.status(202).json({ message: "Report generation started", runId: run.id });
   } catch (error: any) {
@@ -3977,7 +4029,7 @@ router.get("/ai-task-assignments", isAuthenticated, enforceTenantIsolation, asyn
 });
 
 // Create a new AI task assignment
-router.post("/ai-task-assignments", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/ai-task-assignments", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = configTenantId(req);
     const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
@@ -4016,7 +4068,7 @@ router.post("/ai-task-assignments", isAuthenticated, enforceTenantIsolation, asy
 });
 
 // Update an AI task assignment
-router.patch("/ai-task-assignments/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.patch("/ai-task-assignments/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const tenantId = configTenantId(req);
@@ -4043,7 +4095,7 @@ router.patch("/ai-task-assignments/:id", isAuthenticated, enforceTenantIsolation
 });
 
 // Delete an AI task assignment
-router.delete("/ai-task-assignments/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.delete("/ai-task-assignments/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const tenantId = configTenantId(req);
@@ -4910,7 +4962,7 @@ router.get("/correlation-rules/noisy", isAuthenticated, enforceTenantIsolation, 
 // ===== TASK 2: COMPLIANCE REPORT GENERATION =====
 
 // POST /api/siem/compliance/report — generate a structured compliance report
-router.post("/compliance/report", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/compliance/report", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const { framework, format, tenantId: bodyTenantId } = req.body;

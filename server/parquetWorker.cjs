@@ -40,14 +40,26 @@ async function readOne(filePath, q) {
     for (;;) {
       const row = await cursor.next();
       if (!row) break;
+
+      // parquetjs decodes INT64 columns (port, threat_score) as BigInt. Mirror
+      // readParquetFile: normalize to Number so returned rows are
+      // JSON-serializable (postMessage/HTTP JSON.stringify throws on BigInt) and
+      // so the exact-match filter below compares correctly.
+      for (const k in row) {
+        if (typeof row[k] === "bigint") row[k] = Number(row[k]);
+      }
+
       if (row.timestamp) {
         const t = row.timestamp instanceof Date ? row.timestamp.getTime() : new Date(row.timestamp).getTime();
         if (t < startMs || t > endMs) continue;
       }
       if (q.tenantId && row.tenant_id && row.tenant_id !== q.tenantId) continue;
+      // Compare as strings so a string filter value from the query (e.g.
+      // port:"443") matches a numeric column value (443) — strict !== never
+      // matched INT64 columns.
       let skip = false;
       for (const [k, v] of filterPairs) {
-        if (row[k] !== v) { skip = true; break; }
+        if (String(row[k]) !== String(v)) { skip = true; break; }
       }
       if (skip) continue;
       if (textNeedle) {

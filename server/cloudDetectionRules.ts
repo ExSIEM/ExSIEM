@@ -369,10 +369,12 @@ const AWS_RULES: CloudRule[] = [
     outputSeverity: "high",
     conditions: [
       { field: "message", operator: "contains", value: "ConsoleLogin" },
-      // Match the VALUE, not the field name: CloudTrail includes "MFAUsed" on
-      // every ConsoleLogin ("Yes" or "No"), so `contains "MFAUsed"` fired on all
-      // logins and inverted this rule's purpose. Only "MFAUsed":"No" is MFA-less.
-      { field: "message", operator: "contains", value: "\"MFAUsed\":\"No\"" },
+      // CloudTrail emits MFAUsed on EVERY console login (value "Yes"/"No"), so
+      // `contains "MFAUsed"` fired on MFA-protected logins too — a high-severity
+      // false positive on essentially all logins. Match the negative value
+      // instead. Regex is spacing/quote/case tolerant across serializations
+      // ("MFAUsed":"No", "MFAUsed": "No", MFAUsed=No) and ReDoS-safe.
+      { field: "message", operator: "regex", value: "MFAUsed[\"':=\\s]+No" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-020", threshold: 1 },
     ruleType: "pattern_match",

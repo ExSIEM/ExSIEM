@@ -115,12 +115,12 @@ class ClickHouseService {
       await this.client.insert({
         table: "security_logs",
         values: logs.map(l => ({
-          // Preserve the caller-assigned id. Without it ClickHouse fills the
-          // column with its own generateUUIDv4() default, and every later
-          // updateAIEnrichment() (ALTER ... UPDATE ... WHERE id IN {ids}) would
-          // match zero rows — AI threat scores/categories would silently never
-          // land in ClickHouse. Only send it when present so rows that genuinely
-          // have no id still fall back to the server-side default.
+          // Honor a caller-supplied row id so post-hoc AI enrichment
+          // (updateAIEnrichment) can target the SAME row. Without this the
+          // insert omitted id, ClickHouse assigned its own generateUUIDv4(), and
+          // the classifier's enrichment update — keyed on the ingest-side id —
+          // never matched any row (a permanent silent no-op). Omit when absent so
+          // the schema DEFAULT still applies.
           ...(l.id ? { id: l.id } : {}),
           tenant_id:          l.tenant_id,
           timestamp:          l.timestamp.toISOString(),
@@ -179,16 +179,14 @@ class ClickHouseService {
       params.sourceIp = opts.sourceIp;
     }
     if (opts.search) {
-      // hasToken() throws BAD_ARGUMENTS when the needle contains whitespace
-      // or separator chars ("failed password", "action=blocked", IPs...), so
-      // never pass the raw search string to it. Split into alphanumeric
-      // tokens — each hasToken() still prunes granules via the tokenbf_v1
-      // index — and let position() enforce the exact substring match.
-      const tokens = (opts.search.match(/[A-Za-z0-9]+/g) ?? []).slice(0, 8);
-      tokens.forEach((tok, i) => {
-        conditions.push(`hasToken(message, {searchTok${i}:String})`);
-        params[`searchTok${i}`] = tok;
-      });
+      // Substring search: position(message, search) > 0. Do NOT also AND in
+      // hasToken(message, tok) per alphanumeric run — hasToken is a ROW-LEVEL
+      // predicate (not merely a tokenbf_v1 index hint) that is true only when
+      // the needle is a WHOLE token (delimited by non-alphanumerics). A partial
+      // search like "passw" is a substring of the token "password" but not a
+      // token itself, so hasToken returned 0 and excluded rows that position()
+      // matched — silently dropping legitimate results for any sub-word query
+      // (auth, fail, block, IP fragments…), which analysts routinely use.
       conditions.push("position(message, {search:String}) > 0");
       params.search = opts.search;
     }
@@ -233,11 +231,12 @@ class ClickHouseService {
     if (!this.client) throw new Error("ClickHouse not enabled");
     const result = await this.client.query({
       query: `
-        SELECT minute, level, count
+        SELECT minute, level, sum(count) AS count
         FROM eps_counters
         WHERE tenant_id = {tenantId:String}
           AND minute >= {since:DateTime}
           AND minute <= {until:DateTime}
+        GROUP BY minute, level
         ORDER BY minute ASC
       `,
       query_params: {
@@ -293,30 +292,22 @@ class ClickHouseService {
 
   async getThreatSummary(tenantId: string, since: Date): Promise<any[]> {
     if (!this.client) throw new Error("ClickHouse not enabled");
-    // Aggregate the base table directly rather than the threat_hourly rollup.
-    // AI fields are written by updateAIEnrichment() as an ALTER ... UPDATE
-    // mutation, and ClickHouse materialized views fire only on INSERT — so the
-    // threat_hourly MV (WHERE ai_category != '') never sees enriched rows and
-    // the rollup stays empty. Scanning security_logs with a time + ai_category
-    // filter gives correct results (avgScore = mean ai_threat_score).
     const result = await this.client.query({
       query: `
         SELECT
           ai_category,
-          ai_mitre_technique   AS mitre_technique,
-          count()              AS total,
-          avg(ai_threat_score) AS avgScore
-        FROM security_logs
-        WHERE tenant_id = {tenantId:String}
-          AND timestamp >= {since:DateTime64(3)}
-          AND ai_category != ''
-        GROUP BY ai_category, ai_mitre_technique
+          mitre_technique,
+          sum(count)                                   AS total,
+          sum(total_score) / nullIf(sum(count), 0)     AS avgScore
+        FROM threat_hourly
+        WHERE tenant_id = {tenantId:String} AND hour >= {since:DateTime}
+        GROUP BY ai_category, mitre_technique
         ORDER BY total DESC
         LIMIT 50
       `,
       query_params: {
         tenantId,
-        since: since.toISOString(),
+        since: since.toISOString().substring(0, 16).replace("T", " "),
       },
       format: "JSONEachRow",
     });
@@ -329,11 +320,14 @@ class ClickHouseService {
     ai_mitre_technique: string;
     ai_confidence: number;
     ai_action: string;
-  }): Promise<void> {
+  }, tenantId?: string): Promise<void> {
     if (!this.client || !ids.length) return;
     const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const validIds = ids.filter(id => UUID_RE.test(id));
     if (!validIds.length) return;
+    // Scope the mutation to the tenant when known (defense-in-depth): a mutation
+    // must never touch another tenant's row even if an id ever collides.
+    const tenantPredicate = tenantId ? " AND tenant_id = {tenantId:String}" : "";
     await this.client.command({
       query: `
         ALTER TABLE security_logs UPDATE
@@ -342,7 +336,7 @@ class ClickHouseService {
           ai_mitre_technique = {mitre:String},
           ai_confidence      = {confidence:Float32},
           ai_action          = {action:String}
-        WHERE id IN {ids:Array(String)}
+        WHERE id IN {ids:Array(String)}${tenantPredicate}
       `,
       query_params: {
         score:      enrichment.ai_threat_score,
@@ -351,6 +345,7 @@ class ClickHouseService {
         confidence: enrichment.ai_confidence,
         action:     enrichment.ai_action,
         ids:        validIds,
+        ...(tenantId ? { tenantId } : {}),
       },
     });
   }
@@ -464,12 +459,7 @@ class ClickHouseService {
         `,
       });
 
-      // Hourly threat summary for AI analysis.
-      // NOTE: the threat_hourly_mv below only fires on INSERT, but AI fields
-      // are populated post-insert via updateAIEnrichment()'s ALTER ... UPDATE
-      // mutation, so this rollup never captures enriched rows. getThreatSummary()
-      // therefore aggregates security_logs directly; these tables are kept for
-      // schema compatibility but are not read on the threat-summary path.
+      // Hourly threat summary for AI analysis
       await this.client.command({
         query: `
           CREATE TABLE IF NOT EXISTS threat_hourly (

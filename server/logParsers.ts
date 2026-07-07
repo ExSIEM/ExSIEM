@@ -181,16 +181,6 @@ function parseSeverityFromPRI(pri: number): { facility: number; severity: number
   return { facility, severity, level };
 }
 
-// Map a bare syslog severity number (0=Emergency … 7=Debug, lower=worse) to a
-// level. Do NOT route these through normalizeLevel(), whose numeric branch
-// assumes a higher=worse threat-score scale and inverts them (pri=2 Critical ->
-// "info", pri=0 Emergency -> "debug").
-function levelFromSyslogSeverity(p?: string): "error" | "warn" | "info" | "debug" {
-  const n = parseInt(p ?? "", 10);
-  if (Number.isNaN(n)) return "info";
-  return n <= 3 ? "error" : n <= 5 ? "warn" : n === 7 ? "debug" : "info";
-}
-
 // ── Helpers used by extended parsers (batches 136+) ──────────────────────────
 
 function extractTimestamp(line: string): string {
@@ -396,33 +386,8 @@ function parseCsvLine(line: string): string[] {
 //    CEF:Version|Device Vendor|Device Product|Device Version|Signature ID|Name|Severity|Extension
 // ══════════════════════════════════════════════════════════════════════════════
 
-// Split the CEF header honoring escaped \| and \\ within the 6 header fields
-// (vendor, product, device-version, signature-id, name, severity). A plain
-// /[^|]*/ split breaks on an escaped pipe (e.g. product "Threat\|Manager"),
-// shifting every subsequent field — including severity, corrupting the level
-// mapping. Returns an m-shaped array [line, version, ...6 fields, extension] so
-// the existing m[1..8] consumers below are unchanged; null if not a CEF header.
-function splitCefHeader(line: string): string[] | null {
-  const verMatch = line.match(/^CEF:(\d+)\|/);
-  if (!verMatch) return null;
-  const rest = line.slice(verMatch[0].length);
-  const fields: string[] = [];
-  let cur = "";
-  let i = 0;
-  for (; i < rest.length; i++) {
-    if (fields.length === 6) break; // everything remaining is the extension
-    const ch = rest[i];
-    if (ch === "\\" && (rest[i + 1] === "|" || rest[i + 1] === "\\")) { cur += rest[i + 1]; i++; continue; }
-    if (ch === "|") { fields.push(cur); cur = ""; }
-    else cur += ch;
-  }
-  if (fields.length < 6) return null; // malformed — fewer than 6 header fields
-  const ext = rest.slice(i);
-  return [line, verMatch[1]!, fields[0]!, fields[1]!, fields[2]!, fields[3]!, fields[4]!, fields[5]!, ext];
-}
-
 function parseCEF(line: string): NormalizedLog | null {
-  const m = splitCefHeader(line);
+  const m = line.match(/CEF:(\d+)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)/);
   if (!m) return null;
 
   const extensions: Record<string, string> = {};
@@ -529,17 +494,8 @@ function parseLEEF(line: string): NormalizedLog | null {
   let eventId = "";
   if (m) {
     v = m[1]; vendor = m[2]; product = m[3]; prodVer = m[4]; eventId = m[5];
-    // Explicit delimiter. LEEF 2.0 encodes a non-printable delimiter as xHH
-    // (tab = x09, caret = x5E, ...). Decode it to the actual byte — using the
-    // literal string "x09" as the separator meant the tab-separated extensions
-    // never split, collapsing the whole body into one polluted field.
-    const rawSep = m[6];
-    if (rawSep && rawSep.length > 0) {
-      const hx = rawSep.match(/^\\?x([0-9a-fA-F]{2})$/);
-      sep = hx ? String.fromCharCode(parseInt(hx[1], 16)) : rawSep;
-    } else {
-      sep = "\t";
-    }
+    // Explicit delimiter: take first non-empty token (handles 'x0x09' etc.).
+    sep = m[6] && m[6].length > 0 ? m[6] : "\t";
     extStr = m[7];
   } else {
     m = line.match(/LEEF:(\d+(?:\.\d+)?)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)/);
@@ -612,7 +568,15 @@ function parseSyslog5424(line: string): NormalizedLog | null {
   // a NILVALUE log fell through and the literal `-` was prepended to the
   // captured message, breaking downstream parsers that try to match the
   // inner CEF/Zeek/etc. text. Accept both forms — bracketed SD OR `-`.
-  const m = line.match(/^<(\d{1,3})>(\d)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(?:-|\[([^\]]*)\])\s*(.*)/);
+  //
+  // The SD element body must also allow MULTIPLE elements (RFC 5424 §6.5
+  // routinely emits `[timeQuality …][origin …]`) and escaped `]` (`\]`, §6.3.3).
+  // A single `[^\]]*` element stopped at the first `]`, spilling every later
+  // SD element — or the text after an escaped `]` — into the message field,
+  // which corrupts full-text detection matches and defeats the inner-payload
+  // re-parse (a syslog-wrapped CEF/Zeek line no longer starts cleanly). Match
+  // one-or-more `[...]` elements, honoring escapes.
+  const m = line.match(/^<(\d{1,3})>(\d)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(?:-|(?:\[(?:[^\]\\]|\\.)*\])+)\s*(.*)/);
   if (!m) return null;
 
   const { level } = parseSeverityFromPRI(parseInt(m[1]));
@@ -633,10 +597,10 @@ function parseSyslog5424(line: string): NormalizedLog | null {
     source: app || host || "syslog",
     level,
     category: "syslog",
-    message: m[9] || "",
+    message: m[8] || "",
     hostname: host,
     application: app,
-    sourceIp: extractIPs(m[9] || "")[0],
+    sourceIp: extractIPs(m[8] || "")[0],
     rawLine: line,
     parserUsed: "syslog5424",
   };
@@ -1097,7 +1061,7 @@ function parseWindowsEventLog(line: string): NormalizedLog | null {
   // OR EventID=4625 OR <EventID>4625</EventID>.
   const eventId = line.match(/\bEvent\s*ID[=:\s]+(\d+)/i)?.[1];
   // XML format: <EventID>4625</EventID>
-  const xmlEventId = line.match(/<EventID\b[^>]*>(\d+)<\/EventID>/)?.[1];
+  const xmlEventId = line.match(/<EventID>(\d+)<\/EventID>/)?.[1];
   // Bare WEC / EVTX text format with no "EventID=" prefix:
   //   "... Microsoft-Windows-Security-Auditing 4625 An account failed ..."
   //   "... Microsoft-Windows-PowerShell 4104 ScriptBlockText: ..."
@@ -1333,17 +1297,8 @@ function parseCiscoSyslog(line: string): NormalizedLog | null {
   // ASA "outside:1.2.3.4/443", IOS ACL "1.2.3.4(443)".
   const protocol = msg.match(/\bProtocol:\s*(\w+)/i)?.[1]?.toLowerCase()
     ?? msg.match(/\b(TCP|UDP|ICMP|ICMPV6|GRE|ESP|AH|SCTP)\b/i)?.[1]?.toLowerCase();
-  // Destination port, to match every other firewall parser. Cisco lists the
-  // source before the destination, so a first-match grabbed the source
-  // ephemeral port and paired it with destinationIp — incoherent for
-  // port-based analytics. Prefer an explicit DstPort, else take the LAST
-  // ip/port pair on the line (destination always follows source).
-  const slashPorts = [...msg.matchAll(/\d{1,3}(?:\.\d{1,3}){3}\/(\d{1,5})/g)];
-  const parenPorts = [...msg.matchAll(/\d{1,3}(?:\.\d{1,3}){3}\((\d{1,5})\)/g)];
-  const port = safePort(
-    msg.match(/\bDstPort:\s*(\d{1,5})/i)?.[1]
-    ?? (slashPorts.length ? slashPorts[slashPorts.length - 1][1] : undefined)
-    ?? (parenPorts.length ? parenPorts[parenPorts.length - 1][1] : undefined)
+  const port = safePort(msg.match(/\d{1,3}(?:\.\d{1,3}){3}\/(\d{1,5})/)?.[1]
+    ?? msg.match(/\d{1,3}(?:\.\d{1,3}){3}\((\d{1,5})\)/)?.[1]
     ?? msg.match(/\b(?:Src|Dst)Port:\s*(\d{1,5})/i)?.[1]);
   const action = /\bden(?:y|ied)\b|\bdrop|\breject|\bblock(?:ed)?\b/i.test(msg) ? "blocked"
     : /\bteardown\b|\bterminat/i.test(msg) ? "teardown"
@@ -1718,12 +1673,13 @@ function parseZeek(line: string): NormalizedLog | null {
     const sni    = fields[off + 9] || "";  // server_name field
     zeekMsg = `zeek ssl: ${srcIp}:${srcPort} -> ${dstIp}:${dstPort} ${tlsVer}${sni ? ` sni=${sni}` : ""}`;
   } else if (logTypeResolved === "dns") {
-    // Zeek dns.log columns (relative to the same base as srcIp=off+2):
-    // 9 query, 10 qclass, 11 qclass_name, 12 qtype, 13 qtype_name. The query
-    // and type were read one column early (off+8=rtt, off+11=qclass_name), so
-    // the malicious-domain signal never reached the normalized message.
+    // dns.log has an extra trans_id column (off+7) that conn/ssl/http lack, so
+    // the payload is shifted one further right: query name is at off+9 (off+8 is
+    // rtt) and the human-readable type qtype_name at off+13 (off+11 is
+    // qclass_name). The old off+8/off+11 surfaced the RTT float and DNS class
+    // instead of the queried domain — defeating the malicious-domain signal.
     const query  = fields[off + 9]  || "";
-    const qtype  = fields[off + 13] || "";  // qtype_name, e.g. "A"/"AAAA"
+    const qtype  = fields[off + 13] || "";
     zeekMsg = `zeek dns: ${srcIp} -> ${dstIp}${query ? ` query=${query}` : ""}${qtype ? ` type=${qtype}` : ""}`;
   } else if (logTypeResolved === "http") {
     const host = fields[off + 8] || "";
@@ -1872,13 +1828,7 @@ function parseAzureLog(obj: any): NormalizedLog | null {
   return {
     timestamp: obj.time ? new Date(obj.time) : new Date(),
     source: obj.resourceId || "azure",
-    // Operator precedence made the old form `(obj.level || resultType===... || ...) ? "warn" : "info"`,
-    // so any non-empty obj.level string forced "warn" and the real severity was
-    // discarded (Error -> warn, Informational -> warn). Pass obj.level through
-    // normalizeLevel and only override to warn on an explicit failure result.
-    level: (obj.resultType === "Failure" || obj.properties?.result === "failure")
-      ? "warn"
-      : normalizeLevel(obj.level || "info"),
+    level: normalizeLevel(obj.level || obj.resultType === "Failure" || obj.properties?.result === "failure" ? "warn" : "info"),
     category: obj.category || "cloud",
     message: `${obj.operationName || ""} ${obj.resultDescription || obj.resultType || obj.properties?.result || ""}`,
     // SignInLogs / AuditLogs diagnostic exports carry the client address in
@@ -2339,7 +2289,7 @@ function parseSonicWall(line: string): NormalizedLog | null {
 
   return {
     timestamp: fields.time ? new Date(fields.time) : new Date(),
-    source: "sonicwall", level: levelFromSyslogSeverity(fields.pri),
+    source: "sonicwall", level: normalizeLevel(fields.pri || "6"),
     category: fields.id === "sslvpn" ? "vpn" : "firewall",
     message: fields.msg || line, sourceIp: src.ip, destinationIp: dst.ip,
     port: fields.dstport ? parseInt(fields.dstport) : dst.port ?? src.port,
@@ -3181,7 +3131,7 @@ function parseSysmon(line: string): NormalizedLog | null {
     return undefined;
   };
 
-  const eventId = line.match(/<EventID\b[^>]*>(\d+)<\/EventID>/)?.[1] || line.match(/EventID[:\s]*(\d+)/)?.[1];
+  const eventId = line.match(/<EventID>(\d+)<\/EventID>/)?.[1] || line.match(/EventID[:\s]*(\d+)/)?.[1];
   const image   = xField("Image");
   const cmdLine = xField("CommandLine");
   const srcIp   = xField("SourceIp");
@@ -40273,8 +40223,8 @@ function parseWindowsRDS(line: string): NormalizedLog | null {
 // Windows Logon / Logoff security event (4624/4625/4648/4740 etc.) KV / XML text
 //   Format: EventID=4625 TargetUserName=john TargetDomainName=CORP IpAddress=1.2.3.4 LogonType=3
 function parseWinSecurityLogon(line: string): NormalizedLog | null {
-  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID\b[^>]*>\d+<\/EventID>/.test(line)) return null;
-  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID\b[^>]*>(\d+)<\/EventID>/))?.[1];
+  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
+  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
   if (!eidStr) return null;
   const eid = Number(eidStr);
   const LOGON_EIDS = new Set([4624, 4625, 4626, 4627, 4634, 4647, 4648, 4649, 4675,
@@ -40309,8 +40259,8 @@ function parseWinSecurityLogon(line: string): NormalizedLog | null {
 
 // Windows Account Management security events (4720-4799 range) KV / XML text
 function parseWinAccountManagement(line: string): NormalizedLog | null {
-  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID\b[^>]*>\d+<\/EventID>/.test(line)) return null;
-  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID\b[^>]*>(\d+)<\/EventID>/))?.[1];
+  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
+  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
   if (!eidStr) return null;
   const eid = Number(eidStr);
   const ACCT_EIDS = new Set([4720,4722,4723,4724,4725,4726,4727,4728,4729,4730,4731,4732,4733,4734,
@@ -40342,8 +40292,8 @@ function parseWinAccountManagement(line: string): NormalizedLog | null {
 
 // Windows Kerberos / NTLM authentication events (4768-4777, 4821-4825) KV / XML text
 function parseWinKerberosNTLM(line: string): NormalizedLog | null {
-  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID\b[^>]*>\d+<\/EventID>/.test(line)) return null;
-  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID\b[^>]*>(\d+)<\/EventID>/))?.[1];
+  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
+  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
   if (!eidStr) return null;
   const eid = Number(eidStr);
   const KERB_EIDS = new Set([4768,4769,4770,4771,4774,4775,4776,4777,4821,4822,4823,4824,4825]);
@@ -40373,8 +40323,8 @@ function parseWinKerberosNTLM(line: string): NormalizedLog | null {
 
 // Windows Object Access events (4656-4663, 5140-5145, 5146-5149) KV / XML text
 function parseWinObjectAccess(line: string): NormalizedLog | null {
-  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID\b[^>]*>\d+<\/EventID>/.test(line)) return null;
-  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID\b[^>]*>(\d+)<\/EventID>/))?.[1];
+  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
+  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
   if (!eidStr) return null;
   const eid = Number(eidStr);
   const OBJ_EIDS = new Set([4656,4657,4658,4659,4660,4663,4671,4691,
@@ -40404,8 +40354,8 @@ function parseWinObjectAccess(line: string): NormalizedLog | null {
 
 // Windows Policy Change events (4700-4719, 4865-4912, 4944-4958, 6144-6145) KV / XML text
 function parseWinPolicyChange(line: string): NormalizedLog | null {
-  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID\b[^>]*>\d+<\/EventID>/.test(line)) return null;
-  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID\b[^>]*>(\d+)<\/EventID>/))?.[1];
+  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
+  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
   if (!eidStr) return null;
   const eid = Number(eidStr);
   const POL_EIDS = new Set([4670,4703,4704,4705,4706,4707,4713,4714,4715,4716,4717,4718,4719,
@@ -40433,8 +40383,8 @@ function parseWinPolicyChange(line: string): NormalizedLog | null {
 
 // Windows Privilege Use events (4672-4674) KV / XML text
 function parseWinPrivilegeUse(line: string): NormalizedLog | null {
-  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID\b[^>]*>\d+<\/EventID>/.test(line)) return null;
-  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID\b[^>]*>(\d+)<\/EventID>/))?.[1];
+  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
+  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
   if (!eidStr) return null;
   const eid = Number(eidStr);
   if (![4672, 4673, 4674].includes(eid)) return null;
@@ -40459,8 +40409,8 @@ function parseWinPrivilegeUse(line: string): NormalizedLog | null {
 
 // Windows Firewall audit events (4944-4958, 5024-5037, 5146-5149, 5447) KV / XML text
 function parseWinFirewallAudit(line: string): NormalizedLog | null {
-  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID\b[^>]*>\d+<\/EventID>/.test(line)) return null;
-  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID\b[^>]*>(\d+)<\/EventID>/))?.[1];
+  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
+  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
   if (!eidStr) return null;
   const eid = Number(eidStr);
   const FW_EIDS = new Set([4944,4945,4946,4947,4948,4949,4950,4951,4952,4954,4956,4957,4958,
@@ -40487,8 +40437,8 @@ function parseWinFirewallAudit(line: string): NormalizedLog | null {
 
 // Windows Process Tracking events (4688, 4689, 4696) — rich command-line extraction
 function parseWinProcessEvent(line: string): NormalizedLog | null {
-  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID\b[^>]*>\d+<\/EventID>/.test(line)) return null;
-  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID\b[^>]*>(\d+)<\/EventID>/))?.[1];
+  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
+  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
   if (!eidStr) return null;
   const eid = Number(eidStr);
   if (![4688, 4689, 4696].includes(eid)) return null;
@@ -90497,7 +90447,23 @@ export function setCustomParserHook(
 // cap added previously, and (c) the largest legitimate Windows EventLog
 // payload we see in the wild. Truncated lines keep the suffix marker so
 // operators can spot them in stored payloads.
-const _MAX_PARSE_BYTES = 65536;
+// Field-extraction window. This bounds ONLY how much of a line the vendor
+// parsers scan — the caller preserves the full original text separately
+// (rawPayload.originalMessage), so nothing is lost from storage. Lowered from
+// 64 KB to 16 KB: real log lines that need structured parsing front-load their
+// fields well inside 16 KB (syslog, CEF/LEEF, Windows EventLog, JSON), and the
+// smaller window caps the worst-case cost of the O(n^2) key=value extractors
+// (see LONG_UNBROKEN_RUN below) to a few tens of ms instead of ~3 s per line.
+const _MAX_PARSE_BYTES = 16384;
+
+// A run of thousands of non-whitespace characters with no delimiter is never a
+// legitimate structured log line — real KV/CEF/syslog/JSON breaks every few
+// dozen chars — but such a run forces the vendor `while (re.exec(line))`
+// key=value loops into quadratic backtracking, blocking the single-threaded
+// ingest loop for every tenant. Lines matching this are routed straight to a
+// raw normalization (full text still preserved by the caller). The test is a
+// single bounded, non-backtracking scan → linear in line length.
+const LONG_UNBROKEN_RUN = /[^\s]{2048,}/;
 
 function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // @ts-ignore TS2563: file intentionally contains 4000+ parsers; module size exceeds TS control-flow limit
@@ -90510,6 +90476,26 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     // don't get a null bucket — empty-after-trim is a real ingest signal
     // (TCP keepalive padding, blank lines in batches) worth counting.
     return { timestamp: new Date(), source: "unknown", level: "info", category: "unknown", message: "", rawLine: line, parserUsed: "empty" };
+  }
+
+  // DoS guard (see LONG_UNBROKEN_RUN): bail out before the vendor parser chain
+  // on lines carrying a huge delimiter-free token, which would otherwise drive
+  // the key=value extractors quadratic. Level/IP heuristics run on a bounded
+  // prefix so the guard itself stays linear.
+  if (LONG_UNBROKEN_RUN.test(trimmed)) {
+    const head = trimmed.slice(0, 2048);
+    return {
+      timestamp: new Date(),
+      source: "unknown",
+      level: /\b(?:error|fail|crit|emerg|alert|fatal|panic)\b/i.test(head) ? "error"
+           : /\b(?:warn|denied|blocked|reject|drop|unauthorized)\b/i.test(head) ? "warn"
+           : /\b(?:debug|trace|verbose)\b/i.test(head) ? "debug" : "info",
+      category: "raw",
+      message: trimmed,
+      sourceIp: extractIPs(head)[0],
+      rawLine: line,
+      parserUsed: "raw-oversized-token",
+    };
   }
 
   // Fast-path raw exit. Plain English text with no structural markers can't
@@ -97273,8 +97259,8 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // ── Batch 28 — Windows Security Event Log specialized text parsers ──────────
 
   // 278. Windows Logon/Logoff security events (4624/4625/4648/4740 etc.)
-  if (/\bEventID[=:\s]+\d+/i.test(trimmed) || /<EventID\b[^>]*>\d+<\/EventID>/.test(trimmed)) {
-    const eid = Number((trimmed.match(/\bEventID[=:\s]+(\d+)/i) ?? trimmed.match(/<EventID\b[^>]*>(\d+)<\/EventID>/))?.[1]);
+  if (/\bEventID[=:\s]+\d+/i.test(trimmed) || /<EventID>\d+<\/EventID>/.test(trimmed)) {
+    const eid = Number((trimmed.match(/\bEventID[=:\s]+(\d+)/i) ?? trimmed.match(/<EventID>(\d+)<\/EventID>/))?.[1]);
     if ([4624,4625,4626,4627,4634,4647,4648,4649,4675,4778,4779,4800,4801,4802,4803,4964,5378,5632,5633].includes(eid)) {
       const parsed = parseWinSecurityLogon(trimmed);
       if (parsed) return parsed;

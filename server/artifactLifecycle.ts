@@ -152,11 +152,16 @@ async function correlateArtifactsAcrossCases(): Promise<{ correlated: number; of
     for (const row of validRows) {
       const offenseIds: string[] = row.offense_ids || [];
 
-      // Update linkedOffenseCount on all artifacts with this value
+      // Update linkedOffenseCount on all artifacts with this value.
+      // Do NOT bump last_seen here: this correlation job runs every ~5 min and
+      // would otherwise reset last_seen = NOW() for every cross-case artifact on
+      // each pass, pinning its age at ~0 so the relevance-decay curve never
+      // decays (relevance stuck at 100 forever, and the cleanup path unreachable).
+      // Recurrence is already rewarded by the linked_offense_count boost in the
+      // relevance score; last_seen must reflect genuine last observation only.
       await db.execute(sql`
         UPDATE offense_artifacts
-        SET linked_offense_count = ${offenseIds.length},
-            last_seen = GREATEST(last_seen, NOW())
+        SET linked_offense_count = ${offenseIds.length}
         WHERE value = ${row.value}
           AND artifact_type = ${row.artifact_type}
           AND tenant_id = ${row.tenant_id}
@@ -251,13 +256,23 @@ async function enforceArtifactRetention(): Promise<{ expired: number; expiresSet
     `);
     expired = (deleteResult as any).rowCount || 0;
 
-    // Also delete artifacts with relevance score = 0 and age > 365 days (batched)
+    // Also purge stale zero-relevance artifacts — but ONLY once genuinely
+    // expired. relevance_score is a prioritization/decay signal, not the
+    // retention authority, and the decay curve hard-caps at 365 days (ELSE 0),
+    // so EVERY single-offense artifact past a year reads relevance 0 regardless
+    // of its configured retention. Without the expiry guard this deleted
+    // artifacts with a long retention (e.g. a 730-day legal-hold/evidence item)
+    // ~330 days before expires_at — silent evidence loss. Gate on expires_at so
+    // this can never remove an unexpired artifact (Path 1 above is the real
+    // retention delete; this stays a safe subset of it).
     const zeroRelevanceResult = await db.execute(sql`
       DELETE FROM offense_artifacts
       WHERE id IN (
         SELECT id FROM offense_artifacts
         WHERE relevance_score <= 0
           AND created_at < NOW() - INTERVAL '365 days'
+          AND expires_at IS NOT NULL
+          AND expires_at < NOW()
         LIMIT 1000
       )
     `);

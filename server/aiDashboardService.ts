@@ -102,6 +102,14 @@ function selectWidgets(intent: DashboardIntent, dataCatalog: Record<string, any>
     addWidget('table', 'Open Incidents', 'offenses', 12, 6);
     addWidget('pie', 'Alert Severity Distribution', 'alerts');
   }
+  if (intent.focus.includes('network')) {
+    // parseIntent emits a 'network' focus (and the data catalog has a network
+    // entry), but selectWidgets had no matching branch — so a "network"/"traffic"
+    // prompt produced zero network widgets and fell through to the generic
+    // fallback, while the name/tags/dataSourcesUsed still claimed "network".
+    addWidget('chart', 'Network Traffic Over Time', 'network', 12, 4);
+    addWidget('table', 'Top Talkers', 'network', 12, 6);
+  }
   if (intent.focus.includes('user_behavior')) {
     addWidget('table', 'User Activity Anomalies', 'ueba', 12, 6);
   }

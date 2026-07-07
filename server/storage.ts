@@ -362,6 +362,7 @@ export interface IStorage {
     tenantId?: string;
     page?: number;
     limit?: number;
+    maxLimit?: number;
     level?: string;
     search?: string;
     startDate?: Date;
@@ -1135,8 +1136,17 @@ export class DatabaseStorage implements IStorage {
         .orderBy(desc(systemMetrics.recordedAt))
         .limit(1);
       if (tenantRow) return tenantRow;
-      // Fall back to the most recent global (null tenantId) snapshot
+      // Fall back to the most recent GLOBAL (null tenantId) snapshot only.
+      // The unfiltered query below would return whichever tenant recorded metrics
+      // most recently — leaking another tenant's system metrics to a tenant that
+      // has none of its own.
+      const [globalRow] = await db.select().from(systemMetrics)
+        .where(isNull(systemMetrics.tenantId))
+        .orderBy(desc(systemMetrics.recordedAt))
+        .limit(1);
+      return globalRow;
     }
+    // No tenant scope requested (intentional platform-wide lookup).
     const [result] = await db.select().from(systemMetrics)
       .orderBy(desc(systemMetrics.recordedAt))
       .limit(1);
@@ -1268,6 +1278,22 @@ export class DatabaseStorage implements IStorage {
 
   async createAlert(alert: InsertAlert): Promise<Alert> {
     const [result] = await db.insert(alerts).values(alert as any).returning();
+    // Kick the automatic enrichment pipeline (tenant-scoped IOC match, high-risk
+    // GeoIP flag, MITRE mapping, threat-score uplift). The pipeline was fully
+    // implemented and documented as "called after alert creation" but its only
+    // entrypoint, enqueueAlertEnrichment, had no callers anywhere — so new
+    // alerts were never auto-enriched and known-bad-IOC alerts looked identical
+    // to benign ones until an analyst manually hit /enrich. This is the central
+    // creation helper, so wiring it here covers every path that goes through
+    // storage.createAlert. Fire-and-forget + dynamic import: enrichment runs in
+    // the background and must never block or fail alert creation, and the
+    // dynamic import avoids a module load-order cycle (storage is imported very
+    // early and widely).
+    if (result?.id && result?.tenantId) {
+      void import("./alertEnrichmentPipeline")
+        .then(m => m.enqueueAlertEnrichment(result.id, result.tenantId as string))
+        .catch(e => dbLog.warn(`alert enrichment enqueue failed: ${(e as any)?.message ?? String(e)}`));
+    }
     return result;
   }
 
@@ -1511,7 +1537,10 @@ export class DatabaseStorage implements IStorage {
       const categories   = logs.map(l => l.category ?? 'general');
       const threatScores = logs.map(l => l.threatScore ?? null);
       const iocArrays    = logs.map(l =>
-        l.iocs == null ? null : `{${(l.iocs as string[]).map(v => `"${v.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}`).join(',')}}`
+        // Each element must be wrapped in BOTH quotes; the missing closing quote
+        // produced an unparseable text[] literal (e.g. {"a,"b}), throwing at
+        // insert and forcing the slow chunked fallback for any log carrying iocs.
+        l.iocs == null ? null : `{${(l.iocs as string[]).map(v => `"${String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`).join(',')}}`
       );
       const tenantIds    = logs.map(l => l.tenantId ?? null);
       const storageTiers = logs.map(l => l.storageTier ?? null);
@@ -1612,6 +1641,7 @@ export class DatabaseStorage implements IStorage {
     tenantId?: string;
     page?: number;
     limit?: number;
+    maxLimit?: number;
     level?: string;
     search?: string;
     startDate?: Date;
@@ -1621,8 +1651,14 @@ export class DatabaseStorage implements IStorage {
     sourceIp?: string;
     storageTier?: string;
   }): Promise<{ logs: SecurityLog[]; total: number; page: number; totalPages: number }> {
-    const page = options.page || 1;
-    const limit = Math.min(options.limit || 50, 500);
+    // Clamp defensively: a negative/zero page would produce a negative OFFSET
+    // (Postgres error → 500). Callers already clamp, but keep the method safe on
+    // its own so a future caller can't reintroduce the bug. The default ceiling
+    // is 500 (the paginated management view pages through with ?page=), but a
+    // bulk one-shot caller (e.g. /api/logs/export) can raise it via maxLimit so
+    // its request isn't silently truncated to 500.
+    const page = Math.max(1, Math.floor(options.page || 1));
+    const limit = Math.min(Math.max(1, options.limit || 50), Math.max(1, options.maxLimit ?? 500));
     const offset = (page - 1) * limit;
 
     const conditions: any[] = [];
@@ -2309,11 +2345,19 @@ export class DatabaseStorage implements IStorage {
     let query = db.select().from(customDashboards);
     
     if (tenantId && userId) {
-      // Get dashboards created by the user OR shared with the user
+      // Dashboards created by the user OR shared, WITHIN this tenant. The OR must
+      // be its own parenthesized group: a raw `created_by = U OR is_shared = true`
+      // fragment inside and() emits `tenant_id = T AND created_by = U OR
+      // is_shared = true`, and since AND binds tighter than OR that is
+      // `(tenant_id = T AND created_by = U) OR is_shared = true` — the is_shared
+      // branch loses the tenant filter and leaks every tenant's shared dashboards.
       query = db.select().from(customDashboards).where(
         and(
           eq(customDashboards.tenantId, tenantId),
-          sql`${customDashboards.createdBy} = ${userId} OR ${customDashboards.isShared} = true`
+          or(
+            eq(customDashboards.createdBy, userId),
+            eq(customDashboards.isShared, true),
+          )
         )
       );
     } else if (tenantId) {
@@ -2927,12 +2971,23 @@ export class DatabaseStorage implements IStorage {
 
   async createAiModel(model: InsertAiModel): Promise<AiModel> {
     const [result] = await db.insert(aiModels).values(model).onConflictDoNothing().returning();
-    if (!result) {
-      // Model already exists — return the existing one
-      const [existing] = await db.select().from(aiModels).where(eq(aiModels.name, model.name)).limit(1);
-      return existing;
+    if (result) return result;
+    // Insert hit the GLOBAL unique constraint on `name`. Only hand back the
+    // pre-existing row if this caller is allowed to see it — its own tenant's
+    // model or a platform-wide (tenantId IS NULL) catalog entry. Re-fetching
+    // by name alone would return ANOTHER tenant's private row and leak its
+    // endpoint/headers/config (only apiKey is masked at the route), while the
+    // name collision masqueraded as a successful create.
+    const scope = model.tenantId
+      ? or(eq(aiModels.tenantId, model.tenantId), isNull(aiModels.tenantId))
+      : isNull(aiModels.tenantId);
+    const [existing] = await db.select().from(aiModels)
+      .where(and(eq(aiModels.name, model.name), scope))
+      .limit(1);
+    if (!existing) {
+      throw new Error(`AI model name "${model.name}" is already in use`);
     }
-    return result;
+    return existing;
   }
 
   async getAiModel(id: string): Promise<AiModel | undefined> {
@@ -3183,6 +3238,29 @@ export class DatabaseStorage implements IStorage {
       revokedBy,
       revokeReason: 'Bulk session revocation',
     }).where(and(...conditions));
+    // Marking sessionAudit.revokedAt alone does NOT log the other devices out —
+    // isAuthenticated validates the connect-pg-simple session row, not the audit
+    // marker. Actually delete the user's session-store rows (except the current
+    // one) so "log out all other devices" takes effect immediately. Mirrors the
+    // proven password-change revocation in localAuth (native + passport shapes).
+    try {
+      if (excludeSessionId) {
+        await db.execute(sql`
+          DELETE FROM sessions
+          WHERE sid <> ${excludeSessionId}
+            AND (sess->>'nativeUserId' = ${userId} OR sess->'passport'->>'user' = ${userId})
+        `);
+      } else {
+        await db.execute(sql`
+          DELETE FROM sessions
+          WHERE sess->>'nativeUserId' = ${userId} OR sess->'passport'->>'user' = ${userId}
+        `);
+      }
+    } catch (err: any) {
+      // Best-effort: the audit rows are already marked; a store-cleanup failure
+      // must not fail the whole revoke-all.
+      dbLog.warn(`revokeAllUserSessions: session-store cleanup failed: ${err?.message ?? String(err)}`);
+    }
     return countRows.length;
   }
 
@@ -4073,7 +4151,7 @@ export class DatabaseStorage implements IStorage {
   }
 
 
-  async getUebaAnomalies(userProfileId?: string, tenantId?: string, status?: string, limit = 500): Promise<UebaAnomaly[]> {
+  async getUebaAnomalies(userProfileId?: string, tenantId?: string, status?: string | string[], limit = 500): Promise<UebaAnomaly[]> {
     // Build the WHERE from every provided predicate. The old short-circuit on
     // userProfileId dropped tenantId and status entirely, so a caller passing a
     // (known/guessed) profile id owned by another tenant received that tenant's
@@ -4082,7 +4160,12 @@ export class DatabaseStorage implements IStorage {
     const conds: any[] = [];
     if (userProfileId) conds.push(eq(uebaAnomalies.userProfileId, userProfileId));
     if (tenantId) conds.push(eq(uebaAnomalies.tenantId, tenantId));
-    if (status) conds.push(eq(uebaAnomalies.status, status as any));
+    if (status) {
+      // Accept a single status or a set (e.g. the "unreviewed" set new+investigating).
+      conds.push(Array.isArray(status)
+        ? inArray(uebaAnomalies.status, status as any[])
+        : eq(uebaAnomalies.status, status as any));
+    }
     const q = db.select().from(uebaAnomalies);
     return await (conds.length ? q.where(and(...conds)) : q)
       .orderBy(desc(uebaAnomalies.detectedAt))
@@ -6336,12 +6419,16 @@ export class MemStorage implements IStorage {
     return result;
   }
 
-  async getUebaAnomalies(userProfileId?: string, tenantId?: string, status?: string, limit = 500): Promise<UebaAnomaly[]> {
+  async getUebaAnomalies(userProfileId?: string, tenantId?: string, status?: string | string[], limit = 500): Promise<UebaAnomaly[]> {
     if (userProfileId) {
       return await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.userProfileId, userProfileId)).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
     }
     if (tenantId && status) {
-      return await db.select().from(uebaAnomalies).where(and(eq(uebaAnomalies.tenantId, tenantId), eq(uebaAnomalies.status, status as any))).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
+      // Accept a single status or a set (e.g. the "unreviewed" set new+investigating).
+      const statusCond = Array.isArray(status)
+        ? inArray(uebaAnomalies.status, status as any[])
+        : eq(uebaAnomalies.status, status as any);
+      return await db.select().from(uebaAnomalies).where(and(eq(uebaAnomalies.tenantId, tenantId), statusCond)).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
     }
     if (tenantId) {
       return await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.tenantId, tenantId)).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
@@ -6574,6 +6661,29 @@ export class MemStorage implements IStorage {
       revokedBy,
       revokeReason: 'Bulk session revocation',
     }).where(and(...conditions));
+    // Marking sessionAudit.revokedAt alone does NOT log the other devices out —
+    // isAuthenticated validates the connect-pg-simple session row, not the audit
+    // marker. Actually delete the user's session-store rows (except the current
+    // one) so "log out all other devices" takes effect immediately. Mirrors the
+    // proven password-change revocation in localAuth (native + passport shapes).
+    try {
+      if (excludeSessionId) {
+        await db.execute(sql`
+          DELETE FROM sessions
+          WHERE sid <> ${excludeSessionId}
+            AND (sess->>'nativeUserId' = ${userId} OR sess->'passport'->>'user' = ${userId})
+        `);
+      } else {
+        await db.execute(sql`
+          DELETE FROM sessions
+          WHERE sess->>'nativeUserId' = ${userId} OR sess->'passport'->>'user' = ${userId}
+        `);
+      }
+    } catch (err: any) {
+      // Best-effort: the audit rows are already marked; a store-cleanup failure
+      // must not fail the whole revoke-all.
+      dbLog.warn(`revokeAllUserSessions: session-store cleanup failed: ${err?.message ?? String(err)}`);
+    }
     return countRows.length;
   }
 

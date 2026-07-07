@@ -336,30 +336,33 @@ export class AILoadBalancer {
    */
   private async processRequest(request: QueuedRequest): Promise<void> {
     const startTime = Date.now();
-    
+    // Captured in the outer scope so the catch can attribute a failure to the
+    // model that was ACTUALLY selected. Previously the failure path used
+    // request.options?.preferredModel, which is undefined for normal auto-routing
+    // — so recordFailure never ran, the circuit breaker never tripped on a dead
+    // model, and failover never happened; and when a preferredModel WAS passed
+    // but selectModel chose a different one, the failure was mischarged to the
+    // innocent preferred model.
+    let selectedModel: AiModel | null = null;
+
     // Check timeout
     if (Date.now() - request.enqueueTime > request.timeout) {
       this.stats.failedRequests++;
       request.reject(new Error('Request timed out in queue'));
       return;
     }
-    
-    // Hoisted so the catch block can attribute a failure to the model that
-    // actually ran, not to request.options.preferredModel (which is undefined
-    // on the normal auto-routing path — see the catch block below).
-    let selectedModel: AiModel | null = null;
 
     try {
       const model = await this.selectModel(request.tenantId, request.taskType, {
         preferredModel: request.options?.preferredModel,
         threatScore: request.options?.threatScore
       });
-      selectedModel = model;
-
+      
       if (!model) {
         throw new Error('No AI model available');
       }
-      
+      selectedModel = model;
+
       // Increment rate limit counter
       this.incrementRateLimit(model.id);
       
@@ -396,8 +399,8 @@ export class AILoadBalancer {
     } catch (error: any) {
       this.stats.failedRequests++;
 
-      // Attribute the failure to the model that actually ran (falling back to
-      // preferredModel only if selection itself failed before choosing one).
+      // Attribute the failure to the model that was actually selected (falling
+      // back to preferredModel only if selection itself failed before assigning).
       const failedModelId = selectedModel?.id ?? request.options?.preferredModel;
       if (failedModelId) {
         db.insert(inferenceJobs).values({
@@ -410,7 +413,9 @@ export class AILoadBalancer {
           tenantId: request.tenantId,
         } as any).catch(() => { /* non-critical */ });
 
-        // Record failure for circuit breaker
+        // Record failure for the circuit breaker against the real model, so it
+        // trips after failureThreshold consecutive failures and selectModel
+        // fails over to the next healthy model.
         this.recordFailure(failedModelId);
       }
 
@@ -593,6 +598,15 @@ export class AILoadBalancer {
             if (Date.now() - health.circuitOpenedAt > this.circuitConfig.resetTimeout) {
               health.circuitOpen = false;
               health.consecutiveFailures = 0;
+              // Restore to a selectable (half-open) state. recordFailure sets
+              // isHealthy=false when it opens the circuit, but the reset only
+              // cleared circuitOpen — leaving isHealthy=false. selectModel's
+              // filter requires isHealthy && !circuitOpen, and the only path
+              // that sets isHealthy=true is recordSuccess, which can't run until
+              // the model is selected: a recovered endpoint would be excluded
+              // from routing forever. Mark it healthy so it can take a trial
+              // request (and be re-opened by recordFailure if it's still down).
+              health.isHealthy = true;
               lbLog.info(`[LoadBalancer] Circuit reset for model ${model.id}`);
             }
           }

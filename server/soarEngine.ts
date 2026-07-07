@@ -139,15 +139,19 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
           output = { sent: false, message: "Webhook URL is not allowed (private/loopback addresses blocked)" };
           break;
         }
+        // Spread triggerData FIRST so the entity's fields provide context
+        // (sourceIp, hostname, ...) but the operator-configured title/message/
+        // severity below take precedence. Previously the spread came last and
+        // clobbered config.* with the triggering alert's own title/description/
+        // severity — so a step configured to escalate ("CRITICAL: IP blocked")
+        // was silently sent with the alert's original (e.g. "low") values.
+        // Each explicit field still falls back to the entity value, then a
+        // generic default, when the operator left it unset.
         const payload = {
-          // Spread triggerData FIRST so it only supplies extra context fields;
-          // the operator-configured title/message/severity below must win.
-          // Spreading it last clobbered them with the triggering alert/offense's
-          // own title/severity/description on every auto-triggered notification.
           ...context.triggerData,
-          title: config.title || `SOAR Alert: ${context.playbookName}`,
-          description: config.message || `Playbook "${context.playbookName}" triggered.`,
-          severity: config.severity || "high",
+          title: config.title || context.triggerData?.title || `SOAR Alert: ${context.playbookName}`,
+          description: config.message || context.triggerData?.description || `Playbook "${context.playbookName}" triggered.`,
+          severity: config.severity || context.triggerData?.severity || "high",
           timestamp: new Date().toISOString(),
         };
 
@@ -162,6 +166,7 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload),
+            redirect: "error", // don't follow 3xx to an internal/metadata address
             signal: AbortSignal.timeout(10000),
           });
           output = { sent: resp.ok, status: resp.status };
@@ -208,6 +213,11 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
           method,
           headers: safeHeaders,
           body: method !== "GET" ? JSON.stringify(config.body || context.triggerData || {}) : undefined,
+          // redirect:"error" — the URL was SSRF-validated above, but the default
+          // redirect:"follow" would let a validated public endpoint 3xx to an
+          // internal/metadata address (169.254.169.254, loopback) that bypasses
+          // the guard. Refuse to follow redirects (matches cloudApiPoller.ts).
+          redirect: "error",
           signal: AbortSignal.timeout(config.timeoutMs || 30000),
         });
         const body = await resp.text();
@@ -272,7 +282,14 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
         const field = config.field || "severity";
         const operator = config.operator || "equals";
         const value = config.value;
-        const actual = context.triggerData?.[field] || context[field];
+        // Pick triggerData[field] whenever the key is PRESENT — even when its
+        // value is falsy (0, false, ""). The old `|| context[field]` discarded
+        // those, so conditions like `enabled equals false` or `count equals 0`
+        // silently fell through to context[field] (usually undefined) and never
+        // matched, misrouting playbook branches on numeric/boolean fields.
+        const actual = (context.triggerData != null && field in context.triggerData)
+          ? context.triggerData[field]
+          : context[field];
         let match = false;
         switch (operator) {
           case "equals": match = actual === value; break;
@@ -283,11 +300,14 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
           default: match = actual === value;
         }
         output = { field, operator, value, actual, match };
-        // "skip_next" is an onSuccess policy (schema + UI dropdowns only expose
-        // it there; onFailure is stop|continue|retry|goto_step). Checking
-        // onFailure here made the branch dead, so a condition step could never
-        // guard the next step. Gate the skip on onSuccess: when the condition
-        // does not match, skip the following step.
+        // A condition step's branch directive ("skip_next") is stored in
+        // onSuccess (schema: on_success enumerates continue|skip_next|goto_step|
+        // end; the editor's "On Success" control is the only writer). onFailure
+        // holds the *error*-path directive (stop|continue|retry|goto_step) and
+        // never carries skip_next, so reading it here made the guard inert:
+        // _skipNext was never set, and the step gated behind the condition
+        // (typically a destructive block_ip / isolate_host / disable_user) ran
+        // unconditionally regardless of whether the condition matched.
         if (!match && step.onSuccess === "skip_next") {
           context._skipNext = true;
         }
@@ -305,11 +325,18 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
         const { promisify } = await import("util");
         const execFileAsync = promisify(execFile);
         const scriptsDir = process.env.SOAR_SCRIPTS_DIR || "/opt/exsiem/scripts";
-        const args = (config.args || []) as string[];
-        // Validate each argument to prevent injection
-        const safeArgs = args.map((a: string) => String(a).replace(/[;&|`$(){}[\]]/g, ""));
+        // args may contain {{triggerData.*}} expansions from attacker-influenced
+        // event/alert fields. execFile never invokes a shell, so the old
+        // metachar-strip defended against the wrong threat and let a leading `-`
+        // through — argument/flag injection (e.g. a value "--output=/etc/cron.d/x"
+        // parsed as a flag by the target script). Reject leading-dash args and
+        // prepend `--` so a conforming script treats everything after as operands.
+        const args = (config.args || []).map((a: any) => String(a));
+        if (args.some((a: string) => a.startsWith("-"))) {
+          throw new Error("run_script arguments may not start with '-' (argument-injection guard)");
+        }
         try {
-          const { stdout, stderr } = await execFileAsync(`${scriptsDir}/${scriptName}.sh`, safeArgs, {
+          const { stdout, stderr } = await execFileAsync(`${scriptsDir}/${scriptName}.sh`, ["--", ...args], {
             timeout: Math.min((config.timeoutSeconds || 30) * 1000, 300_000),
             maxBuffer: 1024 * 1024,
             env: { ...process.env, SOAR_EXEC_ID: context.executionId || "" },
@@ -348,6 +375,10 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
               ...(config.apiToken ? { Authorization: `Bearer ${config.apiToken}` } : {}),
             },
             body: JSON.stringify({ username, action: "disable", reason: config.reason || "SOAR auto-disable" }),
+            // redirect:"error" — critical here: this request carries a Bearer
+            // token, so following a 3xx to an attacker/internal host would leak
+            // the credential and hit internal services. Refuse redirects.
+            redirect: "error",
             signal: AbortSignal.timeout(15000),
           });
           output = { action: "user_disabled", username, apiStatus: resp.status, ok: resp.ok };
@@ -845,6 +876,23 @@ export async function checkPlaybookTriggers(
             if (lastExec && (Date.now() - new Date(lastExec as string).getTime()) < playbook.cooldownMinutes * 60_000) {
               return; // Still in cooldown
             }
+          }
+
+          // Enforce maxConcurrentExecutions on the AUTO-TRIGGER path. The cap in
+          // executePlaybook only runs on the non-resume branch, which auto-triggers
+          // never take (they always pass a pre-inserted execution id and resume),
+          // so without this an attacker driving many distinct-entity alerts spawns
+          // unbounded concurrent runs of a playbook declared maxConcurrentExecutions:N
+          // — an action storm (block_ip/isolate_host/webhook). Checked under the
+          // same advisory lock so it's race-free with sibling workers.
+          const maxConc = (playbook as any).maxConcurrentExecutions ?? 0;
+          if (maxConc > 0) {
+            const runRes = await tx.execute(sql`
+              SELECT COUNT(*)::int AS n FROM soar_playbook_executions
+              WHERE playbook_id = ${playbook.id} AND status = 'running'
+            `);
+            const running = Number((runRes as any).rows?.[0]?.n ?? 0);
+            if (running >= maxConc) return; // at capacity — don't start another
           }
 
           const recent = await tx.execute(sql`

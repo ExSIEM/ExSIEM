@@ -301,9 +301,28 @@ export async function triggerClusterUpdate(opts: {
     return isIPv4 || isIPv6;
   }
 
+  // The CLUSTER_KEY (a shared secret that authenticates /api/system/update, which
+  // runs `git pull && npm run build` — i.e. RCE) is about to be sent to each
+  // node's ip_address. Those IPs come from the cluster_nodes TABLE; a compromised
+  // node's self-registration or any DB write could point one at an
+  // attacker-controlled host and exfiltrate the key. isSafeClusterIp only blocks
+  // private/metadata ranges — it allows any public IP. Restrict delivery to an
+  // operator-configured allowlist so an injected row can't harvest the key.
+  const allowlist = new Set(
+    (process.env.CLUSTER_NODE_ALLOWLIST ?? "")
+      .split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)
+  );
+  const nodeAllowed = (ip: string): boolean => {
+    if (allowlist.size === 0) {
+      onProgress(`WARNING: CLUSTER_NODE_ALLOWLIST is not set — delivering CLUSTER_KEY to DB-listed node ${ip} without an allowlist. Set CLUSTER_NODE_ALLOWLIST to pin trusted node IPs.`);
+      return true; // preserve existing behavior for un-configured deployments
+    }
+    return allowlist.has(ip.trim().toLowerCase());
+  };
+
   // Separate manager from non-manager nodes
-  const nonManagerNodes = rows.filter((r) => r.node_type !== "manager" && isSafeClusterIp(r.ip_address));
-  const managerNodes = rows.filter((r) => r.node_type === "manager" && isSafeClusterIp(r.ip_address));
+  const nonManagerNodes = rows.filter((r) => r.node_type !== "manager" && isSafeClusterIp(r.ip_address) && nodeAllowed(r.ip_address));
+  const managerNodes = rows.filter((r) => r.node_type === "manager" && isSafeClusterIp(r.ip_address) && nodeAllowed(r.ip_address));
 
   const clusterKey = process.env.CLUSTER_KEY ?? "";
 
@@ -517,7 +536,14 @@ export function registerUpdateRoutes(app: Express): void {
   });
 
   // ── GET /api/system/update/stream ─────────────────────────────────────────
+  // Admin-only: streams the live output of a privileged self-update (git pull /
+  // npm build) which can surface filesystem paths, remote URLs, and build
+  // secrets. Matches the admin gate on the POST that triggers the update.
   app.get("/api/system/update/stream", isAuthenticated, (req: any, res) => {
+    const streamRole = req.user?.role ?? req.user?.claims?.role;
+    if (!roleAtLeast(streamRole, "admin")) {
+      return res.status(403).json({ error: "Admin access required to view update output" });
+    }
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache");
     res.setHeader("Connection", "keep-alive");
@@ -568,7 +594,13 @@ export function registerUpdateRoutes(app: Express): void {
   });
 
   // ── GET /api/system/update/history ────────────────────────────────────────
-  app.get("/api/system/update/history", isAuthenticated, (_req: any, res) => {
+  // Admin-only: returns the raw self-update/build log verbatim (internal paths,
+  // git remotes, build output). Same gate as the update trigger + live stream.
+  app.get("/api/system/update/history", isAuthenticated, (req: any, res) => {
+    const histRole = req.user?.role ?? req.user?.claims?.role;
+    if (!roleAtLeast(histRole, "admin")) {
+      return res.status(403).json({ error: "Admin access required to view update history" });
+    }
     const logPaths = [
       "/var/log/exsiem-installer/update.log",
       "/tmp/exsiem-update.log",

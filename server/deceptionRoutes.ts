@@ -26,6 +26,7 @@ import {
   deceptionEventsTable as deceptionEvents,
   createHoneypot,
   deactivateHoneypot,
+  reconcileHoneypotRoute,
   testTriggerHoneypot,
   getHoneypotStats,
   type Honeypot,
@@ -179,9 +180,14 @@ export function registerDeceptionRoutes(app: Express): void {
         return res.status(404).json({ message: "Honeypot not found" });
       }
 
-      // If deactivated, remove from active routes
+      // Reconcile the live-route registry with the new row. Deactivation removes
+      // the trap; any other change (reactivation, path change, etc.) rebuilds it
+      // — previously only the deactivate case was wired, so reactivating or
+      // moving a honeypot left it silently 404'ing despite isActive=true.
       if (body.isActive === false) {
         await deactivateHoneypot(id, tenantId);
+      } else {
+        reconcileHoneypotRoute(updated as Honeypot);
       }
 
       res.json(updated);
@@ -220,7 +226,7 @@ export function registerDeceptionRoutes(app: Express): void {
   });
 
   // GET /api/deception/events
-  app.get("/api/deception/events", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  app.get("/api/deception/events", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
       const tenantId = (req as any).tenantId as string;
       const page = Math.max(1, parseInt(String(req.query.page || "1"), 10));
@@ -277,7 +283,7 @@ export function registerDeceptionRoutes(app: Express): void {
   });
 
   // GET /api/deception/stats
-  app.get("/api/deception/stats", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  app.get("/api/deception/stats", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
       const tenantId = (req as any).tenantId as string;
       const stats = await getHoneypotStats(tenantId);
@@ -364,7 +370,7 @@ export function registerDeceptionRoutes(app: Express): void {
   });
 
   // GET /api/deception/attacker-intel — top attacker IPs with aggregated stats
-  app.get("/api/deception/attacker-intel", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+  app.get("/api/deception/attacker-intel", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
       const tenantId = (req as any).tenantId as string;
       const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);

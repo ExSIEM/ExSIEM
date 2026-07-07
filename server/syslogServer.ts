@@ -24,6 +24,7 @@ import { fileURLToPath } from "url";
 import { createChildLogger } from "./logger";
 const sysLog = createChildLogger("syslog");
 import net from "net";
+import { StringDecoder } from "string_decoder";
 import { batchLogWriter } from "./batchLogWriter";
 import { gateLog, gateLogSync, getTenantRulesCached } from "./logGate";
 import { storage } from "./storage";
@@ -551,6 +552,13 @@ export function startSyslogServer(): void {
     socket.on("close", () => releaseTcpIpSlot(clientIp));
     socket.setNoDelay(true);
     let buf = "";
+    // Decode the TCP byte stream with a StringDecoder, not per-chunk
+    // chunk.toString("utf8"): a multibyte UTF-8 sequence (RFC 5424 permits UTF-8
+    // message bodies) can straddle two `data` events, and per-chunk decoding
+    // emits U+FFFD for the split bytes — silently corrupting non-ASCII log
+    // content. StringDecoder holds the incomplete trailing bytes until the
+    // continuation arrives.
+    const decoder = new StringDecoder("utf8");
     // Cap the partial-line buffer. Without this a client that never sends a
     // newline (or sends a 1 GB line) would let buf grow unbounded and OOM
     // the worker. The cap is generous (1.5× a syslog line) so legitimate
@@ -558,7 +566,7 @@ export function startSyslogServer(): void {
     const TCP_BUF_MAX_BYTES = Math.max(MAX_MSG_BYTES * 2, 256 * 1024);
 
     socket.on("data", (chunk) => {
-      buf += chunk.toString("utf8");
+      buf += decoder.write(chunk);
       // Guard against slow-loris attacks: if a client sends data without newlines
       // the buffer would grow without bound for up to socket.setTimeout duration.
       if (buf.length > MAX_MSG_BYTES * 4) {

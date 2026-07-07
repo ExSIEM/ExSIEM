@@ -132,6 +132,14 @@ const CONFIG = {
   ANALYSIS_WINDOW_MINUTES: 10,              // Look at last 10 minutes of logs per cycle
   MAX_ANOMALIES_PER_CYCLE: 50,              // Cap per cycle to prevent alert storms
   RISK_SCORE_DECAY_RATE: 0.95,              // Risk decays 5% per cycle if no new anomalies
+  // Cold-start absolute floors: recon from a fresh/rarely-seen host has NO
+  // ≥10-sample baseline, so the z-score detectors would skip it entirely — the
+  // classic "recon from an unknown host evades UEBA" miss. When no baseline
+  // exists, fire on a high absolute count alone (well above the z-gated floors,
+  // to keep cold-start false positives low). A host contacting this many distinct
+  // ports/hosts in a 10-minute window is unambiguous scanning regardless of history.
+  COLD_START_PORTS_FLOOR: 100,              // distinct dst ports from one src, no baseline → port scan
+  COLD_START_DESTS_FLOOR: 50,               // distinct dst hosts from one src, no baseline → sweep
 };
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -285,6 +293,11 @@ const BLADE_COLS = {
   id: securityLogs.id,
   timestamp: securityLogs.timestamp,
   user: securityLogs.user,
+  // `source` is the reporting host/agent identity — the closest thing
+  // security_logs has to a hostname (there is no hostname column). Host-based
+  // detectors use it as the endpoint entity; without it they collapsed all
+  // host telemetry into a single "unknown" bucket.
+  source: securityLogs.source,
   sourceIp: securityLogs.sourceIp,
   destinationIp: securityLogs.destinationIp,
   port: securityLogs.port,
@@ -299,6 +312,7 @@ type BladeLog = {
   id: string;
   timestamp: Date;
   user: string | null;
+  source: string;
   sourceIp: string | null;
   destinationIp: string | null;
   port: number | null;
@@ -643,18 +657,24 @@ function detectPortScan(tenantId: string, logs: any[]): DetectedAnomaly[] {
   for (const [srcIp, ports] of bySource) {
     const profile = profileCache.get(`endpoint:${tenantId}:${srcIp}`);
     const baseline = profile?.baselines.distinctPortsPerHour;
-    if (!baseline || baseline.count < 10) continue;
-
-    const z = zScore(ports.size, baseline);
-    if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && ports.size > 20) {
+    const hasBaseline = !!baseline && baseline.count >= 10;
+    const z = hasBaseline ? zScore(ports.size, baseline!) : 0;
+    // With a baseline: z-score AND the magnitude floor. Cold-start (no baseline):
+    // a high absolute floor alone, so recon from a fresh host isn't skipped.
+    const fires = hasBaseline
+      ? (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && ports.size > 20)
+      : (ports.size >= CONFIG.COLD_START_PORTS_FLOOR);
+    if (fires) {
       anomalies.push({
         entityId: srcIp, entityType: "endpoint",
         detectorName: "port_scan", mitreTactic: "Discovery",
         mitreTechniqueId: "T1046", mitreTechniqueName: "Network Service Discovery",
-        severity: severityFromZScore(z),
-        description: `${srcIp} contacted ${ports.size} distinct ports (baseline: ${Math.round(baseline.mean)} ± ${Math.round(baseline.stddev)})`,
+        severity: hasBaseline ? severityFromZScore(z) : "medium",
+        description: hasBaseline
+          ? `${srcIp} contacted ${ports.size} distinct ports (baseline: ${Math.round(baseline!.mean)} ± ${Math.round(baseline!.stddev)})`
+          : `${srcIp} contacted ${ports.size} distinct ports (no baseline yet — cold-start absolute threshold)`,
         baselineDeviation: z,
-        evidence: { distinctPorts: ports.size, baseline: baseline.mean, topPorts: [...ports].slice(0, 20) },
+        evidence: { distinctPorts: ports.size, baseline: hasBaseline ? baseline!.mean : null, coldStart: !hasBaseline, topPorts: [...ports].slice(0, 20) },
         sourceIp: srcIp, relatedLogIds: (logsBySource.get(srcIp) ?? []).slice(0, 10).map(l => l.id),
       });
     }
@@ -678,18 +698,22 @@ function detectNetworkSweep(tenantId: string, logs: any[]): DetectedAnomaly[] {
   for (const [srcIp, dests] of bySource) {
     const profile = profileCache.get(`endpoint:${tenantId}:${srcIp}`);
     const baseline = profile?.baselines.distinctDestsPerHour;
-    if (!baseline || baseline.count < 10) continue;
-
-    const z = zScore(dests.size, baseline);
-    if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && dests.size > 15) {
+    const hasBaseline = !!baseline && baseline.count >= 10;
+    const z = hasBaseline ? zScore(dests.size, baseline!) : 0;
+    const fires = hasBaseline
+      ? (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && dests.size > 15)
+      : (dests.size >= CONFIG.COLD_START_DESTS_FLOOR); // cold-start: recon from a fresh host
+    if (fires) {
       anomalies.push({
         entityId: srcIp, entityType: "endpoint",
         detectorName: "network_sweep", mitreTactic: "Discovery",
         mitreTechniqueId: "T1018", mitreTechniqueName: "Remote System Discovery",
-        severity: severityFromZScore(z),
-        description: `${srcIp} contacted ${dests.size} distinct hosts (baseline: ${Math.round(baseline.mean)})`,
+        severity: hasBaseline ? severityFromZScore(z) : "medium",
+        description: hasBaseline
+          ? `${srcIp} contacted ${dests.size} distinct hosts (baseline: ${Math.round(baseline!.mean)})`
+          : `${srcIp} contacted ${dests.size} distinct hosts (no baseline yet — cold-start absolute threshold)`,
         baselineDeviation: z,
-        evidence: { distinctDests: dests.size, baseline: baseline.mean },
+        evidence: { distinctDests: dests.size, baseline: hasBaseline ? baseline!.mean : null, coldStart: !hasBaseline },
         sourceIp: srcIp, relatedLogIds: (logsBySource.get(srcIp) ?? []).slice(0, 10).map(l => l.id),
       });
     }
@@ -703,7 +727,12 @@ function detectConnectionSpike(tenantId: string, logs: any[]): DetectedAnomaly[]
   const logsBySource = new Map<string, any[]>();
 
   for (const l of logs) {
-    if (!l.sourceIp) continue;
+    // Count only OUTBOUND (has destinationIp) logs — the outboundConnsPerHour
+    // baseline is built from the same population (see buildBaseline). Counting
+    // every sourceIp log (auth/local events too) drew the observed metric from a
+    // strictly larger population than the baseline, inflating the z-score into
+    // false-positive connection spikes.
+    if (!l.sourceIp || !l.destinationIp) continue;
     bySource.set(l.sourceIp, (bySource.get(l.sourceIp) || 0) + 1);
     if (!logsBySource.has(l.sourceIp)) logsBySource.set(l.sourceIp, []);
     logsBySource.get(l.sourceIp)!.push(l);
@@ -720,7 +749,11 @@ function detectConnectionSpike(tenantId: string, logs: any[]): DetectedAnomaly[]
     // score, missing real spikes.
     const scaledConnCount = connCount * (60 / CONFIG.ANALYSIS_WINDOW_MINUTES);
     const z = zScore(scaledConnCount, baseline);
-    if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD) {
+    // zScore is absolute, so require the HIGH side: a "spike" must be above
+    // baseline. Without this a quiet endpoint (far below its baseline) trips a
+    // large z and raises a false HIGH connection_spike (and inflates entity
+    // risk). Mirrors the count floor in detectPortScan/detectNetworkSweep.
+    if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && scaledConnCount > baseline.mean) {
       anomalies.push({
         entityId: srcIp, entityType: "endpoint",
         detectorName: "connection_spike", mitreTactic: "Discovery",
@@ -911,7 +944,10 @@ function detectAbnormalDNS(tenantId: string, logs: any[]): DetectedAnomaly[] {
     if (baseline && baseline.count >= 10) {
       const scaledTotal = total * (60 / CONFIG.ANALYSIS_WINDOW_MINUTES);
       const z = zScore(scaledTotal, baseline);
-      if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD) {
+      // High side only — a volume "spike" must exceed baseline (see
+      // detectConnectionSpike); an absolute z on below-baseline DNS volume
+      // would raise a false spike.
+      if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && scaledTotal > baseline.mean) {
         anomalies.push({
           entityId: src, entityType: "endpoint",
           detectorName: "dns_volume_spike", mitreTactic: "Command and Control",
@@ -941,7 +977,11 @@ function detectUnusualOutboundVolume(tenantId: string, logs: any[]): DetectedAno
   const eventCountBySource = new Map<string, number>();
   const logsBySource = new Map<string, any[]>();
   for (const l of logs) {
-    if (!l.sourceIp) continue;
+    // Outbound-only (has destinationIp) to match the outboundConnsPerHour
+    // baseline this is z-scored against — otherwise non-connection logs inflate
+    // the count into a false Exfiltration/T1048 detection (same fix as
+    // detectConnectionSpike).
+    if (!l.sourceIp || !l.destinationIp) continue;
     volumeBySource.set(l.sourceIp, (volumeBySource.get(l.sourceIp) || 0) + (l.message || "").length);
     eventCountBySource.set(l.sourceIp, (eventCountBySource.get(l.sourceIp) || 0) + 1);
     if (!logsBySource.has(l.sourceIp)) logsBySource.set(l.sourceIp, []);
@@ -959,7 +999,10 @@ function detectUnusualOutboundVolume(tenantId: string, logs: any[]): DetectedAno
     const scaledEventCount = eventCount * (60 / CONFIG.ANALYSIS_WINDOW_MINUTES);
     const z = zScore(scaledEventCount, baseline);
 
-    if (z >= CONFIG.HIGH_SEVERITY_ZSCORE) {
+    // Exfiltration volume is a HIGH-side anomaly; the absolute z-score must be
+    // paired with an above-baseline check or a quiet endpoint would be flagged
+    // as unusual outbound volume (see detectConnectionSpike).
+    if (z >= CONFIG.HIGH_SEVERITY_ZSCORE && scaledEventCount > baseline.mean) {
       anomalies.push({
         entityId: srcIp, entityType: "endpoint",
         detectorName: "unusual_outbound_volume", mitreTactic: "Exfiltration",
@@ -1048,7 +1091,7 @@ function detectCredentialDumping(tenantId: string, logs: any[]): DetectedAnomaly
   if (suspiciousLogs.length > 0) {
     const bySource = new Map<string, any[]>();
     for (const l of suspiciousLogs) {
-      const src = l.sourceIp || l.hostname || "unknown";
+      const src = l.sourceIp || l.source || "unknown";
       if (!bySource.has(src)) bySource.set(src, []);
       bySource.get(src)!.push(l);
     }
@@ -1088,7 +1131,7 @@ function detectLogClearing(tenantId: string, logs: any[]): DetectedAnomaly[] {
       severity: "critical",
       description: `Log clearing detected: ${l.message?.substring(0, 200)}`,
       baselineDeviation: 10,
-      evidence: { source: l.source, user: l.user, hostname: l.hostname },
+      evidence: { source: l.source, user: l.user, hostname: l.source },
       sourceIp: l.sourceIp, relatedLogIds: [l.id],
     });
   }
@@ -1105,13 +1148,13 @@ function detectSecurityToolDisabled(tenantId: string, logs: any[]): DetectedAnom
 
   for (const l of disabledLogs) {
     anomalies.push({
-      entityId: l.hostname || l.sourceIp || "unknown", entityType: "endpoint",
+      entityId: l.source || l.sourceIp || "unknown", entityType: "endpoint",
       detectorName: "security_tool_disabled", mitreTactic: "Defense Evasion",
       mitreTechniqueId: "T1562.001", mitreTechniqueName: "Disable or Modify Tools",
       severity: "high",
       description: `Security tool disabled: ${l.message?.substring(0, 200)}`,
       baselineDeviation: 8,
-      evidence: { source: l.source, hostname: l.hostname },
+      evidence: { source: l.source, hostname: l.source },
       sourceIp: l.sourceIp, relatedLogIds: [l.id],
     });
   }
@@ -1131,13 +1174,13 @@ function detectSuspiciousExecution(tenantId: string, logs: any[]): DetectedAnoma
 
   for (const l of execLogs) {
     anomalies.push({
-      entityId: l.hostname || l.sourceIp || "unknown", entityType: "endpoint",
+      entityId: l.source || l.sourceIp || "unknown", entityType: "endpoint",
       detectorName: "suspicious_execution", mitreTactic: "Execution",
       mitreTechniqueId: "T1059", mitreTechniqueName: "Command and Scripting Interpreter",
       severity: "high",
       description: `Suspicious command execution: ${l.message?.substring(0, 200)}`,
       baselineDeviation: 8,
-      evidence: { command: l.message?.substring(0, 500), user: l.user, hostname: l.hostname },
+      evidence: { command: l.message?.substring(0, 500), user: l.user, hostname: l.source },
       sourceIp: l.sourceIp, relatedLogIds: [l.id],
     });
   }
@@ -1157,13 +1200,13 @@ function detectPersistenceMechanisms(tenantId: string, logs: any[]): DetectedAno
 
   for (const l of persistLogs) {
     anomalies.push({
-      entityId: l.hostname || l.sourceIp || "unknown", entityType: "endpoint",
+      entityId: l.source || l.sourceIp || "unknown", entityType: "endpoint",
       detectorName: "persistence_mechanism", mitreTactic: "Persistence",
       mitreTechniqueId: "T1053", mitreTechniqueName: "Scheduled Task/Job",
       severity: "medium",
       description: `Persistence mechanism detected: ${l.message?.substring(0, 200)}`,
       baselineDeviation: 5,
-      evidence: { source: l.source, hostname: l.hostname, user: l.user },
+      evidence: { source: l.source, hostname: l.source, user: l.user },
       sourceIp: l.sourceIp, relatedLogIds: [l.id],
     });
   }
@@ -1327,17 +1370,18 @@ function detectLateralHopping(tenantId: string, logs: any[]): DetectedAnomaly[] 
   // Same N×K → N×1 pattern as #187: track per-user logs in the same
   // aggregation pass so relatedLogIds is an O(1) Map lookup, not an
   // O(N) filter() per anomaly.
+  // The "host" a user reached is the destination of the remote-service log.
+  // security_logs has no `hostname` column, so the previous `!l.source` guard
+  // skipped EVERY log and this T1021 detector never fired. Group on
+  // destinationIp (the accessed host); fall back to source (the reporting
+  // host/agent) so host telemetry without a dest IP still counts.
   const byUser = new Map<string, Set<string>>();
   const remoteLogsByUser = new Map<string, any[]>();
   for (const l of remoteLogs) {
-    // Key on the remote target (destination IP): security_logs has no
-    // hostname column and BLADE_COLS never projects one, so l.hostname was
-    // always undefined here — the guard skipped every log and this detector
-    // never fired. destinationIp is the projected field that identifies the
-    // host reached via the remote-service session.
-    if (!l.user || !l.destinationIp) continue;
+    const host = l.destinationIp || l.source;
+    if (!l.user || !host) continue;
     if (!byUser.has(l.user)) byUser.set(l.user, new Set());
-    byUser.get(l.user)!.add(l.destinationIp);
+    byUser.get(l.user)!.add(host);
     if (!remoteLogsByUser.has(l.user)) remoteLogsByUser.set(l.user, []);
     remoteLogsByUser.get(l.user)!.push(l);
   }
@@ -1384,21 +1428,23 @@ function detectMassFileAccess(tenantId: string, logs: any[]): DetectedAnomaly[] 
     // Gate at <10 to match zScore's minimum-sample requirement; a <7 gate left
     // counts 7–9 running the detector but zScore always returned 0 (dead zone).
     if (!baseline || baseline.count < 10) continue;
-    // Scale the window count up to the per-hour baseline scale (mean AND stddev
-    // are per-hour), matching detectConnectionSpike. Without this a 10-min count
-    // was z-scored directly against an hourly mean, understating z and missing
-    // mass-file bursts (e.g. 70 files/10min vs a 120/hr baseline scored z=1.67,
-    // below the 2.5 threshold, instead of the correct z=10 at 420/hr).
-    const scaledFileCount = fileCount * (60 / CONFIG.ANALYSIS_WINDOW_MINUTES);
-    const z = zScore(scaledFileCount, baseline);
-    if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && fileCount > 50) {
-      const winFactor = CONFIG.ANALYSIS_WINDOW_MINUTES / 60;
+    // fileAccessPerHour baselines mean/stddev PER HOUR, but fileCount is the sum
+    // over the 10-min ANALYSIS_WINDOW. Scale the observed count up to the hourly
+    // scale before scoring (mirrors detectConnectionSpike / detectUnusualOutbound
+    // Volume / detectAbnormalDNS); comparing a raw 10-min count against an hourly
+    // baseline massively overstated z. And zScore is absolute, so require the
+    // HIGH side (scaledCount > baseline.mean): without it a quiet, below-baseline
+    // user trips a large z and is falsely flagged critical (spawning an alert +
+    // BLADE offense and inflating entity risk).
+    const scaledCount = fileCount * (60 / CONFIG.ANALYSIS_WINDOW_MINUTES);
+    const z = zScore(scaledCount, baseline);
+    if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && scaledCount > baseline.mean && fileCount > 50) {
       anomalies.push({
         entityId: user, entityType: "user",
         detectorName: "mass_file_access", mitreTactic: "Collection",
         mitreTechniqueId: "T1005", mitreTechniqueName: "Data from Local System",
         severity: severityFromZScore(z),
-        description: `User "${user}" accessed ${fileCount} files in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min (baseline: ~${Math.round(baseline.mean * winFactor)} ± ${Math.round(baseline.stddev * winFactor)})`,
+        description: `User "${user}" accessed ${fileCount} files in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min (baseline: ~${Math.round(baseline.mean * (CONFIG.ANALYSIS_WINDOW_MINUTES / 60))} per window)`,
         baselineDeviation: z,
         evidence: { fileCount, baselineMean: Math.round(baseline.mean), zScore: Math.round(z * 10) / 10 },
         relatedLogIds: (fileLogsByUser.get(user) ?? []).slice(0, 10).map(l => l.id),

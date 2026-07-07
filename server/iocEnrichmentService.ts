@@ -103,10 +103,11 @@ let workerInterval: ReturnType<typeof setInterval> | null = null;
 // ── Validators ────────────────────────────────────────────────────────────────
 
 const IPV4_RE = /^(\d{1,3}\.){3}\d{1,3}$/;
-// Require at least one colon: without it this matches any hex-only string, so
-// an MD5/SHA1/SHA256 hash (all hex, no colon) would be detected as an IP before
-// the hash check ever runs and get sent to IP-only reputation endpoints.
-const IPV6_RE = /^(?=.*:)[0-9a-fA-F:]+$/;
+// Must contain at least one colon. A bare hex run (no colon) is NOT IPv6 — it's
+// a hash. Without the colon requirement this matched every 32/40/64-char MD5/
+// SHA1/SHA256 (all hex), so hash IOCs were classified as IPs and enriched via
+// the IP path (AbuseIPDB / VT-IP) instead of VT file lookup — a silent miss.
+const IPV6_RE = /^[0-9a-fA-F:]*:[0-9a-fA-F:]*$/;
 const DOMAIN_RE = /^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z]{2,})+$/;
 const HASH_RE = /^[0-9a-fA-F]{32,64}$/;
 
@@ -273,17 +274,21 @@ async function localHeuristic(indicator: string, type: 'ip' | 'domain' | 'hash' 
       tags.push('suspicious-range');
     }
 
-    // Check our own security_logs for high port-scan activity from this IP (scoped to caller's tenant)
+    // Check our own security_logs for high port-scan activity from this IP.
+    // STRICTLY tenant-scoped: only run when a tenant is known, and always with
+    // the tenant predicate. Running unscoped would count another tenant's events
+    // and leak (via the returned "scanner" tag) that a different tenant observed
+    // scan/brute-force activity from this IP.
     try {
-      const res = await db.execute(sql`
+      const res = tenantId ? await db.execute(sql`
         SELECT COUNT(*) as cnt
         FROM security_logs
         WHERE source_ip = ${indicator}
           AND category IN ('port-scan', 'scan', 'recon', 'brute-force')
           AND timestamp >= NOW() - INTERVAL '7 days'
-          ${tenantId ? sql`AND tenant_id = ${tenantId}` : sql``}
+          AND tenant_id = ${tenantId}
         LIMIT 1
-      `).then((r: any) => (r.rows ?? r)[0]).catch(() => null);
+      `).then((r: any) => (r.rows ?? r)[0]).catch(() => null) : null;
 
       const scanCount = Number(res?.cnt ?? 0);
       if (scanCount >= 10) {
@@ -311,7 +316,13 @@ async function localHeuristic(indicator: string, type: 'ip' | 'domain' | 'hash' 
 export async function enrichIndicator(indicator: string, tenantId?: string): Promise<EnrichmentResult | null> {
   if (!indicator || indicator.length > 512) return null;
 
-  const cached = cacheGet(indicator);
+  // Cache key is tenant-scoped. The local-heuristic branch reads THIS tenant's
+  // security_logs, so its verdict is tenant-specific — a single global cache
+  // would serve one tenant's "scanner" verdict (and the fact that some other
+  // tenant saw scan activity from the IP) to every other tenant.
+  const cacheKey = `${tenantId ?? "global"}:${indicator}`;
+
+  const cached = cacheGet(cacheKey);
   if (cached) return cached;
 
   const type = detectType(indicator);
@@ -328,7 +339,7 @@ export async function enrichIndicator(indicator: string, tenantId?: string): Pro
       tags: ['private-ip'],
       cachedAt: new Date(),
     };
-    cacheSet(indicator, result);
+    cacheSet(cacheKey, result);
     return result;
   }
 
@@ -392,7 +403,7 @@ export async function enrichIndicator(indicator: string, tenantId?: string): Pro
     cachedAt: new Date(),
   };
 
-  cacheSet(indicator, result);
+  cacheSet(cacheKey, result);
 
   // Update stats
   totalEnriched++;
@@ -403,13 +414,13 @@ export async function enrichIndicator(indicator: string, tenantId?: string): Pro
 
 // ── Public accessors ──────────────────────────────────────────────────────────
 
-/** Get cached enrichment without triggering new API calls */
-export function getEnrichment(indicator: string): EnrichmentResult | null {
-  return cacheGet(indicator);
+/** Get cached enrichment without triggering new API calls (tenant-scoped key). */
+export function getEnrichment(indicator: string, tenantId?: string): EnrichmentResult | null {
+  return cacheGet(`${tenantId ?? "global"}:${indicator}`);
 }
 
 /** Return snapshot of cache & API stats for the /api/ioc/enrichment-stats endpoint */
-export function getEnrichmentStats() {
+export function getEnrichmentStats(tenantId?: string) {
   const cacheSize = enrichmentCache.size;
   const hasVT = !!process.env.VIRUSTOTAL_API_KEY;
   const hasAbuse = !!process.env.ABUSEIPDB_API_KEY;
@@ -428,8 +439,13 @@ export function getEnrichmentStats() {
     },
     activeApiCalls,
     // Top 5 most recent malicious indicators from cache
+    // Top 5 most recent malicious indicators for the requesting tenant. The
+    // cache is a process-global Map keyed `${tenantId}:${indicator}`, so this
+    // MUST filter by the caller's tenant prefix — otherwise tenant B sees the
+    // raw IOC values (IPs/domains/hashes) and tags that tenant A enriched
+    // (cross-tenant disclosure). No tenant → only platform-shared (`global:`).
     topMalicious: [...enrichmentCache.entries()]
-      .filter(([, v]) => v.result.malicious)
+      .filter(([k, v]) => v.result.malicious && k.startsWith(`${tenantId ?? "global"}:`))
       .sort(([, a], [, b]) => b.result.cachedAt.getTime() - a.result.cachedAt.getTime())
       .slice(0, 5)
       .map(([, v]) => ({ indicator: v.result.indicator, confidence: v.result.confidence, tags: v.result.tags })),
@@ -470,10 +486,13 @@ export function startEnrichmentWorker(): void {
 
       if (!rows.length) return;
 
-      // Filter to those not in cache
+      // Filter to those not in cache. The worker calls enrichIndicator(ip) with
+      // no tenant, which caches under `global:${ip}`, so the dedup lookup must
+      // use that same key — `cacheGet(ip)` never matched, re-enriching the same
+      // recent IPs every tick and burning VirusTotal/AbuseIPDB rate-limit quota.
       const pending = (rows as Array<{ source_ip: string }>)
         .map(r => r.source_ip)
-        .filter(ip => ip && !cacheGet(ip))
+        .filter(ip => ip && !cacheGet(`global:${ip}`))
         .slice(0, 20);
 
       if (pending.length === 0) return;

@@ -104,9 +104,11 @@ async function refreshWithExtension(): Promise<number> {
       hll_add_agg(hll_hash_text(source_ip))   FILTER (WHERE source_ip IS NOT NULL) AS distinct_source_ips_hll,
       NOW() AS last_refreshed
     FROM security_logs
-    -- Hour-aligned lower bound: the sketches are overwritten (not merged) on
-    -- each refresh, so a mid-hour window start would freeze every completed
-    -- hour's HLL at only its tail sliver of distinct values. See rollupRefresher.
+    -- Hour-align the trailing window (see rollupRefresher.ts): a NOW()-anchored
+    -- start leaves the oldest in-window hour partially covered, and the
+    -- ON CONFLICT DO UPDATE overwrites that hour's complete sketch with a
+    -- shrinking fragment until the bucket ages out — permanently undercounting
+    -- distinct users/source-IPs for every completed hour.
     WHERE timestamp >= date_trunc('hour', NOW()) - (${REAGG_HOURS} || ' hours')::interval
       AND tenant_id IS NOT NULL
     GROUP BY tenant_id, date_trunc('hour', timestamp),
@@ -140,8 +142,8 @@ async function refreshWithJs(): Promise<number> {
       "user"     AS user_val,
       source_ip  AS src_ip_val
     FROM security_logs
-    -- Hour-aligned lower bound (see refreshWithExtension) — the JS path also
-    -- overwrites sketches per bucket, so an unaligned start would truncate them.
+    -- Hour-aligned trailing window — same reason as the extension path above:
+    -- avoids clobbering completed hours' sketches with partial-hour fragments.
     WHERE timestamp >= date_trunc('hour', NOW()) - (${REAGG_HOURS} || ' hours')::interval
       AND tenant_id IS NOT NULL
     ORDER BY tenant_id, hour_bucket, source, level, category

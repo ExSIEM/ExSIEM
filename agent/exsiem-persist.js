@@ -91,6 +91,16 @@ function baseName(p) {
   return String(p).replace(/^.*[\\/]/, "").trim() || null;
 }
 
+// A registry subkey name parsed from `reg query` output is interpolated into a
+// second `reg query "<key>\<sub>" ...` command run via the shell, so a subkey
+// literally named `x" & calc.exe & "` would break out and execute. Legitimate
+// service / IFEO subkey names never contain cmd metacharacters — reject any that
+// do (and control chars) rather than shell them out.
+function isSafeRegSubkey(name) {
+  return typeof name === "string" && name.length > 0 && name.length <= 255
+    && !/["&|<>^%\r\n\t`]/.test(name);
+}
+
 /** Clamp a command/value string to MAX_COMMAND_LEN, collapsing whitespace. */
 function clampCommand(s) {
   const t = String(s == null ? "" : s).replace(/\s+/g, " ").trim();
@@ -567,7 +577,7 @@ function createPersist(options = {}) {
     const names = [];
     for (const line of listing.split("\n")) {
       const m = line.trim().match(/\\Services\\([^\\\r\n]+)$/);
-      if (m) names.push(m[1].trim());
+      if (m && isSafeRegSubkey(m[1].trim())) names.push(m[1].trim());
     }
     for (const svc of names.slice(0, maxRecords)) {
       const text = safeExec(`reg query "${key}\\${svc}" /v ImagePath`, "svc-imagepath");
@@ -595,7 +605,7 @@ function createPersist(options = {}) {
       const subs = [];
       for (const line of listing.split("\n")) {
         const m = line.trim().match(/Image File Execution Options\\([^\\\r\n]+)$/);
-        if (m) subs.push(m[1].trim());
+        if (m && isSafeRegSubkey(m[1].trim())) subs.push(m[1].trim());
       }
       for (const img of subs.slice(0, maxRecords)) {
         const dbg = safeExec(`reg query "${ifeoKey}\\${img}" /v Debugger`, "ifeo-dbg");

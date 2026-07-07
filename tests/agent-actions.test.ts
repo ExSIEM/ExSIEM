@@ -46,6 +46,7 @@ function makeRunner(opts: any = {}) {
     siemServerIp: opts.siemServerIp === undefined ? "10.0.0.5" : opts.siemServerIp,
     siemServerPort: opts.siemServerPort || 443,
     selfPid: opts.selfPid || 4242,
+    selfProcName: opts.selfProcName,
     agentUser: opts.agentUser || "exsiem",
     localIps: opts.localIps || ["10.0.0.99"],
     gatewayIp: opts.gatewayIp || "10.0.0.1",
@@ -65,6 +66,10 @@ assert(isValidIp("203.0.113.10"), "isValidIp accepts IPv4");
 assert(isValidIp("::1") && isValidIp("2001:db8::1"), "isValidIp accepts IPv6");
 assert(!isValidIp("999.1.1.1") && !isValidIp("nope"), "isValidIp rejects garbage");
 assert(isSafeName("compromised.user") && !isSafeName("bad; rm -rf"), "isSafeName rejects shell metacharacters");
+// Argument injection: a name starting with '-' would be parsed as a flag by the
+// target tool (usermod --help, pkill -x -<flag>). It must be refused.
+assert(!isSafeName("--help") && !isSafeName("-rf"), "isSafeName rejects a leading dash (arg injection)");
+assert(isSafeName("MACHINE$") && isSafeName("CORP\\admin"), "isSafeName still allows Windows MACHINE$ / DOMAIN\\user");
 assert(ACTION_TYPES.length === 6, "six action types");
 
 // ── Structural validation ──────────────────────────────────────────────────────
@@ -77,6 +82,19 @@ assert(!validateStructure(action("kill_process", { pid: -3 })).ok, "kill_process
 {
   const expired = action("block_ip", { ip: "203.0.113.9" }, { ttlSecs: 60, createdAt: new Date(Date.now() - 120_000).toISOString() });
   assert(!validateStructure(expired).ok, "expired-TTL action rejected");
+
+  // Fail-closed: an action with no parseable createdAt cannot be TTL-bounded, so
+  // it must be rejected (a missing timestamp used to fall through as un-expired).
+  const noStamp = action("block_ip", { ip: "203.0.113.9" }, { createdAt: undefined });
+  assert(!validateStructure(noStamp).ok, "action without createdAt rejected (replay cannot be bounded)");
+  const badStamp = action("block_ip", { ip: "203.0.113.9" }, { createdAt: "not-a-date" });
+  assert(!validateStructure(badStamp).ok, "action with unparseable createdAt rejected");
+  // A createdAt far in the future is a bogus/forged timestamp and must be rejected.
+  const future = action("block_ip", { ip: "203.0.113.9" }, { createdAt: new Date(Date.now() + 3_600_000).toISOString() });
+  assert(!validateStructure(future).ok, "action with future createdAt rejected (bogus timestamp)");
+  // An oversized TTL is clamped so it cannot be used to extend the replay window indefinitely.
+  const huge = action("block_ip", { ip: "203.0.113.9" }, { ttlSecs: 999999, createdAt: new Date(Date.now() - 7_200_000).toISOString() });
+  assert(!validateStructure(huge).ok, "oversized TTL is clamped (2h-old action still expired)");
 }
 
 // ── Guardrails ──────────────────────────────────────────────────────────────────
@@ -93,6 +111,17 @@ section("Guardrails");
   assert(runner.execute(action("kill_process", { pid: 4242 })).status === "failed", "refuse killing the agent's own PID");
   assert(runner.execute(action("kill_process", { processName: "exsiem-agent" })).status === "failed", "refuse killing the agent's own process by name");
   assert(runner.execute(action("kill_process", { pid: 5555 })).status === "completed", "allow killing an arbitrary PID");
+  // Self-DoS: the agent runs as `node exsiem-agent.js`, so a name-based kill of
+  // the interpreter would take out the agent (and every other node process).
+  {
+    const r = makeRunner({ selfProcName: "node" });
+    assert(r.runner.execute(action("kill_process", { processName: "node" })).status === "failed", "refuse killing the agent's own interpreter (node)");
+    assert(r.runner.execute(action("kill_process", { processName: "node.exe" })).status === "failed", "refuse killing the interpreter by node.exe too");
+    assert(r.runner.execute(action("kill_process", { processName: "malware" })).status === "completed", "still allow killing an unrelated process by name");
+  }
+  // Argument injection: a processName/username starting with '-' is refused at validateStructure.
+  assert(!validateStructure(action("kill_process", { processName: "--help" })).ok, "kill_process rejects a flag-like name");
+  assert(!validateStructure(action("disable_user", { username: "-rf" })).ok, "disable_user rejects a flag-like username");
 
   assert(runner.execute(action("disable_user", { username: "root" })).status === "failed", "refuse disabling root");
   assert(runner.execute(action("disable_user", { username: "exsiem" })).status === "failed", "refuse disabling the agent's own account");

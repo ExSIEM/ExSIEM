@@ -21,6 +21,7 @@ import { eq, and, lte, sql, or, isNull } from "drizzle-orm";
 import { batchLogWriter } from "./batchLogWriter";
 import { createChildLogger } from "./logger";
 import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
+import { encryptField, decryptField, isEncrypted } from "./security";
 
 const log = createChildLogger("cloud-api-poller");
 
@@ -44,6 +45,42 @@ interface PollCredentials {
   messageField?: string;    // field name for message (default: "message")
   cursorField?: string;     // field name used for cursor pagination (default: "id")
   cursorParam?: string;     // query param name for cursor (default: "after")
+}
+
+// Secret sub-fields of pollCredentials that must be encrypted at rest — these
+// are live external-service credentials (bearer token, api-key value, basic
+// password) used to build outbound Authorization headers. Mirrors the field
+// encryption applied to EDR-collector / object-storage / MaxMind secrets.
+const POLL_SECRET_FIELDS = ["token", "apiKeyValue", "password"] as const;
+
+/** Encrypt secret fields for storage. Idempotent (skips already-encrypted). */
+export function encryptPollCredentials(creds: any): any {
+  if (!creds || typeof creds !== "object") return creds;
+  const out = { ...creds };
+  for (const f of POLL_SECRET_FIELDS) {
+    const v = out[f];
+    if (typeof v === "string" && v && !isEncrypted(v)) out[f] = encryptField(v);
+  }
+  if (out.customHeaders && typeof out.customHeaders === "object") {
+    out.customHeaders = Object.fromEntries(Object.entries(out.customHeaders).map(
+      ([k, v]) => [k, (typeof v === "string" && v && !isEncrypted(v)) ? encryptField(v) : v]));
+  }
+  return out;
+}
+
+/** Decrypt secret fields for use. Tolerant of legacy plaintext + bad blobs. */
+export function decryptPollCredentials(creds: any): any {
+  if (!creds || typeof creds !== "object") return creds;
+  const out = { ...creds };
+  for (const f of POLL_SECRET_FIELDS) {
+    const v = out[f];
+    if (typeof v === "string" && isEncrypted(v)) { try { out[f] = decryptField(v); } catch { /* leave as-is */ } }
+  }
+  if (out.customHeaders && typeof out.customHeaders === "object") {
+    out.customHeaders = Object.fromEntries(Object.entries(out.customHeaders).map(
+      ([k, v]) => { if (typeof v === "string" && isEncrypted(v)) { try { return [k, decryptField(v)]; } catch { /* */ } } return [k, v]; }));
+  }
+  return out;
 }
 
 function buildAuthHeaders(creds: PollCredentials): Record<string, string> {
@@ -140,7 +177,7 @@ function _recordSuccess(sourceId: string): void {
 }
 
 async function pollSource(source: any): Promise<void> {
-  const creds: PollCredentials = (source.pollCredentials as PollCredentials) || { authType: "none" };
+  const creds: PollCredentials = decryptPollCredentials((source.pollCredentials as PollCredentials) || { authType: "none" });
   const endpoint = source.apiEndpoint;
 
   if (!endpoint) {
@@ -223,12 +260,16 @@ async function pollSource(source: any): Promise<void> {
     return;
   }
 
-  // Only the first MAX_EVENTS_PER_POLL events are ingested this cycle (see the
-  // slice below). Derive the cursor from the last INGESTED event, not the last
-  // received one — otherwise, when the API returns more than the cap, the tail
-  // is dropped from ingestion yet the cursor advances past it and those events
-  // are never fetched again.
+  // Bound the events FIRST, then derive BOTH the cursor and the ingested
+  // entries from the same slice. Previously the cursor came from the full,
+  // unsliced array while only the first MAX_EVENTS_PER_POLL were enqueued, so a
+  // poll that returned more than the cap advanced pollCursor past events that
+  // were never ingested — silently dropping the tail on the next poll. This is
+  // reachable whenever a provider ignores our hardcoded `limit` param (uses
+  // page_size/max_results/etc.) and returns a larger page.
   const ingestedEvents = events.slice(0, MAX_EVENTS_PER_POLL);
+
+  // Determine new cursor from the last INGESTED event
   const lastEvent = ingestedEvents[ingestedEvents.length - 1];
   const newCursor = lastEvent?.[cursorField]
     ? String(lastEvent[cursorField])
@@ -331,12 +372,36 @@ async function runPollCycle(): Promise<void> {
 
     if (dueSources.length === 0) return;
 
-    log.debug("Polling cloud API sources", { count: dueSources.length });
+    // Atomically claim each due source before polling. In a multi-node cluster
+    // sharing one Postgres, every node's poller sees the same source as due;
+    // without a claim they all poll the same cursor window concurrently and
+    // enqueue the SAME events, producing duplicate security_logs rows and
+    // double-counted event stats. The conditional UPDATE flips last_polled_at
+    // only while the source is still due, so exactly one node wins per window.
+    const claimedSources: typeof dueSources = [];
+    for (const source of dueSources) {
+      const claimed = await db.update(logIngestionSources)
+        .set({ lastPolledAt: new Date() })
+        .where(and(
+          eq(logIngestionSources.id, source.id),
+          eq(logIngestionSources.isEnabled, true),
+          or(
+            isNull(logIngestionSources.lastPolledAt),
+            sql`${logIngestionSources.lastPolledAt} + (${logIngestionSources.pollIntervalMinutes} * interval '1 minute') <= NOW()`,
+          ),
+        ))
+        .returning({ id: logIngestionSources.id });
+      if (claimed.length > 0) claimedSources.push(source);
+    }
 
-    // Poll all due sources concurrently (max 10 at a time)
+    if (claimedSources.length === 0) return;
+
+    log.debug("Polling cloud API sources", { count: claimedSources.length });
+
+    // Poll all claimed sources concurrently (max 10 at a time)
     const CONCURRENCY = 10;
-    for (let i = 0; i < dueSources.length; i += CONCURRENCY) {
-      const batch = dueSources.slice(i, i + CONCURRENCY);
+    for (let i = 0; i < claimedSources.length; i += CONCURRENCY) {
+      const batch = claimedSources.slice(i, i + CONCURRENCY);
       await Promise.allSettled(batch.map(pollSource));
     }
   } catch (err: any) {
@@ -386,7 +451,7 @@ export async function validateCloudApiEndpoint(config: {
     return { ok: false, eventCount: 0, sample: [], error: "Endpoint URL is not allowed (private/loopback addresses blocked)" };
   }
 
-  const creds: PollCredentials = pollCredentials || { authType: "none" };
+  const creds: PollCredentials = decryptPollCredentials(pollCredentials || { authType: "none" });
   const headers = buildAuthHeaders(creds);
 
   let url = apiEndpoint;

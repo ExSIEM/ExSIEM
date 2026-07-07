@@ -34,37 +34,15 @@ import { eq, and, desc, sql, inArray, or, isNotNull } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { getSuppressionRules, shouldSuppress, recordSuppressionHit } from "./suppressionEngine";
 import { enqueueNarrativeGeneration } from "./incidentNarrativeEngine";
-import { sendNotificationToAllIntegrations, sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification } from "./integrationService";
+import { sendNotificationToAllIntegrations, sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, sendEmailNotification } from "./integrationService";
+import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
+import { isSafeRegex } from "./customParserEngine";
 
 const plog = createChildLogger("pipeline");
 
-// SSRF guard for outbound webhook calls
-function isAllowedWebhookTarget(raw: string): boolean {
-  let url: URL;
-  try { url = new URL(raw); } catch { return false; }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
-  const h = url.hostname.toLowerCase().replace(/^\[|\]$/g, ''); // strip IPv6 brackets
-  if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '0.0.0.0') return false;
-  const privateRanges = [
-    /^10\.\d+\.\d+\.\d+$/,
-    /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/,
-    /^192\.168\.\d+\.\d+$/,
-    /^169\.254\.\d+\.\d+$/,   // link-local
-    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+$/, // RFC6598 carrier-grade NAT
-    /^::1$|^fe[89ab][0-9a-f]:/i,  // IPv6 loopback + link-local
-    /^fc[0-9a-f]{2}:/i,           // IPv6 ULA fc00::/7
-    /^fd[0-9a-f]{2}:/i,           // IPv6 ULA fd00::/8
-    /^::ffff:/i,  // IPv6-mapped IPv4 (any form — dotted-quad ::ffff:192.168.1.1 or hex ::ffff:c0a8:0101)
-  ];
-  if (privateRanges.some(p => p.test(h))) return false;
-  // Decimal/hex/octal notation for 127.0.0.1 (e.g. 2130706433, 0x7f000001, 0177.0.0.1)
-  if (/^\d+$/.test(h) || /^0x[\da-f]+$/i.test(h)) return false;
-  return true;
-}
-
 // ── Correlation Rule Engine ──────────────────────────────────────────────────
 
-interface CompiledRule {
+export interface CompiledRule {
   id: string;
   name: string;
   tenantId: string;
@@ -183,6 +161,11 @@ function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<string, s
         checks.push((_log, lc) => (lc[field] ?? "").includes(cLower));
     }
   }
+  // A rule with zero conditions must never match: the generic loop below
+  // vacuously returns true, so an enabled rule whose conditions array is
+  // empty (bad import, partial save) would otherwise fire on EVERY log —
+  // an instant alert/offense storm at ingest rate.
+  if (checks.length === 0) return () => false;
   if (checks.length === 1) return checks[0];
   if (checks.length === 2) { const a = checks[0], b = checks[1]; return (log, lc) => a(log, lc) && b(log, lc); }
   if (checks.length === 3) { const a = checks[0], b = checks[1], c = checks[2]; return (log, lc) => a(log, lc) && b(log, lc) && c(log, lc); }
@@ -228,12 +211,72 @@ let iocCacheByTenant: Map<string, Map<string, CachedIOC>> = new Map();
 let iocCacheGlobal: Map<string, CachedIOC> = new Map(); // tenantId === '' rows (shared/global IOCs)
 let iocCacheSize = 0;
 let iocCacheRefreshed = 0;
+let iocCacheHasDomains = false; // any Domain-typed IOC loaded? gates domain extraction cost
 const IOC_CACHE_TTL = 5 * 60_000;
 
 function lookupIoc(tenantId: string, val: string): CachedIOC | undefined {
   if (!val) return undefined;
   const t = iocCacheByTenant.get(tenantId);
   return t?.get(val) ?? iocCacheGlobal.get(val);
+}
+
+// Domain/host candidates for IOC matching. Domain-typed IOCs are loaded into the
+// cache but were never matched (only sourceIp/destinationIp were), so imported
+// malicious domains never fired. This pulls host/domain tokens out of a log's
+// message + application field, un-defanging common obfuscations (evil[.]com,
+// hxxp://) so a defanged mention still matches the clean IOC value. Bounded
+// (message capped to 2 KB, ≤12 candidates) to keep the hot path cheap; only
+// exact matches against the known-bad cache fire, so extra candidates are inert.
+const DOMAIN_RE = /\b((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24})\b/gi;
+const MAX_DOMAIN_CANDIDATES = 12;
+export function extractLogDomains(log: any): string[] {
+  const out = new Set<string>();
+  const push = (raw: any) => {
+    if (out.size >= MAX_DOMAIN_CANDIDATES || !raw || typeof raw !== "string") return;
+    const d = raw.toLowerCase().replace(/\.$/, "").replace(/:\d+$/, "");
+    if (d.length >= 4 && d.length <= 253 && d.includes(".") && !/^\d+(\.\d+){3}$/.test(d)) out.add(d);
+  };
+  push((log as any).application);
+  const msg = String(log.message || "").slice(0, 2048)
+    .replace(/\[\.\]|\(\.\)|\{\.\}/g, ".").replace(/\bhxxp/gi, "http");
+  DOMAIN_RE.lastIndex = 0;
+  let m: RegExpExecArray | null, n = 0;
+  while (n < MAX_DOMAIN_CANDIDATES && (m = DOMAIN_RE.exec(msg)) !== null) { push(m[1]); n++; }
+  return Array.from(out);
+}
+
+// Raise a deduped IOC-match alert. Shared by IP and Domain matching. The
+// fingerprint dedup buckets on the LOG's timestamp (not processing time) so the
+// streaming and batch paths (or two workers) can't straddle a window boundary
+// and defeat the ON CONFLICT dedup.
+function fireIocAlert(log: any, tenantId: string, hitValue: string, kind: "IP" | "Domain", matchedIoc: CachedIOC): void {
+  pipelineStats.correlationMatches++;
+  const iocTs = new Date((log as any).timestamp ?? Date.now()).getTime();
+  const iocBucket = Math.floor(iocTs / (5 * 60_000));
+  const iocFingerprint = createHash("sha256")
+    .update(`${tenantId}:ioc:${hitValue}:${iocBucket}`)
+    .digest("hex").slice(0, 32);
+  db.execute(sql`
+    INSERT INTO alerts (
+      tenant_id, title, description,
+      severity, status, category, threat_score,
+      fingerprint, duplicate_count
+    ) VALUES (
+      ${tenantId},
+      ${"IOC Match: " + hitValue},
+      ${kind + " " + hitValue + " matched a known threat indicator. " + (matchedIoc.description || "") + " Seen in log from " + ((log as any).source || "unknown") + " (" + (log.message?.substring(0, 120) || "") + ")."},
+      ${matchedIoc.severity || "high"},
+      ${"new"},
+      ${"intrusion"},
+      ${8.0},
+      ${iocFingerprint},
+      1
+    )
+    ON CONFLICT (fingerprint) WHERE fingerprint IS NOT NULL
+    DO UPDATE SET duplicate_count = alerts.duplicate_count + 1, updated_at = NOW()
+  `)
+    .then(() => { pipelineStats.alertsCreated++; })
+    .catch((err: any) => plog.debug(`IOC alert creation failed: ${err?.message ?? String(err)}`));
 }
 
 async function refreshIocCache(): Promise<void> {
@@ -251,9 +294,11 @@ async function refreshIocCache(): Promise<void> {
     // a partially-built map.
     const byTenant = new Map<string, Map<string, CachedIOC>>();
     const global = new Map<string, CachedIOC>();
+    let hasDomains = false;
     for (const r of rows as any[]) {
       const v = (r.value || "").toLowerCase();
       if (!v) continue;
+      if (r.type === "Domain") hasDomains = true;
       const entry: CachedIOC = {
         value: v,
         severity: (r.threatLevel as string) || "medium",
@@ -271,6 +316,7 @@ async function refreshIocCache(): Promise<void> {
     iocCacheByTenant = byTenant;
     iocCacheGlobal = global;
     iocCacheSize = rows.length;
+    iocCacheHasDomains = hasDomains;
     iocCacheRefreshed = Date.now();
   } catch (err: any) {
     plog.warn(`IOC cache refresh failed — will retry in 60s: ${err?.message ?? String(err)}`, { stack: err?.stack });
@@ -304,7 +350,11 @@ async function refreshCorrelationRules(): Promise<void> {
           field: c.field || "message",
           operator: c.operator || "contains",
           value: c.value || "",
-          regex: c.operator === "regex" ? safeRegex(c.value) : undefined,
+          // Compile for BOTH regex operators. not_regex previously got
+          // regex: undefined, so its compiled check `!(rx?.test(..) ?? false)`
+          // was always true — the exclusion never excluded anything and rules
+          // using not_regex to suppress known-good matches fired on them anyway.
+          regex: (c.operator === "regex" || c.operator === "not_regex") ? safeRegex(c.value) : undefined,
         })),
         timeWindowMs: (rule.timeWindowMinutes || 5) * 60 * 1000,
         threshold: ruleLogic.threshold || 1,
@@ -345,16 +395,19 @@ async function refreshCorrelationRules(): Promise<void> {
   }
 }
 
-// Heuristic guard: reject patterns with nested quantifiers (ReDoS risk)
-const REDOS_CHECKS = [
-  /(\+|\*|\{[0-9,]+\})[+*?]/,
-  /\([^)]*(\+|\*)[^)]*\)(\+|\*|\?)/,
-];
+// ReDoS guard for correlation-rule regexes compiled onto the ingest hot path.
+// This MUST use the canonical isSafeRegex (customParserEngine) — the previous
+// home-grown REDOS_CHECKS covered only 2 of its 7 catastrophic-shape patterns
+// (it missed alternation-group quantifiers like (a|a)+, multiple .*, quantified
+// lookaheads, and had no nested-quantifier walk), so an unsafe rule regex — e.g.
+// one imported via Sigma's |re modifier, which wasn't validated at all — could
+// reach rx.test(log.message) synchronously in onPreWrite and stall the entire
+// ingest pipeline for every tenant. isSafeRegex also enforces a 500-char cap.
 function safeRegex(pattern: string): RegExp | undefined {
-  if (!pattern || pattern.length > 2000) return undefined;
+  if (!pattern) return undefined;
   // Strip PCRE/Python inline flags ((?i), (?m), (?s), (?x)) — JS uses flags arg instead
   const cleaned = pattern.replace(/^\(\?[imsx]+\)/i, "");
-  if (REDOS_CHECKS.some(c => c.test(cleaned))) {
+  if (!isSafeRegex(cleaned)) {
     plog.warn("Correlation rule regex rejected (potential ReDoS)", { pattern: cleaned.substring(0, 80) });
     return undefined;
   }
@@ -390,24 +443,87 @@ function markGroupFired(ruleId: string, groupValue: string): void {
   groupLastFired.set(key, Date.now());
 }
 
+// Map a condition field to its security_logs column, with a numeric flag.
+// Fields that aren't real columns (e.g. bytesOut lives in JSONB) return undefined
+// → the caller emits no filter (count-all: fires early, never misses a detection).
+const COUNT_CLAUSE_COL: Record<string, { col: string; numeric?: boolean }> = {
+  source: { col: "source" }, sourceIp: { col: "source_ip" }, destinationIp: { col: "destination_ip" },
+  user: { col: '"user"' }, category: { col: "category" }, level: { col: "level" }, message: { col: "message" },
+  port: { col: "port", numeric: true }, threatScore: { col: "threat_score", numeric: true },
+};
+
+// Build the window-count WHERE fragment for a rule's first condition, honoring the
+// operator (NOT always ILIKE). Negations are NULL-inclusive; numeric ops compare
+// numerically; unmappable fields/ops yield an empty clause (count-all, safe).
+function firstConditionCountClause(firstCond: CompiledRule["conditions"][0] | undefined): any {
+  if (!firstCond) return sql``;
+  const meta = COUNT_CLAUSE_COL[firstCond.field];
+  if (!meta) return sql``; // field not a column — don't mis-filter; count all
+  const col = sql.raw(meta.col);
+  const op = firstCond.operator;
+  const v = firstCond.value ?? "";
+  if (op === "regex" && firstCond.regex) return sql`AND ${col} ~* ${firstCond.regex.source}`;
+  if (op === "not_regex" && firstCond.regex) return sql`AND (${col} IS NULL OR NOT (${col} ~* ${firstCond.regex.source}))`;
+  if (meta.numeric) {
+    const n = Number(v);
+    if (isNaN(n)) return sql``;
+    switch (op) {
+      case "gt":  return sql`AND ${col} > ${n}`;
+      case "lt":  return sql`AND ${col} < ${n}`;
+      case "gte": return sql`AND ${col} >= ${n}`;
+      case "lte": return sql`AND ${col} <= ${n}`;
+      case "equals":     return sql`AND ${col} = ${n}`;
+      case "not_equals": return sql`AND (${col} IS NULL OR ${col} <> ${n})`;
+      default: return sql``; // e.g. contains on a numeric col — count all
+    }
+  }
+  const lv = v.toLowerCase();
+  const like = `%${lv}%`;
+  switch (op) {
+    case "contains":     return sql`AND ${col} ILIKE ${like}`;
+    case "not_contains": return sql`AND (${col} IS NULL OR ${col} NOT ILIKE ${like})`;
+    case "equals":       return sql`AND lower(${col}) = ${lv}`;
+    case "not_equals":   return sql`AND (${col} IS NULL OR lower(${col}) <> ${lv})`;
+    case "starts_with":  return sql`AND ${col} ILIKE ${lv + "%"}`;
+    case "ends_with":    return sql`AND ${col} ILIKE ${"%" + lv}`;
+    case "exists":       return sql`AND ${col} IS NOT NULL AND ${col} <> ''`;
+    case "not_exists":   return sql`AND (${col} IS NULL OR ${col} = '')`;
+    case "in": {
+      const parts = v.split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
+      return parts.length ? sql`AND lower(${col}) = ANY(${parts})` : sql``;
+    }
+    case "not_in": {
+      const parts = v.split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
+      return parts.length ? sql`AND (${col} IS NULL OR NOT (lower(${col}) = ANY(${parts})))` : sql``;
+    }
+    default: return sql`AND ${col} ILIKE ${like}`;
+  }
+}
+
 // DB-backed threshold check — atomic across all cluster workers.
 // Supports optional groupBy: counts matching events only from the same source/host
 // as the triggering log, so "5 failed logins from same host" works correctly.
-async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promise<void> {
+// Exported for the detection end-to-end regression test (tests/detection-e2e.test.ts).
+export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promise<void> {
   const tenantId = log.tenantId || "";
   const windowStart = new Date(Date.now() - rule.timeWindowMs);
 
-  // Build the base pattern clause from the first condition, using the condition's
-  // actual field (not always "message"). Unknown fields fall back to "message".
+  // Build the window-count filter from the first condition, HONORING its operator.
+  // The old code always emitted `ILIKE '%value%'` regardless of operator, so a
+  // first condition that was a negation (not_contains/not_in/…) counted exactly
+  // the rows the rule wants to EXCLUDE, and a numeric op (bytesOut > 1e9) degraded
+  // to an ILIKE on the wrong column — the count returned 0 and the alert was
+  // never persisted even though the in-memory match already fired. See
+  // firstConditionCountClause: it emits the correct predicate for the operator,
+  // and returns an empty clause (count-all → fire early, never miss) for fields
+  // it can't express in SQL.
   const firstCond = rule.conditions[0];
-  const condColMap: Record<string, string> = {
-    source: "source", sourceIp: "source_ip", destinationIp: "destination_ip",
-    user: "user_field", category: "category", level: "level", message: "message",
-  };
-  const condCol = firstCond?.field ? (condColMap[firstCond.field] ?? "message") : "message";
-  const patternClause = firstCond?.regex
-    ? sql`AND ${sql.raw(condCol)} ~* ${firstCond.regex.source}`
-    : sql`AND ${sql.raw(condCol)} ILIKE ${'%' + (firstCond?.value || "").toLowerCase() + '%'}`;
+  const patternClause = firstConditionCountClause(firstCond);
+  // Single-event rules (threshold <= 1) don't need a window count at all — the
+  // in-memory evaluator already confirmed THIS event matches the full rule, so
+  // count>=1 is trivially true. Skipping the gate makes single-event numeric /
+  // negation / exists rules (data-exfil, allowlist-violation) fire reliably.
+  const skipCountGate = (rule.threshold ?? 1) <= 1;
 
   // If groupBy is set, restrict the count to events from the same source/host value
   let groupByClause = sql``;
@@ -421,10 +537,15 @@ async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promi
       // map lets each group have its own cooldown window.
       if (isGroupOnCooldown(rule.id, groupVal, rule.timeWindowMs)) return;
 
-      // Map camelCase field names to DB column names — only whitelisted fields allowed
+      // Map camelCase field names to DB column names — only whitelisted fields allowed.
+      // NOTE: the security_logs column is literally named `user`, a SQL reserved
+      // word, so it must be emitted QUOTED ("user"). The prior mapping to a
+      // nonexistent `user_field` made every grouped-by-user count query throw
+      // ("column user_field does not exist") — so grouped-by-user rules (e.g.
+      // password-spray by account) never fired. Quoted identifier fixes it.
       const colMap: Record<string, string> = {
         source: "source", sourceIp: "source_ip", destinationIp: "destination_ip",
-        user: "user_field", category: "category", level: "level",
+        user: '"user"', category: "category", level: "level",
       };
       const col = colMap[rule.groupByField];
       if (col) {
@@ -440,46 +561,61 @@ async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promi
        ${patternClause}
        ${groupByClause}
   )`;
+  // For single-event rules the window count is meaningless (the match already
+  // happened) and the count filter could wrongly return 0 — gate on TRUE instead.
+  const countGate = skipCountGate ? sql`TRUE` : sql`${countSubquery} >= ${rule.threshold}`;
 
-  // Use a transaction with SELECT FOR UPDATE to serialize concurrent workers on
-  // the same rule row, preventing MVCC snapshot races where multiple workers
-  // all see last_triggered IS NULL before any commit fires the update.
-  // For grouped rules the DB lock is still used for global trigger_count bookkeeping;
-  // per-group cooldown is handled by groupLastFired above.
   let fired = false;
-  await db.transaction(async (tx: typeof db) => {
-    // For non-grouped rules, lock the row and enforce cooldown via DB last_triggered.
-    // For grouped rules, skip the global last_triggered check (per-group map handles it).
-    const cooldownClause = rule.groupByField
-      ? sql`1=1`
-      : sql`(last_triggered IS NULL OR last_triggered < ${windowStart})`;
-
-    // Lock the rule row — other workers block here until this tx commits
-    const lockResult = await tx.execute(sql`
-      SELECT id FROM correlation_rules
-       WHERE id = ${rule.id}
-         AND ${cooldownClause}
-       FOR UPDATE SKIP LOCKED
-    `);
-    if ((lockResult as any).rows?.length === 0) return; // another worker holds the lock or already fired
-
-    // Now count with READ COMMITTED snapshot (safe — we hold the row lock)
-    const result = await tx.execute(sql`
+  if (rule.groupByField) {
+    // Grouped rules: last_triggered is a single global column and cannot express
+    // per-group cooldown. Gating the shared rule row here (via the global
+    // last_triggered guard AND the shared-row FOR UPDATE SKIP LOCKED) suppressed
+    // every group but the first per window — silently dropping brute-force /
+    // password-spray / port-scan from every source except one. Per-group
+    // idempotency is already provided by isGroupOnCooldown()/markGroupFired()
+    // above (in-memory) plus alert-level ON CONFLICT(fingerprint) dedup, so fire
+    // each qualifying group directly. Different groups touch the same row but
+    // their group-restricted counts are independent, so all qualifying groups
+    // fire; the trigger_count bump stays atomic.
+    const result = await db.execute(sql`
       UPDATE correlation_rules
          SET last_triggered = NOW(),
              trigger_count  = COALESCE(trigger_count, 0) + 1
        WHERE id = ${rule.id}
-         AND ${cooldownClause}
-         AND ${countSubquery} >= ${rule.threshold}
+         AND ${countGate}
       RETURNING id
     `);
     fired = ((result as any).rowCount ?? (result as any).rows?.length ?? 0) > 0;
-  });
+  } else {
+    // Non-grouped rules: serialize concurrent workers on the rule row and enforce
+    // the global cooldown via last_triggered, preventing MVCC snapshot races where
+    // multiple workers all see last_triggered IS NULL before any commit fires.
+    await db.transaction(async (tx: typeof db) => {
+      const lockResult = await tx.execute(sql`
+        SELECT id FROM correlation_rules
+         WHERE id = ${rule.id}
+           AND (last_triggered IS NULL OR last_triggered < ${windowStart})
+         FOR UPDATE SKIP LOCKED
+      `);
+      if ((lockResult as any).rows?.length === 0) return; // another worker holds the lock or already fired
+
+      const result = await tx.execute(sql`
+        UPDATE correlation_rules
+           SET last_triggered = NOW(),
+               trigger_count  = COALESCE(trigger_count, 0) + 1
+         WHERE id = ${rule.id}
+           AND (last_triggered IS NULL OR last_triggered < ${windowStart})
+           AND ${countGate}
+        RETURNING id
+      `);
+      fired = ((result as any).rowCount ?? (result as any).rows?.length ?? 0) > 0;
+    });
+  }
 
   if (fired) {
     pipelineStats.alertsCreated++;
     if (rule.groupByField && groupVal) markGroupFired(rule.id, groupVal);
-    await createAlertFromRule(rule, log);
+    await createAlertFromRule(rule, log, groupVal);
   }
 }
 
@@ -754,47 +890,23 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
     }
   }
 
-  // ── 1b. IOC matching — check sourceIp/destinationIp against IOC cache ──
-  // O(1) lookup per IP per log via the Map<tenant, Map<value, ioc>> index.
+  // ── 1b. IOC matching — check sourceIp/destinationIp AND host/domain against the
+  // IOC cache. O(1) lookup per candidate via the Map<tenant, Map<value, ioc>> index.
   if (iocCacheSize > 0) {
     for (const log of batch) {
       const tenantId = log.tenantId || "";
       const srcIp  = ((log as any).sourceIp      || "").toLowerCase();
       const dstIp  = ((log as any).destinationIp || "").toLowerCase();
-      const matchedIoc = lookupIoc(tenantId, srcIp) || lookupIoc(tenantId, dstIp);
-      if (matchedIoc) {
-        const hitIp = srcIp === matchedIoc.value ? srcIp : dstIp;
-        pipelineStats.correlationMatches++;
-        // Fingerprint dedup: one IOC alert per IP per 5-minute window per tenant.
-        // Bucket from the LOG's timestamp, not processing time — otherwise the
-        // streaming and batch paths (or two workers) processing the same event
-        // can straddle a window boundary and defeat the ON CONFLICT dedup.
-        const iocTs = new Date((log as any).timestamp ?? Date.now()).getTime();
-        const iocBucket = Math.floor(iocTs / (5 * 60_000));
-        const iocFingerprint = createHash("sha256")
-          .update(`${tenantId}:ioc:${hitIp}:${iocBucket}`)
-          .digest("hex").slice(0, 32);
-        db.execute(sql`
-          INSERT INTO alerts (
-            tenant_id, title, description,
-            severity, status, category, threat_score,
-            fingerprint, duplicate_count
-          ) VALUES (
-            ${tenantId},
-            ${"IOC Match: " + hitIp},
-            ${"IP " + hitIp + " matched a known threat indicator. " + (matchedIoc.description || "") + " Seen in log from " + ((log as any).source || "unknown") + " (" + (log.message?.substring(0, 120) || "") + ")."},
-            ${matchedIoc.severity || "high"},
-            ${"new"},
-            ${"intrusion"},
-            ${8.0},
-            ${iocFingerprint},
-            1
-          )
-          ON CONFLICT (fingerprint) WHERE fingerprint IS NOT NULL
-          DO UPDATE SET duplicate_count = alerts.duplicate_count + 1, updated_at = NOW()
-        `)
-          .then(() => { pipelineStats.alertsCreated++; })
-          .catch((err: any) => plog.debug(`IOC alert creation failed: ${err?.message ?? String(err)}`));
+      const ipIoc = lookupIoc(tenantId, srcIp) || lookupIoc(tenantId, dstIp);
+      if (ipIoc) {
+        fireIocAlert(log, tenantId, srcIp === ipIoc.value ? srcIp : dstIp, "IP", ipIoc);
+      }
+      // Domain IOC matching (only when the cache actually holds domains).
+      if (iocCacheHasDomains) {
+        for (const dom of extractLogDomains(log)) {
+          const domIoc = lookupIoc(tenantId, dom);
+          if (domIoc) { fireIocAlert(log, tenantId, dom, "Domain", domIoc); break; }
+        }
       }
     }
   }
@@ -819,19 +931,34 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
 
 /**
  * Compute a deduplication fingerprint for an alert.
- * Same rule + same source IP + same 5-minute window = same fingerprint.
+ * Same rule + same group/source + same rule-window bucket = same fingerprint.
  * Used with a UNIQUE index to deduplicate across cluster workers.
  */
-function alertFingerprint(rule: CompiledRule, log: BatchLogEntry): string {
+export function alertFingerprint(rule: CompiledRule, log: BatchLogEntry, groupVal?: string): string {
   // Bucket from the log's timestamp, not processing time, so the same event
   // always maps to the same fingerprint across workers/paths (see IOC dedup).
   const ts = new Date((log as any).timestamp ?? Date.now()).getTime();
-  const bucket = Math.floor(ts / (5 * 60 * 1000));
-  const key = `${rule.tenantId}:${rule.id}:${log.sourceIp ?? ""}:${bucket}`;
+  // Bucket on the RULE's own time window, not a hard-coded 5 minutes. The
+  // fingerprint ON CONFLICT is the only cross-worker dedup for grouped rules
+  // (isGroupOnCooldown/groupLastFired is per-worker and FIFO-bounded), and the
+  // intended granularity is one alert per group per window (isGroupOnCooldown
+  // uses rule.timeWindowMs). A fixed 5-min bucket meant a rule with a longer
+  // window (e.g. "5 failed logins in 30 min") minted a fresh fingerprint every
+  // 5 minutes → up to 6 duplicate alerts + offense/SOAR/notification fan-outs
+  // for one ongoing attack. Align the bucket to the rule window.
+  const windowMs = rule.timeWindowMs || 5 * 60 * 1000;
+  const bucket = Math.floor(ts / windowMs);
+  // For a grouped rule, the discriminator MUST be the group value that gated the
+  // fire — not sourceIp. Otherwise every group that shares a source IP (or whose
+  // sourceIp is null, e.g. Windows/app auth logs → "") collapses to one
+  // fingerprint, and ON CONFLICT folds all-but-one group's alert into a dedup
+  // hit — silently dropping N-1 targeted accounts of a password spray.
+  const discriminator = rule.groupByField ? (groupVal ?? "") : (log.sourceIp ?? "");
+  const key = `${rule.tenantId}:${rule.id}:${discriminator}:${bucket}`;
   return createHash("sha256").update(key).digest("hex").slice(0, 32);
 }
 
-async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry): Promise<void> {
+async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry, groupVal?: string): Promise<void> {
   const tenantId = triggerLog.tenantId || rule.tenantId;
   if (!tenantId) return;
 
@@ -877,7 +1004,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
       }
     } catch (err: any) { plog.warn(`Alert-level suppression check failed: ${err?.message ?? String(err)}`, { stack: err?.stack }); }
 
-    const fingerprint = alertFingerprint(rule, triggerLog);
+    const fingerprint = alertFingerprint(rule, triggerLog, groupVal);
 
     // INSERT … ON CONFLICT: if another worker already inserted this alert in the same
     // 5-minute window, just increment the duplicate_count and return — no new alert row.
@@ -1287,30 +1414,35 @@ export async function dispatchAlertNotifications(alert: any, tenantId: string): 
           }
           case "email": {
             const to = config.to || config.email;
-            if (to && process.env.SENDGRID_API_KEY) {
-              const sgMail = await import("@sendgrid/mail") as any;
-              const mailer = new sgMail.MailService();
-              mailer.setApiKey(process.env.SENDGRID_API_KEY);
-              const severityUpper = (payload.severity || "medium").toUpperCase();
-              await mailer.send({
-                to,
-                from: config.from || process.env.EMAIL_FROM || "alerts@exsiem.local",
-                subject: `[ExSIEM ${severityUpper}] ${payload.title}`,
-                text: `${payload.message}\n\nSeverity: ${payload.severity}\nCategory: ${payload.category}\nTimestamp: ${payload.timestamp}\nAlert ID: ${payload.alertId}`,
-                html: `<h2>${payload.title}</h2><p>${payload.message}</p><p><strong>Severity:</strong> ${payload.severity} | <strong>Category:</strong> ${payload.category}</p><p><em>${payload.timestamp}</em></p>`,
-              });
-            } else if (to) {
-              plog.info("Email channel configured but SENDGRID_API_KEY not set — alert would send to: " + to, { alertId: payload.alertId, severity: payload.severity });
+            if (to) {
+              // Route through the shared sender, which HTML-escapes every
+              // interpolated field, strips CRLF from the subject, truncates, and
+              // adds a send timeout. The previous inline mailer.send() built the
+              // html body with raw ${payload.title}/${payload.message} — and
+              // payload.message is alert.description, which embeds the raw
+              // ingested log line (attacker-controlled). An attacker who can land
+              // a log in the tenant could inject a phishing <a>/tracking <img>
+              // into an email the SOC inherently trusts.
+              await sendEmailNotification(
+                { from: config.from || process.env.EMAIL_FROM || "alerts@exsiem.local", to },
+                payload as any,
+              );
             }
             break;
           }
           case "webhook": {
             const url = config.webhookUrl || config.url || (channel as any).webhookUrl;
-            if (url && isAllowedWebhookTarget(url)) {
+            // isPublicFetchUrlSafe resolves DNS and re-checks every A/AAAA record,
+            // closing the DNS-rebinding hole a literal-hostname check leaves open;
+            // redirect:"error" stops a validated public host from 3xx-ing to an
+            // internal/metadata address after the check. Mirrors every other
+            // notification sender (integrationService) and the SOAR engine.
+            if (url && await isPublicFetchUrlSafe(url)) {
               await fetch(url, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(payload),
+                redirect: "error",
                 signal: AbortSignal.timeout(10000),
               });
             }

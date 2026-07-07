@@ -27,7 +27,12 @@ import { createChildLogger } from "./logger";
 
 const clog = createChildLogger("cold-tier-query");
 
-const COLD_EXPORT_DIR = process.env.COLD_EXPORT_DIR || "/var/lib/exsiem/cold";
+// Precedence MUST match the writer (storageTieringEngine COLD_EXPORT_DIR):
+// COLD_STORAGE_PATH first. If an operator sets COLD_STORAGE_PATH but not
+// COLD_EXPORT_DIR, a reader that only checked COLD_EXPORT_DIR looked in the wrong
+// directory and silently skipped every locally-tiered file (cold data
+// unqueryable). Keep the two in lockstep.
+const COLD_EXPORT_DIR = process.env.COLD_STORAGE_PATH || process.env.COLD_EXPORT_DIR || "/var/lib/exsiem/cold";
 
 export interface ColdSearchInput {
   tenantId: string;
@@ -100,18 +105,23 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
   // partition whose distinct-value set doesn't include that value. The
   // `column_stats IS NULL` branch keeps back-compat with older files
   // written before stats existed — those still get opened and scanned.
+  //
+  // The `NOT jsonb_exists(column_stats, col)` branch is equally essential:
+  // the writer DROPS a column's distinct-value set when its cardinality
+  // exceeds STATS_MAX_CARDINALITY (parquetColdWriter droppedHighCard), so
+  // for a high-volume file the stat key is simply absent — yet
+  // `column_stats` itself is non-null (it always carries `_msg_bloom`).
+  // Without this branch `column_stats->col` is SQL NULL, `NULL @> [v]` is
+  // NULL, and the whole predicate is NULL → the row is excluded → the file
+  // is silently pruned even though it very likely contains the value (that
+  // high cardinality is exactly why the stats were dropped). Treat an
+  // absent stat key as "unknown, must scan", never as "not present".
   // GIN index on column_stats keeps this fast as the table grows.
   const statFilters = input.filters || {};
   const STAT_COLS = ["source", "level", "category", "action", "protocol"] as const;
   for (const col of STAT_COLS) {
     const v = (statFilters as any)[col];
     if (v === undefined || v === null || String(v).length === 0) continue;
-    // Prune only when the column's distinct-value set is KNOWN and excludes the
-    // value. High-cardinality columns are dropped at write time, so column_stats
-    // exists (it still carries _msg_bloom and other keys) but lacks this key —
-    // column_stats->col is then NULL and `NULL @> ...` is falsy, which would
-    // wrongly prune files that actually contain the value. Keep the file when
-    // the key is absent.
     conds.push(sql`(column_stats IS NULL OR NOT jsonb_exists(column_stats, ${col}) OR column_stats->${col} @> ${JSON.stringify([v])}::jsonb)`);
   }
 

@@ -30,11 +30,11 @@
  * ── Sidecar wire contract (NDJSON — one JSON event per line on the sidecar's
  *    stdout) ───────────────────────────────────────────────────────────────────
  * The future compiled sidecars MUST emit newline-delimited JSON, one event per line:
- *   { "t": "exec"|"exit"|"connect"|"file_open"|"ptrace"|"module_load"|"setuid"|"mount",
+ *   { "t": "exec"|"exit"|"connect"|"file_open"|"ptrace"|"module_load"|"setuid"|"mount"|"kill",
  *     "ts": <unix ms>, "pid": N, "ppid": N, "comm": "...", "exe": "...",
  *     "args": "...", "user": "...", "raddr": "...", "rport": N, "proto": "tcp",
  *     "direction": "outbound", "path": "...", "module": "...", "target": N,
- *     "newuid": N, "source": "...", ... }
+ *     "newuid": N, "signal": N, "targetcomm": "...", "source": "...", ... }
  * Unknown / extra fields are ignored; a malformed line is dropped (never throws);
  * an unknown `t` becomes a generic process info event. The t→{category,level,mitre,
  * evalAs} mapping is the KTEL_EVENT_MAP table below — the events reuse the agent's
@@ -60,6 +60,7 @@
 
 const child_process = require("child_process");
 const fs = require("fs");
+const crypto = require("crypto");
 
 // ── Bounds / defaults ─────────────────────────────────────────────────────────
 // Kernel streams are HIGH-VOLUME, so the emit cap is much higher than the
@@ -144,7 +145,45 @@ const KTEL_EVENT_MAP = {
     mitre: { techniqueId: "T1611", techniqueName: "Escape to Host" },
     evalAs: null,
   },
+  // kill — one process sending a terminate/stop signal to another. Elevated to a
+  // warning (defense-evasion / tamper, T1562.001) when the target is a security
+  // or monitoring tool; otherwise plain process telemetry.
+  kill: {
+    category: "process",
+    level: "info",
+    mitre: { techniqueId: "T1562.001", techniqueName: "Impair Defenses: Disable or Modify Tools" },
+    evalAs: null,
+  },
 };
+
+// Signal-number → name, for readable `kill` messages. Only the control/terminate
+// signals the sidecar forwards are listed; anything else renders as "SIG<n>".
+const SIGNAL_NAMES = { 2: "SIGINT", 3: "SIGQUIT", 6: "SIGABRT", 9: "SIGKILL", 15: "SIGTERM", 19: "SIGSTOP" };
+function sigName(n) {
+  if (n == null) return "signal";
+  return Object.prototype.hasOwnProperty.call(SIGNAL_NAMES, n) ? SIGNAL_NAMES[n] : "SIG" + n;
+}
+
+// Comm (≤15 chars, kernel-truncated) substrings of common security / monitoring
+// agents. A terminate signal aimed at one of these is treated as a tamper /
+// defense-evasion attempt (T1562.001) rather than routine process churn.
+const SECURITY_TOOL_COMMS = [
+  "exsiem", "exsiem-ktel", "wazuh", "ossec", "osquery", "auditd", "falcon",
+  "sentinel", "carbonblack", "cbagent", "mfetp", "mcafee", "sophos", "savd",
+  "clamd", "clamav", "crowdstrike", "cortex", "traps", "elastic-agent",
+  "metricbeat", "filebeat", "auditbeat", "splunkd", "nessus", "qualys",
+  "defender", "mdatp", "rapid7", "insight",
+];
+/** True when a signalled target comm looks like a security / monitoring tool. */
+function isSecurityToolTarget(comm) {
+  if (comm == null) return false;
+  const c = String(comm).toLowerCase();
+  if (!c) return false;
+  for (const m of SECURITY_TOOL_COMMS) {
+    if (c.indexOf(m) !== -1) return true;
+  }
+  return false;
+}
 
 // ── Pure helpers (exported for tests) ─────────────────────────────────────────
 
@@ -355,6 +394,22 @@ function normalizeEvent(ev, options) {
       };
       break;
     }
+    case "kill": {
+      const target = toInt(ev.target != null ? ev.target : ev.tpid);
+      const targetComm = clampField(ev.targetcomm != null ? ev.targetcomm : ev.targetComm);
+      const signal = toInt(ev.signal);
+      const tamper = isSecurityToolTarget(targetComm);
+      event = {
+        ...base,
+        level: tamper ? "warning" : "info",
+        message: `kernel kill: ${comm || "pid " + pid} → ${sigName(signal)} ${targetComm || "pid " + (target != null ? target : "?")}${tamper ? " (possible defense evasion / agent tamper)" : ""}`,
+        metadata: {
+          pid, comm, exe, targetPid: target, targetComm, signal, tamper,
+          user, stream: "kernel", mitre: tamper ? mitre : null,
+        },
+      };
+      break;
+    }
     default: {
       // Unknown `t`: a generic, honest process info event. NEVER throw.
       event = {
@@ -383,6 +438,8 @@ function normalizeEvent(ev, options) {
  *   now?: () => number,
  *   sidecarPath?: string|null,
  *   sidecarArgs?: string[],
+ *   expectedSha256?: string|null,             // pin: verify binary hash before spawn
+ *   computeSha256?: (path: string) => string, // injectable (tests); defaults to fs+sha256
  *   eventAllowlist?: string[],                // if set, only these `t` types pass
  *   maxEventsPerSec?: number,
  * }} options
@@ -402,6 +459,18 @@ function createKTelemetry(options = {}) {
   const clearTimeoutFn = typeof options.clearTimeout === "function" ? options.clearTimeout : ((h) => clearTimeout(h));
   const sidecarPath = options.sidecarPath || null;
   const sidecarArgs = Array.isArray(options.sidecarArgs) ? options.sidecarArgs : [];
+  // Optional integrity pin: a hex sha256 the on-disk sidecar binary MUST match
+  // before the agent will execute it. Sourced from the server's signed
+  // /api/agents/addons manifest. A mismatch (tamper / corruption / wrong arch)
+  // refuses the spawn and the agent stays on polling — the native binary runs
+  // with the agent's privileges, so this is a real anti-tamper control.
+  const expectedSha256 = typeof options.expectedSha256 === "string" && /^[0-9a-f]{64}$/i.test(options.expectedSha256)
+    ? options.expectedSha256.toLowerCase()
+    : null;
+  // Injectable for tests; defaults to a real fs read + sha256.
+  const computeSha256 = typeof options.computeSha256 === "function"
+    ? options.computeSha256
+    : ((p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex"));
   const maxEventsPerSec = options.maxEventsPerSec > 0 ? options.maxEventsPerSec : DEFAULT_MAX_EVENTS_PER_SEC;
   // An allowlist of `t` types; empty/absent means "all events pass".
   const allowSet = Array.isArray(options.eventAllowlist) && options.eventAllowlist.length
@@ -567,8 +636,44 @@ function createKTelemetry(options = {}) {
     scheduleRestart(`code=${code == null ? "?" : code} signal=${signal == null ? "?" : signal}`);
   }
 
+  // Verify the sidecar binary before EVERY (re)spawn: it must still exist and,
+  // when a pin is configured, its bytes must still match. Returns true to
+  // proceed, or false after setting `source` to the fail-closed reason. Called
+  // by both start() and every restart via spawnChild(), so a binary that is
+  // swapped/corrupted AFTER the first successful spawn can never be re-executed
+  // on the restart path (the integrity gate is not a one-time check).
+  function verifyBinaryOrRefuse() {
+    if (!sidecarPath || !existsSync(sidecarPath)) {
+      source = "ktel-disabled(no-sidecar)";
+      return false;
+    }
+    if (!expectedSha256) return true;
+    let actual = null;
+    try {
+      actual = String(computeSha256(sidecarPath)).toLowerCase();
+    } catch (e) {
+      source = "ktel-disabled(hash-error)";
+      log(`kernel-telemetry sidecar hash check failed to read ${sidecarPath} (${e && e.message ? e.message : e}) — refusing to spawn; staying on polling`);
+      return false;
+    }
+    if (actual !== expectedSha256) {
+      source = "ktel-disabled(hash-mismatch)";
+      log(`kernel-telemetry sidecar SHA256 mismatch (expected ${expectedSha256.slice(0, 12)}…, got ${actual.slice(0, 12)}…) — refusing to spawn (possible tamper/corruption); staying on polling`);
+      return false;
+    }
+    return true;
+  }
+
   function spawnChild() {
     if (stopped) return;
+    // Re-verify integrity on EVERY (re)spawn. A restart (crash / SIGKILL by an
+    // attacker who has just swapped the binary) must NOT execute a tampered
+    // binary. On failure, HALT — do not scheduleRestart, or a tampered binary
+    // would busy-loop; the source stays disabled until a fresh start()/config
+    // re-arms it (e.g. after the provisioner re-downloads the verified copy).
+    if (!verifyBinaryOrRefuse()) {
+      return;
+    }
     let c;
     try {
       c = spawn(sidecarPath, sidecarArgs, { stdio: ["ignore", "pipe", "pipe"] });
@@ -610,15 +715,26 @@ function createKTelemetry(options = {}) {
   function start() {
     stopped = false;
     try {
-      if (!sidecarPath || !existsSync(sidecarPath)) {
-        source = "ktel-disabled(no-sidecar)";
-        log("kernel-telemetry sidecar not configured/present — staying on userland polling; see docs/KERNEL_TELEMETRY_SCOPING.md");
+      // Integrity gate (existence + pinned sha256) — the SAME check every restart
+      // runs. Fail CLOSED: on no-sidecar / hash-mismatch / hash-error, degrade to
+      // userland polling and never spawn.
+      if (!verifyBinaryOrRefuse()) {
+        if (source === "ktel-disabled(no-sidecar)") {
+          log("kernel-telemetry sidecar not configured/present — staying on userland polling; see docs/KERNEL_TELEMETRY_SCOPING.md");
+        }
         return source;
+      }
+      if (expectedSha256) {
+        log("kernel-telemetry sidecar integrity verified (sha256 pinned) — proceeding");
       }
       source = "ktel-active";
       restartCount = 0;
       spawnChild();
-      log(`kernel-telemetry sidecar started (${sidecarPath}) — consuming NDJSON kernel event stream`);
+      // spawnChild re-verifies; if the binary vanished/changed between the check
+      // above and the spawn, it will have flipped `source` to a disabled reason.
+      if (source === "ktel-active") {
+        log(`kernel-telemetry sidecar started (${sidecarPath}) — consuming NDJSON kernel event stream`);
+      }
       return source;
     } catch (e) {
       warnOnce("start", e);
@@ -670,6 +786,7 @@ function createKTelemetry(options = {}) {
       badLines,
       filteredByAllowlist: filtered,
       allowlist: allowSet ? Array.from(allowSet) : null,
+      integrityPinned: expectedSha256 != null,
     };
   }
 
@@ -695,4 +812,6 @@ module.exports = {
   parseSidecarEvent,
   normalizeEvent,
   isSuspiciousMount,
+  isSecurityToolTarget,
+  sigName,
 };

@@ -21,6 +21,7 @@
  */
 import AdmZip from "adm-zip";
 import fs from "fs";
+import path from "path";
 import { pool, db } from "./db";
 import { sql } from "drizzle-orm";
 import { encryptField, decryptField } from "./security";
@@ -63,6 +64,17 @@ const EMPTY_STATUS: SyncStatus = {
 
 let _tableReady = false;
 let _syncing = false;
+
+// Consumers (ipReputationEngine, alertEnrichmentPipeline) register a callback
+// to drop their per-IP geo caches when a sync lands new data — otherwise a
+// negative cache entry from a lookup made before the first sync would keep
+// returning "not found" for up to the cache TTL. Kept as a registry so this
+// module never imports its consumers (avoids an import cycle).
+const _onSyncComplete: Array<() => void> = [];
+export function onSyncComplete(cb: () => void): void { _onSyncComplete.push(cb); }
+function fireSyncComplete(): void {
+  for (const cb of _onSyncComplete) { try { cb(); } catch { /* best-effort */ } }
+}
 
 // ── Table bootstrap (runtime, so it works without a drizzle-kit migration) ───
 export async function ensureGeoipTable(): Promise<void> {
@@ -236,8 +248,18 @@ export async function sync(opts: { fromFile?: string } = {}): Promise<SyncStatus
 
     let zipBuf: Buffer;
     if (opts.fromFile) {
-      if (!fs.existsSync(opts.fromFile)) throw new Error(`File not found: ${opts.fromFile}`);
-      zipBuf = fs.readFileSync(opts.fromFile);
+      // Confine the offline-load path to a single import directory. Without this,
+      // an admin could point fromFile at any file on the host (weak LFI building
+      // block via an HTTP param). The operator drops the GeoLite2 zip under
+      // GEOIP_IMPORT_DIR (default <cwd>/data/geoip) and passes a name/relative
+      // path resolved against it; anything escaping the base is rejected.
+      const baseDir = path.resolve(process.env.GEOIP_IMPORT_DIR || path.join(process.cwd(), "data", "geoip"));
+      const resolved = path.resolve(baseDir, opts.fromFile);
+      if (resolved !== baseDir && !resolved.startsWith(baseDir + path.sep)) {
+        throw new Error("fromFile must resolve inside the GeoIP import directory");
+      }
+      if (!fs.existsSync(resolved)) throw new Error(`File not found under import dir: ${opts.fromFile}`);
+      zipBuf = fs.readFileSync(resolved);
     } else {
       const licenseKey = await getLicenseKey();
       if (!licenseKey) throw new Error("No MaxMind license key linked. Save a license or pass a local file.");
@@ -254,6 +276,8 @@ export async function sync(opts: { fromFile?: string } = {}): Promise<SyncStatus
       state: "success", lastSyncAt: new Date().toISOString(), networkCount: count,
       editionId: cfg.editionId, durationMs: Date.now() - started, error: null,
     });
+    invalidateAvailability();
+    fireSyncComplete(); // let enrichment engines drop stale (incl. negative) geo cache
     log.info(`MaxMind sync complete: ${count} networks (${cfg.editionId}) in ${Date.now() - started}ms`);
     return status;
   } catch (err: any) {
@@ -266,6 +290,18 @@ export async function sync(opts: { fromFile?: string } = {}): Promise<SyncStatus
 }
 
 // Parse the CSV bundle (Locations + Blocks) and replace geoip_networks rows.
+// Uncompressed-size ceiling per CSV entry. Real GeoLite2 City blocks are
+// ~250 MB; 1 GB gives ample headroom while refusing a zip bomb before we
+// decompress it into memory (getData materializes the whole entry as a Buffer).
+const MAX_ZIP_ENTRY_BYTES = 1024 * 1024 * 1024;
+
+function readZipEntry(e: { header: { size: number }; getData(): Buffer; entryName: string }): Buffer {
+  if (e.header && e.header.size > MAX_ZIP_ENTRY_BYTES) {
+    throw new Error(`archive entry ${e.entryName} is ${e.header.size} bytes uncompressed — exceeds ${MAX_ZIP_ENTRY_BYTES} cap (possible zip bomb)`);
+  }
+  return e.getData();
+}
+
 async function loadZip(zipBuf: Buffer, editionId: string): Promise<number> {
   const zip = new AdmZip(zipBuf);
   const entries = zip.getEntries();
@@ -277,7 +313,7 @@ async function loadZip(zipBuf: Buffer, editionId: string): Promise<number> {
   if (blockEntries.length === 0) throw new Error("Blocks CSV not found in archive");
 
   // geoname_id -> { countryCode, countryName, city }
-  const loc = csvRows(locEntry.getData());
+  const loc = csvRows(readZipEntry(locEntry));
   const lGeo = colIndex(loc.header, "geoname_id");
   const lIso = colIndex(loc.header, "country_iso_code");
   const lCountry = colIndex(loc.header, "country_name");
@@ -300,9 +336,10 @@ async function loadZip(zipBuf: Buffer, editionId: string): Promise<number> {
     await client.query("BEGIN");
     await client.query("TRUNCATE geoip_networks");
     for (const blk of blockEntries) {
-      const b = csvRows(blk.getData());
+      const b = csvRows(readZipEntry(blk));
       const bNet = colIndex(b.header, "network");
       const bGeo = colIndex(b.header, "geoname_id");
+      const bRegGeo = colIndex(b.header, "registered_country_geoname_id");
       const bLat = colIndex(b.header, "latitude");
       const bLon = colIndex(b.header, "longitude");
       const bAcc = colIndex(b.header, "accuracy_radius");
@@ -330,7 +367,11 @@ async function loadZip(zipBuf: Buffer, editionId: string): Promise<number> {
       for (const r of b.rows()) {
         const network = r[bNet];
         if (!network) continue;
-        const geo = locations.get(r[bGeo]);
+        // GeoLite2-City blocks often carry a blank geoname_id (MaxMind knows
+        // only the registered country for that range, not a city). Fall back
+        // to registered_country_geoname_id so those networks still resolve to
+        // a country instead of being stored with no geo at all.
+        const geo = locations.get(r[bGeo]) || (bRegGeo >= 0 ? locations.get(r[bRegGeo]) : undefined);
         const lat = bLat >= 0 && r[bLat] ? Number(r[bLat]) : null;
         const lon = bLon >= 0 && r[bLon] ? Number(r[bLon]) : null;
         const acc = bAcc >= 0 && r[bAcc] ? parseInt(r[bAcc], 10) : null;

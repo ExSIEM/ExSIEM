@@ -61,6 +61,12 @@ const PROTECTED_USERS = new Set([
 const WIN_BLOCK_RULE = (ip) => `ExSIEM Block ${ip}`;
 const WIN_ISOLATE_PREFIX = "ExSIEM Isolate";
 
+// Hard local bound on a server-supplied action TTL — a compromised/hostile
+// server cannot widen the replay window beyond this. Actions are meant to be
+// acted on promptly; 1h is generous. Small clock-skew allowance for future dates.
+const MAX_ACTION_TTL_SECS = 3600;
+const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
+
 // ── Pure helpers (exported for tests) ─────────────────────────────────────────
 
 function isValidIp(ip) {
@@ -74,11 +80,19 @@ function isLoopbackIp(ip) {
 }
 
 // Sane username/process-name charset — no whitespace, no shell metacharacters.
-// The agent never interpolates these into a shell anyway (see runOne), but a
-// malformed name is refused early.
-const NAME_RE = /^[A-Za-z0-9._\-\\$@]+$/;
+// These names ARE interpolated into command strings run via a shell
+// (buildLinux/buildWindows → execSync in defaultExec), so this regex is the
+// primary barrier against command injection: it excludes ; | & ` ( ) < > $( )
+// {} space and newline. `$` is NOT allowed mid-string: POSIX shell variable
+// expansion needs only `$NAME` (no parens), so a value like "root$IFS" would
+// pass, expand under /bin/sh to "root" (whitespace) and defeat the PROTECTED_USERS
+// guard, re-introduce word-splitting, and enable argument injection. `$` is
+// permitted ONLY as a single trailing char, for Windows MACHINE$ accounts — a
+// trailing `$` at end-of-word is literal to the shell and cannot expand. A
+// leading `-` is refused so the value can't be parsed as a flag (arg injection).
+const NAME_RE = /^[A-Za-z0-9._\-\\@]+\$?$/;
 function isSafeName(n) {
-  return typeof n === "string" && n.length > 0 && n.length <= 256 && NAME_RE.test(n);
+  return typeof n === "string" && n.length > 0 && n.length <= 256 && n[0] !== "-" && NAME_RE.test(n);
 }
 
 /**
@@ -93,8 +107,23 @@ function validateStructure(action, now) {
   }
   const nowMs = typeof now === "number" ? now : Date.now();
   const createdMs = action.createdAt ? new Date(action.createdAt).getTime() : NaN;
-  const ttl = Number(action.ttlSecs) > 0 ? Number(action.ttlSecs) : 900;
-  if (Number.isFinite(createdMs) && (nowMs - createdMs) / 1000 >= ttl) {
+  // The agent does NOT verify the server signature locally (by design), so the
+  // TTL is the only replay bound it enforces. A missing/unparseable createdAt
+  // therefore must FAIL CLOSED — otherwise a captured/forged action could be
+  // replayed forever simply by omitting the field.
+  if (!Number.isFinite(createdMs)) {
+    return { ok: false, reason: "action has no valid createdAt (cannot bound replay)" };
+  }
+  // Clamp the server-supplied TTL to a hard local maximum so a compromised
+  // server cannot set an unbounded replay window; reject clearly future-dated
+  // actions (bogus clock / attempt to defer expiry).
+  let ttl = Number(action.ttlSecs);
+  if (!(ttl > 0)) ttl = 900;
+  if (ttl > MAX_ACTION_TTL_SECS) ttl = MAX_ACTION_TTL_SECS;
+  if (createdMs - nowMs > MAX_CLOCK_SKEW_MS) {
+    return { ok: false, reason: "action createdAt is in the future (bogus timestamp)" };
+  }
+  if ((nowMs - createdMs) / 1000 >= ttl) {
     return { ok: false, reason: "action expired (past TTL)" };
   }
   const p = action.params || {};
@@ -147,6 +176,18 @@ function createActions(options = {}) {
   const log = options.log || ((m) => console.warn(m));
   const selfPid = options.selfPid || process.pid;
   const agentUser = (options.agentUser || safeUser()).toLowerCase();
+  // Process names that a name-based kill (`pkill -x` / `taskkill /IM`) would
+  // match to the agent itself. The agent runs as `node exsiem-agent.js`, so its
+  // comm is the interpreter ("node"/"node.exe"), NOT "exsiem" — a kill_process
+  // with processName:"node" would otherwise pass the "exsiem" guard and take out
+  // the agent (and every other Node process). Refuse the interpreter and script
+  // basenames; PID-targeted kills of a specific hostile process are still
+  // allowed (and guarded against selfPid).
+  const selfProcNames = new Set(
+    [options.selfProcName, path.basename(process.execPath || ""), path.basename(process.argv[1] || "")]
+      .filter(Boolean)
+      .map((s) => String(s).toLowerCase())
+  );
   const siemPort = Number(options.siemServerPort) > 0 ? Number(options.siemServerPort) : 443;
   const snapshotPath = options.snapshotPath
     || path.join(process.cwd(), platform === "win32" ? "agent-isolation-snapshot.wfw" : "agent-isolation-snapshot.rules");
@@ -192,8 +233,10 @@ function createActions(options = {}) {
         }
         if (p.processName !== undefined) {
           const n = String(p.processName).toLowerCase();
-          if (n.includes("exsiem-agent") || n === "exsiem" ) {
-            return { ok: false, reason: "refusing to kill the agent's own process" };
+          const nBase = n.replace(/\.exe$/, "");
+          if (n.includes("exsiem-agent") || n === "exsiem" ||
+              selfProcNames.has(n) || selfProcNames.has(nBase) || selfProcNames.has(nBase + ".exe")) {
+            return { ok: false, reason: "refusing to kill the agent's own process/interpreter" };
           }
         }
         return { ok: true };

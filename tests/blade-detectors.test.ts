@@ -99,7 +99,10 @@ async function main() {
     L({ message: "copy archive.tar /var/tmp/", user: "z" }), L({ message: "mov data.7z /dev/shm/", user: "z" }),
     L({ message: "creat /tmp/out.gz", user: "z" }),
   ], "T1074.001");
-  expectFires("lateral_hopping", ["h1", "h2", "h3", "h4", "h5"].map(h => L({ message: "ssh remote login", user: "w", hostname: h })), "T1021");
+  // The "host" a user reached is the destination of the remote-service log —
+  // security_logs has no hostname column (the old detector keyed on a nonexistent
+  // field and never fired). Distinct destinationIps drive the lateral-hop count.
+  expectFires("lateral_hopping", ["10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5"].map(h => L({ message: "ssh remote login", user: "w", destinationIp: h })), "T1021");
   expectFires("off_hours_privileged_access", [0, 1, 2].map(i => {
     const t = new Date(); t.setHours(2, i, 0, 0); // 02:0x — off-hours
     return L({ timestamp: t, message: "admin login session", user: "q" });

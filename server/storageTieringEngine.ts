@@ -268,11 +268,36 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
       uncompressedBytes = ndjson.length;
 
       if (coldBucket) {
-        // writeToBucket compresses to gzip internally when writing locally;
-        // for the byte count we use the NDJSON length so the gzip path is
-        // consistent with existing telemetry.
-        await writeToBucket(coldBucket, objectKey, Buffer.from(ndjson));
-        fileSizeBytes = ndjson.length;
+        // Encrypt when the bucket requires it — this branch previously wrote
+        // NDJSON in PLAINTEXT even with encryptionEnabled=true (the Parquet
+        // branch encrypted, this one didn't), silently defeating
+        // encryption-at-rest for the default ndjson format. We encrypt the exact
+        // bytes the plaintext path would persist so the reader (decrypt → same
+        // bytes) is unchanged.
+        let blob = Buffer.from(ndjson);
+        if (shouldEncrypt) {
+          const { encryptColdBlob } = await import("./coldTierEncryption");
+          const enc = encryptColdBlob(blob);
+          blob = enc.ciphertext;
+          encryptionAlgorithm = enc.algorithm;
+          encryptionIv = enc.iv.toString("hex");
+          encryptionAuthTag = enc.authTag.toString("hex");
+        }
+        await writeToBucket(coldBucket, objectKey, blob);
+        fileSizeBytes = blob.length;
+      } else if (shouldEncrypt) {
+        // Local fallback: the unencrypted path stores gzip(ndjson) and the
+        // reader gunzips, so encrypt the gzipped bytes (reader: decrypt → gunzip).
+        const { gzipSync } = await import("zlib");
+        const { encryptColdBlob } = await import("./coldTierEncryption");
+        const enc = encryptColdBlob(gzipSync(Buffer.from(ndjson)));
+        encryptionAlgorithm = enc.algorithm;
+        encryptionIv = enc.iv.toString("hex");
+        encryptionAuthTag = enc.authTag.toString("hex");
+        const finalPath = path.join(COLD_EXPORT_DIR, objectKey);
+        await fs.mkdir(path.dirname(finalPath), { recursive: true });
+        await fs.writeFile(finalPath, enc.ciphertext);
+        fileSizeBytes = enc.ciphertext.length;
       } else {
         await writeToLocalColdStorage(tenantId, objectKey, ndjson);
         fileSizeBytes = ndjson.length;
@@ -418,6 +443,18 @@ async function transitionColdToFrozen(tenantId: string, config: TierConfig): Pro
       await db.update(logObjectReferences).set({
         storageTier: "frozen",
         objectKey: finalKey,
+        // When the bytes were copied to a SEPARATE frozen bucket, the ref must
+        // also point at that bucket. The reader resolves the physical path from
+        // bucketId/storageBackend (coldTierQuery.resolveBucketBasePath), so
+        // leaving these as the cold bucket makes it look for the frozen key
+        // under the cold basePath — fs.access fails and the whole object is
+        // silently skipped from every query (data unreachable). Mirror the
+        // warm→cold reference fields.
+        ...(hasSeparateFrozenBucket ? {
+          bucketId: frozenBucket!.id,
+          storageBackend: frozenBucket!.storageBackend || "local",
+          bucketName: frozenBucket!.bucketName || "local",
+        } : {}),
       }).where(eq(logObjectReferences.id, obj.id));
 
       totalMoved += obj.rowCount || 0;
@@ -440,7 +477,13 @@ async function purgeFrozenData(tenantId: string, config: TierConfig): Promise<nu
     .where(and(
       eq(logObjectReferences.tenantId, tenantId),
       eq(logObjectReferences.storageTier, "frozen"),
-      lt(logObjectReferences.minTimestamp, cutoff),
+      // Gate the DESTRUCTIVE purge on the NEWEST row (maxTimestamp), not the
+      // oldest. Each object bundles a batch spanning [minTimestamp, maxTimestamp];
+      // deleting it when only its oldest row aged out (minTimestamp < cutoff)
+      // hard-deletes every newer row in the same object that is still inside the
+      // retention window — silent data loss. An object may only be purged once
+      // all of its rows are past retention, i.e. maxTimestamp < cutoff.
+      lt(logObjectReferences.maxTimestamp, cutoff),
     ))
     .limit(50);
 
@@ -448,18 +491,50 @@ async function purgeFrozenData(tenantId: string, config: TierConfig): Promise<nu
 
   for (const obj of expiredObjects) {
     try {
-      // Delete the actual file/object (best-effort local delete)
-      const basePath = path.resolve(FROZEN_EXPORT_DIR);
-      const localPath = path.resolve(basePath, obj.objectKey || "");
-      if (!localPath.startsWith(basePath + path.sep)) {
-        tlog.error(`Path traversal blocked for objectKey: ${obj.objectKey}`);
-      } else {
-        await fs.unlink(localPath).catch(() => {});
+      const backend = (obj as any).storageBackend || "local";
+
+      // Remote (S3/GCS/MinIO) byte deletion is NOT wired in the tiering engine
+      // yet. The old code deleted the DB reference regardless of where the bytes
+      // actually lived — attesting destruction that never happened and orphaning
+      // tenant PII with no record left to ever find it (a GDPR/PCI "right to
+      // erasure" failure). Retain the reference for remote backends so the data
+      // stays tracked/queryable until remote purge is implemented; never fake it.
+      if (backend !== "local") {
+        tlog.warn(`Frozen purge skipped for ${obj.objectKey}: remote backend '${backend}' delete not implemented — reference retained (no false destruction attestation)`);
+        continue;
       }
 
-      // Remove the object reference
-      await db.delete(logObjectReferences).where(eq(logObjectReferences.id, obj.id));
+      // Local backend: the bytes live under the object's bucket basePath, or
+      // COLD_EXPORT_DIR for label-only frozen objects (the tier LABEL changed but
+      // the file never physically moved out of the cold dir). The old code looked
+      // under FROZEN_EXPORT_DIR, which almost never held the bytes.
+      let basePath = COLD_EXPORT_DIR;
+      if ((obj as any).bucketId) {
+        const [bucket] = await db.select().from(logStorageBuckets)
+          .where(eq(logStorageBuckets.id, (obj as any).bucketId)).limit(1);
+        if (bucket?.basePath) basePath = bucket.basePath;
+      }
+      const baseResolved = path.resolve(basePath);
+      const localPath = path.resolve(baseResolved, obj.objectKey || "");
+      if (!localPath.startsWith(baseResolved + path.sep)) {
+        tlog.error(`Path traversal blocked for objectKey: ${obj.objectKey} — reference retained`);
+        continue;
+      }
 
+      // Only delete the DB reference once the bytes are actually gone (deleted
+      // now, or confirmed already-absent). A transient error leaves the reference
+      // in place for the next cycle to retry rather than silently losing track.
+      let bytesGone = false;
+      try {
+        await fs.unlink(localPath);
+        bytesGone = true;
+      } catch (e: any) {
+        if (e?.code === "ENOENT") bytesGone = true;
+        else tlog.error(`Frozen purge: byte deletion failed for ${localPath}: ${e?.message ?? String(e)} — reference retained for retry`);
+      }
+      if (!bytesGone) continue;
+
+      await db.delete(logObjectReferences).where(eq(logObjectReferences.id, obj.id));
       totalPurged += obj.rowCount || 0;
     } catch (err: any) {
       tlog.error(`Purge error for ${obj.objectKey}: ${err?.message ?? String(err)}`, { stack: err?.stack });
@@ -551,11 +626,17 @@ async function getTierConfig(tenantId: string, defaultPolicy?: any, preloadedPol
 
   const effective = policy ?? defaultPolicy;
   if (effective) {
+    // Clamp to positive: a negative hot/warm/cold value is truthy, so a bare
+    // `x || default` would let it through → cutoff in the FUTURE → tier/export
+    // EVERYTHING immediately. Non-positive/NaN → default. frozen keeps 0
+    // (= unlimited) as a valid value but rejects negatives.
+    const pos = (v: any, def: number) => { const n = Number(v); return Number.isFinite(n) && n >= 1 ? n : def; };
+    const nonNeg = (v: any, def: number) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? n : def; };
     return {
-      hotRetentionHours: (effective as any).hotRetentionHours || DEFAULT_CONFIG.hotRetentionHours,
-      warmRetentionDays: (effective as any).warmRetentionDays || DEFAULT_CONFIG.warmRetentionDays,
-      coldRetentionDays: (effective as any).coldRetentionDays || DEFAULT_CONFIG.coldRetentionDays,
-      frozenRetentionDays: (effective as any).frozenRetentionDays ?? DEFAULT_CONFIG.frozenRetentionDays,
+      hotRetentionHours: pos((effective as any).hotRetentionHours, DEFAULT_CONFIG.hotRetentionHours),
+      warmRetentionDays: pos((effective as any).warmRetentionDays, DEFAULT_CONFIG.warmRetentionDays),
+      coldRetentionDays: pos((effective as any).coldRetentionDays, DEFAULT_CONFIG.coldRetentionDays),
+      frozenRetentionDays: nonNeg((effective as any).frozenRetentionDays, DEFAULT_CONFIG.frozenRetentionDays),
     };
   }
 

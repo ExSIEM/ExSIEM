@@ -147,13 +147,16 @@ export function registerNodeRegistryRoutes(app: Express): void {
         )
         ON CONFLICT (node_name, ip_address)
         DO UPDATE SET
-          status = 'online',
-          port = EXCLUDED.port,
-          version = EXCLUDED.version,
-          last_heartbeat = NOW(),
-          -- node_secret intentionally NOT updated here. See comment above
-          -- the INSERT — we never rotate via this endpoint to keep the
-          -- existing node's in-flight heartbeats authenticated.
+          -- Liveness (status/last_heartbeat) and advertised metadata
+          -- (port/version) are deliberately NOT refreshed here. The register
+          -- endpoint is gated only by the shared CLUSTER_KEY, so refreshing them
+          -- unconditionally let any CLUSTER_KEY holder pin a crashed node
+          -- 'online' (bypassing the 90s reap in the health monitor) or rewrite
+          -- another node's port/version — the exact hole /heartbeat was hardened
+          -- against. They are refreshed below, only after the presented per-node
+          -- secret proves ownership (callerIsLegitimateOwner).
+          -- node_secret intentionally NOT updated here either (never rotate via
+          -- this endpoint, so in-flight heartbeats stay authenticated).
           tenant_id = COALESCE(cluster_nodes.tenant_id, EXCLUDED.tenant_id)
         RETURNING id, node_secret
       `);
@@ -172,10 +175,35 @@ export function registerNodeRegistryRoutes(app: Express): void {
       //     knows it (proves they own the slot), safe to re-confirm
       // Otherwise: the row's secret stays server-side. The caller
       // already lost it OR is impersonating a different node.
+      // Constant-time compare: presentedSecret is attacker-controlled and is
+      // being matched against the stored node secret, so a plain === leaks a
+      // timing side-channel on that secret (every other node-secret check in
+      // this file already uses timingSafeEqual).
+      const secretsMatch = (a: string, b: string): boolean => {
+        const ab = Buffer.from(a), bb = Buffer.from(b);
+        return ab.length === bb.length && timingSafeEqual(ab, bb);
+      };
       const callerIsLegitimateOwner = !isFreshlyInserted &&
         presentedSecret !== null &&
-        row?.node_secret === presentedSecret;
+        !!row?.node_secret &&
+        secretsMatch(row.node_secret, presentedSecret);
       const reveal = isFreshlyInserted || callerIsLegitimateOwner;
+
+      // Refresh liveness/metadata ONLY for a proven owner. Fresh inserts are
+      // already 'online' via the INSERT VALUES above. A CLUSTER_KEY-only caller
+      // (no/invalid secret) leaves the existing row's status/last_heartbeat
+      // untouched, so a crashed node stays reap-eligible instead of being
+      // spoofed back 'online' — fail-closed, matching /heartbeat.
+      if (callerIsLegitimateOwner && row?.id) {
+        await db.execute(sql`
+          UPDATE cluster_nodes
+          SET status = 'online',
+              last_heartbeat = NOW(),
+              port = ${port ?? 5000},
+              version = ${version ?? null}
+          WHERE id = ${row.id}
+        `);
+      }
 
       if (!reveal) {
         log.warn(`Re-register without valid secret: ${nodeName} @ ${ipAddress} — not disclosing secret to caller`);
@@ -410,21 +438,37 @@ export function registerNodeRegistryRoutes(app: Express): void {
         return "info";
       };
 
-      const rows = logs.map((entry) => ({
-        id: randomUUID(),
-        tenantId: effectiveTenantId,
-        timestamp: entry.timestamp ? new Date(entry.timestamp) : new Date(),
-        source: entry.source ?? "forwarded",
-        level: normalizeLevel(entry.level ?? "info"),
-        category: entry.category ?? "forwarded",
-        message: entry.message ?? "",
-        sourceIp: entry.sourceIp,
-        rawPayload: entry.rawPayload ?? {},
-        sourceAgentType: "direct_api" as const,
-        ingestBatchId: randomUUID(),
-      }));
+      const rows = logs.map((entry) => {
+        // Coerce a malformed/Invalid-Date timestamp to now. An Invalid Date is
+        // truthy, so `entry.timestamp ? new Date(...)` alone would let it through
+        // and Drizzle's toISOString() would throw RangeError, failing the whole
+        // batch (and, via the forwarder's retry, poison-pilling it). Mirrors the
+        // batchLogWriter guard.
+        const ts = entry.timestamp ? new Date(entry.timestamp) : new Date();
+        return {
+          id: randomUUID(),
+          tenantId: effectiveTenantId,
+          timestamp: isNaN(ts.getTime()) ? new Date() : ts,
+          source: entry.source ?? "forwarded",
+          level: normalizeLevel(entry.level ?? "info"),
+          category: entry.category ?? "forwarded",
+          message: entry.message ?? "",
+          sourceIp: entry.sourceIp,
+          rawPayload: entry.rawPayload ?? {},
+          sourceAgentType: "direct_api" as const,
+          ingestBatchId: randomUUID(),
+        };
+      });
 
-      await db.insert(securityLogs).values(rows as any);
+      // Chunk the insert. A single multi-row INSERT binds 11 params/row, so a
+      // batch of ~5,958+ rows blows past Postgres's 65,535 bind-parameter limit
+      // and the statement throws — which, via the forwarder's whole-buffer retry,
+      // poison-pills the tenant's queue permanently. Bounded chunks keep every
+      // statement well under the limit.
+      const INSERT_CHUNK = 1000;
+      for (let i = 0; i < rows.length; i += INSERT_CHUNK) {
+        await db.insert(securityLogs).values(rows.slice(i, i + INSERT_CHUNK) as any);
+      }
 
       log.info(`Forwarded ${rows.length} logs from node ${nodeId} (tenant ${effectiveTenantId})`);
       return res.json({ accepted: rows.length });

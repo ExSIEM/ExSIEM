@@ -59,11 +59,22 @@ export function getSubnet24(ip: string): string | null {
 }
 
 /**
- * Build a stable cluster ID from tenantId + category + normalizedMessage.
+ * Build a stable cluster ID from tenantId + category + normalizedMessage +
+ * /24 subnet. The subnet is part of the identity because normalizeMessage
+ * rewrites every IPv4 to the literal "<IP>", so without it two alerts with
+ * identical text but source IPs on different networks would collapse into
+ * one cluster and hide the second attack source. Rows without a usable IP
+ * share the "noip" bucket and group by message alone (per the clustering
+ * contract on clusterAlerts).
  */
-export function buildClusterId(tenantId: string, category: string, normalizedMessage: string): string {
+export function buildClusterId(
+  tenantId: string,
+  category: string,
+  normalizedMessage: string,
+  subnet: string | null = null,
+): string {
   return createHash("sha256")
-    .update(`${tenantId}:${category}:${normalizedMessage}`)
+    .update(`${tenantId}:${category}:${normalizedMessage}:${subnet ?? "noip"}`)
     .digest("hex")
     .substring(0, 16);
 }
@@ -105,14 +116,8 @@ export function clusterAlerts(rows: RawAlertRow[]): AlertCluster[] {
   for (const row of rows) {
     const msgSource = (row.title || "") + " " + (row.description || "");
     const normalized = normalizeMessage(msgSource);
-    // normalizeMessage strips IPs to "<IP>", so alerts from different source
-    // networks would otherwise collapse into one cluster. Per the module
-    // contract, fold the /24 subnet into the key when the row has a valid IP
-    // so distinct networks stay in distinct clusters; IP-less alerts are keyed
-    // by message alone.
-    const subnet = row.sourceIp ? getSubnet24(row.sourceIp) : null;
-    const clusterKey = subnet ? `${normalized}|net:${subnet}` : normalized;
-    const clusterId = buildClusterId(row.tenantId, row.category, clusterKey);
+    const rowSubnet = row.sourceIp ? getSubnet24(row.sourceIp) : null;
+    const clusterId = buildClusterId(row.tenantId, row.category, normalized, rowSubnet);
 
     const createdAt = row.createdAt instanceof Date ? row.createdAt : new Date(row.createdAt);
 

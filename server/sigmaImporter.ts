@@ -8,6 +8,7 @@
 import yaml from 'js-yaml';
 import { db } from './db';
 import { correlationRules } from '@shared/schema';
+import { isSafeRegex } from './customParserEngine';
 import type { InsertCorrelationRule } from '@shared/schema';
 import { eq, and, sql, inArray } from 'drizzle-orm';
 import { createChildLogger } from './logger';
@@ -146,6 +147,15 @@ function parseFieldModifier(
   for (const v of values) {
     const strVal = String(v);
     if (isRe) {
+      // Validate the raw regex before storing it. Without this an unsafe pattern
+      // (e.g. `(a|a)+$`) is persisted and later compiled onto the ingest hot
+      // path, where rx.test(attacker-controlled log) backtracks exponentially and
+      // stalls the whole pipeline. isSafeRegex is the same guard the UI rule-
+      // create endpoint uses; throwing here makes the import skip this one rule
+      // and report it in errors[] (the caller catches per-rule).
+      if (!isSafeRegex(strVal.replace(/^\(\?[imsx]+\)/i, ""))) {
+        throw new Error(`Unsafe regex in |re modifier for field '${exsiemField}' (ReDoS risk)`);
+      }
       conditions.push({ field: exsiemField, operator: 'regex', value: strVal });
     } else if (isStartsWith) {
       conditions.push({ field: exsiemField, operator: 'regex', value: `(?i)^${escapeRegex(strVal)}` });

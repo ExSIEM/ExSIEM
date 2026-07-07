@@ -339,12 +339,12 @@ function calculateCCPA(a: BreachAssessment): RegulationExposure | null {
 
   const rawFine = records * finePerRecord;
   const minFine = Math.min(rawFine * 0.1, 2_500_000);
-  // Max is the per-record statutory penalty (records × $2,500/$7,500), capped at
-  // a sane ceiling. The previous `750 × records` cap conflated this with the
-  // separate private-right-of-action figure (see notes) and always collapsed
-  // maxFine below the statutory fine, leaving likelyFine > maxFine.
-  const maxFine = Math.min(rawFine, 50_000_000);
-  const likelyFine = Math.round((minFine + maxFine) / 2); // min ≤ likely ≤ max
+  const maxFine = Math.min(rawFine, 7_500 * records);
+  // Average the min and the CAPPED max — not the uncapped rawFine. Averaging with
+  // rawFine produced a "likely" fine ABOVE the reported statutory max, which is
+  // legally impossible and is the headline number persisted/shown/embedded in the
+  // AI narrative. Guarantee min<=likely<=max.
+  const likelyFine = Math.round((minFine + maxFine) / 2);
 
   const mitigations: string[] = [];
   if (a.hasIncidentResponsePlan) mitigations.push("Documented incident response plan (demonstrates good faith)");

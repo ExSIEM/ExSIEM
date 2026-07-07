@@ -9,7 +9,22 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
+
+// truncRunes caps s to at most maxBytes without splitting a multi-byte rune, so
+// the stored message stays valid UTF-8 (a raw byte-slice cut can leave a partial
+// rune that downstream JSON re-encoders reject).
+func truncRunes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
+}
 
 // ParsedLog is the normalized output of any parser.
 type ParsedLog struct {
@@ -337,7 +352,7 @@ func parseJSON(line string) *ParsedLog {
 	// Generic JSON: try common field names
 	msg := stringField(obj, "message", "msg", "log", "text", "description")
 	if msg == "" {
-		msg = line[:min(200, len(line))]
+		msg = truncRunes(line, 200)
 	}
 	level := stringField(obj, "level", "severity", "loglevel")
 	level = normalizeLevel(level)
@@ -427,10 +442,7 @@ func parseRaw(line string) *ParsedLog {
 	if reBlocked.MatchString(strings.ToLower(line)) {
 		level = "warn"
 	}
-	msg := line
-	if len(msg) > 500 {
-		msg = msg[:500]
-	}
+	msg := truncRunes(line, 500)
 	return &ParsedLog{
 		Timestamp: time.Now().UTC(), Source: "raw",
 		Level: level, Category: "raw", Message: msg,

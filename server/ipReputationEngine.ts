@@ -75,6 +75,11 @@ const GEO_CACHE_MAX = 10_000;
 const geoCache = new Map<string, { data: GeoData | null; ts: number }>();
 const GEO_CACHE_TTL_MS = 3_600_000;
 
+// Drop cached geo (including negative "not found" entries) whenever a MaxMind
+// sync lands new data, so freshly-synced networks resolve immediately instead
+// of waiting out the cache TTL.
+maxmind.onSyncComplete(() => geoCache.clear());
+
 // Validate IPv4/IPv6 format before embedding in a URL path
 const IPV4_RE = /^(\d{1,3}\.){3}\d{1,3}$/;
 const IPV6_RE = /^[0-9a-fA-F:]+$/;
@@ -136,17 +141,18 @@ async function fetchGeoIp(ip: string): Promise<GeoData | null> {
   }
 }
 
-function isPrivateIp(ip: string): boolean {
+function isPrivateIp(ipRaw: string): boolean {
+  // IPv6 is case-insensitive and legally upper/mixed-case; lowercase once so
+  // FE80::1 / FC00::1 aren't misclassified as public and leaked to ip-api.com.
+  const ip = String(ipRaw || "").toLowerCase();
+  // IPv6 loopback / link-local (fe80::/10 = fe8/fe9/fea/feb) / unique-local (fc00::/7)
+  if (ip === '::1' || /^fe[89ab][0-9a-f]:/.test(ip) || ip.startsWith('fc') || ip.startsWith('fd')) return true;
   return ip.startsWith('10.') || ip.startsWith('192.168.') ||
-    ip.startsWith('172.16.') || ip.startsWith('172.17.') ||
-    ip.startsWith('172.18.') || ip.startsWith('172.19.') ||
-    ip.startsWith('172.20.') || ip.startsWith('172.21.') ||
-    ip.startsWith('172.22.') || ip.startsWith('172.23.') ||
-    ip.startsWith('172.24.') || ip.startsWith('172.25.') ||
-    ip.startsWith('172.26.') || ip.startsWith('172.27.') ||
-    ip.startsWith('172.28.') || ip.startsWith('172.29.') ||
-    ip.startsWith('172.30.') || ip.startsWith('172.31.') ||
-    ip === '127.0.0.1' || ip === '::1' || ip.startsWith('fe80:');
+    /^172\.(1[6-9]|2\d|3[01])\./.test(ip) ||   // 172.16.0.0/12
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip) || // CGNAT 100.64.0.0/10
+    ip.startsWith('169.254.') ||   // link-local
+    ip.startsWith('127.') ||       // loopback /8 (was 127.0.0.1 only)
+    ip === '0.0.0.0' || ip === '255.255.255.255';
 }
 
 export async function getIpReputation(ip: string, tenantId: string): Promise<IpReputationScore> {

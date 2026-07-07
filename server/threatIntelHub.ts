@@ -20,7 +20,7 @@
 
 import { db } from "./db";
 import { iocEntries, securityLogs, alerts, tenants, threatIntelFeeds } from "@shared/schema";
-import { eq, and, or, desc, sql, gte, inArray, notInArray } from "drizzle-orm";
+import { eq, and, desc, sql, gte, inArray, notInArray } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { wsManager } from "./websocket";
 import { isAllowedFetchUrl } from "./security";
@@ -208,30 +208,42 @@ async function correlateIOCsWithLogs(iocs: NormalizedIOC[], tenantId: string): P
     for (let i = 0; i < ips.length; i += batchSize) {
       const batch = ips.slice(i, i + batchSize);
 
-      // Single query: fetch one representative log per matching IP using DISTINCT ON
-      const logMatches = await db.select({
-        id: securityLogs.id,
-        source: securityLogs.source,
-        timestamp: securityLogs.timestamp,
-        sourceIp: securityLogs.sourceIp,
-        destinationIp: securityLogs.destinationIp,
+      // One most-recent representative log PER matching IP. The previous query
+      // was a plain SELECT with `.limit(batchSize)` (despite a "DISTINCT ON"
+      // comment) — a flat TOTAL-row cap, not per-IP. A single noisy IP with
+      // >= batchSize recent logs consumed the entire limit, so every other IOC
+      // IP in the batch got no log match and no alert, and matchCount was
+      // inflated by that one IP's rows. Use real DISTINCT ON per IP column
+      // (bounded to <= batch distinct IPs each) so all matching IOC IPs surface.
+      const bySource = await db.selectDistinctOn([securityLogs.sourceIp], {
+        id: securityLogs.id, source: securityLogs.source, timestamp: securityLogs.timestamp,
+        ip: securityLogs.sourceIp,
       }).from(securityLogs)
         .where(and(
           eq(securityLogs.tenantId, tenantId),
           gte(securityLogs.timestamp, recentWindow),
-          or(inArray(securityLogs.sourceIp, batch), inArray(securityLogs.destinationIp, batch))
+          inArray(securityLogs.sourceIp, batch),
         ))
-        .limit(batchSize);
+        .orderBy(securityLogs.sourceIp, desc(securityLogs.timestamp));
 
-      if (logMatches.length === 0) continue;
-      matchCount += logMatches.length;
+      const byDest = await db.selectDistinctOn([securityLogs.destinationIp], {
+        id: securityLogs.id, source: securityLogs.source, timestamp: securityLogs.timestamp,
+        ip: securityLogs.destinationIp,
+      }).from(securityLogs)
+        .where(and(
+          eq(securityLogs.tenantId, tenantId),
+          gte(securityLogs.timestamp, recentWindow),
+          inArray(securityLogs.destinationIp, batch),
+        ))
+        .orderBy(securityLogs.destinationIp, desc(securityLogs.timestamp));
 
-      // Build a map: ip → first matching log
-      const ipToLog = new Map<string, typeof logMatches[0]>();
-      for (const log of logMatches) {
-        if (log.sourceIp && !ipToLog.has(log.sourceIp)) ipToLog.set(log.sourceIp, log);
-        if (log.destinationIp && !ipToLog.has(log.destinationIp)) ipToLog.set(log.destinationIp, log);
-      }
+      // Build a map: ip → most-recent matching log (source matches take precedence)
+      const ipToLog = new Map<string, { id: string; source: string; timestamp: Date; ip: string | null }>();
+      for (const log of bySource) if (log.ip && !ipToLog.has(log.ip)) ipToLog.set(log.ip, log as any);
+      for (const log of byDest) if (log.ip && !ipToLog.has(log.ip)) ipToLog.set(log.ip, log as any);
+
+      if (ipToLog.size === 0) continue;
+      matchCount += ipToLog.size;
 
       // Dedup: feeds poll on a schedule and re-correlate ALL active IOCs each
       // cycle, so without this every poll would re-create the same

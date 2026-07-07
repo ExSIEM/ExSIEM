@@ -175,7 +175,12 @@ function parseProcModules(text) {
 function parseModuleTaint(text) {
   const t = String(text == null ? "" : text).trim();
   if (!t) return { tainted: false, unsigned: false, outOfTree: false };
-  const unsigned = t.includes("E") || t.includes("P");
+  // 'E' = a genuinely UNSIGNED module. 'P' (proprietary, e.g. NVIDIA) and 'O'
+  // (out-of-tree, e.g. DKMS/VirtualBox) are NOT signing failures — they're
+  // routine on GPU/VM/dev hosts, so they must not drive the unsigned/rootkit
+  // escalation (that produced an error-level "possible rootkit/BYOVD" alert on
+  // every legitimate NVIDIA/vbox driver load).
+  const unsigned = t.includes("E");
   const outOfTree = t.includes("O");
   return { tainted: true, unsigned, outOfTree };
 }
@@ -413,8 +418,10 @@ function createKmod(options = {}) {
       if (taintText != null) {
         const ti = parseModuleTaint(taintText);
         tainted = ti.tainted;
-        // Unsigned / out-of-tree taint means "not signed by a trusted key".
-        if (ti.unsigned || ti.outOfTree) signed = false;
+        // Only a genuinely unsigned ('E') module is "not signed". Out-of-tree
+        // ('O') / proprietary ('P') are tainted-but-legitimate and stay
+        // informational (see parseModuleTaint).
+        if (ti.unsigned) signed = false;
         else if (!ti.tainted) signed = true;
       }
       out.push(makeRecord({
@@ -502,8 +509,10 @@ function createKmod(options = {}) {
   function emitChange(rec) {
     if (!rateAllows()) { dropped++; maybeEmitDropSummary(); return; }
     const loaded = rec.changeType === "loaded";
-    // The rootkit / BYOVD shape: a NEW load that is unsigned/out-of-tree/tainted.
-    const suspicious = loaded && (rec.signed === false || rec.tainted === true);
+    // The rootkit / BYOVD shape: a NEW load that is genuinely UNSIGNED. Merely
+    // being tainted (proprietary/out-of-tree — NVIDIA, VirtualBox, DKMS) is
+    // legitimate on many hosts and stays a warning, not an error.
+    const suspicious = loaded && rec.signed === false;
     const level = loaded ? (suspicious ? "error" : "warning") : "info";
     const verb = loaded ? "loaded" : "unloaded";
     const label = rec.name || rec.id;

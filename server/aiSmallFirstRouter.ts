@@ -254,16 +254,18 @@ export async function routeTask(req: RoutingRequest): Promise<RoutingResult> {
         }
       }
 
-      // Still-invalid output → escalate. Free-text tasks set
-      // retryWithSchemaPrompt:false, so an invalid-but-confident output skipped
-      // the schema-retry block above and would otherwise fall through to SUCCESS
-      // with valid:false, never escalating (the validator's requiresEscalation
-      // flag was ignored). Invalid output must escalate regardless of confidence.
+      // Invalid output → escalate to the next candidate rather than serving it.
+      // The schema-retry block above only escalates on validation failures that
+      // are JSON-retryable (retryWithSchemaPrompt, i.e. requireJson tasks). A
+      // free-text task can be valid:false with retryWithSchemaPrompt:false and a
+      // default confidence >= its threshold (e.g. executive_summary under 100
+      // chars: valid:false, confidence 0.85 >= 0.80) — that fell straight through
+      // to SUCCESS, serving output the validator explicitly flagged invalid.
       if (!validation.valid) {
         await logHealthEvent(
           model.id === "fallback" ? null : model.id,
           "invalid_output",
-          `Invalid output for ${req.taskType}: ${validation.errors?.[0] ?? "validation failed"}`,
+          `Output failed validation for ${req.taskType}: ${validation.errors?.join("; ") ?? ""}`,
           "escalate_model",
           false
         );

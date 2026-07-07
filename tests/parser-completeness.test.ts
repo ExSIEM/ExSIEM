@@ -835,6 +835,23 @@ async function main(): Promise<void> {
       fieldsHave: { outcome: "failure" },
     }, parseLogLine);
 
+  // ── ReDoS / parse-cost guard ───────────────────────────────────────────────
+  // A single log line with a huge delimiter-free token used to drive the vendor
+  // key=value extractors quadratic (~3 s/line on the single-threaded ingest
+  // loop). The guard must route such lines to raw quickly instead of parsing.
+  section("DoS guard (oversized unbroken token)");
+  {
+    const evil = "primaryUsername=x " + "a".repeat(64000); // pulse-secure detector then a 64k run
+    const t0 = process.hrtime.bigint();
+    const r = parseLogLine(evil) ?? {};
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    ok(ms < 250, `oversized-token line parses in <250ms (was ~3000ms) — took ${ms.toFixed(0)}ms`);
+    ok(r.parserUsed === "raw-oversized-token", `oversized-token line routed to raw guard (got ${r.parserUsed})`);
+    ok(!!r.message && r.message.length > 1000, "oversized-token line message preserved (not dropped)");
+    const legit = parseLogLine("cert=" + "A".repeat(1500) + " user=svc host=web01") ?? {};
+    ok(legit.parserUsed !== "raw-oversized-token", "legit line with a 1.5k field is NOT mis-routed to the guard");
+  }
+
   // ── Summary ──────────────────────────────────────────────────────────────
   console.log("\n═══════════════════════════════════════════════════");
   console.log(`  ${passed} passed, ${failed} failed`);

@@ -160,7 +160,7 @@ section("Pure parser: parseModuleTaint");
   assertEq(parseModuleTaint("   "), { tainted: false, unsigned: false, outOfTree: false }, "taint: whitespace -> untainted");
   assertEq(parseModuleTaint("E"), { tainted: true, unsigned: true, outOfTree: false }, "taint: E -> unsigned");
   assertEq(parseModuleTaint("O"), { tainted: true, unsigned: false, outOfTree: true }, "taint: O -> out-of-tree");
-  assertEq(parseModuleTaint("P"), { tainted: true, unsigned: true, outOfTree: false }, "taint: P (proprietary) -> unsigned-ish");
+  assertEq(parseModuleTaint("P"), { tainted: true, unsigned: false, outOfTree: false }, "taint: P (proprietary, e.g. NVIDIA) -> tainted but NOT unsigned");
   assertEq(parseModuleTaint("OE"), { tainted: true, unsigned: true, outOfTree: true }, "taint: OE -> unsigned + out-of-tree");
   assertEq(parseModuleTaint("G"), { tainted: true, unsigned: false, outOfTree: false }, "taint: G (GPL) -> tainted but not unsigned/out-of-tree");
   assertEq(parseModuleTaint("\n"), { tainted: false, unsigned: false, outOfTree: false }, "taint: newline-only -> untainted");
@@ -399,16 +399,28 @@ section("Linux escalation: tainted new load -> error (rootkit / BYOVD)");
   assertEq(clean!.metadata.signed, true, "taint: clean module signed true (empty taint)");
   assert(!clean!.metadata.techniques, "taint: clean load carries no escalated techniques map");
 
-  // A tainted-but-not-unsigned taint ('G' GPL) still escalates because tainted===true.
+  // A tainted-but-not-UNSIGNED taint ('G' GPL — also 'P' proprietary / 'O'
+  // out-of-tree) is legitimate (NVIDIA/VirtualBox/DKMS/GPL) and must NOT escalate
+  // to error — only a genuinely unsigned ('E') load does. It stays a warning.
   h.events.length = 0;
   h.files["/proc/modules"] = procModules(["nf_tables", "evil_rk", "clean_mod", "gpl_mod"]);
   h.files["/sys/module/gpl_mod/taint"] = "G\n";
   h.p.poll();
   const gpl = byType(h, "loaded").find((e) => e.metadata.name === "gpl_mod");
   assert(!!gpl, "taint: gpl module load surfaced");
-  assertEq(gpl!.level, "error", "taint: any tainted (G) new load escalates to error");
+  assertEq(gpl!.level, "warning", "taint: GPL/proprietary/out-of-tree (non-E) load stays a warning, not error");
   assertEq(gpl!.metadata.tainted, true, "taint: gpl module tainted true");
-  assertEq(gpl!.metadata.signed, null, "taint: gpl module signed unknown (tainted but not E/O/P)");
+  assertEq(gpl!.metadata.signed, null, "taint: gpl module signed unknown (tainted but not unsigned)");
+
+  // A genuinely UNSIGNED ('E') load DOES escalate to error (the real rootkit shape).
+  h.events.length = 0;
+  h.files["/proc/modules"] = procModules(["nf_tables", "evil_rk", "clean_mod", "unsigned_rk"]);
+  h.files["/sys/module/unsigned_rk/taint"] = "E\n";
+  h.p.poll();
+  const unsignedRk = byType(h, "loaded").find((e) => e.metadata.name === "unsigned_rk");
+  assert(!!unsignedRk, "taint: unsigned module load surfaced");
+  assertEq(unsignedRk!.level, "error", "taint: unsigned (E) new load escalates to error");
+  assertEq(unsignedRk!.metadata.signed, false, "taint: unsigned module signed=false");
 }
 
 // ── Windows driverquery lifecycle ─────────────────────────────────────────────

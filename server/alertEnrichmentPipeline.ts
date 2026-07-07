@@ -32,6 +32,10 @@ setInterval(() => {
     if (now - v.ts > 3_600_000) geoCache.delete(k);
   }
 }, 10 * 60 * 1000).unref();
+// Drop cached geo (incl. negative entries) on a MaxMind sync so newly-synced
+// networks resolve immediately rather than after the cache TTL.
+maxmind.onSyncComplete(() => geoCache.clear());
+
 async function geoLookup(ip: string): Promise<any | null> {
   if (!ip || ip === "N/A" || isPrivateIp(ip)) return null;
   const cached = geoCache.get(ip);
@@ -71,38 +75,38 @@ async function geoLookup(ip: string): Promise<any | null> {
   }
 }
 
-function isPrivateIp(ip: string): boolean {
+function isPrivateIp(ipRaw: string): boolean {
+  // IPv6 lowercased for case-insensitive matching (FE80::1 must classify private
+  // so it isn't enriched via a third party). Covers full fe80::/10 + fc00::/7 ULA.
+  const ip = String(ipRaw || "").toLowerCase();
+  if (ip === "::1" || /^fe[89ab][0-9a-f]:/.test(ip) || ip.startsWith("fc") || ip.startsWith("fd")) return true;
   return ip.startsWith("10.") || ip.startsWith("192.168.") ||
     /^172\.(1[6-9]|2\d|3[01])\./.test(ip) ||
-    ip === "127.0.0.1" || ip === "0.0.0.0" || ip === "255.255.255.255" ||
+    ip === "127.0.0.1" || ip.startsWith("127.") || ip === "0.0.0.0" || ip === "255.255.255.255" ||
     ip.startsWith("169.254.") ||
-    ip.startsWith("100.64.") ||
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip) || // full CGNAT 100.64.0.0/10
     ip.startsWith("224.") ||
-    ip.startsWith("240.") ||
-    ip === "::1" || ip.startsWith("fe80:");
+    ip.startsWith("240.");
 }
 
 // High-risk country codes for geolocation checks
 const HIGH_RISK_COUNTRIES = new Set(["KP", "IR", "RU", "CN", "SY"]);
 
-// MITRE ATT&CK technique hints by alert category
+// MITRE ATT&CK technique hints by alert category. Keyed by the actual
+// alerts.category enum values (shared/schema.ts) — lowercase codes, NOT
+// Title-Case ATT&CK tactic names. The previous map used display names like
+// "Malware"/"Authentication", so CATEGORY_TO_MITRE[alert.category] was undefined
+// for every alert: MITRE enrichment was dead for 100% of alerts and the +0.5
+// threat-score boost below never fired.
 const CATEGORY_TO_MITRE: Record<string, string[]> = {
-  "Authentication": ["T1078", "T1110"],
-  "Brute Force": ["T1110"],
-  "Privilege Escalation": ["T1068", "T1548"],
-  "Lateral Movement": ["T1021", "T1570"],
-  "Data Exfiltration": ["T1041", "T1048"],
-  "Command and Control": ["T1071", "T1095"],
-  "Execution": ["T1059", "T1569"],
-  "Persistence": ["T1098", "T1136"],
-  "Defense Evasion": ["T1070", "T1562"],
-  "Discovery": ["T1082", "T1046"],
-  "Collection": ["T1005", "T1039"],
-  "Impact": ["T1486", "T1561"],
-  "Credential Access": ["T1003", "T1558"],
-  "Network": ["T1046", "T1040"],
-  "Malware": ["T1566", "T1204"],
-  "Ransomware": ["T1486"],
+  malware:          ["T1204", "T1059", "T1486"], // User Execution, Cmd/Scripting, Data Encrypted for Impact
+  intrusion:        ["T1190", "T1078", "T1021"], // Exploit Public-Facing App, Valid Accounts, Remote Services
+  phishing:         ["T1566", "T1598"],          // Phishing, Phishing for Information
+  dos:              ["T1498", "T1499"],          // Network DoS, Endpoint DoS
+  data_exfil:       ["T1041", "T1048"],          // Exfil over C2, Exfil over Alternative Protocol
+  policy_violation: ["T1078"],                   // Valid Accounts
+  reconnaissance:   ["T1595", "T1046", "T1082"], // Active Scanning, Network Service Discovery, System Info Discovery
+  other:            [],
 };
 
 export async function enrichAlert(alertId: string, tenantId: string): Promise<EnrichmentResult> {

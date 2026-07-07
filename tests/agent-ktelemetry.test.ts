@@ -83,6 +83,8 @@ function makeKtel(opts: {
   evalProcess?: (rec: any) => any[];
   evalConnection?: (rec: any) => any[];
   startAt?: number;
+  expectedSha256?: string | null;
+  computeSha256?: (p: string) => string;
 } = {}): Harness {
   const events: any[] = [];
   const logs: string[] = [];
@@ -114,6 +116,8 @@ function makeKtel(opts: {
     sidecarPath: "sidecarPath" in opts ? opts.sidecarPath : "/opt/exsiem/ktel-sidecar",
     eventAllowlist: opts.eventAllowlist,
     maxEventsPerSec: opts.maxEventsPerSec,
+    expectedSha256: opts.expectedSha256,
+    computeSha256: opts.computeSha256,
     now: () => clock.t,
     log: (m: string) => logs.push(m),
     emit: (ev: any) => events.push(ev),
@@ -271,6 +275,29 @@ section("normalizeEvent — exit + unknown + null");
   assert(noT && noT.event && noT.event.category === "process", "normalizeEvent(no t) -> generic process event");
 }
 
+section("normalizeEvent — kill (signal)");
+{
+  // Killing a security tool → warning + T1562.001 tamper.
+  const tamper = normalizeEvent({ t: "kill", pid: 100, comm: "bash", target: 200, targetcomm: "wazuh-agentd", signal: 9 }, {});
+  assertEq(tamper.event.category, "process", "kill(tamper): category process");
+  assertEq(tamper.event.level, "warning", "kill(tamper): level warning");
+  assertEq(tamper.event.metadata.mitre.techniqueId, "T1562.001", "kill(tamper): mitre T1562.001");
+  assertEq(tamper.event.metadata.targetPid, 200, "kill(tamper): targetPid");
+  assertEq(tamper.event.metadata.signal, 9, "kill(tamper): signal number");
+  assertEq(tamper.event.metadata.tamper, true, "kill(tamper): tamper flag set");
+  assert(/SIGKILL/.test(tamper.event.message), "kill(tamper): message names SIGKILL");
+  assert(/tamper/.test(tamper.event.message), "kill(tamper): message flags tamper");
+
+  // Killing an ordinary process → info, no elevated mitre.
+  const benign = normalizeEvent({ t: "kill", pid: 100, comm: "make", target: 300, targetcomm: "cc1", signal: 15 }, {});
+  assertEq(benign.event.level, "info", "kill(benign): level info");
+  assert(benign.event.metadata.mitre == null, "kill(benign): no mitre for ordinary target");
+  assertEq(benign.event.metadata.tamper, false, "kill(benign): tamper flag false");
+  assert(/SIGTERM/.test(benign.event.message), "kill(benign): message names SIGTERM");
+  assertEq(benign.procRecord, null, "kill: no procRecord");
+  assertEq(benign.connRecord, null, "kill: no connRecord");
+}
+
 // ── isSuspiciousMount ───────────────────────────────────────────────────────────
 section("isSuspiciousMount");
 {
@@ -319,6 +346,68 @@ section("Graceful no-sidecar default");
   assertEq(h2.kt.start(), "ktel-disabled(no-sidecar)", "absent-binary: start returns disabled");
   assertEq(h2.spawnArgs.length, 0, "absent-binary: spawn NEVER called");
   assertEq(h2.events.length, 0, "absent-binary: emits nothing");
+}
+
+// ── Verify-before-spawn integrity gate (signed-distribution / anti-tamper) ──────
+section("Integrity gate — verify sidecar sha256 before spawn");
+{
+  const GOOD = "a".repeat(64);
+  const BAD = "b".repeat(64);
+
+  // Matching hash → the sidecar is spawned and active.
+  const ok = makeKtel({ expectedSha256: GOOD, computeSha256: () => GOOD });
+  assertEq(ok.kt.start(), "ktel-active", "pin-match: spawns (ktel-active)");
+  assertEq(ok.spawnArgs.length, 1, "pin-match: spawn called exactly once");
+  assert(ok.logs.some((l) => /integrity verified/.test(l)), "pin-match: logs integrity-verified");
+  assertEq(ok.kt.summary().integrityPinned, true, "pin-match: summary reports pinned");
+
+  // Mismatched hash → FAIL CLOSED: refuse to spawn, degrade to polling.
+  const bad = makeKtel({ expectedSha256: GOOD, computeSha256: () => BAD });
+  assertEq(bad.kt.start(), "ktel-disabled(hash-mismatch)", "pin-mismatch: refuses (hash-mismatch)");
+  assertEq(bad.spawnArgs.length, 0, "pin-mismatch: spawn NEVER called (tamper blocked)");
+  assertEq(bad.events.length, 0, "pin-mismatch: emits nothing");
+  assert(bad.logs.some((l) => /SHA256 mismatch/.test(l) && /refusing to spawn/.test(l)), "pin-mismatch: honest tamper log");
+
+  // Hash computation throws (unreadable) → FAIL CLOSED too.
+  const err = makeKtel({ expectedSha256: GOOD, computeSha256: () => { throw new Error("EACCES"); } });
+  assertEq(err.kt.start(), "ktel-disabled(hash-error)", "pin-error: refuses (hash-error)");
+  assertEq(err.spawnArgs.length, 0, "pin-error: spawn NEVER called");
+
+  // No pin configured → unchanged behavior (spawns), summary reports not pinned.
+  const none = makeKtel({});
+  assertEq(none.kt.start(), "ktel-active", "no-pin: spawns as before");
+  assertEq(none.kt.summary().integrityPinned, false, "no-pin: summary reports not pinned");
+}
+
+// ── Integrity gate is re-checked on EVERY restart (tamper AFTER first spawn) ─────
+section("Integrity gate — re-verify on restart (not a one-time check)");
+{
+  const GOOD = "a".repeat(64);
+  const hashState = { v: GOOD };
+  const h = makeKtel({ expectedSha256: GOOD, computeSha256: () => hashState.v });
+  assertEq(h.kt.start(), "ktel-active", "restart-tamper: initial spawn OK");
+  assertEq(h.spawnArgs.length, 1, "restart-tamper: spawned once");
+
+  // The on-disk binary is swapped after the first spawn, then the sidecar exits
+  // (attacker kill / crash) — the restart path must re-verify and refuse.
+  hashState.v = "b".repeat(64);
+  h.children[0].emit("exit", 0, null); // → onChildExit → scheduleRestart (backoff timer)
+  h.fireTimers();                      // fire backoff → spawnChild re-verifies
+
+  assertEq(h.spawnArgs.length, 1, "restart-tamper: REFUSED to re-spawn tampered binary (no 2nd spawn)");
+  assertEq(h.kt.summary().source, "ktel-disabled(hash-mismatch)", "restart-tamper: source flipped to hash-mismatch on restart");
+  assertEq(h.kt.isActive(), false, "restart-tamper: not active after refusing tampered restart");
+  // And it must NOT busy-loop: no further restart timers were scheduled.
+  h.fireTimers();
+  assertEq(h.spawnArgs.length, 1, "restart-tamper: does not busy-loop respawning the tampered binary");
+
+  // Control: a legit restart (hash still good) DOES respawn.
+  const h2State = { v: GOOD };
+  const h2 = makeKtel({ expectedSha256: GOOD, computeSha256: () => h2State.v });
+  h2.kt.start();
+  h2.children[0].emit("exit", 0, null);
+  h2.fireTimers();
+  assertEq(h2.spawnArgs.length, 2, "restart-clean: re-spawns when the binary is still verified");
 }
 
 // ── Streaming: spawn + NDJSON ingest ────────────────────────────────────────────

@@ -122,6 +122,18 @@ function main() {
     assert(p.getStats().redacted === 1, "redacted counted");
   }
   {
+    // Bearer/scheme-prefixed and JSON-quoted credentials must have the VALUE
+    // masked, not just the scheme keyword — a leaked JWT is the whole secret.
+    const p = createLogPipeline();
+    p.load({ logPipelineRules: [{ id: "r", action: { type: "redact", patterns: ["secret"] } }] });
+    const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZG1pbiJ9.abc123SIGNATURE";
+    const out = p.applyPipeline(ev({ message: `GET /x Authorization: Bearer ${jwt} done` }));
+    assert(out.message.indexOf(jwt) === -1, "bearer JWT value masked, not just the scheme word");
+    const out2 = p.applyPipeline(ev({ message: `body {"password":"hunter2","user":"bob"}` }));
+    assert(out2.message.indexOf("hunter2") === -1, "JSON-quoted password value masked");
+    assert(out2.message.indexOf("bob") !== -1, "adjacent non-secret JSON fields preserved");
+  }
+  {
     const p = createLogPipeline();
     p.load({ logPipelineRules: [{ id: "r", action: { type: "redact", patterns: ["\\bSSN-\\d{9}\\b"], replacement: "[redacted]" } }] });
     const out = p.applyPipeline(ev({ message: "user SSN-123456789 flagged" }));

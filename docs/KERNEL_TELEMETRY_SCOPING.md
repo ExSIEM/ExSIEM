@@ -1,6 +1,6 @@
 # Kernel-Level Telemetry — Scoping (Linux eBPF + Windows)
 
-**Status: Linux eBPF add-on BUILT & live-verified (`agent-addons/ebpf-linux/`, platform 2.35.0) + the agent-side consumer (`exsiem-ktelemetry.js`, agent 1.26.0). Both off by default. Windows ETW + inline-prevention phases below remain proposal / not yet built.** This document scopes two future capabilities
+**Status: Linux eBPF add-on BUILT & live-verified (`agent-addons/ebpf-linux/` v0.3.0 — 6 tracepoints: exec/connect/exit/kill/ptrace/setuid) + Windows ETW add-on BUILT (`agent-addons/etw-windows/` v0.1.0 — Kernel-Process + Kernel-Network; cross-compiled + unit-tested, live ETW capture validated on Windows) + the agent-side consumer (`exsiem-ktelemetry.js`, agent 1.29.0), platform 2.40.0. All off by default. Sidecars are delivered through a SIGNED, ZERO-TOUCH SUPPLY CHAIN: a signed server manifest (`GET /api/agents/addons`) + cross-arch, cosign-keyless-signed CI (`.github/workflows/agent-addons.yml`); the agent AUTO-PROVISIONS the matching os/arch sidecar (`exsiem-ktelfetch.js`) and VERIFIES each binary's sha256 both at download and again before executing it (fails closed on mismatch). Inline-prevention (LSM-BPF / signed driver) phases below remain proposal / not yet built.** This document scopes two future capabilities
 that would move the ExSIEM agent from *userland poll-and-tail* toward *kernel-level
 real-time telemetry* — the single biggest architectural gap between our lean agent
 and kernel-EDR products (CrowdStrike, SentinelOne, Defender for Endpoint).
@@ -9,6 +9,35 @@ It exists so the trade-offs are on the table **before** we write code, because b
 waves deliberately break the agent's defining constraint — *zero external
 dependencies, pure Node.js* — and that is a decision to make consciously, not by
 accident.
+
+## Live end-to-end verification (whole pipeline, real server + real binary)
+
+The full **distribution → provision → verify → spawn** pipeline was exercised
+against a running stack (real PostgreSQL + the ExSIEM server) with the actual
+compiled eBPF sidecar staged in `agent-addons/dist/`:
+
+1. **Signed manifest** — `GET /api/agents/addons` (Bearer-auth'd) returned the
+   staged sidecar with its **real sha256** and an HMAC signature.
+2. **Download route** — `GET /downloads/agent-addons/<name>` served the exact
+   bytes (sha256 matched); a non-whitelisted name → **404**, a traversal attempt
+   → **400**.
+3. **Auto-provisioner** (`exsiem-ktelfetch.js`, real HTTP) — downloaded, verified
+   the sha256, `chmod +x`, and atomically installed the binary; a second run was
+   **idempotent** (`current`, no re-download); corrupting the on-disk binary was
+   **detected and re-provisioned** from the verified good copy (fail-closed).
+4. **Consumer** (`exsiem-ktelemetry.js`) — verified the sha256 pin **before
+   spawn**, launched the provisioned sidecar, and **real kernel-telemetry events
+   flowed** into the agent; a **wrong pin refused to spawn** (`ktel-disabled(
+   hash-mismatch)`).
+5. **Operator console** — the Agents → Configure "Kernel Telemetry" section was
+   headless-Chromium-driven (render + reactive enable/disable of the manual
+   path/sha256 fields) and a `PATCH /api/agents/:id/config` round-trip persisted
+   the new keys. Screenshot: [kernel-telemetry-config-ui.png](kernel-telemetry-config-ui.png).
+
+Unit coverage backs each stage: `tests/agent-ktelemetry.test.ts` (211),
+`tests/agent-ktelfetch.test.ts` (44), `tests/agent-addons.test.ts` (21), plus the
+Go decode suites for both sidecars — all green alongside `tsc` and the 13,882-check
+smoke suite.
 
 ---
 
@@ -47,14 +76,20 @@ hash+HMAC-verified add-on* rather than a rewrite.
 
 ## 2. Wave K-1 — Linux eBPF telemetry
 
-> **✅ BUILT & LIVE-VERIFIED (`agent-addons/ebpf-linux/`).** A real Go +
-> `cilium/ebpf` sidecar that attaches to `sched:sched_process_exec` and
-> `sock:inet_sock_set_state`, drains a BPF ring buffer, and emits the KTEL NDJSON
-> contract. Confirmed end-to-end on a live kernel: real `exec`/`connect` events
-> were captured and flowed through the agent's `exsiem-ktelemetry.js` consumer
-> into pre-detection. It is an **optional add-on** (off by default; the agent
-> degrades to polling without it). Remaining below: more tracepoints
-> (ptrace/module-load/setuid/mount) and the optional LSM-BPF prevention phase.
+> **✅ BUILT & LIVE-VERIFIED (`agent-addons/ebpf-linux/`, v0.3.0).** A real Go +
+> `cilium/ebpf` sidecar that attaches (best-effort, per-probe) to
+> `sched:sched_process_exec`, `sock:inet_sock_set_state`,
+> `sched:sched_process_exit`, `signal:signal_generate`,
+> `syscalls:sys_enter_ptrace`, and `syscalls:sys_enter_setuid`, drains a BPF ring
+> buffer, and emits the KTEL NDJSON contract. Confirmed end-to-end on a live
+> kernel: real `exec`/`connect`/`exit`/`kill` events were captured and flowed
+> through the agent's `exsiem-ktelemetry.js` consumer into pre-detection (the
+> syscalls-group probes attach where the host exposes them). The `kill` probe
+> gives kernel-level **tamper visibility** — a terminate signal aimed at a
+> security/monitoring tool is promoted to a T1562.001 warning. It is an
+> **optional add-on** (off by default; the agent degrades to polling without it).
+> Remaining below: more tracepoints (module-load/mount/sensitive file opens) and
+> the optional LSM-BPF prevention phase.
 
 ### Approach options considered
 
@@ -72,16 +107,17 @@ single static binary, ~4–8 MB per arch.
 
 Attach points (tracepoints preferred for stability; kprobes where needed):
 
-| Kernel event | Attach point | Closes gap on | MITRE |
-|---|---|---|---|
-| Process exec (every one, with argv/cwd/creds) | `tracepoint/sched/sched_process_exec` | proctree between-poll misses | T1059, T1055 |
-| Process exit | `tracepoint/sched/sched_process_exit` | lineage completeness | — |
-| Outbound/inbound connect | `tracepoint/sock` or kprobe `tcp_connect` | netmon real-time + short-lived conns | T1071, T1571 |
-| File open on sensitive paths | `tracepoint/syscalls/sys_enter_openat` (path-filtered in BPF) | FIM real-time who-touched | T1552, T1005 |
-| `ptrace` / `process_vm_readv` | syscall tracepoints | credguard real-time (LSASS-equiv) | T1003 |
-| `bpf()` / `init_module` / `finit_module` | syscall tracepoints | kmod/rootkit real-time | T1547.006, T1014 |
-| `setuid`/`setgid` / cred changes | tracepoint | identity/priv-esc real-time | T1548, T1078 |
-| `mount` / `umount` | syscall tracepoint | container escape, removable media | T1611, T1091 |
+| Kernel event | Attach point | Closes gap on | MITRE | Status |
+|---|---|---|---|---|
+| Process exec (every one, with argv/cwd/creds) | `tracepoint/sched/sched_process_exec` | proctree between-poll misses | T1059, T1055 | ✅ shipped 0.1.0 |
+| Process exit | `tracepoint/sched/sched_process_exit` | lineage completeness | — | ✅ shipped 0.2.0 |
+| Signal / kill (one process → another) | `tracepoint/signal/signal_generate` | real-time tamper (kill a security tool) / service stop | T1562.001, T1489 | ✅ shipped 0.3.0 |
+| Outbound/inbound connect | `tracepoint/sock` or kprobe `tcp_connect` | netmon real-time + short-lived conns | T1071, T1571 | ✅ shipped 0.1.0 |
+| File open on sensitive paths | `tracepoint/syscalls/sys_enter_openat` (path-filtered in BPF) | FIM real-time who-touched | T1552, T1005 | planned |
+| `ptrace` / `process_vm_readv` | syscall tracepoints | credguard real-time (LSASS-equiv) | T1003 | ✅ shipped 0.2.0 (ptrace) |
+| `bpf()` / `init_module` / `finit_module` | syscall tracepoints | kmod/rootkit real-time | T1547.006, T1014 | planned |
+| `setuid`/`setgid` / cred changes | tracepoint | identity/priv-esc real-time | T1548, T1078 | ✅ shipped 0.2.0 (setuid) |
+| `mount` / `umount` | syscall tracepoint | container escape, removable media | T1611, T1091 | planned |
 
 All of these feed the **existing** pre-detection engine and detection modules — eBPF
 becomes a *higher-fidelity, real-time source* behind the same detections, not a new
@@ -117,6 +153,23 @@ Recommend shipping observation first, prevention as a later, separately-gated st
 ---
 
 ## 3. Wave K-2 — Windows kernel-level telemetry
+
+> **✅ ETW consumer BUILT (`agent-addons/etw-windows/`, v0.1.0).** A real Go ETW
+> sidecar (built on `github.com/0xrawsec/golang-etw`) that subscribes to
+> `Microsoft-Windows-Kernel-Process` (process start/stop) and
+> `Microsoft-Windows-Kernel-Network` (outbound TCP connect) and emits the
+> **identical KTEL NDJSON contract** the Linux eBPF sidecar produces — so the
+> agent's `exsiem-ktelemetry.js` consumer ingests it with no platform-specific
+> code (only `source:"etw"` vs `"ebpf"`). The KTEL mapping is OS-independent and
+> **unit-tested on any host**; the ETW field-extraction is `//go:build windows`
+> and **cross-compiles cleanly** to a real `PE32+` binary (verified via
+> `GOOS=windows go build` in CI). **Live ETW capture is validated out-of-band on
+> a Windows host** (this repo's CI is Linux-only); the event-ID/field mapping is
+> defensive (multiple candidate keys) for that reason. Chose **Go over .NET-AOT**
+> (below) to keep a single sidecar toolchain with the Linux eBPF add-on and
+> cross-compile Windows binaries from Linux CI. Off by default; best-effort
+> per-provider enable. Remaining: more providers (File/Registry/Image-Load/TI)
+> and the optional signed-driver inline-prevention phase.
 
 Windows has **no eBPF-equivalent in-box** (eBPF-for-Windows exists but isn't
 deployable broadly yet). The pragmatic path is **ETW-first, driver-later**.

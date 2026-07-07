@@ -1,7 +1,7 @@
 import { Express, Request, Response } from "express";
 import { createChildLogger } from "./logger";
 import { isAuthenticated } from "./auth";
-import { requireAdmin } from "./rbac";
+import { requireAdmin, requireRole } from "./rbac";
 import { apiLimiter } from "./security";
 import { getActiveLicense, activateLicense } from "./licenseService";
 import { storage } from "./storage";
@@ -31,10 +31,11 @@ export function registerLicenseRoutes(app: Express): void {
   });
 
   // Accepts a license key, validates it, and persists it to DB.
-  // Admin-only: activateLicense() replaces the INSTALL-WIDE license (not tenant
-  // scoped), so a low-privilege user in any tenant must not be able to downgrade
-  // or swap the deployment's license.
-  app.post("/api/license/activate", apiLimiter, isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
+  // Superadmin-only: activateLicense() replaces the INSTALL-WIDE license (not
+  // tenant scoped), so a per-tenant admin must not be able to downgrade or swap
+  // the deployment's license for every other tenant. Matches the superadmin gate
+  // on the analogous process-global toggles (enterpriseRoutes).
+  app.post("/api/license/activate", apiLimiter, isAuthenticated, requireRole("superadmin"), async (req: Request, res: Response) => {
     try {
       const { key } = req.body as { key?: unknown };
       if (!key || typeof key !== "string") {

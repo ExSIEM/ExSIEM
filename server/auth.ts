@@ -224,9 +224,30 @@ export async function setupAuth(app: Express) {
         throw new Error('No claims received from OIDC provider');
       }
 
-      const user = {};
+      const user: any = {};
       updateUserSession(user, tokens);
       await upsertUser(claims);
+      // Stamp the DB-resolved role and tenant onto the session NOW, so
+      // authorization (enforceTenantIsolation / requireRole) reads a
+      // server-controlled value — never the raw IdP id_token claims, which a
+      // user-influenceable IdP attribute could set to "superadmin" or another
+      // tenant's id. The rest of the codebase already treats claims.role as
+      // untrusted (rbac.ts reads only user.role); this keeps that invariant.
+      try {
+        const dbUser = await storage.getUser(claims.sub);
+        if (dbUser) {
+          user.role = dbUser.role;
+          user.tenantId = dbUser.tenantId;
+        }
+      } catch (e: any) {
+        authLog.warn(`[Auth] could not resolve DB role/tenant for OIDC user: ${e?.message ?? String(e)}`);
+      }
+      // Fail CLOSED to the least-privileged role if the DB lookup didn't yield a
+      // role. This guarantees user.role is ALWAYS a server-controlled value, so
+      // no downstream check that reads `user.role ?? user.claims.role` can ever
+      // fall through to the untrusted IdP claim (defense-in-depth for the many
+      // reverse-order role reads across the route layer).
+      if (!user.role) user.role = "viewer";
       
       // Log successful authentication
       auditLog(
@@ -475,7 +496,13 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
           // so every tenant-FK write (alerts, IOCs on the SOC response routes)
           // 500'd and every tenant-scoped read matched zero rows.
           tenantId: (dbUser as any).tenantId || DEFAULT_TENANT_ID,
-          role: (dbUser as any).role || 'analyst',
+          // Fail CLOSED to viewer when the DB role is missing (nullable column;
+          // reachable via de-provisioning / partial provisioning / legacy rows),
+          // matching the OIDC path above. `|| 'analyst'` fell OPEN, granting a
+          // no-role user write/triage access (requireAnalyst) that the same user
+          // is denied via OIDC. Normally-created users have 'analyst' stored, so
+          // this only changes the missing-role edge.
+          role: (dbUser as any).role || 'viewer',
           claims: {
             sub: dbUser.id,
             email: dbUser.email,
@@ -526,7 +553,7 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
   if (rawApiKey) {
     try {
       const { createHash } = await import('crypto');
-      const { ipAllowed, recordApiKeyUsage } = await import('./apiKeyService');
+      const { ipAllowed, recordApiKeyUsage, keyAllowsWrite, apiKeyRateExceeded } = await import('./apiKeyService');
       const hash = createHash('sha256').update(rawApiKey).digest('hex');
       const apiKey = await (storage as any).getApiKeyByHash?.(hash);
       if (apiKey && apiKey.isActive && !apiKey.revokedAt && (!apiKey.expiresAt || apiKey.expiresAt > new Date())) {
@@ -547,13 +574,29 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
             id: dbUser.id,
             email: dbUser.email,
             tenantId: apiKey.tenantId || (dbUser as any).tenantId || DEFAULT_TENANT_ID,
-            role: (dbUser as any).role || 'analyst',
+            // Fail CLOSED to viewer on a missing DB role (see native path / OIDC
+            // path); the previous `|| 'analyst'` let a no-role key owner reach
+            // write routes the same user is denied via OIDC.
+            role: (dbUser as any).role || 'viewer',
             claims: { sub: dbUser.id, email: dbUser.email, tenant_id: apiKey.tenantId },
             expires_at: Math.floor(Date.now() / 1000) + 3600,
           };
           // Expose the authenticating key so requireScope() can enforce scopes.
           (req as any).apiKey = apiKey;
           (req as any).authMethod = 'api_key';
+          // Default-deny writes for a restricted (explicit-scope) key that holds
+          // no write-capable scope. Per-route requireScope() covers only a few
+          // routes, so without this a read-only key inherited the owner's full
+          // role and could isolate hosts / block IPs / ingest / import.
+          const m = (req.method || 'GET').toUpperCase();
+          if ((m === 'POST' || m === 'PUT' || m === 'PATCH' || m === 'DELETE') && !keyAllowsWrite(apiKey.scopes)) {
+            authLog.warn(`API key ${apiKey.keyPrefix} denied ${m} ${req.path}: read-only scope`);
+            return res.status(403).json({ error: 'insufficient_scope', message: 'This API key is read-only (no write/manage/respond scope) and cannot perform state-changing requests.' });
+          }
+          // Enforce the per-key rate limit (was stored/advertised but never applied).
+          if (apiKeyRateExceeded(apiKey.id, apiKey.rateLimitPerMin, Date.now())) {
+            return res.status(429).json({ error: 'rate_limited', message: 'API key per-minute rate limit exceeded.' });
+          }
           recordApiKeyUsage(apiKey.id, clientIp, req.headers['user-agent'] as string | undefined);
           performanceLog('auth_check', 0, { userId: dbUser.id, method: 'api_key' });
           return next();

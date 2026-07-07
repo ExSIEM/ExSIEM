@@ -35,6 +35,7 @@ const { createNetMon } = require("./exsiem-netmon");
 const { createContainerMonitor } = require("./exsiem-container");
 const { createLiveQuery } = require("./exsiem-livequery");
 const { createSelfUpdate } = require("./exsiem-selfupdate");
+const { createSidecarProvisioner } = require("./exsiem-ktelfetch");
 const { createSelfProtect } = require("./exsiem-selfprotect");
 const { createMtls } = require("./exsiem-mtls");
 const { createLogPipeline, isAgentOwnEvent } = require("./exsiem-logpipe");
@@ -54,7 +55,7 @@ const dns = require("dns");
 // ── Version ───────────────────────────────────────────────────────────────────
 // MUST match server/agentInstaller.ts AGENT_VERSION — the signed self-upgrade
 // version endpoint advertises the server's and this value is semver-compared.
-const AGENT_VERSION = "1.26.0";
+const AGENT_VERSION = "1.29.6";
 const PLATFORM = process.platform; // "linux" | "win32" | "darwin" | "aix"
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -280,6 +281,15 @@ function loadConfig() {
     enableKernelTelemetry: getBool("ENABLE_KERNEL_TELEMETRY", "enableKernelTelemetry", false),
     kernelTelemetrySidecarPath: get("KERNEL_TELEMETRY_SIDECAR_PATH", "kernelTelemetrySidecarPath", null),
     kernelTelemetryEvents: getList("KERNEL_TELEMETRY_EVENTS", "kernelTelemetryEvents"),
+    // Optional integrity pin (hex sha256) the sidecar binary must match before
+    // the agent will execute it — sourced from the server's signed add-ons
+    // manifest (GET /api/agents/addons). Empty = no pin (spawns unverified).
+    kernelTelemetrySidecarSha256: get("KERNEL_TELEMETRY_SIDECAR_SHA256", "kernelTelemetrySidecarSha256", null),
+    // Turnkey provisioning: when on (and kernel telemetry is enabled), the agent
+    // fetches the signed add-ons manifest, downloads the sidecar matching this
+    // host's os/arch into INSTALL_DIR, verifies its sha256, and auto-wires the
+    // verified path + pin — no manual binary placement. Off by default.
+    kernelTelemetryAutoProvision: getBool("KERNEL_TELEMETRY_AUTO_PROVISION", "kernelTelemetryAutoProvision", false),
     fimPaths,
     fimIntervalSecs: parseInt(get("FIM_INTERVAL_SECS", "fimIntervalSecs", "300"), 10),
     enableFim: getBool("ENABLE_FIM", "enableFim", true),
@@ -397,6 +407,19 @@ function loadConfig() {
     enableMtls: getBool("ENABLE_MTLS", "enableMtls", false),
     clientCertPath: get("CLIENT_CERT_PATH", "clientCertPath", path.join(process.cwd(), "agent-client-cert.pem")),
     clientKeyPath: get("CLIENT_KEY_PATH", "clientKeyPath", path.join(process.cwd(), "agent-client-key.pem")),
+    // Server-identity verification for the agent→SIEM HTTPS channel. Historically
+    // the agent set rejectUnauthorized:false ("accept any cert") to support
+    // self-signed enterprise SIEMs — but that lets a network MITM impersonate the
+    // SIEM, steal the Bearer key, and push arbitrary active-response actions.
+    //   - serverCaPath: PEM CA/chain to trust (enables full verification).
+    //   - serverFingerprint: sha256 hex of the server's leaf cert to pin (works
+    //     with self-signed certs WITHOUT trusting any CA — recommended default).
+    //   - tlsVerify: force verification against the system CA store.
+    // If none are set the agent keeps the legacy accept-any behavior but logs a
+    // prominent one-time warning so the insecure posture is never silent.
+    serverCaPath: get("SERVER_CA_PATH", "serverCaPath", null),
+    serverFingerprint: get("SERVER_FINGERPRINT", "serverFingerprint", null),
+    tlsVerify: getBool("TLS_VERIFY", "tlsVerify", false),
     // Cloud metadata / IMDS enrichment (see exsiem-cloudmeta.js). When on, the
     // agent probes the link-local Instance Metadata Service (AWS → GCP → Azure,
     // first responder wins), collects instance identity ONCE, stamps it onto
@@ -454,7 +477,13 @@ const REMOTE_CONFIG_KEYS = [
   "enableKernelMonitor", "kernelMonPollSecs",
   "enableDnsMonitor", "dnsMonPollSecs", "dnsQueryLogPath", "dnsBlocklist",
   "enableCryptominerMonitor", "cryptoMonPollSecs", "cryptoCpuThreshold", "minerSignatures",
-  "enableKernelTelemetry", "kernelTelemetrySidecarPath", "kernelTelemetryEvents",
+  // NOTE: kernelTelemetrySidecarPath and kernelTelemetrySidecarSha256 are
+  // deliberately NOT remote-pushable. They are the verify-before-spawn integrity
+  // pin for a root-privileged sidecar; accepting the path AND its expected hash
+  // from the same server the gate is meant to distrust would let that server
+  // re-point the sidecar at an arbitrary on-disk binary and supply a matching
+  // hash. They must come only from local env / agent-config.json.
+  "enableKernelTelemetry", "kernelTelemetryEvents", "kernelTelemetryAutoProvision",
   "enableSca", "scaIntervalSecs", "scaPolicies",
   "enableInventory", "inventoryIntervalSecs", "queueMaxDiskMb",
   "enableDepScan", "depScanPaths",
@@ -467,7 +496,14 @@ const REMOTE_CONFIG_KEYS = [
   "enableLogPipeline", "logPipelineRules",
   "enableNetworkMonitor", "netMonitorIntervalSecs", "netMonitorIncludeInternal",
   "enableContainerMonitor", "containerMonitorIntervalSecs",
-  "enableAutoUpgrade", "upgradeCheckSecs", "updateVerifyToken",
+  // NOTE: updateVerifyToken is deliberately NOT remote-pushable. It is the
+  // operator's pre-shared HMAC secret that self-update uses to verify an upgrade
+  // manifest was signed by the real SIEM — its whole purpose is to defend against
+  // a malicious/impersonating server pushing root-privileged binaries. Accepting
+  // it over the very channel it distrusts would let that server overwrite the
+  // signing secret and then serve an attacker-signed update → fleet-wide RCE as
+  // root. It must come only from local env / agent-config.json, like url/apiKey.
+  "enableAutoUpgrade", "upgradeCheckSecs",
   "enableSelfProtection", "selfProtectionIntervalSecs",
   "enableMtls",
   "enableCloudMetadata", "cloudMetadataRefreshSecs",
@@ -527,6 +563,59 @@ function pickModule(url) {
   return url.startsWith("https://") ? https : http;
 }
 
+let _tlsInsecureWarned = false;
+function normalizeFingerprint(fp) {
+  return String(fp || "").replace(/^sha256:/i, "").replace(/:/g, "").trim().toLowerCase();
+}
+
+// Apply server-identity verification to an https request options object based on
+// config. Precedence: CA file → system-CA verify → fingerprint pin → (legacy,
+// warned) accept-any. Returns the pin (hex) to enforce on secureConnect, or null.
+function applyServerTls(options) {
+  if (config.serverCaPath) {
+    try {
+      options.ca = fs.readFileSync(config.serverCaPath);
+      options.rejectUnauthorized = true;
+    } catch (e) {
+      // Fail closed: an operator asked for CA verification but the CA is
+      // unreadable — do NOT silently downgrade to accept-any.
+      console.error(`[tls] serverCaPath unreadable (${config.serverCaPath}): ${e.message} — enforcing verification anyway`);
+      options.rejectUnauthorized = true;
+    }
+    return null;
+  }
+  if (config.tlsVerify) { options.rejectUnauthorized = true; return null; }
+  if (config.serverFingerprint) {
+    // Pin the leaf cert fingerprint — verifies server identity even for a
+    // self-signed cert, without trusting any CA. rejectUnauthorized stays false
+    // (self-signed), but the secureConnect handler tears down the socket unless
+    // the presented cert matches the pin.
+    options.rejectUnauthorized = false;
+    return normalizeFingerprint(config.serverFingerprint);
+  }
+  options.rejectUnauthorized = false;
+  if (!_tlsInsecureWarned) {
+    _tlsInsecureWarned = true;
+    console.warn(`[tls] SECURITY: server certificate verification is DISABLED for ${config.url} — no serverCaPath / serverFingerprint / tlsVerify configured. The agent will trust ANY TLS certificate, letting a network attacker impersonate the SIEM, capture the API key, and push active-response actions. Set serverFingerprint (recommended) or serverCaPath to close this.`);
+  }
+  return null;
+}
+
+// Enforce a leaf-cert fingerprint pin on a request's TLS socket. No-op if pin is null.
+function enforceFingerprintPin(req, pin) {
+  if (!pin) return;
+  req.on("socket", (socket) => {
+    if (typeof socket.getPeerCertificate !== "function") return; // plain http
+    socket.on("secureConnect", () => {
+      const cert = socket.getPeerCertificate();
+      const got = normalizeFingerprint(cert && cert.fingerprint256);
+      if (got !== pin) {
+        req.destroy(new Error(`server certificate fingerprint mismatch (pin failed): got ${got || "none"}`));
+      }
+    });
+  });
+}
+
 function doRequest(url, method, body, timeoutMs = 10000) {
   return new Promise((resolve, reject) => {
     const parsed = new URL(url);
@@ -545,8 +634,10 @@ function doRequest(url, method, body, timeoutMs = 10000) {
         ...(config.tenantId ? { "X-Tenant-Id": config.tenantId } : {}),
       },
       timeout: timeoutMs,
-      rejectUnauthorized: false, // Allow self-signed certs in enterprise environments
     };
+    // Server-identity verification (CA / fingerprint pin / system-CA), replacing
+    // the old unconditional accept-any. Pin is enforced on secureConnect below.
+    const _serverPin = parsed.protocol === "https:" ? applyServerTls(options) : null;
 
     // mTLS-style pinned auth: present the client cert on HTTPS requests (so a
     // requestCert HTTPS server / client-cert-verifying proxy sees the peer
@@ -574,6 +665,7 @@ function doRequest(url, method, body, timeoutMs = 10000) {
         }
       });
     });
+    enforceFingerprintPin(req, _serverPin);
 
     req.on("timeout", () => {
       req.destroy();
@@ -727,32 +819,45 @@ async function drainSpool() {
   }
 }
 
+// Reentrancy guard: flushQueue() is invoked unawaited from ~12 independent
+// timers (the 5s flush plus every capability tick). Two overlapping flushes
+// both entered drainSpool()/nextBatch() and read the SAME shared spool cursor
+// offset, so the same slice was sent twice while the offset advanced by both
+// slice lengths — duplicating some events and PERMANENTLY LOSING the segment in
+// between (the spool exists precisely to guarantee at-least-once). Serialize.
+let flushInProgress = false;
 async function flushQueue() {
-  if (logQueue.length > 0) {
-    const batch = logQueue.splice(0, BATCH_SIZE);
-    try {
-      await sendWithRetry(
-        `${config.url}/api/agents/logs`,
-        "POST",
-        batch,
-      );
-      stats.totalSent += batch.length;
-    } catch (err) {
-      stats.lastError = err.message;
-      // Journal the failed batch to disk; fall back to the old in-memory
-      // requeue when spooling is disabled (queueMaxDiskMb=0) or broken.
-      if (!logSpool.enabled() || !spoolFailedBatch(batch)) {
-        if (logQueue.length < 5000) {
-          logQueue = batch.concat(logQueue);
-        } else {
-          stats.totalDropped += batch.length;
+  if (flushInProgress) return; // another flush is draining; this tick's data stays queued
+  flushInProgress = true;
+  try {
+    if (logQueue.length > 0) {
+      const batch = logQueue.splice(0, BATCH_SIZE);
+      try {
+        await sendWithRetry(
+          `${config.url}/api/agents/logs`,
+          "POST",
+          batch,
+        );
+        stats.totalSent += batch.length;
+      } catch (err) {
+        stats.lastError = err.message;
+        // Journal the failed batch to disk; fall back to the old in-memory
+        // requeue when spooling is disabled (queueMaxDiskMb=0) or broken.
+        if (!logSpool.enabled() || !spoolFailedBatch(batch)) {
+          if (logQueue.length < 5000) {
+            logQueue = batch.concat(logQueue);
+          } else {
+            stats.totalDropped += batch.length;
+          }
         }
+        return; // delivery just failed — don't attempt spool replay now
       }
-      return; // delivery just failed — don't attempt spool replay now
     }
+    // Live queue delivered (or empty) — interleave a bounded spool replay.
+    await drainSpool();
+  } finally {
+    flushInProgress = false;
   }
-  // Live queue delivered (or empty) — interleave a bounded spool replay.
-  await drainSpool();
 }
 
 // ── Stats ─────────────────────────────────────────────────────────────────────
@@ -1702,25 +1807,88 @@ async function cryptoMineTick() {
 // starts/stops the source, modelling proctree's self-driven auditd case. With no
 // sidecar configured/present start() is a silent, safe no-op (graceful degradation
 // to userland polling). preDetect exposes evalConnection, so we wire it directly.
-const kTelemetry = createKTelemetry({
-  platform: PLATFORM,
-  sidecarPath: config.kernelTelemetrySidecarPath,
-  eventAllowlist: config.kernelTelemetryEvents,
-  log: (m) => console.warn("[kernel-telemetry] " + m),
-  emit: (ev) => enqueue(ev),
-  evalProcess: (rec) => (config.enableLocalDetection ? preDetect.evalProcess(rec) : []),
-  evalConnection: (rec) => (config.enableLocalDetection && preDetect.evalConnection ? preDetect.evalConnection(rec) : []),
-});
+// Rebuildable so auto-provisioning can swap in the resolved sidecar path + pin
+// before start (the consumer captures path/pin at construction time).
+function buildKTelemetry() {
+  return createKTelemetry({
+    platform: PLATFORM,
+    sidecarPath: config.kernelTelemetrySidecarPath,
+    expectedSha256: config.kernelTelemetrySidecarSha256,
+    eventAllowlist: config.kernelTelemetryEvents,
+    log: (m) => console.warn("[kernel-telemetry] " + m),
+    emit: (ev) => enqueue(ev),
+    evalProcess: (rec) => (config.enableLocalDetection ? preDetect.evalProcess(rec) : []),
+    evalConnection: (rec) => (config.enableLocalDetection && preDetect.evalConnection ? preDetect.evalConnection(rec) : []),
+  });
+}
+let kTelemetry = buildKTelemetry();
 let kTelemetryStarted = false;
+
+// Turnkey sidecar provisioner: fetches the SIGNED add-ons manifest, downloads the
+// binary matching this host's os/arch into INSTALL_DIR, verifies its sha256, and
+// hands back the verified { path, sha256 }. Injected I/O reuses the agent's own
+// authenticated HTTP helpers (identical to the self-upgrade path).
+const sidecarProvisioner = createSidecarProvisioner({
+  installDir: __dirname, // == INSTALL_DIR (defined later); avoid its TDZ here
+  platform: PLATFORM,
+  enabled: () => !!(config.enableKernelTelemetry && config.kernelTelemetryAutoProvision),
+  verifyToken: () => config.updateVerifyToken,
+  fetchAddonsManifest: async () => {
+    const res = await sendWithRetry(`${config.url}/api/agents/addons`, "GET", {});
+    return JSON.parse(res.body || "{}");
+  },
+  downloadAddon: (name, destPath) => downloadToFile(`${config.url}/downloads/agent-addons/${name}`, destPath),
+  emit: (ev) => enqueue(ev),
+  log: (m) => console.log("[kernel-telemetry] " + m),
+});
+
+// Provision (if enabled) the sidecar before starting, wiring the verified path +
+// pin into config so the consumer's verify-before-spawn gate has the right hash.
+// Never throws; on any failure it leaves config as-is and the consumer degrades.
+//
+// SINGLE-FLIGHT: syncKTelemetry() is invoked UNAWAITED from startup and from
+// every remote-config apply, so two provisioning passes could otherwise overlap
+// and race on the provisioner's shared `<sidecar>.part` staging file (one run's
+// download deleted/renamed out from under another). We memoize the in-flight
+// promise so concurrent callers share a single ensure() run; the next call after
+// it settles starts fresh.
+let provisionInFlight = null;
+function provisionKTelemetry() {
+  if (provisionInFlight) return provisionInFlight;
+  provisionInFlight = (async () => {
+    if (!(config.enableKernelTelemetry && config.kernelTelemetryAutoProvision)) return;
+    try {
+      const r = await sidecarProvisioner.ensure();
+      if (r && (r.status === "installed" || r.status === "current") && r.path) {
+        const changed = config.kernelTelemetrySidecarPath !== r.path || config.kernelTelemetrySidecarSha256 !== r.sha256;
+        config.kernelTelemetrySidecarPath = r.path;
+        config.kernelTelemetrySidecarSha256 = r.sha256;
+        if (changed) {
+          // Rebuild + restart so the consumer picks up the new path/pin.
+          if (kTelemetryStarted) { try { kTelemetry.stop(); } catch {} kTelemetryStarted = false; }
+          kTelemetry = buildKTelemetry();
+          console.log(`[kernel-telemetry] auto-provisioned sidecar (${r.status}): ${r.name} v${r.version}`);
+        }
+      } else if (r && r.status !== "current" && r.status !== "disabled") {
+        console.log(`[kernel-telemetry] auto-provision: ${r.status}${r.reason ? " (" + r.reason + ")" : ""}`);
+      }
+    } catch (e) {
+      console.warn("[kernel-telemetry] auto-provision failed (continuing):", e.message);
+    }
+  })().finally(() => { provisionInFlight = null; });
+  return provisionInFlight;
+}
 
 // Bring kernel telemetry in line with the current config — called at startup and
 // whenever a remote push touches enableKernelTelemetry / the sidecar path / the
 // event allowlist. Because the source is STREAM-driven (not poll-driven) this only
 // starts/stops it — it never arms a managed interval (mirrors syncProcExec's
-// self-driven auditd branch where isPollDriven() is false). Idempotent.
-function syncKTelemetry() {
+// self-driven auditd branch where isPollDriven() is false). Idempotent. Async so
+// it can auto-provision the sidecar first when that is enabled.
+async function syncKTelemetry() {
   try {
     if (config.enableKernelTelemetry) {
+      await provisionKTelemetry();
       if (!kTelemetryStarted) {
         const src = kTelemetry.start();
         kTelemetryStarted = true;
@@ -1999,6 +2167,9 @@ const netMon = createNetMon({
   // Only route connections through pre-detection when local detection is on; the
   // built-in engine holds the compiled connection rules alongside process/log.
   evalConnection: (conn) => (config.enableLocalDetection ? preDetect.evalConnection(conn) : []),
+  // Don't flag the agent's own regular heartbeat to the SIEM as C2 beaconing.
+  // Resolved asynchronously after startup, so pass a thunk (evaluated per scan).
+  suppressRemoteIps: () => (siemServerIp ? [siemServerIp] : []),
 });
 
 function netMonIntervalMs() {
@@ -2154,8 +2325,8 @@ function downloadToFile(url, destPath, timeoutMs = 30000) {
         "X-Agent-Hostname": config.hostname,
       },
       timeout: timeoutMs,
-      rejectUnauthorized: false,
     };
+    const _serverPin = parsed.protocol === "https:" ? applyServerTls(options) : null;
     const mod = pickModule(url);
     const req = mod.request(options, (res) => {
       if (res.statusCode < 200 || res.statusCode >= 300) {
@@ -2174,6 +2345,7 @@ function downloadToFile(url, destPath, timeoutMs = 30000) {
         } catch (e) { reject(e); }
       });
     });
+    enforceFingerprintPin(req, _serverPin);
     req.on("timeout", () => { req.destroy(); reject(new Error("Download timeout")); });
     req.on("error", reject);
     req.end();
@@ -2264,7 +2436,24 @@ const selfProtect = createSelfProtect({
   configPath: SELFPROTECT_CONFIG_PATH,
   hashFile, // REUSE FIM's sha256 helper
   log: (m) => console.warn("[self-protect] " + m),
-  isUpgradeInProgress: () => { try { return fs.existsSync(UPGRADE_MARKER_PATH); } catch { return false; } },
+  // The upgrade handshake suppresses tamper alerts, so a bare existsSync() let an
+  // attacker `touch agent-upgrade.marker` to silence self-protection while editing
+  // the runtime. Require the marker to be the JSON the self-updater actually
+  // writes ({toVersion, ts, ...}) AND to be recent: an upgrade completes in
+  // seconds, so only a marker written within the last 15 min suppresses alerts.
+  // This also auto-expires a stale marker from a crashed upgrade (which otherwise
+  // disabled tamper detection permanently).
+  isUpgradeInProgress: () => {
+    try {
+      const raw = fs.readFileSync(UPGRADE_MARKER_PATH, "utf8");
+      const m = JSON.parse(raw);
+      if (!m || typeof m.toVersion !== "string" || !m.ts) return false;
+      const tsMs = new Date(m.ts).getTime();
+      if (!Number.isFinite(tsMs)) return false;
+      const ageMs = Date.now() - tsMs;
+      return ageMs >= -5 * 60 * 1000 && ageMs <= 15 * 60 * 1000; // recent, allow small clock skew
+    } catch { return false; }
+  },
   serviceManaged: () => !!process.env.INVOCATION_ID || process.env.EXSIEM_SERVICE_MANAGED === "1",
 });
 
@@ -2967,7 +3156,7 @@ async function pullRemoteConfig() {
     // sidecar path + event allowlist are baked into the module at construction (like
     // the cryptominer signature list), so a change to those re-syncs the toggle but
     // needs an agent restart to fully re-spawn against the new path/allowlist.
-    if (changedKeys.some((k) => ["enableKernelTelemetry", "kernelTelemetrySidecarPath", "kernelTelemetryEvents"].includes(k))) {
+    if (changedKeys.some((k) => ["enableKernelTelemetry", "kernelTelemetrySidecarPath", "kernelTelemetryEvents", "kernelTelemetrySidecarSha256", "kernelTelemetryAutoProvision"].includes(k))) {
       syncKTelemetry();
     }
     if (changedKeys.some((k) => ["kernelTelemetrySidecarPath", "kernelTelemetryEvents"].includes(k))) {

@@ -83,18 +83,26 @@ import {
 import { eq, and, or, desc, asc, sql, gte, lte, ne, ilike, not, inArray } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { escapeLike } from "./storage";
+import { isSafeRegex } from "./customParserEngine";
 import { clickhouse } from "./clickhouseClient";
 
 const CH_FANOUT_DAYS = parseInt(process.env.CH_FANOUT_DAYS ?? "30", 10);
 
 const log = createChildLogger("exql");
 
-// ReDoS protection: reject patterns that are too long or look catastrophic
+// ReDoS protection: reject patterns that are too long or catastrophic.
 const MAX_REGEX_LEN = 500;
 function safeRegex(pattern: string, flags = ""): RegExp | null {
   if (!pattern || pattern.length > MAX_REGEX_LEN) return null;
-  // Reject patterns with nested quantifiers (primary ReDoS vector)
-  if (/(\+|\*|\{[^}]+\})\s*(\+|\*|\?)/.test(pattern)) return null;
+  // The old adjacent-quantifier heuristic (`(\+|\*|\{..\})\s*(\+|\*|\?)`) missed
+  // the canonical ReDoS shape — a quantifier applied to a GROUP that already
+  // contains a quantifier/alternation, e.g. `(a+)+$`, `(a|a)*$`, `(.*a)+$` — the
+  // `)` between the two quantifiers defeated the `\s*`. isSafeRegex walks paren
+  // nesting and rejects nested UNBOUNDED quantifiers while allowing bounded
+  // `{n}`/`{n,m}` repetition. These patterns otherwise reach both an in-memory
+  // `.test()` over the fetch pool (single-thread stall for ALL tenants) and
+  // Postgres `~*`.
+  if (!isSafeRegex(pattern)) return null;
   try { return new RegExp(pattern, flags); } catch { return null; }
 }
 
@@ -151,7 +159,7 @@ interface Filter {
   rawField?: string; // Pre-normalization field name — used to detect user-defined rex/extract field names
   operator: "=" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains" | "in" | "not_in" | "in_numeric" | "not_in_numeric" | "regex"
           | "not_regex" | "between" | "not_between" | "is_null" | "is_not_null" | "starts_with" | "ends_with"
-          | "startswith" | "endswith" | "or_contains" | "ilike" | "not_ilike" | "like" | "not_like";
+          | "startswith" | "endswith" | "not_startswith" | "not_endswith" | "or_contains" | "ilike" | "not_ilike" | "like" | "not_like";
   value: string;
   value2?: string; // used by "between"
   // Lazily compiled at first use, cached on the Filter so subsequent rows
@@ -295,10 +303,7 @@ function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: str
   const betweenMatch = cleaned.match(/\bbetween\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)\s+and\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
   if (betweenMatch) {
     const ds = new Date(betweenMatch[1].replace(" ", "T"));
-    // Date-only upper bound is inclusive of the whole day, matching the
-    // "from ... to ..." form above; otherwise `between D1 and D2` would drop
-    // all of D2 by treating it as midnight.
-    const de = new Date(betweenMatch[2].replace(" ", "T") + (betweenMatch[2].length === 10 ? "T23:59:59Z" : ""));
+    const de = new Date(betweenMatch[2].replace(" ", "T"));
     if (!isNaN(ds.getTime())) start = ds;
     if (!isNaN(de.getTime())) end = de;
     cleaned = cleaned.replace(betweenMatch[0], "").trim();
@@ -1581,6 +1586,15 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
               "in": "not_in", "not_in": "in",
               "regex": "not_regex", "not_regex": "regex",
               "is_null": "is_not_null", "is_not_null": "is_null",
+              // Pattern operators had no negated entry, so `NOT x startswith "y"`
+              // fell through to `: inner` below and returned the POSITIVE filter —
+              // silently inverting the analyst's intent. Map them to dedicated
+              // not_* operators (exact NULL-inclusive complements in every
+              // execution path) rather than to not_ilike, whose in-memory
+              // wildcard handling ('_'→'.', '%'→'.*') would mis-negate values
+              // containing '_' (common in usernames/hostnames).
+              "starts_with": "not_startswith", "startswith": "not_startswith",
+              "ends_with": "not_endswith", "endswith": "not_endswith",
             };
             const negOp = negated[inner.operator];
             return negOp ? { ...inner, operator: negOp } : inner;
@@ -1863,7 +1877,12 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         const renamePairs = renamePart.split(/\s*,\s*/);
         for (const pair of renamePairs) {
           const m = pair.match(/^(\w+)\s+as\s+(\w+)$/i);
-          if (m) pipes.push({ type: "eval", args: { name: m[2], expression: m[1], rename: true } });
+          // Normalize the SOURCE field to its DB key like every other command
+          // (fields/where/sort/stats/eval all do). Without this, `rename
+          // threat_score as risk` read r["threat_score"] — but rows are keyed
+          // camelCase (threatScore), so risk came back undefined and the source
+          // column was never removed. The target alias (m[2]) stays as authored.
+          if (m) pipes.push({ type: "eval", args: { name: m[2], expression: normalizeField(m[1]), rename: true } });
         }
         break;
       }
@@ -2083,8 +2102,14 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         const asMatch = seg.match(/\bas\s+(\w+)/i);
         // Parse span with optional time unit → milliseconds for timestamp fields
         const spanNum = parseFloat(spanMatch2?.[1] || "10");
-        const spanUnit = (spanMatch2?.[2] || "").toLowerCase();
-        const spanMs: Record<string, number> = { s: 1000, m: 60000, h: 3600000, d: 86400000, w: 604800000, M: 2592000000 };
+        // Unit case is significant: 'M' = month, 'm' = minute. The regex matches
+        // case-insensitively, so lowercase every OTHER unit (H/D/W/S/Y) to resolve
+        // them, but preserve 'M' — blanket .toLowerCase() turned span=1M (month)
+        // into a 1-minute bin and left the M map entry dead, and span=1y (year)
+        // fell through to a raw numeric bin.
+        const spanUnitRaw = spanMatch2?.[2] || "";
+        const spanUnit = spanUnitRaw === "M" ? "M" : spanUnitRaw.toLowerCase();
+        const spanMs: Record<string, number> = { s: 1000, m: 60000, h: 3600000, d: 86400000, w: 604800000, M: 2592000000, y: 31536000000 };
         const span = spanUnit && spanMs[spanUnit] ? spanNum * spanMs[spanUnit] : spanNum;
         pipes.push({ type: "bin", args: { field: binField, span, spanUnit, as: asMatch?.[1] || `${binField}_bin` } });
         break;
@@ -3594,7 +3619,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                   groups.set(key, arr);
                 }
                 rows = [...groups.entries()].map(([k, g]) => {
-                  const vals = fnField ? g.map(r => Number(r[fnField] ?? 0)) : [];
+                  const vals = fnField ? g.map(r => Number(r[fnField])).filter(Number.isFinite) : [];
                   let aggVal: number;
                   switch (fn) {
                     case "avg":  aggVal = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0; break;
@@ -3609,7 +3634,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                   return { [byField]: k === "__null__" ? null : k, [aggLabel]: aggVal };
                 }).sort((a, b) => b[aggLabel] - a[aggLabel]);
               } else {
-                const allVals = fnField ? rows.map(r => Number(r[fnField] ?? 0)) : [];
+                const allVals = fnField ? rows.map(r => Number(r[fnField])).filter(Number.isFinite) : [];
                 let aggVal: number;
                 switch (fn) {
                   case "avg":  aggVal = allVals.length ? allVals.reduce((a, b) => a + b, 0) / allVals.length : 0; break;
@@ -3648,7 +3673,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             }
             const isRareSort = aggPipe.type === "rare";
             rows = [...groups.entries()].map(([k, g]) => {
-              const vals = fnField ? g.map(r => Number(r[fnField] ?? 0)) : [];
+              const vals = fnField ? g.map(r => Number(r[fnField])).filter(Number.isFinite) : [];
               let aggVal: number;
               switch (fn) {
                 case "avg": aggVal = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0; break;
@@ -3669,7 +3694,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // Apply head/tail pipes in pipe order (supports chaining: | head 50 | tail 20)
         for (const pipe of parsed.pipes) {
           if (pipe.type === "head") rows = rows.slice(0, pipe.args.n);
-          else if (pipe.type === "tail") rows = rows.slice(-pipe.args.n);
+          else if (pipe.type === "tail") rows = pipe.args.n > 0 ? rows.slice(-pipe.args.n) : [];
         }
 
         // ── ClickHouse fan-out: query cold data for long-range queries ──────
@@ -4591,15 +4616,9 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
         if (stillRefersToStats) continue; // defer to post-stats eval section
         preAppliedPipes.add(pipe);
         if (pipe.args.rename) {
-          // Normalize the source field like fields/table/eval do — otherwise
-          // `rename threat_score as risk` read r["threat_score"] (undefined; the
-          // real key is threatScore) and left the source column in place.
-          const src = pipe.args.expression;
-          const nf = normalizeField(src);
           result = result.map(r => {
-            const out = { ...r, [pipe.args.name]: r[src] !== undefined ? r[src] : r[nf] };
-            delete out[src];
-            delete out[nf];
+            const out = { ...r, [pipe.args.name]: r[pipe.args.expression] };
+            delete out[pipe.args.expression];
             return out;
           });
         } else {
@@ -4615,7 +4634,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
     const { fn = "count", fnField, byFields, rawByFields, fnAlias, totalOnly } = inMemStatsPipe.args;
     const aggLabel = fnAlias || (fnField ? `${fn}_${fnField}` : "count");
     const computeAgg = (rows: any[]): number => {
-      const vals = rows.map(r => Number(r[fnField] ?? 0));
+      const vals = rows.map(r => Number(r[fnField])).filter(Number.isFinite);
       switch (fn) {
         case "sum":      return vals.reduce((a, b) => a + b, 0);
         case "avg":      return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
@@ -4666,13 +4685,9 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   for (const pipe of pipes) {
     if (pipe.type === "eval" && !preAppliedPipes.has(pipe)) {
       if (pipe.args.rename) {
-        // Normalize the source field (see the pre-stats rename block above).
-        const src = pipe.args.expression;
-        const nf = normalizeField(src);
         result = result.map(r => {
-          const out = { ...r, [pipe.args.name]: r[src] !== undefined ? r[src] : r[nf] };
-          delete out[src];
-          delete out[nf];
+          const out = { ...r, [pipe.args.name]: r[pipe.args.expression] };
+          delete out[pipe.args.expression];
           return out;
         });
       } else {
@@ -4846,17 +4861,25 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   for (const pipe of pipes) {
     if ((pipe.type as string) === "streamstats") {
       const { fn, fnField, as: asName, byField } = pipe.args;
-      const running = new Map<string, { sum: number; count: number; min: number; max: number }>();
+      const running = new Map<string, { sum: number; count: number; min: number; max: number; total: number }>();
       result = result.map(r => {
         const key = byField ? String(r[byField] ?? "_") : "_all";
-        const val = fnField ? (Number(r[fnField]) || 0) : 1;
-        const prev = running.get(key) ?? { sum: 0, count: 0, min: Infinity, max: -Infinity };
-        const next = {
-          sum: prev.sum + val,
-          count: prev.count + 1,
-          min: Math.min(prev.min, val),
-          max: Math.max(prev.max, val),
-        };
+        const prev = running.get(key) ?? { sum: 0, count: 0, min: Infinity, max: -Infinity, total: 0 };
+        // `total` counts every row (for the count fn). Numeric stats fold in only
+        // non-null/numeric values — matching eventstats. Previously a null field
+        // became Number(null)||0 = 0 and was counted, dragging the running avg
+        // toward 0 and letting a null reset min to 0.
+        const next = { ...prev, total: prev.total + 1 };
+        if (fnField !== undefined) {
+          const raw = r[fnField];
+          if (raw !== null && raw !== undefined && !isNaN(Number(raw))) {
+            const val = Number(raw);
+            next.sum = prev.sum + val;
+            next.count = prev.count + 1;
+            next.min = Math.min(prev.min, val);
+            next.max = Math.max(prev.max, val);
+          }
+        }
         running.set(key, next);
         let stat: number;
         switch (fn) {
@@ -4864,7 +4887,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
           case "avg":   stat = next.count > 0 ? next.sum / next.count : 0; break;
           case "min":   stat = next.min === Infinity ? 0 : next.min; break;
           case "max":   stat = next.max === -Infinity ? 0 : next.max; break;
-          default:      stat = next.count; break;
+          default:      stat = next.total; break;
         }
         return { ...r, [asName]: parseFloat(stat.toFixed(4)) };
       });
@@ -5102,13 +5125,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
       const { byField, maxSpanMs, maxEvents, startswith, endswith } = pipe.args;
       const groups = new Map<string, { rows: any[]; start: number; end: number; open: boolean }>();
       const flushedRows: any[] = [];
-      // Sort ascending by timestamp: the span/duration logic below assumes
-      // grp.start is the OLDEST event, but the engine feeds rows newest-first
-      // (default desc(timestamp)). Without this, (ts - grp.start) was always
-      // negative so maxspan never split a transaction and _tx_duration_ms was ~0.
-      const inputRows = result.slice().sort(
-        (a, b) => new Date(a.timestamp ?? 0).getTime() - new Date(b.timestamp ?? 0).getTime()
-      );
+      const inputRows = result.slice();
       for (const r of inputRows) {
         const key = byField ? String(r[byField] ?? "_") : "_all";
         const ts = r.timestamp ? new Date(r.timestamp).getTime() : Date.now();
@@ -5722,7 +5739,7 @@ function exprFunction(name: string, args: any[], row: Record<string, any>): any 
       return len !== undefined ? str.substr(start, len) : str.substr(start);
     }
     case 'left':   return s0().slice(0, Number(args[1]) || 0);
-    case 'right':  return s0().slice(-(Number(args[1]) || 0));
+    case 'right':  { const k = Number(args[1]) || 0; return k > 0 ? s0().slice(-k) : ''; }
     case 'replace': {
       const re = safeRegex(String(args[1] ?? ''), 'gi');
       return re ? s0().replace(re, String(args[2] ?? '')) : s0();
@@ -5892,36 +5909,6 @@ function exprFunction(name: string, args: any[], row: Record<string, any>): any 
         .replace('%j', String(Math.ceil((d.getTime() - new Date(d.getUTCFullYear(), 0, 0).getTime()) / 86400000)))
         .replace('%s', String(Math.floor(d.getTime() / 1000)));
     }
-    case 'strptime': {
-      // strptime(str, format) -> epoch seconds. Was unimplemented (fell through
-      // to default:null despite being advertised in evalKnownFns/docs), so every
-      // call silently returned null. Parse per the strftime-style format when
-      // given, else let Date parse it. UTC, matching strftime above.
-      const str = String(args[0] ?? '');
-      const fmt = args[1] != null ? String(args[1]) : '';
-      const fromDate = () => { const d = new Date(str); return isNaN(d.getTime()) ? null : Math.floor(d.getTime() / 1000); };
-      if (!fmt) return fromDate();
-      const parts: string[] = [];
-      let re = '';
-      for (let i = 0; i < fmt.length; i++) {
-        if (fmt[i] === '%' && i + 1 < fmt.length) {
-          const t = fmt[++i];
-          const grp: Record<string, string> = { Y: '(\\d{4})', y: '(\\d{2})', m: '(\\d{1,2})', d: '(\\d{1,2})', H: '(\\d{1,2})', M: '(\\d{1,2})', S: '(\\d{1,2})', j: '(\\d{1,3})' };
-          if (t === '%') { re += '%'; }
-          else if (grp[t]) { re += grp[t]; parts.push(t); }
-          else { re += '\\d+'; } // unknown token — consume a number
-        } else {
-          re += fmt[i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        }
-      }
-      const m = new RegExp('^' + re).exec(str);
-      if (!m) return fromDate();
-      const c: Record<string, number> = {};
-      parts.forEach((p, idx) => { c[p] = parseInt(m[idx + 1], 10); });
-      const year = c.Y ?? (c.y != null ? 2000 + c.y : 1970);
-      const date = new Date(Date.UTC(year, (c.m ?? 1) - 1, c.d ?? 1, c.H ?? 0, c.M ?? 0, c.S ?? 0));
-      return isNaN(date.getTime()) ? null : Math.floor(date.getTime() / 1000);
-    }
     case 'dateadd': {
       const ts = new Date(args[2] ?? Date.now());
       const unit = String(args[0]).toLowerCase();
@@ -6015,6 +6002,26 @@ function ipv4ToInt(ip: string): number {
 // Fields synthesized by ioclookup enrichment — never exist as DB columns
 const IOC_VIRTUAL_FIELDS = new Set(["ioc_match", "ioc_threat_level", "ioc_type", "ioc_confidence", "ioc_source"]);
 
+// Linear-time SQL ILIKE matcher (`%` = any run, `_` = one char), case-insensitive.
+// Replaces the previous `%`→`.*`, `_`→`.` regex translation, which — even with
+// metacharacters escaped — produced patterns like `^.*a.*a.*a…$` whose regex
+// engine backtracks super-linearly against a non-matching subject. A ~50-char
+// `%a%a%a…` ilike on a computed field stalled the single event loop for the
+// whole process. This greedy two-pointer algorithm is O(n·m) worst case with no
+// catastrophic backtracking. Caller passes already-lowercased pattern + text.
+function ilikeMatch(pattern: string, text: string): boolean {
+  let p = 0, t = 0, star = -1, mark = 0;
+  const pn = pattern.length, tn = text.length;
+  while (t < tn) {
+    if (p < pn && (pattern[p] === "_" || pattern[p] === text[t])) { p++; t++; }
+    else if (p < pn && pattern[p] === "%") { star = p; mark = t; p++; }
+    else if (star !== -1) { p = star + 1; mark++; t = mark; }
+    else return false;
+  }
+  while (p < pn && pattern[p] === "%") p++;
+  return p === pn;
+}
+
 // Apply a single Filter condition against an in-memory row (post-enrichment filtering)
 function applyInMemoryFilter(row: any, f: Filter): boolean {
   // Prefer rawField when it exists in row (handles rex/extract-extracted fields whose name was normalized)
@@ -6046,35 +6053,21 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
     case "<=":           return Number(rawVal) <= Number(resolvedValue);
     case "contains":     return rowStr.toLowerCase().includes(cmpStr.toLowerCase());
     case "not_contains": return !rowStr.toLowerCase().includes(cmpStr.toLowerCase());
-    case "ilike": {
-      // SQL ILIKE pattern with % and _ wildcards, case-insensitive. The
-      // pattern is constant across every row WHEN f.value isn't itself a
-      // field name in the row — field-vs-field ilike (`a ilike b` where
-      // `b` is another field, not a literal) has a per-row right-hand side
-      // and must NOT be cached. (#189 missed that distinction.)
-      const fieldVsField = (f.value in row);
-      if (fieldVsField) {
-        return new RegExp("^" + cmpStr.toLowerCase().replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$").test(rowStr.toLowerCase());
-      }
-      if (!f._ilikeRegex) {
-        f._ilikeRegex = new RegExp("^" + cmpStr.toLowerCase().replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$");
-      }
-      return f._ilikeRegex.test(rowStr.toLowerCase());
-    }
-    case "not_ilike": {
-      const fieldVsField = (f.value in row);
-      if (fieldVsField) {
-        return !new RegExp("^" + cmpStr.toLowerCase().replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$").test(rowStr.toLowerCase());
-      }
-      if (!f._ilikeRegex) {
-        f._ilikeRegex = new RegExp("^" + cmpStr.toLowerCase().replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$");
-      }
-      return !f._ilikeRegex.test(rowStr.toLowerCase());
-    }
+    case "ilike":
+      // SQL ILIKE with % and _ wildcards, case-insensitive, matched in linear
+      // time (see ilikeMatch — no ReDoS). Works for both literal and
+      // field-vs-field right-hand sides since cmpStr is resolved per-row.
+      return ilikeMatch(cmpStr.toLowerCase(), rowStr.toLowerCase());
+    case "not_ilike":
+      return !ilikeMatch(cmpStr.toLowerCase(), rowStr.toLowerCase());
     case "starts_with":
     case "startswith":   return rowStr.toLowerCase().startsWith(cmpStr.toLowerCase());
     case "ends_with":
     case "endswith":     return rowStr.toLowerCase().endsWith(cmpStr.toLowerCase());
+    // NULL-inclusive complements of starts_with/ends_with (a null/absent value
+    // does not start/end with the term, so it belongs in the NOT result).
+    case "not_startswith": return !rowStr.toLowerCase().startsWith(cmpStr.toLowerCase());
+    case "not_endswith":   return !rowStr.toLowerCase().endsWith(cmpStr.toLowerCase());
     case "is_null":      return rawVal === null || rawVal === undefined;
     case "is_not_null":  return rawVal !== null && rawVal !== undefined;
     case "between": {
@@ -6096,12 +6089,13 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
       return f._userRegex ? f._userRegex.test(rowStr) : false;
     }
     case "not_regex": {
-      // Without this case not_regex fell to default:true, so a `!~` / not_regex
-      // where on a computed/extracted field (rex/eval/extract) matched every
-      // row instead of excluding matches. Fail open on an invalid pattern to
-      // mirror the DB path (buildCondition emits 1=1 there).
+      // Mirror the SQL path (which fails closed to 1=0 on an unsafe/invalid
+      // pattern). Without this case, not_regex fell through to `default: return
+      // true`, so a not_regex exclusion on a computed/eval field silently passed
+      // every row — a detection-evasion gap in the same class as NULL-inclusive
+      // negation.
       if (f._userRegex === undefined) f._userRegex = safeRegex(f.value, "i");
-      return f._userRegex ? !f._userRegex.test(rowStr) : true;
+      return f._userRegex ? !f._userRegex.test(rowStr) : false;
     }
     default:             return true; // unknown operator — pass through
   }
@@ -6157,6 +6151,25 @@ function applyWhereOr(pipes: Pipe[], table: any, conditions: any[]): void {
   }
 }
 
+// Numeric comparison against a text/JSONB expression whose value may be
+// non-numeric. A bare `expr::numeric` throws a Postgres cast error the instant
+// any matched row holds non-numeric text (common in heterogeneous JSONB
+// payloads), aborting the whole query → the hunt silently returns nothing. This
+// guards the cast: rows whose value isn't a plain number yield NULL (unmatched),
+// and a non-numeric literal makes the comparison impossible → match nothing.
+function numericCompare(expr: any, op: ">" | "<" | ">=" | "<=", value: any): any {
+  const num = Number(value);
+  if (value === "" || value === null || value === undefined || !Number.isFinite(num)) return sql`1=0`;
+  const guarded = sql`(CASE WHEN (${expr}) ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN (${expr})::numeric END)`;
+  switch (op) {
+    case ">":  return sql`${guarded} > ${num}`;
+    case "<":  return sql`${guarded} < ${num}`;
+    case ">=": return sql`${guarded} >= ${num}`;
+    case "<=": return sql`${guarded} <= ${num}`;
+  }
+  return sql`1=0`;
+}
+
 function buildCondition(table: any, filter: Filter): any {
   // mitreTechnique is not a DB column — search in message field
   if (filter.field === "mitreTechnique") {
@@ -6177,15 +6190,17 @@ function buildCondition(table: any, filter: Filter): any {
         return sql`${jsonExpr} ILIKE ${escapeLike(filter.value)}`;
       case "!=":
         if (filter.value === null || filter.value === "null") return sql`${jsonExpr} IS NOT NULL`;
-        return sql`${jsonExpr} NOT ILIKE ${escapeLike(filter.value)}`;
+        return sql`(${jsonExpr} IS NULL OR ${jsonExpr} NOT ILIKE ${escapeLike(filter.value)})`;
       case "contains":    return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
-      case "not_contains":return sql`${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
+      case "not_contains":return sql`(${jsonExpr} IS NULL OR ${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value) + "%"})`;
       case "starts_with": return sql`${jsonExpr} ILIKE ${escapeLike(filter.value) + "%"}`;
       case "ends_with":   return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value)}`;
-      case ">":           return sql`(${jsonExpr})::numeric > ${filter.value}::numeric`;
-      case "<":           return sql`(${jsonExpr})::numeric < ${filter.value}::numeric`;
-      case ">=":          return sql`(${jsonExpr})::numeric >= ${filter.value}::numeric`;
-      case "<=":          return sql`(${jsonExpr})::numeric <= ${filter.value}::numeric`;
+      case "not_startswith": return sql`(${jsonExpr} IS NULL OR ${jsonExpr} NOT ILIKE ${escapeLike(filter.value) + "%"})`;
+      case "not_endswith":   return sql`(${jsonExpr} IS NULL OR ${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value)})`;
+      case ">":           return numericCompare(jsonExpr, ">", filter.value);
+      case "<":           return numericCompare(jsonExpr, "<", filter.value);
+      case ">=":          return numericCompare(jsonExpr, ">=", filter.value);
+      case "<=":          return numericCompare(jsonExpr, "<=", filter.value);
       case "is_null":     return sql`${jsonExpr} IS NULL`;
       case "is_not_null": return sql`${jsonExpr} IS NOT NULL`;
       case "regex": {
@@ -6208,17 +6223,19 @@ function buildCondition(table: any, filter: Filter): any {
         return sql`${jsonExpr} ILIKE ${escapeLike(filter.value)}`;
       case "!=":
         if (filter.value === null || filter.value === "null") return sql`${jsonExpr} IS NOT NULL`;
-        return sql`${jsonExpr} NOT ILIKE ${escapeLike(filter.value)}`;
+        return sql`(${jsonExpr} IS NULL OR ${jsonExpr} NOT ILIKE ${escapeLike(filter.value)})`;
       case "contains":    return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
-      case "not_contains":return sql`${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value) + "%"}`;
+      case "not_contains":return sql`(${jsonExpr} IS NULL OR ${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value) + "%"})`;
       case "starts_with":
       case "startswith":  return sql`${jsonExpr} ILIKE ${escapeLike(filter.value) + "%"}`;
       case "ends_with":
       case "endswith":    return sql`${jsonExpr} ILIKE ${"%" + escapeLike(filter.value)}`;
-      case ">":           return sql`(${jsonExpr})::numeric > ${filter.value}::numeric`;
-      case "<":           return sql`(${jsonExpr})::numeric < ${filter.value}::numeric`;
-      case ">=":          return sql`(${jsonExpr})::numeric >= ${filter.value}::numeric`;
-      case "<=":          return sql`(${jsonExpr})::numeric <= ${filter.value}::numeric`;
+      case "not_startswith": return sql`(${jsonExpr} IS NULL OR ${jsonExpr} NOT ILIKE ${escapeLike(filter.value) + "%"})`;
+      case "not_endswith":   return sql`(${jsonExpr} IS NULL OR ${jsonExpr} NOT ILIKE ${"%" + escapeLike(filter.value)})`;
+      case ">":           return numericCompare(jsonExpr, ">", filter.value);
+      case "<":           return numericCompare(jsonExpr, "<", filter.value);
+      case ">=":          return numericCompare(jsonExpr, ">=", filter.value);
+      case "<=":          return numericCompare(jsonExpr, "<=", filter.value);
       case "is_null":     return sql`${jsonExpr} IS NULL`;
       case "is_not_null": return sql`${jsonExpr} IS NOT NULL`;
       case "regex": {
@@ -6244,7 +6261,11 @@ function buildCondition(table: any, filter: Filter): any {
     case "!=":
       if (filter.value === null || filter.value === "null") return sql`${col} IS NOT NULL`;
       if (isBoolField) return sql`${col} != ${filter.value.toLowerCase() === "true"}`;
-      return ne(col, filter.value);
+      // NULL-inclusive: under SQL 3-valued logic `col <> v` is NULL (excluded)
+      // when col IS NULL, so a plain ne() silently drops every row where the
+      // field is absent — exactly where sparse/malformed attacker telemetry
+      // hides. A security exclusion filter must be exhaustive, so include NULLs.
+      return sql`(${col} IS NULL OR ${col} <> ${filter.value})`;
     // For numeric DB columns (threatScore, port, etc.) cast to ::numeric to support decimal literals.
     // For text/varchar columns with non-numeric values, use plain text comparison instead.
     // Timestamp columns use EXTRACT(EPOCH FROM …) for numeric comparisons.
@@ -6297,15 +6318,17 @@ function buildCondition(table: any, filter: Filter): any {
       return ilike(col, `%${escapeLike(filter.value)}%`);
     }
     case "not_contains": {
+      // NULL-inclusive negation (see `!=`): a NULL field is not "containing" the
+      // term, so it belongs in the exclusion result.
       if (validField === "message" && isSingleTsvectorToken(filter.value)) {
         const tok = filter.value.toLowerCase();
-        return sql`NOT (to_tsvector('simple', ${col}) @@ to_tsquery('simple', ${tok}))`;
+        return sql`(${col} IS NULL OR NOT (to_tsvector('simple', ${col}) @@ to_tsquery('simple', ${tok})))`;
       }
-      return not(ilike(col, `%${escapeLike(filter.value)}%`));
+      return sql`(${col} IS NULL OR ${col} NOT ILIKE ${"%" + escapeLike(filter.value) + "%"})`;
     }
     // ilike/like: user supplies the full pattern (may include % wildcards themselves)
     case "ilike":      return sql`${col} ILIKE ${filter.value}`;
-    case "not_ilike":  return sql`${col} NOT ILIKE ${filter.value}`;
+    case "not_ilike":  return sql`(${col} IS NULL OR ${col} NOT ILIKE ${filter.value})`;
     case "or_contains": {
       const ocTerms = filter.value.split(",").map(t => t.trim()).filter(Boolean);
       if (ocTerms.length === 0) return sql`1=1`;
@@ -6315,6 +6338,10 @@ function buildCondition(table: any, filter: Filter): any {
     case "startswith":  return ilike(col, `${escapeLike(filter.value)}%`);
     case "ends_with":
     case "endswith":    return ilike(col, `%${escapeLike(filter.value)}`);
+    // NULL-inclusive complements (see not_contains): a NULL row does not start/
+    // end with the term, so it belongs in the exclusion set.
+    case "not_startswith": return sql`(${col} IS NULL OR ${col} NOT ILIKE ${escapeLike(filter.value) + "%"})`;
+    case "not_endswith":   return sql`(${col} IS NULL OR ${col} NOT ILIKE ${"%" + escapeLike(filter.value)})`;
     case "is_null":     return sql`${col} IS NULL`;
     case "is_not_null": return sql`${col} IS NOT NULL`;
     case "between": {
@@ -6335,8 +6362,12 @@ function buildCondition(table: any, filter: Filter): any {
       return sql`${col} ~* ${filter.value}`;
     }
     case "not_regex": {
-      if (!safeRegex(filter.value)) return sql`1=1`;
-      return sql`NOT (${col} ~* ${filter.value})`;
+      // Fail CLOSED (match nothing), like the positive `regex` case. Failing open
+      // (1=1) silently voids an analyst's exclusion filter when the pattern is
+      // rejected by the ReDoS guard, returning the full result set.
+      if (!safeRegex(filter.value)) return sql`1=0`;
+      // NULL-inclusive negation (see `!=`).
+      return sql`(${col} IS NULL OR NOT (${col} ~* ${filter.value}))`;
     }
     case "in": {
       // Strip surrounding brackets from [a,b,c] or (a,b,c) syntax
@@ -6369,10 +6400,11 @@ function buildCondition(table: any, filter: Filter): any {
       const terms2 = raw2.split(sep2).map(t => t.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
       if (terms2.length === 0) return sql`1=1`;
       const nums2 = terms2.map(Number);
+      // NULL-inclusive negation (see `!=`): NOT IN / <> both drop NULL rows.
       if (nums2.every(n => !isNaN(n) && isFinite(n))) {
-        return not(inArray(col as any, nums2));
+        return sql`(${col} IS NULL OR ${not(inArray(col as any, nums2))})`;
       }
-      return and(...terms2.map(term => ne(col, term)));
+      return sql`(${col} IS NULL OR ${and(...terms2.map(term => ne(col, term)))})`;
     }
     case "in_numeric": {
       // Exact numeric IN list — for port/numeric fields with OR
@@ -6516,7 +6548,7 @@ async function executeAggregation(
   let aggLabel: string;
   switch (aggFn) {
     case "avg":      aggExpr = sql<number>`avg(${sql.raw(aggSql)})::numeric(10,2)`;                            aggLabel = `avg_${aggField}`; break;
-    case "sum":      aggExpr = sql<number>`sum(${sql.raw(aggSql)})::numeric(20,4)`;                              aggLabel = `sum_${aggField}`; break;
+    case "sum":      aggExpr = sql<number>`sum(${sql.raw(aggSql)})::bigint`;                                    aggLabel = `sum_${aggField}`; break;
     case "min":      aggExpr = sql<number>`min(${sql.raw(aggSql)})`;                                            aggLabel = `min_${aggField}`; break;
     case "max":      aggExpr = sql<number>`max(${sql.raw(aggSql)})`;                                            aggLabel = `max_${aggField}`; break;
     case "distinct": aggExpr = sql<number>`count(distinct ${sql.raw(aggSql)})::int`;                            aggLabel = `distinct_${aggField}`; break;
@@ -6634,7 +6666,7 @@ async function executeAggregation(
   if (allPipes) {
     for (const pipe of allPipes) {
       if (pipe.type === "head") rows = rows.slice(0, pipe.args.n);
-      else if (pipe.type === "tail") rows = rows.slice(-pipe.args.n);
+      else if (pipe.type === "tail") rows = pipe.args.n > 0 ? rows.slice(-pipe.args.n) : [];
     }
   }
 
@@ -6702,7 +6734,7 @@ async function executeTimechart(
     if (postPipes.length > 0) rows = applyPostProcessing(rows, postPipes);
     for (const pipe of allPipes) {
       if (pipe.type === "head") rows = rows.slice(0, pipe.args.n);
-      else if (pipe.type === "tail") rows = rows.slice(-pipe.args.n);
+      else if (pipe.type === "tail") rows = pipe.args.n > 0 ? rows.slice(-pipe.args.n) : [];
     }
   }
 

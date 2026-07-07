@@ -305,10 +305,14 @@ export function registerCommunityRoutes(app: Express): void {
   // Enrich a specific IOC value with community intelligence.
   app.get("/api/community/enrichment/:iocValue", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
+      const tenantId: string = req.tenantId;
       const { iocValue } = req.params;
       if (!iocValue) return res.status(400).json({ message: "iocValue is required" });
 
-      const enrichment = await enrichWithCommunityData(decodeURIComponent(iocValue));
+      await ensureInitialized(tenantId);
+      // Scope enrichment to the caller's tenant — this route previously passed no
+      // tenantId, leaking other tenants' community_shares metadata.
+      const enrichment = await enrichWithCommunityData(decodeURIComponent(iocValue), tenantId);
       res.json(enrichment);
     } catch (err: any) {
       log.error(`GET /api/community/enrichment error: ${err?.message ?? String(err)}`, { stack: err?.stack });

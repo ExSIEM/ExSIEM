@@ -171,6 +171,13 @@ export function setupLocalAuth(app: Express) {
       });
       if (!user) throw new Error('User creation failed');
 
+      // Regenerate the session id before elevating to the authenticated
+      // (superadmin) session, so a pre-auth session cookie planted in the
+      // operator's browser can't be fixated onto the new privileged session.
+      // Matches the native-login / MFA-verify / OIDC / SAML paths, which all
+      // regenerate on the privilege transition; register was the lone gap.
+      await new Promise<void>((resolve, reject) =>
+        req.session.regenerate((err) => (err ? reject(err) : resolve())));
       (req.session as any).nativeUserId = user.id;
       (req.session as any).loginAt = Date.now();
       await new Promise<void>((resolve) => req.session.save(() => resolve()));
@@ -244,13 +251,13 @@ export function setupLocalAuth(app: Express) {
         return res.status(401).json({ message: 'Invalid email or password' });
       }
 
-      // NOTE: do NOT reset loginAttempts/lockedUntil here. For MFA users the MFA
-      // step reuses this counter to lock out TOTP brute-forcing (see
-      // mfa-login-verify). Clearing it on every correct-password submission let
-      // an attacker who holds the password reset the MFA failure count between
-      // guesses (rotating source IPs to dodge the per-IP limiter), so the >=5
-      // lock never fired. The counter is cleared on MFA success below, and on a
-      // completed password-only login further down.
+      // Do NOT reset loginAttempts here: when MFA is still owed, authentication
+      // is incomplete, and the MFA step shares this counter to enforce lockout
+      // (registerMfaFailure). Zeroing it on every correct password submission let
+      // an attacker holding a phished password reset the MFA-failure counter each
+      // cycle and brute-force the TOTP without ever tripping the lockout. Reset
+      // only on FULL success — the no-MFA path below and the MFA-verify success
+      // path (loginAttempts: 0) both clear it once the user is truly logged in.
 
       if (user.mfaEnabled && user.mfaSecret) {
         // Regenerate session ID BEFORE storing pending state to prevent session fixation
@@ -277,8 +284,7 @@ export function setupLocalAuth(app: Express) {
         (req.session as any).tenantMfaRequired = (tenantRow as any)?.mfaRequired || false;
       }
 
-      // Password-only login fully succeeded — now it's safe to clear the failure
-      // counter and lock (moved here from before the MFA branch).
+      // Full (single-factor) success — safe to clear the failed-attempt counter now.
       await storage.updateUser(user.id, { lastLoginAt: new Date(), loginAttempts: 0, lockedUntil: null as any });
       await new Promise<void>((resolve) => req.session.save(() => resolve()));
 

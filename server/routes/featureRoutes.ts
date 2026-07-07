@@ -7,6 +7,7 @@ import { Router, Request, Response } from "express";
 import { z } from "zod";
 import { db } from "../db";
 import { isAuthenticated } from "../auth";
+import { requireContentDev } from "../rbac";
 import { enforceTenantIsolation, apiLimiter, aiSearchLimiter } from "../security";
 import { createChildLogger } from "../logger";
 const featureLog = createChildLogger("features");
@@ -16,7 +17,6 @@ import {
   credentialMonitoringDomains, credentialBreaches, alerts,
 } from "@shared/schema";
 import { eq, and, desc, sql, inArray } from "drizzle-orm";
-import { executePlaybook } from "../soarEngine";
 import { runUebaAnalysis } from "../uebaEngine";
 import { scanDomainNow } from "../darkWebMonitor";
 import { storage } from "../storage";
@@ -267,7 +267,7 @@ const customParserSchema = z.object({
   overridesBuiltIn: z.string().optional(),
 });
 
-router.post("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/custom-parsers", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.claims?.sub;
@@ -309,7 +309,7 @@ router.post("/custom-parsers", isAuthenticated, enforceTenantIsolation, async (r
 });
 
 // Update a custom parser
-router.patch("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.patch("/custom-parsers/:id", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const [existing] = await db.select().from(customParsers).where(eq(customParsers.id, req.params.id)).limit(1);
@@ -344,7 +344,7 @@ router.patch("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, asy
 });
 
 // Delete a custom parser
-router.delete("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.delete("/custom-parsers/:id", isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const [existing] = await db.select().from(customParsers).where(eq(customParsers.id, req.params.id)).limit(1);
@@ -361,7 +361,12 @@ router.delete("/custom-parsers/:id", isAuthenticated, enforceTenantIsolation, as
 });
 
 // Live test a parser against sample log lines (does NOT save)
-router.post("/custom-parsers/test", apiLimiter, isAuthenticated, async (req: Request, res: Response) => {
+// requireContentDev: testParser compiles + runs the supplied regex SYNCHRONOUSLY
+// in the request handler, so this is the same trust level as creating a parser —
+// it must not be reachable by every authenticated user (a crafted regex could
+// otherwise stall the event loop). isSafeRegex (see customParserEngine) rejects
+// catastrophic patterns, and lines are length-capped below.
+router.post("/custom-parsers/test", apiLimiter, isAuthenticated, requireContentDev, async (req: Request, res: Response) => {
   try {
     const { config, sampleLines } = req.body;
     if (!config || !sampleLines || !Array.isArray(sampleLines)) {
@@ -501,7 +506,7 @@ function enrichExQLQuery(query: string, timeRange?: string, limit?: number): str
   return q;
 }
 
-router.post("/exql/execute", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/exql/execute", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     // tenantId is null for superadmins (cross-tenant) and a string for regular users
     const tenantId: string | null = (req as any).tenantId ?? null;
@@ -519,7 +524,7 @@ router.post("/exql/execute", isAuthenticated, enforceTenantIsolation, async (req
 });
 
 // /api/logs/exql — UI alias for /api/exql/execute
-router.post("/logs/exql", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/logs/exql", aiSearchLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId: string | null = (req as any).tenantId ?? null;
     const isSuperAdmin = (req as any).isSuperAdmin;

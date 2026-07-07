@@ -40,7 +40,7 @@ import (
 //go:embed bpf/exsiem_ktel.bpf.o
 var bpfObject []byte
 
-const version = "0.1.0"
+const version = "0.3.0"
 
 // Mirrors struct ktel_event in bpf/exsiem_ktel.bpf.c (packed, little-endian).
 //
@@ -58,6 +58,10 @@ type ktelEvent struct {
 const (
 	ktelExec    = 1
 	ktelConnect = 2
+	ktelExit    = 3
+	ktelPtrace  = 4
+	ktelSetuid  = 5
+	ktelSignal  = 6
 )
 
 // KTEL NDJSON line — matches the contract exsiem-ktelemetry.js consumes.
@@ -75,7 +79,11 @@ type ktelLine struct {
 	Rport     int    `json:"rport,omitempty"`
 	Proto     string `json:"proto,omitempty"`
 	Direction string `json:"direction,omitempty"`
-	Source    string `json:"source,omitempty"`
+	Target     int    `json:"target,omitempty"`     // ptrace/signal: target pid
+	Newuid     int    `json:"newuid,omitempty"`     // setuid: new uid
+	Signal     int    `json:"signal,omitempty"`     // signal: signal number
+	TargetComm string `json:"targetcomm,omitempty"` // signal: target task comm
+	Source     string `json:"source,omitempty"`
 }
 
 func cstr(b []byte) string {
@@ -165,6 +173,26 @@ func decode(ev ktelEvent) (ktelLine, bool) {
 			Raddr: ip, Rport: int(ev.Rport), Proto: "tcp", Direction: "outbound",
 			User: resolveUser(ev.Uid),
 		}, true
+	case ktelExit:
+		return ktelLine{
+			T: "exit", Pid: int(ev.Pid), Comm: comm, User: resolveUser(ev.Uid),
+		}, true
+	case ktelPtrace:
+		return ktelLine{
+			T: "ptrace", Pid: int(ev.Pid), Comm: comm, Process: comm,
+			Exe: procExe(ev.Pid), Target: int(ev.Rport), User: resolveUser(ev.Uid),
+		}, true
+	case ktelSetuid:
+		return ktelLine{
+			T: "setuid", Pid: int(ev.Pid), Comm: comm, Process: comm,
+			Newuid: int(ev.Rport), User: resolveUser(ev.Uid),
+		}, true
+	case ktelSignal:
+		return ktelLine{
+			T: "kill", Pid: int(ev.Pid), Comm: comm, Process: comm,
+			Exe: procExe(ev.Pid), Target: int(ev.Rport), Signal: int(ev.Family),
+			TargetComm: cstr(ev.Arg[:16]), User: resolveUser(ev.Uid),
+		}, true
 	}
 	return ktelLine{}, false
 }
@@ -221,24 +249,36 @@ func run() error {
 		return nil
 	}
 
+	// Best-effort per-probe attach: a host missing one tracepoint (e.g. a
+	// container that doesn't expose the syscalls group) must not disable the
+	// others. We attach what we can and require at least one to succeed.
 	var links []link.Link
-	attach := func(prog, group, tp string) error {
+	var attached, skipped []string
+	attach := func(prog, group, tp string) {
 		p := coll.Programs[prog]
 		if p == nil {
-			return fmt.Errorf("program %q missing from object", prog)
+			skipped = append(skipped, group+":"+tp+"(no prog)")
+			return
 		}
 		l, err := link.Tracepoint(group, tp, p, nil)
 		if err != nil {
-			return fmt.Errorf("attach %s:%s: %w", group, tp, err)
+			skipped = append(skipped, fmt.Sprintf("%s:%s(%v)", group, tp, err))
+			return
 		}
 		links = append(links, l)
-		return nil
+		attached = append(attached, group+":"+tp)
 	}
-	if err := attach("ktel_exec", "sched", "sched_process_exec"); err != nil {
-		return err
+	attach("ktel_exec", "sched", "sched_process_exec")       // T1059 exec
+	attach("ktel_connect", "sock", "inet_sock_set_state")    // T1071 connect
+	attach("ktel_exit", "sched", "sched_process_exit")       // lineage exit
+	attach("ktel_ptrace", "syscalls", "sys_enter_ptrace")    // T1003 credential access
+	attach("ktel_setuid", "syscalls", "sys_enter_setuid")    // T1548 priv change
+	attach("ktel_signal", "signal", "signal_generate")       // T1562.001/T1489 kill
+	if len(attached) == 0 {
+		return fmt.Errorf("no tracepoints could be attached; last errors: %v", skipped)
 	}
-	if err := attach("ktel_connect", "sock", "inet_sock_set_state"); err != nil {
-		return err
+	if len(skipped) > 0 {
+		fmt.Fprintf(os.Stderr, "[exsiem-ktel] some probes unavailable on this host (continuing): %v\n", skipped)
 	}
 	defer func() {
 		for _, l := range links {
@@ -252,7 +292,7 @@ func run() error {
 	}
 	defer rd.Close()
 
-	fmt.Fprintln(os.Stderr, "[exsiem-ktel] attached: sched:sched_process_exec, sock:inet_sock_set_state — streaming kernel events")
+	fmt.Fprintf(os.Stderr, "[exsiem-ktel] attached %v — streaming kernel events\n", attached)
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)

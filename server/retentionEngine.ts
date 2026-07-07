@@ -33,6 +33,7 @@ interface ResolvedRetention {
   logDays: number;
   alertDays: number;
   aiInsightDays: number;
+  autoDelete: boolean;
 }
 
 // Map a retention_policies row to per-table day counts. The engine previously
@@ -41,10 +42,18 @@ interface ResolvedRetention {
 // tenant's configured policy (logs deleted at 90d even when set to 365, a
 // compliance hazard). Read the real columns the schema actually defines.
 function resolveRetention(policy: any): ResolvedRetention {
+  // Clamp to >= 1 day. A negative value is truthy, so a bare `Number(x) || def`
+  // let `-5` through → cutoff lands in the FUTURE → `timestamp < cutoff` matches
+  // every row → total per-tenant data loss every cycle. Non-positive/NaN → default.
+  const posDays = (v: any, def: number) => { const n = Number(v); return Number.isFinite(n) && n >= 1 ? n : def; };
   return {
-    logDays: Number(policy?.logRetentionDays) || 90,
-    alertDays: Number(policy?.alertRetentionDays) || 180,
-    aiInsightDays: Number(policy?.aiInsightRetentionDays) || 365,
+    logDays: posDays(policy?.logRetentionDays, 90),
+    alertDays: posDays(policy?.alertRetentionDays, 180),
+    aiInsightDays: posDays(policy?.aiInsightRetentionDays, 365),
+    // auto_delete_enabled is the master purge opt-in (default false). Missing
+    // policy → false. The engine must PURGE NOTHING unless this is explicitly
+    // true (see the gate in runRetentionEnforcement).
+    autoDelete: policy?.autoDeleteEnabled === true,
   };
 }
 
@@ -198,6 +207,14 @@ async function runRetentionEnforcement(): Promise<void> {
     for (const tenant of allTenants) {
       const tenantPolicy = policyByTenant.get(tenant.id);
       const ret = tenantPolicy ? resolveRetention(tenantPolicy) : defaultRet;
+
+      // Opt-in gate: auto_delete_enabled defaults to false, so a tenant that set
+      // a retention window (for tiering/planning) but left Auto-Delete OFF — or
+      // has no policy and no auto-delete default — must have NOTHING purged. The
+      // engine previously ignored the flag and hard-deleted every tenant's
+      // security_logs/alerts/etc. past the window, destroying evidence a tenant
+      // under legal hold never consented to delete.
+      if (!ret.autoDelete) continue;
 
       const results = await enforceRetentionForTenant(tenant.id, ret);
 

@@ -9,6 +9,21 @@ import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast } from "./
 import { setupAuth, isAuthenticated } from "./auth";
 
 const routeLog = createChildLogger("routes");
+
+// Throttled reporter for the fire-and-forget Kafka raw-log publish (feeds the
+// ClickHouse path). It used to be `.catch(() => {})` — a sustained broker outage
+// silently diverged the Postgres and ClickHouse stores with zero visibility.
+let _kafkaDropWarnAt = 0;
+let _kafkaDropCount = 0;
+function reportKafkaPublishDrop(err: any, batchLen: number): void {
+  _kafkaDropCount += batchLen;
+  const now = Date.now();
+  if (now - _kafkaDropWarnAt >= 30_000) {
+    _kafkaDropWarnAt = now;
+    routeLog.warn(`Kafka raw-log publish failing — ClickHouse path may be dropping events (~${_kafkaDropCount} since last notice): ${err?.message ?? String(err)}`);
+    _kafkaDropCount = 0;
+  }
+}
 import { setupLocalAuth, hashPassword, verifyPassword, isTotpReplayed, markTotpUsed } from "./localAuth";
 import { healthCheck, readinessCheck, livenessCheck } from "./routes/health";
 import productionSiemRoutes from "./routes/productionSiem";
@@ -71,7 +86,7 @@ import * as OTPAuth from 'otpauth';
 import QRCode from 'qrcode';
 import { callAIForAnalysis, performRuleBasedAnalysis as aiPerformRuleBasedAnalysis, discoverOllamaModels } from './aiService';
 import { gateLog, getGateStats, invalidateTenantRuleCache } from './logGate';
-import { startAssetDiscovery } from './assetDiscovery';
+import { discoverFromLogs } from './assetDiscovery';
 import { calcAssetRiskScore } from './assetRiskEngine';
 import { getClusterStats } from './cluster';
 import { gateRules, insertGateRuleSchema, offenseArtifacts, offenseActivities, offenseNotes as offenseNotesTable, logOffenseMapping } from '@shared/schema';
@@ -100,6 +115,7 @@ import { assembleThreatScanBlock, validateThreatRuleDefinition } from './threatS
 import { assembleLogPipelineBlock, validatePipelineRule } from './logPipeline';
 import { resolveAgentConfig, effectiveConfigUpdatedAt } from './agentConfig';
 import { buildAgentVersionManifest } from './agentVersion';
+import { buildAgentAddonsManifest, ADDON_DOWNLOADABLES } from './agentAddons';
 import { assembleDetectionRuleBlock, validateDetectionRule } from './predetect';
 import { subscribeLiveLogs, liveSubscriberCount } from './liveLogBus';
 import { seedCloudDetectionRules } from './cloudDetectionRules';
@@ -109,7 +125,7 @@ import { requireScope } from './apiKeyService';
 import { initReportScheduler, scheduleReport, cancelScheduledReport, runReportNow, validateCronExpression } from './reportScheduler';
 import { getAllThreatActors, getThreatActorById, attributeThreatActors } from './threatActorAttribution';
 import { logManager, emergencyLogCleanup } from './lib/log-management';
-import { isPrivateHost } from './lib/ssrfGuard';
+import { isPrivateHost, isPublicFetchUrlSafe } from './lib/ssrfGuard';
 import { aiDashboardService } from './aiDashboardService';
 import { enrichAlert } from './alertEnrichmentPipeline';
 import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, isAllowedWebhookUrl } from './integrationService';
@@ -125,7 +141,7 @@ import { soarActions, soarPlaybookSteps as soarPlaybookStepsTable, iocEntries as
 import { gte } from 'drizzle-orm';
 import { resolve as pathResolve, dirname as pathDirname, sep as pathSep } from 'path';
 import { existsSync, readFileSync } from 'fs';
-import { generateInstaller, INSTALLER_OS_LIST, AGENT_VERSION, type InstallerOs, type RuntimeFile } from './agentInstaller';
+import { generateInstaller, INSTALLER_OS_LIST, AGENT_VERSION, RUNTIME_JS, type InstallerOs, type RuntimeFile } from './agentInstaller';
 import { fileURLToPath } from 'url';
 import { loadAllCollectors, loadCollectorById, createCollector, updateCollector, deleteCollector, testCollectorConnectivity, runCollectorPoll } from './edrCollectors';
 import * as maxmind from './maxmindService';
@@ -215,8 +231,9 @@ async function processCsvImport(csvUrl: string, importType: 'assets' | 'segments
     if (!isAllowedFetchUrl(csvUrl)) {
       throw new Error('CSV URL is not allowed (must be a public HTTPS URL)');
     }
-    // Parse CSV URL to get the actual file content
-    const response = await fetch(csvUrl, { signal: AbortSignal.timeout(15000) });
+    // Parse CSV URL to get the actual file content. redirect:"error" so a
+    // validated public host cannot 302 to loopback/metadata (SSRF bypass).
+    const response = await fetch(csvUrl, { signal: AbortSignal.timeout(15000), redirect: "error" });
     if (!response.ok) {
       throw new Error(`Failed to fetch CSV: ${response.statusText}`);
     }
@@ -1522,6 +1539,38 @@ async function ensureAgentsUniqueConstraint(): Promise<void> {
   }
 }
 
+// Idempotently add the columns later waves added to `agents` (remote-config,
+// cloud identity, group membership, fleet-health SLA, mTLS auth mode) so
+// upgraded installs work without a manual `drizzle-kit push`. Same pattern as
+// ensureApiKeyColumns / ensureAlertsMetadataColumn. Without this, getAgents()
+// (SELECT of all columns) and every agent register/heartbeat/logs handler 500
+// on an install whose `agents` table predates these columns.
+let _agentColumnsEnsured = false;
+async function ensureAgentColumns(): Promise<void> {
+  if (_agentColumnsEnsured) return;
+  try {
+    await db.execute(sql`
+      ALTER TABLE agents
+        ADD COLUMN IF NOT EXISTS config jsonb DEFAULT '{}'::jsonb,
+        ADD COLUMN IF NOT EXISTS config_updated_at timestamp DEFAULT now(),
+        ADD COLUMN IF NOT EXISTS cloud_metadata jsonb,
+        ADD COLUMN IF NOT EXISTS group_id varchar,
+        ADD COLUMN IF NOT EXISTS last_heartbeat_at timestamp,
+        ADD COLUMN IF NOT EXISTS health_status text DEFAULT 'unknown',
+        ADD COLUMN IF NOT EXISTS last_health jsonb,
+        ADD COLUMN IF NOT EXISTS auth_method text NOT NULL DEFAULT 'api_key'
+    `);
+    // api_key is deprecated + no longer persisted (auth uses api_key_hash), so
+    // the current schema makes it nullable and createAgent omits it. Older
+    // installs still have it NOT NULL, which rejects every new insert. Drop the
+    // constraint to match the schema. (IF EXISTS-style guard via catch above.)
+    await db.execute(sql`ALTER TABLE agents ALTER COLUMN api_key DROP NOT NULL`);
+    _agentColumnsEnsured = true;
+  } catch (err: any) {
+    routeLog.warn(`failed to ensure agent columns: ${err?.message ?? String(err)}`);
+  }
+}
+
 // Runtime dedupe + unique constraint on ioc_entries. Pre-this-fix installs
 // could have N rows for the same (tenant, type, value) because no DB-level
 // constraint prevented duplicates and POST /api/iocs never checked. We
@@ -1602,12 +1651,18 @@ async function processIngestedLogs(
   let accepted = 0, dropped = 0;
   const kafkaBatch: import('./kafkaClient').RawLogMessage[] = [];
   await Promise.all(logs.map(async (log) => {
-    const gate = await gateLog(log.message, log.source, log.level, log.category);
+    const gate = await gateLog(log.message, log.source, log.level, log.category, tenantId);
     if (gate.action === 'drop') { dropped++; return; }
     accepted++;
     const rp = { ...(log.rawPayload as any), parserUsed: gate.parserUsed, gateReason: gate.reason,
       originalMessage: (gate.message && log.message && gate.message !== log.message) ? log.message : undefined };
+    // One stable UUID per log, shared by the row we insert (PG + ClickHouse) AND
+    // the AI classifier, so the classifier's ClickHouse enrichment update targets
+    // this exact row. The old synthetic `batchId + "-" + accepted` id was never a
+    // UUID and never matched a stored row, so enrichment was a silent no-op.
+    const logId = randomUUID();
     batchLogWriter.enqueue({
+      id: logId,
       tenantId, source: log.source, level: gate.level, category: gate.category, message: gate.message,
       timestamp: log.timestamp,
       sourceIp: gate.parsedFields.sourceIp ?? log.sourceIp,
@@ -1620,17 +1675,18 @@ async function processIngestedLogs(
     } as any);
     kafkaBatch.push({ tenantId, line: gate.message, receivedAt: log.timestamp.toISOString(), ingestSource });
     aiClassifier.enqueueFireAndForget({
-      id: batchId + "-" + accepted, tenantId, message: gate.message, level: gate.level,
+      id: logId, tenantId, message: gate.message, level: gate.level,
       source: log.source, category: gate.category, sourceIp: gate.parsedFields.sourceIp ?? log.sourceIp,
     });
   }));
-  if (kafkaBatch.length > 0) kafka.publishRawLogBatch(kafkaBatch).catch(() => { /* non-fatal */ });
+  if (kafkaBatch.length > 0) kafka.publishRawLogBatch(kafkaBatch).catch((e) => reportKafkaPublishDrop(e, kafkaBatch.length));
   return { accepted, dropped, total: logs.length };
 }
 
 export async function registerRoutes(app: Express): Promise<Server> {
   // Ensure schema columns referenced by handlers below exist on upgraded installs.
   await ensureAlertsMetadataColumn();
+  await ensureAgentColumns();
   await ensureAgentsUniqueConstraint();
   ensureExqlLearningTable().catch(() => {}); // AI-ExQL active-learning store
   ensureBladeAITable().catch(() => {});      // BLADE AI triage / feedback store
@@ -1942,28 +1998,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       pathResolve(_serverDir, '..', '..', 'agent'),
     ].find((p) => existsSync(p));
     if (agentDir) {
-      const AGENT_DOWNLOADABLES = new Set([
-        'exsiem-agent.js',
-        'exsiem-sca.js',
-        'exsiem-inventory.js',
-        'exsiem-deps.js',
-        'exsiem-spool.js',
-        'exsiem-rootcheck.js',
-        'exsiem-whodata.js',
-        'exsiem-regfim.js',
-        'exsiem-actions.js',
-        'exsiem-threatscan.js',
-        'exsiem-predetect.js',
-        'exsiem-netmon.js',
-        'exsiem-container.js',
-        'exsiem-selfupdate.js',
-        'exsiem-selfprotect.js',
-        'exsiem-livequery.js',
-        'exsiem-mtls.js',
-        'exsiem-logpipe.js',
-        'exsiem-cloudmeta.js',
-        'exsiem-proctree.js',
-        'exsiem-credguard.js',
+      // Derived from the AUTHORITATIVE runtime manifest (agentInstaller.RUNTIME_JS)
+      // so the download whitelist can never drift behind newly-added modules — the
+      // installer downloads exactly these files, and the agent requires them, so a
+      // missing entry would 404 at install time and crash the agent on require.
+      const AGENT_DOWNLOADABLES = new Set<string>([
+        ...RUNTIME_JS,
         'sca-policies/linux-baseline.json',
       ]);
       app.get('/downloads/agent/:file(*)', apiLimiter, (req, res) => {
@@ -1982,6 +2022,41 @@ export async function registerRoutes(app: Express): Promise<Server> {
       routeLog.info(`Serving agent runtime files from ${agentDir} at /downloads/agent/`);
     } else {
       routeLog.warn('agent/ directory not found — /downloads/agent/ links will 404');
+    }
+  }
+
+  // Serve the optional native kernel-telemetry sidecar binaries (add-ons) so
+  // installers / agents can fetch them. These are public GPLv2 build artifacts
+  // with NO secrets; whitelisted to the known artifact basenames, no traversal.
+  // The agent verifies each binary's sha256 against the signed /api/agents/addons
+  // manifest before executing it. The dist directory is populated from the signed
+  // CI release (see .github/workflows/agent-addons.yml) — absent by default, in
+  // which case these links simply 404 and the agent stays on polling.
+  {
+    const _serverDir2 = pathDirname(fileURLToPath(import.meta.url));
+    const addonsDir = [
+      process.env.EXSIEM_ADDONS_DIR,
+      pathResolve(process.cwd(), 'agent-addons', 'dist'),
+      pathResolve(_serverDir2, '..', 'agent-addons', 'dist'),
+      pathResolve(_serverDir2, '..', '..', 'agent-addons', 'dist'),
+    ].find((p) => p && existsSync(p));
+    if (addonsDir) {
+      app.get('/downloads/agent-addons/:file(*)', apiLimiter, (req, res) => {
+        const rel = String(req.params.file || '');
+        if (!ADDON_DOWNLOADABLES.has(rel)) {
+          return res.status(404).json({ message: 'Not found' });
+        }
+        const filePath = pathResolve(addonsDir, rel);
+        // Defense in depth: ensure the resolved path is still inside addonsDir.
+        if (filePath !== addonsDir && !filePath.startsWith(addonsDir + pathSep)) {
+          return res.status(404).json({ message: 'Not found' });
+        }
+        res.setHeader('Content-Type', 'application/octet-stream');
+        res.sendFile(filePath);
+      });
+      routeLog.info(`Serving agent add-on sidecars from ${addonsDir} at /downloads/agent-addons/`);
+    } else {
+      routeLog.info('agent-addons/dist not present — /downloads/agent-addons/ links will 404 (optional sidecars)');
     }
   }
 
@@ -2523,6 +2598,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ message: "Access denied" });
       }
 
+      // Caller must outrank (or equal) the target. Without this a tenant admin
+      // could demote/deactivate/edit a MORE-privileged account colocated in the
+      // same tenant (e.g. a superadmin) — and the session-revocation below would
+      // then kick them out, neutralizing oversight. The reset-password and delete
+      // handlers already enforce this; PATCH was the gap. superadmin passes
+      // trivially (roleAtLeast is reflexive at the top level).
+      if (!roleAtLeast(currentUser?.role, ((targetUser as any).role || 'viewer'))) {
+        return res.status(403).json({ message: "You cannot modify a user whose role exceeds your own." });
+      }
+
       // Whitelist allowed fields — prevents mass assignment of passwordHash, tenantId,
       // loginAttempts, lockedUntil, or other sensitive internal fields.
       // Then zod-validate types/shapes so an admin can't push an empty email,
@@ -2557,6 +2642,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const user = await storage.updateUser(id, updateData);
       auditLog(SecurityEvents.USER_UPDATED, { userId: id, changes: Object.keys(updateData) }, req);
       CacheService.getInstance().delete('query', `users:${(req as any).tenantId}`);
+
+      // Revoke the target's existing sessions when their role changes or they are
+      // deactivated. OIDC/SSO sessions cache role at login and are NOT re-read per
+      // request, so without this a demoted/disabled user keeps their old
+      // privileges until their session/token expires (up to the session TTL).
+      // Native sessions re-read the DB each request, but revoking is harmless and
+      // keeps a single consistent behavior. Mirrors the change-password revocation.
+      if (updateData.role !== undefined || updateData.isActive === false) {
+        try {
+          await db.execute(sql`
+            DELETE FROM sessions
+            WHERE sess->>'nativeUserId' = ${id}
+               OR sess->'passport'->>'user' = ${id}
+               OR sess->'passport'->'user'->'claims'->>'sub' = ${id}
+          `);
+        } catch (revokeErr: any) {
+          routeLog.warn(`Could not revoke sessions on user update: ${revokeErr?.message ?? String(revokeErr)}`);
+        }
+      }
       // Strip sensitive fields from updated user response
       const { passwordHash: _ph2, mfaSecret: _ms2, backupCodes: _bc2, ...safeUpdatedUser } = user as any;
       res.json(safeUpdatedUser);
@@ -2767,6 +2871,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       
       await storage.deleteUser(id);
+      // Revoke the deleted user's live sessions. The OIDC/SSO branch of
+      // isAuthenticated proceeds on the cached role/tenantId until token expiry
+      // and never re-reads the DB, so a hard-deleted SSO user otherwise keeps
+      // full authenticated access (with their old privileges) until their
+      // session TTL elapses. Mirrors the role-change/deactivate revocation above.
+      try {
+        await db.execute(sql`
+          DELETE FROM sessions
+          WHERE sess->>'nativeUserId' = ${id}
+             OR sess->'passport'->>'user' = ${id}
+             OR sess->'passport'->'user'->'claims'->>'sub' = ${id}
+        `);
+      } catch (revokeErr: any) {
+        routeLog.warn(`Could not revoke sessions on user delete: ${revokeErr?.message ?? String(revokeErr)}`);
+      }
       auditLog(SecurityEvents.USER_DELETED, { userId: id, lockdownContext: isLockdownMode }, req);
       CacheService.getInstance().delete('query', `users:${(req as any).tenantId}`);
       res.status(204).send();
@@ -2817,9 +2936,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.post("/api/tenants", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
     try {
+      // Creating a tenant is an install-level, cross-tenant provisioning action
+      // (it fans out heavy per-tenant seeding). It must be superadmin-only, like
+      // the tenant LIST and install-wide license activation — a plain tenant
+      // admin creating tenants is an authorization asymmetry and a resource-
+      // amplification/DoS vector (unbounded tenant-table + seed-row growth).
       const callerUser = await storage.getUser(req.user?.claims?.sub);
-      if (!['admin','superadmin'].includes(callerUser?.role || '')) {
-        return res.status(403).json({ message: "Admin access required" });
+      if (!(req as any).isSuperAdmin && callerUser?.role !== 'superadmin') {
+        return res.status(403).json({ message: "Superadmin access required to create tenants" });
       }
       // safeParse so validation failures return a clean 400 with field-level
       // detail instead of throwing into the generic catch (which logs at
@@ -3204,6 +3328,34 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       routeLog.error(`GET /api/agents/version failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to build agent version manifest" });
+    }
+  });
+
+  // Machine endpoint: the agent polls this (Bearer auth) to discover the signed
+  // manifest of available OPTIONAL native kernel-telemetry sidecars (add-ons) —
+  // { version, addons:[{name,os,arch,version,sha256,size}], signature }. The
+  // agent verifies a downloaded sidecar's sha256 against this manifest BEFORE
+  // executing it. Binaries are served from /downloads/agent-addons/. When no
+  // sidecar binaries are present the manifest lists none and the agent stays on
+  // userland polling. Registered before GET /api/agents/:id (literal path).
+  app.get("/api/agents/addons", apiLimiter, async (req, res) => {
+    try {
+      const agent = await authenticateAgent(req, res);
+      if (!agent) return;
+      const _serverDir = pathDirname(fileURLToPath(import.meta.url));
+      const addonsDir = [
+        process.env.EXSIEM_ADDONS_DIR,
+        pathResolve(process.cwd(), "agent-addons", "dist"),
+        pathResolve(_serverDir, "..", "agent-addons", "dist"),
+        pathResolve(_serverDir, "..", "..", "agent-addons", "dist"),
+      ].find((p) => p && existsSync(p));
+      // No dist dir → an empty (still signed) manifest; the agent degrades cleanly.
+      const manifest = buildAgentAddonsManifest(addonsDir || pathResolve(process.cwd(), "agent-addons", "dist"));
+      await storage.updateAgentLastSeen(agent.id, req.ip);
+      res.json(manifest);
+    } catch (error: any) {
+      routeLog.error(`GET /api/agents/addons failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to build agent add-ons manifest" });
     }
   });
 
@@ -4312,7 +4464,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const metrics = normalizeHealthMetrics(req.body ?? {});
         const policy = resolveHealthPolicy(await storage.getAgentHealthPolicy((agent as any).tenantId).catch(() => undefined));
         const prevAlerted = ((agent as any).lastHealth?.alertedState as HealthStatus) || undefined;
-        const lastHealth = buildLastHealth(metrics, policy, now, prevAlerted);
+        const prevQuarantined = (agent as any).lastHealth?.quarantineEnqueued === true;
+        const lastHealth = buildLastHealth(metrics, policy, now, prevAlerted, prevQuarantined);
         await storage.updateAgent(agent.id, {
           lastHeartbeatAt: now,
           healthStatus: lastHealth.derivedStatus,
@@ -4414,7 +4567,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
           pathResolve(_serverDir, "..", "..", "agent"),
         ].find((p) => existsSync(p));
         if (!agentDir) return res.status(500).json({ message: "Agent runtime files not found on server" });
-        const names = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js", "exsiem-livequery.js", "exsiem-mtls.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js", "exsiem-proctree.js", "exsiem-credguard.js", "sca-policies/linux-baseline.json"];
+        // Embed the FULL authoritative runtime manifest (agentInstaller.RUNTIME_JS)
+        // + the SCA policy so the .deb ships every module the agent requires; a
+        // stale subset would omit modules and crash the agent on require.
+        const names = [...RUNTIME_JS, "sca-policies/linux-baseline.json"];
         for (const name of names) {
           const p = pathResolve(agentDir, name);
           if (existsSync(p)) runtimeFiles.push({ name, content: readFileSync(p) });
@@ -5148,7 +5304,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // Get system metrics with detailed performance information — superadmin only (leaks infra details)
   app.get("/api/performance/system", isAuthenticated, apiLimiter, async (req: any, res) => {
-    const callerRole = req.user?.claims?.role ?? req.user?.role;
+    // Authorization role comes ONLY from the DB-backed session field, never the
+    // raw IdP id_token (claims.role) — a user-influenceable IdP attribute could
+    // set claims.role="superadmin". Matches enforceTenantIsolation / requireRole.
+    const callerRole = req.user?.role;
     if (!["superadmin"].includes(callerRole)) {
       return res.status(403).json({ message: "Superadmin access required" });
     }
@@ -5547,6 +5706,9 @@ Be specific, actionable, and concise. Use security terminology.`;
         tenantId,
         page: 1,
         limit: Math.max(1, Math.min(parseInt(limit as string) || 1000, 10000)),
+        // This is a bulk one-shot export (no ?page paging), so allow the storage
+        // method to return the requested rows instead of its default 500/page cap.
+        maxLimit: 10000,
         level: level as string,
         search: search as string,
         startDate: queryStartDate,
@@ -7487,8 +7649,13 @@ Be specific, actionable, and concise. Use security terminology.`;
           try {
             const webhookUrl = config.webhookUrl || config.url || (channel as any).webhookUrl;
             if (webhookUrl) {
-              // SSRF guard: reject private/loopback addresses
-              if (!isAllowedFetchUrl(webhookUrl)) {
+              // SSRF guard: use the DNS-resolving async check (same as the real
+              // alert-delivery path). The sync isAllowedFetchUrl only inspects the
+              // literal host, so a public hostname whose A record resolves to
+              // 169.254.169.254 / an internal service (DNS rebinding) would slip
+              // through — redirect:"error" below can't help since no redirect is
+              // involved. isPublicFetchUrlSafe re-checks every resolved address.
+              if (!(await isPublicFetchUrlSafe(webhookUrl))) {
                 result = { success: false, message: "Webhook URL is not allowed (must be a public HTTPS/HTTP URL, not a private address)" };
                 break;
               }
@@ -7497,6 +7664,9 @@ Be specific, actionable, and concise. Use security terminology.`;
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(testPayload),
                 signal: AbortSignal.timeout(10000),
+                // A validated public host can still 302 to 169.254.169.254 /
+                // loopback; refuse redirects so the SSRF guard can't be bypassed.
+                redirect: "error",
               });
               result = { success: resp.ok, message: resp.ok ? "Webhook delivered" : `HTTP ${resp.status}` };
             }
@@ -7949,9 +8119,17 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ message: "CSV URL and import type are required" });
       }
 
+      // Validate the URL BEFORE any side-effect. trySetObjectEntityAclPolicy
+      // below treats an `/objects/<id>` path as a stored object and stamps the
+      // caller as its owner; running the SSRF/allow-list check first prevents an
+      // internal object path or private address from reaching that side-effect.
+      if (!isAllowedFetchUrl(csvUrl)) {
+        return res.status(400).json({ message: "CSV URL is not allowed (must be a public HTTPS URL)" });
+      }
+
       const userId = req.user?.claims?.sub || req.user?.id;
       const user = await storage.getUser(userId);
-      
+
       if (!user?.tenantId) {
         return res.status(400).json({ message: "User tenant not found" });
       }
@@ -7980,8 +8158,12 @@ Be specific, actionable, and concise. Use security terminology.`;
   // Manually trigger asset auto-discovery for the current tenant (scans last 24h of logs)
   app.post('/api/network-assets/discover', apiLimiter, isAuthenticated, enforceTenantIsolation, async (_req: any, res) => {
     try {
-      // Run a one-shot discovery pass covering the last 24 hours
-      startAssetDiscovery(24 * 60 * 60 * 1000);
+      // Run a genuine one-shot discovery pass over the last 24h. Do NOT call
+      // startAssetDiscovery here: on a non-leader worker (where its _timer is
+      // null) that would spin up an ungated 24h setInterval that then runs
+      // indefinitely on that worker. discoverFromLogs does exactly one pass.
+      discoverFromLogs(24 * 60 * 60 * 1000).catch((e: any) =>
+        routeLog.error(`Manual asset discovery failed: ${e?.message ?? String(e)}`, { stack: e?.stack }));
       res.json({ message: "Asset discovery scan triggered. New assets will appear within a few seconds." });
     } catch (error: any) {
       routeLog.error(`POST /api/network-assets/discover failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -8357,7 +8539,11 @@ Be specific, actionable, and concise. Use security terminology.`;
         const alertRows = await db
           .select({ mitreTechniqueIds: alertsTable.mitreTechniqueIds })
           .from(alertsTable)
-          .where(eq(alertsTable.offenseId, id))
+          // Tenant predicate (defense-in-depth): the offense is already tenant-
+          // verified, but scope the alert join too so a future ingest path that
+          // accepts an offense reference can't feed another tenant's technique IDs
+          // into this tenant's threat-actor attribution.
+          .where(and(eq(alertsTable.offenseId, id), eq(alertsTable.tenantId, offense.tenantId as string)))
           .limit(200);
         for (const row of alertRows) {
           if (Array.isArray(row.mitreTechniqueIds)) {
@@ -8448,7 +8634,8 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       const [relatedAlerts, mappedLogs] = await Promise.all([
         db.select().from(alertsTable)
-          .where(eq(alertsTable.offenseId, offenseId))
+          // Tenant predicate (defense-in-depth) — the offense is tenant-verified above.
+          .where(and(eq(alertsTable.offenseId, offenseId), eq(alertsTable.tenantId, (offense as any).tenantId as string)))
           .orderBy(desc(alertsTable.createdAt))
           .limit(500),
         db.select({
@@ -9950,7 +10137,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       const updateData: Record<string, any> = {};
       if (name         !== undefined) updateData.name         = name;
       if (url          !== undefined) updateData.url          = url;
-      if (apiKey       !== undefined) updateData.apiKey       = apiKey;
+      // GET masks apiKey as "***hidden***"; a UI that round-trips the whole
+      // config back would otherwise write that placeholder over the real
+      // key and break MISP auth. Only accept a genuine new key. (Matches the
+      // webhook / notification-channel PATCH handlers.)
+      if (apiKey       !== undefined && apiKey !== "***hidden***") updateData.apiKey = apiKey;
       if (isEnabled    !== undefined) updateData.isEnabled    = isEnabled;
       if (syncDirection !== undefined) updateData.syncDirection = syncDirection;
       if (syncInterval !== undefined) updateData.syncInterval = syncInterval;
@@ -11194,6 +11385,27 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       await db.update(tenantsTable).set({ mfaRequired } as any).where(eq(tenantsTable.id, tenantId));
       auditLog(SecurityEvents.CONFIG_CHANGED, { setting: "mfaRequired", value: mfaRequired, tenantId });
+
+      // isAuthenticated gates on req.session.tenantMfaRequired, which is
+      // snapshotted at LOGIN and never refreshed. So enabling org-wide MFA would
+      // NOT apply to users already logged in without MFA — they'd keep full
+      // access for up to the session TTL (12h), exactly when immediate
+      // enforcement matters. Revoke this tenant's sessions so everyone re-auths
+      // and re-reads the fresh policy (non-MFA users get gated into 2FA setup).
+      // Mirrors the role-change session revocation.
+      if (mfaRequired === true) {
+        try {
+          await db.execute(sql`
+            DELETE FROM sessions
+            WHERE (sess->>'nativeUserId') IN (SELECT id FROM users WHERE tenant_id = ${tenantId})
+               OR (sess->'passport'->>'user') IN (SELECT id FROM users WHERE tenant_id = ${tenantId})
+               OR (sess->'passport'->'user'->'claims'->>'sub') IN (SELECT id FROM users WHERE tenant_id = ${tenantId})
+          `);
+        } catch (revokeErr: any) {
+          routeLog.warn(`Could not revoke sessions on MFA policy enable: ${revokeErr?.message ?? String(revokeErr)}`);
+        }
+      }
+
       res.json({ success: true, mfaRequired });
     } catch (e: any) {
       routeLog.error(`MFA policy POST error: ${e?.message ?? String(e)}`, { stack: e?.stack });
@@ -11411,7 +11623,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post('/api/auth/mfa-enterprise-setup', apiLimiter, isAuthenticated, async (req: any, res) => {
+  app.post('/api/auth/mfa-enterprise-setup', apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
     try {
       const { provider, clientId, clientSecret, tenantId, domain, integrationKey, secretKey } = req.body;
       
@@ -13578,13 +13790,51 @@ Be specific, actionable, and concise. Use security terminology.`;
   // browser — they're operator credentials. Mask uniformly across GET/POST/
   // PATCH responses. The DB still holds the real values so the dispatcher
   // can sign outbound calls.
+  const WEBHOOK_MASK = "***hidden***";
+  // Fields inside `authentication` that describe the auth *shape* (not the
+  // credential) and are safe — and necessary — for the UI to see so it can
+  // render and round-trip the config. Everything else in the object is a
+  // credential and gets masked.
+  const AUTH_VISIBLE_KEYS = new Set(["type", "scheme", "in", "name", "header", "username", "location", "prefix"]);
   const maskWebhook = (w: any) => {
     if (!w) return w;
+    // Custom headers routinely carry outbound-auth credentials
+    // (Authorization, X-Api-Key, Cookie, bearer tokens) under
+    // operator-chosen names, so a key-name denylist can't be trusted to
+    // catch them — mask every header value. Benign header values are
+    // restored from the stored row on PATCH (see unmaskWebhookInto), so
+    // masking them here costs nothing but a hidden display value.
+    const maskHeaders = (h: any) =>
+      h && typeof h === "object" && !Array.isArray(h)
+        ? Object.fromEntries(Object.entries(h).map(([k, v]) =>
+            [k, v != null && v !== "" ? WEBHOOK_MASK : v]))
+        : h;
+    // authentication is credential config: mask every value except the
+    // non-secret shape descriptors above (previously only token/password
+    // were masked, leaking apiKey/value/secret/etc.).
+    const maskAuth = (a: any) =>
+      a && typeof a === "object" && !Array.isArray(a)
+        ? Object.fromEntries(Object.entries(a).map(([k, v]) =>
+            [k, !AUTH_VISIBLE_KEYS.has(k) && v != null && v !== "" ? WEBHOOK_MASK : v]))
+        : a;
     return {
       ...w,
-      secret: w.secret ? "***hidden***" : undefined,
-      authentication: w.authentication ? { ...w.authentication, token: w.authentication.token ? "***hidden***" : undefined, password: w.authentication.password ? "***hidden***" : undefined } : undefined,
+      secret: w.secret ? WEBHOOK_MASK : undefined,
+      headers: w.headers ? maskHeaders(w.headers) : undefined,
+      authentication: w.authentication ? maskAuth(w.authentication) : undefined,
     };
+  };
+  // Reverse the mask on write: wherever a client posted back the placeholder
+  // (an untouched masked field from a prior GET), restore the real stored
+  // value so a PATCH that doesn't edit a credential doesn't overwrite it with
+  // the mask string — and doesn't drop a benign header we masked for display.
+  const unmaskWebhookInto = (incoming: any, stored: any) => {
+    if (incoming && typeof incoming === "object" && stored && typeof stored === "object") {
+      for (const k of Object.keys(incoming)) {
+        if (incoming[k] === WEBHOOK_MASK) incoming[k] = stored[k];
+      }
+    }
+    return incoming;
   };
 
   app.get("/api/webhooks", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
@@ -13653,11 +13903,12 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!assertTenantAccess(req, res, (webhook as any).tenantId, "Webhook")) return;
       
       const { tenantId: _, createdBy: __, ...updateData } = req.body;
-      // Reject placeholder-mask round-trip: if the client posts the masked
-      // value back, drop it so we don't overwrite the real secret/token.
-      if (updateData.secret === "***hidden***") delete updateData.secret;
-      if (updateData.authentication?.token === "***hidden***") delete updateData.authentication.token;
-      if (updateData.authentication?.password === "***hidden***") delete updateData.authentication.password;
+      // Reject placeholder-mask round-trip: if the client posts a masked
+      // value back, restore the real stored value so we don't overwrite the
+      // real secret/token (or drop a benign header we masked for display).
+      if (updateData.secret === WEBHOOK_MASK) delete updateData.secret;
+      if (updateData.headers) unmaskWebhookInto(updateData.headers, (webhook as any).headers);
+      if (updateData.authentication) unmaskWebhookInto(updateData.authentication, (webhook as any).authentication);
       // Re-validate URL on PATCH so the SSRF guard can't be bypassed by
       // creating with a public URL and then editing it to a private one.
       if (updateData.url !== undefined
@@ -13705,7 +13956,8 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   app.get("/api/retention-policies/default", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
-    const callerRole = (req as any).user?.claims?.role ?? (req as any).user?.role;
+    // Role from the DB-backed session only — never the raw IdP claim (see above).
+    const callerRole = (req as any).user?.role;
     if (!["admin", "superadmin"].includes(callerRole)) {
       return res.status(403).json({ message: "Admin access required" });
     }
@@ -13773,11 +14025,21 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!validation.success) {
         return res.status(400).json({ message: "Invalid request body", errors: validation.error.issues });
       }
-      
-      const policy = await storage.createRetentionPolicy({ 
-        ...validation.data, 
-        tenantId: validation.data.isDefault ? null : tenantId, 
-        createdBy: userId 
+
+      // isDefault creates a platform-wide (tenantId=null) policy that governs
+      // EVERY tenant lacking its own. Only a superadmin may set it — otherwise a
+      // per-tenant admin (requireAdmin allows tenant admins) could inject a
+      // global default (e.g. logRetentionDays:1) and prematurely delete other
+      // tenants' data. Non-superadmins get a tenant-scoped policy regardless.
+      const wantsDefault = validation.data.isDefault === true;
+      if (wantsDefault && !(req as any).isSuperAdmin) {
+        return res.status(403).json({ message: "Only a superadmin may create a platform-wide default retention policy" });
+      }
+
+      const policy = await storage.createRetentionPolicy({
+        ...validation.data,
+        tenantId: wantsDefault ? null : tenantId,
+        createdBy: userId
       });
       
       await auditLog({
@@ -13806,7 +14068,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!validation.success) {
         return res.status(400).json({ message: "Invalid request body", errors: validation.error.issues });
       }
-      
+
+      // Same guard as create: only a superadmin may flip a policy to the
+      // platform-wide default (the tiering/retention engines fall back to any
+      // isDefault=true row across ALL tenants).
+      if (validation.data.isDefault === true && !(req as any).isSuperAdmin) {
+        return res.status(403).json({ message: "Only a superadmin may mark a retention policy as the platform default" });
+      }
+
       // Atomic update with tenant check - prevents TOCTOU race conditions
       const updated = await storage.updateRetentionPolicyWithTenantCheck(req.params.id, tenantId, validation.data);
       if (!updated) {
@@ -14025,6 +14294,12 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
       const { name, description, actionType, actionConfig, stepOrder, onSuccess, onFailure, retryCount, retryDelaySeconds, timeoutSeconds, isParallel, conditionLogic } = req.body ?? {};
       if (!name || !actionType) return res.status(400).json({ message: "name and actionType are required" });
+      // run_script executes host scripts — same admin gate as the create-playbook
+      // route. Without this, a content_dev could add a run_script step via this
+      // sub-route to sidestep the gate enforced only at playbook creation.
+      if (String(actionType) === 'run_script' && !["admin", "superadmin"].includes(req.user?.role)) {
+        return res.status(403).json({ message: "Only admins can create run_script steps" });
+      }
       const step = await storage.createSoarPlaybookStep({
         playbookId: req.params.id,
         name: String(name).slice(0, 200),
@@ -14054,11 +14329,19 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
       // Verify the step belongs to this playbook (defence-in-depth against ID confusion)
       const steps = await storage.getSoarPlaybookSteps(req.params.id);
-      if (!steps.some(s => s.id === req.params.stepId)) {
+      const existingStep = steps.find(s => s.id === req.params.stepId);
+      if (!existingStep) {
         return res.status(404).json({ message: "Step not found" });
       }
-      const allowed: any = {};
       const { name, description, actionType, actionConfig, stepOrder, onSuccess, onFailure, retryCount, retryDelaySeconds, timeoutSeconds, isParallel, conditionLogic } = req.body ?? {};
+      // Editing a step INTO run_script (or editing an existing run_script step's
+      // config/args) is as sensitive as creating one — same admin gate, so the
+      // PATCH sub-route can't be used to sidestep the creation gate.
+      const effectiveActionType = actionType !== undefined ? String(actionType) : (existingStep as any).actionType;
+      if (effectiveActionType === 'run_script' && !["admin", "superadmin"].includes(req.user?.role)) {
+        return res.status(403).json({ message: "Only admins can modify run_script steps" });
+      }
+      const allowed: any = {};
       if (name !== undefined)               allowed.name = String(name).slice(0, 200);
       if (description !== undefined)        allowed.description = description === null ? null : String(description).slice(0, 2000);
       if (actionType !== undefined)         allowed.actionType = String(actionType).slice(0, 50);
@@ -15101,7 +15384,10 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const profiles = await storage.getUebaUserProfiles(tenantId, undefined);
-      const anomalies = await storage.getUebaAnomalies(undefined, tenantId, "open");
+      // "open" is not a valid UEBA anomaly status (valid: new/investigating/
+      // confirmed/false_positive/resolved), so this counter always returned 0 and
+      // the dashboard showed no behavioral anomalies. Count the unreviewed set.
+      const anomalies = await storage.getUebaAnomalies(undefined, tenantId, ["new", "investigating"]);
       const byRisk = { critical: 0, high: 0, medium: 0, low: 0, none: 0 };
       for (const p of profiles as any[]) {
         const r = (p.riskLevel ?? "none") as keyof typeof byRisk;
@@ -15560,15 +15846,27 @@ Be specific, actionable, and concise. Use security terminology.`;
             message: `Too many log entries (${items.length}); cap is ${MAX_LOGS_PER_REQUEST} per request. Split into smaller batches.`,
           });
         }
-        logs = items.map((item: any): LogEntry => ({
-          timestamp: item.timestamp ? new Date(item.timestamp) : (item["@timestamp"] ? new Date(item["@timestamp"]) : new Date()),
-          source: item.host?.name ?? item.hostname ?? item.source ?? item.host ?? "http-ingest",
-          level: normalizeLevel(item.level ?? item.severity ?? item.log?.level ?? ""),
-          category: item.log?.logger ?? item.type ?? item.category ?? "ingested",
-          message: item.message ?? item.msg ?? item.log?.message ?? JSON.stringify(item),
-          rawPayload: item,
-          sourceIp: item.host?.ip ?? item.source_ip ?? req.ip,
-        }));
+        logs = items.map((item: any): LogEntry => {
+          // The message field is untrusted (any JSON shape). gateLog() → raw.trim()
+          // throws TypeError on a non-string, which rejects the whole Promise.all
+          // and 500s the request, silently dropping every other log in the batch.
+          // Coerce to a string, mirroring the /api/agents/logs sibling endpoint.
+          const rawMsg = item.message ?? item.msg ?? item.log?.message;
+          const message = typeof rawMsg === "string"
+            ? rawMsg
+            : (rawMsg == null
+                ? JSON.stringify(item)
+                : (() => { try { return typeof rawMsg === "object" ? JSON.stringify(rawMsg) : String(rawMsg); } catch { return String(rawMsg); } })());
+          return {
+            timestamp: item.timestamp ? new Date(item.timestamp) : (item["@timestamp"] ? new Date(item["@timestamp"]) : new Date()),
+            source: item.host?.name ?? item.hostname ?? item.source ?? item.host ?? "http-ingest",
+            level: normalizeLevel(item.level ?? item.severity ?? item.log?.level ?? ""),
+            category: item.log?.logger ?? item.type ?? item.category ?? "ingested",
+            message,
+            rawPayload: item,
+            sourceIp: item.host?.ip ?? item.source_ip ?? req.ip,
+          };
+        });
       } else {
         // Plain text / syslog lines
         const text = typeof req.body === "string" ? req.body : (req.body?.toString?.() ?? "");
@@ -15618,7 +15916,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       let gateDropped  = 0;
       const kafkaBatch: import('./kafkaClient').RawLogMessage[] = [];
       await Promise.all(logs.map(async (log) => {
-        const gate = await gateLog(log.message, log.source, log.level, log.category);
+        const gate = await gateLog(log.message, log.source, log.level, log.category, tenantId as string);
         if (gate.action === 'drop') { gateDropped++; return; }
         gateAccepted++;
         const rp = { ...(log.rawPayload as any), parserUsed: gate.parserUsed, gateReason: gate.reason, originalMessage: (gate.message && log.message && gate.message !== log.message) ? log.message : undefined };
@@ -15657,7 +15955,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       }));
       // Publish batch to Kafka (fire-and-forget; falls back to no-op when broker unavailable)
       if (kafkaBatch.length > 0) {
-        kafka.publishRawLogBatch(kafkaBatch).catch(() => { /* non-fatal */ });
+        kafka.publishRawLogBatch(kafkaBatch).catch((e) => reportKafkaPublishDrop(e, kafkaBatch.length));
       }
 
       res.json({ accepted: gateAccepted, rejected: gateDropped, batchId, total: logs.length });
@@ -15727,7 +16025,10 @@ Be specific, actionable, and concise. Use security terminology.`;
   // Returns CPU model, GPU(s) with VRAM, RAM, and recommended AI backend.
   // Result is cached after first call (hardware doesn't change at runtime).
   app.get("/api/system/hardware", isAuthenticated, apiLimiter, async (req: any, res) => {
-    const callerRole = req.user?.claims?.role ?? req.user?.role;
+    // Authorization role comes ONLY from the DB-backed session field, never the
+    // raw IdP id_token (claims.role) — a user-influenceable IdP attribute could
+    // set claims.role="superadmin". Matches enforceTenantIsolation / requireRole.
+    const callerRole = req.user?.role;
     if (!["admin", "superadmin"].includes(callerRole)) {
       return res.status(403).json({ error: "Admin access required" });
     }
@@ -15745,7 +16046,10 @@ Be specific, actionable, and concise. Use security terminology.`;
   // by reason (noise pattern / low security score / duplicate / AI verdict).
   // In cluster mode also returns aggregated stats across all workers.
   app.get("/api/system/gate-stats", isAuthenticated, apiLimiter, (req: any, res) => {
-    const callerRole = req.user?.claims?.role ?? req.user?.role;
+    // Authorization role comes ONLY from the DB-backed session field, never the
+    // raw IdP id_token (claims.role) — a user-influenceable IdP attribute could
+    // set claims.role="superadmin". Matches enforceTenantIsolation / requireRole.
+    const callerRole = req.user?.role;
     if (!["admin", "superadmin"].includes(callerRole)) {
       return res.status(403).json({ error: "Admin access required" });
     }
@@ -15779,6 +16083,12 @@ Be specific, actionable, and concise. Use security terminology.`;
       const userId = req.user?.claims?.sub || req.user?.id;
       const parsed = insertGateRuleSchema.safeParse({ ...req.body, tenantId, createdBy: userId });
       if (!parsed.success) return res.status(400).json({ error: parsed.error.format() });
+      // Reject ReDoS-prone regex fields at write time — they're compiled onto the
+      // ingest hot path (logGate) and run against unbounded attacker log lines.
+      for (const f of ["pattern", "sourceFilter", "categoryFilter"] as const) {
+        const v = (parsed.data as any)[f];
+        if (v && !isSafeRegex(v)) return res.status(400).json({ error: `Field '${f}' is not a safe regex (ReDoS risk or too long)` });
+      }
       const [created] = await db.insert(gateRules).values(parsed.data).returning();
       if (!created) return res.status(500).json({ error: 'Insert failed' });
       invalidateTenantRuleCache(tenantId);
@@ -15827,13 +16137,14 @@ Be specific, actionable, and concise. Use security terminology.`;
   // Scans localhost for all known AI server types + any URLs in LOCAL_AI_ENDPOINTS.
   // Works with any OpenAI-compatible server (Ollama, LM Studio, vLLM, llama.cpp,
   // Jan, GPT4All, LocalAI, Koboldcpp, TabbyAPI, llamafile, text-gen-webui, ...).
-  app.get("/api/ai/discover-local", apiLimiter, isAuthenticated, async (_req, res) => {
+  // Admin-only + tenant-scoped: this route registers discovered models and runs
+  // localhost port scans on demand. Without the gate any authenticated user
+  // could trigger platform-wide (null-tenant) model writes visible to every
+  // tenant, plus repeated local scans. Mirrors the sibling POST probe-endpoint.
+  app.get("/api/ai/discover-local", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
-      
-      
-
       const [discovery, hw] = await Promise.all([
-        autoDiscoverLocalAi(),
+        autoDiscoverLocalAi((req as any).tenantId ?? null),
         Promise.resolve(detectHardware()),
       ]);
 
@@ -15893,7 +16204,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   // POST body: { url: string, autoRegister?: boolean }
   // Tests whether an arbitrary URL hosts an OpenAI-compatible AI server and
   // optionally registers every discovered model. Works with any open-source AI.
-  app.post("/api/ai/probe-endpoint", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+  app.post("/api/ai/probe-endpoint", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { url, autoRegister = false } = req.body || {};
       if (!url || typeof url !== 'string') {
@@ -15930,7 +16241,13 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       let registered = 0;
       if (autoRegister) {
-        const r = await registerDiscoveredModels([result]);
+        // Scope the registered model to THIS admin's tenant (never platform-wide) —
+        // a per-tenant admin must not be able to register a model, pointing at an
+        // endpoint they control, that other tenants' prompts would be routed to.
+        // enforceTenantIsolation sets req.tenantId to the admin's own tenant (or,
+        // for a superadmin in the aggregate view, null → platform-wide, which is
+        // legitimate operator territory).
+        const r = await registerDiscoveredModels([result], (req as any).tenantId ?? null);
         registered = r.registered;
       }
 
@@ -15977,7 +16294,12 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ error: "query is required (also accepts 'question')" });
       }
 
-      const context = { tenantId, userId, offenseId };
+      // State-changing response actions (block_ip/isolate_host/create_ticket/
+      // run_playbook) only execute when the caller deliberately opts in AND is
+      // an admin. Absent this, the planner may propose them but they are not
+      // run — so untrusted text pasted into `query` can't drive a real block.
+      const allowResponseActions = req.body.allowResponseActions === true && roleAtLeast(req.user?.role, "admin");
+      const context = { tenantId, userId, offenseId, allowResponseActions };
       const result = await agenticInvestigate(query.trim(), context);
 
       await auditLog(SecurityEvents.AI_SEARCH_QUERY, { query: query.substring(0, 200), tenantId });
@@ -16188,11 +16510,20 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const { ip } = req.params;
-      if (!ip || !/^[\d.]{7,15}$/.test(ip)) return res.status(400).json({ error: "Invalid IP" });
+      // Accept IPv4 and IPv6. Charset is restricted to hex/dot/colon and length
+      // capped, so the value is safe in the parameterized SQL, the inet cast,
+      // and the ip-api fallback URL. (Was IPv4-only, which 400'd every IPv6
+      // address even though every downstream step — incl. MaxMind — supports it.)
+      const isV4 = /^\d{1,3}(\.\d{1,3}){3}$/.test(ip || "");
+      const isV6 = !!ip && ip.includes(":") && /^[0-9a-fA-F:]{2,45}$/.test(ip);
+      if (!ip || ip.length > 45 || (!isV4 && !isV6)) return res.status(400).json({ error: "Invalid IP" });
       const [iocHits, recentLogs, alertHits] = await Promise.all([
         db.execute(sql`SELECT value, threat_level as severity, tags, last_seen FROM ioc_entries WHERE tenant_id = ${tenantId} AND value = ${ip} LIMIT 1`),
         db.execute(sql`SELECT timestamp, level, category, message, source FROM security_logs WHERE tenant_id = ${tenantId} AND (source_ip = ${ip} OR destination_ip = ${ip}) ORDER BY timestamp DESC LIMIT 10`),
-        db.execute(sql`SELECT COUNT(*) as cnt, MAX(created_at) as last_seen FROM alerts WHERE tenant_id = ${tenantId}`),
+        // Scope to alerts actually involving THIS IP — without the metadata
+        // predicate this returned the tenant's ENTIRE alert count/last-seen for
+        // every IP, badly skewing triage. Matches the reputation engine's key.
+        db.execute(sql`SELECT COUNT(*) as cnt, MAX(created_at) as last_seen FROM alerts WHERE tenant_id = ${tenantId} AND (metadata->>'sourceIp' = ${ip} OR metadata->>'destinationIp' = ${ip})`),
       ]);
       let geo: any = null;
       // Prefer the locally-synced MaxMind DB; fall back to ip-api.com.
@@ -16218,7 +16549,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = req.tenantId as string;
       const ip = req.params.ip;
-      if (!ip || !/^[\d.:a-fA-F]+$/.test(ip)) {
+      if (!ip || ip.length > 45 || !/^[\d.:a-fA-F]+$/.test(ip)) {
         return res.status(400).json({ error: "Invalid IP address" });
       }
       
@@ -16254,15 +16585,16 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ error: "Invalid indicator" });
       }
 
-      // Check cache first — return immediately
-      const cached = getEnrichment(indicator);
+      // Check cache first — return immediately (tenant-scoped)
+      const tenantId = (req as any).tenantId;
+      const cached = getEnrichment(indicator, tenantId);
       if (cached) {
         return res.json(cached);
       }
 
       // Cache miss: trigger async enrichment and return partial data
       // so the caller is not blocked
-      enrichIndicator(indicator).catch(() => {});
+      enrichIndicator(indicator, tenantId).catch(() => {});
 
       return res.json({
         indicator,
@@ -16288,9 +16620,10 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ error: "indicators must be an array" });
       }
       const limited = (indicators as string[]).slice(0, 50);
+      const tenantId = (req as any).tenantId;
 
       // Enrich all in parallel; return whatever we have from cache immediately
-      const results = await Promise.allSettled(limited.map(ind => enrichIndicator(ind)));
+      const results = await Promise.allSettled(limited.map(ind => enrichIndicator(ind, tenantId)));
       const out: Record<string, unknown> = {};
       for (let i = 0; i < limited.length; i++) {
         const r = results[i];
@@ -16304,9 +16637,9 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // GET /api/ioc/enrichment-stats — cache stats, API call counts, coverage %
-  app.get("/api/ioc/enrichment-stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (_req: any, res) => {
+  app.get("/api/ioc/enrichment-stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      res.json(getEnrichmentStats());
+      res.json(getEnrichmentStats(req.tenantId));
     } catch (err: any) {
       routeLog.error(`GET /api/ioc/enrichment-stats failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Internal server error" });
@@ -16346,6 +16679,11 @@ Be specific, actionable, and concise. Use security terminology.`;
             let validRegex = true;
             try { new RegExp(val); } catch { validRegex = false; }
             if (!validRegex) throw new Error("Invalid regex pattern");
+            // Guard the Postgres ~* sink the same way the sibling backtest/hunt
+            // paths do. A syntactically-valid but catastrophic pattern handed to
+            // ~* over a full security_logs scan can pin DB CPU (PG's regex engine
+            // backtracks too). isSafeRegex + a length cap bound that.
+            if (!isSafeRegex(val) || val.length > 500) throw new Error("Unsafe or oversized regex pattern");
             cntSql = sql`SELECT COUNT(*) as cnt FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND ${colSql} ~* ${val}`;
             rowSql = sql`SELECT timestamp, source, message FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND ${colSql} ~* ${val} ORDER BY timestamp DESC LIMIT 5`;
           } else if (c.operator === "contains") {
@@ -16894,7 +17232,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   }> = [];
 
   // POST /api/reports/executive — Generate and download report
-  app.post('/api/reports/executive', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.post('/api/reports/executive', apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const rawTenantId = getEffectiveTenantId(req);
       if (!rawTenantId) {

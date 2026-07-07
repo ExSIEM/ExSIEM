@@ -436,6 +436,18 @@ export function registerCaseRoutes(app: any) {
         resolutionNotes, closedBy,
       } = req.body;
 
+      // Validate enum fields before persisting. The Drizzle `enum` on these
+      // columns is a compile-time TS type only — req.body is `any` and the DDL
+      // has no CHECK constraint, so without this an arbitrary status (e.g.
+      // "deleted") would be written, making the case vanish from every
+      // status-filtered view and breaking the stats summary (counted in total,
+      // in no byStatus bucket). GET /api/cases already validates these.
+      const VALID_CASE_STATUSES = new Set(["open", "in_progress", "pending", "resolved", "closed"]);
+      const VALID_CASE_PRIORITIES = new Set(["critical", "high", "medium", "low"]);
+      if (status !== undefined && !VALID_CASE_STATUSES.has(status)) return res.status(400).json({ error: "Invalid status" });
+      if (priority !== undefined && !VALID_CASE_PRIORITIES.has(priority)) return res.status(400).json({ error: "Invalid priority" });
+      if (severity !== undefined && !VALID_CASE_PRIORITIES.has(severity)) return res.status(400).json({ error: "Invalid severity" });
+
       const fkError = await validateCaseFks(
         tenantId,
         offenseId === undefined ? null : offenseId,
@@ -679,6 +691,12 @@ export function registerCaseRoutes(app: any) {
       const prev = await getCaseWithAccessCheck(req, res, id);
       if (!prev) return;
       const tenantId = prev.tenantId;
+      // Validate the assignee references a user IN this tenant. cases.assignedTo
+      // is an existence-only FK to users.id (no tenant component), so without
+      // this a case could be assigned to another tenant's user id. Create/PATCH
+      // already enforce this via validateCaseFks; this endpoint was the gap.
+      const fkError = await validateCaseFks(tenantId, null, assignedTo);
+      if (fkError) return res.status(400).json({ error: fkError });
       await db.update(cases).set({ assignedTo: assignedTo ?? null, updatedAt: new Date() })
         .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)));
 
@@ -708,6 +726,13 @@ export function registerCaseRoutes(app: any) {
       const c = await getCaseWithAccessCheck(req, res, id);
       if (!c) return;
       const tenantId = c.tenantId;
+
+      // Validate the offense belongs to THIS tenant. cases.offenseId is an
+      // existence-only FK to offenses.id (no tenant component), so without this a
+      // case could be linked to another tenant's offense id. Create/PATCH already
+      // enforce this via validateCaseFks; this endpoint was the gap.
+      const fkError = await validateCaseFks(tenantId, offenseId, null);
+      if (fkError) return res.status(400).json({ error: fkError });
 
       await db.update(cases).set({ offenseId, updatedAt: new Date() })
         .where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)));

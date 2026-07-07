@@ -147,15 +147,20 @@ export function initAILoadBalancer(): void {
 }
 
 export function getAIEndpoint(): string | null {
+  // Round-robin over the healthy endpoints in STABLE pool order. The previous
+  // version re-sorted by latencyMs on every call and indexed into that sorted
+  // array with a persistent positional counter — but latencyMs is mutated by
+  // the periodic health checks, so whenever two endpoints' latency ranking
+  // flipped, the same index mapped to a different endpoint: one endpoint got
+  // returned on consecutive calls while another healthy one was starved for a
+  // full rotation. Positional round-robin is only correct over a stable order,
+  // and the sort gave no distribution benefit anyway (each endpoint is still
+  // served once per rotation). filter() preserves pool order, which is stable.
   const healthyEndpoints = pool.filter((e) => e.healthy);
   if (healthyEndpoints.length === 0) return null;
 
-  // Weighted round-robin: sort by latency (lower = better), then select in rotation
-  const sorted = [...healthyEndpoints].sort((a, b) => a.latencyMs - b.latencyMs);
-
-  // Use round-robin index within healthy set
-  const selected = sorted[roundRobinIndex % sorted.length];
-  roundRobinIndex = (roundRobinIndex + 1) % sorted.length;
+  const selected = healthyEndpoints[roundRobinIndex % healthyEndpoints.length];
+  roundRobinIndex = (roundRobinIndex + 1) % healthyEndpoints.length;
 
   selected.requestCount++;
   return selected.url;

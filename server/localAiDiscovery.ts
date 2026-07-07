@@ -296,6 +296,13 @@ export async function discoverEnvEndpoints(): Promise<DiscoveredServer[]> {
 
 export async function registerDiscoveredModels(
   servers: DiscoveredServer[],
+  // Tenant that owns the discovered models. NULL = platform-wide (visible to
+  // every tenant) and is ONLY for the server-side startup auto-discovery of the
+  // operator's own local models. The admin-triggered probe route MUST pass its
+  // own tenantId: otherwise a per-tenant admin could register a model pointing at
+  // an endpoint THEY control as platform-wide, and getAiModels() (which unions
+  // isNull(tenantId)) would then route every other tenant's prompts to it.
+  tenantId: string | null = null,
 ): Promise<{ registered: number; skipped: number }> {
   const hw = detectHardware();
   let registered = 0;
@@ -322,6 +329,7 @@ export async function registerDiscoveredModels(
         displayName: `${server.serverType}: ${modelName}`,
         modelType: server.modelType,
         endpoint: server.inferenceBase,
+        tenantId,
         isEnabled: true,
         priority: 10,
         maxTokens: 4096,
@@ -347,7 +355,7 @@ export async function registerDiscoveredModels(
 
 // ── Startup auto-discovery ────────────────────────────────────────────────────
 
-export async function autoDiscoverLocalAi(): Promise<{
+export async function autoDiscoverLocalAi(tenantId: string | null = null): Promise<{
   serversFound: number;
   modelsRegistered: number;
   servers: DiscoveredServer[];
@@ -375,6 +383,10 @@ export async function autoDiscoverLocalAi(): Promise<{
     servers: servers.map(s => `${s.serverType}@${s.endpoint}`),
   });
 
-  const { registered } = await registerDiscoveredModels(servers);
+  // Scope the registered models to the requesting admin's tenant. Startup
+  // discovery passes null (legitimate platform-wide operator registration);
+  // the on-demand API route passes the caller's tenantId so a tenant admin
+  // cannot trigger a platform-wide model write visible to every tenant.
+  const { registered } = await registerDiscoveredModels(servers, tenantId);
   return { serversFound: servers.length, modelsRegistered: registered, servers };
 }

@@ -90,18 +90,26 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
 
   app.get('/api/storage-info', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res: any) => {
     try {
+      const tenantId = req.tenantId;
+      // storageBackend is env-derived (tenant-independent). backupCount /
+      // totalBackupSize / lastBackup must be scoped to THIS tenant: the previous
+      // getStorageInfo() aggregate spanned the global backupHistory, leaking
+      // another tenant's backup count, sizes, and last-backup metadata (id,
+      // timestamp, record count, byte size). Scope like the sibling routes.
       const info = await getStorageInfo();
-      // Strip server filesystem paths from the response
+      const history = await getBackupHistory(); // newest-first
+      const mine = history.filter((b: any) => b.tenantId === tenantId && b.status === 'completed');
+      const last = mine[0];
       const safeInfo = {
         storageBackend: info.storageBackend,
-        backupCount: info.backupCount,
-        totalBackupSize: info.totalBackupSize,
-        lastBackup: info.lastBackup ? {
-          id: info.lastBackup.id,
-          timestamp: info.lastBackup.timestamp,
-          status: info.lastBackup.status,
-          totalRecords: info.lastBackup.totalRecords,
-          sizeBytes: info.lastBackup.sizeBytes,
+        backupCount: mine.length,
+        totalBackupSize: mine.reduce((s: number, b: any) => s + (b.sizeBytes || 0), 0),
+        lastBackup: last ? {
+          id: last.id,
+          timestamp: last.timestamp,
+          status: last.status,
+          totalRecords: last.totalRecords,
+          sizeBytes: last.sizeBytes,
         } : null,
       };
       res.json(safeInfo);

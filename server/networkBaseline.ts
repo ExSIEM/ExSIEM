@@ -82,10 +82,11 @@ export async function computeIpBaseline(ip: string, tenantId: string): Promise<N
       topProtocols: [],
       typicalActiveHours: [...hoursActive].sort((a, b) => a - b),
       topCategories: [...categories].slice(0, 5),
-      // Earliest activity day. The dailyStats query has no ORDER BY and each
-      // row is a per-(day,hour) bucket, so the last row's day is arbitrary —
-      // derive first-seen from byDay's keys, which are YYYY-MM-DD strings
-      // (lexicographic min == chronological earliest).
+      // Earliest observed day = MIN over the collected days. The query has no
+      // ORDER BY, so indexing dailyStats by position is unsound; and
+      // dailyStats[length-1] is the LATEST day, so firstSeen reported the
+      // last-seen date — a month-old IP looked "first seen today", breaking
+      // new/rare-entity logic. 'YYYY-MM-DD' sorts lexically = chronologically.
       firstSeen: [...byDay.keys()].sort()[0] ?? new Date().toISOString().slice(0, 10),
       lastUpdated: new Date().toISOString(),
       sampleDays: byDay.size,

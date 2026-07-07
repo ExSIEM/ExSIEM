@@ -233,7 +233,7 @@ async function startServer(): Promise<void> {
     if (q && typeof q === "object") {
       const strip = (v: any, depth: number): any => {
         if (depth > 64) return v;
-        if (typeof v === "string") return v.includes(" ") ? v.replace(/ /g, "") : v;
+        if (typeof v === "string") return v.includes("\u0000") ? v.replace(/\u0000/g, "") : v;
         if (Array.isArray(v)) { for (let i = 0; i < v.length; i++) v[i] = strip(v[i], depth + 1); return v; }
         if (v && typeof v === "object") { for (const k of Object.keys(v)) v[k] = strip(v[k], depth + 1); return v; }
         return v;

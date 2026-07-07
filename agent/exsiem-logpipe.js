@@ -130,8 +130,14 @@ const BUILTIN_REDACTIONS = {
   "credit-card": { src: "\\b\\d(?:[ -]?\\d){12,18}\\b", flags: "g" },
   jwt: { src: "\\beyJ[A-Za-z0-9_\\-]+\\.[A-Za-z0-9_\\-]+\\.[A-Za-z0-9_\\-]+", flags: "g" },
   "aws-key": { src: "\\b(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASCA)[A-Z0-9]{16}\\b", flags: "g" },
+  // Keyed secret redaction. Group 2 (the separator) absorbs optional quotes on
+  // either side so JSON forms like `"password": "x"` are caught, not just
+  // `password=x`. Group 3 (the value, masked) optionally begins with an auth
+  // SCHEME word (`Bearer <jwt>`, `Basic <b64>`, …) so the credential AFTER the
+  // scheme is masked too — otherwise `Authorization: Bearer eyJ...` would mask
+  // only "Bearer" and leak the token in cleartext.
   secret: {
-    src: "(password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|authorization)(\\s*[=:]\\s*)(\"?)([^\\s\"'&,;]+)",
+    src: "(password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|authorization)(\"?\\s*[=:]\\s*\"?)((?:(?:bearer|basic|digest|negotiate|ntlm|token)\\s+)?[^\\s\"'&,;]+)",
     flags: "gi",
     keyed: true,
   },
@@ -159,7 +165,7 @@ function sampleKeep(event, rate) {
   const r = Number(rate);
   if (!(r > 0)) return false;      // NaN / <=0 → drop all
   if (r >= 1) return true;         // >=1 → keep all
-  const key = String((event && event.message) || "") + " " + String((event && event.source) || "");
+  const key = String((event && event.message) || "") + "\x00" + String((event && event.source) || "");
   const bucket = fnv1a(key) % 10000;
   return bucket < Math.floor(r * 10000);
 }
@@ -172,6 +178,16 @@ function isPlainObject(v) {
 function compilableRegex(src) {
   if (typeof src !== "string" || src.length === 0) return "regex must be a non-empty string";
   if (src.length > MAX_MATCH_PATTERN_LEN) return "regex too long";
+  // Reject catastrophic-backtracking patterns. Server-pushed messageRegex /
+  // field.regex / redact patterns run synchronously in enqueue() (.test and
+  // global String.replace) on every event's message on the agent's single event
+  // loop with no timeout — a nested-quantifier pattern from a malicious/MITM
+  // server freezes the agent on a long message. Mirrors exsiem-threatscan.js /
+  // exsiem-credguard.js / exsiem-predetect.js.
+  if (/(\([^)]*[+*][^)]*\)|\{\d+,?\d*\})\s*[+*{]/.test(src) || /[+*]\s*[+*]/.test(src)
+      || /\([^)]*\|[^)]*\)\s*[+*{]/.test(src)) {   // alternation-group quantifier, e.g. (a|a)+
+    return "regex risks catastrophic backtracking (nested quantifier)";
+  }
   try { new RegExp(src); return null; } catch (e) { return `invalid regex — ${e.message}`; }
 }
 

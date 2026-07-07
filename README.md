@@ -9,9 +9,81 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.35.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.41.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.35.0) — Real Linux eBPF kernel-telemetry add-on:** ExSIEM now has
+> **Latest (2.41.0) — Kernel telemetry in the operator console:** the whole
+> kernel-EDR stack is now controllable from the **Agents → Configure** dialog. A
+> new *Kernel Telemetry (eBPF / ETW)* section lets an admin enable kernel
+> telemetry per agent, flip on **zero-touch auto-provisioning** (download +
+> verify the signed sidecar matching the host's OS/arch), or supply a manual
+> sidecar path + pinned sha256 — pushed centrally and applied on the agent's next
+> heartbeat. The config is validated server-side (`updateAgentConfigSchema` gains
+> `kernelTelemetryAutoProvision` + `kernelTelemetrySidecarSha256`), so the toggles
+> actually persist and reach the agent. No agent-runtime change (1.29.0).
+
+> **2.40.0 — Turnkey sidecar auto-provisioning (zero-touch sensor):**
+> the kernel-EDR sidecar now deploys itself. With `kernelTelemetryAutoProvision`
+> on, the agent fetches the **signed add-ons manifest**, selects the artifact
+> matching this host's **os + arch**, downloads it, **verifies its sha256**, and
+> auto-wires the verified path + pin — no manual binary placement. It **fails
+> closed**: a hash mismatch (tamper/corruption) deletes the download and stays on
+> polling; it's idempotent (no re-download when already current) and honours the
+> optional end-to-end manifest signature. This also fixed a latent packaging drift
+> — the installer's file manifest is now derived from the authoritative
+> `RUNTIME_JS`, so every module the agent requires is always shipped. Agent
+> runtime → 1.29.0. See
+> [agent/exsiem-ktelfetch.js](agent/exsiem-ktelfetch.js) and
+> [docs/KERNEL_TELEMETRY_SCOPING.md](docs/KERNEL_TELEMETRY_SCOPING.md).
+
+> **2.39.0 — Signed sidecar distribution + verify-before-spawn:** the
+> optional native kernel-telemetry sidecars are now delivered through a **signed
+> supply chain**. A new signed server manifest (`GET /api/agents/addons`, served
+> alongside binaries at `/downloads/agent-addons/`) advertises each sidecar's
+> `sha256`; the agent **verifies the binary's hash before executing it** and
+> **fails closed** (stays on polling) on any mismatch — a real anti-tamper
+> control, since the native sidecar runs with the agent's privileges. A dedicated
+> **cross-arch CI workflow** builds + unit-tests both sidecars for amd64/arm64 and,
+> on release, publishes **cosign keyless (Fulcio/Rekor) signatures** over the
+> checksums + manifest. Agent runtime → 1.28.0. See
+> [.github/workflows/agent-addons.yml](.github/workflows/agent-addons.yml) and
+> [docs/KERNEL_TELEMETRY_SCOPING.md](docs/KERNEL_TELEMETRY_SCOPING.md).
+
+> **2.38.0 — Windows ETW kernel-telemetry add-on:** the kernel-EDR
+> sensor is now **cross-platform**. A new Windows add-on
+> (`agent-addons/etw-windows/`, Go) opens a real-time **ETW** session on
+> `Microsoft-Windows-Kernel-Process` (process start/stop) and
+> `Microsoft-Windows-Kernel-Network` (outbound TCP connect) and emits the
+> **identical KTEL NDJSON contract** the Linux eBPF sidecar produces — so the
+> agent consumer ingests Windows kernel events with **zero platform-specific
+> code** (only `source:"etw"` vs `"ebpf"`). The KTEL mapping is unit-tested on any
+> host and the ETW consumer **cross-compiles to a real `PE32+` binary** from Linux
+> CI (`GOOS=windows go build`); live ETW capture is validated on a Windows host.
+> Off by default, best-effort per-provider enable — the pure-JS agent core is
+> unchanged and degrades to userland polling without it. See
+> [agent-addons/etw-windows/README.md](agent-addons/etw-windows/README.md).
+
+> **2.37.0 — eBPF add-on gains kernel-level tamper visibility:** the
+> Linux eBPF sidecar (`agent-addons/ebpf-linux/` v0.3.0) grows to **6 stable
+> kernel tracepoints** with a new `signal:signal_generate` probe. It captures one
+> process sending a terminate/stop signal to another — the kill primitive behind
+> **disabling a security tool (T1562.001)** or **stopping a service (T1489)**. A
+> terminate signal aimed at a security/monitoring process is promoted to a
+> **tamper warning**; ordinary kills are low-noise telemetry. Signals are
+> filtered **in-kernel** to cross-process control/terminate signals only. This is
+> a regular tracepoint (attaches everywhere ≥ 5.8), so it joins exec/connect/exit
+> even on hosts without the syscalls group. Live-verified on a real kernel
+> (`bash → SIGTERM → sleep` captured end-to-end). Still an **optional add-on, off
+> by default** — the pure-JS agent core degrades to userland polling without it.
+> See [agent-addons/ebpf-linux/README.md](agent-addons/ebpf-linux/README.md) and
+> [docs/KERNEL_TELEMETRY_SCOPING.md](docs/KERNEL_TELEMETRY_SCOPING.md).
+
+> **2.36.0 — eBPF add-on covers 5 kernel tracepoints:** the Linux eBPF sidecar
+> grew from 2 to 5 tracepoints — adding `sched:sched_process_exit` (exec→exit
+> lineage), `syscalls:sys_enter_ptrace` (credential theft, **T1003**), and
+> `syscalls:sys_enter_setuid` (privilege change, **T1548**) alongside exec
+> (T1059) and connect (T1071), with best-effort per-probe attach.
+
+> **2.35.0 — Real Linux eBPF kernel-telemetry add-on:** ExSIEM gained
 > **genuine kernel-level, event-driven telemetry** — the capability that defines
 > kernel-EDR products (CrowdStrike / SentinelOne class). A new optional add-on
 > (`agent-addons/ebpf-linux/`, Go + `cilium/ebpf`) loads an eBPF program that
@@ -21,9 +93,7 @@
 > and on into pre-detection → alerts → SOAR. **Live-verified on a real kernel**:
 > actual `exec`/`connect` events captured and normalized end-to-end. It is an
 > **optional add-on, off by default** — the pure-JS agent core is unchanged and
-> degrades to userland polling without it. See
-> [agent-addons/ebpf-linux/README.md](agent-addons/ebpf-linux/README.md) and
-> [docs/KERNEL_TELEMETRY_SCOPING.md](docs/KERNEL_TELEMETRY_SCOPING.md).
+> degrades to userland polling without it.
 
 > **2.34.0 — Gated kernel-telemetry integration (agent 1.26.0):** the
 > agent now ships the **consumer half** of kernel-level telemetry — a supervisor
@@ -946,7 +1016,10 @@ specification (size, requirements, capability × MITRE matrix), and
 - **Credential-Theft Detection (T1003)** — The agent detects OS credential dumping: Windows LSASS access (Sysmon EventID 10 with mimikatz/procdump access masks, benign accessors whitelisted) and SAM/registry dumps; Linux `ptrace`/`process_vm_readv`/`/etc/shadow` reads via auditd plus `/proc/*/mem` cmdline heuristics — each tagged with its precise MITRE T1003 sub-technique
 - **Endpoint Detection-Rule Content Pack** — The agent's pre-detection engine ships with 42 curated, MITRE-mapped rules seeded per-tenant across all four targets: process/lineage (Office→shell spawn T1566.001, LSASS comsvcs MiniDump T1003.001, LOLBins certutil/regsvr32/mshta/bitsadmin, ransomware shadow-copy deletion T1490, sudoers-NOPASSWD / SSH-authorized_keys / UID-0 persistence), connection (C2 ports 4444/1337/31337, RDP/SMB lateral movement, shell-owned egress), container (privileged / hostPID / docker-sock / dangerous-capability escapes T1610-T1611), and thresholded log rules (SSH & sudo brute force T1110). Every rule is validated against the live agent engine so none is silently dropped; the pack works offline and a hit auto-promotes to an alert. Verified live end-to-end (an Office→shell rule fired in the real agent engine → promoted to a T1566.001 alert)
 - **Agent Detection → SOAR Auto-Response** — High-fidelity endpoint detections (persistence, identity, credential-theft, container, network, process, malware) promote directly to first-class alerts carrying the agent's MITRE technique and a finding-derived severity (T1003 / T1078.003 / T1610-T1611 / T1014 escalate to critical) — no brittle free-text correlation rule required — and flow into the existing SOAR auto-trigger path so an endpoint finding can auto-fire a response playbook (block IP, kill process, isolate host, quarantine). Deduped by fingerprint, tenant-scoped, and admin-gated: the response only fires if an admin has enabled a matching `alert_based` playbook. Verified live (T1003 detection → critical alert → playbook completed)
-- **Real Linux eBPF Kernel Telemetry (add-on)** — A standalone, optional add-on (`agent-addons/ebpf-linux/`, Go + `cilium/ebpf`) delivers genuine kernel-EDR-class telemetry: an eBPF program on the `sched:sched_process_exec` and `sock:inet_sock_set_state` tracepoints streams **every** process exec (T1059) and outbound TCP connect (T1071) in real time — closing the between-poll gaps of the userland modules — over a BPF ring buffer, enriched with ppid/exe/user, into the agent's kernel-telemetry consumer and pre-detection. No CO-RE/BTF required (stable-ABI tracepoints load across kernels ≥ 5.8); read-only observation (LSM-BPF prevention is a separate gated phase). Live-verified on a real kernel. Off by default; the pure-JS agent core is unchanged and degrades to polling without it
+- **Real Linux eBPF Kernel Telemetry (add-on)** — A standalone, optional add-on (`agent-addons/ebpf-linux/` v0.3.0, Go + `cilium/ebpf`) delivers genuine kernel-EDR-class telemetry: an eBPF program on **6 stable kernel tracepoints** — `sched:sched_process_exec` (every process exec, T1059), `sock:inet_sock_set_state` (every outbound TCP connect, T1071), `sched:sched_process_exit` (completes exec→exit lineage), `signal:signal_generate` (one process killing/stopping another — kernel-level tamper visibility, T1562.001 / T1489), `syscalls:sys_enter_ptrace` (credential theft, T1003), and `syscalls:sys_enter_setuid` (privilege change, T1548) — streams events in real time, closing the between-poll gaps of the userland modules, over a BPF ring buffer, enriched with ppid/exe/user, into the agent's kernel-telemetry consumer and pre-detection. Best-effort per-probe attach (a host missing the syscalls group still gets exec/connect/exit/kill; a missing probe never disables the others). No CO-RE/BTF required (stable-ABI tracepoints load across kernels ≥ 5.8); read-only observation (LSM-BPF prevention is a separate gated phase). Live-verified on a real kernel. Off by default; the pure-JS agent core is unchanged and degrades to polling without it
+- **Real Windows ETW Kernel Telemetry (add-on)** — The Windows counterpart to the eBPF add-on (`agent-addons/etw-windows/` v0.1.0, Go on `github.com/0xrawsec/golang-etw`) opens a real-time **ETW** session on `Microsoft-Windows-Kernel-Process` (process start → `exec` T1059, stop → `exit`) and `Microsoft-Windows-Kernel-Network` (outbound TCP connect → `connect` T1071), emitting the **same KTEL NDJSON contract** as the Linux sidecar so the agent consumer needs no platform-specific code (only `source:"etw"`). The KTEL mapping is OS-independent and unit-tested on any host; the ETW consumer is `//go:build windows` and cross-compiles to a real `PE32+` binary from Linux CI. Best-effort per-provider enable; read-only observation (a signed minifilter/WFP driver for inline prevention is a separate gated phase). Requires Administrator. Off by default; the agent degrades to polling without it
+- **Signed Sidecar Distribution + Verify-Before-Spawn (supply-chain integrity)** — The optional native sidecars are delivered through a signed supply chain. The server exposes a **signed add-ons manifest** (`GET /api/agents/addons`, HMAC over the canonical version + per-binary sha256, same trust anchor as the agent self-upgrade manifest) and serves the binaries at `/downloads/agent-addons/` (whitelisted, no traversal). The agent **verifies each sidecar binary's sha256 against the manifest before executing it** and **fails closed** — a hash mismatch (tamper/corruption/wrong arch) refuses the spawn and the agent stays on userland polling. A cross-arch CI workflow (`.github/workflows/agent-addons.yml`) builds + unit-tests both sidecars for amd64/arm64 and, on release, publishes **cosign keyless (Fulcio/Rekor) signatures** over the checksums + manifest for out-of-band supply-chain verification
+- **Turnkey Sidecar Auto-Provisioning (zero-touch sensor deploy)** — With `kernelTelemetryAutoProvision` enabled, the agent (`exsiem-ktelfetch.js`) fetches the signed add-ons manifest, selects the artifact matching this host's **os + arch** (`process.platform`/`process.arch` → linux/windows · amd64/arm64), downloads it from `/downloads/agent-addons/`, **verifies its sha256 before installing**, chmod +x's it (POSIX), atomically moves it into place, and hands the verified path + pin to the verify-before-spawn gate — no manual binary placement. **Fail-closed**: a hash mismatch deletes the staged file and provisions nothing; idempotent (no re-download when already current); honours the optional end-to-end manifest signature. This is CrowdStrike-class zero-touch sensor delivery, with cryptographic integrity at every hop
 - **Kernel-Telemetry Integration (gated, eBPF/ETW-ready)** — The agent ships the consumer half of kernel-level telemetry: `exsiem-ktelemetry.js` supervises an optional native **eBPF (Linux) / ETW (Windows) sidecar**, reads its NDJSON event stream, and normalizes each kernel event (exec / connect / ptrace / module-load / setuid / mount) into the existing detection pipeline **in real time** — feeding pre-detection so lineage / C2 / credential-theft rules fire without the between-poll gaps of the userland modules. Stream-driven (self-driven, not polled), rate-limited, restart-supervised with backoff, and **off by default with a clean no-op when no sidecar is present** (degrades to polling). The compiled sidecars and inline kernel prevention are a documented, gated future phase — see [docs/KERNEL_TELEMETRY_SCOPING.md](docs/KERNEL_TELEMETRY_SCOPING.md)
 - **Cryptominer / Resource-Hijacking Detection** — The agent flags cryptojacking (MITRE T1496) two ways: a curated **miner signature** match (xmrig / cpuminer / ethminer names, `stratum+tcp://`, `--donate-level`, pool markers) or **sustained high CPU from a suspicious exe path** (`/tmp`, `/dev/shm`, a hidden dir, a `(deleted)` binary). Deliberately low-false-positive — a busy compiler or database at 100% CPU on a normal path never alerts. Linux via `/proc/<pid>` CPU deltas, Windows via `Win32_PerfFormattedData_PerfProc_Process`, macOS via `ps`. A hit auto-promotes to a `malware` alert (and SOAR). Signature list is extendable via remote config; rate-limited, read-only, off by default
 - **DNS Monitoring — DGA / Tunneling / Exfil / C2** — The agent's DNS-layer visibility: it observes resolved domains and flags only the suspicious ones with pure heuristics — algorithmically-generated domains (Shannon entropy + consonant/digit ratios + length → T1568.002), DNS tunneling / exfiltration (over-long labels, hex/base32 labels, high subdomain cardinality per registrable parent → T1048.003), and a server-pushed C2 blocklist (→ T1071.004). Sources: Windows `ipconfig /displaydns`, Linux a configurable dnsmasq-style query log, macOS `dscacheutil` (best-effort). A suspicious-DNS event auto-promotes to an `intrusion` alert (and SOAR); benign lookups are never emitted (no flooding). Rate-limited, read-only, off by default

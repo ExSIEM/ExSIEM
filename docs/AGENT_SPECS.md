@@ -1,6 +1,6 @@
 # ExSIEM Endpoint Agent — Specifications
 
-**Agent version 1.26.0** · Platform 2.34.0 · GPLv2 open source
+**Agent version 1.29.6** · Platform 2.47.0 · GPLv2 open source
 
 The ExSIEM endpoint agent is a single, zero-dependency Node.js program that turns
 a host into an XDR sensor: it collects telemetry and runs on-device detections
@@ -14,7 +14,7 @@ default** and opt-in, remotely toggled from the server.
 
 | Metric | Value |
 |---|---|
-| Runtime files | **29** (`.js`) — 1 core orchestrator + 1 durable spool + 27 capability & telemetry modules |
+| Runtime files | **30** (`.js`) — 1 core orchestrator + 1 durable spool + 28 capability & telemetry modules |
 | Total source size | **≈ 753 KB** |
 | Total lines of code | **≈ 17,900** |
 | Over-the-wire download (all modules, gzipped) | **≈ 214 KB** |
@@ -112,6 +112,8 @@ matching one).
 | Durable disk queue | `exsiem-spool` | crash/outage-proof at-least-once event delivery |
 | Self-protection / anti-tamper | `exsiem-selfprotect` | hashes its own modules, reports tampering & kill signals |
 | Signed self-upgrade | `exsiem-selfupdate` | hash+HMAC-verified atomic upgrade with `.bak` rollback |
+| Kernel-telemetry consumer | `exsiem-ktelemetry` | supervises the optional eBPF/ETW sidecar, normalizes KTEL events, verify-before-spawn integrity gate |
+| Sidecar auto-provisioner | `exsiem-ktelfetch` | fetches the signed add-ons manifest, downloads + sha256-verifies the matching sidecar, turnkey enable (fail-closed) |
 | Certificate-pinned auth | `exsiem-mtls` | mTLS defense-in-depth over Bearer |
 | Edge log pipeline | `exsiem-logpipe` | drop / sample / redact secrets / enrich before events ship |
 | Asset inventory | `exsiem-inventory` | packages · ports · users · patches |

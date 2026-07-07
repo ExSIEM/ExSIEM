@@ -10,7 +10,7 @@
 
 import { db } from "./db";
 import { logIngestionSources, alerts } from "@shared/schema";
-import { eq, and, isNotNull } from "drizzle-orm";
+import { eq, and, isNotNull, ne, sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { wsManager } from "./websocket";
 
@@ -32,7 +32,8 @@ async function checkSourceHealth(): Promise<void> {
       .where(and(
         eq(logIngestionSources.isEnabled, true),
         isNotNull(logIngestionSources.lastEventAt),
-      ));
+      ))
+      .limit(5000);
 
     const now = Date.now();
 
@@ -56,11 +57,30 @@ async function checkSourceHealth(): Promise<void> {
         const humanTime = silentForMs < 3600000
           ? `${Math.round(silentForMs / 60000)} minutes`
           : `${(silentForMs / 3600000).toFixed(1)} hours`;
+        const alertTitle = `Log Source ${newStatus === "dead" ? "DEAD" : "Silent"}: ${source.name}`;
 
         try {
+          // Cross-node dedup: the in-memory alertedSources map is per-process, so
+          // in a multi-node cluster each node would raise its own duplicate alert
+          // (and a worker restart re-alerts every still-dead source). Skip if an
+          // unresolved alert with this title already exists for the tenant within
+          // the cooldown window.
+          const existing = await db.select({ id: alerts.id }).from(alerts)
+            .where(and(
+              eq(alerts.tenantId, source.tenantId),
+              eq(alerts.title, alertTitle),
+              ne(alerts.status, "resolved"),
+              sql`${alerts.createdAt} > NOW() - interval '1 hour'`,
+            ))
+            .limit(1);
+          if (existing.length > 0) {
+            alertedSources.set(source.id, { status: newStatus, alertedAt: now });
+            continue;
+          }
+
           await db.insert(alerts).values({
             tenantId: source.tenantId,
-            title: `Log Source ${newStatus === "dead" ? "DEAD" : "Silent"}: ${source.name}`,
+            title: alertTitle,
             description: `Log source "${source.name}" (${source.sourceType}) has not received any events for ${humanTime}. This may indicate: (1) attacker disabled logging on a compromised host, (2) forwarder misconfiguration or crash, (3) network connectivity issue, or (4) legitimate maintenance. Last event: ${source.lastEventAt?.toISOString()}.`,
             severity: severity as any,
             status: "new",

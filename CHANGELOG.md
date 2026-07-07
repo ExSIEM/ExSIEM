@@ -2,6 +2,1437 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.60.0] - 2026-07-07
+
+### Fix — close out the ReDoS class: last server hot-path site + two agent event-loop sites
+
+Dedicated completeness sweep of EVERY regex built from or run against
+attacker-controllable input (server + agent), plus fresh reviews of the storage
+layer, log parsers, and agent runtime. The storage/query layer, the built-in +
+custom log parsers, and the agent's active-response/live-query/sidecar/mTLS gates
+all reviewed clean. Three HIGH (all the same ReDoS class) fixed.
+
+- **logGate hot-path ReDoS** (`server/logGate.ts`, `server/routes.ts`, HIGH). The
+  tenant log-gate compiled rule `pattern`/`sourceFilter`/`categoryFilter` through a
+  stale local `REDOS_CHECKS` — the exact weak 2-pattern guard prior rounds already
+  replaced in realtimePipeline, which lets `((a+))+` / `(a|a)+` through. Every
+  ingested log then runs `rule.pattern.test(entry.raw)` against the unbounded raw
+  line, so a tenant admin's crafted gate rule stalls ingest for the whole tenant.
+  Routed the compile through the canonical `isSafeRegex` and added a write-time
+  `isSafeRegex` gate on `POST/PUT /api/gate-rules` so bad patterns are rejected at
+  creation, not silently dropped.
+- **Agent pre-detection ReDoS** (`agent/exsiem-predetect.js`, HIGH). Server-pushed
+  detection-rule regexes were compiled after only a syntax check and `re.test()`'d
+  synchronously against process cmdlines / log lines / connections on the agent's
+  single event loop (the `perEvalMs` budget only checks BETWEEN rules, not within a
+  `.test()`). Local detection is on by default, so a malicious/MITM server could push
+  `(a+)+$` and freeze every agent — monitoring, heartbeats, spool delivery,
+  active-response — fleet-wide. Added the catastrophic-backtracking guard the sibling
+  `exsiem-threatscan.js` / `exsiem-credguard.js` modules already carry (extended to
+  also catch alternation-group quantifiers like `(a|a)+`).
+- **Agent log-pipeline ReDoS** (`agent/exsiem-logpipe.js`, HIGH). Same class: server-
+  pushed `messageRegex` / `field.regex` / redact patterns compiled with only a syntax
+  check and run synchronously in `enqueue()` on every event. Added the same guard.
+
+Verified the guard blocks `(a+)+$`, `(a|a)+$`, `^(\S+\s?)*$`, `(.*a){20}`, `a{5,}+`
+while passing legitimate rule patterns. Security-regression gate +4 (51 total);
+agent predetect/logpipe suites pass.
+
+Also replaced two literal `0x00` (NUL) bytes embedded as field delimiters in
+source (`agent/exsiem-logpipe.js`, `server/alertStitchingEngine.ts`) with the
+escaped `\x00` form — same binary-in-source hazard a prior round fixed in the
+query-param sanitiser; behavior-preserving (still a NUL at runtime).
+
+Informational (not fixed — covered by existing backstops): custom-parser `port`
+lacks the `safePort` clamp the built-ins use (batchLogWriter clamps it anyway);
+several storage `update*` methods lack a `tenantId` param their `delete*` siblings
+have (all callers pre-verify ownership today) — both worth a future defense-in-depth
+pass.
+
+## [2.59.0] - 2026-07-07
+
+### Fix — two ingest-path ReDoS DoS vectors, AI-classifier global circuit trip, plus hardening
+
+Adversarial review pass over auth/session/SSO, the AI classifier + Ollama
+batching, rate-limiting/DoS, and the correlation/offense/dedup engine. The auth
+surface (SSO/SAML/OIDC claim trust, session/cookie, brute-force, self-service
+privesc) and the SOAR-adjacent detection core both held up strongly. Two HIGH,
+one MED, and six LOW fixed.
+
+- **Correlation-rule ReDoS on the ingest hot path** (`server/realtimePipeline.ts`,
+  `server/sigmaImporter.ts`, `server/routes/productionSiem.ts`, HIGH). The hot-path
+  rule-regex guard used a home-grown `REDOS_CHECKS` covering only 2 of the 7
+  catastrophic-shape patterns in the canonical `isSafeRegex`, and the Sigma
+  importer's `|re` modifier stored its regex with no validation at all. A Sigma
+  rule like `<field>|re: (a|a)+$` compiled onto the pipeline, then `rx.test(log.message)`
+  (attacker-controlled) ran synchronously in `onPreWrite` → exponential
+  backtracking that stalls the entire ingest pipeline for every tenant. Routed the
+  compiler through the canonical `isSafeRegex`, added an `isSafeRegex` gate to the
+  Sigma `|re` path (skips + reports the unsafe rule), and fixed the same weak local
+  guard in the rule-test endpoint.
+- **exQL in-memory `ilike`/`not_ilike` ReDoS** (`server/exqlEngine.ts`, HIGH). Even
+  after the earlier metacharacter-escape fix, the `%`→`.*` / `_`→`.` translation
+  itself produced `^.*a.*a.*…$` patterns that backtrack super-linearly against a
+  non-matching subject — a ~50-char `%a%a%a…` ilike on a computed field stalled the
+  event loop for the whole process. Replaced the regex translation entirely with a
+  linear-time greedy two-pointer matcher (`ilikeMatch`), verified O(n·m) with no
+  backtracking (killer pattern now 0 ms) and identical ILIKE semantics.
+- **A single tenant could trip a global AI circuit breaker** (`server/aiStreamClassifier.ts`,
+  MED). Per-tenant classifier groups ran under one shared `Promise.all`/try-catch, so
+  one tenant's crafted log steering the small local model into non-JSON output
+  dropped AI enrichment for co-batched tenants AND opened a 30 s process-wide circuit
+  breaker (repeatable → permanent heuristics-only). Each tenant group now has its own
+  try/catch (a content failure degrades only that group to heuristics), and the
+  circuit opens only on a genuine service outage (Ollama HTTP/network/timeout). Also
+  reject a short/long model array (positional-reassembly evasion) and label `aiUsed`
+  per-row.
+- **Rule-backtest `~*` sink unguarded** (`server/routes.ts`, LOW). The correlation-rule
+  backtest handed a syntax-only-validated regex to Postgres `~*` over a full
+  `security_logs` scan; a crafted pattern pins DB CPU. Added the `isSafeRegex` +
+  500-char guard the sibling hunt/backtest paths already use.
+- **Webhook ingest lacked the array batch cap** (`server/routes/productionSiem.ts`,
+  LOW). Added the `MAX_BATCH=5000` guard its sibling `/ingest` endpoint has, so a
+  100k-element array can't stall the event loop in a synchronous validate/normalize
+  loop.
+- **Session not regenerated on first-install registration** (`server/localAuth.ts`,
+  LOW). `/api/auth/register` elevated to the authenticated superadmin session without
+  `req.session.regenerate()` — a session-fixation gap (the lone login path missing it).
+  Now regenerates before setting the auth fields.
+- **Stitch keys for IP/user weren't window-bucketed** (`server/alertStitchingEngine.ts`,
+  LOW). Keys 1 (ip) and 5 (user) lacked the `:timeBucket` suffix the other coarse
+  keys carry, so a continuously-active IP/user folded unrelated incidents into one
+  perpetual offense. Added the bucket, matching the module's documented invariant.
+- **AI-endpoint SSRF guard drift** (`server/aiService.ts`, LOW, defense-in-depth). The
+  inline private-range check missed cloud-metadata hostnames, `localhost`,
+  `*.internal`/`*.local`, and non-dotted-quad IP encodings. Extended the check to
+  cover them (trusted-local-model bypass preserved).
+
+## [2.58.0] - 2026-07-07
+
+### Fix — WebSocket send-buffer OOM, alert-email HTML injection, unblock-IP no-op
+
+Adversarial review pass over the SOAR playbook engine, the WebSocket/real-time
+push layer, backup/restore + forensic export, and outbound notification/webhook
+delivery. The SOAR engine (run_script sandbox, SSRF guards, approval gate, tenant
+scoping, loop control) and the backup/export/cold-tier paths both reviewed clean;
+the WebSocket layer's tenant isolation, upgrade auth, and connection caps verified
+sound. Two MED and one LOW fixed.
+
+- **WebSocket broadcasts had no outbound backpressure → cross-tenant OOM DoS**
+  (`server/websocket.ts`, MED). Inbound was bounded (maxPayload + rate limit) but
+  every `broadcastToTenant`/`broadcastToChannel`/`broadcastToAll` called
+  `client.send()` with no `bufferedAmount` check. An authenticated client that
+  reads its socket slowly makes the ws library buffer outbound frames in server
+  memory at up to broadcast rate; since the process is shared across tenants, one
+  slow reader could exhaust memory for everyone. Added a `safeSend` helper that
+  terminates any socket whose send backlog exceeds 4 MB, routed all three
+  broadcast paths through it.
+- **HTML injection into outbound alert email** (`server/realtimePipeline.ts`, MED).
+  The inline email branch of `dispatchAlertNotifications` built the html body with
+  raw `${payload.title}`/`${payload.message}` — and `payload.message` is
+  `alert.description`, which embeds the raw ingested log line (attacker-controlled
+  by anyone who can land a log in the tenant). An attacker could inject a phishing
+  `<a>`/tracking `<img>` into an email the SOC inherently trusts. Now routed
+  through the shared `sendEmailNotification`, which HTML-escapes every field,
+  strips CRLF from the subject, truncates, and adds a send timeout (the sibling
+  path already did this; this duplicate one skipped it).
+- **Unblock-IP silently no-oped** (`server/routes/socOperations.ts`, LOW). `POST
+  /response/block-ip` inserts the IOC with `type: "IP"` but `POST
+  /response/unblock-ip` filtered `type: "ip"`; Postgres string comparison is
+  case-sensitive, so unblock never matched the blocked row and the IP stayed
+  blocked (fails safe — over-blocks — but a real operational defect). Aligned the
+  unblock filter to the canonical `"IP"`.
+
+## [2.57.0] - 2026-07-07
+
+### Fix — ingest-forward poison-pill, cross-tenant IOC disclosure, IOC quota burn
+
+Adversarial review pass over the ClickHouse cold tier, the Kafka/ingest-node
+forward path, threat-intel/IOC enrichment, and the agent mTLS crypto. The
+ClickHouse client (enrichment-id keying, tenant predicate, parameterization) and
+the mTLS enrollment/auth crypto both reviewed clean. The findings still live: one
+HIGH, one MED, one LOW.
+
+- **Ingest-node forward endpoint poison-pilled on large batches** (`server/nodeRegistry.ts`,
+  `server/ingestForwarder.ts`, HIGH). The manager inserted the entire forwarded
+  batch in one multi-row INSERT (11 params/row), so a batch of ~5,958+ rows blew
+  past Postgres's 65,535 bind-parameter limit and threw; the forwarder's retry
+  re-sent the whole per-tenant buffer (up to 50k) every 30s, so the buffer could
+  never drain and eventually dropped every new log for that tenant. The insert is
+  now chunked (≤1,000 rows) and the forwarder sends bounded chunks (≤5,000/request).
+  A forwarded Invalid-Date timestamp (truthy → `toISOString()` RangeError) that
+  would fail the whole batch is now coerced to now, mirroring batchLogWriter.
+- **Cross-tenant IOC disclosure via enrichment-stats** (`server/iocEnrichmentService.ts`,
+  `server/routes.ts`, MED). `GET /api/ioc/enrichment-stats` returned `topMalicious`
+  by iterating the whole process-global enrichment cache with no tenant filter, so
+  any authenticated tenant received the raw IOC values (IPs/domains/hashes) and tags
+  another tenant had enriched. `getEnrichmentStats` now filters by the caller's
+  `${tenantId}:` cache-key prefix.
+- **IOC background worker re-enriched every tick** (`server/iocEnrichmentService.ts`,
+  LOW). The dedup filter looked up `cacheGet(ip)` but `enrichIndicator` caches under
+  `global:${ip}`, so the "skip cached" check never matched and burned VirusTotal/
+  AbuseIPDB rate-limit quota. Fixed the lookup key.
+
+## [2.56.0] - 2026-07-06
+
+### Fix — exQL in-memory ReDoS, not_regex evasion gap, compliance-report RBAC, multi-node duplicate execution
+
+Seventeenth adversarial review pass (exQL compiler, React client, report/PDF,
+cron/scheduler). The React client (XSS surface) came back fully clean; the other
+three yielded one HIGH, five MED, and three LOW. Security gate expanded to 35
+invariants.
+
+- **exQL in-memory `ilike`/`not_ilike` ReDoS → whole-process DoS** (`server/exqlEngine.ts`,
+  HIGH). The pattern-to-RegExp builder escaped regex metacharacters but omitted
+  `*` and `?`, so a user-supplied literal `*` survived as a live quantifier with
+  no `isSafeRegex` guard or length cap. An authenticated tenant user running an
+  `ilike` on a computed/`eval` field with a pattern like `a*a*a*…*b` against a
+  non-matching string triggers catastrophic backtracking, blocking the Node event
+  loop for every tenant. Added `*` and `?` to the escape class so only the
+  intended `%`/`_` translations create wildcards (verified: malicious input now
+  matches in 0ms, `%`/`_` wildcards still work).
+- **exQL `not_regex` silently voided the exclusion on the in-memory path**
+  (`server/exqlEngine.ts`, MED). `applyInMemoryFilter` had no `not_regex` case, so
+  it fell to `default: return true` and every row passed — a detection-evasion gap
+  (an analyst's `not_regex` exclusion on a computed field matched everything). Now
+  implemented, failing closed like the SQL path's `1=0`.
+- **A read-only viewer could create and generate compliance reports**
+  (`server/routes/productionSiem.ts`, MED). `POST /compliance-reports`,
+  `/from-template`, `/:id/generate`, and the CSV/JSON `/compliance/report` export
+  were gated only by `isAuthenticated` — no RBAC — while every sibling report
+  route gates writes on `requireContentDev`/`requireAnalyst`. Added the matching
+  gates (broken access control, own-tenant).
+- **Maintenance-alert resolve/escalate dispatched once per cluster node**
+  (`server/maintenanceMonitor.ts`, MED). The 2.53.0 opened-path fix made the
+  INSERT authoritative, but the resolve and escalate paths still ran an id-only
+  UPDATE then dispatched unconditionally, so every node sent a duplicate recovery/
+  escalation email + notification. Both UPDATEs are now conditional
+  (`resolved_at IS NULL` / `status = 'warning'`) with `RETURNING id`; only the
+  winning node dispatches.
+- **Cloud-API poller ingested duplicate events across nodes** (`server/cloudApiPoller.ts`,
+  MED). Every node saw the same source as due and polled the same cursor window
+  concurrently, enqueuing duplicate `security_logs` rows and double-counting event
+  stats. Each source is now atomically claimed (conditional `UPDATE … RETURNING`)
+  before polling; only the winning node polls it that window.
+- **Scheduled saved-searches ran on every node** (`server/savedSearches.ts`, LOW).
+  Added the same atomic run-claim (conditional UPDATE on the exact `last_run_at`
+  read) so a scheduled search — and any notification it fires — executes once per
+  window cluster-wide.
+- **Source-health monitor raised duplicate dead/silent alerts across nodes**
+  (`server/sourceHealthMonitor.ts`, LOW). Dedup was in-memory (per-process), so
+  each node alerted independently and a worker restart re-alerted every still-dead
+  source. Added a cross-node DB check for an existing unresolved alert before
+  insert, plus a `.limit()` on the previously-unbounded source sweep.
+- **Manual asset-discovery could spawn a stray background loop on a non-leader
+  worker** (`server/routes.ts`, `server/assetDiscovery.ts`, LOW). `POST
+  /api/network-assets/discover` called `startAssetDiscovery`, which on a non-leader
+  worker started an ungated 24h `setInterval`. Now calls the newly-exported
+  `discoverFromLogs` for a genuine one-shot pass.
+- **Note** (LOW, not fixed): the executive-report AI narrative interpolates
+  attacker-influenceable alert-category strings into the prompt — same-tenant,
+  free-text-narrative only; flagged for a future delimiter/sanitization pass.
+
+## [2.55.0] - 2026-07-06
+
+### Fix — webhook-test DNS-rebinding SSRF, tenant-create authz, Go processor flush/OOM, secret disclosure
+
+Sixteenth adversarial review pass (tenant/billing lifecycle, mobile/push/notification,
+the Go log processor, auth/session edge cases). The auth/session spine came back
+fully clean; the other three surfaces yielded six verified defects (three MED,
+three LOW). Security gate expanded to 30 invariants.
+
+- **DNS-rebinding SSRF in the notification-channel webhook test** (`server/routes.ts`,
+  MED). `POST /api/notification-channels/:id/test` guarded the outbound webhook
+  fetch with the *synchronous* `isAllowedFetchUrl` (literal host check only),
+  while the real alert-delivery path uses the DNS-resolving async
+  `isPublicFetchUrlSafe`. A tenant admin could store a webhook whose hostname
+  resolves to `169.254.169.254`/an internal service and hit "test" to make the
+  server POST there — `redirect:"error"` can't help since no redirect is involved.
+  The test branch now uses the same DNS-aware guard as the send path.
+- **Creating a tenant was allowed for any tenant `admin`, not just superadmin**
+  (`server/routes.ts`, MED). `POST /api/tenants` performs install-level,
+  cross-tenant provisioning with heavy per-tenant seeding fan-out, yet accepted a
+  plain tenant admin — an authorization asymmetry (the tenant *list* and
+  install-wide license activation are superadmin-only) and a resource-amplification
+  DoS (unbounded tenant-table + seed-row growth). Now superadmin-only.
+- **Go processor: periodic flush silently died after the first empty timer fire**
+  (`go-processor/internal/writer/clickhouse.go`, MED). The flush timer is a
+  one-shot `time.AfterFunc` re-armed only on non-empty flush/close; the empty-batch
+  early-return path never re-armed it. Since the Kafka startup handshake reliably
+  exceeds the 100ms flush timeout, the very first fire found an empty batch and
+  killed periodic flushing for the whole process — thereafter batches only flushed
+  at 5000 rows or on shutdown, breaking the sub-second write SLA for low-volume
+  tenants. Now re-arms on the empty path too.
+- **Go processor: batch memory bounded by row count, not bytes (OOM)**
+  (`go-processor/main.go`, MED→LOW). Kafka messages up to ~10MB were stored
+  untruncated in `RawLine` and accumulated 5000 rows/batch (~50GB worst case); a
+  misbehaving producer could OOM the processor. `RawLine` is now capped at 64KiB
+  (rune-safe), bounding a batch to a few hundred MB.
+- **Integration `apiEndpoint` returned in cleartext to any tenant user**
+  (`server/integrationRoutes.ts`, LOW). `GET /api/integrations[/:id]` masked
+  `config` secrets but spread the top-level `apiEndpoint` column unmasked; for
+  chat/webhook providers that column is itself a bearer secret (a Slack/Discord
+  incoming-webhook URL). Now masked for those providers.
+- **Go processor: byte-boundary string truncation could emit invalid UTF-8**
+  (`go-processor/internal/parser/parser.go`, LOW). Two `msg[:N]` cuts could split
+  a multi-byte rune; replaced with rune-safe truncation so downstream JSON
+  consumers don't choke.
+- **Cleanup**: the Go processor still trusts `tenantId` from the Kafka payload
+  (by design — the `exsiem.raw-logs` topic ACL is the trust boundary); documented,
+  no code change.
+
+## [2.54.0] - 2026-07-06
+
+### Fix — HTTP-ingest batch crash, malformed IOC array, OTLP count crash, GeoIP LFI, CSV-import SSRF ordering
+
+Fifteenth adversarial review pass (real-time/WebSocket, SOAR/active-response,
+file-upload/archive/export, ingestion parsers/syslog/OTLP). The WebSocket and
+SOAR surfaces came back fully clean; the ingestion and file surfaces yielded five
+verified defects (one MED, four LOW). Security gate expanded to 28 invariants.
+
+- **A single non-string `message` in an `/api/logs/ingest` batch 500'd and silently
+  dropped every other log in the request** (`server/routes.ts`, MED). The JSON
+  ingest path built `message` with no string coercion, then `gateLog` → `raw.trim()`
+  threw a `TypeError` on a non-string, rejecting the whole `Promise.all`. An
+  authenticated shipper sending one structured (object) message — or a
+  misconfigured shipper — silently lost the entire batch. Now coerces `message` to
+  a string, mirroring the already-hardened `/api/agents/logs` sibling.
+- **Malformed Postgres array literal for `iocs` forced the slow insert fallback**
+  (`server/storage.ts`, LOW). The unnest-path builder opened each element with a
+  double-quote but never closed it, producing an unparseable `text[]` literal;
+  any log carrying `iocs` threw at insert and fell back to chunked inserts. Fixed
+  to wrap each element in both quotes (matching the COPY-path helper), verified to
+  round-trip through Postgres.
+- **`countOtlpLogRecords` threw a 500 on a non-array OTLP field instead of a 400**
+  (`server/otlpIngest.ts`, LOW). It ran before the transform and iterated
+  `resourceLogs`/`scopeLogs`/`logRecords` with no `Array.isArray` guard, so a
+  payload like `{"resourceLogs":5}` crashed the handler rather than returning the
+  intended "Malformed OTLP" 400. Now guards every level.
+- **Admin arbitrary host-file read via MaxMind offline-load** (`server/maxmindService.ts`,
+  LOW). `POST /api/geoip/maxmind/sync` passed `req.body.fromFile` straight to
+  `fs.readFileSync` with no base-dir constraint (a weak LFI building block for an
+  admin). `fromFile` is now confined to `GEOIP_IMPORT_DIR` (default `<cwd>/data/geoip`)
+  with a resolved-path prefix check; anything escaping the base is rejected.
+- **CSV bulk-import validated the URL after an owner-stamping side-effect**
+  (`server/routes.ts`, LOW). `POST /api/assets/bulk-import` called
+  `trySetObjectEntityAclPolicy(csvUrl, {owner})` before any URL check; the
+  `isAllowedFetchUrl` guard now runs first so an internal `/objects/<id>` path or
+  private address can't reach that side-effect. The CSV fetch also gained
+  `redirect:"error"` to close a validated-host → redirect-to-metadata SSRF bypass.
+- **Cleanup**: removed a dead `executePlaybook` import in `featureRoutes.ts`.
+
+## [2.53.0] - 2026-07-06
+
+### Fix — agent fleet-wide RCE, deleted-SSO-user access, ClickHouse enrichment no-op, privileged-log disclosure
+
+Fourteenth adversarial review pass (endpoint agent runtime, request middleware,
+user lifecycle, AI discovery, report/maintenance dispatch, ClickHouse ingest).
+Closes one fleet-wide-RCE class and one broken-access-control HIGH plus five
+lower findings. Security gate expanded to 26 invariants.
+
+- **Server could push the agent's own self-update signing secret and integrity pins**
+  (`agent/exsiem-agent.js`, HIGH — fleet-wide RCE). `REMOTE_CONFIG_KEYS` (the
+  allowlist of config values the server may push to an agent) included
+  `updateVerifyToken` — the operator's pre-shared HMAC secret the agent uses to
+  *verify* self-update packages — plus `kernelTelemetrySidecarPath` /
+  `kernelTelemetrySidecarSha256`, the verify-before-spawn integrity pin. A
+  compromised or malicious control plane could overwrite the very secret/pin the
+  agent uses to distrust it, then ship a forged update or sidecar and gain root
+  code execution across the entire fleet. These three keys are now local-only and
+  can never arrive over the config channel.
+- **`$IFS` shell-expansion bypass in agent active-response parameters**
+  (`agent/exsiem-actions.js`, MED). Active-response params flow into `/bin/sh -c`;
+  the `NAME_RE` guard permitted `$` anywhere, so a value like `root$IFS` survived
+  validation and expanded in the shell. `$` is now accepted only as a single
+  trailing character (legitimate Windows `MACHINE$` account names); any mid-string
+  `$` is rejected.
+- **A hard-deleted OIDC/SSO user kept full authenticated access until token expiry**
+  (`server/routes.ts`, HIGH — broken access control). `DELETE /api/users/:id`
+  removed the user row but never revoked their live sessions. Because the OIDC/SSO
+  branch of `isAuthenticated` proceeds on the cached role/tenant until token
+  expiry and never re-reads the DB, the deleted user retained their privileges for
+  the full session TTL. Now revokes the target's sessions on delete, mirroring the
+  existing role-change/deactivate revocation.
+- **Privileged self-update log + live stream readable by any authenticated user**
+  (`server/updateService.ts`, MED). `GET /api/system/update/history` (returns the
+  raw build/update log — internal paths, git remotes, build output) and
+  `GET /api/system/update/stream` (live self-update output) were gated on
+  `isAuthenticated` only, while the POST that *triggers* the update requires admin.
+  Both reads now require admin, matching the write path.
+- **Any authenticated user could trigger platform-wide AI-model registration + local scans**
+  (`server/routes.ts`, `server/localAiDiscovery.ts`, MED). `GET /api/ai/discover-local`
+  had no role gate and registered discovered models with a null (platform-wide)
+  tenant, visible to every tenant — while the sibling `POST /api/ai/probe-endpoint`
+  had already been hardened to admin + tenant scope. Added `requireAdmin` +
+  `enforceTenantIsolation` and threaded the caller's tenantId through
+  `autoDiscoverLocalAi` (startup discovery stays platform-wide by design).
+- **ClickHouse AI enrichment was a silent no-op** (`server/routes.ts`,
+  `server/clickhouseClient.ts`, `server/batchLogWriter.ts`,
+  `server/aiStreamClassifier.ts`, MED). On ClickHouse ingest the post-hoc AI
+  classifier keyed its `ALTER TABLE UPDATE` on a synthetic `batchId-index` string
+  that never matched a stored row, so severity/category enrichment silently never
+  landed. Ingest now mints one shared UUID per log, writes it as the CH row `id`,
+  and the classifier updates by that id (with a `tenant_id` predicate so the
+  enrichment write stays tenant-scoped).
+- **Maintenance alerts emailed to per-tenant admins; duplicate alerts under multi-node**
+  (`server/maintenanceMonitor.ts`, LOW). Platform maintenance alerts (install
+  paths, TLS cert CN, DB/ClickHouse health, license/backup status) were sent to
+  every `admin`, but `admin` is a per-tenant role — leaking shared-infrastructure
+  detail to individual tenants. Now restricted to `superadmin` (the only
+  cross-tenant platform operator). Separately, on a healthy→problem transition the
+  `INSERT ... ON CONFLICT DO NOTHING` now uses `RETURNING id` so only the node that
+  actually created the row dispatches, preventing duplicate "opened" alerts when
+  several cluster nodes race.
+- **Hardening**: query-param NUL sanitiser stored a raw `0x00` byte in source
+  (making `server/index.ts` a binary file — an editor/git/tooling hazard); replaced
+  with the `\u0000` escape (behaviour unchanged). `preventPathTraversal` now guards
+  `decodeURIComponent` against a malformed `%`-sequence throwing a 500. Generic
+  webhook *test* fetch gained `redirect:"error"` to close a validated-host →
+  redirect-to-metadata SSRF bypass.
+
+## [2.52.0] - 2026-07-06
+
+### Fix — retention false-destruction, purple-team viewer escalation, UEBA recon miss, plaintext poll creds
+
+Thirteenth adversarial review pass (retention/compliance, investigator/case/purple-team,
+federated/ClickHouse, session/crypto). Server-only. Closes the deferred detection-quality
+items from 2.51.0 plus two new HIGHs. Security gate expanded to 19 invariants.
+
+- **Frozen-tier purge attested destruction that never happened** (`server/storageTieringEngine.ts`,
+  HIGH). `purgeFrozenData` unlinked only under `FROZEN_EXPORT_DIR` (where the bytes almost
+  never live — label-only frozen objects stay in the cold dir; bucket-backed objects were
+  never resolved), swallowed the failure, then deleted the DB reference regardless. So at
+  retention expiry the record disappeared (data "gone") while the plaintext/encrypted tenant
+  PII stayed on disk/in the bucket forever with no record left to find it — a GDPR/PCI
+  right-to-erasure failure and unbounded orphaned-data growth. Now resolves the object's real
+  local path (bucket basePath or cold dir), deletes the bytes, and only removes the reference
+  once the bytes are confirmed gone; remote-backend objects retain their reference (no false
+  attestation) until remote purge is wired.
+- **A read-only `viewer` could run purple-team attack simulations** (`server/purpleTeamRoutes.ts`,
+  HIGH). `POST /api/purple-team/run` had no role gate, so a read-only user could inject ~170
+  fabricated MITRE attack-telemetry rows per run into their tenant's live ingest pipeline —
+  firing alerts, skewing coverage metrics, and generating noise that could mask a real
+  intrusion. Added `requireAnalyst` (every other mutation route already gates on it).
+- **UEBA recon detectors skipped any host without a ≥10-sample baseline** (`server/uebaEngine.ts`,
+  MED). The port-scan and network-sweep detectors gated on the z-score baseline *before* their
+  magnitude floor, so recon from a fresh/rarely-seen host produced no anomaly. Added cold-start
+  absolute floors (100 distinct ports / 50 distinct hosts) that fire when no baseline exists.
+- **Attack-chain merge regressed predictions and erased technique history**
+  (`server/attackChainPredictor.ts`, MED). On merge, predictions were computed from the
+  pre-merge group's tactics (a chain at Exfiltration regressed to earlier-stage advice) and
+  `observedTechniques` were *replaced* with only the latest group's — wiping the forensic
+  timeline every cycle. Now predicts from the merged tactic set and union-merges techniques.
+- **Cloud-API poll credentials stored plaintext at rest** (`server/cloudApiPoller.ts`,
+  `server/routes/productionSiem.ts`, MED). The bearer token / api-key value / basic password
+  used for external log-source polling were written to JSONB in cleartext (every sibling
+  integration secret is field-encrypted). Now encrypted on write and decrypted on read,
+  mirroring the EDR-collector pattern.
+- **LOW:** install-wide license activation now requires superadmin (was any tenant admin,
+  who could swap the deployment-wide license for every tenant).
+
+Known deferred (documented): ClickHouse AI-enrichment is a silent no-op (the classifier's
+synthetic log id never matches the CH row's UUID) and logs double-write to ClickHouse when
+both Kafka and ClickHouse are enabled — both conditional on the optional ClickHouse/Kafka
+deployment; Kafka consumer lacks idempotency; the inbound webhook/ingest token is stored
+plaintext (should be hashed like API keys — needs a schema migration); the remaining UEBA
+volume detectors lack cold-start floors; UEBA baselines lack outlier rejection.
+
+## [2.51.0] - 2026-07-06
+
+### Add — CI security gate + detection end-to-end tests; Fix — reserved-word column, cross-tenant AI/decoy defects
+
+Twelfth adversarial review pass (UEBA/BLADE, attack-chain/breach, AI provider/ACL,
+asset/vuln/zero-trust/deception) plus two new test-infrastructure deliverables.
+Server-only.
+
+**New — regression infrastructure (would have caught 2.50.0's detection HIGHs):**
+- `tests/security-regression.test.ts` + a dedicated **`security-gate` CI job** that
+  runs first and blocks the build. 14 static invariants encode shipped security
+  fixes (IdP-claim trust, SSRF `redirect:"error"`, chat-injection escaping, ReDoS
+  guard, secure-backup tenant scoping, response-action gating, reserved-word
+  column) — a failure means a fixed defect regressed.
+- `tests/detection-e2e.test.ts` (wired into the DB integration job) drives the real
+  correlation-rule evaluator against Postgres and asserts the alerts that land:
+  grouped-spray → one alert per user, single-event numeric rule fires, NULL-inclusive
+  negation, and the reserved-word `"user"` column.
+
+**Fixes:**
+- **Grouped-by-user rules never fired — nonexistent `user_field` column**
+  (`server/realtimePipeline.ts`, HIGH). The correlation engine mapped the `user`
+  group/condition field to a `user_field` column that does not exist (the column is
+  literally `user`, a SQL reserved word). Every grouped-by-user count query threw
+  "column user_field does not exist", so password-spray-by-account and any
+  user-grouped rule silently never alerted. Fixed to the quoted `"user"` identifier;
+  the new detection-e2e test proves a 3-user spray now produces 3 alerts.
+- **AI model discovery registered endpoints platform-wide (cross-tenant)**
+  (`server/localAiDiscovery.ts`, `server/routes.ts`, HIGH). `registerDiscoveredModels`
+  inserted models with a NULL tenantId (visible to every tenant via the
+  `isNull(tenantId)` union), and the admin probe route is per-tenant-admin. A tenant
+  admin could register an Ollama endpoint they control as platform-wide and have
+  other tenants' prompts routed to it (data exfiltration + poisoned analysis).
+  Discovered models are now scoped to the registering admin's tenant; the route
+  gained `enforceTenantIsolation`.
+- **Unauthenticated decoy hit fanned a critical alert into every tenant**
+  (`server/deceptionEngine.ts`, HIGH). Built-in honeypot traps are seeded on the
+  same standard paths (`/.env`, `/admin`, …) for every tenant, so one external
+  `curl /.env` created a `critical` alert + event + WS broadcast in *every*
+  customer's SOC — an unauthenticated write-amplification DoS and cross-tenant alert
+  poisoning. Hits now record against a single honeypot and are deduped per
+  (sourceIp, path).
+- **Honeypot stats loaded a week of events into memory** (`server/deceptionEngine.ts`,
+  MED). `getHoneypotStats` fetched every `deception_events` row for the week (an
+  attacker-inflatable table) to compute a distinct-IP count — OOM risk on any stats
+  call. Replaced with `COUNT(DISTINCT …)` / `COUNT(*)` aggregate SQL.
+- **UEBA anomaly dashboards always showed 0** (`server/routes.ts`,
+  `server/mobileRoutes.ts`, `server/storage.ts`, MED). Both the web and mobile
+  "open anomalies" counters queried `status = 'open'`, which is not a valid UEBA
+  anomaly status (anomalies are written `'new'`), so critical behavioral anomalies
+  sat unreviewed while the tile read 0. Now counts the unreviewed set
+  (`new` + `investigating`).
+- **CCPA "likely fine" exceeded its own statutory maximum** (`server/breachCalculator.ts`,
+  MED). The likely fine averaged the min with the *uncapped* raw fine instead of the
+  capped max, producing a headline "likely" fine up to 5.5× above the reported
+  maximum (legally impossible). Averages min and the capped max now.
+- **AI inference-time SSRF guard was a weaker hand-rolled copy** (`server/aiModelProvider.ts`,
+  MED). `getBaseUrl` skipped all validation for local model types and its inline
+  private-range checks missed integer/hex/octal IPs, IPv4-mapped-IPv6 metadata, and
+  CGNAT. Replaced with the shared hardened `isAllowedFetchUrl(endpoint, modelType)`
+  used at the create route / load-balancer / endpoint pool.
+- **LOW:** offense attribution/timeline alert queries now carry the tenant predicate
+  (defense-in-depth; the offense was already tenant-verified).
+
+Known deferred (documented): UEBA network detectors skip entities without a ≥10-sample
+baseline (cold-start recon from a fresh host under-fires); attack-chain merge recomputes
+predictions from the pre-merge tactic set and overwrites accumulated technique history;
+the unused `aiLoadBalancer.executeRequest` path lacks ACL/DB-budget enforcement; UEBA
+baselines have no outlier rejection (slow-ramp poisoning, mitigated by absolute floors).
+
+## [2.50.0] - 2026-07-06
+
+### Fix — missed-detection bugs, SOAR run_script escalation, residual IdP-claim trust, IOC cross-tenant leak
+
+Eleventh adversarial review pass (detection/correlation engine, SOAR execution,
+RBAC edges, real-time transport, cluster coordination, threat-intel/enrichment).
+The React client was reviewed and found clean on XSS (escape-first sanitization),
+token handling (HttpOnly cookie), and redirects. Server-only changes.
+
+- **Grouped-rule alerts collapsed into one** (`server/realtimePipeline.ts`, HIGH).
+  The alert dedup fingerprint keyed on `rule + sourceIp + window` but never the
+  groupBy value, so a password-spray rule grouped by `user` where attempts share
+  a source IP (or have a null sourceIp — Windows/app auth logs) produced ONE alert
+  instead of N: only the first targeted account surfaced, the rest were swallowed
+  as dedup hits before offense/notification. The fingerprint now includes the
+  group discriminator that gated the fire.
+- **Threshold count-gate mis-filtered for numeric/negation conditions → no alert**
+  (`server/realtimePipeline.ts`, HIGH). The DB window-count that gates every alert
+  was built from only the first condition and always emitted `ILIKE '%value%'`
+  regardless of operator. For a negation first-condition it counted the rows the
+  rule wants to EXCLUDE; for a numeric op (e.g. `bytesOut > 1e9`) it ILIKE'd the
+  wrong column — the count returned 0 and the alert was never persisted even though
+  the in-memory match fired. Now builds the count predicate per operator
+  (NULL-inclusive negations, numeric comparisons) and skips the gate entirely for
+  single-event rules (threshold ≤ 1). Verified against live Postgres.
+- **SOAR `run_script` admin gate bypass** (`server/routes.ts`, HIGH). The admin-only
+  restriction on host-script steps was enforced only at playbook creation; the
+  step POST/PATCH sub-routes (requireContentDev) let a content_developer add or
+  rewrite a step to `run_script` and then run it — full bypass to host command
+  execution. The same admin gate now applies on both sub-routes.
+- **Residual IdP `claims.role` trust at 5 authz sites** (`server/routes.ts`,
+  `server/routes/missingRoutes.ts`, `server/auth.ts`, MED→HIGH). Five checks
+  (POST /api/roles, and four admin/superadmin GET gates) read
+  `claims.role ?? user.role` — re-introducing exactly the untrusted-IdP-claim trust
+  removed from `enforceTenantIsolation` in 2.48.0. Dropped `claims.role` at all
+  five; additionally the OIDC session now fails role resolution CLOSED to `viewer`,
+  so no `user.role ?? claims.role` read anywhere can fall through to the IdP claim.
+- **IOC-enrichment cross-tenant leak** (`server/iocEnrichmentService.ts`, MED). The
+  enrichment LRU was keyed on the indicator alone (shared across tenants) and the
+  local heuristic queried `security_logs` unscoped (no caller ever passed a
+  tenantId), so tenant B could learn — via a cached "scanner" verdict — that some
+  other tenant observed scan/brute-force activity from an IP. Cache is now
+  tenant-scoped and the heuristic query is strictly tenant-filtered (skipped
+  entirely when no tenant is known).
+- **CLUSTER_KEY delivered to DB-listed node IPs** (`server/updateService.ts`, MED).
+  The cluster-update push sent the shared `CLUSTER_KEY` (which authenticates a
+  `git pull && build` RCE endpoint) to every `cluster_nodes.ip_address`; an
+  injected/compromised row pointing at an attacker host would harvest the key.
+  Delivery is now restricted to an operator-configured `CLUSTER_NODE_ALLOWLIST`
+  (with a warning when unset).
+- **OIDC/SSO privilege not revoked on role change/deactivate**
+  (`server/routes.ts`, MED). OIDC sessions cache role at login and aren't re-read
+  per request, so a demoted/disabled SSO user kept their privileges until token
+  expiry. Role change / deactivation now revokes the target's sessions (native +
+  OIDC shapes), matching the change-password behavior.
+- **SOAR maxConcurrentExecutions unenforced on the auto-trigger path**
+  (`server/soarEngine.ts`, MED). The concurrency cap only ran on the non-resume
+  branch, which auto-triggers never take — an attacker driving many distinct-entity
+  alerts could spawn unbounded concurrent runs (action storm). The cap is now
+  enforced under the same advisory lock in the auto-trigger transaction.
+- **Cluster worker-stats leak / inflated EPS** (`server/cluster.ts`, MED). Dead
+  workers were never evicted from `workerStats` (keyed by the ever-incrementing
+  worker id), leaking an entry per crash and letting a dead worker's last EPS
+  reading inflate the aggregate-EPS log forever. Evict on exit + apply the
+  staleness filter to the logger.
+- **LOW hardening:** community IOC-share now uses the DNS-resolving SSRF guard +
+  `redirect:"error"`; the maintenance-monitor timers are `unref`'d with a stop
+  path for clean shutdown.
+
+Known deferred (documented, not yet addressed): singleton background work is still
+statically bound to cluster slot 1 with no failover if that slot crash-loops
+(`server/cluster.ts`); the enterprise event-queue's processor is never started
+(admin-only test endpoint); community-enrichment aggregation spans tenants by
+design.
+
+## [2.49.0] - 2026-07-06
+
+### Fix — log-write durability, exQL ReDoS/NULL-negation, netflow OOM, backup/forensic/queue isolation
+
+Tenth adversarial review pass (log-ingestion durability, exQL query engine,
+real-time transport, export/forensics, backup/crypto, inbound listeners).
+Server-only; agent runtime unchanged. Two HIGH data-integrity/DoS defects plus a
+range of MED/LOW correctness and isolation fixes.
+
+- **Duplicate ClickHouse logs on the CH-success/PG-fail requeue**
+  (`server/batchLogWriter.ts`, HIGH). The inner catch re-queued with
+  `unshift(...spread)`, which throws `RangeError` above ~65-125k args (routinely
+  exceeded on the medium/low lanes). That throw escaped to the outer catch, which
+  re-queued the *original* (un-tagged) batch → the next flush re-sent it to
+  ClickHouse (MergeTree, no id dedup) and permanently duplicated every row,
+  corrupting EPS/correlation/scoring. Switched to `concat` (same fix already on the
+  outer catch).
+- **Graceful shutdown dropped buffered medium/low logs** (`server/batchLogWriter.ts`,
+  HIGH). `flushAll()` (SIGTERM/deploy) called the same `flush()` that defers
+  medium/low lanes holding `<MIN_BATCH_SIZE` entries flushed `<MAX_WAIT_MS` ago —
+  so up to 499 logs per lane were silently lost on every restart, most likely in
+  the low-traffic windows when deploys run. Added a `force` path that bypasses the
+  deferral on shutdown.
+- **exQL ReDoS-guard bypass** (`server/exqlEngine.ts`, HIGH). The old
+  adjacent-quantifier heuristic missed the canonical catastrophic shape — a
+  quantifier on a group that already contains a quantifier/alternation
+  (`(a+)+$`, `(.*a)+$`) — because the `)` between the two quantifiers defeated it.
+  Such a pattern reached both an in-memory `.test()` over the fetch pool (single-
+  thread stall for *all* tenants) and Postgres `~*`. Now reuses the hardened
+  paren-walking `isSafeRegex` guard; also moved the two heavy exQL routes onto the
+  stricter search rate-limiter.
+- **NetFlow collector memory-exhaustion + nondeterministic tenant**
+  (`server/netflowCollector.ts`, HIGH/MED). The per-source lateral/beacon tracker
+  Maps were keyed on the spoofable, unauthenticated `srcIp`/`src|dst|port` with no
+  entry cap — a single UDP flood grows them without bound (the staleness prune
+  never fires on fresh entries) → OOM. Added a hard 200k-entry cap with
+  oldest-first eviction. Also made the flow tenant attribution deterministic
+  (configured `NETFLOW_TENANT_ID` → default tenant → ordered first) instead of an
+  unordered `limit(1)`.
+- **exQL negation operators silently dropped NULL rows** (`server/exqlEngine.ts`,
+  MED). `!=`, `not_in`, `not_contains`, `not_regex`, `not_ilike` (and the JSONB
+  `np.`/`rp.` paths) compiled to predicates that are NULL (excluded) when the field
+  is NULL — so an exclusion hunt like `where user not_in (svc_a,svc_b)` invisibly
+  omitted every event with a NULL/absent field, exactly where sparse attacker
+  telemetry hides. All negations are now NULL-inclusive (`col IS NULL OR …`).
+  Verified against live Postgres.
+- **Forensic bundle over-collected unrelated tenant AI insights**
+  (`server/forensicExporter.ts`, MED). The `ai_insights` fetch was scoped only to
+  the tenant (no offense FK exists), folding up to 50 unrelated internal analyses
+  into an offense evidence bundle that gets handed to regulators/customers.
+  Now includes only insights that reference the offense or one of its
+  artifact/IOC values.
+- **Secure backup dumped the full `tenants` table into a per-tenant backup**
+  (`server/secureBackupService.ts`, MED). The tenant-scoping probe keyed off a
+  `tenantId` column; `tenants` has none, so the fallback ran an unscoped
+  `SELECT * FROM tenants`, writing every other tenant's name/contact-email/config
+  (in plaintext) into the requesting tenant's backup. Special-cased `tenants` to
+  the caller's own row and made the non-tenanted fallback fail closed.
+- **SSE live-log delivery race** (`server/liveLogBus.ts`, MED). The teardown
+  (wired on both `req` and `res` close) ran twice and, via a stale emitter closure,
+  could evict a *newer* same-tenant subscriber's emitter — silently stopping their
+  live logs after a reconnect. Made teardown idempotent and guarded the map delete.
+- **EventQueue critical lane grew unbounded** (`server/eventQueueService.ts`, MED).
+  At capacity the critical branch dropped an unrelated low-priority event and then
+  fell through to push onto the still-full critical queue → no effective cap (OOM
+  under sustained critical burst) plus a needless low-event drop. Now bounds the
+  critical lane by evicting its own oldest entry.
+- **LOW hardening:** role-gated `POST /api/reports/executive` (`requireAnalyst`,
+  parity with sibling exports); scoped the push-subscription upsert to the row
+  owner so an authenticated user can't hijack another user's subscription by
+  endpoint; added a WebSocket `Origin` check (anti-CSWSH defense-in-depth).
+
+## [2.48.0] - 2026-07-06
+
+### Fix — IdP claim trust, SSO account takeover, agentic auto-actions, chat injection, offense stitching
+
+Ninth adversarial review pass (SSO/OIDC/SAML auth, agentic AI investigation,
+notification connectors, offense stitching/lifecycle). Server-only; agent runtime
+unchanged.
+
+- **OIDC/SAML `role`/`tenant_id` claims were trusted for authorization**
+  (`server/security.ts`, `server/auth.ts`, MED→HIGH). `enforceTenantIsolation`
+  read `user.claims.role` and `user.claims.tenant_id` — the raw IdP id_token — so
+  an OIDC user whose IdP maps a user-influenceable attribute into a `role` claim
+  could set `role:"superadmin"` and read/write every tenant, or set
+  `tenant_id:<victim>` to scope into another tenant (the request-param cross-tenant
+  guard couldn't catch it — the injected value *was* the effective tenant). This
+  silently broke the codebase's own invariant (rbac.ts reads only `user.role`).
+  Authorization role/tenant are now resolved from the **DB user**, stamped onto the
+  session at login for OIDC (native/API-key sessions already were), and
+  `claims.role`/`claims.tenant_id` are no longer consulted anywhere.
+- **SAML auto-linked onto existing password accounts by unverified email**
+  (`server/samlAuth.ts`, MED). A SAML assertion whose `email` attribute matched an
+  existing native account logged the caller in AS that account — with its stored
+  role, including a `superadmin` created via `/api/auth/register` — bypassing the
+  password check, account lockout, the user's TOTP, and the tenant-wide MFA
+  requirement (none enforced on the passport branch). Both the SP- and
+  IdP-initiated paths now refuse to bind SSO onto an account that has a
+  `passwordHash`; only SSO-managed accounts may be linked by email.
+- **AI-analyst planner auto-executed state-changing response actions**
+  (`server/agenticAI.ts`, `server/routes.ts`, MED). The planner LLM's action array
+  was filtered only by an allowlist of action *names*; every returned action —
+  including `block_ip` (writes an active blocklist IOC), `isolate_host`,
+  `create_ticket`, and `run_playbook` — then ran with no human confirmation. The
+  only guardrail was a soft prompt line. Since SOC analysts routinely paste
+  untrusted indicators/log snippets into the analyst chat (which becomes the
+  planner's `query`), attacker-authored text could steer a real block/offense.
+  Response actions are now a code-level opt-in: `block_ip`/`isolate_host`/
+  `create_ticket`/`run_playbook` are surfaced as **proposed** actions unless the
+  request explicitly opts in AND the caller is an admin. Also capped the plan at 8
+  actions (was prompt-only).
+- **Chat-connector markdown/mrkdwn injection** (`server/integrationService.ts`,
+  HIGH). Alert `message`/`source` — which embed raw ingested log fields (log
+  source string, Source-IP line), attacker-influenceable with no admin — were
+  interpolated raw into Slack mrkdwn, Teams/Discord/Mattermost markdown, and
+  Google Chat rich text, allowing a crafted log line to inject a `<url|text>` /
+  `[text](url)` phishing link or a `<!channel>` mass-mention ping into a SOC's
+  alert channel. Added platform-appropriate escaping (Slack/Google-Chat entity
+  escape of `& < >`; markdown metacharacter escaping for the rest).
+- **Outbound connectors followed redirects after the SSRF check**
+  (`server/integrationService.ts`, MED). None of the ~14 outbound webhook/API
+  fetches set `redirect:"error"`, so a 302 from a validated public host to
+  `169.254.169.254` / `127.0.0.1` bypassed the DNS SSRF guard. All now refuse
+  redirects.
+- **Offense stitching didn't escalate severity or count IOCs on attach; coarse
+  stitch keys merged unrelated incidents** (`server/alertStitchingEngine.ts`,
+  MED). A critical alert stitched onto a "low" offense left it "low" (SmartScore
+  reads the stored severity → the incident stayed suppressed); IOC/artifact
+  counters were never incremented so `iocDensity` was always ~0; and the MITRE/rule
+  stitch keys lacked the time bucket that the category key has, so a single
+  technique/rule acted as an all-time collector folding unrelated incidents into
+  one perpetual offense. The attach path now rolls severity **up** (never down),
+  increments `ioc_count`/`artifact_count` by genuinely-new artifacts, time-buckets
+  every coarse key, and re-checks the offense is still active inside the
+  transaction (TOCTOU) — a just-closed offense no longer silently re-absorbs
+  alerts; they fall through to a fresh offense with no detection dropped.
+
+## [2.47.0] - 2026-07-05
+
+### Fix — API-key scope bypass, spool data-loss race, parser ReDoS, ingest-node collision
+
+Eighth adversarial review pass (custom-parser engine, API-key service/scopes,
+Kafka/clustering, agent durable spool). Four HIGH defects plus MED hardening.
+Agent runtime → 1.29.6.
+
+- **API-key scope restriction was a near-total no-op** (`server/auth.ts`,
+  `server/apiKeyService.ts`, HIGH). `requireScope` was wired onto only ~5 routes,
+  so a key with an explicit read-only scope list (e.g. `["read:logs"]`) inherited
+  the owner's full role everywhere else — a "read-only" key could isolate hosts,
+  block IPs, ingest logs, and import IOCs. Added a default-deny: a restricted key
+  with no write-capable scope (`write:`/`manage:`/`respond:`/…) is now rejected on
+  every state-changing method (POST/PUT/PATCH/DELETE). Also enforced the per-key
+  `rateLimitPerMin` (previously stored/advertised but never applied).
+- **Durable spool duplicated AND silently lost events under concurrent flush**
+  (`agent/exsiem-agent.js`, HIGH). `flushQueue()` runs unawaited from ~12 timers
+  with no reentrancy guard; two overlapping flushes read the same shared spool
+  cursor offset, re-sent the same slice, and advanced the offset by both lengths —
+  duplicating some events and permanently losing the segment in between (on the
+  normal "connection restored, drain backlog" path — exactly when the spool must
+  guarantee at-least-once). Added a `flushInProgress` serialization guard. Spool
+  files are also now created `0o700`/`0o600` (they hold raw events / possible
+  secrets and were world-readable).
+- **Custom-parser ReDoS guard was bypassable** (`server/customParserEngine.ts`,
+  `server/routes/featureRoutes.ts`, HIGH). `isSafeRegex`'s `[^)]*` checks stopped
+  at the first `)`, so a double-paren wrap `((a+))+$` (equivalent to the classic
+  evil `(a+)+$`) passed and ran against every ingested line — freezing the
+  single-threaded loop for all tenants. Worse, `/custom-parsers/test` compiled and
+  ran the regex synchronously and was reachable by **any** authenticated user.
+  Added a balanced-paren walker that rejects nested UNBOUNDED quantifiers (while
+  allowing bounded `{n}`/`{n,m}` like the IPv4 `(\d{1,3}\.){3}`), and gated the
+  test route with `requireContentDev`. New regression test (18 assertions).
+- **Multi-worker ingest node dropped ~(N-1)/N of its logs** (`server/index.ts`,
+  `server/ingestForwarder.ts`, HIGH). Every cluster worker registers as a forwarder,
+  but all workers share the `(hostname, ip)` identity — only the one that won the
+  `ON CONFLICT` INSERT got a node secret; the rest could never forward and silently
+  dropped their SO_REUSEPORT share of ingested logs. Each worker now registers under
+  a per-worker identity (`<host>-w<workerId>`) so all of them can forward.
+
+Also: the fire-and-forget Kafka raw-log publish (feeds the ClickHouse path) no
+longer swallows errors silently — a sustained broker outage now emits a throttled
+warning with a dropped-event count (the Postgres/ClickHouse store divergence was
+previously invisible). Deferred (noted): the Go consumer's timer-commit +
+per-message-UUID (at-least-once/dedup) needs a Go-side change; the spool
+poison-batch (permanent 4xx) wedge; the custom-parser broad-match hijack
+(`detectRegex: "."`); and restricting a superadmin-owned key to its bound tenant.
+
+Green: tsc, smoke (13,882), custom-parser ReDoS (18), parser-completeness, and the
+agent suites.
+
+## [2.46.0] - 2026-07-05
+
+### Fix — dead UEBA detector, fabricated compliance scores, GeoIP + agent FPs
+
+Seventh adversarial review pass (UEBA/risk engine, compliance/reporting, the
+freshly-merged GeoIP/ip-reputation code, and the remaining agent detection
+modules). Agent runtime → 1.29.5.
+
+**UEBA (`server/uebaEngine.ts`)**
+
+- **Lateral-movement detector was permanently dead** (HIGH). `detectLateralHopping`
+  (T1021 — the always-on tripwire for a user touching many hosts) filtered on
+  `l.hostname`, but `security_logs` has no `hostname` column, so the guard skipped
+  *every* log and the detector returned `[]` on every cycle — a silent blind spot.
+  It now groups on `destinationIp` (the accessed host). Host-based detectors
+  (credential-dumping, security-tool-disabled, suspicious-exec, persistence) had
+  the same root cause and collapsed all endpoints into a single "unknown" entity;
+  `source` (the reporting host) is now projected and used as the entity.
+- **Connection-spike / outbound-volume false positives** (MED). The
+  `outboundConnsPerHour` baseline counts only logs with a `destinationIp`, but the
+  detectors counted *every* `sourceIp` log (auth/local events too) — a strictly
+  larger population — inflating the z-score into false T1135/T1048 detections.
+  Observed metric now counts the same outbound-only population as the baseline.
+
+**Compliance reporting (`server/routes/productionSiem.ts`)**
+
+- **Compliance report generation fabricated a passing score** (MED/HIGH — false
+  assurance). `POST /compliance-reports/:id/generate` wrote a hardcoded
+  `overallScore: 80, passedControls: 45, …` `completed` run for *every* tenant and
+  framework, independent of actual posture — a downloadable attestation with no
+  basis in evidence. Replaced with a real evidence-based evaluation of concrete,
+  tenant-scoped controls (log visibility, detection coverage, continuous
+  monitoring, incident-response resolution rate, alerting integration) over the
+  report period; on evaluation failure the run is marked `failed`, never a
+  fabricated pass. Verified the queries against a live DB.
+
+**GeoIP / IP-reputation (recently-merged code)**
+
+- **`/api/enrich/ip` reported the tenant's ENTIRE alert count for every IP** (MED,
+  `server/routes.ts`) — the alerts query lacked an IP predicate. Now scoped to
+  alerts whose metadata sourceIp/destinationIp matches the queried IP.
+- **`isPrivateIp` was case-sensitive for IPv6** (MED, `ipReputationEngine.ts` +
+  `alertEnrichmentPipeline.ts`) — `FE80::1`/`FC00::1` classified as public and
+  were sent to the external ip-api.com (internal-address info leak). Now lowercased
+  first, with the full `fe80::/10` + `fc00::/7` ranges (and full CGNAT `100.64/10`).
+- **Unbounded zip decompression in the MaxMind sync** (LOW/MED,
+  `maxmindService.ts`) — `getData()` materialized each CSV with no size cap (zip
+  bomb → OOM). Added a 1 GB per-entry uncompressed ceiling. Reputation route now
+  caps the IP param length.
+
+**Agent detection modules**
+
+- **Cryptominer false positives on toolchain dirs** (MED, `exsiem-cryptomine.js`) —
+  any path segment starting with `.` marked an exe "suspicious", flagging busy
+  legit binaries under `~/.nvm`/`~/.cargo`/`~/.pyenv`/etc. as miners. Those
+  interpreter/version-manager dot-dirs are now allowlisted (general caches like
+  `~/.cache` stay suspicious).
+- **Kernel-module monitor escalated legit drivers to ERROR** (LOW/MED,
+  `exsiem-kmod.js`) — proprietary (`P`, NVIDIA) / out-of-tree (`O`, VirtualBox/DKMS)
+  / GPL (`G`) taints triggered the "possible rootkit/BYOVD" error. Only a genuinely
+  unsigned (`E`) load now escalates; the rest stay informational warnings.
+- **Threat-scan YARA ReDoS + unbounded log set** (LOW/MED, `exsiem-threatscan.js`) —
+  a catastrophic-backtracking YARA regex could hang the FIM-driven scan (no
+  execution timeout); such patterns are now rejected at compile time, and the
+  one-time-log set is bounded.
+
+Tests updated to the corrected behavior (kmod taint semantics, BLADE lateral-hop
+trigger now uses `destinationIp` — the mock `hostname` had masked the production
+bug). Green: tsc, smoke (13,882), BLADE detectors (44)/engine/AI, and the agent
+cryptomine (148)/kmod (167)/threatscan/netmon suites. Deferred (noted): fwmon
+English-only netsh parsing (needs a PowerShell rewrite); executive-risk report's
+heuristic per-framework percentages.
+
+## [2.45.0] - 2026-07-05
+
+### Fix — retention data-loss/encryption, SOAR & agent injection, agent detection loss
+
+Sixth adversarial review pass (retention/tiering/cold-storage, SOAR execution,
+agent netmon/proctree/credguard/persist/identity). Two HIGH data/security defects
+plus a batch of MED injection / detection-loss / false-positive fixes. Agent
+runtime → 1.29.4.
+
+**Server — retention / tiering (HIGH data-at-rest + data-loss)**
+
+- **Cold-tier NDJSON written in plaintext despite encryptionEnabled**
+  (`server/storageTieringEngine.ts`, HIGH). `encryptColdBlob` was only called on
+  the Parquet path; the NDJSON branch — the *default* format
+  (`storageFormat='ndjson'`, `encryptionEnabled=true` by default) — wrote logs to
+  cold storage unencrypted while stamping the ref `isEncrypted=false`, a silent
+  encryption-at-rest bypass. Both the bucket and local-fallback NDJSON writes now
+  encrypt (the exact bytes each path persists, so the generic decrypt-on-read is
+  unchanged).
+- **Tenant admin could set a platform-wide default retention policy**
+  (`server/routes.ts`, HIGH). `POST`/`PATCH /api/retention-policies` are gated by
+  `requireAdmin` (which allows per-tenant admins); `isDefault:true` creates a
+  `tenantId=null` policy the engines apply to *every* tenant lacking their own, so
+  a tenant-A admin could inject e.g. `logRetentionDays:1` and delete other
+  tenants' data. Setting/flipping `isDefault` now requires superadmin.
+- **Negative retention/tier values meant "delete/tier everything"**
+  (`server/retentionEngine.ts`, `storageTieringEngine.ts`, MED). A negative
+  `logRetentionDays`/`hotRetentionHours`/… is truthy, so `x || default` let it
+  through → cutoff in the future → every row matched → total per-tenant loss each
+  cycle. Values are now clamped to ≥1 (frozen keeps 0 = unlimited).
+- **Cold reader env-var mismatch** (`server/coldTierQuery.ts`, MED). The writer
+  honored `COLD_STORAGE_PATH` but the reader only checked `COLD_EXPORT_DIR`, so a
+  custom `COLD_STORAGE_PATH` made locally-tiered files unqueryable. Precedence
+  aligned.
+
+**Server — SOAR (MED)**
+
+- **run_script argument/flag injection** (`server/soarEngine.ts`). Script args
+  (interpolable from attacker-influenced `{{triggerData.*}}`) were "sanitized" by
+  stripping shell metachars — but `execFile` uses no shell, and a leading `-` was
+  never stripped, so a value like `--output=/etc/cron.d/x` was parsed as a *flag*
+  by the target script. Leading-dash args are now rejected and `--` is prepended.
+
+**Agent (endpoint)**
+
+- **Registry command injection in persistence scan** (`agent/exsiem-persist.js`,
+  MED). Service/IFEO subkey names parsed from `reg query` output were interpolated
+  into a second `reg query "…\<sub>"` shell string; a subkey named `x" & calc &"`
+  would execute. Subkey names with cmd metacharacters are now rejected.
+- **Detection loss: proctree/credguard execs lacked maxBuffer**
+  (`agent/exsiem-proctree.js`, `agent/exsiem-credguard.js`, MED). A Sysmon batch
+  with large CommandLine/CallTrace fields exceeded Node's 1 MB default → `ENOBUFS`
+  → the whole batch of exec/credential-access detections was silently dropped.
+  Both now use a 16 MB buffer (matching the other modules).
+- **Beaconing false positive on the agent's own SIEM heartbeat**
+  (`agent/exsiem-netmon.js`, MED). The C2-beacon detector had no destination
+  allowlist, so the agent's regular poll to the SIEM was flagged as beaconing to
+  the SIEM. The resolved SIEM IP is now suppressed from beacon/new-conn detection.
+- **LSASS-access alert storm on third-party EDR/AV** (`agent/exsiem-credguard.js`,
+  MED). The benign-LSASS-reader whitelist only covered Microsoft/Defender, so any
+  host running CrowdStrike/SentinelOne/Carbon Black/etc. re-fired T1003.001 every
+  poll. Broadened the default whitelist to common EDR/AV agents.
+- **credguard signature ReDoS + process_vm_readv self-guard**
+  (`agent/exsiem-credguard.js`, LOW). Server-pushed credential signatures are now
+  rejected if they contain catastrophic-backtracking constructs before being run
+  against command lines; a process reading its *own* memory via `process_vm_readv`
+  no longer fires (mirrors the existing ptrace self-check).
+
+Also: added `server/types/adm-zip.d.ts` so tsc is green (the merged MaxMind work
+imports adm-zip without @types). Deferred (noted): retention doesn't yet purge
+cold/frozen objects past logRetentionDays, and orphaned files on tier-move/purge —
+both storage-lifecycle items tracked separately. Green: tsc, smoke (13,882), agent
+netmon/persist(92)/proctree/credguard(110)/actions suites.
+
+## [2.44.0] - 2026-07-05
+
+### Fix — domain/URL IOCs are now matched against logs (were silently ignored)
+
+- **Domain-typed threat indicators never fired an alert** (`server/realtimePipeline.ts`,
+  MED — detection coverage). The realtime IOC-matching pass loaded both `IP` and
+  `Domain` IOCs into its cache but only ever looked up `sourceIp`/`destinationIp`,
+  so any imported malicious *domain* (MISP, abuse.ch, CSV — these feeds are
+  domain-heavy) produced zero detections when it appeared in DNS/proxy/HTTP logs.
+  Added `extractLogDomains()`, which pulls host/domain candidates from each log's
+  message + application field, un-defangs common obfuscations (`evil[.]com`,
+  `hxxp://`) so a defanged mention still matches the clean IOC value, and looks
+  each up against the cache. Both IP and domain matches now flow through a shared
+  `fireIocAlert()` (same 5-minute fingerprint dedup). Guards keep it cheap and
+  safe: domain extraction only runs when the cache actually holds domain IOCs
+  (tracked at refresh time), the message scan is capped (2 KB, ≤12 candidates),
+  IPv4 literals are excluded, and the extractor is linear (ReDoS-verified — an
+  adversarial 6 KB token + 5 000 labels parses in <1 ms). Only exact matches
+  against the known-bad cache fire, so extra candidates are inert. New test:
+  `tests/ioc-domain-match.test.ts` (10 assertions covering extraction, defang,
+  IPv4 exclusion, bounds, and ReDoS safety).
+
+This closes the gap deferred in 2.43.0. Green: tsc, smoke (13,882),
+ioc-domain-match (10).
+
+## [2.43.0] - 2026-07-05
+
+### Fix — agent MITM/self-DoS hardening, MISP SSRF, exQL correctness
+
+A fifth adversarial review pass (agent active-response/self-protection, threat-intel/
+MISP feeds, exQL search engine, file-upload/download surface) found one HIGH agent
+defect and several MED issues. The file-upload/download surface reviewed clean.
+Agent runtime → 1.29.3.
+
+**Agent (endpoint)**
+
+- **Server identity was never verified — a network MITM could take over active
+  response** (`agent/exsiem-agent.js`, HIGH). The agent's request paths hard-coded
+  `rejectUnauthorized: false` ("accept any cert for self-signed enterprise SIEMs"),
+  and mTLS only presents the *client* cert — nothing pinned the *server*. A MITM on
+  the route to the SIEM could present any certificate, capture the `Bearer` API key,
+  and answer `/actions/pending` with arbitrary commands (`isolate_host`,
+  `kill_process`, `disable_user`, …), which flow straight into the active-response
+  runner. Fixed by adding real server verification: `serverCaPath` (CA/chain →
+  full verification), `serverFingerprint` (leaf-cert SHA-256 pin — verifies a
+  self-signed SIEM *without* trusting a CA, recommended), and `tlsVerify` (system
+  CA). When none is configured the agent keeps the legacy accept-any behavior but
+  logs a prominent one-time security warning, and a misconfigured `serverCaPath`
+  fails closed instead of silently downgrading.
+- **`kill_process` by name could kill the agent itself** (`agent/exsiem-actions.js`,
+  MED). The self-kill guard only refused names containing `exsiem`, but the agent
+  runs as `node exsiem-agent.js` — so `processName:"node"` passed the guard and
+  `pkill -9 -x node` would take out the agent (and every Node process). The guard
+  now also refuses the interpreter/script basenames (`node`/`node.exe`, argv[1]);
+  PID-targeted kills of a specific hostile process are still allowed.
+- **Argument injection via a leading dash in a name** (`agent/exsiem-actions.js`,
+  MED). `isSafeName` permitted values starting with `-`, so a server-supplied
+  `username`/`processName` like `--help`/`-rf` was parsed as a *flag* by the target
+  tool (`usermod --help`, `pkill -x -<flag>`). Now refused. The misleading "never a
+  shell" comment was corrected — these names ARE interpolated into shell command
+  strings, so the charset regex is the primary injection barrier.
+- **Anti-tamper bypass via a forgeable upgrade marker** (`agent/exsiem-agent.js`,
+  MED). `isUpgradeInProgress()` returned true for a bare `existsSync()` of
+  `agent-upgrade.marker`, and during an "upgrade" self-protection silently
+  re-baselines instead of alerting — so an attacker could `touch` the marker to
+  silence tamper detection while editing the runtime. It now requires the marker to
+  be the JSON the self-updater actually writes (`{toVersion, ts, …}`) AND to be
+  recent (≤15 min), which also fixes a reliability bug where a stale marker from a
+  crashed upgrade disabled tamper detection permanently.
+
+**Server**
+
+- **SSRF in MISP threat-intel fetches** (`server/mispService.ts`, HIGH+MED). `getEvent`
+  called `validateUrl()` without `await`, so its SSRF check never ran (the sole
+  method missing it) — a tenant-configured MISP `url` of `http://169.254.169.254`
+  was fetched unchecked. Additionally the URL guard was lexical-only (no DNS
+  resolution → DNS-rebinding bypass) and every fetch followed redirects. Fixed by
+  awaiting the check, upgrading `validateUrl` to the DNS-resolving
+  `isPublicFetchUrlSafe`, and adding `redirect:"error"` to all six fetches.
+- **exQL numeric comparisons over JSONB silently returned nothing**
+  (`server/exqlEngine.ts`, MED). `np./rp.` numeric operators (`>`,`<`,`>=`,`<=`)
+  cast the JSONB value unconditionally to `::numeric`, so one non-numeric row (common
+  in heterogeneous payloads) aborted the whole query with a cast error — a hunt like
+  `where np.event.duration > 1000` returned an error/empty instead of results. Now
+  routed through a guarded `CASE WHEN … ~ '^-?[0-9]+(\.[0-9]+)?$'` cast (non-numeric
+  values are unmatched, not fatal); verified against a live DB.
+- **exQL `not_regex` failed open** (`server/exqlEngine.ts`, LOW/MED). When the ReDoS
+  guard rejected a pattern, `not_regex` returned `1=1` (match everything), silently
+  voiding an analyst's exclusion. Now fails closed (`1=0`), matching the positive
+  `regex` case.
+
+Deferred with rationale: domain/URL-typed IOCs are loaded but never matched against
+log host/DNS fields (a real detection-coverage gap, but a feature-sized change needing
+its own field-extraction + normalization design — tracked separately); the exQL
+in-memory `eventstats` fetch pool (200k) is a documented correctness/UX tradeoff, not
+tightened here; scalar `between` on a text column left as-is to avoid regressing the
+common numeric-column path.
+
+New regression tests: leading-dash arg injection refused, `node` interpreter self-kill
+refused, Windows `MACHINE$`/`DOMAIN\user` still allowed. Green: tsc, smoke (13,882),
+agent action/live-query/log-pipe/DNS/mTLS/self-protect/self-update suites, exQL suites.
+
+## [2.42.1] - 2026-07-05
+
+### Fix — correlation detection gap, AI tenant-isolation, and auth hardening
+
+A fourth adversarial review pass (auth/session/enrollment, correlation/offense
+engine, AI/LLM integration, client XSS) surfaced one detection-correctness bug
+and several isolation/robustness gaps. The client review found no XSS. All
+changes are server-side (agent runtime unchanged at 1.29.2).
+
+- **Grouped correlation rules fired for only ONE group per time window**
+  (`server/realtimePipeline.ts`, MED/HIGH — silent missed detections). Grouped
+  rules (`groupByField` set — "5 failed logins from the *same* source IP", the
+  core of brute-force / password-spray / port-scan detection) are meant to skip
+  the rule's global `last_triggered` cooldown and rely on the in-memory per-group
+  cooldown. The `SELECT ... FOR UPDATE` honored that, but the follow-up `UPDATE`
+  hard-coded the global `last_triggered < windowStart` guard for every rule — so
+  once *any* group fired, `last_triggered = NOW()` made every other group's
+  `UPDATE` match zero rows and **produce no alert**. A second attacker IP (or
+  sprayed account) in the same window was silently dropped. Fixed by giving
+  grouped rules a dedicated path that fires each qualifying group directly
+  (per-group idempotency is already guaranteed by `isGroupOnCooldown`/
+  `markGroupFired` plus alert-level `ON CONFLICT(fingerprint)` dedup); non-grouped
+  rules keep the row-lock + global-cooldown transaction. Verified against a live
+  DB: with a prior group already fired, the old query fired the second group 0×,
+  the fixed query fires it.
+- **Cross-tenant log content commingled in one shared AI classifier prompt**
+  (`server/aiStreamClassifier.ts`, MED — tenant isolation). The batch classifier
+  spliced 100 queued logs regardless of tenant and sent them in a single Ollama
+  prompt, so one tenant's raw log lines shared an LLM context with another's (and
+  a crafted log line from tenant A could steer tenant B's classification) — the
+  exact cross-tenant model bleed the rest of the pipeline explicitly guards.
+  Fixed by grouping each batch by `tenantId` and classifying one group per call.
+- **AI model call in `invokeOnce` had no timeout** (`server/aiModelProvider.ts`,
+  LOW — availability). `chat()`/`chatWithModel` race the SDK call against a
+  timeout, but `invokeOnce` did not, so a hung provider could wedge the caller —
+  notably the serialized incident-narrative queue — indefinitely. Added the same
+  60 s `Promise.race` timeout.
+- **Timing-unsafe comparison of a per-node cluster secret**
+  (`server/nodeRegistry.ts`, LOW/MED). The register endpoint decided whether to
+  echo back an existing node's secret using a plain `===` against the
+  attacker-presented secret, a timing side-channel (every other node-secret check
+  in the file already uses `timingSafeEqual`). Switched to a length-guarded
+  `timingSafeEqual`.
+- **`/api/auth/mfa-enterprise-setup` was reachable by any authenticated user**
+  (`server/routes.ts`, LOW). Added `requireAdmin` so a viewer/analyst can't drive
+  the enterprise-MFA provider setup/probe flow (consistent with the other admin
+  MFA routes).
+
+The review confirmed the auth/session/enrollment layer is otherwise
+well-hardened (bcrypt cost 12 + constant-time dummy-hash anti-enumeration,
+reachable login lockout mirrored on MFA-verify, session regeneration on every
+login path, timing-safe secret compares, agent tokens stored hashed, mTLS
+enrollment fingerprint-pinned), and that the offense lifecycle, dedup, tenant
+scoping, and correlation-rule ReDoS guard are sound. Cluster node registration
+trusting a body `tenantId` was reviewed and left as-is: it sits entirely inside
+the operator-level `CLUSTER_KEY` trust boundary (the forward path already ignores
+body `tenantId` and binds to the registered node), so per-tenant cluster
+enrollment would be an architecture change, not a bug fix. Full suite green: tsc,
+smoke (13,882), the AI ACL/tenant-lock/domain-lock suites, and the rule-API
+suites.
+
+## [2.42.0] - 2026-07-05
+
+### Fix — broad security & correctness sweep (9 real defects across server + agent)
+
+A wider adversarial bug hunt (five parallel code-review passes over the agent
+detection/response modules and the server auth, tenant-isolation, detection, and
+crypto paths) surfaced nine genuine defects. All are fixed and covered by
+regression tests (agent runtime → 1.29.2). No behavior in the kernel-telemetry
+stack changed.
+
+**Server**
+
+- **SSRF via redirect in the SOAR engine** (`server/soarEngine.ts`, HIGH). The
+  `api_call`, `send_notification` (webhook), and `disable_user` actions validated
+  the destination URL with `isAllowedSoarUrl` but then followed HTTP redirects, so
+  an allow-listed host could 302 the request to `169.254.169.254` (cloud IMDS) or
+  an internal service — and `disable_user` forwards a Bearer token, so the token
+  would leak to the redirect target. Fixed by adding `redirect: "error"` to all
+  three `fetch` sites (same fail-closed pattern already used in `cloudApiPoller`).
+- **Cross-tenant dead-letter queue exposure** (`server/eventQueueService.ts` +
+  `server/enterpriseRoutes.ts`, HIGH). `GET /queue/dead-letter` and its
+  `/retry` returned and re-injected *every tenant's* failed events to any admin.
+  `getDeadLetterQueue`/`retryDeadLetter` now take a `tenantId` scope, and the
+  routes pass `scopeTenant(req)` (null only for superadmin) so a tenant admin
+  sees and retries only their own events.
+- **Global AI-budget read + resource-mode write not restricted to superadmin**
+  (`server/enterpriseRoutes.ts`). `/ai/budgets` now returns only the caller's
+  tenant budget unless superadmin; the process-wide `/ai-resource/mode` setter is
+  gated `requireRole("superadmin")` instead of `requireAdmin`.
+- **Login-event audit log readable by any authenticated user**
+  (`server/securityRoutes.ts`, LOW-MED). `/login-events` and `/login-events/count`
+  are now `requireAdmin` — they expose usernames, source IPs, and failure reasons.
+- **Artifact relevance never decayed** (`server/artifactLifecycle.ts`, MED). The
+  cross-case correlation job (every 5 min) re-stamped `last_seen = NOW()` on every
+  linked artifact, pinning `relevance_score` at 100 forever and defeating age
+  decay. Recurrence is already rewarded by the `linked_offense_count` boost, so the
+  `last_seen` bump was removed.
+
+**Agent runtime**
+
+- **Replay TTL failed open on a missing/forged timestamp**
+  (`agent/exsiem-actions.js`, `agent/exsiem-livequery.js`, MED). An active-response
+  action or live-query with no parseable `createdAt` skipped the TTL check entirely
+  (the only replay bound the agent has, by design), so a captured command could be
+  replayed indefinitely. Now fail-closed: missing/unparseable `createdAt` is
+  rejected, a far-future timestamp (beyond a 5-min skew allowance) is rejected as
+  bogus, and `ttlSecs` is clamped to 1 hour so it can't extend the replay window.
+- **Credential redaction leaked the secret value**
+  (`agent/exsiem-logpipe.js`, MED-HIGH). The built-in `secret` pattern masked only
+  the scheme keyword, so `Authorization: Bearer <jwt>` left the JWT in cleartext,
+  and it missed JSON-quoted forms like `"password":"…"`. The pattern now absorbs
+  optional quotes and an optional auth-scheme word so the whole credential value is
+  masked.
+- **DNS DGA scoring used an unreachable raw-entropy threshold**
+  (`agent/exsiem-dnsmon.js`, MED). The Shannon-entropy gate compared raw bits/char
+  against a fixed threshold that short random labels can never reach, so real DGA
+  domains slipped through. Entropy is now normalized by `log2(len)` (a 0..1 ratio),
+  restoring detection of short high-entropy labels.
+- **DNS tunneling cardinality: false positives + unbounded memory**
+  (`agent/exsiem-dnsmon.js`, MED-HIGH). Ordinary CDN/analytics fan-out (many short
+  subdomains under one parent) tripped the T1048.003 exfil heuristic, and the
+  per-parent subdomain sets grew without bound. Only tunnel-shaped labels
+  (≥20 chars, long hex/base32, or ≥12-char high-entropy) now count toward
+  cardinality; parent tracking is capped (LRU-evicted at 4096) and per-parent sets
+  are bounded.
+
+Full suite green after the fixes: tsc, smoke (13,882), and the agent
+action/live-query/log-pipe/DNS suites, with new regression assertions for the
+fail-closed TTL, the Bearer/JSON credential redaction, the normalized DGA gate,
+and the CDN-fan-out tunneling negative case.
+
+**Round-2 review addendum** (realtime/reporting + storage passes):
+
+- **DNS-rebinding SSRF in the alert-notification webhook channel**
+  (`server/realtimePipeline.ts`, MED). The pipeline's `webhook` notification
+  channel validated the destination with a synchronous literal-hostname check
+  that never resolved DNS, so a channel URL whose A record points at
+  `169.254.169.254`/an internal host bypassed it (and the `fetch` followed
+  redirects). Every other notification sender already routes through the shared
+  async guard; this one path was migrated to `isPublicFetchUrlSafe` (resolves and
+  re-checks every A/AAAA record) plus `redirect:"error"`, and the dead sync helper
+  was removed.
+- **Defensive pagination clamp** (`server/storage.ts`, LOW). `getSecurityLogsPaginated`
+  now clamps `page`/`limit` internally (a negative page would compute a negative
+  SQL OFFSET → 500). Both current callers already clamp; this keeps the method
+  safe on its own. The realtime/reporting and storage/Drizzle review passes
+  otherwise found the websocket/SSE tenant partitioning, report generation, CSV
+  formula-injection defanging, SQL parameterization, and tenant-scoped DELETE/UPDATE
+  paths all sound.
+
+**Round-2 review addendum** (log-ingestion / parsing pass):
+
+- **Quadratic (O(n²)) parse-cost DoS in the vendor key=value extractors**
+  (`server/logParsers.ts`, HIGH). ~20 vendor parsers run unbounded
+  `while (re.exec(line))` `key=value` loops; a single crafted log line with a
+  long delimiter-free token drove them into quadratic backtracking (~3 s of
+  100% CPU per line, measured), and because the whole gate→parse pipeline is
+  synchronous on one event loop, one such line blocks ingest for *all* tenants —
+  reachable by any authenticated tenant via `/api/logs/ingest`, `/v1/logs`, or
+  the API batch. Fixed with a linear `LONG_UNBROKEN_RUN` guard that routes any
+  line carrying a ≥2048-char non-whitespace token straight to a raw
+  normalization before the parser chain (the full original text is still
+  preserved by the caller in `rawPayload.originalMessage`), plus tightening the
+  field-extraction window from 64 KB → 16 KB. Worst-case parse for the original
+  proof-of-concept drops from ~3000 ms to ~8 ms; legitimate lines (including a
+  1.5 KB base64 field) parse unchanged. New regression test asserts the guard
+  fires and is fast.
+- **Tenant gate keep/drop rules silently skipped on HTTP/OTLP/API ingest**
+  (`server/routes.ts`, `server/routes/socOperations.ts`, MED). `gateLog`'s
+  Layer-2 tenant keep/drop rules are gated on a `tenantId` argument that three of
+  the four ingestion callers never passed (only syslog did), so tenant "drop"
+  rules (noise suppression / quota) and "keep" rules (force-retain a
+  security-relevant event past the low-score/dedup/rate-limit layers) never ran
+  for HTTP/OTLP/API ingest. Fixed by threading `tenantId` (already in scope) into
+  all three `gateLog` calls.
+- **Deduplication cache was process-global, not tenant-scoped**
+  (`server/logGate.ts`, MED). The dedup LRU key was `sha256(message[:500])` with
+  no tenant component, so within the 60 s TTL one tenant's identical log text
+  suppressed another tenant's genuine event (cross-tenant detection-evasion /
+  data loss — an attacker on tenant A could pre-seed common security strings to
+  dedup away tenant B's matching events). Fixed by including the tenant in the
+  dedup key.
+
+The parsing pass otherwise confirmed (empirically, across all ~8,900 regex
+literals) no exponential/catastrophic backtracking exists, the top-level parser
+is try/caught, and per-request work is bounded. Full suite green after the
+fixes: tsc, smoke (13,882), parser-completeness (195), parser-corpus, and OTLP
+ingest (23).
+
+## [2.41.1] - 2026-07-05
+
+### Fix — kernel-telemetry anti-tamper bypass on restart + provisioning race
+
+Two real defects found in an adversarial review of the kernel-telemetry stack
+(agent runtime → 1.29.1):
+
+- **Verify-before-spawn was a one-time check — the pin was bypassed on every
+  restart** (`agent/exsiem-ktelemetry.js`). The sha256 integrity gate ran only in
+  `start()`. Restarts go `onChildExit → scheduleRestart → spawnChild()`, and
+  `spawnChild()` re-executed the sidecar path with **no** hash re-check. An
+  attacker who could write to the install dir could overwrite the binary and kill
+  the sidecar; the restart would then run the **tampered** binary with the
+  agent's privileges — defeating the entire anti-tamper control after the first
+  spawn. Fixed by extracting the check into `verifyBinaryOrRefuse()` and calling
+  it at the top of **every** `spawnChild()`; on mismatch it fails closed and does
+  **not** reschedule (so a tampered binary can't busy-loop). New regression test:
+  a swap-after-first-spawn is refused on restart, doesn't busy-loop, and a clean
+  restart still respawns (kernel-telemetry suite now 218 asserts).
+- **No single-flight guard on async provisioning** (`agent/exsiem-agent.js`).
+  `syncKTelemetry()` is invoked unawaited from startup and from every remote-config
+  apply, so two provisioning passes could overlap and race on the provisioner's
+  shared `<sidecar>.part` staging file (one run's download deleted/renamed out
+  from under another), spuriously failing auto-provisioning. Fixed by memoizing
+  the in-flight `provisionKTelemetry()` promise so concurrent callers share one
+  `ensure()` run.
+
+Both were caught by review, fixed, and re-verified live end-to-end against a
+running server (provision → verified spawn → events flow → tampered binary
+refused). Full suite green: tsc, smoke (13,882), ktelemetry (218), ktelfetch
+(44), addons (21). Server-side + Go-sidecar review found no issues.
+
+## [2.41.0] - 2026-07-05
+
+### Kernel telemetry in the operator console (Agents → Configure)
+
+Surface the kernel-EDR stack in the UI so an admin can turn it on and provision
+sensors without touching env vars or config files.
+
+- **New "Kernel Telemetry (eBPF / ETW)" section** in the Agents → Configure dialog
+  (`client/src/pages/agents.tsx`): a switch to enable kernel telemetry per agent,
+  a switch for **zero-touch auto-provisioning** (download + verify the signed
+  sidecar matching this host's OS/arch), and — for the manual path — a sidecar
+  path field + a pinned sha256 field (both disabled while auto-provision is on).
+  Wired through the existing config form → `PATCH /api/agents/:id/config` → the
+  agent's next heartbeat, exactly like every other capability toggle.
+- **Schema** (`shared/schema.ts`): `updateAgentConfigSchema` gains
+  `kernelTelemetryAutoProvision` (bool) and `kernelTelemetrySidecarSha256`
+  (hex string). Without these, Zod would have silently stripped the new keys and
+  the toggles wouldn't have persisted — so this makes the UI controls real.
+- Platform → 2.41.0 (UI + schema; agent runtime unchanged at 1.29.0). Verified:
+  tsc clean + full production `vite build` clean, then **live-verified against a
+  running stack** (real Postgres + server) — headless-Chromium drive of the
+  Configure dialog confirmed the section renders, the enable/auto-provision
+  switches reactively enable/disable the manual path + sha256 fields, and a
+  `PATCH /api/agents/:id/config` round-trip persists the new keys (proving the
+  schema addition works). Screenshot: `docs/kernel-telemetry-config-ui.png`.
+
+## [2.40.0] - 2026-07-05
+
+### Turnkey sidecar auto-provisioning + packaging-drift fix
+
+Make the signed sidecar supply chain **zero-touch**: the agent now deploys and
+verifies the kernel-telemetry sidecar itself, and a latent installer packaging
+drift is fixed so every module the agent requires is always shipped.
+
+- **New module `agent/exsiem-ktelfetch.js`** — the sidecar auto-provisioner. When
+  `kernelTelemetryAutoProvision` is on (and kernel telemetry is enabled), the
+  agent fetches the signed `GET /api/agents/addons` manifest, selects the
+  artifact matching this host's **os + arch** (`process.platform`/`process.arch`
+  → linux/windows · amd64/arm64), downloads it from `/downloads/agent-addons/`
+  into the install dir, **verifies its sha256**, chmod +x's it (POSIX), atomically
+  installs it, and wires the verified path + pin into the verify-before-spawn
+  gate. **Fail-closed** on any mismatch (staged file deleted, nothing installed,
+  agent stays on polling); **idempotent** (`current` → no re-download); honours
+  the optional end-to-end manifest signature (`verifyToken`). Every external
+  effect is injected → fully unit-testable (44 asserts, no network/fs/binary).
+- **Agent integration** (`exsiem-agent.js`): new config
+  `kernelTelemetryAutoProvision` (+ `kernelTelemetrySidecarSha256` from the prior
+  change), remote-config-toggleable; `syncKTelemetry` provisions before start and
+  rebuilds the consumer with the resolved path/pin.
+- **Packaging-drift fix** (`server/routes.ts`): the `/downloads/agent/` whitelist
+  AND the `.deb` embed list are now **derived from the authoritative
+  `agentInstaller.RUNTIME_JS`** instead of hand-maintained subsets that had
+  fallen behind (they were missing the Wave 10–18 modules + the kernel-telemetry
+  consumer). A missing entry would 404 at install time / omit the file from the
+  `.deb` and crash the agent on `require`. Adding `exsiem-ktelfetch.js` to
+  `RUNTIME_JS` now propagates everywhere automatically.
+- **Tests**: new `tests/agent-ktelfetch.test.ts` (mapOs/mapArch, isSafeName,
+  canonical+signature, ensure() across disabled/unsupported/no-artifact/invalid/
+  bad-entry/installed/current/sha256-mismatch/signature-gate/download-error).
+  Wired into CI.
+- **Agent runtime → 1.29.0** (30 runtime files), platform → 2.40.0.
+
+## [2.39.0] - 2026-07-05
+
+### Signed sidecar distribution + verify-before-spawn (supply-chain integrity)
+
+Close the supply-chain gap on the optional native kernel-telemetry sidecars: the
+agent now **verifies a sidecar binary's hash before executing it**, delivered
+through a signed server manifest and a cross-arch, keyless-signed CI pipeline.
+
+- **Server: signed add-ons manifest** (`server/agentAddons.ts`, new). `GET
+  /api/agents/addons` (Bearer auth) returns `{ version, addons:[{name, os, arch,
+  version, sha256, size}], signature }` — each sidecar binary hashed at request
+  time (cached by mtime/size) and the manifest HMAC-signed with the **same server
+  secret** the agent self-upgrade manifest + active-response signatures use. The
+  binaries are served at `/downloads/agent-addons/<name>` (whitelisted to the
+  known artifact basenames, path-traversal guarded). An absent/empty dist dir
+  yields a signed empty manifest so the agent degrades cleanly. Populated from the
+  signed CI release; set `EXSIEM_ADDONS_DIR` to point at the dist directory.
+- **Agent: verify-before-spawn integrity gate** (`exsiem-ktelemetry.js`). A new
+  `expectedSha256` pin (config `kernelTelemetrySidecarSha256`, from the signed
+  manifest) is checked against the on-disk sidecar bytes **before spawn**. A
+  mismatch, or an unreadable binary, **fails closed** — the sidecar is not
+  executed and the agent stays on userland polling. This is a real anti-tamper
+  control: the native sidecar runs with the agent's privileges. `summary()` now
+  reports `integrityPinned`.
+- **CI: cross-arch build + keyless signing** (`.github/workflows/agent-addons.yml`,
+  added in the prior change). Builds + unit-tests the eBPF and ETW sidecars for
+  amd64/arm64; on a published release, emits `SHA256SUMS` + `addons-manifest.json`
+  and **cosign keyless (Fulcio/Rekor) signatures** over them, attached to the
+  GitHub Release.
+- **Tests**: new `tests/agent-addons.test.ts` (canonical determinism, sha256 +
+  HMAC, download whitelist, empty-dir); `tests/agent-ktelemetry.test.ts` extended
+  with the verify-before-spawn matrix (match → spawn, mismatch/error → fail
+  closed, no-pin → unchanged) — 211 asserts green. Both wired into CI.
+- **Agent runtime → 1.28.0**, platform → 2.39.0.
+
+## [2.38.0] - 2026-07-05
+
+### Windows ETW kernel-telemetry add-on (`agent-addons/etw-windows/`, v0.1.0)
+
+The kernel-EDR sensor goes **cross-platform**. A new Windows add-on brings the
+same real-time, kernel-level telemetry to Windows via **ETW** (Event Tracing for
+Windows) — no kernel driver, no injection — emitting the *identical* KTEL wire
+contract as the Linux eBPF sidecar so the agent consumer is unchanged.
+
+- **New Go ETW sidecar** (built on `github.com/0xrawsec/golang-etw`, GPLv2). It
+  opens a real-time ETW session and subscribes to two kernel providers:
+  - `Microsoft-Windows-Kernel-Process` → `exec` (process start, with image +
+    command line + ppid, T1059) and `exit` (process stop; completes exec→exit
+    lineage).
+  - `Microsoft-Windows-Kernel-Network` → `connect` (outbound TCP connect,
+    IPv4/IPv6, T1071).
+  Events are written to stdout as the **KTEL NDJSON contract** — the same shape
+  the Linux sidecar produces, differing only in `source` (`"etw"` vs `"ebpf"`) —
+  so `exsiem-ktelemetry.js` ingests them with **zero platform-specific code**.
+- **Portable-mapping / Windows-consumer split.** The KTEL event mapping
+  (`ktel.go`) is OS-independent and **unit-tested on any build host**; the ETW
+  field-extraction (`etw_windows.go`) is `//go:build windows`. That means
+  `go test` verifies the mapping everywhere and `GOOS=windows go build` verifies
+  the ETW path compiles — validated in this change as a real `PE32+` x86-64
+  binary. Live ETW capture is validated out-of-band on a Windows host (CI here is
+  Linux-only); the ETW event-ID/field mapping is defensive (multiple candidate
+  property keys) for that reason.
+- **Best-effort per-provider enable** (mirrors the Linux per-probe attach): one
+  provider failing does not disable the other. Requires Administrator (kernel ETW
+  needs elevation); exits non-zero with an honest reason otherwise so the agent
+  degrades to polling. Read-only observation — a signed minifilter/WFP driver for
+  inline prevention is a separate, later, gated phase.
+- Chose **Go over the originally-scoped .NET-AOT** to keep a single sidecar
+  toolchain with the Linux eBPF add-on and cross-compile Windows binaries from
+  Linux CI. Platform → 2.38.0 (add-on only; agent runtime and server unchanged).
+
+## [2.37.0] - 2026-07-05
+
+### eBPF add-on gains kernel-level tamper visibility (`signal_generate`, v0.3.0)
+
+The Linux eBPF sidecar grows to **6 stable kernel tracepoints** with a new
+`signal:signal_generate` probe, and the agent consumer learns a `kill` event
+type — giving ExSIEM real-time, kernel-level visibility into one process
+terminating another (the primitive behind killing a security tool or stopping a
+service).
+
+- **New `signal:signal_generate` probe** (`bpf/exsiem_ktel.bpf.c`, a regular
+  tracepoint — attaches everywhere ≥ 5.8, alongside exec/connect/exit even on
+  hosts without the syscalls group). It forwards **only cross-process
+  control/terminate signals** (`SIGINT`/`SIGQUIT`/`SIGABRT`/`SIGKILL`/`SIGTERM`/
+  `SIGSTOP`); self-directed signals are filtered in-kernel to keep the stream
+  low-noise. The sender is `current`; the target pid + comm ride the tracepoint
+  record.
+- **New `kill` KTEL event** in `exsiem-ktelemetry.js`: carries sender pid/comm,
+  `targetPid`, `targetComm`, and the signal number. The consumer elevates a
+  `kill` to a **warning tagged T1562.001 (Impair Defenses)** when the target
+  looks like a security / monitoring tool (`isSecurityToolTarget` — matches
+  ExSIEM's own processes plus common EDR/AV/audit daemons); ordinary kills are
+  low-noise `process` telemetry. Signal numbers render as names (`SIGKILL`, …).
+- **Sidecar bumped to v0.3.0**; `signal`/`targetcomm` fields added to the KTEL
+  line; Go decode + JS `normalizeEvent` unit tests extended for `kill`
+  (199 kernel-telemetry asserts green).
+- **Agent runtime → 1.27.0** (consumer changed), platform → 2.37.0.
+- **Live-verified** on a real kernel: `bash → SIGTERM → sleep` captured
+  end-to-end through the sidecar and consumer.
+
+## [2.36.0] - 2026-07-05
+
+### eBPF add-on grows to 5 kernel tracepoints (`agent-addons/ebpf-linux/` v0.2.0)
+
+The Linux eBPF sidecar extends from 2 to **5 stable kernel tracepoints**, moving
+closer to CrowdStrike / SentinelOne-class coverage while keeping the same KTEL
+NDJSON contract, add-on model, and pure-JS agent core.
+
+- **Three new probes** in `bpf/exsiem_ktel.bpf.c`, all behind the existing
+  ring-buffer + KTEL contract (no consumer changes needed —
+  `exsiem-ktelemetry.js` already maps these event types):
+  - `sched:sched_process_exit` → `exit` events, completing the exec→exit
+    process lineage in real time (thread exits are filtered out in-kernel; only
+    the thread-group leader's death is emitted).
+  - `syscalls:sys_enter_ptrace` → `ptrace` events (one process attaching to /
+    reading another — the Linux credential-theft primitive, **T1003**), carrying
+    the target pid.
+  - `syscalls:sys_enter_setuid` → `setuid` events (a process changing its uid —
+    privilege change, **T1548**), carrying the new uid.
+- **Best-effort per-probe attach.** The sidecar now attaches each tracepoint
+  independently and requires only that at least one succeed. Hosts that don't
+  expose the `syscalls` tracepoint group (some containers) still stream
+  exec/connect/exit; a missing probe never disables the others. The attached set
+  is logged to stderr at startup.
+- **Sidecar bumped to v0.2.0**; new `target`/`newuid` fields added to the KTEL
+  line; decode unit tests extended (`main_test.go`) for exit/ptrace/setuid.
+- **Live-verified** on a real kernel: exec/connect/exit captured and flowed
+  end-to-end; ptrace/setuid attach where the host exposes the syscalls group.
 ### Fix — UEBA login-hour anomalies used linear clock math; 30-day counter never decayed
 
 Two remaining items from the UEBA audit:

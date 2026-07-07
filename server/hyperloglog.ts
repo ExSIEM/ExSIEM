@@ -145,10 +145,14 @@ export class HLL {
     let zeros = 0;
     for (let i = HEADER_SIZE; i < SKETCH_BYTES; i++) {
       const v = this.buf[i];
-      // Use 2**-v rather than 1/(1<<v): the register value (leadingZeros+1)
-      // can reach 32-33, and JS `<<` is a 32-bit shift (mod 32) that wraps to
-      // 1/2 there and goes negative at v=31, grossly corrupting the estimate.
-      sum += 2 ** -v;
+      // Use floating-point 2^-v, NOT 1/(1<<v): a register value is
+      // leadingZeros32(h2)+1, so v can legitimately reach 31–33 (via add() at
+      // high cardinality, or via merge/deserialize of a persisted sketch). The
+      // 32-bit signed shift 1<<v goes NEGATIVE at v=31 and WRAPS (shift count
+      // mod 32) at v>=32 — e.g. 1<<32 === 1, so a single register at 32
+      // contributed 1.0 (as if empty) and collapsed the estimate ~5x. 2**(-v)
+      // is the canonical HLL term and correct for every register value.
+      sum += 2 ** (-v);
       if (v === 0) zeros++;
     }
     let est = ALPHA_MM / sum;

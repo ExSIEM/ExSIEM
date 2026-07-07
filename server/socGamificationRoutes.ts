@@ -684,7 +684,7 @@ export function registerSOCGamificationRoutes(app: Express): void {
   });
 
   // POST /api/soc-metrics/record — record an analyst action
-  app.post("/api/soc-metrics/record", isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/soc-metrics/record", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.id || req.user?.claims?.sub;

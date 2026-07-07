@@ -36,6 +36,7 @@ import { eq, and, desc, sql, gte, or } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { randomUUID, createHash } from "crypto";
 import { isAllowedFetchUrl } from "./security";
+import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
 import {
   pgTable,
   uuid,
@@ -578,15 +579,18 @@ export async function shareIOC(iocEntry: any, tenantId: string): Promise<void> {
     try {
       const endpoint = process.env.COMMUNITY_ENDPOINT;
       if (endpoint) {
-        // Validate endpoint is a public HTTPS URL (prevent SSRF via env var)
-        if (!isAllowedFetchUrl(endpoint)) {
+        // DNS-resolving SSRF guard (matches the MISP pattern) — the lexical
+        // isAllowedFetchUrl alone is DNS-rebinding-susceptible. Verify the
+        // resolved host is public before sending the (anonymized) IOC + install id.
+        try { if (new URL(endpoint).protocol !== "https:") throw new Error("COMMUNITY_ENDPOINT must use HTTPS"); } catch (e: any) { throw e; }
+        if (!isAllowedFetchUrl(endpoint) || !(await isPublicFetchUrlSafe(endpoint))) {
           throw new Error("COMMUNITY_ENDPOINT must be a public HTTPS URL");
         }
-        try { if (new URL(endpoint).protocol !== "https:") throw new Error("COMMUNITY_ENDPOINT must use HTTPS"); } catch (e: any) { throw e; }
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 5000);
         await fetch(`${endpoint}/api/v1/contribute`, {
           method: "POST",
+          redirect: "error", // don't let a 3xx redirect the POST (with the body) to an internal host
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             iocType,
@@ -713,7 +717,7 @@ export async function syncCommunityFeed(tenantId: string): Promise<{ received: n
  * Enrich a specific IOC value with community data.
  * Returns how many community installations have seen it, plus metadata.
  */
-export async function enrichWithCommunityData(iocValue: string): Promise<{
+export async function enrichWithCommunityData(iocValue: string, tenantId: string): Promise<{
   seenByOthers: number;
   communityFirstSeen: Date | null;
   communityLatestSeen: Date | null;
@@ -732,31 +736,38 @@ export async function enrichWithCommunityData(iocValue: string): Promise<{
 
   try {
     const hash = sha256(iocValue);
+    // Scope to the CALLER's own received community feed. ioc_value_hash is
+    // sha256 of the RAW value, so an unscoped match (the previous query had no
+    // tenant_id / is_received filter) let any authenticated user probe an exact
+    // value and read another tenant's contributed IOC metadata — a cross-tenant
+    // existence oracle + data leak. Mirror the tenant scope every other
+    // community read uses (tenant_id = ... AND is_received = TRUE).
     const result = await db.execute(sql`
       SELECT
         COALESCE(MAX(community_seen_count), 0) AS seen_count,
         MIN(community_first_seen) AS first_seen,
         MAX(community_latest_seen) AS latest_seen,
         MAX(malware_family) AS malware_family,
-        -- Pick the most SEVERE threat_level, not MAX(): threat_level is a text
-        -- enum and lexicographic MAX ('critical' < 'high' < 'low' < 'medium')
-        -- would downgrade a critical IOC to whatever sorts last alphabetically
-        -- when several community rows share this hash.
-        (
-          SELECT threat_level FROM community_shares
-          WHERE ioc_value_hash = ${hash}
-          ORDER BY CASE threat_level
-            WHEN 'critical' THEN 4 WHEN 'high' THEN 3
-            WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END DESC
-          LIMIT 1
-        ) AS threat_level,
+        -- threat_level is a text severity enum; MAX(text) is LEXICOGRAPHIC
+        -- ("critical" < "high" < "low" < "medium"), which is not severity order
+        -- and puts the most-severe value first, so MAX never picks it when a
+        -- less-severe-but-higher-sorting level is present (MAX('critical',
+        -- 'medium') = 'medium') — a critical community sighting was silently
+        -- downgraded. Collapse by explicit severity rank instead.
+        (ARRAY['low','medium','high','critical'])[
+          MAX(CASE threat_level
+                WHEN 'critical' THEN 4 WHEN 'high' THEN 3
+                WHEN 'medium'   THEN 2 WHEN 'low'  THEN 1 ELSE 0 END)
+        ] AS threat_level,
         (
           SELECT tags FROM community_shares
-          WHERE ioc_value_hash = ${hash}
+          WHERE ioc_value_hash = ${hash} AND tenant_id = ${tenantId} AND is_received = TRUE
           LIMIT 1
         ) AS tags
       FROM community_shares
       WHERE ioc_value_hash = ${hash}
+        AND tenant_id = ${tenantId}
+        AND is_received = TRUE
     `);
 
     if (!result.rows.length || !result.rows[0]) return defaultResult;

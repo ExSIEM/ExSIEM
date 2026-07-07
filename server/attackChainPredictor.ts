@@ -320,6 +320,14 @@ function groupAlertsBySourceIpAndTime(alertList: any[]): AlertGroup[] {
       if (Array.isArray(ips) && ips.length > 0) sourceIp = ips[0];
     }
 
+    // "unknown" is the absence-of-IP sentinel, not a correlating entity —
+    // grouping on it fuses every IP-less alert in the same tenant+hour into
+    // one fabricated attack chain (merged tactics, inflated kill-chain
+    // progress). Skip these, matching causalityEngine's NON_ENTITY_VALUES
+    // contract and the "unknown" special-case already used when emitting
+    // sourceIps below.
+    if (sourceIp === "unknown") continue;
+
     // Build a grouping key: sourceIp + rough time bucket (1h)
     const hour = new Date(alert.createdAt).toISOString().slice(0, 13);
     const key = `${sourceIp}::${hour}`;
@@ -466,22 +474,31 @@ export async function analyzeAttackChains(tenantId: string): Promise<void> {
         const mergedSourceIps = [...new Set([...(existing.sourceIps as string[]), ...sourceIps])];
         const mergedTargets = [...new Set([...(existing.targetAssets as string[]), ...targetAssets])];
 
-        // Merge techniques (union by techniqueId, fresh entry wins on overlap)
-        // rather than overwrite — overwriting dropped techniques recorded in
-        // earlier cycles. And predict from the MERGED tactic set: `predictions`
-        // was computed from only this cycle's tactics, so on a slow campaign
-        // whose later alerts have aged out of the 24h window it would predict an
-        // already-executed early phase while killChainProgress reports the full
-        // advance.
+        // Union-merge the technique evidence by techniqueId (min firstSeen / max
+        // lastSeen). The old code REPLACED the chain's accumulated techniques with
+        // only this group's, erasing the forensic timeline every 5-min cycle as
+        // earlier-tactic alerts aged out of the 24h window.
         const techById = new Map<string, ObservedTechnique>();
-        for (const t of (existing.observedTechniques as ObservedTechnique[]) ?? []) techById.set(t.techniqueId, t);
-        for (const t of observedTechniques) techById.set(t.techniqueId, t);
+        for (const t of ((existing.observedTechniques as ObservedTechnique[]) ?? [])) techById.set(t.techniqueId, t);
+        for (const t of observedTechniques) {
+          const prev = techById.get(t.techniqueId);
+          if (!prev) { techById.set(t.techniqueId, t); continue; }
+          techById.set(t.techniqueId, {
+            ...prev,
+            firstSeen: prev.firstSeen < t.firstSeen ? prev.firstSeen : t.firstSeen,
+            lastSeen: prev.lastSeen > t.lastSeen ? prev.lastSeen : t.lastSeen,
+            evidence: [...new Set([...(prev.evidence ?? []), ...(t.evidence ?? [])])].slice(0, 10),
+          });
+        }
         const mergedTechniques = [...techById.values()];
-        const mergedPredictions = predictNextMoves({ ...existing, observedTactics: mergedTactics } as any);
 
         const newKillChainProgress = calculateKillChainProgress(mergedTactics);
         const newAttackerProfile = inferAttackerProfile(mergedTactics, mergedAlertIds.length, mergedSourceIps.length);
         const newConfidence = calculateConfidence(mergedAlertIds.length, mergedSourceIps.length, mergedTactics.length, timeSpanHours);
+        // Predict from the MERGED tactic set, not the pre-merge group's tactics —
+        // otherwise a chain already at Exfiltration regresses its predictions to an
+        // earlier stage when a new group of earlier-tactic alerts merges in.
+        const mergedPredictions = predictNextMoves({ observedTactics: mergedTactics } as any);
 
         const updatedChain: AttackChain = {
           ...existing,
@@ -502,8 +519,8 @@ export async function analyzeAttackChains(tenantId: string): Promise<void> {
           .update(attackChains)
           .set({
             observedTactics: mergedTactics,
-            observedTechniques: observedTechniques,
-            predictedNextTactics: predictions,
+            observedTechniques: mergedTechniques,
+            predictedNextTactics: mergedPredictions,
             sourceIps: mergedSourceIps,
             targetAssets: mergedTargets,
             alertIds: mergedAlertIds,

@@ -1,11 +1,16 @@
 import os from "os";
 import { createChildLogger } from "./logger";
+import { workerId } from "./cluster";
 
 const fwdLog = createChildLogger("ingest-forwarder");
 
 // ── In-memory buffer for failed log forwarding ────────────────────────────────
 
 const MAX_BUFFER = 50_000;
+// Max logs sent per forward request. A full-buffer flush (up to MAX_BUFFER) in
+// one request would blow the manager's 10MB body cap and its per-statement bind
+// limit, so a backlog could never drain. Bounded chunks drain over several ticks.
+const MAX_FORWARD_CHUNK = 5_000;
 const logBufferByTenant = new Map<string, any[]>();
 let retryInterval: NodeJS.Timeout | null = null;
 let heartbeatInterval: NodeJS.Timeout | null = null;
@@ -163,8 +168,8 @@ export async function forwardLogsToManager(
         if (logBufferByTenant.size === 0) return;
         for (const [tid, tenantBuf] of Array.from(logBufferByTenant.entries())) {
           if (tenantBuf.length === 0) { logBufferByTenant.delete(tid); continue; }
-          fwdLog.info(`Retrying ${tenantBuf.length} buffered logs for tenant ${tid}`);
-          const toRetry = tenantBuf.splice(0);
+          fwdLog.info(`Retrying ${Math.min(tenantBuf.length, MAX_FORWARD_CHUNK)} of ${tenantBuf.length} buffered logs for tenant ${tid}`);
+          const toRetry = tenantBuf.splice(0, MAX_FORWARD_CHUNK);
           forwardLogsToManager(toRetry, tid).then(result => {
             if (result.error) {
               // Do NOT requeue here: forwardLogsToManager already re-buffered
@@ -208,7 +213,14 @@ export function startHeartbeatCycle(): void {
     return;
   }
 
-  const nodeName = process.env.EXSIEM_NODE_NAME || os.hostname();
+  // Per-worker identity: startHeartbeatCycle() runs in EVERY cluster worker, and
+  // all workers receive syslog via SO_REUSEPORT, so all of them must forward.
+  // With a shared (hostname, ip) identity only ONE worker won the registration
+  // INSERT and got a secret; the others got no secret, could never forward, and
+  // silently dropped their share of ingested logs. Append the stable worker slot
+  // so each worker registers as its own node and gets its own secret.
+  const baseNodeName = process.env.EXSIEM_NODE_NAME || os.hostname();
+  const nodeName = `${baseNodeName}-w${workerId()}`;
   const ipAddress = getLocalIpAddress();
   const port = Number(process.env.PORT ?? 5000);
   const clusterKey = getClusterKey();

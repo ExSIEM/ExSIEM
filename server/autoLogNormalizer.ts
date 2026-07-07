@@ -304,11 +304,19 @@ function tryW3cIis(line: string): RuleResult | null {
   if (line.startsWith("#")) {
     return { detectedFormat: "w3c_iis_header", confidence: 0.82, fields: { header: line }, message: line, source: "iis", level: "info" };
   }
-  const re = /^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)/;
+  // IIS W3C default field order (see server/logParsers.ts):
+  //   date time s-ip cs-method cs-uri-stem cs-uri-query s-port cs-username
+  //   c-ip cs(User-Agent) sc-status sc-substatus sc-win32-status time-taken
+  // cs-uri-query (usually "-") was missing here, so the (\d+) s-port group
+  // tried to match the query token and the whole line failed to parse — it
+  // then degraded to bestEffortParse, which reads ips[0] (the server s-ip) as
+  // sourceIp and ips[1] (the client c-ip) as destinationIp, inverting attacker
+  // and server on every standard IIS request.
+  const re = /^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)/;
   const m = re.exec(line);
   if (!m) return null;
-  const [, date, time, sip, method, uriStem, port, username, cip, userAgent, status, substatus, win32, timetaken] = m;
-  const fields: Record<string, string> = { method, uriStem, port, userAgent, status, substatus, win32, timetaken };
+  const [, date, time, sip, method, uriStem, uriQuery, port, username, cip, userAgent, status, substatus, win32, timetaken] = m;
+  const fields: Record<string, string> = { method, uriStem, uriQuery, port, userAgent, status, substatus, win32, timetaken };
   const code = Number(status);
   const level = code >= 500 ? "error" : code >= 400 ? "warning" : "info";
   return { detectedFormat: "w3c_iis", confidence: 0.85, fields, timestamp: `${date}T${time}`, source: sip, level, message: `${method} ${uriStem} ${status}`, sourceIp: cip, destinationIp: sip, user: username === "-" ? "" : username, eventType: "http_request" };
@@ -367,14 +375,13 @@ function tryKeyValue(line: string): RuleResult | null {
   for (let bi = 0; bi < boundaries.length; bi++) {
     const start = boundaries[bi].valueStart;
     let end = bi + 1 < boundaries.length ? boundaries[bi + 1].matchStart : line.length;
-    // Quoted key= spans are excluded from `boundaries`, so the next unquoted
-    // boundary can sit past a quoted pair. Clamp this value's end to the start
-    // of any quoted span that begins within it, otherwise an unquoted value
-    // followed by a quoted key= (e.g. `srcip=10.0.0.1 msg="…"`) swallows the
-    // whole quoted segment.
-    for (const [a] of consumed) {
-      if (a >= start && a < end) end = a;
-    }
+    // A quoted key=value pair between this boundary and the next unquoted key
+    // was skipped when building `boundaries`, so `end` would otherwise run past
+    // it and absorb the quoted pair's raw text into this (unquoted) value —
+    // e.g. `act=deny msg="C2 beaconing" src=…` stored act as
+    // `deny msg="C2 beaconing"`, breaking action-based detection. Clamp `end`
+    // to the start of the nearest already-consumed quoted span after `start`.
+    for (const [a] of consumed) { if (a >= start && a < end) end = a; }
     const raw = line.slice(start, end).trim();
     // Don't overwrite a quoted value we already stored
     if (raw && fields[boundaries[bi].key] === undefined) {
@@ -615,12 +622,16 @@ export async function detectAndNormalize(rawLine: string, tenantId: string): Pro
   const key = cacheKey(trimmed);
   const cached = cacheGet(key);
   if (cached) {
-    const result = bestEffortParse(trimmed);
+    // The cache memoizes the detected FORMAT for lines sharing a prefix — it
+    // must NOT carry field values. Re-extract this line's own fields with the
+    // same cheap rule-based pass; the cache only lets us skip the expensive LLM
+    // fallback. Replaying cached values would stamp the first line's
+    // sourceIp/user/timestamp/message onto every later line whose first 100
+    // chars match (e.g. all Windows Event XML share a constant prefix), silently
+    // corrupting attribution.
+    const result = runRuleBasedDetection(trimmed) ?? bestEffortParse(trimmed);
     result.detectedFormat = cached.detectedFormat;
     result.confidence = cached.confidence;
-    for (const [k, v] of Object.entries(cached.fieldMapping)) {
-      (result as unknown as Record<string, unknown>)[k] = v;
-    }
     return buildNormalizedLog(rawLine, result);
   }
 
@@ -639,16 +650,14 @@ export async function detectAndNormalize(rawLine: string, tenantId: string): Pro
 
   const normalized = buildNormalizedLog(rawLine, ruleResult);
 
-  // Cache the detected pattern for future lines of same format
+  // Cache the detected FORMAT (label + confidence) for future lines sharing
+  // this prefix. Deliberately store NO field values — the cache-hit path
+  // re-extracts each line's own fields; caching values here would replay one
+  // line's sourceIp/user/timestamp onto later prefix-colliding lines.
   if (ruleResult.confidence >= 0.75) {
-    const fieldMapping: Record<string, string> = {};
-    for (const k of ["timestamp", "source", "level", "message", "sourceIp", "destinationIp", "user", "eventType", "category"] as const) {
-      const v = (ruleResult as unknown as Record<string, unknown>)[k];
-      if (typeof v === "string" && v) fieldMapping[k] = v;
-    }
     cacheSet(key, {
       detectedFormat: ruleResult.detectedFormat,
-      fieldMapping,
+      fieldMapping: {},
       confidence: ruleResult.confidence,
       lastUsed: Date.now(),
     });

@@ -17,6 +17,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # ── Security gate: fast static invariant checks + injection/ReDoS suites ────
+  # Runs first and blocks the build. Each check here encodes an invariant that a
+  # shipped security fix established (see CHANGELOG 2.44.0–2.50.0); a failure
+  # means a previously-fixed defect (IdP-claim trust, SSRF redirect, chat
+  # injection, ReDoS bypass, cross-tenant leak, missed-detection column bug)
+  # has regressed. No DB / network — cheap to run on every PR.
+  security-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Security regression invariants (authz / SSRF / injection / detection)
+        run: npx tsx tests/security-regression.test.ts
+      - name: Notification chat-injection guards (mrkdwn / markdown escaping)
+        run: npx tsx tests/notification-injection.test.ts
+      - name: Custom-parser ReDoS guard (nested-quantifier rejection)
+        run: npx tsx tests/custom-parser-redos.test.ts
+
   # ── TypeScript: compile + all DB-free test suites ──────────────────────────
   typecheck-and-tests:
     runs-on: ubuntu-latest
@@ -98,6 +121,12 @@ jobs:
         run: npx tsx tests/agent-mtls.test.ts
       - name: Agent mTLS server (fingerprint normalize/validate/PEM, peer-cert vs trusted-proxy-header priority, pin verdict matrix, enroll/unpin lifecycle, TOFU gate, RBAC)
         run: npx tsx tests/agent-mtls-api.test.ts
+      - name: Agent kernel-telemetry sidecar consumer (KTEL NDJSON map, verify-before-spawn integrity gate, supervision)
+        run: npx tsx tests/agent-ktelemetry.test.ts
+      - name: Signed add-on (sidecar) distribution manifest (canonical/sha256/HMAC, download whitelist)
+        run: npx tsx tests/agent-addons.test.ts
+      - name: Agent sidecar auto-provisioner (manifest fetch, os/arch select, download+verify, fail-closed, idempotent)
+        run: npx tsx tests/agent-ktelfetch.test.ts
       - name: Hardware harness simulation
         run: npx tsx tests/harness-hardware.test.ts
       - name: UI ↔ API integration audit
@@ -179,6 +208,8 @@ jobs:
         run: |
           psql "$DATABASE_URL" -c "CREATE EXTENSION IF NOT EXISTS pg_trgm"
           npx drizzle-kit push --force
+      - name: Detection engine end-to-end (grouped-spray → N alerts, single-event numeric, NULL-inclusive negation, reserved-word column)
+        run: npx tsx tests/detection-e2e.test.ts
       - name: Build the production artifact (client + server)
         run: npm run build
       - name: HTTP integration (boots dist/index.js, drives it over HTTP)

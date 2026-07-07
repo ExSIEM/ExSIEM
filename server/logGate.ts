@@ -13,6 +13,7 @@
 
 import { createHash } from 'crypto';
 import { parseLogLine } from './logParsers';
+import { isSafeRegex } from './customParserEngine';
 import { db } from './db';
 import { aiModels, gateRules, customParsers } from '@shared/schema';
 import { eq, and, or, sql, isNull } from 'drizzle-orm';
@@ -195,11 +196,15 @@ async function getTenantRules(tenantId: string): Promise<CompiledGateRule[]> {
       const rows = await db.select().from(gateRules)
         .where(and(eq(gateRules.tenantId, tenantId), eq(gateRules.isEnabled, true)));
 
-      // Heuristic: reject patterns with nested quantifiers to prevent ReDoS on
-      // the hot log-gate path (runs on every ingested message).
-      const REDOS_CHECKS = [/(\+|\*|\{[0-9,]+\})[+*?]/, /\([^)]*(\+|\*)[^)]*\)(\+|\*|\?)/];
+      // Reject ReDoS-prone patterns before compiling them onto the hot log-gate
+      // path (rule.pattern.test(entry.raw) runs on every ingested message, and
+      // entry.raw is an unbounded attacker-controlled log line). MUST use the
+      // canonical isSafeRegex (nested-quantifier walk + 500-char cap) — the old
+      // local REDOS_CHECKS here was a stale copy of the weak 2-pattern guard that
+      // was already replaced in realtimePipeline; it let `((a+))+` and `(a|a)+`
+      // through (nested groups slip past its `[^)]*` check).
       const safeGateRegex = (p: string): RegExp | undefined => {
-        if (!p || p.length > 2000 || REDOS_CHECKS.some(c => c.test(p))) return undefined;
+        if (!p || !isSafeRegex(p)) return undefined;
         try { return new RegExp(p, 'i'); } catch { return undefined; }
       };
       const rules: CompiledGateRule[] = (rows as any[])
@@ -302,8 +307,12 @@ export function gateLogSync(
       return { action: 'drop', reason: `low-score:${entry.score}`, level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.parsedMessage, parsedFields: entry.parsedFields, parserUsed: entry.parserUsed, isDuplicate: false };
     }
 
-    // Dedup
-    if (checkDedup(entry.parsedMessage, entry.score)) {
+    // Dedup — MUST pass tenantId (the LRU is process-global; a tenant-agnostic
+    // key lets one tenant's identical log text suppress another tenant's genuine
+    // event within the TTL window). The main gateLog() path already does this;
+    // this precomputed worker fast-path was dropping the arg, reintroducing the
+    // cross-tenant data-loss / detection-evasion the key design guards against.
+    if (checkDedup(entry.parsedMessage, entry.score, tenantId)) {
       gateStats.droppedDuplicate++;
       return { action: 'drop', reason: 'duplicate', level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.parsedMessage, parsedFields: entry.parsedFields, parserUsed: entry.parserUsed, isDuplicate: true };
     }
@@ -345,9 +354,14 @@ setInterval(() => {
 
 const dedupLru = new Map<string, number>();
 
-function checkDedup(message: string, score: number): boolean {
+function checkDedup(message: string, score: number, tenantId?: string): boolean {
   if (score >= DEDUP_HIGH_SCORE) return false;
-  const key = createHash('sha256').update(message.substring(0, 500)).digest('base64').substring(0, 22);
+  // Key MUST include the tenant: the LRU is process-global, so a tenant-agnostic
+  // key lets one tenant's identical log text suppress another tenant's genuine
+  // event within the TTL window (cross-tenant detection-evasion / data loss).
+  const key = createHash('sha256')
+    .update((tenantId || '') + '\0' + message.substring(0, 500))
+    .digest('base64').substring(0, 22);
   const now  = Date.now();
   if (dedupLru.size >= DEDUP_MAX) {
     const cutoff = now - DEDUP_TTL_MS;
@@ -690,7 +704,7 @@ export async function gateLog(
     }
 
     // ── Deduplication ────────────────────────────────────────────────────
-    if (checkDedup(parsed.message, score)) {
+    if (checkDedup(parsed.message, score, tenantId)) {
       gateStats.droppedDuplicate++;
       return {
         action: 'drop', reason: 'duplicate',

@@ -147,12 +147,29 @@ interface CausalityChain {
 
 // ── Entity Extraction ────────────────────────────────────────────────────────
 
+// Values parsers emit for an ABSENT field. If these were treated as entities,
+// every event sharing the placeholder (e.g. sourceIp "0.0.0.0", user "-") would
+// be union-linked into one giant bogus causality chain — fabricating multi-stage
+// incidents and burying real chains. So they must not identify an entity.
+const NON_ENTITY_VALUES = new Set(["", "-", "n/a", "na", "unknown", "null", "none", "undefined"]);
+const NON_ENTITY_IPS = new Set(["0.0.0.0", "255.255.255.255", "::", "::1", "127.0.0.1"]);
+
+function usableEntity(val: string | null | undefined): string | null {
+  if (val == null) return null;
+  const t = String(val).trim();
+  return t && !NON_ENTITY_VALUES.has(t.toLowerCase()) ? t : null;
+}
+
 function extractEntities(event: ChainEvent): Set<string> {
   const entities = new Set<string>();
-  if (event.sourceIp) entities.add(`ip:${event.sourceIp}`);
-  if (event.destinationIp) entities.add(`ip:${event.destinationIp}`);
-  if (event.user) entities.add(`user:${event.user}`);
-  if (event.hostname) entities.add(`host:${event.hostname}`);
+  const sip = usableEntity(event.sourceIp);
+  if (sip && !NON_ENTITY_IPS.has(sip.toLowerCase())) entities.add(`ip:${sip}`);
+  const dip = usableEntity(event.destinationIp);
+  if (dip && !NON_ENTITY_IPS.has(dip.toLowerCase())) entities.add(`ip:${dip}`);
+  const user = usableEntity(event.user);
+  if (user) entities.add(`user:${user}`);
+  const host = usableEntity(event.hostname);
+  if (host && host.toLowerCase() !== "localhost") entities.add(`host:${host}`);
   return entities;
 }
 

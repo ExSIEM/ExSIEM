@@ -132,9 +132,17 @@ export function otlpLogsToEntries(body: any): OtlpLogEntry[] {
 /** Count of log records in an OTLP payload (without full transform). */
 export function countOtlpLogRecords(body: any): number {
   let n = 0;
-  for (const rl of body?.resourceLogs ?? body?.resource_logs ?? []) {
-    for (const sl of rl?.scopeLogs ?? rl?.scope_logs ?? []) {
-      n += (sl?.logRecords ?? sl?.log_records ?? []).length;
+  // Guard every level against a non-array (e.g. {"resourceLogs":5}); this runs
+  // before otlpLogsToEntries, so an unguarded for..of here would throw and 500
+  // instead of letting the handler return a clean 400 "Malformed OTLP".
+  const resourceLogs = body?.resourceLogs ?? body?.resource_logs ?? [];
+  if (!Array.isArray(resourceLogs)) return 0;
+  for (const rl of resourceLogs) {
+    const scopeLogs = rl?.scopeLogs ?? rl?.scope_logs ?? [];
+    if (!Array.isArray(scopeLogs)) continue;
+    for (const sl of scopeLogs) {
+      const records = sl?.logRecords ?? sl?.log_records ?? [];
+      if (Array.isArray(records)) n += records.length;
     }
   }
   return n;

@@ -34,6 +34,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/arkus626/exsiem/go-processor/internal/config"
 	"github.com/arkus626/exsiem/go-processor/internal/mitre"
@@ -63,6 +64,26 @@ type DetectionMessage struct {
 	InvolvedLogs []string `json:"involvedLogs"`
 	SourceIPs   []string `json:"sourceIps"`
 	TriggeredAt string   `json:"triggeredAt"`
+}
+
+// maxRawLineBytes bounds the raw log line we retain per row. A Kafka message may
+// be up to MaxBytes (~10MB); stored untruncated in RawLine and multiplied by the
+// batch row count that is ~50GB resident worst case — a single misbehaving
+// producer could OOM the processor. 64KiB is far larger than any real log line.
+const maxRawLineBytes = 64 * 1024
+
+// truncateUTF8 caps s to at most maxBytes without splitting a multi-byte rune
+// (byte-slice truncation can leave invalid UTF-8 that downstream JSON consumers
+// choke on). It trims back to the last complete rune boundary within the cap.
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
 }
 
 // ── Global stats ──────────────────────────────────────────────────────────────
@@ -118,7 +139,7 @@ func (p *processor) processMessage(msg kafka.Message) {
 		User:       parsed.User,
 		Hostname:   parsed.Hostname,
 		Application: parsed.Application,
-		RawLine:    raw.Line,
+		RawLine:    truncateUTF8(raw.Line, maxRawLineBytes),
 		ParserUsed: parsed.ParserUsed,
 	}
 

@@ -373,6 +373,22 @@ function signAwsRequest(opts: {
 
 // ── Normalizer helpers ─────────────────────────────────────────────────────────
 
+// Pick the first IP-shaped value from a list of candidate fields (each may be a
+// string, an array of strings, or absent). Returns undefined rather than a
+// non-address value, so a wrong/missing field can never inject garbage into
+// sourceIp. Handles IPv4 and colon-bearing IPv6.
+const EDR_IP_RE = /^(\d{1,3}\.){3}\d{1,3}$|^[0-9a-fA-F:]*:[0-9a-fA-F:]+$/;
+function firstIpValue(...vals: unknown[]): string | undefined {
+  for (const v of vals) {
+    if (typeof v === "string" && EDR_IP_RE.test(v.trim())) return v.trim();
+    if (Array.isArray(v)) {
+      const s = v.find((x) => typeof x === "string" && EDR_IP_RE.test(x.trim()));
+      if (s) return (s as string).trim();
+    }
+  }
+  return undefined;
+}
+
 function toNormalizedLog(
   tenantId: string,
   overrides: Partial<BatchLogEntry> & { source: string; message: string }
@@ -430,7 +446,7 @@ export async function pollCrowdstrike(c: EdrCollector): Promise<{ events: BatchL
   checkApiResponse(queryRes, 'CrowdStrike query');
   const queryData = await queryRes.json() as { resources?: string[] };
   const ids = queryData.resources ?? [];
-  if (ids.length === 0) return { events: [], cursor: new Date().toISOString() };
+  if (ids.length === 0) return { events: [], cursor: cursor(c) }; // keep the watermark; advancing to now() drops late-arriving events
 
   // 3. Fetch detection summaries
   const summaryRes = await fetch(`${baseUrl}/detects/entities/summaries/GET/v1`, {
@@ -486,7 +502,7 @@ export async function pollSentinelOne(c: EdrCollector): Promise<{ events: BatchL
   checkApiResponse(res, 'SentinelOne');
   const data = await res.json() as { data?: Record<string, unknown>[] };
   const threats = data.data ?? [];
-  if (threats.length === 0) return { events: [], cursor: new Date().toISOString() };
+  if (threats.length === 0) return { events: [], cursor: cursor(c) }; // keep the watermark; advancing to now() drops late-arriving events
 
   let newCursor = cur;
   const events: BatchLogEntry[] = threats.map((threat: Record<string, unknown>) => {
@@ -547,7 +563,7 @@ export async function pollMsDefender(c: EdrCollector): Promise<{ events: BatchLo
   checkApiResponse(alertsRes, 'MS Defender alerts');
   const alertsData = await alertsRes.json() as { value?: Record<string, unknown>[] };
   const alerts = alertsData.value ?? [];
-  if (alerts.length === 0) return { events: [], cursor: new Date().toISOString() };
+  if (alerts.length === 0) return { events: [], cursor: cursor(c) }; // keep the watermark; advancing to now() drops late-arriving events
 
   let newCursor = cur;
   const events: BatchLogEntry[] = alerts.map((alert: Record<string, unknown>) => {
@@ -612,7 +628,7 @@ export async function pollAwsSecurityHub(c: EdrCollector): Promise<{ events: Bat
   checkApiResponse(res, 'AWS Security Hub');
   const data = await res.json() as { Findings?: Record<string, unknown>[] };
   const findings = data.Findings ?? [];
-  if (findings.length === 0) return { events: [], cursor: new Date().toISOString() };
+  if (findings.length === 0) return { events: [], cursor: cursor(c) }; // keep the watermark; advancing to now() drops late-arriving events
 
   let newCursor = cur;
   const events: BatchLogEntry[] = findings.map((finding: Record<string, unknown>) => {
@@ -652,7 +668,7 @@ export async function pollOkta(c: EdrCollector): Promise<{ events: BatchLogEntry
   });
   checkApiResponse(res, 'Okta');
   const events = await res.json() as Record<string, unknown>[];
-  if (!Array.isArray(events) || events.length === 0) return { events: [], cursor: new Date().toISOString() };
+  if (!Array.isArray(events) || events.length === 0) return { events: [], cursor: cursor(c) }; // keep the watermark; advancing to now() drops late-arriving events
 
   let newCursor = cur;
   const normalizedEvents: BatchLogEntry[] = events.map((event: Record<string, unknown>) => {
@@ -705,7 +721,7 @@ export async function pollGithubAudit(c: EdrCollector): Promise<{ events: BatchL
   });
   checkApiResponse(res, 'GitHub Audit Log');
   const events = await res.json() as Record<string, unknown>[];
-  if (!Array.isArray(events) || events.length === 0) return { events: [], cursor: new Date().toISOString() };
+  if (!Array.isArray(events) || events.length === 0) return { events: [], cursor: cursor(c) }; // keep the watermark; advancing to now() drops late-arriving events
 
   let newCursor = cur;
   const normalizedEvents: BatchLogEntry[] = events.map((event: Record<string, unknown>) => {
@@ -754,7 +770,7 @@ export async function pollCloudflare(c: EdrCollector): Promise<{ events: BatchLo
   // Cloudflare logs/received returns NDJSON
   const text = await res.text();
   const lines = text.trim().split("\n").filter(Boolean);
-  if (lines.length === 0) return { events: [], cursor: new Date().toISOString() };
+  if (lines.length === 0) return { events: [], cursor: cursor(c) }; // keep the watermark; advancing to now() drops late-arriving events
 
   let newCursor = cur;
   const normalizedEvents: BatchLogEntry[] = lines.map((line) => {
@@ -800,7 +816,7 @@ export async function pollDuo(c: EdrCollector): Promise<{ events: BatchLogEntry[
   checkApiResponse(res, 'Duo');
   const data = await res.json() as { response?: { authlogs?: Record<string, unknown>[] } };
   const logs = data?.response?.authlogs ?? [];
-  if (logs.length === 0) return { events: [], cursor: new Date().toISOString() };
+  if (logs.length === 0) return { events: [], cursor: cursor(c) }; // keep the watermark; advancing to now() drops late-arriving events
 
   let newCursor = mintime;
   const events: BatchLogEntry[] = logs.map((entry) => {
@@ -853,7 +869,7 @@ export async function pollAzureEntra(c: EdrCollector): Promise<{ events: BatchLo
   checkApiResponse(signInRes, 'Azure Entra signIns');
   const signInData = await signInRes.json() as { value?: Record<string, unknown>[] };
   const entries = signInData.value ?? [];
-  if (entries.length === 0) return { events: [], cursor: new Date().toISOString() };
+  if (entries.length === 0) return { events: [], cursor: cursor(c) }; // keep the watermark; advancing to now() drops late-arriving events
 
   let newCursor = cur;
   const events: BatchLogEntry[] = entries.map((entry) => {
@@ -897,7 +913,7 @@ export async function pollGcpAudit(c: EdrCollector): Promise<{ events: BatchLogE
   checkApiResponse(res, 'GCP Logging');
   const data = await res.json() as { entries?: Record<string, unknown>[] };
   const entries = data.entries ?? [];
-  if (entries.length === 0) return { events: [], cursor: new Date().toISOString() };
+  if (entries.length === 0) return { events: [], cursor: cursor(c) }; // keep the watermark; advancing to now() drops late-arriving events
 
   let newCursor = cur;
   const events: BatchLogEntry[] = entries.map((entry) => {
@@ -959,7 +975,7 @@ export async function pollPaloAlto(c: EdrCollector): Promise<{ events: BatchLogE
   checkApiResponse(res, 'Palo Alto XDR');
   const data = await res.json() as { reply?: { alerts?: Record<string, unknown>[] } };
   const alerts = data?.reply?.alerts ?? [];
-  if (alerts.length === 0) return { events: [], cursor: new Date().toISOString() };
+  if (alerts.length === 0) return { events: [], cursor: cursor(c) }; // keep the watermark; advancing to now() drops late-arriving events
 
   let newCursor = cur;
   const events: BatchLogEntry[] = alerts.map((alert) => {
@@ -973,7 +989,12 @@ export async function pollPaloAlto(c: EdrCollector): Promise<{ events: BatchLogE
       category: "Malware",
       level,
       message:  (alert.description as string | undefined) ?? `XDR alert: ${alert.alert_name ?? "unknown"}`,
-      sourceIp: (alert.local_insert_job_id as string | undefined) ?? undefined,
+      // Was `local_insert_job_id` — a Cortex internal ingestion job counter, not
+      // an address. It corrupted sourceIp for every Palo Alto event (breaking
+      // correlation, geo/IOC enrichment, IP rules). Use the host/endpoint IP
+      // like the sibling pollers; host_ip may be a string or array. Fall back to
+      // undefined (honest "no IP") rather than a non-address value.
+      sourceIp: firstIpValue(alert.host_ip, alert.action_local_ip, alert.local_ip),
     } as Partial<BatchLogEntry> & { source: string; message: string });
   });
 
@@ -1007,7 +1028,7 @@ export async function pollSplunk(c: EdrCollector): Promise<{ events: BatchLogEnt
   checkApiResponse(jobRes, "Splunk search");
   const jobData = await jobRes.json() as { results?: Record<string, unknown>[] };
   const results = jobData.results ?? [];
-  if (results.length === 0) return { events: [], cursor: new Date().toISOString() };
+  if (results.length === 0) return { events: [], cursor: cursor(c) }; // keep the watermark; advancing to now() drops late-arriving events
 
   let newCursor = cur;
   const events: BatchLogEntry[] = results.map((hit) => {
@@ -1052,7 +1073,7 @@ export async function pollCarbonBlack(c: EdrCollector): Promise<{ events: BatchL
   checkApiResponse(res, "Carbon Black");
   const data = await res.json() as { results?: Record<string, unknown>[] };
   const alerts = data.results ?? [];
-  if (alerts.length === 0) return { events: [], cursor: new Date().toISOString() };
+  if (alerts.length === 0) return { events: [], cursor: cursor(c) }; // keep the watermark; advancing to now() drops late-arriving events
 
   let newCursor = cur;
   const events: BatchLogEntry[] = alerts.map((alert) => {
@@ -1099,7 +1120,7 @@ export async function pollElastic(c: EdrCollector): Promise<{ events: BatchLogEn
   checkApiResponse(res, "Elasticsearch");
   const data = await res.json() as { hits?: { hits?: { _source: Record<string, unknown> }[] } };
   const hits = data.hits?.hits ?? [];
-  if (hits.length === 0) return { events: [], cursor: new Date().toISOString() };
+  if (hits.length === 0) return { events: [], cursor: cursor(c) }; // keep the watermark; advancing to now() drops late-arriving events
 
   let newCursor = cur;
   const events: BatchLogEntry[] = hits.map(({ _source: src }) => {
@@ -1576,7 +1597,7 @@ export async function pollCiscoUmbrella(c: EdrCollector): Promise<{ events: Batc
   checkApiResponse(res, "Cisco Umbrella activity");
   const data = await res.json() as { data?: Record<string, unknown>[] };
   const items = data.data ?? [];
-  if (items.length === 0) return { events: [], cursor: new Date(toMs).toISOString() };
+  if (items.length === 0) return { events: [], cursor: cursor(c) }; // keep watermark; toMs is now(), advancing drops late events
 
   let newCursorMs = fromMs;
   const events: BatchLogEntry[] = items.map((act: Record<string, unknown>) => {
@@ -1648,7 +1669,7 @@ export async function pollM365Audit(c: EdrCollector): Promise<{ events: BatchLog
   checkApiResponse(listRes, "M365 Audit content list");
   const blobs = await listRes.json() as Array<{ contentUri: string; contentCreated: string; contentId: string }>;
   if (!Array.isArray(blobs) || blobs.length === 0) {
-    return { events: [], cursor: new Date().toISOString() };
+    return { events: [], cursor: cursor(c) }; // keep the watermark; advancing to now() drops late-arriving events
   }
 
   // Fetch each content blob — each blob is an array of audit events.
@@ -1732,7 +1753,7 @@ export async function pollMsSentinel(c: EdrCollector): Promise<{ events: BatchLo
   checkApiResponse(res, "MS Sentinel incidents");
   const data = await res.json() as { value?: Array<{ id: string; properties: Record<string, unknown> }> };
   const incidents = data.value ?? [];
-  if (incidents.length === 0) return { events: [], cursor: new Date().toISOString() };
+  if (incidents.length === 0) return { events: [], cursor: cursor(c) }; // keep the watermark; advancing to now() drops late-arriving events
 
   let newCursor = cur;
   const events: BatchLogEntry[] = incidents.map(incident => {

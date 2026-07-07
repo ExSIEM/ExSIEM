@@ -188,6 +188,18 @@ function validateDetectionRule(rule) {
     if (typeof c[kind] !== "string" || c[kind].length === 0) return { ok: false, reason: `condition ${kind} must be a non-empty string` };
     if (c[kind].length > MAX_PATTERN_LEN) return { ok: false, reason: `condition ${kind} pattern too long` };
     if (kind === "regex") {
+      // Reject catastrophic-backtracking patterns. A server-pushed regex is
+      // re.test()'d synchronously against process cmdlines / log lines /
+      // connections on the agent's single event loop with no execution timeout
+      // (JS has no regex preemption, and predetect's perEvalMs check only runs
+      // BETWEEN rules, not within one .test()). Without this a malicious/MITM
+      // server pushes `(a+)+$` and freezes the whole agent — monitoring,
+      // heartbeats, spool delivery, active-response — on the first long match.
+      // Mirrors the guard already in exsiem-threatscan.js / exsiem-credguard.js.
+      if (/(\([^)]*[+*][^)]*\)|\{\d+,?\d*\})\s*[+*{]/.test(c.regex) || /[+*]\s*[+*]/.test(c.regex)
+          || /\([^)]*\|[^)]*\)\s*[+*{]/.test(c.regex)) {   // alternation-group quantifier, e.g. (a|a)+
+        return { ok: false, reason: `condition regex risks catastrophic backtracking (nested quantifier)` };
+      }
       try { new RegExp(c.regex, c.nocase ? "i" : ""); }
       catch (e) { return { ok: false, reason: `invalid regex — ${e.message}` }; }
     }

@@ -181,6 +181,17 @@ function validateFreeText(
     }
   }
 
+  // attack_chain_reasoning's ≥200-char coherence gate lives in validateOutput
+  // but is only reached when policy.requireJson is true; its shipped default is
+  // requireJson:false, which returns here first, so the gate never ran and a
+  // 1-char "analysis" validated as coherent with no escalation. Enforce the
+  // same floor on the free-text path so short/garbage reasoning is rejected.
+  if (taskType === "attack_chain_reasoning") {
+    if (rawOutput.trim().length < 200) {
+      errors.push("reasoning output too short");
+    }
+  }
+
   const confidence = extractConfidence(rawOutput, null);
   const finalConfidence = confidence >= 0 ? confidence : 0.85;
   const valid = errors.length === 0;
@@ -224,29 +235,41 @@ function validateJson(
   // Field-level validation
   const schema = TASK_SCHEMAS[taskType];
   if (schema) {
-    // Valid JSON can still parse to a primitive (bare `null`, `5`, `"unknown"` —
-    // common degenerate model outputs). The `in` operator below throws a
-    // TypeError on a non-object, which would escape the validator and defeat its
-    // graceful-degradation contract, so treat a non-object like invalid JSON.
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return {
-        valid: false,
-        confidence: 0,
-        parsedOutput: parsed,
-        errors: ["output JSON is not an object"],
-        retryWithSchemaPrompt: policy.requireJson,
-        requiresEscalation: policy.escalateOnInvalidJson,
-      };
-    }
-    const obj = parsed as Record<string, unknown>;
-    for (const field of schema) {
-      if (field.required && !(field.key in obj)) {
-        errors.push(`missing required field: ${field.key}`);
-        continue;
-      }
-      if (field.key in obj && field.validate) {
-        const err = field.validate(obj[field.key]);
-        if (err) errors.push(err);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      // A scalar/array top-level value can't satisfy an object field schema, and
+      // `key in obj` would throw on a non-object — treat as invalid, not a crash.
+      errors.push("output is not a JSON object");
+    } else {
+      const obj = parsed as Record<string, unknown>;
+      for (const field of schema) {
+        if (field.required && !(field.key in obj)) {
+          errors.push(`missing required field: ${field.key}`);
+          continue;
+        }
+        if (!(field.key in obj)) continue;
+        const val = obj[field.key];
+        // Enforce the declared `type`. Previously only `required` + the optional
+        // `validate` fn were checked, so type-only fields with no validate — the
+        // security-gating booleans is_false_positive / anomaly_detected — accepted
+        // ANY JSON type. A string like "this is NOT a false positive" passed and
+        // read as truthy downstream, suppressing a genuine alert as a false positive.
+        if (val === null || val === undefined) {
+          // Present-but-null is malformed for a required field; optional nulls are
+          // allowed (several prompts specify "<string or null>").
+          if (field.required) errors.push(`field ${field.key} must be a ${field.type}`);
+          continue;
+        }
+        const typeOk =
+          field.type === "array"   ? Array.isArray(val) :
+          field.type === "number"  ? typeof val === "number" :
+          field.type === "boolean" ? typeof val === "boolean" :
+          /* string */               typeof val === "string";
+        if (!typeOk) {
+          errors.push(`field ${field.key} must be a ${field.type}`);
+        } else if (field.validate) {
+          const err = field.validate(val);
+          if (err) errors.push(err);
+        }
       }
     }
   }

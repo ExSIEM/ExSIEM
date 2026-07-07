@@ -64,7 +64,10 @@ const aiAnalysisSchema = z.object({
 
 router.post("/roles", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const callerRole = (req.user as any)?.claims?.role ?? (req.user as any)?.role;
+    // Role from the DB-backed session only — never the raw IdP claim (a
+    // user-influenceable claims.role must not grant RBAC-role creation). Sibling
+    // PATCH/DELETE /roles/:id already gate via requireAdmin (which reads user.role).
+    const callerRole = (req.user as any)?.role;
     if (!roleAtLeast(callerRole, 'admin')) return res.status(403).json({ message: "Admin access required" });
     const tenantId = (req as any).tenantId;
     const parsed = roleCreateSchema.safeParse(req.body);

@@ -98,6 +98,18 @@ interface ClassificationResult extends HeuristicResult {
   aiUsed: boolean;
 }
 
+// Distinguish "Ollama is unreachable/slow" (a real outage — stop calling it for
+// everyone) from "this group's model output was unusable" (content failure —
+// degrade only that group). Only the former should trip the shared circuit.
+function isOllamaServiceError(err: any): boolean {
+  const msg = String(err?.message ?? err ?? "");
+  const name = String(err?.name ?? "");
+  return name === "AbortError" ||              // 15s timeout
+    err?.code === "ECONNREFUSED" || err?.code === "ECONNRESET" ||
+    /Ollama HTTP \d/.test(msg) ||              // non-2xx from the server
+    /fetch failed|ENOTFOUND|EAI_AGAIN|network|timeout|SSRF-blocked/i.test(msg);
+}
+
 async function callOllamaClassify(logs: LogForClassification[]): Promise<HeuristicResult[]> {
   const ollamaUrl = process.env.OLLAMA_BASE_URL || "http://localhost:11434";
   if (!isAllowedFetchUrl(ollamaUrl, "ollama")) {
@@ -138,6 +150,13 @@ Return ONLY a JSON array with one object per log, in the same order as input.`;
   const jsonMatch = data.response.match(/\[[\s\S]*\]/);
   if (!jsonMatch) throw new Error("No JSON array in Ollama response");
   const parsed = JSON.parse(jsonMatch[0]) as any[];
+  // Reject a short/long array. Reassembly is positional (parsed[i]); a crafted
+  // log that induces the model to drop or reorder entries would otherwise make
+  // OTHER logs in the same batch silently receive the benign default
+  // (threatScore 0 / "ignore") — a same-tenant detection-evasion primitive.
+  if (!Array.isArray(parsed) || parsed.length !== logs.length) {
+    throw new Error(`Ollama returned ${Array.isArray(parsed) ? parsed.length : "non-array"} results for ${logs.length} logs`);
+  }
 
   return logs.map((_, i) => {
     const r = parsed[i] || {};
@@ -190,7 +209,7 @@ class AIStreamClassifier {
       tenantId: log.tenantId,
       aiUsed: false,
       ...heuristic,
-    });
+    }, { provisional: true });
 
     // Queue for AI enrichment async
     this.queue.push(log);
@@ -206,32 +225,58 @@ class AIStreamClassifier {
     if (!this.queue.length) return;
 
     const batch = this.queue.splice(0, this.batchSize);
-    const useAI = !this.circuitOpen && !!process.env.OLLAMA_BASE_URL;
+    let aiUsed = !this.circuitOpen && !!process.env.OLLAMA_BASE_URL;
 
-    // Actual provenance, which diverges from `useAI` when the AI call throws and
-    // we fall back to heuristics below — otherwise those heuristic results would
-    // be reported as aiUsed:true (wrong audit/provenance in the degraded case).
-    let aiUsed = useAI;
     let results: HeuristicResult[];
-    try {
-      if (useAI) {
-        results = await callOllamaClassify(batch);
-        this.stats.aiCalls++;
-        // Close circuit if it was previously open
-        this.circuitOpen = false;
-      } else {
-        results = batch.map(l => heuristicClassify(l.message, l.level));
-        this.stats.heuristicOnly++;
+    // Track per-row whether the value is an AI result or a heuristic fallback,
+    // so one tenant's failed group doesn't get mislabeled aiUsed on the co-batched
+    // tenants' rows.
+    const rowAiUsed: boolean[] = new Array(batch.length).fill(false);
+    if (aiUsed) {
+      // Classify per-tenant: one tenant's raw log lines must never share an LLM
+      // prompt with another tenant's. Group by tenantId, call Ollama once per
+      // group. CRUCIAL: each group has its OWN try/catch so a parse/shape failure
+      // in tenant A's group (e.g. A's crafted log steers the small model into
+      // emitting prose) degrades ONLY A's group to heuristics — it must not drop
+      // AI enrichment for tenants B/C in the same batch, nor trip a shared
+      // circuit breaker. The circuit only opens on a SERVICE outage (Ollama
+      // down: HTTP error / network / timeout), which legitimately affects all.
+      const grouped: HeuristicResult[] = new Array(batch.length);
+      const byTenant = new Map<string, number[]>();
+      for (let i = 0; i < batch.length; i++) {
+        const t = batch[i].tenantId || "";
+        const idxs = byTenant.get(t);
+        if (idxs) idxs.push(i); else byTenant.set(t, [i]);
       }
-    } catch (err: any) {
-      aiLog.warn(`AI classification failed, using heuristics: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      let serviceOutage = false;
+      await Promise.all(Array.from(byTenant.values()).map(async (idxs) => {
+        const sub = idxs.map(i => batch[i]);
+        try {
+          const subResults = await callOllamaClassify(sub);
+          idxs.forEach((origIdx, j) => { grouped[origIdx] = subResults[j]; rowAiUsed[origIdx] = true; });
+        } catch (err: any) {
+          const msg = err?.message ?? String(err);
+          // Service-level failure (Ollama unreachable) vs content failure (this
+          // group's model output was unusable). Only the former is grounds to
+          // stop calling the model for everyone.
+          if (isOllamaServiceError(err)) serviceOutage = true;
+          aiLog.warn(`AI group classification failed, using heuristics for ${sub.length} logs: ${msg}`);
+          idxs.forEach((origIdx, i2) => { grouped[origIdx] = heuristicClassify(sub[i2].message, sub[i2].level); });
+          this.stats.errors++;
+        }
+      }));
+      results = grouped;
+      this.stats.aiCalls++;
+      if (serviceOutage) {
+        this.circuitOpen = true;
+        this.circuitResetAt = Date.now() + this.circuitCooldownMs;
+        setTimeout(() => { this.circuitOpen = false; }, this.circuitCooldownMs);
+      } else {
+        this.circuitOpen = false;
+      }
+    } else {
       results = batch.map(l => heuristicClassify(l.message, l.level));
-      aiUsed = false; // heuristics actually produced these
-      this.stats.errors++;
-      // Open circuit breaker
-      this.circuitOpen = true;
-      this.circuitResetAt = Date.now() + this.circuitCooldownMs;
-      setTimeout(() => { this.circuitOpen = false; }, this.circuitCooldownMs);
+      this.stats.heuristicOnly++;
     }
 
     this.stats.processed += batch.length;
@@ -242,7 +287,7 @@ class AIStreamClassifier {
       const result: ClassificationResult = {
         logId: log.id,
         tenantId: log.tenantId,
-        aiUsed,
+        aiUsed: aiUsed && rowAiUsed[i],
         ...results[i],
       };
       const pending = this.pendingResolvers.get(log.id);
@@ -254,7 +299,7 @@ class AIStreamClassifier {
     }
   }
 
-  private async emitResult(result: ClassificationResult): Promise<void> {
+  private async emitResult(result: ClassificationResult, opts?: { provisional?: boolean }): Promise<void> {
     if (result.threatScore < 0.1) return; // skip benign, save I/O
 
     const msg: AIResultMessage = {
@@ -267,22 +312,35 @@ class AIStreamClassifier {
       recommendedAction:  result.recommendedAction,
     };
 
-    // Write to Kafka for downstream consumers
-    if (kafka.isEnabled) {
+    // Write to Kafka for downstream consumers. Skip the PROVISIONAL heuristic
+    // emit for the same reason as the ClickHouse write below: the async AI flush
+    // re-emits authoritatively. Without this guard a benign event that trips a
+    // heuristic keyword publishes a false-high provisional score (e.g. 0.80
+    // "block"), and the authoritative benign correction (<0.1) returns at the
+    // early-return above before it can publish a corrected/retracting message —
+    // leaving alerting/SOAR consumers with a permanent false positive.
+    if (!opts?.provisional && kafka.isEnabled) {
       kafka.publishAIResult(msg).catch(err =>
         aiLog.error(`Kafka AI result publish failed: ${err?.message ?? String(err)}`, { stack: err?.stack })
       );
     }
 
-    // Write directly to ClickHouse for high-confidence threats
-    if (clickhouse.isEnabled && result.threatScore >= 0.5) {
+    // Write directly to ClickHouse for high-confidence threats. Skip the
+    // PROVISIONAL heuristic emit from enqueueFireAndForget: the same logId is
+    // re-emitted authoritatively by the async AI flush. updateAIEnrichment is an
+    // absolute-overwrite ClickHouse mutation gated to >=0.5, so a high heuristic
+    // score written here that the AI later down-classifies to benign (<0.5)
+    // would never be overwritten — stranding a stale high threat score on a
+    // benign event. Deferring to the flush emit avoids the stale write entirely
+    // (and adds no extra mutations).
+    if (!opts?.provisional && clickhouse.isEnabled && result.threatScore >= 0.5) {
       clickhouse.updateAIEnrichment([result.logId], {
         ai_threat_score:    result.threatScore,
         ai_category:        result.category,
         ai_mitre_technique: result.mitreTechnique,
         ai_confidence:      result.confidence,
         ai_action:          result.recommendedAction,
-      }).catch(err =>
+      }, result.tenantId).catch(err =>
         aiLog.error(`ClickHouse AI enrichment write failed: ${err?.message ?? String(err)}`, { stack: err?.stack })
       );
     }

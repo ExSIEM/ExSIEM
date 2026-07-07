@@ -77,7 +77,16 @@ export function subscribeLiveLogs(
   emitter.on("log", handler);
   busLog.debug("Live log subscriber attached", { tenantId, listeners: emitter.listenerCount("log") });
 
+  // The caller wires this teardown onto BOTH req.on("close") and res.on("close"),
+  // so it fires twice per disconnect. It MUST be idempotent: a second run that
+  // recomputed listenerCount on the (now-detached) emitter could see 0 and delete
+  // a DIFFERENT, newer emitter created for a same-tenant reconnect in between —
+  // silently killing live-log delivery for that new subscriber. Guard with a
+  // once-flag, and only delete the map entry if it still points at THIS emitter.
+  let closed = false;
   return () => {
+    if (closed) return;
+    closed = true;
     clearInterval(heartbeat);
     emitter.off("log", handler);
     const remaining = emitter.listenerCount("log");
@@ -87,7 +96,9 @@ export function subscribeLiveLogs(
     // an EventEmitter alive forever in tenantEmitters — small-but-real leak
     // for MSSP installs that cycle through many tenants over the lifetime
     // of a server process.
-    if (remaining === 0) tenantEmitters.delete(tenantId);
+    if (remaining === 0 && tenantEmitters.get(tenantId) === emitter) {
+      tenantEmitters.delete(tenantId);
+    }
   };
 }
 

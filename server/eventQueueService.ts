@@ -138,12 +138,16 @@ export class EventQueueService {
     
     // Check capacity
     if (queue.length >= maxSize) {
-      // Drop low priority if critical event
       if (priority === 'critical') {
-        const lowQueue = this.queues.get('low')!;
-        if (lowQueue.length > 0) {
-          lowQueue.shift(); // Drop oldest low priority
-        }
+        // The critical lane must stay bounded like every other lane. The old
+        // code dropped an unrelated LOW event and then FELL THROUGH to push onto
+        // the still-full critical queue — so critical had no effective cap (a
+        // sustained burst grew it without bound → OOM) AND a low event was shed
+        // for a slot that was never used. Instead, evict the OLDEST critical
+        // event to admit the newest (freshest detections win) and keep memory
+        // bounded at maxSize.
+        queue.shift();
+        this.stats.totalFailed++;
       } else {
         this.stats.totalFailed++;
         return { success: false, dropped: true };
@@ -286,12 +290,23 @@ export class EventQueueService {
           try {
             const result = await processor(events);
             
-            if (!result.success && result.failedIds) {
-              const failed = events.filter(e => result.failedIds!.includes(e.id));
+            if (!result.success) {
+              // failedIds enumerates a PARTIAL failure; its ABSENCE on a
+              // !success result means the WHOLE batch failed (e.g. downstream
+              // down). The old `&& result.failedIds` guard skipped the body in
+              // that case, so a whole-batch failure re-queued nothing — the
+              // events (already spliced out of the live queue) were lost, never
+              // retried or dead-lettered, counted as processed, and the circuit
+              // breaker was reset as if it had succeeded. Treat missing failedIds
+              // as "all events failed".
+              const failed = result.failedIds
+                ? events.filter(e => result.failedIds!.includes(e.id))
+                : events;
               failedEvents.push(...failed);
+              this.handleProcessorFailure();
+            } else {
+              this.circuitBreaker.failures = 0; // Reset only on real success
             }
-            
-            this.circuitBreaker.failures = 0; // Reset on success
           } catch (error) {
             queueLog.error(`[EventQueue] Processor error for ${eventType}: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
             failedEvents.push(...events);
@@ -403,19 +418,25 @@ export class EventQueueService {
   /**
    * Get dead letter queue contents
    */
-  getDeadLetterQueue(limit = 100): QueuedEvent[] {
-    return this.deadLetterQueue.slice(0, limit);
+  // tenantId scopes the result to a single tenant (multi-tenant isolation — the
+  // dead-letter queue is a process-global array carrying every tenant's raw
+  // payloads). Pass null/undefined ONLY for a superadmin cross-tenant view.
+  getDeadLetterQueue(limit = 100, tenantId?: string | null): QueuedEvent[] {
+    const src = tenantId ? this.deadLetterQueue.filter(e => e.tenantId === tenantId) : this.deadLetterQueue;
+    return src.slice(0, limit);
   }
-  
+
   /**
-   * Retry dead letter queue events
+   * Retry dead letter queue events. tenantId scopes which events may be acted on
+   * (an admin can only retry their OWN tenant's events); null = superadmin/all.
    */
-  retryDeadLetter(eventIds?: string[]): number {
+  retryDeadLetter(eventIds?: string[], tenantId?: string | null): number {
     let retried = 0;
-    
+    const owned = (e: QueuedEvent) => !tenantId || e.tenantId === tenantId;
+
     if (eventIds) {
       for (const id of eventIds) {
-        const index = this.deadLetterQueue.findIndex(e => e.id === id);
+        const index = this.deadLetterQueue.findIndex(e => e.id === id && owned(e));
         if (index !== -1) {
           const event = this.deadLetterQueue.splice(index, 1)[0];
           event.retryCount = 0;
@@ -424,9 +445,10 @@ export class EventQueueService {
         }
       }
     } else {
-      // Retry all
-      while (this.deadLetterQueue.length > 0) {
-        const event = this.deadLetterQueue.shift()!;
+      // Retry all (that the caller owns).
+      for (let i = this.deadLetterQueue.length - 1; i >= 0; i--) {
+        if (!owned(this.deadLetterQueue[i])) continue;
+        const event = this.deadLetterQueue.splice(i, 1)[0];
         event.retryCount = 0;
         this.enqueue(event);
         retried++;
@@ -444,16 +466,20 @@ export class EventQueueService {
     
     let processed = 0;
     const priorities: EventPriority[] = ['critical', 'high', 'medium', 'low'];
-    
+
     for (const priority of priorities) {
       const queue = this.queues.get(priority)!;
       while (queue.length > 0) {
         const before = queue.length;
         await this.processQueue(priority);
-        // If the queue didn't shrink, processQueue made no progress (e.g. the
-        // circuit breaker is open and it returned early). Stop draining this
-        // priority instead of busy-spinning; the leftover count is reported
-        // in `remaining` below.
+        // processQueue can return WITHOUT draining — most importantly when the
+        // circuit breaker is open (it early-returns), but also if every event
+        // in the batch fails and is re-queued for retry. Without a progress
+        // check this loop spins forever (and, since each iteration only awaits
+        // an already-resolved promise, it starves the event loop so timers
+        // never fire) — hanging shutdown, which is exactly when the breaker is
+        // likely open. Stop when a pass makes no progress and let the caller
+        // see the undrained `remaining` count.
         if (queue.length >= before) break;
         processed += before - queue.length;
       }

@@ -132,7 +132,7 @@ router.post("/response/unblock-ip", isAuthenticated, requireAnalyst, enforceTena
 
     await db.update(iocEntries)
       .set({ isActive: false } as any)
-      .where(and(eq(iocEntries.tenantId, tenantId), eq(iocEntries.value, ip), eq(iocEntries.type, "IP")));
+      .where(and(eq(iocEntries.tenantId, tenantId), eq(iocEntries.value, ip), eq(iocEntries.type, "IP" as any)));
 
     log.info("IP unblocked via API", { tenantId, ip });
     res.json({ success: true, ip, unblockedAt: new Date() });
@@ -240,7 +240,7 @@ router.post("/logs/ingest/batch", isAuthenticated, requireAnalyst, enforceTenant
       const raw = entry.raw || entry.message || "";
       if (!raw) return 'skip';
       const lvl = normLvl(entry.level || "info");
-      const gate = await gateLog(raw, entry.source || "api-batch", lvl, entry.category || "general");
+      const gate = await gateLog(raw, entry.source || "api-batch", lvl, entry.category || "general", tenantId);
       if (gate.action === 'drop') return 'drop';
       const rp = { ...entry, parserUsed: gate.parserUsed, gateReason: gate.reason, originalMessage: (gate.message && raw && gate.message !== raw) ? raw : undefined };
       batchLogWriter.enqueue({

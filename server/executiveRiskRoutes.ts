@@ -206,11 +206,11 @@ async function buildRiskSummary(tenantId: string): Promise<RiskSummary> {
       const now = new Date();
       const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
       const sevenDaysAgo  = new Date(now.getTime() -  7 * 24 * 60 * 60 * 1000);
-      // Prior 30-day window [60d, 30d) — a comparable, non-overlapping period for
-      // the trend. The old prevWeekStart (now-14d, no upper bound) was a 14-day
-      // SUBSET of the current 30-day window, so the trend compared a 30-day
-      // cumulative to a 14-day slice of itself and reported nearly every stable
-      // tenant as "worsening".
+      // Prior 30-day period (days 60→30), DISJOINT from the current 30-day
+      // window. Previously this was `now - 14d` with no upper bound — the last
+      // 14 days, a SUBSET of the current 30-day counts. That made prevScore <=
+      // riskScore for every tenant, so the trend could never be "improving" and
+      // read "worsening" even for a perfectly steady alert rate.
       const sixtyDaysAgo  = new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000);
 
       // ── Alert counts by severity (last 30 days) ───────────────────────────
@@ -219,7 +219,7 @@ async function buildRiskSummary(tenantId: string): Promise<RiskSummary> {
       let mediumAlerts = 0;
       let totalAlerts = 0;
 
-      // ── Previous period alert counts (days 31-14) for trend ──────────────
+      // ── Previous period alert counts (days 60-30, disjoint) for trend ─────
       let prevCritical = 0;
       let prevHigh = 0;
       let prevMedium = 0;

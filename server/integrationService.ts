@@ -13,6 +13,30 @@ function escapeHtml(str: string): string {
     .replace(/'/g, '&#x27;');
 }
 
+// Neutralize Slack mrkdwn / Google-Chat rich-text so attacker-controlled alert
+// content (payload.message/source ultimately derive from ingested log fields —
+// e.g. a log source string or a Source-IP line) can't inject clickable
+// `<url|text>` phishing links or `<!channel>`/`<!here>` mass-mention pings.
+// Slack's documented escaping is exactly & < > → HTML entities; Google Chat
+// textParagraph renders a small HTML subset, so the same escaping applies.
+export function escapeSlackMrkdwn(str: string): string {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+// Neutralize CommonMark-style markdown (Teams MessageCard, Discord embeds,
+// Mattermost attachments) so the same untrusted content can't form a
+// `[text](http://evil)` phishing link, an `<@id>`/`<url>` auto-link, or emphasis
+// that spoofs formatting. Backslash-escape the metacharacters that build links,
+// mentions, code, and emphasis. We deliberately leave `-`/`#`/`!` alone: those
+// only matter as line-START headers/lists (not a phishing vector) and escaping
+// them would litter benign text like "db-01" or "CVE-2024-1234" with backslashes.
+export function escapeChatMarkdown(str: string): string {
+  return String(str).replace(/[\\`*_~|<>\[\]()]/g, '\\$&');
+}
+
 // Sanitize a URL for use in href attributes — only allow http(s) schemes
 function safeHref(url: string): string {
   try {
@@ -147,7 +171,7 @@ export async function sendSlackNotification(
             type: 'section',
             text: {
               type: 'mrkdwn',
-              text: payload.message,
+              text: escapeSlackMrkdwn(payload.message),
             },
           },
           {
@@ -155,7 +179,7 @@ export async function sendSlackNotification(
             elements: [
               {
                 type: 'mrkdwn',
-                text: `*Source:* ${payload.source} | *Severity:* ${payload.severity.toUpperCase()} | *Time:* ${new Date(payload.timestamp).toLocaleString()}`,
+                text: `*Source:* ${escapeSlackMrkdwn(payload.source)} | *Severity:* ${payload.severity.toUpperCase()} | *Time:* ${new Date(payload.timestamp).toLocaleString()}`,
               },
             ],
           },
@@ -176,6 +200,7 @@ export async function sendSlackNotification(
 
     const response = await fetch(webhookUrl, {
       method: 'POST',
+      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(slackPayload),
       signal: AbortSignal.timeout(10000),
@@ -205,10 +230,10 @@ export async function sendDiscordNotification(
     const discordPayload = {
       embeds: [{
         title: `${emoji} ${payload.title}`,
-        description: payload.message,
+        description: escapeChatMarkdown(payload.message),
         color,
         fields: [
-          { name: 'Source', value: payload.source, inline: true },
+          { name: 'Source', value: escapeChatMarkdown(payload.source), inline: true },
           { name: 'Severity', value: payload.severity.toUpperCase(), inline: true },
         ],
         timestamp: payload.timestamp,
@@ -219,6 +244,7 @@ export async function sendDiscordNotification(
 
     const response = await fetch(webhookUrl, {
       method: 'POST',
+      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(discordPayload),
       signal: AbortSignal.timeout(10000),
@@ -252,8 +278,8 @@ export async function sendTeamsNotification(
       summary: payload.title,
       sections: [{
         activityTitle: `${emoji} ${payload.title}`,
-        activitySubtitle: `Source: ${payload.source} | Severity: ${payload.severity.toUpperCase()}`,
-        text: payload.message,
+        activitySubtitle: `Source: ${escapeChatMarkdown(payload.source)} | Severity: ${payload.severity.toUpperCase()}`,
+        text: escapeChatMarkdown(payload.message),
         facts: [
           { name: 'Time', value: new Date(payload.timestamp).toLocaleString() },
           ...(payload.metadata ? Object.entries(payload.metadata).map(([name, value]) => ({ name, value: String(value) })) : []),
@@ -268,6 +294,7 @@ export async function sendTeamsNotification(
 
     const response = await fetch(webhookUrl, {
       method: 'POST',
+      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(teamsPayload),
       signal: AbortSignal.timeout(10000),
@@ -301,6 +328,7 @@ ${escapeMarkdown(payload.message)}
 
     const response = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
       method: 'POST',
+      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         chat_id: chatId,
@@ -343,9 +371,9 @@ export async function sendMattermostNotification(
         fallback: payload.title,
         color: severityColors[payload.severity] || severityColors.info,
         title: `${emoji} ${payload.title}`,
-        text: payload.message,
+        text: escapeChatMarkdown(payload.message),
         fields: [
-          { short: true, title: 'Source', value: payload.source },
+          { short: true, title: 'Source', value: escapeChatMarkdown(payload.source) },
           { short: true, title: 'Severity', value: payload.severity.toUpperCase() },
           { short: true, title: 'Time', value: new Date(payload.timestamp).toLocaleString() },
         ],
@@ -354,6 +382,7 @@ export async function sendMattermostNotification(
 
     const response = await fetch(webhookUrl, {
       method: 'POST',
+      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(mattermostPayload),
       signal: AbortSignal.timeout(10000),
@@ -385,6 +414,7 @@ export async function sendCustomWebhook(
     }
     const response = await fetch(webhookUrl, {
       method: config.method || 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         ...safeHeaders,
@@ -438,6 +468,7 @@ export async function sendPagerDutyNotification(
 
     const response = await fetch('https://events.pagerduty.com/v2/enqueue', {
       method: 'POST',
+      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(pagerDutyPayload),
       signal: AbortSignal.timeout(10000),
@@ -482,6 +513,7 @@ export async function sendOpsGenieNotification(
 
     const response = await fetch('https://api.opsgenie.com/v2/alerts', {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `GenieKey ${apiKey}`,
@@ -531,6 +563,7 @@ export async function sendServiceNowNotification(
     
     const response = await fetch(`${config.instanceUrl}/api/now/table/incident`, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Basic ${auth}`,
@@ -602,6 +635,7 @@ export async function sendJiraNotification(
     
     const response = await fetch(`${config.instanceUrl}/rest/api/3/issue`, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Basic ${auth}`,
@@ -648,6 +682,7 @@ export async function sendNtfyNotification(
     }
     const response = await fetch(`${serverUrl}/${encodeURIComponent(safeTopic)}`, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         // CR/LF must be stripped from header values (undici rejects them and the
         // send silently fails) — same sanitization as sendCustomWebhook
@@ -684,9 +719,9 @@ export async function sendGoogleChatNotification(
         header: { title: `${emoji} ${payload.title}`, subtitle: `ExSIEM | ${payload.severity.toUpperCase()}` },
         sections: [{
           widgets: [
-            { textParagraph: { text: payload.message } },
-            ...(payload.sourceIp ? [{ keyValue: { topLabel: "Source IP", content: payload.sourceIp } }] : []),
-            ...(payload.mitreTechnique ? [{ keyValue: { topLabel: "MITRE", content: payload.mitreTechnique } }] : []),
+            { textParagraph: { text: escapeSlackMrkdwn(payload.message) } },
+            ...(payload.sourceIp ? [{ keyValue: { topLabel: "Source IP", content: escapeSlackMrkdwn(payload.sourceIp) } }] : []),
+            ...(payload.mitreTechnique ? [{ keyValue: { topLabel: "MITRE", content: escapeSlackMrkdwn(payload.mitreTechnique) } }] : []),
             ...(payload.link ? [{ buttons: [{ textButton: { text: "View in ExSIEM", onClick: { openLink: { url: payload.link } } } }] }] : []),
           ],
         }],
@@ -694,6 +729,7 @@ export async function sendGoogleChatNotification(
     };
     const response = await fetch(webhookUrl, {
       method: 'POST',
+      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(10000),
@@ -724,6 +760,7 @@ export async function sendVictorOpsNotification(
     if (!(await isAllowedWebhookUrlSafe(url))) return { success: false, provider: 'victorops', error: 'URL not allowed' };
     const response = await fetch(url, {
       method: 'POST',
+      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(10000),
@@ -760,6 +797,7 @@ export async function sendSplunkHECNotification(
     };
     const response = await fetch(config.hecUrl, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Splunk ${config.token}`,

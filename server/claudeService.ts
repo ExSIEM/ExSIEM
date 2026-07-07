@@ -2,6 +2,24 @@ import { aiModelProvider } from './aiModelProvider';
 import { createChildLogger } from "./logger";
 const aiLog = createChildLogger("claude-service");
 
+// Parse a model reply that may or may not be wrapped in a ```json fence. Only
+// strip a fence that wraps the ENTIRE reply: a non-anchored `([\s\S]*?)```
+// match stops at the FIRST ``` in the text, and backticks are legal inside JSON
+// string values (e.g. an `evidence` entry quoting a log line that contains ```),
+// so it would slice otherwise-valid JSON mid-string and throw. In analyzeThreat
+// that throw is caught and fails OPEN to a benign "0 threats / severity low"
+// verdict, so attacker-controlled log text echoed into the reply could suppress
+// a real critical finding. Fall back to parsing the raw text when the fenced
+// slice doesn't parse.
+function parseModelJson<T>(content: string): T {
+  const trimmed = content.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/.exec(trimmed);
+  if (fenced) {
+    try { return JSON.parse(fenced[1]) as T; } catch { /* fenced-detection false positive → parse raw below */ }
+  }
+  return JSON.parse(trimmed) as T;
+}
+
 export interface ThreatAnalysisResult {
   threats: Array<{
     title: string;
@@ -95,8 +113,11 @@ OUTPUT FORMAT (JSON only):
         throw new Error('No response from Claude');
       }
 
-      // Parse JSON response
-      const result = JSON.parse(content) as ThreatAnalysisResult;
+      // Parse JSON response. Models routinely wrap JSON in a ```json fence even
+      // when asked for JSON only (temperature is non-zero), and a raw JSON.parse
+      // on a fenced reply throws — dropping a valid analysis and returning the
+      // "Analysis failed" fallback. Strip the fence like generateCorrelationRule.
+      const result = parseModelJson<ThreatAnalysisResult>(content);
       
       // Validate and filter results based on confidence threshold
       if (result.threats) {
@@ -179,7 +200,9 @@ OUTPUT FORMAT (JSON only):
         throw new Error('No response from Claude');
       }
 
-      return JSON.parse(content) as QueryProcessingResult;
+      // Strip a ```json fence if present (see analyzeThreat) so a fenced but
+      // valid reply isn't discarded into the keyword-splitting fallback.
+      return parseModelJson<QueryProcessingResult>(content);
     } catch (error: any) {
       aiLog.error(`Claude query processing failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       
@@ -368,13 +391,7 @@ OUTPUT FORMAT (JSON only):
       }
 
       // Extract JSON from response (handle markdown code blocks)
-      let jsonContent = content;
-      const jsonMatch = content.match(/```(?:json)?\s*([\s\S]*?)```/);
-      if (jsonMatch) {
-        jsonContent = jsonMatch[1];
-      }
-
-      const result = JSON.parse(jsonContent.trim());
+      const result = parseModelJson<any>(content);
 
       return {
         success: true,

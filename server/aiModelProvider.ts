@@ -8,6 +8,7 @@ import { storage } from './storage';
 import { db } from './db';
 import { aiInferenceEvents } from '@shared/schema';
 import { getAllowedModelIds } from './aiModelAcl';
+import { isAllowedFetchUrl } from './security';
 import { isTaskAllowedForUser } from './aiTaskAcl';
 import type { AiModel, AiTaskAssignment, AiTaskType } from '@shared/schema';
 import { tierIndex } from './aiHarnessProfiler';
@@ -140,47 +141,15 @@ export class AIModelProvider {
 
   private getBaseUrl(modelType: string, endpoint?: string | null): string {
     if (endpoint) {
-      // Local self-hosted runtimes: operator's own endpoint is the target, so
-      // skip the SSRF guard entirely — loopback/private is the *expected* host.
-      if (LOCAL_MODEL_TYPES.has(modelType)) {
-        return endpoint;
-      }
-      // SSRF guard: only allow HTTPS endpoints to external hosts
-      let parsed: URL;
-      try { parsed = new URL(endpoint); } catch { return 'https://api.openai.com/v1'; }
-      if (parsed.protocol !== 'https:') return 'https://api.openai.com/v1';
-      // Block private/loopback ranges. IPv6 hostnames arrive bracketed
-      // ([::1]) per RFC 3986; URL.hostname strips the brackets but keeps
-      // the colons, so we match against the unbracketed form.
-      const host = parsed.hostname.toLowerCase();
-      if (
-        host === 'localhost' ||
-        host.startsWith('127.') ||
-        host.startsWith('10.') ||
-        host.startsWith('192.168.') ||
-        host.startsWith('0.') ||                 // 0.0.0.0/8
-        host.startsWith('169.254.') ||           // 169.254.0.0/16 link-local (covers all cloud metadata variants)
-        host.endsWith('.internal') ||
-        host.endsWith('.local') ||
-        host === 'metadata.google.internal' ||
-        // IPv6 loopback, link-local, ULA, IPv4-mapped private
-        host === '::1' ||
-        host === '::' ||
-        host.startsWith('fe80:') || host.startsWith('fe80::') ||  // link-local
-        /^f[cd][0-9a-f]{2}:/.test(host) ||                        // ULA fc00::/7 (IPv6 literal only)
-        host.startsWith('::ffff:127.') ||                         // IPv4-mapped loopback
-        host.startsWith('::ffff:10.') ||
-        host.startsWith('::ffff:192.168.')
-      ) {
-        return 'https://api.openai.com/v1';
-      }
-      // Block 172.16.0.0/12 private range
-      const m = host.match(/^172\.(\d+)\./);
-      if (m && parseInt(m[1]) >= 16 && parseInt(m[1]) <= 31) return 'https://api.openai.com/v1';
-      // Block IPv4-mapped 172.16-31.x.x.x in IPv6 form
-      const m6 = host.match(/^::ffff:172\.(\d+)\./);
-      if (m6 && parseInt(m6[1]) >= 16 && parseInt(m6[1]) <= 31) return 'https://api.openai.com/v1';
-      return endpoint;
+      // Use the SINGLE hardened guard shared by the create route, load-balancer,
+      // and endpoint pool — not a hand-rolled inline copy that missed integer/hex/
+      // octal IPs, IPv4-mapped-IPv6 metadata, and CGNAT, and skipped ALL validation
+      // for local model types. isAllowedFetchUrl(endpoint, modelType) permits an
+      // operator's own loopback endpoint for local runtimes while still blocking
+      // metadata / .internal / rebinding targets. On failure fall back to the
+      // provider default (never dial the disallowed host).
+      if (isAllowedFetchUrl(endpoint, modelType)) return endpoint;
+      return 'https://api.openai.com/v1';
     }
 
     switch (modelType) {
@@ -264,9 +233,20 @@ export class AIModelProvider {
     options?: { threatScore?: number; userId?: string | null }
   ): Promise<AIClientConfig | null> {
     try {
-      const actualTask = taskType.startsWith('threat_analysis')
-        ? this.getThreatAnalysisTask(options?.threatScore)
-        : taskType;
+      // Derive the severity subtype from threatScore ONLY for a generic
+      // 'threat_analysis' request, or when a score is actually supplied. The
+      // previous `startsWith('threat_analysis')` also matched callers that
+      // already named a specific subtype (threat_analysis_high/critical/…), and
+      // getThreatAnalysisTask defaults to 'threat_analysis_medium' when no score
+      // is present — so a threat_analysis_high request with no score (every real
+      // caller: agenticAI, autonomousInvestigator, threat-hunt, routes) was
+      // silently served the MEDIUM assignment, a quality/safety downgrade on the
+      // highest-severity path. Honor the explicit subtype.
+      const actualTask =
+        ((taskType as string) === 'threat_analysis' ||
+         (taskType.startsWith('threat_analysis') && options?.threatScore != null))
+          ? this.getThreatAnalysisTask(options?.threatScore)
+          : taskType;
 
       const assignments = await storage.getAiTaskAssignments(tenantId, actualTask);
       const allowed = await getAllowedModelIds(options?.userId);
@@ -461,17 +441,28 @@ export class AIModelProvider {
   ): Promise<string> {
     const finalMessages = this.assembleMessages(messages, config);
 
+    // Bound every SDK call: a hung provider must not stall the caller forever.
+    // The narrative queue (incidentNarrativeEngine) is serialized, so one wedged
+    // call would block all subsequent narratives without this. Mirrors chat().
+    const timeoutMs = 60_000;
+    const timeout = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error("inference_timeout")), timeoutMs).unref()
+    );
+
     if (config.client.kind === 'anthropic') {
       // Anthropic SDK: system message is a top-level field, not in messages array
       const systemContent = finalMessages.find(m => m.role === 'system')?.content;
       const nonSystemMessages = finalMessages.filter(m => m.role !== 'system');
 
-      const response = await config.client.sdk.messages.create({
-        model: config.model,
-        messages: nonSystemMessages as Array<{ role: 'user' | 'assistant'; content: string }>,
-        max_tokens: options?.maxTokens || config.maxTokens,
-        ...(systemContent ? { system: systemContent } : {}),
-      });
+      const response = await Promise.race([
+        config.client.sdk.messages.create({
+          model: config.model,
+          messages: nonSystemMessages as Array<{ role: 'user' | 'assistant'; content: string }>,
+          max_tokens: options?.maxTokens || config.maxTokens,
+          ...(systemContent ? { system: systemContent } : {}),
+        }),
+        timeout,
+      ]);
 
       const content = response.content[0]?.type === 'text' ? response.content[0].text : '';
       if (options?.tenantId) {
@@ -482,12 +473,21 @@ export class AIModelProvider {
       return content;
     }
 
-    const response = await config.client.sdk.chat.completions.create({
-      model: config.model,
-      messages: finalMessages,
-      max_tokens: options?.maxTokens || config.maxTokens,
-      temperature: options?.temperature ?? config.temperature,
-    });
+    // Race the same timeout as the Anthropic branch. Without this the OpenAI /
+    // OpenAI-compatible path (OpenAI, Google, Ollama, vLLM, llamafile, custom)
+    // was NOT bounded at 60s (a hung provider stalled the serialized narrative
+    // queue), AND the `timeout` promise built above was never consumed on this
+    // path — so its setTimeout later fired an unhandled `inference_timeout`
+    // rejection on every OpenAI/local inference.
+    const response = await Promise.race([
+      config.client.sdk.chat.completions.create({
+        model: config.model,
+        messages: finalMessages,
+        max_tokens: options?.maxTokens || config.maxTokens,
+        temperature: options?.temperature ?? config.temperature,
+      }),
+      timeout,
+    ]);
 
     const content = response.choices[0]?.message?.content || '';
     if (options?.tenantId) {

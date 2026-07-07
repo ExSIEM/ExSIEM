@@ -1,0 +1,3 @@
+# Build artifacts — the compiled sidecar is distributed separately (CI), not committed.
+exsiem-ktel-etw
+exsiem-ktel-etw.exe

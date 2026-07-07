@@ -59,9 +59,12 @@ const CRITICAL_INDEXES = [
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ueba_anomalies_tenant ON ueba_anomalies (tenant_id, detected_at DESC)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ueba_anomalies_status ON ueba_anomalies (status) WHERE status = 'new'`,
 
-  // Credential breaches
+  // Credential breaches. NOTE: the dedup index is defined ONLY as the UNIQUE
+  // partial index further below (idx_cred_breaches_dedup). A second, non-unique
+  // index of the same name used to sit here and ran first, so the UNIQUE
+  // `IF NOT EXISTS` silently no-op'd and the dedup guarantee was never enforced.
+  // (idx_cred_breaches_domain already covers the domain_id-prefixed query path.)
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_cred_breaches_domain ON credential_breaches (domain_id, discovered_at DESC)`,
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_cred_breaches_dedup ON credential_breaches (domain_id, breach_source, email_hash)`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_cred_domains_next_check ON credential_monitoring_domains (next_check_at) WHERE is_active = true`,
 
   // Alerts
@@ -278,6 +281,26 @@ export async function optimizeDatabase(): Promise<{ applied: number; errors: num
     dlog.info("ENABLE_TRGM_INDEXES=true — GIN trigram indexes will be created (reduces write throughput)");
   } else {
     dlog.info("GIN trigram indexes disabled (set ENABLE_TRGM_INDEXES=true to enable — halves COPY throughput)");
+  }
+
+  // One-time reconciliation: earlier builds created idx_cred_breaches_dedup as a
+  // plain (non-unique) index. Because the UNIQUE definition below shares that
+  // name, its `IF NOT EXISTS` no-ops and the dedup guarantee stays unenforced on
+  // existing deployments. If a NON-unique index by that name exists, drop it so
+  // the UNIQUE one gets built. Guarded on non-uniqueness so this doesn't churn
+  // the index every startup once it's correct. (CONCURRENTLY can't run in a txn,
+  // hence a bare execute.)
+  try {
+    const idxRes: any = await db.execute(sql`
+      SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_cred_breaches_dedup'
+    `);
+    const idxDef = (idxRes?.rows?.[0]?.indexdef ?? idxRes?.[0]?.indexdef) as string | undefined;
+    if (idxDef && !/CREATE UNIQUE/i.test(idxDef)) {
+      await db.execute(sql.raw(`DROP INDEX CONCURRENTLY IF EXISTS idx_cred_breaches_dedup`));
+      dlog.info("Dropped legacy non-unique idx_cred_breaches_dedup so the UNIQUE dedup index can be created");
+    }
+  } catch (e: any) {
+    dlog.warn(`cred_breaches dedup index reconciliation skipped: ${e?.message ?? String(e)}`);
   }
 
   for (const stmt of stmts) {

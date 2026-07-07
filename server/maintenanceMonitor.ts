@@ -257,7 +257,13 @@ export const MAINTENANCE_CHECKS = PROBES.map((p) => ({ key: p.key, label: p.labe
 async function operatorTargets(): Promise<{ tenantIds: string[]; emails: string[] }> {
   try {
     const users = await storage.getAllUsers();
-    const ops = (users as any[]).filter((u) => u.role === "superadmin" || u.role === "admin");
+    // Platform maintenance alerts carry platform-internal operational detail
+    // (absolute install paths, TLS cert subject/CN, DB/ClickHouse health,
+    // license + backup status). Only `superadmin` is a cross-tenant platform
+    // operator (rbac.ts); `admin` is per-tenant, so including admins would leak
+    // shared-infrastructure detail to individual customer tenants in a
+    // multi-tenant deployment. Target true platform operators only.
+    const ops = (users as any[]).filter((u) => u.role === "superadmin");
     const tenantIds = Array.from(new Set(ops.map((u) => u.tenantId).filter(Boolean))) as string[];
     const emails = Array.from(new Set(ops.map((u) => u.email).filter(Boolean))) as string[];
     return { tenantIds, emails };
@@ -305,27 +311,61 @@ async function reconcile(r: ProbeResult & { key: string }): Promise<void> {
 
   if (r.status === "ok") {
     if (open) {
-      await db.execute(sql`UPDATE maintenance_alerts SET resolved_at = NOW(), last_seen = NOW() WHERE id = ${open.id}`);
-      void dispatch({ checkKey: r.key, status: open.status as Status, title: r.title, message: r.message, details: r.details }, "resolved");
+      // Make the resolve UPDATE authoritative for dispatch (same multi-node race
+      // as the opened path): only the node whose UPDATE actually flips
+      // resolved_at from NULL wins the RETURNING row and dispatches, so the
+      // recovery notification isn't sent once per cluster node.
+      const upd: any = await db.execute(sql`
+        UPDATE maintenance_alerts SET resolved_at = NOW(), last_seen = NOW()
+        WHERE id = ${open.id} AND resolved_at IS NULL
+        RETURNING id`);
+      if ((upd.rows ?? []).length > 0) {
+        void dispatch({ checkKey: r.key, status: open.status as Status, title: r.title, message: r.message, details: r.details }, "resolved");
+      }
     }
     return;
   }
 
   // Problem state.
   if (!open) {
-    await db.execute(sql`
+    // Make the INSERT authoritative for dispatch: in a multi-node cluster
+    // sharing one Postgres, several leader workers can each read "no open
+    // alert" and race to INSERT. The unique index lets exactly one win; only
+    // that winner gets a row back from RETURNING, so only it notifies. Without
+    // this every racing node would send a duplicate "opened" alert.
+    const ins: any = await db.execute(sql`
       INSERT INTO maintenance_alerts (check_key, status, title, message, details)
       VALUES (${r.key}, ${r.status}, ${r.title}, ${r.message}, ${JSON.stringify(r.details)}::jsonb)
-      ON CONFLICT DO NOTHING`);
-    void dispatch({ checkKey: r.key, status: r.status, title: r.title, message: r.message, details: r.details }, "opened");
+      ON CONFLICT DO NOTHING
+      RETURNING id`);
+    const won = (ins.rows ?? []).length > 0;
+    if (won) {
+      void dispatch({ checkKey: r.key, status: r.status, title: r.title, message: r.message, details: r.details }, "opened");
+    }
   } else {
     const escalated = open.status === "warning" && r.status === "critical";
-    await db.execute(sql`
-      UPDATE maintenance_alerts
-      SET status = ${r.status}, title = ${r.title}, message = ${r.message},
-          details = ${JSON.stringify(r.details)}::jsonb, last_seen = NOW()
-      WHERE id = ${open.id}`);
-    if (escalated) void dispatch({ checkKey: r.key, status: r.status, title: r.title, message: r.message, details: r.details }, "escalated");
+    // On escalation, gate the UPDATE on the pre-transition status so exactly one
+    // node flips warning→critical and dispatches; the losing nodes' UPDATE
+    // matches no row (status already critical) and returns nothing. Non-escalation
+    // updates (status refresh / last_seen touch) never dispatch, so they don't
+    // need the guard and run unconditionally.
+    if (escalated) {
+      const upd: any = await db.execute(sql`
+        UPDATE maintenance_alerts
+        SET status = ${r.status}, title = ${r.title}, message = ${r.message},
+            details = ${JSON.stringify(r.details)}::jsonb, last_seen = NOW()
+        WHERE id = ${open.id} AND status = 'warning'
+        RETURNING id`);
+      if ((upd.rows ?? []).length > 0) {
+        void dispatch({ checkKey: r.key, status: r.status, title: r.title, message: r.message, details: r.details }, "escalated");
+      }
+    } else {
+      await db.execute(sql`
+        UPDATE maintenance_alerts
+        SET status = ${r.status}, title = ${r.title}, message = ${r.message},
+            details = ${JSON.stringify(r.details)}::jsonb, last_seen = NOW()
+        WHERE id = ${open.id}`);
+    }
   }
 }
 
@@ -380,11 +420,22 @@ export async function runMaintenanceChecks(): Promise<void> {
 }
 
 let _timer: NodeJS.Timeout | null = null;
+let _firstRunTimer: NodeJS.Timeout | null = null;
 /** Start the maintenance monitor. Default: first run after 90s, then every 3 min. */
 export function startMaintenanceMonitor(intervalMs = 3 * 60 * 1000): void {
   if (_timer) return;
   log.info(`Starting maintenance monitor (interval: ${Math.round(intervalMs / 1000)}s)`);
   const tick = () => { void runMaintenanceChecks(); };
-  setTimeout(tick, 90_000);
+  // unref both timers so they never keep the event loop alive on their own —
+  // matches every sibling scheduler (rollupRefresher, node health monitor).
+  _firstRunTimer = setTimeout(tick, 90_000);
+  _firstRunTimer.unref();
   _timer = setInterval(tick, intervalMs);
+  _timer.unref();
+}
+
+/** Stop the maintenance monitor (graceful shutdown / tests). */
+export function stopMaintenanceMonitor(): void {
+  if (_firstRunTimer) { clearTimeout(_firstRunTimer); _firstRunTimer = null; }
+  if (_timer) { clearInterval(_timer); _timer = null; }
 }

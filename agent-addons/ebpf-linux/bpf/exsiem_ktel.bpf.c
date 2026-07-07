@@ -2,16 +2,26 @@
 //
 // ExSIEM kernel-telemetry eBPF probes (Linux).
 //
-// Emits real-time process-exec and outbound-TCP-connect events to a BPF ring
+// Emits real-time process, network, and credential-access events to a BPF ring
 // buffer, which the Go userland (main.go) drains and re-emits as the KTEL
 // NDJSON contract that the agent's exsiem-ktelemetry.js consumer already reads.
 //
-// DESIGN: attaches to two STABLE kernel tracepoints —
+// DESIGN: attaches to up to five STABLE kernel tracepoints —
 //   * sched/sched_process_exec   (fires on every successful execve, the #1 EDR
 //     primitive; gives the new filename + pid)
 //   * sock/inet_sock_set_state   (fires on TCP state changes; we keep the
 //     SYN_SENT transition = an outbound connection being initiated, with the
 //     remote address + port already in host order)
+//   * sched/sched_process_exit   (process death; completes exec→exit lineage)
+//   * syscalls/sys_enter_ptrace  (one process attaching to another = the Linux
+//     credential-theft primitive, T1003)
+//   * syscalls/sys_enter_setuid  (a process changing its uid = privilege
+//     change, T1548)
+//   * signal/signal_generate     (one process sending a terminate/stop signal
+//     to another = killing a security tool T1562.001 / stopping a service T1489)
+// The sched/sock/signal probes are regular tracepoints (present everywhere
+// ≥5.8); the syscalls probes attach best-effort (some containers hide the
+// syscalls group).
 // The tracepoint field layouts are read from the kernel's own format files and
 // hard-defined below (offsets verified against /sys/kernel/tracing/events/.../
 // format). This deliberately AVOIDS CO-RE / vmlinux.h, so the object compiles
@@ -28,15 +38,19 @@ char LICENSE[] SEC("license") = "GPL";
 #define ARGSZ 256
 #define KTEL_EXEC 1
 #define KTEL_CONNECT 2
+#define KTEL_EXIT 3
+#define KTEL_PTRACE 4
+#define KTEL_SETUID 5
+#define KTEL_SIGNAL 6
 
 struct ktel_event {
-    __u32 kind;      // KTEL_EXEC | KTEL_CONNECT
-    __u32 pid;       // tgid (userland pid)
+    __u32 kind;      // KTEL_EXEC | KTEL_CONNECT | KTEL_EXIT | KTEL_PTRACE | KTEL_SETUID | KTEL_SIGNAL
+    __u32 pid;       // tgid (sender/current task pid)
     __u32 uid;
-    __u32 rport;     // connect: remote port (host order); exec: 0
-    __u32 family;    // connect: 4 (AF_INET) | 6 (AF_INET6); exec: 0
-    __u8  comm[16];  // current task comm
-    __u8  arg[ARGSZ];// exec: filename string; connect: raw remote-address bytes
+    __u32 rport;     // connect: remote port; ptrace/signal: target pid; setuid: new uid; else 0
+    __u32 family;    // connect: 4|6; signal: signal number; else 0
+    __u8  comm[16];  // current (sender) task comm
+    __u8  arg[ARGSZ];// exec: filename; connect: raw remote-address bytes; signal: target comm; else empty
 };
 
 struct {
@@ -134,6 +148,149 @@ int ktel_connect(struct inet_state_ctx *ctx)
         __builtin_memcpy(&e->arg[0], ctx->daddr_v6, 16);
     }
 
+    bpf_ringbuf_submit(e, 0);
+    return 0;
+}
+
+// ── sched_process_exit ──────────────────────────────────────────────────────
+// Completes the process lifecycle (exec → exit) for real-time lineage. Regular
+// tracepoint (no syscall group needed).
+struct sched_exit_ctx {
+    unsigned short common_type;
+    unsigned char  common_flags;
+    unsigned char  common_preempt_count;
+    int            common_pid;
+    char           comm[16];
+    int            pid;
+    int            prio;
+};
+
+SEC("tracepoint/sched/sched_process_exit")
+int ktel_exit(struct sched_exit_ctx *ctx)
+{
+    // Only the thread-group leader's exit = a real process death (skip threads).
+    __u64 pt = bpf_get_current_pid_tgid();
+    if ((__u32)(pt >> 32) != (__u32)pt)
+        return 0;
+
+    struct ktel_event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+    if (!e)
+        return 0;
+    e->kind = KTEL_EXIT;
+    e->pid = pt >> 32;
+    e->uid = bpf_get_current_uid_gid() & 0xffffffff;
+    e->rport = 0;
+    e->family = 0;
+    bpf_get_current_comm(&e->comm, sizeof(e->comm));
+    e->arg[0] = 0;
+    bpf_ringbuf_submit(e, 0);
+    return 0;
+}
+
+// ── sys_enter_ptrace ────────────────────────────────────────────────────────
+// A process attaching to / reading another via ptrace — the Linux LSASS-equiv
+// for credential theft (T1003). Syscall tracepoint: attaches on hosts that
+// expose the syscalls tracepoint group (the userland attaches best-effort).
+struct sys_enter_ptrace_ctx {
+    __u64 _unused;
+    __s32 syscall_nr;
+    __s32 _pad;
+    __s64 request;   // @16
+    __s64 pid;       // @24  (target pid)
+    __s64 addr;
+    __s64 data;
+};
+
+SEC("tracepoint/syscalls/sys_enter_ptrace")
+int ktel_ptrace(struct sys_enter_ptrace_ctx *ctx)
+{
+    struct ktel_event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+    if (!e)
+        return 0;
+    e->kind = KTEL_PTRACE;
+    e->pid = bpf_get_current_pid_tgid() >> 32;
+    e->uid = bpf_get_current_uid_gid() & 0xffffffff;
+    e->rport = (__u32)ctx->pid; // target pid
+    e->family = 0;
+    bpf_get_current_comm(&e->comm, sizeof(e->comm));
+    e->arg[0] = 0;
+    bpf_ringbuf_submit(e, 0);
+    return 0;
+}
+
+// ── sys_enter_setuid ────────────────────────────────────────────────────────
+// A process changing its uid (privilege change, T1548). Syscall tracepoint.
+struct sys_enter_setuid_ctx {
+    __u64 _unused;
+    __s32 syscall_nr;
+    __s32 _pad;
+    __s64 uid;       // @16  (new uid)
+};
+
+SEC("tracepoint/syscalls/sys_enter_setuid")
+int ktel_setuid(struct sys_enter_setuid_ctx *ctx)
+{
+    struct ktel_event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+    if (!e)
+        return 0;
+    e->kind = KTEL_SETUID;
+    e->pid = bpf_get_current_pid_tgid() >> 32;
+    e->uid = bpf_get_current_uid_gid() & 0xffffffff;
+    e->rport = (__u32)ctx->uid; // new uid
+    e->family = 0;
+    bpf_get_current_comm(&e->comm, sizeof(e->comm));
+    e->arg[0] = 0;
+    bpf_ringbuf_submit(e, 0);
+    return 0;
+}
+
+// ── signal/signal_generate ──────────────────────────────────────────────────
+// One task delivering a signal to another. The SENDER is `current`; the target
+// (comm + pid) is carried in the tracepoint record. We keep only cross-process
+// terminate/stop control signals — the primitive behind killing a security tool
+// (T1562.001) or stopping a service (T1489). Regular tracepoint (no syscalls
+// group), so it attaches broadly like exec/connect/exit.
+// Field layout from events/signal/signal_generate/format.
+struct signal_gen_ctx {
+    unsigned short common_type;
+    unsigned char  common_flags;
+    unsigned char  common_preempt_count;
+    int            common_pid;
+    int            sig;         // @8
+    int            errno_;      // @12
+    int            code;        // @16
+    char           comm[16];    // @20  (target task comm)
+    int            pid;         // @36  (target pid)
+    int            group;       // @40
+    int            result;      // @44
+};
+
+SEC("tracepoint/signal/signal_generate")
+int ktel_signal(struct signal_gen_ctx *ctx)
+{
+    // Only control/terminate signals — the ones used to kill or halt a process.
+    // (2 INT, 3 QUIT, 6 ABRT, 9 KILL, 15 TERM, 19 STOP)
+    int sig = ctx->sig;
+    if (sig != 2 && sig != 3 && sig != 6 && sig != 9 && sig != 15 && sig != 19)
+        return 0;
+
+    __u32 sender = bpf_get_current_pid_tgid() >> 32;
+    __u32 target = (__u32)ctx->pid;
+    // Skip self-directed signals (a process signalling its own group is noise).
+    if (target == sender || target == 0)
+        return 0;
+
+    struct ktel_event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
+    if (!e)
+        return 0;
+    e->kind = KTEL_SIGNAL;
+    e->pid = sender;
+    e->uid = bpf_get_current_uid_gid() & 0xffffffff;
+    e->rport = target;       // target pid
+    e->family = (__u32)sig;  // signal number
+    bpf_get_current_comm(&e->comm, sizeof(e->comm)); // sender comm
+    __builtin_memset(&e->arg, 0, sizeof(e->arg));
+    __builtin_memcpy(&e->arg[0], ctx->comm, sizeof(ctx->comm)); // target comm
     bpf_ringbuf_submit(e, 0);
     return 0;
 }

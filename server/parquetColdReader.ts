@@ -123,14 +123,40 @@ export async function readParquetFile(
   const out: ColdRow[] = [];
   try {
     // Default projection avoids the slow LIST column. Explicit `columns`
-    // wins so callers that need `iocs` get it.
-    const cursor = q.columns?.length
-      ? reader.getCursor(q.columns)
-      : reader.getCursor(FAST_COLUMNS);
+    // wins so callers that need `iocs` get it — BUT the per-row guards below
+    // read row.tenant_id / row.timestamp / row[filterKey] / row.message
+    // directly, so a projection that omits any of them would leave the value
+    // undefined and silently NO-OP that guard: dropping tenant_id disables the
+    // defense-in-depth tenant re-check (cross-tenant leak when two tenants share
+    // a bucket prefix), dropping timestamp disables the time-range filter. Always
+    // decode the columns the query needs to evaluate, on top of the caller's
+    // projection (restricted to known schema columns so getCursor never sees an
+    // unknown one, and without pulling the slow iocs LIST unless requested).
+    let decodeCols: string[];
+    if (q.columns?.length) {
+      const s = new Set<string>(q.columns);
+      s.add("tenant_id");
+      s.add("timestamp");
+      if (textNeedle) s.add("message");
+      for (const [k] of filterPairs) if (FAST_COLUMNS.includes(k)) s.add(k);
+      decodeCols = Array.from(s);
+    } else {
+      decodeCols = FAST_COLUMNS;
+    }
+    const cursor = reader.getCursor(decodeCols);
 
     for (;;) {
       const row = (await cursor.next()) as ColdRow | null;
       if (!row) break;
+
+      // parquetjs returns INT64 columns (port, threat_score) as BigInt.
+      // Normalize to Number: BigInt is not JSON-serializable (JSON.stringify
+      // throws, which 500s the cold-search HTTP response) and would also break
+      // the numeric exact-match filter below. Values here (ports, small scores,
+      // ms timestamps) are all within Number's safe-integer range.
+      for (const k in row) {
+        if (typeof (row as any)[k] === "bigint") (row as any)[k] = Number((row as any)[k]);
+      }
 
       // Time filter — Parquet stores INT64 millis; parquetjs hands it back
       // as a Date object for TIMESTAMP_MILLIS columns.
@@ -147,10 +173,12 @@ export async function readParquetFile(
       // (two tenants writing to the same bucket prefix).
       if (q.tenantId && row.tenant_id && row.tenant_id !== q.tenantId) continue;
 
-      // Exact-match filters
+      // Exact-match filters. Compare as strings so a string filter value from
+      // the query (e.g. port:"443") matches a numeric column value (443) —
+      // strict !== would never match INT64 columns.
       let skip = false;
       for (const [k, v] of filterPairs) {
-        if ((row as any)[k] !== v) { skip = true; break; }
+        if (String((row as any)[k]) !== String(v)) { skip = true; break; }
       }
       if (skip) continue;
 

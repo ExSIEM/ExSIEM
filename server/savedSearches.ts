@@ -12,7 +12,7 @@
 import { executeExQL, type ExQLResult } from "./exqlEngine";
 import { db } from "./db";
 import { alerts, savedSearches as savedSearchesTable } from "@shared/schema";
-import { eq, and, desc, sql } from "drizzle-orm";
+import { eq, and, desc, sql, isNull } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { wsManager } from "./websocket";
 
@@ -318,6 +318,28 @@ async function schedulerCycle(): Promise<void> {
       const intervalMs = intervalMinutes * 60000;
 
       if (now - lastRun >= intervalMs) {
+        // Atomically claim the run before executing. In a multi-node cluster
+        // each leader worker reads the same stale last_run_at and would both run
+        // the search (and fire duplicate notifications). The conditional UPDATE
+        // (matching the exact last_run_at we read, or NULL) lets one node win;
+        // the losers match no row and skip. runSavedSearch re-stamps last_run_at
+        // on completion.
+        let claimed = false;
+        try {
+          const rows = await db.update(savedSearchesTable)
+            .set({ lastRunAt: new Date() })
+            .where(and(
+              eq(savedSearchesTable.id, search.id),
+              search.lastRunAt
+                ? eq(savedSearchesTable.lastRunAt, search.lastRunAt)
+                : isNull(savedSearchesTable.lastRunAt),
+            ))
+            .returning({ id: savedSearchesTable.id });
+          claimed = rows.length > 0;
+        } catch (err: any) {
+          log.error(`Scheduled search claim failed: ${err?.message ?? String(err)}`, { stack: err?.stack, id: search.id });
+        }
+        if (!claimed) continue;
         try {
           await runSavedSearch(search.id);
         } catch (err: any) {

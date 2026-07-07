@@ -30,6 +30,25 @@ function callerId(req: any): string | undefined {
   return req.user?.claims?.sub || req.user?.id;
 }
 
+// Key management (create/patch/rotate/delete) must NOT be reachable via API-key
+// auth. A key authenticates AS its owner and the mutation routes below only
+// verify ownership (a key editing its OWN record trivially passes), while the
+// coarse write-floor in auth.ts admits any key holding a single write-ish scope.
+// Without this guard, a key scoped down to e.g. ["write:logs"] could PATCH its
+// own record to scopes:["admin"] (or POST a fresh admin key), escaping the very
+// scope confinement that is supposed to restrict it and regaining the owner's
+// full authority. Key lifecycle is an interactive/owner action — require a
+// human session (native/OIDC/SAML), never a bearer key.
+function denyApiKeyAuth(req: any, res: any, next: any) {
+  if (req.authMethod === "api_key") {
+    return res.status(403).json({
+      error: "key_management_requires_session",
+      message: "API keys cannot manage API keys; use an interactive session.",
+    });
+  }
+  next();
+}
+
 export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTenantIsolation: any, apiLimiter: any) {
   // ── API Key Management (enterprise) ──────────────────────────────────────
   // Ownership model: any authenticated user manages their OWN keys; admins see
@@ -76,7 +95,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
   });
 
   // Create — available to any authenticated user (creates a key they own).
-  app.post("/api/api-keys", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.post("/api/api-keys", apiLimiter, isAuthenticated, denyApiKeyAuth, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const userId = callerId(req);
       const tenantId = req.tenantId;
@@ -136,7 +155,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
   });
 
   // Update metadata/policy (not the secret). Owner or admin.
-  app.patch("/api/api-keys/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.patch("/api/api-keys/:id", apiLimiter, isAuthenticated, denyApiKeyAuth, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const row = await fetchKey(req, req.params.id);
       if (!row) return res.status(404).json({ error: "API key not found" });
@@ -146,16 +165,16 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
       if (name !== undefined) { if (!String(name).trim()) return res.status(400).json({ error: "Name cannot be empty" }); patch.name = String(name).trim(); }
       if (description !== undefined) patch.description = description == null ? null : String(description).slice(0, 500);
       if (scopes !== undefined) {
-        // Same fail-open guard as the create handler: an empty scope list means
-        // "inherit the owner's full access", and sanitizeScopes silently drops
-        // unknown ids. Without this, PATCHing with an all-invalid list (typo,
-        // renamed scope) would set scopes=[] and WIDEN a restricted key to full
-        // access while the caller believed they were tightening it.
-        const validated = sanitizeScopes(scopes);
-        if (Array.isArray(scopes) && scopes.length > 0 && validated.length === 0) {
+        // Mirror the CREATE guard: an empty scope list means "inherit the
+        // owner's full access", so if the caller intended to restrict the key
+        // but every scope id was invalid (typo/renamed), sanitizeScopes returns
+        // [] and this PATCH would silently ESCALATE a restricted key to full
+        // access. Reject instead of failing open.
+        const validatedScopes = sanitizeScopes(scopes);
+        if (Array.isArray(scopes) && scopes.length > 0 && validatedScopes.length === 0) {
           return res.status(400).json({ error: "None of the provided scopes are valid. Omit 'scopes' for a full-access key, or supply valid scope ids." });
         }
-        patch.scopes = validated;
+        patch.scopes = validatedScopes;
       }
       if (allowedIps !== undefined) {
         const ips: string[] = Array.isArray(allowedIps) ? allowedIps.filter((s: unknown) => typeof s === "string" && s.trim()).map((s: string) => s.trim()) : [];
@@ -188,7 +207,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
 
   // Rotate — issue a NEW secret, preserve all metadata/policy, and retire the
   // old secret (optionally after a grace window so callers can roll over).
-  app.post("/api/api-keys/:id/rotate", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.post("/api/api-keys/:id/rotate", apiLimiter, isAuthenticated, denyApiKeyAuth, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const row = await fetchKey(req, req.params.id);
       if (!row) return res.status(404).json({ error: "API key not found" });
@@ -222,7 +241,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
     }
   });
 
-  app.delete("/api/api-keys/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  app.delete("/api/api-keys/:id", apiLimiter, isAuthenticated, denyApiKeyAuth, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const row = await fetchKey(req, req.params.id);
       if (!row) return res.status(404).json({ error: "API key not found" });
