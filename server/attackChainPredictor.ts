@@ -226,10 +226,19 @@ export function predictNextMoves(chain: AttackChain): PredictedMove[] {
   return predictions;
 }
 
+/** RFC1918 / loopback / link-local — an "internal" source for insider heuristics. */
+function isInternalIp(ip?: string): boolean {
+  if (!ip || ip === "unknown") return false;
+  const v = ip.toLowerCase();
+  return /^10\./.test(v) || /^192\.168\./.test(v) || /^127\./.test(v) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(v) || /^169\.254\./.test(v) ||
+    v === "::1" || v.startsWith("fc") || v.startsWith("fd") || v.startsWith("fe80:");
+}
+
 function inferAttackerProfile(
   observedTactics: string[],
   alertCount: number,
-  uniqueIpCount: number,
+  internalSingleSource: boolean,
 ): AttackChain["attackerProfile"] {
   const tacticSet = new Set(observedTactics);
   const hasRecon = tacticSet.has("TA0043") || tacticSet.has("TA0042");
@@ -241,7 +250,11 @@ function inferAttackerProfile(
   if (tacticCount >= 6 && hasExfil && hasLateral && hasRecon) return "nation_state";
   if (tacticCount >= 4 && hasExfil) return "organized_crime";
   if (hasImpact && !hasExfil) return "hacktivism";
-  if (uniqueIpCount === 1 && alertCount > 10) return "insider";
+  // Insider = concentrated activity from a single INTERNAL source. Groups are
+  // built per single source IP, so the old `uniqueIpCount === 1` test was
+  // degenerate (always true for a new chain) and labeled any external scanner
+  // with >10 alerts as an "insider". Require the source to be internal.
+  if (internalSingleSource && alertCount > 10) return "insider";
   if (tacticCount <= 2) return "opportunistic";
   return "unknown";
 }
@@ -437,7 +450,7 @@ export async function analyzeAttackChains(tenantId: string): Promise<void> {
       );
 
       const killChainProgress = calculateKillChainProgress(observedTactics);
-      const attackerProfile = inferAttackerProfile(observedTactics, group.alerts.length, 1);
+      const attackerProfile = inferAttackerProfile(observedTactics, group.alerts.length, isInternalIp(group.sourceIp));
 
       // Check for existing chain matching these alert IDs
       const existingChains = await db
@@ -493,8 +506,23 @@ export async function analyzeAttackChains(tenantId: string): Promise<void> {
         const mergedTechniques = [...techById.values()];
 
         const newKillChainProgress = calculateKillChainProgress(mergedTactics);
-        const newAttackerProfile = inferAttackerProfile(mergedTactics, mergedAlertIds.length, mergedSourceIps.length);
-        const newConfidence = calculateConfidence(mergedAlertIds.length, mergedSourceIps.length, mergedTactics.length, timeSpanHours);
+        const newAttackerProfile = inferAttackerProfile(mergedTactics, mergedAlertIds.length, mergedSourceIps.length === 1 && isInternalIp(mergedSourceIps[0]));
+        // Compute the time-clustering span from the MERGED technique timeline, not
+        // this cycle's group.alerts. timeSpanHours covers only the current 5-min
+        // group, so a chain that has really been active for ~20h got the tight
+        // "<=1h" +15 confidence bonus whenever a small recent burst merged in,
+        // instead of the "<=24h" +5 tier its accumulated span warrants.
+        let mtMin = Infinity, mtMax = -Infinity;
+        for (const t of mergedTechniques) {
+          const fs = new Date(t.firstSeen).getTime();
+          const ls = new Date(t.lastSeen).getTime();
+          if (Number.isFinite(fs) && fs < mtMin) mtMin = fs;
+          if (Number.isFinite(ls) && ls > mtMax) mtMax = ls;
+        }
+        const mergedSpanHours = (Number.isFinite(mtMin) && Number.isFinite(mtMax) && mtMax > mtMin)
+          ? (mtMax - mtMin) / (1000 * 60 * 60)
+          : timeSpanHours;
+        const newConfidence = calculateConfidence(mergedAlertIds.length, mergedSourceIps.length, mergedTactics.length, mergedSpanHours);
         // Predict from the MERGED tactic set, not the pre-merge group's tactics —
         // otherwise a chain already at Exfiltration regresses its predictions to an
         // earlier stage when a new group of earlier-tactic alerts merges in.
