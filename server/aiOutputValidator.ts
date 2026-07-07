@@ -224,6 +224,20 @@ function validateJson(
   // Field-level validation
   const schema = TASK_SCHEMAS[taskType];
   if (schema) {
+    // Valid JSON can still parse to a primitive (bare `null`, `5`, `"unknown"` —
+    // common degenerate model outputs). The `in` operator below throws a
+    // TypeError on a non-object, which would escape the validator and defeat its
+    // graceful-degradation contract, so treat a non-object like invalid JSON.
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {
+        valid: false,
+        confidence: 0,
+        parsedOutput: parsed,
+        errors: ["output JSON is not an object"],
+        retryWithSchemaPrompt: policy.requireJson,
+        requiresEscalation: policy.escalateOnInvalidJson,
+      };
+    }
     const obj = parsed as Record<string, unknown>;
     for (const field of schema) {
       if (field.required && !(field.key in obj)) {
