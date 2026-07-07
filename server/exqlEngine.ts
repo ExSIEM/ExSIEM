@@ -5892,6 +5892,36 @@ function exprFunction(name: string, args: any[], row: Record<string, any>): any 
         .replace('%j', String(Math.ceil((d.getTime() - new Date(d.getUTCFullYear(), 0, 0).getTime()) / 86400000)))
         .replace('%s', String(Math.floor(d.getTime() / 1000)));
     }
+    case 'strptime': {
+      // strptime(str, format) -> epoch seconds. Was unimplemented (fell through
+      // to default:null despite being advertised in evalKnownFns/docs), so every
+      // call silently returned null. Parse per the strftime-style format when
+      // given, else let Date parse it. UTC, matching strftime above.
+      const str = String(args[0] ?? '');
+      const fmt = args[1] != null ? String(args[1]) : '';
+      const fromDate = () => { const d = new Date(str); return isNaN(d.getTime()) ? null : Math.floor(d.getTime() / 1000); };
+      if (!fmt) return fromDate();
+      const parts: string[] = [];
+      let re = '';
+      for (let i = 0; i < fmt.length; i++) {
+        if (fmt[i] === '%' && i + 1 < fmt.length) {
+          const t = fmt[++i];
+          const grp: Record<string, string> = { Y: '(\\d{4})', y: '(\\d{2})', m: '(\\d{1,2})', d: '(\\d{1,2})', H: '(\\d{1,2})', M: '(\\d{1,2})', S: '(\\d{1,2})', j: '(\\d{1,3})' };
+          if (t === '%') { re += '%'; }
+          else if (grp[t]) { re += grp[t]; parts.push(t); }
+          else { re += '\\d+'; } // unknown token — consume a number
+        } else {
+          re += fmt[i].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        }
+      }
+      const m = new RegExp('^' + re).exec(str);
+      if (!m) return fromDate();
+      const c: Record<string, number> = {};
+      parts.forEach((p, idx) => { c[p] = parseInt(m[idx + 1], 10); });
+      const year = c.Y ?? (c.y != null ? 2000 + c.y : 1970);
+      const date = new Date(Date.UTC(year, (c.m ?? 1) - 1, c.d ?? 1, c.H ?? 0, c.M ?? 0, c.S ?? 0));
+      return isNaN(date.getTime()) ? null : Math.floor(date.getTime() / 1000);
+    }
     case 'dateadd': {
       const ts = new Date(args[2] ?? Date.now());
       const unit = String(args[0]).toLowerCase();
