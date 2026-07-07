@@ -106,7 +106,13 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
   for (const col of STAT_COLS) {
     const v = (statFilters as any)[col];
     if (v === undefined || v === null || String(v).length === 0) continue;
-    conds.push(sql`(column_stats IS NULL OR column_stats->${col} @> ${JSON.stringify([v])}::jsonb)`);
+    // Prune only when the column's distinct-value set is KNOWN and excludes the
+    // value. High-cardinality columns are dropped at write time, so column_stats
+    // exists (it still carries _msg_bloom and other keys) but lacks this key —
+    // column_stats->col is then NULL and `NULL @> ...` is falsy, which would
+    // wrongly prune files that actually contain the value. Keep the file when
+    // the key is absent.
+    conds.push(sql`(column_stats IS NULL OR NOT jsonb_exists(column_stats, ${col}) OR column_stats->${col} @> ${JSON.stringify([v])}::jsonb)`);
   }
 
   // We don't restrict tier="cold" here on purpose: frozen-tier objects
