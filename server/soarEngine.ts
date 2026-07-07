@@ -279,7 +279,12 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
           default: match = actual === value;
         }
         output = { field, operator, value, actual, match };
-        if (!match && step.onFailure === "skip_next") {
+        // "skip_next" is an onSuccess policy (schema + UI dropdowns only expose
+        // it there; onFailure is stop|continue|retry|goto_step). Checking
+        // onFailure here made the branch dead, so a condition step could never
+        // guard the next step. Gate the skip on onSuccess: when the condition
+        // does not match, skip the following step.
+        if (!match && step.onSuccess === "skip_next") {
           context._skipNext = true;
         }
         break;
