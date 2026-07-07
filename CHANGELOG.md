@@ -2,6 +2,38 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.68.0] - 2026-07-07
+
+### Correctness-fix sweep — round 34 (IP/CIDR math, ClickHouse search, fleet)
+
+An audit of the network/asset scoring, the ClickHouse/cold-tier query layer, and
+agent/fleet management. `tsc --noEmit` clean; the 13,882-test project suite is
+green.
+
+**IP / CIDR (`server/exqlEngine.ts`):**
+- `cidrmatch("0.0.0.0/0", ip)` matched **nothing** (should match everything) — the
+  `/0` mask computed to `0xFFFFFFFF` because `1 << 32` wraps to `1 << 0` in JS, so
+  a default-allow filter excluded all traffic. And `ipv4ToInt` returned `0` for a
+  malformed/IPv6 value, so `cidrmatch("0.0.0.0/8", "<junk>")` false-matched. `/0`
+  now masks to 0, and invalid input returns null (cidrmatch fails closed).
+- **CGNAT `100.64.0.0/10` was treated as public** in `assetRiskEngine`/
+  `assetDiscovery` (other modules classify it private), so a carrier-NAT asset got
+  the 2× public-exposure risk multiplier and was inventoried as "public". Added
+  the RFC 6598 pattern to both.
+
+**ClickHouse search (`server/clickhouseClient.ts`):**
+- Log text search used case-sensitive `position()`, but the hot (Postgres ILIKE)
+  and cold (Parquet/NDJSON) tiers match case-insensitively. Since the tiers are
+  merged, `contains "failed"` returned "Failed password" from recent results but
+  silently dropped every older ClickHouse-tier occurrence. Now
+  `positionCaseInsensitive`.
+
+**Fleet monitor (`server/fleetMonitor.ts`):**
+- `node_version` was written via a degenerate `health ? null : null` ternary, so
+  the fleet overview reported a null version for every node. And a standalone
+  (no-cluster-key) manager showed "degraded" because the deliberately-skipped
+  protected-endpoint polls were counted as errors. Both fixed.
+
 ## [2.67.0] - 2026-07-07
 
 ### Correctness-fix sweep — round 33 (Go processor, time windows, alert stitching)

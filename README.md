@@ -9,7 +9,19 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.67.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.68.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+
+> **Latest (2.68.0) — Correctness-fix sweep round 34 (IP/CIDR math, ClickHouse
+> search, fleet):** `cidrmatch("0.0.0.0/0", ip)` matched **nothing** instead of
+> everything (a `1 << 32` wrap), so a default-allow ExQL filter dropped all
+> traffic; `ipv4ToInt` treated malformed/IPv6 input as `0.0.0.0`, false-matching
+> `0.0.0.0/N`; and **CGNAT `100.64.0.0/10` was scored as public**, doubling the
+> risk of carrier-NAT assets. **ClickHouse** log search used case-sensitive
+> `position()` while the hot/cold tiers are case-insensitive, so older-tier
+> matches of `contains "failed"` silently vanished from merged results. **Fleet**
+> reported a null version for every node (a degenerate ternary) and showed a
+> healthy standalone manager as "degraded". See [CHANGELOG.md](CHANGELOG.md) for
+> the full per-fix detail.
 
 > **Latest (2.67.0) — Correctness-fix sweep round 33 (Go processor, time windows,
 > alert stitching):** the Go log-processor's **default config dropped every
