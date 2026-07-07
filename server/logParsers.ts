@@ -1053,7 +1053,7 @@ function parseWindowsEventLog(line: string): NormalizedLog | null {
   // OR EventID=4625 OR <EventID>4625</EventID>.
   const eventId = line.match(/\bEvent\s*ID[=:\s]+(\d+)/i)?.[1];
   // XML format: <EventID>4625</EventID>
-  const xmlEventId = line.match(/<EventID>(\d+)<\/EventID>/)?.[1];
+  const xmlEventId = line.match(/<EventID\b[^>]*>(\d+)<\/EventID>/)?.[1];
   // Bare WEC / EVTX text format with no "EventID=" prefix:
   //   "... Microsoft-Windows-Security-Auditing 4625 An account failed ..."
   //   "... Microsoft-Windows-PowerShell 4104 ScriptBlockText: ..."
@@ -3122,7 +3122,7 @@ function parseSysmon(line: string): NormalizedLog | null {
     return undefined;
   };
 
-  const eventId = line.match(/<EventID>(\d+)<\/EventID>/)?.[1] || line.match(/EventID[:\s]*(\d+)/)?.[1];
+  const eventId = line.match(/<EventID\b[^>]*>(\d+)<\/EventID>/)?.[1] || line.match(/EventID[:\s]*(\d+)/)?.[1];
   const image   = xField("Image");
   const cmdLine = xField("CommandLine");
   const srcIp   = xField("SourceIp");
@@ -40214,8 +40214,8 @@ function parseWindowsRDS(line: string): NormalizedLog | null {
 // Windows Logon / Logoff security event (4624/4625/4648/4740 etc.) KV / XML text
 //   Format: EventID=4625 TargetUserName=john TargetDomainName=CORP IpAddress=1.2.3.4 LogonType=3
 function parseWinSecurityLogon(line: string): NormalizedLog | null {
-  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
-  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
+  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID\b[^>]*>\d+<\/EventID>/.test(line)) return null;
+  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID\b[^>]*>(\d+)<\/EventID>/))?.[1];
   if (!eidStr) return null;
   const eid = Number(eidStr);
   const LOGON_EIDS = new Set([4624, 4625, 4626, 4627, 4634, 4647, 4648, 4649, 4675,
@@ -40250,8 +40250,8 @@ function parseWinSecurityLogon(line: string): NormalizedLog | null {
 
 // Windows Account Management security events (4720-4799 range) KV / XML text
 function parseWinAccountManagement(line: string): NormalizedLog | null {
-  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
-  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
+  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID\b[^>]*>\d+<\/EventID>/.test(line)) return null;
+  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID\b[^>]*>(\d+)<\/EventID>/))?.[1];
   if (!eidStr) return null;
   const eid = Number(eidStr);
   const ACCT_EIDS = new Set([4720,4722,4723,4724,4725,4726,4727,4728,4729,4730,4731,4732,4733,4734,
@@ -40283,8 +40283,8 @@ function parseWinAccountManagement(line: string): NormalizedLog | null {
 
 // Windows Kerberos / NTLM authentication events (4768-4777, 4821-4825) KV / XML text
 function parseWinKerberosNTLM(line: string): NormalizedLog | null {
-  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
-  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
+  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID\b[^>]*>\d+<\/EventID>/.test(line)) return null;
+  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID\b[^>]*>(\d+)<\/EventID>/))?.[1];
   if (!eidStr) return null;
   const eid = Number(eidStr);
   const KERB_EIDS = new Set([4768,4769,4770,4771,4774,4775,4776,4777,4821,4822,4823,4824,4825]);
@@ -40314,8 +40314,8 @@ function parseWinKerberosNTLM(line: string): NormalizedLog | null {
 
 // Windows Object Access events (4656-4663, 5140-5145, 5146-5149) KV / XML text
 function parseWinObjectAccess(line: string): NormalizedLog | null {
-  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
-  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
+  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID\b[^>]*>\d+<\/EventID>/.test(line)) return null;
+  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID\b[^>]*>(\d+)<\/EventID>/))?.[1];
   if (!eidStr) return null;
   const eid = Number(eidStr);
   const OBJ_EIDS = new Set([4656,4657,4658,4659,4660,4663,4671,4691,
@@ -40345,8 +40345,8 @@ function parseWinObjectAccess(line: string): NormalizedLog | null {
 
 // Windows Policy Change events (4700-4719, 4865-4912, 4944-4958, 6144-6145) KV / XML text
 function parseWinPolicyChange(line: string): NormalizedLog | null {
-  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
-  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
+  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID\b[^>]*>\d+<\/EventID>/.test(line)) return null;
+  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID\b[^>]*>(\d+)<\/EventID>/))?.[1];
   if (!eidStr) return null;
   const eid = Number(eidStr);
   const POL_EIDS = new Set([4670,4703,4704,4705,4706,4707,4713,4714,4715,4716,4717,4718,4719,
@@ -40374,8 +40374,8 @@ function parseWinPolicyChange(line: string): NormalizedLog | null {
 
 // Windows Privilege Use events (4672-4674) KV / XML text
 function parseWinPrivilegeUse(line: string): NormalizedLog | null {
-  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
-  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
+  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID\b[^>]*>\d+<\/EventID>/.test(line)) return null;
+  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID\b[^>]*>(\d+)<\/EventID>/))?.[1];
   if (!eidStr) return null;
   const eid = Number(eidStr);
   if (![4672, 4673, 4674].includes(eid)) return null;
@@ -40400,8 +40400,8 @@ function parseWinPrivilegeUse(line: string): NormalizedLog | null {
 
 // Windows Firewall audit events (4944-4958, 5024-5037, 5146-5149, 5447) KV / XML text
 function parseWinFirewallAudit(line: string): NormalizedLog | null {
-  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
-  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
+  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID\b[^>]*>\d+<\/EventID>/.test(line)) return null;
+  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID\b[^>]*>(\d+)<\/EventID>/))?.[1];
   if (!eidStr) return null;
   const eid = Number(eidStr);
   const FW_EIDS = new Set([4944,4945,4946,4947,4948,4949,4950,4951,4952,4954,4956,4957,4958,
@@ -40428,8 +40428,8 @@ function parseWinFirewallAudit(line: string): NormalizedLog | null {
 
 // Windows Process Tracking events (4688, 4689, 4696) — rich command-line extraction
 function parseWinProcessEvent(line: string): NormalizedLog | null {
-  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID>\d+<\/EventID>/.test(line)) return null;
-  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID>(\d+)<\/EventID>/))?.[1];
+  if (!/\bEventID[=:\s]+\d+/i.test(line) && !/<EventID\b[^>]*>\d+<\/EventID>/.test(line)) return null;
+  const eidStr = (line.match(/\bEventID[=:\s]+(\d+)/i) ?? line.match(/<EventID\b[^>]*>(\d+)<\/EventID>/))?.[1];
   if (!eidStr) return null;
   const eid = Number(eidStr);
   if (![4688, 4689, 4696].includes(eid)) return null;
@@ -97214,8 +97214,8 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // ── Batch 28 — Windows Security Event Log specialized text parsers ──────────
 
   // 278. Windows Logon/Logoff security events (4624/4625/4648/4740 etc.)
-  if (/\bEventID[=:\s]+\d+/i.test(trimmed) || /<EventID>\d+<\/EventID>/.test(trimmed)) {
-    const eid = Number((trimmed.match(/\bEventID[=:\s]+(\d+)/i) ?? trimmed.match(/<EventID>(\d+)<\/EventID>/))?.[1]);
+  if (/\bEventID[=:\s]+\d+/i.test(trimmed) || /<EventID\b[^>]*>\d+<\/EventID>/.test(trimmed)) {
+    const eid = Number((trimmed.match(/\bEventID[=:\s]+(\d+)/i) ?? trimmed.match(/<EventID\b[^>]*>(\d+)<\/EventID>/))?.[1]);
     if ([4624,4625,4626,4627,4634,4647,4648,4649,4675,4778,4779,4800,4801,4802,4803,4964,5378,5632,5633].includes(eid)) {
       const parsed = parseWinSecurityLogon(trimmed);
       if (parsed) return parsed;
