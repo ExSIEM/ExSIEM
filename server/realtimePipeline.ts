@@ -36,6 +36,7 @@ import { getSuppressionRules, shouldSuppress, recordSuppressionHit } from "./sup
 import { enqueueNarrativeGeneration } from "./incidentNarrativeEngine";
 import { sendNotificationToAllIntegrations, sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, sendEmailNotification } from "./integrationService";
 import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
+import { isSafeRegex } from "./customParserEngine";
 
 const plog = createChildLogger("pipeline");
 
@@ -394,16 +395,19 @@ async function refreshCorrelationRules(): Promise<void> {
   }
 }
 
-// Heuristic guard: reject patterns with nested quantifiers (ReDoS risk)
-const REDOS_CHECKS = [
-  /(\+|\*|\{[0-9,]+\})[+*?]/,
-  /\([^)]*(\+|\*)[^)]*\)(\+|\*|\?)/,
-];
+// ReDoS guard for correlation-rule regexes compiled onto the ingest hot path.
+// This MUST use the canonical isSafeRegex (customParserEngine) — the previous
+// home-grown REDOS_CHECKS covered only 2 of its 7 catastrophic-shape patterns
+// (it missed alternation-group quantifiers like (a|a)+, multiple .*, quantified
+// lookaheads, and had no nested-quantifier walk), so an unsafe rule regex — e.g.
+// one imported via Sigma's |re modifier, which wasn't validated at all — could
+// reach rx.test(log.message) synchronously in onPreWrite and stall the entire
+// ingest pipeline for every tenant. isSafeRegex also enforces a 500-char cap.
 function safeRegex(pattern: string): RegExp | undefined {
-  if (!pattern || pattern.length > 2000) return undefined;
+  if (!pattern) return undefined;
   // Strip PCRE/Python inline flags ((?i), (?m), (?s), (?x)) — JS uses flags arg instead
   const cleaned = pattern.replace(/^\(\?[imsx]+\)/i, "");
-  if (REDOS_CHECKS.some(c => c.test(cleaned))) {
+  if (!isSafeRegex(cleaned)) {
     plog.warn("Correlation rule regex rejected (potential ReDoS)", { pattern: cleaned.substring(0, 80) });
     return undefined;
   }

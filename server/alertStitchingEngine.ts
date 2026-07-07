@@ -173,19 +173,22 @@ function getStitchingKeys(alert: any): string[] {
   const tenantId = alert.tenantId;
   if (!tenantId) return keys; // caller skips if keys is empty
 
-  // Key 1: Same source IP (extracted from alert description — alerts don't have a sourceIp column)
-  const ipMatch = (alert.description || "").match(/\b(\d+\.\d+\.\d+\.\d+)\b/);
-  if (ipMatch) {
-    keys.push(`${tenantId}:ip:${ipMatch[1]}`);
-  }
-
   // All coarse keys are time-bucketed so only alerts within the same stitching
   // window merge. Without this, a single MITRE technique / correlation rule /
-  // category acts as an all-time collector, folding unrelated incidents months
-  // apart into one perpetual mega-offense (and hiding a fresh incident inside a
-  // stale one). The stitch index already expires entries after ~2 windows, but
-  // the KEY itself must also be window-scoped or two live windows still collide.
+  // category / IP / user acts as an all-time collector, folding unrelated
+  // incidents months apart into one perpetual mega-offense (and hiding a fresh
+  // incident inside a stale one). The stitch index already expires entries after
+  // ~2 windows, but the KEY itself must also be window-scoped or two live windows
+  // still collide.
   const timeBucket = Math.floor(Date.now() / STITCH_WINDOW_MS);
+
+  // Key 1: Same source IP within the window (extracted from alert description —
+  // alerts don't have a sourceIp column). Must carry :timeBucket like the others;
+  // a continuously-active IP would otherwise fold unrelated incidents together.
+  const ipMatch = (alert.description || "").match(/\b(\d+\.\d+\.\d+\.\d+)\b/);
+  if (ipMatch) {
+    keys.push(`${tenantId}:ip:${ipMatch[1]}:${timeBucket}`);
+  }
 
   // Key 2: Same MITRE technique (within the window)
   const techniqueIds = alert.mitreTechniqueIds || [];
@@ -206,7 +209,7 @@ function getStitchingKeys(alert: any): string[] {
   // Key 5: Same affected user (extracted from alert title/description)
   const userMatch = (alert.title || alert.description || "").match(/\buser[:\s]+["']?(\w[\w.\-@]+)/i);
   if (userMatch) {
-    keys.push(`${tenantId}:user:${userMatch[1].toLowerCase()}`);
+    keys.push(`${tenantId}:user:${userMatch[1].toLowerCase()}:${timeBucket}`);
   }
 
   return keys;

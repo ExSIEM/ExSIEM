@@ -6002,6 +6002,26 @@ function ipv4ToInt(ip: string): number {
 // Fields synthesized by ioclookup enrichment — never exist as DB columns
 const IOC_VIRTUAL_FIELDS = new Set(["ioc_match", "ioc_threat_level", "ioc_type", "ioc_confidence", "ioc_source"]);
 
+// Linear-time SQL ILIKE matcher (`%` = any run, `_` = one char), case-insensitive.
+// Replaces the previous `%`→`.*`, `_`→`.` regex translation, which — even with
+// metacharacters escaped — produced patterns like `^.*a.*a.*a…$` whose regex
+// engine backtracks super-linearly against a non-matching subject. A ~50-char
+// `%a%a%a…` ilike on a computed field stalled the single event loop for the
+// whole process. This greedy two-pointer algorithm is O(n·m) worst case with no
+// catastrophic backtracking. Caller passes already-lowercased pattern + text.
+function ilikeMatch(pattern: string, text: string): boolean {
+  let p = 0, t = 0, star = -1, mark = 0;
+  const pn = pattern.length, tn = text.length;
+  while (t < tn) {
+    if (p < pn && (pattern[p] === "_" || pattern[p] === text[t])) { p++; t++; }
+    else if (p < pn && pattern[p] === "%") { star = p; mark = t; p++; }
+    else if (star !== -1) { p = star + 1; mark++; t = mark; }
+    else return false;
+  }
+  while (p < pn && pattern[p] === "%") p++;
+  return p === pn;
+}
+
 // Apply a single Filter condition against an in-memory row (post-enrichment filtering)
 function applyInMemoryFilter(row: any, f: Filter): boolean {
   // Prefer rawField when it exists in row (handles rex/extract-extracted fields whose name was normalized)
@@ -6033,31 +6053,13 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
     case "<=":           return Number(rawVal) <= Number(resolvedValue);
     case "contains":     return rowStr.toLowerCase().includes(cmpStr.toLowerCase());
     case "not_contains": return !rowStr.toLowerCase().includes(cmpStr.toLowerCase());
-    case "ilike": {
-      // SQL ILIKE pattern with % and _ wildcards, case-insensitive. The
-      // pattern is constant across every row WHEN f.value isn't itself a
-      // field name in the row — field-vs-field ilike (`a ilike b` where
-      // `b` is another field, not a literal) has a per-row right-hand side
-      // and must NOT be cached. (#189 missed that distinction.)
-      const fieldVsField = (f.value in row);
-      if (fieldVsField) {
-        return new RegExp("^" + cmpStr.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$").test(rowStr.toLowerCase());
-      }
-      if (!f._ilikeRegex) {
-        f._ilikeRegex = new RegExp("^" + cmpStr.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$");
-      }
-      return f._ilikeRegex.test(rowStr.toLowerCase());
-    }
-    case "not_ilike": {
-      const fieldVsField = (f.value in row);
-      if (fieldVsField) {
-        return !new RegExp("^" + cmpStr.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$").test(rowStr.toLowerCase());
-      }
-      if (!f._ilikeRegex) {
-        f._ilikeRegex = new RegExp("^" + cmpStr.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*").replace(/_/g, ".") + "$");
-      }
-      return !f._ilikeRegex.test(rowStr.toLowerCase());
-    }
+    case "ilike":
+      // SQL ILIKE with % and _ wildcards, case-insensitive, matched in linear
+      // time (see ilikeMatch — no ReDoS). Works for both literal and
+      // field-vs-field right-hand sides since cmpStr is resolved per-row.
+      return ilikeMatch(cmpStr.toLowerCase(), rowStr.toLowerCase());
+    case "not_ilike":
+      return !ilikeMatch(cmpStr.toLowerCase(), rowStr.toLowerCase());
     case "starts_with":
     case "startswith":   return rowStr.toLowerCase().startsWith(cmpStr.toLowerCase());
     case "ends_with":

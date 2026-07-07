@@ -243,7 +243,18 @@ export async function callAIForAnalysis(
           const u = new URL(endpoint);
           const h = u.hostname.toLowerCase();
           const privateRanges = [/^10\./, /^172\.(1[6-9]|2\d|3[01])\./, /^192\.168\./, /^169\.254\./, /^127\./, /^0\.0\.0\.0$/, /^::1$/];
-          if (privateRanges.some(p => p.test(h))) {
+          // Also treat cloud-metadata hostnames, localhost, *.internal, and
+          // non-dotted-quad IP encodings (decimal/hex integer, IPv4-mapped IPv6)
+          // as private — the plain dotted-quad regexes miss all of these, and a
+          // metadata endpoint (169.254.169.254 via metadata.google.internal or
+          // http://2130706433) is the classic SSRF target. Trusted-local bypass
+          // below still applies for a legitimately-configured local model host.
+          const privateHost = privateRanges.some(p => p.test(h))
+            || h === "localhost" || h === "metadata.google.internal"
+            || h.endsWith(".internal") || h.endsWith(".local")
+            || /^\d+$/.test(h) || /^0x[0-9a-f]+$/i.test(h)
+            || /^::ffff:/i.test(h) || /^\[?::ffff:/i.test(h);
+          if (privateHost) {
             // Operator-trusted local endpoints bypass the block.
             const trustedByType = localBypassTypes.has(modelType);
             const trustedBase = (process.env.OLLAMA_BASE_URL || "").replace(/\/$/, "").toLowerCase();

@@ -171,6 +171,13 @@ export function setupLocalAuth(app: Express) {
       });
       if (!user) throw new Error('User creation failed');
 
+      // Regenerate the session id before elevating to the authenticated
+      // (superadmin) session, so a pre-auth session cookie planted in the
+      // operator's browser can't be fixated onto the new privileged session.
+      // Matches the native-login / MFA-verify / OIDC / SAML paths, which all
+      // regenerate on the privilege transition; register was the lone gap.
+      await new Promise<void>((resolve, reject) =>
+        req.session.regenerate((err) => (err ? reject(err) : resolve())));
       (req.session as any).nativeUserId = user.id;
       (req.session as any).loginAt = Date.now();
       await new Promise<void>((resolve) => req.session.save(() => resolve()));

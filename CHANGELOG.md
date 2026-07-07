@@ -2,6 +2,64 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.59.0] - 2026-07-07
+
+### Fix — two ingest-path ReDoS DoS vectors, AI-classifier global circuit trip, plus hardening
+
+Adversarial review pass over auth/session/SSO, the AI classifier + Ollama
+batching, rate-limiting/DoS, and the correlation/offense/dedup engine. The auth
+surface (SSO/SAML/OIDC claim trust, session/cookie, brute-force, self-service
+privesc) and the SOAR-adjacent detection core both held up strongly. Two HIGH,
+one MED, and six LOW fixed.
+
+- **Correlation-rule ReDoS on the ingest hot path** (`server/realtimePipeline.ts`,
+  `server/sigmaImporter.ts`, `server/routes/productionSiem.ts`, HIGH). The hot-path
+  rule-regex guard used a home-grown `REDOS_CHECKS` covering only 2 of the 7
+  catastrophic-shape patterns in the canonical `isSafeRegex`, and the Sigma
+  importer's `|re` modifier stored its regex with no validation at all. A Sigma
+  rule like `<field>|re: (a|a)+$` compiled onto the pipeline, then `rx.test(log.message)`
+  (attacker-controlled) ran synchronously in `onPreWrite` → exponential
+  backtracking that stalls the entire ingest pipeline for every tenant. Routed the
+  compiler through the canonical `isSafeRegex`, added an `isSafeRegex` gate to the
+  Sigma `|re` path (skips + reports the unsafe rule), and fixed the same weak local
+  guard in the rule-test endpoint.
+- **exQL in-memory `ilike`/`not_ilike` ReDoS** (`server/exqlEngine.ts`, HIGH). Even
+  after the earlier metacharacter-escape fix, the `%`→`.*` / `_`→`.` translation
+  itself produced `^.*a.*a.*…$` patterns that backtrack super-linearly against a
+  non-matching subject — a ~50-char `%a%a%a…` ilike on a computed field stalled the
+  event loop for the whole process. Replaced the regex translation entirely with a
+  linear-time greedy two-pointer matcher (`ilikeMatch`), verified O(n·m) with no
+  backtracking (killer pattern now 0 ms) and identical ILIKE semantics.
+- **A single tenant could trip a global AI circuit breaker** (`server/aiStreamClassifier.ts`,
+  MED). Per-tenant classifier groups ran under one shared `Promise.all`/try-catch, so
+  one tenant's crafted log steering the small local model into non-JSON output
+  dropped AI enrichment for co-batched tenants AND opened a 30 s process-wide circuit
+  breaker (repeatable → permanent heuristics-only). Each tenant group now has its own
+  try/catch (a content failure degrades only that group to heuristics), and the
+  circuit opens only on a genuine service outage (Ollama HTTP/network/timeout). Also
+  reject a short/long model array (positional-reassembly evasion) and label `aiUsed`
+  per-row.
+- **Rule-backtest `~*` sink unguarded** (`server/routes.ts`, LOW). The correlation-rule
+  backtest handed a syntax-only-validated regex to Postgres `~*` over a full
+  `security_logs` scan; a crafted pattern pins DB CPU. Added the `isSafeRegex` +
+  500-char guard the sibling hunt/backtest paths already use.
+- **Webhook ingest lacked the array batch cap** (`server/routes/productionSiem.ts`,
+  LOW). Added the `MAX_BATCH=5000` guard its sibling `/ingest` endpoint has, so a
+  100k-element array can't stall the event loop in a synchronous validate/normalize
+  loop.
+- **Session not regenerated on first-install registration** (`server/localAuth.ts`,
+  LOW). `/api/auth/register` elevated to the authenticated superadmin session without
+  `req.session.regenerate()` — a session-fixation gap (the lone login path missing it).
+  Now regenerates before setting the auth fields.
+- **Stitch keys for IP/user weren't window-bucketed** (`server/alertStitchingEngine.ts`,
+  LOW). Keys 1 (ip) and 5 (user) lacked the `:timeBucket` suffix the other coarse
+  keys carry, so a continuously-active IP/user folded unrelated incidents into one
+  perpetual offense. Added the bucket, matching the module's documented invariant.
+- **AI-endpoint SSRF guard drift** (`server/aiService.ts`, LOW, defense-in-depth). The
+  inline private-range check missed cloud-metadata hostnames, `localhost`,
+  `*.internal`/`*.local`, and non-dotted-quad IP encodings. Extended the check to
+  cover them (trusted-local-model bypass preserved).
+
 ## [2.58.0] - 2026-07-07
 
 ### Fix — WebSocket send-buffer OOM, alert-email HTML injection, unblock-IP no-op

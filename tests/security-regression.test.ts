@@ -205,16 +205,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes.ts: notification-channel webhook test must use await isPublicFetchUrlSafe (DNS-aware SSRF guard)");
 }
 
-// ── 19. exQL in-memory ilike must escape * and ? (ReDoS) ──────────────────────
+// ── 19. exQL in-memory ilike must be a linear matcher, NOT a regex (ReDoS) ─────
 {
-  const exql = read("server/exqlEngine.ts"); // keep regex literals intact
-  // The ilike/not_ilike pattern-to-RegExp builder must escape * and ? so a
-  // user-supplied literal wildcard can't survive as a live quantifier
-  // (catastrophic backtracking → whole-process event-loop DoS).
-  ok(!/replace\(\/\[\.\+\^\$\{\}/.test(exql),
-    "exqlEngine.ts: in-memory ilike escape class must include * and ? (no bare /[.+^${}.../ ReDoS)");
-  ok(/\/\[\.\*\+\?\^\$\{\}\(\)\|\[\\\]\\\\\]\/g/.test(exql),
-    "exqlEngine.ts: in-memory ilike must use the *,?-inclusive escape class");
+  const exql = stripComments(read("server/exqlEngine.ts"));
+  // ilike/not_ilike must use the linear-time ilikeMatch (greedy two-pointer),
+  // not translate the pattern into a RegExp. The old `%`→`.*` translation
+  // produced `^.*a.*a.*…$` shapes that backtrack super-linearly against a
+  // non-matching subject — a whole-process event-loop DoS from one query.
+  ok(/function ilikeMatch\(/.test(exql),
+    "exqlEngine.ts: must define the linear ilikeMatch helper");
+  ok(/case "ilike":[\s\S]{0,200}ilikeMatch\(/.test(exql),
+    "exqlEngine.ts: ilike must use ilikeMatch, not a RegExp translation");
+  ok(!/replace\(\/%\/g, "\.\*"\)/.test(exql),
+    "exqlEngine.ts: must not translate ilike % into .* (ReDoS)");
 }
 
 // ── 20. exQL in-memory filter must handle not_regex (fail closed) ─────────────
@@ -272,6 +275,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "realtimePipeline.ts: email alert dispatch must use sendEmailNotification (HTML-escaped)");
   ok(!/html:\s*`<h2>\$\{payload\.title\}/.test(rp),
     "realtimePipeline.ts: must not interpolate raw payload.title/message into email html");
+}
+
+// ── 27. Correlation-rule regex must use canonical isSafeRegex on the hot path ──
+{
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  ok(/isSafeRegex/.test(rp) && !/const REDOS_CHECKS =/.test(rp),
+    "realtimePipeline.ts: safeRegex must use canonical isSafeRegex, not the weak local REDOS_CHECKS");
+  const sig = stripComments(read("server/sigmaImporter.ts"));
+  ok(/isSafeRegex\(/.test(sig),
+    "sigmaImporter.ts: |re modifier must be isSafeRegex-validated before storing");
+}
+
+// ── 28. Rule-backtest ~* sink must be isSafeRegex-guarded ─────────────────────
+{
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/isSafeRegex\(val\)[\s\S]{0,80}Unsafe or oversized regex/.test(rt),
+    "routes.ts: correlation-rule backtest ~* must reject unsafe/oversized regex");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

@@ -654,6 +654,13 @@ router.post("/log-sources/:id/webhook", apiLimiter, async (req: Request, res: Re
 
     // Validate payload — accept array or single object
     const rawLogs = Array.isArray(req.body) ? req.body : [req.body];
+    // Cap the array size like the sibling /ingest endpoint — a single huge array
+    // (bounded only by the 10mb body limit ≈ 100k tiny objects) would otherwise
+    // run a synchronous validate+normalize loop that stalls the event loop.
+    const MAX_BATCH = 5000;
+    if (rawLogs.length > MAX_BATCH) {
+      return res.status(413).json({ error: `Batch too large: ${rawLogs.length} items exceeds max ${MAX_BATCH}. Split into smaller batches.`, maxAllowed: MAX_BATCH });
+    }
     const validatedLogs: any[] = [];
 
     for (const log of rawLogs) {
@@ -946,8 +953,12 @@ router.post("/correlation-rules/:id/test", isAuthenticated, enforceTenantIsolati
     const ruleLogic: any = (rule.ruleLogic as any) || {};
 
     function safeRegex(pattern: string): RegExp | undefined {
-      if (!pattern || pattern.length > 2000) return undefined;
+      if (!pattern) return undefined;
       const cleaned = pattern.replace(/^\(\?[imsx]+\)/i, "");
+      // Use the canonical ReDoS guard (nested-quantifier walk + 500-char cap),
+      // matching realtimePipeline — a naked new RegExp on an unsafe rule pattern
+      // backtracks catastrophically when tested against a crafted log line.
+      if (!isSafeRegex(cleaned)) return undefined;
       try { return new RegExp(cleaned, "i"); } catch { return undefined; }
     }
 

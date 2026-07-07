@@ -16673,6 +16673,11 @@ Be specific, actionable, and concise. Use security terminology.`;
             let validRegex = true;
             try { new RegExp(val); } catch { validRegex = false; }
             if (!validRegex) throw new Error("Invalid regex pattern");
+            // Guard the Postgres ~* sink the same way the sibling backtest/hunt
+            // paths do. A syntactically-valid but catastrophic pattern handed to
+            // ~* over a full security_logs scan can pin DB CPU (PG's regex engine
+            // backtracks too). isSafeRegex + a length cap bound that.
+            if (!isSafeRegex(val) || val.length > 500) throw new Error("Unsafe or oversized regex pattern");
             cntSql = sql`SELECT COUNT(*) as cnt FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND ${colSql} ~* ${val}`;
             rowSql = sql`SELECT timestamp, source, message FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} AND ${colSql} ~* ${val} ORDER BY timestamp DESC LIMIT 5`;
           } else if (c.operator === "contains") {
