@@ -327,6 +327,26 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "productionSiem.ts: ingest must verify token by hash, not a plaintext-equality DB lookup");
 }
 
+// ── 32. Bulk offense update must honor the terminal-state guard ───────────────
+{
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/bulkUpdateOffenses[\s\S]{0,600}NOT IN \('closed','false_positive'\)/.test(rt),
+    "routes.ts: bulkUpdateOffenses must exclude terminal offenses (no reopen via bulk)");
+  const soc = stripComments(read("server/routes/socOperations.ts"));
+  ok(/NOT IN \('closed','false_positive'\)/.test(soc),
+    "socOperations.ts: bulk offense update must honor the terminal-state guard");
+}
+
+// ── 33. Offense assignee must be validated to the caller's tenant ─────────────
+{
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/user is not in this tenant/.test(rt),
+    "routes.ts: offense PATCH must validate assignedTo is in the caller's tenant");
+  const soc = stripComments(read("server/routes/socOperations.ts"));
+  ok(/assignedTo does not reference a valid user in this tenant/.test(soc),
+    "socOperations.ts: bulk offense assignee must be validated to the caller's tenant");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

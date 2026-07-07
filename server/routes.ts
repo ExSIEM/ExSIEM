@@ -9515,6 +9515,19 @@ Be specific, actionable, and concise. Use security terminology.`;
         } else if (assignedTo === "") {
           resolved = null;
         }
+        // Confirm the assignee belongs to THIS tenant before persisting.
+        // offenses.assignedTo is a bare users.id FK with no tenant component, and
+        // getUserByEmail is not tenant-scoped — without this an analyst could
+        // assign to another tenant's user (by email or a raw cross-tenant UUID),
+        // corrupting attribution. (The foreign user still can't view the offense.)
+        if (resolved) {
+          const [inTenant] = await db.select({ id: usersTable.id }).from(usersTable)
+            .where(and(eq(usersTable.id, resolved), eq(usersTable.tenantId, (existingOffense as any).tenantId)))
+            .limit(1);
+          if (!inTenant) {
+            return res.status(400).json({ message: "Cannot assign offense: user is not in this tenant" });
+          }
+        }
         updateData.assignedTo  = resolved;
       }
       if (offenseData !== undefined) updateData.offenseData = offenseData;
@@ -16405,9 +16418,19 @@ Be specific, actionable, and concise. Use security terminology.`;
   // tenant so a bad id list can't touch another tenant's offenses.
   async function bulkUpdateOffenses(offenseIds: string[], status: string, tenantId: string): Promise<number> {
     if (!offenseIds?.length) return 0;
+    // Mirror the single-item state machine: closed/false_positive are terminal and
+    // cannot be transitioned out of. Without this, POST /bulk/acknowledge could
+    // reopen a closed offense (status→investigating), corrupting the metrics and
+    // retention state the terminal guard exists to protect. Terminal rows are
+    // excluded from the UPDATE unless the target status equals their current one
+    // (a harmless no-op).
     const result = await db.update(offensesTable)
       .set({ status: status as any, ...(status === "resolved" || status === "closed" ? { resolvedAt: new Date() } : {}) })
-      .where(and(inArray(offensesTable.id, offenseIds), eq(offensesTable.tenantId, tenantId)));
+      .where(and(
+        inArray(offensesTable.id, offenseIds),
+        eq(offensesTable.tenantId, tenantId),
+        sql`(${offensesTable.status} NOT IN ('closed','false_positive') OR ${offensesTable.status} = ${status})`,
+      ));
     return (result as any)?.rowCount ?? offenseIds.length;
   }
 

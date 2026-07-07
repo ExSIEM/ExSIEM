@@ -2,6 +2,38 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.65.0] - 2026-07-07
+
+### Fix — offense bulk terminal-state guard + tenant-validated assignee
+
+Adversarial review of the offense/case-management workflow and the dashboard /
+saved-search execution path. The dashboard/saved-search surface reviewed **clean**
+(tenant-scoped CRUD + cached reads, exQL routed through the hardened compiler with a
+server-injected tenant predicate, analyst-gated writes, mass-assignment blocked,
+shared dashboards correctly `AND`-scoped to the tenant and run under the viewer's
+session). The offense/case id-in-URL IDOR class reviewed **clean** (every route
+fetch-then-verifies tenant ownership, forensic HTML is escaped). Two low-impact
+integrity defects fixed:
+
+- **Bulk offense endpoints bypassed the terminal-state guard** (`server/routes.ts`,
+  `server/routes/socOperations.ts`). The single-item PATCH makes `closed` /
+  `false_positive` terminal, but `bulkUpdateOffenses` (`/bulk/acknowledge`,
+  `/bulk/close`) and the SOC `/offenses/bulk/update` had no such check — an analyst
+  could reopen a closed offense in bulk (status → investigating/open), corrupting
+  the metrics/retention state the terminal guard protects. Both bulk paths now
+  exclude terminal offenses from the status change (allowing only a same-status
+  no-op), mirroring the single-item state machine.
+- **Offense assignment wasn't validated to the caller's tenant** (`server/routes.ts`,
+  `server/routes/socOperations.ts`). `offenses.assignedTo` is a bare `users.id` FK
+  with no tenant component, and the email resolver (`getUserByEmail`) isn't
+  tenant-scoped — an analyst could assign an offense to another tenant's user (by
+  email or a raw cross-tenant UUID), corrupting attribution (the foreign user still
+  can't view the offense — integrity only). Both the PATCH and bulk paths now verify
+  the assignee is a user in the caller's tenant before persisting, mirroring
+  caseRoutes' `validateCaseFks`.
+
+Security-regression gate +4 (59 total).
+
 ## [2.64.0] - 2026-07-07
 
 ### Correctness-fix sweep — round 32 (SOAR delivery, ExQL/Sigma front-end, parsers)

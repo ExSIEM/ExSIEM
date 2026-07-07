@@ -17,7 +17,7 @@ import { Router, Request, Response } from "express";
 import { db } from "../db";
 import {
   alerts, offenses, iocEntries, securityLogs, networkAssets,
-  uebaUserProfiles, uebaAnomalies, tenants,
+  uebaUserProfiles, uebaAnomalies, tenants, users,
 } from "@shared/schema";
 import { eq, and, or, desc, sql, ilike, inArray, gte } from "drizzle-orm";
 import { isAuthenticated } from "../auth";
@@ -62,11 +62,27 @@ router.post("/offenses/bulk/update", isAuthenticated, requireAnalyst, enforceTen
 
     const updates: any = { lastUpdated: new Date() };
     if (status) updates.status = status;
-    if (assignedTo) updates.assignedTo = String(assignedTo).slice(0, 255);
     if (severity) updates.severity = severity;
+    if (assignedTo) {
+      // Validate the assignee is a real user in the CALLER's tenant. offenses
+      // .assignedTo is a bare users.id FK with no tenant component, so without
+      // this an analyst could assign an offense to another tenant's user (an
+      // integrity/attribution corruption). Mirrors caseRoutes' validateCaseFks.
+      const assignee = String(assignedTo);
+      const usr = await db.select({ id: users.id }).from(users)
+        .where(and(eq(users.id, assignee), eq(users.tenantId, tenantId))).limit(1);
+      if (!usr.length) return res.status(400).json({ error: "assignedTo does not reference a valid user in this tenant" });
+      updates.assignedTo = assignee;
+    }
 
+    // Terminal-state guard: closed/false_positive offenses cannot be transitioned
+    // out of (mirrors the single-item PATCH). Only apply the status change to rows
+    // that are not already terminal (or whose target equals their current status).
+    const statusGuard = status
+      ? sql`(${offenses.status} NOT IN ('closed','false_positive') OR ${offenses.status} = ${status})`
+      : sql`true`;
     await db.update(offenses).set(updates)
-      .where(and(eq(offenses.tenantId, tenantId), inArray(offenses.id, offenseIds)));
+      .where(and(eq(offenses.tenantId, tenantId), inArray(offenses.id, offenseIds), statusGuard));
 
     res.json({ success: true, updated: offenseIds.length, changes: updates });
   } catch (error: any) {
