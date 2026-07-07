@@ -1066,13 +1066,20 @@ const IOC_PATTERNS = {
   cve: /CVE-\d{4}-\d{4,}/gi,
 };
 
+// Types whose values are case-insensitive by definition — normalize before
+// deduping so the SAME hash/domain/CVE in different casing (common when tools
+// emit hashes UPPERCASE) doesn't survive as two distinct IOCs and double-count.
+// URL and email are left as-is (paths and local-parts are case-sensitive).
+const CASE_INSENSITIVE_IOC = new Set(["domain", "md5", "sha1", "sha256", "cve"]);
+
 export function extractIOCs(message: string): Record<string, string[]> {
   const iocs: Record<string, string[]> = {};
   for (const [type, pattern] of Object.entries(IOC_PATTERNS)) {
     const found = message.match(pattern);
     if (found && found.length > 0) {
-      // Deduplicate
-      iocs[type] = [...new Set(found)];
+      // Deduplicate (case-insensitively for hash/domain/CVE types)
+      const normalized = CASE_INSENSITIVE_IOC.has(type) ? found.map(f => f.toLowerCase()) : found;
+      iocs[type] = [...new Set(normalized)];
     }
   }
   return iocs;
