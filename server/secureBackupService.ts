@@ -231,10 +231,23 @@ export async function createSecureBackup(
 
     for (const { name, table } of tablesToExport) {
       try {
-        const isTenanted = !globalTables.has(name) && (table as any).tenantId !== undefined;
-        const records = isTenanted
-          ? await db.select().from(table).where(eq((table as any).tenantId, tenantId)).limit(BACKUP_ROW_CAP)
-          : await db.select().from(table).limit(BACKUP_ROW_CAP);
+        let records: any[];
+        if (name === "tenants") {
+          // tenants has no tenantId column; scope by primary key so a tenant's
+          // backup contains only its own row. Falling through to an unfiltered
+          // select here dumped EVERY tenant's row into one tenant's backup —
+          // a cross-tenant leak, and a restore would overwrite other tenants.
+          records = await db.select().from(tenants).where(eq(tenants.id, tenantId)).limit(BACKUP_ROW_CAP);
+        } else if (!globalTables.has(name) && (table as any).tenantId !== undefined) {
+          records = await db.select().from(table).where(eq((table as any).tenantId, tenantId)).limit(BACKUP_ROW_CAP);
+        } else if (globalTables.has(name)) {
+          records = await db.select().from(table).limit(BACKUP_ROW_CAP);
+        } else {
+          // A table with no tenant scoping that isn't explicitly allow-listed as
+          // global must not be full-dumped into a per-tenant backup. Skip it.
+          secureLog.warn(`Secure-backup: skipping table ${name} — no tenant scoping and not allow-listed as global`);
+          continue;
+        }
         if (records.length >= BACKUP_ROW_CAP) {
           secureLog.warn(`Secure-backup table ${name} hit row cap (${BACKUP_ROW_CAP}); backup is partial`);
           truncatedTables.push(name);
