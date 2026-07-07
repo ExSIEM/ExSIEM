@@ -160,6 +160,18 @@ export async function readParquetFile(
         if (!m.includes(textNeedle)) continue;
       }
 
+      // parquetjs returns INT64 columns (port, threat_score) as BigInt, which
+      // JSON.stringify cannot serialize (the cold-search response would 500) and
+      // which breaks numeric comparisons. Coerce any BigInt field to Number.
+      for (const k in row) {
+        if (typeof (row as any)[k] === "bigint") (row as any)[k] = Number((row as any)[k]);
+      }
+      // iocs is written as a comma-joined UTF8 string but typed string[]; restore
+      // the array when the column was projected.
+      if (typeof (row as any).iocs === "string") {
+        (row as any).iocs = (row as any).iocs ? (row as any).iocs.split(",") : [];
+      }
+
       out.push(row);
       if (out.length >= limit) break;
     }
