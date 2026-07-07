@@ -4591,9 +4591,15 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
         if (stillRefersToStats) continue; // defer to post-stats eval section
         preAppliedPipes.add(pipe);
         if (pipe.args.rename) {
+          // Normalize the source field like fields/table/eval do — otherwise
+          // `rename threat_score as risk` read r["threat_score"] (undefined; the
+          // real key is threatScore) and left the source column in place.
+          const src = pipe.args.expression;
+          const nf = normalizeField(src);
           result = result.map(r => {
-            const out = { ...r, [pipe.args.name]: r[pipe.args.expression] };
-            delete out[pipe.args.expression];
+            const out = { ...r, [pipe.args.name]: r[src] !== undefined ? r[src] : r[nf] };
+            delete out[src];
+            delete out[nf];
             return out;
           });
         } else {
@@ -4660,9 +4666,13 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   for (const pipe of pipes) {
     if (pipe.type === "eval" && !preAppliedPipes.has(pipe)) {
       if (pipe.args.rename) {
+        // Normalize the source field (see the pre-stats rename block above).
+        const src = pipe.args.expression;
+        const nf = normalizeField(src);
         result = result.map(r => {
-          const out = { ...r, [pipe.args.name]: r[pipe.args.expression] };
-          delete out[pipe.args.expression];
+          const out = { ...r, [pipe.args.name]: r[src] !== undefined ? r[src] : r[nf] };
+          delete out[src];
+          delete out[nf];
           return out;
         });
       } else {
