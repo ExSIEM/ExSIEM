@@ -2,6 +2,36 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.57.0] - 2026-07-07
+
+### Fix — ingest-forward poison-pill, cross-tenant IOC disclosure, IOC quota burn
+
+Adversarial review pass over the ClickHouse cold tier, the Kafka/ingest-node
+forward path, threat-intel/IOC enrichment, and the agent mTLS crypto. The
+ClickHouse client (enrichment-id keying, tenant predicate, parameterization) and
+the mTLS enrollment/auth crypto both reviewed clean. The findings still live: one
+HIGH, one MED, one LOW.
+
+- **Ingest-node forward endpoint poison-pilled on large batches** (`server/nodeRegistry.ts`,
+  `server/ingestForwarder.ts`, HIGH). The manager inserted the entire forwarded
+  batch in one multi-row INSERT (11 params/row), so a batch of ~5,958+ rows blew
+  past Postgres's 65,535 bind-parameter limit and threw; the forwarder's retry
+  re-sent the whole per-tenant buffer (up to 50k) every 30s, so the buffer could
+  never drain and eventually dropped every new log for that tenant. The insert is
+  now chunked (≤1,000 rows) and the forwarder sends bounded chunks (≤5,000/request).
+  A forwarded Invalid-Date timestamp (truthy → `toISOString()` RangeError) that
+  would fail the whole batch is now coerced to now, mirroring batchLogWriter.
+- **Cross-tenant IOC disclosure via enrichment-stats** (`server/iocEnrichmentService.ts`,
+  `server/routes.ts`, MED). `GET /api/ioc/enrichment-stats` returned `topMalicious`
+  by iterating the whole process-global enrichment cache with no tenant filter, so
+  any authenticated tenant received the raw IOC values (IPs/domains/hashes) and tags
+  another tenant had enriched. `getEnrichmentStats` now filters by the caller's
+  `${tenantId}:` cache-key prefix.
+- **IOC background worker re-enriched every tick** (`server/iocEnrichmentService.ts`,
+  LOW). The dedup filter looked up `cacheGet(ip)` but `enrichIndicator` caches under
+  `global:${ip}`, so the "skip cached" check never matched and burned VirusTotal/
+  AbuseIPDB rate-limit quota. Fixed the lookup key.
+
 ## [2.56.0] - 2026-07-06
 
 ### Fix — exQL in-memory ReDoS, not_regex evasion gap, compliance-report RBAC, multi-node duplicate execution

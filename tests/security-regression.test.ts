@@ -233,6 +233,29 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "productionSiem.ts: POST /compliance-reports/:id/generate must require analyst");
 }
 
+// ── 22. Ingest-forward endpoint must chunk its bulk insert ────────────────────
+{
+  const nr = stripComments(read("server/nodeRegistry.ts"));
+  ok(/INSERT_CHUNK/.test(nr) && /rows\.slice\(i, i \+ INSERT_CHUNK\)/.test(nr),
+    "nodeRegistry.ts: forward-endpoint insert must be chunked (bind-param limit / poison-pill)");
+  ok(/isNaN\(ts\.getTime\(\)\)/.test(nr),
+    "nodeRegistry.ts: forwarded timestamp must be Invalid-Date-guarded");
+}
+
+// ── 23. Forwarder retry must send bounded chunks, not the whole buffer ─────────
+{
+  const fw = stripComments(read("server/ingestForwarder.ts"));
+  ok(/splice\(0, MAX_FORWARD_CHUNK\)/.test(fw) && !/splice\(0\)/.test(fw),
+    "ingestForwarder.ts: retry must splice bounded MAX_FORWARD_CHUNK, not the whole buffer");
+}
+
+// ── 24. IOC enrichment-stats must scope topMalicious to the tenant ────────────
+{
+  const ioc = stripComments(read("server/iocEnrichmentService.ts"));
+  ok(/topMalicious[\s\S]{0,200}startsWith\(`\$\{tenantId/.test(ioc),
+    "iocEnrichmentService.ts: getEnrichmentStats topMalicious must filter by tenant prefix");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

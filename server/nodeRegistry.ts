@@ -438,21 +438,37 @@ export function registerNodeRegistryRoutes(app: Express): void {
         return "info";
       };
 
-      const rows = logs.map((entry) => ({
-        id: randomUUID(),
-        tenantId: effectiveTenantId,
-        timestamp: entry.timestamp ? new Date(entry.timestamp) : new Date(),
-        source: entry.source ?? "forwarded",
-        level: normalizeLevel(entry.level ?? "info"),
-        category: entry.category ?? "forwarded",
-        message: entry.message ?? "",
-        sourceIp: entry.sourceIp,
-        rawPayload: entry.rawPayload ?? {},
-        sourceAgentType: "direct_api" as const,
-        ingestBatchId: randomUUID(),
-      }));
+      const rows = logs.map((entry) => {
+        // Coerce a malformed/Invalid-Date timestamp to now. An Invalid Date is
+        // truthy, so `entry.timestamp ? new Date(...)` alone would let it through
+        // and Drizzle's toISOString() would throw RangeError, failing the whole
+        // batch (and, via the forwarder's retry, poison-pilling it). Mirrors the
+        // batchLogWriter guard.
+        const ts = entry.timestamp ? new Date(entry.timestamp) : new Date();
+        return {
+          id: randomUUID(),
+          tenantId: effectiveTenantId,
+          timestamp: isNaN(ts.getTime()) ? new Date() : ts,
+          source: entry.source ?? "forwarded",
+          level: normalizeLevel(entry.level ?? "info"),
+          category: entry.category ?? "forwarded",
+          message: entry.message ?? "",
+          sourceIp: entry.sourceIp,
+          rawPayload: entry.rawPayload ?? {},
+          sourceAgentType: "direct_api" as const,
+          ingestBatchId: randomUUID(),
+        };
+      });
 
-      await db.insert(securityLogs).values(rows as any);
+      // Chunk the insert. A single multi-row INSERT binds 11 params/row, so a
+      // batch of ~5,958+ rows blows past Postgres's 65,535 bind-parameter limit
+      // and the statement throws — which, via the forwarder's whole-buffer retry,
+      // poison-pills the tenant's queue permanently. Bounded chunks keep every
+      // statement well under the limit.
+      const INSERT_CHUNK = 1000;
+      for (let i = 0; i < rows.length; i += INSERT_CHUNK) {
+        await db.insert(securityLogs).values(rows.slice(i, i + INSERT_CHUNK) as any);
+      }
 
       log.info(`Forwarded ${rows.length} logs from node ${nodeId} (tenant ${effectiveTenantId})`);
       return res.json({ accepted: rows.length });

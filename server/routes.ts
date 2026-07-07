@@ -16631,9 +16631,9 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // GET /api/ioc/enrichment-stats — cache stats, API call counts, coverage %
-  app.get("/api/ioc/enrichment-stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (_req: any, res) => {
+  app.get("/api/ioc/enrichment-stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
-      res.json(getEnrichmentStats());
+      res.json(getEnrichmentStats(req.tenantId));
     } catch (err: any) {
       routeLog.error(`GET /api/ioc/enrichment-stats failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ error: "Internal server error" });

@@ -420,7 +420,7 @@ export function getEnrichment(indicator: string, tenantId?: string): EnrichmentR
 }
 
 /** Return snapshot of cache & API stats for the /api/ioc/enrichment-stats endpoint */
-export function getEnrichmentStats() {
+export function getEnrichmentStats(tenantId?: string) {
   const cacheSize = enrichmentCache.size;
   const hasVT = !!process.env.VIRUSTOTAL_API_KEY;
   const hasAbuse = !!process.env.ABUSEIPDB_API_KEY;
@@ -439,8 +439,13 @@ export function getEnrichmentStats() {
     },
     activeApiCalls,
     // Top 5 most recent malicious indicators from cache
+    // Top 5 most recent malicious indicators for the requesting tenant. The
+    // cache is a process-global Map keyed `${tenantId}:${indicator}`, so this
+    // MUST filter by the caller's tenant prefix — otherwise tenant B sees the
+    // raw IOC values (IPs/domains/hashes) and tags that tenant A enriched
+    // (cross-tenant disclosure). No tenant → only platform-shared (`global:`).
     topMalicious: [...enrichmentCache.entries()]
-      .filter(([, v]) => v.result.malicious)
+      .filter(([k, v]) => v.result.malicious && k.startsWith(`${tenantId ?? "global"}:`))
       .sort(([, a], [, b]) => b.result.cachedAt.getTime() - a.result.cachedAt.getTime())
       .slice(0, 5)
       .map(([, v]) => ({ indicator: v.result.indicator, confidence: v.result.confidence, tags: v.result.tags })),
@@ -481,10 +486,13 @@ export function startEnrichmentWorker(): void {
 
       if (!rows.length) return;
 
-      // Filter to those not in cache
+      // Filter to those not in cache. The worker calls enrichIndicator(ip) with
+      // no tenant, which caches under `global:${ip}`, so the dedup lookup must
+      // use that same key — `cacheGet(ip)` never matched, re-enriching the same
+      // recent IPs every tick and burning VirusTotal/AbuseIPDB rate-limit quota.
       const pending = (rows as Array<{ source_ip: string }>)
         .map(r => r.source_ip)
-        .filter(ip => ip && !cacheGet(ip))
+        .filter(ip => ip && !cacheGet(`global:${ip}`))
         .slice(0, 20);
 
       if (pending.length === 0) return;
