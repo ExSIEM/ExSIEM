@@ -223,8 +223,13 @@ async function pollSource(source: any): Promise<void> {
     return;
   }
 
-  // Determine new cursor from last event
-  const lastEvent = events[events.length - 1];
+  // Only the first MAX_EVENTS_PER_POLL events are ingested this cycle (see the
+  // slice below). Derive the cursor from the last INGESTED event, not the last
+  // received one — otherwise, when the API returns more than the cap, the tail
+  // is dropped from ingestion yet the cursor advances past it and those events
+  // are never fetched again.
+  const ingestedEvents = events.slice(0, MAX_EVENTS_PER_POLL);
+  const lastEvent = ingestedEvents[ingestedEvents.length - 1];
   const newCursor = lastEvent?.[cursorField]
     ? String(lastEvent[cursorField])
     : lastEvent?.[timestampField]
@@ -236,7 +241,7 @@ async function pollSource(source: any): Promise<void> {
   // result — the prior implementation serialised every event twice (once
   // for the message fallback, once for rawLog), doubling JSON serialisation
   // CPU on the cloud-ingest hot path.
-  const entries = events.slice(0, MAX_EVENTS_PER_POLL).map((evt: any) => {
+  const entries = ingestedEvents.map((evt: any) => {
     const rawTs = evt[timestampField] || evt.time || evt.created_at || evt.eventTime;
     // Parse once and reuse — the prior `!isNaN(new Date(rawTs).getTime())
     // ? new Date(rawTs) : new Date()` constructed Date twice for every
