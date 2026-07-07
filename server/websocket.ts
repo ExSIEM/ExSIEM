@@ -42,6 +42,24 @@ class WebSocketManager {
   private clientMsgTimestamps = new WeakMap<WebSocketClient, number[]>();
   private static readonly MAX_SUBS_PER_CLIENT = 50;
   private static readonly MAX_MSG_PER_10S = 100;
+  // Outbound backpressure cap. Inbound is bounded (maxPayload + rate limit) but
+  // outbound was not: a client that reads its socket slowly (or stalls) makes the
+  // ws lib buffer frames in server memory at up to ingest/broadcast rate. Since
+  // the process is shared across tenants, one slow authenticated reader could OOM
+  // everyone. Terminate any socket whose kernel+lib send backlog exceeds this.
+  private static readonly MAX_BUFFERED_BYTES = 4 * 1024 * 1024; // 4 MB
+
+  /** Send only if the socket is open and not backlogged; terminate a slow reader
+   *  so its unbounded send-buffer can't exhaust process memory. */
+  private safeSend(client: WebSocketClient, messageStr: string): void {
+    if (client.readyState !== WebSocket.OPEN) return;
+    if (client.bufferedAmount > WebSocketManager.MAX_BUFFERED_BYTES) {
+      wsLog.warn(`Terminating WS client: send backlog ${client.bufferedAmount}B exceeds cap`);
+      client.terminate();
+      return;
+    }
+    client.send(messageStr);
+  }
 
   initialize(server: Server, sessionStore?: SessionStore, sessionSecret?: string) {
     this.wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 }); // 64 KB max
@@ -373,11 +391,7 @@ class WebSocketManager {
 
     const tenantClients = this.clients.get(tenantId);
     if (tenantClients) {
-      tenantClients.forEach((client) => {
-        if (client.readyState === WebSocket.OPEN) {
-          client.send(messageStr);
-        }
-      });
+      tenantClients.forEach((client) => this.safeSend(client, messageStr));
     }
   }
 
@@ -394,9 +408,7 @@ class WebSocketManager {
     const channelClients = this.clients.get(key);
     if (channelClients) {
       channelClients.forEach((client) => {
-        if (client.readyState === WebSocket.OPEN && client.tenantId === tenantId) {
-          client.send(messageStr);
-        }
+        if (client.tenantId === tenantId) this.safeSend(client, messageStr);
       });
     }
   }
@@ -415,11 +427,7 @@ class WebSocketManager {
     };
     const messageStr = JSON.stringify(message);
 
-    this.wss?.clients.forEach((client) => {
-      if (client.readyState === WebSocket.OPEN) {
-        client.send(messageStr);
-      }
-    });
+    this.wss?.clients.forEach((client) => this.safeSend(client as WebSocketClient, messageStr));
   }
 
   notifyNewThreat(tenantId: string, threat: any) {

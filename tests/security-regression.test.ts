@@ -256,6 +256,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "iocEnrichmentService.ts: getEnrichmentStats topMalicious must filter by tenant prefix");
 }
 
+// ── 25. WebSocket broadcasts must cap outbound send-buffer (OOM DoS) ──────────
+{
+  const ws = stripComments(read("server/websocket.ts"));
+  ok(/MAX_BUFFERED_BYTES/.test(ws) && /bufferedAmount >\s*WebSocketManager\.MAX_BUFFERED_BYTES/.test(ws),
+    "websocket.ts: broadcasts must terminate a client whose send backlog exceeds MAX_BUFFERED_BYTES");
+  ok(!/tenantClients\.forEach\(\(client\) => \{[\s\S]{0,120}client\.send\(messageStr\)/.test(ws),
+    "websocket.ts: broadcastToTenant must route through safeSend, not raw client.send");
+}
+
+// ── 26. Alert-email dispatch must HTML-escape (route through sendEmailNotification) ──
+{
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  ok(/case "email":[\s\S]{0,400}sendEmailNotification\(/.test(rp),
+    "realtimePipeline.ts: email alert dispatch must use sendEmailNotification (HTML-escaped)");
+  ok(!/html:\s*`<h2>\$\{payload\.title\}/.test(rp),
+    "realtimePipeline.ts: must not interpolate raw payload.title/message into email html");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

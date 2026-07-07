@@ -34,7 +34,7 @@ import { eq, and, desc, sql, inArray, or, isNotNull } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { getSuppressionRules, shouldSuppress, recordSuppressionHit } from "./suppressionEngine";
 import { enqueueNarrativeGeneration } from "./incidentNarrativeEngine";
-import { sendNotificationToAllIntegrations, sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification } from "./integrationService";
+import { sendNotificationToAllIntegrations, sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, sendEmailNotification } from "./integrationService";
 import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
 
 const plog = createChildLogger("pipeline");
@@ -1410,20 +1410,19 @@ export async function dispatchAlertNotifications(alert: any, tenantId: string): 
           }
           case "email": {
             const to = config.to || config.email;
-            if (to && process.env.SENDGRID_API_KEY) {
-              const sgMail = await import("@sendgrid/mail") as any;
-              const mailer = new sgMail.MailService();
-              mailer.setApiKey(process.env.SENDGRID_API_KEY);
-              const severityUpper = (payload.severity || "medium").toUpperCase();
-              await mailer.send({
-                to,
-                from: config.from || process.env.EMAIL_FROM || "alerts@exsiem.local",
-                subject: `[ExSIEM ${severityUpper}] ${payload.title}`,
-                text: `${payload.message}\n\nSeverity: ${payload.severity}\nCategory: ${payload.category}\nTimestamp: ${payload.timestamp}\nAlert ID: ${payload.alertId}`,
-                html: `<h2>${payload.title}</h2><p>${payload.message}</p><p><strong>Severity:</strong> ${payload.severity} | <strong>Category:</strong> ${payload.category}</p><p><em>${payload.timestamp}</em></p>`,
-              });
-            } else if (to) {
-              plog.info("Email channel configured but SENDGRID_API_KEY not set — alert would send to: " + to, { alertId: payload.alertId, severity: payload.severity });
+            if (to) {
+              // Route through the shared sender, which HTML-escapes every
+              // interpolated field, strips CRLF from the subject, truncates, and
+              // adds a send timeout. The previous inline mailer.send() built the
+              // html body with raw ${payload.title}/${payload.message} — and
+              // payload.message is alert.description, which embeds the raw
+              // ingested log line (attacker-controlled). An attacker who can land
+              // a log in the tenant could inject a phishing <a>/tracking <img>
+              // into an email the SOC inherently trusts.
+              await sendEmailNotification(
+                { from: config.from || process.env.EMAIL_FROM || "alerts@exsiem.local", to },
+                payload as any,
+              );
             }
             break;
           }

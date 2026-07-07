@@ -132,7 +132,7 @@ router.post("/response/unblock-ip", isAuthenticated, requireAnalyst, enforceTena
 
     await db.update(iocEntries)
       .set({ isActive: false } as any)
-      .where(and(eq(iocEntries.tenantId, tenantId), eq(iocEntries.value, ip), eq(iocEntries.type, "ip" as any)));
+      .where(and(eq(iocEntries.tenantId, tenantId), eq(iocEntries.value, ip), eq(iocEntries.type, "IP" as any)));
 
     log.info("IP unblocked via API", { tenantId, ip });
     res.json({ success: true, ip, unblockedAt: new Date() });

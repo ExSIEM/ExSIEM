@@ -2,6 +2,42 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.58.0] - 2026-07-07
+
+### Fix — WebSocket send-buffer OOM, alert-email HTML injection, unblock-IP no-op
+
+Adversarial review pass over the SOAR playbook engine, the WebSocket/real-time
+push layer, backup/restore + forensic export, and outbound notification/webhook
+delivery. The SOAR engine (run_script sandbox, SSRF guards, approval gate, tenant
+scoping, loop control) and the backup/export/cold-tier paths both reviewed clean;
+the WebSocket layer's tenant isolation, upgrade auth, and connection caps verified
+sound. Two MED and one LOW fixed.
+
+- **WebSocket broadcasts had no outbound backpressure → cross-tenant OOM DoS**
+  (`server/websocket.ts`, MED). Inbound was bounded (maxPayload + rate limit) but
+  every `broadcastToTenant`/`broadcastToChannel`/`broadcastToAll` called
+  `client.send()` with no `bufferedAmount` check. An authenticated client that
+  reads its socket slowly makes the ws library buffer outbound frames in server
+  memory at up to broadcast rate; since the process is shared across tenants, one
+  slow reader could exhaust memory for everyone. Added a `safeSend` helper that
+  terminates any socket whose send backlog exceeds 4 MB, routed all three
+  broadcast paths through it.
+- **HTML injection into outbound alert email** (`server/realtimePipeline.ts`, MED).
+  The inline email branch of `dispatchAlertNotifications` built the html body with
+  raw `${payload.title}`/`${payload.message}` — and `payload.message` is
+  `alert.description`, which embeds the raw ingested log line (attacker-controlled
+  by anyone who can land a log in the tenant). An attacker could inject a phishing
+  `<a>`/tracking `<img>` into an email the SOC inherently trusts. Now routed
+  through the shared `sendEmailNotification`, which HTML-escapes every field,
+  strips CRLF from the subject, truncates, and adds a send timeout (the sibling
+  path already did this; this duplicate one skipped it).
+- **Unblock-IP silently no-oped** (`server/routes/socOperations.ts`, LOW). `POST
+  /response/block-ip` inserts the IOC with `type: "IP"` but `POST
+  /response/unblock-ip` filtered `type: "ip"`; Postgres string comparison is
+  case-sensitive, so unblock never matched the blocked row and the IP stayed
+  blocked (fails safe — over-blocks — but a real operational defect). Aligned the
+  unblock filter to the canonical `"IP"`.
+
 ## [2.57.0] - 2026-07-07
 
 ### Fix — ingest-forward poison-pill, cross-tenant IOC disclosure, IOC quota burn
