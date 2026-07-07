@@ -457,44 +457,55 @@ async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<vo
   // out as a single batch with onConflictDoNothing to absorb races.
   if (pending.length === 0) return;
   try {
-    const usernames = pending.map(p => p.userId);
-    const existingProfiles = await db.select({ id: uebaUserProfiles.id, username: uebaUserProfiles.username })
-      .from(uebaUserProfiles)
-      .where(and(eq(uebaUserProfiles.tenantId, tenantId), inArray(uebaUserProfiles.username, usernames)));
-    const idByUser = new Map<string, string>();
-    for (const p of existingProfiles) if (p.username) idByUser.set(p.username, p.id);
+    // Serialize the SELECT-existing → INSERT-missing under the SAME per-tenant
+    // advisory lock the anomaly-write path (steps 4a/4e) uses. ueba_user_profiles
+    // has no unique (tenant, username) constraint, so the onConflictDoNothing
+    // below never actually dedups — without the lock, this Phase-1 build and a
+    // concurrent /ueba/analyze or the 5-min scheduler both SELECT-miss the same
+    // usernames and both INSERT them, producing duplicate profile rows per
+    // (tenant, username). The xact lock (auto-released on commit, pool-safe)
+    // makes the read-then-insert atomic across all profile writers for a tenant.
+    const tenantLockKey = parseInt(
+      createHash("sha256").update(`ueba:anomaly:${tenantId}`).digest("hex").slice(0, 15), 16
+    );
+    await db.transaction(async (tx: any) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantLockKey})`);
+      const usernames = pending.map(p => p.userId);
+      const existingProfiles = await tx.select({ id: uebaUserProfiles.id, username: uebaUserProfiles.username })
+        .from(uebaUserProfiles)
+        .where(and(eq(uebaUserProfiles.tenantId, tenantId), inArray(uebaUserProfiles.username, usernames)));
+      const idByUser = new Map<string, string>();
+      for (const p of existingProfiles) if (p.username) idByUser.set(p.username, p.id);
 
-    const inserts: any[] = [];
-    const updates: Promise<unknown>[] = [];
-    for (const p of pending) {
-      const existingId = idByUser.get(p.userId);
-      if (existingId) {
-        updates.push(db.update(uebaUserProfiles).set({
-          riskFactors: p.riskFactors as any,
-          behaviorBaselineComplete: p.baselineComplete,
-          normalLoginHours: p.normalHours,
-          lastActivityAt: p.lastActivity,
-          updatedAt: new Date(),
-        }).where(and(eq(uebaUserProfiles.id, existingId), eq(uebaUserProfiles.tenantId, tenantId))));
-      } else {
-        inserts.push({
-          tenantId,
-          username: p.userId,
-          riskScore: 0,
-          riskLevel: "low",
-          riskFactors: p.riskFactors,
-          behaviorBaselineComplete: p.baselineComplete,
-          normalLoginHours: p.normalHours,
-          baselineStartDate: p.baselineStart,
-          lastActivityAt: p.lastActivity,
-        });
+      const inserts: any[] = [];
+      for (const p of pending) {
+        const existingId = idByUser.get(p.userId);
+        if (existingId) {
+          await tx.update(uebaUserProfiles).set({
+            riskFactors: p.riskFactors as any,
+            behaviorBaselineComplete: p.baselineComplete,
+            normalLoginHours: p.normalHours,
+            lastActivityAt: p.lastActivity,
+            updatedAt: new Date(),
+          }).where(and(eq(uebaUserProfiles.id, existingId), eq(uebaUserProfiles.tenantId, tenantId)));
+        } else {
+          inserts.push({
+            tenantId,
+            username: p.userId,
+            riskScore: 0,
+            riskLevel: "low",
+            riskFactors: p.riskFactors,
+            behaviorBaselineComplete: p.baselineComplete,
+            normalLoginHours: p.normalHours,
+            baselineStartDate: p.baselineStart,
+            lastActivityAt: p.lastActivity,
+          });
+        }
       }
-    }
-    const tasks: Promise<unknown>[] = updates;
-    if (inserts.length > 0) {
-      tasks.push(db.insert(uebaUserProfiles).values(inserts as any[]).onConflictDoNothing());
-    }
-    await Promise.all(tasks);
+      if (inserts.length > 0) {
+        await tx.insert(uebaUserProfiles).values(inserts as any[]).onConflictDoNothing();
+      }
+    });
   } catch (err: any) {
     log.debug(`UEBA: batch-persist of ${pending.length} baselines failed: ${err?.message ?? String(err)}`);
   }

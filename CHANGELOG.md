@@ -2,6 +2,49 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.66.0] - 2026-07-07
+
+### Fix — compliance false-attestation + UEBA/causality integrity
+
+Adversarial review of the compliance evidence / control-status layer and the
+UEBA / behavioral-scoring / causality engines. Both reviews confirmed the prior
+tenant-isolation and dedup fixes hold (no cross-tenant leak, no injection, no
+detection-evasion code bug). One HIGH + several integrity fixes:
+
+- **False-pass compliance attestation on an errored evidence query**
+  (`server/routes/productionSiem.ts`, HIGH). The open-offenses evidence query
+  swallowed any DB error to a `0` count (`.catch(() => [{ n: 0 }])`), and
+  `openOffenses === 0` marks three incident-response controls (SOC2 CC9.1, NIST
+  RS.AN, ISO A.16.1.2) as **pass** — so a transient DB error/timeout would emit a
+  green attestation for a tenant that may actually have many unremediated
+  incidents (an errored evidence source indistinguishable from a clean state). The
+  error now propagates to the handler (→ 500 / no report) rather than fabricating a
+  compliant result.
+- **Continuous-monitoring control could never fail** (`server/routes/productionSiem.ts`,
+  MED). `hasMonitoring()` returned `partial` (0.5 credit) even for a tenant with
+  zero logs AND zero rules — over-reporting SOC2 CC7.1 / PCI 11.5 / NIST DE.CM. It
+  now returns `fail` when there is no monitoring at all.
+- **Retention controls over-claimed long-term retention** (`server/routes/productionSiem.ts`,
+  MED). HIPAA §164.312(b) and ISO A.12.4.1 asserted "retained over 90 days / 6-year
+  retention" from a mere "logs exist in the last 90 days" row-count. Downgraded the
+  HIPAA control from `pass` to `partial` (collection active, retention span
+  unverified) and corrected both evidence strings to state only what is measured.
+- **UEBA profile-build duplicate-profile race** (`server/uebaEngine.ts`, MED). The
+  Phase-1 `buildUserProfiles` persist was a second, unlocked SELECT-then-INSERT path
+  (the table has no unique (tenant, username) constraint, so its
+  `onConflictDoNothing` never dedups). A concurrent `/ueba/analyze` + the scheduler
+  produced duplicate profile rows. The read-then-insert now runs under the same
+  per-tenant `pg_advisory_xact_lock` the anomaly-write path uses (pool-safe,
+  no schema change).
+- **Causality cycle lacked per-tenant error isolation** (`server/causalityEngine.ts`,
+  MED). One tenant's DB error threw out of the sweep loop and aborted causality
+  analysis for every subsequent tenant that cycle. Wrapped the loop body in a
+  per-tenant try/catch (matching attackChainPredictor / breachLikelihood), capped
+  the tenant enumeration, and filtered placeholder IPs out of the persisted
+  attack-path nodes.
+
+Security-regression gate +6 (63 total).
+
 ## [2.65.0] - 2026-07-07
 
 ### Fix — offense bulk terminal-state guard + tenant-validated assignee

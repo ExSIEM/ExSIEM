@@ -5018,12 +5018,17 @@ router.post("/compliance/report", isAuthenticated, requireAnalyst, enforceTenant
     const alertSevMap: Record<string, number> = {};
     for (const r of alertsBySev) alertSevMap[r.severity] = Number(r.n ?? 0);
 
-    // Open offenses
+    // Open offenses. Do NOT swallow a query error to 0 here: openOffenses===0
+    // marks the incident-response controls (SOC2 CC9.1, NIST RS.AN, ISO A.16.1.2)
+    // as PASS, so a masked DB error/timeout would emit a false-green attestation
+    // on a tenant that may actually have many unremediated incidents — an errored
+    // evidence source must be indistinguishable from neither a clean state. Let it
+    // propagate to the handler's try/catch (→ 500 / no report) instead.
     const [openOffenses] = await db.execute(sql`
       SELECT COUNT(*) as n FROM offenses
        WHERE tenant_id = ${effectiveTenant}
          AND status IN ('open', 'investigating', 'escalated')
-    `).then((r: any) => r.rows ?? r).catch(() => [{ n: 0 }]);
+    `).then((r: any) => r.rows ?? r);
 
     // Detection rules enabled/disabled
     const drRows = await db.execute(sql`
@@ -5096,7 +5101,14 @@ router.post("/compliance/report", isAuthenticated, requireAnalyst, enforceTenant
       return enabledRules > 0 ? "pass" : "fail";
     }
     function hasMonitoring(): ControlStatus {
-      return evidence.logEvents30d > 0 && enabledRules > 0 ? "pass" : "partial";
+      // Full monitoring = logs flowing AND rules enabled → pass. Some-but-not-all
+      // → partial. But a tenant with NEITHER logs nor rules has no monitoring at
+      // all and must score "fail" (0), not "partial" (0.5) — otherwise an empty
+      // tenant gets half credit on Security Continuous Monitoring (SOC2 CC7.1,
+      // PCI 11.5, NIST DE.CM), over-reporting compliance.
+      if (evidence.logEvents30d > 0 && enabledRules > 0) return "pass";
+      if (evidence.logEvents30d === 0 && enabledRules === 0) return "fail";
+      return "partial";
     }
 
     // Looks up the most recent agent-reported SCA (configuration assessment)
@@ -5169,9 +5181,14 @@ router.post("/compliance/report", isAuthenticated, requireAnalyst, enforceTenant
         {
           controlId: "§164.312(b)",
           controlName: "Audit Controls",
-          status: evidence.logEvents90d > 0 ? "pass" : "fail",
-          evidence: `${evidence.logEvents90d} audit log entries retained over 90 days. Retention configured.`,
-          recommendation: evidence.logEvents90d === 0 ? "Enable and configure audit logging immediately." : "Ensure 6-year log retention per HIPAA requirement.",
+          // This measures only that audit logs are being COLLECTED (rows present
+          // in the last 90d), NOT that retention spans 90 days / 6 years — so it
+          // can't be a full "pass". Logs present → partial (collection active,
+          // retention span unverified); none → fail. Over-claiming a retention
+          // "pass" from a recency row-count is a false attestation.
+          status: evidence.logEvents90d > 0 ? "partial" : "fail",
+          evidence: `${evidence.logEvents90d} audit log entries present in the last 90 days (log collection active; retention span not verified by this check).`,
+          recommendation: evidence.logEvents90d === 0 ? "Enable and configure audit logging immediately." : "Verify the retention policy enforces the required 6-year HIPAA log retention.",
         },
         {
           controlId: "§164.312(c)(1)",
@@ -5282,8 +5299,8 @@ router.post("/compliance/report", isAuthenticated, requireAnalyst, enforceTenant
           controlId: "A.12.4.1",
           controlName: "Event Logging",
           status: hasLogs(),
-          evidence: `${evidence.logEvents90d} events retained (90d). Log retention configured.`,
-          recommendation: evidence.logEvents90d === 0 ? "Enable event logging immediately." : "Verify log retention meets organisational policy.",
+          evidence: `${evidence.logEvents90d} events logged in the last 90 days (event logging active; retention span not verified by this check).`,
+          recommendation: evidence.logEvents90d === 0 ? "Enable event logging immediately." : "Verify the retention policy enforces the required log-retention period.",
         },
         {
           controlId: "A.12.4.2",

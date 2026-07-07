@@ -255,10 +255,17 @@ function buildChains(events: ChainEvent[]): CausalityChain[] {
     const hosts = new Set<string>();
 
     for (const e of chainEvents) {
-      if (e.sourceIp) ips.add(e.sourceIp);
-      if (e.destinationIp) ips.add(e.destinationIp);
-      if (e.user) users.add(e.user);
-      if (e.hostname) hosts.add(e.hostname);
+      // Filter placeholder/non-entity values (0.0.0.0, 127.0.0.1, ::, …) the same
+      // way chain LINKING does — otherwise they leak into the displayed attackZone /
+      // affectedAssets and get persisted as attack_path_nodes (forensic noise).
+      const sip = usableEntity(e.sourceIp);
+      if (sip && !NON_ENTITY_IPS.has(sip.toLowerCase())) ips.add(sip);
+      const dip = usableEntity(e.destinationIp);
+      if (dip && !NON_ENTITY_IPS.has(dip.toLowerCase())) ips.add(dip);
+      const usr = usableEntity(e.user);
+      if (usr) users.add(usr);
+      const hst = usableEntity(e.hostname);
+      if (hst) hosts.add(hst);
     }
 
     // Kill chain coverage
@@ -544,54 +551,65 @@ export async function runCausalityAnalysis(tenantId?: string): Promise<{
   try {
     const targetTenants = tenantId
       ? [{ id: tenantId }]
-      : await db.select({ id: tenants.id }).from(tenants);
+      // Cap the sweep like the sibling engines (attackChainPredictor 100,
+      // breachLikelihood 200) so one very large fleet can't run unbounded.
+      : await db.select({ id: tenants.id }).from(tenants).limit(500);
 
     for (const tenant of targetTenants) {
       tenantsProcessed++;
 
-      // Collect events from all sources
-      const events = await collectEvents(tenant.id);
-      totalEvents += events.length;
+      // Per-tenant error isolation: without this a DB/transient error while
+      // processing one tenant throws out of the loop and aborts causality
+      // analysis for EVERY subsequent tenant that cycle (a consistently-erroring
+      // tenant would permanently starve all tenants after it). Matches
+      // attackChainPredictor / breachLikelihood, which isolate per tenant.
+      try {
+        // Collect events from all sources
+        const events = await collectEvents(tenant.id);
+        totalEvents += events.length;
 
-      if (events.length < CONFIG.MIN_EVENTS_FOR_CHAIN) continue;
+        if (events.length < CONFIG.MIN_EVENTS_FOR_CHAIN) continue;
 
-      // Discover chains using entity correlation
-      const chains = buildChains(events);
+        // Discover chains using entity correlation
+        const chains = buildChains(events);
 
-      // Batch dedup check: fetch all existing chain names for this tenant in one query (N queries → 1)
-      const candidateNames = chains.map(c => `Chain: ${c.rootCause.title}`);
-      const existingNames = candidateNames.length > 0
-        ? await db.select({ name: attackPaths.name })
-            .from(attackPaths)
-            .where(and(
-              eq(attackPaths.tenantId, tenant.id),
-              inArray(attackPaths.name, candidateNames),
-              sql`${attackPaths.createdAt} >= NOW() - interval '1 hour'`,
-            ))
-        : [];
-      const existingNameSet = new Set(existingNames.map((r: { name: string | null }) => r.name));
+        // Batch dedup check: fetch all existing chain names for this tenant in one query (N queries → 1)
+        const candidateNames = chains.map(c => `Chain: ${c.rootCause.title}`);
+        const existingNames = candidateNames.length > 0
+          ? await db.select({ name: attackPaths.name })
+              .from(attackPaths)
+              .where(and(
+                eq(attackPaths.tenantId, tenant.id),
+                inArray(attackPaths.name, candidateNames),
+                sql`${attackPaths.createdAt} >= NOW() - interval '1 hour'`,
+              ))
+          : [];
+        const existingNameSet = new Set(existingNames.map((r: { name: string | null }) => r.name));
 
-      // Persist chains to DB
-      for (const chain of chains) {
-        // CRIT-1: Skip duplicate chains created within the last hour
-        const chainName = `Chain: ${chain.rootCause.title}`;
-        if (existingNameSet.has(chainName)) continue; // skip duplicate
+        // Persist chains to DB
+        for (const chain of chains) {
+          // CRIT-1: Skip duplicate chains created within the last hour
+          const chainName = `Chain: ${chain.rootCause.title}`;
+          if (existingNameSet.has(chainName)) continue; // skip duplicate
 
-        const chainId = await persistChain(chain, tenant.id);
+          const chainId = await persistChain(chain, tenant.id);
 
-        if (chainId) {
-          totalChains++;
+          if (chainId) {
+            totalChains++;
 
-          // WebSocket notify
-          wsManager.broadcastToTenant(tenant.id, "attack_chain_discovered", {
-            chainId,
-            severity: chain.severity,
-            events: chain.events.length,
-            entities: chain.attackZone.length,
-            phases: chain.killChainPhases,
-            rootCause: chain.rootCause.title,
-          });
+            // WebSocket notify
+            wsManager.broadcastToTenant(tenant.id, "attack_chain_discovered", {
+              chainId,
+              severity: chain.severity,
+              events: chain.events.length,
+              entities: chain.attackZone.length,
+              phases: chain.killChainPhases,
+              rootCause: chain.rootCause.title,
+            });
+          }
         }
+      } catch (tenantErr: any) {
+        log.warn(`Causality analysis failed for tenant ${tenant.id}, continuing: ${tenantErr?.message ?? String(tenantErr)}`);
       }
     }
   } catch (err: any) {

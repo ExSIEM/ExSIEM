@@ -347,6 +347,32 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "socOperations.ts: bulk offense assignee must be validated to the caller's tenant");
 }
 
+// ── 34. Compliance evidence must not mask a query error into a false pass ─────
+{
+  const ps = stripComments(read("server/routes/productionSiem.ts"));
+  // The open-offenses evidence query drives incident-response controls where
+  // count===0 → PASS; a `.catch(() => [{ n: 0 }])` would turn a DB error into a
+  // false-green attestation. It must NOT swallow the error to a zero count.
+  ok(!/status IN \('open', 'investigating', 'escalated'\)[\s\S]{0,80}catch\(\(\) => \[\{ n: 0 \}\]\)/.test(ps),
+    "productionSiem.ts: open-offenses evidence query must not catch errors into a 0 count (false-pass attestation)");
+  // A tenant with no logs AND no rules must FAIL continuous-monitoring, not partial.
+  ok(/logEvents30d === 0 && enabledRules === 0\) return "fail"/.test(ps),
+    "productionSiem.ts: hasMonitoring must fail (not partial) when there is no monitoring at all");
+}
+
+// ── 35. UEBA profile build + causality cycle must be race/error hardened ──────
+{
+  const ueba = stripComments(read("server/uebaEngine.ts"));
+  // The profile-build persist must acquire the per-tenant advisory lock and then
+  // insert via the transaction handle (tx.insert), so the read-then-insert is
+  // atomic and can't produce duplicate (tenant, username) profile rows.
+  ok(/pg_advisory_xact_lock\(\$\{tenantLockKey\}\)[\s\S]{0,900}tx\.insert\(uebaUserProfiles\)/.test(ueba),
+    "uebaEngine.ts: buildUserProfiles persist must insert under the per-tenant advisory lock (no duplicate profiles)");
+  const caus = stripComments(read("server/causalityEngine.ts"));
+  ok(/for \(const tenant of targetTenants\)[\s\S]{0,120}try \{/.test(caus),
+    "causalityEngine.ts: per-tenant loop body must be wrapped in try/catch (one tenant's error can't starve the rest)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
