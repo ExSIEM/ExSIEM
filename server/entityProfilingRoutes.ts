@@ -6,6 +6,7 @@ import { createChildLogger } from "./logger";
 const entityLog = createChildLogger("entity");
 import { storage } from "./storage";
 import { db } from "./db";
+import { eq } from "drizzle-orm";
 import { entitySightings } from "@shared/schema";
 import { z } from "zod";
 
@@ -297,6 +298,12 @@ router.post("/entity-profiling/aggregate", isAuthenticated, async (req: Request,
             lastSeen: new Date(),
             sourceSummary: { sources: data.sources.map((s: any) => s.sourceType) },
           });
+          // This endpoint re-scans ALL artifacts/IOCs on every run, and the
+          // insert below writes a sighting per source unconditionally. Clear this
+          // entity's prior sightings first so repeated runs don't accumulate
+          // duplicate rows (2*N after N runs) that desync from totalSightings,
+          // which is overwritten to data.sources.length above.
+          await db.delete(entitySightings).where(eq(entitySightings.entityProfileId, profile.id));
           results.profilesUpdated++;
         } else {
           profile = await storage.createEntityProfile({
