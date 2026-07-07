@@ -63,9 +63,15 @@ export async function setupTimescaleDB(): Promise<void> {
 
     // 7. Add retention policy if configured
     const retentionDays = parseInt(process.env.TIMESCALEDB_RETENTION_DAYS ?? "365", 10);
-    if (retentionDays > 0) {
+    if (Number.isFinite(retentionDays) && retentionDays > 0) {
+      // Build the INTERVAL via sql.raw: a `${}` inside the single-quoted string
+      // literal became a bound parameter ('$1 days'), which Postgres treats as
+      // literal text and also errors on the extra param — so the retention
+      // policy was never created (the error was swallowed) while startup logged
+      // it as active. retentionDays is a parsed integer, so raw interpolation
+      // is safe here.
       await db.execute(sql`
-        SELECT add_retention_policy('security_logs', INTERVAL '${retentionDays} days', if_not_exists => true)
+        SELECT add_retention_policy('security_logs', ${sql.raw(`INTERVAL '${retentionDays} days'`)}, if_not_exists => true)
       `).catch(() => {});
     }
 
