@@ -4061,17 +4061,19 @@ export class DatabaseStorage implements IStorage {
 
 
   async getUebaAnomalies(userProfileId?: string, tenantId?: string, status?: string, limit = 500): Promise<UebaAnomaly[]> {
-    if (userProfileId) {
-      return await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.userProfileId, userProfileId)).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
-    }
-    if (tenantId && status) {
-      return await db.select().from(uebaAnomalies).where(and(eq(uebaAnomalies.tenantId, tenantId), eq(uebaAnomalies.status, status as any))).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
-    }
-    if (tenantId) {
-      return await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.tenantId, tenantId)).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
-    }
-    // Superadmin cross-tenant — still requires a limit
-    return await db.select().from(uebaAnomalies).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
+    // Build the WHERE from every provided predicate. The old short-circuit on
+    // userProfileId dropped tenantId and status entirely, so a caller passing a
+    // (known/guessed) profile id owned by another tenant received that tenant's
+    // anomalies — the route relies on this layer to enforce isolation. A missing
+    // tenantId still means superadmin cross-tenant (no tenant filter).
+    const conds: any[] = [];
+    if (userProfileId) conds.push(eq(uebaAnomalies.userProfileId, userProfileId));
+    if (tenantId) conds.push(eq(uebaAnomalies.tenantId, tenantId));
+    if (status) conds.push(eq(uebaAnomalies.status, status as any));
+    const q = db.select().from(uebaAnomalies);
+    return await (conds.length ? q.where(and(...conds)) : q)
+      .orderBy(desc(uebaAnomalies.detectedAt))
+      .limit(limit);
   }
 
 
