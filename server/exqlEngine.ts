@@ -6470,7 +6470,7 @@ async function executeAggregation(
   let aggLabel: string;
   switch (aggFn) {
     case "avg":      aggExpr = sql<number>`avg(${sql.raw(aggSql)})::numeric(10,2)`;                            aggLabel = `avg_${aggField}`; break;
-    case "sum":      aggExpr = sql<number>`sum(${sql.raw(aggSql)})::bigint`;                                    aggLabel = `sum_${aggField}`; break;
+    case "sum":      aggExpr = sql<number>`sum(${sql.raw(aggSql)})::numeric(20,4)`;                              aggLabel = `sum_${aggField}`; break;
     case "min":      aggExpr = sql<number>`min(${sql.raw(aggSql)})`;                                            aggLabel = `min_${aggField}`; break;
     case "max":      aggExpr = sql<number>`max(${sql.raw(aggSql)})`;                                            aggLabel = `max_${aggField}`; break;
     case "distinct": aggExpr = sql<number>`count(distinct ${sql.raw(aggSql)})::int`;                            aggLabel = `distinct_${aggField}`; break;
