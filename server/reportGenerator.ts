@@ -106,6 +106,19 @@ async function collectMetrics(tenantId: string, periodDays: number): Promise<Rep
       detectionRulesActive = Number(((ruleAgg.rows ?? ruleAgg) as Array<Record<string, unknown>>)[0]?.cnt ?? 0);
     } catch (err: any) { reportLog.debug(`detection rules count failed: ${err?.message ?? String(err)}`); detectionRulesActive = 0; }
 
+    // Ingested event volume (for the "average daily events" metric). This must
+    // come from security_logs, NOT the alert count — alerts are the filtered
+    // correlation output and are orders of magnitude fewer than raw events, so
+    // deriving daily events from totalAlerts understated ingestion massively.
+    let totalEvents = 0;
+    try {
+      const evtAgg = await db.execute(sql`
+        SELECT COUNT(*) AS cnt FROM security_logs
+        WHERE tenant_id = ${tenantId} AND timestamp >= ${since}
+      `);
+      totalEvents = Number(((evtAgg.rows ?? evtAgg) as Array<Record<string, unknown>>)[0]?.cnt ?? 0);
+    } catch (err: any) { reportLog.debug(`event count failed: ${err?.message ?? String(err)}`); totalEvents = 0; }
+
     // Active users
     let activeUsers = 0;
     try {
@@ -123,7 +136,7 @@ async function collectMetrics(tenantId: string, periodDays: number): Promise<Rep
       falsePositiveRate,
       topAttackCategories,
       topSourceIps: [],
-      epsAverage: Math.round(totalAlerts / Math.max(1, periodDays)),
+      epsAverage: Math.round(totalEvents / Math.max(1, periodDays)),
       offenseCount,
       openOffenses,
       closedOffenses,
