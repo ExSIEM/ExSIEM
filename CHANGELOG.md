@@ -2,6 +2,45 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.63.0] - 2026-07-07
+
+### Fix — deployment/supply-chain hardening (build context, reverse proxy)
+
+Adversarial review of the deploy/install artifacts (install.sh, Dockerfiles,
+compose files, nginx, ClickHouse config) and of API error-disclosure + HTTP
+security headers. The error-handling/headers surface reviewed **clean** (layered
+generic 5xx responses + a production `errorSanitizer`, helmet + a custom header
+layer + a strict `script-src 'self'` CSP + restrictive CORS, all applied globally);
+`install.sh` reviewed **exemplary** (CSPRNG secrets, non-root service user, 600
+perms, SHA256-verified downloads, no default admin credential). Two MED + LOWs on
+the container/proxy side:
+
+- **No `.dockerignore` — builder stage baked secrets into a layer** (MED). The root
+  `Dockerfile` builder does `COPY . .` with no `.dockerignore`, so a `docker build`
+  from a working tree that had been installed/used would bake `.env`
+  (SESSION_SECRET, DATABASE_URL, FIELD_ENCRYPTION_KEY), `.pgpass`, TLS keys, and
+  the whole `.git` history into the builder image layer/cache (the final image only
+  copies `dist/` out, so it's builder-layer scope — hence MED). Added a
+  comprehensive `.dockerignore` excluding secrets, VCS, deps, and test artifacts.
+- **deploy reverse proxy was bypassable** (`deploy/docker-compose.yml`, MED). The
+  app published `5000:5000` on all interfaces alongside nginx, so external clients
+  could hit the app directly and bypass nginx's auth/API rate-limit zones + security
+  headers. Bound it to `127.0.0.1:5000` (nginx still reaches it over the Docker
+  network); syslog `5514` stays externally exposed as required.
+- **nginx hardening** (`deploy/nginx.conf`, LOW). Strip client-supplied
+  `X-SSL-Client-Fingerprint` / `X-Client-Cert-Fingerprint` in every proxied block
+  (this proxy doesn't terminate client-cert TLS, so an inbound value is spoofed —
+  pre-empts fingerprint forgery if `TRUSTED_PROXY_CERT_HEADER` is ever enabled), and
+  removed the ineffective `Strict-Transport-Security` header from the plain `:80`
+  block (HSTS is ignored over HTTP and misleading there).
+- **ClickHouse default user confined to loopback** (`docker/clickhouse/users.xml`,
+  LOW). The image ships a passwordless built-in `default` user; the app auths as
+  `exsiem`, so `default` is now restricted to the container's loopback — a
+  compromised sibling container on the Docker network can't auth as it.
+
+Note: `install.sh` NodeSource `curl | bash` (LOW, HTTPS + vendor-standard, with a
+SHA256-verified direct-binary fallback) left as-is.
+
 ## [2.62.0] - 2026-07-07
 
 ### Correctness-fix sweep (multi-agent audit, rounds 28–31)

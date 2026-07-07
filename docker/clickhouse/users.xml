@@ -26,6 +26,19 @@
         <database>exsiem</database>
       </databases>
     </exsiem>
+    <!-- Defense-in-depth: the official image ships a passwordless built-in
+         `default` user. The app authenticates as CLICKHOUSE_USER (exsiem), so the
+         default user is never needed over the compose network. Confine it to the
+         container's own loopback so a compromised sibling container on the Docker
+         network (172.16/12) can't auth as passwordless `default`. We only tighten
+         <networks> here — adding a password element conflicts with the entrypoint
+         and breaks startup (see the note above). -->
+    <default>
+      <networks>
+        <ip>127.0.0.1</ip>
+        <ip>::1</ip>
+      </networks>
+    </default>
   </users>
   <profiles>
     <default>

@@ -38,9 +38,13 @@ services:
       postgres:
         condition: service_healthy
     ports:
-      - "5000:5000"
-      - "5514:5514/udp"   # Syslog UDP ingest
-      - "5514:5514/tcp"   # Syslog TCP ingest
+      # Bind the app's HTTP port to localhost only. nginx reaches it over the
+      # Docker network (http://exsiem_backend), so it needs no host publish;
+      # exposing 5000 on all interfaces let external clients hit the app
+      # directly and bypass nginx's auth/API rate-limit zones + security headers.
+      - "127.0.0.1:5000:5000"
+      - "5514:5514/udp"   # Syslog UDP ingest (must be externally reachable)
+      - "5514:5514/tcp"   # Syslog TCP ingest (must be externally reachable)
     volumes:
       - app_uploads:/app/uploads
       - app_logs:/var/log/exsiem

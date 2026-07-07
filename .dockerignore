@@ -1,0 +1,54 @@
+# Keep secrets, local state, and build cruft OUT of the Docker build context.
+# The root Dockerfile's builder stage does `COPY . .`, so without this file any
+# `docker build` run from a working tree that has been installed/used would bake
+# .env (SESSION_SECRET, DATABASE_URL, FIELD_ENCRYPTION_KEY), .pgpass, TLS keys,
+# and the whole .git history into the builder image layer / cache.
+
+# ── Secrets & local runtime state ─────────────────────────────────────────────
+.env
+.env.*
+!.env.example
+.pgpass
+*.key
+*.pem
+*.p12
+*.pfx
+secrets/
+certs/
+tls/
+
+# ── VCS & CI ──────────────────────────────────────────────────────────────────
+.git
+.gitignore
+.github
+.gitlab-ci.yml
+
+# ── Dependencies & build output (rebuilt inside the image) ────────────────────
+node_modules
+dist
+build
+client/dist
+.vite
+.cache
+
+# ── Test / harness / result artifacts ─────────────────────────────────────────
+art-results
+art-test
+*-backup*
+coverage
+.nyc_output
+playwright-report
+test-results
+
+# ── Editor / OS cruft ─────────────────────────────────────────────────────────
+.vscode
+.idea
+*.swp
+.DS_Store
+*.log
+npm-debug.log*
+
+# ── Docker / compose (not needed inside the image) ────────────────────────────
+Dockerfile*
+.dockerignore
+docker-compose*.yml

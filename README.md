@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.62.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.63.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
 > **Latest (2.62.0) — Correctness-fix sweep (multi-agent audit, rounds 28–31):**
 > a whole-platform adversarial audit closed a batch of concrete correctness and
@@ -30,7 +30,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Latest (2.51.0 → 2.61.0) — Security-hardening sweep (ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.63.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled
@@ -42,10 +42,13 @@
 > per-tenant log loss), **cross-tenant disclosure** via IOC enrichment-stats and
 > AI-classifier circuit-breaker, a **WebSocket send-buffer OOM**, **alert-email
 > HTML injection**, compliance-report RBAC gaps, and multi-node duplicate-execution
-> races (maintenance alerts, cloud-API poller, saved-searches, source-health). A
-> machine-checked **security-regression gate (51 invariants)** now guards every one
-> of these against reintroduction. See [CHANGELOG.md](CHANGELOG.md) for the
-> per-version detail.
+> races (maintenance alerts, cloud-API poller, saved-searches, source-health);
+> **log-source ingest tokens are now hashed at rest** (not plaintext); and the
+> **deploy/supply-chain surface** was hardened (a `.dockerignore` keeps secrets out
+> of the build context, the reverse proxy is no longer bypassable, and inbound mTLS
+> trust headers are stripped). A machine-checked **security-regression gate
+> (55 invariants)** now guards these against reintroduction. See
+> [CHANGELOG.md](CHANGELOG.md) for the per-version detail.
 
 > **2.41.0 — Kernel telemetry in the operator console:** the whole
 > kernel-EDR stack is now controllable from the **Agents → Configure** dialog. A
