@@ -70,7 +70,11 @@ function detectIOCType(value: string): NormalizedIOC["type"] | null {
   if (/^https?:\/\//i.test(value)) return "url";
   if (/^CVE-\d{4}-\d+$/i.test(value)) return "cve";
   if (/^[^@]+@[^@]+\.[^@]+$/.test(value)) return "email";
-  if (/^[a-z0-9][-a-z0-9]*\.[a-z]{2,}$/i.test(value)) return "domain";
+  // Multi-label domains: the host portion must allow dots, else only single-label
+  // + TLD matched and any subdomain IOC (login.microsoftonline.com, mail.evil.com)
+  // returned null — pollFeed then defaulted it to "ip" and it never matched a log.
+  // Matches the sibling detector in iocEnrichmentService.ts.
+  if (/^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i.test(value)) return "domain";
   return null;
 }
 

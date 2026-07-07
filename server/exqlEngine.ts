@@ -5125,7 +5125,17 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
       const { byField, maxSpanMs, maxEvents, startswith, endswith } = pipe.args;
       const groups = new Map<string, { rows: any[]; start: number; end: number; open: boolean }>();
       const flushedRows: any[] = [];
-      const inputRows = result.slice();
+      // Sessionization is inherently chronological, but the default result order
+      // is newest-first (orderCol defaults to desc(timestamp)). Feeding that in
+      // descending order made every later (older) event's ts < grp.start, so the
+      // maxspan check `(ts - grp.start) <= maxSpanMs` compared a negative number
+      // and was ALWAYS true (maxspan never split a session) and `end` never moved
+      // past `start` (every _tx_duration_ms was 0 — the `where _tx_duration_s > N`
+      // sample queries returned nothing). Sort ascending so start/end and the
+      // startswith/endswith boundaries track real time order.
+      const inputRows = result.slice().sort((a, b) =>
+        (a.timestamp ? new Date(a.timestamp).getTime() : 0) - (b.timestamp ? new Date(b.timestamp).getTime() : 0)
+      );
       for (const r of inputRows) {
         const key = byField ? String(r[byField] ?? "_") : "_all";
         const ts = r.timestamp ? new Date(r.timestamp).getTime() : Date.now();
@@ -5250,11 +5260,11 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
           case "avg": case "mean": row[alias] = nums.length ? parseFloat((nums.reduce((a: number, b: number) => a + b, 0) / nums.length).toFixed(4)) : 0; break;
           case "min":     row[alias] = nums.length ? nums.reduce((a: number, b: number) => a < b ? a : b, Infinity) : 0; break;
           case "max":     row[alias] = nums.length ? nums.reduce((a: number, b: number) => a > b ? a : b, -Infinity) : 0; break;
-          case "p50": case "median": row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.50)] : 0; break;
-          case "p75":     row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.75)] : 0; break;
-          case "p90":     row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.90)] : 0; break;
-          case "p95":     row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.95)] : 0; break;
-          case "p99":     row[alias] = sorted.length ? sorted[Math.floor(sorted.length * 0.99)] : 0; break;
+          case "p50": case "median": row[alias] = percentileCont(sorted, 0.50); break;
+          case "p75":     row[alias] = percentileCont(sorted, 0.75); break;
+          case "p90":     row[alias] = percentileCont(sorted, 0.90); break;
+          case "p95":     row[alias] = percentileCont(sorted, 0.95); break;
+          case "p99":     row[alias] = percentileCont(sorted, 0.99); break;
           case "dc": case "distinct": row[alias] = new Set(arr.filter((v: any) => v != null).map((v: any) => String(v))).size; break;
           case "stddev": case "std": {
             if (!nums.length) { row[alias] = 0; break; }
@@ -6052,6 +6062,20 @@ function severityTokensFor(op: string, value: string, domain: string[]): string[
   return domain.filter(tok => severityRankSatisfies(op, SEVERITY_RANK[tok], target));
 }
 
+// Linear-interpolated percentile matching Postgres percentile_cont, rounded to
+// 2 decimals to match the SQL path's numeric(10,2). The in-memory multi-function
+// stats path used Math.floor(n*p) nearest-rank — biased one position high and
+// never interpolating (p50 of 1..10 gave 6; SQL percentile_cont gives 5.5) — so
+// `stats p50(x) as m by u` (in-memory) and `stats p50(x) by u` (SQL) disagreed.
+function percentileCont(sorted: number[], p: number): number {
+  if (sorted.length === 0) return 0;
+  if (sorted.length === 1) return sorted[0];
+  const idx = p * (sorted.length - 1);
+  const lo = Math.floor(idx), hi = Math.ceil(idx);
+  const val = lo === hi ? sorted[lo] : sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
+  return Math.round(val * 100) / 100;
+}
+
 // Apply a single Filter condition against an in-memory row (post-enrichment filtering)
 function applyInMemoryFilter(row: any, f: Filter): boolean {
   // Prefer rawField when it exists in row (handles rex/extract-extracted fields whose name was normalized)
@@ -6556,7 +6580,7 @@ async function executeAggregation(
     let aggExpr2: any;
     switch (fn2) {
       case "avg":      aggExpr2 = fldSql ? sql<number>`avg(${sql.raw(fldSql)})::numeric(10,2)` : sql<number>`avg(1)::numeric(10,2)`; break;
-      case "sum":      aggExpr2 = fldSql ? sql<number>`sum(${sql.raw(fldSql)})::bigint` : sql<number>`0`; break;
+      case "sum":      aggExpr2 = fldSql ? sql<number>`sum(${sql.raw(fldSql)})::numeric` : sql<number>`0`; break;
       case "min":      aggExpr2 = fldSql ? sql`min(${sql.raw(fldSql)})` : sql`null`; break;
       case "max":      aggExpr2 = fldSql ? sql`max(${sql.raw(fldSql)})` : sql`null`; break;
       case "dc":
@@ -6610,7 +6634,7 @@ async function executeAggregation(
   let aggLabel: string;
   switch (aggFn) {
     case "avg":      aggExpr = sql<number>`avg(${sql.raw(aggSql)})::numeric(10,2)`;                            aggLabel = `avg_${aggField}`; break;
-    case "sum":      aggExpr = sql<number>`sum(${sql.raw(aggSql)})::bigint`;                                    aggLabel = `sum_${aggField}`; break;
+    case "sum":      aggExpr = sql<number>`sum(${sql.raw(aggSql)})::numeric`;                                   aggLabel = `sum_${aggField}`; break;
     case "min":      aggExpr = sql<number>`min(${sql.raw(aggSql)})`;                                            aggLabel = `min_${aggField}`; break;
     case "max":      aggExpr = sql<number>`max(${sql.raw(aggSql)})`;                                            aggLabel = `max_${aggField}`; break;
     case "distinct": aggExpr = sql<number>`count(distinct ${sql.raw(aggSql)})::int`;                            aggLabel = `distinct_${aggField}`; break;
