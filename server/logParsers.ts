@@ -1872,7 +1872,13 @@ function parseAzureLog(obj: any): NormalizedLog | null {
   return {
     timestamp: obj.time ? new Date(obj.time) : new Date(),
     source: obj.resourceId || "azure",
-    level: normalizeLevel(obj.level || obj.resultType === "Failure" || obj.properties?.result === "failure" ? "warn" : "info"),
+    // Operator precedence made the old form `(obj.level || resultType===... || ...) ? "warn" : "info"`,
+    // so any non-empty obj.level string forced "warn" and the real severity was
+    // discarded (Error -> warn, Informational -> warn). Pass obj.level through
+    // normalizeLevel and only override to warn on an explicit failure result.
+    level: (obj.resultType === "Failure" || obj.properties?.result === "failure")
+      ? "warn"
+      : normalizeLevel(obj.level || "info"),
     category: obj.category || "cloud",
     message: `${obj.operationName || ""} ${obj.resultDescription || obj.resultType || obj.properties?.result || ""}`,
     // SignInLogs / AuditLogs diagnostic exports carry the client address in
