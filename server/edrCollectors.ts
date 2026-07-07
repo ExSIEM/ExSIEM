@@ -576,8 +576,14 @@ export async function pollAwsSecurityHub(c: EdrCollector): Promise<{ events: Bat
   const host   = `securityhub.${region}.amazonaws.com`;
   const path   = "/findings";
   const body   = JSON.stringify({
+    // Use the cursor as an absolute lower bound so the window advances each
+    // poll. The previous fixed `DateRange: 1 DAY` ignored `cur` entirely, so
+    // every poll re-fetched the same oldest 100 findings (re-ingested as
+    // duplicates, batchLogWriter does not dedupe) and never advanced past 100.
+    // With asc sort + an advancing cursor, successive polls drain the backlog
+    // 100 findings at a time.
     Filters: {
-      CreatedAt: [{ DateRange: { Value: 1, Unit: "DAYS" } }],
+      CreatedAt: [{ Start: cur, End: new Date().toISOString() }],
     },
     SortCriteria: [{ Field: "CreatedAt", SortOrder: "asc" }],
     MaxResults: 100,
