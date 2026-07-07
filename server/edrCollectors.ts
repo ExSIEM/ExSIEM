@@ -491,7 +491,10 @@ export async function pollSentinelOne(c: EdrCollector): Promise<{ events: BatchL
   let newCursor = cur;
   const events: BatchLogEntry[] = threats.map((threat: Record<string, unknown>) => {
     const info = (threat.threatInfo as Record<string, unknown> | undefined) ?? {};
-    const agent = (threat.agentRealtimeInfo as Record<string, unknown> | undefined) ?? {};
+    // The detection-time IP lives under agentDetectionInfo in SentinelOne v2.1;
+    // agentRealtimeInfo holds current agent state and has no agentIpV4, so
+    // reading it there yielded sourceIp: undefined for every threat.
+    const detection = (threat.agentDetectionInfo as Record<string, unknown> | undefined) ?? {};
     const created = (info.createdAt as string | undefined) ?? new Date().toISOString();
     if (created > newCursor) newCursor = created;
     const confidence = (info.confidenceLevel as string | undefined) ?? "";
@@ -501,7 +504,7 @@ export async function pollSentinelOne(c: EdrCollector): Promise<{ events: BatchL
       category: "Malware",
       level,
       message:  (info.threatName as string | undefined) ?? "SentinelOne threat",
-      sourceIp: (agent.agentIpV4 as string | undefined) ?? undefined,
+      sourceIp: (detection.agentIpV4 as string | undefined) ?? (detection.externalIp as string | undefined) ?? undefined,
     } as Partial<BatchLogEntry> & { source: string; message: string });
   });
 
