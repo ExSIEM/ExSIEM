@@ -576,19 +576,45 @@ func parseTimestamp(obj map[string]interface{}) time.Time {
 		if v, ok := obj[key]; ok {
 			switch val := v.(type) {
 			case string:
-				for _, layout := range []string{time.RFC3339, time.RFC3339Nano, "2006-01-02T15:04:05Z"} {
+				// Include colon-less zone offsets (+0100) and fractional seconds:
+				// Suricata EVE emits "2023-06-01T12:00:00.000000+0100", which
+				// RFC3339/RFC3339Nano (require +01:00) all reject — so it silently
+				// fell through to time.Now(), stamping ingest time on every alert.
+				for _, layout := range []string{
+					time.RFC3339, time.RFC3339Nano, "2006-01-02T15:04:05Z",
+					"2006-01-02T15:04:05.999999999-0700", "2006-01-02T15:04:05-0700",
+					"2006-01-02 15:04:05", "2006-01-02 15:04:05.999999",
+				} {
 					if t, err := time.Parse(layout, val); err == nil {
 						return t.UTC()
 					}
 				}
 			case float64:
-				sec := int64(val)
-				ns := int64((val - float64(sec)) * 1e9)
-				return time.Unix(sec, ns).UTC()
+				// Detect the epoch unit by magnitude: many JSON producers (JS
+				// Date.now(), incl. this repo's TS side) emit MILLISECONDS. Treating
+				// ms as seconds put events ~50,000 years in the future.
+				return epochToTime(val).UTC()
 			}
 		}
 	}
 	return time.Now().UTC()
+}
+
+// epochToTime interprets a numeric epoch, detecting the unit by magnitude so a
+// millisecond/microsecond/nanosecond timestamp isn't mistaken for seconds.
+func epochToTime(val float64) time.Time {
+	switch {
+	case val >= 1e17: // nanoseconds
+		return time.Unix(0, int64(val))
+	case val >= 1e14: // microseconds
+		return time.Unix(0, int64(val*1e3))
+	case val >= 1e11: // milliseconds
+		return time.Unix(0, int64(val*1e6))
+	default: // seconds (with optional fraction)
+		sec := int64(val)
+		ns := int64((val - float64(sec)) * 1e9)
+		return time.Unix(sec, ns)
+	}
 }
 
 func min(a, b int) int {

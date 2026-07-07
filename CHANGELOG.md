@@ -2,6 +2,44 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.67.0] - 2026-07-07
+
+### Correctness-fix sweep — round 33 (Go processor, time windows, alert stitching)
+
+An audit of the Go log-processor pipeline, ExQL time-range handling, and the
+alert lifecycle. `tsc --noEmit` clean; Go build + parser/writer tests pass; the
+13,882-test project suite is green.
+
+**Go processor (`go-processor/`):**
+- **The default config dropped every ingested row.** `parseDSNDB` matched the
+  second slash of `clickhouse://` when the DSN had no `/db` path, so the shipped
+  default `clickhouse://localhost:9000` set the target database to
+  `localhost:9000`; every `INSERT INTO security_logs` hit a nonexistent database
+  and all batches were dropped — a default install ingested nothing through the
+  Go path. Now strips the scheme + authority before resolving the db.
+- **Timestamp parsing** rejected Suricata EVE's colon-less zone offset
+  (`…+0100`), silently stamping ingest time on every alert, and treated a numeric
+  epoch as seconds, putting millisecond epochs ~50,000 years in the future. Added
+  the missing layouts and magnitude-based epoch-unit detection.
+- **`insertBatch` now retries a transient ClickHouse error** with backoff instead
+  of dropping the batch on the first failure (Kafka offsets auto-commit on a
+  timer decoupled from the write, so a first-error drop was permanent loss).
+
+**ExQL time windows (`server/exqlEngine.ts`):**
+- `between 2024-01-01 and 2024-01-10` excluded the entire end day (bare end date
+  parsed to 00:00 and applied with `lte`); now extended to end-of-day like the
+  sibling `from … to …` clause.
+- `yesterday` and `last week` used fixed-millisecond subtraction that dropped/
+  shifted an hour across a DST transition; now use calendar-day arithmetic like
+  the other named ranges.
+
+**Alert lifecycle (`server/alertStitchingEngine.ts`):**
+- The `category` stitch key folded unrelated offenses together — the primary
+  producers emit a constant category (correlation → "other", IOC → "intrusion"),
+  so within a 30-minute window essentially all of a tenant's correlation offenses
+  collapsed into one, and closing it buried every unrelated incident stitched in.
+  Removed the key (it isn't among the documented stitch criteria).
+
 ## [2.66.0] - 2026-07-07
 
 ### Fix — compliance false-attestation + UEBA/causality integrity
