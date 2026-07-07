@@ -1749,6 +1749,13 @@ export class DatabaseStorage implements IStorage {
     // (HTTP 500). Detach all three first, in a transaction (raw SQL so it also
     // covers the non-Drizzle `cases` table), preserving those independent records.
     await db.transaction(async (tx: typeof db) => {
+      // Confirm the caller actually owns this offense BEFORE detaching. The
+      // detaches key only on offense_id (no tenant scope), so without this guard
+      // calling deleteOffense with another tenant's id left their offense intact
+      // (the guarded delete matches 0 rows) but still nulled that tenant's
+      // alerts/anomalies/case links — a cross-tenant mutation.
+      const [own] = await tx.select({ id: offenses.id }).from(offenses).where(whereClause);
+      if (!own) return;
       await tx.execute(sql`UPDATE alerts SET offense_id = NULL WHERE offense_id = ${id}`);
       await tx.execute(sql`UPDATE ueba_anomalies SET linked_offense_id = NULL WHERE linked_offense_id = ${id}`);
       await tx.execute(sql`UPDATE cases SET offense_id = NULL WHERE offense_id = ${id}`);
