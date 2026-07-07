@@ -9521,8 +9521,10 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects pattern of multiple password reset requests following suspicious pretext calls.",
     ruleType: "sequence",
     conditions: [
+      // Dropped a second `event_type equals "password_reset"` condition: logs
+      // have no event_type field, so ANDing it made this rule never fire. The
+      // message regex is the actual (and sufficiently specific) signal.
       { field: "message", operator: "regex", value: "(?i)(help.*desk.*call.*password.*reset|social.*engineering.*helpdesk|IT.*support.*call.*credential|vishing.*helpdesk.*reset)" },
-      { field: "event_type", operator: "equals", value: "password_reset" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 30,
