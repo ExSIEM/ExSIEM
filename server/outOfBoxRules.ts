@@ -9082,9 +9082,12 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects password spraying spread over extended periods to avoid account lockouts.",
     ruleType: "aggregation",
     conditions: [
-      { field: "event_type", operator: "equals", value: "authentication_failure" },
+      // Was `event_type equals authentication_failure`, but normalized logs have
+      // no event_type field, so this single-condition rule never fired. Match the
+      // real message field like the sibling brute-force/spray rules.
+      { field: "message", operator: "regex", value: "(?i)(failed|invalid|incorrect)\\s+(login|logon|auth|password)" },
     ],
-    ruleLogic: { threshold: 3, groupBy: "target_user", uniqueField: "src_ip" },
+    ruleLogic: { threshold: 3, groupBy: "user", uniqueField: "sourceIp" },
     timeWindowMinutes: 60,
     outputSeverity: "high",
     outputCategory: "Credential Access",
@@ -9518,8 +9521,10 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects pattern of multiple password reset requests following suspicious pretext calls.",
     ruleType: "sequence",
     conditions: [
+      // Dropped a second `event_type equals "password_reset"` condition: logs
+      // have no event_type field, so ANDing it made this rule never fire. The
+      // message regex is the actual (and sufficiently specific) signal.
       { field: "message", operator: "regex", value: "(?i)(help.*desk.*call.*password.*reset|social.*engineering.*helpdesk|IT.*support.*call.*credential|vishing.*helpdesk.*reset)" },
-      { field: "event_type", operator: "equals", value: "password_reset" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 30,

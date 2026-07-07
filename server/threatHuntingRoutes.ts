@@ -2,7 +2,7 @@
 // import { registerThreatHuntingRoutes } from "./threatHuntingRoutes";
 // registerThreatHuntingRoutes(app);
 
-import { sql, and, eq, desc, ilike } from "drizzle-orm";
+import { sql, and, eq, or, desc, ilike } from "drizzle-orm";
 import {
   pgTable, text, varchar, timestamp, jsonb, integer, boolean, real, index,
 } from "drizzle-orm/pg-core";
@@ -202,14 +202,20 @@ async function executeHuntQuery(
     const limit = 50;
 
     if (queryType === "ioc") {
-      // Search for exact IOC match in message or source_ip
+      // Match the IOC in message OR source_ip. The source_ip predicate was
+      // missing, so an IP IOC stored only in the source_ip column (message text
+      // not literally containing it) returned 0 results — a false negative on
+      // the platform's core IOC-sweep function.
       const rows = await db
         .select()
         .from(securityLogs)
         .where(
           and(
             eq(securityLogs.tenantId, tenantId),
-            ilike(securityLogs.message, `%${query}%`),
+            or(
+              ilike(securityLogs.message, `%${query}%`),
+              ilike(securityLogs.sourceIp, `%${query}%`),
+            ),
           )
         )
         .orderBy(desc(securityLogs.timestamp))

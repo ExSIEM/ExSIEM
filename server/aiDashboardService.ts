@@ -76,13 +76,18 @@ async function buildDataCatalog(tenantId: string): Promise<Record<string, any>> 
 
 function selectWidgets(intent: DashboardIntent, dataCatalog: Record<string, any>): WidgetSpec[] {
   const widgets: WidgetSpec[] = [];
-  let pos = 0;
+  // Width-aware placement on a 12-column grid. The prior version derived x/y
+  // from the widget index assuming every cell was 6 wide × 4 tall, so a
+  // full-width (w=12) widget was placed at x=6 — overlapping the previous
+  // widget and overflowing past column 12. Advance a cursor by the actual
+  // width and wrap to the next row (by the tallest widget in the row).
+  let curX = 0, curY = 0, rowH = 0;
 
   const addWidget = (type: string, title: string, dataSource: string, w = 6, h = 4) => {
-    const x = (pos % 2) * 6;
-    const y = Math.floor(pos / 2) * 4;
-    widgets.push({ type, title, dataSource, position: { x, y, w, h }, config: {} });
-    pos++;
+    if (curX + w > 12) { curX = 0; curY += rowH; rowH = 0; }
+    widgets.push({ type, title, dataSource, position: { x: curX, y: curY, w, h }, config: {} });
+    curX += w;
+    rowH = Math.max(rowH, h);
   };
 
   if (intent.focus.includes('overview') || intent.focus.includes('threats')) {

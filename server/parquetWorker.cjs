@@ -66,6 +66,13 @@ async function readOne(filePath, q) {
         const m = (row.message || "").toLowerCase();
         if (!m.includes(textNeedle)) continue;
       }
+      // INT64 columns (port, threat_score) come back as BigInt, which
+      // JSON.stringify can't serialize; coerce to Number. Restore iocs (stored
+      // comma-joined) to an array when projected.
+      for (const k in row) {
+        if (typeof row[k] === "bigint") row[k] = Number(row[k]);
+      }
+      if (typeof row.iocs === "string") row.iocs = row.iocs ? row.iocs.split(",") : [];
       out.push(row);
       if (out.length >= limit) break;
     }

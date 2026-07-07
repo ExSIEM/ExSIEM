@@ -82,7 +82,13 @@ export function registerInvestigatorRoutes(
   });
 
   // GET /api/investigate/running — list in-progress investigations
-  app.get("/api/investigate/running", apiLimiter, isAuthenticated, enforceTenantIsolation, async (_req, res) => {
-    res.json({ running: [..._running] });
+  app.get("/api/investigate/running", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    // _running is a process-global set with tenant-qualified keys
+    // (type:tenantId:id). Filter to the caller's tenant — dumping the whole set
+    // leaked other tenants' live alert/offense IDs.
+    const tenantId = (req as any).tenantId;
+    const prefixes = [`alert:${tenantId}:`, `offense:${tenantId}:`];
+    const running = [..._running].filter((k) => prefixes.some((p) => k.startsWith(p)));
+    res.json({ running });
   });
 }

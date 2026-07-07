@@ -172,11 +172,12 @@ export async function forwardLogsToManager(
           const toRetry = tenantBuf.splice(0, MAX_FORWARD_CHUNK);
           forwardLogsToManager(toRetry, tid).then(result => {
             if (result.error) {
-              // Put them back if still failing. Clamp room to >= 0 (a negative
-              // slice length silently dropped EVERY retried log when the buffer
-              // had refilled) and prepend via concat, not unshift(...spread),
-              // which stack-overflows at ~100k elements.
-              requeueFailed(tid, toRetry);
+              // Do NOT requeue here: forwardLogsToManager already re-buffered
+              // toRetry in its own catch on failure. Calling requeueFailed too
+              // prepended a SECOND copy, roughly doubling the buffer every
+              // failed cycle and replaying duplicate events to the manager on
+              // recovery. (The .catch below still requeues, for the case where
+              // the promise itself rejects and no self-buffering happened.)
             } else {
               if (result.forwarded > 0 && (logBufferByTenant.get(tid)?.length ?? 0) === 0) {
                 logBufferByTenant.delete(tid);

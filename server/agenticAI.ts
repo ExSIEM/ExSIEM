@@ -615,7 +615,15 @@ function regexFallback(query: string, ctx: InvestigationContext): Array<{ action
 function buildFallbackReport(query: string, results: ActionResult[]): string {
   const q = query.toLowerCase();
   const successResults = results.filter(r => r.success);
-  const allAnomalies = successResults.flatMap(r => r.data?.anomalies || []);
+  // Dedupe anomalies before counting: for an IP both enrich_ip and
+  // get_blade_anomalies (always planned together) return the SAME uebaAnomalies
+  // rows as data.anomalies, so a raw flatMap roughly doubled the count and
+  // inflated the risk tier by ~one level. Key by a stable identity present in
+  // both shapes (the date field is `date` in one, `detectedAt` in the other).
+  const allAnomalies = [...new Map(
+    successResults.flatMap(r => r.data?.anomalies || [])
+      .map((a: any) => [`${a.type}|${a.tactic}|${a.description}|${a.date ?? a.detectedAt ?? ""}`, a])
+  ).values()];
   const mitresFromDB = results.flatMap(r => r.data?.mitreMatches || r.data?.anomalies?.filter((a: any) => a.mitre)?.map((a: any) => a.mitre) || []);
   const maxRisk = Math.max(0, ...successResults.filter(r => typeof r.data?.riskScore === "number").map(r => r.data.riskScore));
   const risk = maxRisk >= 80 || allAnomalies.length >= 10 ? "CRITICAL" : maxRisk >= 60 || allAnomalies.length >= 5 ? "HIGH" : maxRisk >= 30 || allAnomalies.length >= 2 ? "MEDIUM" : "LOW";

@@ -529,19 +529,29 @@ export function registerMitreCoverageRoutes(app: Express): void {
       const criticalGaps: string[] = [];
       const strongCoverage: string[] = [];
 
+      // Count each technique once for the summary: many techniques appear under
+      // several tactics in MITRE_FRAMEWORK (e.g. T1078 under 4), so counting per
+      // (tactic,technique) cell inflated coveragePercent and filled the
+      // gap/strong lists with duplicates. The per-tactic heatmap below still
+      // lists every cell.
+      const seenTechniques = new Set<string>();
       const tactics = MITRE_FRAMEWORK.map((tactic) => ({
         id: tactic.id,
         name: tactic.name,
         techniques: tactic.techniques.map((technique) => {
           const s = stats.get(technique.id) ?? { alertCount: 0, ruleCount: 0, lastDetected: null };
           const covered = s.ruleCount > 0 || s.alertCount > 0;
-          totalTechniques++;
-          if (covered) coveredTechniques++;
 
-          // Identify critical gaps — high-KEV-priority uncovered
-          const kevPriority = CISA_KEV_PRIORITY[technique.id] ?? 0;
-          if (!covered && kevPriority >= 8) criticalGaps.push(`${technique.id} - ${technique.name}`);
-          if (s.alertCount >= 6) strongCoverage.push(`${technique.id} - ${technique.name}`);
+          if (!seenTechniques.has(technique.id)) {
+            seenTechniques.add(technique.id);
+            totalTechniques++;
+            if (covered) coveredTechniques++;
+
+            // Identify critical gaps — high-KEV-priority uncovered
+            const kevPriority = CISA_KEV_PRIORITY[technique.id] ?? 0;
+            if (!covered && kevPriority >= 8) criticalGaps.push(`${technique.id} - ${technique.name}`);
+            if (s.alertCount >= 6) strongCoverage.push(`${technique.id} - ${technique.name}`);
+          }
 
           return {
             id: technique.id,

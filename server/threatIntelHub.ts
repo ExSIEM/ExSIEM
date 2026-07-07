@@ -127,8 +127,15 @@ function parseAbuseCHCSV(csv: string, feedName: string, iocType: NormalizedIOC["
     const parts = line.split(",").map(p => p.replace(/"/g, "").trim());
     if (parts.length < 1) continue;
 
-    // Different formats per feed
-    const value = parts[0];
+    // Column layout differs per feed. URLhaus csv_recent is multi-column
+    // (id,dateadded,url,url_status,last_online,threat,tags,...) — the IOC is the
+    // URL at index 2, not parts[0] (the numeric row id). Single-column feeds
+    // (e.g. Feodo ipblocklist) put the IOC in parts[0]. Previously every URLhaus
+    // IOC was stored as the meaningless numeric id and never matched a log.
+    const isUrlhaus = /urlhaus/i.test(feedName);
+    const value = isUrlhaus ? (parts[2] ?? "") : parts[0];
+    if (!value) continue;
+    const malwareFamily = isUrlhaus ? (parts[5] || undefined) : (parts[2] || undefined);
     const type = detectIOCType(value) || iocType;
 
     if (type) {
@@ -139,7 +146,7 @@ function parseAbuseCHCSV(csv: string, feedName: string, iocType: NormalizedIOC["
         tags: ["abuse.ch", feedName],
         description: parts.slice(1).join(" ").substring(0, 200) || undefined,
         confidence: 80,
-        malwareFamily: parts[2] || undefined,
+        malwareFamily,
       });
     }
   }

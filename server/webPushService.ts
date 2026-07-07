@@ -16,6 +16,12 @@ interface PushPayload {
 }
 
 let initialized = false;
+// The public key actually paired with the private key web-push signs with. Must
+// be returned to clients as applicationServerKey — reading VAPID_PUBLIC_KEY
+// directly returned "" in the ephemeral-key case, so subscriptions were created
+// with a key that didn't match the server's signing key and every push was
+// rejected as VapidPkHashMismatch.
+let vapidPublicKey = "";
 
 export function initWebPush(): void {
   const pub = process.env.VAPID_PUBLIC_KEY;
@@ -29,8 +35,10 @@ export function initWebPush(): void {
       VAPID_PRIVATE_KEY: keys.privateKey,
     });
     webPush.setVapidDetails(email, keys.publicKey, keys.privateKey);
+    vapidPublicKey = keys.publicKey;
   } else {
     webPush.setVapidDetails(email, pub, priv);
+    vapidPublicKey = pub;
   }
 
   initialized = true;
@@ -38,7 +46,7 @@ export function initWebPush(): void {
 }
 
 export function getVapidPublicKey(): string {
-  return process.env.VAPID_PUBLIC_KEY || "";
+  return vapidPublicKey;
 }
 
 interface StoredSubscription {

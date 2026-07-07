@@ -342,7 +342,11 @@ function scanIocs(raw: Record<string, unknown>): string[] {
     const candidate = m[0].toLowerCase();
     let skip = false;
     for (const existing of collected) {
-      if (existing.length >= 40) { skip = true; break; }
+      // Only skip when the MD5 is genuinely contained in a longer hash — mirror
+      // the SHA1 loop above. Skipping on raw length (>=40) dropped every MD5 in
+      // any event that also carried a SHA1/SHA256 (e.g. Sysmon ProcessCreate
+      // hashes), losing the MD5 IOC even though it was present.
+      if (existing.length > 32 && existing.includes(candidate)) { skip = true; break; }
     }
     if (!skip) collected.add(candidate);
   }

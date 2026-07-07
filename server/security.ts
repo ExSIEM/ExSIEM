@@ -582,9 +582,22 @@ export function isAllowedFetchUrl(raw: string, modelType?: string): boolean {
   // IPv6 loopback / ULA / link-local
   if (h === '::1') return isLocalModelType;
   if (/^fc[0-9a-f]{2}:/i.test(h) || /^fd[0-9a-f]{2}:/i.test(h) || /^fe80:/i.test(h)) return false;
-  // IPv4-mapped IPv6 loopback/private (e.g. ::ffff:127.0.0.1, ::ffff:7f00:1)
-  if (/::ffff:127\./i.test(h) || /::ffff:7f/i.test(h) || /::ffff:10\./i.test(h) ||
-      /::ffff:192\.168\./i.test(h) || /::ffff:169\.254\./i.test(h)) return false;
+  // IPv4-mapped IPv6: decode the embedded IPv4 and let the RFC-1918 / metadata
+  // checks below evaluate it. Node's URL serializes these to hex-piece form
+  // (::ffff:169.254.169.254 -> ::ffff:a9fe:a9fe), so the old ::ffff:<decimal>
+  // string patterns never matched Node's output — every mapped RFC-1918,
+  // link-local, and cloud-metadata address slipped through to `return true`
+  // (an SSRF bypass to e.g. 169.254.169.254 instance-metadata).
+  const mapped = h.match(/^::ffff:(.+)$/i);
+  if (mapped) {
+    let v4 = mapped[1];
+    const hexPieces = v4.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+    if (hexPieces) {
+      const hi = parseInt(hexPieces[1], 16), lo = parseInt(hexPieces[2], 16);
+      v4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+    }
+    h = v4; // dotted quad (either decoded from hex or already decimal) → checks below
+  }
 
   // Decimal or hex integer IP encodings (e.g. http://2130706433 == 127.0.0.1)
   if (/^\d{8,10}$/.test(h) || /^0x[0-9a-f]+$/i.test(h)) return !isLocalModelType ? false : true;

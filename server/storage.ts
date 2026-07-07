@@ -1785,6 +1785,13 @@ export class DatabaseStorage implements IStorage {
     // (HTTP 500). Detach all three first, in a transaction (raw SQL so it also
     // covers the non-Drizzle `cases` table), preserving those independent records.
     await db.transaction(async (tx: typeof db) => {
+      // Confirm the caller actually owns this offense BEFORE detaching. The
+      // detaches key only on offense_id (no tenant scope), so without this guard
+      // calling deleteOffense with another tenant's id left their offense intact
+      // (the guarded delete matches 0 rows) but still nulled that tenant's
+      // alerts/anomalies/case links — a cross-tenant mutation.
+      const [own] = await tx.select({ id: offenses.id }).from(offenses).where(whereClause);
+      if (!own) return;
       await tx.execute(sql`UPDATE alerts SET offense_id = NULL WHERE offense_id = ${id}`);
       await tx.execute(sql`UPDATE ueba_anomalies SET linked_offense_id = NULL WHERE linked_offense_id = ${id}`);
       await tx.execute(sql`UPDATE cases SET offense_id = NULL WHERE offense_id = ${id}`);
@@ -1808,11 +1815,24 @@ export class DatabaseStorage implements IStorage {
   async linkLogsToOffense(logIds: string[], offenseId: string): Promise<void> {
     if (logIds.length === 0) return;
     await db.transaction(async (tx: typeof db) => {
+      // Dedup in application code: log_offense_mapping has no unique
+      // (log_id, offense_id) constraint, so onConflictDoNothing (PK target)
+      // never fired — duplicate mappings were inserted and log_count was bumped
+      // by the full length on every re-link (correlation re-evaluations inflated
+      // the count and duplicated the evidence list unbounded). Only insert the
+      // genuinely-new links and bump log_count by that count.
+      const uniqueIds = [...new Set(logIds)];
+      const existing = await tx.select({ logId: logOffenseMapping.logId })
+        .from(logOffenseMapping)
+        .where(and(eq(logOffenseMapping.offenseId, offenseId), inArray(logOffenseMapping.logId, uniqueIds)));
+      const existingSet = new Set(existing.map((e: { logId: string | null }) => e.logId));
+      const newLogIds = uniqueIds.filter(id => !existingSet.has(id));
+      if (newLogIds.length === 0) return;
       await tx.insert(logOffenseMapping).values(
-        logIds.map(logId => ({ logId, offenseId, relevance: "related", confidence: 75 }))
-      ).onConflictDoNothing();
+        newLogIds.map(logId => ({ logId, offenseId, relevance: "related", confidence: 75 }))
+      );
       await tx.execute(
-        sql`UPDATE offenses SET log_count = COALESCE(log_count, 0) + ${logIds.length}, last_updated = NOW() WHERE id = ${offenseId}`
+        sql`UPDATE offenses SET log_count = COALESCE(log_count, 0) + ${newLogIds.length}, last_updated = NOW() WHERE id = ${offenseId}`
       );
     });
   }
@@ -3724,8 +3744,14 @@ export class DatabaseStorage implements IStorage {
       .from(logObjectReferences)
       .where(and(
         eq(logObjectReferences.tenantId, tenantId),
-        sql`${logObjectReferences.minTimestamp} >= ${startDate}`,
-        sql`${logObjectReferences.maxTimestamp} <= ${endDate}`
+        // Interval OVERLAP, not containment: each object spans
+        // [minTimestamp, maxTimestamp], so return every object that overlaps
+        // the query window. The prior containment predicate
+        // (min >= start AND max <= end) dropped any object whose span wasn't
+        // fully nested in the window — e.g. a week-long cold object queried for
+        // a single day returned nothing. Matches coldTierQuery's semantics.
+        sql`${logObjectReferences.minTimestamp} <= ${endDate}`,
+        sql`${logObjectReferences.maxTimestamp} >= ${startDate}`
       ))
       .orderBy(desc(logObjectReferences.partitionDate));
   }
@@ -4126,21 +4152,24 @@ export class DatabaseStorage implements IStorage {
 
 
   async getUebaAnomalies(userProfileId?: string, tenantId?: string, status?: string | string[], limit = 500): Promise<UebaAnomaly[]> {
-    if (userProfileId) {
-      return await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.userProfileId, userProfileId)).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
-    }
-    if (tenantId && status) {
+    // Build the WHERE from every provided predicate. The old short-circuit on
+    // userProfileId dropped tenantId and status entirely, so a caller passing a
+    // (known/guessed) profile id owned by another tenant received that tenant's
+    // anomalies — the route relies on this layer to enforce isolation. A missing
+    // tenantId still means superadmin cross-tenant (no tenant filter).
+    const conds: any[] = [];
+    if (userProfileId) conds.push(eq(uebaAnomalies.userProfileId, userProfileId));
+    if (tenantId) conds.push(eq(uebaAnomalies.tenantId, tenantId));
+    if (status) {
       // Accept a single status or a set (e.g. the "unreviewed" set new+investigating).
-      const statusCond = Array.isArray(status)
+      conds.push(Array.isArray(status)
         ? inArray(uebaAnomalies.status, status as any[])
-        : eq(uebaAnomalies.status, status as any);
-      return await db.select().from(uebaAnomalies).where(and(eq(uebaAnomalies.tenantId, tenantId), statusCond)).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
+        : eq(uebaAnomalies.status, status as any));
     }
-    if (tenantId) {
-      return await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.tenantId, tenantId)).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
-    }
-    // Superadmin cross-tenant — still requires a limit
-    return await db.select().from(uebaAnomalies).orderBy(desc(uebaAnomalies.detectedAt)).limit(limit);
+    const q = db.select().from(uebaAnomalies);
+    return await (conds.length ? q.where(and(...conds)) : q)
+      .orderBy(desc(uebaAnomalies.detectedAt))
+      .limit(limit);
   }
 
 
@@ -4286,7 +4315,12 @@ export class DatabaseStorage implements IStorage {
       .where(
         and(
           eq(aiQueryCache.tenantId, tenantId),
-          sql`${aiQueryCache.createdAt} >= ${since}`
+          // Window on activity, not creation: hitCount accrues over an entry's life via
+          // updateCacheHit (which stamps lastAccessedAt), so filtering on createdAt
+          // dropped entries created before the window even when all their hits landed
+          // inside it — a "last N days" cache-stats view then showed 0 for an entry
+          // heavily reused in that window.
+          sql`${aiQueryCache.lastAccessedAt} >= ${since}`
         )
       );
 
@@ -5553,7 +5587,12 @@ export class MemStorage implements IStorage {
       .where(
         and(
           eq(aiQueryCache.tenantId, tenantId),
-          sql`${aiQueryCache.createdAt} >= ${since}`
+          // Window on activity, not creation: hitCount accrues over an entry's life via
+          // updateCacheHit (which stamps lastAccessedAt), so filtering on createdAt
+          // dropped entries created before the window even when all their hits landed
+          // inside it — a "last N days" cache-stats view then showed 0 for an entry
+          // heavily reused in that window.
+          sql`${aiQueryCache.lastAccessedAt} >= ${since}`
         )
       );
 
@@ -6038,8 +6077,9 @@ export class MemStorage implements IStorage {
       .from(logObjectReferences)
       .where(and(
         eq(logObjectReferences.tenantId, tenantId),
-        sql`${logObjectReferences.minTimestamp} >= ${startDate}`,
-        sql`${logObjectReferences.maxTimestamp} <= ${endDate}`
+        // Interval overlap, not containment (see DatabaseStorage copy above).
+        sql`${logObjectReferences.minTimestamp} <= ${endDate}`,
+        sql`${logObjectReferences.maxTimestamp} >= ${startDate}`
       ))
       .orderBy(desc(logObjectReferences.partitionDate));
   }

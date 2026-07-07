@@ -92,7 +92,11 @@ export function registerAttackChainRoutes(
       }
       const [updated] = await db
         .update(attackChains)
-        .set({ status, updatedAt: new Date(), resolvedAt: status === "resolved" ? new Date() : undefined })
+        // Use null (not undefined) on re-open: Drizzle omits undefined keys from
+        // the UPDATE, so re-opening a resolved chain would leave the stale
+        // resolved_at — an active chain carrying a resolution timestamp corrupts
+        // MTTR / "resolved between" queries and badges.
+        .set({ status, updatedAt: new Date(), resolvedAt: status === "resolved" ? new Date() : null })
         .where(and(eq(attackChains.id, req.params.id), eq(attackChains.tenantId, (req as any).tenantId)))
         .returning();
       if (!updated) return res.status(404).json({ error: "Chain not found" });

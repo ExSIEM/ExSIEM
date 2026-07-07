@@ -339,17 +339,27 @@ class WebSocketManager {
   }
 
   private subscribeToChannel(ws: WebSocketClient, tenantScopedChannel: string) {
-    const subs = this.clientSubCount.get(ws) ?? 0;
-    if (subs >= WebSocketManager.MAX_SUBS_PER_CLIENT) {
-      ws.send(JSON.stringify({ type: "error", payload: { message: "Subscription limit exceeded" } }));
-      return;
-    }
     const key = `channel:${tenantScopedChannel}`;
     if (!this.clients.has(key)) {
       this.clients.set(key, new Set());
     }
-    this.clients.get(key)!.add(ws);
-    this.clientSubCount.set(ws, subs + 1);
+    const set = this.clients.get(key)!;
+
+    // Only count (and limit) a genuinely new subscription. The channel Set
+    // de-dupes membership, but the counter used to increment on every subscribe
+    // frame while unsubscribe decrements at most once — so duplicate subscribes
+    // (multiple components / effect re-runs on one socket) ratcheted the count
+    // up until it hit MAX_SUBS_PER_CLIENT and locked the client out of all
+    // subscriptions. Re-subscribing to a channel already joined just re-acks.
+    if (!set.has(ws)) {
+      const subs = this.clientSubCount.get(ws) ?? 0;
+      if (subs >= WebSocketManager.MAX_SUBS_PER_CLIENT) {
+        ws.send(JSON.stringify({ type: "error", payload: { message: "Subscription limit exceeded" } }));
+        return;
+      }
+      set.add(ws);
+      this.clientSubCount.set(ws, subs + 1);
+    }
 
     ws.send(JSON.stringify({
       type: "subscribed",

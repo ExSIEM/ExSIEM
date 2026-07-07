@@ -163,14 +163,16 @@ export async function pollNode(node: NodeDescriptor): Promise<void> {
     gateResult.status === "fulfilled" ||
     statsResult.status === "fulfilled";
 
-  let errorMessage: string | null = null;
-  if (!isOnline) {
-    const reasons: string[] = [];
-    if (healthResult.status === "rejected") reasons.push((healthResult.reason as Error)?.message ?? "health failed");
-    if (gateResult.status === "rejected") reasons.push((gateResult.reason as Error)?.message ?? "gate-stats failed");
-    if (statsResult.status === "rejected") reasons.push((statsResult.reason as Error)?.message ?? "stats failed");
-    errorMessage = reasons.join("; ");
-  }
+  // Record reasons whenever ANY sub-fetch failed, not only when all three did.
+  // isOnline is an OR, so a node reachable on one endpoint but failing another
+  // stays online — and if errorMessage were only set when fully offline, the
+  // "degraded" state (is_online && error_message) in getFleetOverview would be
+  // unreachable and a partially-failing node would show as fully "online".
+  const reasons: string[] = [];
+  if (healthResult.status === "rejected") reasons.push((healthResult.reason as Error)?.message ?? "health failed");
+  if (gateResult.status === "rejected") reasons.push((gateResult.reason as Error)?.message ?? "gate-stats failed");
+  if (statsResult.status === "rejected") reasons.push((statsResult.reason as Error)?.message ?? "stats failed");
+  let errorMessage: string | null = reasons.length ? reasons.join("; ") : null;
 
   const health = healthResult.status === "fulfilled" ? (healthResult.value as any) : null;
   const gate = gateResult.status === "fulfilled" ? (gateResult.value as any) : null;
@@ -193,7 +195,9 @@ export async function pollNode(node: NodeDescriptor): Promise<void> {
       const hb = hbResult.rows[0] as { status: string; eps_current: number; last_heartbeat: string };
       isOnline = true;
       heartbeatEps = hb.eps_current;
-      errorMessage = null;
+      // Reachable only via heartbeat, not direct HTTP — that's a genuinely
+      // degraded node, so keep a reason rather than clearing it to null.
+      errorMessage = "direct HTTP unreachable; heartbeat-only";
     }
   }
 
