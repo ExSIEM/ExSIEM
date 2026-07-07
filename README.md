@@ -9,7 +9,28 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.63.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.64.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+
+> **Latest (2.64.0) — Correctness-fix sweep round 32 (SOAR delivery, ExQL/Sigma
+> front-end, log parsers):** a focused audit of the query-language front-end,
+> SOAR action delivery, and the hand-written parsers. **SOAR `send_notification`
+> rendered the literal string "undefined"** to Slack/Discord/Teams (it wrote the
+> operator's text into the wrong payload field), so escalations never reached
+> responders. **ExQL** `where … contains "failed AND blocked"` split on the
+> quoted `AND` and dropped the rest of the clause. **Sigma import** — the common
+> `condition: selection and not filter` recursed forever and skipped the rule,
+> and `1 of them`/`all of them` compiled to always-false. **Eight log parsers**
+> mapped the wrong field or severity (WildFire src/dst from the Type column,
+> Kerberos flagging every success as a failure, auth.log missing "authentication
+> failure", Cisco IOS-XE downgrading severity-0 emergencies, Umbrella UTC parsed
+> as local, and more). Verified with the parser suites (672 cases) and repros.
+> See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
+
+> **2.63.0 — Deployment/supply-chain hardening:** added a `.dockerignore` so a
+> `docker build` can't bake `.env`/TLS keys/`.git` into the builder layer, bound
+> the app's `5000` port to loopback so the nginx auth/rate-limit/header layer
+> can't be bypassed, stripped spoofable client-cert fingerprint headers at the
+> proxy, and confined the ClickHouse built-in `default` user to loopback.
 
 > **Latest (2.62.0) — Correctness-fix sweep (multi-agent audit, rounds 28–31):**
 > a whole-platform adversarial audit closed a batch of concrete correctness and
