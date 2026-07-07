@@ -293,22 +293,30 @@ class ClickHouseService {
 
   async getThreatSummary(tenantId: string, since: Date): Promise<any[]> {
     if (!this.client) throw new Error("ClickHouse not enabled");
+    // Aggregate the base table directly rather than the threat_hourly rollup.
+    // AI fields are written by updateAIEnrichment() as an ALTER ... UPDATE
+    // mutation, and ClickHouse materialized views fire only on INSERT — so the
+    // threat_hourly MV (WHERE ai_category != '') never sees enriched rows and
+    // the rollup stays empty. Scanning security_logs with a time + ai_category
+    // filter gives correct results (avgScore = mean ai_threat_score).
     const result = await this.client.query({
       query: `
         SELECT
           ai_category,
-          mitre_technique,
-          sum(count)                                   AS total,
-          sum(total_score) / nullIf(sum(count), 0)     AS avgScore
-        FROM threat_hourly
-        WHERE tenant_id = {tenantId:String} AND hour >= {since:DateTime}
-        GROUP BY ai_category, mitre_technique
+          ai_mitre_technique   AS mitre_technique,
+          count()              AS total,
+          avg(ai_threat_score) AS avgScore
+        FROM security_logs
+        WHERE tenant_id = {tenantId:String}
+          AND timestamp >= {since:DateTime64(3)}
+          AND ai_category != ''
+        GROUP BY ai_category, ai_mitre_technique
         ORDER BY total DESC
         LIMIT 50
       `,
       query_params: {
         tenantId,
-        since: since.toISOString().substring(0, 16).replace("T", " "),
+        since: since.toISOString(),
       },
       format: "JSONEachRow",
     });
@@ -456,7 +464,12 @@ class ClickHouseService {
         `,
       });
 
-      // Hourly threat summary for AI analysis
+      // Hourly threat summary for AI analysis.
+      // NOTE: the threat_hourly_mv below only fires on INSERT, but AI fields
+      // are populated post-insert via updateAIEnrichment()'s ALTER ... UPDATE
+      // mutation, so this rollup never captures enriched rows. getThreatSummary()
+      // therefore aggregates security_logs directly; these tables are kept for
+      // schema compatibility but are not read on the threat-summary path.
       await this.client.command({
         query: `
           CREATE TABLE IF NOT EXISTS threat_hourly (
