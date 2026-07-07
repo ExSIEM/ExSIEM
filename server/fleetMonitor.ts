@@ -170,8 +170,15 @@ export async function pollNode(node: NodeDescriptor): Promise<void> {
   // unreachable and a partially-failing node would show as fully "online".
   const reasons: string[] = [];
   if (healthResult.status === "rejected") reasons.push((healthResult.reason as Error)?.message ?? "health failed");
-  if (gateResult.status === "rejected") reasons.push((gateResult.reason as Error)?.message ?? "gate-stats failed");
-  if (statsResult.status === "rejected") reasons.push((statsResult.reason as Error)?.message ?? "stats failed");
+  // In standalone mode (no cluster key) the protected endpoints are deliberately
+  // NOT polled (protectedFetch rejects immediately), so their "failure" is not a
+  // degradation signal — counting it made a fully-healthy single-node manager
+  // show as "degraded". Only treat protected-fetch rejections as errors when a
+  // cluster key is configured and the poll was genuinely attempted.
+  if (hasClusterKey) {
+    if (gateResult.status === "rejected") reasons.push((gateResult.reason as Error)?.message ?? "gate-stats failed");
+    if (statsResult.status === "rejected") reasons.push((statsResult.reason as Error)?.message ?? "stats failed");
+  }
   let errorMessage: string | null = reasons.length ? reasons.join("; ") : null;
 
   const health = healthResult.status === "fulfilled" ? (healthResult.value as any) : null;
@@ -248,7 +255,7 @@ export async function pollNode(node: NodeDescriptor): Promise<void> {
       ${null},
       ${isOnline},
       ${isOnline ? responseMs : null},
-      ${health ? null : null},
+      ${health?.version ?? null},
       ${errorMessage}
     )
   `);

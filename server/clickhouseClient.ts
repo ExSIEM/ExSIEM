@@ -187,7 +187,13 @@ class ClickHouseService {
       // token itself, so hasToken returned 0 and excluded rows that position()
       // matched — silently dropping legitimate results for any sub-word query
       // (auth, fail, block, IP fragments…), which analysts routinely use.
-      conditions.push("position(message, {search:String}) > 0");
+      // Case-INSENSITIVE, to match the other two tiers: the hot tier (Postgres)
+      // uses ILIKE and the cold Parquet/NDJSON readers lowercase both sides, but
+      // position() is case-sensitive — so `contains "failed"` matched
+      // "Failed password" in hot/cold results yet silently dropped every
+      // ClickHouse-tier occurrence, making older-than-fanout events vanish from
+      // the merged output regardless of the case typed.
+      conditions.push("positionCaseInsensitive(message, {search:String}) > 0");
       params.search = opts.search;
     }
 
