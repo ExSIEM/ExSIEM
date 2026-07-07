@@ -9,7 +9,30 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.66.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.67.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+
+> **Latest (2.67.0) — Correctness-fix sweep round 33 (Go processor, time windows,
+> alert stitching):** the Go log-processor's **default config dropped every
+> ingested row** — `parseDSNDB` mis-parsed the default `clickhouse://localhost:9000`
+> into a nonexistent target database, so all inserts failed (a default install
+> ingested nothing through the Go path). Also in the Go path: Suricata timestamps
+> fell back to ingest time, millisecond epochs landed ~50,000 years in the future,
+> and a transient ClickHouse error dropped the batch with no retry. **ExQL** —
+> `between … and <date>` excluded the whole end day, and `yesterday`/`last week`
+> shifted an hour across DST. **Alert stitching** — a too-coarse `category` key
+> folded essentially all of a tenant's correlation offenses within a 30-minute
+> window into one (incident hiding); removed. See [CHANGELOG.md](CHANGELOG.md) for
+> the full per-fix detail.
+
+> **2.66.0 — Compliance false-attestation + UEBA/causality integrity:** hardened
+> the compliance evidence/control-status layer against false attestations and
+> tightened UEBA/causality integrity.
+
+> **2.65.0 — Offense integrity:** bulk offense endpoints (`/bulk/acknowledge`,
+> `/bulk/close`, SOC `/offenses/bulk/update`) now honor the terminal-state guard
+> (a closed / false-positive offense can't be bulk-reopened), and offense
+> assignment is validated to a user in the caller's tenant on both the PATCH and
+> bulk paths.
 
 > **Latest (2.64.0) — Correctness-fix sweep round 32 (SOAR delivery, ExQL/Sigma
 > front-end, log parsers):** a focused audit of the query-language front-end,
