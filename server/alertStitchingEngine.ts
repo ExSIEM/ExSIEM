@@ -201,10 +201,14 @@ function getStitchingKeys(alert: any): string[] {
     keys.push(`${tenantId}:rule:${alert.correlationRuleId}:${timeBucket}`);
   }
 
-  // Key 4: Same category (within the window)
-  if (alert.category) {
-    keys.push(`${tenantId}:cat:${alert.category}:${timeBucket}`);
-  }
+  // NOTE: category is deliberately NOT a stitch key. stitchAlerts links on ANY
+  // matching key, and category is far too coarse to be an identity: the primary
+  // producers emit a constant category (every correlation-engine alert is "other",
+  // every IOC match is "intrusion"), so a `cat:<category>:<bucket>` key folded
+  // essentially ALL of a tenant's correlation offenses within a 30-min window into
+  // one — an analyst closing that offense would bury every unrelated incident
+  // merged into it. The documented stitch criteria (module header) are IP / MITRE
+  // technique / target asset / IOC / correlation rule / user — not category.
 
   // Key 5: Same affected user (extracted from alert title/description)
   const userMatch = (alert.title || alert.description || "").match(/\buser[:\s]+["']?(\w[\w.\-@]+)/i);
