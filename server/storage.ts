@@ -3646,8 +3646,14 @@ export class DatabaseStorage implements IStorage {
       .from(logObjectReferences)
       .where(and(
         eq(logObjectReferences.tenantId, tenantId),
-        sql`${logObjectReferences.minTimestamp} >= ${startDate}`,
-        sql`${logObjectReferences.maxTimestamp} <= ${endDate}`
+        // Interval OVERLAP, not containment: each object spans
+        // [minTimestamp, maxTimestamp], so return every object that overlaps
+        // the query window. The prior containment predicate
+        // (min >= start AND max <= end) dropped any object whose span wasn't
+        // fully nested in the window — e.g. a week-long cold object queried for
+        // a single day returned nothing. Matches coldTierQuery's semantics.
+        sql`${logObjectReferences.minTimestamp} <= ${endDate}`,
+        sql`${logObjectReferences.maxTimestamp} >= ${startDate}`
       ))
       .orderBy(desc(logObjectReferences.partitionDate));
   }
@@ -5956,8 +5962,9 @@ export class MemStorage implements IStorage {
       .from(logObjectReferences)
       .where(and(
         eq(logObjectReferences.tenantId, tenantId),
-        sql`${logObjectReferences.minTimestamp} >= ${startDate}`,
-        sql`${logObjectReferences.maxTimestamp} <= ${endDate}`
+        // Interval overlap, not containment (see DatabaseStorage copy above).
+        sql`${logObjectReferences.minTimestamp} <= ${endDate}`,
+        sql`${logObjectReferences.maxTimestamp} >= ${startDate}`
       ))
       .orderBy(desc(logObjectReferences.partitionDate));
   }
