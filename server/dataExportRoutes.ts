@@ -239,7 +239,7 @@ export function registerDataExportRoutes(
       const result = await db.execute(sql`
         INSERT INTO data_export_webhooks (tenant_id, name, url, secret, format, events)
         VALUES (${tenantId}, ${name}, ${url}, ${secret ?? null}, ${format}, ${sql`ARRAY[${sql.join(safeEvents.map(e => sql`${e}`), sql`, `)}]::text[]`})
-        RETURNING *
+        RETURNING id, tenant_id, name, url, format, events, enabled, created_at
       `);
       res.status(201).json({ webhook: result.rows[0] });
     } catch (err: unknown) {
@@ -287,7 +287,7 @@ export function registerDataExportRoutes(
           events    = COALESCE(${safeEventsPut != null ? sql`ARRAY[${sql.join(safeEventsPut.map(e => sql`${e}`), sql`, `)}]::text[]` : sql`NULL`}, events),
           enabled   = COALESCE(${enabled ?? null}, enabled)
         WHERE id = ${id} AND tenant_id = ${tenantId}
-        RETURNING *
+        RETURNING id, tenant_id, name, url, format, events, enabled, created_at
       `);
       res.json({ webhook: result.rows[0] });
     } catch (err: unknown) {
