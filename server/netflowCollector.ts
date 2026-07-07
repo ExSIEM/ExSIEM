@@ -387,7 +387,12 @@ function parseNetflowV9(buf: Buffer, senderIp: string): void {
     const flowSetLen = buf.readUInt16BE(pos + 2);
     if (flowSetLen < 4 || pos + flowSetLen > buf.length) break;
 
-    if (flowSetId === 0) {
+    // Template Set ID differs between v9 (0) and IPFIX/v10 (2); options
+    // template is 1 (v9) / 3 (IPFIX). parseIpfix reuses this parser, so accept
+    // both — without ID 2 every IPFIX template fell through and its data sets
+    // could never resolve, dropping 100% of IPFIX flows. v9 exporters never
+    // emit 2/3, so there is no cross-version ambiguity.
+    if (flowSetId === 0 || flowSetId === 2) {
       // Template FlowSet
       let tPos = pos + 4;
       while (tPos + 4 <= pos + flowSetLen) {
@@ -407,8 +412,8 @@ function parseNetflowV9(buf: Buffer, senderIp: string): void {
         }
         tplMap.set(templateId, fields);
       }
-    } else if (flowSetId === 1) {
-      // Options Template — skip
+    } else if (flowSetId === 1 || flowSetId === 3) {
+      // Options Template (v9=1, IPFIX=3) — skip
     } else if (flowSetId >= 256) {
       // Data FlowSet
       const template = tplMap.get(flowSetId);
