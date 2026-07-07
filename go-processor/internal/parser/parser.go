@@ -493,9 +493,14 @@ func parseZeek(line string) *ParsedLog {
 func priToLevel(pri int) string {
 	severity := pri % 8
 	switch severity {
-	case 0, 1, 2:
+	// RFC 5424 numerical severity: 0=emerg 1=alert 2=crit 3=err 4=warning
+	// 5=notice 6=info 7=debug. Severity 3 is "Error" — bucketing it into "warn"
+	// (as the old case 3,4 did) downgraded every error-severity syslog event, so
+	// it landed in the wrong priority lane and was missed by level=="error"
+	// detections. Matches the TS parsers (logParsers.ts, autoLogNormalizer.ts).
+	case 0, 1, 2, 3:
 		return "error"
-	case 3, 4:
+	case 4:
 		return "warn"
 	default:
 		return "info"
