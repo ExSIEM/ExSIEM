@@ -956,8 +956,21 @@ async function runSingleScenario(
     .map((a) => a.correlationRuleId)
     .filter((id): id is string => id !== null);
 
+  // "partial" must be based on alerts attributable to THIS scenario, not on any
+  // tenant traffic in the window. firedAlerts is every tenant alert in the ~7s
+  // window, so on a live tenant with background alerts `firedAlerts.length > 0`
+  // was almost always true — misclassifying genuinely-missed scenarios as
+  // partial (50 pts) and inflating overall coverage. Scope to alerts tagged with
+  // the scenario's MITRE technique (exact sub-technique or its base technique).
+  const scenarioBaseTech = scenario.mitreId.split(".")[0];
+  const scenarioAlerts = firedAlerts.filter((a) =>
+    (a.mitreTechniqueIds ?? []).some(
+      (t) => t === scenario.mitreId || t.split(".")[0] === scenarioBaseTech,
+    ),
+  );
+
   const detected = matchedAlerts.length > 0;
-  const partial = !detected && firedAlerts.length > 0;
+  const partial = !detected && scenarioAlerts.length > 0;
   const coverageScore = detected ? 100 : partial ? 50 : 0;
 
   const recommendation = buildRecommendation(scenario, detected, partial, missedPatterns);
