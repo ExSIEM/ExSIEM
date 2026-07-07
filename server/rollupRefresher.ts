@@ -65,7 +65,13 @@ async function refresh(): Promise<number> {
         COUNT(*)::int                 AS count,
         NOW()                         AS last_refreshed
       FROM security_logs
-      WHERE timestamp >= NOW() - (${REAGG_HOURS} || ' hours')::interval
+      -- Align the lower bound to the hour boundary. With a raw NOW()-Nh bound
+      -- the window start slides mid-hour, and because the upsert OVERWRITES
+      -- each bucket's count (not additive), the last refresh to touch a
+      -- completed hour would recompute only its tail sliver and freeze that
+      -- undercount. An hour-aligned start keeps every completed bucket fully
+      -- inside the window until it ages out with its correct total.
+      WHERE timestamp >= date_trunc('hour', NOW()) - (${REAGG_HOURS} || ' hours')::interval
         AND tenant_id IS NOT NULL
       GROUP BY tenant_id, date_trunc('hour', timestamp),
                COALESCE(source, 'unknown'),
@@ -144,7 +150,9 @@ export async function backfillRollups(window: string = "30 days"): Promise<numbe
       COUNT(*)::int                 AS count,
       NOW()                         AS last_refreshed
     FROM security_logs
-    WHERE timestamp >= NOW() - ${window}::interval
+    -- Hour-aligned lower bound so the oldest boundary hour isn't truncated by
+    -- the overwrite upsert (see refresh() above).
+    WHERE timestamp >= date_trunc('hour', NOW()) - ${window}::interval
       AND tenant_id IS NOT NULL
     GROUP BY tenant_id, date_trunc('hour', timestamp),
              COALESCE(source, 'unknown'),

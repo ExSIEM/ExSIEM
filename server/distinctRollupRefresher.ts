@@ -104,7 +104,10 @@ async function refreshWithExtension(): Promise<number> {
       hll_add_agg(hll_hash_text(source_ip))   FILTER (WHERE source_ip IS NOT NULL) AS distinct_source_ips_hll,
       NOW() AS last_refreshed
     FROM security_logs
-    WHERE timestamp >= NOW() - (${REAGG_HOURS} || ' hours')::interval
+    -- Hour-aligned lower bound: the sketches are overwritten (not merged) on
+    -- each refresh, so a mid-hour window start would freeze every completed
+    -- hour's HLL at only its tail sliver of distinct values. See rollupRefresher.
+    WHERE timestamp >= date_trunc('hour', NOW()) - (${REAGG_HOURS} || ' hours')::interval
       AND tenant_id IS NOT NULL
     GROUP BY tenant_id, date_trunc('hour', timestamp),
              COALESCE(source,   'unknown'),
@@ -137,7 +140,9 @@ async function refreshWithJs(): Promise<number> {
       "user"     AS user_val,
       source_ip  AS src_ip_val
     FROM security_logs
-    WHERE timestamp >= NOW() - (${REAGG_HOURS} || ' hours')::interval
+    -- Hour-aligned lower bound (see refreshWithExtension) — the JS path also
+    -- overwrites sketches per bucket, so an unaligned start would truncate them.
+    WHERE timestamp >= date_trunc('hour', NOW()) - (${REAGG_HOURS} || ' hours')::interval
       AND tenant_id IS NOT NULL
     ORDER BY tenant_id, hour_bucket, source, level, category
   `);
