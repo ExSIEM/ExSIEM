@@ -5863,10 +5863,15 @@ function exprFunction(name: string, args: any[], row: Record<string, any>): any 
         const [network, bits] = cidr.split('/');
         const bitsN = parseInt(bits, 10);
         if (!bits || isNaN(bitsN) || bitsN < 0 || bitsN > 32) return false;
-        const mask = bitsN === 32 ? 0xFFFFFFFF : (~((1 << (32 - bitsN)) - 1)) >>> 0;
-        const netInt = ipv4ToInt(network) & mask;
-        const ipInt  = ipv4ToInt(ip) & mask;
-        return netInt === ipInt;
+        // /0 must match everything (mask 0). `1 << 32` wraps to `1 << 0 = 1` in
+        // JS, so the general formula produced 0xFFFFFFFF (match nothing) for /0.
+        const mask = bitsN === 0 ? 0 : bitsN === 32 ? 0xFFFFFFFF : (~((1 << (32 - bitsN)) - 1)) >>> 0;
+        const netInt = ipv4ToInt(network);
+        const ipInt  = ipv4ToInt(ip);
+        // A malformed/IPv6 value must not be treated as 0.0.0.0 (which would
+        // false-match any 0.0.0.0/N CIDR); ipv4ToInt returns null on invalid input.
+        if (netInt === null || ipInt === null) return false;
+        return (netInt & mask) === (ipInt & mask);
       } catch { return false; }
     }
     case 'ip_to_int': case 'iptoint': return ipv4ToInt(s0());
@@ -6015,9 +6020,11 @@ function exprFunction(name: string, args: any[], row: Record<string, any>): any 
   }
 }
 
-function ipv4ToInt(ip: string): number {
+function ipv4ToInt(ip: string): number | null {
   const parts = ip.split('.').map(Number);
-  if (parts.length !== 4 || parts.some(p => isNaN(p) || p < 0 || p > 255)) return 0;
+  // Return null (not 0) on invalid input so callers can distinguish a malformed/
+  // IPv6 value from the real address 0.0.0.0.
+  if (parts.length !== 4 || parts.some(p => isNaN(p) || p < 0 || p > 255)) return null;
   return ((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0;
 }
 
