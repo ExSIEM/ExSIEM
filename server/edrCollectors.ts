@@ -260,9 +260,12 @@ async function updateCursorAndStats(
   id: string,
   update: CursorUpdate
 ): Promise<void> {
+  // NOTE: last_polled_at is intentionally NOT written here. For scheduled polls
+  // the cross-node claim in runOnce anchors it at poll START; re-stamping it at
+  // poll END would push the next due-time past the fixed timer's tick and halve
+  // the effective poll rate. Cursor + stats are still recorded on success.
   await db.execute(sql`
     UPDATE edr_collectors SET
-      last_polled_at    = ${update.lastPolledAt},
       last_event_cursor = ${update.lastEventCursor},
       events_collected  = events_collected + ${update.eventsCollected},
       last_error        = ${update.lastError}
@@ -1484,6 +1487,8 @@ export async function testCollectorConnectivity(
 const _timers = new Map<string, NodeJS.Timeout>();
 /** Consecutive failure count per collector for exponential backoff */
 const _failureCounts = new Map<string, number>();
+/** Collector ids with a poll currently in flight in THIS process (overlap guard) */
+const _inFlight = new Set<string>();
 let _running = false;
 
 function scheduleCollector(c: EdrCollector): void {
@@ -1499,7 +1504,39 @@ function scheduleCollector(c: EdrCollector): void {
         unscheduleCollector(c.id);
         return;
       }
-      await runCollectorPoll(fresh);
+      // In-process overlap guard: a poll slower than its interval must not start
+      // a second concurrent run that reads the same cursor window.
+      if (_inFlight.has(c.id)) {
+        log.debug(`[EDR] Skip ${fresh.platform}/${fresh.name} — previous poll still running`);
+        return;
+      }
+      // Cross-node claim: on a multi-node cluster sharing one Postgres, every
+      // node schedules the same collector on its own timer; without an atomic
+      // claim each node polls the same cursor window and enqueues the SAME
+      // events (duplicate security_logs rows + double-counted events_collected).
+      // Flip last_polled_at only while the collector is still due, so exactly one
+      // node wins per window (mirrors cloudApiPoller). last_polled_at is anchored
+      // here at poll START and NOT re-stamped at the end (see updateCursorAndStats),
+      // so the fixed-interval timer keeps its cadence instead of halving. Manual
+      // /poll bypasses this by design.
+      const intervalSec = Math.max(60, fresh.pollInterval ?? 120);
+      const claimed = await db.execute(sql`
+        UPDATE edr_collectors SET last_polled_at = NOW()
+        WHERE id = ${c.id}
+          AND (last_polled_at IS NULL OR last_polled_at + (${intervalSec} * interval '1 second') <= NOW())
+        RETURNING id
+      `);
+      const claimedRows = Array.isArray(claimed) ? claimed : ((claimed as any).rows ?? []);
+      if (claimedRows.length === 0) {
+        log.debug(`[EDR] Skip ${fresh.platform}/${fresh.name} — claimed by another node/run`);
+        return;
+      }
+      _inFlight.add(c.id);
+      try {
+        await runCollectorPoll(fresh);
+      } finally {
+        _inFlight.delete(c.id);
+      }
       _failureCounts.delete(c.id); // Reset backoff on success
       log.info(`[EDR] Polled ${fresh.platform}/${fresh.name}`, { tenantId: fresh.tenantId });
     } catch (err: any) {
