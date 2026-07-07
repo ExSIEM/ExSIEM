@@ -6621,6 +6621,33 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // AI Model management routes
+  // A model's custom `headers` is an operator-supplied bag spread into the
+  // outbound request, so it routinely holds credentials (Authorization, X-Api-Key,
+  // bearer/gateway tokens). The list/create/patch responses masked only apiKey and
+  // returned headers verbatim — a within-/cross-tenant credential leak (this GET
+  // isn't admin-gated, and getAiModels also returns platform-wide models). Mask
+  // every header value for display; PATCH restores untouched values from the
+  // stored row (unmaskModelHeadersInto) so a round-tripped placeholder can't
+  // overwrite the real secret. Mirrors the webhook maskWebhook/unmask pattern.
+  const AI_MODEL_MASK = "***hidden***";
+  const maskModelHeaders = (h: any) =>
+    h && typeof h === "object" && !Array.isArray(h)
+      ? Object.fromEntries(Object.entries(h).map(([k, v]) => [k, v != null && v !== "" ? AI_MODEL_MASK : v]))
+      : h;
+  const maskModel = (m: any) => ({
+    ...m,
+    apiKey: m?.apiKey ? AI_MODEL_MASK : (m?.apiKey ?? null),
+    headers: m?.headers ? maskModelHeaders(m.headers) : m?.headers,
+  });
+  const unmaskModelHeadersInto = (incoming: any, stored: any) => {
+    if (incoming && typeof incoming === "object" && !Array.isArray(incoming)) {
+      const s = stored && typeof stored === "object" ? stored : {};
+      for (const k of Object.keys(incoming)) {
+        if (incoming[k] === AI_MODEL_MASK) incoming[k] = s[k];
+      }
+    }
+  };
+
   app.get("/api/ai-models", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
@@ -6632,11 +6659,8 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.json(cached);
       }
       const models = await storage.getAiModels(tenantId);
-      // Mask stored API keys — never expose them to the browser
-      const masked = (models as any[]).map((m) => ({
-        ...m,
-        apiKey: m.apiKey ? "***hidden***" : null,
-      }));
+      // Mask stored API keys AND custom header credentials — never expose to the browser
+      const masked = (models as any[]).map(maskModel);
       cache.set('query', cacheKey, masked);
       res.set("Cache-Control", "private, max-age=300, stale-while-revalidate=900");
       res.json(masked);
@@ -6677,7 +6701,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const model = await storage.createAiModel(modelData);
       CacheService.getInstance().delete('query', `ai-models:${tenantId}`);
       invalidateAiModelCache(tenantId);
-      res.status(201).json({ ...(model as any), apiKey: (model as any).apiKey ? "***hidden***" : null });
+      res.status(201).json(maskModel(model));
     } catch (error: any) {
       routeLog.error(`AI model creation error: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Invalid model data" });
@@ -6719,10 +6743,13 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
       // Never allow updating apiKey to the placeholder mask value (sent back by the list endpoint)
       if (updateData.apiKey === "***hidden***") delete updateData.apiKey;
+      // Restore any header values the client posted back unchanged as the mask
+      // placeholder, so an untouched masked header doesn't overwrite the real one.
+      if (updateData.headers) unmaskModelHeadersInto(updateData.headers, (existingModel as any).headers);
       const model = await storage.updateAiModel(id, updateData);
       CacheService.getInstance().delete('query', `ai-models:${tenantId}`);
       invalidateAiModelCache(tenantId);
-      res.json({ ...(model as any), apiKey: (model as any).apiKey ? "***hidden***" : null });
+      res.json(maskModel(model));
     } catch (error: any) {
       routeLog.error(`Error updating AI model: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to update model" });
@@ -17012,17 +17039,42 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+    // extraConfig is a free-form bag the collectors read secrets out of — the AWS
+    // secret access key (awsSecretAccessKey), Azure/GCP/Splunk credentials, etc. —
+    // and it's stored as raw JSON (not encrypted). The responses masked only the
+    // dedicated clientSecret/apiToken columns and echoed extraConfig verbatim, so
+    // any tenant user (these GETs aren't admin-gated) could read cloud IAM keys in
+    // cleartext. Mask secret-ish keys inside extraConfig on every response; PUT
+    // restores placeholders from the stored row so a round-trip can't wipe a secret.
+    const EDR_MASK = "***";
+    const EDR_SECRET_KEY_RE = /secret|token|password|passphrase|credential|private[_-]?key|access[_-]?key|api[_-]?key/i;
+    const redactExtraConfig = (e: any) =>
+      e && typeof e === "object" && !Array.isArray(e)
+        ? Object.fromEntries(Object.entries(e).map(([k, v]) =>
+            [k, EDR_SECRET_KEY_RE.test(k) && v != null && v !== "" ? EDR_MASK : v]))
+        : e;
+    const redactCollector = (c: any) => ({
+      ...c,
+      clientSecret: c?.clientSecret ? EDR_MASK : null,
+      apiToken:     c?.apiToken     ? EDR_MASK : null,
+      extraConfig:  redactExtraConfig(c?.extraConfig),
+    });
+    const unmaskExtraConfigInto = (incoming: any, stored: any) => {
+      if (incoming && typeof incoming === "object" && !Array.isArray(incoming)) {
+        const s = stored && typeof stored === "object" ? stored : {};
+        for (const k of Object.keys(incoming)) {
+          if (incoming[k] === EDR_MASK) incoming[k] = s[k];
+        }
+      }
+    };
+
     // GET /api/edr-collectors — list all collectors for tenant
     app.get("/api/edr-collectors", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
       try {
         const tenantId: string = (req as any).tenantId;
         const collectors = await loadAllCollectors(tenantId);
-        // Redact sensitive credentials before sending to client
-        const redacted = collectors.map((c: any) => ({
-          ...c,
-          clientSecret: c.clientSecret ? "***" : null,
-          apiToken:     c.apiToken     ? "***" : null,
-        }));
+        // Redact sensitive credentials (dedicated columns AND extraConfig) before sending
+        const redacted = collectors.map(redactCollector);
         res.json(redacted);
       } catch (err: any) {
         routeLog.error(`GET /api/edr-collectors failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
@@ -17050,7 +17102,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           enabled:      body.enabled !== false,
           pollInterval: Number(body.pollInterval ?? 120),
         });
-        res.status(201).json({ ...collector, clientSecret: collector.clientSecret ? "***" : null, apiToken: collector.apiToken ? "***" : null });
+        res.status(201).json(redactCollector(collector));
       } catch (err: any) {
         routeLog.error(`POST /api/edr-collectors failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
         res.status(400).json({ message: "Failed to create EDR collector" });
@@ -17065,7 +17117,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         if (!collector || collector.tenantId !== tenantId) {
           return res.status(404).json({ message: "Collector not found" });
         }
-        return res.json({ ...collector, clientSecret: collector.clientSecret ? "***" : null, apiToken: collector.apiToken ? "***" : null });
+        return res.json(redactCollector(collector));
       } catch (err: any) {
         routeLog.error(`GET /api/edr-collectors/:id failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
         return res.status(500).json({ message: "Internal server error" });
@@ -17084,6 +17136,11 @@ Be specific, actionable, and concise. Use security terminology.`;
         if (body.baseUrl && !isAllowedFetchUrl(String(body.baseUrl))) {
           return res.status(400).json({ message: "baseUrl must be a public HTTPS/HTTP URL (private/loopback addresses blocked)" });
         }
+        // Restore any masked secret placeholders the client posted back unchanged,
+        // so an untouched masked extraConfig secret isn't persisted as "***".
+        if (body.extraConfig !== undefined) unmaskExtraConfigInto(body.extraConfig, (existing as any).extraConfig);
+        if (body.clientSecret === EDR_MASK) delete body.clientSecret;
+        if (body.apiToken === EDR_MASK) delete body.apiToken;
         const updated = await updateCollector(req.params.id, {
           name:         body.name !== undefined ? String(body.name) : undefined,
           platform:     body.platform as any,
@@ -17096,7 +17153,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           pollInterval: body.pollInterval !== undefined ? Number(body.pollInterval) : undefined,
         }, tenantId);
         if (!updated) return res.status(404).json({ message: "Collector not found after update" });
-        res.json({ ...updated, clientSecret: updated.clientSecret ? "***" : null, apiToken: updated.apiToken ? "***" : null });
+        res.json(redactCollector(updated));
       } catch (err: any) {
         routeLog.error(`PUT /api/edr-collectors/:id failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
         res.status(400).json({ message: "Failed to update EDR collector" });
