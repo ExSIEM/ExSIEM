@@ -738,7 +738,18 @@ export async function enrichWithCommunityData(iocValue: string): Promise<{
         MIN(community_first_seen) AS first_seen,
         MAX(community_latest_seen) AS latest_seen,
         MAX(malware_family) AS malware_family,
-        MAX(threat_level) AS threat_level,
+        -- Pick the most SEVERE threat_level, not MAX(): threat_level is a text
+        -- enum and lexicographic MAX ('critical' < 'high' < 'low' < 'medium')
+        -- would downgrade a critical IOC to whatever sorts last alphabetically
+        -- when several community rows share this hash.
+        (
+          SELECT threat_level FROM community_shares
+          WHERE ioc_value_hash = ${hash}
+          ORDER BY CASE threat_level
+            WHEN 'critical' THEN 4 WHEN 'high' THEN 3
+            WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END DESC
+          LIMIT 1
+        ) AS threat_level,
         (
           SELECT tags FROM community_shares
           WHERE ioc_value_hash = ${hash}
