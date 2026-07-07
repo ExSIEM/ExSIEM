@@ -1323,8 +1323,17 @@ function parseCiscoSyslog(line: string): NormalizedLog | null {
   // ASA "outside:1.2.3.4/443", IOS ACL "1.2.3.4(443)".
   const protocol = msg.match(/\bProtocol:\s*(\w+)/i)?.[1]?.toLowerCase()
     ?? msg.match(/\b(TCP|UDP|ICMP|ICMPV6|GRE|ESP|AH|SCTP)\b/i)?.[1]?.toLowerCase();
-  const port = safePort(msg.match(/\d{1,3}(?:\.\d{1,3}){3}\/(\d{1,5})/)?.[1]
-    ?? msg.match(/\d{1,3}(?:\.\d{1,3}){3}\((\d{1,5})\)/)?.[1]
+  // Destination port, to match every other firewall parser. Cisco lists the
+  // source before the destination, so a first-match grabbed the source
+  // ephemeral port and paired it with destinationIp — incoherent for
+  // port-based analytics. Prefer an explicit DstPort, else take the LAST
+  // ip/port pair on the line (destination always follows source).
+  const slashPorts = [...msg.matchAll(/\d{1,3}(?:\.\d{1,3}){3}\/(\d{1,5})/g)];
+  const parenPorts = [...msg.matchAll(/\d{1,3}(?:\.\d{1,3}){3}\((\d{1,5})\)/g)];
+  const port = safePort(
+    msg.match(/\bDstPort:\s*(\d{1,5})/i)?.[1]
+    ?? (slashPorts.length ? slashPorts[slashPorts.length - 1][1] : undefined)
+    ?? (parenPorts.length ? parenPorts[parenPorts.length - 1][1] : undefined)
     ?? msg.match(/\b(?:Src|Dst)Port:\s*(\d{1,5})/i)?.[1]);
   const action = /\bden(?:y|ied)\b|\bdrop|\breject|\bblock(?:ed)?\b/i.test(msg) ? "blocked"
     : /\bteardown\b|\bterminat/i.test(msg) ? "teardown"
