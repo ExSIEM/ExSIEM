@@ -9,7 +9,26 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.61.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.62.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+
+> **Latest (2.62.0) — Correctness-fix sweep (multi-agent audit, rounds 28–31):**
+> a whole-platform adversarial audit closed a batch of concrete correctness and
+> isolation defects, each tied to a specific input→wrong-output and verified
+> against the 13,882-test suite or a standalone repro. Highlights: **credential
+> leaks** — AI-model custom `headers` and EDR-collector `extraConfig` (AWS/Azure/
+> GCP keys) were returned in API responses and are now redacted; a **compliance
+> failed-login count** escaped tenant + time scope via an unparenthesized SQL
+> `OR`. **Detection** — ExQL `severity >= high` was ranked lexicographically (and
+> dropped `critical`), the `transaction` pipe ignored `maxspan`, and two UEBA
+> lateral-movement detectors fired on below-baseline activity. **Ingest** —
+> EDR collectors lacked a cross-node claim (duplicate ingestion), the M365 audit
+> poll lost events on a mid-batch failure, `/api/siem/logs` pagination
+> duplicated/dropped rows, and the Go syslog parser downgraded severity-3 errors.
+> **Agents** — a persistent C2 beacon went silent after 64 reconnects, credguard
+> reported `pid 0` for LSASS access, and the `schtasks` persistence parser
+> collided task ids. Plus six client dashboards that showed wrong values (breach
+> risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
+> See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
 > **Latest (2.51.0 → 2.61.0) — Security-hardening sweep (ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
