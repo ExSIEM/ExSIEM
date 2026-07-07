@@ -369,7 +369,10 @@ const AWS_RULES: CloudRule[] = [
     outputSeverity: "high",
     conditions: [
       { field: "message", operator: "contains", value: "ConsoleLogin" },
-      { field: "message", operator: "contains", value: "MFAUsed" },
+      // Match the VALUE, not the field name: CloudTrail includes "MFAUsed" on
+      // every ConsoleLogin ("Yes" or "No"), so `contains "MFAUsed"` fired on all
+      // logins and inverted this rule's purpose. Only "MFAUsed":"No" is MFA-less.
+      { field: "message", operator: "contains", value: "\"MFAUsed\":\"No\"" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-020", threshold: 1 },
     ruleType: "pattern_match",
