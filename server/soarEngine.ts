@@ -140,11 +140,15 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
           break;
         }
         const payload = {
+          // Spread triggerData FIRST so it only supplies extra context fields;
+          // the operator-configured title/message/severity below must win.
+          // Spreading it last clobbered them with the triggering alert/offense's
+          // own title/severity/description on every auto-triggered notification.
+          ...context.triggerData,
           title: config.title || `SOAR Alert: ${context.playbookName}`,
           description: config.message || `Playbook "${context.playbookName}" triggered.`,
           severity: config.severity || "high",
           timestamp: new Date().toISOString(),
-          ...context.triggerData,
         };
 
         if (channel === "slack" && config.webhookUrl) {
