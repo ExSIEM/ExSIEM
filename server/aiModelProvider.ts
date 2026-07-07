@@ -167,7 +167,7 @@ export class AIModelProvider {
         host === '::1' ||
         host === '::' ||
         host.startsWith('fe80:') || host.startsWith('fe80::') ||  // link-local
-        host.startsWith('fc') || host.startsWith('fd') ||         // ULA fc00::/7
+        /^f[cd][0-9a-f]{2}:/.test(host) ||                        // ULA fc00::/7 (IPv6 literal only)
         host.startsWith('::ffff:127.') ||                         // IPv4-mapped loopback
         host.startsWith('::ffff:10.') ||
         host.startsWith('::ffff:192.168.')
