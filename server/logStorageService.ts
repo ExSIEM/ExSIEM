@@ -927,7 +927,13 @@ export class LogStorageService {
       bucketId: writeResult.bucketId || bucket?.id,
       fileFormat: config.storageFormat || "ndjson",
       fileSizeBytes: writeResult.fileSizeBytes,
-      compressionFormat: config.compressionEnabled ? "zstd" : "none",
+      // Must track the SAME effective flag the write path used
+      // (bucket.compressionEnabled ?? config.compressionEnabled) and the real
+      // codec ("gzip", which compressData emits). Recording config-only /
+      // "zstd" here meant a bucket-level compression override was decompressed
+      // wrongly on read: a gzipped object marked "none" deserialized to [] (all
+      // rows lost), and an uncompressed object marked compressed threw on gunzip.
+      compressionFormat: (bucket?.compressionEnabled ?? config.compressionEnabled) ? "gzip" : "none",
       rowCount: writeResult.rowCount,
       isEncrypted: (bucket?.encryptionEnabled ?? config.encryptionEnabled) && config.clientSideEncryption,
       encryptionKeyId: writeResult.encryptionKeyId || undefined,
@@ -1046,28 +1052,34 @@ export class LogStorageService {
   async getStorageStats(tenantId: string): Promise<{
     totalObjects: number;
     totalSizeBytes: number;
-    objectsByTier: { hot: number; cold: number; archive: number };
-    sizeByTier: { hot: number; cold: number; archive: number };
+    objectsByTier: { hot: number; warm: number; cold: number; frozen: number };
+    sizeByTier: { hot: number; warm: number; cold: number; frozen: number };
     oldestLogDate: Date | null;
     newestLogDate: Date | null;
   }> {
     const objects = await (this.storage as any).getAllLogObjects(tenantId);
-    
+
     const stats = {
       totalObjects: objects.length,
       totalSizeBytes: 0,
-      objectsByTier: { hot: 0, cold: 0, archive: 0 },
-      sizeByTier: { hot: 0, cold: 0, archive: 0 },
+      // Cover every tier determineStorageTier() can persist (hot/warm/cold/
+      // frozen). The prior {hot,cold,archive} shape produced NaN totals for
+      // warm/frozen objects (undefined++) and an always-zero "archive" that is
+      // never written.
+      objectsByTier: { hot: 0, warm: 0, cold: 0, frozen: 0 },
+      sizeByTier: { hot: 0, warm: 0, cold: 0, frozen: 0 },
       oldestLogDate: null as Date | null,
       newestLogDate: null as Date | null
     };
 
     for (const obj of objects) {
       stats.totalSizeBytes += obj.fileSizeBytes;
-      
-      const tier = obj.storageTier as "hot" | "cold" | "archive";
-      stats.objectsByTier[tier]++;
-      stats.sizeByTier[tier] += obj.fileSizeBytes;
+
+      const tier = String(obj.storageTier ?? "cold");
+      const objByTier = stats.objectsByTier as Record<string, number>;
+      const szByTier = stats.sizeByTier as Record<string, number>;
+      objByTier[tier] = (objByTier[tier] ?? 0) + 1;
+      szByTier[tier] = (szByTier[tier] ?? 0) + obj.fileSizeBytes;
 
       const minTs = new Date(obj.minTimestamp);
       const maxTs = new Date(obj.maxTimestamp);
