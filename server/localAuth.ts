@@ -244,7 +244,13 @@ export function setupLocalAuth(app: Express) {
         return res.status(401).json({ message: 'Invalid email or password' });
       }
 
-      await storage.updateUser(user.id, { loginAttempts: 0, lockedUntil: null as any, updatedAt: new Date() });
+      // NOTE: do NOT reset loginAttempts/lockedUntil here. For MFA users the MFA
+      // step reuses this counter to lock out TOTP brute-forcing (see
+      // mfa-login-verify). Clearing it on every correct-password submission let
+      // an attacker who holds the password reset the MFA failure count between
+      // guesses (rotating source IPs to dodge the per-IP limiter), so the >=5
+      // lock never fired. The counter is cleared on MFA success below, and on a
+      // completed password-only login further down.
 
       if (user.mfaEnabled && user.mfaSecret) {
         // Regenerate session ID BEFORE storing pending state to prevent session fixation
@@ -271,7 +277,9 @@ export function setupLocalAuth(app: Express) {
         (req.session as any).tenantMfaRequired = (tenantRow as any)?.mfaRequired || false;
       }
 
-      await storage.updateUser(user.id, { lastLoginAt: new Date() });
+      // Password-only login fully succeeded — now it's safe to clear the failure
+      // counter and lock (moved here from before the MFA branch).
+      await storage.updateUser(user.id, { lastLoginAt: new Date(), loginAttempts: 0, lockedUntil: null as any });
       await new Promise<void>((resolve) => req.session.save(() => resolve()));
 
       storage.createSecurityAuditEvent({ eventType: 'login_success', severity: 'low', source: 'authentication', description: `User ${email} logged in successfully`, details: { userId: user.id, email, ip }, userId: user.id, tenantId: (user as any).tenantId || "", ipAddress: ip, userAgent, outcome: 'success' }).catch(() => {});
