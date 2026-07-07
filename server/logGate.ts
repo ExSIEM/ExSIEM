@@ -497,11 +497,16 @@ async function getActiveModel(tenantId?: string | null): Promise<any | null> {
     if (tenantId) {
       // Tenant-owned model first, then platform-wide (tenantId IS NULL —
       // auto-discovered / operator-installed default).
+      // ORDER BY is required: without it LIMIT 1 over the OR set returns an
+      // arbitrary row, so a platform-wide model created before the tenant's own
+      // (the usual timeline) would win — classifying the tenant's logs against
+      // the platform key, the exact cross-tenant bleed this cache guards against.
       [model] = await db.select().from(aiModels)
         .where(and(
           or(eq(aiModels.tenantId, tenantId), isNull(aiModels.tenantId)),
           eq(aiModels.isEnabled, true),
         ))
+        .orderBy(sql`CASE WHEN ${aiModels.tenantId} = ${tenantId} THEN 0 ELSE 1 END`)
         .limit(1);
     }
     if (!model) {
