@@ -295,7 +295,10 @@ function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: str
   const betweenMatch = cleaned.match(/\bbetween\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)\s+and\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
   if (betweenMatch) {
     const ds = new Date(betweenMatch[1].replace(" ", "T"));
-    const de = new Date(betweenMatch[2].replace(" ", "T"));
+    // Date-only upper bound is inclusive of the whole day, matching the
+    // "from ... to ..." form above; otherwise `between D1 and D2` would drop
+    // all of D2 by treating it as midnight.
+    const de = new Date(betweenMatch[2].replace(" ", "T") + (betweenMatch[2].length === 10 ? "T23:59:59Z" : ""));
     if (!isNaN(ds.getTime())) start = ds;
     if (!isNaN(de.getTime())) end = de;
     cleaned = cleaned.replace(betweenMatch[0], "").trim();
@@ -6045,6 +6048,14 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
     case "regex": {
       if (f._userRegex === undefined) f._userRegex = safeRegex(f.value, "i");
       return f._userRegex ? f._userRegex.test(rowStr) : false;
+    }
+    case "not_regex": {
+      // Without this case not_regex fell to default:true, so a `!~` / not_regex
+      // where on a computed/extracted field (rex/eval/extract) matched every
+      // row instead of excluding matches. Fail open on an invalid pattern to
+      // mirror the DB path (buildCondition emits 1=1 there).
+      if (f._userRegex === undefined) f._userRegex = safeRegex(f.value, "i");
+      return f._userRegex ? !f._userRegex.test(rowStr) : true;
     }
     default:             return true; // unknown operator — pass through
   }
