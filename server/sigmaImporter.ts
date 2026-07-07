@@ -237,11 +237,20 @@ function resolveConditionExpression(
 ): ParsedCondition[] {
   const trimmed = expr.trim();
 
-  // Handle "not filter and selection" → use selection, skip filter
+  // Handle "not filter and selection" → use the positive selections, drop the
+  // negated filter. The old regex required whitespace AFTER the negated name, so
+  // the extremely common trailing form "selection and not filter" stripped
+  // nothing, left withoutNot === trimmed, and recursed forever → RangeError →
+  // the whole rule was skipped on import. Strip leading, middle, and trailing NOT
+  // clauses, and bail (never re-recurse on an unchanged string).
   if (/\bnot\b/.test(trimmed)) {
-    // Extract the positive selections (after removing "not <name> and")
-    const withoutNot = trimmed.replace(/not\s+\w+\s+(and\s+)?/gi, '').trim();
-    return resolveConditionExpression(withoutNot, selections);
+    const withoutNot = trimmed
+      .replace(/\band\s+not\s+[\w*]+/gi, '')   // "... and not filter"
+      .replace(/\bnot\s+[\w*]+\s+and\b/gi, '') // "not filter and ..."
+      .replace(/\bnot\s+[\w*]+/gi, '')         // bare/trailing "not filter"
+      .trim();
+    if (withoutNot === trimmed) return []; // couldn't strip — avoid infinite recursion
+    return withoutNot ? resolveConditionExpression(withoutNot, selections) : [];
   }
 
   // Handle OR conditions: "selection1 or selection2"
@@ -264,24 +273,18 @@ function resolveConditionExpression(
     return combined;
   }
 
-  // Handle "1 of selection*" wildcard
-  if (/^1 of /.test(trimmed)) {
-    const pattern = trimmed.replace(/^1 of /, '').replace(/\*/g, '');
+  // Handle "1 of selection*" / "all of selection*" / "... of them" wildcards.
+  // "them" (and a bare "*") means EVERY selection: the old code stripped "*" and
+  // was left with the literal "them", which no selection key starts with, so it
+  // produced ZERO conditions → the rule compiled to always-false and never
+  // matched. Treat them/*/empty as "all selections".
+  const ofMatch = /^(1|all) of (.+)$/i.exec(trimmed);
+  if (ofMatch) {
+    const raw = ofMatch[2].trim().replace(/\*/g, '');
+    const matchAll = raw === '' || raw.toLowerCase() === 'them';
     const combined: ParsedCondition[] = [];
     for (const [key, conds] of Object.entries(selections)) {
-      if (key.startsWith(pattern) || pattern === '') {
-        combined.push(...conds);
-      }
-    }
-    return combined;
-  }
-
-  // Handle "all of selection*" wildcard
-  if (/^all of /.test(trimmed)) {
-    const pattern = trimmed.replace(/^all of /, '').replace(/\*/g, '');
-    const combined: ParsedCondition[] = [];
-    for (const [key, conds] of Object.entries(selections)) {
-      if (key.startsWith(pattern) || pattern === '') {
+      if (matchAll || key.startsWith(raw)) {
         combined.push(...conds);
       }
     }
