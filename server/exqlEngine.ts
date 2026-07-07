@@ -200,9 +200,11 @@ function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: str
       start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
       end = now;
     } else if (name === "yesterday") {
-      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-      start = new Date(d.getTime() - 86400000);
-      end = d;
+      // Use the calendar constructor (like the other named ranges), not a fixed
+      // 86,400,000 ms subtraction: on a DST-transition day the previous day isn't
+      // exactly 24h, so ms-subtraction dropped the 00:00–01:00 slice of yesterday.
+      start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+      end = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     } else if (name === "this week") {
       const day = now.getDay();
       const offset = day === 0 ? 6 : day - 1;
@@ -218,7 +220,8 @@ function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: str
       const day = now.getDay();
       const offset = day === 0 ? 6 : day - 1;
       const thisMonday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset);
-      start = new Date(thisMonday.getTime() - 7 * 86400000);
+      // Calendar-day arithmetic (a DST change inside the week makes it != 168h).
+      start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset - 7);
       end = thisMonday;
     } else if (name === "last month") {
       const d = new Date(now.getFullYear(), now.getMonth(), 1);
@@ -303,7 +306,11 @@ function parseTimeRange(query: string): { start?: Date; end?: Date; cleaned: str
   const betweenMatch = cleaned.match(/\bbetween\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)\s+and\s+(\d{4}-\d{2}-\d{2}(?:[T ][\d:]+(?:Z|[+-]\d{2}:?\d{2})?)?)/i);
   if (betweenMatch) {
     const ds = new Date(betweenMatch[1].replace(" ", "T"));
-    const de = new Date(betweenMatch[2].replace(" ", "T"));
+    // Extend a bare end date to end-of-day so the range is INCLUSIVE (end is
+    // applied with lte). Without this `between 2024-01-01 and 2024-01-10` parsed
+    // the end as Jan-10 00:00 and excluded all of Jan 10 — while the sibling
+    // `from … to …` clause (which does append end-of-day) included it.
+    const de = new Date(betweenMatch[2].replace(" ", "T") + (betweenMatch[2].length === 10 ? "T23:59:59Z" : ""));
     if (!isNaN(ds.getTime())) start = ds;
     if (!isNaN(de.getTime())) end = de;
     cleaned = cleaned.replace(betweenMatch[0], "").trim();
