@@ -145,7 +145,18 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
       const patch: Record<string, any> = {};
       if (name !== undefined) { if (!String(name).trim()) return res.status(400).json({ error: "Name cannot be empty" }); patch.name = String(name).trim(); }
       if (description !== undefined) patch.description = description == null ? null : String(description).slice(0, 500);
-      if (scopes !== undefined) patch.scopes = sanitizeScopes(scopes);
+      if (scopes !== undefined) {
+        // Same fail-open guard as the create handler: an empty scope list means
+        // "inherit the owner's full access", and sanitizeScopes silently drops
+        // unknown ids. Without this, PATCHing with an all-invalid list (typo,
+        // renamed scope) would set scopes=[] and WIDEN a restricted key to full
+        // access while the caller believed they were tightening it.
+        const validated = sanitizeScopes(scopes);
+        if (Array.isArray(scopes) && scopes.length > 0 && validated.length === 0) {
+          return res.status(400).json({ error: "None of the provided scopes are valid. Omit 'scopes' for a full-access key, or supply valid scope ids." });
+        }
+        patch.scopes = validated;
+      }
       if (allowedIps !== undefined) {
         const ips: string[] = Array.isArray(allowedIps) ? allowedIps.filter((s: unknown) => typeof s === "string" && s.trim()).map((s: string) => s.trim()) : [];
         const badIp = ips.find((ip) => !isValidIpOrCidr(ip));
