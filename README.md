@@ -9,9 +9,26 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.41.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.60.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.41.0) — Kernel telemetry in the operator console:** the whole
+> **Latest (2.51.0 → 2.60.0) — Security-hardening sweep (ingest-path DoS, tenant
+> isolation, ReDoS class close-out):** a sustained series of adversarial
+> code-review rounds hardened the platform's highest-consequence surfaces. Ingest
+> hot-path **ReDoS was enumerated and closed** across every user/server-controlled
+> regex sink — the exQL `ilike` matcher was rewritten to a linear (no-regex)
+> algorithm, and correlation-rule / Sigma-import / log-gate / agent pre-detection
+> / agent log-pipeline compilers were all routed through the canonical
+> `isSafeRegex` guard (verified against `(a+)+$`, `(a|a)+$`, `(.*a){20}`, …). Also
+> fixed: an **ingest-node forward poison-pill** (un-chunked bulk insert → silent
+> per-tenant log loss), **cross-tenant disclosure** via IOC enrichment-stats and
+> AI-classifier circuit-breaker, a **WebSocket send-buffer OOM**, **alert-email
+> HTML injection**, compliance-report RBAC gaps, and multi-node duplicate-execution
+> races (maintenance alerts, cloud-API poller, saved-searches, source-health). A
+> machine-checked **security-regression gate (51 invariants)** now guards every one
+> of these against reintroduction. See [CHANGELOG.md](CHANGELOG.md) for the
+> per-version detail.
+
+> **2.41.0 — Kernel telemetry in the operator console:** the whole
 > kernel-EDR stack is now controllable from the **Agents → Configure** dialog. A
 > new *Kernel Telemetry (eBPF / ETW)* section lets an admin enable kernel
 > telemetry per agent, flip on **zero-touch auto-provisioning** (download +
