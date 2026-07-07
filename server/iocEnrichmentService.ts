@@ -103,7 +103,10 @@ let workerInterval: ReturnType<typeof setInterval> | null = null;
 // ── Validators ────────────────────────────────────────────────────────────────
 
 const IPV4_RE = /^(\d{1,3}\.){3}\d{1,3}$/;
-const IPV6_RE = /^[0-9a-fA-F:]+$/;
+// Require at least one colon: without it this matches any hex-only string, so
+// an MD5/SHA1/SHA256 hash (all hex, no colon) would be detected as an IP before
+// the hash check ever runs and get sent to IP-only reputation endpoints.
+const IPV6_RE = /^(?=.*:)[0-9a-fA-F:]+$/;
 const DOMAIN_RE = /^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z]{2,})+$/;
 const HASH_RE = /^[0-9a-fA-F]{32,64}$/;
 
