@@ -5102,7 +5102,13 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
       const { byField, maxSpanMs, maxEvents, startswith, endswith } = pipe.args;
       const groups = new Map<string, { rows: any[]; start: number; end: number; open: boolean }>();
       const flushedRows: any[] = [];
-      const inputRows = result.slice();
+      // Sort ascending by timestamp: the span/duration logic below assumes
+      // grp.start is the OLDEST event, but the engine feeds rows newest-first
+      // (default desc(timestamp)). Without this, (ts - grp.start) was always
+      // negative so maxspan never split a transaction and _tx_duration_ms was ~0.
+      const inputRows = result.slice().sort(
+        (a, b) => new Date(a.timestamp ?? 0).getTime() - new Date(b.timestamp ?? 0).getTime()
+      );
       for (const r of inputRows) {
         const key = byField ? String(r[byField] ?? "_") : "_all";
         const ts = r.timestamp ? new Date(r.timestamp).getTime() : Date.now();
