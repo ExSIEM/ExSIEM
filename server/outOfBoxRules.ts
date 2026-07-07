@@ -9082,9 +9082,12 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects password spraying spread over extended periods to avoid account lockouts.",
     ruleType: "aggregation",
     conditions: [
-      { field: "event_type", operator: "equals", value: "authentication_failure" },
+      // Was `event_type equals authentication_failure`, but normalized logs have
+      // no event_type field, so this single-condition rule never fired. Match the
+      // real message field like the sibling brute-force/spray rules.
+      { field: "message", operator: "regex", value: "(?i)(failed|invalid|incorrect)\\s+(login|logon|auth|password)" },
     ],
-    ruleLogic: { threshold: 3, groupBy: "target_user", uniqueField: "src_ip" },
+    ruleLogic: { threshold: 3, groupBy: "user", uniqueField: "sourceIp" },
     timeWindowMinutes: 60,
     outputSeverity: "high",
     outputCategory: "Credential Access",
