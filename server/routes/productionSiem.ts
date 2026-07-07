@@ -5020,7 +5020,13 @@ router.post("/compliance/report", isAuthenticated, requireAnalyst, enforceTenant
       .where(and(
         eq(securityLogs.tenantId, effectiveTenant),
         gte(securityLogs.createdAt, since30d),
-        sql`${securityLogs.message} ILIKE '%failed%login%' OR ${securityLogs.message} ILIKE '%authentication failure%' OR ${securityLogs.message} ILIKE '%bad password%'`,
+        // Parenthesize the OR group. and() joins operands with bare " and " and no
+        // per-operand parens, so an unwrapped `A OR B OR C` fragment parsed as
+        // `(tenant AND time AND A) OR B OR C` (AND binds tighter than OR) — the
+        // "authentication failure" / "bad password" branches escaped BOTH the
+        // tenant filter and the 30-day window, pulling other tenants' and older
+        // rows into this tenant's compliance attestation.
+        sql`(${securityLogs.message} ILIKE '%failed%login%' OR ${securityLogs.message} ILIKE '%authentication failure%' OR ${securityLogs.message} ILIKE '%bad password%')`,
       ));
 
     // Correlation rules (log source count proxy)
