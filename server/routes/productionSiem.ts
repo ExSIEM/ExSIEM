@@ -1,5 +1,6 @@
 import { Router, Request, Response } from "express";
 import { db, pool } from "../db";
+import { workerId } from "../cluster";
 import { isAuthenticated } from "../auth";
 import { requireContentDev, requireAdmin, requireAnalyst } from "../rbac";
 import { createChildLogger } from "../logger";
@@ -38,8 +39,27 @@ import {
   insertDataFieldSchema
 } from "@shared/schema";
 import { eq, and, or, desc, sql, ilike, inArray, gte, count, isNull } from "drizzle-orm";
-import { randomBytes } from "crypto";
+import { randomBytes, createHash, timingSafeEqual } from "crypto";
 import { z } from "zod";
+
+// Log-source ingest/webhook tokens are stored HASHED at rest (like api_keys),
+// not plaintext — a DB-read compromise (SQLi row dump, backup leak) must not
+// yield live, replayable ingest tokens for every tenant. Stored form is
+// `sha256:<hex>`; the sentinel prefix distinguishes a hashed value from a legacy
+// plaintext token (both are 64 hex chars) so the ingest path can dual-read during
+// migration and the backfill stays idempotent.
+function hashSourceToken(token: string): string {
+  return "sha256:" + createHash("sha256").update(token).digest("hex");
+}
+// Constant-time verification of a presented raw token against the stored value.
+// Accepts a hashed value (compare to the presented token's hash) or, for a
+// not-yet-backfilled row, a legacy plaintext value.
+function verifySourceToken(presented: string, stored: string | null | undefined): boolean {
+  if (!stored || !presented) return false;
+  const expected = stored.startsWith("sha256:") ? hashSourceToken(presented) : presented;
+  if (expected.length !== stored.length) return false;
+  try { return timingSafeEqual(Buffer.from(expected), Buffer.from(stored)); } catch { return false; }
+}
 import os from "os";
 import {
   parseMultipleSigmaYaml,
@@ -354,7 +374,9 @@ router.post("/log-sources", isAuthenticated, requireAdmin, enforceTenantIsolatio
         ? encryptPollCredentials(validation.data.pollCredentials)
         : validation.data.pollCredentials,
       tenantId,
-      webhookToken,
+      // Persist only the HASH; the raw webhookToken is returned to the user once
+      // below (they must copy it now) and never stored in reversible form.
+      webhookToken: webhookToken ? hashSourceToken(webhookToken) : undefined,
       status: initialStatus,
     }).returning();
     
@@ -476,7 +498,7 @@ router.post("/log-sources/:id/rotate-token", isAuthenticated, requireAdmin, enfo
 
     const newToken = randomBytes(32).toString('hex');
     await db.update(logIngestionSources)
-      .set({ webhookToken: newToken, updatedAt: new Date() })
+      .set({ webhookToken: hashSourceToken(newToken), updatedAt: new Date() })
       .where(whereClause);
 
     auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
@@ -637,17 +659,15 @@ router.post("/log-sources/:id/webhook", apiLimiter, async (req: Request, res: Re
       return res.status(401).json({ error: "Authentication required" });
     }
     
-    // Validate token and source match
+    // Fetch by id, then constant-time verify the presented token against the
+    // hashed value at rest (webhookToken is no longer stored in plaintext).
     const [source] = await db.select().from(logIngestionSources)
-      .where(and(
-        eq(logIngestionSources.id, sourceId),
-        eq(logIngestionSources.webhookToken, token as string)
-      ));
-    
-    if (!source) {
+      .where(eq(logIngestionSources.id, sourceId));
+
+    if (!source || !verifySourceToken(token as string, source.webhookToken)) {
       return res.status(401).json({ error: "Authentication failed" });
     }
-    
+
     if (!source.isEnabled) {
       return res.status(503).json({ error: "Log source is disabled" });
     }
@@ -772,13 +792,11 @@ router.post("/log-sources/:id/ingest", apiLimiter, async (req: Request, res: Res
       name: logIngestionSources.name,
       sourceType: logIngestionSources.sourceType,
       isEnabled: logIngestionSources.isEnabled,
+      webhookToken: logIngestionSources.webhookToken,
     }).from(logIngestionSources)
-      .where(and(
-        eq(logIngestionSources.id, sourceId),
-        eq(logIngestionSources.webhookToken, token as string),
-      ));
+      .where(eq(logIngestionSources.id, sourceId));
 
-    if (!source) {
+    if (!source || !verifySourceToken(token as string, source.webhookToken)) {
       return res.status(401).json({ error: "Invalid source ID or token" });
     }
     if (!source.isEnabled) {
@@ -5566,5 +5584,32 @@ router.get("/ai-task-assignments/:id", isAuthenticated, enforceTenantIsolation, 
     res.status(500).json({ error: "Failed to fetch task assignment" });
   }
 });
+
+// One-time, idempotent backfill: hash any legacy plaintext webhook tokens so a
+// DB-read compromise can't surface live, replayable tokens for sources created
+// before token hashing landed. The dual-read verifySourceToken keeps un-migrated
+// rows working in the meantime; this closes them. Leader-gated (one worker) and
+// safe to re-run — the `NOT LIKE 'sha256:%'` predicate skips already-hashed rows.
+async function backfillWebhookTokenHashes(): Promise<void> {
+  try {
+    const rows = await db.select({ id: logIngestionSources.id, webhookToken: logIngestionSources.webhookToken })
+      .from(logIngestionSources)
+      .where(sql`webhook_token IS NOT NULL AND webhook_token NOT LIKE 'sha256:%'`)
+      .limit(10000);
+    for (const r of rows) {
+      if (!r.webhookToken) continue;
+      await db.update(logIngestionSources)
+        .set({ webhookToken: hashSourceToken(r.webhookToken) })
+        .where(eq(logIngestionSources.id, r.id));
+    }
+    if (rows.length) siemLog.info(`Backfilled ${rows.length} log-source webhook-token hash(es)`);
+  } catch (e: any) {
+    siemLog.warn(`Log-source token hash backfill skipped: ${e?.message ?? String(e)}`);
+  }
+}
+if (workerId() <= 1) {
+  // Defer briefly so it never contends with startup-critical work.
+  setTimeout(() => { void backfillWebhookTokenHashes(); }, 15_000).unref?.();
+}
 
 export default router;

@@ -314,6 +314,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "exsiem-logpipe.js: server-pushed pipeline regex must be backtracking-guarded");
 }
 
+// ── 31. Log-source webhook tokens must be hashed at rest ─────────────────────
+{
+  const ps = stripComments(read("server/routes/productionSiem.ts"));
+  ok(/function hashSourceToken\(/.test(ps) && /"sha256:" \+ createHash\("sha256"\)/.test(ps),
+    "productionSiem.ts: must define hashSourceToken storing sha256, not plaintext");
+  ok(/webhookToken: webhookToken \? hashSourceToken\(webhookToken\)/.test(ps),
+    "productionSiem.ts: log-source mint must store the hashed webhook token");
+  ok(/set\(\{ webhookToken: hashSourceToken\(newToken\)/.test(ps),
+    "productionSiem.ts: log-source token rotate must store the hashed token");
+  ok(!/eq\(logIngestionSources\.webhookToken, token as string\)/.test(ps),
+    "productionSiem.ts: ingest must verify token by hash, not a plaintext-equality DB lookup");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

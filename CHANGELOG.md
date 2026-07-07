@@ -2,6 +2,43 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.61.0] - 2026-07-07
+
+### Fix — hash log-source ingest tokens at rest
+
+Adversarial review of the destructive data-lifecycle paths (retention purge,
+storage tiering, cold export) and the API-key / token lifecycle. The programmatic
+`api_keys` path and every destructive delete/purge path reviewed clean (write-
+then-delete ordering, tenant scoping, retention-window clamps all verified). One
+MED fixed; one MED deferred with a documented rationale.
+
+- **Log-source ingest/webhook tokens were stored in plaintext at rest**
+  (`server/routes/productionSiem.ts`, MED). Push-type log sources minted a
+  256-bit CSPRNG token but persisted it plaintext in `log_ingestion_sources.
+  webhook_token`, and ingest authenticated via a direct DB equality lookup —
+  diverging from the platform standard (agent + programmatic keys are SHA-256
+  hashed at rest). A read-only DB compromise (SQLi row dump, backup leak) would
+  yield live, replayable ingest tokens for every tenant, letting an attacker
+  inject forged/poisoned events into any tenant's pipeline. Tokens are now stored
+  as `sha256:<hex>` and verified with a constant-time `timingSafeEqual`; the raw
+  token is still returned once at create/rotate. A sentinel-prefix dual-read keeps
+  pre-existing plaintext rows working, and a leader-gated, idempotent backfill
+  migrates them on startup — no schema change or migration required. (`pollCredentials`
+  in the same table was already encrypted; this closes the inconsistency.)
+- **Deferred (documented) — cross-node duplicate cold export**
+  (`server/storageTieringEngine.ts`, MED). On a multi-node deployment two leader
+  workers can concurrently export the same warm batch to cold storage, producing
+  two cold objects → double-counted rows in cold-tier queries (over-preservation,
+  NOT data loss; the retention DELETE path is already race-safe via atomic
+  `DELETE … WHERE id IN (SELECT … LIMIT)`). A correct fix needs a claim-column or a
+  pinned lock connection — session advisory locks are unsafe under the per-worker
+  connection **pool**, and a whole-cycle `pg_advisory_xact_lock` would hold a long
+  transaction over slow object-storage writes (operationally worse). Flagged for a
+  dedicated design pass rather than a risky quick patch to the destructive tiering
+  path.
+
+Security-regression gate +4 (55 total).
+
 ## [2.60.0] - 2026-07-07
 
 ### Fix — close out the ReDoS class: last server hot-path site + two agent event-loop sites
