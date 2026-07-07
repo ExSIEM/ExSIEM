@@ -1779,11 +1779,24 @@ export class DatabaseStorage implements IStorage {
   async linkLogsToOffense(logIds: string[], offenseId: string): Promise<void> {
     if (logIds.length === 0) return;
     await db.transaction(async (tx: typeof db) => {
+      // Dedup in application code: log_offense_mapping has no unique
+      // (log_id, offense_id) constraint, so onConflictDoNothing (PK target)
+      // never fired — duplicate mappings were inserted and log_count was bumped
+      // by the full length on every re-link (correlation re-evaluations inflated
+      // the count and duplicated the evidence list unbounded). Only insert the
+      // genuinely-new links and bump log_count by that count.
+      const uniqueIds = [...new Set(logIds)];
+      const existing = await tx.select({ logId: logOffenseMapping.logId })
+        .from(logOffenseMapping)
+        .where(and(eq(logOffenseMapping.offenseId, offenseId), inArray(logOffenseMapping.logId, uniqueIds)));
+      const existingSet = new Set(existing.map(e => e.logId));
+      const newLogIds = uniqueIds.filter(id => !existingSet.has(id));
+      if (newLogIds.length === 0) return;
       await tx.insert(logOffenseMapping).values(
-        logIds.map(logId => ({ logId, offenseId, relevance: "related", confidence: 75 }))
-      ).onConflictDoNothing();
+        newLogIds.map(logId => ({ logId, offenseId, relevance: "related", confidence: 75 }))
+      );
       await tx.execute(
-        sql`UPDATE offenses SET log_count = COALESCE(log_count, 0) + ${logIds.length}, last_updated = NOW() WHERE id = ${offenseId}`
+        sql`UPDATE offenses SET log_count = COALESCE(log_count, 0) + ${newLogIds.length}, last_updated = NOW() WHERE id = ${offenseId}`
       );
     });
   }
