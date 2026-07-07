@@ -567,7 +567,13 @@ function createCredGuard(options = {}) {
       emitFinding({
         subTechnique: "T1003.001",
         detail: `LSASS handle opened with read access (${String(rec.accesses).slice(0, 80)})`,
-        pid: (() => { const n = parseInt(rec.processId, 10); return Number.isFinite(n) ? n : null; })(),
+        // Windows Security 4656/4663 render "Process ID" in HEX (e.g. 0x4a8);
+        // parseInt(raw, 10) read the leading 0, stopped at 'x', and returned 0,
+        // so every LSASS-handle finding lost the accessing PID (always 0) — the
+        // attacking process could never be identified/correlated. Number() honors
+        // the 0x prefix (and a bare decimal). Sysmon-10's path is decimal and
+        // stays base-10.
+        pid: (() => { const raw = String(rec.processId ?? "").trim(); if (!raw) return null; const n = Number(raw); return Number.isFinite(n) ? n : null; })(),
         process: srcBase,
         user: rec.user,
         target: "lsass.exe",
