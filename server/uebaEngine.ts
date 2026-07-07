@@ -1384,14 +1384,21 @@ function detectMassFileAccess(tenantId: string, logs: any[]): DetectedAnomaly[] 
     // Gate at <10 to match zScore's minimum-sample requirement; a <7 gate left
     // counts 7–9 running the detector but zScore always returned 0 (dead zone).
     if (!baseline || baseline.count < 10) continue;
-    const z = zScore(fileCount, baseline);
+    // Scale the window count up to the per-hour baseline scale (mean AND stddev
+    // are per-hour), matching detectConnectionSpike. Without this a 10-min count
+    // was z-scored directly against an hourly mean, understating z and missing
+    // mass-file bursts (e.g. 70 files/10min vs a 120/hr baseline scored z=1.67,
+    // below the 2.5 threshold, instead of the correct z=10 at 420/hr).
+    const scaledFileCount = fileCount * (60 / CONFIG.ANALYSIS_WINDOW_MINUTES);
+    const z = zScore(scaledFileCount, baseline);
     if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && fileCount > 50) {
+      const winFactor = CONFIG.ANALYSIS_WINDOW_MINUTES / 60;
       anomalies.push({
         entityId: user, entityType: "user",
         detectorName: "mass_file_access", mitreTactic: "Collection",
         mitreTechniqueId: "T1005", mitreTechniqueName: "Data from Local System",
         severity: severityFromZScore(z),
-        description: `User "${user}" accessed ${fileCount} files (baseline: ${Math.round(baseline.mean)} ± ${Math.round(baseline.stddev)})`,
+        description: `User "${user}" accessed ${fileCount} files in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min (baseline: ~${Math.round(baseline.mean * winFactor)} ± ${Math.round(baseline.stddev * winFactor)})`,
         baselineDeviation: z,
         evidence: { fileCount, baselineMean: Math.round(baseline.mean), zScore: Math.round(z * 10) / 10 },
         relatedLogIds: (fileLogsByUser.get(user) ?? []).slice(0, 10).map(l => l.id),
