@@ -466,6 +466,19 @@ export async function analyzeAttackChains(tenantId: string): Promise<void> {
         const mergedSourceIps = [...new Set([...(existing.sourceIps as string[]), ...sourceIps])];
         const mergedTargets = [...new Set([...(existing.targetAssets as string[]), ...targetAssets])];
 
+        // Merge techniques (union by techniqueId, fresh entry wins on overlap)
+        // rather than overwrite — overwriting dropped techniques recorded in
+        // earlier cycles. And predict from the MERGED tactic set: `predictions`
+        // was computed from only this cycle's tactics, so on a slow campaign
+        // whose later alerts have aged out of the 24h window it would predict an
+        // already-executed early phase while killChainProgress reports the full
+        // advance.
+        const techById = new Map<string, ObservedTechnique>();
+        for (const t of (existing.observedTechniques as ObservedTechnique[]) ?? []) techById.set(t.techniqueId, t);
+        for (const t of observedTechniques) techById.set(t.techniqueId, t);
+        const mergedTechniques = [...techById.values()];
+        const mergedPredictions = predictNextMoves({ ...existing, observedTactics: mergedTactics } as any);
+
         const newKillChainProgress = calculateKillChainProgress(mergedTactics);
         const newAttackerProfile = inferAttackerProfile(mergedTactics, mergedAlertIds.length, mergedSourceIps.length);
         const newConfidence = calculateConfidence(mergedAlertIds.length, mergedSourceIps.length, mergedTactics.length, timeSpanHours);
@@ -473,8 +486,8 @@ export async function analyzeAttackChains(tenantId: string): Promise<void> {
         const updatedChain: AttackChain = {
           ...existing,
           observedTactics: mergedTactics,
-          observedTechniques: observedTechniques,
-          predictedNextTactics: predictions,
+          observedTechniques: mergedTechniques,
+          predictedNextTactics: mergedPredictions,
           sourceIps: mergedSourceIps,
           targetAssets: mergedTargets,
           alertIds: mergedAlertIds,
