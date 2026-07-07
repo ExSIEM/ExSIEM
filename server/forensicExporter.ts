@@ -106,6 +106,12 @@ function redactPii(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map(redactPii);
   }
+  // Preserve Date instances: Object.entries(date) is [] so the generic object
+  // branch below would turn every timestamp into {}, destroying createdAt /
+  // firstSeen / resolvedAt in the exported (and hashed) evidence bundle.
+  if (value instanceof Date) {
+    return value;
+  }
   if (value !== null && typeof value === "object") {
     return Object.fromEntries(
       Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, redactPii(v)])
@@ -273,9 +279,19 @@ function buildHtmlReport(
   }
   const timeline: TimelineEvent[] = [];
 
+  // createdAt columns come back as Date objects; String(Date) yields the JS
+  // toString form ("Tue Jul 07 2026 …") which sorts lexicographically by
+  // weekday name, scrambling the chain-of-custody order. Normalize to ISO-8601,
+  // which sorts chronologically and displays cleanly.
+  const toIso = (v: unknown): string => {
+    if (v === null || v === undefined || v === "") return "";
+    const d = new Date(v as any);
+    return isNaN(d.getTime()) ? "" : d.toISOString();
+  };
+
   for (const a of evidence.activities) {
     timeline.push({
-      ts: String(a.createdAt ?? ""),
+      ts: toIso(a.createdAt),
       type: String(a.activityType ?? "activity"),
       detail: String(a.description ?? ""),
       actor: String(a.userId ?? "system"),
@@ -283,7 +299,7 @@ function buildHtmlReport(
   }
   for (const n of evidence.notes) {
     timeline.push({
-      ts: String(n.createdAt ?? ""),
+      ts: toIso(n.createdAt),
       type: `note:${n.noteType ?? "general"}`,
       detail: `[${esc(n.title ?? "")}] ${esc(n.content ?? "")}`.slice(0, 200),
       actor: String(n.authorId ?? "unknown"),
@@ -291,7 +307,7 @@ function buildHtmlReport(
   }
   for (const al of evidence.alerts) {
     timeline.push({
-      ts: String(al.createdAt ?? ""),
+      ts: toIso(al.createdAt),
       type: `alert:${al.severity ?? "?"}`,
       detail: String(al.title ?? ""),
       actor: "system",
