@@ -1441,7 +1441,12 @@ function parseMcAfeeTrellix(line: string): NormalizedLog | null {
   // Extract fields from XML-style or KV-style McAfee logs
   const threatName = line.match(/(?:ThreatName|threat_name|VirusName|threat)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
   const threatSeverity = line.match(/(?:ThreatSeverity|Severity|severity)[=:>\s]+["']?(\w+)/i)?.[1];
-  const sourceIp = line.match(/(?:SourceIPV4|GMTTime|AnalyzerHostName|SourceHostName|Source IP)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
+  // Only IP-labelled fields, and require a dotted-quad value. The old alternation
+  // included GMTTime (a timestamp) and *HostName fields; since String.match takes
+  // the leftmost match and ePO XML emits <GMTTime> before <SourceIPV4>, sourceIp
+  // captured the event's timestamp (e.g. "2024-01-15T09:30:00") — poisoning
+  // IOC-IP matching and correlation, and shadowing the extractIPs() fallback.
+  const sourceIp = line.match(/(?:SourceIPV4|Source IP)[=:>\s]+["']?(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})/i)?.[1];
   const targetHost = line.match(/(?:TargetHostName|TargetIPV4|target_host|ComputerName)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
   const targetIp = line.match(/(?:TargetIPV4|TargetIP|dest_ip)[=:>\s]+["']?(\d+\.\d+\.\d+\.\d+)/i)?.[1];
   const user = line.match(/(?:TargetUserName|UserName|user_name|SourceUserName)[=:>\s]+["']?([^"'<\s;]+)/i)?.[1];
