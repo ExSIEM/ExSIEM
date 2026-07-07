@@ -165,7 +165,7 @@ function sampleKeep(event, rate) {
   const r = Number(rate);
   if (!(r > 0)) return false;      // NaN / <=0 → drop all
   if (r >= 1) return true;         // >=1 → keep all
-  const key = String((event && event.message) || "") + " " + String((event && event.source) || "");
+  const key = String((event && event.message) || "") + "\x00" + String((event && event.source) || "");
   const bucket = fnv1a(key) % 10000;
   return bucket < Math.floor(r * 10000);
 }
@@ -178,6 +178,16 @@ function isPlainObject(v) {
 function compilableRegex(src) {
   if (typeof src !== "string" || src.length === 0) return "regex must be a non-empty string";
   if (src.length > MAX_MATCH_PATTERN_LEN) return "regex too long";
+  // Reject catastrophic-backtracking patterns. Server-pushed messageRegex /
+  // field.regex / redact patterns run synchronously in enqueue() (.test and
+  // global String.replace) on every event's message on the agent's single event
+  // loop with no timeout — a nested-quantifier pattern from a malicious/MITM
+  // server freezes the agent on a long message. Mirrors exsiem-threatscan.js /
+  // exsiem-credguard.js / exsiem-predetect.js.
+  if (/(\([^)]*[+*][^)]*\)|\{\d+,?\d*\})\s*[+*{]/.test(src) || /[+*]\s*[+*]/.test(src)
+      || /\([^)]*\|[^)]*\)\s*[+*{]/.test(src)) {   // alternation-group quantifier, e.g. (a|a)+
+    return "regex risks catastrophic backtracking (nested quantifier)";
+  }
   try { new RegExp(src); return null; } catch (e) { return `invalid regex — ${e.message}`; }
 }
 

@@ -13,6 +13,7 @@
 
 import { createHash } from 'crypto';
 import { parseLogLine } from './logParsers';
+import { isSafeRegex } from './customParserEngine';
 import { db } from './db';
 import { aiModels, gateRules, customParsers } from '@shared/schema';
 import { eq, and, or, sql, isNull } from 'drizzle-orm';
@@ -195,11 +196,15 @@ async function getTenantRules(tenantId: string): Promise<CompiledGateRule[]> {
       const rows = await db.select().from(gateRules)
         .where(and(eq(gateRules.tenantId, tenantId), eq(gateRules.isEnabled, true)));
 
-      // Heuristic: reject patterns with nested quantifiers to prevent ReDoS on
-      // the hot log-gate path (runs on every ingested message).
-      const REDOS_CHECKS = [/(\+|\*|\{[0-9,]+\})[+*?]/, /\([^)]*(\+|\*)[^)]*\)(\+|\*|\?)/];
+      // Reject ReDoS-prone patterns before compiling them onto the hot log-gate
+      // path (rule.pattern.test(entry.raw) runs on every ingested message, and
+      // entry.raw is an unbounded attacker-controlled log line). MUST use the
+      // canonical isSafeRegex (nested-quantifier walk + 500-char cap) — the old
+      // local REDOS_CHECKS here was a stale copy of the weak 2-pattern guard that
+      // was already replaced in realtimePipeline; it let `((a+))+` and `(a|a)+`
+      // through (nested groups slip past its `[^)]*` check).
       const safeGateRegex = (p: string): RegExp | undefined => {
-        if (!p || p.length > 2000 || REDOS_CHECKS.some(c => c.test(p))) return undefined;
+        if (!p || !isSafeRegex(p)) return undefined;
         try { return new RegExp(p, 'i'); } catch { return undefined; }
       };
       const rules: CompiledGateRule[] = (rows as any[])

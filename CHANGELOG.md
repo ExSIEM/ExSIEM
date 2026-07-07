@@ -2,6 +2,53 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.60.0] - 2026-07-07
+
+### Fix — close out the ReDoS class: last server hot-path site + two agent event-loop sites
+
+Dedicated completeness sweep of EVERY regex built from or run against
+attacker-controllable input (server + agent), plus fresh reviews of the storage
+layer, log parsers, and agent runtime. The storage/query layer, the built-in +
+custom log parsers, and the agent's active-response/live-query/sidecar/mTLS gates
+all reviewed clean. Three HIGH (all the same ReDoS class) fixed.
+
+- **logGate hot-path ReDoS** (`server/logGate.ts`, `server/routes.ts`, HIGH). The
+  tenant log-gate compiled rule `pattern`/`sourceFilter`/`categoryFilter` through a
+  stale local `REDOS_CHECKS` — the exact weak 2-pattern guard prior rounds already
+  replaced in realtimePipeline, which lets `((a+))+` / `(a|a)+` through. Every
+  ingested log then runs `rule.pattern.test(entry.raw)` against the unbounded raw
+  line, so a tenant admin's crafted gate rule stalls ingest for the whole tenant.
+  Routed the compile through the canonical `isSafeRegex` and added a write-time
+  `isSafeRegex` gate on `POST/PUT /api/gate-rules` so bad patterns are rejected at
+  creation, not silently dropped.
+- **Agent pre-detection ReDoS** (`agent/exsiem-predetect.js`, HIGH). Server-pushed
+  detection-rule regexes were compiled after only a syntax check and `re.test()`'d
+  synchronously against process cmdlines / log lines / connections on the agent's
+  single event loop (the `perEvalMs` budget only checks BETWEEN rules, not within a
+  `.test()`). Local detection is on by default, so a malicious/MITM server could push
+  `(a+)+$` and freeze every agent — monitoring, heartbeats, spool delivery,
+  active-response — fleet-wide. Added the catastrophic-backtracking guard the sibling
+  `exsiem-threatscan.js` / `exsiem-credguard.js` modules already carry (extended to
+  also catch alternation-group quantifiers like `(a|a)+`).
+- **Agent log-pipeline ReDoS** (`agent/exsiem-logpipe.js`, HIGH). Same class: server-
+  pushed `messageRegex` / `field.regex` / redact patterns compiled with only a syntax
+  check and run synchronously in `enqueue()` on every event. Added the same guard.
+
+Verified the guard blocks `(a+)+$`, `(a|a)+$`, `^(\S+\s?)*$`, `(.*a){20}`, `a{5,}+`
+while passing legitimate rule patterns. Security-regression gate +4 (51 total);
+agent predetect/logpipe suites pass.
+
+Also replaced two literal `0x00` (NUL) bytes embedded as field delimiters in
+source (`agent/exsiem-logpipe.js`, `server/alertStitchingEngine.ts`) with the
+escaped `\x00` form — same binary-in-source hazard a prior round fixed in the
+query-param sanitiser; behavior-preserving (still a NUL at runtime).
+
+Informational (not fixed — covered by existing backstops): custom-parser `port`
+lacks the `safePort` clamp the built-ins use (batchLogWriter clamps it anyway);
+several storage `update*` methods lack a `tenantId` param their `delete*` siblings
+have (all callers pre-verify ownership today) — both worth a future defense-in-depth
+pass.
+
 ## [2.59.0] - 2026-07-07
 
 ### Fix — two ingest-path ReDoS DoS vectors, AI-classifier global circuit trip, plus hardening

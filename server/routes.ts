@@ -16083,6 +16083,12 @@ Be specific, actionable, and concise. Use security terminology.`;
       const userId = req.user?.claims?.sub || req.user?.id;
       const parsed = insertGateRuleSchema.safeParse({ ...req.body, tenantId, createdBy: userId });
       if (!parsed.success) return res.status(400).json({ error: parsed.error.format() });
+      // Reject ReDoS-prone regex fields at write time — they're compiled onto the
+      // ingest hot path (logGate) and run against unbounded attacker log lines.
+      for (const f of ["pattern", "sourceFilter", "categoryFilter"] as const) {
+        const v = (parsed.data as any)[f];
+        if (v && !isSafeRegex(v)) return res.status(400).json({ error: `Field '${f}' is not a safe regex (ReDoS risk or too long)` });
+      }
       const [created] = await db.insert(gateRules).values(parsed.data).returning();
       if (!created) return res.status(500).json({ error: 'Insert failed' });
       invalidateTenantRuleCache(tenantId);

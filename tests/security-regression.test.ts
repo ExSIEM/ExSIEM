@@ -294,6 +294,26 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes.ts: correlation-rule backtest ~* must reject unsafe/oversized regex");
 }
 
+// ── 29. logGate hot-path regex must use canonical isSafeRegex ─────────────────
+{
+  const lg = stripComments(read("server/logGate.ts"));
+  ok(/isSafeRegex/.test(lg) && !/const REDOS_CHECKS =/.test(lg),
+    "logGate.ts: gate-rule regex compile must use canonical isSafeRegex, not a local REDOS_CHECKS");
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/not a safe regex \(ReDoS risk/.test(rt),
+    "routes.ts: POST /api/gate-rules must reject unsafe regex fields at write time");
+}
+
+// ── 30. Agent predetect/logpipe must reject catastrophic-backtracking regex ───
+{
+  const pd = read("agent/exsiem-predetect.js");
+  ok(/catastrophic backtracking/.test(pd) && /\\\(\[\^\)\]\*\[\+\*\]/.test(pd),
+    "exsiem-predetect.js: server-pushed rule regex must be backtracking-guarded before compile");
+  const lp = read("agent/exsiem-logpipe.js");
+  ok(/catastrophic backtracking/.test(lp),
+    "exsiem-logpipe.js: server-pushed pipeline regex must be backtracking-guarded");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

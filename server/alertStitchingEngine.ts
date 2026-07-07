@@ -350,7 +350,7 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
         for (const [type, values] of Object.entries(iocs)) {
           for (const value of (values as string[]).slice(0, 5)) {
             const artifactType = type === "ip" ? "ip_address" : type === "domain" ? "domain" : type === "url" ? "url" : type === "email" ? "email" : "file_hash";
-            artifactPairs.set(`${artifactType} ${value}`, { artifactType, value });
+            artifactPairs.set(`${artifactType}\x00${value}`, { artifactType, value });
           }
         }
         const artifactInserts = Array.from(artifactPairs.values()).map(({ artifactType, value }) =>
