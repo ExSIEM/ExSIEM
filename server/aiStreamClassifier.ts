@@ -208,6 +208,10 @@ class AIStreamClassifier {
     const batch = this.queue.splice(0, this.batchSize);
     const useAI = !this.circuitOpen && !!process.env.OLLAMA_BASE_URL;
 
+    // Actual provenance, which diverges from `useAI` when the AI call throws and
+    // we fall back to heuristics below — otherwise those heuristic results would
+    // be reported as aiUsed:true (wrong audit/provenance in the degraded case).
+    let aiUsed = useAI;
     let results: HeuristicResult[];
     try {
       if (useAI) {
@@ -222,6 +226,7 @@ class AIStreamClassifier {
     } catch (err: any) {
       aiLog.warn(`AI classification failed, using heuristics: ${err?.message ?? String(err)}`, { stack: err?.stack });
       results = batch.map(l => heuristicClassify(l.message, l.level));
+      aiUsed = false; // heuristics actually produced these
       this.stats.errors++;
       // Open circuit breaker
       this.circuitOpen = true;
@@ -237,7 +242,7 @@ class AIStreamClassifier {
       const result: ClassificationResult = {
         logId: log.id,
         tenantId: log.tenantId,
-        aiUsed: useAI,
+        aiUsed,
         ...results[i],
       };
       const pending = this.pendingResolvers.get(log.id);
