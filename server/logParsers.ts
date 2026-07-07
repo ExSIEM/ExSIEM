@@ -1665,8 +1665,12 @@ function parseZeek(line: string): NormalizedLog | null {
     const sni    = fields[off + 9] || "";  // server_name field
     zeekMsg = `zeek ssl: ${srcIp}:${srcPort} -> ${dstIp}:${dstPort} ${tlsVer}${sni ? ` sni=${sni}` : ""}`;
   } else if (logTypeResolved === "dns") {
-    const query  = fields[off + 8] || "";
-    const qtype  = fields[off + 11] || "";
+    // Zeek dns.log columns (relative to the same base as srcIp=off+2):
+    // 9 query, 10 qclass, 11 qclass_name, 12 qtype, 13 qtype_name. The query
+    // and type were read one column early (off+8=rtt, off+11=qclass_name), so
+    // the malicious-domain signal never reached the normalized message.
+    const query  = fields[off + 9]  || "";
+    const qtype  = fields[off + 13] || "";  // qtype_name, e.g. "A"/"AAAA"
     zeekMsg = `zeek dns: ${srcIp} -> ${dstIp}${query ? ` query=${query}` : ""}${qtype ? ` type=${qtype}` : ""}`;
   } else if (logTypeResolved === "http") {
     const host = fields[off + 8] || "";
