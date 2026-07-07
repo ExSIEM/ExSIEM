@@ -469,7 +469,7 @@ async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promi
          SET last_triggered = NOW(),
              trigger_count  = COALESCE(trigger_count, 0) + 1
        WHERE id = ${rule.id}
-         AND (last_triggered IS NULL OR last_triggered < ${windowStart})
+         AND ${cooldownClause}
          AND ${countSubquery} >= ${rule.threshold}
       RETURNING id
     `);
