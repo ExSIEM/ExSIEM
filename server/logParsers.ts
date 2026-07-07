@@ -181,6 +181,16 @@ function parseSeverityFromPRI(pri: number): { facility: number; severity: number
   return { facility, severity, level };
 }
 
+// Map a bare syslog severity number (0=Emergency … 7=Debug, lower=worse) to a
+// level. Do NOT route these through normalizeLevel(), whose numeric branch
+// assumes a higher=worse threat-score scale and inverts them (pri=2 Critical ->
+// "info", pri=0 Emergency -> "debug").
+function levelFromSyslogSeverity(p?: string): "error" | "warn" | "info" | "debug" {
+  const n = parseInt(p ?? "", 10);
+  if (Number.isNaN(n)) return "info";
+  return n <= 3 ? "error" : n <= 5 ? "warn" : n === 7 ? "debug" : "info";
+}
+
 // ── Helpers used by extended parsers (batches 136+) ──────────────────────────
 
 function extractTimestamp(line: string): string {
@@ -2323,7 +2333,7 @@ function parseSonicWall(line: string): NormalizedLog | null {
 
   return {
     timestamp: fields.time ? new Date(fields.time) : new Date(),
-    source: "sonicwall", level: normalizeLevel(fields.pri || "6"),
+    source: "sonicwall", level: levelFromSyslogSeverity(fields.pri),
     category: fields.id === "sslvpn" ? "vpn" : "firewall",
     message: fields.msg || line, sourceIp: src.ip, destinationIp: dst.ip,
     port: fields.dstport ? parseInt(fields.dstport) : dst.port ?? src.port,
