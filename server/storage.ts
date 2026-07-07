@@ -1789,7 +1789,7 @@ export class DatabaseStorage implements IStorage {
       const existing = await tx.select({ logId: logOffenseMapping.logId })
         .from(logOffenseMapping)
         .where(and(eq(logOffenseMapping.offenseId, offenseId), inArray(logOffenseMapping.logId, uniqueIds)));
-      const existingSet = new Set(existing.map(e => e.logId));
+      const existingSet = new Set(existing.map((e: { logId: string | null }) => e.logId));
       const newLogIds = uniqueIds.filter(id => !existingSet.has(id));
       if (newLogIds.length === 0) return;
       await tx.insert(logOffenseMapping).values(
