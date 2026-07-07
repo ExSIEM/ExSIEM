@@ -103,8 +103,15 @@ export async function createDatabaseBackup(createdBy?: string, tenantId?: string
         // Always scope by tenantId — including the users table — so a tenant
         // admin backup never contains data belonging to other tenants.
         const records = (table as any).tenantId !== undefined
-          ? await db.select().from(table).where(eq((table as any).tenantId, tenantId)).limit(10000)
+          ? await db.select().from(table).where(eq((table as any).tenantId, tenantId)).limit(BACKUP_ROW_CAP)
           : [];
+        // Flag partial tables so metadata.truncatedTables isn't always empty and
+        // an over-cap backup isn't silently reported as complete. (The limit was
+        // also 10k, contradicting the 100k BACKUP_ROW_CAP.)
+        if (records.length >= BACKUP_ROW_CAP) {
+          truncatedTables.push(name);
+          backupLog.warn(`Backup table ${name} hit row cap (${BACKUP_ROW_CAP}); backup is partial`);
+        }
 
         // SECURITY: Redact sensitive authentication fields from the legacy
         // unencrypted backup. For full fidelity (including hashes for restore),
