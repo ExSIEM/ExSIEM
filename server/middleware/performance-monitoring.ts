@@ -785,8 +785,7 @@ export function initSystemMetricsPersistence(deps: {
         SELECT
           tenant_id,
           COUNT(*) FILTER (WHERE status NOT IN ('resolved','closed')) AS open_alerts,
-          COUNT(*) FILTER (WHERE severity = 'critical' AND status NOT IN ('resolved','closed')) AS critical_alerts,
-          COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '24 hours') AS logs_24h
+          COUNT(*) FILTER (WHERE severity = 'critical' AND status NOT IN ('resolved','closed')) AS critical_alerts
         FROM alerts
         WHERE tenant_id = ANY(${arrayLit}::text[])
         GROUP BY tenant_id
@@ -796,13 +795,32 @@ export function initSystemMetricsPersistence(deps: {
         countsByTenant.set(r.tenant_id, r);
       }
 
+      // logs_processed must count LOGS, not alerts. The old query aliased an
+      // alerts-created-in-24h count as `logs_24h` and wrote it into
+      // system_metrics.logs_processed, so a tenant ingesting 5M logs/day that
+      // raised 40 alerts reported "40" logs processed — off by ~5 orders of
+      // magnitude. Sum the hourly rollup (indexed by tenant+bucket, continuously
+      // maintained by rollupRefresher) instead of a full COUNT(*) over
+      // security_logs every 5 minutes.
+      const logCounts = await db.execute(sql`
+        SELECT tenant_id, COALESCE(SUM(count), 0)::bigint AS logs_24h
+        FROM log_rollup_hourly
+        WHERE tenant_id = ANY(${arrayLit}::text[])
+          AND hour_bucket > NOW() - INTERVAL '24 hours'
+        GROUP BY tenant_id
+      `);
+      const logsByTenant = new Map<string, number>();
+      for (const r of ((logCounts?.rows ?? logCounts) as any[])) {
+        logsByTenant.set(r.tenant_id, Number(r.logs_24h ?? 0));
+      }
+
       // Batch insert all tenant metrics in one statement
       const metricsRows = allTenants.map((tenant: { id: string }) => {
         const r = countsByTenant.get(tenant.id) ?? {};
         return {
           tenantId: tenant.id,
           threatsDetected: Number(r.open_alerts ?? 0),
-          logsProcessed: Number(r.logs_24h ?? 0),
+          logsProcessed: logsByTenant.get(tenant.id) ?? 0,
           securityInsights: 0,
           criticalAlerts: Number(r.critical_alerts ?? 0),
           averageThreatScore: '0',
