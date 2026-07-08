@@ -560,6 +560,36 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "ingestThreatScoring.ts: keyword scan must cap the scanned message prefix (CPU-amplification)");
 }
 
+// ── 57. Supply-chain typosquat must bound the candidate name length (DoS) ──────
+{
+  const sc = stripComments(read("server/supplyChainMonitor.ts"));
+  ok(/MAX_PKG_NAME_LEN/.test(sc) && /packageName\.length > MAX_PKG_NAME_LEN/.test(sc),
+    "supplyChainMonitor.ts: isTyposquat must reject an over-long candidate before Levenshtein (unbounded-name CPU/OOM DoS)");
+}
+
+// ── 58. Breach engine must bound active-chain scan + single-pass max ───────────
+{
+  const be = stripComments(read("server/breachLikelihoodEngine.ts"));
+  ok(!/Math\.max\(\s*\.\.\.chains\.map/.test(be) && /\.limit\(10_000\)/.test(be),
+    "breachLikelihoodEngine.ts: active-chain read must be bounded + single-pass max (no spread RangeError crash)");
+  ok(/\.offset\(offset\)/.test(be),
+    "breachLikelihoodEngine.ts: breach scheduler must paginate over ALL tenants (no silently-dropped tenants)");
+}
+
+// ── 59. Attack-chain analyzer must paginate over all tenants ───────────────────
+{
+  const ac = stripComments(read("server/attackChainPredictor.ts"));
+  ok(/\.offset\(offset\)/.test(ac) && !/from\(tenants\)\.limit\(100\)/.test(ac),
+    "attackChainPredictor.ts: analyzer cycle must paginate over all tenants (no capped tenant subset)");
+}
+
+// ── 60. IOC indicator must be control-char-stripped before logging ─────────────
+{
+  const ie = stripComments(read("server/iocEnrichmentService.ts"));
+  ok(/indicator = indicator\.replace\(\/\[\\u0000-\\u001f\\u007f\]\/g, ""\)/.test(ie),
+    "iocEnrichmentService.ts: indicator must be control-char-stripped (log-forging via CR/LF in a URL IOC)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

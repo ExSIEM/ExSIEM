@@ -675,9 +675,17 @@ export function startAttackChainAnalyzer(): void {
       // Create the table if it doesn't exist yet
       await ensureAttackChainsTable();
 
-      const allTenants = await db.select({ id: tenants.id }).from(tenants).limit(100);
-      for (const tenant of allTenants) {
-        await analyzeAttackChains(tenant.id);
+      // Paginate over ALL tenants: a single .limit(100) silently dropped every
+      // tenant beyond the cap from attack-chain analysis, so their chain features
+      // stayed 0 and a real attack in those tenants read as low-risk.
+      const PAGE = 500;
+      for (let offset = 0; ; offset += PAGE) {
+        const page = await db.select({ id: tenants.id }).from(tenants)
+          .orderBy(tenants.id).limit(PAGE).offset(offset);
+        for (const tenant of page) {
+          await analyzeAttackChains(tenant.id);
+        }
+        if (page.length < PAGE) break;
       }
     } catch (err) {
       const _e = err as any;

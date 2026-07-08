@@ -139,6 +139,11 @@ async function extractFeatures(tenantId: string): Promise<RawFeatures> {
   let chainCount          = 0;
   let dwellTimeHours      = 0;
   try {
+    // Bound the scan: the predictor creates one chain per sourceIp+hour group,
+    // so an attacker emitting alerts from many unique IPs can inflate a tenant's
+    // active-chain count without limit. Without .limit() this loads them all AND
+    // Math.max(...spread) below would hit V8's ~100k arg cap → RangeError →
+    // breach scoring throws for that tenant (suppressed risk analytics).
     const chains = await db
       .select({
         killChainProgress: attackChains.killChainProgress,
@@ -151,14 +156,19 @@ async function extractFeatures(tenantId: string): Promise<RawFeatures> {
           eq(attackChains.tenantId, tenantId),
           eq(attackChains.status, "active"),
         ),
-      );
+      )
+      .limit(10_000);
 
     chainCount = chains.length;
 
     if (chainCount > 0) {
-      const maxProgress = Math.max(
-        ...chains.map((c: { killChainProgress: number | null }) => c.killChainProgress ?? 0),
-      );
+      // Single-pass max (not Math.max(...spread)) so a large chain set can't
+      // blow the argument-count limit.
+      let maxProgress = 0;
+      for (const c of chains) {
+        const p = c.killChainProgress ?? 0;
+        if (p > maxProgress) maxProgress = p;
+      }
       // Normalise: kill chain has 14 tactics max, multiply by chain density
       chainKillChainScore = normalise((maxProgress / 14) * chainCount, 5);
 
@@ -345,7 +355,7 @@ async function extractFeatures(tenantId: string): Promise<RawFeatures> {
         and(
           eq(alerts.tenantId, tenantId),
           gte(alerts.createdAt, ago2h),
-          sql`(${alerts.title} ILIKE '%c2%' OR ${alerts.title} ILIKE '%command%control%' OR ${alerts.description} ILIKE '%command.*control%' OR ${alerts.description} ILIKE '% c2 %')`,
+          sql`(${alerts.title} ILIKE '%c2%' OR ${alerts.title} ILIKE '%command%control%' OR ${alerts.description} ILIKE '%command%control%' OR ${alerts.description} ILIKE '% c2 %')`,
         ),
       );
     c2Count = Number(rows[0]?.cnt ?? 0);
@@ -701,24 +711,35 @@ export function startBreachLikelihoodScheduler(): void {
 
   async function cycle(): Promise<void> {
     try {
-      const allTenants = await db
-        .select({ id: tenants.id })
-        .from(tenants)
-        .limit(200);
+      // Paginate over ALL tenants (a single .limit(200) silently skipped breach
+      // scoring for every tenant beyond the cap → their risk stayed uncomputed).
+      // Each page runs concurrently (bounded to PAGE) so overall concurrency is
+      // capped the same as before while covering the full tenant set.
+      const PAGE = 200;
+      for (let offset = 0; ; offset += PAGE) {
+        const page = await db
+          .select({ id: tenants.id })
+          .from(tenants)
+          .orderBy(tenants.id)
+          .limit(PAGE)
+          .offset(offset);
+        if (page.length === 0) break;
 
-      await Promise.allSettled(
-        allTenants.map(async (t: { id: string }) => {
-          try {
-            const score = await computeBreachLikelihood(t.id);
-            wsManager.broadcastToTenant(t.id, "BREACH_LIKELIHOOD_UPDATE", score);
-          } catch (err) {
-            log.warn("[breach-likelihood] Failed for tenant", {
-              tenantId: t.id,
-              error: (err as Error)?.message,
-            });
-          }
-        }),
-      );
+        await Promise.allSettled(
+          page.map(async (t: { id: string }) => {
+            try {
+              const score = await computeBreachLikelihood(t.id);
+              wsManager.broadcastToTenant(t.id, "BREACH_LIKELIHOOD_UPDATE", score);
+            } catch (err) {
+              log.warn("[breach-likelihood] Failed for tenant", {
+                tenantId: t.id,
+                error: (err as Error)?.message,
+              });
+            }
+          }),
+        );
+        if (page.length < PAGE) break;
+      }
     } catch (err) {
       const _e = err as any;
       const _c = _e?.cause?.message ?? '';

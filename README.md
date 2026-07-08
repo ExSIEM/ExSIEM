@@ -9,9 +9,24 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.84.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.85.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.84.0) — Security-hardening sweep round 44 (correlation, deception, ingest):**
+> **Latest (2.85.0) — Security-hardening sweep round 45 (threat-intel, supply-chain, risk
+> analytics):** a full adversarial review of the IOC-enrichment / threat-intel hub, the
+> supply-chain monitor, and the attack-chain / breach-likelihood engines. The top concerns
+> reviewed **clean** — no outbound SSRF (intel calls go to hardcoded vendor hosts with
+> URL-encoded IOC args; the configurable feed URL is public-URL-validated; the supply-chain
+> monitor makes no outbound calls at all), and all analytics reads/writes are tenant-scoped
+> and parameterized. Fixes: the supply-chain typosquat detector fed an **unbounded
+> attacker-controlled "package name"** from log text into an O(m·n) Levenshtein (event-loop
+> block / OOM) — now length-bounded; the breach engine loaded **all active chains** and did
+> `Math.max(...spread)` (a `RangeError` crash an attacker could trigger with many source
+> IPs) — now bounded + single-pass; the attack-chain and breach **schedulers capped tenant
+> iteration** at 100/200 so extra tenants' risk went uncomputed — now paginated over all
+> tenants; and a URL-type IOC is control-char-stripped before it reaches the logs
+> (log-forging). Gate reached **105 invariants.** See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.84.0) — Security-hardening sweep round 44 (correlation, deception, ingest):**
 > a full adversarial review of the realtime correlation-threshold engine, the deception/
 > canary subsystem, and the ingest scoring/forwarder. Most invariants reviewed **clean** —
 > correlation ReDoS is guarded, threshold state and alert writes are tenant-scoped, canary
@@ -287,7 +302,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.84.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.85.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

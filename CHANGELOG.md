@@ -2,6 +2,59 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.85.0] - 2026-07-08
+
+### Fix — supply-chain typosquat DoS, breach-engine crash/coverage, IOC log-forging
+
+Adversarial review of the IOC-enrichment / threat-intel hub, the supply-chain monitor,
+and the attack-chain / breach-likelihood analytics engines. The top concerns reviewed
+**clean**:
+
+- **Threat-intel / IOC enrichment — clean.** Outbound calls go to hardcoded vendor
+  hosts (AbuseIPDB, VirusTotal) with the IOC `encodeURIComponent`-escaped into a query
+  param/path segment (can't control scheme/host) — no SSRF; the tenant-configurable feed
+  URL is `isAllowedFetchUrl`-validated and not yet fetched. Cache keys are tenant-scoped,
+  provider keys are env-only + masked in responses, SQL is parameterized, concurrency and
+  IOC-length are capped.
+- **Supply-chain monitor — clean on SSRF/injection.** It makes **no** outbound calls (a
+  log-pattern detector); tenant scoping, Drizzle parameterization, and RBAC gating
+  (expensive scan is admin-only) all hold.
+- **Attack-chain / breach analytics — clean on isolation.** Every alert/offense/chain read
+  and every prediction/score write is tenant-scoped; a client-supplied chainId is validated
+  against the caller's tenant (no IDOR); SQL is parameterized; no ReDoS.
+
+Fixed:
+
+- **Supply-chain typosquat: unbounded Levenshtein over an attacker-controlled package name**
+  (`server/supplyChainMonitor.ts`, MED). The install-command regex `[\w@/.-]+` captured an
+  unbounded "package name" from `security_logs.message` (unbounded `text`) and fed it into a
+  full O(m·n) Levenshtein matrix once per popular package — a multi-MB token in one log line
+  allocated hundreds of MB and blocked the event loop synchronously on the scan cycle (a
+  full-process DoS across all tenants). `isTyposquat` now rejects any candidate longer than
+  `MAX_PKG_NAME_LEN` (64) before the distance work (a real package name can't be within
+  edit-distance 2 of a short name anyway).
+- **Breach engine: unbounded active-chain load + `Math.max(...spread)` crash**
+  (`server/breachLikelihoodEngine.ts`, MED). The predictor creates one chain per
+  `sourceIp+hour`, so an attacker emitting alerts from many unique IPs inflates the active
+  -chain count; the feature extractor loaded them all and `Math.max(...chains.map(...))` hit
+  V8's ~100k argument cap → `RangeError` → breach scoring threw for that tenant (suppressed
+  risk). Now `.limit(10_000)` + a single-pass max, mirroring the predictor's existing guard.
+- **Risk schedulers silently dropped tenants past a cap** (`server/attackChainPredictor.ts`,
+  `server/breachLikelihoodEngine.ts`, MED — availability/coverage). Both cycles selected
+  tenants with a single `.limit(100)`/`.limit(200)` and no pagination, so once a deployment
+  exceeded the cap an arbitrary subset of tenants never got attack-chain or breach analysis —
+  their risk stayed 0 and a real attack read as low-risk. Both now paginate (ordered by id,
+  `.offset()` loop) over the full tenant set.
+- **IOC indicator log-forging** (`server/iocEnrichmentService.ts`, LOW). A URL-type IOC
+  isn't charset-validated and arrives via `req.params` (not covered by the global sanitizer),
+  and was interpolated into error logs — CR/LF could forge log lines. The indicator is now
+  control-char-stripped up front.
+- **Dead C2 detection pattern** (`server/breachLikelihoodEngine.ts`, LOW). A breach feature
+  used `ILIKE '%command.*control%'` — ILIKE treats `.*` literally, so the disjunct never
+  matched and under-counted the C2 signal; corrected to `%command%control%`.
+
+Security-regression gate +5 (**105 total**).
+
 ## [2.84.0] - 2026-07-08
 
 ### Fix — cross-tenant correlation via empty tenantId; deception wildcard-route; ingest bounds

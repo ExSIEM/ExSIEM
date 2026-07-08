@@ -220,7 +220,16 @@ function levenshtein(a: string, b: string): number {
   return dp[m][n];
 }
 
+// Longest popular package name is well under this; a candidate longer than this
+// can't be within edit-distance 2 of any of them, so skip the O(m·n) Levenshtein
+// entirely. Critical: the "package name" is captured from unbounded attacker-
+// controlled log text (`[\w@/.-]+`), so without this bound a multi-MB token would
+// allocate a huge Levenshtein matrix ×N popular packages synchronously on the hot
+// scan path — an event-loop-blocking / OOM DoS.
+const MAX_PKG_NAME_LEN = 64;
+
 function isTyposquat(packageName: string): { isTyposquat: boolean; target?: string; distance?: number } {
+  if (packageName.length > MAX_PKG_NAME_LEN) return { isTyposquat: false };
   const clean = packageName.toLowerCase().replace(/[-_]/g, "");
   for (const popular of POPULAR_PACKAGES) {
     const cleanPopular = popular.replace(/[-_]/g, "");

@@ -315,6 +315,12 @@ async function localHeuristic(indicator: string, type: 'ip' | 'domain' | 'hash' 
 
 export async function enrichIndicator(indicator: string, tenantId?: string): Promise<EnrichmentResult | null> {
   if (!indicator || indicator.length > 512) return null;
+  // Strip control chars up front. The indicator reaches us from req.params (which
+  // the global query/body sanitizer doesn't cover) and a URL-type IOC isn't
+  // charset-validated, so a CR/LF-bearing value would forge log lines when
+  // interpolated into the error logs below. A real IP/domain/hash/URL never
+  // legitimately contains a control character.
+  indicator = indicator.replace(/[\u0000-\u001f\u007f]/g, "");
 
   // Cache key is tenant-scoped. The local-heuristic branch reads THIS tenant's
   // security_logs, so its verdict is tenant-specific — a single global cache
