@@ -144,11 +144,28 @@ export default function Compliance() {
 
   const generateMutation = useMutation({
     mutationFn: (framework: Framework) =>
-      apiJson<ReportResult>("/api/siem/compliance/report", "POST", {
+      apiJson<any>("/api/siem/compliance/report", "POST", {
         framework,
         format: "json",
       }),
-    onSuccess: (data: ReportResult) => {
+    onSuccess: (raw: any) => {
+      // The server returns counts nested under `summary` and names the control
+      // description field `controlName`; the client's ReportResult is flat with a
+      // `description` field. Without this map the Overall Score rendered "NaN%"
+      // and the Passed / Total tiles and Description column were blank.
+      const data: ReportResult = {
+        framework: raw?.framework,
+        generatedAt: raw?.generatedAt,
+        passedControls: raw?.summary?.passed ?? 0,
+        totalControls: raw?.summary?.totalControls ?? (raw?.controls?.length ?? 0),
+        score: raw?.summary?.overallScore ?? 0,
+        controls: (raw?.controls ?? []).map((c: any) => ({
+          controlId: c.controlId,
+          description: c.description ?? c.controlName ?? "",
+          status: c.status,
+          evidence: c.evidence,
+        })),
+      };
       setReport(data);
       toast({ title: "Report generated", description: `${data.framework} compliance report is ready.` });
     },
@@ -161,8 +178,9 @@ export default function Compliance() {
     },
   });
 
+  // Use the server's overallScore (weights partials); fall back to passed/total.
   const scorePercent = report
-    ? Math.round((report.passedControls / Math.max(report.totalControls, 1)) * 100)
+    ? Math.round(report.score ?? (report.passedControls / Math.max(report.totalControls, 1)) * 100)
     : 0;
 
   const scoreColor =
