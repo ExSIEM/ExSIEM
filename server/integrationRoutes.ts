@@ -101,10 +101,16 @@ router.post('/', isAuthenticated, requireAdmin, async (req: Request, res: Respon
 
     const data = validation.data;
 
-    // Validate any webhook URL stored in config at write time (not just at send time)
+    // Validate any webhook URL stored at write time (not just at send time). Both
+    // config.webhookUrl and the top-level apiEndpoint column are used as fetch
+    // targets by the send path, so both must be public-URL checked here for early
+    // feedback / defense-in-depth (the send path re-validates with DNS too).
     const configWebhookUrl = (data.config as any)?.webhookUrl;
     if (configWebhookUrl && !isAllowedWebhookUrl(String(configWebhookUrl))) {
       return res.status(400).json({ error: 'Webhook URL in config is not allowed (private/loopback addresses blocked)' });
+    }
+    if (data.apiEndpoint && !isAllowedWebhookUrl(String(data.apiEndpoint))) {
+      return res.status(400).json({ error: 'apiEndpoint URL is not allowed (private/loopback addresses blocked)' });
     }
 
     const [connector] = await db.insert(integrationConnectors)
@@ -121,9 +127,10 @@ router.post('/', isAuthenticated, requireAdmin, async (req: Request, res: Respon
       })
       .returning();
 
-    // Strip secrets from the echoed config, same as the GET endpoints — a
-    // create/update response must not return apiKey/botToken/authHeader in clear.
-    return res.status(201).json({ ...connector, config: sanitizeConfig(connector.config as Record<string, any>, connector.provider) });
+    // Strip secrets from the echoed row, same as the GET endpoints — a
+    // create/update response must not return apiKey/botToken/authHeader or the
+    // apiEndpoint webhook secret in clear.
+    return res.status(201).json(sanitizeConnector(connector));
   } catch (error: any) {
     intRouteLog.error(`Error creating integration: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     intRouteLog.error(`POST / failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -154,10 +161,13 @@ router.patch('/:id', isAuthenticated, requireAdmin, async (req: Request, res: Re
       return res.status(404).json({ error: 'Integration not found' });
     }
 
-    // Validate any webhook URL stored in config at write time
+    // Validate any webhook URL / apiEndpoint stored at write time
     const patchWebhookUrl = (validation.data.config as any)?.webhookUrl;
     if (patchWebhookUrl && !isAllowedWebhookUrl(String(patchWebhookUrl))) {
       return res.status(400).json({ error: 'Webhook URL in config is not allowed (private/loopback addresses blocked)' });
+    }
+    if (validation.data.apiEndpoint && !isAllowedWebhookUrl(String(validation.data.apiEndpoint))) {
+      return res.status(400).json({ error: 'apiEndpoint URL is not allowed (private/loopback addresses blocked)' });
     }
 
     const [updated] = await db.update(integrationConnectors)
@@ -171,7 +181,7 @@ router.patch('/:id', isAuthenticated, requireAdmin, async (req: Request, res: Re
       ))
       .returning();
 
-    return res.json({ ...updated, config: sanitizeConfig(updated.config as Record<string, any>, updated.provider) });
+    return res.json(sanitizeConnector(updated));
   } catch (error: any) {
     intRouteLog.error(`PATCH /:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return res.status(500).json({ error: 'Failed to update integration' });
@@ -265,7 +275,7 @@ router.post('/:id/toggle', isAuthenticated, requireAdmin, async (req: Request, r
       .where(and(eq(integrationConnectors.id, id), eq(integrationConnectors.tenantId, tenantId)))
       .returning();
 
-    return res.json({ ...updated, config: sanitizeConfig(updated.config as Record<string, any>, updated.provider) });
+    return res.json(sanitizeConnector(updated));
   } catch (error: any) {
     intRouteLog.error(`Error toggling integration: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     intRouteLog.error(`POST /:id/toggle failed: ${error?.message ?? String(error)}`, { stack: error?.stack });

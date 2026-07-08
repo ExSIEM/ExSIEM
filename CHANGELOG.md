@@ -2,6 +2,52 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.73.0] - 2026-07-08
+
+### Fix — integration webhook-secret leak; SOAR/ClickHouse/SAML reviewed clean
+
+Adversarial review of four previously-unreviewed subsystems: the SOAR execution
+engine + outbound integration delivery, the ClickHouse cold-tier query paths, and
+the SAML/LDAP auth paths. Three of the four reviewed **clean** and are documented
+here so the coverage is on record:
+
+- **SOAR / outbound SSRF — closed.** Every tenant-configured URL sink (Slack,
+  Discord, Teams, Mattermost, custom webhook, ServiceNow/Jira `instanceUrl`, ntfy
+  `serverUrl`, Splunk HEC, generic `api_call`/`disable_user`) already validates
+  with a DNS-resolving public-URL guard (private/loopback/metadata blocked,
+  fail-closed) plus `redirect:"error"` and a timeout. SOAR `run_script` allowlists
+  the script name, uses `execFile` (no shell) with flag-injection guards; all SQL
+  is parameterized; loops/retries/waits are bounded.
+- **ClickHouse cold tier — clean.** All user-influenced values are bound via
+  `query_params`; `ORDER BY`/columns are allowlisted; every query is tenant-scoped;
+  result rows are `LIMIT`-bounded.
+- **SAML / LDAP — clean.** Role/tenant are re-resolved from the DB (JIT role
+  allowlisted to `analyst`, tenant from server env), assertions are signature-
+  required with a **pinned** IdP cert, and LDAP is admin-scoped with a validated
+  filter (no per-login user-controlled bind/search).
+
+Fixed:
+
+- **Integration `apiEndpoint` webhook secret leaked by create/update/toggle**
+  (`server/integrationRoutes.ts`, MED). For chat/webhook providers the top-level
+  `apiEndpoint` column IS a bearer secret (a Slack/Discord incoming-webhook URL
+  embeds an unguessable token). The GET routes mask it via `sanitizeConnector`, but
+  `POST /`, `PATCH /:id`, and `POST /:id/toggle` echoed the raw row through only
+  `sanitizeConfig` — so a tenant admin who did not create the connector could read
+  another operator's webhook secret by flipping `isEnabled` or PATCHing a benign
+  field. All three responses now go through `sanitizeConnector`, masking
+  `apiEndpoint` exactly as GET does.
+- **`apiEndpoint` was not SSRF-validated at write time** (`server/integrationRoutes.ts`,
+  LOW/defense-in-depth). Only `config.webhookUrl` was checked on create/patch; the
+  `apiEndpoint` target is now public-URL validated at write time too (the send path
+  already re-validated with DNS, so this is early feedback, not a live-SSRF fix).
+- **Cold-tier search did not clamp caller limit/maxFiles** (`server/coldTierQuery.ts`,
+  LOW). `searchColdTier` now bounds `limit` (≤50k) and `maxFiles` (≤5k) so a large
+  request can't drive an unbounded cold-tier scan into memory.
+
+Security-regression gate +3 (75 total): apiEndpoint masking + write-time
+validation, cold-tier scan bound.
+
 ## [2.72.0] - 2026-07-08
 
 ### Fix — remote-CSV import DoS + privilege gap, OIDC audit-trail tenant integrity

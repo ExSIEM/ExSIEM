@@ -412,6 +412,25 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "localAuth.ts: audit-event write failures must be logged, not silently swallowed");
 }
 
+// ── 40. Integration write/toggle responses must mask the apiEndpoint secret ────
+{
+  const ir = stripComments(read("server/integrationRoutes.ts"));
+  // create / patch / toggle must echo through sanitizeConnector (which masks the
+  // apiEndpoint webhook secret), not the raw {...row, config: sanitizeConfig(...)}.
+  ok(!/json\(\{\s*\.\.\.(?:connector|updated),\s*config:\s*sanitizeConfig\(/.test(ir),
+    "integrationRoutes.ts: create/patch/toggle must use sanitizeConnector (raw ...row spread leaks the apiEndpoint webhook secret)");
+  ok(/data\.apiEndpoint && !isAllowedWebhookUrl\(/.test(ir) && /validation\.data\.apiEndpoint && !isAllowedWebhookUrl\(/.test(ir),
+    "integrationRoutes.ts: apiEndpoint must be public-URL validated at write time (SSRF defense-in-depth)");
+}
+
+// ── 41. Cold-tier search must clamp caller-supplied limit/maxFiles (no OOM) ─────
+{
+  const ct = stripComments(read("server/coldTierQuery.ts"));
+  ok(/Math\.min\(Math\.max\(1, input\.limit[^)]*\), 50_000\)/.test(ct) &&
+     /Math\.min\(Math\.max\(1, input\.maxFiles[^)]*\), 5_000\)/.test(ct),
+    "coldTierQuery.ts: searchColdTier must clamp caller limit/maxFiles to bound cold-tier scan memory");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

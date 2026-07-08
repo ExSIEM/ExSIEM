@@ -92,8 +92,11 @@ async function ensureFacadeColumns(): Promise<void> {
 export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearchResult> {
   await ensureFacadeColumns();
   const startedAt = Date.now();
-  const limit = input.limit ?? 10_000;
-  const maxFiles = input.maxFiles ?? 1000;
+  // Clamp caller-supplied bounds so a large limit/maxFiles can't drive an
+  // unbounded cold-tier scan into memory (defense-in-depth; most callers pass
+  // the defaults).
+  const limit = Math.min(Math.max(1, input.limit ?? 10_000), 50_000);
+  const maxFiles = Math.min(Math.max(1, input.maxFiles ?? 1000), 5_000);
 
   // ── 1. Pick candidate files using indexed columns ────────────────────
   const conds: any[] = [eq(logObjectReferences.tenantId, input.tenantId)];
