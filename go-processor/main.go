@@ -160,14 +160,14 @@ func (p *processor) processMessage(msg kafka.Message) {
 
 	// Emit detection events if MITRE patterns matched
 	if len(detections) > 0 {
-		severity, techniqueID := mitre.HighestSeverity(detections)
+		severity, techniqueID, ruleName := mitre.HighestSeverity(detections)
 		detection := DetectionMessage{
 			TenantID:    raw.TenantID,
 			RuleID:      "mitre-" + techniqueID,
-			RuleName:    detections[0].Name,
+			RuleName:    ruleName,
 			Severity:    severity,
 			MitreTag:    techniqueID,
-			Description: fmt.Sprintf("MITRE %s detected: %s", techniqueID, detections[0].Name),
+			Description: fmt.Sprintf("MITRE %s detected: %s", techniqueID, ruleName),
 			InvolvedLogs: []string{id},
 			SourceIPs:   nonEmpty(parsed.SourceIP),
 			TriggeredAt: time.Now().UTC().Format(time.RFC3339),
@@ -250,7 +250,7 @@ func main() {
 	fmt.Printf("  GOMAXPROCS: %d\n", runtime.GOMAXPROCS(0))
 
 	// Initialize ClickHouse batch writer
-	chWriter, err := writer.NewBatchWriter(cfg.ClickHouseURL, cfg.BatchSize, cfg.BatchFlushMs)
+	chWriter, err := writer.NewBatchWriter(cfg.ClickHouseURL, cfg.ClickHouseUser, cfg.ClickHousePass, cfg.ClickHouseDB, cfg.BatchSize, cfg.BatchFlushMs)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ClickHouse init failed: %v\n", err)
 		os.Exit(1)

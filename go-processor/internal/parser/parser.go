@@ -543,7 +543,16 @@ func normalizeLevel(s string) string {
 }
 
 func kvLevel(kv map[string]string) string {
-	return normalizeLevel(kv["sev"])
+	// LEEF's `sev` is a NUMERIC severity (1-10). normalizeLevel only understands
+	// textual tokens and returns "info" for any digit string, so every LEEF event
+	// (e.g. sev=9) was silently downgraded to "info" — the same class of bug the
+	// RFC-5424 priToLevel path already fixed. Map a numeric sev the way CEF does;
+	// fall back to textual normalization for non-numeric values.
+	sev := strings.TrimSpace(kv["sev"])
+	if n, err := strconv.Atoi(sev); err == nil {
+		return cefSeverityToLevel(n)
+	}
+	return normalizeLevel(sev)
 }
 
 func actionFromKV(kv map[string]string) string {

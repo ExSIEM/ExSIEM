@@ -55,13 +55,27 @@ type BatchWriter struct {
 	lastFlush time.Time
 }
 
-func NewBatchWriter(dsn string, flushSize int, flushTimeoutMs int) (*BatchWriter, error) {
+func NewBatchWriter(dsn, cfgUser, cfgPass, cfgDB string, flushSize int, flushTimeoutMs int) (*BatchWriter, error) {
+	// Resolve auth from the dedicated CLICKHOUSE_USER/PASSWORD/DB config (a common
+	// pattern when the DSN is kept credential-free), but let a DSN that actually
+	// embeds credentials / a database path win. Previously these config fields were
+	// loaded and never used — the writer parsed the DSN only — so setting the env
+	// vars was silently ignored and any non-default deployment authed as
+	// default/empty against db "exsiem", failing auth and dropping every batch.
+	user, pass, database := cfgUser, cfgPass, cfgDB
+	if dsnHasCreds(dsn) {
+		user = parseDSNUser(dsn)
+		pass = parseDSNPass(dsn)
+	}
+	if dsnHasDBPath(dsn) {
+		database = parseDSNDB(dsn)
+	}
 	conn, err := clickhouse.Open(&clickhouse.Options{
 		Addr: []string{parseDSNAddr(dsn)},
 		Auth: clickhouse.Auth{
-			Database: parseDSNDB(dsn),
-			Username: parseDSNUser(dsn),
-			Password: parseDSNPass(dsn),
+			Database: database,
+			Username: user,
+			Password: pass,
 		},
 		Settings: clickhouse.Settings{
 			"async_insert":              1,
@@ -268,6 +282,28 @@ func parseDSNDB(dsn string) string {
 		}
 	}
 	return "exsiem"
+}
+
+// dsnHasCreds reports whether the DSN embeds a user[:pass]@ authority.
+func dsnHasCreds(dsn string) bool {
+	after := dsn
+	if idx := indexOf(after, "://"); idx >= 0 {
+		after = after[idx+3:]
+	}
+	return indexOf(after, "@") >= 0
+}
+
+// dsnHasDBPath reports whether the DSN specifies a non-empty /database path.
+func dsnHasDBPath(dsn string) bool {
+	after := dsn
+	if idx := indexOf(after, "://"); idx >= 0 {
+		after = after[idx+3:]
+	}
+	if idx := indexOf(after, "@"); idx >= 0 {
+		after = after[idx+1:]
+	}
+	slash := indexOf(after, "/")
+	return slash >= 0 && slash < len(after)-1
 }
 
 func parseDSNUser(dsn string) string {

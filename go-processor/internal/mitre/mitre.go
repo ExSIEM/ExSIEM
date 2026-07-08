@@ -105,8 +105,12 @@ func Match(message string) []Detection {
 	return results
 }
 
-// HighestSeverity returns the most severe detection's severity string and first techniqueID.
-func HighestSeverity(detections []Detection) (severity, techniqueID string) {
+// HighestSeverity returns the most severe detection's severity, techniqueID, and
+// name. It returns the NAME too so callers don't mix the winning technique's ID
+// with detections[0]'s name — matches append in pattern order, so detections[0]
+// is the lowest-indexed match, not the most severe, which produced
+// self-contradicting alerts (e.g. tag T1486 labeled with the "Brute Force" name).
+func HighestSeverity(detections []Detection) (severity, techniqueID, name string) {
 	rank := map[string]int{"critical": 4, "high": 3, "medium": 2, "low": 1}
 	best := 0
 	for _, d := range detections {
@@ -114,6 +118,7 @@ func HighestSeverity(detections []Detection) (severity, techniqueID string) {
 			best = r
 			severity = d.Severity
 			techniqueID = d.TechniqueID
+			name = d.Name
 		}
 	}
 	return
