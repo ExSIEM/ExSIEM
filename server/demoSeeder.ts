@@ -15,14 +15,18 @@
  */
 
 import { db } from "./db";
-import { securityLogs, alerts, offenses, uebaAnomalies, uebaUserProfiles, iocEntries, logOffenseMapping, mitreAttackTechniques, complianceFrameworks, uebaRiskRules, loginEvents, securityAuditEvents, logIngestionSources, networkAssets, savedHunts, savedSearches } from "@shared/schema";
+import { securityLogs, alerts, offenses, uebaAnomalies, uebaUserProfiles, iocEntries, logOffenseMapping, mitreAttackTechniques, complianceFrameworks, uebaRiskRules, loginEvents, securityAuditEvents, logIngestionSources, networkAssets, savedHunts, savedSearches, vulnerabilityFindings, entityProfiles, entitySightings, attackPaths, attackPathNodes, attackPathEdges, darkWebMentions, credentialBreaches, customDashboards, threatRules, soarPlaybookExecutions, soarPlaybooks, users } from "@shared/schema";
 import { attackChains, ensureAttackChainsTable } from "./attackChainPredictor";
+import { honeypots } from "./deceptionEngine";
+import { networkFlows } from "./netflowCollector";
+import { supplyChainRisks } from "./supplyChainMonitor";
 import { cases } from "./caseRoutes";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { randomBytes } from "crypto";
 import { batchLogWriter, type BatchLogEntry, type LogPriority } from "./batchLogWriter";
 import { runCausalityAnalysis } from "./causalityEngine";
+import { backfillRollups } from "./rollupRefresher";
 
 const log = createChildLogger("demo-seeder");
 
@@ -831,6 +835,522 @@ async function seedSupportingTelemetry(tenantId: string): Promise<void> {
 }
 
 /**
+ * FIM (file-integrity) and SCA (compliance-sca) security_logs.
+ *
+ * The compliance page's FIM and SCA tabs query GET /api/logs/management with
+ * component=file-integrity / component=compliance-sca, which filters
+ * security_logs by `source` (ilike). We also set `category` to the same value
+ * (the task spec references it) so both filter paths light up. Recent
+ * timestamps (last 24h) keep them inside the default time range.
+ */
+async function seedFimScaLogs(tenantId: string): Promise<void> {
+  const now = Date.now();
+  const HOUR = 60 * 60 * 1000;
+  const hosts = ["web-prod-01", "db-prod-01", "dc-01", "fileserver-01", "endpoint-finance-12", "k8s-node-03"];
+  const logs: any[] = [];
+
+  const fimFiles = [
+    "/etc/passwd", "/etc/shadow", "/etc/ssh/sshd_config", "/etc/hosts",
+    "/usr/bin/sudo", "/bin/bash", "/etc/crontab", "C:\\Windows\\System32\\drivers\\etc\\hosts",
+    "/etc/pam.d/common-auth", "/var/www/html/index.php",
+  ];
+  for (let i = 0; i < 12; i++) {
+    const changeType = pick(["modified", "created", "permissions changed", "deleted", "ownership changed"]);
+    const suspicious = chance(0.35);
+    logs.push({
+      tenantId,
+      timestamp: new Date(now - randInt(0, 23) * HOUR - randInt(0, 59) * 60000),
+      source: "file-integrity",
+      level: suspicious ? "warn" : "info",
+      category: "file-integrity",
+      message: `FIM: ${fimFiles[i % fimFiles.length]} ${changeType} on ${pick(hosts)}${suspicious ? " (unexpected change)" : ""}`,
+      user: pick(["root", "administrator", "svc_backup", "j.smith"]),
+      threatScore: suspicious ? randInt(5, 8) : randInt(0, 2),
+      eventType: "file_integrity_change",
+    });
+  }
+
+  const scaChecks: Array<[string, string, boolean]> = [
+    ["CIS 1.1.1", "Ensure mounting of cramfs filesystems is disabled", true],
+    ["CIS 5.2.5", "Ensure SSH root login is disabled", false],
+    ["CIS 1.4.1", "Ensure permissions on bootloader config are configured", true],
+    ["CIS 5.3.1", "Ensure password creation requirements are configured", false],
+    ["CIS 4.1.3", "Ensure changes to system administration scope are collected", true],
+    ["CIS 2.2.1", "Ensure time synchronization is in use", true],
+    ["CIS 5.4.4", "Ensure default user umask is 027 or more restrictive", false],
+    ["CIS 3.5.1", "Ensure firewall rules exist for all open ports", true],
+  ];
+  for (let i = 0; i < 14; i++) {
+    const [checkId, title, passed] = scaChecks[i % scaChecks.length];
+    logs.push({
+      tenantId,
+      timestamp: new Date(now - randInt(0, 23) * HOUR - randInt(0, 59) * 60000),
+      source: "compliance-sca",
+      level: passed ? "info" : "warn",
+      category: "compliance-sca",
+      message: `SCA ${checkId} [${passed ? "PASS" : "FAIL"}] ${title} on ${pick(hosts)}`,
+      threatScore: passed ? 0 : randInt(3, 6),
+      eventType: "sca_check",
+    });
+  }
+
+  await db.insert(securityLogs).values(logs);
+  log.info("Seeded FIM/SCA logs", { count: logs.length });
+}
+
+/**
+ * Feature-page tables that the seeder never populated, leaving each page empty
+ * after "Load Demo Data". Every insert sets tenantId to the seed tenant and
+ * uses recent timestamps. Each block is independently try/caught so a single
+ * missing table (some are created lazily by their engine's init) never fails
+ * the whole seed.
+ */
+async function seedFeatureTables(tenantId: string): Promise<void> {
+  const now = Date.now();
+  const DAY = 24 * 60 * 60 * 1000;
+  const HOUR = 60 * 60 * 1000;
+  const hosts = ["web-prod-01", "db-prod-01", "dc-01", "firewall-edge-01", "vpn-gw-01", "endpoint-finance-12", "fileserver-01", "k8s-node-03", "mail-relay-01"];
+  const users_ = ["j.smith", "k.harris", "a.patel", "m.jones", "l.chen", "d.garcia", "administrator"];
+  const recentTs = () => new Date(now - randInt(0, 2 * DAY));
+
+  // A tenant user is needed for NOT-NULL createdBy columns.
+  let seedUserId: string | null = null;
+  try {
+    const [u] = await db.select({ id: users.id }).from(users).where(eq(users.tenantId, tenantId)).limit(1);
+    seedUserId = u?.id ?? null;
+  } catch { /* users table always exists, but be safe */ }
+
+  // ── vulnerability_findings (vulnerabilities page) ───────────────────────────
+  try {
+    const vulnDefs = [
+      { vuln: "CVE-2024-3094", pkg: "xz-utils", eco: "Ubuntu:22.04", sev: "critical" as const, cvss: 10.0, fixed: "5.6.1-1", summary: "Malicious backdoor in xz/liblzma affecting SSH" },
+      { vuln: "CVE-2021-44228", pkg: "log4j-core", eco: "Maven", sev: "critical" as const, cvss: 10.0, fixed: "2.17.1", summary: "Log4Shell remote code execution via JNDI lookup" },
+      { vuln: "CVE-2023-38545", pkg: "curl", eco: "Ubuntu:22.04", sev: "high" as const, cvss: 7.5, fixed: "8.4.0", summary: "SOCKS5 heap buffer overflow in libcurl" },
+      { vuln: "CVE-2024-21626", pkg: "runc", eco: "Go", sev: "high" as const, cvss: 8.6, fixed: "1.1.12", summary: "Container escape via leaked file descriptor" },
+      { vuln: "CVE-2023-4863", pkg: "libwebp", eco: "Ubuntu:22.04", sev: "high" as const, cvss: 8.8, fixed: "1.3.2", summary: "Heap buffer overflow in WebP image decoding" },
+      { vuln: "CVE-2022-3602", pkg: "openssl", eco: "Ubuntu:22.04", sev: "medium" as const, cvss: 6.5, fixed: "3.0.7", summary: "X.509 email address buffer overflow" },
+      { vuln: "GHSA-jfh8-c2jp-5v3q", pkg: "lodash", eco: "npm", sev: "medium" as const, cvss: 5.3, fixed: "4.17.21", summary: "Prototype pollution in lodash" },
+      { vuln: "CVE-2023-45853", pkg: "zlib", eco: "Ubuntu:22.04", sev: "low" as const, cvss: 3.9, fixed: "1.3.dfsg-3", summary: "Integer overflow in MiniZip" },
+    ];
+    const vulnRows = vulnDefs.map((v) => ({
+      tenantId,
+      hostname: `${pick(hosts)}.corp.example`,
+      source: v.eco === "npm" || v.eco === "Maven" || v.eco === "Go" ? "osv-dep" : "osv",
+      vulnId: v.vuln,
+      cveIds: v.vuln.startsWith("CVE") ? [v.vuln] : [],
+      packageName: v.pkg,
+      packageEcosystem: v.eco,
+      packageVersion: `${randInt(1, 9)}.${randInt(0, 20)}.${randInt(0, 30)}`,
+      severity: v.sev,
+      cvssScore: v.cvss,
+      summary: v.summary,
+      fixedIn: v.fixed,
+      status: chance(0.75) ? "active" as const : "resolved" as const,
+      firstSeen: new Date(now - randInt(1, 20) * DAY),
+      lastSeen: recentTs(),
+    }));
+    await db.insert(vulnerabilityFindings).values(vulnRows).onConflictDoNothing();
+    log.info("Seeded vulnerability findings", { count: vulnRows.length });
+  } catch (e: any) { log.warn(`vulnerability_findings seed skipped: ${e?.message ?? String(e)}`); }
+
+  // ── entity_profiles (+ entity_sightings) (entity-profiling page) ────────────
+  try {
+    const entityDefs: Array<{ type: any; value: string; risk: number }> = [
+      { type: "ip_address", value: randExternalIp(), risk: 88 },
+      { type: "ip_address", value: randExternalIp(), risk: 65 },
+      { type: "domain", value: "k3rb3ros.ru", risk: 92 },
+      { type: "domain", value: "paypa1-secure.com", risk: 74 },
+      { type: "file_hash", value: randHex(64), risk: 81 },
+      { type: "email", value: "billing@dropbox-share-files.net", risk: 58 },
+      { type: "user_account", value: "contractor01", risk: 46 },
+      { type: "hostname", value: "endpoint-finance-12", risk: 33 },
+    ];
+    const levelFor = (r: number) => r >= 80 ? "critical" as const : r >= 60 ? "high" as const : r >= 35 ? "medium" as const : r >= 15 ? "low" as const : "info" as const;
+    const profileRows = entityDefs.map((e) => ({
+      tenantId,
+      entityType: e.type,
+      normalizedValue: e.value,
+      displayName: e.value,
+      riskScore: e.risk,
+      riskLevel: levelFor(e.risk),
+      confidence: randInt(60, 98),
+      totalSightings: randInt(2, 25),
+      sourceSummary: { ioc_entries: randInt(0, 5), security_logs: randInt(1, 20), ueba_anomalies: randInt(0, 3) },
+      tags: ["demo", pick(["c2", "phishing", "scanner", "insider"])],
+      firstSeen: new Date(now - randInt(1, 14) * DAY),
+      lastSeen: recentTs(),
+      status: chance(0.6) ? "active" as const : pick(["watchlisted", "resolved"]) as any,
+    }));
+    const insertedEntities = await db.insert(entityProfiles).values(profileRows)
+      .onConflictDoNothing().returning({ id: entityProfiles.id });
+    if (insertedEntities.length > 0) {
+      const sightingSources = ["ioc_entry", "security_log", "ueba_anomaly", "ai_insight", "offense_artifact"] as const;
+      const sightingRows: any[] = [];
+      for (const ent of insertedEntities) {
+        const n = randInt(2, 4);
+        for (let i = 0; i < n; i++) {
+          sightingRows.push({
+            entityProfileId: ent.id,
+            tenantId,
+            sourceType: pick(sightingSources as unknown as string[]),
+            sourceField: pick(["sourceIp", "destinationIp", "domain", "hash", "user"]),
+            context: `Observed in demo telemetry on ${pick(hosts)}`,
+            confidence: randInt(40, 95),
+            severity: pick(["critical", "high", "medium", "low", "info"]),
+            seenAt: recentTs(),
+          });
+        }
+      }
+      await db.insert(entitySightings).values(sightingRows);
+      log.info("Seeded entity profiles + sightings", { profiles: insertedEntities.length, sightings: sightingRows.length });
+    }
+  } catch (e: any) { log.warn(`entity_profiles seed skipped: ${e?.message ?? String(e)}`); }
+
+  // ── attack_paths (+ nodes, edges) (attack-path page) ────────────────────────
+  try {
+    const pathDefs = [
+      { name: "External Foothold → Domain Admin", type: "privilege_escalation", sev: "critical", phases: ["initial-access", "credential-access", "lateral-movement", "privilege-escalation"] },
+      { name: "Phishing → Ransomware Deployment", type: "ransomware", sev: "critical", phases: ["initial-access", "execution", "impact"] },
+      { name: "Insider Data Staging → Exfiltration", type: "data_exfiltration", sev: "high", phases: ["collection", "exfiltration"] },
+      { name: "VPN Compromise → Lateral Movement", type: "lateral_movement", sev: "high", phases: ["initial-access", "lateral-movement"] },
+      { name: "Web Exploit → Persistence", type: "apt", sev: "medium", phases: ["initial-access", "persistence"] },
+    ];
+    for (const pd of pathDefs) {
+      const start = new Date(now - randInt(2, 24) * HOUR);
+      const end = new Date(now - randInt(0, 2) * HOUR);
+      const [path] = await db.insert(attackPaths).values({
+        tenantId,
+        name: pd.name,
+        description: `Demo attack path: ${pd.name}. Reconstructed from correlated demo telemetry.`,
+        attackType: pd.type,
+        severity: pd.sev,
+        confidence: Number((Math.random() * 0.35 + 0.6).toFixed(2)),
+        startTime: start,
+        endTime: end,
+        isActive: chance(0.7),
+        affectedAssets: [pick(hosts), pick(hosts)],
+        killChainPhases: pd.phases,
+        generatedBy: "correlation",
+        lastAnalyzedAt: end,
+      }).returning({ id: attackPaths.id });
+      if (!path) continue;
+
+      const nodeSpecs = [
+        { nodeType: "network", nodeLabel: "Internet", ipAddress: randExternalIp(), compromised: true, risk: 90 },
+        { nodeType: "host", nodeLabel: pick(hosts), hostname: `${pick(hosts)}.corp.example`, compromised: true, risk: 75 },
+        { nodeType: "credential", nodeLabel: pick(users_), username: pick(users_), compromised: true, risk: 68 },
+        { nodeType: "host", nodeLabel: "dc-01", hostname: "dc-01.corp.example", compromised: chance(0.5), risk: 95 },
+      ];
+      const insertedNodes = await db.insert(attackPathNodes).values(
+        nodeSpecs.map((n, i) => ({
+          attackPathId: path.id,
+          nodeType: n.nodeType,
+          nodeLabel: n.nodeLabel,
+          ipAddress: (n as any).ipAddress ?? null,
+          hostname: (n as any).hostname ?? null,
+          username: (n as any).username ?? null,
+          isCompromised: n.compromised,
+          compromisedAt: n.compromised ? new Date(now - randInt(1, 20) * HOUR) : null,
+          riskScore: n.risk,
+          mitreTechniques: [pick(["T1078", "T1021.001", "T1059.001", "T1110.001", "T1486"])],
+          positionX: i * 200,
+          positionY: (i % 2) * 120,
+        }))
+      ).returning({ id: attackPathNodes.id });
+
+      const edgeTypes = ["network_connection", "credential_theft", "lateral_movement", "privilege_escalation"] as const;
+      const edgeRows: any[] = [];
+      for (let i = 0; i < insertedNodes.length - 1; i++) {
+        edgeRows.push({
+          attackPathId: path.id,
+          sourceNodeId: insertedNodes[i].id,
+          targetNodeId: insertedNodes[i + 1].id,
+          edgeType: edgeTypes[i % edgeTypes.length],
+          edgeLabel: edgeTypes[i % edgeTypes.length].replace(/_/g, " "),
+          timestamp: new Date(now - randInt(1, 20) * HOUR),
+          technique: pick(["T1078", "T1021.001", "T1003", "T1548"]),
+          tactic: pick(["lateral-movement", "credential-access", "privilege-escalation"]),
+          confidence: Number((Math.random() * 0.35 + 0.6).toFixed(2)),
+        });
+      }
+      if (edgeRows.length > 0) await db.insert(attackPathEdges).values(edgeRows);
+      await db.update(attackPaths).set({ totalNodes: insertedNodes.length, totalEdges: edgeRows.length }).where(eq(attackPaths.id, path.id));
+    }
+    log.info("Seeded attack paths", { count: pathDefs.length });
+  } catch (e: any) { log.warn(`attack_paths seed skipped: ${e?.message ?? String(e)}`); }
+
+  // ── dark_web_mentions + credential_breaches (dark-web-monitoring page) ───────
+  try {
+    const mentionDefs = [
+      { mt: "credential", st: "marketplace", src: "BreachForums", content: "Selling 12,400 corp.example employee credentials (fresh dump)", tl: "critical" },
+      { mt: "data_sale", st: "forum", src: "Exploit.in", content: "Database access to corp.example CRM offered for 4 BTC", tl: "critical" },
+      { mt: "brand", st: "paste_site", src: "Pastebin", content: "corp.example internal VPN configs leaked", tl: "high" },
+      { mt: "executive", st: "chat", src: "Telegram/DarkMarket", content: "CEO j.smith@corp.example PII circulating", tl: "high" },
+      { mt: "domain", st: "forum", src: "RaidForums", content: "Phishing kit targeting corp.example login portal", tl: "medium" },
+      { mt: "credential", st: "marketplace", src: "Genesis Market", content: "Bot with corp.example session cookies for sale", tl: "high" },
+    ];
+    const mentionRows = mentionDefs.map((m) => ({
+      tenantId,
+      mentionType: m.mt,
+      sourceType: m.st,
+      sourceName: m.src,
+      sourceUrl: `http://${randHex(16)}.onion/thread/${randInt(1000, 9999)}`,
+      content: m.content,
+      matchedKeywords: ["corp.example", pick(["credentials", "database", "VPN", "PII"])],
+      threatLevel: m.tl,
+      discoveredAt: recentTs(),
+      status: pick(["new", "reviewing", "confirmed"]),
+    }));
+    await db.insert(darkWebMentions).values(mentionRows as any);
+
+    const breachSources = ["Collection #1", "LinkedIn 2021", "Dropbox 2012", "Adobe 2013", "MOVEit 2023", "Ticketmaster 2024"];
+    const breachRows = breachSources.map((bs) => {
+      const pwd = chance(0.7);
+      return {
+        tenantId,
+        domainId: null,
+        emailHash: randHex(64),
+        breachSource: bs,
+        breachDate: new Date(now - randInt(30, 900) * DAY),
+        discoveredAt: recentTs(),
+        dataTypesExposed: ["email", ...(pwd ? ["password"] : []), ...(chance(0.4) ? ["phone"] : [])],
+        passwordIncluded: pwd,
+        passwordStrength: pwd ? pick(["weak", "medium", "strong"]) : null,
+        severity: pwd ? pick(["critical", "high"]) : pick(["medium", "low"]),
+        status: pick(["new", "notified", "investigating"]),
+      };
+    });
+    await db.insert(credentialBreaches).values(breachRows as any).onConflictDoNothing();
+    log.info("Seeded dark web mentions + credential breaches", { mentions: mentionRows.length, breaches: breachRows.length });
+  } catch (e: any) { log.warn(`dark_web/credential_breaches seed skipped: ${e?.message ?? String(e)}`); }
+
+  // ── honeypots (deception page) ──────────────────────────────────────────────
+  try {
+    const hpDefs = [
+      { name: "Fake Admin Portal", type: "fake_login" as const, path: "/admin/login", sev: "critical" as const },
+      { name: "Honey Token AWS Key", type: "honey_token" as const, token: `AKIA${randHex(16).toUpperCase()}`, sev: "critical" as const },
+      { name: "Canary Financials Doc", type: "canary_file" as const, path: "/shared/finance/2025_salaries.xlsx", sev: "high" as const },
+      { name: "Decoy SSH Service", type: "fake_service" as const, path: null, sev: "high" as const },
+      { name: "Fake API Endpoint", type: "http_endpoint" as const, path: "/api/internal/debug", sev: "medium" as const },
+      { name: "DNS Sinkhole Trap", type: "dns_sinkhole" as const, path: null, sev: "high" as const },
+    ];
+    const hpRows = hpDefs.map((h) => {
+      const triggered = chance(0.5);
+      return {
+        tenantId,
+        name: h.name,
+        description: `Demo ${h.type.replace(/_/g, " ")} honeypot`,
+        honeypotType: h.type,
+        path: (h as any).path ?? null,
+        tokenValue: (h as any).token ?? null,
+        isActive: true,
+        triggerCount: triggered ? randInt(1, 8) : 0,
+        lastTriggeredAt: triggered ? new Date(now - randInt(1, 40) * HOUR) : null,
+        alertSeverity: h.sev,
+        responseTemplate: "HTTP/1.1 200 OK\\r\\n\\r\\n<html><body>Loading...</body></html>",
+      };
+    });
+    await db.insert(honeypots).values(hpRows as any).onConflictDoNothing();
+    log.info("Seeded honeypots", { count: hpRows.length });
+  } catch (e: any) { log.warn(`honeypots seed skipped: ${e?.message ?? String(e)}`); }
+
+  // ── network_flows (network-flow page) ───────────────────────────────────────
+  try {
+    const collector = "10.0.0.10";
+    const protoMap: Array<[number, string, number]> = [[6, "TCP", 443], [6, "TCP", 22], [17, "UDP", 53], [6, "TCP", 3389], [1, "ICMP", 0], [17, "UDP", 123]];
+    const flowRows: any[] = [];
+    for (let i = 0; i < 40; i++) {
+      const [proto, pname, dport] = pick(protoMap);
+      const anomalous = chance(0.2);
+      const internal = randIp(pick(["10.0.1", "10.0.2", "10.0.3", "172.16.4"]));
+      const external = randExternalIp();
+      const outbound = chance(0.5);
+      const start = new Date(now - randInt(0, 2 * DAY));
+      flowRows.push({
+        tenantId,
+        collectorIp: collector,
+        srcIp: outbound ? internal : external,
+        dstIp: outbound ? external : internal,
+        srcPort: randInt(1024, 65535),
+        dstPort: dport,
+        protocol: proto,
+        protocolName: pname,
+        bytes: randInt(200, 50_000_000),
+        packets: randInt(1, 40000),
+        durationMs: randInt(1, 600000),
+        flowVersion: 9,
+        flowDirection: outbound ? "outbound" : "inbound",
+        threatScore: anomalous ? randInt(50, 95) : randInt(0, 20),
+        isAnomalous: anomalous,
+        tags: anomalous ? ["demo", pick(["beaconing", "data-egress", "port-scan"])] : ["demo"],
+        flowStartAt: start,
+        flowEndAt: new Date(start.getTime() + randInt(1000, 600000)),
+      });
+    }
+    await db.insert(networkFlows).values(flowRows);
+    log.info("Seeded network flows", { count: flowRows.length });
+  } catch (e: any) { log.warn(`network_flows seed skipped: ${e?.message ?? String(e)}`); }
+
+  // ── supply_chain_risks (supply-chain page) ──────────────────────────────────
+  try {
+    const scDefs = [
+      { rt: "malicious_package" as const, sev: "critical" as const, title: "Malicious npm package detected", comp: "event-stream@3.3.6" },
+      { rt: "typosquat" as const, sev: "high" as const, title: "Typosquat of popular package", comp: "python-dateutill" },
+      { rt: "dependency_confusion" as const, sev: "high" as const, title: "Internal package name resolvable on public registry", comp: "@corp/internal-utils" },
+      { rt: "compromised_dependency" as const, sev: "critical" as const, title: "Transitive dependency with known backdoor", comp: "ua-parser-js@0.7.29" },
+      { rt: "build_tool_anomaly" as const, sev: "medium" as const, title: "Unexpected network call during build", comp: "webpack build step" },
+      { rt: "ci_cd_compromise" as const, sev: "high" as const, title: "Unauthorized modification to CI pipeline", comp: ".github/workflows/deploy.yml" },
+    ];
+    const scRows = scDefs.map((s) => ({
+      tenantId,
+      riskType: s.rt,
+      severity: s.sev,
+      title: s.title,
+      description: `Demo supply-chain risk: ${s.title} affecting ${s.comp}.`,
+      affectedComponent: s.comp,
+      evidence: { detector: "demo-seed", detail: `Flagged ${s.comp} during dependency scan` },
+      iocMatches: [],
+      status: pick(["active", "investigating"]),
+      detectedAt: recentTs(),
+    }));
+    await db.insert(supplyChainRisks).values(scRows as any);
+    log.info("Seeded supply chain risks", { count: scRows.length });
+  } catch (e: any) { log.warn(`supply_chain_risks seed skipped: ${e?.message ?? String(e)}`); }
+
+  // ── scheduled_reports (raw-SQL table from reportScheduler.ts) ────────────────
+  try {
+    const reportDefs = [
+      { name: "Weekly Executive Summary", type: "executive", framework: null, schedule: "0 8 * * 1", format: "pdf" },
+      { name: "Daily Offense Digest", type: "offenses", framework: null, schedule: "0 7 * * *", format: "json" },
+      { name: "PCI DSS Compliance Report", type: "compliance", framework: "PCI_DSS", schedule: "0 6 1 * *", format: "pdf" },
+      { name: "SOC 2 Controls Report", type: "compliance", framework: "SOC2", schedule: "0 6 1 * *", format: "pdf" },
+      { name: "Monthly Vulnerability Report", type: "vulnerabilities", framework: null, schedule: "0 6 1 * *", format: "csv" },
+    ];
+    for (const r of reportDefs) {
+      await db.execute(sql`
+        INSERT INTO scheduled_reports (tenant_id, name, report_type, framework, schedule, recipients, format, last_run_at, next_run_at, is_active)
+        VALUES (${tenantId}, ${r.name}, ${r.type}, ${r.framework}, ${r.schedule},
+                ${sql`ARRAY['soc@corp.example','ciso@corp.example']::text[]`}, ${r.format},
+                ${new Date(now - randInt(1, 7) * DAY)}, ${new Date(now + randInt(1, 7) * DAY)}, true)
+      `);
+    }
+    log.info("Seeded scheduled reports", { count: reportDefs.length });
+  } catch (e: any) { log.warn(`scheduled_reports seed skipped: ${e?.message ?? String(e)}`); }
+
+  // ── custom_dashboards (custom-dashboards page) ──────────────────────────────
+  try {
+    if (seedUserId) {
+      const dashDefs = [
+        { name: "SOC Overview", desc: "At-a-glance security posture", tags: ["soc", "overview"] },
+        { name: "Threat Hunting Board", desc: "IOC hits and hunt results", tags: ["hunting", "ioc"] },
+        { name: "Executive Risk Dashboard", desc: "Business-level risk metrics", tags: ["executive"] },
+        { name: "Network Traffic Monitor", desc: "Flow volume and anomalies", tags: ["network"] },
+      ];
+      const dashRows = dashDefs.map((d) => ({
+        name: d.name,
+        description: d.desc,
+        isShared: chance(0.5),
+        createdBy: seedUserId!,
+        tenantId,
+        tags: d.tags,
+        layoutConfig: {
+          columns: 12,
+          widgets: [
+            { id: "w1", type: "metric_card", x: 0, y: 0, w: 3, h: 2, dataSource: "offenses" },
+            { id: "w2", type: "line_chart", x: 3, y: 0, w: 6, h: 3, dataSource: "security_logs" },
+            { id: "w3", type: "bar_chart", x: 9, y: 0, w: 3, h: 3, dataSource: "alerts" },
+          ],
+        },
+      }));
+      await db.insert(customDashboards).values(dashRows as any).onConflictDoNothing();
+      log.info("Seeded custom dashboards", { count: dashRows.length });
+    } else {
+      log.warn("custom_dashboards seed skipped: no tenant user for createdBy");
+    }
+  } catch (e: any) { log.warn(`custom_dashboards seed skipped: ${e?.message ?? String(e)}`); }
+
+  // ── threat_rules (threat-rules page) ────────────────────────────────────────
+  try {
+    const ruleRows: any[] = [];
+    const badHashes = ["Emotet dropper", "Cobalt Strike beacon", "AgentTesla stealer", "Qakbot loader", "Mimikatz build"];
+    for (let i = 0; i < badHashes.length; i++) {
+      ruleRows.push({
+        tenantId,
+        kind: "hash",
+        name: `Block known-bad: ${badHashes[i]}`,
+        severity: pick(["critical", "high"]),
+        enabled: true,
+        definition: { hash: randHex(64), algo: "sha256" },
+        source: "demo-seed threat feed",
+        createdBy: seedUserId,
+      });
+    }
+    ruleRows.push({
+      tenantId,
+      kind: "yara",
+      name: "YARA: Suspicious PowerShell downloader",
+      severity: "high",
+      enabled: true,
+      definition: { rule: "rule ps_downloader { strings: $a = \"IEX(New-Object Net.WebClient)\" condition: $a }" },
+      source: "demo-seed",
+      createdBy: seedUserId,
+    });
+    ruleRows.push({
+      tenantId,
+      kind: "yara",
+      name: "YARA: Ransomware note marker",
+      severity: "critical",
+      enabled: true,
+      definition: { rule: "rule ransom_note { strings: $a = \"YOUR FILES HAVE BEEN ENCRYPTED\" condition: $a }" },
+      source: "demo-seed",
+      createdBy: seedUserId,
+    });
+    await db.insert(threatRules).values(ruleRows).onConflictDoNothing();
+    log.info("Seeded threat rules", { count: ruleRows.length });
+  } catch (e: any) { log.warn(`threat_rules seed skipped: ${e?.message ?? String(e)}`); }
+
+  // ── soar_playbook_executions (soar-playbooks history tab) ───────────────────
+  try {
+    const playbooks = await db.select({ id: soarPlaybooks.id, name: soarPlaybooks.name })
+      .from(soarPlaybooks).where(eq(soarPlaybooks.tenantId, tenantId)).limit(20);
+    if (playbooks.length > 0) {
+      const execRows: any[] = [];
+      const numExec = randInt(8, 14);
+      for (let i = 0; i < numExec; i++) {
+        const pb = pick(playbooks as { id: string; name: string }[]);
+        const status = pick(["completed", "completed", "completed", "failed", "running", "cancelled"]);
+        const startedAt = new Date(now - randInt(0, 2 * DAY));
+        const done = status === "completed" || status === "failed" || status === "cancelled";
+        const dur = randInt(2000, 180000);
+        const totalSteps = randInt(3, 8);
+        const stepsCompleted = status === "completed" ? totalSteps : randInt(0, totalSteps);
+        execRows.push({
+          playbookId: pb.id,
+          triggeredBy: seedUserId,
+          triggerSource: pick(["manual", "alert", "offense", "schedule"]),
+          triggerEntityType: pick(["alert", "offense", "log"]),
+          status,
+          startedAt,
+          completedAt: done ? new Date(startedAt.getTime() + dur) : null,
+          duration: done ? dur : null,
+          currentStep: status === "running" ? stepsCompleted : totalSteps,
+          totalSteps,
+          stepsCompleted,
+          stepsFailed: status === "failed" ? randInt(1, 2) : 0,
+          executionLog: [{ step: 1, action: "enrichment", result: "ok" }, { step: 2, action: "block_ip", result: done ? "ok" : "pending" }],
+          errorMessage: status === "failed" ? "Step timed out contacting firewall API (demo)" : null,
+          tenantId,
+        });
+      }
+      await db.insert(soarPlaybookExecutions).values(execRows);
+      log.info("Seeded SOAR playbook executions", { count: execRows.length });
+    } else {
+      log.warn("soar_playbook_executions seed skipped: no startup-seeded playbooks for tenant");
+    }
+  } catch (e: any) { log.warn(`soar_playbook_executions seed skipped: ${e?.message ?? String(e)}`); }
+}
+
+/**
  * Main seeding entry point
  */
 export async function seedDemoData(opts: SeedOptions): Promise<{
@@ -889,6 +1409,22 @@ export async function seedDemoData(opts: SeedOptions): Promise<{
     log.warn(`Supporting telemetry seed skipped: ${err?.message ?? String(err)}`);
   }
 
+  // FIM (file-integrity) and SCA (compliance-sca) logs for the compliance page tabs.
+  try {
+    await seedFimScaLogs(opts.tenantId);
+  } catch (err: any) {
+    log.warn(`FIM/SCA logs seed skipped: ${err?.message ?? String(err)}`);
+  }
+
+  // Feature-page tables (vulnerabilities, entity profiling, attack paths, dark web,
+  // deception, network flows, supply chain, scheduled reports, custom dashboards,
+  // threat rules, SOAR executions) so those pages aren't empty after demo seed.
+  try {
+    await seedFeatureTables(opts.tenantId);
+  } catch (err: any) {
+    log.warn(`Feature tables seed skipped: ${err?.message ?? String(err)}`);
+  }
+
   // Run the real causality/attack-chain engine over the freshly seeded alerts,
   // anomalies and logs so attack chains and the unified timeline populate too.
   // Best-effort — never fail the seed if the engine has nothing to chain yet.
@@ -897,6 +1433,17 @@ export async function seedDemoData(opts: SeedOptions): Promise<{
     log.info("Causality analysis over demo data", causal);
   } catch (err: any) {
     log.warn(`Causality analysis skipped: ${err?.message ?? String(err)}`);
+  }
+
+  // Populate the hourly rollup tables the dashboard "top by source/level/category"
+  // and "unique users/IPs" widgets read from — the refresher only covers a trailing
+  // 2h window, so freshly seeded logs spanning ~2 days need an explicit backfill.
+  // Best-effort: a rollup failure must not fail the whole seed.
+  try {
+    const rows = await backfillRollups("3 days");
+    log.info("Backfilled log rollups over demo data", { rows });
+  } catch (err: any) {
+    log.warn(`Rollup backfill skipped: ${err?.message ?? String(err)}`);
   }
 
   log.info("Demo data seeded", totals);
@@ -951,13 +1498,68 @@ async function seedComplianceFrameworks(tenantId: string): Promise<void> {
     .limit(1);
   if (existing.length > 0) return;
 
-  const frameworks = [
-    { name: "ISO 27001", description: "Information security management systems standard", version: "2022", tenantId, controls: [] as any[] },
-    { name: "NIST CSF", description: "NIST Cybersecurity Framework", version: "1.1", tenantId, controls: [] as any[] },
-    { name: "PCI DSS", description: "Payment Card Industry Data Security Standard", version: "4.0", tenantId, controls: [] as any[] },
-    { name: "SOC 2", description: "Service Organization Control 2 standard", version: "Type II", tenantId, controls: [] as any[] },
-    { name: "HIPAA", description: "Health Insurance Portability and Accountability Act", version: "2023", tenantId, controls: [] as any[] },
+  // Each framework gets a small, realistic set of controls with mixed
+  // pass/fail/partial status so the compliance page shows non-zero
+  // control counts and a coverage % instead of "0 controls / 0%".
+  const statuses = ["pass", "pass", "pass", "partial", "fail"] as const;
+  const mkControls = (defs: Array<[string, string]>) =>
+    defs.map(([controlId, description], i) => {
+      const status = statuses[i % statuses.length];
+      return {
+        controlId,
+        description,
+        status,
+        evidence: status === "pass"
+          ? "Automated evidence collected from SIEM telemetry."
+          : status === "partial"
+          ? "Partial coverage — some assets pending remediation."
+          : "Control gap detected — remediation required.",
+      };
+    });
+
+  const frameworkDefs = [
+    { name: "ISO 27001", description: "Information security management systems standard", version: "2022", controls: mkControls([
+      ["A.5.1", "Information security policies defined and approved"],
+      ["A.8.2", "Privileged access rights restricted and reviewed"],
+      ["A.8.15", "Logging of user activities and security events"],
+      ["A.8.16", "Monitoring of networks, systems and applications"],
+      ["A.8.24", "Use of cryptography to protect information"],
+      ["A.5.30", "ICT readiness for business continuity"],
+    ]) },
+    { name: "NIST CSF", description: "NIST Cybersecurity Framework", version: "1.1", controls: mkControls([
+      ["ID.AM-1", "Physical devices and systems are inventoried"],
+      ["PR.AC-4", "Access permissions managed with least privilege"],
+      ["DE.CM-1", "Networks monitored to detect cybersecurity events"],
+      ["DE.AE-3", "Event data aggregated and correlated"],
+      ["RS.RP-1", "Response plan executed during/after an incident"],
+    ]) },
+    { name: "PCI DSS", description: "Payment Card Industry Data Security Standard", version: "4.0", controls: mkControls([
+      ["1.2", "Network security controls configuration"],
+      ["8.3", "Strong authentication for users and administrators"],
+      ["10.2", "Audit logs capture all access to system components"],
+      ["10.4", "Audit logs reviewed to identify anomalies"],
+      ["11.5", "Intrusion detection/prevention techniques deployed"],
+      ["12.10", "Incident response plan implemented and tested"],
+    ]) },
+    { name: "SOC 2", description: "Service Organization Control 2 standard", version: "Type II", controls: mkControls([
+      ["CC6.1", "Logical access security controls implemented"],
+      ["CC6.6", "Boundary protection restricts unauthorized access"],
+      ["CC7.2", "Security events monitored and analyzed"],
+      ["CC7.3", "Security incidents evaluated and responded to"],
+      ["CC8.1", "Change management process controls changes"],
+    ]) },
+    { name: "HIPAA", description: "Health Insurance Portability and Accountability Act", version: "2023", controls: mkControls([
+      ["164.308(a)(1)", "Security management process / risk analysis"],
+      ["164.308(a)(5)", "Security awareness and training"],
+      ["164.312(a)(1)", "Access control to ePHI"],
+      ["164.312(b)", "Audit controls record system activity"],
+      ["164.312(e)(1)", "Transmission security for ePHI"],
+    ]) },
   ];
+  const frameworks = frameworkDefs.map((f) => ({
+    name: f.name, description: f.description, version: f.version, tenantId,
+    controls: f.controls as any[], controlCount: f.controls.length,
+  }));
   await db.insert(complianceFrameworks).values(frameworks).onConflictDoNothing();
   log.info("Seeded compliance frameworks", { count: frameworks.length });
 }
