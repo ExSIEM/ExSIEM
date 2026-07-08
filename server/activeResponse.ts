@@ -98,7 +98,15 @@ const ipSchema = z.string().refine(isValidIp, "must be a valid IPv4 or IPv6 addr
 // Usernames / process names: sane, shell-safe charset only. No spaces, no
 // shell metacharacters — the agent still never interpolates these into a
 // shell, but rejecting them early is defence-in-depth.
-const nameSchema = z.string().min(1).max(256).regex(/^[A-Za-z0-9._\-\\$@]+$/, "contains disallowed characters");
+//
+// The leading `(?!-)` is critical: `-` is allowed inside the name (real names
+// contain hyphens) but a value STARTING with `-` (e.g. "-rf", "--force",
+// "--config=/x") is argument/flag injection — passed as a positional arg to
+// usermod/net-user/pkill it is parsed as an OPTION, not data, changing the
+// invoked command's behaviour even though no shell is involved. A legitimate
+// username / process name never begins with a dash. (`\`, `$`, `@` remain
+// allowed non-leading for Windows DOMAIN\user / user@domain / MACHINE$.)
+const nameSchema = z.string().min(1).max(256).regex(/^(?!-)[A-Za-z0-9._\-\\$@]+$/, "contains disallowed characters");
 const pidSchema = z.number().int().positive().max(4294967295);
 
 const PARAM_SCHEMAS: Record<AgentActionType, z.ZodTypeAny> = {

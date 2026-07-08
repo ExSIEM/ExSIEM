@@ -2902,11 +2902,23 @@ export class DatabaseStorage implements IStorage {
     if (result !== undefined) patch.result = result;
     if (status === "sent") patch.sentAt = new Date();
     if (status === "completed" || status === "failed") patch.completedAt = new Date();
+    // A terminal transition (from the agent result callback) may only advance an
+    // action that is still in flight — never overwrite an already-terminal or
+    // expired action. Blocks status-downgrade / post-expiry "completion" via a
+    // replayed or duplicate result report from the (owning, signed) agent.
+    const isTerminal = status === "completed" || status === "failed";
+    const whereClause = isTerminal
+      ? and(eq(agentActions.id, id), inArray(agentActions.status, ["pending", "sent", "acknowledged"]))
+      : eq(agentActions.id, id);
     const [updated] = await db.update(agentActions)
       .set(patch)
-      .where(eq(agentActions.id, id))
+      .where(whereClause)
       .returning();
-    return updated;
+    if (updated) return updated;
+    // Guarded update matched nothing (already terminal/expired): return the
+    // current row unchanged so callers still get a valid record, not undefined.
+    const [current] = await db.select().from(agentActions).where(eq(agentActions.id, id)).limit(1);
+    return current;
   }
 
   // Sweep: mark pending/sent actions whose TTL elapsed as expired so a
@@ -5278,6 +5290,12 @@ export class MemStorage implements IStorage {
     this.agentActionsMap = this.agentActionsMap || new Map();
     const existing = this.agentActionsMap.get(id);
     if (!existing) throw new Error(`Agent action ${id} not found`);
+    // Same state-machine guard as the DB path: a terminal transition can't
+    // overwrite an already-terminal/expired action (replay / status-downgrade).
+    const isTerminal = status === "completed" || status === "failed";
+    if (isTerminal && !["pending", "sent", "acknowledged"].includes((existing as any).status)) {
+      return existing;
+    }
     const updated: AgentAction = {
       ...existing,
       status: status as any,

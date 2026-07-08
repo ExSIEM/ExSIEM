@@ -590,6 +590,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "iocEnrichmentService.ts: indicator must be control-char-stripped (log-forging via CR/LF in a URL IOC)");
 }
 
+// ── 61. Active-response name arg must reject a leading dash (flag injection) ────
+{
+  const ar = stripComments(read("server/activeResponse.ts"));
+  ok(/regex\(\/\^\(\?!-\)\[A-Za-z0-9\._\\-\\\\\$@\]\+\$\//.test(ar),
+    "activeResponse.ts: username/process name must reject a leading '-' (argument/flag injection into the endpoint command)");
+}
+
+// ── 62. Agent-action terminal transition must be state-machine guarded ─────────
+{
+  const st = stripComments(read("server/storage.ts"));
+  ok(/inArray\(agentActions\.status, \["pending", "sent", "acknowledged"\]\)/.test(st),
+    "storage.ts: a terminal agent-action transition must only advance an in-flight action (no replay/status-downgrade of a terminal/expired action)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

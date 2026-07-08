@@ -2,6 +2,47 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.87.0] - 2026-07-08
+
+### Fix — active-response flag injection + agent-action replay guard
+
+Adversarial review of the most safety-critical surface — server-pushed **active-response**
+actions that agents execute on real endpoints — plus entity profiling and saved searches.
+The core controls reviewed **clean**:
+
+- **Active response — mostly clean.** actionType is allowlisted (`AGENT_ACTION_TYPES`) with
+  strict per-type Zod schemas (`.strict()`, `net.isIP`, bounded pid); actions are HMAC-signed
+  at enqueue with the field-encryption key and constant-time (`timingSafeEqual`) verified on
+  the result callback; enqueue is `requireAdmin`; cross-tenant targeting is blocked by
+  `assertTenantAccess`; dispatch only returns in-TTL `pending`/`sent` rows and a sweep expires
+  stale ones. Config-pull returns only the authenticated agent's own config.
+- **Entity profiling — clean.** Session-derived tenantId, ownership gate before every by-id
+  read/write, parameterized queries, `requireAnalyst`/`requireAdmin` on mutations, bounded
+  result sets.
+- **Saved searches — clean.** Replay re-parses the stored query through the structured
+  `parseExQL` → Drizzle parameterized path (no stored injection); tenant + owner scoped on
+  every route; `requireAnalyst` on mutate/execute; `safeRegex`-guarded; bounded.
+
+Fixed:
+
+- **Active-response name arg allowed a leading dash → argument/flag injection**
+  (`server/activeResponse.ts`, MED). `nameSchema` (validating `disable_user.username` and
+  `kill_process.processName`) allowed a value STARTING with `-` (e.g. `-rf`, `--force`,
+  `--config=/x`). The charset already blocked shell metacharacters (no RCE), but a leading
+  dash passed to the endpoint utility (`usermod`/`net user`/`pkill`) as a positional argument
+  is parsed as an **option**, not data — argument injection that changes the invoked command's
+  behaviour. Now rejected with a `^(?!-)` lookahead (verified: `-rf`/`--force` rejected;
+  `DOMAIN\user`, `user@corp`, `MACHINE$`, `svc-account`, `nginx.exe` still accepted). The
+  endpoint agent should also always place `--` before user-supplied argv.
+- **Agent-action result callback lacked a state-machine guard** (`server/storage.ts`, LOW).
+  `updateAgentActionStatus` overwrote status/result unconditionally, so an owning, signed agent
+  could re-report an already-`completed`/`failed`/`expired` action — a status-downgrade or
+  post-expiry "completion" (audit/state-integrity). Terminal transitions now only advance an
+  in-flight action (`status IN ('pending','sent','acknowledged')`); an already-terminal row is
+  returned unchanged. Guard applied to both the DB and in-memory storage paths.
+
+Security-regression gate +2 (**107 total**).
+
 ## [2.86.0] - 2026-07-08
 
 ### Correctness sweep — round 42 (threat-intel, cloud, AI, attack-graph)

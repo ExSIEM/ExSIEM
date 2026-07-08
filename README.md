@@ -9,9 +9,24 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.86.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.87.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.86.0) — Correctness sweep round 42 (threat-intel, cloud, AI, attack-graph):**
+> **Latest (2.87.0) — Security-hardening sweep round 46 (active-response, entity, saved
+> searches):** a full adversarial review of the most safety-critical surface — the
+> server-pushed **active-response** actions agents run on real endpoints — plus entity
+> profiling and saved searches. The core controls reviewed **clean**: actions are
+> actionType-allowlisted with strict per-type schemas, HMAC-signed and constant-time
+> verified, `requireAdmin`-gated, cross-tenant-blocked (`assertTenantAccess`), and
+> TTL/replay-swept; entity profiling and saved-search replay are tenant-scoped,
+> ownership-checked, and parameterized (saved queries re-parse through the structured
+> ExQL path — no stored injection). Two fixes: the response-action **username/process-name
+> allowlist admitted a leading `-`** (`-rf`, `--force`) → **argument/flag injection** into
+> the endpoint command — now rejected (verified; `DOMAIN\user`/`user@corp`/`MACHINE$` still
+> accepted); and the agent-action **result callback could overwrite an already-terminal or
+> expired action** (status-downgrade / post-expiry "completion" via a replayed report) —
+> now state-machine-guarded. Gate reached **107 invariants.** See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.86.0) — Correctness sweep round 42 (threat-intel, cloud, AI, attack-graph):**
 > a multi-agent audit of IOC lifecycle, cloud pollers, the AI/LLM pipeline, and the
 > attack-chain/MITRE graph. **Deactivated IOCs kept firing alerts** — the realtime
 > matcher's cache ignored `isActive`, so retiring a false-positive indicator had zero
@@ -317,7 +332,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.85.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.87.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled
