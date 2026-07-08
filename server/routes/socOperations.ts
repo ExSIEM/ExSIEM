@@ -61,7 +61,12 @@ router.post("/offenses/bulk/update", isAuthenticated, requireAnalyst, enforceTen
     if (severity && !VALID_SEVERITIES.includes(severity)) return res.status(400).json({ error: "Invalid severity" });
 
     const updates: any = { lastUpdated: new Date() };
-    if (status) updates.status = status;
+    // `escalated` is accepted here but is NOT a member of the offenses.status enum
+    // (open/investigating/resolved/closed/false_positive), so persisting it left
+    // the offense uncounted by every ('open','investigating') dashboard/metric
+    // bucket. Normalize to the canonical active status; escalation urgency is
+    // carried by severity, not this column.
+    if (status) updates.status = status === "escalated" ? "investigating" : status;
     if (severity) updates.severity = severity;
     if (assignedTo) {
       // Validate the assignee is a real user in the CALLER's tenant. offenses
