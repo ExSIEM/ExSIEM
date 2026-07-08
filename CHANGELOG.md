@@ -2,6 +2,61 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.83.0] - 2026-07-08
+
+### Correctness sweep — round 41 (Go log-processor, endpoint agents, parsers, metrics)
+
+A multi-agent audit across the Go log-processor, the endpoint agents (eBPF/ETW +
+JS), the shared parser engine, and cost/metrics/retention. `tsc --noEmit` clean;
+13,882 project tests green; `go build`/`vet`/`test` clean; parser-corpus and
+parser-completeness suites green.
+
+**Go log-processor:**
+- **MITRE detection mislabeled the technique.** `HighestSeverity` returned the most
+  severe match's id/severity, but the emitted detection used `detections[0].Name`
+  (the first, lowest-index match) for the rule name and description — so a critical
+  T1486 hit was labeled with a different technique's name (e.g. "Brute Force"),
+  mis-attributing the alert. `HighestSeverity` now returns the winning name too.
+- **Every LEEF event was downgraded to `info`.** LEEF's `sev` is numeric (1-10) but
+  it was run through the textual `normalizeLevel`, which returns `info` for any digit
+  string, so a `sev=9` alert became `info` and was missed by level-based detections.
+  Numeric `sev` is now mapped via `cefSeverityToLevel`.
+- **`CLICKHOUSE_USER/PASSWORD/DB` were loaded but never used.** `NewBatchWriter`
+  parsed the DSN only, so setting those documented env vars was silently ignored and
+  any non-default deployment authed as `default`/empty against db `exsiem`, failing
+  auth and dropping every batch. The writer now takes the config credentials
+  (DSN-embedded creds/db still win when present).
+
+**Endpoint agent:**
+- **Windows disk usage was always 100%.** `getDiskPercent` parsed `wmic logicaldisk
+  ... /format:csv` with hardcoded positional indices, but wmic emits columns
+  alphabetically after a `Node` column (`Node,Caption,FreeSpace,Size`). It read free
+  space from the `Caption` column (`"C:"` → `parseInt`=NaN → 0), so every Windows
+  host reported 100% disk, tripping the server SLA path and quarantining agents.
+  Columns are now located by header name.
+
+**Metrics:**
+- **`logsProcessed` counted alerts, not logs.** `persistSystemMetrics` aliased a 24h
+  alerts-created count as `logs_24h` (the query ran `FROM alerts`) and wrote it to
+  `system_metrics.logs_processed`, so a tenant ingesting 5M logs/day that raised 40
+  alerts reported "40" logs processed. Now sourced from the hourly log rollup.
+
+**Parsers:**
+- **IPv6 with an embedded IPv4 tail was truncated to a garbage IP.** `extractIPs`'s
+  IPv6 token class excluded `.`, so `::ffff:1.2.3.4` / NAT64 `64:ff9b::1.2.3.4` /
+  `x:x::x:d.d.d.d` were cut at the first dot; the fragment (`::ffff:10`) still
+  URL-parsed as valid v6 and ~40 parsers emitted it as `destinationIp` — a
+  fabricated address. The class now includes `.` (with a trailing-dot strip), still
+  rejecting clocks/MACs/mimikatz-style tokens.
+- **LEEF normalizer lost fields on pipe-delimited input.** `autoLogNormalizer.tryLeef`
+  fell back to a space delimiter with no tab, collapsing a QRadar/LEEF-1.0
+  pipe-delimited extension into one chunk. Now mirrors the primary parser (tab, else
+  pipe).
+
+### Reviewed clean (no correctness bug at the HIGH/strong-MEDIUM bar)
+- UEBA/BLADE risk scoring, retention/tiering, tenant quotas, AI token budget, and the
+  eBPF/ETW telemetry struct layouts + agent spool/backoff/HMAC paths.
+
 ## [2.82.0] - 2026-07-08
 
 ### Fix — remove compiled-in static activation-key backdoor
