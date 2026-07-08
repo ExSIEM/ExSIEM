@@ -107,7 +107,12 @@ export function registerZeroTrustRoutes(app: Express): void {
    */
   app.post("/api/zero-trust/assess", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
-      const userRole = (req as any).user?.role || (req as any).user?.claims?.role;
+      // Use only the server-controlled role (auth.ts stamps it from the DB,
+      // fail-closed to viewer). The old `|| user.claims.role` fallback trusted the
+      // IdP-supplied role claim, contradicting the codebase invariant that
+      // claims.role is never authoritative — an IdP-set claims.role="admin" must
+      // not gate a privileged action.
+      const userRole = (req as any).user?.role;
       if (!["admin", "superadmin"].includes(userRole)) return res.status(403).json({ message: "Admin access required" });
       const tenantId = getTenantId(req);
       log.info("Manual Zero Trust assessment triggered", { tenantId });
