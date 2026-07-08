@@ -1074,8 +1074,9 @@ export default function AgentsPage() {
                   </div>
 
                   <p className="text-xs text-muted-foreground">
-                    The installer contains this agent's API key — treat it as a secret. Requires Node.js 18+
-                    on the target (the installer checks for it; the Debian package declares it as a dependency).
+                    The installer contains this agent's API key — treat it as a secret. No prerequisites:
+                    the Windows/Linux/macOS installers auto-download a private Node.js runtime if the host
+                    doesn't already have Node 18+ (the Debian package pulls it via apt; Docker bundles it).
                   </p>
                 </div>
               );

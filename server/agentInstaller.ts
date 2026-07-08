@@ -23,6 +23,12 @@ export const AGENT_VERSION = "1.29.6";
 export const RUNTIME_JS = ["exsiem-agent.js", "exsiem-sca.js", "exsiem-inventory.js", "exsiem-deps.js", "exsiem-spool.js", "exsiem-rootcheck.js", "exsiem-whodata.js", "exsiem-regfim.js", "exsiem-actions.js", "exsiem-threatscan.js", "exsiem-predetect.js", "exsiem-netmon.js", "exsiem-container.js", "exsiem-selfupdate.js", "exsiem-selfprotect.js", "exsiem-livequery.js", "exsiem-mtls.js", "exsiem-logpipe.js", "exsiem-cloudmeta.js", "exsiem-proctree.js", "exsiem-credguard.js", "exsiem-persist.js", "exsiem-identity.js", "exsiem-usbmon.js", "exsiem-fwmon.js", "exsiem-kmod.js", "exsiem-dnsmon.js", "exsiem-cryptomine.js", "exsiem-ktelemetry.js", "exsiem-ktelfetch.js"];
 const RUNTIME_POLICY = "sca-policies/linux-baseline.json";
 
+// Node.js runtime the script installers auto-download when the host has no
+// Node 18+. Pinned to a current LTS; the installer fetches the official
+// prebuilt binary from nodejs.org and verifies it against SHASUMS256.txt over
+// TLS before use. Bump alongside the server's install.sh pin.
+const NODE_DIST_VERSION = "v22.12.0";
+
 export type InstallerOs = "windows" | "linux" | "debian" | "macos" | "docker";
 
 export interface InstallerOpts {
@@ -92,13 +98,50 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
-if ! command -v node >/dev/null 2>&1; then
-  echo "Node.js 18+ is required but was not found." >&2
-  echo "Install it (e.g. 'apt-get install -y nodejs' or via https://nodejs.org) and re-run." >&2
-  exit 1
-fi
-
 DL() { curl -fsSL "$1" -o "$2" 2>/dev/null || wget -qO "$2" "$1"; }
+
+# Ensure a usable Node 18+. Prefer one already on PATH; otherwise download the
+# official prebuilt Node from nodejs.org into the agent dir and use that — the
+# operator no longer has to install Node by hand.
+NODE_BIN=""
+ensure_node() {
+  if command -v node >/dev/null 2>&1; then
+    local major
+    major=$(node -v 2>/dev/null | sed 's/v//' | cut -d. -f1)
+    if [ "\${major:-0}" -ge 18 ]; then NODE_BIN="$(command -v node)"; return; fi
+    echo "Found Node $(node -v) but the agent needs 18+ — installing a private copy." >&2
+  fi
+  if [ -x "$INSTALL_DIR/node/bin/node" ]; then NODE_BIN="$INSTALL_DIR/node/bin/node"; return; fi
+  echo "Node.js not found — downloading a private copy for the agent (nodejs.org)..." >&2
+  local nv="${NODE_DIST_VERSION}" arch narch tarball base tmp want got
+  arch=$(uname -m)
+  case "$arch" in
+    x86_64|amd64)  narch=x64;;
+    aarch64|arm64) narch=arm64;;
+    armv7l)        narch=armv7l;;
+    ppc64le)       narch=ppc64le;;
+    s390x)         narch=s390x;;
+    *) echo "No prebuilt Node for architecture '$arch'. Install Node 18+ manually and re-run." >&2; exit 1;;
+  esac
+  tarball="node-$nv-linux-$narch.tar.gz"
+  base="https://nodejs.org/dist/$nv"
+  tmp="$(mktemp -d)"
+  echo "  -> $tarball" >&2
+  DL "$base/$tarball" "$tmp/$tarball" || { echo "Failed to download Node from $base/$tarball" >&2; exit 1; }
+  if DL "$base/SHASUMS256.txt" "$tmp/SHASUMS256.txt"; then
+    want=$(awk -v f="$tarball" '$2==f {print $1}' "$tmp/SHASUMS256.txt")
+    got=$(sha256sum "$tmp/$tarball" | awk '{print $1}')
+    if [ -n "$want" ] && [ "$want" != "$got" ]; then
+      echo "Node download checksum mismatch — aborting for safety." >&2; exit 1
+    fi
+  fi
+  mkdir -p "$INSTALL_DIR/node"
+  tar -xzf "$tmp/$tarball" -C "$INSTALL_DIR/node" --strip-components=1
+  rm -rf "$tmp"
+  NODE_BIN="$INSTALL_DIR/node/bin/node"
+  echo "  Node ready: $("$NODE_BIN" -v)" >&2
+}
+ensure_node
 
 mkdir -p "$INSTALL_DIR/sca-policies"
 for f in ${RUNTIME_JS.join(" ")}; do
@@ -114,7 +157,6 @@ cat > "$INSTALL_DIR/agent-config.json" <<EOF
 EOF
 chmod 600 "$INSTALL_DIR/agent-config.json"
 
-NODE_BIN="$(command -v node)"
 cat > /etc/systemd/system/exsiem-agent.service <<EOF
 [Unit]
 Description=ExSIEM Endpoint Agent
@@ -157,10 +199,44 @@ if [ "$(id -u)" -ne 0 ]; then
   exec sudo bash "$0" "$@"
 fi
 
-if ! command -v node >/dev/null 2>&1; then
-  echo "Node.js 18+ is required but was not found. Install it (e.g. 'brew install node') and re-run." >&2
-  exit 1
-fi
+# Ensure a usable Node 18+. Prefer one already on PATH; otherwise download the
+# official prebuilt Node for macOS from nodejs.org into the agent dir.
+NODE_BIN=""
+ensure_node() {
+  if command -v node >/dev/null 2>&1; then
+    local major
+    major=$(node -v 2>/dev/null | sed 's/v//' | cut -d. -f1)
+    if [ "\${major:-0}" -ge 18 ]; then NODE_BIN="$(command -v node)"; return; fi
+    echo "Found Node $(node -v) but the agent needs 18+ — installing a private copy." >&2
+  fi
+  if [ -x "$INSTALL_DIR/node/bin/node" ]; then NODE_BIN="$INSTALL_DIR/node/bin/node"; return; fi
+  echo "Node.js not found — downloading a private copy for the agent (nodejs.org)..." >&2
+  local nv="${NODE_DIST_VERSION}" arch narch tarball base tmp want got
+  arch=$(uname -m)
+  case "$arch" in
+    arm64)  narch=arm64;;
+    x86_64) narch=x64;;
+    *) echo "No prebuilt Node for architecture '$arch'. Install Node 18+ (e.g. 'brew install node') and re-run." >&2; exit 1;;
+  esac
+  tarball="node-$nv-darwin-$narch.tar.gz"
+  base="https://nodejs.org/dist/$nv"
+  tmp="$(mktemp -d)"
+  echo "  -> $tarball" >&2
+  curl -fsSL "$base/$tarball" -o "$tmp/$tarball" || { echo "Failed to download Node from $base/$tarball" >&2; exit 1; }
+  if curl -fsSL "$base/SHASUMS256.txt" -o "$tmp/SHASUMS256.txt"; then
+    want=$(awk -v f="$tarball" '$2==f {print $1}' "$tmp/SHASUMS256.txt")
+    got=$(shasum -a 256 "$tmp/$tarball" | awk '{print $1}')
+    if [ -n "$want" ] && [ "$want" != "$got" ]; then
+      echo "Node download checksum mismatch — aborting for safety." >&2; exit 1
+    fi
+  fi
+  mkdir -p "$INSTALL_DIR/node"
+  tar -xzf "$tmp/$tarball" -C "$INSTALL_DIR/node" --strip-components=1
+  rm -rf "$tmp"
+  NODE_BIN="$INSTALL_DIR/node/bin/node"
+  echo "  Node ready: $("$NODE_BIN" -v)" >&2
+}
+ensure_node
 
 mkdir -p "$INSTALL_DIR/sca-policies"
 for f in ${RUNTIME_JS.join(" ")}; do
@@ -176,7 +252,6 @@ cat > "$INSTALL_DIR/agent-config.json" <<EOF
 EOF
 chmod 600 "$INSTALL_DIR/agent-config.json"
 
-NODE_BIN="$(command -v node)"
 cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -223,20 +298,60 @@ $ExsiemUrl = "${psDq(url)}"
 $ExsiemApiKey = "${psDq(opts.apiKey)}"
 $InstallDir = "C:\\ExSIEM-Agent"
 
-$node = Get-Command node -ErrorAction SilentlyContinue
-if (-not $node) {
-  Write-Error "Node.js 18+ is required but was not found. Install from https://nodejs.org and re-run."
-  exit 1
-}
-# Reject a too-old Node (the agent targets Node 18+). Parse "vXX.Y.Z".
-try {
-  $nodeVer = (& node -v) -replace '[^0-9.]',''
-  $nodeMajor = [int]($nodeVer.Split('.')[0])
-  if ($nodeMajor -lt 18) {
-    Write-Error "Node.js 18+ is required but found v$nodeVer. Upgrade from https://nodejs.org and re-run."
-    exit 1
+# Ensure a usable Node 18+. Prefer one already on PATH; otherwise download the
+# official prebuilt Node for Windows from nodejs.org into the install dir and
+# use that node.exe — the operator no longer has to install Node by hand.
+function Ensure-Node {
+  $existing = Get-Command node -ErrorAction SilentlyContinue
+  if ($existing) {
+    try {
+      $ver = (& node -v) -replace '[^0-9.]',''
+      if ([int]($ver.Split('.')[0]) -ge 18) { return $existing.Source }
+      Write-Host "Found Node v$ver but the agent needs 18+ — installing a private copy."
+    } catch { }
   }
-} catch { }
+  $localNode = Join-Path $InstallDir "node\\node.exe"
+  if (Test-Path $localNode) { return $localNode }
+
+  Write-Host "Node.js not found — downloading a private copy for the agent (nodejs.org)..."
+  switch ($env:PROCESSOR_ARCHITECTURE) {
+    "AMD64" { $narch = "x64" }
+    "ARM64" { $narch = "arm64" }
+    "x86"   { $narch = "x86" }
+    default { $narch = "x64" }
+  }
+  $nv = "${NODE_DIST_VERSION}"
+  $zip = "node-$nv-win-$narch.zip"
+  $base = "https://nodejs.org/dist/$nv"
+  $tmp = Join-Path $env:TEMP ("exsiem-node-" + [System.Guid]::NewGuid().ToString())
+  New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+  Invoke-WebRequest -UseBasicParsing -Uri "$base/$zip" -OutFile "$tmp\\$zip"
+  try {
+    Invoke-WebRequest -UseBasicParsing -Uri "$base/SHASUMS256.txt" -OutFile "$tmp\\SHASUMS256.txt"
+    $line = (Select-String -Path "$tmp\\SHASUMS256.txt" -Pattern ([regex]::Escape($zip)) | Select-Object -First 1).Line
+    if ($line) {
+      $wantHash = ($line -split '\\s+')[0]
+      $gotHash = (Get-FileHash -Algorithm SHA256 "$tmp\\$zip").Hash
+      if ($wantHash -and ($wantHash.ToLower() -ne $gotHash.ToLower())) {
+        throw "Node download checksum mismatch — aborting for safety."
+      }
+    }
+  } catch {
+    if ("$_" -like "*checksum mismatch*") { throw }
+  }
+  $unzip = Join-Path $InstallDir "node-tmp"
+  if (Test-Path $unzip) { Remove-Item -Recurse -Force $unzip }
+  Expand-Archive -Path "$tmp\\$zip" -DestinationPath $unzip -Force
+  $extracted = Join-Path $unzip "node-$nv-win-$narch"
+  $target = Join-Path $InstallDir "node"
+  if (Test-Path $target) { Remove-Item -Recurse -Force $target }
+  Move-Item -Force $extracted $target
+  Remove-Item -Recurse -Force $unzip
+  Remove-Item -Recurse -Force $tmp
+  Write-Host ("  Node ready: " + (& (Join-Path $target "node.exe") -v))
+  return (Join-Path $InstallDir "node\\node.exe")
+}
+$nodePath = Ensure-Node
 
 New-Item -ItemType Directory -Force -Path "$InstallDir\\sca-policies" | Out-Null
 # -UseBasicParsing: required on Server Core / freshly-imaged hosts where the IE
@@ -250,7 +365,6 @@ try { Invoke-WebRequest -UseBasicParsing -Uri "$ExsiemUrl/downloads/agent/${RUNT
 $config = @{ url = $ExsiemUrl; apiKey = $ExsiemApiKey } | ConvertTo-Json
 Set-Content -Path "$InstallDir\\agent-config.json" -Value $config -Encoding UTF8
 
-$nodePath = $node.Source
 $action = New-ScheduledTaskAction -Execute $nodePath -Argument "$InstallDir\\exsiem-agent.js" -WorkingDirectory $InstallDir
 $trigger = New-ScheduledTaskTrigger -AtStartup
 $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
