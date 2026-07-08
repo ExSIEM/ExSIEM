@@ -2,6 +2,60 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.80.0] - 2026-07-08
+
+### Fix — enrichment DoS cap, COPY iocs framing, batch poison-pill quarantine
+
+Adversarial review of the correlation/alerting engines (alert stitching, clustering,
+enrichment), the storage-tiering + retention engines, and the high-throughput
+`batchLogWriter` hot path. The critical invariants reviewed **clean**:
+
+- **Cross-tenant correlation — clean.** Stitching keys are prefixed with the alert's
+  `tenantId`, clustering includes tenant in the cluster identity, and every offense/
+  artifact/enrichment write carries the alert's own tenant — one tenant's attack story
+  can never merge into another's.
+- **Retention / tiering — clean.** Every retention DELETE is both tenant- and
+  age-scoped (`tenant_id = … AND created_at < cutoff`); cold export is tenant-
+  partitioned (`cold/${tenantId}/…`); leader-gated so two workers can't double-delete.
+- **COPY hot path — clean on injection.** The COPY CSV serializer correctly quotes
+  tabs/newlines/CR/quotes/commas, and `tenant_id` cannot be forged by breaking the
+  stream from a field value.
+
+Fixed:
+
+- **Alert enrichment expanded an attacker-controlled IP set into pathological SQL**
+  (`server/alertEnrichmentPipeline.ts`, MED). Alert text is attacker-influenced, and the
+  extracted IP set was uncapped: a crafted alert with thousands of distinct IP-like
+  tokens produced an IOC `IN (...)` and a `WHERE (... OR description ILIKE '%ip%' OR ...)`
+  with tens of thousands of non-sargable predicates — one alert becomes a DB-crushing
+  query. The set is now capped (`MAX_ENRICH_IPS = 20`). Also gated the related-alerts
+  query on a non-empty IP set (it previously rendered `AND ()` — a syntax error on every
+  IP-less alert, swallowed by the catch, which also masked real failures).
+- **COPY `iocs` serializer broke column framing** (`server/storage.ts`, MED). The
+  Postgres array literal was emitted without CSV-quoting the whole field, so its
+  inter-element commas were parsed as column delimiters → COPY aborted with "extra data"
+  → **every IOC-bearing batch silently fell back to the slow unnest path** (a hot-path
+  throughput cliff; not injection — the framing only ever gained columns). The whole
+  literal is now CSV-quoted. **Verified against real Postgres 16 COPY**: 2-element,
+  comma-in-element, quote-in-element, and backslash cases all round-trip with `tenant_id`
+  landing in its own column.
+- **Batch flush lost the whole batch on one poison row** (`server/storage.ts`, MED). When
+  a single unrecoverable row (e.g. a `tenant_id` violating the FK) failed the COPY, unnest,
+  AND chunked tiers, the whole 25k-row batch threw to the writer, which re-queued it every
+  cycle and eventually shed the legitimate co-located logs (evidence loss). The final tier
+  now **bisect-quarantines**: it recursively splits the batch, dead-letters only the
+  offending row(s), and persists every good row.
+- **Cold-tier local writes lacked a traversal guard** (`server/storageTieringEngine.ts`,
+  LOW). The direct local-write paths used `path.join(COLD_EXPORT_DIR, objectKey)` with no
+  containment check (unlike `writeToBucket`). `objectKey` is server-built from `tenantId`,
+  but `tenants.id` is a plain varchar, so a future caller-supplied id with `../` could
+  escape. Routed all three through a new traversal-guarded `coldLocalPath()`.
+- **Valid string ports were dropped** (`server/batchLogWriter.ts`, LOW). The port guard
+  used `!Number.isFinite(p)`, which is true for a numeric-string port like `"443"`, so a
+  legitimate port was silently discarded. Now coerces with `Number()` before the range test.
+
+Security-regression gate +5 (93 total).
+
 ## [2.79.0] - 2026-07-08
 
 ### Correctness-fix sweep — round 39 (reporting, on-call, forensics)

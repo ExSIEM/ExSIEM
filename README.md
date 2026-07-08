@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.79.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.80.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.79.0) — Correctness-fix sweep round 39 (reporting, on-call, forensics):**
+> **Latest (2.80.0) — Security-hardening sweep round 42 (correlation/tiering/hot-path):**
+> a full adversarial review of alert stitching/clustering, the storage-tiering + retention
+> engines, and the high-throughput `batchLogWriter`. The critical invariants — cross-tenant
+> correlation isolation, tenant+age-scoped retention deletes, tenant-partitioned cold
+> export, and COPY-format escaping (no field-content injection / tenant forgery) — all
+> reviewed **clean**. Five fixes: alert enrichment now **caps the attacker-controlled IP
+> set** (a crafted alert could otherwise expand into a giant IN/ILIKE query that crushes
+> Postgres); the COPY `iocs` serializer now **CSV-quotes the whole array literal** (its
+> inter-element commas were breaking column framing, silently forcing every IOC batch off
+> the fast path — verified against real Postgres COPY); the batch flush now
+> **bisect-quarantines an uninsertable row** instead of losing the whole batch (evidence
+> loss); cold-tier local writes are **path-traversal guarded**; and a valid string port is
+> no longer dropped. See [CHANGELOG.md](CHANGELOG.md) for full detail.
+
+> **Previous (2.79.0) — Correctness-fix sweep round 39 (reporting, on-call, forensics):**
 > a multi-agent audit of reporting/export, UEBA/risk scoring, auth/RBAC/tenancy, and
 > integrations. **PagerDuty/VictorOps got a fresh incident on every alert cycle** —
 > the dedup key was `Date.now()`, so a recurring detection paged on-call repeatedly
@@ -218,7 +232,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.78.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.79.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

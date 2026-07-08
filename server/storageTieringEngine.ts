@@ -243,7 +243,7 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
         // Local fallback: write the (possibly encrypted) blob into the
         // cold dir at objectKey. We can't simply rename the tmp file
         // because encryption rewrites the bytes.
-        const finalPath = path.join(COLD_EXPORT_DIR, objectKey);
+        const finalPath = coldLocalPath(objectKey);
         await fs.mkdir(path.dirname(finalPath), { recursive: true });
         await fs.writeFile(finalPath, blob);
         await fs.unlink(tmpPath).catch(() => {});
@@ -294,7 +294,7 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
         encryptionAlgorithm = enc.algorithm;
         encryptionIv = enc.iv.toString("hex");
         encryptionAuthTag = enc.authTag.toString("hex");
-        const finalPath = path.join(COLD_EXPORT_DIR, objectKey);
+        const finalPath = coldLocalPath(objectKey);
         await fs.mkdir(path.dirname(finalPath), { recursive: true });
         await fs.writeFile(finalPath, enc.ciphertext);
         fileSizeBytes = enc.ciphertext.length;
@@ -567,8 +567,22 @@ async function getFrozenBucket(tenantId: string): Promise<any | null> {
   return bucket || await getColdBucket(tenantId);
 }
 
+// Resolve an objectKey under the cold export dir, rejecting any key that would
+// escape it. objectKey is server-built from `cold/${tenantId}/…`, but tenants.id
+// is a plain varchar (not a DB-enforced uuid), so if any future tenant-creation
+// path accepts a caller-supplied id containing '../' these local writes must not
+// escape COLD_EXPORT_DIR — mirrors the guard already in writeToBucket().
+function coldLocalPath(objectKey: string): string {
+  const base = path.resolve(COLD_EXPORT_DIR);
+  const full = path.resolve(base, objectKey);
+  if (full !== base && !full.startsWith(base + path.sep)) {
+    throw new Error("Path traversal detected in cold objectKey");
+  }
+  return full;
+}
+
 async function writeToLocalColdStorage(tenantId: string, objectKey: string, data: string): Promise<void> {
-  const fullPath = path.join(COLD_EXPORT_DIR, objectKey);
+  const fullPath = coldLocalPath(objectKey);
   await fs.mkdir(path.dirname(fullPath), { recursive: true });
 
   // Compress with gzip

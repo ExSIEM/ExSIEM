@@ -124,10 +124,16 @@ export async function enrichAlert(alertId: string, tenantId: string): Promise<En
     // Extract IPs from alert description/title
     const ipPattern = /\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b/g;
     const allText = `${alert.title || ""} ${alert.description || ""}`;
+    // Cap the extracted IP set. Alert text is attacker-influenced (ingested log
+    // fields flow into title/description), so an alert packed with thousands of
+    // distinct IP-like tokens would otherwise expand into an IOC IN(...) list and
+    // a WHERE (... OR description ILIKE '%ip%' OR ...) with tens of thousands of
+    // non-sargable predicates — one crafted alert becomes a DB-crushing query.
+    const MAX_ENRICH_IPS = 20;
     const ips = [...new Set(allText.match(ipPattern) || [])].filter(ip => {
       if (ip.split(".").some(o => parseInt(o) > 255)) return false;
       return !isPrivateIp(ip);
-    });
+    }).slice(0, MAX_ENRICH_IPS);
 
     // 2. GeoIP enrichment for extracted IPs (parallel, max 3 IPs)
     if (ips.length > 0) {
@@ -172,8 +178,11 @@ export async function enrichAlert(alertId: string, tenantId: string): Promise<En
       }
     }
 
-    // 4. Related alerts from same source (last 24h)
-    const relatedAlerts = await db.select({
+    // 4. Related alerts from same source (last 24h). Gate on a non-empty IP set:
+    // with no IPs, sql.join([]) renders an empty predicate → `AND ()` which is a
+    // Postgres syntax error every call (previously swallowed by the .catch, which
+    // also masked genuine failures as "no related alerts").
+    const relatedAlerts = ips.length > 0 ? await db.select({
       id: alerts.id, title: alerts.title,
       severity: alerts.severity, createdAt: alerts.createdAt,
     }).from(alerts)
@@ -185,7 +194,7 @@ export async function enrichAlert(alertId: string, tenantId: string): Promise<En
       ))
       .orderBy(desc(alerts.createdAt))
       .limit(5)
-      .catch(() => [] as typeof relatedAlerts);
+      .catch(() => [] as any[]) : [] as any[];
 
     if (relatedAlerts.length > 0) {
       enrichedMetadata.relatedAlerts = relatedAlerts.map((a: (typeof relatedAlerts)[number]) => ({

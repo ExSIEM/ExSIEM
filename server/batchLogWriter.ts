@@ -177,8 +177,12 @@ class BatchLogWriter {
     // Parsers also clamp at extraction time; this is the last gate before
     // the writer hands the row to drizzle.
     const p = (entry as any).port;
-    if (p !== undefined && p !== null && (p < 0 || p > 65535 || !Number.isFinite(p))) {
-      (entry as any).port = undefined;
+    if (p !== undefined && p !== null) {
+      // Coerce first: a legitimate numeric-string port ("443") is NOT Number.isFinite
+      // as a string, so the old check silently discarded it. Keep a valid in-range
+      // port (as a number); drop only genuinely invalid / out-of-range values.
+      const pn = Number(p);
+      (entry as any).port = (Number.isFinite(pn) && pn >= 0 && pn <= 65535) ? pn : undefined;
     }
 
     // Pre-write hook: fires immediately for streaming correlation (sub-100ms detection).

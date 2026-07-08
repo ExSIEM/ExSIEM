@@ -494,6 +494,36 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "webPushService.ts: the generated VAPID private key must never be written to logs");
 }
 
+// ── 49. Alert enrichment must cap the attacker-controlled IP set (no DoS) ──────
+{
+  const ep = stripComments(read("server/alertEnrichmentPipeline.ts"));
+  ok(/MAX_ENRICH_IPS\s*=\s*20/.test(ep) && /\.slice\(0, MAX_ENRICH_IPS\)/.test(ep),
+    "alertEnrichmentPipeline.ts: extracted IP set must be capped (a crafted alert can't expand into a giant IN/ILIKE query)");
+  ok(/ips\.length > 0 \? await db/.test(ep),
+    "alertEnrichmentPipeline.ts: related-alerts query must be gated on a non-empty IP set (no empty `AND ()`)");
+}
+
+// ── 50. Cold-tier local writes must be path-traversal guarded ──────────────────
+{
+  const st = stripComments(read("server/storageTieringEngine.ts"));
+  ok(/function coldLocalPath\(/.test(st) && !/path\.join\(COLD_EXPORT_DIR, objectKey\)/.test(st),
+    "storageTieringEngine.ts: local cold writes must resolve via the traversal-guarded coldLocalPath, not raw path.join");
+}
+
+// ── 51. COPY iocs serializer must CSV-quote the whole array literal ────────────
+{
+  const sg = stripComments(read("server/storage.ts"));
+  ok(/const literal = '\{' \+ arr\.map/.test(sg) && /return '"' \+ literal\.replace\(\/"\/g, '""'\) \+ '"';/.test(sg),
+    "storage.ts: csvIocs must CSV-quote the whole Postgres array literal (inter-element commas must not break COPY column framing)");
+}
+
+// ── 52. Batch flush must quarantine an uninsertable row, not lose the batch ────
+{
+  const sg = stripComments(read("server/storage.ts"));
+  ok(/const insertBisect = async/.test(sg) && /dead-lettering uninsertable row/.test(sg),
+    "storage.ts: createSecurityLogBatch final tier must bisect-quarantine a poison row (no whole-batch evidence loss)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

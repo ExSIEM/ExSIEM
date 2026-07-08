@@ -1443,7 +1443,12 @@ export class DatabaseStorage implements IStorage {
       if (v == null) return '';
       const arr = v as string[];
       if (arr.length === 0) return '{}';
-      return '{' + arr.map(x => '"' + String(x).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"').join(',') + '}';
+      // Build the Postgres array literal, then CSV-quote the WHOLE field. The
+      // literal's inter-element commas would otherwise be read as column
+      // delimiters (extra columns → COPY aborts on every IOC-bearing batch →
+      // silent fall-through to the slow unnest path, a hot-path throughput cliff).
+      const literal = '{' + arr.map(x => '"' + String(x).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"').join(',') + '}';
+      return '"' + literal.replace(/"/g, '""') + '"';
     };
     const csvJson = (v: any): string => {
       if (v == null) return '';
@@ -1587,14 +1592,35 @@ export class DatabaseStorage implements IStorage {
     } catch (err: any) {
       dbLog.warn(`[createSecurityLogBatch] unnest failed, falling back to chunked insert: ${err?.message ?? String(err)}`, { stack: err?.stack });
       const CHUNK = 1500;
-      if (logs.length <= CHUNK) {
-        await db.insert(securityLogs).values(logs);
-      } else {
-        await db.transaction(async (tx: typeof db) => {
-          for (let i = 0; i < logs.length; i += CHUNK) {
-            await tx.insert(securityLogs).values(logs.slice(i, i + CHUNK));
+      // Bisect-on-failure quarantine (last tier). Reaching here means BOTH the
+      // COPY and unnest paths failed — most often because ONE row is genuinely
+      // unrecoverable (e.g. a tenant_id violating the FK). A plain chunked insert
+      // would still throw the whole batch to the writer, which re-queues it every
+      // cycle and eventually sheds the legitimate co-located logs (evidence loss).
+      // Instead, insert with bisection so only the offending row(s) are dropped
+      // -and-counted while every good row is persisted. No transaction wrapper —
+      // partial success is the goal. Runs only on an already-failing batch, so it
+      // never touches the healthy hot path.
+      const insertBisect = async (rows: any[]): Promise<number> => {
+        if (rows.length === 0) return 0;
+        try {
+          await db.insert(securityLogs).values(rows).onConflictDoNothing();
+          return 0;
+        } catch (rowErr: any) {
+          if (rows.length === 1) {
+            dbLog.error(`[createSecurityLogBatch] dead-lettering uninsertable row: ${rowErr?.message ?? String(rowErr)}`);
+            return 1;
           }
-        });
+          const mid = Math.floor(rows.length / 2);
+          return (await insertBisect(rows.slice(0, mid))) + (await insertBisect(rows.slice(mid)));
+        }
+      };
+      let quarantined = 0;
+      for (let i = 0; i < logs.length; i += CHUNK) {
+        quarantined += await insertBisect(logs.slice(i, i + CHUNK));
+      }
+      if (quarantined > 0) {
+        dbLog.warn(`[createSecurityLogBatch] quarantined ${quarantined} uninsertable row(s); ${logs.length - quarantined} persisted`);
       }
       return [];
     }
