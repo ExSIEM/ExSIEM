@@ -373,6 +373,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "causalityEngine.ts: per-tenant loop body must be wrapped in try/catch (one tenant's error can't starve the rest)");
 }
 
+// ── 36. MISP import must coerce malformed feed dates (no import-tail drop) ─────
+{
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/function safeDate\(/.test(rt) && !/new Date\(iocData\.lastSeen\)/.test(rt),
+    "routes.ts: MISP import must use safeDate() for feed first/last-seen (Invalid Date must not abort the batch)");
+}
+
+// ── 37. IOC bulk import + CSV export must be hardened against poisoned feed ────
+{
+  const soc = stripComments(read("server/routes/socOperations.ts"));
+  ok(/IOC_TYPES\.has\(ioc\.type\)/.test(soc),
+    "socOperations.ts: bulk IOC import must validate type against the enum (no garbage-type rows)");
+  ok(/typeof ioc === "object"/.test(soc),
+    "socOperations.ts: bulk IOC import must guard non-object array elements (one bad element can't 500 the batch)");
+  ok(/\/\^\[=\+\\-@\\t\\r\]\/\.test\(s\)/.test(soc),
+    "socOperations.ts: IOC CSV export must defang spreadsheet formula-injection");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

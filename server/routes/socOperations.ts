@@ -309,17 +309,25 @@ router.post("/iocs/bulk/import", isAuthenticated, requireContentDev, enforceTena
     if (!Array.isArray(iocs)) return res.status(400).json({ error: "iocs array required" });
     if (iocs.length > 50000) return res.status(400).json({ error: "Max 50,000 IOCs per batch" });
 
-    // Filter valid entries and build rows
+    // Filter valid entries and build rows. Guard each element:
+    //  - a null/primitive array element would throw TypeError on `.value`,
+    //    caught only by the outer handler → HTTP 500 losing the WHOLE batch;
+    //  - `type` has no DB CHECK constraint (the Drizzle enum is compile-time
+    //    only), so an untrusted value could store garbage/`__proto__` types that
+    //    never match correlation — validate it against the real enum;
+    //  - coerce `value` to a trimmed non-empty string.
+    const IOC_TYPES = new Set(["IP", "Domain", "URL", "Hash", "Email", "Registry", "File"]);
     const validRows = iocs
-      .filter((ioc: any) => ioc.value && ioc.type)
+      .filter((ioc: any) => ioc && typeof ioc === "object" && typeof ioc.value === "string" && IOC_TYPES.has(ioc.type))
       .map((ioc: any) => ({
-        tenantId, value: ioc.value, type: ioc.type,
+        tenantId, value: String(ioc.value).trim().slice(0, 2048), type: ioc.type,
         threatLevel: ioc.threatLevel || "medium",
-        source: ioc.source || "bulk-import",
+        source: typeof ioc.source === "string" ? ioc.source.slice(0, 255) : "bulk-import",
         isActive: true,
-        description: ioc.description,
-        tags: ioc.tags,
-      } as any));
+        description: typeof ioc.description === "string" ? ioc.description : undefined,
+        tags: Array.isArray(ioc.tags) ? ioc.tags.filter((t: any) => typeof t === "string") : undefined,
+      } as any))
+      .filter((r: any) => r.value.length > 0);
 
     // Insert in batches of 1000 to stay within PG parameter limits
     const CHUNK = 1000;

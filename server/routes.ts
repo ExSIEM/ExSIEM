@@ -10,6 +10,17 @@ import { setupAuth, isAuthenticated } from "./auth";
 
 const routeLog = createChildLogger("routes");
 
+// Coerce an untrusted date-ish value (e.g. a MISP feed's first_seen/last_seen)
+// to a valid Date or null. A malformed string yields an Invalid Date, which is
+// truthy but throws RangeError at Drizzle's toISOString() during insert — on the
+// batch-wrapped MISP sync path that aborts the whole chunk loop and silently
+// drops the rest of the feed (a detection gap from one crafted attribute).
+function safeDate(v: any): Date | null {
+  if (!v) return null;
+  const d = new Date(v);
+  return isNaN(d.getTime()) ? null : d;
+}
+
 // Throttled reporter for the fire-and-forget Kafka raw-log publish (feeds the
 // ClickHouse path). It used to be `.catch(() => {})` — a sustained broker outage
 // silently diverged the Postgres and ClickHouse stores with zero visibility.
@@ -329,7 +340,7 @@ async function syncFromMisp(config: any, tenantId: string, userId: string) {
         continue;
       }
       existingIocSet.add(iocKey); // prevent within-batch duplicates
-      newIocRows.push({ ...iocData, lastSeen: iocData.lastSeen ? new Date(iocData.lastSeen) : null, firstSeen: iocData.firstSeen ? new Date(iocData.firstSeen) : null });
+      newIocRows.push({ ...iocData, lastSeen: safeDate(iocData.lastSeen), firstSeen: safeDate(iocData.firstSeen) });
     }
 
     // Single batch insert for all new IOCs (N inserts → 1)
@@ -5052,15 +5063,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       // JS fallback: pull sketches, union per group in Node. Sketches are
-      // ~16 KB each, so a 24h × 50 source query moves ~20 MB at worst —
-      // dashboards in this mode should keep windowHours modest. Still
-      // worlds better than scanning raw security_logs.
+      // ~16 KB each. windowHours is client-controlled and clamped only to 90 days
+      // at the top — but the extension path unions in-DB while THIS path pulls
+      // every matching sketch into Node, so a wide window over a high-cardinality
+      // tenant would move multi-GB into one process (OOM/GC stall). Cap the window
+      // to 7 days AND hard-LIMIT the row count for the non-extension path only.
+      const JS_FALLBACK_MAX_HOURS = 24 * 7;
+      const JS_FALLBACK_MAX_ROWS = 20_000;
+      const fbWindowHours = Math.min(windowHours, JS_FALLBACK_MAX_HOURS);
       const rowsResult = await db.execute(sql`
         SELECT ${groupCol} AS bucket, ${col} AS sketch
         FROM log_rollup_distinct_hourly
         WHERE ${tFilter}
-          AND hour_bucket >= NOW() - (${windowHours} || ' hours')::interval
+          AND hour_bucket >= NOW() - (${fbWindowHours} || ' hours')::interval
           AND ${col} IS NOT NULL
+        LIMIT ${JS_FALLBACK_MAX_ROWS}
       `);
       const rows = (rowsResult as any).rows as Array<{ bucket: any; sketch: Buffer }>;
       const byBucket = new Map<string, HLLType>();
@@ -10392,7 +10409,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           const iocKey = `${iocData.type}:${iocData.value}`;
           if (existingIocSetForImport.has(iocKey)) { skippedCount++; continue; }
           existingIocSetForImport.add(iocKey);
-          iocRowsToInsert.push({ ...iocData, lastSeen: iocData.lastSeen ? new Date(iocData.lastSeen) : null, firstSeen: iocData.firstSeen ? new Date(iocData.firstSeen) : null });
+          iocRowsToInsert.push({ ...iocData, lastSeen: safeDate(iocData.lastSeen), firstSeen: safeDate(iocData.firstSeen) });
         } catch (error: any) {
           errors.push(`Failed to import ${attribute.value}: ${error instanceof Error ? error.message : String(error)}`);
         }

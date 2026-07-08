@@ -2,6 +2,40 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.70.0] - 2026-07-07
+
+### Fix — threat-intel feed parse-poison, IOC-import hardening, dashboard rollup OOM
+
+Adversarial review of the metrics/rollup aggregation layer and the threat-intel
+feed-parse / IOC-import path. The rollup layer reviewed **clean** (tenant-scoped
+reads, idempotent refresh upserts, div-by-zero guards, identifier-injection
+allowlists); the feed parsers had no HIGH (no ReDoS, no cross-tenant, no SQL/shell
+injection). Fixed:
+
+- **MISP feed date-poison dropped the rest of the import** (`server/routes.ts`, MED).
+  Both MISP import paths did `new Date(attr.first_seen/last_seen)` on the raw feed
+  string; a malformed value (`"not-a-date"`) yields an Invalid Date that throws
+  `RangeError` at Drizzle's `toISOString()` on insert. On the batch-wrapped sync
+  path that aborts the whole chunk loop, silently dropping every IOC after the
+  poisoned one (a detection gap from one crafted attribute). Added a `safeDate()`
+  coercion (Invalid Date → null) at both sites.
+- **IOC bulk import crashed / stored garbage on a poisoned feed** (`server/routes/socOperations.ts`,
+  LOW–MED). The bulk `/iocs/import` filtered `ioc.value && ioc.type` — a null/
+  primitive array element threw `TypeError` (caught only by the outer handler → 500
+  losing the whole 50k batch) — and inserted straight past the compile-time-only
+  Drizzle enum (no DB CHECK), so a feed could store garbage/`__proto__` types that
+  never match correlation. Now guards non-object elements, validates `type` against
+  the real IOC enum, and coerces/bounds `value`/`source`/`tags`.
+- **Dashboard distinct-rollup JS fallback could OOM** (`server/routes.ts`, LOW). When
+  the `postgres-hll` extension is absent, `GET /api/dashboards/distinct` pulled every
+  ~16 KB HLL sketch for a client-controlled window (clamped only to 90 days) into
+  Node — multi-GB for a high-cardinality tenant. The non-extension path now caps the
+  window to 7 days and hard-`LIMIT`s the row count.
+
+Note: the IOC CSV-export formula-injection (feed value beginning with `=`/`+`/`-`/`@`
+executing in Excel) was independently fixed on `main` in parallel; this branch
+reconciled to that fix. Security-regression gate +4 (67 total).
+
 ## [2.69.0] - 2026-07-07
 
 ### Correctness-fix sweep — round 35 (IOC export, STIX, webhook ingest)
