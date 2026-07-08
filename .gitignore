@@ -5,6 +5,11 @@ server/public
 vite.config.ts.*
 *.tar.gz
 
+# Compiled Go binaries built next to their package dir (dev/CI artifacts)
+agent-addons/etw-windows/etw-windows
+agent-addons/ebpf-linux/ebpf-linux
+go-processor/go-processor
+
 # Environment — contains secrets, never commit
 .env
 .env.*

@@ -110,7 +110,14 @@ function extractIPs(line: string): string[] {
   // address — e.g. `sekurlsa::logonpasswords` must not yield `a::`
   // (which URL parses as the valid address 000a::). Real addresses in
   // logs are delimited by whitespace/brackets/quotes/=/, not letters.
-  for (const tok of (line.match(/(?<![0-9A-Za-z:])[0-9a-fA-F:]{2,45}(?![0-9A-Za-z:])/g) ?? [])) {
+  // Include '.' in the token class so an IPv6 address with a dotted-quad tail
+  // (IPv4-mapped ::ffff:1.2.3.4, NAT64 64:ff9b::1.2.3.4, x:x::x:d.d.d.d) is
+  // captured WHOLE. The old class stopped at the first '.', so those addresses
+  // were truncated to a garbage fragment (::ffff:10) that still URL-parsed as a
+  // valid v6 and was emitted as destinationIp by ~40 parsers. Strip a trailing
+  // dot (sentence-final "fe80::1.") before validating.
+  for (let tok of (line.match(/(?<![0-9A-Za-z:.])[0-9a-fA-F:.]{2,45}(?![0-9A-Za-z:])/g) ?? [])) {
+    tok = tok.replace(/\.+$/, "");
     if (!tok.includes(":")) continue;
     if (tok.includes(":::")) continue;
     // Reject things that are clearly NOT IPv6: only digits+colons but
