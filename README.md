@@ -9,9 +9,24 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.85.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.86.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.85.0) — Security-hardening sweep round 45 (threat-intel, supply-chain, risk
+> **Latest (2.86.0) — Correctness sweep round 42 (threat-intel, cloud, AI, attack-graph):**
+> a multi-agent audit of IOC lifecycle, cloud pollers, the AI/LLM pipeline, and the
+> attack-chain/MITRE graph. **Deactivated IOCs kept firing alerts** — the realtime
+> matcher's cache ignored `isActive`, so retiring a false-positive indicator had zero
+> effect. **Every cloud-API-polled event lost its severity and raw body** — the poller
+> wrote field names (`severity`/`rawLog`) that don't exist on `security_logs` (hidden
+> by an `as any[]` cast), so events persisted as `info`/low priority and the raw event
+> was dropped. The **AI router's fallback path bypassed the per-user model ACL**
+> (dropped `userId` → unrestricted), serving restricted users models they aren't
+> granted. In the **attack graph**: `phishing` was mapped to Resource Development
+> (fabricating a kill-chain phase + a false nation-state signal), and the agent MITRE
+> coverage % double-counted multi-tactic techniques. IOC/cloud cursor logic, AI cache/
+> token-budget, and the causality graph reviewed **clean**. See
+> [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
+
+> **Previous (2.85.0) — Security-hardening sweep round 45 (threat-intel, supply-chain, risk
 > analytics):** a full adversarial review of the IOC-enrichment / threat-intel hub, the
 > supply-chain monitor, and the attack-chain / breach-likelihood engines. The top concerns
 > reviewed **clean** — no outbound SSRF (intel calls go to hardcoded vendor hosts with
