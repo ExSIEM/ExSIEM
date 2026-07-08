@@ -170,8 +170,12 @@ export async function readParquetFile(
       // Tenant scoping is enforced upstream by the SQL that selected
       // this file from log_object_references, but we still check here
       // as a defense-in-depth measure against bucket misconfiguration
-      // (two tenants writing to the same bucket prefix).
-      if (q.tenantId && row.tenant_id && row.tenant_id !== q.tenantId) continue;
+      // (two tenants writing to the same bucket prefix). Fail CLOSED: when a
+      // tenant filter is set, a row is only admitted on an exact tenant match —
+      // a row written without a tenant_id (the column is optional and the writer
+      // drops empty values) must NOT slip through, or it would be returned to
+      // whichever tenant happens to scan a shared-prefix file.
+      if (q.tenantId && row.tenant_id !== q.tenantId) continue;
 
       // Exact-match filters. Compare as strings so a string filter value from
       // the query (e.g. port:"443") matches a numeric column value (443) —

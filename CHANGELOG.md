@@ -2,6 +2,47 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.74.0] - 2026-07-08
+
+### Fix — cold-tier row-tenant fail-closed; reporting/object-storage/API-keys reviewed clean
+
+Adversarial review of three previously-unreviewed subsystems: the report/PDF/
+forensic-export paths, the GCS object-storage + parquet cold-log tier, and the
+API-key service. All three reviewed **clean** on the criticals; the coverage and
+the one defense-in-depth fix are recorded here:
+
+- **Reporting / export — clean.** `reportGenerator`, `reportScheduler`,
+  `dataExportRoutes`, and `forensicExporter` scope every query by the session
+  `tenantId`; routes are RBAC-gated (forensic export `requireAnalyst`; data-export
+  config `requireAdmin`, with webhook/HEC secrets omitted from responses); the
+  scheduler does no outbound delivery (DB artifact only), and the export webhook/HEC
+  test calls go through the DNS-resolving SSRF guard with a timeout. Reports use SQL
+  aggregates (no row materialization); the fixed `7|30`-day period bounds the range.
+- **Object storage / parquet cold tier — clean.** Cold-log reads are selected from
+  `log_object_references` filtered by `tenantId`; local file resolution uses the
+  `startsWith(base + sep)` traversal guard everywhere; signed URLs are minted only
+  from server-generated `uploads/<uuid>` paths; per-object encryption is tenant-bound
+  (GCM, key rejects a foreign tenant); the ACL layer fails closed.
+- **API keys — clean.** Stored as SHA-256 of a 256-bit CSPRNG secret (never
+  plaintext), verified by hash lookup (no `===`/timing-exploitable compare), scoped
+  by `tenantId` + owner, secret returned exactly once at create/rotate, and
+  revocation/expiry enforced at auth time (not merely hidden from lists).
+
+Fixed:
+
+- **Parquet per-row tenant re-check was fail-open** (`server/parquetColdReader.ts`,
+  LOW / defense-in-depth). The guard `if (q.tenantId && row.tenant_id && row.tenant_id
+  !== q.tenantId) continue;` only fired when `row.tenant_id` was truthy, but the
+  writer drops empty `tenant_id` values and the column is optional — so a row written
+  without a tenant could pass the check unconditionally. Combined with a bucket-prefix
+  misconfiguration (two tenants sharing a prefix) that row would be returned to
+  whichever tenant scanned the file. Now fails closed: `if (q.tenantId && row.tenant_id
+  !== q.tenantId) continue;` — a missing tenant is a non-match. (Upstream SQL still
+  tenant-scopes the file list, so this is the second line of defense, not the only one.)
+
+Security-regression gate +2 (77 total): row-tenant fail-closed present, fail-open
+pattern absent.
+
 ## [2.73.0] - 2026-07-08
 
 ### Fix — integration webhook-secret leak; SOAR/ClickHouse/SAML reviewed clean

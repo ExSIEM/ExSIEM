@@ -431,6 +431,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "coldTierQuery.ts: searchColdTier must clamp caller limit/maxFiles to bound cold-tier scan memory");
 }
 
+// ── 42. Parquet cold-read per-row tenant check must fail closed ────────────────
+{
+  const pr = stripComments(read("server/parquetColdReader.ts"));
+  ok(/if \(q\.tenantId && row\.tenant_id !== q\.tenantId\) continue;/.test(pr),
+    "parquetColdReader.ts: row-tenant guard must fail closed (a row missing tenant_id must not pass when a tenant filter is set)");
+  ok(!/q\.tenantId && row\.tenant_id && row\.tenant_id !== q\.tenantId/.test(pr),
+    "parquetColdReader.ts: the fail-open row-tenant guard (requiring truthy row.tenant_id) must not return");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

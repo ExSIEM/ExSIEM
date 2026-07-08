@@ -9,9 +9,22 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.73.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.74.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.73.0) — Security-hardening sweep round 38 (integration secrets, SOAR
+> **Latest (2.74.0) — Security-hardening sweep round 39 (reporting, object storage,
+> API keys, cold-tier tenant fail-closed):** a full adversarial review of the
+> report/PDF/forensic-export paths, the GCS object-storage + parquet cold-log tier,
+> and the API-key service. All three reviewed **clean** on the criticals — reports
+> and exports are tenant-scoped and RBAC-gated with no outbound SSRF; cold-log reads
+> are DB-tenant-selected with traversal-guarded local paths, server-generated signed
+> URLs, and tenant-bound encryption; API keys are SHA-256-hashed at rest, verified by
+> hash lookup (no plaintext compare), tenant+owner scoped, and revocation/expiry is
+> enforced at auth time. One defense-in-depth fix: the parquet per-row tenant check
+> now **fails closed** — a row written without a `tenant_id` can no longer slip
+> through to whichever tenant scans a shared-prefix file. See
+> [CHANGELOG.md](CHANGELOG.md) for full detail.
+
+> **Previous (2.73.0) — Security-hardening sweep round 38 (integration secrets, SOAR
 > SSRF, cold-tier bounds):** a full adversarial review of the SOAR execution engine,
 > outbound integration delivery, ClickHouse cold-tier queries, and the SAML/LDAP
 > auth paths. The SSRF surface (every tenant-configured webhook/API URL) reviewed
@@ -138,7 +151,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.73.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.74.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled
