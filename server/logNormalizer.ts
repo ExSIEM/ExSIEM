@@ -521,8 +521,14 @@ function doNormalize(raw: Record<string, unknown>): NormalizedLogResult {
   const httpUserAgent = str(pick(raw, ["cs(User-Agent)", "user_agent", "http_user_agent", "useragent"]));
   const urlParsed = resolveUrl(raw);
 
-  const cloudProvider = str(pick(raw, ["cloud.provider", "cloud_provider", "awsRegion"]));
+  // `awsRegion` is a REGION, not a provider — leaving it in the provider
+  // candidate list meant a CloudTrail event (whose only cloud signal is
+  // `awsRegion: "us-east-1"`) set cloud.provider = "us-east-1", so every filter/
+  // dashboard keyed on `cloud.provider = 'aws'` missed it and the provider facet
+  // showed region strings. Resolve provider from real provider keys, and infer
+  // "aws" when only an AWS region is present.
   const cloudRegion = str(pick(raw, ["awsRegion", "cloud.region", "region"]));
+  const cloudProvider = str(pick(raw, ["cloud.provider", "cloud_provider"])) ?? (raw.awsRegion != null ? "aws" : undefined);
   const cloudAccountId = str(pick(raw, ["userIdentity.accountId", "cloud.account.id", "account_id"]));
   const cloudResourceId = str(pick(raw, ["resource_id", "cloud.resource.id"]));
   const cloudResourceType = str(pick(raw, ["resourceType", "cloud.resource.type"]));
