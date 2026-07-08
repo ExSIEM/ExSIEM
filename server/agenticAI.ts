@@ -443,7 +443,12 @@ reg({
     const isKnownThreat = iocs.length > 0;
     const highestThreat = iocs.reduce((max: string, i: any) => {
       const order = ["critical", "high", "medium", "low"];
-      return order.indexOf(i.threatLevel) < order.indexOf(max) ? i.threatLevel : max;
+      // Rank unknown/NULL threatLevel as LEAST severe. threatLevel isn't NOT NULL,
+      // and indexOf returns -1 for a NULL/out-of-enum value — with the old `<`
+      // test, -1 < any-valid-index is always true, so a NULL row OUTRANKED even
+      // "critical" and a confirmed critical IOC was reported as "null" severity.
+      const rank = (v: string) => { const j = order.indexOf(v); return j === -1 ? order.length : j; };
+      return rank(i.threatLevel) < rank(max) ? i.threatLevel : max;
     }, "low");
     return {
       actionName: "check_threat_intel", success: true, duration: Date.now() - t0,

@@ -138,6 +138,30 @@ export function scheduleReport(sched: any): void {
     async () => {
       log.info("Running scheduled report", { id, name: sched.name });
       try {
+        // Atomically claim this run before generating. On a multi-replica
+        // deployment each pod's worker-1 registers its own cron task, so without
+        // a claim every replica fires the same report at the scheduled time →
+        // duplicate persisted artifacts and duplicate recipient deliveries. Read
+        // the current last_run_at, then UPDATE only if it's unchanged (optimistic
+        // claim, interval-agnostic — mirrors the savedSearches scheduler); exactly
+        // one replica's UPDATE wins the row.
+        const beforeRow = await db.execute(
+          sql`SELECT last_run_at FROM scheduled_reports WHERE id = ${id} AND tenant_id = ${sched.tenant_id} LIMIT 1`
+        );
+        const beforeList = ((beforeRow as any).rows ?? beforeRow) as any[];
+        if (beforeList.length === 0) { log.warn("Scheduled report row gone; skipping", { id }); return; }
+        const prevLastRun = beforeList[0]?.last_run_at ?? null;
+        const claim = await db.execute(
+          sql`UPDATE scheduled_reports SET last_run_at = NOW()
+              WHERE id = ${id} AND tenant_id = ${sched.tenant_id}
+                AND last_run_at IS NOT DISTINCT FROM ${prevLastRun}
+              RETURNING id`
+        );
+        const claimList = ((claim as any).rows ?? claim) as any[];
+        if (claimList.length === 0) {
+          log.debug("Scheduled report already claimed by another replica; skipping", { id });
+          return;
+        }
         // Resolve the tenant name for the report header
         const tenantRow = await db.execute(
           sql`SELECT name FROM tenants WHERE id = ${sched.tenant_id} LIMIT 1`
@@ -155,10 +179,7 @@ export function scheduleReport(sched: any): void {
         // Persist a retrievable artifact so the run actually delivers something.
         const downloadUrl = await persistReportArtifact(sched, periodDays, `scheduler:${sched.name}`);
 
-        await db.execute(
-          sql`UPDATE scheduled_reports SET last_run_at = NOW() WHERE id = ${id} AND tenant_id = ${sched.tenant_id}`
-        );
-
+        // last_run_at was already stamped by the claim above.
         log.info("Scheduled report completed", { id, name: sched.name, bytes: pdfBuffer.length, downloadUrl });
       } catch (err: any) {
         log.error(`Scheduled report failed (id=${id}): ${err.message ?? String(err)}`, { stack: err.stack });
