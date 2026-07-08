@@ -299,7 +299,14 @@ async function handleTrapTriggered(
   // directly — it can be spoofed by attackers to plant a false source IP.
   const sourceIp = req.ip || req.socket?.remoteAddress || "unknown";
 
-  const userAgent = (req.headers["user-agent"] as string) || "";
+  // User-Agent is 100% attacker-chosen (the trip path is unauthenticated) and is
+  // persisted into alerts/events. Strip control chars (log-injection / display
+  // corruption) and cap length before storing — the SOC UI renders through React
+  // (auto-escaped), so this is defense-in-depth against the display sink, not the
+  // sole XSS control.
+  const userAgent = ((req.headers["user-agent"] as string) || "")
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .slice(0, 1024);
   const fingerprint = fingerprintAttacker(sourceIp, userAgent);
 
   // Collect raw request info
@@ -400,8 +407,19 @@ async function handleTrapTriggered(
 
 // ── Route registration ────────────────────────────────────────────────────────
 
+// A honeypot path becomes an Express route pattern. Only a literal absolute path
+// is safe: a wildcard/param/regex value ("*", "/api/(.*)", "/:x", "/{*splat}")
+// would install a global catch-all affecting every tenant. The API layer already
+// validates this, but guard here too so a value that reached the DB by any other
+// means (older row, direct write) can never register a cross-tenant catch-all.
+const LITERAL_PATH_RE = /^\/[A-Za-z0-9._~%\-\/]*$/;
+
 function registerHoneypotRoute(app: Express, honeypot: Honeypot): void {
   if (!honeypot.path || !honeypot.isActive) return;
+  if (!LITERAL_PATH_RE.test(honeypot.path)) {
+    log.warn(`Refusing to register honeypot route with non-literal path: ${JSON.stringify(honeypot.path)} (${honeypot.name})`);
+    return;
+  }
 
   const meta = { honeypotId: honeypot.id, tenantId: honeypot.tenantId };
 

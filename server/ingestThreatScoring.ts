@@ -117,7 +117,10 @@ export function computeThreatScore(log: ThreatScoreInput, now: number = Date.now
 
   // ── 1. KEYWORD MATCH (weight 1.0) ────────────────────────────────
   if (log.message) {
-    const m = log.message.toLowerCase();
+    // Bound the scanned prefix: this runs on the hot ingest path and would
+    // otherwise lowercase + substring-scan an unbounded attacker-controlled
+    // message (CPU amplification). 8 KB comfortably covers any real keyword hit.
+    const m = log.message.slice(0, 8192).toLowerCase();
     for (const kw of HIGH_RISK_KEYWORDS) {
       if (m.includes(kw)) {
         score = Math.max(score, 0.95);
@@ -208,13 +211,16 @@ export function computeThreatScore(log: ThreatScoreInput, now: number = Date.now
  */
 export function evictStaleIpState(now: number = Date.now()): number {
   let evicted = 0;
-  for (const [, tenantMap] of _ipStateByTenant) {
+  for (const [tid, tenantMap] of _ipStateByTenant) {
     for (const [ip, state] of tenantMap) {
       if (now - state.lastSeen > IP_STATE_TTL_MS) {
         tenantMap.delete(ip);
         evicted++;
       }
     }
+    // Reclaim the now-empty per-tenant submap so the outer map can't grow
+    // monotonically with every distinct tenantId ever observed.
+    if (tenantMap.size === 0) _ipStateByTenant.delete(tid);
   }
   return evicted;
 }

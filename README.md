@@ -9,9 +9,24 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.83.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.84.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.83.0) — Correctness sweep round 41 (Go processor, agents, parsers, metrics):**
+> **Latest (2.84.0) — Security-hardening sweep round 44 (correlation, deception, ingest):**
+> a full adversarial review of the realtime correlation-threshold engine, the deception/
+> canary subsystem, and the ingest scoring/forwarder. Most invariants reviewed **clean** —
+> correlation ReDoS is guarded, threshold state and alert writes are tenant-scoped, canary
+> trips are attributed to the token's stored owner (not a client field), tokens are CSPRNG,
+> and the forwarder has no attacker-controlled destination (no SSRF). Fixes: a correlation
+> rule with an **empty-string `tenantId`** slipped past the `rule.tenantId && …` guard and
+> matched **every** tenant's log stream (cross-tenant alert contamination) — now excluded at
+> the query and enforced with strict equality; a tenant-scoped admin could plant a deception
+> honeypot with a **wildcard path** (`*`, `/api/(.*)`) that registered a **global Express
+> catch-all** affecting all tenants — the path is now validated as a literal (verified);
+> plus attacker `User-Agent` is control-char-stripped + capped before storage, and the ingest
+> keyword scan now bounds the scanned message prefix. **Security-regression gate reached 100
+> invariants.** See [CHANGELOG.md](CHANGELOG.md) for full detail.
+
+> **Previous (2.83.0) — Correctness sweep round 41 (Go processor, agents, parsers, metrics):**
 > a multi-agent audit reaching the Go and agent surfaces this time. In the **Go
 > log-processor**: MITRE detections tagged a critical technique's ID with a *different*
 > match's name; LEEF's numeric `sev` was mapped to `info` (every LEEF event downgraded);
@@ -272,7 +287,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.82.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.84.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

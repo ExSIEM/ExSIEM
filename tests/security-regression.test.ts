@@ -533,6 +533,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "licenseService.ts: static override must be gated on a configured (non-empty) EXSIEM_STATIC_KEY");
 }
 
+// ── 54. Correlation rules must not match across tenants via empty tenantId ─────
+{
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  ok(/ne\(correlationRules\.tenantId, ""\)/.test(rp),
+    "realtimePipeline.ts: rule refresh must exclude empty-string tenantId (a '' rule would match every tenant)");
+  ok(!/if \(rule\.tenantId && rule\.tenantId !== \(log\.tenantId \|\| ""\)\)/.test(rp) &&
+     /\(rule\.tenantId \|\| ""\) !== \(log\.tenantId \|\| ""\)/.test(rp),
+    "realtimePipeline.ts: rule-vs-log tenant guard must be strict equality (empty-tenant rule ≠ all tenants)");
+}
+
+// ── 55. Deception honeypot path must be a literal (no global catch-all route) ──
+{
+  const dr = stripComments(read("server/deceptionRoutes.ts"));
+  ok(/honeypotPath = z\.string\(\)[\s\S]*regex\(\/\^\\\/\[A-Za-z0-9/.test(dr) && /path: honeypotPath/.test(dr),
+    "deceptionRoutes.ts: honeypot path must be validated as a literal absolute path (reject wildcard/param/regex)");
+  const de = stripComments(read("server/deceptionEngine.ts"));
+  ok(/LITERAL_PATH_RE\.test\(honeypot\.path\)/.test(de),
+    "deceptionEngine.ts: registerHoneypotRoute must refuse a non-literal path (no cross-tenant catch-all)");
+}
+
+// ── 56. Ingest keyword scan must bound the attacker-controlled message length ──
+{
+  const its = stripComments(read("server/ingestThreatScoring.ts"));
+  ok(/log\.message\.slice\(0, 8192\)\.toLowerCase\(\)/.test(its),
+    "ingestThreatScoring.ts: keyword scan must cap the scanned message prefix (CPU-amplification)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

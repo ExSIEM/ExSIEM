@@ -2,6 +2,59 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.84.0] - 2026-07-08
+
+### Fix — cross-tenant correlation via empty tenantId; deception wildcard-route; ingest bounds
+
+Adversarial review of the realtime correlation-threshold engine, the deception/canary
+subsystem, and the ingest scoring/forwarder. Most invariants reviewed **clean**:
+
+- **Correlation engine — mostly clean.** Every rule regex is compiled through
+  `isSafeRegex`; threshold/window counts, dedup keys, IOC cache, and alert/offense
+  writes are all tenant-scoped; state maps are bounded (FIFO/limit). SQL is
+  parameterized (raw only for whitelisted column names).
+- **Deception/canary — mostly clean.** Trip tenant is derived from the token's stored
+  owner (never a client field); tokens are CSPRNG; a forged token can't spoof a trip;
+  config routes are `requireAdmin` + tenant-scoped; the unauthenticated trip path is
+  dedup-rate-limited; source IP uses `req.ip` (not raw XFF).
+- **Ingest scoring/forwarder — clean.** The forwarder's outbound URL is a single
+  env-fixed manager endpoint (no attacker/tenant-controlled destination → no SSRF, all
+  calls timeout-bounded); scoring uses substring matching (no ReDoS); the payload is
+  `JSON.stringify` (no CEF/syslog newline injection); secrets are header-only, never
+  logged.
+
+Fixed:
+
+- **Correlation rule with empty-string `tenantId` matched every tenant** (`server/realtimePipeline.ts`,
+  MED). The rule refresh excluded only `NULL` tenants (`isNotNull`), and the three
+  match guards were `if (rule.tenantId && rule.tenantId !== log.tenantId)` — which
+  short-circuits to *false* when `rule.tenantId` is `""`, so a rule row with
+  `tenant_id = ''` was evaluated against **every** tenant's live log stream and fired
+  alerts/offenses into each victim tenant. Now excluded at the query
+  (`ne(correlationRules.tenantId, "")`) AND enforced with strict equality
+  (`(rule.tenantId || "") !== (log.tenantId || "")`) so a tenantless rule matches only
+  tenantless logs.
+- **Deception honeypot path allowed a global catch-all route** (`server/deceptionRoutes.ts`,
+  `server/deceptionEngine.ts`, MED). `path` was an unconstrained string registered as an
+  Express route via `app.all(honeypot.path, …)`; `requireAdmin` is a per-tenant role, so
+  a tenant-A admin could plant `path: "*"` (or `/api/(.*)`, `/{*splat}`) and install a
+  **global** catch-all that returned tenant-A's decoy for every tenant's 404s and flooded
+  tenant-A's SOC. `path` is now validated as a literal absolute path
+  (`/^\/[A-Za-z0-9._~%\-\/]*$/`) at the API layer, and `registerHoneypotRoute` refuses any
+  non-literal path as a second gate (verified: `*`, `/api/(.*)`, `/:x`, `/{*x}` rejected;
+  `/.env`, `/wp-admin/admin-ajax.php` accepted).
+- **Deception stored raw attacker User-Agent** (`server/deceptionEngine.ts`, LOW/defense-in-depth).
+  The unauthenticated trip path persisted the attacker-chosen `User-Agent` verbatim into
+  alerts/events; it's now control-char-stripped and length-capped before storage (the SOC
+  UI renders through React's auto-escaping, so this is belt-and-suspenders against the
+  display sink).
+- **Ingest keyword scan / tenant-map growth** (`server/ingestThreatScoring.ts`, LOW). The
+  hot-path keyword scan now caps the scanned message prefix to 8 KB (CPU-amplification via
+  a giant attacker message), and stale per-tenant IP-state submaps are reclaimed when empty
+  (the outer map no longer grows monotonically with every distinct tenantId).
+
+Security-regression gate +5 (**100 total** — milestone).
+
 ## [2.83.0] - 2026-07-08
 
 ### Correctness sweep — round 41 (Go log-processor, endpoint agents, parsers, metrics)

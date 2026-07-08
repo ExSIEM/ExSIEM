@@ -40,11 +40,21 @@ const log = createChildLogger("deception-routes");
 
 // ── Zod schemas ───────────────────────────────────────────────────────────────
 
+// A honeypot path is registered as an Express route (app.all(path, …)). It MUST
+// be a literal absolute path: a wildcard/param/regex value like "*", "/api/(.*)",
+// or "/{*splat}" from a tenant-scoped admin would install a GLOBAL catch-all route
+// affecting EVERY tenant's requests (returning that tenant's decoy for all 404s,
+// flooding their SOC). Reject anything but plain URL path characters.
+const honeypotPath = z.string()
+  .max(512)
+  .regex(/^\/[A-Za-z0-9._~%\-\/]*$/, "path must be a literal absolute path (no wildcards, params, or regex)")
+  .optional();
+
 const createHoneypotSchema = z.object({
   name: z.string().min(1).max(200),
   description: z.string().optional(),
   honeypotType: z.enum(["http_endpoint", "fake_login", "honey_token", "canary_file", "fake_service", "dns_sinkhole"]),
-  path: z.string().optional(),
+  path: honeypotPath,
   tokenValue: z.string().optional(),
   alertSeverity: z.enum(["critical", "high", "medium"]).default("critical"),
   responseTemplate: z.string().optional(),
@@ -55,7 +65,7 @@ const updateHoneypotSchema = z.object({
   name: z.string().min(1).max(200).optional(),
   description: z.string().optional(),
   isActive: z.boolean().optional(),
-  path: z.string().optional(),
+  path: honeypotPath,
   tokenValue: z.string().optional(),
   alertSeverity: z.enum(["critical", "high", "medium"]).optional(),
   responseTemplate: z.string().optional(),

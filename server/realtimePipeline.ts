@@ -30,7 +30,7 @@ import { wsManager } from "./websocket";
 import { checkPlaybookTriggers } from "./soarEngine";
 import { db } from "./db";
 import { correlationRules, alerts, offenses, iocEntries, logOffenseMapping, aiInsights as aiInsightsTable } from "@shared/schema";
-import { eq, and, desc, sql, inArray, or, isNotNull } from "drizzle-orm";
+import { eq, and, desc, sql, inArray, or, isNotNull, ne } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { getSuppressionRules, shouldSuppress, recordSuppressionHit } from "./suppressionEngine";
 import { enqueueNarrativeGeneration } from "./incidentNarrativeEngine";
@@ -327,8 +327,16 @@ async function refreshIocCache(): Promise<void> {
 
 async function refreshCorrelationRules(): Promise<void> {
   try {
+    // Exclude BOTH NULL and empty-string tenants: a rule with tenant_id = ''
+    // would otherwise be loaded and (because the `rule.tenantId && …` guards
+    // short-circuit on a falsy value) evaluated against EVERY tenant's log
+    // stream, contaminating all tenants with its alerts/offenses.
     const rules = await db.select().from(correlationRules)
-      .where(and(eq(correlationRules.isEnabled, true), isNotNull(correlationRules.tenantId)));
+      .where(and(
+        eq(correlationRules.isEnabled, true),
+        isNotNull(correlationRules.tenantId),
+        ne(correlationRules.tenantId, ""),
+      ));
 
     // Build the new array locally, THEN swap the reference in one assignment.
     // The previous code wrote `compiledRules = rules.map(...)` which is also
@@ -650,7 +658,9 @@ function evaluateRule(log: BatchLogEntry, rule: CompiledRule): boolean {
   // Strict form (same as the streaming path): a tenant-scoped rule must never
   // match a log with a missing/other tenant — `log.tenantId &&` here would let
   // tenantless logs bypass the guard and be evaluated against every tenant's rules.
-  if (rule.tenantId && rule.tenantId !== (log.tenantId || "")) return false;
+  // Strict equality on both sides (normalize null/undefined → ""): a rule with an
+  // empty tenant must match ONLY tenantless logs, never every tenant's stream.
+  if ((rule.tenantId || "") !== (log.tenantId || "")) return false;
   return rule.conditions.every(cond => evaluateCondition(log, cond));
 }
 
@@ -700,7 +710,7 @@ function evaluateLogImmediate(entry: BatchLogEntry): void {
       const rule = list[ri];
       if (!rule.enabled) continue;
       if (rule.threshold !== 1) continue; // multi-event rules handled by batch path
-      if (rule.tenantId && rule.tenantId !== tenantId) continue;
+      if ((rule.tenantId || "") !== (tenantId || "")) continue; // strict: empty-tenant rule ≠ all tenants
       // Compiled closure path; falls back to the legacy evaluateRule if
       // compile somehow didn't run (shouldn't happen but defensive).
       if (rule.match) { if (!rule.match(entry, lc)) continue; }
@@ -852,7 +862,7 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
       // for 50k logs × 100 rules that's 10M+ redundant toLowerCase calls.
       const lcBatch = buildLowerCache(log);
       for (const rule of compiledRules) {
-        if (rule.tenantId && rule.tenantId !== (log.tenantId || "")) continue;
+        if ((rule.tenantId || "") !== (log.tenantId || "")) continue; // strict: empty-tenant rule ≠ all tenants
         if (rule.match ? rule.match(log, lcBatch) : evaluateRule(log, rule)) {
           ruleMatches.push({ rule, log });
         }
