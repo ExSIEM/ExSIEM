@@ -2,6 +2,66 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.86.0] - 2026-07-08
+
+### Correctness sweep — round 42 (threat-intel, cloud, AI, attack-graph)
+
+A multi-agent audit of the IOC/threat-intel lifecycle, cloud detection/pollers, the
+AI/LLM pipeline, and the attack-chain/MITRE-coverage graph. `tsc --noEmit` clean;
+13,882 project tests green.
+
+**Threat intel:**
+- **Deactivated IOCs kept matching and firing alerts.** The realtime hot-path IOC
+  cache (`refreshIocCache`) loaded indicators by type only, with no `isActive`
+  filter — so an analyst deactivating a false-positive IOC (PATCH sets
+  `isActive=false`) had zero effect; the 5-min reload pulled it back and it kept
+  raising "IOC Match" alerts. Every other matcher already scopes to `isActive=true`;
+  the realtime cache now does too.
+
+**Cloud:**
+- **Cloud-API events lost their severity and raw payload.** The poller built log
+  entries with `severity`/`rawLog`/`format` — none of which are `security_logs`
+  columns (severity is `level`; the raw event is `rawPayload`) — and an `as any[]`
+  cast hid the mismatch. Every cloud-API-polled event persisted with `level`
+  defaulted to `info` and routed to the LOW priority lane regardless of true
+  severity (defeating severity-based detection/alerting/AI triage), and the raw
+  event body was dropped from both PG and ClickHouse. Map cloud severity into the
+  `level` enum, emit `rawPayload`, and drop the cast so future drift is a compile
+  error.
+
+**AI / LLM:**
+- **The router's fallback path bypassed the per-user model ACL.** When no candidate
+  model satisfied a task's tier, the fallback branch called
+  `getFallbackClient`/`chat` without `req.userId`; `getAllowedModelIds(undefined)`
+  returns null (unrestricted), so a restricted user was served the tenant default
+  model they aren't granted — the ACL bypassed exactly when it matters. `userId` is
+  now threaded through the fallback client and both chat calls.
+- **Incident-narrative prompt** now fences attacker-influenceable offense/alert
+  content in `<UNTRUSTED_EVIDENCE>` tags, matching the sibling engines
+  (defense-in-depth against prompt injection).
+
+**Attack graph:**
+- **`phishing` was mapped to Resource Development (TA0042).** That's attacker-side
+  infra prep a victim SIEM never observes; it fabricated a "Resource Development"
+  kill-chain phase and spuriously set `hasRecon=true`, feeding the nation-state
+  attacker-profile heuristic. Mapped to Initial Access only, matching
+  causalityEngine/killChain.
+- **Agent MITRE coverage % double-counted multi-tactic techniques.** The summary
+  totals were incremented per (tactic, technique) cell, so a technique under N
+  tactics (T1078 ×4, etc.) counted N times — inflating `coveragePercent` and making
+  it disagree with the manager view, which already dedupes. Dedupe the summary by
+  technique id; the per-tactic heatmap stays per-cell.
+
+### Deferred (flagged)
+- **IOC `expiresAt` is accepted by the PATCH API but silently dropped** —
+  `ioc_entries` has no `expires_at` column and no matcher enforces expiry, so IOC
+  aging is a no-op. A correct fix needs a schema column + matcher enforcement (a
+  deliberate feature build), so it's flagged rather than shipped as a migration.
+
+### Reviewed clean (no correctness bug at the HIGH/strong-MEDIUM bar)
+- IOC/cloud polling cursors + tenant scoping, AI cache keying + token budget +
+  output validator + sampler, and the causality-engine graph construction/ordering.
+
 ## [2.85.0] - 2026-07-08
 
 ### Fix — supply-chain typosquat DoS, breach-engine crash/coverage, IOC log-forging

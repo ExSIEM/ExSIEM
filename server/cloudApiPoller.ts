@@ -295,9 +295,18 @@ async function pollSource(source: any): Promise<void> {
       ? evt[messageField]
       : evt.description || evt.msg || evt.text || getEvtJson().slice(0, 2000);
 
-    const VALID_SEVERITIES = new Set(["critical", "high", "medium", "low", "info", "debug"]);
+    // security_logs stores severity in `level` (enum error/warn/info/debug), NOT
+    // a `severity` column. The old object wrote `severity`/`rawLog`/`format` —
+    // none of which are columns — so (hidden by the `as any[]` cast below) every
+    // cloud-API event persisted with level defaulted to "info" and routed to the
+    // LOW priority lane regardless of its true severity, and the raw event body
+    // was dropped. Map the cloud severity vocabulary into the level enum.
     const rawSeverity = String(evt.severity || evt.level || "info").toLowerCase();
-    const severity = VALID_SEVERITIES.has(rawSeverity) ? rawSeverity : "info";
+    const level: "error" | "warn" | "info" | "debug" =
+      rawSeverity === "critical" || rawSeverity === "high" || rawSeverity === "error" ? "error"
+      : rawSeverity === "medium" || rawSeverity === "warn" || rawSeverity === "warning" ? "warn"
+      : rawSeverity === "debug" ? "debug"
+      : "info";
 
     const VALID_CATEGORIES = new Set(["auth", "network", "system", "malware", "web", "cloud", "endpoint", "general"]);
     const rawCategory = String(evt.category || source.category || "general").toLowerCase();
@@ -311,22 +320,21 @@ async function pollSource(source: any): Promise<void> {
 
     return {
       tenantId: source.tenantId,
-      sourceId: source.id,
       source: source.name,
       timestamp: ts,
       message,
-      severity,
+      level,
       category,
-      rawLog: JSON.stringify(evt).slice(0, 10000),
-      format: "json" as const,
+      rawPayload: evt, // original event → security_logs.raw_payload (jsonb)
       sourceIp,
       user,
     };
   });
 
-  // Inject through batchLogWriter
+  // Inject through batchLogWriter. No `as any[]` cast — the entries must satisfy
+  // BatchLogEntry so a future field-name drift is caught at compile time.
   if (entries.length > 0) {
-    batchLogWriter.enqueueMany(entries as any[]);
+    batchLogWriter.enqueueMany(entries);
   }
 
   // Update source state

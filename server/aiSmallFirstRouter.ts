@@ -157,8 +157,12 @@ export async function routeTask(req: RoutingRequest): Promise<RoutingResult> {
   );
 
   if (candidates.length === 0) {
-    // Fall back to any enabled model
-    const fallback = await aiModelProvider.getFallbackClient(req.tenantId);
+    // Fall back to any enabled model. Thread req.userId so the per-user model
+    // ACL still applies: without it, getAllowedModelIds(undefined) returns null
+    // (unrestricted), so a restricted user whose granted models don't satisfy the
+    // task tier was silently served the tenant's default model they aren't granted
+    // — the ACL bypassed exactly when it matters most.
+    const fallback = await aiModelProvider.getFallbackClient(req.tenantId, req.userId);
     if (!fallback) {
       throw new AiHarnessError(
         `No models available for task ${req.taskType}`,
@@ -200,6 +204,7 @@ export async function routeTask(req: RoutingRequest): Promise<RoutingResult> {
       if (model.id === "fallback") {
         const fbResult = await aiModelProvider.chat(messages, {
           tenantId: req.tenantId,
+          userId: req.userId,
           maxTokens: policy.timeoutSeconds * 20, // rough token budget
         });
         rawOutput = fbResult?.content ?? "";
@@ -225,7 +230,7 @@ export async function routeTask(req: RoutingRequest): Promise<RoutingResult> {
         try {
           const retried =
             model.id === "fallback"
-              ? await aiModelProvider.chat(retryMessages, { tenantId: req.tenantId })
+              ? await aiModelProvider.chat(retryMessages, { tenantId: req.tenantId, userId: req.userId })
               : await aiModelProvider.chatWithModel(model, retryMessages, {
                   timeoutMs: policy.timeoutSeconds * 1000,
                   tenantId: req.tenantId,
