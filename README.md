@@ -9,9 +9,22 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.77.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.78.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.77.0) — Correctness-fix sweep round 38 (Sigma import, ExQL, SOAR, ingestion):**
+> **Latest (2.78.0) — Security-hardening sweep round 41 (AI-endpoint SSRF, syslog DoS,
+> Kafka/VAPID):** a full adversarial review of the ingest pipeline (syslog/Kafka/OTLP),
+> notification/push delivery, and the AI-provider layer. Cross-tenant attribution,
+> AI-response cache scoping, secret handling, and LLM-output validation all reviewed
+> **clean**. Four fixes: the AI-endpoint SSRF guard **waved through integer/hex-encoded
+> IP hosts** for local model types (`http://2852039166` = `169.254.169.254`) — an admin
+> could point an "ollama" model at cloud metadata for IMDS credential theft; it now
+> decodes and range-checks them. The **syslog worker queue was unbounded** — one TCP
+> source streaming lines could OOM ingest for every tenant; it's now bounded with
+> backpressure shedding. The **Kafka broker client** gained optional TLS/SASL, and the
+> **generated VAPID private key is no longer logged**. See [CHANGELOG.md](CHANGELOG.md)
+> for full detail.
+
+> **Previous (2.77.0) — Correctness-fix sweep round 38 (Sigma import, ExQL, SOAR, ingestion):**
 > a multi-agent audit of the detection engine, ExQL query language, SOAR automation,
 > and the ingestion pipeline. **Imported Sigma value-lists silently lost their OR**
 > — `CommandLine|contains: [whoami, "net user"]` was compiled into ANDed conditions,
@@ -192,7 +205,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.75.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.78.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

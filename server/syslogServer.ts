@@ -93,6 +93,16 @@ const _piscinaExecArgv = workerFile && workerFile.endsWith(".ts") ? ["--import",
 // import inside the worker entry). The v9 tester saw the worker crash
 // the cluster on every restart because that throw bypassed the local
 // fall-back and bubbled into the top-level module init.
+// Hard cap on queued (not-yet-started) Piscina tasks. Without a bound, a single
+// TCP source that streams lines faster than the worker threads drain grows the
+// task queue — each task pinning its rawLines array — without limit → OOM that
+// takes down ingest for every tenant. A finite maxQueue makes pool.run() reject
+// when full; the soft check in processBatch sheds load before that, counting the
+// drop rather than crashing. Tune via SYSLOG_MAX_QUEUE (0 disables the soft shed).
+const SYSLOG_MAX_QUEUE = Math.max(0, parseInt(process.env.SYSLOG_MAX_QUEUE || "8192", 10) || 8192);
+// Soft threshold: shed at 75% so there's headroom before the hard maxQueue reject.
+const SYSLOG_QUEUE_SHED_AT = Math.floor(SYSLOG_MAX_QUEUE * 0.75);
+
 const stubPool = { run: async () => { throw new Error("syslog worker disabled"); } } as unknown as Piscina;
 let pool: Piscina;
 if (workerFile) {
@@ -102,7 +112,8 @@ if (workerFile) {
       minThreads: WORKER_COUNT,
       maxThreads: WORKER_COUNT,
       idleTimeout: 60_000,
-      maxQueue: Infinity,
+      // Bounded so a fast source can't grow the queue to OOM (see SYSLOG_MAX_QUEUE).
+      maxQueue: SYSLOG_MAX_QUEUE > 0 ? SYSLOG_MAX_QUEUE : Infinity,
       execArgv: _piscinaExecArgv,
     });
     sysLog.info(`[Syslog] Piscina worker pool: ${WORKER_COUNT} threads (fast_lane=${FAST_LANE})`);
@@ -122,6 +133,7 @@ export const syslogDropStats = {
   batchWriterDropped:    0,
   ipRateLimited:         0,
   ipConnectionLimited:   0,
+  queueOverflowDropped:  0,
 };
 
 // ── Tenant resolver (cached) ─────────────────────────────────────────────────
@@ -231,6 +243,13 @@ async function runWorkers(rawLines: string[], sourceIp: string): Promise<WorkerE
 
 async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<void> {
   let rawLines = rawLinesIn;
+  // Backpressure: if the worker queue is already deep, shed this batch instead of
+  // piling it on (each queued task pins its line array → unbounded heap → OOM).
+  // Dropping here is preferable to an OOM that stops ingest for every tenant.
+  if (SYSLOG_QUEUE_SHED_AT > 0 && (pool as any).queueSize >= SYSLOG_QUEUE_SHED_AT) {
+    syslogDropStats.queueOverflowDropped += rawLines.length;
+    return;
+  }
   _dbgPending++;
   _dbgReceived += rawLines.length;
   try {
@@ -563,13 +582,13 @@ export function startSyslogServer(): void {
     // newline (or sends a 1 GB line) would let buf grow unbounded and OOM
     // the worker. The cap is generous (1.5× a syslog line) so legitimate
     // long lines still flow through; pathological clients get dropped.
-    const TCP_BUF_MAX_BYTES = Math.max(MAX_MSG_BYTES * 2, 256 * 1024);
+    const TCP_BUF_MAX_BYTES = Math.max(MAX_MSG_BYTES * 4, 256 * 1024);
 
     socket.on("data", (chunk) => {
       buf += decoder.write(chunk);
       // Guard against slow-loris attacks: if a client sends data without newlines
       // the buffer would grow without bound for up to socket.setTimeout duration.
-      if (buf.length > MAX_MSG_BYTES * 4) {
+      if (buf.length > TCP_BUF_MAX_BYTES) {
         sysLog.warn(`[Syslog] TCP buffer overflow from ${clientIp} — closing connection`);
         socket.destroy();
         return;

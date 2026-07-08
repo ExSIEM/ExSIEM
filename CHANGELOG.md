@@ -2,6 +2,59 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.78.0] - 2026-07-08
+
+### Fix — AI-endpoint SSRF (integer IP), syslog unbounded-queue DoS, Kafka/VAPID hardening
+
+Adversarial review of three previously-unreviewed subsystems: the log-ingest
+pipeline (syslog/Kafka/OTLP), notification/push delivery, and the AI-provider
+layer. The high-value invariants reviewed **clean** and are recorded:
+
+- **Ingest tenant attribution — clean.** OTLP resolves tenant purely from the
+  Bearer/API-key credential (never a body field; 401 without one); syslog binds to
+  the configured default tenant; a message can't set its own tenant. Inserts are
+  parameterized; ingest regexes are linear.
+- **AI-response cache — clean.** The cache key is tenant-prefixed
+  (`${tenantId}|${query}|…`) and `getCachedAiQuery` additionally filters by
+  `tenantId`, so no cross-tenant hit is possible. Secrets are env-sourced and never
+  logged/returned; LLM output is strictly schema/range-validated before it can gate
+  alerting; the model/task ACL enforces tenant ownership + per-user allowlist.
+- **Notification/push — clean.** Push subscriptions and email recipients are
+  session/DB-derived (no client-supplied tenant/recipient), push endpoints are
+  SSRF-guarded at subscribe, email goes via the structured SendGrid API (no header
+  injection), and templates are HTML-escaped.
+
+Fixed:
+
+- **AI-endpoint SSRF via integer/hex-encoded IP for local model types**
+  (`server/security.ts`, MED). `isAllowedFetchUrl` waved a decimal (`^\d{8,10}$`) or
+  hex (`^0x…`) host straight through for local model types (ollama/vllm/…) **without
+  decoding it**, so an admin creating an "ollama" model with
+  `endpoint: http://2852039166/v1` (= `169.254.169.254`) or `http://0xA9FEA9FE`
+  bypassed the `169.254.*` metadata block that catches the dotted-quad form — the
+  provider would then dial cloud instance-metadata (IMDSv1 → credential theft) on
+  health-check/inference. The guard now decodes the integer/hex host to a dotted quad,
+  range-checks it, and applies the local carve-out only to loopback/RFC-1918, never
+  link-local/metadata. Runtime-verified against 8 encodings.
+- **Syslog worker queue was unbounded → OOM** (`server/syslogServer.ts`, MED). The
+  Piscina pool used `maxQueue: Infinity` and the TCP path has no per-line rate limit,
+  so one connection streaming newline-delimited lines faster than the ≤8 worker
+  threads drain grew the task queue (each task pinning its line array) without limit
+  until the process OOM-killed — taking down ingest for **all** tenants. Now bounded
+  by `SYSLOG_MAX_QUEUE` (default 8192) with a soft backpressure shed at 75% that
+  drops-and-counts (`queueOverflowDropped`) instead of piling on.
+- **Kafka broker connection was plaintext-only** (`server/kafkaClient.ts`, MED/latent).
+  The client had no TLS/SASL, so anyone with network reach to the broker could produce
+  records carrying any `tenantId` (latent until a RAW_LOGS consumer trusts that field).
+  Added optional TLS (`KAFKA_SSL`) + SASL (`KAFKA_SASL_USERNAME/PASSWORD`, mechanism via
+  `KAFKA_SASL_MECHANISM`).
+- **Generated VAPID private key was written to logs** (`server/webPushService.ts`, LOW).
+  The dev-fallback logged both keys when the env keys were unset; it now logs only the
+  public key.
+
+Also cleaned up a dead/misleading TCP buffer-cap constant in the syslog handler.
+Security-regression gate +5 (88 total).
+
 ## [2.77.0] - 2026-07-08
 
 ### Correctness-fix sweep — round 38 (Sigma import, ExQL, SOAR, ingestion)

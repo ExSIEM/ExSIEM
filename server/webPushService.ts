@@ -30,9 +30,11 @@ export function initWebPush(): void {
 
   if (!pub || !priv) {
     const keys = webPush.generateVAPIDKeys();
-    pushLog.warn("VAPID keys not set — generated ephemeral keys. Add to .env to persist across restarts:", {
+    // Never log the private key — a VAPID signing secret in the logs is a secret
+    // leak. Emit only the public key (safe to expose) plus a notice; operators can
+    // read the private key from a one-off secure channel if they need to persist it.
+    pushLog.warn("VAPID keys not set — generated ephemeral keys (lost on restart). Set VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY in .env to persist.", {
       VAPID_PUBLIC_KEY: keys.publicKey,
-      VAPID_PRIVATE_KEY: keys.privateKey,
     });
     webPush.setVapidDetails(email, keys.publicKey, keys.privateKey);
     vapidPublicKey = keys.publicKey;

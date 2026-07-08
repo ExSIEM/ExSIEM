@@ -464,6 +464,36 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "security.ts: decryptMfaSecret must dual-read (decrypt ciphertext, pass legacy plaintext through)");
 }
 
+// ── 45. AI-endpoint SSRF guard must decode integer/hex IP hosts (no metadata) ──
+{
+  const sec = stripComments(read("server/security.ts"));
+  ok(/intHost >>> 24/.test(sec) && !/\|\| \/\^0x\[0-9a-f\]\+\$\/i\.test\(h\)\) return !isLocalModelType \? false : true/.test(sec),
+    "security.ts: isAllowedFetchUrl must DECODE integer/hex IP hosts and range-check them, not wave them through for local model types (metadata SSRF)");
+}
+
+// ── 46. Syslog worker queue must be bounded (no unbounded-queue OOM) ───────────
+{
+  const ss = stripComments(read("server/syslogServer.ts"));
+  ok(!/maxQueue:\s*Infinity,/.test(ss) && /SYSLOG_MAX_QUEUE/.test(ss),
+    "syslogServer.ts: Piscina maxQueue must be bounded (SYSLOG_MAX_QUEUE), not Infinity");
+  ok(/queueSize >= SYSLOG_QUEUE_SHED_AT/.test(ss) && /queueOverflowDropped/.test(ss),
+    "syslogServer.ts: processBatch must shed + count when the worker queue is deep (backpressure)");
+}
+
+// ── 47. Kafka broker connection must support TLS/SASL ──────────────────────────
+{
+  const kc = stripComments(read("server/kafkaClient.ts"));
+  ok(/KAFKA_SSL/.test(kc) && /KAFKA_SASL_USERNAME/.test(kc) && /sasl \? \{ sasl \}/.test(kc),
+    "kafkaClient.ts: broker client must support optional TLS + SASL (no plaintext-only broker auth)");
+}
+
+// ── 48. Web-push must not log the generated VAPID private key ───────────────────
+{
+  const wp = stripComments(read("server/webPushService.ts"));
+  ok(!/VAPID_PRIVATE_KEY:\s*keys\.privateKey/.test(wp),
+    "webPushService.ts: the generated VAPID private key must never be written to logs");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

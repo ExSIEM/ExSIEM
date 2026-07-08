@@ -608,8 +608,21 @@ export function isAllowedFetchUrl(raw: string, modelType?: string): boolean {
     h = v4; // dotted quad (either decoded from hex or already decimal) → checks below
   }
 
-  // Decimal or hex integer IP encodings (e.g. http://2130706433 == 127.0.0.1)
-  if (/^\d{8,10}$/.test(h) || /^0x[0-9a-f]+$/i.test(h)) return !isLocalModelType ? false : true;
+  // Decimal or hex integer IP encodings (e.g. http://2130706433 == 127.0.0.1,
+  // http://2852039166 == 169.254.169.254). The OS resolver (inet_aton) expands
+  // these, so we must DECODE and range-check them — not wave them through for
+  // local model types. Waving them through let a metadata/link-local address in
+  // integer form bypass the 169.254.* block below (SSRF → cloud IMDS credential
+  // theft), even though the dotted-quad form was correctly rejected.
+  const intHost = /^\d{8,10}$/.test(h) ? parseInt(h, 10)
+    : /^0x[0-9a-f]+$/i.test(h) ? parseInt(h, 16)
+    : NaN;
+  if (!Number.isNaN(intHost)) {
+    if (intHost < 0 || intHost > 0xffffffff) return false; // outside IPv4 space → reject
+    // Decode to a dotted quad and fall through to privatePatterns, so the
+    // local-type carve-out (loopback / RFC-1918 only) applies uniformly.
+    h = `${(intHost >>> 24) & 0xff}.${(intHost >>> 16) & 0xff}.${(intHost >>> 8) & 0xff}.${intHost & 0xff}`;
+  }
 
   const privatePatterns = [
     /^127\.\d+\.\d+\.\d+$/,                         // loopback

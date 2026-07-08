@@ -95,14 +95,29 @@ class KafkaService {
       kLog.info("KAFKA_BROKERS not set — Kafka/Redpanda disabled, using synchronous path");
       return;
     }
+    // Optional transport security. The RAW_LOGS record carries its tenantId as
+    // the message key/value, so anyone who can produce to the broker could inject
+    // cross-tenant records once a consumer trusts that field — the broker must not
+    // be an unauthenticated plaintext endpoint outside a trusted network. Enable
+    // TLS (KAFKA_SSL=true) and SASL (KAFKA_SASL_USERNAME/PASSWORD, mechanism via
+    // KAFKA_SASL_MECHANISM, default scram-sha-256) when the broker is reachable
+    // off-box. Left off, the client stays plaintext for local/dev brokers.
+    const useSsl = process.env.KAFKA_SSL === "true";
+    const saslUser = process.env.KAFKA_SASL_USERNAME;
+    const saslPass = process.env.KAFKA_SASL_PASSWORD;
+    const sasl = saslUser && saslPass
+      ? { mechanism: (process.env.KAFKA_SASL_MECHANISM || "scram-sha-256") as any, username: saslUser, password: saslPass }
+      : undefined;
     this.kafka = new Kafka({
       clientId: "exsiem-api",
       brokers: brokers.split(",").map(b => b.trim()),
       logLevel: logLevel.WARN,
       retry: { initialRetryTime: 100, retries: 8 },
+      ...(useSsl ? { ssl: true } : {}),
+      ...(sasl ? { sasl } : {}),
     });
     this.enabled = true;
-    kLog.info("Kafka client initialized", { brokers });
+    kLog.info("Kafka client initialized", { brokers, ssl: useSsl, sasl: !!sasl });
   }
 
   get isEnabled(): boolean { return this.enabled; }
