@@ -1685,6 +1685,33 @@ export default function AgentsPage() {
                     </div>
                   )}
 
+                  {(() => {
+                    const h = (agent as any).lastHealth;
+                    if (!h || (h.cpuPercent == null && h.ramPercent == null && h.diskPercent == null)) return null;
+                    const metric = (label: string, val: number | null | undefined) =>
+                      val == null ? null : (
+                        <div className="flex-1 min-w-[90px]">
+                          <div className="flex justify-between text-xs mb-0.5">
+                            <span className="text-muted-foreground">{label}</span>
+                            <span className="font-medium">{Math.round(val)}%</span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-muted overflow-hidden">
+                            <div
+                              className={`h-full ${val >= 90 ? "bg-red-500" : val >= 75 ? "bg-amber-500" : "bg-green-500"}`}
+                              style={{ width: `${Math.min(100, Math.max(0, val))}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    return (
+                      <div className="flex flex-wrap gap-4" title={h.reportedAt ? `Reported ${relTime(new Date(h.reportedAt).getTime())}` : undefined}>
+                        {metric("CPU", h.cpuPercent)}
+                        {metric("RAM", h.ramPercent)}
+                        {metric("Disk", h.diskPercent)}
+                      </div>
+                    );
+                  })()}
+
                   <div className="flex flex-wrap items-center gap-2">
                     <Label className="text-muted-foreground text-xs">Group:</Label>
                     {(agent as any).groupId && (
