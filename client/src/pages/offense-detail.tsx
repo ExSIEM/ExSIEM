@@ -523,7 +523,7 @@ function buildFlowGraph(artifacts: OffenseArtifact[]): { nodes: Node[]; edges: E
 
   pivotSlice.forEach((art, i) => {
     const id = `pivot-${i}`;
-    nodes.push({ id, type: "pivot", position: { x: 250, y: i * pivotY }, data: { label: art.value.slice(0, 18), ip: art.artifactType } });
+    nodes.push({ id, type: "pivot", position: { x: 250, y: i * pivotY }, data: { label: art.value.slice(0, 18), ip: art.value } });
     edges.push({ id: `e-a-${id}`, source: "attacker", target: id, label: "Initial Access", type: "smoothstep", animated: true, style: { stroke: "#ef4444", strokeWidth: 2 }, markerEnd: { type: MarkerType.ArrowClosed, color: "#ef4444" }, labelStyle: { fill: "#9ca3af", fontSize: 10 }, labelBgStyle: { fill: "#111827", fillOpacity: 0.8 } });
   });
 
@@ -1058,7 +1058,10 @@ function IOCEnrichment({ artifacts }: { artifacts: OffenseArtifact[] }) {
       <div className="space-y-2 pr-2">
         {sorted.map((art) => {
           const Icon = getArtifactIcon(art.artifactType);
-          const confidencePct = Math.round(art.confidence * 100);
+          // confidence is already an integer 0–100 (not a 0–1 fraction); the *100
+          // rendered "5000%" and pinned the progress bar. (offenses.tsx renders it
+          // as `{confidence}%` directly.)
+          const confidencePct = Math.round(art.confidence ?? 0);
           return (
             <div
               key={art.id}

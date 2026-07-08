@@ -15840,8 +15840,12 @@ Be specific, actionable, and concise. Use security terminology.`;
         .limit(50);
 
       type ProfileRow = (typeof profiles)[number];
-      const user = profiles.find((p: ProfileRow) => p.userId === userId);
-      const peers = profiles.filter((p: ProfileRow) => p.userId !== userId);
+      // Match on EITHER the profile PK (id) or the userId column. The UEBA page
+      // passes the profile's `id` (its detail endpoint keys on id), but this route
+      // only checked `userId` — so `user` was never found: userScore/percentile
+      // came back 0 and the selected user was wrongly counted among its own peers.
+      const user = profiles.find((p: ProfileRow) => p.id === userId || p.userId === userId);
+      const peers = profiles.filter((p: ProfileRow) => p.id !== userId && p.userId !== userId);
 
       // Single-pass sum / max / below-count — the prior `Math.max(...peer
       // Scores)` spread would have stack-overflowed once peerScores hit

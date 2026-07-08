@@ -364,9 +364,13 @@ export default function CaseDetailPage() {
     enabled: !!caseId,
   });
 
+  // Use /api/users/assignable (open to any authenticated user), not /api/users
+  // which is admin-only (403). The page is analyst-gated, so /api/users returned
+  // 403, usersData stayed [], and assignee/author names fell back to raw UUID
+  // fragments and the Assign-To dropdown was empty. Matches cases.tsx.
   const { data: usersData = [] as User[] } = useQuery<User[]>({
-    queryKey: ["/api/users"],
-    queryFn: () => apiJson<User[]>("/api/users"),
+    queryKey: ["/api/users/assignable"],
+    queryFn: () => apiJson<User[]>("/api/users/assignable"),
   });
 
   const updateMutation = useMutation({
@@ -501,7 +505,7 @@ export default function CaseDetailPage() {
                             {a.content && (
                               <p className="text-sm mt-0.5 whitespace-pre-wrap">{a.content}</p>
                             )}
-                            {a.oldValue !== undefined && a.newValue !== undefined && a.oldValue !== "" && (
+                            {a.oldValue != null && a.newValue != null && a.oldValue !== "" && (
                               <p className="text-xs text-muted-foreground mt-0.5">
                                 {a.oldValue} → {a.newValue}
                               </p>

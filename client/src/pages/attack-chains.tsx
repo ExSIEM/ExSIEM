@@ -511,8 +511,11 @@ export default function AttackChains() {
   const queryClient = useQueryClient();
 
   const { data: chains = [], isLoading, isError: chainsError, refetch } = useQuery<any, Error, AttackChain[]>({
-    queryKey: ["/api/attack-chains"],
-    queryFn: () => apiJson("/api/attack-chains"),
+    // status=all — the server defaults to active-only, so the monitoring and
+    // resolved buckets were always empty (the "Resolved Chains" section could
+    // never render, and dismissing a chain made it vanish instead of moving).
+    queryKey: ["/api/attack-chains", "all"],
+    queryFn: () => apiJson("/api/attack-chains?status=all"),
     select: (data: any) => Array.isArray(data) ? data : (data?.chains ?? []),
     refetchInterval: 60_000,
   });
