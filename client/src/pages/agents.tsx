@@ -261,6 +261,33 @@ export default function AgentsPage() {
     },
   });
 
+  // One-click deploy: create an agent with a default name and immediately open
+  // the download dialog for it (key baked into the installer). Removes the
+  // "register an agent first" step so an operator can just grab an installer.
+  const quickDeployMutation = useMutation({
+    mutationFn: async () => {
+      const name = `endpoint-${Date.now().toString(36)}`;
+      const res = await apiRequest('/api/agents', 'POST', { name, type: "endpoint" });
+      return await res.json();
+    },
+    onSuccess: (agent: Agent) => {
+      queryClient.invalidateQueries({ queryKey: ['/api/agents'] });
+      setInstallOs("windows");
+      setInstallAgent(agent);
+      toast({
+        title: "Agent ready",
+        description: `Created "${agent.name}". Pick your OS and download the installer.`,
+      });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Error",
+        description: error.message || "Failed to create agent",
+        variant: "destructive",
+      });
+    },
+  });
+
   const revokeAgentMutation = useMutation({
     mutationFn: async (agentId: string) => {
       return await apiRequest(`/api/agents/${agentId}/revoke`, 'POST');
@@ -507,9 +534,20 @@ export default function AgentsPage() {
             </p>
           </div>
         
+          <div className="flex items-center gap-2">
+          <Button
+            variant="secondary"
+            onClick={() => quickDeployMutation.mutate()}
+            disabled={quickDeployMutation.isPending}
+            data-testid="button-quick-deploy"
+          >
+            {quickDeployMutation.isPending
+              ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Preparing…</>
+              : <><Download className="w-4 h-4 mr-2" />Download Agent</>}
+          </Button>
           <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
             <DialogTrigger asChild>
-              <Button data-testid="button-create-agent">
+              <Button variant="outline" data-testid="button-create-agent">
                 <Plus className="w-4 h-4 mr-2" />
                 Register Agent
               </Button>
@@ -629,6 +667,7 @@ export default function AgentsPage() {
               </Form>
             </DialogContent>
           </Dialog>
+          </div>
         </div>
 
         <Dialog open={!!configAgent} onOpenChange={(open) => { if (!open) { setConfigAgent(null); setConfigForm(null); } }}>
