@@ -1602,6 +1602,11 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
               // containing '_' (common in usernames/hostnames).
               "starts_with": "not_startswith", "startswith": "not_startswith",
               "ends_with": "not_endswith", "endswith": "not_endswith",
+              // `between` had no entry, so `NOT (port between 80 and 443)` fell
+              // through to `: inner` and returned the POSITIVE range filter —
+              // silently matching rows INSIDE the range (the exact opposite of the
+              // analyst's exclusion, a detection-evasion hazard). Map both ways.
+              "between": "not_between", "not_between": "between",
             };
             const negOp = negated[inner.operator];
             return negOp ? { ...inner, operator: negOp } : inner;
@@ -3595,13 +3600,19 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // Skip trim when skipDbAgg (ioclookup+stats): all rows are needed for post-ioclookup aggregation.
         // When both head AND tail pipes are present, the sequential head/tail loop below handles both;
         // only use tail-from-end here when tail is the ONLY slice pipe.
-        if (!skipDbAgg && (dedupPipeAhead || txPipeAhead || computedWheres.length > 0 || multistatsPipeAhead || inMemStatsPipeAhead) && rows.length > requestedLimit) {
+        // Pooled queries fetch from row 0 (dbFetchOffset forced to 0 above), so
+        // the caller's page cursor must be re-applied HERE — otherwise page 2
+        // (offset>0) of a `dedup`/computed/stats query returned the same rows as
+        // page 1. offset only applies to pooled results (non-pool paths already
+        // offset at the DB); tail slicing keeps its from-the-end semantics.
+        const poolOffset = needsPool ? Math.max(0, offset) : 0;
+        if (!skipDbAgg && (dedupPipeAhead || txPipeAhead || computedWheres.length > 0 || multistatsPipeAhead || inMemStatsPipeAhead) && (rows.length > requestedLimit || poolOffset > 0)) {
           const hasHeadPipe = parsed.pipes.some(p => p.type === "head");
           const hasTailPipe = parsed.pipes.some(p => p.type === "tail");
           if (hasTailPipe && !hasHeadPipe) {
             rows = rows.slice(Math.max(0, rows.length - requestedLimit));
           } else {
-            rows = rows.slice(0, requestedLimit);
+            rows = rows.slice(poolOffset, poolOffset + requestedLimit);
           }
         }
         // ioclookup enrichment (async, after main query)
@@ -6159,6 +6170,15 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
     case "between": {
       const n = Number(rawVal), lo = Number(f.value), hi = Number(f.value2 ?? f.value);
       return !isNaN(n) && !isNaN(lo) && !isNaN(hi) && n >= lo && n <= hi;
+    }
+    case "not_between": {
+      // NULL-inclusive complement of `between` (matches the SQL path and the
+      // other not_* operators). Without this case, `not_between` — produced by
+      // the negation map and the `NOT port:80-443` shortcut — fell through to
+      // `default: return true`, so the exclusion silently passed every row.
+      const n = Number(rawVal), lo = Number(f.value), hi = Number(f.value2 ?? f.value);
+      if (rawVal === null || rawVal === undefined || isNaN(n)) return true;
+      return isNaN(lo) || isNaN(hi) || !(n >= lo && n <= hi);
     }
     case "in": {
       const raw3 = cmpStr.replace(/^[\[(]|[\])]$/g, "");
