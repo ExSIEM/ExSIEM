@@ -496,10 +496,17 @@ export default function AgentsPage() {
   };
 
   const getStatusColor = (status: string) => {
-    switch (status) {
-      case 'active': return 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200';
-      case 'inactive': return 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200';
-      case 'revoked': return 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200';
+    // Handle both the lifecycle vocabulary (active/revoked/…) and the schema
+    // enum (connected/disconnected/error/pending) so the badge is never a
+    // meaningless gray for a valid status.
+    switch ((status || '').toLowerCase()) {
+      case 'active':
+      case 'connected': return 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200';
+      case 'inactive':
+      case 'pending': return 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200';
+      case 'revoked':
+      case 'disconnected':
+      case 'error': return 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200';
       case 'suspended': return 'bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-200';
       default: return 'bg-gray-100 text-gray-800 dark:text-gray-200';
     }
