@@ -9,9 +9,22 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.78.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.79.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.78.0) — Security-hardening sweep round 41 (AI-endpoint SSRF, syslog DoS,
+> **Latest (2.79.0) — Correctness-fix sweep round 39 (reporting, on-call, forensics):**
+> a multi-agent audit of reporting/export, UEBA/risk scoring, auth/RBAC/tenancy, and
+> integrations. **PagerDuty/VictorOps got a fresh incident on every alert cycle** —
+> the dedup key was `Date.now()`, so a recurring detection paged on-call repeatedly
+> instead of collapsing into one incident; it's now a stable per-alert key. **Scheduled
+> `weekly`/`monthly`/`threat` report downloads returned metadata-only** CSV/JSON
+> (the type didn't match the download dispatch) instead of the tenant's incident data.
+> The **forensic chain-of-custody HTML double-escaped note evidence** (`Ops & IR` →
+> `Ops &amp; IR`) and could cut an entity mid-slice. Auth/RBAC and UEBA/BLADE reviewed
+> **clean** at the correctness bar; one defense-in-depth tightening — zero-trust /assess
+> no longer falls back to the untrusted IdP `claims.role`. See
+> [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
+
+> **Previous (2.78.0) — Security-hardening sweep round 41 (AI-endpoint SSRF, syslog DoS,
 > Kafka/VAPID):** a full adversarial review of the ingest pipeline (syslog/Kafka/OTLP),
 > notification/push delivery, and the AI-provider layer. Cross-tenant attribution,
 > AI-response cache scoping, secret handling, and LLM-output validation all reviewed

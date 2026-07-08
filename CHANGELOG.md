@@ -2,6 +2,48 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.79.0] - 2026-07-08
+
+### Correctness-fix sweep — round 39 (reporting, on-call, forensics)
+
+A multi-agent audit of reporting/export, integrations/notifications, UEBA/BLADE
+risk scoring, and auth/RBAC/multi-tenancy. `tsc --noEmit` clean; the 13,882-test
+project suite is green.
+
+**Integrations / on-call:**
+- **PagerDuty and VictorOps opened a new incident on every alert dispatch.** The
+  PagerDuty `dedup_key` and VictorOps `entity_id` were set to `exsiem-${Date.now()}`,
+  so a recurring detection (e.g. an ongoing brute-force) got a unique key each
+  correlation cycle — the on-call platform never matched the prior incident and
+  paged on-call again every time, and the resolve/ack correlation those fields
+  exist for was impossible. Now derived from stable alert identity
+  (`metadata.alertId`/`offenseId`, else `title+source`); the routing key is already
+  tenant-specific.
+
+**Reporting / export:**
+- **`weekly`/`monthly`/`threat` scheduled-report downloads returned metadata only.**
+  The download route dispatches on `report.type`, but those period/summary types
+  didn't match any branch and fell through to the metadata fallback, so the CSV/JSON
+  contained a single row of report-table metadata instead of the tenant's offenses.
+  Mapped them to the offenses branch (the date-range filter already applies).
+- **Forensic chain-of-custody HTML double-escaped note evidence.** `forensicExporter`
+  pre-escaped note title/content and then `row()` escaped every cell again, so a note
+  "Ops & IR" rendered as "Ops &amp;amp; IR" in the signed evidence bundle; the
+  200-char slice also ran after escaping and could cut an HTML entity mid-sequence.
+  Slice the raw text and let `row()` escape once.
+
+**Auth / RBAC (defense-in-depth):**
+- **zero-trust `/assess` no longer trusts the IdP `claims.role`.** The role gate read
+  `user.role || user.claims.role`; the IdP-supplied claim is never authoritative
+  (codebase invariant), so it now uses only the server-stamped role.
+
+### Reviewed clean (no correctness bug at the HIGH/strong-MEDIUM bar)
+- **UEBA / BLADE:** z-score/stddev guards, circular hour-of-day baseline, tenant-scoped
+  risk decay/accumulation, dedup windowing, and severity ordering all correct.
+- **Auth / RBAC / tenancy:** session regeneration on privilege transitions, MFA (no
+  pending-session bypass, replay prevention, timing-safe backup codes), server-controlled
+  roles, user/tenant/API-key/SAML/OIDC/LDAP scoping — all correctly guarded.
+
 ## [2.78.0] - 2026-07-08
 
 ### Fix — AI-endpoint SSRF (integer IP), syslog unbounded-queue DoS, Kafka/VAPID hardening
