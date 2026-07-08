@@ -71,6 +71,17 @@ export default function LiveLogs() {
   const frameRef = useRef<number | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
+  // isPaused/maxLogs are client-only view concerns; reading them through refs
+  // (instead of closing over the state) keeps them OUT of connect()'s deps, so
+  // toggling Pause or changing the Buffer size no longer tears down and reopens
+  // the EventSource — the old behaviour dropped the stream on Pause (losing logs
+  // and breaking "freeze the view while the stream continues") and reconnected on
+  // every buffer-size change. Only the actual server-side filters reconnect.
+  const isPausedRef = useRef(isPaused);
+  const maxLogsRef = useRef(maxLogs);
+  useEffect(() => { isPausedRef.current = isPaused; }, [isPaused]);
+  useEffect(() => { maxLogsRef.current = maxLogs; }, [maxLogs]);
+
   const buildUrl = useCallback(() => {
     const params = new URLSearchParams();
     if (levelFilter !== "all") params.set("level", levelFilter);
@@ -92,7 +103,7 @@ export default function LiveLogs() {
     es.onerror = () => setIsConnected(false);
 
     es.onmessage = (event) => {
-      if (isPaused) return;
+      if (isPausedRef.current) return;
       try {
         const entry: LiveLogEntry = JSON.parse(event.data);
         if (!entry.id) entry.id = crypto.randomUUID();
@@ -104,7 +115,7 @@ export default function LiveLogs() {
             const batch = pendingRef.current.splice(0);
             if (batch.length === 0) return;
             setLogs(prev => {
-              const next = [...prev, ...batch].slice(-maxLogs);
+              const next = [...prev, ...batch].slice(-maxLogsRef.current);
               return next;
             });
             setStats(prev => ({
@@ -116,7 +127,7 @@ export default function LiveLogs() {
         }
       } catch {}
     };
-  }, [buildUrl, isPaused, maxLogs]);
+  }, [buildUrl]);
 
   useEffect(() => {
     connect();
