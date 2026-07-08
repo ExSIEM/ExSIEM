@@ -203,6 +203,9 @@ export default function AgentsPage() {
 
   const { data: agents = [] as Agent[], isLoading, isError: agentsError } = useQuery<Agent[]>({
     queryKey: ["/api/agents"],
+    // Poll so the live connection state (Online/Stale/Offline) stays current
+    // without a manual refresh, the way Wazuh's agent list does.
+    refetchInterval: 30_000,
   });
 
   // Agent groups (for the per-agent group selector + badge) and the server's
@@ -498,6 +501,31 @@ export default function AgentsPage() {
       case 'suspended': return 'bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-200';
       default: return 'bg-gray-100 text-gray-800 dark:text-gray-200';
     }
+  };
+
+  // Human-readable "time ago" for the last check-in.
+  const relTime = (t: number) => {
+    const s = Math.max(0, Math.floor((Date.now() - t) / 1000));
+    if (s < 60) return `${s}s ago`;
+    const m = Math.floor(s / 60); if (m < 60) return `${m}m ago`;
+    const h = Math.floor(m / 60); if (h < 24) return `${h}h ago`;
+    return `${Math.floor(h / 24)}d ago`;
+  };
+
+  // Live connection state derived from the last heartbeat (agent checks in every
+  // ~60s), the way Wazuh shows Active / Disconnected / Never connected. This is
+  // distinct from the lifecycle `status` (active/revoked): an enrolled agent
+  // stays "active" but goes Offline the moment it stops checking in.
+  const connectionState = (lastSeen?: string | null) => {
+    const t = lastSeen ? new Date(lastSeen).getTime() : NaN;
+    if (!lastSeen || isNaN(t)) {
+      return { label: "Never connected", dot: "bg-gray-400", badge: "border-gray-300 text-gray-500 dark:text-gray-400", title: "This agent has never checked in" };
+    }
+    const age = Date.now() - t;
+    const title = `Last check-in ${relTime(t)}`;
+    if (age <= 180_000) return { label: "Online",  dot: "bg-green-500 animate-pulse", badge: "border-green-400 text-green-700 dark:text-green-400", title };
+    if (age <= 900_000) return { label: "Stale",   dot: "bg-amber-500",               badge: "border-amber-400 text-amber-700 dark:text-amber-400", title };
+    return { label: "Offline", dot: "bg-red-500", badge: "border-red-400 text-red-700 dark:text-red-400", title };
   };
 
   const getAgentTypeIcon = (type: string) => {
@@ -1338,6 +1366,21 @@ export default function AgentsPage() {
                 <div className="text-xs text-muted-foreground">Agents</div>
               </div>
               <div>
+                <div className="text-2xl font-bold text-green-600 dark:text-green-400">
+                  {agents.filter((a) => connectionState((a as any).lastHeartbeatAt ?? a.lastSeen).label === "Online").length}
+                </div>
+                <div className="text-xs text-muted-foreground">Online</div>
+              </div>
+              <div>
+                <div className="text-2xl font-bold text-red-600 dark:text-red-400">
+                  {agents.filter((a) => {
+                    const l = connectionState((a as any).lastHeartbeatAt ?? a.lastSeen).label;
+                    return l === "Offline" || l === "Never connected";
+                  }).length}
+                </div>
+                <div className="text-xs text-muted-foreground">Offline</div>
+              </div>
+              <div>
                 <div className="text-2xl font-bold text-amber-600 dark:text-amber-400">
                   {agents.filter((a) => isAgentOutdated(a.agentVersion, serverAgentVersion)).length}
                 </div>
@@ -1390,6 +1433,15 @@ export default function AgentsPage() {
                       </div>
                     </div>
                     <div className="flex items-center space-x-2">
+                      {(() => {
+                        const c = connectionState((agent as any).lastHeartbeatAt ?? agent.lastSeen);
+                        return (
+                          <Badge variant="outline" className={`flex items-center gap-1.5 ${c.badge}`} title={c.title}>
+                            <span className={`inline-block w-2 h-2 rounded-full ${c.dot}`} />
+                            {c.label}
+                          </Badge>
+                        );
+                      })()}
                       <Badge className={getStatusColor(agent.status)}>
                         {(agent.status || 'unknown').toUpperCase()}
                       </Badge>
@@ -1402,12 +1454,16 @@ export default function AgentsPage() {
                           <Badge variant="outline" className="font-mono">v{agent.agentVersion}</Badge>
                         )
                       )}
-                      {agent.lastSeen && !isNaN(new Date(agent.lastSeen).getTime()) && (
-                        <Badge variant="outline" className="flex items-center">
-                          <Activity className="w-3 h-3 mr-1" />
-                          {new Date(agent.lastSeen).toLocaleDateString()}
-                        </Badge>
-                      )}
+                      {(() => {
+                        const last = (agent as any).lastHeartbeatAt ?? agent.lastSeen;
+                        if (!last || isNaN(new Date(last).getTime())) return null;
+                        return (
+                          <Badge variant="outline" className="flex items-center" title={new Date(last).toLocaleString()}>
+                            <Activity className="w-3 h-3 mr-1" />
+                            {relTime(new Date(last).getTime())}
+                          </Badge>
+                        );
+                      })()}
                       {(agent as any).cloudMetadata?.cloud && (
                         <Badge
                           variant="outline"
