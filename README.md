@@ -9,9 +9,19 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.81.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.82.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.81.0) — Demo-data coverage + correctness sweep round 40 (offenses, dashboards):**
+> **Latest (2.82.0) — Security-hardening sweep round 43 (license-key backdoor):** removed a
+> **compiled-in static activation key** (`EXSIEM4FREE1234`) that a prior commit had added as
+> a default — it validated as a perpetual **enterprise** license for anyone. Harmless today
+> (ExSIEM is GPLv2 with no feature gating, so it unlocks nothing that isn't already free),
+> but it reintroduced exactly what an earlier hardening pass removed: a publicly-known
+> in-source string that mints a valid license — a latent backdoor if gating is ever added,
+> and it made `/api/license/status` report a fake enterprise license. The `EXSIEM_STATIC_KEY`
+> override is preserved as an operator convenience but now has **no default** — it works only
+> when the operator explicitly sets it (runtime-verified). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.81.0) — Demo-data coverage + correctness sweep round 40 (offenses, dashboards):**
 > a fix for the reported "**demo data doesn't populate everything**" issue plus a
 > multi-agent audit of case/offense lifecycle and client dashboards. **"Load Demo
 > Data" now populates 12+ previously-empty pages** (vulnerabilities, entity-profiling,
@@ -248,7 +258,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.79.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.82.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

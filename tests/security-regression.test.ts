@@ -524,6 +524,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "storage.ts: createSecurityLogBatch final tier must bisect-quarantine a poison row (no whole-batch evidence loss)");
 }
 
+// ── 53. No compiled-in static license key may validate (repo-leak invariant) ───
+{
+  const ls = stripComments(read("server/licenseService.ts"));
+  ok(!/EXSIEM_STATIC_KEY[^\n]*\|\|\s*["'][^"']+["']/.test(ls),
+    "licenseService.ts: the static override key must have NO in-source default (a public string minting a valid enterprise license is a latent backdoor)");
+  ok(/STATIC_OVERRIDE_KEY && safeEqual\(k, STATIC_OVERRIDE_KEY\)/.test(ls),
+    "licenseService.ts: static override must be gated on a configured (non-empty) EXSIEM_STATIC_KEY");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

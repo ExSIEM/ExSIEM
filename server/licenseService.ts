@@ -78,12 +78,18 @@ const CACHE_TTL_MS = 5 * 60 * 1000;
 // stale EXSIEM_LICENSE_DEV_MODE entries in old .env files are simply ignored.
 
 // ── Static override key ──────────────────────────────────────────────────────
-// A plain, easy-to-type activation string that always validates as a perpetual
-// enterprise license. ExSIEM is GPLv2 free software with no feature gating, so
-// this unlocks nothing that isn't already free — it exists purely as an operator
-// convenience for satisfying a leftover activation screen without minting a
-// signed key. Override the accepted value with EXSIEM_STATIC_KEY in the env.
-const STATIC_OVERRIDE_KEY = process.env.EXSIEM_STATIC_KEY?.trim() || "EXSIEM4FREE1234";
+// An operator-chosen activation string that validates as a perpetual enterprise
+// license, for satisfying the leftover activation screen without minting a signed
+// key. ExSIEM is GPLv2 free software with no feature gating, so this unlocks
+// nothing that isn't already free — it is a pure convenience.
+//
+// NO compiled-in default: this is ONLY active when the operator explicitly sets
+// EXSIEM_STATIC_KEY. A publicly-known in-source string that mints a valid
+// enterprise license would (a) contradict the invariant established above — that
+// no in-source key can validate, so a repo leak can't produce a working key — and
+// (b) be a latent backdoor if feature-gating is ever reintroduced. An unset value
+// disables the override entirely.
+const STATIC_OVERRIDE_KEY = process.env.EXSIEM_STATIC_KEY?.trim() || "";
 
 // ── Verification ─────────────────────────────────────────────────────────────
 export function validateKey(key: string): LicenseStatus {
@@ -92,8 +98,9 @@ export function validateKey(key: string): LicenseStatus {
   }
   const k = key.trim();
 
-  // Static override key — accepted as a perpetual enterprise license.
-  if (safeEqual(k, STATIC_OVERRIDE_KEY)) {
+  // Static override key — accepted as a perpetual enterprise license ONLY when the
+  // operator has explicitly configured EXSIEM_STATIC_KEY (empty ⇒ override off).
+  if (STATIC_OVERRIDE_KEY && safeEqual(k, STATIC_OVERRIDE_KEY)) {
     return {
       valid: true,
       type: "enterprise",

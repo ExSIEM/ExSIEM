@@ -2,6 +2,35 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.82.0] - 2026-07-08
+
+### Fix — remove compiled-in static activation-key backdoor
+
+A prior commit added `EXSIEM4FREE1234` (overridable via `EXSIEM_STATIC_KEY`) as a
+**compiled-in default** static activation key that `validateKey()` accepts as a
+perpetual **enterprise** license. It is harmless in the current build — ExSIEM is
+GPLv2 free software with no feature gating, so a "valid license" unlocks nothing that
+isn't already free — but it reintroduces precisely the anti-pattern an earlier
+hardening pass had removed, and which `licenseService.ts` still documents as an
+invariant: **no in-source string may mint a valid license**, so a repo leak can't
+produce a working key.
+
+Concrete risks of the compiled-in default:
+- **Latent backdoor.** If feature-gating / a paywall is ever added, the world-known
+  `EXSIEM4FREE1234` silently bypasses it for everyone.
+- **False attestation.** `/api/license/status` reports a genuine-looking
+  `enterprise / ExSIEM (self-hosted)` license to any compliance/audit consumer when
+  no real license exists.
+
+Fix (`server/licenseService.ts`): the static override now has **no default** —
+`STATIC_OVERRIDE_KEY` is `process.env.EXSIEM_STATIC_KEY?.trim() || ""`, and the check
+is gated `if (STATIC_OVERRIDE_KEY && safeEqual(k, STATIC_OVERRIDE_KEY))`, so it is
+honored ONLY when an operator explicitly configures a value; unset disables it
+entirely. The operator convenience is preserved without shipping a world-known
+validating key. Runtime-verified: `EXSIEM4FREE1234` no longer validates with the env
+unset, while an explicitly-set `EXSIEM_STATIC_KEY` still does. Security-regression
+gate +2 (95 total).
+
 ## [2.81.0] - 2026-07-08
 
 ### Demo-data coverage + correctness sweep — round 40 (offenses, dashboards)
