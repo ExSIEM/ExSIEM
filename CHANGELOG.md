@@ -2,6 +2,43 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.76.0] - 2026-07-08
+
+### Correctness-fix sweep — round 37 (AI, scheduler, dashboards)
+
+An audit of the AI enrichment pipeline, scheduled jobs, and the remaining client
+pages. `tsc --noEmit` clean; the 13,882-test project suite is green.
+
+**AI / scheduler:**
+- **A NULL threat level outranked "critical".** `agenticAI` picked the highest
+  IOC threat level with `indexOf(level) < indexOf(max)`, but `indexOf` returns -1
+  for a NULL/out-of-enum `threatLevel` (the column isn't NOT NULL) and -1 beats
+  every valid rank — so a confirmed critical threat-intel hit was reported to the
+  LLM/analyst as "null" severity. Rank unknown values as least severe.
+- **Scheduled reports double-fired across replicas.** `reportScheduler` had no run
+  claim, so on a multi-replica deployment each pod fired the same report at the
+  scheduled time → duplicate artifacts and duplicate recipient deliveries. Added
+  an optimistic atomic claim (mirrors the savedSearches scheduler).
+
+**Client dashboards (wrong values shown):**
+- **offense-detail** rendered IOC confidence as `confidence * 100` → "5000%" and a
+  pinned progress bar (it's already 0–100); the attack-path pivot node subtitle
+  showed the literal "ip_address" instead of the IP.
+- **compliance** report: the response nests counts under `summary` and names the
+  control field `controlName`, but the client read flat fields + `description`, so
+  Overall Score rendered "NaN%" and the Passed/Total tiles and Description column
+  were blank. Normalized the shape.
+- **case-detail** queried admin-only `/api/users` (403 for analysts), so assignee/
+  author names showed raw UUID fragments and the dropdown was empty — switched to
+  `/api/users/assignable`; and a comment/note timeline row rendered a bare "→"
+  (null-guard used `!== undefined` for JSON null).
+- **attack-chains** omitted `status` (server defaults active-only), so the
+  monitoring/resolved buckets were always empty and dismissing a chain made it
+  vanish — now fetches `?status=all`.
+- **ueba peer comparison** matched only the `userId` column, but the page passes
+  the profile PK, so userScore/percentile came back 0 and the user was counted
+  among its own peers — the server now matches either id.
+
 ## [2.75.0] - 2026-07-08
 
 ### Fix — TOTP seed encrypted at rest + WS cookie HMAC; WS/MFA/live-query reviewed clean

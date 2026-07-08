@@ -9,7 +9,19 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.75.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.76.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+
+> **Latest (2.76.0) — Correctness-fix sweep round 37 (AI, scheduler, dashboards):**
+> a **NULL threat level outranked "critical"** in agentic threat-intel lookups
+> (`indexOf` returns -1, which beat every valid rank), so a confirmed critical IOC
+> was reported as "null" severity; and **scheduled reports double-fired across
+> replicas** (no run claim → duplicate artifacts + deliveries). Five client
+> dashboards showed wrong values: offense-detail IOC confidence as "5000%",
+> compliance report Overall Score as "NaN%" with blank tiles (response-shape
+> mismatch), case-detail names as raw UUIDs (queried an admin-only endpoint),
+> attack-chains hiding all monitoring/resolved chains (missing `status=all`), and
+> UEBA peer-comparison always 0 (id-vs-userId mismatch). See
+> [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
 > **Latest (2.75.0) — Security-hardening sweep round 40 (MFA seed-at-rest, WebSocket
 > auth, live-query):** a full adversarial review of the WebSocket layer, the MFA/TOTP
