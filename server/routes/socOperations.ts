@@ -350,8 +350,18 @@ router.get("/iocs/export", isAuthenticated, enforceTenantIsolation, async (req: 
       .limit(100_000);
 
     if (format === "csv") {
+      // Escape EVERY field: IOC values are feed/attacker-controlled and routinely
+      // contain commas (URLs), which shifted every downstream column, and a value
+      // starting with =/+/-/@ executes as a formula in Excel/Sheets. Quote all
+      // fields and defang formula prefixes with a leading tab (matches
+      // convertLogsToCSV in routes.ts).
+      const cell = (v: any) => {
+        let s = String(v ?? "");
+        if (/^[=+\-@\t\r]/.test(s)) s = `\t${s}`;
+        return `"${s.replace(/"/g, '""')}"`;
+      };
       const header = "type,value,threatLevel,source,description\n";
-      const rows = iocs.map((i: any) => `${i.type},${i.value},${i.threatLevel},${i.source},"${(i.description || '').replace(/"/g, '""')}"`).join("\n");
+      const rows = iocs.map((i: any) => [i.type, i.value, i.threatLevel, i.source, i.description || ""].map(cell).join(",")).join("\n");
       res.setHeader("Content-Type", "text/csv");
       res.setHeader("Content-Disposition", "attachment; filename=exsiem-iocs.csv");
       return res.send(header + rows);
@@ -368,7 +378,20 @@ router.get("/iocs/export", isAuthenticated, enforceTenantIsolation, async (req: 
           created: i.createdAt,
           name: `${i.type}: ${i.value}`,
           description: i.description || "",
-          pattern: `[${i.type === 'ip' ? 'ipv4-addr' : i.type === 'domain' ? 'domain-name' : i.type}:value = '${i.value}']`,
+          // ioc_entries.type is the capitalized enum ("IP"/"Domain"/…), so the old
+          // lowercase comparison never matched and emitted invalid STIX object
+          // types like `[IP:value = …]` that every TAXII/STIX consumer rejects.
+          // Lowercase before mapping, and escape single quotes in the value.
+          pattern: (() => {
+            const t = String(i.type ?? "").toLowerCase();
+            const stixType = t === 'ip' ? 'ipv4-addr' : t === 'domain' ? 'domain-name'
+              : t === 'url' ? 'url' : t === 'email' ? 'email-addr'
+              : t === 'hash' || t === 'file' ? 'file' : t;
+            const val = String(i.value ?? "").replace(/'/g, "\\'");
+            return t === 'hash'
+              ? `[file:hashes.'SHA-256' = '${val}']`
+              : `[${stixType}:value = '${val}']`;
+          })(),
           pattern_type: "stix",
           valid_from: i.createdAt,
           labels: [i.threatLevel, i.source],
