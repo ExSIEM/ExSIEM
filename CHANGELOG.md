@@ -2,6 +2,66 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.81.0] - 2026-07-08
+
+### Demo-data coverage + correctness sweep — round 40 (offenses, dashboards)
+
+Addresses the reported "demo data doesn't populate everything" issue, plus a
+multi-agent audit of the case/offense lifecycle and the client dashboards.
+`tsc --noEmit` clean; the 13,882-test project suite is green.
+
+**Demo data ("Load Demo Data" left many features empty):**
+- **12+ pages now get demo content.** `seedDemoData` wrote a core set of tables
+  but never populated: vulnerabilities, entity-profiling, attack-path (distinct
+  from the already-seeded attack-chains), dark-web mentions + credential breaches,
+  deception/honeypots, network-flow, supply-chain, scheduled-reports,
+  custom-dashboards, threat-rules, and SOAR execution history. Added schema-valid
+  demo rows for each (tenant-scoped, recent timestamps).
+- **Dashboard rollup widgets stayed blank.** The seeder inserted raw `securityLogs`
+  but never aggregated them, and the live refresher only re-aggregates a trailing
+  2h while demo logs span 48h — so "top by source/level/category" and the
+  distinct-count widgets were empty right after seeding. `seedDemoData` now calls
+  `backfillRollups("3 days")` at the end.
+- **Compliance page.** Seeded frameworks carried `controls: []` (every framework
+  showed 0 controls / 0%); they now include realistic controls arrays with mixed
+  pass/partial/fail plus a control count. Added `file-integrity` and
+  `compliance-sca` logs so the FIM and SCA tabs populate.
+
+**Offense lifecycle:**
+- **Offenses set to `in_progress` or `escalated` were counted by nothing.** Those
+  values aren't in the offenses.status enum (there's no DB CHECK, so they persist),
+  and every `('open','investigating')` dashboard/metric bucket omits them — so
+  `openOffenses + resolvedOffenses < totalOffenses` and active SOC work disappeared
+  from dashboards. Normalized both to the canonical active status (`investigating`)
+  at the write boundary (single PATCH and bulk update).
+- **Reopening a resolved offense left a stale `resolvedAt`.** MTTR keys on
+  `resolvedAt` presence (not status), so a reopened offense kept contributing an
+  MTTR sample while the same report counted it as open. `resolvedAt` is now cleared
+  when an offense transitions out of resolved/closed.
+
+**Client dashboards:**
+- **"Logs Processed" tile always showed 0.** It read `metrics.totalWritten`/`eps`,
+  which exist only on the live fallback; the persisted `system_metrics` row has
+  `logsProcessed` and no eps, so on any running system the tile was 0. Falls back to
+  `logsProcessed` and only shows events/sec when eps is present.
+- **Log Management pagination repeated page 1.** The client sent a row `offset` but
+  the server paginates by `page`, so "Next" refetched and returned the same first
+  page relabeled "51–100". The client now sends a computed page number.
+- **Network-flow Refresh/Purge never refetched.** They invalidated
+  `queryKey:["/api/netflow"]`, which matches none of the flat `/api/netflow/*`
+  keys (React Query compares elements by equality, not prefix). Use a startsWith
+  predicate.
+
+### Deferred (flagged)
+- **Log Management "log type" tabs don't filter the list.** Neither the list route
+  nor the analytics route actually applies `logType`, and there is no `logType`
+  column or established mapping in the schema, so a correct fix needs a product
+  decision on what each tab means rather than a guessed mapping.
+
+### Reviewed clean (no correctness bug at the HIGH/strong-MEDIUM bar)
+- Storage/Drizzle layer (onConflict targets, insert column mapping, tenant scoping,
+  pagination tiebreakers, count/list pairing) and case-management routes.
+
 ## [2.80.0] - 2026-07-08
 
 ### Fix — enrichment DoS cap, COPY iocs framing, batch poison-pill quarantine

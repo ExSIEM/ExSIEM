@@ -9,9 +9,25 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.80.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.81.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.80.0) — Security-hardening sweep round 42 (correlation/tiering/hot-path):**
+> **Latest (2.81.0) — Demo-data coverage + correctness sweep round 40 (offenses, dashboards):**
+> a fix for the reported "**demo data doesn't populate everything**" issue plus a
+> multi-agent audit of case/offense lifecycle and client dashboards. **"Load Demo
+> Data" now populates 12+ previously-empty pages** (vulnerabilities, entity-profiling,
+> attack-path, dark-web, deception, network-flow, supply-chain, scheduled-reports,
+> custom-dashboards, threat-rules, SOAR execution history) and **backfills the
+> dashboard rollups** so the top-source/level/category widgets light up, plus
+> compliance controls and FIM/SCA logs. Correctness: offenses set to `in_progress`/
+> `escalated` (values outside the schema enum) were **counted by no dashboard bucket**,
+> so open+resolved < total and active work went invisible — normalized to the
+> canonical active status, and reopening an offense now clears `resolvedAt` (it was
+> inflating MTTR). Three dashboard data bugs: the "Logs Processed" tile always showed
+> 0 (read a field absent from the persisted metrics row), Log Management pagination
+> repeated page 1 (`offset` vs `page`), and network-flow Refresh/Purge never refetched
+> (query-key mismatch). See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
+
+> **Previous (2.80.0) — Security-hardening sweep round 42 (correlation/tiering/hot-path):**
 > a full adversarial review of alert stitching/clustering, the storage-tiering + retention
 > engines, and the high-throughput `batchLogWriter`. The critical invariants — cross-tenant
 > correlation isolation, tenant+age-scoped retention deletes, tenant-partitioned cold
