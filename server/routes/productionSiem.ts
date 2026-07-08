@@ -885,7 +885,18 @@ router.post("/log-sources/:id/ingest", apiLimiter, async (req: Request, res: Res
       if (typeof msg !== 'string') msg = String(msg);
       if (msg.length > MAX_MSG_LEN) msg = msg.slice(0, MAX_MSG_LEN) + ` …[truncated ${msg.length - MAX_MSG_LEN} chars]`;
       const rawTs = obj.timestamp ?? obj['@timestamp'];
-      const parsedTs = rawTs ? new Date(rawTs) : null;
+      // A numeric timestamp may be epoch SECONDS (very common for log shippers).
+      // new Date(1704067200) treats it as milliseconds → 1970-01-20, which is a
+      // *valid* Date so the isNaN guard passes and the event lands in 1970 —
+      // instantly past every hot/warm/cold cutoff and stripped on the next
+      // tiering pass. Disambiguate seconds vs ms before constructing the Date,
+      // mirroring logParsers.extractTimestamp.
+      let tsInput: any = rawTs;
+      if (rawTs != null) {
+        const n = typeof rawTs === 'number' ? rawTs : Number(rawTs);
+        if (Number.isFinite(n) && n > 1e9 && n < 1e12) tsInput = n * 1000; // epoch seconds → ms
+      }
+      const parsedTs = rawTs != null ? new Date(tsInput) : null;
       const safeTs = (parsedTs && !isNaN(parsedTs.getTime())) ? parsedTs : now;
       return {
         tenantId:          source.tenantId,

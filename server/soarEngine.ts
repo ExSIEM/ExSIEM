@@ -890,10 +890,20 @@ export async function checkPlaybookTriggers(
           // never take (they always pass a pre-inserted execution id and resume),
           // so without this an attacker driving many distinct-entity alerts spawns
           // unbounded concurrent runs of a playbook declared maxConcurrentExecutions:N
-          // — an action storm (block_ip/isolate_host/webhook). Checked under the
-          // same advisory lock so it's race-free with sibling workers.
+          // — an action storm (block_ip/isolate_host/webhook).
           const maxConc = (playbook as any).maxConcurrentExecutions ?? 0;
           if (maxConc > 0) {
+            // The outer advisory lock is keyed per ENTITY (dedupKey includes
+            // entity.id), so two alerts with DIFFERENT entity ids run in parallel
+            // transactions that don't serialise on it — both would COUNT(*) the
+            // same running total, both see running<maxConc, and both insert,
+            // blowing past the cap. Take a SECOND lock keyed on the playbook only
+            // (same key executePlaybook uses) so every entity of this playbook
+            // serialises on the concurrency check itself.
+            const concLockKey = parseInt(
+              createHash("sha256").update(`soar:concurrent:${playbook.id}`).digest("hex").slice(0, 15), 16
+            ) % 9007199254740991;
+            await tx.execute(sql`SELECT pg_advisory_xact_lock(${concLockKey})`);
             const runRes = await tx.execute(sql`
               SELECT COUNT(*)::int AS n FROM soar_playbook_executions
               WHERE playbook_id = ${playbook.id} AND status = 'running'

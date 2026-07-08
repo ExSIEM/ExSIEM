@@ -173,9 +173,37 @@ function parseFieldModifier(
     }
   }
 
-  // For |all: keep all conditions (AND logic preserved by returning all)
-  // For |any: return all conditions with a note that they're OR (caller handles)
+  // Sigma semantics: a field mapped to a LIST of values is an implicit OR —
+  // "field matches ANY of these values" — UNLESS the |all modifier is present
+  // (which means every value must be present, i.e. AND). But the correlation
+  // engine ANDs a rule's flat conditions[] (see realtimePipeline.ts compileRule),
+  // so emitting one condition per value made a value-list require ALL of them in
+  // a SINGLE log. e.g. `CommandLine|contains: [whoami, "net user"]` only fired
+  // when both strings appeared together, so a real `whoami` execution never
+  // matched and the imported rule silently missed the detections it exists for.
+  // Collapse an OR value-list on the one field into a single alternation regex so
+  // the flat-AND engine preserves the intended OR. |all keeps them ANDed.
+  if (conditions.length > 1 && !isAll) {
+    return [orCollapseToRegex(exsiemField, conditions)];
+  }
   return conditions;
+}
+
+/**
+ * Combine several single-field conditions (all OR alternatives on the same
+ * field) into ONE case-insensitive alternation regex condition. Each source
+ * condition is either a `contains` (raw substring) or a `regex` (already
+ * anchored/escaped for startswith/endswith, or a validated |re pattern), so we
+ * turn each into a regex fragment and join with `|`. The engine compiles this
+ * case-insensitively and strips the inline (?i) flag (realtimePipeline.safeRegex).
+ */
+function orCollapseToRegex(field: string, conds: ParsedCondition[]): ParsedCondition {
+  const frags = conds.map((c) =>
+    c.operator === 'regex'
+      ? c.value.replace(/^\(\?[imsx]+\)/i, '') // reuse the anchored/validated pattern, drop inline flag
+      : escapeRegex(c.value)                    // contains / default equality → literal substring
+  );
+  return { field, operator: 'regex', value: `(?i)(?:${frags.join('|')})` };
 }
 
 function escapeRegex(str: string): string {

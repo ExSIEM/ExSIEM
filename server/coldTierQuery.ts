@@ -313,7 +313,11 @@ function scanNdjson(text: string, q: ColdSearchInput, max: number): ColdRow[] {
       const t = new Date(row.timestamp).getTime();
       if (t < startMs || t > endMs) continue;
     }
-    if (row.tenantId && row.tenantId !== q.tenantId) continue;
+    // Fail CLOSED on a missing tenant id, matching parquetColdReader: if two
+    // tenants share a bucket prefix, a row written without a tenant_id must NOT
+    // slip into another tenant's results. (The old `row.tenantId &&` admitted
+    // tenant-less rows.)
+    if (q.tenantId && row.tenantId !== q.tenantId) continue;
 
     let skip = false;
     for (const [k, v] of filterPairs) {
