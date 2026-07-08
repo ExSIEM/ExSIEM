@@ -288,7 +288,13 @@ async function refreshIocCache(): Promise<void> {
       description: iocEntries.description,
       tenantId: iocEntries.tenantId,
     }).from(iocEntries)
-      .where(inArray(iocEntries.type, ["IP", "Domain"]))
+      // Only ACTIVE indicators may match on the hot path. Without the isActive
+      // filter, an analyst deactivating a false-positive IOC (PATCH sets
+      // isActive=false) had zero effect — the cache reloaded it and it kept
+      // firing alerts forever. Every other IOC matcher (threatIntelHub,
+      // alertEnrichmentPipeline, ipReputationEngine, exqlEngine) already scopes
+      // to isActive=true; match that convention here.
+      .where(and(inArray(iocEntries.type, ["IP", "Domain"]), eq(iocEntries.isActive, true)))
       .limit(500_000);
     // Build the new index off-heap then swap atomically — readers never see
     // a partially-built map.
