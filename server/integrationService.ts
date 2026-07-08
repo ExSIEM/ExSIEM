@@ -1,6 +1,7 @@
 import { db } from './db';
 import { createChildLogger } from "./logger";
 import { isPublicFetchUrlSafe } from './lib/ssrfGuard';
+import { createHash } from 'crypto';
 const intLog = createChildLogger("integrations");
 
 // Escape HTML special chars to prevent XSS when embedding in email templates
@@ -126,6 +127,21 @@ interface IntegrationResult {
   success: boolean;
   provider: string;
   error?: string;
+}
+
+// A STABLE dedup identity for on-call platforms (PagerDuty `dedup_key`,
+// VictorOps `entity_id`). These fields exist so the platform COLLAPSES repeated
+// triggers of the same alert into one incident (and can correlate the eventual
+// resolve/ack). Keying them on `Date.now()` gave every dispatch a unique value,
+// so a recurring detection opened a brand-new incident — and paged on-call — on
+// every correlation cycle. Derive the key from stable alert identity instead.
+// The routing key is already tenant-specific, so title+source is sufficiently
+// scoped when no explicit alert/offense id is present.
+function stableAlertKey(payload: NotificationPayload): string {
+  const basis = String(
+    payload.metadata?.alertId ?? payload.metadata?.offenseId ?? `${payload.title}|${payload.source}`
+  );
+  return `exsiem-${createHash('sha256').update(basis).digest('hex').slice(0, 32)}`;
 }
 
 const severityColors: Record<string, string> = {
@@ -452,7 +468,7 @@ export async function sendPagerDutyNotification(
     const pagerDutyPayload = {
       routing_key: routingKey,
       event_action: 'trigger',
-      dedup_key: `exsiem-${Date.now()}`,
+      dedup_key: stableAlertKey(payload),
       payload: {
         summary: payload.title,
         source: payload.source,
@@ -749,7 +765,7 @@ export async function sendVictorOpsNotification(
     const severityMap: Record<string, string> = { critical: 'CRITICAL', high: 'WARNING', medium: 'WARNING', low: 'INFO' };
     const body = {
       message_type: severityMap[payload.severity] || 'WARNING',
-      entity_id: `exsiem-${Date.now()}`,
+      entity_id: stableAlertKey(payload),
       entity_display_name: payload.title,
       state_message: payload.message,
       monitoring_tool: 'ExSIEM',
