@@ -116,6 +116,8 @@ export default function AgentsPage() {
   const [configAgent, setConfigAgent] = useState<Agent | null>(null);
   const [installAgent, setInstallAgent] = useState<Agent | null>(null);
   const [installOs, setInstallOs] = useState<string>("windows");
+  const [agentSearch, setAgentSearch] = useState("");
+  const [connFilter, setConnFilter] = useState<"all" | "online" | "offline">("all");
   const [downloadingOs, setDownloadingOs] = useState<string | null>(null);
   const [responseAgent, setResponseAgent] = useState<Agent | null>(null);
   const [historyAgent, setHistoryAgent] = useState<Agent | null>(null);
@@ -527,6 +529,27 @@ export default function AgentsPage() {
     if (age <= 900_000) return { label: "Stale",   dot: "bg-amber-500",               badge: "border-amber-400 text-amber-700 dark:text-amber-400", title };
     return { label: "Offline", dot: "bg-red-500", badge: "border-red-400 text-red-700 dark:text-red-400", title };
   };
+
+  // "Online-ish" = checked in recently enough to still count as connected
+  // (Online or Stale); everything else (Offline / Never connected) is down.
+  const isAgentOnline = (a: Agent) => {
+    const l = connectionState((a as any).lastHeartbeatAt ?? a.lastSeen).label;
+    return l === "Online" || l === "Stale";
+  };
+  // Sort worst-first so problem agents surface to the top of the list.
+  const connRank = (a: Agent) => {
+    const l = connectionState((a as any).lastHeartbeatAt ?? a.lastSeen).label;
+    return l === "Offline" ? 0 : l === "Never connected" ? 1 : l === "Stale" ? 2 : 3;
+  };
+  const visibleAgents = agents
+    .filter((a) => {
+      const q = agentSearch.trim().toLowerCase();
+      if (q && !`${a.name ?? ""} ${(a as any).hostname ?? ""}`.toLowerCase().includes(q)) return false;
+      if (connFilter === "online" && !isAgentOnline(a)) return false;
+      if (connFilter === "offline" && isAgentOnline(a)) return false;
+      return true;
+    })
+    .sort((a, b) => connRank(a) - connRank(b));
 
   const getAgentTypeIcon = (type: string) => {
     switch (type) {
@@ -1399,6 +1422,39 @@ export default function AgentsPage() {
           </Card>
         )}
 
+        {agents.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 min-w-[200px]">
+              <Search className="absolute left-2.5 top-2.5 w-4 h-4 text-muted-foreground" />
+              <Input
+                placeholder="Search agents by name or hostname…"
+                value={agentSearch}
+                onChange={(e) => setAgentSearch(e.target.value)}
+                className="pl-8"
+                data-testid="input-agent-search"
+              />
+            </div>
+            {(["all", "online", "offline"] as const).map((f) => (
+              <Button
+                key={f}
+                size="sm"
+                variant={connFilter === f ? "default" : "outline"}
+                onClick={() => setConnFilter(f)}
+                data-testid={`filter-agents-${f}`}
+              >
+                {f === "all" ? "All" : f === "online" ? "Online" : "Offline"}
+                {f !== "all" && (
+                  <span className="ml-1.5 text-xs opacity-70">
+                    {f === "online"
+                      ? agents.filter(isAgentOnline).length
+                      : agents.filter((a) => !isAgentOnline(a)).length}
+                  </span>
+                )}
+              </Button>
+            ))}
+          </div>
+        )}
+
         <div className="grid gap-6">
           {agents.length === 0 ? (
             <Card>
@@ -1418,8 +1474,21 @@ export default function AgentsPage() {
                 </Dialog>
               </CardContent>
             </Card>
+          ) : visibleAgents.length === 0 ? (
+            <Card>
+              <CardContent className="flex flex-col items-center justify-center py-12">
+                <Search className="w-10 h-10 text-muted-foreground mb-3" />
+                <h3 className="text-lg font-semibold mb-1">No matching agents</h3>
+                <p className="text-muted-foreground text-center mb-4">
+                  No agents match your search or filter.
+                </p>
+                <Button variant="outline" onClick={() => { setAgentSearch(""); setConnFilter("all"); }}>
+                  Clear filters
+                </Button>
+              </CardContent>
+            </Card>
           ) : (
-            agents.map((agent: Agent) => (
+            visibleAgents.map((agent: Agent) => (
               <Card key={agent.id} data-testid={`card-agent-${agent.id}`}>
                 <CardHeader>
                   <div className="flex items-center justify-between">
