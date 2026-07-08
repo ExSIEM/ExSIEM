@@ -232,7 +232,7 @@ export default function AgentsPage() {
     resolver: zodResolver(insertAgentSchema),
     defaultValues: {
       name: "",
-      type: "fluentbit",
+      type: "endpoint",
       description: "",
       hostname: "",
       ipAddress: "",
@@ -560,6 +560,7 @@ export default function AgentsPage() {
 
   const getAgentTypeIcon = (type: string) => {
     switch (type) {
+      case 'endpoint': return '🖥️';
       case 'fluentbit': return '🚀';
       case 'bindplane': return '📡';
       case 'opentelemetry': return '🛰️';
@@ -648,6 +649,7 @@ export default function AgentsPage() {
                               </SelectTrigger>
                             </FormControl>
                             <SelectContent>
+                              <SelectItem value="endpoint">Endpoint (host agent)</SelectItem>
                               <SelectItem value="fluentbit">Fluent Bit</SelectItem>
                               <SelectItem value="bindplane">BindPlane</SelectItem>
                               <SelectItem value="opentelemetry">OpenTelemetry</SelectItem>
