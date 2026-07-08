@@ -27,7 +27,7 @@ const RUNTIME_POLICY = "sca-policies/linux-baseline.json";
 // Node 18+. Pinned to a current LTS; the installer fetches the official
 // prebuilt binary from nodejs.org and verifies it against SHASUMS256.txt over
 // TLS before use. Bump alongside the server's install.sh pin.
-const NODE_DIST_VERSION = "v22.12.0";
+export const NODE_DIST_VERSION = "v22.12.0";
 
 export type InstallerOs = "windows" | "linux" | "debian" | "macos" | "docker";
 
@@ -127,8 +127,14 @@ ensure_node() {
   base="https://nodejs.org/dist/$nv"
   tmp="$(mktemp -d)"
   echo "  -> $tarball" >&2
-  DL "$base/$tarball" "$tmp/$tarball" || { echo "Failed to download Node from $base/$tarball" >&2; exit 1; }
-  if DL "$base/SHASUMS256.txt" "$tmp/SHASUMS256.txt"; then
+  # Prefer the ExSIEM server's self-hosted Node cache (reachable on air-gapped
+  # networks), fall back to nodejs.org.
+  fetch_node() {
+    if DL "$EXSIEM_URL/downloads/node/$1" "$2"; then return 0; fi
+    DL "$base/$1" "$2"
+  }
+  fetch_node "$tarball" "$tmp/$tarball" || { echo "Failed to download Node ($tarball) from the ExSIEM server or nodejs.org" >&2; exit 1; }
+  if fetch_node "SHASUMS256.txt" "$tmp/SHASUMS256.txt"; then
     want=$(awk -v f="$tarball" '$2==f {print $1}' "$tmp/SHASUMS256.txt")
     got=$(sha256sum "$tmp/$tarball" | awk '{print $1}')
     if [ -n "$want" ] && [ "$want" != "$got" ]; then
@@ -222,8 +228,14 @@ ensure_node() {
   base="https://nodejs.org/dist/$nv"
   tmp="$(mktemp -d)"
   echo "  -> $tarball" >&2
-  curl -fsSL "$base/$tarball" -o "$tmp/$tarball" || { echo "Failed to download Node from $base/$tarball" >&2; exit 1; }
-  if curl -fsSL "$base/SHASUMS256.txt" -o "$tmp/SHASUMS256.txt"; then
+  # Prefer the ExSIEM server's self-hosted Node cache (reachable on air-gapped
+  # networks), fall back to nodejs.org.
+  fetch_node() {
+    if curl -fsSL "$EXSIEM_URL/downloads/node/$1" -o "$2" 2>/dev/null; then return 0; fi
+    curl -fsSL "$base/$1" -o "$2"
+  }
+  fetch_node "$tarball" "$tmp/$tarball" || { echo "Failed to download Node ($tarball) from the ExSIEM server or nodejs.org" >&2; exit 1; }
+  if fetch_node "SHASUMS256.txt" "$tmp/SHASUMS256.txt"; then
     want=$(awk -v f="$tarball" '$2==f {print $1}' "$tmp/SHASUMS256.txt")
     got=$(shasum -a 256 "$tmp/$tarball" | awk '{print $1}')
     if [ -n "$want" ] && [ "$want" != "$got" ]; then
@@ -325,9 +337,15 @@ function Ensure-Node {
   $base = "https://nodejs.org/dist/$nv"
   $tmp = Join-Path $env:TEMP ("exsiem-node-" + [System.Guid]::NewGuid().ToString())
   New-Item -ItemType Directory -Force -Path $tmp | Out-Null
-  Invoke-WebRequest -UseBasicParsing -Uri "$base/$zip" -OutFile "$tmp\\$zip"
+  # Prefer the ExSIEM server's self-hosted Node cache (reachable on air-gapped
+  # networks), fall back to nodejs.org.
+  function Get-NodeFile($name, $out) {
+    try { Invoke-WebRequest -UseBasicParsing -Uri "$ExsiemUrl/downloads/node/$name" -OutFile $out; return } catch { }
+    Invoke-WebRequest -UseBasicParsing -Uri "$base/$name" -OutFile $out
+  }
+  Get-NodeFile $zip "$tmp\\$zip"
   try {
-    Invoke-WebRequest -UseBasicParsing -Uri "$base/SHASUMS256.txt" -OutFile "$tmp\\SHASUMS256.txt"
+    Get-NodeFile "SHASUMS256.txt" "$tmp\\SHASUMS256.txt"
     $line = (Select-String -Path "$tmp\\SHASUMS256.txt" -Pattern ([regex]::Escape($zip)) | Select-Object -First 1).Line
     if ($line) {
       $wantHash = ($line -split '\\s+')[0]

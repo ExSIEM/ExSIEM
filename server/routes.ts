@@ -152,7 +152,7 @@ import { soarActions, soarPlaybookSteps as soarPlaybookStepsTable, iocEntries as
 import { gte } from 'drizzle-orm';
 import { resolve as pathResolve, dirname as pathDirname, sep as pathSep } from 'path';
 import { existsSync, readFileSync } from 'fs';
-import { generateInstaller, INSTALLER_OS_LIST, AGENT_VERSION, RUNTIME_JS, type InstallerOs, type RuntimeFile } from './agentInstaller';
+import { generateInstaller, INSTALLER_OS_LIST, AGENT_VERSION, RUNTIME_JS, NODE_DIST_VERSION, type InstallerOs, type RuntimeFile } from './agentInstaller';
 import { fileURLToPath } from 'url';
 import { loadAllCollectors, loadCollectorById, createCollector, updateCollector, deleteCollector, testCollectorConnectivity, runCollectorPoll } from './edrCollectors';
 import * as maxmind from './maxmindService';
@@ -2060,6 +2060,50 @@ export async function registerRoutes(app: Express): Promise<Server> {
       routeLog.info(`Serving agent runtime files from ${agentDir} at /downloads/agent/`);
     } else {
       routeLog.warn('agent/ directory not found — /downloads/agent/ links will 404');
+    }
+  }
+
+  // Self-hosted Node.js runtime cache for air-gapped / offline endpoints. When a
+  // node-dist/ directory is present (operators populate it with the official
+  // Node tarballs via tools/fetch-node-dist.sh), the generated installers fetch
+  // Node from HERE first and only fall back to nodejs.org — so an endpoint that
+  // can reach the ExSIEM server but not the public internet can still bootstrap
+  // Node. Whitelisted to the pinned-version Node dist artifacts + SHASUMS; no
+  // traversal. Unauthenticated (like /downloads/agent/) — these are public,
+  // checksum-verified binaries and the installer host has no browser session.
+  {
+    const _serverDirN = pathDirname(fileURLToPath(import.meta.url));
+    const nodeDistDir = [
+      process.env.EXSIEM_NODE_DIST_DIR,
+      pathResolve(process.cwd(), 'node-dist'),
+      pathResolve(_serverDirN, '..', 'node-dist'),
+      pathResolve(_serverDirN, '..', '..', 'node-dist'),
+    ].find((p) => p && existsSync(p)) as string | undefined;
+    // Only serve artifacts for the version the installers actually request, plus
+    // the checksums file used to verify them.
+    const _nv = NODE_DIST_VERSION.replace(/[^0-9v.]/g, '');
+    const NODE_DIST_RE = new RegExp(
+      `^(node-${_nv.replace(/\./g, '\\.')}-(linux|darwin|win)-(x64|arm64|armv7l|ppc64le|s390x|x86)\\.(tar\\.gz|zip)|SHASUMS256\\.txt)$`
+    );
+    if (nodeDistDir) {
+      app.get('/downloads/node/:file(*)', apiLimiter, (req, res) => {
+        const rel = String(req.params.file || '');
+        if (!NODE_DIST_RE.test(rel)) {
+          return res.status(404).json({ message: 'Not found' });
+        }
+        const filePath = pathResolve(nodeDistDir, rel);
+        if (filePath !== nodeDistDir && !filePath.startsWith(nodeDistDir + pathSep)) {
+          return res.status(404).json({ message: 'Not found' });
+        }
+        if (!existsSync(filePath)) {
+          return res.status(404).json({ message: 'Not found' });
+        }
+        res.setHeader('Content-Type', rel.endsWith('.txt') ? 'text/plain; charset=utf-8' : 'application/octet-stream');
+        res.sendFile(filePath);
+      });
+      routeLog.info(`Serving Node.js runtime cache from ${nodeDistDir} at /downloads/node/ (${NODE_DIST_VERSION})`);
+    } else {
+      routeLog.info('node-dist/ not present — /downloads/node/ links will 404 (installers fall back to nodejs.org)');
     }
   }
 
