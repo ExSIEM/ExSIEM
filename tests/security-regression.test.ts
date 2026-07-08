@@ -440,6 +440,30 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "parquetColdReader.ts: the fail-open row-tenant guard (requiring truthy row.tenant_id) must not return");
 }
 
+// ── 43. WS session-cookie signature must be HMAC-verified (not trusted raw) ─────
+{
+  const ws = stripComments(read("server/websocket.ts"));
+  ok(/cookieSignature\.unsign\(/.test(ws),
+    "websocket.ts: extractSessionId must HMAC-verify the signed session cookie (cookieSignature.unsign), not trust the embedded id");
+}
+
+// ── 44. TOTP secret must be encrypted at rest (dual-read + backfill) ────────────
+{
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/mfaSecret:\s*encryptField\(base32Secret\)/.test(rt),
+    "routes.ts: mfa-generate must store the TOTP seed encrypted at rest (encryptField)");
+  ok(!/secret:\s*OTPAuth\.Secret\.fromBase32\(user\.mfaSecret\)/.test(rt),
+    "routes.ts: every TOTP read must decrypt the seed via decryptMfaSecret (no raw user.mfaSecret)");
+  const la = stripComments(read("server/localAuth.ts"));
+  ok(/fromBase32\(decryptMfaSecret\(user\.mfaSecret\)\)/.test(la),
+    "localAuth.ts: login-time TOTP verify must decrypt the seed via decryptMfaSecret");
+  ok(/!isEncrypted\(user\.mfaSecret\)/.test(la) && /encryptField\(user\.mfaSecret\)/.test(la),
+    "localAuth.ts: a legacy plaintext TOTP seed must be lazily re-encrypted on successful verify");
+  const sec = stripComments(read("server/security.ts"));
+  ok(/export function decryptMfaSecret\(/.test(sec) && /isEncrypted\(stored\) \? decryptField\(stored\) : stored/.test(sec),
+    "security.ts: decryptMfaSecret must dual-read (decrypt ciphertext, pass legacy plaintext through)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

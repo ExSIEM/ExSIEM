@@ -38,7 +38,7 @@ function reportKafkaPublishDrop(err: any, batchLen: number): void {
 import { setupLocalAuth, hashPassword, verifyPassword, isTotpReplayed, markTotpUsed } from "./localAuth";
 import { healthCheck, readinessCheck, livenessCheck } from "./routes/health";
 import productionSiemRoutes from "./routes/productionSiem";
-import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, assertTenantAccess, getEffectiveTenantId, configTenantId } from "./security";
+import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId } from "./security";
 import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs } from "@shared/schema";
 import { z } from "zod";
 import { db } from "./db";
@@ -11548,7 +11548,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           algorithm: "SHA1",
           digits: 6,
           period: 30,
-          secret: OTPAuth.Secret.fromBase32(user.mfaSecret),
+          secret: OTPAuth.Secret.fromBase32(decryptMfaSecret(user.mfaSecret)),
         });
         mfaStatus.qrCodeUrl = await QRCode.toDataURL(totp.toString());
       }
@@ -11583,7 +11583,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       });
 
       const base32Secret = secret.base32;
-      await storage.updateUser(userId, { mfaSecret: base32Secret });
+      // Encrypt the TOTP seed at rest (AES-256-GCM) so a DB dump/leak can't
+      // recover the seed and mint valid codes. Reads dual-read via decryptMfaSecret.
+      await storage.updateUser(userId, { mfaSecret: encryptField(base32Secret) });
 
       const qrCodeUrl = await QRCode.toDataURL(totp.toString());
 
@@ -11621,7 +11623,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         algorithm: "SHA1",
         digits: 6,
         period: 30,
-        secret: OTPAuth.Secret.fromBase32(user.mfaSecret),
+        secret: OTPAuth.Secret.fromBase32(decryptMfaSecret(user.mfaSecret)),
       });
 
       const delta = totp.validate({ token: code, window: 1 });
@@ -11674,7 +11676,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         algorithm: "SHA1",
         digits: 6,
         period: 30,
-        secret: OTPAuth.Secret.fromBase32(user.mfaSecret),
+        secret: OTPAuth.Secret.fromBase32(decryptMfaSecret(user.mfaSecret)),
       });
 
       const delta = totp.validate({ token: code, window: 1 });

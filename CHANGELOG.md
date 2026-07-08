@@ -2,6 +2,56 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.75.0] - 2026-07-08
+
+### Fix — TOTP seed encrypted at rest + WS cookie HMAC; WS/MFA/live-query reviewed clean
+
+Adversarial review of three previously-unreviewed subsystems: the WebSocket layer,
+the MFA/TOTP login path, and the live-query / threat-hunting routes. All three
+reviewed **clean** on the criticals; the coverage and the two fixes are recorded:
+
+- **WebSocket — clean.** Auth is enforced on the HTTP upgrade before the handshake
+  (anonymous clients are rejected 401); `saveUninitialized:false` means no forged
+  cookie has a store entry. Broadcasts are tenant-scoped (`broadcastToTenant` /
+  `broadcastToChannel` re-check `tenantId`); subscribe forces the session-tenant
+  prefix; inbound frames are capped (64 KB `maxPayload`), rate-limited, and never fed
+  to a DB query; per-tenant connection (50) and per-client subscription (50) caps,
+  heartbeat reaping, and a 4 MB outbound-backpressure kill are all present; Origin is
+  validated (CSWSH).
+- **MFA / TOTP — clean.** No bypass: `pendingMfaUserId` is set only after password
+  success and consumed only by `mfa-login-verify`; the full-session marker
+  (`nativeUserId`) is never set without a verified code; session id is regenerated at
+  each privilege transition. TOTP uses a bounded `window:1` with replay rejection;
+  brute-force lockout is DB-backed and the password step can't reset the MFA-failure
+  counter; backup codes are CSPRNG-generated, SHA-256-hashed, single-use, and
+  timing-safe compared; management routes take the userId from the session and
+  `mfa-disable` requires a current TOTP.
+- **Live-query / threat-hunting — clean.** All user query input is bound via Drizzle
+  `sql`/`ilike` parameters (no string-concat SQL), regex is gated by `isSafeRegex`,
+  ExQL runs through the structured parser with an injected tenant predicate, every
+  operation is scoped to the session `tenantId`, mutating/executing routes are
+  `requireAnalyst`, and live-query expressions are Zod-allowlisted with bounded
+  results.
+
+Fixed:
+
+- **TOTP secret stored in plaintext at rest** (`server/routes.ts`, `server/localAuth.ts`,
+  `server/security.ts`, MED). `users.mfa_secret` held the raw base32 seed, so a DB
+  dump/leak (SQLi, backup, insider) yielded every user's TOTP seed and let an attacker
+  mint valid codes and defeat MFA silently (backup codes were hashed but the seed was
+  not). The seed is now encrypted with AES-256-GCM (`encryptField`) on write and read
+  back through `decryptMfaSecret`, a dual-read that decrypts ciphertext and passes a
+  legacy plaintext seed through unchanged; a legacy row is lazily re-encrypted on the
+  next successful verify, so existing enrollments migrate with no forced re-enroll.
+- **WebSocket session cookie signature was not verified** (`server/websocket.ts`, LOW).
+  `extractSessionId` stripped the `s:<id>.<sig>` wrapper and trusted the embedded id
+  without checking the HMAC (the captured `sessionSecret` was unused), inconsistent
+  with the HTTP path. It now verifies with `cookie-signature.unsign` and rejects a
+  tampered/unsigned cookie before the store lookup.
+
+Security-regression gate +6 (83 total): TOTP encrypt-at-rest + dual-read + backfill,
+and the WS cookie HMAC check.
+
 ## [2.74.0] - 2026-07-08
 
 ### Fix — cold-tier row-tenant fail-closed; reporting/object-storage/API-keys reviewed clean

@@ -6,6 +6,7 @@ import type { IncomingMessage } from "http";
 import type { Duplex } from "stream";
 import expressSession, { Store as SessionStore } from "express-session";
 import cookie from "cookie";
+import cookieSignature from "cookie-signature";
 import { storage } from "./storage";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
 
@@ -249,6 +250,16 @@ class WebSocketManager {
 
   private extractSessionId(cookieValue: string): string | null {
     if (cookieValue.startsWith("s:")) {
+      // Verify the HMAC signature against the session secret, exactly like the
+      // HTTP path (express-session uses cookie-signature.unsign). Returning the
+      // embedded id without checking the signature would trust a tampered cookie;
+      // unsign() returns the raw id on a valid signature or false otherwise.
+      if (this.sessionSecret) {
+        const unsigned = cookieSignature.unsign(cookieValue.slice(2), this.sessionSecret);
+        return unsigned === false ? null : unsigned;
+      }
+      // No secret configured (the HTTP session would also be non-functional):
+      // fall back to the raw id so dev/test without SESSION_SECRET still works.
       const dotIndex = cookieValue.indexOf(".");
       if (dotIndex > 2) {
         return cookieValue.substring(2, dotIndex);

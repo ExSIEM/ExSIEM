@@ -8,7 +8,7 @@ import { storage } from './storage';
 import { db } from './db';
 import { users, tenants, DEFAULT_TENANT_ID } from '../shared/schema';
 import { eq, count, sql } from 'drizzle-orm';
-import { authLimiter as authRateLimiter } from './security';
+import { authLimiter as authRateLimiter, decryptMfaSecret, encryptField, isEncrypted } from './security';
 import { seedOutOfBoxRules } from './outOfBoxRules';
 import { seedOutOfBoxPlaybooks } from './outOfBoxPlaybooks';
 import { seedDefaultRoles } from './seedDefaultRoles';
@@ -344,7 +344,7 @@ export function setupLocalAuth(app: Express) {
         algorithm: 'SHA1',
         digits: 6,
         period: 30,
-        secret: OTPAuth.Secret.fromBase32(user.mfaSecret),
+        secret: OTPAuth.Secret.fromBase32(decryptMfaSecret(user.mfaSecret)),
       });
 
       const cleanCode = code.replace(/\s/g, '');
@@ -387,6 +387,15 @@ export function setupLocalAuth(app: Express) {
 
       // Mark TOTP code as consumed so it cannot be replayed within the 90s window
       if (!backupCodeUsed) markTotpUsed(user.id, cleanCode);
+
+      // Lazy backfill: a legacy row still holding a plaintext base32 seed is
+      // re-encrypted at rest on the first successful verify, so pre-encryption
+      // enrollments migrate without a forced re-enroll. (delta !== null means the
+      // TOTP validated against the seed, so user.mfaSecret is the real seed.)
+      if (delta !== null && !isEncrypted(user.mfaSecret)) {
+        try { await storage.updateUser(user.id, { mfaSecret: encryptField(user.mfaSecret) }); }
+        catch (e: any) { authLog.warn(`MFA seed backfill-encrypt failed for ${user.id}: ${e?.message ?? String(e)}`); }
+      }
 
       // Regenerate session ID on login to prevent session fixation attacks
       await new Promise<void>((resolve, reject) =>

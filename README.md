@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.74.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.75.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.74.0) — Security-hardening sweep round 39 (reporting, object storage,
+> **Latest (2.75.0) — Security-hardening sweep round 40 (MFA seed-at-rest, WebSocket
+> auth, live-query):** a full adversarial review of the WebSocket layer, the MFA/TOTP
+> login path, and the live-query / threat-hunting routes. All three reviewed **clean**
+> on the criticals — WS enforces auth on the HTTP upgrade with tenant-scoped
+> broadcasts, origin checks, and payload/connection caps; MFA has no bypass (a pending
+> factor never becomes a full session without a verified code), correct lockout, and
+> hashed single-use backup codes; hunt/live-query input is fully parameterized,
+> tenant-scoped, and `requireAnalyst`-gated. Two fixes: the **TOTP secret is now
+> encrypted at rest** (AES-256-GCM) instead of stored as a recoverable base32 seed — a
+> DB leak can no longer be used to mint valid codes — with a dual-read + lazy backfill
+> so existing enrollments keep working; and the **WebSocket session cookie is now
+> HMAC-verified** (`cookie-signature.unsign`) on the upgrade, matching the HTTP path.
+> See [CHANGELOG.md](CHANGELOG.md) for full detail.
+
+> **Previous (2.74.0) — Security-hardening sweep round 39 (reporting, object storage,
 > API keys, cold-tier tenant fail-closed):** a full adversarial review of the
 > report/PDF/forensic-export paths, the GCS object-storage + parquet cold-log tier,
 > and the API-key service. All three reviewed **clean** on the criticals — reports
@@ -151,7 +165,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.74.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.75.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

@@ -549,6 +549,15 @@ export function isEncrypted(value: string): boolean {
   return /^[0-9a-f]{32}:[0-9a-f]{24}:[0-9a-f]{32}:[0-9a-f]+$/.test(value);
 }
 
+// Dual-read for the TOTP seed at rest: new secrets are stored via encryptField
+// (AES-256-GCM), but rows written before encryption hold a raw base32 seed. Return
+// the decrypted base32 when the stored value is ciphertext, else pass the legacy
+// plaintext through unchanged — so existing enrollments keep validating while new
+// ones are encrypted. A backfill re-encrypts legacy rows lazily on next write.
+export function decryptMfaSecret(stored: string): string {
+  return isEncrypted(stored) ? decryptField(stored) : stored;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // SSRF GUARD (shared) — block requests to private/loopback/metadata targets
 // ─────────────────────────────────────────────────────────────────────────────
