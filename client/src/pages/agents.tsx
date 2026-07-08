@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
@@ -118,6 +119,8 @@ export default function AgentsPage() {
   const [installOs, setInstallOs] = useState<string>("windows");
   const [agentSearch, setAgentSearch] = useState("");
   const [connFilter, setConnFilter] = useState<"all" | "online" | "offline">("all");
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [showBulkRevoke, setShowBulkRevoke] = useState(false);
   const [downloadingOs, setDownloadingOs] = useState<string | null>(null);
   const [responseAgent, setResponseAgent] = useState<Agent | null>(null);
   const [historyAgent, setHistoryAgent] = useState<Agent | null>(null);
@@ -310,6 +313,30 @@ export default function AgentsPage() {
         description: error.message || "Failed to revoke agent",
         variant: "destructive",
       });
+    },
+  });
+
+  // Bulk revoke — reuses the per-agent revoke endpoint, tolerating partial
+  // failure so one bad agent doesn't abort the batch.
+  const bulkRevokeMutation = useMutation({
+    mutationFn: async (ids: string[]) => {
+      const results = await Promise.allSettled(
+        ids.map((id) => apiRequest(`/api/agents/${id}/revoke`, "POST")),
+      );
+      return { total: ids.length, failed: results.filter((r) => r.status === "rejected").length };
+    },
+    onSuccess: ({ total, failed }) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/agents"] });
+      setSelectedIds(new Set());
+      setShowBulkRevoke(false);
+      toast({
+        title: "Bulk revoke complete",
+        description: failed ? `${total - failed} revoked, ${failed} failed.` : `${total} agent(s) revoked.`,
+        variant: failed ? "destructive" : undefined,
+      });
+    },
+    onError: (e: any) => {
+      toast({ title: "Error", description: e?.message || "Bulk revoke failed", variant: "destructive" });
     },
   });
 
@@ -557,6 +584,19 @@ export default function AgentsPage() {
       return true;
     })
     .sort((a, b) => connRank(a) - connRank(b));
+
+  const toggleSelect = (id: string) => setSelectedIds((prev) => {
+    const n = new Set(prev);
+    n.has(id) ? n.delete(id) : n.add(id);
+    return n;
+  });
+  const allVisibleSelected = visibleAgents.length > 0 && visibleAgents.every((a) => selectedIds.has(a.id));
+  const toggleSelectAll = () => setSelectedIds((prev) => {
+    const n = new Set(prev);
+    if (visibleAgents.every((a) => n.has(a.id))) visibleAgents.forEach((a) => n.delete(a.id));
+    else visibleAgents.forEach((a) => n.add(a.id));
+    return n;
+  });
 
   const getAgentTypeIcon = (type: string) => {
     switch (type) {
@@ -1433,6 +1473,12 @@ export default function AgentsPage() {
 
         {agents.length > 0 && (
           <div className="flex flex-wrap items-center gap-2">
+            <Checkbox
+              checked={allVisibleSelected}
+              onCheckedChange={toggleSelectAll}
+              aria-label="Select all visible agents"
+              data-testid="checkbox-select-all-agents"
+            />
             <div className="relative flex-1 min-w-[200px]">
               <Search className="absolute left-2.5 top-2.5 w-4 h-4 text-muted-foreground" />
               <Input
@@ -1463,6 +1509,50 @@ export default function AgentsPage() {
             ))}
           </div>
         )}
+
+        {selectedIds.size > 0 && (
+          <div className="flex items-center gap-3 rounded-md border bg-muted/40 px-3 py-2">
+            <span className="text-sm font-medium">{selectedIds.size} selected</span>
+            <Button
+              size="sm"
+              variant="destructive"
+              onClick={() => setShowBulkRevoke(true)}
+              disabled={bulkRevokeMutation.isPending}
+              data-testid="button-bulk-revoke"
+            >
+              <ShieldAlert className="w-4 h-4 mr-1.5" />
+              Revoke selected
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setSelectedIds(new Set())}>
+              Clear
+            </Button>
+          </div>
+        )}
+
+        {/* Bulk revoke confirmation */}
+        <Dialog open={showBulkRevoke} onOpenChange={setShowBulkRevoke}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Revoke {selectedIds.size} agent(s)?</DialogTitle>
+              <DialogDescription>
+                Each selected agent's API key is revoked and it can no longer send logs. This can't be undone —
+                the endpoint must be re-enrolled with a new installer to reconnect.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setShowBulkRevoke(false)}>Cancel</Button>
+              <Button
+                variant="destructive"
+                onClick={() => bulkRevokeMutation.mutate(Array.from(selectedIds))}
+                disabled={bulkRevokeMutation.isPending}
+              >
+                {bulkRevokeMutation.isPending
+                  ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Revoking…</>
+                  : `Revoke ${selectedIds.size}`}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
 
         <div className="grid gap-6">
           {agents.length === 0 ? (
@@ -1502,6 +1592,12 @@ export default function AgentsPage() {
                 <CardHeader>
                   <div className="flex items-center justify-between">
                     <div className="flex items-center space-x-3">
+                      <Checkbox
+                        checked={selectedIds.has(agent.id)}
+                        onCheckedChange={() => toggleSelect(agent.id)}
+                        aria-label={`Select ${agent.name}`}
+                        data-testid={`checkbox-agent-${agent.id}`}
+                      />
                       <span className="text-2xl">{getAgentTypeIcon(agent.type)}</span>
                       <div>
                         <CardTitle className="text-lg">{agent.name}</CardTitle>
