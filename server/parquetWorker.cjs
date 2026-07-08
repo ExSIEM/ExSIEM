@@ -34,9 +34,25 @@ async function readOne(filePath, q) {
   }
   const out = [];
   try {
-    const cursor = q.columns && q.columns.length
-      ? reader.getCursor(q.columns)
-      : reader.getCursor(FAST_COLUMNS);
+    // Mirror parquetColdReader.readParquetFile: the per-row guards read
+    // tenant_id / timestamp / message / filter columns directly, so a caller
+    // projection that omits any of them would leave the value undefined and
+    // silently NO-OP that guard — dropping tenant_id disables the tenant re-check
+    // (cross-tenant leak on a shared bucket prefix), dropping timestamp disables
+    // the time-range filter. Always decode the columns the query needs on top of
+    // the caller's projection.
+    let decodeCols;
+    if (q.columns && q.columns.length) {
+      const s = new Set(q.columns);
+      s.add("tenant_id");
+      s.add("timestamp");
+      if (textNeedle) s.add("message");
+      for (const [k] of filterPairs) if (FAST_COLUMNS.includes(k)) s.add(k);
+      decodeCols = Array.from(s);
+    } else {
+      decodeCols = FAST_COLUMNS;
+    }
+    const cursor = reader.getCursor(decodeCols);
     for (;;) {
       const row = await cursor.next();
       if (!row) break;
@@ -53,7 +69,11 @@ async function readOne(filePath, q) {
         const t = row.timestamp instanceof Date ? row.timestamp.getTime() : new Date(row.timestamp).getTime();
         if (t < startMs || t > endMs) continue;
       }
-      if (q.tenantId && row.tenant_id && row.tenant_id !== q.tenantId) continue;
+      // Fail CLOSED (match parquetColdReader): a row written without a tenant_id
+      // (the column is optional; the writer drops empty values) must NOT slip
+      // through into another tenant's results on a shared-prefix bucket. The old
+      // `&& row.tenant_id` admitted tenant-less rows — a cross-tenant leak.
+      if (q.tenantId && row.tenant_id !== q.tenantId) continue;
       // Compare as strings so a string filter value from the query (e.g.
       // port:"443") matches a numeric column value (443) — strict !== never
       // matched INT64 columns.

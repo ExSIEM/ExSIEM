@@ -43,8 +43,7 @@ export function WebSocketProvider({ children, userId, tenantId }: {
   const [connectionError, setConnectionError] = useState<string | null>(connectionState.error);
   const reconnectAttemptsRef = useRef(0);
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const maxReconnectAttempts = 10;
-  const reconnectInterval = 5000;
+  const reconnectInterval = 5000; // base backoff; grows exponentially up to 30s
 
   const connect = useCallback(() => {
     if (globalWs?.readyState === WebSocket.OPEN || globalWs?.readyState === WebSocket.CONNECTING) {
@@ -120,12 +119,17 @@ export function WebSocketProvider({ children, userId, tenantId }: {
         
         notifyStateChange();
 
-        if (reconnectAttemptsRef.current < maxReconnectAttempts) {
-          reconnectTimeoutRef.current = setTimeout(() => {
-            reconnectAttemptsRef.current++;
-            connect();
-          }, reconnectInterval);
-        }
+        // Reconnect indefinitely with capped exponential backoff. The old hard
+        // cap of 10 attempts left the live feed permanently dead after a ~50s
+        // outage (slow restart/migration): once attempts hit the cap, onclose
+        // stopped scheduling, so onopen could never fire to reset the counter and
+        // alerts/RULE_MATCH events silently stopped forever. Back off up to 30s;
+        // reconnectAttemptsRef resets to 0 in onopen on a successful connect.
+        const attempt = reconnectAttemptsRef.current++;
+        const delay = Math.min(reconnectInterval * Math.pow(2, Math.min(attempt, 4)), 30000);
+        reconnectTimeoutRef.current = setTimeout(() => {
+          connect();
+        }, delay);
       };
 
       ws.onerror = () => {

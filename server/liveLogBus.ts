@@ -63,6 +63,14 @@ export function subscribeLiveLogs(
     res.write(": heartbeat\n\n");
   }, 15_000);
 
+  // Outbound backpressure. publishLog fires on every flushed log (100K+ EPS by
+  // design), so a slow/backgrounded reader that never drains would make Node
+  // buffer frames in process memory without bound — one authenticated client
+  // could push the shared heap toward OOM for all tenants. Mirror the WS path's
+  // safeSend guard: shed frames while the socket is backed up, and hard-cap the
+  // buffered bytes (terminating a hopelessly-slow consumer).
+  let paused = false;
+  const MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
   const handler = (entry: LiveLogEntry) => {
     // Apply filters
     if (opts.levelFilter && entry.level !== opts.levelFilter) return;
@@ -71,7 +79,16 @@ export function subscribeLiveLogs(
       const q = opts.searchFilter.toLowerCase();
       if (!entry.message?.toLowerCase().includes(q) && !entry.source?.toLowerCase().includes(q)) return;
     }
-    res.write(`data: ${JSON.stringify(entry)}\n\n`);
+    if (paused) return; // drop frames while the client drains (live tail is lossy by nature)
+    if ((res.writableLength ?? 0) > MAX_BUFFERED_BYTES) {
+      try { res.end(); } catch { /* already closing */ }
+      return;
+    }
+    const ok = res.write(`data: ${JSON.stringify(entry)}\n\n`);
+    if (!ok) {
+      paused = true;
+      res.once("drain", () => { paused = false; });
+    }
   };
 
   emitter.on("log", handler);

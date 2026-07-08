@@ -120,7 +120,17 @@ export async function detectNetworkAnomalies(ip: string, tenantId: string, basel
     const projectedDaily = recentEvents * 24;
     const threshold = baseline.avgDailyEvents + (3 * baseline.stdDevDailyEvents);
 
-    if (projectedDaily > threshold && baseline.avgDailyEvents > 0) {
+    // Require a warm baseline before scoring volume spikes. With only 1-2 sample
+    // days the population stddev is 0, so `avg + 3*stdDev` collapses to the mean
+    // and ANY hour projecting above average fires a spurious spike — precisely for
+    // the new/rare IPs this detector exists to watch. Gate on ≥7 sample days and a
+    // non-zero stddev (a real spread) before firing.
+    if (
+      baseline.sampleDays >= 7 &&
+      baseline.stdDevDailyEvents > 0 &&
+      projectedDaily > threshold &&
+      baseline.avgDailyEvents > 0
+    ) {
       const ratio = projectedDaily / baseline.avgDailyEvents;
       anomalies.push({
         entityId: ip,
