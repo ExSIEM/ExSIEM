@@ -317,7 +317,11 @@ function buildHtmlReport(
     timeline.push({
       ts: toIso(n.createdAt),
       type: `note:${n.noteType ?? "general"}`,
-      detail: `[${esc(n.title ?? "")}] ${esc(n.content ?? "")}`.slice(0, 200),
+      // Do NOT esc() here: every timeline cell is HTML-escaped once by row()/esc()
+      // at render. Pre-escaping made note evidence double-escaped ("Ops &amp; IR" →
+      // "Ops &amp;amp; IR") in the signed chain-of-custody bundle, and slicing AFTER
+      // escaping could cut an entity mid-sequence. Slice the raw text; row() escapes.
+      detail: `[${n.title ?? ""}] ${n.content ?? ""}`.slice(0, 200),
       actor: String(n.authorId ?? "unknown"),
     });
   }

@@ -7311,7 +7311,12 @@ Be specific, actionable, and concise. Use security terminology.`;
       let rows: any[] = [];
       let columns: string[] = [];
 
-      if (/incident|summary|offense|executive/.test(type)) {
+      // `weekly`/`monthly` are period report types (the scheduler keys its window
+      // on them) and `threat` is the UI's "Threat Summary" type; none matched the
+      // dispatch below, so they fell through to the metadata fallback and the
+      // download delivered a single row of report-table metadata instead of the
+      // tenant's incident data. Map these period/summary types to offenses.
+      if (/incident|summary|offense|executive|weekly|monthly|threat/.test(type)) {
         const offenses = await storage.getOffenses(tenantId);
         if (validRange) {
           // Compare numeric timestamps once instead of building two Date
