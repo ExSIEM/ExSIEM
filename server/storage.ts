@@ -3274,12 +3274,12 @@ export class DatabaseStorage implements IStorage {
         await db.execute(sql`
           DELETE FROM sessions
           WHERE sid <> ${excludeSessionId}
-            AND (sess->>'nativeUserId' = ${userId} OR sess->'passport'->>'user' = ${userId})
+            AND (sess->>'nativeUserId' = ${userId} OR sess->'passport'->>'user' = ${userId} OR sess->'passport'->'user'->'claims'->>'sub' = ${userId})
         `);
       } else {
         await db.execute(sql`
           DELETE FROM sessions
-          WHERE sess->>'nativeUserId' = ${userId} OR sess->'passport'->>'user' = ${userId}
+          WHERE sess->>'nativeUserId' = ${userId} OR sess->'passport'->>'user' = ${userId} OR sess->'passport'->'user'->'claims'->>'sub' = ${userId}
         `);
       }
     } catch (err: any) {
@@ -6697,12 +6697,12 @@ export class MemStorage implements IStorage {
         await db.execute(sql`
           DELETE FROM sessions
           WHERE sid <> ${excludeSessionId}
-            AND (sess->>'nativeUserId' = ${userId} OR sess->'passport'->>'user' = ${userId})
+            AND (sess->>'nativeUserId' = ${userId} OR sess->'passport'->>'user' = ${userId} OR sess->'passport'->'user'->'claims'->>'sub' = ${userId})
         `);
       } else {
         await db.execute(sql`
           DELETE FROM sessions
-          WHERE sess->>'nativeUserId' = ${userId} OR sess->'passport'->>'user' = ${userId}
+          WHERE sess->>'nativeUserId' = ${userId} OR sess->'passport'->>'user' = ${userId} OR sess->'passport'->'user'->'claims'->>'sub' = ${userId}
         `);
       }
     } catch (err: any) {
