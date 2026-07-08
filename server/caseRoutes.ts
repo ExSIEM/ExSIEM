@@ -349,6 +349,15 @@ export function registerCaseRoutes(app: any) {
 
       if (!title) return res.status(400).json({ error: "title is required" });
 
+      // Validate the priority/severity enums like PATCH does. The Drizzle enum is
+      // a compile-time TS type only and the DDL has no CHECK constraint, so an
+      // arbitrary value (e.g. "P1") would persist — counted in the stats total but
+      // in no byPriority bucket (breaking the breakdown) and unreachable by any
+      // valid ?priority= filter (which GET validates and 400s).
+      const VALID_CASE_PRIORITIES = new Set(["critical", "high", "medium", "low"]);
+      if (priority !== undefined && !VALID_CASE_PRIORITIES.has(priority)) return res.status(400).json({ error: "Invalid priority" });
+      if (severity !== undefined && !VALID_CASE_PRIORITIES.has(severity)) return res.status(400).json({ error: "Invalid severity" });
+
       const fkError = await validateCaseFks(tenantId, offenseId, assignedTo);
       if (fkError) return res.status(400).json({ error: fkError });
 

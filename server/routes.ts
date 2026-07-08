@@ -2823,6 +2823,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const newHash = await hashPassword(newPassword);
       await storage.updateUser(id, { passwordHash: newHash } as any);
+      // Revoke the target's existing sessions — an admin reset is usually to lock
+      // out a compromised account, but isAuthenticated re-reads the (still-active)
+      // user row without checking password state, so a stolen session would keep
+      // working until its TTL. Mirrors the change-password / role-change revocation.
+      try {
+        await db.execute(sql`
+          DELETE FROM sessions
+          WHERE sess->>'nativeUserId' = ${id}
+             OR sess->'passport'->>'user' = ${id}
+             OR sess->'passport'->'user'->'claims'->>'sub' = ${id}
+        `);
+      } catch (revokeErr: any) {
+        routeLog.warn(`Could not revoke sessions on admin password reset: ${revokeErr?.message ?? String(revokeErr)}`);
+      }
       auditLog(SecurityEvents.USER_UPDATED, { userId: id, action: "password_reset_by_admin" }, req);
       res.json({ success: true, message: "Password reset successfully" });
     } catch (error: any) {
@@ -14780,10 +14794,20 @@ Be specific, actionable, and concise. Use security terminology.`;
         playbook: {
           name: (playbook as any).name,
           description: (playbook as any).description,
+          // category is NOT NULL with no schema default — omitting it made every
+          // exported playbook fail to re-import (INSERT NOT-NULL violation → 400),
+          // so the documented export→import flow could never succeed. The rest
+          // have defaults but were silently reverted on re-import (e.g. priority
+          // 10 → 5), so carry them too for a faithful round-trip.
+          category: (playbook as any).category,
           triggerType: (playbook as any).triggerType,
           triggerConditions: (playbook as any).triggerConditions,
+          priority: (playbook as any).priority,
+          estimatedDuration: (playbook as any).estimatedDuration,
           isEnabled: (playbook as any).isEnabled,
           requiresApproval: (playbook as any).requiresApproval,
+          approvalTimeoutMinutes: (playbook as any).approvalTimeoutMinutes,
+          maxConcurrentExecutions: (playbook as any).maxConcurrentExecutions,
           cooldownMinutes: (playbook as any).cooldownMinutes,
           tags: (playbook as any).tags,
         },
@@ -14793,7 +14817,12 @@ Be specific, actionable, and concise. Use security terminology.`;
           actionType: s.actionType,
           actionConfig: s.actionConfig,
           stepOrder: s.stepOrder,
+          // onSuccess/isParallel/conditionLogic were dropped, so a step with
+          // onSuccess:"goto_step" or isParallel:true reverted to defaults on import.
+          onSuccess: s.onSuccess,
           onFailure: s.onFailure,
+          isParallel: s.isParallel,
+          conditionLogic: s.conditionLogic,
           retryCount: s.retryCount,
           retryDelaySeconds: s.retryDelaySeconds,
           timeoutSeconds: s.timeoutSeconds,

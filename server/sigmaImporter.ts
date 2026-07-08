@@ -452,14 +452,25 @@ export async function importSigmaRules(
     }
   }
 
-  // Build batch of new rules to insert
+  // Build batch of new rules to insert. Dedup within THIS batch too (not only
+  // against the DB): a pack that concatenates rules can repeat a sigma id, and a
+  // Sigma rule's `id` is OPTIONAL — so id-less rules were never checked at all,
+  // and two documents sharing an id both inserted. Track seen keys per batch
+  // (id, or title + serialized detection for id-less rules). (Cross-IMPORT dedup
+  // of id-less rules would need a persisted content key; id'd rules are already
+  // deduped against the DB above.)
   const toInsert: any[] = [];
+  const seenKeys = new Set<string>();
   for (const sigma of sigmaRules) {
     try {
-      if (sigma.id && existingSigmaIds.has(sigma.id)) {
+      const key = sigma.id
+        ? `id:${sigma.id}`
+        : `c:${sigma.title ?? ""}|${JSON.stringify(sigma.detection ?? {})}`;
+      if ((sigma.id && existingSigmaIds.has(sigma.id)) || seenKeys.has(key)) {
         result.skipped++;
         continue;
       }
+      seenKeys.add(key);
       toInsert.push(convertSigmaToCorrelationRule(sigma, tenantId));
     } catch (err: any) {
       result.errors.push(`Rule "${sigma.title}": ${err.message}`);
