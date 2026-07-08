@@ -77,12 +77,30 @@ const CACHE_TTL_MS = 5 * 60 * 1000;
 // Status now always reflects the actual configured key (or its absence), and
 // stale EXSIEM_LICENSE_DEV_MODE entries in old .env files are simply ignored.
 
+// ── Static override key ──────────────────────────────────────────────────────
+// A plain, easy-to-type activation string that always validates as a perpetual
+// enterprise license. ExSIEM is GPLv2 free software with no feature gating, so
+// this unlocks nothing that isn't already free — it exists purely as an operator
+// convenience for satisfying a leftover activation screen without minting a
+// signed key. Override the accepted value with EXSIEM_STATIC_KEY in the env.
+const STATIC_OVERRIDE_KEY = process.env.EXSIEM_STATIC_KEY?.trim() || "EXSIEM4FREE1234";
+
 // ── Verification ─────────────────────────────────────────────────────────────
 export function validateKey(key: string): LicenseStatus {
   if (!key || typeof key !== "string") {
     return { valid: false, type: "none", expiresAt: null };
   }
   const k = key.trim();
+
+  // Static override key — accepted as a perpetual enterprise license.
+  if (safeEqual(k, STATIC_OVERRIDE_KEY)) {
+    return {
+      valid: true,
+      type: "enterprise",
+      company: "ExSIEM (self-hosted)",
+      expiresAt: null,
+    };
+  }
 
   // Ed25519-signed license (current format)
   if (k.startsWith("EXS2-")) {
