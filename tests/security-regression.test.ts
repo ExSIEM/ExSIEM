@@ -391,6 +391,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "socOperations.ts: IOC CSV export must defang spreadsheet formula-injection");
 }
 
+// ── 38. Remote CSV import must be admin-only and byte-capped (no OOM / priv-esc)
+{
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/app\.post\(\s*['"]\/api\/assets\/bulk-import['"][^)]*requireAdmin/.test(rt),
+    "routes.ts: /api/assets/bulk-import must require admin (a viewer must not create assets via csvUrl)");
+  ok(/MAX_CSV_BYTES\s*=\s*10\s*\*\s*1024\s*\*\s*1024/.test(rt) && /received > MAX_CSV_BYTES/.test(rt),
+    "routes.ts: processCsvImport must cap the remote fetch body with a streaming byte limit (no memory exhaustion)");
+}
+
+// ── 39. Auth-event audit records must use the DB-backed tenant, not the claim ──
+{
+  const auth = stripComments(read("server/auth.ts"));
+  ok(/function resolveAuditTenantId\(/.test(auth) && /storage\.getUser\(userId\)/.test(auth),
+    "auth.ts: auth-event audit writes must resolve tenant from the DB, not the untrusted claims.tenant_id");
+  ok(!/tenantId:\s*claims\?\.tenant_id\s*\|\|\s*""/.test(auth),
+    "auth.ts: no audit/login write may attribute events by the raw IdP claims.tenant_id");
+  const local = stripComments(read("server/localAuth.ts"));
+  ok(!/outcome:\s*'(?:success|failure)'\s*\}\)\.catch\(\(\)\s*=>\s*\{\}\)/.test(local),
+    "localAuth.ts: audit-event write failures must be logged, not silently swallowed");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

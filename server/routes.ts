@@ -249,7 +249,34 @@ async function processCsvImport(csvUrl: string, importType: 'assets' | 'segments
       throw new Error(`Failed to fetch CSV: ${response.statusText}`);
     }
 
-    const csvContent = await response.text();
+    // Cap the remote body so a hostile/huge URL cannot exhaust memory. Mirror
+    // the multer upload limit (10MB). Reject early on an oversized
+    // Content-Length, then stream with a hard byte cap in case the header is
+    // absent or understates the true size.
+    const MAX_CSV_BYTES = 10 * 1024 * 1024;
+    const declaredLen = Number(response.headers.get('content-length') || 0);
+    if (declaredLen > MAX_CSV_BYTES) {
+      throw new Error(`CSV file too large (${declaredLen} bytes; max ${MAX_CSV_BYTES})`);
+    }
+    const reader = response.body?.getReader();
+    if (!reader) {
+      throw new Error('CSV response has no readable body');
+    }
+    const chunks: Uint8Array[] = [];
+    let received = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        received += value.length;
+        if (received > MAX_CSV_BYTES) {
+          await reader.cancel().catch(() => {});
+          throw new Error(`CSV file exceeds ${MAX_CSV_BYTES}-byte limit`);
+        }
+        chunks.push(value);
+      }
+    }
+    const csvContent = Buffer.concat(chunks).toString('utf-8');
     const lines = csvContent.split('\n').filter((line: any) => line.trim());
 
     if (lines.length < 2) {
@@ -8170,7 +8197,11 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // CSV Processing endpoints
-  app.post('/api/assets/bulk-import', uploadLimiter, isAuthenticated, apiLimiter, async (req: any, res) => {
+  // requireAdmin: this creates network assets/segments from a CSV, a mutation.
+  // The two sibling importers (/api/network-assets/import-csv,
+  // /api/network-segments/import-csv) are both requireAdmin; this one was gated
+  // only by isAuthenticated, so a read-only viewer could create arbitrary assets.
+  app.post('/api/assets/bulk-import', uploadLimiter, isAuthenticated, requireAdmin, apiLimiter, async (req: any, res) => {
     try {
       const { csvUrl, importType } = req.body;
       if (!csvUrl || !importType) {

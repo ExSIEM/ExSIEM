@@ -35,12 +35,32 @@ function parseUserAgent(ua: string | undefined): string {
   return 'Desktop Browser';
 }
 
+// Resolve the trusted, DB-backed tenant for an auth-event record. The raw IdP
+// `claims.tenant_id` is user-influenceable (auth.ts overwrites user.tenantId from
+// the DB at verify time for exactly this reason — see the callback below), so
+// audit/login/session writes must NOT attribute events by the claim: a forged or
+// absent claim would mis-file or silently drop the most security-relevant trail
+// entries (login_success/failure/logout). Prefer the DB tenant; only fall back to
+// the claim when no DB user resolves (e.g. login_failure for an unknown subject).
+async function resolveAuditTenantId(userId: string | undefined, claims: any): Promise<string> {
+  if (userId) {
+    try {
+      const dbUser = await storage.getUser(userId);
+      if (dbUser?.tenantId) return dbUser.tenantId;
+    } catch {
+      // fall through to the claim
+    }
+  }
+  return claims?.tenant_id || "";
+}
+
 async function recordLoginEvent(claims: any, success: boolean, req?: Request, failureReason?: string) {
   try {
     const userId = claims?.sub;
     const email = claims?.email;
     const ip = req?.ip || 'unknown';
     const userAgent = req?.get?.('User-Agent') || 'unknown';
+    const auditTenantId = await resolveAuditTenantId(userId, claims);
 
     let suspicious = false;
     const suspiciousReasons: string[] = [];
@@ -58,7 +78,7 @@ async function recordLoginEvent(claims: any, success: boolean, req?: Request, fa
 
     await storage.createLoginEvent({
       userId,
-      tenantId: claims?.tenant_id || "",
+      tenantId: auditTenantId,
       email,
       ipAddress: ip,
       userAgent,
@@ -80,7 +100,7 @@ async function recordLoginEvent(claims: any, success: boolean, req?: Request, fa
       description: success ? `User ${email} logged in successfully` : `Failed login attempt for ${email}: ${failureReason}`,
       details: { userId, email, ip, suspicious, suspiciousReasons },
       userId,
-      tenantId: claims?.tenant_id || "",
+      tenantId: auditTenantId,
       ipAddress: ip,
       userAgent,
       outcome: success ? 'success' : 'failure',
@@ -371,7 +391,10 @@ export async function setupAuth(app: Express) {
 
         const claims = user.claims;
         const userId = claims?.sub;
-        const tenantId = claims?.tenant_id || "";
+        // Use the DB-resolved tenant stamped onto the session at verify time
+        // (line ~240), never the untrusted IdP claim, so the session-audit
+        // record is filed under the same tenant the authorization layer uses.
+        const tenantId = user.tenantId || claims?.tenant_id || "";
 
         await recordLoginEvent(claims, true, req);
         await recordSessionCreation(req.sessionID, userId, tenantId, req);
@@ -420,7 +443,7 @@ export async function setupAuth(app: Express) {
         description: `User ${userEmail} logged out`,
         details: { userId, email: userEmail },
         userId,
-        tenantId: user?.claims?.tenant_id || "",
+        tenantId: user?.tenantId || user?.claims?.tenant_id || "",
         ipAddress: req.ip || 'unknown',
         userAgent: req.get?.('User-Agent') || 'unknown',
         outcome: 'success',

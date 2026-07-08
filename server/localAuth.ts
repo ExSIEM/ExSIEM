@@ -220,13 +220,13 @@ export function setupLocalAuth(app: Express) {
       const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
       if (!user) {
         await bcrypt.compare(password, DUMMY_HASH); // constant-time: prevent email enumeration
-        storage.createSecurityAuditEvent({ eventType: 'login_failure', severity: 'high', source: 'authentication', description: `Failed login attempt for unknown email: ${email}`, details: { email, ip }, ipAddress: ip, userAgent, outcome: 'failure' }).catch(() => {});
+        storage.createSecurityAuditEvent({ eventType: 'login_failure', severity: 'high', source: 'authentication', description: `Failed login attempt for unknown email: ${email}`, details: { email, ip }, ipAddress: ip, userAgent, outcome: 'failure' }).catch((err: any) => authLog.error(`Failed to record login_failure audit event: ${err?.message ?? String(err)}`));
         return res.status(401).json({ message: 'Invalid email or password' });
       }
 
       if (user.lockedUntil && new Date() < user.lockedUntil) {
         const mins = Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60000);
-        storage.createSecurityAuditEvent({ eventType: 'login_failure', severity: 'high', source: 'authentication', description: `Login attempt for locked account: ${email}`, details: { userId: user.id, email, ip }, userId: user.id, tenantId: (user as any).tenantId || "", ipAddress: ip, userAgent, outcome: 'failure' }).catch(() => {});
+        storage.createSecurityAuditEvent({ eventType: 'login_failure', severity: 'high', source: 'authentication', description: `Login attempt for locked account: ${email}`, details: { userId: user.id, email, ip }, userId: user.id, tenantId: (user as any).tenantId || "", ipAddress: ip, userAgent, outcome: 'failure' }).catch((err: any) => authLog.error(`Failed to record login_failure audit event: ${err?.message ?? String(err)}`));
         return res.status(401).json({ message: `Account locked. Try again in ${mins} minutes.` });
       }
 
@@ -247,7 +247,7 @@ export function setupLocalAuth(app: Express) {
           updateData.lockedUntil = new Date(Date.now() + 30 * 60 * 1000);
         }
         await storage.updateUser(user.id, updateData);
-        storage.createSecurityAuditEvent({ eventType: 'login_failure', severity: 'high', source: 'authentication', description: `Failed login attempt for ${email}: invalid password (attempt ${attempts})`, details: { userId: user.id, email, ip, attempts }, userId: user.id, tenantId: (user as any).tenantId || "", ipAddress: ip, userAgent, outcome: 'failure' }).catch(() => {});
+        storage.createSecurityAuditEvent({ eventType: 'login_failure', severity: 'high', source: 'authentication', description: `Failed login attempt for ${email}: invalid password (attempt ${attempts})`, details: { userId: user.id, email, ip, attempts }, userId: user.id, tenantId: (user as any).tenantId || "", ipAddress: ip, userAgent, outcome: 'failure' }).catch((err: any) => authLog.error(`Failed to record login_failure audit event: ${err?.message ?? String(err)}`));
         return res.status(401).json({ message: 'Invalid email or password' });
       }
 
@@ -288,7 +288,7 @@ export function setupLocalAuth(app: Express) {
       await storage.updateUser(user.id, { lastLoginAt: new Date(), loginAttempts: 0, lockedUntil: null as any });
       await new Promise<void>((resolve) => req.session.save(() => resolve()));
 
-      storage.createSecurityAuditEvent({ eventType: 'login_success', severity: 'low', source: 'authentication', description: `User ${email} logged in successfully`, details: { userId: user.id, email, ip }, userId: user.id, tenantId: (user as any).tenantId || "", ipAddress: ip, userAgent, outcome: 'success' }).catch(() => {});
+      storage.createSecurityAuditEvent({ eventType: 'login_success', severity: 'low', source: 'authentication', description: `User ${email} logged in successfully`, details: { userId: user.id, email, ip }, userId: user.id, tenantId: (user as any).tenantId || "", ipAddress: ip, userAgent, outcome: 'success' }).catch((err: any) => authLog.error(`Failed to record login_success audit event: ${err?.message ?? String(err)}`));
 
       res.json({
         success: true,

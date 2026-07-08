@@ -9,9 +9,22 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.71.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.72.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.71.0) — Correctness-fix sweep round 36 (session revocation,
+> **Latest (2.72.0) — Security-hardening sweep round 37 (CSV import, audit-trail
+> integrity):** the remote-CSV asset/segment importer (`/api/assets/bulk-import`)
+> was reachable by any authenticated **viewer** and read the whole remote body with
+> **no size cap** — a hostile `csvUrl` could exhaust server memory. It now requires
+> **admin** and streams the fetch under a **10 MB byte cap** (rejecting oversized
+> `Content-Length` early). And the OIDC auth-event/login/session **audit writes
+> attributed events by the untrusted IdP `tenant_id` claim** instead of the
+> DB-backed tenant — a forged or absent claim could mis-file or silently drop the
+> most security-relevant trail entries (login/logout), or steer them into another
+> tenant's trail; they now resolve the tenant from the database, matching the
+> authorization layer and the native-login path. Silent audit-write failures in the
+> native path are now logged. See [CHANGELOG.md](CHANGELOG.md) for full detail.
+
+> **Previous (2.71.0) — Correctness-fix sweep round 36 (session revocation,
 > playbook round-trip, cases, Sigma):** **"log out all other devices" never
 > evicted OIDC/SAML sessions** — the revoke query matched the serialized passport
 > user object instead of `claims.sub`, so a stolen SSO session survived a
@@ -24,7 +37,7 @@
 > a `"P1"` case fell out of the stats breakdown and all filters. See
 > [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Latest (2.69.0) — Correctness-fix sweep round 35 (IOC export, STIX, webhook
+> **Previous (2.69.0) — Correctness-fix sweep round 35 (IOC export, STIX, webhook
 > ingest):** the **IOC CSV export was unescaped** — a value containing a comma
 > (URLs) shifted every downstream column and a `=`/`+`/`-`/`@` prefix executed as
 > a spreadsheet formula; now every field is quoted and formula-defanged. The
@@ -111,7 +124,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.70.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.72.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

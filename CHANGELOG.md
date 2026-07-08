@@ -2,6 +2,44 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.72.0] - 2026-07-08
+
+### Fix — remote-CSV import DoS + privilege gap, OIDC audit-trail tenant integrity
+
+Adversarial review of the file-upload/import parsers and the audit-trail
+subsystem. The audit trail reviewed largely **clean** (actor `userId` always
+derived from the session, tenant READ isolation on every trail route,
+effectively append-only for non-system callers, no secrets in detail blobs).
+Fixed:
+
+- **Remote CSV importer was viewer-reachable and unbounded** (`server/routes.ts`,
+  MED×2). `POST /api/assets/bulk-import` (asset/segment import by `csvUrl`) ran
+  with `isAuthenticated` only — a read-only **viewer** could create assets, while
+  its sibling import routes require admin. And `processCsvImport` read the whole
+  remote body with `await response.text()` under a 15s timeout but **no size cap**,
+  so a hostile/huge URL could exhaust server memory. The route now requires
+  **`requireAdmin`**, and the fetch streams under a **10 MB byte cap** (mirroring
+  the multer upload limit), rejecting an oversized `Content-Length` early and
+  aborting the stream once the cap is exceeded.
+- **OIDC auth-event audit records attributed by the untrusted IdP claim**
+  (`server/auth.ts`, MED). `recordLoginEvent`, session-audit creation, and the
+  logout event set `tenantId: claims.tenant_id` — the raw, user-influenceable IdP
+  claim the verify path 140 lines earlier explicitly *overwrites* from the DB
+  (`user.tenantId = dbUser.tenantId`) precisely because it is untrusted. A forged
+  or absent claim could mis-file or silently drop the most security-relevant trail
+  entries (login_success/failure, logout) from the tenant's view, or steer them
+  into another tenant's trail. Auth-event writes now resolve the tenant from the
+  database (`resolveAuditTenantId` → `storage.getUser`), and the session/logout
+  writes use the DB-stamped `user.tenantId`, consistent with the authorization
+  layer and the native-login path (which already did this).
+- **Native-auth audit writes swallowed failures silently** (`server/localAuth.ts`,
+  LOW). Four `createSecurityAuditEvent(...).catch(() => {})` sites dropped a
+  security-event record under DB pressure with **zero trace**; they now log the
+  write failure.
+
+Security-regression gate +5 (72 total): admin-gate + byte-cap on the CSV import,
+DB-tenant resolution + no-raw-claim + no-silent-swallow on the audit path.
+
 ## [2.71.0] - 2026-07-07
 
 ### Correctness-fix sweep — round 36 (session revocation, playbook round-trip, cases, Sigma)
