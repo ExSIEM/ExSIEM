@@ -503,6 +503,13 @@ export function computeAgentAttackCoverage(
   // in both, keeping the heatmap totals consistent with mitreCoverageRoutes).
   let totalTechniques = 0;
   let coveredTechniques = 0;
+  // Dedupe the SUMMARY counters by technique id. Many techniques appear under
+  // several tactics in MITRE_FRAMEWORK (T1078 ×4, etc.), so counting per cell
+  // inflated coveragePercent and made it disagree with the manager view
+  // (mitreCoverageRoutes), which already dedupes via seenTechniques. A
+  // technique's covered status is keyed on tech.id (not tactic), so first-seen
+  // is authoritative. The per-tactic rollup/heatmap stays per-cell.
+  const seenTechniques = new Set<string>();
   const tacticRollup: TacticCoverage[] = [];
   const gaps: GapEntry[] = [];
 
@@ -524,9 +531,12 @@ export function computeAgentAttackCoverage(
       ];
       const covered = source.length > 0;
 
-      totalTechniques++;
+      if (!seenTechniques.has(tech.id)) {
+        seenTechniques.add(tech.id);
+        totalTechniques++;
+        if (covered) coveredTechniques++;
+      }
       if (covered) {
-        coveredTechniques++;
         tacCovered++;
       } else {
         // Recommendation: if a capability COULD cover it (but no active agent

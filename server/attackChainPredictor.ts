@@ -113,7 +113,12 @@ const TACTIC_DEFENSES: Record<string, string[]> = {
 // Category-to-tactic mapping for alert classification
 const CATEGORY_TACTIC_MAP: Record<string, string[]> = {
   reconnaissance:    ["TA0043"],
-  phishing:         ["TA0042", "TA0001"],
+  // Phishing is Initial Access (T1566/TA0001). TA0042 is Resource Development —
+  // attacker-side infra prep a victim SIEM never observes. Mapping it here
+  // fabricated a "Resource Development" kill-chain phase and spuriously set
+  // hasRecon=true (feeding the nation_state heuristic). Match the sibling
+  // causalityEngine/killChain maps, which use Initial Access only.
+  phishing:         ["TA0001"],
   intrusion:        ["TA0001", "TA0002"],
   malware:          ["TA0002", "TA0003", "TA0005"],
   dos:              ["TA0040"],
