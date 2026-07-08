@@ -17,7 +17,7 @@ function assert(cond: boolean, name: string) {
 function section(n: string) { console.log(`\n── ${n} ──`); }
 
 async function main() {
-  const { generateInstaller, RUNTIME_JS } = await import("../server/agentInstaller");
+  const { generateInstaller, RUNTIME_JS, NODE_DIST_VERSION } = await import("../server/agentInstaller");
   const opts = { agentName: "win-host-1", apiKey: "KEY-ABC-123", baseUrl: "https://siem.example.com" };
   const runtimeFiles = RUNTIME_JS.map((name: string) => ({ name, content: Buffer.from("x") }));
 
@@ -48,9 +48,12 @@ async function main() {
   assert(ps.includes("Register-ScheduledTask"), "windows: registers a scheduled task");
   assert(ps.includes('-UserId "SYSTEM"'), "windows: runs as SYSTEM");
 
-  // Node 18+ presence AND version check.
-  assert(ps.includes("Get-Command node"), "windows: checks node presence");
-  assert(ps.includes("nodeMajor -lt 18"), "windows: rejects Node < 18");
+  // Node 18+ is auto-provisioned: use an existing Node when present, else
+  // download a private copy — the installer no longer aborts when Node is absent.
+  assert(ps.includes("Get-Command node"), "windows: checks for an existing node");
+  assert(ps.includes("-ge 18"), "windows: accepts an existing Node 18+");
+  assert(ps.includes("function Ensure-Node") && ps.includes("function Get-NodeFile"),
+    "windows: auto-provisions Node (bootstrap + server-first fetch functions)");
 
   // Explicit supported-edition banner so operators know the coverage.
   assert(/Server 2016 \/ 2019 \/ 2022 \/ 2025/.test(ps), "windows: documents supported Server editions");
@@ -74,6 +77,34 @@ async function main() {
   const deb = generateInstaller("debian", opts as any, runtimeFiles as any);
   assert(deb.filename.endsWith(".deb"), "debian: produces a .deb");
   assert(deb.body.length > 0, "debian: package is non-empty");
+
+  // ── Node auto-download (ExSIEM cache first) + shell syntax ──────────────────
+  section("Node auto-download + shell syntax");
+  const { spawnSync } = await import("child_process");
+  const { mkdtempSync, writeFileSync, rmSync } = await import("fs");
+  const { tmpdir } = await import("os");
+  const { join } = await import("path");
+  const tmp = mkdtempSync(join(tmpdir(), "exsiem-inst-"));
+  for (const os of ["linux", "macos", "windows"] as const) {
+    const s = generateInstaller(os, opts as any, runtimeFiles as any).body.toString("utf8");
+    // Server-first: the fetch helper hits /downloads/node/ before the "$base/"
+    // (nodejs.org) fallback CALL. ($base is *assigned* earlier, so compare
+    // against the fallback call marker "$base/", not the literal nodejs.org URL.)
+    const iServer = s.indexOf("/downloads/node/");
+    const iFallback = s.indexOf("$base/");
+    assert(s.includes("nodejs.org/dist/"), `${os}: nodejs.org is the fallback source`);
+    assert(iServer !== -1 && iFallback !== -1 && iServer < iFallback, `${os}: tries the ExSIEM Node cache before the nodejs.org fallback`);
+    assert(s.includes("SHASUMS256"), `${os}: verifies the Node download checksum`);
+    assert(s.includes(NODE_DIST_VERSION) && !s.includes("${NODE_DIST_VERSION}"), `${os}: pinned Node version is interpolated`);
+  }
+  for (const os of ["linux", "macos"] as const) {
+    const f = join(tmp, `${os}.sh`);
+    writeFileSync(f, generateInstaller(os, opts as any, runtimeFiles as any).body);
+    const r = spawnSync("bash", ["-n", f], { encoding: "utf8" });
+    if (r.status !== 0) process.stdout.write(`     bash -n: ${r.stderr}\n`);
+    assert(r.status === 0, `${os}: generated script passes bash -n`);
+  }
+  rmSync(tmp, { recursive: true, force: true });
 
   console.log("\n══════════════════");
   console.log(`  Agent-installer tests: ${passed} passed, ${failed} failed`);
