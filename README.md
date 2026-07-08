@@ -9,7 +9,22 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.76.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.77.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+
+> **Latest (2.77.0) — Correctness-fix sweep round 38 (Sigma import, ExQL, SOAR, ingestion):**
+> a multi-agent audit of the detection engine, ExQL query language, SOAR automation,
+> and the ingestion pipeline. **Imported Sigma value-lists silently lost their OR**
+> — `CommandLine|contains: [whoami, "net user"]` was compiled into ANDed conditions,
+> so it only fired when a single log contained BOTH strings and a real `whoami` never
+> matched; now collapsed into one alternation regex. In **ExQL**, `NOT (field between
+> a and b)` returned rows *inside* the range (missing negation-map entry) and
+> `not_between` on a computed field passed every row; pooled queries (`dedup`/stats)
+> repeated page 1 on every page (offset dropped); and the cold-tier NDJSON scan
+> admitted tenant-less rows (now fails closed like Parquet). **SOAR**
+> `maxConcurrentExecutions` was bypassable across distinct-entity alerts (per-entity
+> lock didn't serialize the concurrency count); and ingestion mapped `awsRegion` into
+> `cloud.provider` and turned numeric **epoch-seconds timestamps into 1970**. See
+> [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
 > **Latest (2.76.0) — Correctness-fix sweep round 37 (AI, scheduler, dashboards):**
 > a **NULL threat level outranked "critical"** in agentic threat-intel lookups

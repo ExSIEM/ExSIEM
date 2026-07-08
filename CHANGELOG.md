@@ -2,6 +2,70 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.77.0] - 2026-07-08
+
+### Correctness-fix sweep — round 38 (Sigma import, ExQL, SOAR, ingestion)
+
+A multi-agent audit of the detection/correlation engine, the ExQL query language,
+the SOAR automation engine, and the log-ingestion pipeline. `tsc --noEmit` clean;
+the 13,882-test project suite is green.
+
+**Detection / Sigma import:**
+- **Imported Sigma value-lists silently lost their OR semantics.** A Sigma field
+  mapped to a list of values is an implicit OR ("matches ANY value"), but the
+  importer emitted one condition per value into the flat `conditions[]` that the
+  correlation engine ANDs together. So `CommandLine|contains: [whoami, "net user"]`
+  only fired when a single log contained BOTH strings — a real `whoami` execution
+  never matched, and the imported rule silently missed the detections it exists
+  for. Value-lists are ubiquitous in real Sigma content, so this affected the
+  majority of imported multi-value rules. Now an OR value-list on one field is
+  collapsed into a single case-insensitive alternation regex; the `|all` modifier
+  still keeps values ANDed.
+
+**ExQL query language:**
+- **`NOT (field between a and b)` matched rows INSIDE the range.** The negation map
+  had no `between` entry, so the `NOT` fell through and returned the positive range
+  filter — the exact opposite of the analyst's exclusion (a detection-evasion
+  hazard). Added `between`↔`not_between`.
+- **`not_between` on a computed/eval field passed every row.** `applyInMemoryFilter`
+  had no `not_between` case, so it fell through to `default: return true`, silently
+  voiding the exclusion. Added a NULL-inclusive `not_between` mirroring the SQL path.
+- **Pooled queries repeated page 1 on every page.** Queries needing an in-memory
+  pool (`dedup`, computed-where, stats) force the DB fetch offset to 0 but never
+  re-applied the caller's page cursor, so page 2 (`offset>0`) returned the same
+  rows as page 1. The offset is now applied to the post-processed pool.
+- **Cold-tier NDJSON scan admitted tenant-less rows.** The legacy NDJSON reader used
+  `row.tenantId && row.tenantId !== q.tenantId`, so a row written without a tenant
+  id was NOT skipped — a cross-tenant leak vector if two tenants share a bucket
+  prefix. Now fails closed, matching `parquetColdReader`.
+
+**SOAR automation:**
+- **`maxConcurrentExecutions` was bypassable across distinct-entity alerts.** On the
+  auto-trigger path the concurrency count ran under the per-entity advisory lock, so
+  alerts with different entity ids ran in parallel transactions that each saw the
+  same running total and all inserted — blowing past the declared cap (an action
+  storm for a `block_ip`/`isolate_host` playbook). Now takes a second
+  playbook-scoped advisory lock before the count so every entity serializes on it.
+
+**Ingestion / normalization:**
+- **`awsRegion` was mapped into `cloud.provider`.** A CloudTrail event (whose only
+  cloud signal is `awsRegion: "us-east-1"`) set `cloud.provider = "us-east-1"`, so
+  every filter/dashboard keyed on `cloud.provider = 'aws'` missed it. Provider is
+  now resolved from real provider keys, inferring `"aws"` when only a region exists.
+- **Numeric epoch-seconds timestamps became 1970.** The generic `/ingest` handler
+  fed numeric timestamps straight into `new Date()`; epoch seconds (`1704067200`)
+  were read as milliseconds → `1970-01-20`, a valid Date that passed the `isNaN`
+  guard, so events landed in 1970 and were stripped on the next tiering pass. Now
+  disambiguates seconds vs ms before constructing the Date.
+
+### Deferred (flagged, not fixed)
+- **SOAR retry after a step *timeout* can double-execute a side effect** — `Promise.race`
+  settles the race but doesn't abort the underlying `executeStep`, so a timed-out
+  `create_ticket`/`disable_user`/`block_ip` with `retryCount>0` can complete in the
+  background and be retried. A correct fix requires threading an `AbortSignal` through
+  the action executors and their `fetch`/DB calls, so it's flagged for a focused change
+  rather than guessed at here.
+
 ## [2.76.0] - 2026-07-08
 
 ### Correctness-fix sweep — round 37 (AI, scheduler, dashboards)
