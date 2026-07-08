@@ -230,7 +230,11 @@ function tryLeef(line: string): RuleResult | null {
   if (!m) return null;
   const [, vendor, product, , eventId, ext] = m;
   const fields: Record<string, string> = { leefVendor: vendor, leefProduct: product, leefEventId: eventId };
-  const delim = line.includes("\t") ? "\t" : " ";
+  // LEEF extensions are tab-delimited by default, but QRadar/LEEF 1.0 commonly
+  // pipe-delimits them. The old " " (space) fallback split a pipe-delimited
+  // extension into a single chunk ("src=1.2.3.4|dst=..."), losing every field
+  // after the first. Mirror the primary parseLEEF: tab if present, else pipe.
+  const delim = ext.includes("\t") ? "\t" : "|";
   for (const chunk of ext.split(delim)) {
     const eq = chunk.indexOf("=");
     if (eq > 0) fields[chunk.slice(0, eq)] = chunk.slice(eq + 1);

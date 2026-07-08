@@ -926,11 +926,21 @@ function getDiskPercent() {
       );
       const lines = out.trim().split("\n").filter((l) => l.includes(","));
       let totalSize = 0, totalFree = 0;
+      // `wmic ... /format:csv` prepends a Node column and emits properties
+      // ALPHABETICALLY (Node,Caption,FreeSpace,Size), NOT in request order. The
+      // old code read free space from parts[1] (the Caption column, e.g. "C:") →
+      // parseInt("C:")=NaN → totalFree stayed 0 → disk always reported 100%,
+      // tripping the server SLA path and quarantining every Windows agent. Locate
+      // the FreeSpace/Size columns by header name (default to the alphabetical
+      // positions) so a column-order change can't silently mis-read them.
+      let freeIdx = 2, sizeIdx = 3;
       for (const line of lines) {
-        const parts = line.split(",");
-        if (parts.length >= 4) {
-          totalFree += parseInt(parts[1], 10) || 0;
-          totalSize += parseInt(parts[3], 10) || 0;
+        const parts = line.split(",").map((s) => s.trim());
+        const fi = parts.indexOf("FreeSpace"), si = parts.indexOf("Size");
+        if (fi >= 0 && si >= 0) { freeIdx = fi; sizeIdx = si; continue; } // header row
+        if (parts.length > Math.max(freeIdx, sizeIdx)) {
+          totalFree += parseInt(parts[freeIdx], 10) || 0;
+          totalSize += parseInt(parts[sizeIdx], 10) || 0;
         }
       }
       return totalSize > 0 ? Math.round(((totalSize - totalFree) / totalSize) * 100) : 0;

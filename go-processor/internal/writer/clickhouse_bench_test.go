@@ -26,7 +26,7 @@ func TestInsertThroughput(t *testing.T) {
 		chunk     = 20_000
 	)
 
-	w, err := NewBatchWriter(dsn, chunk, 500)
+	w, err := NewBatchWriter(dsn, "default", "", "exsiem", chunk, 500)
 	if err != nil {
 		t.Fatalf("NewBatchWriter: %v", err)
 	}

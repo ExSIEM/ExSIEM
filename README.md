@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.82.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.83.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.82.0) — Security-hardening sweep round 43 (license-key backdoor):** removed a
+> **Latest (2.83.0) — Correctness sweep round 41 (Go processor, agents, parsers, metrics):**
+> a multi-agent audit reaching the Go and agent surfaces this time. In the **Go
+> log-processor**: MITRE detections tagged a critical technique's ID with a *different*
+> match's name; LEEF's numeric `sev` was mapped to `info` (every LEEF event downgraded);
+> and `CLICKHOUSE_USER/PASSWORD/DB` were loaded but never used, so any non-default
+> deployment authed as `default`/empty and dropped every batch. The **Windows agent**
+> reported disk usage as **100% on every host** (wrong `wmic` CSV column → false
+> quarantine). **`logsProcessed`** was persisted from a 24h *alerts* count, not logs
+> (off by orders of magnitude). **Parsers**: an IPv6 address with a dotted-quad tail
+> (`::ffff:1.2.3.4`, NAT64) was truncated to a garbage IP emitted as `destinationIp`;
+> and the LEEF normalizer lost fields on pipe-delimited input. UEBA/BLADE, retention/
+> tiering, quotas, and the eBPF/ETW telemetry structs reviewed **clean**. See
+> [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
+
+> **Previous (2.82.0) — Security-hardening sweep round 43 (license-key backdoor):** removed a
 > **compiled-in static activation key** (`EXSIEM4FREE1234`) that a prior commit had added as
 > a default — it validated as a perpetual **enterprise** license for anyone. Harmless today
 > (ExSIEM is GPLv2 with no feature gating, so it unlocks nothing that isn't already free),
