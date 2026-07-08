@@ -2,6 +2,35 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.69.0] - 2026-07-07
+
+### Correctness-fix sweep — round 35 (IOC export, STIX, webhook ingest)
+
+An audit of reporting/exports, ingest endpoints, and dashboard aggregation.
+`tsc --noEmit` clean; the 13,882-test project suite is green.
+
+**Exports (`server/routes/socOperations.ts`):**
+- **IOC CSV export was unescaped** — `type`/`value`/`threatLevel`/`source` were
+  interpolated raw (only `description` was quoted). IOC values are feed/attacker-
+  controlled and routinely contain commas (URLs), so a value like
+  `http://evil.com/a,b,c` produced 7 CSV fields instead of 5, shifting every
+  downstream column; and a value starting with `=`/`+`/`-`/`@` executed as a
+  formula in Excel/Sheets. Now quotes every field and defangs formula prefixes.
+- **STIX export emitted invalid object types** — it compared `i.type` against
+  lowercase `'ip'`/`'domain'`, but the column stores the capitalized enum
+  (`"IP"`/`"Domain"`), so it produced `[IP:value = …]` (rejected by every TAXII/
+  STIX consumer) instead of `[ipv4-addr:value = …]`. Lowercase before mapping,
+  add url/email/hash, and escape quotes in the value.
+
+**Ingest (`server/routes/productionSiem.ts`):**
+- **Webhook ingest stored `level: "critical"` verbatim.** That value is outside
+  the `security_logs.level` enum (error/warn/info/debug), so every `level =
+  'error'` view missed it, and `classifyPriority` has no "critical" case → it fell
+  to the LOWEST-priority lane (flushed last, dropped first under backpressure) —
+  the most severe events mis-routed. Now normalizes the level (matching the
+  `/ingest` endpoint) and accepts common aliases (`warning`/`notice`/`fatal`)
+  instead of dropping them at validation.
+
 ## [2.68.0] - 2026-07-07
 
 ### Correctness-fix sweep — round 34 (IP/CIDR math, ClickHouse search, fleet)

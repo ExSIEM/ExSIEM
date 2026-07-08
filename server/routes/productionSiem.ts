@@ -215,7 +215,11 @@ const slaConfigSchema = z.object({
 const webhookLogSchema = z.object({
   timestamp: z.string().optional(),
   message: z.string().max(10000).optional(),
-  level: z.enum(['debug', 'info', 'warn', 'error', 'critical']).optional(),
+  // Accept any level string; the handler normalizes it to the security_logs enum.
+  // The old strict enum both rejected common aliases outright ("warning"/"notice"/
+  // "fatal" → whole event dropped) and accepted "critical", which was then stored
+  // verbatim (out of the level enum) and routed to the LOW-priority lane.
+  level: z.string().max(20).optional(),
   source: z.string().max(255).optional(),
   metadata: z.record(z.unknown()).optional()
 }).passthrough();
@@ -706,7 +710,16 @@ router.post("/log-sources/:id/webhook", apiLimiter, async (req: Request, res: Re
       return {
         tenantId:          source.tenantId,
         message:           log.message ?? log.msg ?? JSON.stringify(log),
-        level:             (log.level ?? 'info') as any,
+        // Normalize to the security_logs enum (error/warn/info/debug) — matches the
+        // /ingest endpoint. Storing "critical" verbatim put the most severe events
+        // outside every `level = 'error'` view and into the LOW-priority lane.
+        level:             (() => {
+          const s = String(log.level ?? log.severity ?? 'info').toLowerCase();
+          if (['emergency','alert','critical','crit','error','err','fatal','severe'].includes(s)) return 'error';
+          if (['warn','warning','notice'].includes(s)) return 'warn';
+          if (['debug','trace','verbose'].includes(s)) return 'debug';
+          return 'info';
+        })() as any,
         source:            log.source ?? source.name,
         category:          log.category ?? 'ingested',
         timestamp:         safeTs,

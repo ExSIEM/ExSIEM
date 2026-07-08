@@ -9,7 +9,19 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.68.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.69.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+
+> **Latest (2.69.0) — Correctness-fix sweep round 35 (IOC export, STIX, webhook
+> ingest):** the **IOC CSV export was unescaped** — a value containing a comma
+> (URLs) shifted every downstream column and a `=`/`+`/`-`/`@` prefix executed as
+> a spreadsheet formula; now every field is quoted and formula-defanged. The
+> **STIX export emitted invalid object types** (`[IP:value = …]` instead of
+> `[ipv4-addr:value = …]`, a case mismatch), making the feed unusable for IP/
+> domain indicators. And **webhook ingest stored `level: "critical"` verbatim** —
+> an out-of-enum value that fell out of every `level = error` view and was routed
+> to the LOWEST-priority lane, so the most severe events were flushed last and
+> dropped first under backpressure; it now normalizes levels like `/ingest`. See
+> [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
 > **Latest (2.68.0) — Correctness-fix sweep round 34 (IP/CIDR math, ClickHouse
 > search, fleet):** `cidrmatch("0.0.0.0/0", ip)` matched **nothing** instead of
