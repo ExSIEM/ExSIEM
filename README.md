@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.87.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.88.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.87.0) — Security-hardening sweep round 46 (active-response, entity, saved
+> **Latest (2.88.0) — Correctness sweep round 43 (realtime, cold-tier, schedulers):**
+> a multi-agent audit of the WebSocket/SSE layer, Parquet cold-tier, background
+> schedulers, and asset/vuln/netflow. **A cross-tenant leak in the Parquet worker
+> path** — the worker (unlike the hardened main reader) failed OPEN on a missing
+> tenant_id and didn't force-decode the guard columns, so a cold search on a shared
+> bucket prefix could return another tenant's rows (reachable when the worker-pool
+> threshold is lowered). The **live feed died permanently** after a ~50s outage (the
+> WS client capped reconnects at 10 and could never reset), and the **SSE live-log
+> stream had no backpressure** (a slow reader could OOM the server). The retention
+> job gained the same overlap guard every sibling has, and the network baseline
+> stopped firing **spurious volume-spike anomalies for brand-new IPs** (cold-start
+> stddev=0 collapsed the 3σ threshold). Vuln scoring, asset dedup, and netflow
+> aggregation reviewed **clean**. See [CHANGELOG.md](CHANGELOG.md) for full detail.
+
+> **Previous (2.87.0) — Security-hardening sweep round 46 (active-response, entity, saved
 > searches):** a full adversarial review of the most safety-critical surface — the
 > server-pushed **active-response** actions agents run on real endpoints — plus entity
 > profiling and saved searches. The core controls reviewed **clean**: actions are

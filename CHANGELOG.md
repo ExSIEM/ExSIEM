@@ -2,6 +2,66 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.88.0] - 2026-07-08
+
+### Correctness sweep — round 43 (realtime, cold-tier, schedulers, baseline)
+
+A multi-agent audit of the WebSocket/SSE real-time layer, Parquet cold-tier/import,
+background schedulers, and asset/vuln/netflow. `tsc --noEmit` clean; 13,882 project
+tests green.
+
+**Cold-tier (cross-tenant leak):**
+- **The Parquet worker path could return another tenant's rows.** The worker
+  (`parquetWorker.cjs`) duplicated the reader loop but missed two fixes the
+  main-thread reader has: it failed OPEN on a missing `tenant_id`
+  (`&& row.tenant_id` admitted tenant-less rows), and it used the caller's column
+  projection verbatim — so a projection omitting `tenant_id`/`timestamp` left those
+  fields undefined and NO-OP'd the tenant re-check and time-range filter. On a shared
+  bucket prefix that leaks rows cross-tenant. Reachable when `COLD_WORKER_THRESHOLD`
+  is lowered (a supported tuning knob). Now fails closed and force-decodes the guard
+  columns, matching `parquetColdReader`.
+
+**Realtime:**
+- **The live feed died permanently after an outage.** The WS client
+  (`use-websocket`) reconnected at most 10 times at a fixed 5s interval and reset
+  the counter only in `onopen` — so after ~50s of downtime it hit the cap, stopped
+  scheduling, and could never reconnect (alerts/RULE_MATCH events silently stopped
+  until a manual reload). Now reconnects indefinitely with capped exponential
+  backoff (5s→30s).
+- **The SSE live-log stream had no backpressure.** The handler did a raw
+  `res.write()` per log ignoring the buffer-full return, with no cap; `publishLog`
+  fires on every flushed log (100K+ EPS), so one slow/backgrounded reader could
+  buffer frames in server memory unbounded → OOM for all tenants. Now honors
+  backpressure (pause on `!ok`, resume on `drain`) and hard-caps buffered bytes.
+- **Live-logs Pause/Buffer tore down the stream.** `isPaused`/`maxLogs` were in the
+  `connect` callback's deps, so toggling Pause closed the EventSource (losing logs,
+  breaking freeze semantics) and changing the buffer size dropped the connection.
+  Both are read via refs now; only real filter changes reconnect.
+
+**Schedulers / baseline:**
+- **Retention had no overlap guard** (the only periodic job without one). A tenant
+  with hundreds of millions of expired rows can push a cycle past its 1h interval,
+  at which point `setInterval` fires a second concurrent run with overlapping
+  DELETEs. Added the standard `_running` re-entrancy guard.
+- **Network baseline fired spurious volume spikes for new IPs.** With 1-2 sample
+  days the population stddev is 0, so `avg + 3*stdDev` collapses to the mean and any
+  hour above average trips an anomaly. Now gated on ≥7 sample days and a non-zero
+  stddev.
+
+### Deferred (flagged)
+- **Storage-tiering warm→cold has no cross-replica claim.** Unlike every sibling
+  job it uses a plain SELECT with no lock/claim, so two pods can export the same
+  warm batch into two cold objects + refs → double-counted cold-tier reads. The
+  batch body wraps object-storage + ClickHouse + encryption writes, so a
+  transaction/`FOR UPDATE` claim would hold a PG transaction across external writes,
+  and a marker approach needs a new tier value + recovery sweep — a deliberate
+  change to a destructive data-movement path, flagged rather than rushed.
+
+### Reviewed clean (no correctness bug at the HIGH/strong-MEDIUM bar)
+- WS broadcast fan-out/tenant bucketing, parquet writer + main-reader + backup/
+  restore, rollup windows, CVSS scoring, asset dedup/upsert, and netflow aggregation
+  (no src↔dst swap, zero-preserving).
+
 ## [2.87.0] - 2026-07-08
 
 ### Fix — active-response flag injection + agent-action replay guard
