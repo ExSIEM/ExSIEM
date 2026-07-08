@@ -9605,8 +9605,24 @@ Be specific, actionable, and concise. Use security terminology.`;
         if (terminalStatuses.includes(existingOffense.status ?? '') && existingOffense.status !== status) {
           return res.status(400).json({ message: `Offense is ${existingOffense.status} and cannot be transitioned` });
         }
-        updateData.status = status;
-        if (status === "resolved" || status === "closed") updateData.resolvedAt = new Date();
+        // `in_progress` is accepted from legacy/mobile callers but is NOT a member
+        // of the offenses.status enum (open/investigating/resolved/closed/
+        // false_positive), so persisting it left the offense counted by NOTHING —
+        // every ('open','investigating') dashboard/metric bucket omits it, so
+        // openOffenses+resolvedOffenses < totalOffenses and active work went
+        // invisible. Normalize to the canonical active status the offense UI and
+        // all buckets already use.
+        const canonicalStatus = status === "in_progress" ? "investigating" : status;
+        updateData.status = canonicalStatus;
+        if (canonicalStatus === "resolved" || canonicalStatus === "closed") {
+          updateData.resolvedAt = new Date();
+        } else {
+          // Reopening a resolved offense must CLEAR resolvedAt. MTTR keys on
+          // resolvedAt presence (not status), so a reopened offense would keep
+          // contributing an MTTR sample while the same report counts it as open —
+          // an inconsistent, inflated MTTR over offenses treated as unresolved.
+          updateData.resolvedAt = null;
+        }
       }
       if (category    !== undefined) updateData.category    = category;
       if (source      !== undefined) updateData.source      = source;

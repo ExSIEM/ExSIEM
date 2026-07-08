@@ -149,10 +149,17 @@ export default function LogManagementPage() {
     queryFn: async () => {
       const params = new URLSearchParams();
       Object.entries(debouncedQuery).forEach(([key, value]) => {
+        // The server paginates by a 1-based `page`, not a row `offset`. Sending
+        // `offset` was silently ignored (server fell back to page=1), so "Next"
+        // refetched and returned the SAME first page while the footer relabeled
+        // it "51–100" — pages repeated and later pages were unreachable.
+        if (key === 'offset') return;
         if (value && value !== 'all') {
           params.append(key, value.toString());
         }
       });
+      const pageNum = Math.floor((debouncedQuery.offset || 0) / (debouncedQuery.limit || 50)) + 1;
+      params.set('page', String(pageNum));
 
       const response = await apiRequest(`/api/logs/management?${params}`, 'GET');
       const data = await response.json();

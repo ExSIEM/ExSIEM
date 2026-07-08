@@ -1032,8 +1032,10 @@ export default function Dashboard() {
             />
             <MetricsCard
               title="Logs Processed"
-              value={(((metrics as any)?.totalWritten ?? 0) as number).toLocaleString()}
-              subtitle={`${Math.round(((metrics as any)?.eps ?? 0) as number).toLocaleString()} events/sec`}
+              value={(((metrics as any)?.totalWritten ?? (metrics as any)?.logsProcessed ?? 0) as number).toLocaleString()}
+              subtitle={(metrics as any)?.eps != null
+                ? `${Math.round(((metrics as any).eps) as number).toLocaleString()} events/sec`
+                : "total processed"}
               icon="📄"
             />
             <MetricsCard

@@ -257,7 +257,10 @@ export default function NetworkFlowPage() {
   const deleteMutation = useMutation({
     mutationFn: (days: number) => apiJson("/api/netflow/flows", "DELETE", { days }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/netflow"] });
+      // The netflow queries use flat compound keys ("/api/netflow/flows", …), so a
+      // queryKey:["/api/netflow"] match hits NONE of them (React Query compares
+      // array elements by equality, not string prefix). Use a prefix predicate.
+      queryClient.invalidateQueries({ predicate: q => String(q.queryKey[0]).startsWith("/api/netflow") });
       toast({ title: "Old flows deleted successfully" });
     },
     onError: (e: any) => {
@@ -284,7 +287,8 @@ export default function NetworkFlowPage() {
   }
 
   const handleRefreshAll = () => {
-    queryClient.invalidateQueries({ queryKey: ["/api/netflow"] });
+    // Prefix-match all flat "/api/netflow/*" query keys (see deleteMutation note).
+    queryClient.invalidateQueries({ predicate: q => String(q.queryKey[0]).startsWith("/api/netflow") });
   };
 
   // ── Render ─────────────────────────────────────────────────────────────────
