@@ -10,7 +10,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -20,13 +19,15 @@ import { Plus, Settings2, Shield, Trash2, Eye, EyeOff, Copy, Activity, Download,
 import { apiRequest, apiJson } from "@/lib/queryClient";
 
 // Per-OS installer metadata for the Install dialog. `os` maps to the
-// ?os= query param accepted by GET /api/agents/:id/installer.
-const INSTALLER_OPTIONS: { os: string; label: string; filename: string; blurb: string }[] = [
-  { os: "windows", label: "Windows", filename: "exsiem-agent-install-windows.ps1", blurb: "PowerShell installer — registers a startup scheduled task running as SYSTEM. Run in an elevated PowerShell." },
-  { os: "linux", label: "Linux", filename: "exsiem-agent-install-linux.sh", blurb: "Shell installer — installs a systemd service. Run as root (sudo bash …)." },
-  { os: "debian", label: "Debian / Ubuntu", filename: "exsiem-agent.deb", blurb: "Native .deb package — install with 'sudo dpkg -i exsiem-agent.deb' (or 'sudo apt install ./exsiem-agent.deb')." },
-  { os: "macos", label: "macOS", filename: "exsiem-agent-install-macos.command", blurb: "Double-clickable installer — installs a launchd daemon. Requires Homebrew Node." },
-  { os: "docker", label: "Docker", filename: "docker-compose.yml", blurb: "docker-compose.yml with the key baked in — run 'docker compose up -d'." },
+// ?os= query param accepted by GET /api/agents/:id/installer. `installCmd` is
+// the copy-paste command the operator runs on the endpoint after downloading
+// the installer (Wazuh-style deploy flow: pick OS → download → run command).
+const INSTALLER_OPTIONS: { os: string; label: string; filename: string; blurb: string; installCmd: string }[] = [
+  { os: "windows", label: "Windows", filename: "exsiem-agent-install-windows.ps1", blurb: "PowerShell installer — registers a startup scheduled task running as SYSTEM. Run in an elevated PowerShell.", installCmd: "powershell -ExecutionPolicy Bypass -File .\\exsiem-agent-install-windows.ps1" },
+  { os: "linux", label: "Linux", filename: "exsiem-agent-install-linux.sh", blurb: "Shell installer — installs a systemd service. Run as root.", installCmd: "sudo bash exsiem-agent-install-linux.sh" },
+  { os: "debian", label: "Debian / Ubuntu", filename: "exsiem-agent.deb", blurb: "Native .deb package — installs and starts the systemd service.", installCmd: "sudo apt install -y ./exsiem-agent.deb" },
+  { os: "macos", label: "macOS", filename: "exsiem-agent-install-macos.command", blurb: "Double-clickable installer — installs a launchd daemon. Requires Homebrew Node.", installCmd: "bash exsiem-agent-install-macos.command" },
+  { os: "docker", label: "Docker", filename: "docker-compose.yml", blurb: "docker-compose.yml with the key baked in.", installCmd: "docker compose up -d" },
 ];
 
 interface AgentConfig {
@@ -114,6 +115,7 @@ export default function AgentsPage() {
   const [showApiKey, setShowApiKey] = useState<string | null>(null);
   const [configAgent, setConfigAgent] = useState<Agent | null>(null);
   const [installAgent, setInstallAgent] = useState<Agent | null>(null);
+  const [installOs, setInstallOs] = useState<string>("windows");
   const [downloadingOs, setDownloadingOs] = useState<string | null>(null);
   const [responseAgent, setResponseAgent] = useState<Agent | null>(null);
   const [historyAgent, setHistoryAgent] = useState<Agent | null>(null);
@@ -970,7 +972,7 @@ export default function AgentsPage() {
         </Dialog>
 
         {/* Install dialog — per-OS downloadable installers with the key baked in */}
-        <Dialog open={!!installAgent} onOpenChange={(open) => { if (!open) setInstallAgent(null); }}>
+        <Dialog open={!!installAgent} onOpenChange={(open) => { if (!open) { setInstallAgent(null); setInstallOs("windows"); } }}>
           <DialogContent className="max-w-2xl">
             <DialogHeader>
               <DialogTitle>Install agent: {installAgent?.name}</DialogTitle>
@@ -980,19 +982,29 @@ export default function AgentsPage() {
               </DialogDescription>
             </DialogHeader>
 
-            {installAgent && (
-              <Tabs defaultValue="windows">
-                <TabsList className="grid grid-cols-5 w-full">
-                  {INSTALLER_OPTIONS.map((opt) => (
-                    <TabsTrigger key={opt.os} value={opt.os}>{opt.label}</TabsTrigger>
-                  ))}
-                </TabsList>
-                {INSTALLER_OPTIONS.map((opt) => (
-                  <TabsContent key={opt.os} value={opt.os} className="space-y-4 pt-2">
+            {installAgent && (() => {
+              const opt = INSTALLER_OPTIONS.find((o) => o.os === installOs) ?? INSTALLER_OPTIONS[0];
+              return (
+                <div className="space-y-5">
+                  {/* Step 1 — pick the OS from a dropdown */}
+                  <div className="space-y-2">
+                    <Label className="text-sm font-medium">1. Select your operating system</Label>
+                    <Select value={installOs} onValueChange={setInstallOs}>
+                      <SelectTrigger className="w-full" data-testid="select-install-os">
+                        <SelectValue placeholder="Choose an OS…" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {INSTALLER_OPTIONS.map((o) => (
+                          <SelectItem key={o.os} value={o.os}>{o.label}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
                     <p className="text-sm text-muted-foreground">{opt.blurb}</p>
-                    <div className="rounded-lg border p-3 bg-muted/50">
-                      <code className="text-xs break-all">{opt.filename}</code>
-                    </div>
+                  </div>
+
+                  {/* Step 2 — download the installer (key baked in) */}
+                  <div className="space-y-2">
+                    <Label className="text-sm font-medium">2. Download the installer</Label>
                     <Button
                       onClick={() => downloadInstaller(installAgent, opt.os, opt.filename)}
                       disabled={downloadingOs === opt.os}
@@ -1001,14 +1013,34 @@ export default function AgentsPage() {
                         ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />Generating…</>
                         : <><Download className="w-4 h-4 mr-2" />Download {opt.label} installer</>}
                     </Button>
-                    <p className="text-xs text-muted-foreground">
-                      The installer contains this agent's API key — treat it as a secret. Requires Node.js 18+
-                      on the target (the installer checks for it; the Debian package declares it as a dependency).
-                    </p>
-                  </TabsContent>
-                ))}
-              </Tabs>
-            )}
+                    <div className="rounded-lg border p-3 bg-muted/50">
+                      <code className="text-xs break-all">{opt.filename}</code>
+                    </div>
+                  </div>
+
+                  {/* Step 3 — run this on the endpoint to install */}
+                  <div className="space-y-2">
+                    <Label className="text-sm font-medium">3. Run this on the endpoint to install</Label>
+                    <div className="flex items-center gap-2 rounded-lg border p-3 bg-muted/50">
+                      <code className="text-xs break-all flex-1">{opt.installCmd}</code>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => copyToClipboard(opt.installCmd, "Install command")}
+                        data-testid="button-copy-install-cmd"
+                      >
+                        <Copy className="w-4 h-4" />
+                      </Button>
+                    </div>
+                  </div>
+
+                  <p className="text-xs text-muted-foreground">
+                    The installer contains this agent's API key — treat it as a secret. Requires Node.js 18+
+                    on the target (the installer checks for it; the Debian package declares it as a dependency).
+                  </p>
+                </div>
+              );
+            })()}
 
             <DialogFooter>
               <Button variant="outline" onClick={() => setInstallAgent(null)}>Close</Button>
