@@ -2,6 +2,41 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.71.0] - 2026-07-07
+
+### Correctness-fix sweep — round 36 (session revocation, playbook round-trip, cases, Sigma)
+
+An audit of case management, MFA/session/token lifecycle, and config import/
+export. `tsc --noEmit` clean; the 13,882-test project suite is green.
+
+**Sessions / auth:**
+- **"Log out all other devices" never evicted OIDC/SAML sessions.** Passport
+  serializes the whole user object into the session, so `revokeAllUserSessions`
+  matching `passport->>'user' = userId` compared against a JSON object and deleted
+  zero SSO session rows (the id is at `passport.user.claims.sub`). A stolen SSO
+  session kept authenticating for up to the session TTL despite a successful-
+  looking revoke. Added the nested-claims clause to all four DELETE statements.
+- **Admin password reset didn't invalidate the target's sessions.** Resetting a
+  compromised user's password left their stolen session valid (isAuthenticated
+  re-reads the still-active row without checking password state). Now revokes the
+  target's sessions like the change-password / role-change paths.
+
+**Config import/export:**
+- **SOAR playbook export→import always failed** — the export omitted `category`
+  (NOT NULL, no default), so every re-import hit the constraint and 400'd; it also
+  dropped priority/estimatedDuration/approval/concurrency and the step fields
+  onSuccess/isParallel/conditionLogic (silently reverted to defaults). Now carries
+  them for a faithful round-trip.
+- **Sigma import didn't dedup within a batch** — a pack repeating an id inserted
+  both, and id-less rules were never checked (re-import duplicated them). Added a
+  per-batch seen-key set (id, or title + detection).
+
+**Cases:**
+- **POST /api/cases didn't validate priority/severity enums** (PATCH does), so a
+  value like `"P1"` persisted — counted in the stats total but no byPriority
+  bucket, and unreachable by any valid `?priority=` filter. Mirrored the PATCH
+  validation.
+
 ## [2.70.0] - 2026-07-07
 
 ### Fix — threat-intel feed parse-poison, IOC-import hardening, dashboard rollup OOM

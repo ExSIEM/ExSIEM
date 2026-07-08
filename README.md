@@ -9,7 +9,20 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.70.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.71.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+
+> **Latest (2.71.0) — Correctness-fix sweep round 36 (session revocation,
+> playbook round-trip, cases, Sigma):** **"log out all other devices" never
+> evicted OIDC/SAML sessions** — the revoke query matched the serialized passport
+> user object instead of `claims.sub`, so a stolen SSO session survived a
+> successful-looking revoke; and an **admin password reset didn't invalidate the
+> target's sessions**, leaving a compromised account's stolen session valid. The
+> **SOAR playbook export→import round-trip always failed** (the export omitted the
+> NOT-NULL `category`, plus other fields silently reverted to defaults). **Sigma
+> import** didn't dedup within a batch or handle id-less rules (duplicates on
+> re-import). And **POST /api/cases** didn't validate priority/severity enums, so
+> a `"P1"` case fell out of the stats breakdown and all filters. See
+> [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
 > **Latest (2.69.0) — Correctness-fix sweep round 35 (IOC export, STIX, webhook
 > ingest):** the **IOC CSV export was unescaped** — a value containing a comma
