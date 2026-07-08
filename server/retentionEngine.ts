@@ -175,7 +175,19 @@ async function pruneHarnessTelemetry(): Promise<void> {
   }
 }
 
+let retentionRunning = false;
+
 async function runRetentionEnforcement(): Promise<void> {
+  // Same-process overlap guard (every sibling periodic job has one). A tenant
+  // with hundreds of millions of expired rows deleted in 5000-row batches can
+  // push one cycle past the 1h interval, at which point setInterval fires a
+  // second concurrent run that re-scans all tenants and issues overlapping
+  // DELETEs — wasted work and lock contention. Skip if a cycle is still running.
+  if (retentionRunning) {
+    rlog.warn("Retention cycle still running — skipping overlapping tick");
+    return;
+  }
+  retentionRunning = true;
   try {
     // Operational AI telemetry — global, not per-tenant.
     await pruneHarnessTelemetry();
@@ -226,6 +238,8 @@ async function runRetentionEnforcement(): Promise<void> {
   } catch (err: any) {
     const _c = err?.cause?.message ?? '';
     rlog.error(` Enforcement error: ${err?.message ?? String(err)}${_c ? ` | cause: ${_c}` : ''}`, { stack: err?.stack });
+  } finally {
+    retentionRunning = false;
   }
 }
 
