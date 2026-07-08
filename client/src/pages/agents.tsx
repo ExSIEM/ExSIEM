@@ -219,6 +219,15 @@ export default function AgentsPage() {
   const { data: agentVersionInfo } = useQuery<{ version: string }>({ queryKey: ["/api/agent-version"] });
   const serverAgentVersion = agentVersionInfo?.version ?? null;
 
+  // The tenant's Fleet Health SLA drives when an agent counts as "down", so the
+  // list's Online/Offline boundary matches the Fleet Health page (which marks an
+  // agent stale once it misses this heartbeat window). Defaults to 300s.
+  const { data: healthPolicy } = useQuery<{ policy?: { staleAfterSecs?: number } }>({
+    queryKey: ["/api/fleet/health-policy"],
+    retry: false,
+  });
+  const staleAfterSecs = healthPolicy?.policy?.staleAfterSecs ?? 300;
+
   const assignGroupMutation = useMutation({
     mutationFn: async ({ agentId, groupId }: { agentId: string; groupId: string | null }) => {
       return await apiJson(`/api/agents/${agentId}/group`, "POST", { groupId });
@@ -558,17 +567,19 @@ export default function AgentsPage() {
       return { label: "Never connected", dot: "bg-gray-400", badge: "border-gray-300 text-gray-500 dark:text-gray-400", title: "This agent has never checked in" };
     }
     const age = Date.now() - t;
+    const staleMs = staleAfterSecs * 1000;
     const title = `Last check-in ${relTime(t)}`;
-    if (age <= 180_000) return { label: "Online",  dot: "bg-green-500 animate-pulse", badge: "border-green-400 text-green-700 dark:text-green-400", title };
-    if (age <= 900_000) return { label: "Stale",   dot: "bg-amber-500",               badge: "border-amber-400 text-amber-700 dark:text-amber-400", title };
+    // Within the SLA window → Online (matches Fleet Health "healthy"); just past
+    // it → Stale; well past → Offline. Both Stale and Offline are "down" per SLA.
+    if (age <= staleMs)     return { label: "Online",  dot: "bg-green-500 animate-pulse", badge: "border-green-400 text-green-700 dark:text-green-400", title };
+    if (age <= staleMs * 2) return { label: "Stale",   dot: "bg-amber-500",               badge: "border-amber-400 text-amber-700 dark:text-amber-400", title };
     return { label: "Offline", dot: "bg-red-500", badge: "border-red-400 text-red-700 dark:text-red-400", title };
   };
 
-  // "Online-ish" = checked in recently enough to still count as connected
-  // (Online or Stale); everything else (Offline / Never connected) is down.
+  // Online = within the SLA heartbeat window. Stale/Offline (both past the SLA)
+  // and Never connected all count as down, matching the Fleet Health page.
   const isAgentOnline = (a: Agent) => {
-    const l = connectionState((a as any).lastHeartbeatAt ?? a.lastSeen).label;
-    return l === "Online" || l === "Stale";
+    return connectionState((a as any).lastHeartbeatAt ?? a.lastSeen).label === "Online";
   };
   // Sort worst-first so problem agents surface to the top of the list.
   const connRank = (a: Agent) => {
@@ -1445,10 +1456,7 @@ export default function AgentsPage() {
               </div>
               <div>
                 <div className="text-2xl font-bold text-red-600 dark:text-red-400">
-                  {agents.filter((a) => {
-                    const l = connectionState((a as any).lastHeartbeatAt ?? a.lastSeen).label;
-                    return l === "Offline" || l === "Never connected";
-                  }).length}
+                  {agents.filter((a) => !isAgentOnline(a)).length}
                 </div>
                 <div className="text-xs text-muted-foreground">Offline</div>
               </div>
