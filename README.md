@@ -9,9 +9,26 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.101.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.102.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.101.0) — Security-hardening sweep round 57 (auth session, SSO, cloud-poller SSRF):**
+> **Latest (2.102.0) — Security-hardening sweep round 58 (syslog ReDoS + UDP-flood OOM):**
+> a multi-agent adversarial review of the WebSocket layer, HTTP bootstrap/middleware, Kafka
+> + ingest-forwarder, and the syslog listener found **two HIGH DoS vectors in the syslog
+> path**, both fixed. The syslog worker carried its **own copy of the built-in noise
+> patterns** — including the same quadratic NTP ReDoS (`\[.*\].*synchronized`) fixed in the
+> log gate in 2.96.0, which the "kept in sync" copy had missed; one ~64 KB line
+> (`ntpd[` + `]`×65000) pinned a Piscina worker ~4 s (verified 1896 ms → 0 ms), and a
+> handful stall ingest for all tenants over spoofable UDP. The first star is now bounded and
+> the noise text length-capped. Separately, the **per-source-IP UDP rate-limiter map was
+> itself the OOM vector** — keyed on the trivially-spoofable UDP source address with a
+> 10 s sweep vs ~1 s entry lifetime, a randomized-source flood grew it to millions of
+> entries before reclamation; it now has a hard size cap and a 1 s sweep. The WebSocket
+> server (upgrade auth, tenant-scoped broadcast, CSWSH origin check, caps + disconnect
+> cleanup), HTTP bootstrap (bounded trust-proxy, allowlist CORS, CSP/HSTS, 10 MB body
+> limits, no stack-trace leak), and Kafka/forwarder ingest reviewed **clean**. Two new gate
+> invariants (143 total). See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
+
+> **Previous (2.101.0) — Security-hardening sweep round 57 (auth session, SSO, cloud-poller SSRF):**
 > a multi-agent adversarial review of the auth core, SAML SSO, OTLP ingest, the
 > production-SIEM cloud-poller routes, and the missing-routes catch-all. **OIDC sessions
 > froze role/tenant at login and never revalidated** — a user downgraded or deprovisioned
@@ -551,7 +568,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.101.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.102.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

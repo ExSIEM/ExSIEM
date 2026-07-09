@@ -865,6 +865,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "auth.ts: OIDC valid-token branch must re-stamp role/tenant from the DB every request (no frozen-session privilege)");
 }
 
+// ── 93. Syslog worker NTP noise pattern must not use overlapping greedy stars ────
+{
+  const sw = stripComments(read("server/syslogWorker.ts"));
+  ok(/ntpd\?\\\[\[\^\\\]\]\*\\\]/.test(sw) && !/ntpd\?\\\[\.\*\\\]/.test(sw),
+    "syslogWorker.ts: NTP noise pattern must bound the first star ([^\\]]*) to avoid O(n²) ReDoS (parallel copy of the logGate fix)");
+}
+
+// ── 94. UDP source-IP rate-limiter map must be size-bounded (spoofed-IP OOM) ─────
+{
+  const ss = stripComments(read("server/syslogServer.ts"));
+  ok(/UDP_IP_MAP_MAX/.test(ss) && /_udpIpCounters\.size >= UDP_IP_MAP_MAX/.test(ss),
+    "syslogServer.ts: the UDP per-source-IP counter map must have a hard size cap (spoofable UDP IPs must not OOM the map)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

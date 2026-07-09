@@ -75,7 +75,10 @@ function parseSyslogLine(raw: string) {
 
 const NOISE_PATTERNS: RegExp[] = [
   /(?:GET|HEAD)\s+\/(?:health(?:z|check)?|ping|ready(?:z)?|live(?:ness)?|startup|status)(?:[/?][^\s]*)?\s+HTTP\/\d/i,
-  /ntpd?\[.*\].*synchroni[sz]ed|ntp.*time\s+(?:server|offset)|chrony[cd]?.*\s+offset\s+/i,
+  // First group uses [^\]]* (not .*) so the two greedy stars can't overlap — the old
+  // `\[.*\].*synchronized` is O(n²) on a hostile line `ntpd[` + `]`×65000 (~4s CPU/line,
+  // pinning every Piscina worker). Kept in sync with logGate.ts's Layer-1 fix.
+  /ntpd?\[[^\]]*\].*synchroni[sz]ed|ntp.*time\s+(?:server|offset)|chrony[cd]?.*\s+offset\s+/i,
   /logrotate.*\d+\s+(?:file|log)s?\s+rotated|log.*rotation\s+(?:started|complet)/i,
   /systemd\[1\]:\s+(?:Started|Stopped|Starting|Stopping)\s+(?:Daily|Weekly|Monthly|Rotate|man-db\.service|apt-daily|fwupd|NetworkManager-wait)/i,
   /pam_unix\(cron:session\):\s+session\s+(?:opened|closed)\s+for\s+user\s+(?:root|daemon|cron)\b/i,
@@ -240,10 +243,12 @@ export default function({ lines, sourceIp, fastLane }: { lines: string[]; source
       continue;
     }
 
-    // Layer 1: noise check
+    // Layer 1: noise check. Cap the matched text (noise markers are early in the line)
+    // so a pathological ~64 KB line can't pin the worker even if a pattern regresses.
+    const _noiseText = syslog.raw.length > SCORE_MAX_LEN ? syslog.raw.slice(0, SCORE_MAX_LEN) : syslog.raw;
     let isNoise = false;
     for (const re of NOISE_PATTERNS) {
-      if (re.test(syslog.raw)) { isNoise = true; break; }
+      if (re.test(_noiseText)) { isNoise = true; break; }
     }
 
     if (isNoise) {

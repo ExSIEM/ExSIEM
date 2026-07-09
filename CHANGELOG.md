@@ -2,6 +2,49 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.102.0] - 2026-07-09
+
+### Security-hardening sweep — round 58 (syslog ReDoS + UDP-flood OOM)
+
+A multi-agent adversarial review of the WebSocket layer, HTTP bootstrap/middleware, Kafka
++ ingest-forwarder, and the syslog listener (`server/syslogServer.ts`,
+`server/syslogWorker.ts`). `tsc --noEmit` clean; 13,882 project tests green; the
+security-regression gate at 143 invariants (2 new).
+
+**Syslog worker ReDoS (HIGH):**
+- **The syslog worker carried its own copy of the Layer-1 noise patterns**, including the
+  same quadratic NTP ReDoS (`ntpd?\[.*\].*synchroni[sz]ed`) fixed in the log gate in
+  2.96.0 — the "kept in sync with logGate.ts" copy had missed it. On the normal path every
+  raw line is tested against it, capped only at 64 KB, so `ntpd[` + `]`×65000 (~64 KB, no
+  trailing "synchronized") backtracks O(n²) and burns ~4 s of CPU per line; because
+  noise-checking runs in the Piscina worker pool (≤8 threads), a handful of such lines pin
+  every worker and stall ingest for all tenants — over spoofable, unattributable UDP with
+  ~4000:1 amplification. The first star is now bounded (`[^\]]*`) and the noise-check input
+  is length-capped at 4 KB (mirroring the scorer). Verified: 1896 ms → 0 ms, real NTP lines
+  still match.
+
+**Syslog UDP-flood OOM (HIGH):**
+- **The per-source-IP UDP rate-limiter map was itself the memory-exhaustion vector.**
+  `_udpIpCounters` is keyed by the trivially-spoofable UDP source address with no size cap,
+  and the reaper ran only every 10 s versus a ~1 s entry lifetime. A flood of randomized
+  source IPs inserts a new entry per datagram (each stays under its own per-IP limit, so all
+  are admitted) and up to ~10 s of unique-IP arrivals accumulate before a sweep — millions
+  of entries (hundreds of MB–GB) toward OOM, taking down ingest for every tenant. The map
+  now has a hard `UDP_IP_MAP_MAX` ceiling (drops new-IP packets once full — the correct
+  response to an over-cardinality flood) and the sweep cadence is tightened to 1 s.
+
+**Reviewed clean:** the WebSocket server (upgrade auth via HMAC-verified session cookie,
+tenant-scoped subscriptions/broadcast with a same-tenant re-check, CSWSH Origin validation,
+64 KB payload / msg-rate / subscription / per-tenant-connection caps, full disconnect
+cleanup), the HTTP bootstrap + middleware (bounded `trust proxy` hop count so `req.ip` isn't
+spoofable, allowlist CORS with credentials, CSP/HSTS/security headers mounted first, 10 MB
+body limits, correct middleware ordering, 5xx returns a static message with no stack-trace
+leak), and Kafka + ingest-forwarder (tenant from the authenticated key not the message body,
+hard buffer caps, guarded per-message parse, no plaintext SASL logging).
+
+**Regression gate:** invariants #93–#94 added — syslog-worker NTP noise-pattern bounding,
+and the UDP source-IP counter-map size cap.
+
 ## [2.101.0] - 2026-07-09
 
 ### Security-hardening sweep — round 57 (auth session, SSO, cloud-poller SSRF)

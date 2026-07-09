@@ -417,11 +417,13 @@ const _udpIpCounters = new Map<string, { count: number; resetAt: number }>();
 const _tcpIpConns    = new Map<string, number>();
 const _tenantEpsCounters = new Map<string, { count: number; resetAt: number; droppedSinceLastLog: number }>();
 
+// Sweep every 1 s so the UDP-IP map's steady-state size tracks the ~1 s entry lifetime
+// (a 10 s cadence let up to 10 s of unique-IP arrivals accumulate between reaps).
 setInterval(() => {
   const now = Date.now();
   for (const [ip, e] of _udpIpCounters) { if (now >= e.resetAt) _udpIpCounters.delete(ip); }
   for (const [tid, e] of _tenantEpsCounters) { if (now >= e.resetAt + 60_000) _tenantEpsCounters.delete(tid); }
-}, 10_000).unref();
+}, 1_000).unref();
 
 // Token-bucket-ish per-tenant gate: at most TENANT_EPS_LIMIT events per
 // rolling 1-second window. Returns the number of events to KEEP (caller
@@ -493,11 +495,19 @@ function drainAccBuf(): void {
   }
 }
 
+// Hard cap on distinct UDP source IPs tracked. rinfo.address is trivially spoofable on
+// UDP, and the sweep runs only every 10 s (vs ~1 s entry lifetime), so a flood of
+// randomized source IPs would otherwise grow this map to OOM — the counter map itself
+// becomes the exhaustion vector (each spoofed IP stays under its own per-IP limit). Once
+// at the ceiling, drop new-IP packets (the correct response to an over-cardinality flood).
+const UDP_IP_MAP_MAX = 100_000;
+
 function checkUdpIpRate(ip: string): boolean {
   if (UDP_IP_RATE_LIMIT === 0) return true; // disabled
   const now = Date.now();
   const e = _udpIpCounters.get(ip);
   if (!e || now >= e.resetAt) {
+    if (!e && _udpIpCounters.size >= UDP_IP_MAP_MAX) { syslogDropStats.ipRateLimited++; return false; }
     _udpIpCounters.set(ip, { count: 1, resetAt: now + 1000 });
     return true;
   }
