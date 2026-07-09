@@ -9,9 +9,24 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.103.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.104.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.103.0) — Security-hardening sweep round 59 (systemic ReDoS class close-out):**
+> **Latest (2.104.0) — SOAR playbook contract reconciliation round 46:** a focused fix
+> so the **400+ out-of-box playbooks actually execute** instead of silently targeting
+> the wrong entity or dropping cross-step data. Backward-compatible engine changes
+> (explicitly-authored steps that use the primary keys are unaffected): variable
+> interpolation now resolves the `{{steps[N].field}}` form and each step's `storeAs`
+> alias (cross-step data passing was returning the literal `{{placeholder}}`);
+> **enrichment** honors the `field` target (steps meaning to enrich the destination
+> IP / CVE were enriching the source IP); **block_ip** honors `field` and
+> `source: "enrichment_result"` (exfil-destination / C2 blocks were blocking the
+> source IP — the wrong entity — and reporting success); and notifications accept
+> `subject`/`template` content aliases. Verified with a standalone interpolation repro.
+> A larger follow-up remains for `api_call` relative-URL routing, `$var` +
+> snake/camel normalization, and the string `condition` parser. See
+> [CHANGELOG.md](CHANGELOG.md) for detail.
+
+> **Previous (2.103.0) — Security-hardening sweep round 59 (systemic ReDoS class close-out):**
 > a targeted codebase-wide hunt for the recurring catastrophic-backtracking regex class
 > (`A.*B.*C` / `\[.*\].*Z` — two+ greedy stars separated by a literal) that had surfaced
 > four times. It found the class **still live on the ingest hot path in four spots** and,
