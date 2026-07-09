@@ -924,6 +924,38 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "exsiem-livequery.js: isSafeName must reject a leading '-' (macOS service_status runs `launchctl list ${name}` unquoted → flag injection)");
 }
 
+// ── 101. Agent SCA must contain server-pushed policy names to sca-policies/ ──────
+{
+  const ag = stripComments(read("agent/exsiem-agent.js"));
+  // scaPolicies is remote-pushable; an absolute/`..` name would load an arbitrary on-disk
+  // JSON policy whose `c:` rules run as root. The loader must reject absolute/traversal.
+  ok(/Ignoring unsafe policy name/.test(ag) && !/path\.isAbsolute\(filename\) \? filename : path\.join\(SCA_POLICIES_DIR/.test(ag),
+    "exsiem-agent.js: scanSca must reject absolute/traversal policy names (contain to sca-policies/)");
+}
+
+// ── 102. Agent HTTP response body must be size-capped (OOM from a rogue server) ──
+{
+  const ag = stripComments(read("agent/exsiem-agent.js"));
+  ok(/MAX_RES_BYTES/.test(ag) && /total > MAX_RES_BYTES/.test(ag),
+    "exsiem-agent.js: doRequest must cap the response body size (no unbounded buffering from a compromised/MITM server)");
+}
+
+// ── 103. POST /api/users must strip client-supplied roleId (privilege escalation) ─
+{
+  const rt = stripComments(read("server/routes.ts"));
+  // roleId overrides `role` via COALESCE(roles.name, users.role) in getUser, so a
+  // body roleId pointing at a superadmin/admin role would escalate past the role guard.
+  ok(/delete bodyForSchema\.roleId;/.test(rt),
+    "routes.ts: POST /api/users must delete client-supplied roleId (mass-assignment → superadmin escalation)");
+}
+
+// ── 104. Role creation must reserve the privileged built-in role names ───────────
+{
+  const mr = stripComments(read("server/routes/missingRoutes.ts"));
+  ok(/RESERVED_ROLE_NAMES/.test(mr) && /"superadmin", "admin"/.test(mr),
+    "missingRoutes.ts: POST /roles must reject reserved role names (superadmin/admin) — COALESCE(roles.name,...) escalation");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

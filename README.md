@@ -9,9 +9,25 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.106.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.107.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.106.0) — Security-hardening sweep round 63 (endpoint-agent trust boundary):**
+> **Latest (2.107.0) — Security-hardening sweep round 64 (roleId mass-assignment + agent trust):**
+> a mass-assignment / privilege-escalation audit of the write routes and a continued
+> endpoint-agent server-trust review. **HIGH: `POST /api/users` accepted a client-supplied
+> `roleId`.** The effective authorization role is resolved as `COALESCE(roles.name, users.role)`,
+> so a `roleId` pointing at a superadmin/admin role **overrode** the `role` text field the
+> privilege guard checks — a tenant admin could create a user with `role:"viewer"` (passes the
+> guard) plus a `roleId` for a `superadmin` role, then log in as full cross-tenant superadmin.
+> `roleId` is now stripped on create (the PATCH route already did this), and — defense-in-depth
+> along the documented chain — `POST /api/roles` now rejects the reserved names `superadmin`/`admin`.
+> Two **MED** agent fixes: server-pushed `scaPolicies` names are now contained to `sca-policies/`
+> (an absolute/`..` name could load an arbitrary on-disk JSON policy whose `c:` rules run as
+> root), and the agent's HTTP response body is size-capped (a compromised/MITM server could
+> otherwise OOM the root agent). All other write routes reviewed clean (zod-strip + forced
+> tenantId, `.strict()` whitelists). Four new gate invariants (154 total). See
+> [CHANGELOG.md](CHANGELOG.md) for detail.
+
+> **Previous (2.106.0) — Security-hardening sweep round 63 (endpoint-agent trust boundary):**
 > an adversarial review of the root-privileged endpoint agent's server-trust boundary —
 > the active-response executor, the on-demand live-query module, and the main agent's
 > self-update / server-response handling. The active-response executor (`exsiem-actions.js`)
@@ -628,7 +644,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.106.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.107.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

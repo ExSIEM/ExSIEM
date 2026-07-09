@@ -2,6 +2,51 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.107.0] - 2026-07-09
+
+### Security-hardening sweep — round 64 (roleId mass-assignment + agent trust boundary)
+
+A mass-assignment / privilege-escalation audit of the server write routes plus a continued
+adversarial review of the endpoint agent's server-trust boundary. `tsc --noEmit` clean;
+13,882 project tests green; the security-regression gate at 154 invariants (4 new).
+
+**Privilege escalation via mass-assignment (HIGH):**
+- **`POST /api/users` accepted a client-supplied `roleId`.** The effective authorization
+  role is resolved in `getUser` as `COALESCE(roles.name, users.role)` (a left join on
+  `users.roleId → roles.id`), so a body-supplied `roleId` **overrides** the `role` text
+  field that the create-time privilege guard (`roleAtLeast(caller, requestedRole)`) checks.
+  `insertUserSchema` omits only `id`/`createdAt`/`updatedAt`, so `roleId` survived validation
+  and was persisted. Exploit: a tenant `admin` creates a role named `superadmin` via
+  `POST /api/roles`, then `POST /api/users` with `role:"viewer"` (passes the guard) +
+  `roleId:<that role's id>`; on login the user resolves to `superadmin` →
+  `enforceTenantIsolation` sets `isSuperAdmin` → full cross-tenant compromise. Even without
+  step 1, `roleId` was an unchecked cross-tenant/role-forgery primitive. Fixed by stripping
+  `roleId` on create (the PATCH `/api/users` route already excluded it via its `.strict()`
+  whitelist). Defense-in-depth: `POST /api/roles` now rejects the reserved names
+  `superadmin`/`admin`, so a tenant-local role can't shadow a privileged built-in via the
+  `COALESCE(roles.name, …)` resolution.
+
+**Endpoint-agent server-trust (MED):**
+- **Server-pushed SCA policy names weren't contained.** `scaPolicies` is a
+  `REMOTE_CONFIG_KEYS` value; `scanSca` used `path.isAbsolute(name) ? name : path.join(dir,
+  name)`, so a compromised/MITM server could push an absolute path or a `..` traversal and
+  load an arbitrary on-disk JSON policy — whose `c:` rules run via `execSync` as root. The
+  loader now rejects absolute/traversal names and forces a basename inside `sca-policies/`
+  (mirroring the self-update `isSafeName`).
+- **The agent's HTTP response body was buffered without a size cap.** `doRequest`
+  accumulated the whole body, so a compromised/MITM server could stream an unbounded
+  response and OOM the root agent (blinding endpoint monitoring / active-response). Capped
+  at 16 MB with connection teardown on exceed.
+
+**Reviewed clean:** all other write routes whitelist correctly (zod schemas strip unknown
+keys + `tenantId` is force-overridden after the spread; user PATCH and breach PATCH use
+`.strict()`/explicit field whitelists); the agent active-response executor (every root-command
+param validated) and self-update integrity gate (all-or-nothing sha256, verify-before-stage,
+verify-token/sidecar-pin not remotely settable) hold.
+
+**Regression gate:** invariants #101–#104 added — agent SCA path containment, agent
+response-size cap, `POST /api/users` roleId strip, and reserved role-name rejection.
+
 ## [2.106.0] - 2026-07-09
 
 ### Security-hardening sweep — round 63 (endpoint-agent trust boundary)

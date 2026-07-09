@@ -2632,6 +2632,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         : (req as any).tenantId;
 
       const bodyForSchema = { ...req.body, tenantId: effectiveTenantId };
+      // Strip client-supplied roleId (mass-assignment / privilege escalation). The
+      // effective authz role is resolved as COALESCE(roles.name, users.role) in getUser,
+      // so a roleId pointing at a 'superadmin'/'admin' (or another tenant's) role would
+      // OVERRIDE the `role` text field that the guard below checks — letting a tenant
+      // admin mint a superadmin and escape their tenant. roleId is server-managed only
+      // (the PATCH /api/users route already excludes it via its .strict() whitelist).
+      delete bodyForSchema.roleId;
 
       // Prevent privilege escalation: an admin can only create a user whose role
       // is at or below their own. In particular a tenant admin cannot mint a

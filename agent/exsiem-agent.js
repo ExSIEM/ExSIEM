@@ -654,9 +654,17 @@ function doRequest(url, method, body, timeoutMs = 10000) {
     }
 
     const mod = pickModule(url);
+    const MAX_RES_BYTES = 16 * 1024 * 1024; // cap the response body — a compromised/MITM
+    // server must not be able to stream an unbounded body and OOM the root agent (blinding
+    // endpoint monitoring/active-response). 16 MB covers the largest legit config/rule pull.
     const req = mod.request(options, (res) => {
       let responseData = "";
-      res.on("data", (chunk) => (responseData += chunk));
+      let total = 0;
+      res.on("data", (chunk) => {
+        total += chunk.length;
+        if (total > MAX_RES_BYTES) { req.destroy(new Error("Response body exceeds 16 MB cap")); return; }
+        responseData += chunk;
+      });
       res.on("end", () => {
         if (res.statusCode >= 200 && res.statusCode < 300) {
           resolve({ status: res.statusCode, body: responseData });
@@ -2676,7 +2684,17 @@ async function scanSca() {
   if (!config.enableSca || !Array.isArray(config.scaPolicies) || config.scaPolicies.length === 0) return;
 
   for (const filename of config.scaPolicies) {
-    const filePath = path.isAbsolute(filename) ? filename : path.join(SCA_POLICIES_DIR, filename);
+    // scaPolicies is server-pushable (REMOTE_CONFIG_KEYS), so the name must be contained
+    // to sca-policies/. An absolute path or a `..` traversal would let a compromised/MITM
+    // server load an arbitrary on-disk JSON policy — whose `c:` rules run via execSync as
+    // root. Reject absolute/traversal and force a basename inside the policy dir (mirrors
+    // exsiem-selfupdate.js isSafeName).
+    if (typeof filename !== "string" || path.isAbsolute(filename) ||
+        filename.split(/[\\/]/).some((s) => s === "" || s === "." || s === "..")) {
+      console.warn(`[sca] Ignoring unsafe policy name: ${filename}`);
+      continue;
+    }
+    const filePath = path.join(SCA_POLICIES_DIR, filename);
     try {
       if (!fs.existsSync(filePath)) {
         console.warn(`[sca] Policy file not found: ${filePath}`);

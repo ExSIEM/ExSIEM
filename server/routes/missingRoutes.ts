@@ -74,6 +74,14 @@ router.post("/roles", isAuthenticated, enforceTenantIsolation, async (req: Reque
     if (!parsed.success) {
       return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
     }
+    // Reserve the privileged built-in role names. Effective authz role is resolved as
+    // COALESCE(roles.name, users.role), so a tenant-local role NAMED 'superadmin'/'admin'
+    // would grant that authority to anyone it's attached to — a tenant admin must not be
+    // able to mint one (defense-in-depth alongside stripping client-set roleId on user create).
+    const RESERVED_ROLE_NAMES = new Set(["superadmin", "admin"]);
+    if (RESERVED_ROLE_NAMES.has(parsed.data.name.trim().toLowerCase())) {
+      return res.status(400).json({ message: `Role name '${parsed.data.name}' is reserved` });
+    }
     const role = await storage.createRole({ permissions: [], ...parsed.data, displayName: parsed.data.name, tenantId });
     res.status(201).json(role);
   } catch (error: any) {
