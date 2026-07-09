@@ -4753,11 +4753,6 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
     }
   }
 
-  // deferred dedup — for fields created by eval that didn't exist before eval ran
-  if (dedupPipe && !dedupFieldExistsNow) {
-    result = applyDedup(result);
-  }
-
   // fillnull
   const fillnullPipe = pipes.find(p => p.type === "fillnull");
   if (fillnullPipe) {
@@ -4828,6 +4823,16 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
         }
       }
     }
+  }
+
+  // Deferred dedup — for a dedup FIELD that didn't exist on the raw DB rows and is
+  // only created by eval / extract / rex. This MUST run AFTER those transform loops
+  // above: running it earlier (the old position, before extract/rex) computed the
+  // key as "" for every row because the field wasn't populated yet, collapsing the
+  // whole result to a single row (e.g. `rex "(?<sess>…)" | dedup sess` returned 1
+  // row instead of one per session).
+  if (dedupPipe && !dedupFieldExistsNow) {
+    result = applyDedup(result);
   }
 
   // fields (include or exclude)
@@ -5177,12 +5182,21 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
           const spanOk = maxSpanMs ? (ts - grp.start) <= maxSpanMs : true;
           const countOk = maxEvents ? grp.rows.length < maxEvents : true;
           if (spanOk && countOk && grp.open) {
-            grp.rows.push(r);
-            grp.end = Math.max(grp.end, ts);
-            // Close group if endswith matched
-            if (endswith && isEnd) {
+            // A startswith match BEGINS a new transaction: close the currently-open
+            // one and start fresh rather than merging the next session into it. The
+            // old code appended it, so `login,action,login,action` yielded ONE
+            // transaction of 4 events instead of two.
+            if (startswith && isStart) {
               flushedRows.push(buildTransactionRow(grp, byField, key));
-              groups.delete(key);
+              groups.set(key, { rows: [r], start: ts, end: ts, open: true });
+            } else {
+              grp.rows.push(r);
+              grp.end = Math.max(grp.end, ts);
+              // Close group if endswith matched
+              if (endswith && isEnd) {
+                flushedRows.push(buildTransactionRow(grp, byField, key));
+                groups.delete(key);
+              }
             }
           } else {
             // flush current group and start new
