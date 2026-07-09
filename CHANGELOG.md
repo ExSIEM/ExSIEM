@@ -2,6 +2,36 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.99.0] - 2026-07-09
+
+### Security-hardening sweep — round 55 (AI-model API keys encrypted at rest)
+
+Closes the parallel round-49 secret-at-rest item. `tsc --noEmit` clean; 13,882 project
+tests green; the security-regression gate at 135 invariants (2 new).
+
+**Secret-at-rest (MED):**
+- **Tenant AI-model API keys were stored unencrypted** in `ai_models.apiKey` —
+  OpenAI/Anthropic/self-hosted bearer credentials to paid third-party APIs. Any DB read,
+  replica, or backup leaked them, and they were consumed raw throughout `aiModelProvider`,
+  even though field encryption (AES-256-GCM) already protects MFA seeds, object-storage
+  keys, EDR client secrets, and (2.98.0) integration credentials.
+- **Fix:** encryption is centralized at the storage layer (`server/storage.ts`) so every
+  consumer transparently gets plaintext. `createAiModel`/`updateAiModel` encrypt `apiKey`
+  on write (skipping empty, the `***hidden***` response mask, and already-ciphertext
+  values — idempotent); `getAiModel`/`getAiModels` decrypt on read with **dual-read**
+  (`isEncrypted()` gate) so pre-encryption rows keep working until re-saved. The one
+  direct read path outside the storage getters — `logGate.getActiveModel` (the AI
+  log-classifier) — also dual-read decrypts the key before it authenticates. Response
+  masking (`maskModel`) and the update route's mask-drop guard are unchanged, so no
+  plaintext key is exposed to clients.
+
+With this, all known plaintext-secret-at-rest gaps surfaced by the review series
+(MFA seeds, object-storage keys, EDR secrets, poll credentials, integration credentials,
+AI API keys) are closed.
+
+**Regression gate:** invariant #87 added — AI-model apiKey must be encrypted on write and
+dual-read decrypted on read (storage + logGate).
+
 ## [2.98.0] - 2026-07-09
 
 ### Security-hardening sweep — round 54 (integration credentials encrypted at rest)

@@ -810,6 +810,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "integrationService.ts: connector config secrets must be decrypted at the send dispatch and test boundaries");
 }
 
+// ── 87. AI-model apiKey must be encrypted at rest (storage) + decrypted on read ─
+{
+  const st = stripComments(read("server/storage.ts"));
+  ok(/function encryptAiKey/.test(st) && /function decryptAiKey/.test(st) &&
+     /model = encryptAiKey\(model\)/.test(st) && /return decryptAiKey\(result\)/.test(st),
+    "storage.ts: AI-model apiKey must be encrypted on write and decrypted (dual-read) on read");
+  // The direct logGate read path must also dual-read decrypt the key before use.
+  const lg = stripComments(read("server/logGate.ts"));
+  ok(/isEncrypted\(model\.apiKey\)/.test(lg) && /decryptField\(model\.apiKey\)/.test(lg),
+    "logGate.ts: getActiveModel must dual-read decrypt the AI apiKey before authenticating");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

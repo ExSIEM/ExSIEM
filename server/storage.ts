@@ -180,6 +180,26 @@ import { from as pgCopyFrom } from 'pg-copy-streams';
 import { pipeline } from 'stream/promises';
 import { computeThreatScore } from "./ingestThreatScoring";
 import { Readable } from 'stream';
+import { encryptField, decryptField, isEncrypted } from "./security";
+
+// AI-model apiKey at-rest crypto. The key is a bearer credential to a paid
+// third-party API; storing it plaintext meant any DB read/replica/backup leaked it.
+// Encrypt on write (skip empty, the "***hidden***" mask, and already-ciphertext);
+// decrypt on read with dual-read so pre-encryption rows keep working until re-saved.
+const AI_KEY_MASK = "***hidden***";
+function encryptAiKey<T extends { apiKey?: string | null }>(m: T): T {
+  const k = m?.apiKey;
+  if (typeof k === "string" && k.length > 0 && k !== AI_KEY_MASK && !isEncrypted(k)) {
+    return { ...m, apiKey: encryptField(k) };
+  }
+  return m;
+}
+function decryptAiKey<T extends { apiKey?: string | null }>(m: T | undefined): T | undefined {
+  if (m && typeof m.apiKey === "string" && isEncrypted(m.apiKey)) {
+    return { ...m, apiKey: decryptField(m.apiKey) };
+  }
+  return m;
+}
 
 // Escape PostgreSQL LIKE/ILIKE special characters so search terms are treated
 // literally. Without this, user input containing % or _ expands unexpectedly.
@@ -3026,16 +3046,19 @@ export class DatabaseStorage implements IStorage {
       // the IS NULL branch every tenant-scoped lookup would miss them and the
       // pilot install (which relies on auto-discovered mock-AI / Ollama)
       // would behave as if no model exists.
-      return await db.select().from(aiModels)
+      const rows = await db.select().from(aiModels)
         .where(or(eq(aiModels.tenantId, tenantId), isNull(aiModels.tenantId)))
         .limit(200);
+      return rows.map((r: AiModel) => decryptAiKey(r)!);
     }
-    return await db.select().from(aiModels).limit(200);
+    const rows = await db.select().from(aiModels).limit(200);
+    return rows.map((r: AiModel) => decryptAiKey(r)!);
   }
 
   async createAiModel(model: InsertAiModel): Promise<AiModel> {
+    model = encryptAiKey(model);
     const [result] = await db.insert(aiModels).values(model).onConflictDoNothing().returning();
-    if (result) return result;
+    if (result) return decryptAiKey(result)!;
     // Insert hit the GLOBAL unique constraint on `name`. Only hand back the
     // pre-existing row if this caller is allowed to see it — its own tenant's
     // model or a platform-wide (tenantId IS NULL) catalog entry. Re-fetching
@@ -3051,20 +3074,21 @@ export class DatabaseStorage implements IStorage {
     if (!existing) {
       throw new Error(`AI model name "${model.name}" is already in use`);
     }
-    return existing;
+    return decryptAiKey(existing)!;
   }
 
   async getAiModel(id: string): Promise<AiModel | undefined> {
     const [result] = await db.select().from(aiModels).where(eq(aiModels.id, id));
-    return result;
+    return decryptAiKey(result);
   }
 
   async updateAiModel(id: string, model: Partial<AiModel>): Promise<AiModel> {
+    model = encryptAiKey(model as any) as any;
     const [result] = await db.update(aiModels)
       .set({ ...model, updatedAt: new Date() })
       .where(eq(aiModels.id, id))
       .returning();
-    return result;
+    return decryptAiKey(result)!;
   }
 
   async deleteAiModel(id: string): Promise<void> {

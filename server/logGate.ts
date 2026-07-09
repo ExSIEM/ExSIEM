@@ -20,6 +20,7 @@ import { eq, and, or, sql, isNull } from 'drizzle-orm';
 import { createChildLogger } from './logger';
 import { checkSourceRate } from './sourceRateLimiter';
 import { registerGateStats } from './gateStatsRegistry';
+import { decryptField, isEncrypted } from './security';
 
 const glog = createChildLogger('log-gate');
 
@@ -531,6 +532,11 @@ async function getActiveModel(tenantId?: string | null): Promise<any | null> {
       // Final fallback: any enabled model (used when there's no tenant
       // context at all, e.g. an unbatched flush from a global queue).
       [model] = await db.select().from(aiModels).where(eq(aiModels.isEnabled, true)).limit(1);
+    }
+    // apiKey is encrypted at rest (storage layer); this direct read must dual-read
+    // decrypt it before use, or the AI classifier authenticates with ciphertext.
+    if (model && typeof model.apiKey === "string" && isEncrypted(model.apiKey)) {
+      model = { ...model, apiKey: decryptField(model.apiKey) };
     }
     _modelCacheByTenant.set(key, { model: model ?? null, ts: Date.now() });
     return model ?? null;

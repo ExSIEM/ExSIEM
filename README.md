@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.98.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.99.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.98.0) — Security-hardening sweep round 54 (integration credentials at rest):**
+> **Latest (2.99.0) — Security-hardening sweep round 55 (AI-model API keys at rest):**
+> closes the parallel round-49 secret-at-rest item: **tenant AI-model API keys were stored
+> unencrypted** in `ai_models.apiKey` (OpenAI/Anthropic/self-hosted bearer credentials to
+> paid third-party APIs) — any DB read, replica, or backup leaked them, even though field
+> encryption already protects MFA seeds, object-storage keys, and (as of 2.98.0)
+> integration credentials. The key is now **AES-256-GCM encrypted at rest**, centralized at
+> the storage layer: encrypted on create/update, decrypted (dual-read) on every read
+> (`getAiModel(s)`), with the direct log-gate AI-classifier read path also dual-read
+> decrypting before it authenticates. Encryption skips the response mask sentinel and
+> already-ciphertext values (idempotent); legacy plaintext rows keep working until re-saved.
+> Two new gate invariants (135 total). With this, all known plaintext-secret-at-rest gaps
+> flagged by the review series are closed. See [CHANGELOG.md](CHANGELOG.md) for the full
+> per-fix detail.
+
+> **Previous (2.98.0) — Security-hardening sweep round 54 (integration credentials at rest):**
 > closes the deferred round-53 item: **third-party integration credentials were stored
 > unencrypted** in the connector `config` jsonb (Slack/Discord/Teams webhook tokens,
 > Jira/ServiceNow/SMTP passwords, PagerDuty routing keys, Telegram bot tokens, Splunk HEC
@@ -502,7 +516,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.98.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.99.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled
