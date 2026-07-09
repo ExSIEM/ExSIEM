@@ -9,9 +9,24 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.108.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.109.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.108.0) — Security-hardening sweep round 65 (auth-lockout race, SSRF, MFA):**
+> **Latest (2.109.0) — Correctness sweep round 47 (dashboards, schema, SOC metrics):**
+> a multi-agent audit of client pages, the REST API layer, schema/data-model
+> consistency, and the incident/SOC-metrics engines. **Eight dashboard/form bugs**
+> fixed: SLA compliance/breach tiles, billing usage tiles, backup "last backup" and
+> "storage" cards all showed 0/blank (response-shape mismatches); the correlation-rule
+> **Time Window was labeled seconds but stored minutes (60× window inflation)**; and
+> editing a platform-API log collector **NULLed its stored credentials** so it stopped
+> authenticating. Schema: compliance report create wrote a free-text `schedule` into
+> an enum column so the report showed scheduled but **never ran**; and the demo
+> integration seeder wrote non-existent columns so seeded "critical" rules persisted
+> as "high" with a wrong time window. SOC metrics: the team **MTTR average was dragged
+> toward zero** (wrong denominator), and correctly-identified false positives (good
+> work) **inflated the "high FP rate" weakness**. The REST API layer reviewed **clean**.
+> See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
+
+> **Previous (2.108.0) — Security-hardening sweep round 65 (auth-lockout race, SSRF, MFA):**
 > three fresh-threat-class reviews — a codebase-wide SSRF sweep, an MFA/TOTP flow review, and
 > a TOCTOU/race audit — each surfaced real defects. **HIGH — the account-lockout counter was a
 > non-atomic read-modify-write:** a burst of concurrent failed logins all read
