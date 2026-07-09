@@ -729,6 +729,40 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes.ts: /logs/normalize-auto and /logs/identify array paths must cap per-line length at 64 KB");
 }
 
+// ── 77. vulnScanner OSV caches must be size-bounded (attacker-keyed OOM) ────────
+{
+  const vs = stripComments(read("server/vulnScanner.ts"));
+  // batchCache keys are attacker-controlled package strings with lazy-only eviction;
+  // cacheSet must enforce a max-entry ceiling with FIFO eviction or the maps grow to OOM.
+  ok(/MAX_CACHE_ENTRIES/.test(vs) && /map\.size >= MAX_CACHE_ENTRIES/.test(vs) && /map\.delete\(oldest\)/.test(vs),
+    "vulnScanner.ts: cacheSet must bound cache size (attacker-controlled keys must not grow the maps without limit)");
+}
+
+// ── 78. Source rate limiter must be tenant-keyed and size-bounded ──────────────
+{
+  const srl = stripComments(read("server/sourceRateLimiter.ts"));
+  ok(/checkSourceRate\(source: string, tenantId\?: string\)/.test(srl) &&
+     /\(tenantId \|\| ''\)/.test(srl) && /MAX_SOURCES/.test(srl),
+    "sourceRateLimiter.ts: checkSourceRate must key on (tenantId, source) and enforce a MAX_SOURCES cap");
+  const lg = stripComments(read("server/logGate.ts"));
+  ok(!/checkSourceRate\((?:entry\.source|source)\)/.test(lg),
+    "logGate.ts: checkSourceRate call sites must pass tenantId (no tenant-agnostic rate key)");
+}
+
+// ── 79. logGate NTP noise pattern must not use overlapping greedy stars (ReDoS) ─
+{
+  const lg = stripComments(read("server/logGate.ts"));
+  ok(/ntpd\?\\\[\[\^\\\]\]\*\\\]/.test(lg) && !/ntpd\?\\\[\.\*\\\]/.test(lg),
+    "logGate.ts: NTP noise pattern must bound the first star ([^\\]]*, not .*) to avoid O(n²) ReDoS");
+}
+
+// ── 80. purpleTeam scenarioIds must be length-capped and deduped ────────────────
+{
+  const pr = stripComments(read("server/purpleTeamRoutes.ts"));
+  ok(/\.max\(500\)/.test(pr) && /Array\.from\(new Set\(scenarioIds\)\)/.test(pr),
+    "purpleTeamRoutes.ts: scenarioIds must be length-capped and deduped (no telemetry-amplification DoS)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -9,9 +9,27 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.95.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.96.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.95.0) — Security-hardening sweep round 51 (ingest-path ReDoS / DoS):**
+> **Latest (2.96.0) — Security-hardening sweep round 52 (log gate, rate limiter, vuln/purple-team):**
+> a multi-agent adversarial review of the ingest gate, threat-hunting, vuln scanner, log
+> storage, and purple-team engine. **The log gate's built-in noise filter had a second
+> quadratic ReDoS** (an NTP pattern `\[.*\].*synchronized` with two overlapping greedy
+> stars, run on the _untruncated_ line before any rate limit) — one ~120 KB line stalled
+> the event loop ~10 s (verified 9946 ms → 0 ms after bounding the first star; noise text
+> is now also length-capped). **The source rate limiter was tenant-agnostic** — buckets
+> keyed on `source` (a spoofable, cross-tenant-colliding hostname/IP) alone, so one
+> tenant's flood could `block` another tenant's genuine same-named source (cross-tenant
+> detection evasion / data loss); the key now includes `tenantId`, and the bucket map is
+> hard-size-capped (was unbounded → OOM from forged unique sources). **The vuln scanner's
+> OSV caches** grew without bound on attacker-controlled package keys with lazy-only
+> eviction (compromised-agent OOM) — now size-capped. **Purple-team `scenarioIds`** was an
+> uncapped/un-deduped array — 10k repeats drove an hours-long telemetry-injection loop;
+> now length-capped and deduped. Threat-hunting, log storage, alert stitching, autonomous
+> investigator, and community threat-intel reviewed **clean**. Five new gate invariants
+> (127 total). See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
+
+> **Previous (2.95.0) — Security-hardening sweep round 51 (ingest-path ReDoS / DoS):**
 > a multi-agent adversarial review of the ingest-hot-path log normalizers found two real
 > event-loop-stall vectors, both now fixed. **The IOC domain-scanner regex** had an
 > unbounded label group (`(?:label\.)+`), which quadratic-backtracks on a hostile line of
@@ -450,7 +468,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.95.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.96.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

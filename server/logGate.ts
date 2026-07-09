@@ -56,7 +56,10 @@ export interface GateResult {
 
 const NOISE_PATTERNS: RegExp[] = [
   /(?:GET|HEAD)\s+\/(?:health(?:z|check)?|ping|ready(?:z)?|live(?:ness)?|startup|status)(?:[/?][^\s]*)?\s+HTTP\/\d/i,
-  /ntpd?\[.*\].*synchroni[sz]ed|ntp.*time\s+(?:server|offset)|chrony[cd]?.*\s+offset\s+/i,
+  // First group uses [^\]]* (not .*) so the two greedy stars can't overlap: the old
+  // `\[.*\].*synchronized` shape is O(n²) backtracking on a hostile line like
+  // `ntp[` + `a]`×N with no trailing "synchronized" (~10s event-loop stall per line).
+  /ntpd?\[[^\]]*\].*synchroni[sz]ed|ntp.*time\s+(?:server|offset)|chrony[cd]?.*\s+offset\s+/i,
   /logrotate.*\d+\s+(?:file|log)s?\s+rotated|log.*rotation\s+(?:started|complet)/i,
   /systemd\[1\]:\s+(?:Started|Stopped|Starting|Stopping)\s+(?:Daily|Weekly|Monthly|Rotate|man-db\.service|apt-daily|fwupd|NetworkManager-wait)/i,
   /pam_unix\(cron:session\):\s+session\s+(?:opened|closed)\s+for\s+user\s+(?:root|daemon|cron)\b/i,
@@ -317,8 +320,9 @@ export function gateLogSync(
       return { action: 'drop', reason: 'duplicate', level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.parsedMessage, parsedFields: entry.parsedFields, parserUsed: entry.parserUsed, isDuplicate: true };
     }
 
-    // Layer 4: source rate limit
-    const rateResult = checkSourceRate(entry.source);
+    // Layer 4: source rate limit (tenant-scoped key — a source string collides across
+    // tenants, so an unkeyed limiter let one tenant's flood block another's events)
+    const rateResult = checkSourceRate(entry.source, tenantId);
     if (rateResult.verdict === 'block') {
       gateStats.droppedRateLimit++;
       return { action: 'drop', reason: `rate-blocked:${rateResult.currentEps}eps`, level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.parsedMessage, parsedFields: entry.parsedFields, isDuplicate: false };
@@ -646,8 +650,12 @@ export async function gateLog(
   }
 
   // ── Layer 1: Built-in noise ───────────────────────────────────────────────
+  // Cap the text fed to the noise patterns (mirrors the Layer-3 scorer's slice) so a
+  // pathological single line cannot pin the event loop even if a future pattern
+  // regresses to a super-linear shape. Noise markers appear early in a line anyway.
+  const noiseText = text.length > SCORE_MAX_LEN ? text.slice(0, SCORE_MAX_LEN) : text;
   for (const re of NOISE_PATTERNS) {
-    if (re.test(text)) {
+    if (re.test(noiseText)) {
       gateStats.droppedNoise++;
       return { action: 'drop', reason: 'noise-pattern', level, category, message: text, parsedFields: {}, isDuplicate: false };
     }
@@ -713,8 +721,8 @@ export async function gateLog(
       };
     }
 
-    // ── Layer 4: Source rate limit ────────────────────────────────────────
-    const rateResult = checkSourceRate(source);
+    // ── Layer 4: Source rate limit (tenant-scoped key) ─────────────────────
+    const rateResult = checkSourceRate(source, tenantId);
     if (rateResult.verdict === 'block') {
       gateStats.droppedRateLimit++;
       return { action: 'drop', reason: `rate-blocked:${rateResult.currentEps}eps`, level: effectiveLevel, category: effectiveCategory, message: parsed.message, parsedFields, isDuplicate: false };

@@ -206,7 +206,19 @@ function cacheGet<T>(map: Map<string, CacheEntry<T>>, key: string): T | undefine
   return hit.value;
 }
 
+// Hard ceiling on distinct cache entries. batchCache keys are
+// "ecosystem|name|version" — fully attacker-controlled by a compromised agent that
+// can submit fresh unique package strings every check-in. Eviction is otherwise
+// lazy-only (a key never queried again is never freed), so without a size bound the
+// maps grow without limit → OOM affecting every tenant on the node. Map preserves
+// insertion order, so deleting the first key evicts the oldest (FIFO).
+const MAX_CACHE_ENTRIES = 50_000;
+
 function cacheSet<T>(map: Map<string, CacheEntry<T>>, key: string, value: T): void {
+  if (map.size >= MAX_CACHE_ENTRIES && !map.has(key)) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
   map.set(key, { expires: Date.now() + CACHE_TTL_MS, value });
 }
 

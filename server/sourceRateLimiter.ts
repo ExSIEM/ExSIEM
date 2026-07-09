@@ -24,6 +24,10 @@ const BLOCK_EPS = parseInt(process.env.SOURCE_RATE_BLOCK ?? '10000', 10);
 
 const WINDOW_MS    = 1_000; // 1-second bucket
 const EVICT_AFTER  = 10_000; // remove idle sources after 10 s
+// Hard ceiling on distinct buckets. `source` is attacker-controlled (syslog host/IP is
+// spoofable), so without a size cap a flood of unique forged sources grows the map to
+// OOM before the 5 s idle sweep can help. Mirrors dedupLru's hard bound in logGate.
+const MAX_SOURCES  = 50_000;
 
 export type RateVerdict = 'allow' | 'tighten' | 'flood' | 'block';
 
@@ -61,19 +65,38 @@ export interface RateResult {
 /**
  * Record one event from `source` and return the current rate verdict.
  * Call this before the gate's security scoring step.
+ *
+ * The bucket is keyed by (tenantId, source): `source` (hostname/IP) collides across
+ * tenants constantly (RFC1918 addresses, common hostnames) and is spoofable, so a
+ * tenant-agnostic key let one tenant's flood block another tenant's genuine events
+ * from the same-looking source (cross-tenant detection evasion / data loss).
  */
-export function checkSourceRate(source: string): RateResult {
+export function checkSourceRate(source: string, tenantId?: string): RateResult {
   startEviction();
 
   const now = Date.now();
-  let bucket = sourceBuckets.get(source);
+  const key = (tenantId || '') + '\u0000' + source;
+
+  // Hard size cap: sweep idle buckets, then, if still at the ceiling, evict oldest
+  // (Map preserves insertion order) so an attacker-chosen source cardinality can't OOM.
+  if (sourceBuckets.size >= MAX_SOURCES && !sourceBuckets.has(key)) {
+    const cutoff = now - EVICT_AFTER;
+    for (const [k, b] of sourceBuckets) { if (b.lastSeen < cutoff) sourceBuckets.delete(k); }
+    while (sourceBuckets.size >= MAX_SOURCES) {
+      const oldest = sourceBuckets.keys().next().value;
+      if (oldest === undefined) break;
+      sourceBuckets.delete(oldest);
+    }
+  }
+
+  let bucket = sourceBuckets.get(key);
 
   if (!bucket) {
     bucket = {
       count: 1, windowStart: now, verdict: 'allow',
       lastSeen: now, peakEps: 1, totalEvents: 1,
     };
-    sourceBuckets.set(source, bucket);
+    sourceBuckets.set(key, bucket);
     return { verdict: 'allow', currentEps: 1, minScore: 1, peaked: false };
   }
 

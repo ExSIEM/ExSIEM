@@ -40,7 +40,12 @@ const log = createChildLogger("purple-team-routes");
 const runSimulationSchema = z.object({
   scenarioIds: z.union([
     z.literal("all"),
-    z.array(z.string().min(1)).min(1),
+    // Cap the array length defensively (there are only ~two dozen distinct scenarios);
+    // duplicates are additionally collapsed at resolve time. Without this, a single
+    // request could pass 10k repeated IDs and drive an hours-long background loop that
+    // injects tens of thousands of fabricated telemetry entries (amplification DoS +
+    // detection poisoning).
+    z.array(z.string().min(1)).min(1).max(500),
   ]),
   dryRun: z.boolean().optional().default(false),
   delayMs: z.number().int().min(500).max(30000).optional().default(2000),
@@ -274,11 +279,13 @@ export function registerPurpleTeamRoutes(
         const { scenarioIds, dryRun, delayMs } = parsed.data;
         const tenantId = getTenantId(req);
 
-        // Resolve "all" to every known scenario ID
+        // Resolve "all" to every known scenario ID. Dedup the explicit-list case so a
+        // request with repeated IDs can't multiply the injected telemetry / run time —
+        // there are only ~two dozen distinct scenarios, so this is the real work cap.
         const resolvedIds: string[] =
           scenarioIds === "all"
             ? getAllScenarios().map((s) => s.id)
-            : scenarioIds;
+            : Array.from(new Set(scenarioIds));
 
         // Validate all requested IDs exist before starting
         const unknownIds = resolvedIds.filter((id) => !getScenarioById(id));

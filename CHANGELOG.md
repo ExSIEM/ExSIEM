@@ -2,6 +2,61 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.96.0] - 2026-07-09
+
+### Security-hardening sweep — round 52 (log gate, rate limiter, vuln/purple-team)
+
+A multi-agent adversarial review of the ingest gate (`server/logGate.ts`,
+`server/sourceRateLimiter.ts`), threat-hunting routes, the vuln scanner
+(`server/vulnScanner.ts`), log storage, and the purple-team engine
+(`server/purpleTeamRoutes.ts`). `tsc --noEmit` clean; 13,882 project tests green; the
+security-regression gate at 127 machine-checked invariants (5 new this round).
+
+**ReDoS (HIGH):**
+- **The log gate's Layer-1 noise filter had a quadratic ReDoS.** The NTP noise pattern
+  used `ntpd?\[.*\].*synchroni[sz]ed` — two overlapping greedy stars separated by a
+  literal, the classic `\[.*\].*<absent-literal>` O(n²) shape — and, unlike the Layer-3
+  scorer, ran against the **untruncated** attacker-controlled line, before any rate limit
+  or dedup could shed it. A single line `ntp[` + `a]`×N (~120 KB) with no trailing
+  "synchronized" stalled the shared event loop ~10 s (multi-tenant DoS). The first star
+  is now bounded (`[^\]]*`), and the noise loop additionally caps the scanned text at
+  4 KB (mirroring the scorer). Verified: 9946 ms → 0 ms, identical matches on real NTP
+  lines.
+
+**Cross-tenant rate limiting + OOM (HIGH/MED):**
+- **The source rate limiter was tenant-agnostic.** `checkSourceRate` bucketed purely on
+  `source` (hostname/IP) — which collides across tenants (RFC1918 addresses, common
+  hostnames) and is spoofable by the sender — so a flood from one tenant's `source` could
+  push the shared bucket to `block`/tighten and **drop or score-suppress another tenant's
+  genuine events** from the same-named source (cross-tenant detection evasion / data
+  loss). The bucket key now includes `tenantId`. Separately, the bucket map had no hard
+  size cap (only a 10 s idle sweep), so a flood of unique forged sources could OOM the
+  node; a `MAX_SOURCES` ceiling with FIFO eviction now bounds it.
+
+**Attacker-keyed cache OOM (MED):**
+- **The vuln scanner's OSV caches grew without bound.** `batchCache`/`vulnDetailCache`
+  keys are `ecosystem|name|version` — fully attacker-controlled by a compromised agent —
+  with lazy-only eviction (a key never re-queried is never freed). A compromised agent
+  submitting fresh unique package strings each check-in grew the heap without limit.
+  `cacheSet` now enforces a `MAX_CACHE_ENTRIES` ceiling with FIFO eviction.
+
+**Telemetry-amplification DoS (MED):**
+- **Purple-team `scenarioIds` was uncapped and un-deduped.** The schema capped element
+  contents but not array length, and duplicates were preserved, so one authenticated
+  request with 10k repeated IDs drove an hours-long sequential simulation loop injecting
+  tens of thousands of fabricated telemetry entries (pipeline pressure + detection
+  poisoning). The array is now length-capped (`.max(500)`) and deduped at resolve time
+  (there are only ~two dozen distinct scenarios).
+
+**Reviewed clean:** threat-hunting routes (tenant-scoped, `isSafeRegex`-guarded,
+parameterized, role-gated, bounded), log storage service (tenant-scoped hot+cold reads,
+no injection, path-traversal-guarded, bounded), alert stitching, autonomous investigator,
+and community threat-intel.
+
+**Regression gate:** invariants #77–#80 added — vuln-cache size bound, tenant-keyed +
+size-capped rate limiter, bounded NTP noise regex, and purple-team scenarioIds
+cap/dedup.
+
 ## [2.95.0] - 2026-07-09
 
 ### Security-hardening sweep — round 51 (ingest-path ReDoS / DoS)
