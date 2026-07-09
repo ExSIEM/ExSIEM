@@ -28,12 +28,21 @@ export const socAnalystMetrics = pgTable("soc_analyst_metrics", {
   alertsTriaged: integer("alerts_triaged").default(0),
   alertsCorrectlyClosed: integer("alerts_correctly_closed").default(0),
   falsePositives: integer("false_positives").default(0),
+  // Count of false positives the analyst CORRECTLY identified (a rewarded action).
+  // Kept separate from `falsePositives` (analyst-produced noise, used in the
+  // team-summary FP-rate weakness) so good work doesn't inflate that rate.
+  falsePositivesIdentified: integer("false_positives_identified").default(0),
   falseNegatives: integer("false_negatives").default(0),
   offensesCreated: integer("offenses_created").default(0),
   offensesResolved: integer("offenses_resolved").default(0),
   playbooksExecuted: integer("playbooks_executed").default(0),
   meanTimeToAcknowledge: real("mean_time_to_acknowledge").default(0),
   meanTimeToResolve: real("mean_time_to_resolve").default(0),
+  // Number of resolutions that actually carried an MTTR sample. This is the
+  // correct denominator for the running meanTimeToResolve — offensesResolved
+  // over-counts (resolutions recorded without an mttrMinutes were folded in as
+  // 0-minute samples, dragging the average toward zero).
+  mttrSampleCount: integer("mttr_sample_count").default(0),
   threatHuntsCompleted: integer("threat_hunts_completed").default(0),
   truePositivesFound: integer("true_positives_found").default(0),
   streakDays: integer("streak_days").default(0),
@@ -75,12 +84,14 @@ export interface AnalystMetrics {
   alertsTriaged: number;
   alertsCorrectlyClosed: number;
   falsePositives: number;
+  falsePositivesIdentified: number;
   falseNegatives: number;
   offensesCreated: number;
   offensesResolved: number;
   playbooksExecuted: number;
   meanTimeToAcknowledge: number;
   meanTimeToResolve: number;
+  mttrSampleCount: number;
   threatHuntsCompleted: number;
   truePositivesFound: number;
   streakDays: number;
@@ -279,7 +290,7 @@ function checkAchievements(metrics: AnalystMetrics): string[] {
 
   if (!earnedIds.has("first_blood") && metrics.alertsTriaged >= 1) earned.push("first_blood");
   if (!earnedIds.has("bloodhound") && metrics.truePositivesFound >= 10) earned.push("bloodhound");
-  if (!earnedIds.has("ghost_buster") && metrics.falsePositives >= 50) earned.push("ghost_buster");
+  if (!earnedIds.has("ghost_buster") && metrics.falsePositivesIdentified >= 50) earned.push("ghost_buster");
   if (!earnedIds.has("paranoid_android") && metrics.streakDays >= 30) earned.push("paranoid_android");
   if (!earnedIds.has("playbook_maestro") && metrics.playbooksExecuted >= 100) earned.push("playbook_maestro");
   if (!earnedIds.has("hunt_master") && metrics.threatHuntsCompleted >= 10) earned.push("hunt_master");
@@ -302,12 +313,14 @@ async function ensureTables(): Promise<void> {
       alerts_triaged integer DEFAULT 0,
       alerts_correctly_closed integer DEFAULT 0,
       false_positives integer DEFAULT 0,
+      false_positives_identified integer DEFAULT 0,
       false_negatives integer DEFAULT 0,
       offenses_created integer DEFAULT 0,
       offenses_resolved integer DEFAULT 0,
       playbooks_executed integer DEFAULT 0,
       mean_time_to_acknowledge real DEFAULT 0,
       mean_time_to_resolve real DEFAULT 0,
+      mttr_sample_count integer DEFAULT 0,
       threat_hunts_completed integer DEFAULT 0,
       true_positives_found integer DEFAULT 0,
       streak_days integer DEFAULT 0,
@@ -318,6 +331,9 @@ async function ensureTables(): Promise<void> {
       updated_at timestamp DEFAULT now()
     )
   `);
+  // Add the new counters to already-existing tables (upgrade path).
+  await db.execute(sql`ALTER TABLE soc_analyst_metrics ADD COLUMN IF NOT EXISTS false_positives_identified integer DEFAULT 0`).catch(() => {});
+  await db.execute(sql`ALTER TABLE soc_analyst_metrics ADD COLUMN IF NOT EXISTS mttr_sample_count integer DEFAULT 0`).catch(() => {});
 
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS soc_achievements (
@@ -388,12 +404,14 @@ function rowToMetrics(row: any): AnalystMetrics {
     alertsTriaged: row.alertsTriaged ?? 0,
     alertsCorrectlyClosed: row.alertsCorrectlyClosed ?? 0,
     falsePositives: row.falsePositives ?? 0,
+    falsePositivesIdentified: row.falsePositivesIdentified ?? 0,
     falseNegatives: row.falseNegatives ?? 0,
     offensesCreated: row.offensesCreated ?? 0,
     offensesResolved: row.offensesResolved ?? 0,
     playbooksExecuted: row.playbooksExecuted ?? 0,
     meanTimeToAcknowledge: row.meanTimeToAcknowledge ?? 0,
     meanTimeToResolve: row.meanTimeToResolve ?? 0,
+    mttrSampleCount: row.mttrSampleCount ?? 0,
     threatHuntsCompleted: row.threatHuntsCompleted ?? 0,
     truePositivesFound: row.truePositivesFound ?? 0,
     streakDays: row.streakDays ?? 0,
@@ -711,7 +729,11 @@ export function registerSOCGamificationRoutes(app: Express): void {
           updates.alertsCorrectlyClosed = (metrics.alertsCorrectlyClosed || 0) + 1;
           break;
         case "false_positive_identified":
-          updates.falsePositives = (metrics.falsePositives || 0) + 1;
+          // A correctly-identified FP is GOOD work — count it in its own column,
+          // not `falsePositives` (which the team-summary treats as analyst-produced
+          // noise and flags "review detection rules" on). Conflating them made good
+          // work inflate the FP-rate weakness.
+          updates.falsePositivesIdentified = (metrics.falsePositivesIdentified || 0) + 1;
           break;
         case "offense_resolved":
           updates.offensesResolved = (metrics.offensesResolved || 0) + 1;
@@ -722,11 +744,16 @@ export function registerSOCGamificationRoutes(app: Express): void {
             const rawMttr = Number(metadata?.mttrMinutes);
             const mttrMinutes = Number.isFinite(rawMttr) && rawMttr >= 0 ? rawMttr : undefined;
             if (mttrMinutes !== undefined) {
-              const existing = metrics.offensesResolved || 0;
-              const newMttr = existing === 0
+              // Weight by the count of resolutions that actually carried an MTTR,
+              // NOT offensesResolved — the latter includes resolutions recorded
+              // without an mttrMinutes, which were folding in as 0-minute samples
+              // and dragging the running average toward zero.
+              const measured = metrics.mttrSampleCount || 0;
+              const newMttr = measured === 0
                 ? mttrMinutes
-                : (metrics.meanTimeToResolve * existing + mttrMinutes) / (existing + 1);
+                : (metrics.meanTimeToResolve * measured + mttrMinutes) / (measured + 1);
               updates.meanTimeToResolve = newMttr;
+              updates.mttrSampleCount = measured + 1;
 
               // Bonus for fast MTTR
               if (mttrMinutes < 5) {
