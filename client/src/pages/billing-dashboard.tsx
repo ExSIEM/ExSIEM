@@ -116,6 +116,9 @@ export default function BillingDashboard() {
 
   const { data: usageMetrics, isError: usageMetricsError } = useQuery<UsageMetrics>({
     queryKey: ["/api/cost-metrics"],
+    // /api/cost-metrics returns CostMetric[] (one row per period), but this page
+    // reads a single object — pick the most recent so the Usage tiles aren't all 0.
+    select: (data: any) => (Array.isArray(data) ? data[0] : data),
   });
 
   const { data: systemStatus, isError: systemStatusError } = useQuery<any>({

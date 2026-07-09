@@ -204,7 +204,9 @@ const ACHIEVEMENT_CATEGORY_COLORS: Record<string, string> = {
 function MyStatsCard({ myStats }: { myStats: MyStats }) {
   const m = myStats.metrics;
   const rank = myStats.rankInfo;
-  const nextLabel = rank.nextThreshold === Infinity ? "MAX" : formatNumber(rank.nextThreshold);
+  // Infinity serializes to null over JSON, so `=== Infinity` never matched and a
+  // max-rank analyst saw the literal "null". Treat any non-finite/absent value as MAX.
+  const nextLabel = (rank.nextThreshold == null || !isFinite(rank.nextThreshold)) ? "MAX" : formatNumber(rank.nextThreshold);
   const rankColor = RANK_COLORS[m.rank] || "#9CA3AF";
 
   const truePositiveRate = m.alertsTriaged > 0

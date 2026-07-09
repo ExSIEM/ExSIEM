@@ -102,6 +102,7 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
       const last = mine[0];
       const safeInfo = {
         storageBackend: info.storageBackend,
+        backupDir: (info as any).backupDir, // the dashboard's "Backup Storage" card reads this
         backupCount: mine.length,
         totalBackupSize: mine.reduce((s: number, b: any) => s + (b.sizeBytes || 0), 0),
         lastBackup: last ? {

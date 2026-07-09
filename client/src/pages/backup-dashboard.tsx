@@ -38,7 +38,8 @@ interface StorageInfo {
   backupDir: string;
   backupCount: number;
   totalBackupSize: number;
-  lastBackup: string | null;
+  // The server sends lastBackup as an object (or null), not a bare timestamp.
+  lastBackup: { id?: string; timestamp?: string; status?: string; totalRecords?: number; sizeBytes?: number } | null;
   publicDir: string;
   privateDir: string;
 }
@@ -270,7 +271,7 @@ export default function BackupDashboard() {
             </CardHeader>
             <CardContent>
               <div className="text-lg font-semibold text-gray-900 dark:text-white">
-                {formatTimestamp(storageInfo?.lastBackup ?? null)}
+                {formatTimestamp(storageInfo?.lastBackup?.timestamp ?? null)}
               </div>
               <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Most recent</p>
             </CardContent>

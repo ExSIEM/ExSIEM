@@ -495,7 +495,15 @@ export default function LogSources() {
       apiJson<{ success: boolean; ingested: number; message: string }>(`/api/edr-collectors/${id}/poll`, 'POST'),
     onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ['/api/edr-collectors'] });
-      toast({ title: data?.success ? "Poll complete" : "Poll failed", description: data?.message, variant: data?.success ? "default" : "destructive" });
+      // The poll endpoint returns { eventsIngested, cursor } — not success/message —
+      // so the old read reported "Poll failed" on every successful poll.
+      const ingested = data?.ingested ?? data?.eventsIngested;
+      const ok = typeof ingested === 'number' && ingested >= 0;
+      toast({
+        title: ok ? "Poll complete" : "Poll failed",
+        description: ok ? `${ingested} event(s) ingested` : (data?.message || "Poll returned no result"),
+        variant: ok ? "default" : "destructive",
+      });
     },
     onError: (err: any) => toast({ title: "Poll failed", description: err?.message || "Could not poll.", variant: "destructive" }),
   });
@@ -523,16 +531,22 @@ export default function LogSources() {
     for (const f of meta.fields) {
       if (f.extra) extraConfig[f.key] = platformForm[f.key] || "";
     }
-    return {
+    const payload: any = {
       name:         platformForm._name || meta.label,
       platform:     platformFormPlatform,
-      baseUrl:      platformForm.baseUrl || null,
-      clientId:     platformForm.clientId || null,
-      clientSecret: platformForm.clientSecret || null,
-      apiToken:     platformForm.apiToken || null,
       extraConfig,
       pollInterval: parseInt(platformForm._pollInterval || "120") || 120,
     };
+    // Only include credential / base-URL fields when the operator actually
+    // entered a value. On EDIT the stored secrets come back redacted (blank), so
+    // sending them as `null` overwrote client_id/secret/token with NULL and the
+    // collector silently stopped authenticating. Omitting a blank field keeps the
+    // existing value; a create flow always has these populated.
+    if (platformForm.baseUrl)      payload.baseUrl      = platformForm.baseUrl;
+    if (platformForm.clientId)     payload.clientId     = platformForm.clientId;
+    if (platformForm.clientSecret) payload.clientSecret = platformForm.clientSecret;
+    if (platformForm.apiToken)     payload.apiToken     = platformForm.apiToken;
+    return payload;
   }
 
   function openPlatformCreate(pk: PlatformKey) {
