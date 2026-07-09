@@ -2,6 +2,55 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.109.0] - 2026-07-09
+
+### Correctness sweep — round 47 (dashboards, schema consistency, SOC metrics)
+
+A multi-agent audit of client pages/components, the REST API layer, schema/data-model
+consistency, and the incident/SOC-metrics engines. `tsc --noEmit` clean; 13,882 tests
+green. The REST API validation/authz/pagination surface reviewed **clean**.
+
+**Client dashboards/forms (8 fixes):**
+- **sla-config** — Ack/Resolve compliance tiles read flat fields the server nests
+  under `overall.slaCompliance` (always 0); the server now also returns a `breached`
+  count for the SLA-Breaches tile (was always 0, no backing field).
+- **billing-dashboard** — `/api/cost-metrics` is an array read as a single object, so
+  every Usage tile showed 0. Select the most recent row.
+- **backup-dashboard** — "Last Backup" read `lastBackup` as a string but the server
+  sends an object (always "—"); read `.timestamp`. "Backup Storage" read `backupDir`,
+  which the server dropped from its response; server now includes it.
+- **soc-metrics** — a max-rank analyst saw the literal "null" for the next threshold
+  (Infinity serializes to null); treat non-finite as "MAX".
+- **log-sources** — "Poll now" read `success`/`message` the endpoint doesn't return, so
+  it reported "Poll failed" on every successful poll; derive from `eventsIngested`.
+  Editing a platform-API collector sent blank secrets as `null`, **NULLing the stored
+  client_id/secret/token** so the collector silently stopped authenticating; blank
+  credential/URL fields are now omitted.
+- **correlation-rules** — the Time Window field was labeled "seconds" but stored into
+  `timeWindowMinutes` (a **60× window inflation** — 300 "seconds" became a 5-hour
+  window); relabeled to minutes with default 5. Total/Active stat cards went stale
+  after toggle/delete/update; those mutations now invalidate the stats query.
+
+**Schema / data-model consistency:**
+- **Compliance report create** fell back to a free-text `schedule` string when
+  `scheduleFrequency` was absent, persisting values like "every Monday" into the
+  `schedule_frequency` enum column (no DB CHECK). The dispatcher keys on the enum, so
+  the report showed as scheduled but **never ran**. Drop the free-text fallback.
+- **fullIntegrationSeeder** built correlation rules with authoring keys that aren't
+  columns (`severity`/`timeWindow`/`threshold`/`mitreAttackIds`/`lastTriggeredAt`), so
+  drizzle silently dropped them: every seeded "critical" rule persisted as
+  `outputSeverity="high"` with `timeWindowMinutes=5`. Map to the real columns
+  (seconds→minutes; threshold folded into `ruleLogic`).
+
+**SOC metrics:**
+- **MTTR running average** weighted by `offensesResolved` (all resolutions), but
+  resolutions recorded without an MTTR folded in as 0-minute samples, dragging the
+  team MTTR toward zero. Weight by a new measured-sample counter.
+- **`false_positive_identified`** (a rewarded good action) incremented the same
+  `falsePositives` column the team-summary treats as noise, so good work inflated the
+  "high false positive rate — review detection rules" weakness. Split into a distinct
+  identified-FP counter (also the ghost_buster badge basis).
+
 ## [2.108.0] - 2026-07-09
 
 ### Security-hardening sweep — round 65 (auth-lockout race, SSRF, MFA rebind)

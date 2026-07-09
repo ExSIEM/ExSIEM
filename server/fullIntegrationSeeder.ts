@@ -529,7 +529,7 @@ function buildIocEntries(tenantId: string, userId: string) {
 
 function buildCorrelationRules(tenantId: string, userId: string) {
   const now = new Date();
-  return [
+  const rawRules = [
     {
       id: uuid(), tenantId, name: "Brute Force Attack - SSH/RDP",
       description: "10+ failed auth events from same source in 5 minutes",
@@ -631,6 +631,24 @@ function buildCorrelationRules(tenantId: string, userId: string) {
       createdBy: undefined, createdAt: now, updatedAt: now,
     },
   ];
+  // Map the authoring keys onto the REAL correlation_rules columns. The objects
+  // above used `severity`/`timeWindow`(seconds)/`threshold`/`mitreAttackIds`/
+  // `lastTriggeredAt`, none of which are columns — drizzle silently dropped them,
+  // so every seeded rule persisted as outputSeverity="high" (critical rules shown
+  // as high) with timeWindowMinutes=5. Remap to outputSeverity, timeWindowMinutes
+  // (seconds→minutes), lastTriggered, and fold threshold into ruleLogic.
+  return rawRules.map((r: any) => ({
+    id: r.id, tenantId: r.tenantId, name: r.name, description: r.description,
+    ruleType: r.ruleType, isEnabled: r.isEnabled,
+    conditions: r.conditions,
+    ruleLogic: { conditions: r.conditions, timeWindow: r.timeWindow, threshold: r.threshold },
+    timeWindowMinutes: Math.max(1, Math.round((r.timeWindow ?? 300) / 60)),
+    outputSeverity: r.severity,
+    mitreTechniqueIds: r.mitreTechniqueIds,
+    triggerCount: r.triggerCount,
+    lastTriggered: r.lastTriggeredAt,
+    createdBy: r.createdBy, createdAt: r.createdAt, updatedAt: r.updatedAt,
+  }));
 }
 
 // ─── Alerts and Offenses ─────────────────────────────────────────────────────

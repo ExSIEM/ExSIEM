@@ -178,7 +178,7 @@ export default function CorrelationRules() {
     mitreAttackIds: "",
     ruleLogic: {
       conditions: [{ field: "message", operator: "contains", value: "" }],
-      timeWindow: 300,
+      timeWindow: 5,
       threshold: 1,
       customExpression: ""
     },
@@ -264,6 +264,7 @@ export default function CorrelationRules() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules/stats'] });
       toast({ title: "Rule updated", description: "Correlation rule has been updated." });
       setSelectedRule(null);
     },
@@ -278,6 +279,7 @@ export default function CorrelationRules() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules/stats'] });
       toast({ title: "Rule deleted", description: "Correlation rule has been deleted." });
     },
     onError: (err: any) => {
@@ -291,6 +293,7 @@ export default function CorrelationRules() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/siem/correlation-rules/stats'] });
     },
     onError: (err: any) => {
       toast({ title: "Error", description: err?.message || "Failed to toggle rule.", variant: "destructive" });
@@ -383,7 +386,7 @@ export default function CorrelationRules() {
       mitreAttackIds: "",
       ruleLogic: {
         conditions: [{ field: "message", operator: "contains", value: "" }],
-        timeWindow: 300,
+        timeWindow: 5,
         threshold: 1,
         customExpression: ""
       },
@@ -856,14 +859,14 @@ export default function CorrelationRules() {
                   {/* Threshold / time window */}
                   <div className="grid grid-cols-2 gap-4 pt-2 border-t">
                     <div>
-                      <Label htmlFor="timeWindow">Time Window (seconds)</Label>
+                      <Label htmlFor="timeWindow">Time Window (minutes)</Label>
                       <Input
                         id="timeWindow"
                         type="number"
                         value={formData.ruleLogic.timeWindow}
                         onChange={(e) => setFormData({
                           ...formData,
-                          ruleLogic: { ...formData.ruleLogic, timeWindow: parseInt(e.target.value) || 300 }
+                          ruleLogic: { ...formData.ruleLogic, timeWindow: parseInt(e.target.value) || 5 }
                         })}
                         data-testid="input-time-window"
                       />

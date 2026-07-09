@@ -47,12 +47,14 @@ interface SLAConfig {
 }
 
 interface SLAMetrics {
-  totalAlerts: number;
-  acknowledgedOnTime: number;
-  resolvedOnTime: number;
+  // Matches the /api/siem/sla-metrics response shape.
+  period?: { days: number; startDate: string };
+  overall?: {
+    totalResolved: number;
+    slaCompliance: { acknowledge: number; resolve: number };
+  };
   breached: number;
-  acknowledgeCompliance: number;
-  resolveCompliance: number;
+  bySeverity?: Record<string, { total: number; ackCompliance: number; resolveCompliance: number }>;
 }
 
 const defaultForm = {
@@ -208,7 +210,7 @@ export default function SLAConfiguration() {
                 <div>
                   <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Ack Compliance</p>
                   <p className="text-3xl font-bold text-green-600">
-                    {metrics?.acknowledgeCompliance?.toFixed(0) || 0}%
+                    {(metrics?.overall?.slaCompliance?.acknowledge ?? 0)}%
                   </p>
                 </div>
                 <CheckCircle className="h-8 w-8 text-green-500" />
@@ -221,7 +223,7 @@ export default function SLAConfiguration() {
                 <div>
                   <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Resolve Compliance</p>
                   <p className="text-3xl font-bold text-purple-600">
-                    {metrics?.resolveCompliance?.toFixed(0) || 0}%
+                    {(metrics?.overall?.slaCompliance?.resolve ?? 0)}%
                   </p>
                 </div>
                 <Target className="h-8 w-8 text-purple-500" />
