@@ -6737,7 +6737,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects use of SQL Server linked server connections for lateral movement to other database servers.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(EXEC.*AT.*linked.*server|sp_executesql.*linked|OPENQUERY.*lateral|linked.*server.*xp_cmdshell|EXEC.*\\[.*\\]\\..*\\.dbo)" },
+      { field: "message", operator: "regex", value: "(?i)(EXEC[^\\n]{0,80}AT[^\\n]{0,80}linked[^\\n]{0,80}server|sp_executesql[^\\n]{0,80}linked|OPENQUERY[^\\n]{0,80}lateral|linked[^\\n]{0,80}server[^\\n]{0,80}xp_cmdshell|EXEC[^\\n]{0,80}\\[[^\\]]*\\]\\.[^\\n]{0,80}\\.dbo)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -26548,7 +26548,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects successful su command escalation to root on Linux systems.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Successful su for root|su.*root.*success|su\\[.*\\].*Successful su for root|pam_unix.*su.*session.*root|su.*session.*opened.*root)" },
+      { field: "message", operator: "regex", value: "(?i)(Successful su for root|su[^\\n]{0,80}root[^\\n]{0,80}success|su\\[[^\\]]*\\][^\\n]{0,80}Successful su for root|pam_unix[^\\n]{0,80}su[^\\n]{0,80}session[^\\n]{0,80}root|su[^\\n]{0,80}session[^\\n]{0,80}opened[^\\n]{0,80}root)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

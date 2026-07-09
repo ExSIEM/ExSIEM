@@ -1107,7 +1107,7 @@ function detectCredentialDumping(tenantId: string, logs: any[]): DetectedAnomaly
 
   // Detect LSASS access, SAM/NTDS.dit access, shadow file reads
   const suspiciousLogs = logs.filter(l => {
-    const msg = (l.message || "").toLowerCase();
+    const msg = (l.message || "").slice(0, 4096).toLowerCase();
     return /lsass|sam\b|ntds\.dit|shadow|mimikatz|sekurlsa|hashdump|credential.*dump/i.test(msg) ||
            (l.category === "credential_access");
   });
@@ -1142,8 +1142,10 @@ function detectLogClearing(tenantId: string, logs: any[]): DetectedAnomaly[] {
   const anomalies: DetectedAnomaly[] = [];
 
   const clearingLogs = logs.filter(l => {
-    const msg = (l.message || "").toLowerCase();
-    return /log.*clear|clear.*log|event.*log.*delete|audit.*clear|1102|wevtutil\s+cl|rm.*\.log/i.test(msg) ||
+    // Cap the input and use a bounded span for the multi-segment branch — an uncapped
+    // attacker message against `event.*log.*delete` (two greedy stars) is O(n²).
+    const msg = (l.message || "").slice(0, 4096).toLowerCase();
+    return /log.*clear|clear.*log|event[^\n]{0,80}log[^\n]{0,80}delete|audit.*clear|1102|wevtutil\s+cl|rm.*\.log/i.test(msg) ||
            l.category === "defense_evasion";
   });
 
@@ -1166,7 +1168,7 @@ function detectSecurityToolDisabled(tenantId: string, logs: any[]): DetectedAnom
   const anomalies: DetectedAnomaly[] = [];
 
   const disabledLogs = logs.filter(l => {
-    const msg = (l.message || "").toLowerCase();
+    const msg = (l.message || "").slice(0, 4096).toLowerCase();
     return /av.*disabled|antivirus.*stopped|firewall.*disabled|defender.*off|tamper.*protect|security.*service.*stop|edr.*uninstall/i.test(msg);
   });
 
@@ -1191,7 +1193,7 @@ function detectSuspiciousExecution(tenantId: string, logs: any[]): DetectedAnoma
   const anomalies: DetectedAnomaly[] = [];
 
   const execLogs = logs.filter(l => {
-    const msg = (l.message || "").toLowerCase();
+    const msg = (l.message || "").slice(0, 4096).toLowerCase();
     return /powershell.*-enc|cmd.*\/c.*whoami|certutil.*-urlcache|bitsadmin.*\/transfer|mshta|regsvr32.*\/s.*\/u|rundll32/i.test(msg) ||
            (l.category === "execution" && /encoded|obfuscat|bypass|download/i.test(msg));
   });
@@ -1217,7 +1219,7 @@ function detectPersistenceMechanisms(tenantId: string, logs: any[]): DetectedAno
   const anomalies: DetectedAnomaly[] = [];
 
   const persistLogs = logs.filter(l => {
-    const msg = (l.message || "").toLowerCase();
+    const msg = (l.message || "").slice(0, 4096).toLowerCase();
     return /scheduled.*task.*create|schtasks.*\/create|service.*install|7045|new-service|registry.*run|autostart|crontab.*-e|systemctl.*enable/i.test(msg) ||
            l.category === "persistence";
   });
@@ -1243,7 +1245,7 @@ function detectPrivilegeEscalation(tenantId: string, logs: any[]): DetectedAnoma
   const anomalies: DetectedAnomaly[] = [];
 
   const privLogs = logs.filter(l => {
-    const msg = (l.message || "").toLowerCase();
+    const msg = (l.message || "").slice(0, 4096).toLowerCase();
     return /sudo.*root|su\s+-\s|4672|4728|4732|4756|admin.*group.*add|privilege.*escalat|token.*manipul|runas/i.test(msg) ||
            l.category === "privilege" || l.category === "privilege_escalation";
   });

@@ -93,9 +93,17 @@ const REDOS_PATTERNS = [
   /\(\?:[^)]*\|[^)]*\)(\+|\*|\{)/,     // non-capture group alternation + quantifier: (?:a|b)*
   /\([^)]*\|[^)]*\)(\+|\*|\{)/,        // alternation group + quantifier: (a|b)+
   /(\([^)]+\)){3,}/,                    // three or more consecutive groups: (a)(b)(c)...
-  /(\.\*){2,}/,                         // multiple .* (catastrophic with long input)
+  /(\.\*){2,}/,                         // multiple ADJACENT .* (catastrophic with long input)
   /\(\?=.*\)\+/,                        // quantified lookahead
 ];
+// NOTE on the `.*X.*Y` (two greedy stars separated by a literal) class: it IS super-linear
+// on a long non-matching input, but it is also the dominant shape across ~1750 trusted
+// built-in detection rules, so rejecting it wholesale here would silently disable most of
+// the shipped content. Instead that class is bounded at the CALL SITE by capping the input
+// length before every hot-path regex test (realtimePipeline rule eval, matchMitrePatterns,
+// UEBA detectors) — a cap makes even O(n²) trivial and is content-safe. The specific
+// pathological built-in patterns (bracket-stacked `\[.*\].*`) were additionally rewritten
+// to bounded spans. User-supplied patterns still get the nested-quantifier + length checks.
 
 // Balanced-paren walk for NESTED quantifiers. The regex heuristics above use
 // `[^)]*`, which stops at the first `)` and so miss a double-paren wrap like

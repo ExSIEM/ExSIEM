@@ -84,7 +84,7 @@ const NOISE_PATTERNS: RegExp[] = [
   /pam_unix\(cron:session\):\s+session\s+(?:opened|closed)\s+for\s+user\s+(?:root|daemon|cron)\b/i,
   /kube-probe\/|Go-http-client.*kube|readiness-probe|liveness-probe/i,
   /"(?:GET|POST)\s+\/(?:metrics|prometheus|grafana\/api).*"\s+200\b/i,
-  /dhcpd?.*\bDHCPACK\b.*already/i,
+  /dhcpd?[^\n]{0,120}\bDHCPACK\b[^\n]{0,40}already/i,
   /\bkeepalive\b.*\bOK\b|\bheartbeat\b.*\bOK\b/i,
 ];
 

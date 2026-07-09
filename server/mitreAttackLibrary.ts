@@ -135,7 +135,7 @@ const initialAccess: MitreTactic = {
       logPatterns: [
         /\b(phish|spearphish|malicious\s+attachment)\b/i,
         /\b(macro|vba|powershell)\s+(enabled|executed|blocked)\b.*\b(doc|xls|ppt)/i,
-        /email.*\b(quarantine|block|reject).*\b(attachment|zip|exe|scr|js|vbs)\b/i,
+        /email[^\n]{0,120}\b(quarantine|block|reject)\b[^\n]{0,120}\b(attachment|zip|exe|scr|js|vbs)\b/i,
         /\bsuspicious\s+(attachment|file)\s+received\b/i,
       ],
       iocTypes: ["email", "hash", "domain"],
@@ -146,7 +146,7 @@ const initialAccess: MitreTactic = {
       description: "Malicious URLs in emails, credential harvesting pages",
       severity: "high",
       logPatterns: [
-        /click.*\b(suspicious|malicious|phish)\b.*\b(url|link)\b/i,
+        /click[^\n]{0,120}\b(suspicious|malicious|phish)\b[^\n]{0,120}\b(url|link)\b/i,
         /credential\s+(harvest|phish|theft)/i,
         /\bfake\s+(login|signin|authentication)\s+page\b/i,
       ],
@@ -813,7 +813,7 @@ const commandAndControl: MitreTactic = {
       logPatterns: [
         /\b(beacon|c2|command.and.control|callback)\b/i,
         /\b(cobalt\s*strike|meterpreter|empire|covenant|sliver)\s*(beacon|agent|session)\b/i,
-        /periodic.*\b(connect|request|beacon)\b.*\b(interval|timer)\b/i,
+        /periodic[^\n]{0,120}\b(connect|request|beacon)\b[^\n]{0,120}\b(interval|timer)\b/i,
         /\bDNS\s+over\s+HTTPS\b/i,
       ],
       iocTypes: ["ip", "domain", "url"],
@@ -902,7 +902,7 @@ const exfiltration: MitreTactic = {
       severity: "high",
       logPatterns: [
         /\b(mega\.nz|pastebin|dropbox|drive\.google|onedrive|wetransfer|anonfiles|gofile)\b/i,
-        /\bupload.*\b(cloud|external|public)\b.*\b(storage|share|bucket)\b/i,
+        /\bupload[^\n]{0,120}\b(cloud|external|public)\b[^\n]{0,120}\b(storage|share|bucket)\b/i,
         /\blarge\s+file\s+upload\b/i,
       ],
       iocTypes: ["url", "domain"],
@@ -954,7 +954,7 @@ const impact: MitreTactic = {
       description: "Stopping critical services to cause disruption",
       severity: "high",
       logPatterns: [
-        /\b(net\s+stop|systemctl\s+stop|service.*stop)\b.*\b(sql|database|web|http|exchange|backup)\b/i,
+        /\b(net\s+stop|systemctl\s+stop|service[^\n]{0,80}stop)\b[^\n]{0,120}\b(sql|database|web|http|exchange|backup)\b/i,
         /critical\s+service\s+(stop|down|fail|crash)/i,
         /\bdenial\s+of\s+service\b/i,
       ],
@@ -1039,10 +1039,16 @@ export function matchMitrePatterns(message: string): {
 }[] {
   const matches: { technique: MitreTechnique; tactic: MitreTactic }[] = [];
 
+  // Cap the input length. These logPatterns run on the synchronous ingest hot path over
+  // attacker-controlled log messages (up to 64 KB); several use multi-segment `A.*B.*C`
+  // shapes that are super-linear, so an uncapped message could wedge ingest for all
+  // tenants. A MITRE marker appears within 4 KB.
+  const text = message.length > 4096 ? message.slice(0, 4096) : message;
+
   for (const tactic of MITRE_TACTICS) {
     for (const technique of tactic.techniques) {
       for (const pattern of technique.logPatterns) {
-        if (pattern.test(message)) {
+        if (pattern.test(text)) {
           matches.push({ technique, tactic });
           break; // One match per technique is enough
         }

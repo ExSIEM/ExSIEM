@@ -879,6 +879,35 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "syslogServer.ts: the UDP per-source-IP counter map must have a hard size cap (spoofable UDP IPs must not OOM the map)");
 }
 
+// ── 95. Correlation-rule regex eval must cap input length (ReDoS on ingest) ─────
+{
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  ok(/cond\.regex\?\.test\(fieldValue\.length > 4096 \? fieldValue\.slice\(0, 4096\)/.test(rp),
+    "realtimePipeline.ts: rule regex eval must cap the field value to 4 KB (bounds super-linear built-in patterns)");
+}
+
+// ── 96. matchMitrePatterns must cap input length ────────────────────────────────
+{
+  const ml = stripComments(read("server/mitreAttackLibrary.ts"));
+  ok(/message\.length > 4096 \? message\.slice\(0, 4096\)/.test(ml) &&
+     !/\/email\.\*\\b\(quarantine\|block\|reject\)\.\*/.test(ml),
+    "mitreAttackLibrary.ts: matchMitrePatterns must cap input to 4 KB and use bounded (not `.*X.*Y`) email/click patterns");
+}
+
+// ── 97. UEBA detectors must cap the message before regex tests ──────────────────
+{
+  const ue = stripComments(read("server/uebaEngine.ts"));
+  ok(!/const msg = \(l\.message \|\| ""\)\.toLowerCase\(\);/.test(ue),
+    "uebaEngine.ts: detector msg must be length-capped (slice) before lowercasing/regex (ReDoS on log content)");
+}
+
+// ── 98. Seeded su/EXEC correlation rules must not use bracket-stacked `\\[.*\\].*` ─
+{
+  const ob = read("server/outOfBoxRules.ts"); // raw: matching inside JSON string values
+  ok(!/su\\\\\[\.\*\\\\\]\.\*Successful/.test(ob) && !/EXEC\.\*\\\\\[\.\*\\\\\]/.test(ob),
+    "outOfBoxRules.ts: the su/EXEC correlation rules must use bounded spans, not the O(n²) `\\[.*\\].*` shape");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -653,8 +653,13 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
     case "not_equals":    return fieldValue !== cond.value;
     case "starts_with":   return lower.startsWith(condLower);
     case "ends_with":     return lower.endsWith(condLower);
-    case "regex":         return cond.regex?.test(fieldValue) ?? false;
-    case "not_regex":     return !(cond.regex?.test(fieldValue) ?? false);
+    // Cap the input fed to a rule regex. ~1750 built-in rules use a super-linear
+    // `A.*B.*C` shape; an unbounded 64 KB field against one would stall the synchronous
+    // ingest hot path for every tenant. Capping to 4 KB bounds even O(n²) to microseconds
+    // and is content-safe — a detection marker appears well within 4 KB. This is the
+    // systemic ReDoS mitigation for the rule engine (regex shape is left untouched).
+    case "regex":         return cond.regex?.test(fieldValue.length > 4096 ? fieldValue.slice(0, 4096) : fieldValue) ?? false;
+    case "not_regex":     return !(cond.regex?.test(fieldValue.length > 4096 ? fieldValue.slice(0, 4096) : fieldValue) ?? false);
     case "gt":  { const a = Number(fieldValue), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a > b; }
     case "lt":  { const a = Number(fieldValue), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a < b; }
     case "gte": { const a = Number(fieldValue), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a >= b; }

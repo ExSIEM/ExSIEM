@@ -9,9 +9,26 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.102.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.103.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.102.0) — Security-hardening sweep round 58 (syslog ReDoS + UDP-flood OOM):**
+> **Latest (2.103.0) — Security-hardening sweep round 59 (systemic ReDoS class close-out):**
+> a targeted codebase-wide hunt for the recurring catastrophic-backtracking regex class
+> (`A.*B.*C` / `\[.*\].*Z` — two+ greedy stars separated by a literal) that had surfaced
+> four times. It found the class **still live on the ingest hot path in four spots** and,
+> critically, that **~1750 built-in detection rules share the shape** — so the root fix is a
+> content-safe **input length cap at every hot-path regex site**, not a regex-shape reject
+> (which would silently disable most shipped rules). The correlation-rule engine now caps
+> each field to 4 KB before a rule regex runs, `matchMitrePatterns` caps to 4 KB, and the
+> UEBA detectors cap the message — bounding even O(n²) to microseconds regardless of pattern.
+> The specific pathological built-ins were additionally rewritten to bounded spans: two
+> seeded correlation rules (`su\[.*\].*` / `EXEC.*\[.*\].*` — O(n²), ~3.5 s per 64 KB line),
+> five MITRE `email/click/…` logPatterns (super-quadratic, one measured >4 min CPU), the
+> UEBA log-clearing detector, and the DHCP noise pattern (the un-fixed sibling of the NTP
+> one, in both the gate and the syslog worker). Verified: the worst case dropped from
+> seconds to ~1 ms; all 13,882 tests still green. Four new gate invariants (147 total). See
+> [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
+
+> **Previous (2.102.0) — Security-hardening sweep round 58 (syslog ReDoS + UDP-flood OOM):**
 > a multi-agent adversarial review of the WebSocket layer, HTTP bootstrap/middleware, Kafka
 > + ingest-forwarder, and the syslog listener found **two HIGH DoS vectors in the syslog
 > path**, both fixed. The syslog worker carried its **own copy of the built-in noise
@@ -568,7 +585,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.102.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.103.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

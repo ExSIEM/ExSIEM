@@ -2,6 +2,50 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.103.0] - 2026-07-09
+
+### Security-hardening sweep — round 59 (systemic ReDoS-class close-out)
+
+A targeted, codebase-wide hunt for the recurring catastrophic-backtracking regex class —
+two or more greedy stars separated by a literal (`A.*B.*C`, `\[.*\].*Z`) — that had been
+fixed four times already (log gate NTP, DOMAIN_RE, EDR_IP_RE, syslog worker NTP). `tsc
+--noEmit` clean; 13,882 project tests green; the security-regression gate at 147
+invariants (4 new).
+
+**Root-cause mitigation (input length caps — the content-safe systemic fix):**
+- The class is still live on the ingest hot path, and — crucially — **~1750 built-in
+  detection rules share the shape**, so the platform ReDoS guard (`isSafeRegex`) was
+  deliberately NOT changed to reject it (that would silently disable most shipped content:
+  a rejected rule regex compiles to `undefined` and never fires). Instead the input is
+  capped before every hot-path regex test, which bounds even O(n²) to microseconds
+  regardless of pattern shape and is content-safe:
+  - **Correlation-rule engine** (`realtimePipeline.ts`): each field value is capped to 4 KB
+    before a `regex`/`not_regex` condition runs (this synchronous per-log path runs every
+    tenant's rules).
+  - **`matchMitrePatterns`** (`mitreAttackLibrary.ts`): message capped to 4 KB.
+  - **UEBA detectors** (`uebaEngine.ts`): every detector's `msg` is capped to 4 KB before
+    lowercasing/regex.
+
+**Pathological built-ins rewritten to bounded spans (belt-and-suspenders):**
+- Two seeded correlation rules — `su\[.*\].*Successful…` and `EXEC.*\[.*\]\..*\.dbo`
+  (`outOfBoxRules.ts`) — were bracket-stacked O(n²) (~3.5 s CPU per 64 KB line on the
+  synchronous ingest path); rewritten with `[^\]]*` / bounded `[^\n]{0,N}` spans.
+- Five MITRE `logPatterns` (`email/click/periodic/upload/service-stop`,
+  `mitreAttackLibrary.ts`) were 3-greedy-segment super-quadratic (one measured >4 minutes
+  of CPU on a crafted 120 KB input); rewritten to bounded spans.
+- The UEBA log-clearing detector's `event.*log.*delete` branch → bounded.
+- The DHCP noise pattern (`dhcpd?.*\bDHCPACK\b.*already`) — the un-fixed sibling of the
+  already-fixed NTP pattern in the SAME `NOISE_PATTERNS` arrays — fixed in BOTH
+  `logGate.ts` and `syslogWorker.ts`.
+
+Verified: the worst-case single-line cost dropped from seconds/minutes to ~1 ms, and all
+rewritten patterns still match real detection inputs (Proofpoint quarantine, `net stop`,
+linked-server EXEC, `su[…]: Successful su for root`, DHCPACK).
+
+**Regression gate:** invariants #95–#98 added — correlation-rule 4 KB input cap,
+`matchMitrePatterns` cap + bounded email/click patterns, UEBA detector msg cap, and the
+seeded su/EXEC rules free of the bracket-stacked shape.
+
 ## [2.102.0] - 2026-07-09
 
 ### Security-hardening sweep — round 58 (syslog ReDoS + UDP-flood OOM)
