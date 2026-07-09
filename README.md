@@ -1299,6 +1299,23 @@ The default in production builds (NODE_ENV=production, var unset) is
 **dev-mode OFF**, so a deployment that doesn't write the `.env` still gates
 licensing.
 
+#### Static activation key (operator convenience)
+
+If you ever need to satisfy an activation prompt without minting a signed key
+(for example, an older cached UI bundle showing an activation screen), set an
+operator-chosen string in the environment and enter that same string on the
+**License** page:
+
+```ini
+# /opt/exsiem/.env
+EXSIEM_STATIC_KEY=your-chosen-string
+```
+
+It validates as a perpetual enterprise license. Because ExSIEM has no feature
+gating, this unlocks nothing that isn't already free — it's purely a
+convenience. It is **off unless you explicitly set the variable**: there is no
+compiled-in default, so a source leak can never produce a working key.
+
 #### Minting licenses (for the operator with the private key)
 
 ```bash
@@ -1626,7 +1643,7 @@ Navigate to **AI Analyst** and type a natural language query:
 ## The ExSIEM Endpoint Agent is XDR
 
 Yes — technically ExSIEM's endpoint agent is **XDR** (Extended Detection &
-Response), not just EDR. A single zero-dependency Node.js agent (v1.26.0, 28
+Response), not just EDR. A single zero-dependency Node.js agent (v1.29.6, 28
 capability modules) reports across **endpoint, network, cloud, container, and
 identity** into one correlation pipeline — which is precisely what puts the
 "extended" in XDR:
@@ -1663,6 +1680,41 @@ specification (size, requirements, capability × MITRE matrix), and
 > BSOD/stability risk. Full design, trade-offs, and open decisions:
 > [docs/KERNEL_TELEMETRY_SCOPING.md](docs/KERNEL_TELEMETRY_SCOPING.md) — the
 > bookmark to build the sidecars once this userland round is validated in the field.
+
+### Deploying the Endpoint Agent
+
+Deploy an agent from the **Agents** page in three steps — **no prerequisites on
+the endpoint**:
+
+1. **Download Agent** (one click) — creates the agent record + API key and opens
+   the installer dialog. (Or **Register Agent** first if you want to name it or
+   assign it to a group.)
+2. **Pick your OS** from the dropdown — Windows, Linux, Debian/Ubuntu, macOS, or
+   Docker. Each generates a ready-to-run installer with this agent's server URL
+   and API key already baked in.
+3. **Download and run** it on the endpoint (the dialog shows the exact command).
+   The agent registers, applies its config, and starts reporting.
+
+**No Node.js required on the endpoint.** The Windows/Linux/macOS installers check
+for Node 18+; if it's absent they download the official prebuilt Node runtime
+(architecture-detected), verify it against `SHASUMS256.txt`, and install a
+private copy next to the agent. The Debian package pulls `nodejs` via apt; the
+Docker image bundles it.
+
+**Air-gapped endpoints.** Installers fetch Node from the **ExSIEM server first**
+(`/downloads/node/`) and only fall back to `nodejs.org`. To serve Node from your
+own server for hosts with no internet, run once on the server (then restart
+ExSIEM):
+
+```bash
+bash tools/fetch-node-dist.sh    # caches the pinned Node build under node-dist/
+```
+
+**Live fleet status.** The Agents page shows each agent's connection state derived
+from its last heartbeat — **Online / Stale / Offline / Never connected** — using
+the tenant's Fleet Health SLA as the boundary (so it never contradicts the Fleet
+Health page), plus search, Online/Offline filters, worst-first sort, per-agent
+CPU/RAM/disk usage, and bulk revoke.
 
 ---
 

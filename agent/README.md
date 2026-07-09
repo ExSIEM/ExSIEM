@@ -39,7 +39,12 @@ Lightweight Node.js agent (v1.1.0) for shipping logs, system metrics, and securi
 
 ## Prerequisites
 
-- Node.js 18 or newer (`node --version`)
+- Node.js 18 or newer (`node --version`) — **only for running the agent
+  manually / from source.** The generated installers (Agents page → Download)
+  auto-provision Node when it's missing: they download the official prebuilt
+  runtime (checksum-verified), preferring the ExSIEM server's cache
+  (`/downloads/node/`) and falling back to nodejs.org. The `.deb` pulls it via
+  apt and the Docker image bundles it.
 - Network access to your ExSIEM server
 - An agent API key: in ExSIEM, go to **Agents** and create a new agent — this
   generates the key the agent authenticates with (`Authorization: Bearer`).
