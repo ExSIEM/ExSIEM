@@ -2199,6 +2199,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (lines.some((l: unknown) => typeof l !== "string")) {
           return res.status(400).json({ error: "All items in 'lines' must be strings" });
         }
+        // Per-line 64 KB cap — same as the single-line path. Without it the array path
+        // caps only the line COUNT, so one ~10 MB line reaches the normalizers where a
+        // pathological key=value line is quadratic → event-loop stall.
+        if (lines.some((l: string) => l.length > 65536)) {
+          return res.status(413).json({ error: "A line exceeds the 64 KB cap" });
+        }
         const results = await autoNormalizeMany(lines, tenantId);
         return res.json({ results, total: results.length });
       }
@@ -2246,6 +2252,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
         if (lines.some((l: unknown) => typeof l !== "string")) {
           return res.status(400).json({ error: "All items in 'lines' must be strings" });
+        }
+        // Per-line 64 KB cap — same as the single-line path (array path otherwise caps
+        // only the line count, letting one huge line reach the quadratic normalizers).
+        if (lines.some((l: string) => l.length > 65536)) {
+          return res.status(413).json({ error: "A line exceeds the 64 KB cap" });
         }
         const results = await autoNormalizeMany(lines, tenantId);
         return res.json({ results: results.map(toIdentity), total: results.length });

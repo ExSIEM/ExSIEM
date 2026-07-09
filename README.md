@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.94.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.95.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.94.0) — Security-hardening sweep round 50 (SOC ops, correlation, threat-intel):**
+> **Latest (2.95.0) — Security-hardening sweep round 51 (ingest-path ReDoS / DoS):**
+> a multi-agent adversarial review of the ingest-hot-path log normalizers found two real
+> event-loop-stall vectors, both now fixed. **The IOC domain-scanner regex** had an
+> unbounded label group (`(?:label\.)+`), which quadratic-backtracks on a hostile line of
+> many single-character dotted labels with no valid TLD — a single ~63 KB line
+> (`a.a.a.…`) sent to the structured-ingest endpoint stalled the shared event loop for
+> **all tenants** for seconds (verified: 2.5 s → 35 ms after the fix, identical matches on
+> real domains). The label group is now bounded to the DNS maximum (`{1,127}`), making it
+> linear. **The `/logs/normalize-auto` and `/logs/identify` array paths capped only the
+> line _count_, not per-line length** — one ~10 MB line (under the 10 MB body limit) fed
+> the quadratic `key=value` auto-parser; both array paths now enforce the same 64 KB
+> per-line cap the single-line paths already had. Two new gate invariants (122 total). See
+> [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
+
+> **Previous (2.94.0) — Security-hardening sweep round 50 (SOC ops, correlation, threat-intel):**
 > a multi-agent adversarial review of alert stitching, the autonomous AI investigator,
 > the community threat-intel network, the ingest-path log normalizers, and SOC shift/case
 > operations. The reviewed modules held up strongly — alert stitching (tenant-prefixed
@@ -436,7 +450,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.94.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.95.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

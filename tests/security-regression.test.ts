@@ -706,6 +706,29 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "socOperations.ts: role gates must use the server-stamped user.role, never the untrusted claims.role fallback");
 }
 
+// ── 75. logNormalizer DOMAIN_RE must bound the label group (no quadratic ReDoS) ─
+{
+  const ln = stripComments(read("server/logNormalizer.ts"));
+  // The domain-label group must use a bounded {1,127} quantifier, not an unbounded `+`,
+  // or a hostile many-dotted-label line stalls the ingest hot path (O(n²) backtracking).
+  ok(/\)\?\\\.\)\{1,127\}\[a-zA-Z\]\{2,\}/.test(ln) &&
+     !/\)\?\\\.\)\+\[a-zA-Z\]\{2,\}/.test(ln),
+    "logNormalizer.ts: DOMAIN_RE label group must be bounded {1,127}, not unbounded + (ReDoS on ingest)");
+}
+
+// ── 76. normalize-auto / identify array paths must cap per-line length ──────────
+{
+  // Read raw (not stripComments): stripComments' block-comment pass can swallow this
+  // region of routes.ts via a false /* … */ span, so match against the raw source.
+  const rt = read("server/routes.ts");
+  // Both the /normalize-auto and /identify lines[] paths must reject an over-64KB line
+  // before it reaches the normalizers (the single-line paths already cap; the array
+  // path must too, or one huge line drives the quadratic key=value parser).
+  const caps = (rt.match(/lines\.some\(\(l: string\) => l\.length > 65536\)/g) || []).length;
+  ok(caps >= 2,
+    "routes.ts: /logs/normalize-auto and /logs/identify array paths must cap per-line length at 64 KB");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -2,6 +2,45 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.95.0] - 2026-07-09
+
+### Security-hardening sweep — round 51 (ingest-path ReDoS / DoS)
+
+A multi-agent adversarial review of the ingest-hot-path log normalizers
+(`server/logNormalizer.ts`, `server/autoLogNormalizer.ts`) found two real
+event-loop-stall vectors. `tsc --noEmit` clean; 13,882 project tests green; the
+security-regression gate at 122 machine-checked invariants (2 new this round).
+
+**ReDoS (HIGH):**
+- **The IOC domain-scanner regex quadratic-backtracked on hostile input.** `DOMAIN_RE`
+  used an unbounded label group `(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}`.
+  A line of many single-character dotted labels with no valid trailing TLD
+  (`a.a.a.…a`, ~63 KB, under the 64 KB IOC scan cap) makes the engine scan all remaining
+  labels at each start position, fail the trailing TLD, and backtrack — O(n²), and the
+  `IOC_SCAN_MAX` early-break never fires because the input produces zero matches. Reached
+  from `normalizeLog → scanIocs` on the primary structured-ingest path, so one moderate
+  line stalls the shared event loop for **all tenants** (multi-tenant DoS; only per-source
+  webhook-token auth required). The label group is now bounded to the DNS maximum
+  (`{1,127}`), making per-start work constant and the scan linear. Verified: 2.5 s → 35 ms
+  on the pathological input, with identical matches on legitimate domains.
+
+**DoS via missing per-line cap (MED):**
+- **The `/logs/normalize-auto` and `/logs/identify` array (`lines[]`) paths capped only
+  the line count (200), not per-line length.** The single-line paths already reject a
+  line over 64 KB, but the array paths did not — so one ~10 MB line (under the 10 MB body
+  limit) reached `detectAndNormalize → tryKeyValue`, whose quoted-`key=value` span check
+  is O(Q²) in the number of pairs, hanging the event loop. Both array paths now enforce
+  the same 64 KB per-line cap (413) as the single-line paths.
+
+**Reviewed clean:** all other normalizer regexes (`tryCef`/`tryLeef`/`tryRfc5424`/
+`tryRfc3164`/Apache/IIS/Squid/Cisco/IP/hash/URL) use bounded quantifiers and disjoint
+classes (linear backtracking); hostile-input parses are try/caught (no batch abort);
+`scanIocs` output is Set-deduped + capped; normalized fields flow only into parameterized
+Drizzle inserts (no raw-SQL injection).
+
+**Regression gate:** invariants #75–#76 added — DOMAIN_RE bounded label group, and the
+normalize-auto/identify array-path per-line cap.
+
 ## [2.94.0] - 2026-07-09
 
 ### Security-hardening sweep — round 50 (SOC ops, correlation, threat-intel)

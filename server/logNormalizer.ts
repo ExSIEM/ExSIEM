@@ -279,7 +279,13 @@ const IPV4_RE = /\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[
 const MD5_RE = /\b[0-9a-fA-F]{32}\b/g;
 const SHA1_RE = /\b[0-9a-fA-F]{40}\b/g;
 const SHA256_RE = /\b[0-9a-fA-F]{64}\b/g;
-const DOMAIN_RE = /\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}\b/g;
+// The label group is bounded to the DNS maximum (127 labels) rather than an
+// unbounded `+`. The unbounded form is quadratic-backtracking on a hostile line of
+// many single-char dotted labels with no valid TLD (each start position scans all
+// remaining labels, fails the trailing TLD, backtracks) → O(n²) event-loop stall on
+// the ingest hot path. {1,127} caps per-start work at the real DNS limit; legitimate
+// domains (≤127 labels) match identically.
+const DOMAIN_RE = /\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.){1,127}[a-zA-Z]{2,}\b/g;
 const URL_RE = /https?:\/\/[^\s"'<>]+/g;
 
 function extractHashFromHashes(raw: unknown): { sha256?: string; md5?: string; sha1?: string } {
