@@ -58,7 +58,17 @@ interface StepResult {
 function resolveVars(value: any, context: Record<string, any>): any {
   if (typeof value === "string") {
     return value.replace(/\{\{([^}]+)\}\}/g, (match, path) => {
-      const parts = path.trim().split(".");
+      // Normalize two forms the out-of-box playbooks use before walking:
+      //   {{steps[N].field}} → the engine stores each step's output as
+      //     step_<N+1>_output (1-indexed), so a 0-indexed steps[N] maps there.
+      //   foo[0].bar → foo.0.bar so numeric array indices resolve via the same
+      //     dot-walk (JS arr["0"] works).
+      // A step's `storeAs` alias is written into context in executePlaybook, so
+      // {{alias.field}} resolves through the normal walk below.
+      let normalized = path.trim()
+        .replace(/^steps\[(\d+)\]/, (_m: string, n: string) => `step_${Number(n) + 1}_output`)
+        .replace(/\[(\d+)\]/g, ".$1");
+      const parts = normalized.split(".");
       let cur: any = context;
       for (const part of parts) {
         if (cur == null || typeof cur !== "object") {
@@ -95,8 +105,18 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
 
     switch (step.actionType) {
       case "block_ip": {
-        // Resolve from context if config.ip still contains an unresolved {{placeholder}}
-        const rawIp = config.ip && !String(config.ip).startsWith("{{") ? config.ip : null;
+        // Resolve from context if config.ip still contains an unresolved {{placeholder}}.
+        // Out-of-box playbooks also target the IP indirectly: `field` names a
+        // triggerData key (e.g. "destinationIp" for an exfil-destination block), and
+        // `source: "enrichment_result"` means "block the IP a prior enrichment
+        // surfaced" (e.g. the C2 address). Without honoring these, those steps
+        // blocked triggerData.sourceIp — the WRONG entity — and reported success.
+        const enrichIp = context.enrichmentResult?.ioc
+          || context.enrichmentResult?.matches?.[0]?.value;
+        const rawIp = (config.ip && !String(config.ip).startsWith("{{")) ? config.ip
+          : (config.field && context.triggerData?.[config.field]) ? context.triggerData[config.field]
+          : (config.source === "enrichment_result") ? enrichIp
+          : null;
         const ip = rawIp || context.sourceIp || context.triggerData?.sourceIp;
         if (!ip || String(ip).startsWith("{{")) throw new Error("No IP address specified for block");
         // Record the block action — in production this would call firewall API
@@ -149,14 +169,16 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
         // generic default, when the operator left it unset.
         const payload = {
           ...context.triggerData,
-          title: config.title || context.triggerData?.title || `SOAR Alert: ${context.playbookName}`,
+          // `subject`/`template` are the aliases the out-of-box playbooks use for
+          // title/message; accept them so the operator-authored content isn't dropped.
+          title: config.title || config.subject || context.triggerData?.title || `SOAR Alert: ${context.playbookName}`,
           // The delivery functions (sendSlack/Discord/Teams) read the NotificationPayload
           // fields `message` and `source`. This built `description` and set no `source`,
           // so payload.message resolved to triggerData.message — which alerts/offenses
           // don't have (they carry `description`) — and Slack/Discord/Teams rendered the
           // literal string "undefined" as the body while the operator's config.message
           // was dropped. Use the contract's field names.
-          message: config.message || context.triggerData?.description || context.triggerData?.message || `Playbook "${context.playbookName}" triggered.`,
+          message: config.message || config.template || context.triggerData?.description || context.triggerData?.message || `Playbook "${context.playbookName}" triggered.`,
           source: config.source || context.triggerData?.source || `SOAR: ${context.playbookName}`,
           severity: config.severity || context.triggerData?.severity || "high",
           timestamp: new Date().toISOString(),
@@ -247,7 +269,12 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
       }
 
       case "enrichment": {
-        const ioc = config.ioc || context.triggerData?.sourceIp || context.triggerData?.hostname;
+        // Honor `field` (the indicator to enrich, e.g. "destinationIp", "cveId"):
+        // out-of-box playbooks name the target via `field`, not `ioc`. Without this
+        // a "enrich the destination IP / CVE" step silently enriched triggerData
+        // .sourceIp instead. `ioc` still wins for explicitly-authored steps.
+        const fieldTarget = config.field ? context.triggerData?.[config.field] : undefined;
+        const ioc = config.ioc || fieldTarget || context.triggerData?.sourceIp || context.triggerData?.hostname;
         if (!ioc) throw new Error("No IOC specified for enrichment");
         // Query local IOC database for matching entries
         const iocRows = await db.execute(sql`
@@ -690,6 +717,10 @@ export async function executePlaybook(
       stepsCompleted++;
       // Pass output to context for next steps
       context[`step_${i + 1}_output`] = result!.output;
+      // Also expose it under the step's `storeAs` alias (out-of-box playbooks
+      // reference cross-step data as {{alias.field}} rather than {{step_N_output.field}}).
+      const storeAs = step.storeAs || step.actionConfig?.storeAs;
+      if (typeof storeAs === "string" && storeAs) context[storeAs] = result!.output;
     } else {
       stepsFailed++;
       // Schema enumerates onFailure as 'stop' | 'continue' | 'retry' | 'goto_step'.
