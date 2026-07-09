@@ -9,9 +9,24 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.91.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.92.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.91.0) — Correctness sweep round 45 (provisioning, supply-chain, ingest):**
+> **Latest (2.92.0) — Security-hardening sweep round 48 (tenant isolation, audit, ExQL):**
+> a multi-agent adversarial review of the RBAC/tenant-isolation core, case-management
+> routes, and the ExQL query engine. **`assertTenantAccess` treated a null/empty
+> resource tenant as public** — a non-superadmin passed the check for any resource
+> whose `tenantId` was missing; it now requires a concrete, matching tenant (superadmin
+> still bypasses). The **audit trail could record IdP-claim role/tenant** rather than
+> the server-enforced values, so a forged claim would mislabel the actor; the audit actor
+> now logs only the server-stamped `role`/`tenantId`. **Case-evidence create accepted any
+> `evidenceType`** free-string; it now validates against the schema enum. And in **ExQL**,
+> the `tenants` source scoped the caller's own-tenant predicate behind an `else if` of the
+> `_tenant_name` filter — a `tenant:<name>` shortcut **bypassed tenant scope and enumerated
+> other tenants**; the own-tenant scope is now unconditional (the name filter only narrows
+> within scope). Four new machine-checked gate invariants lock these in (115 total). See
+> [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
+
+> **Previous (2.91.0) — Correctness sweep round 45 (provisioning, supply-chain, ingest):**
 > a multi-agent audit of tenant/user provisioning, the deception/zero-trust/supply-chain
 > engines, SOAR action executors, and ingest workers. **New tenants got no RBAC roles** —
 > `roles.name` was globally unique, so the built-in admin/analyst/viewer roles seeded
@@ -390,7 +405,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.89.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.92.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

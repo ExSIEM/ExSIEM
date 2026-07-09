@@ -2,6 +2,47 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.92.0] - 2026-07-09
+
+### Security-hardening sweep — round 48 (tenant isolation, audit, ExQL)
+
+A multi-agent adversarial review of the RBAC/tenant-isolation core (`server/security.ts`),
+case-management routes (`server/caseRoutes.ts`), and the ExQL query engine
+(`server/exqlEngine.ts`). `tsc --noEmit` clean; 13,882 project tests green; the
+security-regression gate at 115 machine-checked invariants (4 new this round).
+
+**Tenant isolation:**
+- **`assertTenantAccess` treated a null/empty resource tenant as public.** The check
+  returned `true` for any resource whose `tenantId` was missing/empty (`!resourceTenantId
+  || resourceTenantId === req.tenantId`), so a non-superadmin could reach a
+  tenant-less resource. It now requires a concrete, matching tenant
+  (`resourceTenantId && resourceTenantId === req.tenantId`); superadmins still bypass
+  above. Verified safe against all call sites (concrete tenant-owned resources).
+
+**Audit trail:**
+- **The audit actor could record IdP-claim role/tenant instead of the enforced values.**
+  A forged/stale `claims.role`/`claims.tenant_id` would mislabel who acted. The audit
+  actor now logs only the server-stamped `role`/`tenantId` (never the untrusted IdP
+  claims), so the audit record always matches what authorization actually enforced.
+
+**Case management:**
+- **Evidence create accepted an arbitrary `evidenceType`.** `POST /api/cases/:id/evidence`
+  wrote the free-string type unvalidated; it is now checked against the schema enum
+  (`log_snippet`, `screenshot`, `file`, `ip_address`, `domain`, `hash`, `note`,
+  `artifact`) and rejected with `400` otherwise.
+
+**ExQL:**
+- **The `tenants` source could enumerate other tenants.** The caller's own-tenant
+  predicate sat behind an `else if` of the `_tenant_name` filter, so a `tenant:<name>`
+  shortcut supplied that filter and **skipped tenant scope entirely**, matching any
+  tenant by name. The own-tenant scope is now unconditional for non-superadmins; the
+  `_tenant_name` filter is additive (narrows within scope, never widens it). Superadmins
+  (tenantId null) remain unscoped by design.
+
+**Regression gate:** invariants #66–#69 added — assertTenantAccess concrete-tenant
+requirement, audit server-field actor, case evidenceType enum, and ExQL tenants-source
+unconditional scope.
+
 ## [2.91.0] - 2026-07-08
 
 ### Correctness sweep — round 45 (provisioning, supply-chain, ingest)

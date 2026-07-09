@@ -628,6 +628,40 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "mispService.ts: MISP responses must be read through the byte-capped reader (no unbounded response.json OOM)");
 }
 
+// ── 66. assertTenantAccess must not treat a null-tenant resource as public ─────
+{
+  const sec = stripComments(read("server/security.ts"));
+  ok(/if \(resourceTenantId && resourceTenantId === req\.tenantId\) return true;/.test(sec) &&
+     !/if \(!resourceTenantId \|\| resourceTenantId === req\.tenantId\) return true;/.test(sec),
+    "security.ts: assertTenantAccess must require a concrete matching tenant (a null-tenant resource must not be public to non-superadmins)");
+}
+
+// ── 67. Audit actor must record server-stamped role/tenant, never IdP claims ────
+{
+  const sec = stripComments(read("server/security.ts"));
+  // The audit actor block must use bare server fields for role/tenantId. Combined with
+  // invariant #1 (no user.claims?.role / user.claims?.tenant_id anywhere in security.ts),
+  // this guarantees the audit trail records the enforced authz identity, not IdP claims.
+  ok(/tenantId: user\.tenantId,/.test(sec) && /role: user\.role,/.test(sec),
+    "security.ts: audit actor must record the server-stamped role/tenantId (never IdP claims)");
+}
+
+// ── 68. Case evidence create must validate the evidenceType enum ────────────────
+{
+  const cr = stripComments(read("server/caseRoutes.ts"));
+  ok(/VALID_EVIDENCE_TYPES/.test(cr) && /!VALID_EVIDENCE_TYPES\.has\(evidenceType\)/.test(cr),
+    "caseRoutes.ts: evidence create must validate evidenceType against the enum");
+}
+
+// ── 69. ExQL tenants-source scope must be unconditional (name filter is additive) ─
+{
+  const eq = stripComments(read("server/exqlEngine.ts"));
+  // The own-tenant predicate must NOT sit behind an `else if` of the _tenant_name
+  // filter — a `tenant:<name>` shortcut must never widen scope past the caller's tenant.
+  ok(!/if \(tenantNameFilter\) \{\s*conditions\.push\(ilike\(tenants\.name[^]*?\} else if \(tenantId\) \{\s*conditions\.push\(eq\(tenants\.id, tenantId\)\)/.test(eq),
+    "exqlEngine.ts: tenants-source own-tenant scope must not be bypassed when a _tenant_name filter is present (no cross-tenant enumeration)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -4279,12 +4279,17 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // Tenant query — scoped to the caller's own tenant unless _tenant_name filter present.
         // Analysts can query their own tenant; superadmins can search across all tenants.
         const conditions: any[] = [];
+        // Tenant-id scope is UNCONDITIONAL for non-superadmins: a caller bound to a
+        // tenant may only ever see their own tenant record. A _tenant_name filter is
+        // additive (further narrows within scope) — it must never widen scope, or a
+        // `tenant:<name>` ExQL shortcut becomes cross-tenant enumeration. Superadmins
+        // (tenantId === null) are unscoped and may search across all tenants by name.
+        if (tenantId) {
+          conditions.push(eq(tenants.id, tenantId));
+        }
         const tenantNameFilter = parsed.filters.find(f => f.field === "_tenant_name");
         if (tenantNameFilter) {
           conditions.push(ilike(tenants.name, `%${escapeLike(tenantNameFilter.value)}%`));
-        } else if (tenantId) {
-          // Default: return only the caller's own tenant record
-          conditions.push(eq(tenants.id, tenantId));
         }
         for (const f of parsed.filters.filter(f => f.field !== "_tenant_name")) {
           if (f.field === "name" || f.field === "message") conditions.push(ilike(tenants.name, `%${escapeLike(f.value)}%`));

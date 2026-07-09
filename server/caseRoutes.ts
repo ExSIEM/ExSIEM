@@ -602,6 +602,15 @@ export function registerCaseRoutes(app: any) {
 
       if (!title) return res.status(400).json({ error: "title (or name) is required" });
 
+      // Validate the evidenceType enum on create — mirrors the status/priority/
+      // severity/activityType validation elsewhere in this file. The Drizzle enum
+      // is compile-time-only (no DB CHECK), so without this an arbitrary value
+      // persists as dirty data a grouping UI may mishandle.
+      const VALID_EVIDENCE_TYPES = new Set(["log_snippet", "screenshot", "file", "ip_address", "domain", "hash", "note", "artifact"]);
+      if (evidenceType !== undefined && !VALID_EVIDENCE_TYPES.has(evidenceType)) {
+        return res.status(400).json({ error: "Invalid evidenceType" });
+      }
+
       const c = await getCaseWithAccessCheck(req, res, id);
       if (!c) return;
       const tenantId = c.tenantId;

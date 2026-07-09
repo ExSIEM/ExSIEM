@@ -292,7 +292,11 @@ export function assertTenantAccess(
   resourceLabel = "Resource",
 ): boolean {
   if (req.isSuperAdmin) return true;
-  if (!resourceTenantId || resourceTenantId === req.tenantId) return true;
+  // A null/empty resource tenant is NOT public: a row that lost its tenant stamp
+  // must never become cross-tenant readable/writable. Require an exact match to
+  // the caller's (always-concrete for a normal user) session tenant; superadmin
+  // above already covers any legitimately global access.
+  if (resourceTenantId && resourceTenantId === req.tenantId) return true;
   res.status(403).json({
     error: `Access denied: ${resourceLabel} belongs to a different tenant`,
   });
@@ -383,18 +387,17 @@ export const auditLog = (eventOrObject: string | any, detailsOrReq?: any, req?: 
 
   const user = request ? (request as any).user : null;
   
-  // Extract user information from claims or direct user object
-  const userInfo = user?.claims ? {
-    id: user.claims.sub,
-    email: user.claims.email,
-    tenantId: user.claims.tenant_id,
-    role: user.claims.role
-  } : (user ? {
-    id: user.id,
-    email: user.email,
+  // Extract user information for the audit record. role/tenantId are recorded from
+  // the SERVER-stamped fields ONLY (the values authorization actually enforces) — the
+  // untrusted IdP claims.role/claims.tenant_id are never read here, so the audit trail
+  // can never record an actor role/tenant that differs from what was enforced. id/email
+  // fall back to the OIDC claims (identity, not authorization) only when absent.
+  const userInfo = user ? {
+    id: user.id ?? user.claims?.sub,
+    email: user.email ?? user.claims?.email,
     tenantId: user.tenantId,
-    role: user.role
-  } : null);
+    role: user.role,
+  } : null;
 
   // Use the new structured audit logging
   structuredAuditLog(event, details, userInfo, request);
