@@ -662,6 +662,43 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "exqlEngine.ts: tenants-source own-tenant scope must not be bypassed when a _tenant_name filter is present (no cross-tenant enumeration)");
 }
 
+// ── 70. AI-model endpoint create/update must apply the DNS-resolving SSRF guard ──
+{
+  const rt = stripComments(read("server/routes.ts"));
+  // Both the create and update handlers must resolve+re-check the endpoint (not just
+  // the URL literal) for non-local model types, so a public hostname pointing at an
+  // internal/metadata IP can't be stored as an SSRF endpoint.
+  const dnsGuards = rt.match(/!LOCAL_AI_MODEL_TYPES\.has\([^)]*\)\s*&&\s*\n?\s*!\(await isPublicFetchUrlSafe\(req\.body\.endpoint\)\)/g) || [];
+  ok(dnsGuards.length >= 2,
+    "routes.ts: AI-model create AND update must DNS-resolve the endpoint via isPublicFetchUrlSafe for non-local types");
+}
+
+// ── 71. isAllowedFetchUrl must not allow RFC-1918 for local model types ─────────
+{
+  const sec = stripComments(read("server/security.ts"));
+  // Local types get loopback only; a request-supplied local modelType must never open
+  // a path to 10./192.168./172.16-31. (internal-network SSRF).
+  ok(!/isLocalModelType && \(\/\^10\\\.\/\.test\(h\)/.test(sec),
+    "security.ts: isAllowedFetchUrl must NOT permit RFC-1918 addresses for local model types (loopback only)");
+}
+
+// ── 72. SOAR set_variable must reject prototype-polluting context keys ──────────
+{
+  const soar = stripComments(read("server/soarEngine.ts"));
+  ok(/PROTECTED_CONTEXT_KEYS = new Set\(\[[^\]]*"__proto__"[^\]]*"constructor"[^\]]*"prototype"/.test(soar),
+    "soarEngine.ts: set_variable must block __proto__/constructor/prototype context keys");
+}
+
+// ── 73. UEBA profile-builder advisory lock must match the anomaly-writer key ────
+{
+  const ueba = stripComments(read("server/uebaEngine.ts"));
+  // Both tenantLockKey computations must apply the same `% 9007199254740991` reduction,
+  // or the two profile writers take different locks and never serialize.
+  const reduced = (ueba.match(/\.slice\(0, 15\), 16\s*\)\s*% 9007199254740991/g) || []).length;
+  ok(reduced >= 2,
+    "uebaEngine.ts: both UEBA advisory-lock keys must apply the % 9007199254740991 reduction (shared lock)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

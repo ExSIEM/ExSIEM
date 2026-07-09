@@ -362,7 +362,10 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
       case "set_variable": {
         const varName = config.name || config.variable;
         if (!varName || typeof varName !== "string") throw new Error("set_variable requires a 'name' field");
-        const PROTECTED_CONTEXT_KEYS = new Set(["tenantId", "playbookName", "executionId", "triggerData"]);
+        // Reserved keys + prototype-pollution guards. __proto__/constructor/prototype
+        // are rejected so a playbook-authored variable name can never reach the prototype
+        // chain of the shared context object.
+        const PROTECTED_CONTEXT_KEYS = new Set(["tenantId", "playbookName", "executionId", "triggerData", "__proto__", "constructor", "prototype"]);
         if (PROTECTED_CONTEXT_KEYS.has(varName)) throw new Error(`Cannot overwrite reserved context key: ${varName}`);
         const varValue = config.value;
         context[varName] = varValue;

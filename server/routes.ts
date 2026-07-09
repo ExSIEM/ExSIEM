@@ -6780,6 +6780,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (req.body.endpoint && !isAllowedFetchUrl(req.body.endpoint, req.body.modelType)) {
         return res.status(400).json({ message: "Endpoint URL is not allowed. Private/loopback addresses are only permitted for local model types (ollama, vllm, llamafile, etc.)." });
       }
+      // The literal guard above cannot see a public hostname whose DNS A record points
+      // at an internal/metadata IP. For non-local model types, resolve and re-check
+      // every address (matches the DNS-resolving guard used on all other outbound
+      // fetch surfaces) so a crafted hostname can't be stored as an SSRF endpoint.
+      if (req.body.endpoint && !LOCAL_AI_MODEL_TYPES.has(req.body.modelType) &&
+          !(await isPublicFetchUrlSafe(req.body.endpoint))) {
+        return res.status(400).json({ message: "Endpoint URL is not allowed (resolves to a non-public address)." });
+      }
       const { apiKey: _redacted, ...loggableBody } = req.body;
       routeLog.info("Creating AI model", loggableBody);
       // Accept common field aliases so curl / integration callers don't have
@@ -6825,6 +6833,12 @@ Be specific, actionable, and concise. Use security terminology.`;
       const effectiveModelType = req.body.modelType ?? (existingModel as any).modelType;
       if (req.body.endpoint && !isAllowedFetchUrl(req.body.endpoint, effectiveModelType)) {
         return res.status(400).json({ message: "Endpoint URL is not allowed. Private/loopback addresses are only permitted for local model types (ollama, vllm, llamafile, etc.)." });
+      }
+      // DNS-resolving re-check for non-local types (see create handler): blocks a public
+      // hostname that resolves to an internal/metadata address from being stored.
+      if (req.body.endpoint && !LOCAL_AI_MODEL_TYPES.has(effectiveModelType) &&
+          !(await isPublicFetchUrlSafe(req.body.endpoint))) {
+        return res.status(400).json({ message: "Endpoint URL is not allowed (resolves to a non-public address)." });
       }
       // Whitelist mutable fields — prevent tenantId/id/createdAt injection
       const {

@@ -9,9 +9,26 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.92.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.93.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.92.0) — Security-hardening sweep round 48 (tenant isolation, audit, ExQL):**
+> **Latest (2.93.0) — Security-hardening sweep round 49 (AI-endpoint SSRF, UEBA, SOAR):**
+> a multi-agent adversarial review of the AI-model provider, cross-tenant federated
+> search, forensic export, the SOAR engine, and UEBA. **The AI-model endpoint was the one
+> outbound-fetch surface that skipped the DNS-resolving SSRF guard** used everywhere else:
+> a tenant admin could store an endpoint whose public hostname resolves to an internal /
+> cloud-metadata IP (`169.254.169.254`, `10.x`), turning inference into server-side
+> request forgery. Create/update now resolve and re-check every address for non-local
+> model types, and the runtime guard no longer waves RFC-1918 through for "local" model
+> types (loopback only). In **UEBA**, the profile-builder and anomaly-writer computed the
+> per-tenant advisory-lock key **differently** (one omitted the modulo, overflowing
+> `MAX_SAFE_INTEGER`), so they took different locks and never actually serialized —
+> concurrent cycles could insert **duplicate profile rows**; the keys are now identical.
+> Defense-in-depth: **SOAR `set_variable`** now rejects `__proto__`/`constructor`/
+> `prototype` keys, and **federated search** caps results returned by a remote peer.
+> Forensic export and federated-search tenant isolation reviewed **clean**. Four new gate
+> invariants (119 total). See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
+
+> **Previous (2.92.0) — Security-hardening sweep round 48 (tenant isolation, audit, ExQL):**
 > a multi-agent adversarial review of the RBAC/tenant-isolation core, case-management
 > routes, and the ExQL query engine. **`assertTenantAccess` treated a null/empty
 > resource tenant as public** — a non-superadmin passed the check for any resource
@@ -405,7 +422,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.92.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.93.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

@@ -637,9 +637,11 @@ export function isAllowedFetchUrl(raw: string, modelType?: string): boolean {
     /^0\.0\.0\.0$/,
   ];
   if (privatePatterns.some(p => p.test(h))) {
-    // loopback is allowed only for local model types
+    // Local model types run on the SAME host: permit loopback only. RFC-1918 / LAN
+    // hosts are NOT "local" and are refused even here, matching the create/update
+    // config gate (routes.ts) — a request-supplied local modelType must never open a
+    // path to the internal network or cloud metadata. (Never allow 169.254/CGNAT.)
     if (isLocalModelType && /^127\.\d+\.\d+\.\d+$/.test(h)) return true;
-    if (isLocalModelType && (/^10\./.test(h) || /^192\.168\./.test(h) || /^172\./.test(h))) return true;
     return false;
   }
   return true;

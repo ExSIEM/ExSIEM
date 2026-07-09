@@ -263,7 +263,14 @@ export async function federatedSearch(
       }
 
       const body = await res.json() as { results?: unknown[] };
-      const items: Record<string, unknown>[] = Array.isArray(body?.results) ? (body.results as Record<string, unknown>[]) : [];
+      // Cap the result count from a remote peer. A configured peer is admin-provisioned
+      // and SSRF-checked, but a compromised/hostile peer could otherwise return an
+      // unbounded array; local queries already cap at 50, so match that ceiling here as
+      // defense-in-depth against memory pressure from a rogue federation member.
+      const REMOTE_RESULT_CAP = 500;
+      const items: Record<string, unknown>[] = Array.isArray(body?.results)
+        ? (body.results as Record<string, unknown>[]).slice(0, REMOTE_RESULT_CAP)
+        : [];
 
       return items.map((item) => ({
         id: randomUUID(),

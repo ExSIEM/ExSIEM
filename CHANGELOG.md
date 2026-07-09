@@ -2,6 +2,57 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.93.0] - 2026-07-09
+
+### Security-hardening sweep — round 49 (AI-endpoint SSRF, UEBA, SOAR, federation)
+
+A multi-agent adversarial review of the AI-model provider (`server/aiModelProvider.ts`
++ its route handlers), cross-tenant federated search (`server/federatedSearch.ts`),
+forensic export (`server/forensicExporter.ts`), the SOAR engine (`server/soarEngine.ts`),
+and UEBA (`server/uebaEngine.ts`). `tsc --noEmit` clean; 13,882 project tests green;
+the security-regression gate at 119 machine-checked invariants (4 new this round).
+
+**AI-model endpoint SSRF (HIGH):**
+- **The AI-model endpoint was the only outbound-fetch surface that skipped the
+  DNS-resolving SSRF guard.** Both the create/update literal guard (`isAllowedFetchUrl`)
+  and the runtime `getBaseUrl` check only inspected the URL literal — a public hostname
+  whose A record points at an internal or cloud-metadata IP (`169.254.169.254`,
+  `10.x`/`192.168.x`) passed every check, so a tenant admin could store it and turn
+  inference into server-side request forgery (blind SSRF / internal-response exfil).
+  `POST`/`PATCH /api/ai-models` now resolve and re-check every address via
+  `isPublicFetchUrlSafe` for non-local model types (matching all other fetch surfaces),
+  refusing an endpoint that resolves to a non-public address.
+- **The runtime guard was more permissive than the config gate for "local" types.**
+  `isAllowedFetchUrl` (security.ts) allowed any RFC-1918 address for local model types,
+  while the create/update gate allowed loopback only. Aligned: local types now permit
+  loopback only — a request-supplied local `modelType` can no longer open a path to the
+  internal network.
+
+**UEBA advisory-lock key mismatch (data integrity):**
+- The Phase-1 profile builder and the Phase-4 anomaly writer claimed to serialize under
+  the same per-tenant Postgres advisory lock, but computed the key differently — the
+  builder omitted the `% 9007199254740991` reduction, and `slice(0,15)` is 60 bits
+  (overflows `Number.MAX_SAFE_INTEGER`), so the two paths took **different** locks and
+  never mutually excluded. Concurrent cycles (analyst `POST /api/ueba/analyze` racing the
+  5-minute scheduler) could each SELECT-miss and INSERT the same username, producing
+  duplicate `ueba_user_profiles` rows. The keys are now identical.
+
+**Defense-in-depth:**
+- **SOAR `set_variable`** now rejects `__proto__`/`constructor`/`prototype` as context
+  variable names (prototype-pollution hardening; no exploitable impact was found, but the
+  guard removes the class entirely).
+- **Federated search** caps the result array returned by a remote peer (500) so a
+  compromised/hostile federation member can't cause memory pressure; local queries
+  already capped at 50.
+
+**Reviewed clean:** forensic export (tenant-scoped every query, no path/SQL/OOM issue)
+and federated-search tenant isolation (every query carries a correct tenant predicate,
+all identifiers allowlisted, mutations role-gated).
+
+**Regression gate:** invariants #70–#73 added — AI-endpoint DNS-resolving guard on
+create+update, no RFC-1918 for local model types, SOAR proto-key rejection, and the UEBA
+advisory-lock modulo match.
+
 ## [2.92.0] - 2026-07-09
 
 ### Security-hardening sweep — round 48 (tenant isolation, audit, ExQL)

@@ -465,9 +465,14 @@ async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<vo
     // usernames and both INSERT them, producing duplicate profile rows per
     // (tenant, username). The xact lock (auto-released on commit, pool-safe)
     // makes the read-then-insert atomic across all profile writers for a tenant.
+    // Must match the anomaly-writer's key EXACTLY (runAnalysisCycle step 4) or the two
+    // profile writers take different advisory locks and never mutually exclude. The
+    // `% 9007199254740991` reduction is load-bearing: slice(0,15) is 60 bits (up to
+    // ~1.15e18), which overflows Number.MAX_SAFE_INTEGER, so the un-reduced value is
+    // both imprecise and numerically different from the reduced key used at step 4.
     const tenantLockKey = parseInt(
       createHash("sha256").update(`ueba:anomaly:${tenantId}`).digest("hex").slice(0, 15), 16
-    );
+    ) % 9007199254740991;
     await db.transaction(async (tx: any) => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantLockKey})`);
       const usernames = pending.map(p => p.userId);
