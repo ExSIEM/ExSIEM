@@ -2,6 +2,32 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.112.0] - 2026-07-09
+
+### HIGH — AI/system endpoints survive a stored-key decrypt failure (key rotation resilience)
+
+The AI/system status GET endpoints — `/api/ai-models`, `/api/ai-model-status`, `/api/ai/stats`,
+and `/api/system-status` (+ its `/api/system/status` alias) — all read `getAiModels()`, which
+maps `decryptAiKey()` over every row to decrypt each model's stored API key. `decryptField`
+**throws** ("Field decryption failed") when a stored ciphertext can't be authenticated, so a
+single un-decryptable key threw the whole mapped list and **500'd every one of those endpoints**,
+blanking the AI section of the dashboard.
+
+This is a real availability bug, not just a test artifact: it is exactly what a `FIELD_ENCRYPTION_KEY`
+rotation (or any ciphertext corruption) produces — a routine key change would take the entire AI
+dashboard down until every stored key was re-entered.
+
+- `decryptAiKey` now catches a decrypt failure, logs a warning, and degrades that row to a null
+  `apiKey` (the operator re-enters it) instead of throwing. The rest of the model stays usable and
+  the endpoints keep serving. The route layer already masks `apiKey` for display, so no plaintext
+  behavior changes.
+- **Self-diagnosing API-coverage sweep.** `tests/api-coverage.test.ts` now, on any 5xx endpoint,
+  re-probes it to print the response body and dumps the tail of the captured server log (which
+  carries `routeLog.error`'s throwing `file:line`). This is what pinpointed the decrypt throw above;
+  previously the sweep printed only a bare status, leaving CI-only 500s undiagnosable. (Two faithful
+  local reproductions had returned 200 because they didn't hit the cross-process key mismatch that
+  the full CI sweep does.)
+
 ## [2.111.0] - 2026-07-09
 
 ### Integration-suite green-up — fresh-DB 500, duplicate route, audit accuracy

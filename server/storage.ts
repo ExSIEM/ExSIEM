@@ -196,7 +196,18 @@ function encryptAiKey<T extends { apiKey?: string | null }>(m: T): T {
 }
 function decryptAiKey<T extends { apiKey?: string | null }>(m: T | undefined): T | undefined {
   if (m && typeof m.apiKey === "string" && isEncrypted(m.apiKey)) {
-    return { ...m, apiKey: decryptField(m.apiKey) };
+    try {
+      return { ...m, apiKey: decryptField(m.apiKey) };
+    } catch (err: any) {
+      // A stored API key that can't be decrypted (FIELD_ENCRYPTION_KEY rotated
+      // or the ciphertext is corrupt) must NOT take down the whole endpoint.
+      // getAiModels()/getAiModelStatuses() map this over every row, so one bad
+      // key would otherwise throw and 500 the AI-models list AND everything
+      // built on it (system-status, ai/stats, model-status). Degrade to a null
+      // key (the operator re-enters it) and keep the rest of the model usable.
+      dbLog.warn(`AI model key decrypt failed (${(m as any).id ?? "?"}) — returning null key: ${err?.message ?? err}`);
+      return { ...m, apiKey: null };
+    }
   }
   return m;
 }

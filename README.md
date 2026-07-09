@@ -9,9 +9,21 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.111.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.112.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.111.0) — Integration-suite green-up (fresh-DB 500, dup route, audit accuracy):**
+> **Latest (2.112.0) — HIGH: AI dashboard survives a stored-key decrypt failure (key rotation):**
+> the AI/system status endpoints (`/api/ai-models`, `/api/ai-model-status`, `/api/ai/stats`,
+> `/api/system-status`) all read `getAiModels()`, which decrypts each model's stored API key.
+> `decryptField` **throws** when a stored key can't be decrypted — and the list mapped it over
+> every row, so **one un-decryptable key 500'd every one of those endpoints**, blanking the AI
+> section of the dashboard. That is precisely what happens on a `FIELD_ENCRYPTION_KEY` rotation
+> (or ciphertext corruption): a routine key change would take the whole AI dashboard down until
+> every key was re-entered. Decrypt now degrades gracefully — an undecryptable key is logged and
+> that row returns a null key (operator re-enters it), the rest of the model stays usable, and
+> the endpoints keep serving. Surfaced by a new self-diagnosing step in the API-coverage sweep
+> that dumps the failing endpoint's body + server stack on any 5xx. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.111.0) — Integration-suite green-up (fresh-DB 500, dup route, audit accuracy):**
 > a follow-on pass driving the DB-backed CI integration suites toward green surfaced real
 > defects and false positives. **Fixed a fresh-install 500:** `GET /api/assets/risk-summary`
 > queried `asset_risk_scores` — a table created lazily by the risk-scoring engine, not by

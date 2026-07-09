@@ -102,7 +102,9 @@ async function main() {
     stdio: ["ignore", "pipe", "pipe"],
   });
   const tail: string[] = [];
-  const cap = (b: Buffer) => { tail.push(b.toString()); if (tail.length > 40) tail.shift(); };
+  // Keep a generous window so a 5xx handler's logged stack (routeLog.error)
+  // survives until the sweep finishes and we can dump it for diagnosis.
+  const cap = (b: Buffer) => { tail.push(b.toString()); if (tail.length > 600) tail.shift(); };
   server.stdout?.on("data", cap); server.stderr?.on("data", cap);
   const shutdown = () => { try { server.kill("SIGTERM"); } catch { /* ignore */ } };
   process.on("exit", shutdown);
@@ -146,6 +148,22 @@ async function main() {
       else ok++;
     }
     console.log(`Swept ${swept} param-free GET endpoints: ${ok} ok, ${fiveXX.length} 5xx, ${badNotFound.length} unexpected-404`);
+    // Diagnose any 5xx: re-probe each failing endpoint and print its response
+    // body, then dump the captured server log (routeLog.error carries the
+    // throwing file:line). Without this a bare "500" gives nothing to fix.
+    if (fiveXX.length > 0) {
+      console.log("\n──— 5xx diagnostics —──");
+      for (const entry of fiveXX) {
+        const path = entry.replace(/ \(\d+\)$/, "");
+        try {
+          const res = await api(path, { auth: true, timeoutMs: 12_000 });
+          console.log(`  ${path} → ${res.status}: ${JSON.stringify(res.json ?? null).slice(0, 300)}`);
+        } catch (e: any) {
+          console.log(`  ${path} → re-probe error: ${e?.message ?? e}`);
+        }
+      }
+      console.log("\n──— server log tail —──\n" + tail.join("").split("\n").slice(-120).join("\n"));
+    }
     check(fiveXX.length === 0, "no GET endpoint returns 5xx", fiveXX.slice(0, 15).join(", "));
     check(badNotFound.length === 0, "no GET endpoint returns an unexpected 404", badNotFound.slice(0, 15).join(", "));
 
