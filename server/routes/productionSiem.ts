@@ -2820,7 +2820,12 @@ router.post("/compliance-reports/from-template", isAuthenticated, requireContent
       framework: validation.data.framework,
       frameworkVersion: '1.0',
       isScheduled: !!(validation.data.scheduleFrequency || validation.data.schedule),
-      scheduleFrequency: (validation.data.scheduleFrequency || validation.data.schedule || 'monthly') as any,
+      // Only the validated enum field may populate the schedule_frequency enum
+      // column. Falling back to the free-text `schedule` string persisted values
+      // like "every Monday" outside the enum (no DB CHECK), so the dispatcher —
+      // which keys on daily/weekly/monthly/quarterly/annually — never ran the
+      // report, yet the UI showed it as scheduled.
+      scheduleFrequency: (validation.data.scheduleFrequency || 'monthly') as any,
       tenantId,
       createdBy: userId
     }).returning();
@@ -3601,6 +3606,9 @@ router.get("/sla-metrics", isAuthenticated, enforceTenantIsolation, async (req: 
     const metrics: any = {
       period: { days, startDate: startDate.toISOString() },
       overall: { totalResolved: resolvedAlerts.length, slaCompliance: { acknowledge: 0, resolve: 0 } },
+      // Count of SLA-tracked alerts that MISSED their resolution SLA — surfaced so
+      // the "SLA Breaches" dashboard tile has a backing field (was always 0).
+      breached: 0,
       bySeverity: {} as Record<string, any>,
     };
     
@@ -3626,6 +3634,7 @@ router.get("/sla-metrics", isAuthenticated, enforceTenantIsolation, async (req: 
       metrics.overall.slaCompliance.acknowledge = Math.round((totalAckMet / totalWithSla) * 100);
       metrics.overall.slaCompliance.resolve = Math.round((totalResolveMet / totalWithSla) * 100);
     }
+    metrics.breached = totalWithSla - totalResolveMet;
     
     res.json(metrics);
   } catch (error: any) {
