@@ -908,6 +908,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "outOfBoxRules.ts: the su/EXEC correlation rules must use bounded spans, not the O(n²) `\\[.*\\].*` shape");
 }
 
+// ── 99. Update/cluster admin gates must not fall back to the IdP claims.role ─────
+{
+  for (const f of ["server/updateService.ts", "server/nodeRegistry.ts"]) {
+    const src = stripComments(read(f));
+    ok(!/claims\?\.role/.test(src),
+      `${f}: admin/superadmin gates must read the server-stamped user.role only, never claims.role`);
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

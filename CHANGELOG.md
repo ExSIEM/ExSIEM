@@ -2,6 +2,43 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.105.0] - 2026-07-09
+
+### Security-hardening sweep — round 62 (data-layer + route-auth verification audit)
+
+A broad verification pass across the remaining high-value surfaces, all via parallel
+adversarial reviewers. `tsc --noEmit` clean; 13,882 project tests green; the
+security-regression gate at 149 invariants (1 new).
+
+**Reviewed clean (no exploitable defects):**
+- **`storage.ts` data-access layer (IDOR/tenant-scoping):** every risky by-id method is
+  protected by one of two consistent patterns — get-then-`assertTenantAccess`, or a
+  tenant-scoped `WHERE id = … AND tenant_id = …`. The only `sql.raw` identifiers come from
+  the Postgres system catalog and are additionally allowlist-checked; list methods are
+  row-capped.
+- **Route authorization sweep (~660 routes across all route files):** no route mutates or
+  reads tenant data without either the `isAuthenticated` + `enforceTenantIsolation` (+ role)
+  chain or a verified compensating in-handler check. Unauthenticated endpoints are all
+  by-design (health, agent/OTLP/syslog/webhook ingest with token auth, SAML/OIDC callbacks).
+- **ExQL engine deep re-review** (SQL/identifier injection, cross-tenant, ReDoS, resource)
+  and **client-side XSS** (all `dangerouslySetInnerHTML` sinks escape before substitution;
+  no `javascript:`/`eval`/`innerHTML` sinks) — both clean.
+
+**Change made:**
+- Removed the `req.user?.role ?? req.user?.claims?.role` IdP-claim authorization fallback
+  from the admin/superadmin gates in `server/updateService.ts` (4 sites) and
+  `server/nodeRegistry.ts` (2 sites). It was unreachable dead code (OIDC stamps `user.role`
+  from the DB and fail-closes to `viewer`; native/API-key auth never populate `claims.role`),
+  but it is the same latent footgun removed from the SOC routes in 2.94.0 — gates now read
+  the server-stamped `user.role` only.
+
+**Regression gate:** invariant #99 added — `updateService.ts` and `nodeRegistry.ts` admin
+gates must never read `claims.role`.
+
+This round marks a **convergence point**: three consecutive review rounds across the
+remaining subsystems found no exploitable defects, indicating the reviewed threat surface is
+now well-hardened.
+
 ## [2.104.0] - 2026-07-09
 
 ### SOAR playbook contract reconciliation — round 46

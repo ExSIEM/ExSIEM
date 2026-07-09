@@ -278,7 +278,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
   // GET /api/cluster/nodes
   app.get("/api/cluster/nodes", isAuthenticated, async (req: any, res) => {
     try {
-      const userRole = req.user?.role || req.user?.claims?.role;
+      const userRole = req.user?.role /* server-stamped DB role only; never the IdP claim */;
       if (userRole !== "superadmin") {
         return res.status(403).json({ error: "Superadmin access required" });
       }
@@ -327,7 +327,7 @@ export function registerNodeRegistryRoutes(app: Express): void {
   // DELETE /api/cluster/nodes/:id
   app.delete("/api/cluster/nodes/:id", isAuthenticated, async (req: any, res) => {
     try {
-      const userRole = req.user?.role || req.user?.claims?.role;
+      const userRole = req.user?.role /* server-stamped DB role only; never the IdP claim */;
       if (userRole !== "superadmin") {
         return res.status(403).json({ error: "Superadmin access required" });
       }

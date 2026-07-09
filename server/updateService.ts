@@ -509,7 +509,7 @@ export function registerUpdateRoutes(app: Express): void {
         // isAuthenticated already sent the response
         return;
       }
-      const userRole = req.user?.role ?? req.user?.claims?.role;
+      const userRole = req.user?.role /* server-stamped DB role only; never the IdP claim */;
       if (!["admin", "superadmin"].includes(userRole)) {
         return res.status(403).json({ error: "Admin role required to trigger system update" });
       }
@@ -540,7 +540,7 @@ export function registerUpdateRoutes(app: Express): void {
   // npm build) which can surface filesystem paths, remote URLs, and build
   // secrets. Matches the admin gate on the POST that triggers the update.
   app.get("/api/system/update/stream", isAuthenticated, (req: any, res) => {
-    const streamRole = req.user?.role ?? req.user?.claims?.role;
+    const streamRole = req.user?.role /* server-stamped DB role only; never the IdP claim */;
     if (!roleAtLeast(streamRole, "admin")) {
       return res.status(403).json({ error: "Admin access required to view update output" });
     }
@@ -578,7 +578,7 @@ export function registerUpdateRoutes(app: Express): void {
   // A viewer should never reach this; the inline role check matches the
   // sibling /api/system/update path above (which can also be cluster-key auth).
   app.post("/api/system/cluster-update", isAuthenticated, (req: any, res) => {
-    const role = req.user?.role ?? req.user?.claims?.role;
+    const role = req.user?.role /* server-stamped DB role only; never the IdP claim */;
     if (!roleAtLeast(role, "admin")) {
       return res.status(403).json({ error: "Admin access required to trigger cluster updates" });
     }
@@ -597,7 +597,7 @@ export function registerUpdateRoutes(app: Express): void {
   // Admin-only: returns the raw self-update/build log verbatim (internal paths,
   // git remotes, build output). Same gate as the update trigger + live stream.
   app.get("/api/system/update/history", isAuthenticated, (req: any, res) => {
-    const histRole = req.user?.role ?? req.user?.claims?.role;
+    const histRole = req.user?.role /* server-stamped DB role only; never the IdP claim */;
     if (!roleAtLeast(histRole, "admin")) {
       return res.status(403).json({ error: "Admin access required to view update history" });
     }

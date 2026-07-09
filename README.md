@@ -9,7 +9,22 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.104.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.105.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+
+> **Latest (2.105.0) — Security-hardening sweep round 62 (data-layer + route-auth audit):**
+> a broad verification pass: an IDOR/tenant-scoping audit of the `storage.ts` data-access
+> layer, a route-level authorization-gap sweep across every route file (~660 routes), a
+> deep four-axis re-review of the ExQL engine, and a client-side XSS review. **All reviewed
+> clean** — the data layer consistently protects every by-id method (get-then-`assertTenantAccess`
+> or a tenant-scoped WHERE), no route mutates/reads tenant data without its middleware chain
+> or a compensating in-handler check, ExQL identifiers are allowlist-gated with the tenant
+> predicate seeded first, and every client `dangerouslySetInnerHTML` sink escapes before
+> substitution. The one concrete change: removed a latent `req.user.role ?? req.user.claims.role`
+> IdP-claim fallback (unreachable dead code, but the same footgun cleaned from SOC routes in
+> 2.94.0) from the update/cluster admin gates in `updateService.ts` and `nodeRegistry.ts`, and
+> added a gate invariant forbidding `claims.role` there. This marks a convergence point —
+> three consecutive review rounds across the remaining subsystems found no exploitable
+> defects. See [CHANGELOG.md](CHANGELOG.md) for detail.
 
 > **Latest (2.104.0) — SOAR playbook contract reconciliation round 46:** a focused fix
 > so the **400+ out-of-box playbooks actually execute** instead of silently targeting
@@ -600,7 +615,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.103.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.105.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled
