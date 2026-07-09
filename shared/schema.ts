@@ -50,7 +50,13 @@ export const sessions = pgTable(
 // Custom roles for fine-grained access control
 export const roles = pgTable("roles", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  name: text("name").notNull().unique(),
+  // Role NAME is unique PER TENANT, not globally. A global unique on `name` made
+  // seedDefaultRoles' onConflictDoNothing seed the built-in admin/analyst/viewer
+  // roles for the FIRST tenant only — every later tenant's inserts collided on the
+  // global constraint and were dropped, leaving their roles table empty (so
+  // /api/roles returned []). seedDefaultRoles runs a runtime migration to swap the
+  // legacy roles_name_unique for this composite.
+  name: text("name").notNull(),
   displayName: text("display_name").notNull(),
   description: text("description"),
   permissions: jsonb("permissions").notNull(), // Array of permission strings
@@ -58,7 +64,9 @@ export const roles = pgTable("roles", {
   tenantId: varchar("tenant_id").references(() => tenants.id),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
-});
+}, (table) => [
+  uniqueIndex("roles_name_tenant_uniq").on(table.name, table.tenantId),
+]);
 
 // System security configuration and lockdown control
 export const systemSecurity = pgTable("system_security", {
