@@ -20,7 +20,7 @@
 
 import { db } from "./db";
 import { iocEntries, securityLogs, alerts, tenants, threatIntelFeeds } from "@shared/schema";
-import { eq, and, desc, sql, gte, inArray, notInArray } from "drizzle-orm";
+import { eq, and, desc, sql, gte, inArray, notInArray, ilike, or } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { wsManager } from "./websocket";
 import { isAllowedFetchUrl } from "./security";
@@ -284,6 +284,71 @@ async function correlateIOCsWithLogs(iocs: NormalizedIOC[], tenantId: string): P
 
       if (alertValues.length > 0) {
         await db.insert(alerts).values(alertValues as any[]);
+      }
+    }
+  }
+
+  // Match Domain IOCs against recent logs. `domains` was extracted and gated on
+  // above but never queried — so domain IOCs (e.g. from MISP import) were never
+  // batch-correlated and produced no "Threat Intel Match" alert on backfill (an
+  // IOC added AFTER a matching log was ingested). The live path
+  // (realtimePipeline.extractLogDomains) catches domains on ingest, so this only
+  // backfills. security_logs has no dedicated domain column, so match the domain
+  // as a substring of the message (the query is bounded by tenant + 24h, which an
+  // index serves, then ILIKEs only that window; capped further by LIMIT).
+  if (domains.length > 0) {
+    const esc = (d: string) => d.replace(/[\\%_]/g, (c) => `\\${c}`);
+    const rows = await db.select({
+      id: securityLogs.id, source: securityLogs.source, timestamp: securityLogs.timestamp, message: securityLogs.message,
+    }).from(securityLogs)
+      .where(and(
+        eq(securityLogs.tenantId, tenantId),
+        gte(securityLogs.timestamp, recentWindow),
+        or(...domains.map((d) => ilike(securityLogs.message, `%${esc(d)}%`))),
+      ))
+      .orderBy(desc(securityLogs.timestamp))
+      .limit(5000);
+
+    // Attribute each domain to its most-recent matching log (message compared
+    // lowercase, mirroring the live matcher's case-insensitivity).
+    const domainToLog = new Map<string, { id: string; source: string; timestamp: Date | null; message: string }>();
+    const lowered = domains.map((d) => ({ raw: d, lc: d.toLowerCase() }));
+    for (const row of rows) {
+      const msg = (row.message || "").toLowerCase();
+      for (const { raw, lc } of lowered) {
+        if (!domainToLog.has(raw) && msg.includes(lc)) domainToLog.set(raw, row as any);
+      }
+    }
+
+    if (domainToLog.size > 0) {
+      matchCount += domainToLog.size;
+      const candidateTitles = domains.map((d) => `Threat Intel Match: ${d}`);
+      const openExisting = await db.select({ title: alerts.title }).from(alerts)
+        .where(and(
+          eq(alerts.tenantId, tenantId),
+          inArray(alerts.title, candidateTitles),
+          notInArray(alerts.status, ["resolved", "closed", "false_positive"]),
+        ));
+      const alreadyAlerted = new Set(openExisting.map((r: { title: string }) => r.title));
+
+      const domainAlerts = Array.from(domainToLog.entries())
+        .map(([domain, logMatch]) => {
+          if (alreadyAlerted.has(`Threat Intel Match: ${domain}`)) return null;
+          const ioc = iocByValue.get(domain);
+          return {
+            tenantId,
+            title: `Threat Intel Match: ${domain}`,
+            description: `Domain ${domain} matched threat intelligence feed "${ioc?.feedName || "unknown"}". ${ioc?.description || ""} Tags: ${ioc?.tags?.join(", ") || "none"}. Seen in log from ${logMatch.source} at ${logMatch.timestamp}.`,
+            severity: ioc?.threatLevel === "critical" ? "critical" : ioc?.threatLevel === "high" ? "high" : "medium",
+            status: "new",
+            category: "intrusion",
+            threatScore: ioc?.confidence ? ioc.confidence / 10 : 7,
+          };
+        })
+        .filter((v): v is NonNullable<typeof v> => v !== null);
+
+      if (domainAlerts.length > 0) {
+        await db.insert(alerts).values(domainAlerts as any[]);
       }
     }
   }
