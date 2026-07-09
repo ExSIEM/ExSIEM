@@ -89,7 +89,7 @@
 > three consecutive review rounds across the remaining subsystems found no exploitable
 > defects. See [CHANGELOG.md](CHANGELOG.md) for detail.
 
-> **Latest (2.104.0) — SOAR playbook contract reconciliation round 46:** a focused fix
+> **Previous (2.104.0) — SOAR playbook contract reconciliation round 46:** a focused fix
 > so the **400+ out-of-box playbooks actually execute** instead of silently targeting
 > the wrong entity or dropping cross-step data. Backward-compatible engine changes
 > (explicitly-authored steps that use the primary keys are unaffected): variable
@@ -512,7 +512,7 @@
 > `cloud.provider` and turned numeric **epoch-seconds timestamps into 1970**. See
 > [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Latest (2.76.0) — Correctness-fix sweep round 37 (AI, scheduler, dashboards):**
+> **Previous (2.76.0) — Correctness-fix sweep round 37 (AI, scheduler, dashboards):**
 > a **NULL threat level outranked "critical"** in agentic threat-intel lookups
 > (`indexOf` returns -1, which beat every valid rank), so a confirmed critical IOC
 > was reported as "null" severity; and **scheduled reports double-fired across
@@ -524,7 +524,7 @@
 > UEBA peer-comparison always 0 (id-vs-userId mismatch). See
 > [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Latest (2.75.0) — Security-hardening sweep round 40 (MFA seed-at-rest, WebSocket
+> **Previous (2.75.0) — Security-hardening sweep round 40 (MFA seed-at-rest, WebSocket
 > auth, live-query):** a full adversarial review of the WebSocket layer, the MFA/TOTP
 > login path, and the live-query / threat-hunting routes. All three reviewed **clean**
 > on the criticals — WS enforces auth on the HTTP upgrade with tenant-scoped
@@ -603,7 +603,7 @@
 > dropped first under backpressure; it now normalizes levels like `/ingest`. See
 > [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Latest (2.68.0) — Correctness-fix sweep round 34 (IP/CIDR math, ClickHouse
+> **Previous (2.68.0) — Correctness-fix sweep round 34 (IP/CIDR math, ClickHouse
 > search, fleet):** `cidrmatch("0.0.0.0/0", ip)` matched **nothing** instead of
 > everything (a `1 << 32` wrap), so a default-allow ExQL filter dropped all
 > traffic; `ipv4ToInt` treated malformed/IPv6 input as `0.0.0.0`, false-matching
@@ -615,7 +615,7 @@
 > healthy standalone manager as "degraded". See [CHANGELOG.md](CHANGELOG.md) for
 > the full per-fix detail.
 
-> **Latest (2.67.0) — Correctness-fix sweep round 33 (Go processor, time windows,
+> **Previous (2.67.0) — Correctness-fix sweep round 33 (Go processor, time windows,
 > alert stitching):** the Go log-processor's **default config dropped every
 > ingested row** — `parseDSNDB` mis-parsed the default `clickhouse://localhost:9000`
 > into a nonexistent target database, so all inserts failed (a default install
@@ -638,7 +638,7 @@
 > assignment is validated to a user in the caller's tenant on both the PATCH and
 > bulk paths.
 
-> **Latest (2.64.0) — Correctness-fix sweep round 32 (SOAR delivery, ExQL/Sigma
+> **Previous (2.64.0) — Correctness-fix sweep round 32 (SOAR delivery, ExQL/Sigma
 > front-end, log parsers):** a focused audit of the query-language front-end,
 > SOAR action delivery, and the hand-written parsers. **SOAR `send_notification`
 > rendered the literal string "undefined"** to Slack/Discord/Teams (it wrote the
@@ -659,7 +659,7 @@
 > can't be bypassed, stripped spoofable client-cert fingerprint headers at the
 > proxy, and confined the ClickHouse built-in `default` user to loopback.
 
-> **Latest (2.62.0) — Correctness-fix sweep (multi-agent audit, rounds 28–31):**
+> **Previous (2.62.0) — Correctness-fix sweep (multi-agent audit, rounds 28–31):**
 > a whole-platform adversarial audit closed a batch of concrete correctness and
 > isolation defects, each tied to a specific input→wrong-output and verified
 > against the 13,882-test suite or a standalone repro. Highlights: **credential
