@@ -18,6 +18,7 @@ import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, For
 import { insertAgentSchema, type InsertAgent, type Agent } from "@shared/schema";
 import { agentConnectionState, isAgentConnUp, type AgentConnLevel } from "@shared/agentConnection";
 import { AGENT_INSTALLER_OPTIONS, defaultEndpointAgentName } from "@shared/agentInstallers";
+import { isAgentOutdated } from "@shared/agentVersion";
 import { Plus, Settings2, Shield, Trash2, Eye, EyeOff, Copy, Activity, Download, Loader2, Zap, ShieldAlert, Search, Cloud } from "lucide-react";
 import { apiRequest, apiJson } from "@/lib/queryClient";
 
@@ -74,19 +75,6 @@ interface AgentGroup {
 
 function getAgentConfig(agent: Agent): AgentConfig {
   return (agent.config as AgentConfig | null) ?? {};
-}
-
-// Tiny semver-ish compare so the UI can flag an outdated agent (matches the
-// agent's own comparator). Returns true when `reported` is older than `server`.
-function isAgentOutdated(reported?: string | null, server?: string | null): boolean {
-  if (!reported || !server) return false;
-  const parse = (v: string) => v.replace(/^v/, "").split("-")[0].split(".").map((n) => parseInt(n, 10) || 0);
-  const a = parse(reported), b = parse(server);
-  for (let i = 0; i < 3; i++) {
-    if ((a[i] ?? 0) < (b[i] ?? 0)) return true;
-    if ((a[i] ?? 0) > (b[i] ?? 0)) return false;
-  }
-  return false;
 }
 
 const linesToArray = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean);
