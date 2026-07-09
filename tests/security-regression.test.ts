@@ -699,6 +699,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "uebaEngine.ts: both UEBA advisory-lock keys must apply the % 9007199254740991 reduction (shared lock)");
 }
 
+// ── 74. SOC secure-backup admin gate must not fall back to the IdP claim role ───
+{
+  const soc = stripComments(read("server/routes/socOperations.ts"));
+  ok(!/user\?\.role \?\? user\?\.claims\?\.role/.test(soc),
+    "socOperations.ts: role gates must use the server-stamped user.role, never the untrusted claims.role fallback");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

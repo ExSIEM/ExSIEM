@@ -2,6 +2,41 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.94.0] - 2026-07-09
+
+### Security-hardening sweep — round 50 (SOC ops, correlation, threat-intel)
+
+A multi-agent adversarial review of alert stitching (`server/alertStitchingEngine.ts`),
+the autonomous AI investigator (`server/autonomousInvestigator.ts`), the community
+threat-intel network (`server/communityThreatNetwork.ts`), the ingest-path log
+normalizers, and SOC operations (`server/routes/socOperations.ts`). `tsc --noEmit`
+clean; 13,882 project tests green; the security-regression gate at 120 invariants.
+
+**Authorization hardening:**
+- **SOC secure-backup admin gates removed the untrusted IdP-claim role fallback.** The
+  four `/api/soc/backups/secure/*` handlers gated on `roleAtLeast(user.role ??
+  user.claims.role, "admin")`. The `claims.role` fallback is dead code today (every
+  auth path — OIDC, native, API-key — stamps a server-controlled `user.role` and
+  fails closed to `viewer`; `claims.role` is never populated), but it is the exact
+  claims-trust anti-pattern the platform's authz policy forbids. Gates now read the
+  server-stamped `user.role` only.
+
+**Reviewed clean (no changes needed):**
+- **Alert stitching** — correlation keys are tenant-prefixed (no empty/default-tenant
+  collision), null-tenant alerts are skipped, aggregation is bounded (LIMIT + per-offense
+  caps), scoring divisors/logs are all guarded, and every `sql` fragment is parameterized.
+- **Autonomous investigator** — every query tenant-scoped from the server session,
+  attacker-controllable evidence wrapped in `<UNTRUSTED_EVIDENCE>` with the AI output
+  reaching no state-changing sink (confidence clamped, playbooks not auto-executed,
+  auto-action floored on non-attacker-controlled evidence), resource-bounded, no raw SQL.
+- **Community threat network** — the only outbound fetch is operator-configured and
+  gated by the DNS-resolving SSRF guard + `redirect:"error"`; enrichment is tenant-scoped
+  (no cross-tenant oracle), aggregates return counts only, all SQL parameterized, ingest
+  bounded.
+
+**Regression gate:** invariant #74 added — SOC role gates must not fall back to the IdP
+claim role.
+
 ## [2.93.0] - 2026-07-09
 
 ### Security-hardening sweep — round 49 (AI-endpoint SSRF, UEBA, SOAR, federation)

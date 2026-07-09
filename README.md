@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.93.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.94.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.93.0) — Security-hardening sweep round 49 (AI-endpoint SSRF, UEBA, SOAR):**
+> **Latest (2.94.0) — Security-hardening sweep round 50 (SOC ops, correlation, threat-intel):**
+> a multi-agent adversarial review of alert stitching, the autonomous AI investigator,
+> the community threat-intel network, the ingest-path log normalizers, and SOC shift/case
+> operations. The reviewed modules held up strongly — alert stitching (tenant-prefixed
+> correlation keys, bounded aggregation, guarded scoring math), the autonomous
+> investigator (tenant-scoped queries, untrusted-evidence prompt wrapping, AI output
+> reaching no state-changing sink), and the community threat network (SSRF DNS-guarded
+> outbound, tenant-scoped enrichment, parameterized SQL) all reviewed **clean**. The one
+> change: SOC secure-backup admin gates read `user.role ?? user.claims.role` — the IdP
+> claim fallback is dead code today (the session always stamps a server-controlled role),
+> but it is the exact anti-pattern our authz policy forbids, so the untrusted-claim
+> fallback is removed (server role only). One new gate invariant locks it in (120 total).
+> See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
+
+> **Previous (2.93.0) — Security-hardening sweep round 49 (AI-endpoint SSRF, UEBA, SOAR):**
 > a multi-agent adversarial review of the AI-model provider, cross-tenant federated
 > search, forensic export, the SOAR engine, and UEBA. **The AI-model endpoint was the one
 > outbound-fetch surface that skipped the DNS-resolving SSRF guard** used everywhere else:
@@ -422,7 +436,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.93.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.94.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled
