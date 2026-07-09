@@ -99,7 +99,12 @@ const _piscinaExecArgv = workerFile && workerFile.endsWith(".ts") ? ["--import",
 // takes down ingest for every tenant. A finite maxQueue makes pool.run() reject
 // when full; the soft check in processBatch sheds load before that, counting the
 // drop rather than crashing. Tune via SYSLOG_MAX_QUEUE (0 disables the soft shed).
-const SYSLOG_MAX_QUEUE = Math.max(0, parseInt(process.env.SYSLOG_MAX_QUEUE || "8192", 10) || 8192);
+// Parse without `|| 8192`: that collapsed a legitimate 0 (the documented "disable
+// the soft shed / unbounded queue" value) back to 8192, so an operator running the
+// FAST_LANE benchmark that zeroes the limiters silently got maxQueue=8192 and
+// shed-at 6144 — dropping the very burst they meant to buffer.
+const _syslogMaxQueue = parseInt(process.env.SYSLOG_MAX_QUEUE ?? "8192", 10);
+const SYSLOG_MAX_QUEUE = Math.max(0, Number.isFinite(_syslogMaxQueue) ? _syslogMaxQueue : 8192);
 // Soft threshold: shed at 75% so there's headroom before the hard maxQueue reject.
 const SYSLOG_QUEUE_SHED_AT = Math.floor(SYSLOG_MAX_QUEUE * 0.75);
 

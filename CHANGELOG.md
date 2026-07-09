@@ -2,6 +2,66 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.91.0] - 2026-07-08
+
+### Correctness sweep — round 45 (provisioning, supply-chain, ingest)
+
+A multi-agent audit of tenant/user provisioning, the deception/zero-trust/supply-chain
+engines, SOAR action executors, and ingest workers/staging. `tsc --noEmit` clean;
+13,882 project tests green; the typosquat fix verified with a standalone repro.
+
+**Provisioning:**
+- **New tenants got no RBAC roles.** `roles.name` had a GLOBAL unique constraint, so
+  `seedDefaultRoles`' `onConflictDoNothing` seeded the built-in admin/analyst/viewer
+  roles for the FIRST tenant only — every later tenant's inserts collided on the
+  global name and were silently dropped, leaving its `roles` table empty
+  (`/api/roles` returned `[]`), so its admins couldn't see or assign any RBAC role.
+  Swapped the constraint for a per-tenant composite `(name, tenant_id)`: schema.ts
+  declares it and `seedDefaultRoles` runs an idempotent runtime migration (drop the
+  legacy constraint, create the composite index) before seeding. Safe because the old
+  global constraint made any duplicate `(name, tenant_id)` impossible.
+
+**Supply chain:**
+- **The legit Rust crate `reqwest` was flagged as a typosquat.** `isTyposquat` checked
+  the exact-match ("legitimate") guard per-iteration, so a popular package within
+  edit-distance ≤2 of an EARLIER-listed popular package was flagged before the loop
+  reached its own entry — `reqwest` matched `requests` and raised a false high-severity
+  typosquat risk + alert. Do the whole-set exact-match check before the distance loop.
+- **Risks duplicated within a scan.** Dedup ran only against existing DB rows, not
+  within the batch (no unique constraint), so detectors that emit multiple risks with
+  the same `(riskType, affectedComponent)` in one scan inserted duplicate active rows,
+  inflating `activeRisks` COUNT(*) out of sync with the COUNT(DISTINCT component) tile.
+  Dedup within the batch too.
+- **`logsAnalyzed` was hard-coded to 5000** in the scan record + response regardless of
+  actual volume; thread the real `recentLogs.length` through.
+
+**Ingest:**
+- **`SYSLOG_MAX_QUEUE=0` (documented "unbounded/disable" value) was ignored.**
+  `parseInt(env || "8192") || 8192` collapsed a legitimate 0 back to 8192, so an
+  operator running the FAST_LANE benchmark that zeroes the limiters silently got
+  maxQueue=8192 with shed-at 6144 and dropped the very burst they meant to buffer.
+  Parse without the `||`-0-swallow.
+
+### Deferred / flagged (dedicated round needed)
+- **The 400+ out-of-box SOAR seed playbooks systematically mismatch the engine's
+  config/interpolation contract.** The seeds use `endpoint`/`payload` where the engine
+  reads `url`/`body` (every seeded `api_call` is a no-op), `field` where enrichment
+  reads `ioc` (enriches the wrong entity), `source: enrichment_result` and `direction`
+  where `block_ip` reads `ip` (blocks the wrong entity), `channel`/`subject`/`template`
+  where notifications read `channelType`/`title`/`message` (sent nothing, reported
+  success), and `{{steps[N].x}}` / `storeAs` aliases / `$var` where `resolveVars` only
+  handles `{{step_N_output.field}}`/`{{triggerData.field}}`. Fixing this right means
+  broadening the engine's action/interpolation contract and/or rewriting many seeds,
+  each with per-executor verification — too large and interconnected to land safely in
+  a broad sweep, so it's flagged for a focused round. (The engine itself and inline
+  route-authored playbooks use the correct contract and are fine.)
+
+### Reviewed clean (no correctness bug at the HIGH/strong-MEDIUM bar)
+- Zero-trust posture math (pillar caps sum to 100, no over/underflow), deception
+  attribution + tenant scoping, license/entitlement gating, first-admin registration,
+  batchLogWriter buffer swap/flush/requeue, stagingFlusher drain, and the cluster
+  worker-restart singleton gating.
+
 ## [2.90.0] - 2026-07-08
 
 ### Correctness sweep — round 44 (ExQL, detection, threat-intel, compliance)

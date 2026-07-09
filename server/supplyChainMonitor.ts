@@ -231,12 +231,17 @@ const MAX_PKG_NAME_LEN = 64;
 function isTyposquat(packageName: string): { isTyposquat: boolean; target?: string; distance?: number } {
   if (packageName.length > MAX_PKG_NAME_LEN) return { isTyposquat: false };
   const clean = packageName.toLowerCase().replace(/[-_]/g, "");
-  for (const popular of POPULAR_PACKAGES) {
-    const cleanPopular = popular.replace(/[-_]/g, "");
-    if (clean === cleanPopular) return { isTyposquat: false }; // exact match = legitimate
-    const dist = levenshtein(clean, cleanPopular);
+  const cleaned = POPULAR_PACKAGES.map((p) => p.replace(/[-_]/g, ""));
+  // Whole-set exact-match check FIRST. Doing it per-iteration meant a legit popular
+  // package within edit-distance ≤2 of an EARLIER-listed popular package was flagged
+  // before the loop reached its own exact entry — e.g. `reqwest` (a real Rust crate)
+  // matched `requests` (dist 2, listed first) and got a false "high" typosquat risk
+  // + alert.
+  if (cleaned.includes(clean)) return { isTyposquat: false };
+  for (let i = 0; i < POPULAR_PACKAGES.length; i++) {
+    const dist = levenshtein(clean, cleaned[i]);
     if (dist > 0 && dist <= 2) {
-      return { isTyposquat: true, target: popular, distance: dist };
+      return { isTyposquat: true, target: POPULAR_PACKAGES[i], distance: dist };
     }
   }
   return { isTyposquat: false };
@@ -262,7 +267,7 @@ async function detectRisksInLogs(
   tenantId: string,
   windowMinutes: number,
   customAllowlist: Set<string>
-): Promise<DetectedRisk[]> {
+): Promise<{ risks: DetectedRisk[]; logsAnalyzed: number }> {
   const detected: DetectedRisk[] = [];
   const since = new Date(Date.now() - windowMinutes * 60 * 1000);
 
@@ -553,7 +558,7 @@ async function detectRisksInLogs(
     }
   }
 
-  return detected;
+  return { risks: detected, logsAnalyzed: recentLogs.length };
 }
 
 // ── Deduplication: skip if same risk exists and is still active ──────────────
@@ -622,7 +627,7 @@ export async function scanForSupplyChainRisks(tenantId: string): Promise<{
   );
 
   // Detect risks in the last 20 minutes of logs
-  const newRisks = await detectRisksInLogs(tenantId, 20, customAllowlist);
+  const { risks: newRisks, logsAnalyzed } = await detectRisksInLogs(tenantId, 20, customAllowlist);
 
   // Batch dedup check: one query instead of N (one per risk)
   const existingRows = newRisks.length > 0
@@ -637,7 +642,19 @@ export async function scanForSupplyChainRisks(tenantId: string): Promise<{
     (existingRows.rows as Array<{ risk_type: string; affected_component: string }>)
       .map(r => `${r.risk_type}:${r.affected_component}`)
   );
-  const dedupedRisks = newRisks.filter(r => !existingSet.has(`${r.riskType}:${r.affectedComponent}`));
+  // Dedup WITHIN the batch too, not just against the DB. Several detectors emit
+  // multiple risks with the same (riskType, affectedComponent) in one scan (one
+  // per matching log line for typosquat; per-destination for ci_cd/beaconing keyed
+  // on the shared process), and there's no unique constraint — so two identical
+  // `typosquat:reqwest` lines inserted two active rows, inflating activeRisks
+  // COUNT(*) out of sync with the COUNT(DISTINCT component) tile.
+  const seenInBatch = new Set<string>();
+  const dedupedRisks = newRisks.filter(r => {
+    const key = `${r.riskType}:${r.affectedComponent}`;
+    if (existingSet.has(key) || seenInBatch.has(key)) return false;
+    seenInBatch.add(key);
+    return true;
+  });
 
   let risksFound = 0;
 
@@ -674,10 +691,10 @@ export async function scanForSupplyChainRisks(tenantId: string): Promise<{
   // Record scan metadata
   await db.execute(sql`
     INSERT INTO supply_chain_scans (id, tenant_id, scanned_at, logs_analyzed, risks_found, scan_duration_ms)
-    VALUES (gen_random_uuid(), ${tenantId}, NOW(), 5000, ${risksFound}, ${durationMs})
+    VALUES (gen_random_uuid(), ${tenantId}, NOW(), ${logsAnalyzed}, ${risksFound}, ${durationMs})
   `).catch(() => {});
 
-  return { risksFound, logsAnalyzed: 5000, durationMs };
+  return { risksFound, logsAnalyzed, durationMs };
 }
 
 // ── Public Query API ──────────────────────────────────────────────────────────

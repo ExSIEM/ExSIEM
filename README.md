@@ -9,9 +9,24 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.90.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.91.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.90.0) — Correctness sweep round 44 (ExQL, detection, threat-intel, compliance):**
+> **Latest (2.91.0) — Correctness sweep round 45 (provisioning, supply-chain, ingest):**
+> a multi-agent audit of tenant/user provisioning, the deception/zero-trust/supply-chain
+> engines, SOAR action executors, and ingest workers. **New tenants got no RBAC roles** —
+> `roles.name` was globally unique, so the built-in admin/analyst/viewer roles seeded
+> only for the first tenant and every later tenant's `/api/roles` was empty; now
+> per-tenant. **The legit Rust crate `reqwest` was flagged as a typosquat** (an
+> exact-match guard was checked in the wrong order), raising a false high-severity
+> supply-chain alert; supply-chain risks also **duplicated within a scan** and reported
+> a hard-coded "5000 logs analyzed." And **`SYSLOG_MAX_QUEUE=0`** (the documented
+> unbounded/disable value) was silently forced back to 8192, dropping bursts an operator
+> meant to buffer. Zero-trust posture math and the ingest buffer/flush lifecycle reviewed
+> **clean**. Also flagged: the 400+ out-of-box **SOAR seed playbooks systematically
+> mismatch the engine's config/interpolation contract** — a dedicated fix round. See
+> [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
+
+> **Previous (2.90.0) — Correctness sweep round 44 (ExQL, detection, threat-intel, compliance):**
 > a multi-agent audit of the hunt/search workbench, alert suppression, the compliance
 > engine, and reference-data. In **ExQL**, `dedup` on a `rex`/`extract`-created field
 > **collapsed the whole result to one row** (dedup ran before the field was populated),
