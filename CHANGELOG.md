@@ -2,6 +2,64 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.90.0] - 2026-07-08
+
+### Correctness sweep — round 44 (ExQL, detection, threat-intel, compliance)
+
+A multi-agent audit of the hunt/search workbench + stateful ExQL pipes, alert
+suppression/routing, the compliance engine, and reference-data/lookups.
+`tsc --noEmit` clean; 13,882 project tests green; ExQL pipe fixes verified with a
+standalone repro.
+
+**ExQL (hunt/search):**
+- **`dedup` on a `rex`/`extract`-created field collapsed the result to ONE row.**
+  The deferred dedup (for a field that only exists after eval/extract/rex) ran
+  BEFORE those transform loops, so on the no-stats path the dedup key was `""` for
+  every row — `rex "(?<sess>…)" | dedup sess` returned 1 row instead of one per
+  session. Moved the deferred dedup to run after the transform loops.
+- **`transaction … startswith=` never split an open session.** A new
+  startswith-matching event within span/count was appended to the current
+  transaction instead of starting a new one, so `login,action,login,action` became
+  one transaction of 4 instead of two. Close the open group and start fresh on a
+  startswith match.
+
+**Detection:**
+- **Threshold rules mis-counted `equals`/`not_equals` first conditions.** The DB
+  window-count clause used `lower(col)` (case-insensitive) while the in-memory
+  matcher compares case-sensitively (`===`/`!==`). For a threshold>1 rule the count
+  and matcher disagreed: `not_equals` dropped real case-variant matches from the
+  count so the threshold was never reached and the **alert never persisted despite
+  the match firing** (violating "count-all → never miss"); `equals` counted
+  case-variants the rule rejects, firing on insufficient evidence. Aligned the count
+  clause to the matcher.
+
+**Threat intel:**
+- **Domain IOCs were never batch-correlated.** `correlateIOCsWithLogs` extracted
+  `domains` and gated on them but only ever queried IPs, so a Domain IOC (e.g. a
+  MISP import) appearing in a recent log produced no "Threat Intel Match" alert on
+  the 30-min backfill path. Added a domain-match block mirroring the IP path
+  (bounded by tenant + 24h, then ILIKE against message, with the same dedup). The
+  live pipeline already catches domains on ingest; this closes the backfill gap.
+
+**Compliance:**
+- **Control evidence ignored `periodEnd`.** Continuous-monitoring and
+  incident-response checks applied only the `periodStart` lower bound, so a
+  historical/closed-period report counted all logs/offenses AFTER the attested
+  window — a tenant that logged nothing during the quarter but started later still
+  "passed." Bound both ends with `lte(…, periodEnd)`.
+
+### Deferred / not fixed (flagged)
+- **ExQL IOC enrichment (`applyIOCLookup`) is case-sensitive** where the live matcher
+  lowercases — but hashes are deliberately case-significant, so a blanket lowercase
+  would break hash matching; a type-aware fix is needed, left for a focused change.
+- Suppression rules apply only to correlation-rule alerts (not IOC/agent-detection
+  alerts) — a scope/feature gap, not a logic defect.
+
+### Reviewed clean (no correctness bug at the HIGH/strong-MEDIUM bar)
+- streamstats/eventstats/multistats/bin/eval/ioclookup, saved-search scheduler +
+  cron, suppression engine (AND/OR, expiry, windows), maintenance windows, and the
+  realtime IOC hot-path matcher.
+
 ## [2.89.0] - 2026-07-08
 
 ### Fix — crypto AAD tenant-binding, MISP response OOM cap, backup-encryption honesty

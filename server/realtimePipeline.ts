@@ -496,8 +496,15 @@ function firstConditionCountClause(firstCond: CompiledRule["conditions"][0] | un
   switch (op) {
     case "contains":     return sql`AND ${col} ILIKE ${like}`;
     case "not_contains": return sql`AND (${col} IS NULL OR ${col} NOT ILIKE ${like})`;
-    case "equals":       return sql`AND lower(${col}) = ${lv}`;
-    case "not_equals":   return sql`AND (${col} IS NULL OR lower(${col}) <> ${lv})`;
+    // equals/not_equals must be CASE-SENSITIVE here to match the in-memory
+    // matcher (compileRule/evaluateCondition compare with strict === / !== on the
+    // raw value). The old lower(col) made the window count disagree with the
+    // matcher: for not_equals a threshold rule dropped real case-variant matches
+    // from the count → alert never persisted despite the match firing (violating
+    // "count-all → never miss"); for equals it counted case-variants the rule
+    // rejects → premature fire. Compare against the original-case value.
+    case "equals":       return sql`AND ${col} = ${v}`;
+    case "not_equals":   return sql`AND (${col} IS NULL OR ${col} <> ${v})`;
     case "starts_with":  return sql`AND ${col} ILIKE ${lv + "%"}`;
     case "ends_with":    return sql`AND ${col} ILIKE ${"%" + lv}`;
     case "exists":       return sql`AND ${col} IS NOT NULL AND ${col} <> ''`;

@@ -38,7 +38,7 @@ import {
   insertAiTaskAssignmentSchema,
   insertDataFieldSchema
 } from "@shared/schema";
-import { eq, and, or, desc, sql, ilike, inArray, gte, count, isNull } from "drizzle-orm";
+import { eq, and, or, desc, sql, ilike, inArray, gte, lte, count, isNull } from "drizzle-orm";
 import { randomBytes, createHash, timingSafeEqual } from "crypto";
 import { z } from "zod";
 
@@ -2952,13 +2952,19 @@ router.post("/compliance-reports/:id/generate", isAuthenticated, requireAnalyst,
         // 2. Detection coverage — at least one enabled correlation rule.
         checks.push({ pass: await cnt(correlationRules, and(eq(correlationRules.tenantId, tenantId), eq(correlationRules.isEnabled, true))) > 0 });
         // 3. Continuous monitoring — logs actually ingested in the period.
-        checks.push({ pass: await cnt(securityLogs, and(eq(securityLogs.tenantId, tenantId), gte(securityLogs.timestamp, periodStart))) > 0 });
+        // Bound BOTH ends: a historical/closed-period report (periodEnd in the
+        // past) must attest only to evidence WITHIN the window. With only the
+        // periodStart lower bound, all post-period logs/offenses were counted, so
+        // a tenant that logged nothing during the attested quarter but started
+        // later still "passed" — a false attestation on exactly the audit reports
+        // that matter.
+        checks.push({ pass: await cnt(securityLogs, and(eq(securityLogs.tenantId, tenantId), gte(securityLogs.timestamp, periodStart), lte(securityLogs.timestamp, periodEnd))) > 0 });
         // 4. Incident response — offenses in the period are being triaged.
-        const totalOff = await cnt(offenses, and(eq(offenses.tenantId, tenantId), gte(offenses.createdAt, periodStart)));
+        const totalOff = await cnt(offenses, and(eq(offenses.tenantId, tenantId), gte(offenses.createdAt, periodStart), lte(offenses.createdAt, periodEnd)));
         if (totalOff === 0) {
           checks.push({ pass: true }); // nothing outstanding to respond to
         } else {
-          const resolvedOff = await cnt(offenses, and(eq(offenses.tenantId, tenantId), gte(offenses.createdAt, periodStart), inArray(offenses.status, ["resolved", "closed", "false_positive"] as any)));
+          const resolvedOff = await cnt(offenses, and(eq(offenses.tenantId, tenantId), gte(offenses.createdAt, periodStart), lte(offenses.createdAt, periodEnd), inArray(offenses.status, ["resolved", "closed", "false_positive"] as any)));
           const ratio = resolvedOff / totalOff;
           checks.push({ pass: ratio >= 0.7, partial: ratio > 0 && ratio < 0.7 });
         }
