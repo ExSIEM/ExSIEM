@@ -16,6 +16,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { insertAgentSchema, type InsertAgent, type Agent } from "@shared/schema";
+import { agentConnectionState, isAgentConnUp, type AgentConnLevel } from "@shared/agentConnection";
 import { Plus, Settings2, Shield, Trash2, Eye, EyeOff, Copy, Activity, Download, Loader2, Zap, ShieldAlert, Search, Cloud } from "lucide-react";
 import { apiRequest, apiJson } from "@/lib/queryClient";
 
@@ -561,25 +562,26 @@ export default function AgentsPage() {
   // ~60s), the way Wazuh shows Active / Disconnected / Never connected. This is
   // distinct from the lifecycle `status` (active/revoked): an enrolled agent
   // stays "active" but goes Offline the moment it stops checking in.
+  // Presentation for each level; the level/label decision lives in the shared,
+  // unit-tested agentConnectionState() so the list can't drift from Fleet Health.
+  const CONN_STYLES: Record<AgentConnLevel, { dot: string; badge: string }> = {
+    online:  { dot: "bg-green-500 animate-pulse", badge: "border-green-400 text-green-700 dark:text-green-400" },
+    stale:   { dot: "bg-amber-500",               badge: "border-amber-400 text-amber-700 dark:text-amber-400" },
+    offline: { dot: "bg-red-500",                 badge: "border-red-400 text-red-700 dark:text-red-400" },
+    never:   { dot: "bg-gray-400",                badge: "border-gray-300 text-gray-500 dark:text-gray-400" },
+  };
   const connectionState = (lastSeen?: string | null) => {
-    const t = lastSeen ? new Date(lastSeen).getTime() : NaN;
-    if (!lastSeen || isNaN(t)) {
-      return { label: "Never connected", dot: "bg-gray-400", badge: "border-gray-300 text-gray-500 dark:text-gray-400", title: "This agent has never checked in" };
-    }
-    const age = Date.now() - t;
-    const staleMs = staleAfterSecs * 1000;
-    const title = `Last check-in ${relTime(t)}`;
-    // Within the SLA window → Online (matches Fleet Health "healthy"); just past
-    // it → Stale; well past → Offline. Both Stale and Offline are "down" per SLA.
-    if (age <= staleMs)     return { label: "Online",  dot: "bg-green-500 animate-pulse", badge: "border-green-400 text-green-700 dark:text-green-400", title };
-    if (age <= staleMs * 2) return { label: "Stale",   dot: "bg-amber-500",               badge: "border-amber-400 text-amber-700 dark:text-amber-400", title };
-    return { label: "Offline", dot: "bg-red-500", badge: "border-red-400 text-red-700 dark:text-red-400", title };
+    const t = lastSeen ? new Date(lastSeen).getTime() : null;
+    const lastMs = t != null && Number.isFinite(t) ? t : null;
+    const { level, label } = agentConnectionState(lastMs, Date.now(), staleAfterSecs);
+    const title = lastMs == null ? "This agent has never checked in" : `Last check-in ${relTime(lastMs)}`;
+    return { label, level, title, ...CONN_STYLES[level] };
   };
 
   // Online = within the SLA heartbeat window. Stale/Offline (both past the SLA)
   // and Never connected all count as down, matching the Fleet Health page.
   const isAgentOnline = (a: Agent) => {
-    return connectionState((a as any).lastHeartbeatAt ?? a.lastSeen).label === "Online";
+    return isAgentConnUp(connectionState((a as any).lastHeartbeatAt ?? a.lastSeen).level);
   };
   // Sort worst-first so problem agents surface to the top of the list.
   const connRank = (a: Agent) => {
