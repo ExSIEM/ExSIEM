@@ -2,6 +2,38 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.104.0] - 2026-07-09
+
+### SOAR playbook contract reconciliation — round 46
+
+A focused round on the finding flagged in 2.91.0: the 400+ out-of-box seed playbooks
+use config keys and interpolation syntax the engine didn't read, so they silently
+targeted the wrong entity or dropped cross-step data. These are backward-compatible
+engine changes — explicitly-authored steps that already use the primary keys are
+unaffected (those still take precedence). `tsc --noEmit` clean; 13,882 tests green;
+interpolation verified with a standalone repro.
+
+- **Variable interpolation** (`resolveVars`): now resolves the `{{steps[N].field}}`
+  form (0-indexed → the engine's `step_<N+1>_output`) and numeric `[i]` array
+  indices, and each step's output is exposed under its `storeAs` alias so
+  `{{alias.field}}` resolves. Previously all of these returned the literal
+  `{{placeholder}}` and cross-step data passing was broken.
+- **enrichment**: honors `field` (the indicator to enrich, e.g. `destinationIp` /
+  `cveId`). Steps meaning to enrich the destination IP or a CVE were silently
+  enriching `triggerData.sourceIp`.
+- **block_ip**: honors `field` and `source: "enrichment_result"`. Exfil-destination
+  and C2-block steps were blocking `triggerData.sourceIp` — the wrong entity — and
+  reporting success.
+- **send_notification**: accepts `subject`/`template` as aliases for `title`/`message`
+  so the operator-authored content isn't dropped.
+
+### Still deferred (larger follow-up)
+- `api_call` uses `endpoint` (relative) + `payload` + `$var` where the engine reads
+  `url` (absolute, SSRF-guarded) + `body`; wiring relative internal-API calls needs
+  auth + a routing decision. A `$var` interpolation form and a snake_case↔camelCase
+  field-normalization layer, a string `condition` expression parser, and multi-channel
+  notification routing (soc_email/pagerduty → configured integrations) also remain.
+
 ## [2.103.0] - 2026-07-09
 
 ### Security-hardening sweep — round 59 (systemic ReDoS-class close-out)
