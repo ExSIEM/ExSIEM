@@ -17,20 +17,16 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { insertAgentSchema, type InsertAgent, type Agent } from "@shared/schema";
 import { agentConnectionState, isAgentConnUp, type AgentConnLevel } from "@shared/agentConnection";
+import { AGENT_INSTALLER_OPTIONS, defaultEndpointAgentName } from "@shared/agentInstallers";
 import { Plus, Settings2, Shield, Trash2, Eye, EyeOff, Copy, Activity, Download, Loader2, Zap, ShieldAlert, Search, Cloud } from "lucide-react";
 import { apiRequest, apiJson } from "@/lib/queryClient";
 
 // Per-OS installer metadata for the Install dialog. `os` maps to the
-// ?os= query param accepted by GET /api/agents/:id/installer. `installCmd` is
-// the copy-paste command the operator runs on the endpoint after downloading
-// the installer (Wazuh-style deploy flow: pick OS → download → run command).
-const INSTALLER_OPTIONS: { os: string; label: string; filename: string; blurb: string; installCmd: string }[] = [
-  { os: "windows", label: "Windows", filename: "exsiem-agent-install-windows.ps1", blurb: "PowerShell installer — registers a startup scheduled task running as SYSTEM. Run in an elevated PowerShell.", installCmd: "powershell -ExecutionPolicy Bypass -File .\\exsiem-agent-install-windows.ps1" },
-  { os: "linux", label: "Linux", filename: "exsiem-agent-install-linux.sh", blurb: "Shell installer — installs a systemd service. Run as root.", installCmd: "sudo bash exsiem-agent-install-linux.sh" },
-  { os: "debian", label: "Debian / Ubuntu", filename: "exsiem-agent.deb", blurb: "Native .deb package — installs and starts the systemd service.", installCmd: "sudo apt install -y ./exsiem-agent.deb" },
-  { os: "macos", label: "macOS", filename: "exsiem-agent-install-macos.command", blurb: "Double-clickable installer — installs a launchd daemon. Requires Homebrew Node.", installCmd: "bash exsiem-agent-install-macos.command" },
-  { os: "docker", label: "Docker", filename: "docker-compose.yml", blurb: "docker-compose.yml with the key baked in.", installCmd: "docker compose up -d" },
-];
+// ?os= query param accepted by GET /api/agents/:id/installer. The per-OS
+// metadata (label/filename/blurb/installCmd) is single-sourced in
+// shared/agentInstallers.ts and cross-checked against the server generator by
+// tests, so the dropdown can't drift from the installers it downloads.
+const INSTALLER_OPTIONS = AGENT_INSTALLER_OPTIONS;
 
 interface AgentConfig {
   fimPaths?: string[];
@@ -284,7 +280,7 @@ export default function AgentsPage() {
   // "register an agent first" step so an operator can just grab an installer.
   const quickDeployMutation = useMutation({
     mutationFn: async () => {
-      const name = `endpoint-${Date.now().toString(36)}`;
+      const name = defaultEndpointAgentName(Date.now());
       const res = await apiRequest('/api/agents', 'POST', { name, type: "endpoint" });
       return await res.json();
     },

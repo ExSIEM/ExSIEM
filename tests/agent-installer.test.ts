@@ -17,7 +17,8 @@ function assert(cond: boolean, name: string) {
 function section(n: string) { console.log(`\n── ${n} ──`); }
 
 async function main() {
-  const { generateInstaller, RUNTIME_JS, NODE_DIST_VERSION } = await import("../server/agentInstaller");
+  const { generateInstaller, RUNTIME_JS, NODE_DIST_VERSION, INSTALLER_OS_LIST } = await import("../server/agentInstaller");
+  const { AGENT_INSTALLER_OPTIONS, defaultEndpointAgentName } = await import("../shared/agentInstallers");
   const opts = { agentName: "win-host-1", apiKey: "KEY-ABC-123", baseUrl: "https://siem.example.com" };
   const runtimeFiles = RUNTIME_JS.map((name: string) => ({ name, content: Buffer.from("x") }));
 
@@ -105,6 +106,31 @@ async function main() {
     assert(r.status === 0, `${os}: generated script passes bash -n`);
   }
   rmSync(tmp, { recursive: true, force: true });
+
+  // ── Quick-deploy UI options ⇔ server generator (no drift) ────────────────────
+  section("shared installer options ⇔ server");
+  const sharedOsSet = AGENT_INSTALLER_OPTIONS.map((o: any) => o.os).sort();
+  assert(JSON.stringify(sharedOsSet) === JSON.stringify([...INSTALLER_OS_LIST].sort()),
+    "shared AGENT_INSTALLER_OPTIONS covers exactly INSTALLER_OS_LIST");
+  for (const o of AGENT_INSTALLER_OPTIONS) {
+    const gen = generateInstaller(o.os, opts as any, runtimeFiles as any);
+    assert(gen.filename === o.filename, `${o.os}: UI filename matches generated (${o.filename})`);
+    assert(typeof o.installCmd === "string" && o.installCmd.length > 0, `${o.os}: has a non-empty install command`);
+    // Script/package installers name their artifact in the run command (docker
+    // runs compose, so it's exempt).
+    if (o.os !== "docker") {
+      assert(o.installCmd.includes(o.filename), `${o.os}: install command references ${o.filename}`);
+    }
+  }
+
+  // ── Quick-deploy default name ────────────────────────────────────────────────
+  section("defaultEndpointAgentName");
+  assert(defaultEndpointAgentName(0) === "endpoint-0", "epoch 0 → endpoint-0");
+  assert(defaultEndpointAgentName(1_700_000_000_000) === `endpoint-${(1_700_000_000_000).toString(36)}`,
+    "base36 of epoch ms");
+  assert(defaultEndpointAgentName(123) === defaultEndpointAgentName(123), "deterministic for a fixed time");
+  assert(/^endpoint-[0-9a-z]+$/.test(defaultEndpointAgentName(1_700_000_000_123)),
+    "name is a safe slug (endpoint-<base36>)");
 
   console.log("\n══════════════════");
   console.log(`  Agent-installer tests: ${passed} passed, ${failed} failed`);
