@@ -2,6 +2,51 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.100.0] - 2026-07-09
+
+### Security-hardening sweep — round 56 (API-key scope, breach math, zero-trust)
+
+A multi-agent adversarial review of API-key auth (`server/apiKeyService.ts`), the
+ClickHouse cold-tier query builder, the zero-trust engine (`server/zeroTrustEngine.ts`),
+MITRE coverage routes, and the breach calculator (`server/breachCalculator.ts`).
+`tsc --noEmit` clean; 13,882 project tests green; the security-regression gate at 138
+invariants (3 new).
+
+**API-key scope escalation (MED):**
+- **A coarse write gate let a restricted key perform active response.** `keyAllowsWrite`
+  is a single global boolean (true if a key holds *any* `write:`/`manage:`/`respond:`/…
+  scope), and per-scope enforcement only happened on routes carrying `requireScope`. The
+  high-impact active-response routes did not carry it, so a key minted for log shipping
+  (`scopes: ["write:logs"]`) could `POST /api/soc/response/isolate-host` / `block-ip` —
+  defeating the scope restriction on a leaked/deliberately-narrow key. All five
+  active-response routes (`block-ip`, `unblock-ip`, `isolate-host`, `watch-user`,
+  `unwatch-user`) now enforce `requireScope("respond:actions")`. Session/cookie callers are
+  unaffected (`requireScope` passes non-key auth through to role governance).
+
+**Breach-calculator integrity (MED + LOW):**
+- **Unvalidated `annualRevenue` poisoned the fine math (MED).** The field maps to a
+  free-text column, so `"1e400"`/`"Infinity"` parsed to `Infinity`; GDPR uses an uncapped
+  `Math.max`, so `Infinity` propagated into every fine, the persisted `total_*_fine` text
+  columns (`"Infinity"`), and the AI narrative (`"∞"`) — corrupting the report for all
+  readers. Revenue is now finite/positive-guarded.
+- **Negative `estimatedRecordsAffected` inverted fine ranges (LOW).** A negative signed
+  integer produced negative fines and broke the `min ≤ likely ≤ max` invariant; the input
+  is now clamped to a non-negative integer.
+
+**Zero-trust robustness (LOW):**
+- `countActiveSources` lacked the recent-row bound + try/catch of its hardened sibling
+  `countMatchingLogs`, so a very large window could hit `statement_timeout` and fail the
+  whole assessment on every page load. It now mirrors the bounded, guarded pattern.
+
+**Reviewed clean:** the ClickHouse cold-tier query builder (all tenant/user values through
+bound `query_params`, identifiers allowlisted, tenant predicate unconditional, results
+capped), MITRE coverage routes (tenant-scoped, parameterized, read-only), and the API-key
+crypto primitives (fail-closed verification, key-derived tenancy, one-time secret exposure,
+SHA-256 hashing, rate-limited).
+
+**Regression gate:** invariants #88–#89 added — active-response `respond:actions` scope
+enforcement, and breach-calculator revenue/record-count guards.
+
 ## [2.99.0] - 2026-07-09
 
 ### Security-hardening sweep — round 55 (AI-model API keys encrypted at rest)

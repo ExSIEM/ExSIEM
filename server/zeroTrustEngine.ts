@@ -178,12 +178,24 @@ async function countMatchingLogs(
 /** Count distinct log sources seen in the last N days */
 async function countActiveSources(tenantId: string, days = 7): Promise<number> {
   const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
-  const result = await db.execute(sql`
-    SELECT COUNT(DISTINCT source) AS cnt
-    FROM security_logs
-    WHERE tenant_id = ${tenantId} AND timestamp >= ${since}
-  `);
-  return parseInt((result.rows?.[0] as any)?.cnt ?? "0", 10);
+  try {
+    // Bound to the most-recent 50k rows (index-driven on (tenant_id, timestamp))
+    // before the COUNT(DISTINCT), and guard with try/catch — mirroring the hardened
+    // countMatchingLogs. Without the bound a huge window forces a full scan that can
+    // blow past statement_timeout and fail the whole assessment on every page load.
+    const result = await db.execute(sql`
+      SELECT COUNT(DISTINCT source) AS cnt FROM (
+        SELECT source FROM security_logs
+        WHERE tenant_id = ${tenantId} AND timestamp >= ${since}
+        ORDER BY timestamp DESC
+        LIMIT 50000
+      ) _recent
+    `);
+    return parseInt((result.rows?.[0] as any)?.cnt ?? "0", 10);
+  } catch (err: any) {
+    log.debug(`Zero trust active-sources query failed: ${err?.message ?? String(err)}`);
+    return 0;
+  }
 }
 
 /** Count active alert rules (gate rules + detection rules) */

@@ -9,9 +9,26 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.99.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.100.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.99.0) — Security-hardening sweep round 55 (AI-model API keys at rest):**
+> **Latest (2.100.0) — Security-hardening sweep round 56 (API-key scope, breach math, zero-trust):**
+> a multi-agent adversarial review of API-key auth, the ClickHouse cold-tier query builder,
+> the zero-trust engine, MITRE coverage, and the breach calculator. **A coarse API-key
+> write gate allowed active-response scope escalation** — a key scoped only for log
+> shipping (`write:logs`) passed the generic write check and could `block-ip`/`isolate-host`
+> because those routes lacked a per-scope gate; all five active-response routes now enforce
+> `requireScope("respond:actions")` (session/browser callers are unaffected — still governed
+> by role). **The breach calculator accepted unvalidated `annualRevenue`** (a free-text
+> column), so `"1e400"`/`"Infinity"` poisoned the GDPR fine math (which uses an uncapped
+> `Math.max`) into `Infinity`/`"∞"` persisted figures; revenue is now finite-guarded and
+> `estimatedRecordsAffected` is clamped non-negative (negative counts had inverted the fine
+> ranges). **Zero-trust** `countActiveSources` was hardened to match its bounded sibling
+> (recent-row cap + try/catch). The ClickHouse query builder (fully bound params +
+> allowlisted identifiers), MITRE coverage routes, and the API-key crypto primitives
+> reviewed **clean**. Three new gate invariants (138 total). See [CHANGELOG.md](CHANGELOG.md)
+> for the full per-fix detail.
+
+> **Previous (2.99.0) — Security-hardening sweep round 55 (AI-model API keys at rest):**
 > closes the parallel round-49 secret-at-rest item: **tenant AI-model API keys were stored
 > unencrypted** in `ai_models.apiKey` (OpenAI/Anthropic/self-hosted bearer credentials to
 > paid third-party APIs) — any DB read, replica, or backup leaked them, even though field
@@ -516,7 +533,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.99.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.100.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

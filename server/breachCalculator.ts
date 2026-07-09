@@ -150,7 +150,11 @@ function calculateGDPR(a: BreachAssessment): RegulationExposure | null {
   const higherViolationTypes: DataType[] = ["pii","phi","financial","children_data","government"];
   const isHigherViolation = a.dataTypesExposed.some(d => higherViolationTypes.includes(d));
 
-  const annualRevenue = parseFloat(a.annualRevenue || "0");
+  // annualRevenue is a free-text column: parseFloat("1e400")/"Infinity" → Infinity.
+  // GDPR uses Math.max (no upper cap), so an unbounded value would poison the whole
+  // report (Infinity fines, "∞" narrative, "Infinity" persisted to numeric text cols).
+  const _rawRevenue = parseFloat(a.annualRevenue || "0");
+  const annualRevenue = Number.isFinite(_rawRevenue) && _rawRevenue > 0 ? _rawRevenue : 0;
   const turnoverRate = isHigherViolation ? 0.04 : 0.02;
   const flatFine = isHigherViolation ? 20_000_000 : 10_000_000;
 
@@ -966,7 +970,9 @@ export function registerBreachCalculatorRoutes(app: Express): void {
         status: body.status || "draft",
         breachType: body.breachType || "unknown",
         dataTypesExposed: body.dataTypesExposed || [],
-        estimatedRecordsAffected: body.estimatedRecordsAffected || 0,
+        // Clamp to a non-negative integer: a negative count flips fine ranges negative
+        // and breaks the min ≤ likely ≤ max invariant across every regulation.
+        estimatedRecordsAffected: Math.max(0, Math.trunc(Number(body.estimatedRecordsAffected) || 0)),
         affectedCountries: body.affectedCountries || [],
         affectedUSStates: body.affectedUSStates || [],
         industryVertical: body.industryVertical || "other",

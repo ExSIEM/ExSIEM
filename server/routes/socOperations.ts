@@ -28,6 +28,7 @@ import { gateLog } from "../logGate";
 import { getPipelineStats } from "../realtimePipeline";
 import { createChildLogger } from "../logger";
 import { roleAtLeast, requireAnalyst, requireContentDev } from "../rbac";
+import { requireScope } from "../apiKeyService";
 
 const router = Router();
 const log = createChildLogger("soc-api");
@@ -102,7 +103,7 @@ router.post("/offenses/bulk/update", isAuthenticated, requireAnalyst, enforceTen
 // ══════════════════════════════════════════════════════════════════════════════
 
 // Block IP — adds to IOC blocklist
-router.post("/response/block-ip", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/response/block-ip", isAuthenticated, requireScope("respond:actions"), requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const { ip, reason, duration, source } = req.body;
@@ -145,7 +146,7 @@ router.post("/response/block-ip", isAuthenticated, requireAnalyst, enforceTenant
 });
 
 // Unblock IP — deactivates IOC
-router.post("/response/unblock-ip", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/response/unblock-ip", isAuthenticated, requireScope("respond:actions"), requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const { ip } = req.body;
@@ -164,7 +165,7 @@ router.post("/response/unblock-ip", isAuthenticated, requireAnalyst, enforceTena
 });
 
 // Isolate host — creates containment alert + marks asset
-router.post("/response/isolate-host", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/response/isolate-host", isAuthenticated, requireScope("respond:actions"), requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const { hostname, ip, reason } = req.body;
@@ -185,7 +186,7 @@ router.post("/response/isolate-host", isAuthenticated, requireAnalyst, enforceTe
 });
 
 // Watch user — flags for enhanced BLADE monitoring
-router.post("/response/watch-user", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/response/watch-user", isAuthenticated, requireScope("respond:actions"), requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.claims?.sub;
@@ -218,7 +219,7 @@ router.post("/response/watch-user", isAuthenticated, requireAnalyst, enforceTena
 });
 
 // Unwatch user
-router.post("/response/unwatch-user", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/response/unwatch-user", isAuthenticated, requireScope("respond:actions"), requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const { username } = req.body;

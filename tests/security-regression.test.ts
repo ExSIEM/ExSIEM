@@ -822,6 +822,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logGate.ts: getActiveModel must dual-read decrypt the AI apiKey before authenticating");
 }
 
+// ── 88. Active-response routes must enforce the respond:actions API-key scope ────
+{
+  const soc = stripComments(read("server/routes/socOperations.ts"));
+  const scoped = (soc.match(/requireScope\("respond:actions"\)/g) || []).length;
+  ok(scoped >= 5,
+    "socOperations.ts: block-ip/unblock-ip/isolate-host/watch-user/unwatch-user must carry requireScope('respond:actions') (a coarse write scope must not authorize active response)");
+}
+
+// ── 89. Breach calculator must reject non-finite revenue / negative record counts ─
+{
+  const bc = stripComments(read("server/breachCalculator.ts"));
+  ok(/Number\.isFinite\(_rawRevenue\) && _rawRevenue > 0/.test(bc),
+    "breachCalculator.ts: annualRevenue must be finite/positive-guarded (no Infinity poisoning of the fine math)");
+  ok(/Math\.max\(0, Math\.trunc\(Number\(body\.estimatedRecordsAffected\)/.test(bc),
+    "breachCalculator.ts: estimatedRecordsAffected must be clamped to a non-negative integer");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
