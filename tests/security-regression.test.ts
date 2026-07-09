@@ -792,6 +792,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "integrationService.ts: Teams activityTitle and metadata facts must be escapeChatMarkdown'd (link-injection)");
 }
 
+// ── 85. Integration credentials must be encrypted at rest on write ─────────────
+{
+  const ir = stripComments(read("server/integrationRoutes.ts"));
+  ok(/function encryptConfigSecrets/.test(ir) &&
+     /config: encryptConfigSecrets\(data\.config\)/.test(ir) &&
+     /validation\.data\.config = encryptConfigSecrets\(validation\.data\.config\)/.test(ir),
+    "integrationRoutes.ts: connector config secrets must be encrypted on create AND update");
+}
+
+// ── 86. Integration credentials must be decrypted at the dispatch/test boundary ─
+{
+  const is = stripComments(read("server/integrationService.ts"));
+  ok(/function decryptConfigSecrets/.test(is) &&
+     /const config = decryptConfigSecrets\(connector\.config/.test(is) &&
+     /config: decryptConfigSecrets\(connector\.config\)/.test(is),
+    "integrationService.ts: connector config secrets must be decrypted at the send dispatch and test boundaries");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

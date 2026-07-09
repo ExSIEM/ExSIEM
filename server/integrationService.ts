@@ -104,10 +104,30 @@ export function isAllowedWebhookUrl(raw: string): boolean {
 import { integrationConnectors } from '@shared/schema';
 import { eq, and } from 'drizzle-orm';
 import { MailService } from '@sendgrid/mail';
+import { isEncrypted, decryptField } from './security';
 
 const mailService = new MailService();
 if (process.env.SENDGRID_API_KEY) {
   mailService.setApiKey(process.env.SENDGRID_API_KEY);
+}
+
+// Credential sub-keys inside the connector `config` jsonb. These are encrypted at
+// rest on write (integrationRoutes) and decrypted here at the single dispatch/test
+// boundary — so every downstream sender receives plaintext without each having to
+// know about encryption. Dual-read: a legacy plaintext value (isEncrypted === false)
+// passes through unchanged, so pre-encryption rows keep working until re-saved.
+// MUST stay in sync with the write-path list in integrationRoutes.ts.
+export const INTEGRATION_SECRET_KEYS = [
+  'password', 'botToken', 'authHeader', 'apiKey', 'apiToken', 'routingKey', 'secret', 'token',
+];
+export function decryptConfigSecrets(config: Record<string, any> | null | undefined): Record<string, any> {
+  if (!config || typeof config !== 'object') return (config ?? {}) as Record<string, any>;
+  const out: Record<string, any> = { ...config };
+  for (const k of INTEGRATION_SECRET_KEYS) {
+    const v = out[k];
+    if (typeof v === 'string' && isEncrypted(v)) out[k] = decryptField(v);
+  }
+  return out;
 }
 
 export interface NotificationPayload {
@@ -908,7 +928,8 @@ export async function sendNotificationToAllIntegrations(
         continue;
       }
 
-      const config = connector.config as Record<string, any>;
+      // Decrypt credential sub-keys once here so every sender below gets plaintext.
+      const config = decryptConfigSecrets(connector.config as Record<string, any>);
       let result: IntegrationResult;
 
       try {
@@ -1006,6 +1027,9 @@ export async function testIntegrationConnection(
     source: 'ExSIEM Integration Test',
     timestamp: new Date().toISOString(),
   };
+
+  // Decrypt credential sub-keys once so the per-provider reads below get plaintext.
+  connector = { ...connector, config: decryptConfigSecrets(connector.config) };
 
   switch (connector.provider) {
     case 'slack':

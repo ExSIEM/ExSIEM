@@ -2,6 +2,37 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.98.0] - 2026-07-09
+
+### Security-hardening sweep — round 54 (integration credentials encrypted at rest)
+
+Closes the deferred round-53 item. `tsc --noEmit` clean; 13,882 project tests green; the
+security-regression gate at 133 invariants (2 new); AES-256-GCM round-trip + dual-read +
+mask-safety verified out of band.
+
+**Secret-at-rest (MED):**
+- **Third-party integration credentials were stored unencrypted** in the
+  `integration_connectors.config` jsonb — `botToken`, `apiKey`, `apiToken`, `routingKey`,
+  `password`, `token`, `secret`, `authHeader` (Slack/Discord/Teams webhook tokens,
+  Jira/ServiceNow/SMTP passwords, PagerDuty routing keys, Telegram bot tokens, Splunk HEC
+  tokens). Any DB read, replica, or generated backup exposed them in cleartext — usable to
+  post as the tenant or pivot into their Jira/ServiceNow/Splunk — even though field
+  encryption (`encryptField`, AES-256-GCM) is already used for MFA seeds, object-storage
+  keys, EDR client secrets, and federated API keys.
+- **Fix:** the credential sub-keys are encrypted on write (`POST`/`PATCH /api/integrations`)
+  via a shared `INTEGRATION_SECRET_KEYS` list and decrypted at the single send-dispatch and
+  test-connection boundaries in `integrationService`, so no individual sender needs to know
+  about encryption. **Dual-read** (`isEncrypted()` gate) means legacy plaintext rows keep
+  working until re-saved; encryption is **idempotent** (an already-ciphertext value is not
+  re-encrypted) and **skips the masked sentinel** (`••••••••`) echoed by GET responses so an
+  unchanged re-save can't clobber the stored secret. `webhookUrl`/`apiEndpoint` are URLs
+  (SSRF-checked, used as fetch targets, masked in responses) and are intentionally excluded
+  from the encrypted set. Side benefit: secure backups now capture ciphertext, not cleartext
+  tokens.
+
+**Regression gate:** invariants #85–#86 added — integration config secrets must be
+encrypted on create+update and decrypted at the dispatch/test boundaries.
+
 ## [2.97.0] - 2026-07-09
 
 ### Security-hardening sweep — round 53 (collectors: netflow, EDR, integrations)

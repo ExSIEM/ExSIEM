@@ -7,7 +7,25 @@ import { db } from './db';
 import { integrationConnectors, insertIntegrationConnectorSchema } from '@shared/schema';
 import { eq, and, desc } from 'drizzle-orm';
 import { z } from 'zod';
-import { testIntegrationConnection, sendNotificationToAllIntegrations, isAllowedWebhookUrl } from './integrationService';
+import { testIntegrationConnection, sendNotificationToAllIntegrations, isAllowedWebhookUrl, INTEGRATION_SECRET_KEYS } from './integrationService';
+import { encryptField, isEncrypted } from './security';
+
+// Encrypt credential sub-keys in a connector `config` at rest. Idempotent: a value
+// already in ciphertext form (isEncrypted) is left as-is, so re-saving a masked/
+// unchanged config never double-encrypts. Mirrors decryptConfigSecrets on the read
+// side (integrationService). webhookUrl/apiEndpoint are URLs (SSRF-checked, used as
+// fetch targets) and are intentionally NOT in the secret-key set.
+function encryptConfigSecrets(config: Record<string, any> | null | undefined): Record<string, any> | null | undefined {
+  if (!config || typeof config !== 'object') return config;
+  const out: Record<string, any> = { ...config };
+  for (const k of INTEGRATION_SECRET_KEYS) {
+    const v = out[k];
+    // Skip the mask sentinel echoed by GET responses so an unchanged re-save never
+    // encrypts the placeholder (the underlying secret update contract is unchanged).
+    if (typeof v === 'string' && v.length > 0 && v !== '••••••••' && !isEncrypted(v)) out[k] = encryptField(v);
+  }
+  return out;
+}
 
 const router = Router();
 
@@ -122,7 +140,7 @@ router.post('/', isAuthenticated, requireAdmin, async (req: Request, res: Respon
         provider: data.provider,
         isEnabled: data.isEnabled,
         apiEndpoint: data.apiEndpoint,
-        config: data.config,
+        config: encryptConfigSecrets(data.config) as any,
         status: 'configuring',
       })
       .returning();
@@ -170,6 +188,10 @@ router.patch('/:id', isAuthenticated, requireAdmin, async (req: Request, res: Re
       return res.status(400).json({ error: 'apiEndpoint URL is not allowed (private/loopback addresses blocked)' });
     }
 
+    // Encrypt credential sub-keys before persisting (if a new config was supplied).
+    if (validation.data.config) {
+      validation.data.config = encryptConfigSecrets(validation.data.config) as any;
+    }
     const [updated] = await db.update(integrationConnectors)
       .set({
         ...validation.data,

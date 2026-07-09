@@ -9,9 +9,22 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.97.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.98.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.97.0) — Security-hardening sweep round 53 (collectors: netflow, EDR, integrations):**
+> **Latest (2.98.0) — Security-hardening sweep round 54 (integration credentials at rest):**
+> closes the deferred round-53 item: **third-party integration credentials were stored
+> unencrypted** in the connector `config` jsonb (Slack/Discord/Teams webhook tokens,
+> Jira/ServiceNow/SMTP passwords, PagerDuty routing keys, Telegram bot tokens, Splunk HEC
+> tokens) — any DB read, replica, or backup yielded cleartext credentials usable to post
+> as the tenant or pivot into their tooling, even though field encryption is used for
+> comparable secrets elsewhere. The credential sub-keys are now **AES-256-GCM encrypted at
+> rest** on create/update and decrypted at the single send/test dispatch boundary, with
+> **dual-read** so pre-encryption rows keep working until re-saved (verified round-trip +
+> dual-read + mask-safe). Encryption is idempotent (never double-encrypts) and skips the
+> masked sentinel echoed by GET responses. Two new gate invariants (133 total). See
+> [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
+
+> **Previous (2.97.0) — Security-hardening sweep round 53 (collectors: netflow, EDR, integrations):**
 > a multi-agent adversarial review of the NetFlow/IPFIX collector, EDR collectors, the
 > integration service, SOC gamification, and the causality engine. **NetFlow had a
 > remaining OOM** — the per-exporter template map was uncapped, so one spoofed UDP
@@ -489,7 +502,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.97.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.98.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled
