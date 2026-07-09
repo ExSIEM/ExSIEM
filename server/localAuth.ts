@@ -241,12 +241,9 @@ export function setupLocalAuth(app: Express) {
 
       const valid = await verifyPassword(password, passwordHash);
       if (!valid) {
-        const attempts = (user.loginAttempts || 0) + 1;
-        const updateData: any = { loginAttempts: attempts, updatedAt: new Date() };
-        if (attempts >= 5) {
-          updateData.lockedUntil = new Date(Date.now() + 30 * 60 * 1000);
-        }
-        await storage.updateUser(user.id, updateData);
+        // Atomic increment + conditional lock (see storage.registerAuthFailure): a
+        // read-modify-write here races a concurrent burst so the lockout never trips.
+        const { loginAttempts: attempts } = await storage.registerAuthFailure(user.id);
         storage.createSecurityAuditEvent({ eventType: 'login_failure', severity: 'high', source: 'authentication', description: `Failed login attempt for ${email}: invalid password (attempt ${attempts})`, details: { userId: user.id, email, ip, attempts }, userId: user.id, tenantId: (user as any).tenantId || "", ipAddress: ip, userAgent, outcome: 'failure' }).catch((err: any) => authLog.error(`Failed to record login_failure audit event: ${err?.message ?? String(err)}`));
         return res.status(401).json({ message: 'Invalid email or password' });
       }
@@ -331,12 +328,10 @@ export function setupLocalAuth(app: Express) {
         const mins = Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60000);
         return res.status(401).json({ message: `Account locked. Try again in ${mins} minutes.` });
       }
-      const registerMfaFailure = async () => {
-        const attempts = (user.loginAttempts || 0) + 1;
-        const upd: any = { loginAttempts: attempts, updatedAt: new Date() };
-        if (attempts >= 5) upd.lockedUntil = new Date(Date.now() + 30 * 60 * 1000);
-        await storage.updateUser(user.id, upd);
-      };
+      // Atomic increment + conditional lock (see storage.registerAuthFailure): the MFA
+      // step is the cross-IP backstop the per-IP limiter can't provide, so it must not
+      // lose count under a concurrent TOTP-guessing burst.
+      const registerMfaFailure = async () => { await storage.registerAuthFailure(user.id); };
 
       const totp = new OTPAuth.TOTP({
         issuer: 'ExSIEM',

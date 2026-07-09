@@ -440,6 +440,18 @@ async function testAiModel(model: any) {
           error: "SSRF protection: private or loopback endpoints are not permitted",
         };
       }
+      // DNS-resolving re-check for non-local types (create/patch validate at store time, but a
+      // stored endpoint can DNS-rebind, and the literal check above misses a public hostname
+      // that resolves to an internal/metadata IP). Mirrors the create/update handlers.
+      if (model.endpoint && !LOCAL_AI_MODEL_TYPES.has(model.modelType) &&
+          !(await isPublicFetchUrlSafe(model.endpoint))) {
+        return {
+          success: false,
+          message: "Endpoint URL is not allowed (resolves to a non-public address)",
+          responseTime: Date.now() - startTime,
+          error: "SSRF protection: endpoint resolves to a private/internal address",
+        };
+      }
       // Use the model name directly - form now properly sets the provider model ID
       const modelName = model.name;
       const isOpenAI = model.endpoint?.includes('openai.com');
@@ -555,6 +567,7 @@ async function testAiModel(model: any) {
         headers,
         body: JSON.stringify(requestBody),
         signal: AbortSignal.timeout(model.timeoutMs || 30000),
+        redirect: "error", // never follow a redirect to an internal target (SSRF)
       });
 
       const responseTime = Date.now() - startTime;
@@ -11669,6 +11682,15 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(404).json({ message: "User not found" });
       }
 
+      // Refuse to re-enroll while MFA is already enabled. mfa-generate overwrites the
+      // authoritative mfaSecret with no step-up, so without this a stolen session could
+      // silently rebind the second factor to the attacker's authenticator (and DoS the
+      // victim's). Disabling first requires a valid CURRENT code (mfa-disable), which is
+      // the step-up. New enrollment (mfaEnabled=false) is unaffected.
+      if ((user as any).mfaEnabled) {
+        return res.status(400).json({ message: "MFA is already enabled. Disable it first (requires a current code) before re-enrolling." });
+      }
+
       const secret = new OTPAuth.Secret({ size: 20 });
       const totp = new OTPAuth.TOTP({
         issuer: "ExSIEM",
@@ -11767,6 +11789,14 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ message: "MFA is not enabled" });
       }
 
+      // Account-level lockout on the disable step (not just per-IP): disabling MFA is a
+      // security downgrade, so a stolen session rotating source IPs must not be able to
+      // brute-force the 6-digit code. Mirrors the login MFA step.
+      if (user.lockedUntil && new Date() < user.lockedUntil) {
+        const mins = Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60000);
+        return res.status(429).json({ message: `Account temporarily locked. Try again in ${mins} minute(s).` });
+      }
+
       const totp = new OTPAuth.TOTP({
         issuer: "ExSIEM",
         label: user.email || userId,
@@ -11778,6 +11808,7 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       const delta = totp.validate({ token: code, window: 1 });
       if (delta === null || isTotpReplayed(userId, code)) {
+        await storage.registerAuthFailure(userId); // atomic increment + conditional lock
         return res.status(400).json({ message: "Invalid verification code" });
       }
       markTotpUsed(userId, code);
@@ -11786,6 +11817,8 @@ Be specific, actionable, and concise. Use security terminology.`;
         mfaEnabled: false,
         mfaSecret: null,
         backupCodes: null,
+        loginAttempts: 0,
+        lockedUntil: null as any,
       });
 
       res.json({ message: "MFA disabled successfully" });
@@ -11853,13 +11886,16 @@ Be specific, actionable, and concise. Use security terminology.`;
           // Real Okta test — hit the /.well-known/openid-configuration endpoint
           try {
             const oktaUrl = domain.startsWith("http") ? domain : `https://${domain}`;
-            // SSRF guard: reject private/loopback addresses
-            if (!isAllowedFetchUrl(oktaUrl)) {
-              testResult = { success: false, message: "Domain is not allowed (must be a public HTTPS URL, not a private address)" };
+            // SSRF guard: DNS-RESOLVING check (a public hostname whose A record points at an
+            // internal/metadata IP must be blocked — the literal-only check missed that), plus
+            // redirect:"error" so a validated host can't 302 to an internal target.
+            if (!(await isPublicFetchUrlSafe(oktaUrl))) {
+              testResult = { success: false, message: "Domain is not allowed (must resolve to a public address)" };
               break;
             }
             const resp = await fetch(`${oktaUrl}/.well-known/openid-configuration`, {
               signal: AbortSignal.timeout(10000),
+              redirect: "error",
             });
             if (resp.ok) {
               const config = await resp.json() as any;
@@ -11880,15 +11916,17 @@ Be specific, actionable, and concise. Use security terminology.`;
           // Real Duo test — hit the Duo Auth API /check endpoint
           try {
             const duoHost = domain.startsWith("http") ? domain : `https://${domain}`;
-            // SSRF guard: reject private/loopback addresses
-            if (!isAllowedFetchUrl(duoHost)) {
-              testResult = { success: false, message: "Domain is not allowed (must be a public HTTPS URL, not a private address)" };
+            // SSRF guard: DNS-resolving check + redirect:"error" (this handler POSTs, so a
+            // redirect-to-internal could hit a state-changing internal endpoint).
+            if (!(await isPublicFetchUrlSafe(duoHost))) {
+              testResult = { success: false, message: "Domain is not allowed (must resolve to a public address)" };
               break;
             }
             const resp = await fetch(`${duoHost}/auth/v2/check`, {
               method: "POST",
               headers: { "Content-Type": "application/x-www-form-urlencoded" },
               signal: AbortSignal.timeout(10000),
+              redirect: "error",
             });
             // Duo returns 401 without proper auth, but a response means the host is reachable
             if (resp.status === 401 || resp.status === 200) {

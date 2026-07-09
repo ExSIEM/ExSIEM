@@ -243,6 +243,7 @@ export interface IStorage {
   getAllUsers(tenantId?: string): Promise<User[]>;
   createUser(user: InsertUser): Promise<User>;
   updateUser(id: string, user: Partial<User>): Promise<User>;
+  registerAuthFailure(id: string, threshold?: number, lockMs?: number): Promise<{ loginAttempts: number; lockedUntil: Date | null }>;
   deleteUser(id: string): Promise<void>;
   
   // File operations (tenant-aware)
@@ -972,6 +973,30 @@ export class DatabaseStorage implements IStorage {
       .returning();
     if (!user) throw new Error(`User ${id} not found for update`);
     return user;
+  }
+
+  // Atomically increment the failed-attempt counter and lock the account once the
+  // threshold is reached, in a SINGLE UPDATE. A JS read-modify-write (SELECT then blind
+  // SET login_attempts = N) races under a concurrent burst — every request reads the same
+  // stale count, computes N=1, and the "5 strikes → lock" backstop never fires, defeating
+  // the cross-IP brute-force / MFA-lockout control. Postgres serializes row updates, so N
+  // concurrent failures produce login_attempts = N and the lock trips at the threshold.
+  async registerAuthFailure(id: string, threshold = 5, lockMs = 30 * 60 * 1000): Promise<{ loginAttempts: number; lockedUntil: Date | null }> {
+    const lockAt = new Date(Date.now() + lockMs);
+    const result: any = await db.execute(sql`
+      UPDATE users
+      SET login_attempts = COALESCE(login_attempts, 0) + 1,
+          locked_until = CASE WHEN COALESCE(login_attempts, 0) + 1 >= ${threshold}
+                              THEN ${lockAt} ELSE locked_until END,
+          updated_at = NOW()
+      WHERE id = ${id}
+      RETURNING login_attempts, locked_until
+    `);
+    const row = (result.rows ?? result)[0] ?? {};
+    return {
+      loginAttempts: Number(row.login_attempts ?? 0),
+      lockedUntil: row.locked_until ? new Date(row.locked_until) : null,
+    };
   }
 
   async deleteUser(id: string): Promise<void> {
@@ -6829,6 +6854,7 @@ export class MemStorage implements IStorage {
   async getTenantByFluentbitAgentId(_id: string): Promise<any> { return undefined; }
   async getAllUsers(_tenantId?: string): Promise<any[]> { return []; }
   async updateUser(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
+  async registerAuthFailure(_id: string, _threshold?: number, _lockMs?: number): Promise<{ loginAttempts: number; lockedUntil: Date | null }> { throw new Error("Not implemented"); }
   async deleteUser(_id: string): Promise<void> {}
   async upsertUser(_data: any): Promise<any> { throw new Error("Not implemented"); }
   async createOffense(_o: any): Promise<any> { throw new Error("Not implemented"); }

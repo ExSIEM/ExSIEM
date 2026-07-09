@@ -9,9 +9,28 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.107.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.108.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.107.0) — Security-hardening sweep round 64 (roleId mass-assignment + agent trust):**
+> **Latest (2.108.0) — Security-hardening sweep round 65 (auth-lockout race, SSRF, MFA):**
+> three fresh-threat-class reviews — a codebase-wide SSRF sweep, an MFA/TOTP flow review, and
+> a TOCTOU/race audit — each surfaced real defects. **HIGH — the account-lockout counter was a
+> non-atomic read-modify-write:** a burst of concurrent failed logins all read
+> `login_attempts = 0`, so the "5 strikes → 30-min lock" backstop never tripped, defeating the
+> cross-IP brute-force / MFA-guessing control (the per-IP limiter is dodged by rotating source
+> IPs). The counter is now a single atomic `UPDATE … login_attempts + 1 … RETURNING` used by
+> the password and MFA-verify paths. **Two HIGH SSRF** on the enterprise-MFA "test connection"
+> (Okta OIDC-metadata + Duo auth-API): the tenant-admin-supplied `domain` was validated with
+> the literal-only guard (no DNS) and fetched with default redirect-follow, so a public
+> hostname resolving to — or 302-ing to — `169.254.169.254`/`10.x` reached cloud metadata; both
+> now use the DNS-resolving `isPublicFetchUrlSafe` + `redirect:"error"`. The AI-model
+> test-connection endpoint got the same treatment. **MED — MFA secret rebind:** `mfa-generate`
+> overwrote the TOTP secret with no step-up while MFA was already enabled, so a stolen session
+> could rebind the second factor to the attacker's authenticator; it now refuses re-enrollment
+> until MFA is disabled (which requires a current code), and the disable step gained an
+> account-level lockout. The rest of the SSRF surface and the login/MFA/backup-code/reset paths
+> reviewed clean. Four new gate invariants (158 total). See [CHANGELOG.md](CHANGELOG.md) for detail.
+
+> **Previous (2.107.0) — Security-hardening sweep round 64 (roleId mass-assignment + agent trust):**
 > a mass-assignment / privilege-escalation audit of the write routes and a continued
 > endpoint-agent server-trust review. **HIGH: `POST /api/users` accepted a client-supplied
 > `roleId`.** The effective authorization role is resolved as `COALESCE(roles.name, users.role)`,
@@ -644,7 +663,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.107.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.108.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

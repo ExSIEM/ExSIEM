@@ -2,6 +2,50 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.108.0] - 2026-07-09
+
+### Security-hardening sweep — round 65 (auth-lockout race, SSRF, MFA rebind)
+
+Three fresh-threat-class reviews — a codebase-wide SSRF sweep, an MFA/TOTP + password-reset
+flow review, and a TOCTOU/race-condition audit — each surfaced real defects. `tsc --noEmit`
+clean; 13,882 project tests green; the security-regression gate at 158 invariants (4 new).
+
+**Account-lockout counter race (HIGH):**
+- The failed-attempt counter driving the "5 failures → 30-min lock" control was a non-atomic
+  read-modify-write (`SELECT login_attempts` … then blind `SET login_attempts = N`). A burst of
+  concurrent failed logins (or MFA-verify attempts) all read the same stale count, each computed
+  `N=1`, and the lock never tripped — defeating the cross-IP brute-force / MFA-guessing backstop
+  that the per-IP rate limiter (dodged by rotating source IPs) can't provide. Replaced with a
+  single atomic `UPDATE users SET login_attempts = login_attempts + 1, locked_until = CASE …
+  RETURNING` (`storage.registerAuthFailure`), used by the password-login and MFA-verify failure
+  paths (and the MFA-disable step).
+
+**Enterprise-MFA test-connection SSRF (HIGH ×2):**
+- `POST /api/auth/mfa-enterprise-setup` fetched the tenant-admin-supplied `domain` for both the
+  Okta OIDC-metadata probe and the Duo auth-API probe using the literal-only `isAllowedFetchUrl`
+  (no DNS resolution) and default redirect-follow. A public hostname resolving to — or 302-ing
+  to — an internal/metadata IP (`169.254.169.254`, `10.x`) reached the internal network/cloud
+  metadata (the Duo path even POSTs). Both now use the DNS-resolving `isPublicFetchUrlSafe` +
+  `redirect:"error"`. The AI-model `POST /api/ai-models/:id/test` handler got the same
+  DNS-resolving re-check + `redirect:"error"` (store-time validation didn't cover DNS-rebind /
+  redirect-to-internal).
+
+**MFA second-factor rebind (MED) + disable lockout (LOW):**
+- `POST /api/auth/mfa-generate` overwrote the authoritative `mfaSecret` with no step-up even
+  when MFA was already enabled, so a stolen session could silently rebind the second factor to
+  the attacker's authenticator (and DoS the victim's). It now refuses re-enrollment while MFA is
+  enabled — disabling first requires a valid current code. The `mfa-disable` step also gained an
+  account-level lockout (previously per-IP only).
+
+**Reviewed clean:** the rest of the outbound-fetch surface (fixed provider hosts or already
+DNS-guarded + `redirect:"error"`), and the login / MFA-verify / backup-code / admin-password-reset
+paths (bcrypt, TOTP replay guard, encrypted-seed-at-rest, session regeneration, single-use
+hashed backup codes). Prior atomic flows (SOAR approval CAS, UEBA advisory lock, AI-token budget,
+first-install claim) re-verified atomic.
+
+**Regression gate:** invariants #105–#107 added — atomic lockout increment, MFA re-enroll
+refusal, and DNS-resolving SSRF guard on the enterprise-MFA/AI-test fetches.
+
 ## [2.107.0] - 2026-07-09
 
 ### Security-hardening sweep — round 64 (roleId mass-assignment + agent trust boundary)

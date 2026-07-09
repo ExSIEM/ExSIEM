@@ -956,6 +956,34 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "missingRoutes.ts: POST /roles must reject reserved role names (superadmin/admin) — COALESCE(roles.name,...) escalation");
 }
 
+// ── 105. Account-lockout counter must be an ATOMIC increment (no brute-force race) ─
+{
+  const st = stripComments(read("server/storage.ts"));
+  const la = stripComments(read("server/localAuth.ts"));
+  // storage must expose the atomic UPDATE …login_attempts+1…RETURNING helper, and the
+  // login/MFA failure paths must use it — never the racy read-modify-write.
+  ok(/registerAuthFailure/.test(st) && /login_attempts = COALESCE\(login_attempts, 0\) \+ 1/.test(st),
+    "storage.ts: registerAuthFailure must atomically increment login_attempts in one UPDATE");
+  ok(/storage\.registerAuthFailure\(user\.id\)/.test(la) && !/const attempts = \(user\.loginAttempts \|\| 0\) \+ 1/.test(la),
+    "localAuth.ts: login + MFA failure must use the atomic registerAuthFailure (no read-modify-write lockout race)");
+}
+
+// ── 106. MFA re-enroll must be refused while MFA is already enabled (no rebind) ──
+{
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/MFA is already enabled\. Disable it first/.test(rt),
+    "routes.ts: mfa-generate must refuse re-enrollment while MFA is enabled (no step-up-less second-factor rebind)");
+}
+
+// ── 107. Enterprise-MFA + AI-model test fetches must use the DNS-resolving SSRF guard ─
+{
+  const rt = stripComments(read("server/routes.ts"));
+  // The Okta/Duo domain and the AI-model test endpoint are user-supplied; they must go
+  // through isPublicFetchUrlSafe (DNS-resolving), not the literal-only isAllowedFetchUrl.
+  ok(/isPublicFetchUrlSafe\(oktaUrl\)/.test(rt) && /isPublicFetchUrlSafe\(duoHost\)/.test(rt),
+    "routes.ts: enterprise-MFA Okta/Duo test must DNS-resolve the domain via isPublicFetchUrlSafe (SSRF)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
