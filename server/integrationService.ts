@@ -293,12 +293,15 @@ export async function sendTeamsNotification(
       themeColor: color.replace('#', ''),
       summary: payload.title,
       sections: [{
-        activityTitle: `${emoji} ${payload.title}`,
+        // Teams MessageCard renders CommonMark in activityTitle AND fact values, so
+        // title/metadata must be escaped just like message/source — otherwise an
+        // embedded `[label](https://evil)` becomes a clickable phishing link in the card.
+        activityTitle: `${emoji} ${escapeChatMarkdown(payload.title)}`,
         activitySubtitle: `Source: ${escapeChatMarkdown(payload.source)} | Severity: ${payload.severity.toUpperCase()}`,
         text: escapeChatMarkdown(payload.message),
         facts: [
           { name: 'Time', value: new Date(payload.timestamp).toLocaleString() },
-          ...(payload.metadata ? Object.entries(payload.metadata).map(([name, value]) => ({ name, value: String(value) })) : []),
+          ...(payload.metadata ? Object.entries(payload.metadata).map(([name, value]) => ({ name: escapeChatMarkdown(name), value: escapeChatMarkdown(String(value)) })) : []),
         ],
       }],
       potentialAction: payload.link ? [{
@@ -662,8 +665,9 @@ export async function sendJiraNotification(
     });
 
     if (!response.ok) {
-      const errorData = await response.json();
-      throw new Error(`Jira API error: ${JSON.stringify(errorData.errors) || response.status}`);
+      // Use status only — instanceUrl is tenant-configured (may be attacker-owned), so
+      // don't buffer an unbounded error body from an untrusted host into memory.
+      throw new Error(`Jira API error: ${response.status}`);
     }
 
     return { success: true, provider: 'jira' };

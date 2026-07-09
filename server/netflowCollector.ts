@@ -150,6 +150,14 @@ function toNum(v: number | string | undefined | null): number {
   return 0;
 }
 
+// Build a Date that can never be Invalid. An 8-byte switched-time field from a hostile
+// template decodes to a value like 1.8e19 (> the 8.64e15 max JS timestamp); new Date()
+// of it is Invalid, and pg's toISOString() serialization then throws — dropping the
+// ENTIRE flush batch (incl. co-buffered legitimate flows). Clamp to the valid range.
+function safeDate(ms: number): Date {
+  return (Number.isFinite(ms) && Math.abs(ms) <= 8.64e15) ? new Date(ms) : new Date(0);
+}
+
 function isRfc1918(ip: string): boolean {
   try {
     const n = ipToUint32(ip);
@@ -450,6 +458,14 @@ function parseNetflowV9(buf: Buffer, senderIp: string): void {
           }
           tPos += 4;
         }
+        // Bound the per-exporter template map. templateId is attacker-controlled
+        // (0..65535) over unauthenticated UDP, and a single datagram can define
+        // thousands of empty templates — without a cap one spoofed exporter fills
+        // 2^16 entries and, across the 1000 cached exporters, OOMs the process.
+        if (!tplMap.has(templateId) && tplMap.size >= 1024) {
+          const oldest = tplMap.keys().next().value;
+          if (oldest !== undefined) tplMap.delete(oldest);
+        }
         tplMap.set(templateId, fields);
       }
     } else if (flowSetId === 1 || flowSetId === 3) {
@@ -518,8 +534,8 @@ function parseNetflowV9(buf: Buffer, senderIp: string): void {
           version: 9,
           flow: f5,
           durationMs,
-          flowStartAt: new Date(epochMs - hdr.sysUptime + first),
-          flowEndAt:   new Date(epochMs - hdr.sysUptime + last),
+          flowStartAt: safeDate(epochMs - hdr.sysUptime + first),
+          flowEndAt:   safeDate(epochMs - hdr.sysUptime + last),
         });
       }
     }

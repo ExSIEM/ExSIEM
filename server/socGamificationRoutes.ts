@@ -715,18 +715,25 @@ export function registerSOCGamificationRoutes(app: Express): void {
           break;
         case "offense_resolved":
           updates.offensesResolved = (metrics.offensesResolved || 0) + 1;
-          if (metadata?.mttrMinutes) {
-            const existing = metrics.offensesResolved || 0;
-            const newMttr = existing === 0
-              ? metadata.mttrMinutes
-              : (metrics.meanTimeToResolve * existing + metadata.mttrMinutes) / (existing + 1);
-            updates.meanTimeToResolve = newMttr;
+          {
+            // Clamp the client-reported MTTR to a finite, non-negative value. A negative
+            // value would both earn the fast-MTTR bonus and drag the running average
+            // below zero; a NaN/Infinity would permanently corrupt meanTimeToResolve.
+            const rawMttr = Number(metadata?.mttrMinutes);
+            const mttrMinutes = Number.isFinite(rawMttr) && rawMttr >= 0 ? rawMttr : undefined;
+            if (mttrMinutes !== undefined) {
+              const existing = metrics.offensesResolved || 0;
+              const newMttr = existing === 0
+                ? mttrMinutes
+                : (metrics.meanTimeToResolve * existing + mttrMinutes) / (existing + 1);
+              updates.meanTimeToResolve = newMttr;
 
-            // Bonus for fast MTTR
-            if (metadata.mttrMinutes < 5) {
-              updates.score += ACTION_POINTS["mttr_under_5min"];
-            } else if (metadata.mttrMinutes < 30) {
-              updates.score += ACTION_POINTS["mttr_under_30min"];
+              // Bonus for fast MTTR
+              if (mttrMinutes < 5) {
+                updates.score += ACTION_POINTS["mttr_under_5min"];
+              } else if (mttrMinutes < 30) {
+                updates.score += ACTION_POINTS["mttr_under_30min"];
+              }
             }
           }
           break;

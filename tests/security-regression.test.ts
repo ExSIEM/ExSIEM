@@ -763,6 +763,35 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "purpleTeamRoutes.ts: scenarioIds must be length-capped and deduped (no telemetry-amplification DoS)");
 }
 
+// ── 81. SOC gamification MTTR must be clamped (no NaN/negative average poison) ──
+{
+  const sg = stripComments(read("server/socGamificationRoutes.ts"));
+  ok(/Number\.isFinite\(rawMttr\) && rawMttr >= 0/.test(sg),
+    "socGamificationRoutes.ts: client-reported mttrMinutes must be clamped finite/non-negative before it feeds the running average");
+}
+
+// ── 82. NetFlow per-exporter template map bounded + safe Date construction ──────
+{
+  const nf = stripComments(read("server/netflowCollector.ts"));
+  ok(/tplMap\.size >= 1024/.test(nf) && /function safeDate/.test(nf) && !/flowStartAt: new Date\(epochMs/.test(nf),
+    "netflowCollector.ts: per-exporter template map must be size-bounded and switched-time Dates must go through safeDate");
+}
+
+// ── 83. EDR IP regex must be length-capped before test (ReDoS) ──────────────────
+{
+  const edr = stripComments(read("server/edrCollectors.ts"));
+  ok(/EDR_IP_MAX_LEN/.test(edr) && /s\.length <= EDR_IP_MAX_LEN && EDR_IP_RE\.test/.test(edr),
+    "edrCollectors.ts: EDR_IP_RE must be guarded by a length cap before .test() (quadratic ReDoS on ':'-heavy input)");
+}
+
+// ── 84. Teams card must escape title + metadata (markdown/phishing injection) ───
+{
+  const is = stripComments(read("server/integrationService.ts"));
+  ok(/activityTitle: `\$\{emoji\} \$\{escapeChatMarkdown\(payload\.title\)\}`/.test(is) &&
+     /name: escapeChatMarkdown\(name\), value: escapeChatMarkdown\(String\(value\)\)/.test(is),
+    "integrationService.ts: Teams activityTitle and metadata facts must be escapeChatMarkdown'd (link-injection)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

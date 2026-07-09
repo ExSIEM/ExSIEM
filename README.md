@@ -9,9 +9,30 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.96.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.97.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.96.0) — Security-hardening sweep round 52 (log gate, rate limiter, vuln/purple-team):**
+> **Latest (2.97.0) — Security-hardening sweep round 53 (collectors: netflow, EDR, integrations):**
+> a multi-agent adversarial review of the NetFlow/IPFIX collector, EDR collectors, the
+> integration service, SOC gamification, and the causality engine. **NetFlow had a
+> remaining OOM** — the per-exporter template map was uncapped, so one spoofed UDP
+> exporter could define 2^16 templates (× 1000 cached exporters) and exhaust RAM; it is
+> now size-bounded. A crafted 8-byte switched-time field also produced an Invalid Date
+> that threw during DB serialization and **dropped the entire flush batch** (incl. other
+> tenants' co-buffered flows) — timestamps now go through a clamped `safeDate`. **The EDR
+> collectors had a quadratic ReDoS** in the IP-validation regex on endpoint-reported
+> Cortex XDR fields (a `:`-heavy string blocked the event loop ~90 s at ~250 KB); the
+> input is now length-capped before the regex (verified 2146 ms → 0 ms). Two EDR pollers
+> (Duo, GitHub) could also throw on an invalid timestamp and drop a whole poll — now
+> guarded. **The Teams integration** escaped message/source but not the card title or
+> metadata facts (markdown/phishing-link injection) — now escaped; the Jira error path no
+> longer buffers an unbounded body from a tenant-configured host. **SOC gamification**
+> MTTR is clamped (a negative/NaN client value poisoned the running average). Causality
+> engine, log storage, threat-hunting reviewed **clean**. (One deferred item: integration
+> credentials are still stored unencrypted in `config` — a dedicated at-rest-encryption
+> round is planned.) Eight new gate invariants (131 total). See [CHANGELOG.md](CHANGELOG.md)
+> for the full per-fix detail.
+
+> **Previous (2.96.0) — Security-hardening sweep round 52 (log gate, rate limiter, vuln/purple-team):**
 > a multi-agent adversarial review of the ingest gate, threat-hunting, vuln scanner, log
 > storage, and purple-team engine. **The log gate's built-in noise filter had a second
 > quadratic ReDoS** (an NTP pattern `\[.*\].*synchronized` with two overlapping greedy
@@ -468,7 +489,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.96.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.97.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

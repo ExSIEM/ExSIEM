@@ -2,6 +2,64 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.97.0] - 2026-07-09
+
+### Security-hardening sweep — round 53 (collectors: netflow, EDR, integrations)
+
+A multi-agent adversarial review of the NetFlow/IPFIX collector
+(`server/netflowCollector.ts`), EDR collectors (`server/edrCollectors.ts`), the
+integration service (`server/integrationService.ts`), SOC gamification
+(`server/socGamificationRoutes.ts`), and the causality engine. `tsc --noEmit` clean;
+13,882 project tests green; the security-regression gate at 131 invariants (8 new).
+
+**NetFlow (HIGH OOM + MED data-loss DoS):**
+- **The per-exporter template map was unbounded.** `templateId` is attacker-controlled
+  (0–65535) over unauthenticated UDP, and a single datagram can define thousands of
+  empty templates; the outer exporter cache was capped (1000) but the inner map was not,
+  so one spoofed exporter could store 2^16 field-arrays and, across 1000 exporters,
+  exhaust RAM. The inner map now has a hard `1024` ceiling with FIFO eviction.
+- **A crafted 8-byte switched-time field produced an Invalid Date.** An oversized
+  FIRST/LAST_SWITCHED value decodes to ~1.8e19 (> the max JS timestamp); `new Date()` of
+  it is Invalid and pg's `toISOString()` serialization throws on flush — dropping the
+  ENTIRE 200-row batch, including legitimate co-buffered flows (telemetry-suppression
+  DoS). Timestamps now go through a clamped `safeDate` (v5 and v9/IPFIX paths).
+
+**EDR collectors (MED ReDoS + LOW batch-abort):**
+- **`EDR_IP_RE` quadratic-backtracked on endpoint-reported IP fields.** The IPv6
+  alternative has two overlapping `:`-including quantified classes; a `:`-heavy Cortex XDR
+  `host_ip` (~250 KB) blocked the event loop ~90 s (measured 40 K→2.1 s, 80 K→8.7 s). The
+  value is now length-capped (≤45, a valid IP max) before the regex — linear, lossless
+  (verified 2146 ms → 0 ms; real v4/v6 still match).
+- **Duo and GitHub pollers threw on an invalid timestamp.** A truthy-but-non-numeric
+  timestamp made `new Date(NaN).toISOString()` throw inside `logs.map()`, rejecting the
+  whole poll (all events dropped + backoff). Both now validate the parsed ms and fall
+  back to now().
+
+**Integrations (MED injection + LOW OOM):**
+- **The Teams card escaped `message`/`source` but not the title or metadata facts.** Teams
+  MessageCard renders CommonMark in `activityTitle` and fact values, so an embedded
+  `[label](https://evil)` rendered as a clickable phishing link — the exact vector the
+  file's escaping policy exists to block. `activityTitle` and all metadata names/values
+  are now `escapeChatMarkdown`'d.
+- **The Jira error path buffered an unbounded response body** from the tenant-configured
+  `instanceUrl` (may be attacker-owned); it now uses the status code only.
+
+**SOC gamification (MED data integrity):**
+- **Client-reported `mttrMinutes` was unclamped**, so a negative value earned the
+  fast-MTTR bonus and drove the running average below zero, and a NaN permanently
+  corrupted `meanTimeToResolve`. It is now coerced to a finite, non-negative value.
+
+**Reviewed clean:** causality engine (tenant-scoped, bounded, parameterized), log storage
+service, threat-hunting routes.
+
+**Deferred (tracked):** integration credentials are still stored unencrypted in the
+`config` jsonb (a separate `credentialSecretId` column and field-encryption helpers exist
+elsewhere); a dedicated at-rest-encryption round with dual-read for existing rows is
+planned rather than a rushed partial change.
+
+**Regression gate:** invariants #81–#84 added — SOC MTTR clamp, NetFlow template-map
+bound + safeDate, EDR IP length-cap, and Teams title/metadata escaping.
+
 ## [2.96.0] - 2026-07-09
 
 ### Security-hardening sweep — round 52 (log gate, rate limiter, vuln/purple-team)

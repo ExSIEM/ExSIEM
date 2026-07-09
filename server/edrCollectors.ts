@@ -381,11 +381,18 @@ function signAwsRequest(opts: {
 // non-address value, so a wrong/missing field can never inject garbage into
 // sourceIp. Handles IPv4 and colon-bearing IPv6.
 const EDR_IP_RE = /^(\d{1,3}\.){3}\d{1,3}$|^[0-9a-fA-F:]*:[0-9a-fA-F:]+$/;
+// A valid IP (incl. full IPv6) is ≤ 45 chars. Cap length BEFORE the regex: the IPv6
+// alternative has two overlapping ':'-including quantified classes, which backtrack
+// quadratically on a long non-matching string like ":".repeat(N)+"!" (endpoint-reported
+// Cortex XDR field) — ~250 KB blocks the event loop ~90 s. The cap makes it linear and
+// is lossless for real addresses.
+const EDR_IP_MAX_LEN = 45;
+function isEdrIp(s: string): boolean { return s.length <= EDR_IP_MAX_LEN && EDR_IP_RE.test(s); }
 function firstIpValue(...vals: unknown[]): string | undefined {
   for (const v of vals) {
-    if (typeof v === "string" && EDR_IP_RE.test(v.trim())) return v.trim();
+    if (typeof v === "string" && isEdrIp(v.trim())) return v.trim();
     if (Array.isArray(v)) {
-      const s = v.find((x) => typeof x === "string" && EDR_IP_RE.test(x.trim()));
+      const s = v.find((x) => typeof x === "string" && isEdrIp(x.trim()));
       if (s) return (s as string).trim();
     }
   }
@@ -729,8 +736,10 @@ export async function pollGithubAudit(c: EdrCollector): Promise<{ events: BatchL
   let newCursor = cur;
   const normalizedEvents: BatchLogEntry[] = events.map((event: Record<string, unknown>) => {
     // GitHub audit log timestamps are epoch ms
-    const ts = event["@timestamp"] as number | undefined;
-    const created = ts ? new Date(ts).toISOString() : new Date().toISOString();
+    // Guard against a truthy-but-invalid @timestamp: new Date(bad).toISOString()
+    // throws inside events.map() and would drop the entire poll batch. Fall back to now().
+    const ghMs = Number(event["@timestamp"]);
+    const created = Number.isFinite(ghMs) && ghMs > 0 ? new Date(ghMs).toISOString() : new Date().toISOString();
     if (created > newCursor) newCursor = created;
     return toNormalizedLog(c.tenantId, {
       source:   "github_audit",
@@ -824,8 +833,12 @@ export async function pollDuo(c: EdrCollector): Promise<{ events: BatchLogEntry[
   let newCursor = mintime;
   const events: BatchLogEntry[] = logs.map((entry) => {
     // Duo v2 returns ISO timestamp; v1 returned epoch seconds. Accept either.
+    // Guard the epoch path: a non-numeric entry.timestamp → NaN → new Date(NaN)
+    // .toISOString() THROWS, and because this runs inside logs.map() one bad record
+    // rejects the whole poll (all events dropped + backoff). Fall back to now().
+    const duoMs = Number(entry.timestamp) * 1000;
     const ts = (entry.isotimestamp as string | undefined)
-            ?? (entry.timestamp ? new Date(Number(entry.timestamp) * 1000).toISOString() : new Date().toISOString());
+            ?? (Number.isFinite(duoMs) ? new Date(duoMs).toISOString() : new Date().toISOString());
     if (ts > newCursor) newCursor = ts;
     const result = ((entry.result as string | undefined) ?? "").toLowerCase();
     // Duo result codes: success / failure / denied / fraud (all lowercase in v2)
