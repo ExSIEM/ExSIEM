@@ -2,6 +2,53 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.89.0] - 2026-07-08
+
+### Fix — crypto AAD tenant-binding, MISP response OOM cap, backup-encryption honesty
+
+Adversarial crypto / SSRF review of the cold-tier & ORI encryption, the MISP feed
+importer, and the backup subsystem. The crypto core reviewed **clean** (fresh CSPRNG
+IVs per encryption, GCM auth tags set + verified, 32-byte env-sourced keys, no
+`createCipher`, GCM only). MISP SSRF (config URL validated with a DNS-resolving guard
+before every fetch), path-injection (numeric-validated + encoded eventId), tenant
+attribution, and backup path-traversal + admin-gating all reviewed closed.
+
+Fixed:
+
+- **Cold-tier & ORI encryption lacked AAD context-binding** (`server/coldTierEncryption.ts`,
+  `server/storageTieringEngine.ts`, `server/coldTierQuery.ts`, `server/oriService.ts`, MED×2).
+  Every cold blob is encrypted under the one `EXSIEM_COLD_MASTER_KEY`, and every ORI token
+  under the one `ORI_ENCRYPTION_KEY`, with nothing binding a ciphertext to its owner. An
+  attacker with metadata-store write access could copy tenant A's `(ciphertext,iv,authTag)`
+  into tenant B's `log_object_references` row (or A's encrypted ORI token into B's
+  `oriConfigurations` row) and it would decrypt cleanly — cross-tenant data disclosure / A's
+  Ori account billed by B. Both now bind context as GCM **AAD**: cold blobs bind
+  `tenantId:objectKey` (self-describing `aes-256-gcm-aad` marker), ORI tokens bind `tenantId`
+  (`:v2` format marker). A relocated blob/token now fails the auth-tag check. Backward
+  compatible: legacy blobs (`aes-256-gcm`) / 4-part tokens decrypt without AAD. Runtime-verified
+  round-trip succeeds, cross-tenant swap is blocked, and legacy data still decrypts.
+- **MISP response body was unbounded** (`server/mispService.ts`, MED). Six `response.json()`
+  calls buffered the entire body with no size cap; the `limit` we send is only a hint, and a
+  malicious/compromised/MITM'd MISP server (http is permitted) could return an arbitrarily
+  large body and OOM the process (`AbortSignal.timeout` bounds time, not bytes). All six now
+  read through `readJsonCapped` — reject an oversized `Content-Length`, then stream under a
+  64 MB running cap.
+- **Backup service overstated its encryption** (`server/secureBackupService.ts`, MED —
+  honesty/hardening). The header claimed the backup "can be stored anywhere (S3, local disk,
+  USB) without leaking credentials," but only 5 credential fields are encrypted — offenses,
+  alerts, security_logs, login/audit events, and user records (email/role) are written
+  plaintext. For a SIEM that telemetry is itself highly sensitive. Corrected the header to
+  state the file as a whole is NOT confidential and must be stored access-controlled, and
+  added an operator warning logged at backup-create time. (Whole-file envelope encryption is
+  the planned follow-up; a whole-file integrity MAC is also recommended before a
+  restore-to-DB path is ever wired — restore is not wired today.)
+
+Also noted (not fixed — documented residuals): the MISP fetch has an inherent DNS-rebinding
+TOCTOU (validated host vs. fetch-time re-resolution) that fully closing requires pinning the
+resolved IP into the request; the backup lacks a whole-file authenticity MAC.
+
+Security-regression gate +4 (**111 total**).
+
 ## [2.88.0] - 2026-07-08
 
 ### Correctness sweep — round 43 (realtime, cold-tier, schedulers, baseline)

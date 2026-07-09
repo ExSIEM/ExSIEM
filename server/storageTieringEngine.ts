@@ -229,7 +229,7 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
       let blob = await fs.readFile(tmpPath);
       if (shouldEncrypt) {
         const { encryptColdBlob } = await import("./coldTierEncryption");
-        const enc = encryptColdBlob(blob);
+        const enc = encryptColdBlob(blob, `${tenantId}:${objectKey}`);
         blob = enc.ciphertext;
         encryptionAlgorithm = enc.algorithm;
         encryptionIv = enc.iv.toString("hex");
@@ -277,7 +277,7 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
         let blob = Buffer.from(ndjson);
         if (shouldEncrypt) {
           const { encryptColdBlob } = await import("./coldTierEncryption");
-          const enc = encryptColdBlob(blob);
+          const enc = encryptColdBlob(blob, `${tenantId}:${objectKey}`);
           blob = enc.ciphertext;
           encryptionAlgorithm = enc.algorithm;
           encryptionIv = enc.iv.toString("hex");
@@ -290,7 +290,7 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
         // reader gunzips, so encrypt the gzipped bytes (reader: decrypt → gunzip).
         const { gzipSync } = await import("zlib");
         const { encryptColdBlob } = await import("./coldTierEncryption");
-        const enc = encryptColdBlob(gzipSync(Buffer.from(ndjson)));
+        const enc = encryptColdBlob(gzipSync(Buffer.from(ndjson)), `${tenantId}:${objectKey}`);
         encryptionAlgorithm = enc.algorithm;
         encryptionIv = enc.iv.toString("hex");
         encryptionAuthTag = enc.authTag.toString("hex");

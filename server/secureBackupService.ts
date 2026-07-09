@@ -10,18 +10,28 @@
  *     (600,000 iterations, SHA-256, per OWASP 2024 recommendations)
  *   - The passphrase is provided at backup time and is NEVER stored
  *   - Restoring requires the exact passphrase — there is no recovery
- *   - The backup itself can be stored anywhere (S3, local disk, USB) without
- *     leaking credentials
  *
- * What's protected (sensitive fields):
+ * What's protected (sensitive AUTHENTICATION fields, field-level AES-256-GCM):
  *   - users.passwordHash    → AES-256-GCM encrypted
  *   - users.mfaSecret       → AES-256-GCM encrypted
  *   - users.backupCodes     → AES-256-GCM encrypted (array)
  *   - apiKeys.keyHash       → AES-256-GCM encrypted
  *   - integrationConnectors.credentials → AES-256-GCM encrypted
  *
- * What's NOT encrypted (operational data):
- *   - Offenses, alerts, logs, rules, IOCs — backed up as-is
+ * ⚠️  WHAT IS NOT ENCRYPTED — the bulk of the backup is PLAINTEXT:
+ *   - Offenses, alerts, security_logs, detection rules, IOCs, login/audit
+ *     events, and user records (email, role) are written as-is.
+ *   This is a SIEM: that operational data (login history, audit trail, source
+ *   IPs, alerts) is itself highly sensitive. Only the five credential fields
+ *   above are encrypted — the file as a whole is NOT confidential.
+ *
+ *   Therefore: a backup file MUST be treated as sensitive and stored in an
+ *   access-controlled location. Do NOT ship it to untrusted storage (a public
+ *   S3 bucket, a shared drive, a USB stick) assuming the passphrase protects it —
+ *   it only protects the credential fields, not the telemetry. The local file is
+ *   written chmod 600, but that guarantee does not travel with the file. A full
+ *   whole-file envelope-encryption mode is the planned hardening; until then the
+ *   operator is responsible for at-rest protection of the backup file.
  */
 
 import { db } from './db';
@@ -310,6 +320,10 @@ export async function createSecureBackup(
     try {
       await fs.chmod(storagePath, 0o600);
     } catch {}
+
+    // Remind the operator that only credential fields are encrypted — the bulk
+    // telemetry in this file is plaintext and the file must be protected at rest.
+    secureLog.warn(`Backup ${metadata.id} written to ${storagePath}: only credential fields are encrypted; offenses/alerts/logs/audit/user records are PLAINTEXT. Store this file in access-controlled storage — do NOT ship it to untrusted locations.`);
 
     metadata.storagePath = storagePath;
     metadata.status = "completed";

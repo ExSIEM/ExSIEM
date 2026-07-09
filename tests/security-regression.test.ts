@@ -604,6 +604,30 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "storage.ts: a terminal agent-action transition must only advance an in-flight action (no replay/status-downgrade of a terminal/expired action)");
 }
 
+// ── 63. Cold-tier blobs must bind tenant/object as GCM AAD ─────────────────────
+{
+  const ce = stripComments(read("server/coldTierEncryption.ts"));
+  ok(/cipher\.setAAD\(/.test(ce) && /decipher\.setAAD\(/.test(ce) && /aes-256-gcm-aad/.test(ce),
+    "coldTierEncryption.ts: must bind tenant/object context as GCM AAD (blocks cross-tenant cold-blob swap)");
+  const st = stripComments(read("server/storageTieringEngine.ts"));
+  ok(/encryptColdBlob\([^)]*`\$\{tenantId\}:\$\{objectKey\}`\)/.test(st),
+    "storageTieringEngine.ts: cold encrypt must pass the tenant:objectKey AAD");
+}
+
+// ── 64. ORI API token must bind tenant as GCM AAD ──────────────────────────────
+{
+  const ori = stripComments(read("server/oriService.ts"));
+  ok(/cipher\.setAAD\(Buffer\.from\(tenantId/.test(ori) && /decipher\.setAAD\(Buffer\.from\(tenantId/.test(ori),
+    "oriService.ts: token encrypt/decrypt must bind tenantId as GCM AAD (blocks cross-tenant token swap)");
+}
+
+// ── 65. MISP response body must be byte-capped (no OOM from a hostile feed) ─────
+{
+  const ms = stripComments(read("server/mispService.ts"));
+  ok(/readJsonCapped/.test(ms) && !/await response\.json\(\)/.test(ms),
+    "mispService.ts: MISP responses must be read through the byte-capped reader (no unbounded response.json OOM)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

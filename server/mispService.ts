@@ -106,6 +106,37 @@ export class MispService {
     }
   }
 
+  // Read a JSON response body under a hard byte cap. The `limit` we send is only
+  // a hint the MISP server may ignore, and a malicious/compromised/MITM'd MISP
+  // instance (http is permitted) could return an arbitrarily large body and OOM
+  // the process — response.json() buffers it all and AbortSignal.timeout bounds
+  // time, not bytes. Reject an oversized Content-Length early, then stream with a
+  // running cap so a lying/absent Content-Length can't bypass it.
+  private async readJsonCapped<T = any>(response: Response): Promise<T> {
+    const MAX_MISP_BYTES = 64 * 1024 * 1024; // 64 MB
+    const declared = Number(response.headers.get('content-length') || 0);
+    if (declared > MAX_MISP_BYTES) {
+      throw new Error(`MISP response too large (${declared} bytes; max ${MAX_MISP_BYTES})`);
+    }
+    const reader = response.body?.getReader();
+    if (!reader) return JSON.parse(await response.text()) as T;
+    const chunks: Uint8Array[] = [];
+    let received = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        received += value.length;
+        if (received > MAX_MISP_BYTES) {
+          await reader.cancel().catch(() => {});
+          throw new Error(`MISP response exceeds ${MAX_MISP_BYTES}-byte limit`);
+        }
+        chunks.push(value);
+      }
+    }
+    return JSON.parse(Buffer.concat(chunks).toString('utf-8')) as T;
+  }
+
   /**
    * Test connection to MISP instance
    */
@@ -127,7 +158,7 @@ export class MispService {
         throw new Error(`MISP server responded with status: ${response.status}`);
       }
 
-      const data = await response.json();
+      const data = await this.readJsonCapped(response);
 
       return {
         success: true,
@@ -181,7 +212,7 @@ export class MispService {
         throw new Error(`MISP server responded with status: ${response.status}`);
       }
 
-      const data: MispResponse<{ Attribute: MispAttribute[] }> = await response.json();
+      const data: MispResponse<{ Attribute: MispAttribute[] }> = await this.readJsonCapped(response);
       return data.response?.Attribute || [];
     } catch (error: any) {
       mispLog.error(`Error searching MISP attributes: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
@@ -222,7 +253,7 @@ export class MispService {
         throw new Error(`MISP server responded with status: ${response.status}`);
       }
 
-      const data: MispResponse<MispEvent[]> = await response.json();
+      const data: MispResponse<MispEvent[]> = await this.readJsonCapped(response);
       return data.response || [];
     } catch (error: any) {
       mispLog.error(`Error searching MISP events: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
@@ -253,7 +284,7 @@ export class MispService {
         throw new Error(`MISP server responded with status: ${response.status}`);
       }
 
-      const data: { Event: MispEvent } = await response.json();
+      const data: { Event: MispEvent } = await this.readJsonCapped(response);
       return data.Event || null;
     } catch (error: any) {
       mispLog.error(`Error getting MISP event: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
@@ -287,7 +318,7 @@ export class MispService {
         throw new Error(`MISP server responded with status: ${response.status}`);
       }
 
-      const data: MispResponse<{ Attribute: MispAttribute[] }> = await response.json();
+      const data: MispResponse<{ Attribute: MispAttribute[] }> = await this.readJsonCapped(response);
       return data.response?.Attribute || [];
     } catch (error: any) {
       mispLog.error(`Error getting event attributes: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
@@ -406,7 +437,7 @@ export class MispService {
         throw new Error(`MISP server responded with status: ${response.status}`);
       }
 
-      const data: MispResponse<{ Attribute: MispAttribute[] }> = await response.json();
+      const data: MispResponse<{ Attribute: MispAttribute[] }> = await this.readJsonCapped(response);
       const matchingAttributes = data.response?.Attribute || [];
 
       return {

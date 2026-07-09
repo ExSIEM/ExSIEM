@@ -9,9 +9,24 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.88.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.89.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.88.0) — Correctness sweep round 43 (realtime, cold-tier, schedulers):**
+> **Latest (2.89.0) — Security-hardening sweep round 47 (crypto AAD, MISP OOM, backup
+> honesty):** an adversarial crypto/SSRF review of the cold-tier & ORI encryption, the MISP
+> feed importer, and the backup subsystem. The crypto core reviewed **clean** — fresh CSPRNG
+> IVs, verified GCM auth tags, 32-byte env keys, no `createCipher` — and MISP SSRF (validated
+> config URL), path-injection, tenant attribution, and backup path-traversal/authz are all
+> closed. Fixes: cold-tier blobs and ORI API tokens are now **GCM-AAD-bound to their tenant**
+> (all share one master key, so without AAD an attacker with metadata-store write access could
+> swap a blob/token into another tenant's row and have it decrypt — now the auth tag fails;
+> runtime-verified round-trip + swap-blocked, backward-compatible with legacy data); the MISP
+> importer now reads responses under a **64 MB byte cap** (a hostile/MITM'd MISP server could
+> otherwise OOM the process via `response.json()`); and the backup service's header **overstated
+> its protection** — only credential fields are encrypted while alerts/logs/audit/user records
+> are plaintext — now corrected with an operator warning at backup time. Gate reached **111
+> invariants.** See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.88.0) — Correctness sweep round 43 (realtime, cold-tier, schedulers):**
 > a multi-agent audit of the WebSocket/SSE layer, Parquet cold-tier, background
 > schedulers, and asset/vuln/netflow. **A cross-tenant leak in the Parquet worker
 > path** — the worker (unlike the hardened main reader) failed OPEN on a missing
@@ -346,7 +361,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.87.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.89.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

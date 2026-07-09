@@ -188,7 +188,11 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
       try {
         const { decryptColdBlob } = await import("./coldTierEncryption");
         const ciphertext = await fs.readFile(localPath);
-        const plaintext = decryptColdBlob(ciphertext, Buffer.from(ivHex, "hex"), Buffer.from(tagHex, "hex"), encAlgo);
+        // AAD binds the blob to its owner tenant + object key (see encryptColdBlob).
+        // A blob relocated into another tenant's ref row fails the auth check here.
+        // Legacy (non-AAD) blobs ignore this arg.
+        const blobAad = `${(ref as any).tenantId}:${(ref as any).objectKey}`;
+        const plaintext = decryptColdBlob(ciphertext, Buffer.from(ivHex, "hex"), Buffer.from(tagHex, "hex"), encAlgo, blobAad);
         // Tmp path is process-scoped and torn down at end of query; we
         // intentionally don't cache decrypted plaintext on disk between
         // queries — defeats the point of encryption-at-rest.

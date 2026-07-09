@@ -68,43 +68,54 @@ export class OriService {
    * Format: salt(32hex):iv(24hex):authTag(32hex):ciphertext
    * Uses 12-byte IV per GCM best practices
    */
-  private encryptToken(token: string): string {
+  private encryptToken(token: string, tenantId: string): string {
     const keyMaterial = this.getEncryptionKey();
     const salt = crypto.randomBytes(16);
     const key = crypto.scryptSync(keyMaterial, salt, 32);
     const iv = crypto.randomBytes(12); // 12 bytes is GCM standard
     const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
-    
+    // Bind the token to its tenant as GCM AAD. All tenants' tokens are derived
+    // from the one ORI_ENCRYPTION_KEY, so without this an attacker with write
+    // access to oriConfigurations could copy tenant A's encrypted token into
+    // tenant B's row and B would transparently bill against A's Ori account.
+    // The ":v2" suffix marks AAD-bound tokens; legacy 4-part tokens decrypt
+    // without AAD (backward compatible).
+    cipher.setAAD(Buffer.from(tenantId, "utf8"));
     let encrypted = cipher.update(token, "utf8", "hex");
     encrypted += cipher.final("hex");
     const authTag = cipher.getAuthTag().toString("hex");
-    
-    return `${salt.toString("hex")}:${iv.toString("hex")}:${authTag}:${encrypted}`;
+
+    return `${salt.toString("hex")}:${iv.toString("hex")}:${authTag}:${encrypted}:v2`;
   }
 
   /**
    * Decrypt API token for API calls using AES-256-GCM with proper key derivation
    */
-  private decryptToken(encryptedToken: string): string {
+  private decryptToken(encryptedToken: string, tenantId: string): string {
     const keyMaterial = this.getEncryptionKey();
-    
+
     const parts = encryptedToken.split(":");
-    if (parts.length !== 4) {
-      throw new Error("Invalid encrypted token format - expected salt:iv:authTag:ciphertext");
+    // 5 parts with a "v2" marker → AAD-bound (new); 4 parts → legacy (no AAD).
+    const isV2 = parts.length === 5 && parts[4] === "v2";
+    if (parts.length !== 4 && !isV2) {
+      throw new Error("Invalid encrypted token format - expected salt:iv:authTag:ciphertext[:v2]");
     }
-    
+
     const [saltHex, ivHex, authTagHex, encrypted] = parts;
     const salt = Buffer.from(saltHex, "hex");
     const iv = Buffer.from(ivHex, "hex");
     const authTag = Buffer.from(authTagHex, "hex");
-    
+
     const key = crypto.scryptSync(keyMaterial, salt, 32);
     const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
     decipher.setAuthTag(authTag);
-    
+    // AAD-bound tokens must present the same tenant context; a token copied into
+    // another tenant's row fails the auth-tag check here.
+    if (isV2) decipher.setAAD(Buffer.from(tenantId, "utf8"));
+
     let decrypted = decipher.update(encrypted, "hex", "utf8");
     decrypted += decipher.final("utf8");
-    
+
     return decrypted;
   }
 
@@ -122,7 +133,7 @@ export class OriService {
       throw new Error("Ori.co configuration not found for tenant");
     }
 
-    const apiToken = this.decryptToken(config.apiToken);
+    const apiToken = this.decryptToken(config.apiToken, tenantId);
     const response = await fetch(`${this.baseUrl}${endpoint}`, {
       method,
       headers: {
@@ -159,7 +170,7 @@ export class OriService {
       throw new Error("Failed to validate Ori.co API token");
     }
 
-    const encryptedToken = this.encryptToken(apiToken);
+    const encryptedToken = this.encryptToken(apiToken, tenantId);
     await (this.storage as any).upsertOriConfiguration(tenantId, {
       apiToken: encryptedToken,
       defaultProjectId: projectId,

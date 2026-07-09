@@ -47,6 +47,10 @@ import { createChildLogger } from "./logger";
 const elog = createChildLogger("cold-encryption");
 
 const ALGO = "aes-256-gcm";
+// Self-describing marker for blobs that additionally bind their tenant/object
+// context as GCM AAD. Stored in encryption_algorithm so the reader knows to
+// re-supply the same AAD. Legacy blobs carry plain ALGO and decrypt without AAD.
+const ALGO_AAD = "aes-256-gcm-aad";
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
 
@@ -114,16 +118,26 @@ export interface EncryptedResult {
  * Throws if no master key is configured (we deliberately don't fall back
  * to plaintext — bucket says encrypt, we encrypt or we error).
  */
-export function encryptColdBlob(plaintext: Buffer): EncryptedResult {
+export function encryptColdBlob(plaintext: Buffer, aad?: string): EncryptedResult {
   const key = getColdMasterKey();
   if (!key) {
     throw new Error("cold-tier encryption requested but EXSIEM_COLD_MASTER_KEY is not configured");
   }
   const iv = crypto.randomBytes(IV_BYTES);
   const cipher = crypto.createCipheriv(ALGO, key, iv);
+  // Bind the blob to its tenant/object context as GCM AAD. All blobs share the
+  // one master key, so without this an attacker with metadata-store write access
+  // could move a (ciphertext, iv, authTag) triple into another tenant's
+  // log_object_references row and have it decrypt cleanly — a cross-tenant swap.
+  // With AAD, a relocated blob fails the auth-tag check on read.
+  let algorithm = ALGO;
+  if (aad) {
+    cipher.setAAD(Buffer.from(aad, "utf8"));
+    algorithm = ALGO_AAD; // self-describing: reader re-supplies the same AAD
+  }
   const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
   const authTag = cipher.getAuthTag();
-  return { ciphertext, iv, authTag, algorithm: ALGO };
+  return { ciphertext, iv, authTag, algorithm };
 }
 
 /**
@@ -137,16 +151,23 @@ export function decryptColdBlob(
   iv: Buffer,
   authTag: Buffer,
   algorithm: string = ALGO,
+  aad?: string,
 ): Buffer {
   const key = getColdMasterKey();
   if (!key) {
     throw new Error("cold-tier encryption read requested but EXSIEM_COLD_MASTER_KEY is not configured");
   }
-  if (algorithm !== ALGO) {
+  if (algorithm !== ALGO && algorithm !== ALGO_AAD) {
     throw new Error(`unsupported cold-tier algorithm: ${algorithm}`);
   }
   const decipher = crypto.createDecipheriv(ALGO, key, iv);
   decipher.setAuthTag(authTag);
+  // AAD-marked blobs (new) must be decrypted with the same tenant/object AAD;
+  // legacy ALGO blobs predate AAD and decrypt without it (backward compatible).
+  if (algorithm === ALGO_AAD) {
+    if (!aad) throw new Error("cold-tier blob requires AAD context but none was supplied");
+    decipher.setAAD(Buffer.from(aad, "utf8"));
+  }
   return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
 }
 
