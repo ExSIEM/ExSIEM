@@ -9,9 +9,25 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.110.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.111.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.110.0) — Fresh-DB smoke test in CI (clean-install runtime confidence):**
+> **Latest (2.111.0) — Integration-suite green-up (fresh-DB 500, dup route, audit accuracy):**
+> a follow-on pass driving the DB-backed CI integration suites toward green surfaced real
+> defects and false positives. **Fixed a fresh-install 500:** `GET /api/assets/risk-summary`
+> queried `asset_risk_scores` — a table created lazily by the risk-scoring engine, not by
+> `drizzle-kit push` — so on a brand-new install the raw SELECT threw *"relation … does not
+> exist"* and 500'd; it now returns `[]` (no scores computed yet is not a fault), catching
+> only the undefined-table error so genuine failures still surface. **Removed a shadowed
+> duplicate route:** `POST /api/ueba/analyze` was registered twice — the `featureRoutes.ts`
+> copy had a weaker authz chain (no `requireAnalyst`) and was dead code behind the canonical
+> analyst-gated handler; deleted. **Sharpened two static audits** (both were false-positiving,
+> not real bugs): the UI dead-link and route-manifest scanners scraped `/api/…` literals out
+> of `invalidateQueries` cache predicates and reported phantom missing routes, and the
+> auth-coverage audit didn't recognize the agent Bearer-key primitive (`authenticateAgent`)
+> so it flagged 7 correctly-authenticated agent/ingest endpoints — the scanners now strip
+> comments/cache-predicates and recognize agent-key auth. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.110.0) — Fresh-DB smoke test in CI (clean-install runtime confidence):**
 > the rest of CI runs DB-free suites that prove `shared/schema.ts` *declares* the right
 > shape, but nothing proved that `drizzle-kit push` actually *creates* every table on a
 > clean Postgres — the one gap source-level assertions can't close. That gap is exactly

@@ -2,6 +2,42 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.111.0] - 2026-07-09
+
+### Integration-suite green-up — fresh-DB 500, duplicate route, audit accuracy
+
+A follow-on pass driving the DB-backed CI integration suites (`http-integration`,
+`typecheck-and-tests`) toward green. It found one genuine runtime defect, one dead
+duplicate route, and several false positives in the static audits themselves.
+
+- **Fresh-install 500 — `GET /api/assets/risk-summary`.** The handler issues a raw
+  `SELECT … FROM asset_risk_scores`, but that table is created lazily by the risk-scoring
+  engine's first cycle (`assetRiskEngine.ts`), not by `drizzle-kit push`. On a brand-new
+  install the table doesn't exist yet, so the query threw *"relation asset_risk_scores does
+  not exist"* and the endpoint 500'd (caught by the API-coverage sweep's no-5xx assertion).
+  A fresh install simply has no computed risk scores, so `[]` is the correct response — the
+  handler now catches the undefined-table error specifically (SQLSTATE `42P01`) and returns
+  `[]`, matching the existing convention at the network-assets score join. Genuine query
+  failures still 500.
+- **Duplicate backend route — `POST /api/ueba/analyze`.** Registered in both `routes.ts`
+  (canonical: `apiLimiter` + `isAuthenticated` + `requireAnalyst` + tenant isolation) and
+  `routes/featureRoutes.ts` (weaker chain, no `requireAnalyst`). The featureRoutes mount runs
+  after the routes.ts registration, so the analyst-gated handler already wins and the second
+  was dead, shadowed code. Removed it, leaving one authoritative analyst-gated handler.
+- **UI dead-link / route-manifest scanners — phantom routes (false positives).** Both audits
+  scraped `/api/…` string literals out of `invalidateQueries({ predicate })` cache-key
+  matchers — `.startsWith("/api/netflow")`, `.startsWith("/api/dashboard-data")`,
+  `.startsWith("/api/security/sessions")` — and reported the bare prefixes as missing backend
+  routes (only deeper paths like `/api/netflow/flows` are real endpoints). The scanners now
+  strip comments (string/template-literal aware) and skip string-prototype cache predicates.
+- **Auth-coverage audit — unrecognized agent auth (false positives).** Seven `/api/agents/*`
+  and `/api/logs/ingest` mutations were flagged as skipping authentication, but they
+  authenticate via the agent Bearer-key primitive `authenticateAgent` (401s on
+  missing/invalid/suspended key, plus optional mTLS cert-pinning) and token-hash lookups —
+  mechanisms the browser-session heuristic didn't recognize. Taught the heuristic those
+  signals rather than bolting session auth onto agent endpoints (which would 401 every real
+  agent).
+
 ## [2.110.0] - 2026-07-09
 
 ### Fresh-DB smoke test in CI — clean-install runtime confidence

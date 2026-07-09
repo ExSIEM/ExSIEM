@@ -8375,6 +8375,15 @@ Be specific, actionable, and concise. Use security terminology.`;
       `);
       res.json(rows.rows);
     } catch (error: any) {
+      // asset_risk_scores is created lazily by the risk-scoring engine's first
+      // cycle (assetRiskEngine.ts), not by drizzle-kit push — so on a brand-new
+      // install it doesn't exist yet. That's "no scores computed yet", not a
+      // fault: return an empty list rather than 500 (same convention as the
+      // network-assets score join at ~routes.ts:8112). Only genuine failures 500.
+      const code = error?.code ?? error?.cause?.code;
+      if (code === "42P01" || /relation .*asset_risk_scores.* does not exist/i.test(error?.message ?? "")) {
+        return res.json([]);
+      }
       routeLog.error(`Error fetching asset risk summary: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch asset risk summary" });
     }

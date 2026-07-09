@@ -17,7 +17,6 @@ import {
   credentialMonitoringDomains, credentialBreaches, alerts,
 } from "@shared/schema";
 import { eq, and, desc, sql, inArray } from "drizzle-orm";
-import { runUebaAnalysis } from "../uebaEngine";
 import { scanDomainNow } from "../darkWebMonitor";
 import { storage } from "../storage";
 import os from "os";
@@ -46,18 +45,12 @@ const router = Router();
 // Apply rate limiting to all feature routes
 router.use(apiLimiter);
 
-// Trigger manual UEBA analysis
-router.post("/ueba/analyze", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
-  try {
-    const tenantId = (req as any).tenantId;
-    if (!tenantId) return res.status(400).json({ error: "Tenant required" });
-    const result = await runUebaAnalysis(tenantId);
-    res.json(result);
-  } catch (error: any) {
-    featureLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
-    res.status(500).json({ error: "Analysis failed" });
-  }
-});
+// NOTE: POST /api/ueba/analyze is registered canonically in routes.ts (with the
+// stronger apiLimiter + requireAnalyst RBAC chain) and, because that mount is
+// registered before this router (app.use('/api', featureRoutes)), it always
+// wins. A second registration here was dead, shadowed code AND a weaker authz
+// path (no requireAnalyst), so it has been removed to keep one authoritative,
+// analyst-gated handler for the route.
 
 // ===== DARK WEB MONITORING (manual scan trigger) =====
 

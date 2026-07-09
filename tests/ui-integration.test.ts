@@ -228,6 +228,14 @@ function collectClientApiCalls(): ClientCall[] {
   for (const h of hits) {
     const beforeMatch = h.text.slice(0, (h.match.index ?? 0));
     if (/^\s*\/\//.test(beforeMatch)) continue;
+    // Skip string-prototype cache-key predicates — `.startsWith("/api/x")`,
+    // `.includes("/api/x")`, `.endsWith(...)` inside an invalidateQueries
+    // ({ predicate }) block match query-key PREFIXES for cache invalidation;
+    // they are NOT outgoing fetch URLs. A bare prefix like "/api/netflow" or
+    // "/api/dashboard-data" has no backend route of its own (only deeper paths
+    // like "/api/netflow/flows" do), so treating it as a call yields a false
+    // "dead link".
+    if (/\.(?:startsWith|includes|endsWith|match)\(\s*$/.test(beforeMatch)) continue;
     // queryKey:["/api/foo", id] and queryKey:["/api/foo"] are React
     // Query cache keys, NOT outgoing fetches — they're just identifiers
     // and the actual URL may be different (or constructed in queryFn).
@@ -528,7 +536,14 @@ for (const r of backendRoutes) {
     // Grab declaration line + 60 following lines (covers most handler bodies)
     block = file.slice(r.line - 1, r.line + 60).join("\n");
   } catch { continue; }
-  const hasAuth = /isAuthenticated|authMiddleware|requireAuth|requireAdmin|requireContentDev|requireAnalyst|requireRole|webhookAuth|apiKeyAuth|ingestAuth|\.\.\.mw\b|\.\.\.middleware\b|\.\.\.authMw\b|req\.session\.\w+|verifyNodeSecret|verifyAgentToken|verifyWebhookSignature|verifyApiKey|hmacVerify|verifyHmacSignature|req\.body\.apiKey|\bapiKey\b\s*[,}]|timingSafeEqual/.test(block);
+  // `authenticateAgent` is the agent Bearer-key primitive (routes.ts:4360) — it
+  // 401s on a missing/invalid/suspended key (and enforces mTLS cert-pinning when
+  // enrolled); the six /api/agents/* mutations call it as `const a = await
+  // authenticateAgent(req,res); if (!a) return;`. `getLogAgentConfigsByTokenHash`
+  // / `getApiKeyByHash` are the token-hash lookups the /api/logs/ingest path uses
+  // to resolve+authenticate the caller (401 on no match). These are strong auth
+  // signals the browser-session heuristic above doesn't otherwise recognize.
+  const hasAuth = /isAuthenticated|authMiddleware|requireAuth|requireAdmin|requireContentDev|requireAnalyst|requireRole|webhookAuth|apiKeyAuth|ingestAuth|\.\.\.mw\b|\.\.\.middleware\b|\.\.\.authMw\b|req\.session\.\w+|verifyNodeSecret|verifyAgentToken|verifyWebhookSignature|verifyApiKey|hmacVerify|verifyHmacSignature|req\.body\.apiKey|\bapiKey\b\s*[,}]|timingSafeEqual|authenticateAgent|getLogAgentConfigsByTokenHash|getApiKeyByHash/.test(block);
   // Exempt explicit "public" endpoints
   const isPublic = /\/api\/(auth\/(login|register|callback|mfa-login|logout|saml\/)|health|status|webhooks\/(ingest|callback)|ingest\/|setup-status|license\/(verify|activate)|nodes\/register|nodes\/heartbeat|cluster\/.*\/heartbeat|node-heartbeat|webhook-receivers\/|fluentbit\/|bindplane\/|cluster\/(nodes\/register|logs\/forward))/.test(r.path);
   if (!hasAuth && !isPublic) {
