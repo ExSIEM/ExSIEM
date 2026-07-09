@@ -2,6 +2,51 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.101.0] - 2026-07-09
+
+### Security-hardening sweep — round 57 (auth session, SSO, cloud-poller SSRF)
+
+A multi-agent adversarial review of the auth core (`server/auth.ts`), SAML SSO
+(`server/samlAuth.ts`), OTLP ingest (`server/otlpIngest.ts`), the production-SIEM
+cloud-poller routes (`server/routes/productionSiem.ts`), and the missing-routes catch-all.
+`tsc --noEmit` clean; 13,882 project tests green; the security-regression gate at 141
+invariants (3 new).
+
+**Session privilege staleness (MED, HIGH-leaning):**
+- **OIDC sessions froze role/tenant at login and never revalidated.** Role/tenant were
+  stamped once inside the OIDC verify callback; the valid-token fast-path and token
+  refresh never re-read the DB, so a user downgraded or deprovisioned in the DB kept
+  their original (possibly superadmin / cross-tenant) authority for the whole session
+  TTL (rolling 1 week), and refresh silently preserved the stale role. The
+  native-session and API-key paths already re-read `storage.getUser()` and fail closed to
+  `viewer` on every request; the OIDC valid-token branch now does the same, so a role
+  change / deprovision takes effect on the next request.
+
+**SSRF via redirect (MED):**
+- **The cloud-API integration-test endpoint followed redirects.** `isAllowedCloudApiUrl`
+  (DNS-resolving) only validates the first hop, but the reachability `fetch` used the
+  default `redirect:"follow"`, so a tenant admin could point an integration at a
+  validated public host that `302`s to `169.254.169.254`/`10.x` — blind SSRF against the
+  internal network / cloud metadata. Both HEAD and GET fetches now set `redirect:"error"`,
+  matching the sibling cloud pollers.
+
+**OTLP recursion (LOW, defense-in-depth):**
+- `anyValueToJs` recursed over nested OTLP `arrayValue`/`kvlistValue` with no depth cap;
+  a deeply-nested payload (within the 16 MB body limit) could stack-overflow. Though the
+  ingest handler already caught the resulting error as a 400, the decoder is now
+  self-defending with an `OTLP_MAX_DEPTH` cap.
+
+**Reviewed clean:** SAML SSO (assertion-signature + audience validation, SSO-onto-password
+auto-link refused on both paths, role fail-closed to `analyst`, env-pinned tenant, no
+SSRF/XXE/open-redirect), native auth + MFA (bcrypt constant-time, TOTP replay block +
+account lockout, session regeneration on every privilege transition, per-request DB role
+re-check), and the missing-routes module (tenant-scoped, parameterized, role-gated). A
+misleading comment on the SAML second verify callback (SLO, not IdP-login) was corrected
+so future login-security fixes aren't misplaced.
+
+**Regression gate:** invariants #90–#92 added — OTLP decode depth cap, cloud-API test
+fetch `redirect:"error"`, and OIDC per-request DB role/tenant re-stamp.
+
 ## [2.100.0] - 2026-07-09
 
 ### Security-hardening sweep — round 56 (API-key scope, breach math, zero-trust)

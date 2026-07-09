@@ -672,11 +672,24 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
   
   // If token is still valid, proceed
   if (now <= user.expires_at) {
+    // Re-stamp role/tenant from the DB on every request (fail-closed), exactly as the
+    // native-session and API-key paths do. Without this, an OIDC session's role/tenant
+    // are frozen at login for the whole session TTL — a user downgraded or deprovisioned
+    // in the DB (offboarding/incident) would retain their old (possibly superadmin /
+    // cross-tenant) access, and token refresh silently preserves the stale role.
+    try {
+      const dbUser = await storage.getUser(userId);
+      if (!dbUser) return res.status(401).json({ message: "Unauthorized" });
+      (user as any).role = dbUser.role || "viewer";
+      if ((dbUser as any).tenantId) (user as any).tenantId = (dbUser as any).tenantId;
+    } catch {
+      (user as any).role = "viewer";
+    }
     // Log performance metrics for auth check
     const [seconds, nanoseconds] = process.hrtime(startTime);
     const duration = seconds * 1000 + nanoseconds / 1000000;
     performanceLog('auth_check', duration, { userId, tokenValid: true });
-    
+
     return next();
   }
 

@@ -24,24 +24,30 @@ export interface OtlpLogEntry {
   rawPayload: any;
 }
 
+// Cap on OTLP AnyValue nesting depth. A hostile record can nest arrayValue/kvlistValue
+// arbitrarily within the 16 MB body cap (the per-request cap counts records, not depth),
+// so unbounded recursion would stack-overflow. 32 is far beyond any real OTLP payload.
+const OTLP_MAX_DEPTH = 32;
+
 // OTLP AnyValue → plain JS value.
-function anyValueToJs(v: any): any {
+function anyValueToJs(v: any, depth = 0): any {
+  if (depth > OTLP_MAX_DEPTH) return null;
   if (v == null || typeof v !== "object") return v;
   if ("stringValue" in v) return v.stringValue;
   if ("intValue" in v) return typeof v.intValue === "string" ? Number(v.intValue) : v.intValue;
   if ("doubleValue" in v) return v.doubleValue;
   if ("boolValue" in v) return v.boolValue;
   if ("bytesValue" in v) return v.bytesValue;
-  if ("arrayValue" in v) return (v.arrayValue?.values ?? []).map(anyValueToJs);
-  if ("kvlistValue" in v) return attrsToObject(v.kvlistValue?.values ?? []);
+  if ("arrayValue" in v) return (v.arrayValue?.values ?? []).map((x: any) => anyValueToJs(x, depth + 1));
+  if ("kvlistValue" in v) return attrsToObject(v.kvlistValue?.values ?? [], depth + 1);
   return v;
 }
 
 // OTLP KeyValue[] → { key: value } object.
-export function attrsToObject(attrs: any[]): Record<string, any> {
+export function attrsToObject(attrs: any[], depth = 0): Record<string, any> {
   const o: Record<string, any> = {};
   for (const a of attrs ?? []) {
-    if (a?.key != null) o[String(a.key)] = anyValueToJs(a.value);
+    if (a?.key != null) o[String(a.key)] = anyValueToJs(a.value, depth + 1);
   }
   return o;
 }

@@ -9,9 +9,27 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.100.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.101.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.100.0) — Security-hardening sweep round 56 (API-key scope, breach math, zero-trust):**
+> **Latest (2.101.0) — Security-hardening sweep round 57 (auth session, SSO, cloud-poller SSRF):**
+> a multi-agent adversarial review of the auth core, SAML SSO, OTLP ingest, the
+> production-SIEM cloud-poller routes, and the missing-routes catch-all. **OIDC sessions
+> froze role/tenant at login and never revalidated** — a user downgraded or deprovisioned
+> in the DB (offboarding/incident) kept their old, possibly superadmin / cross-tenant,
+> access for the whole session TTL (up to a rolling week), and token refresh silently
+> preserved the stale role; the native-session and API-key paths already re-checked the
+> DB every request, so this closes the one path that didn't (now re-stamps role/tenant,
+> fail-closed to viewer). **The cloud-API integration-test endpoint followed redirects** —
+> the DNS SSRF guard only checks the first hop, so a validated public host could `302` to
+> an internal/metadata address (blind SSRF); the reachability fetch now refuses redirects,
+> matching its sibling pollers. **OTLP AnyValue decode** got a recursion depth cap
+> (defense-in-depth against a stack-overflow from a deeply-nested payload). SAML SSO
+> (signature/audience/anti-auto-link/role fail-close all verified), native auth/MFA
+> (bcrypt, TOTP replay + lockout, session regeneration), the ClickHouse builder, and the
+> missing-routes module reviewed **clean**. Three new gate invariants (141 total). See
+> [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
+
+> **Previous (2.100.0) — Security-hardening sweep round 56 (API-key scope, breach math, zero-trust):**
 > a multi-agent adversarial review of API-key auth, the ClickHouse cold-tier query builder,
 > the zero-trust engine, MITRE coverage, and the breach calculator. **A coarse API-key
 > write gate allowed active-response scope escalation** — a key scoped only for log
@@ -533,7 +551,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.100.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.101.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

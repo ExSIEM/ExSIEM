@@ -96,7 +96,10 @@ export function registerSamlStrategy() {
         done(err);
       }
     },
-    // SAML also requires a "verify" callback for the second argument (used for IdP-initiated SSO)
+    // Second passport-saml verify callback (the Single-Logout / SLO verify in current
+    // library versions). The authoritative login-link guard lives in the FIRST callback
+    // above — do not "fix" login-security here. This mirror keeps the same passwordHash
+    // refusal so no code path can ever auto-link SSO onto a local password account.
     async (profile: any, done: any) => {
       try {
         const email = profile[SAML_EMAIL_CLAIM] || profile.email || profile.nameID;

@@ -839,6 +839,32 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "breachCalculator.ts: estimatedRecordsAffected must be clamped to a non-negative integer");
 }
 
+// ── 90. OTLP AnyValue decode must be depth-bounded (stack-overflow guard) ───────
+{
+  const ot = stripComments(read("server/otlpIngest.ts"));
+  ok(/OTLP_MAX_DEPTH/.test(ot) && /depth > OTLP_MAX_DEPTH/.test(ot),
+    "otlpIngest.ts: anyValueToJs must cap recursion depth (a deeply-nested payload must not stack-overflow)");
+}
+
+// ── 91. Cloud-API integration test fetch must refuse redirects (SSRF) ───────────
+{
+  const ps = stripComments(read("server/routes/productionSiem.ts"));
+  // The DNS guard only sees the first hop; the reachability fetch must set
+  // redirect:"error" or a public host can 302 to an internal/metadata target.
+  ok(!/fetch\(testUrl, \{ method: "HEAD", signal:/.test(ps) &&
+     /fetch\(testUrl, \{ method: "HEAD", redirect: "error"/.test(ps),
+    "productionSiem.ts: the integration-test reachability fetch must set redirect:'error' (SSRF via redirect)");
+}
+
+// ── 92. OIDC per-request auth must re-stamp role/tenant from the DB (fail-closed) ─
+{
+  const au = stripComments(read("server/auth.ts"));
+  // The valid-token branch must re-read the DB user and fail closed, so a downgraded/
+  // deprovisioned OIDC user does not keep stale (superadmin/cross-tenant) access.
+  ok(/if \(now <= user\.expires_at\) \{[^]*?const dbUser = await storage\.getUser\(userId\)[^]*?\)\.role = dbUser\.role \|\| "viewer"/.test(au),
+    "auth.ts: OIDC valid-token branch must re-stamp role/tenant from the DB every request (no frozen-session privilege)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

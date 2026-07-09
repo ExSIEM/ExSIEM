@@ -3380,8 +3380,12 @@ router.post("/integrations/:id/test", isAuthenticated, requireAdmin, enforceTena
       try {
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), 5000);
-        const resp = await fetch(testUrl, { method: "HEAD", signal: ctrl.signal }).catch(() =>
-          fetch(testUrl, { method: "GET", signal: ctrl.signal })
+        // redirect:"error" is load-bearing: isAllowedCloudApiUrl only checks the FIRST
+        // hop, so without this a validated public host could 302 to an internal/metadata
+        // address (169.254.169.254, 10.x) and the server would follow it — blind SSRF.
+        // Matches the sibling outbound fetches in cloudApiPoller.
+        const resp = await fetch(testUrl, { method: "HEAD", redirect: "error", signal: ctrl.signal }).catch(() =>
+          fetch(testUrl, { method: "GET", redirect: "error", signal: ctrl.signal })
         );
         clearTimeout(timer);
         reachable = resp.status < 500;
