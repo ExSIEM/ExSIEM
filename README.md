@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.89.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.90.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.89.0) — Security-hardening sweep round 47 (crypto AAD, MISP OOM, backup
+> **Latest (2.90.0) — Correctness sweep round 44 (ExQL, detection, threat-intel, compliance):**
+> a multi-agent audit of the hunt/search workbench, alert suppression, the compliance
+> engine, and reference-data. In **ExQL**, `dedup` on a `rex`/`extract`-created field
+> **collapsed the whole result to one row** (dedup ran before the field was populated),
+> and `transaction … startswith=` **never split an open session** so multiple
+> transactions merged into one. A threshold detection rule whose first condition was
+> `equals`/`not_equals` mis-counted (case-insensitive DB count vs case-sensitive
+> matcher) — the `not_equals` direction could **drop a real detection**. **Domain IOCs
+> were never batch-correlated** (the code extracted domains but only matched IPs), so a
+> domain indicator added after a matching log produced no alert. And **compliance
+> control evidence ignored `periodEnd`**, counting out-of-window logs/offenses so a
+> historical-period report could falsely attest. See [CHANGELOG.md](CHANGELOG.md) for
+> the full per-fix detail.
+
+> **Previous (2.89.0) — Security-hardening sweep round 47 (crypto AAD, MISP OOM, backup
 > honesty):** an adversarial crypto/SSRF review of the cold-tier & ORI encryption, the MISP
 > feed importer, and the backup subsystem. The crypto core reviewed **clean** — fresh CSPRNG
 > IVs, verified GCM auth tags, 32-byte env keys, no `createCipher` — and MISP SSRF (validated
