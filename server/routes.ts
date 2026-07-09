@@ -2098,25 +2098,33 @@ export async function registerRoutes(app: Express): Promise<Server> {
     const NODE_DIST_RE = new RegExp(
       `^(node-${_nv.replace(/\./g, '\\.')}-(linux|darwin|win)-(x64|arm64|armv7l|ppc64le|s390x|x86)\\.(tar\\.gz|zip)|SHASUMS256\\.txt)$`
     );
+    // ALWAYS register the route — even when node-dist is absent — so a request
+    // returns a real 404. If it were left unregistered, the SPA catch-all
+    // (app.use("*") → index.html, HTTP 200) would answer instead, and the
+    // installers' `curl -f` / Invoke-WebRequest would treat that HTML as a
+    // successful Node download and NEVER fall back to nodejs.org.
+    app.get('/downloads/node/:file(*)', apiLimiter, (req, res) => {
+      if (!nodeDistDir) {
+        return res.status(404).json({ message: 'Node cache not configured' });
+      }
+      const rel = String(req.params.file || '');
+      if (!NODE_DIST_RE.test(rel)) {
+        return res.status(404).json({ message: 'Not found' });
+      }
+      const filePath = pathResolve(nodeDistDir, rel);
+      if (filePath !== nodeDistDir && !filePath.startsWith(nodeDistDir + pathSep)) {
+        return res.status(404).json({ message: 'Not found' });
+      }
+      if (!existsSync(filePath)) {
+        return res.status(404).json({ message: 'Not found' });
+      }
+      res.setHeader('Content-Type', rel.endsWith('.txt') ? 'text/plain; charset=utf-8' : 'application/octet-stream');
+      res.sendFile(filePath);
+    });
     if (nodeDistDir) {
-      app.get('/downloads/node/:file(*)', apiLimiter, (req, res) => {
-        const rel = String(req.params.file || '');
-        if (!NODE_DIST_RE.test(rel)) {
-          return res.status(404).json({ message: 'Not found' });
-        }
-        const filePath = pathResolve(nodeDistDir, rel);
-        if (filePath !== nodeDistDir && !filePath.startsWith(nodeDistDir + pathSep)) {
-          return res.status(404).json({ message: 'Not found' });
-        }
-        if (!existsSync(filePath)) {
-          return res.status(404).json({ message: 'Not found' });
-        }
-        res.setHeader('Content-Type', rel.endsWith('.txt') ? 'text/plain; charset=utf-8' : 'application/octet-stream');
-        res.sendFile(filePath);
-      });
       routeLog.info(`Serving Node.js runtime cache from ${nodeDistDir} at /downloads/node/ (${NODE_DIST_VERSION})`);
     } else {
-      routeLog.info('node-dist/ not present — /downloads/node/ links will 404 (installers fall back to nodejs.org)');
+      routeLog.info('node-dist/ not present — /downloads/node/ returns 404 (installers fall back to nodejs.org)');
     }
   }
 

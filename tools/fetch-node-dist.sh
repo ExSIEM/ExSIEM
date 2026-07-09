@@ -26,17 +26,28 @@ BASE="https://nodejs.org/dist/${NODE_VERSION}"
 
 # The arch/OS artifacts the installers may request. Trim this list if you only
 # deploy to a subset of platforms (each tarball is ~30-50 MB).
+# Must cover every arch the installers can request (their case-statements +
+# the server's /downloads/node/ whitelist), else an air-gapped host of that
+# arch 404s on the cache with no internet fallback.
 ARTIFACTS=(
   "node-${NODE_VERSION}-linux-x64.tar.gz"
   "node-${NODE_VERSION}-linux-arm64.tar.gz"
   "node-${NODE_VERSION}-linux-armv7l.tar.gz"
+  "node-${NODE_VERSION}-linux-ppc64le.tar.gz"
+  "node-${NODE_VERSION}-linux-s390x.tar.gz"
   "node-${NODE_VERSION}-darwin-x64.tar.gz"
   "node-${NODE_VERSION}-darwin-arm64.tar.gz"
   "node-${NODE_VERSION}-win-x64.zip"
   "node-${NODE_VERSION}-win-arm64.zip"
+  "node-${NODE_VERSION}-win-x86.zip"
 )
 
 DL() { curl -fSL "$1" -o "$2" 2>/dev/null || wget -O "$2" "$1"; }
+
+if ! command -v sha256sum >/dev/null 2>&1; then
+  echo "WARNING: sha256sum not found — cached Node artifacts will NOT be integrity-verified." >&2
+  echo "         Install coreutils and re-run for checksum verification." >&2
+fi
 
 echo "Populating Node ${NODE_VERSION} cache in ${OUT_DIR}"
 mkdir -p "$OUT_DIR"

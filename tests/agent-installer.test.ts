@@ -47,6 +47,15 @@ async function main() {
   assert(ps.includes("-AllowStartIfOnBatteries"), "windows: laptop — start on battery (Win 10/11)");
   assert(ps.includes("-DontStopIfGoingOnBatteries"), "windows: laptop — keep running on battery");
   assert(ps.includes("Register-ScheduledTask"), "windows: registers a scheduled task");
+
+  // The agent-file download loop must use a valid PowerShell array @(...); a
+  // JSON-style ["a","b"] array literal is a PARSE error (PowerShell has no []
+  // array literal) and would kill the whole script before anything runs.
+  assert(/foreach \(\$f in @\(/.test(ps), "windows: file loop uses a valid PowerShell array @(...)");
+  assert(!/foreach \(\$f in \[/.test(ps), "windows: no invalid [\"...\"] array literal in the file loop");
+  // Get-Command can return multiple node commands; must collapse to one so
+  // Ensure-Node returns a single path, not an array.
+  assert(/Get-Command node[^\n]*Select-Object -First 1/.test(ps), "windows: node lookup collapses to a single command");
   assert(ps.includes('-UserId "SYSTEM"'), "windows: runs as SYSTEM");
 
   // Node 18+ is auto-provisioned: use an existing Node when present, else

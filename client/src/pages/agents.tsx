@@ -211,7 +211,10 @@ export default function AgentsPage() {
     queryKey: ["/api/fleet/health-policy"],
     retry: false,
   });
-  const staleAfterSecs = healthPolicy?.policy?.staleAfterSecs ?? 300;
+  // Guard falsy/degenerate values (0 = "disabled" sentinel or misconfig) — `??`
+  // would keep 0 and classify the whole fleet Offline against a 1s window.
+  const _slaSecs = healthPolicy?.policy?.staleAfterSecs;
+  const staleAfterSecs = typeof _slaSecs === "number" && _slaSecs > 0 ? _slaSecs : 300;
 
   const assignGroupMutation = useMutation({
     mutationFn: async ({ agentId, groupId }: { agentId: string; groupId: string | null }) => {
@@ -554,10 +557,14 @@ export default function AgentsPage() {
     offline: { dot: "bg-red-500",                 badge: "border-red-400 text-red-700 dark:text-red-400" },
     never:   { dot: "bg-gray-400",                badge: "border-gray-300 text-gray-500 dark:text-gray-400" },
   };
+  // Capture "now" once per render so the badge, filter, sort, and count all
+  // classify a boundary agent identically (avoids Date.now() drifting across the
+  // many connectionState() calls in one render).
+  const nowMs = Date.now();
   const connectionState = (lastSeen?: string | null) => {
     const t = lastSeen ? new Date(lastSeen).getTime() : null;
     const lastMs = t != null && Number.isFinite(t) ? t : null;
-    const { level, label } = agentConnectionState(lastMs, Date.now(), staleAfterSecs);
+    const { level, label } = agentConnectionState(lastMs, nowMs, staleAfterSecs);
     const title = lastMs == null ? "This agent has never checked in" : `Last check-in ${relTime(lastMs)}`;
     return { label, level, title, ...CONN_STYLES[level] };
   };
@@ -565,11 +572,11 @@ export default function AgentsPage() {
   // Online = within the SLA heartbeat window. Stale/Offline (both past the SLA)
   // and Never connected all count as down, matching the Fleet Health page.
   const isAgentOnline = (a: Agent) => {
-    return isAgentConnUp(connectionState((a as any).lastHeartbeatAt ?? a.lastSeen).level);
+    return isAgentConnUp(connectionState((a as any).lastHeartbeatAt).level);
   };
   // Sort worst-first so problem agents surface to the top of the list.
   const connRank = (a: Agent) => {
-    const l = connectionState((a as any).lastHeartbeatAt ?? a.lastSeen).label;
+    const l = connectionState((a as any).lastHeartbeatAt).label;
     return l === "Offline" ? 0 : l === "Never connected" ? 1 : l === "Stale" ? 2 : 3;
   };
   const visibleAgents = agents
@@ -1436,7 +1443,7 @@ export default function AgentsPage() {
               </div>
               <div>
                 <div className="text-2xl font-bold text-green-600 dark:text-green-400">
-                  {agents.filter((a) => connectionState((a as any).lastHeartbeatAt ?? a.lastSeen).label === "Online").length}
+                  {agents.filter((a) => connectionState((a as any).lastHeartbeatAt).label === "Online").length}
                 </div>
                 <div className="text-xs text-muted-foreground">Online</div>
               </div>
@@ -1602,7 +1609,7 @@ export default function AgentsPage() {
                     </div>
                     <div className="flex items-center space-x-2">
                       {(() => {
-                        const c = connectionState((agent as any).lastHeartbeatAt ?? agent.lastSeen);
+                        const c = connectionState((agent as any).lastHeartbeatAt);
                         return (
                           <Badge variant="outline" className={`flex items-center gap-1.5 ${c.badge}`} title={c.title}>
                             <span className={`inline-block w-2 h-2 rounded-full ${c.dot}`} />
@@ -1623,7 +1630,7 @@ export default function AgentsPage() {
                         )
                       )}
                       {(() => {
-                        const last = (agent as any).lastHeartbeatAt ?? agent.lastSeen;
+                        const last = (agent as any).lastHeartbeatAt;
                         if (!last || isNaN(new Date(last).getTime())) return null;
                         return (
                           <Badge variant="outline" className="flex items-center" title={new Date(last).toLocaleString()}>

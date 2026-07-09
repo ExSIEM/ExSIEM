@@ -134,7 +134,10 @@ ensure_node() {
     DL "$base/$1" "$2"
   }
   fetch_node "$tarball" "$tmp/$tarball" || { echo "Failed to download Node ($tarball) from the ExSIEM server or nodejs.org" >&2; exit 1; }
-  if fetch_node "SHASUMS256.txt" "$tmp/SHASUMS256.txt"; then
+  # Verify only when sha256sum exists — guard it so a missing tool doesn't abort
+  # the install under 'set -e' (matches macOS shasum / Windows Get-FileHash which
+  # are always present).
+  if command -v sha256sum >/dev/null 2>&1 && fetch_node "SHASUMS256.txt" "$tmp/SHASUMS256.txt"; then
     want=$(awk -v f="$tarball" '$2==f {print $1}' "$tmp/SHASUMS256.txt")
     got=$(sha256sum "$tmp/$tarball" | awk '{print $1}')
     if [ -n "$want" ] && [ "$want" != "$got" ]; then
@@ -314,7 +317,7 @@ $InstallDir = "C:\\ExSIEM-Agent"
 # official prebuilt Node for Windows from nodejs.org into the install dir and
 # use that node.exe — the operator no longer has to install Node by hand.
 function Ensure-Node {
-  $existing = Get-Command node -ErrorAction SilentlyContinue
+  $existing = Get-Command node -ErrorAction SilentlyContinue | Select-Object -First 1
   if ($existing) {
     try {
       $ver = (& node -v) -replace '[^0-9.]',''
@@ -375,7 +378,7 @@ New-Item -ItemType Directory -Force -Path "$InstallDir\\sca-policies" | Out-Null
 # -UseBasicParsing: required on Server Core / freshly-imaged hosts where the IE
 # engine Invoke-WebRequest otherwise depends on has never been initialized (it
 # is the default and harmless on Windows 10/11 and Server 2019+).
-foreach ($f in ${JSON.stringify(RUNTIME_JS)}) {
+foreach ($f in @(${RUNTIME_JS.map((f) => JSON.stringify(f)).join(", ")})) {
   Invoke-WebRequest -UseBasicParsing -Uri "$ExsiemUrl/downloads/agent/$f" -OutFile "$InstallDir\\$f"
 }
 try { Invoke-WebRequest -UseBasicParsing -Uri "$ExsiemUrl/downloads/agent/${RUNTIME_POLICY}" -OutFile "$InstallDir\\sca-policies\\linux-baseline.json" } catch {}
