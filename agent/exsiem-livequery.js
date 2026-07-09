@@ -55,7 +55,11 @@ const QUERY_TYPES = [
 // Sane package/service name charset — no whitespace, no shell metacharacters.
 const NAME_RE = /^[A-Za-z0-9._@+\-]+$/;
 function isSafeName(n) {
-  return typeof n === "string" && n.length > 0 && n.length <= 256 && NAME_RE.test(n);
+  // Reject a leading '-' (matches exsiem-actions.js): the macOS service_status branch
+  // runs `launchctl list ${name}` unquoted with no `--`, so a leading dash is flag
+  // injection. The charset already excludes shell metacharacters, so this closes the
+  // last argument-injection gap for a server-supplied service name.
+  return typeof n === "string" && n.length > 0 && n.length <= 256 && n[0] !== "-" && NAME_RE.test(n);
 }
 // Hard local bound on a server-supplied query TTL — a compromised server cannot
 // widen the replay window. Live queries are meant to be answered promptly.

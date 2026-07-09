@@ -2,6 +2,35 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.106.0] - 2026-07-09
+
+### Security-hardening sweep — round 63 (endpoint-agent trust boundary)
+
+An adversarial review of the root/SYSTEM-privileged endpoint agent's server-trust
+boundary: the active-response executor (`agent/exsiem-actions.js`), the on-demand
+live-query module (`agent/exsiem-livequery.js`), and the main agent's self-update /
+server-response handling. The security-regression gate is at 150 invariants (1 new).
+
+**Agent live-query flag injection (LOW):**
+- `isSafeName()` in `exsiem-livequery.js` validated a server-supplied service/package name
+  against a metacharacter-free charset but — unlike its counterpart in `exsiem-actions.js` —
+  did **not** reject a leading `-`. The Linux (`systemctl is-active --`) and Windows
+  (quoted `sc query`) `service_status` branches neutralize a leading dash, but the **macOS**
+  branch runs `launchctl list ${name}` unquoted with no `--`, so a name like `-flag` was
+  argument/flag injection. Impact is LOW — the charset excludes every shell metacharacter, so
+  this is flag injection only (no known `launchctl list` flag yields RCE) — but it is a
+  genuine unvalidated-dash gap. Fixed to reject a leading `-`, matching the actions guard.
+
+**Reviewed clean:** the active-response executor — every server-supplied parameter reaching a
+root-level `execSync` is validated (IPs via `net.isIP`, PIDs `Number.isInteger`, process/user
+names via `isSafeName` with leading-`-` and mid-string-`$` rejection), and the action
+TTL/`createdAt` handling fails closed on missing/unparseable/future timestamps. The live-query
+module routes every `queryType` through a fixed allowlist to a single read-only collector — no
+server-supplied query text reaches a shell or `eval`.
+
+**Regression gate:** invariant #100 added — `exsiem-livequery.js` `isSafeName` must reject a
+leading `-`.
+
 ## [2.105.0] - 2026-07-09
 
 ### Security-hardening sweep — round 62 (data-layer + route-auth verification audit)

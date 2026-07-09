@@ -9,9 +9,22 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.105.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.106.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.105.0) — Security-hardening sweep round 62 (data-layer + route-auth audit):**
+> **Latest (2.106.0) — Security-hardening sweep round 63 (endpoint-agent trust boundary):**
+> an adversarial review of the root-privileged endpoint agent's server-trust boundary —
+> the active-response executor, the on-demand live-query module, and the main agent's
+> self-update / server-response handling. The active-response executor (`exsiem-actions.js`)
+> validated **clean** (every server-supplied param reaching a root command is guarded — IPs
+> via `net.isIP`, PIDs numeric-only, names via a metacharacter-free charset with leading-`-`
+> and mid-string-`$` rejection; TTL/timestamp fail-closed). One real gap: the **live-query
+> `isSafeName` omitted the leading-`-` rejection** its sibling has, and the macOS
+> `service_status` branch runs `launchctl list ${name}` unquoted — a server-supplied name
+> like `-flag` was argument/flag injection (LOW: the charset blocks all shell metacharacters,
+> so no RCE, but a genuine unvalidated-dash gap). Fixed to match the actions guard, with a new
+> gate invariant (150 total). See [CHANGELOG.md](CHANGELOG.md) for detail.
+
+> **Previous (2.105.0) — Security-hardening sweep round 62 (data-layer + route-auth audit):**
 > a broad verification pass: an IDOR/tenant-scoping audit of the `storage.ts` data-access
 > layer, a route-level authorization-gap sweep across every route file (~660 routes), a
 > deep four-axis re-review of the ExQL engine, and a client-side XSS review. **All reviewed
@@ -615,7 +628,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.105.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.106.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

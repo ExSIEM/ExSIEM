@@ -917,6 +917,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   }
 }
 
+// ── 100. Agent live-query isSafeName must reject a leading '-' (flag injection) ──
+{
+  const lq = read("agent/exsiem-livequery.js"); // keep regex/guard literal intact
+  ok(/n\[0\] !== "-"/.test(lq),
+    "exsiem-livequery.js: isSafeName must reject a leading '-' (macOS service_status runs `launchctl list ${name}` unquoted → flag injection)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
