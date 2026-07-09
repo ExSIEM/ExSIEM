@@ -30,10 +30,18 @@
          `default` user. The app authenticates as CLICKHOUSE_USER (exsiem), so the
          default user is never needed over the compose network. Confine it to the
          container's own loopback so a compromised sibling container on the Docker
-         network (172.16/12) can't auth as passwordless `default`. We only tighten
-         <networks> here — adding a password element conflicts with the entrypoint
-         and breaks startup (see the note above). -->
+         network (172.16/12) can't auth as passwordless `default`.
+         ClickHouse 24.3+ REQUIRES every user to declare an explicit auth method:
+         a `<default>` override that lists only <networks> makes the server refuse
+         to start ("Either 'password' … or 'no_password' … must be specified for
+         user default", BAD_ARGUMENTS) because this override merges over the
+         built-in default and leaves it with no auth element. Declare <no_password/>
+         explicitly — keeps `default` passwordless (already loopback-confined above)
+         AND satisfies the parser. Unlike the exsiem (CLICKHOUSE_USER) case, the
+         entrypoint does not set a password for `default`, so this does not
+         conflict. -->
     <default>
+      <no_password/>
       <networks>
         <ip>127.0.0.1</ip>
         <ip>::1</ip>

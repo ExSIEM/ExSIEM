@@ -2,6 +2,39 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.113.0] - 2026-07-09
+
+### HIGH — ClickHouse fails to start on 24.3+ (shipped docker config): `default` user has no auth method
+
+The shipped `docker/clickhouse/users.xml` overrides the built-in `default` user with only a
+`<networks>` element (to confine it to loopback). ClickHouse **24.3+ requires every user to declare
+an explicit authentication method**, so on that version the server aborts at startup:
+
+```
+Code: 36. DB::Exception: Either 'password' … or 'no_password' … must be specified for user default.
+  while parsing user 'default' in users configuration file … (BAD_ARGUMENTS)
+```
+
+This is a real deployment defect, not just a CI artifact: **any ExSIEM install using the shipped
+docker-compose ClickHouse config on 24.3+ would have ClickHouse fail to boot** (the cold-tier /
+ClickHouse features silently unavailable). The `clickhouse-schema` CI job — long red on `main` —
+was catching exactly this; the failure was previously invisible because ClickHouse writes its real
+logs to files inside the container, so `docker logs` showed only the entrypoint banner.
+
+- **Fix:** declare `<no_password/>` explicitly in the `<default>` override. This keeps `default`
+  passwordless (its blast radius is already limited to container loopback) while satisfying the
+  24.3 parser. Unlike the `CLICKHOUSE_USER` (`exsiem`) case, the entrypoint does not set a password
+  for `default`, so this does not conflict.
+- **CI diagnostics (kept):** the `clickhouse-schema` wait step now dumps the container's internal
+  `clickhouse-server.err.log` / `.log` (via `docker exec`) on any failure — not just stdout — which
+  is what surfaced the error above. The `/ping` wait budget was also raised 60s → 180s (defensive).
+
+With this, every functional CI job is green (schema push, HTTP integration, ClickHouse schema, DB
+simulation, backup/restore, Go processor, security gate, typecheck+tests, fresh-DB smoke). The
+`Analyze (go)` / `Analyze (javascript-typescript)` CodeQL jobs report a repository *configuration*
+error ("code scanning is not enabled for this repository") — a GitHub Security setting for the repo
+owner to toggle, not a code issue.
+
 ## [2.112.0] - 2026-07-09
 
 ### HIGH — AI/system endpoints survive a stored-key decrypt failure (key rotation resilience)

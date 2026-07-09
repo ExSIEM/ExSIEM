@@ -364,19 +364,36 @@ jobs:
             clickhouse/clickhouse-server:24.3-alpine
       - name: Wait for ClickHouse to come up (fails fast if users.xml crashes it)
         run: |
-          for i in $(seq 1 30); do
+          # 24.3-alpine cold-starts slowly on shared runners: it was still
+          # processing config.d/users.d and creating the exsiem user past the
+          # old 60s budget (container still running, /ping not yet answering),
+          # so the wait timed out on a healthy-but-slow boot. Give it up to 180s;
+          # the fast-fail below still exits immediately if the container crashes.
+          # ClickHouse redirects its real logs to files inside the container
+          # after the entrypoint banner, so `docker logs` (stdout) shows nothing
+          # useful when the server hangs or crashes on a bad config — you just
+          # see "Logging errors to …err.log" and silence. Dump those internal
+          # logs (not just stdout) on any failure so the actual cause is visible.
+          dump_ch() {
+            echo "── docker logs (stdout) ──"; docker logs ch 2>&1 | tail -40
+            echo "── clickhouse-server.err.log ──"
+            docker exec ch sh -c 'tail -60 /var/log/clickhouse-server/clickhouse-server.err.log 2>/dev/null' || true
+            echo "── clickhouse-server.log ──"
+            docker exec ch sh -c 'tail -60 /var/log/clickhouse-server/clickhouse-server.log 2>/dev/null' || true
+          }
+          for i in $(seq 1 90); do
             if curl -sf http://127.0.0.1:8123/ping >/dev/null 2>&1; then
-              echo "ClickHouse is up after ${i}s"; exit 0
+              echo "ClickHouse is up after $((i * 2))s"; exit 0
             fi
             if ! docker ps --filter name=ch --filter status=running -q | grep -q .; then
               echo "::error::ClickHouse container exited during startup (bad users.d/config.d?)"
-              docker logs ch 2>&1 | tail -40
+              dump_ch
               exit 1
             fi
             sleep 2
           done
-          echo "::error::ClickHouse did not respond within 60s"
-          docker logs ch 2>&1 | tail -40
+          echo "::error::ClickHouse did not respond within 180s"
+          dump_ch
           exit 1
       - name: Apply 001_init.sql as the exsiem user
         run: |

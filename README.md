@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.112.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.113.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.112.0) — HIGH: AI dashboard survives a stored-key decrypt failure (key rotation):**
+> **Latest (2.113.0) — HIGH: ClickHouse fails to start on 24.3+ (shipped docker config):**
+> the shipped `docker/clickhouse/users.xml` overrode the built-in `default` user with only a
+> `<networks>` element, but ClickHouse **24.3+ requires every user to declare an auth method**, so
+> the server aborted at boot (*"Either 'password' … or 'no_password' … must be specified for user
+> default"*, `BAD_ARGUMENTS`). This is a real deployment defect — **any install using the shipped
+> docker-compose ClickHouse config on 24.3+ would have ClickHouse fail to boot**, silently disabling
+> the cold-tier/ClickHouse features. Fixed by declaring `<no_password/>` explicitly (keeps `default`
+> passwordless and loopback-confined, satisfies the 24.3 parser). Found via a new diagnostic in the
+> `clickhouse-schema` CI job that dumps the container's *internal* `err.log`/`.log` on failure — the
+> error was previously invisible because ClickHouse logs to files, so `docker logs` showed only the
+> entrypoint banner. Every functional CI job is now green. The two CodeQL `Analyze` jobs report a
+> repository *configuration* error ("code scanning is not enabled") — a GitHub Security setting for
+> the repo owner, not a code issue. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.112.0) — HIGH: AI dashboard survives a stored-key decrypt failure (key rotation):**
 > the AI/system status endpoints (`/api/ai-models`, `/api/ai-model-status`, `/api/ai/stats`,
 > `/api/system-status`) all read `getAiModels()`, which decrypts each model's stored API key.
 > `decryptField` **throws** when a stored key can't be decrypted — and the list mapped it over
