@@ -47,11 +47,34 @@ function walk(dir, out = []) {
   return out;
 }
 
+// Strip JS/TS comments before extraction so a commented-out code example — e.g.
+// an illustrative `queryKey:["/api/netflow"]` in a doc comment explaining why a
+// bare key wouldn't work — isn't mistaken for a real route the frontend calls.
+// String/template-literal aware so URLs like "https://…" inside real code survive.
+function stripComments(src) {
+  let out = "";
+  let str = null; // active string delimiter (" ' `), or null when outside a string
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i], d = src[i + 1];
+    if (str) {
+      out += c;
+      if (c === "\\") { out += d ?? ""; i++; continue; } // keep escaped char verbatim
+      if (c === str) str = null;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") { str = c; out += c; continue; }
+    if (c === "/" && d === "/") { while (i < src.length && src[i] !== "\n") i++; out += "\n"; continue; }
+    if (c === "/" && d === "*") { i += 2; while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) i++; i++; continue; }
+    out += c;
+  }
+  return out;
+}
+
 const blocking = new Set(); // exact GET paths
 const advisory = new Set(); // param routes (placeholder-probed)
 
 for (const f of walk(SRC)) {
-  const txt = readFileSync(f, "utf8");
+  const txt = stripComments(readFileSync(f, "utf8"));
 
   // (1) react-query keys — single AND multi-element. Capture the whole `[ ... ]`.
   const keyRe = /queryKey:\s*(\[[^\]]*\])/g;

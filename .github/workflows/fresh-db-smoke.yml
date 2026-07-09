@@ -1,0 +1,68 @@
+# Fresh-DB smoke test — runtime-confidence check for a clean install.
+#
+# The rest of CI runs DB-free suites (smoke, parsers, security invariants). Those
+# prove that shared/schema.ts *declares* the right shape, but they can never
+# prove that `drizzle-kit push` actually *creates* every table on a clean
+# Postgres. That is the one gap source-level assertions can't close — and it is
+# exactly where a stale-deploy audit went wrong (a running instance was missing
+# `agent_groups` because an old DB was reused instead of pushed).
+#
+# This job spins up a throwaway Postgres, applies the schema exactly the way a
+# real clean install does (`npm run db:push:force`), then asserts every declared
+# table exists and a tenant round-trip works. It gives us runtime confidence to
+# match the source-level confidence the other suites already provide.
+name: Fresh DB smoke
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fresh-db-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: exsiem
+          POSTGRES_PASSWORD: exsiem
+          POSTGRES_DB: exsiem_fresh
+        ports:
+          - 5432:5432
+        # Wait until Postgres is genuinely ready before any step runs.
+        options: >-
+          --health-cmd "pg_isready -U exsiem -d exsiem_fresh"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgres://exsiem:exsiem@localhost:5432/exsiem_fresh
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      # Apply the schema the same way a clean install does. --force makes
+      # drizzle-kit non-interactive so CI never hangs on a prompt.
+      - name: Push schema to fresh Postgres
+        run: npm run db:push:force
+
+      # Assert every declared table was created and the DB is writable.
+      - name: Verify fresh schema
+        run: npx tsx tests/fresh-db-smoke.ts

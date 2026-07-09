@@ -2831,7 +2831,17 @@ export const alerts = pgTable("alerts", {
 }, (table) => [
   index("idx_alerts_tenant_status").on(table.tenantId, table.status),
   index("idx_alerts_severity").on(table.severity),
-  index("idx_alerts_fingerprint").on(table.fingerprint),
+  // Partial UNIQUE index on the dedup fingerprint. The realtime pipeline dedups
+  // alerts with `INSERT … ON CONFLICT (fingerprint) WHERE fingerprint IS NOT NULL`
+  // (server/realtimePipeline.ts), which requires a matching partial unique index
+  // as the conflict arbiter. Declaring it here means `drizzle-kit push` creates it
+  // on a fresh DB — without it the very first grouped/threshold alert insert throws
+  // "there is no unique or exclusion constraint matching the ON CONFLICT
+  // specification" and detection alerts never land. Name matches the runtime
+  // CREATE in server/dbOptimize.ts so that guard becomes a no-op (no redundant index).
+  uniqueIndex("idx_alerts_fingerprint_uniq")
+    .on(table.fingerprint)
+    .where(sql`${table.fingerprint} IS NOT NULL`),
   index("idx_alerts_tenant_created").on(table.tenantId, table.createdAt),
   index("idx_alerts_tenant_severity_created").on(table.tenantId, table.severity, table.createdAt),
   // Trigram GIN index for the related-alerts ILIKE lookup in alertEnrichmentPipeline.

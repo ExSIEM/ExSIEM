@@ -9,9 +9,28 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.109.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.110.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.109.0) — Correctness sweep round 47 (dashboards, schema, SOC metrics):**
+> **Latest (2.110.0) — Fresh-DB smoke test in CI (clean-install runtime confidence):**
+> the rest of CI runs DB-free suites that prove `shared/schema.ts` *declares* the right
+> shape, but nothing proved that `drizzle-kit push` actually *creates* every table on a
+> clean Postgres — the one gap source-level assertions can't close. That gap is exactly
+> where a stale-deploy audit went wrong (a running instance was missing the `agent_groups`
+> table because an old DB had been reused instead of pushed). The new **Fresh DB smoke**
+> workflow provisions a throwaway Postgres, applies the schema the way a real clean install
+> does (`drizzle-kit push --force`), then asserts **all 124 Drizzle-declared tables exist**
+> and a `tenants` round-trip (insert → select → delete) works. Table names come from
+> drizzle's own `getTableConfig`, so the expected set can never drift from a hand-kept list.
+> The new test immediately paid for itself: it surfaced a **HIGH** defect where alert
+> dedup was broken on a clean install — the pipeline upserts with `ON CONFLICT (fingerprint)`
+> but the schema declared only a *non-unique* index, so a freshly-pushed DB had no conflict
+> arbiter and **every correlation-rule alert insert threw** ("no unique constraint matching
+> the ON CONFLICT specification"); detections landed 0 alerts. The partial UNIQUE index is
+> now declared in the schema (so `drizzle-kit push` creates it) and the smoke test asserts
+> the arbiter exists. This closes the last gap between source-level and runtime confidence
+> for a clean install. See [CHANGELOG.md](CHANGELOG.md) for detail.
+
+> **Previous (2.109.0) — Correctness sweep round 47 (dashboards, schema, SOC metrics):**
 > a multi-agent audit of client pages, the REST API layer, schema/data-model
 > consistency, and the incident/SOC-metrics engines. **Eight dashboard/form bugs**
 > fixed: SLA compliance/breach tiles, billing usage tiles, backup "last backup" and

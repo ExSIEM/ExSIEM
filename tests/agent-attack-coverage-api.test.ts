@@ -154,16 +154,26 @@ async function main() {
   section("Rollup math");
   {
     const cov = computeAgentAttackCoverage([{ status: "active", capabilities: ["credential-guard"] }], []);
-    // Recompute expected totals from the returned cells.
+    // Recompute expected totals from the returned cells. The heatmap/rollup and
+    // the gap list are per (tactic,technique) cell, but the SUMMARY headline
+    // counters are deduped by technique id — a technique appears under several
+    // tactics in MITRE (T1078 ×4, etc.), and both this view and the manager view
+    // (mitreCoverageRoutes) dedupe so coveragePercent isn't inflated. So compute
+    // both a per-cell tally (for rollup + gaps) and a distinct tally (for summary).
     let total = 0, covered = 0;
+    const seen = new Set<string>(), seenCovered = new Set<string>();
     for (const tac of cov.tactics) {
       let tc = 0;
-      for (const t of tac.techniques) { total++; if (t.covered) { covered++; tc++; } }
+      for (const t of tac.techniques) {
+        total++; if (t.covered) { covered++; tc++; }
+        seen.add(t.techniqueId); if (t.covered) seenCovered.add(t.techniqueId);
+      }
       const roll = cov.summary.tacticRollup.find((r) => r.id === tac.id)!;
       if (roll.covered !== tc || roll.total !== tac.techniques.length) {
         console.log(`    tactic ${tac.id} rollup mismatch`);
       }
     }
+    const distinctTotal = seen.size, distinctCovered = seenCovered.size;
     const allTacticRollupsOk = cov.summary.tacticRollup.every((r) => {
       const tac = cov.tactics.find((x) => x.id === r.id)!;
       const tc = tac.techniques.filter((t) => t.covered).length;
@@ -171,10 +181,10 @@ async function main() {
       return r.covered === tc && r.total === tac.techniques.length && r.percent === pct;
     });
     assert(allTacticRollupsOk, "per-tactic rollup (covered/total/percent) matches cells");
-    assert(cov.summary.totalTechniques === total, "summary.totalTechniques counts every cell");
-    assert(cov.summary.coveredTechniques === covered, "summary.coveredTechniques matches");
-    const expectedPct = total > 0 ? Math.round((covered / total) * 100) : 0;
-    assert(cov.summary.coveragePercent === expectedPct, "overall coveragePercent is correct");
+    assert(cov.summary.totalTechniques === distinctTotal, "summary.totalTechniques counts distinct techniques");
+    assert(cov.summary.coveredTechniques === distinctCovered, "summary.coveredTechniques matches distinct covered");
+    const expectedPct = distinctTotal > 0 ? Math.round((distinctCovered / distinctTotal) * 100) : 0;
+    assert(cov.summary.coveragePercent === expectedPct, "overall coveragePercent is correct (distinct)");
     assert(cov.summary.capabilitiesInFleet.includes("credential-guard"), "capabilitiesInFleet lists reported detection caps");
     assert(cov.gaps.length === total - covered, "gaps count = uncovered cells");
     assert(cov.gaps.every((g) => typeof g.recommendation === "string" && g.recommendation.length > 0), "every gap has a recommendation");

@@ -2,6 +2,62 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.110.0] - 2026-07-09
+
+### Fresh-DB smoke test in CI — clean-install runtime confidence
+
+The existing CI suites (`smoke`, parser corpora, security invariants) run DB-free.
+They prove that `shared/schema.ts` **declares** the right shape, but they cannot prove
+that `drizzle-kit push` actually **creates** every table on a fresh Postgres. That is
+the one thing not provable by reading the schema — and it is exactly where a stale-deploy
+audit went wrong: a running instance was missing the `agent_groups` table because an old
+database had been reused instead of being pushed with `drizzle-kit push --force`.
+
+This release closes that gap.
+
+- **New workflow `.github/workflows/fresh-db-smoke.yml`** — provisions a throwaway
+  `postgres:16` service, runs `npm run db:push:force` (the same non-interactive push a
+  clean install uses), then runs the verifier below. Triggers on push to `main`, on every
+  PR, and on demand (`workflow_dispatch`).
+- **New verifier `tests/fresh-db-smoke.ts`** — enumerates every declared table straight
+  from the Drizzle objects via `getTableConfig` (so the expected set can never drift from
+  a hand-maintained list), queries `information_schema` on the live DB, and fails loudly
+  listing any table `drizzle-kit push` did not create. A named critical-table check
+  (`tenants`, `roles`, `users`, `security_logs`, `offenses`, `alerts`, `correlation_rules`,
+  `agent_groups`) makes a regression that drops one of them unambiguous. Finally it does a
+  real `tenants` round-trip (insert → select → delete) so the DB is proven writable, not
+  merely present.
+
+This gives runtime confidence to match the source-level confidence the other suites
+already provide: a clean install now provably stands up a complete, working schema.
+
+### Fixes surfaced by the fresh-DB / integration path
+
+- **HIGH — alerts dedup broken on a fresh DB (no `ON CONFLICT` arbiter).** The realtime
+  pipeline dedups alerts with `INSERT … ON CONFLICT (fingerprint) WHERE fingerprint IS
+  NOT NULL`, which requires a matching **partial UNIQUE index** as the conflict arbiter.
+  `shared/schema.ts` declared only a *non-unique* index, so a freshly `drizzle-kit push`'d
+  database had no arbiter and the first grouped/threshold alert insert threw *"there is no
+  unique or exclusion constraint matching the ON CONFLICT specification"* — correlation
+  detections never landed an alert (the detection-e2e suite produced 0 alerts where 3 were
+  expected). The pipeline only worked because a runtime `CREATE UNIQUE INDEX` in
+  `dbOptimize.ts` happened to run first; the schema contract never guaranteed it. The
+  partial UNIQUE index is now declared in the schema (name matches `dbOptimize`'s so that
+  guard is a no-op), and `fresh-db-smoke.ts` asserts the arbiter index exists and is
+  UNIQUE — table-existence checks alone can't catch a missing `ON CONFLICT` arbiter.
+- **Agent ATT&CK coverage — stale test assertion.** The coverage summary counters are
+  deduped by technique id (techniques span multiple MITRE tactics; both the agent view and
+  the manager view dedupe so `coveragePercent` isn't inflated). A regression test still
+  asserted the old per-cell count; it now compares `totalTechniques`/`coveredTechniques`
+  against distinct counts while keeping per-cell tallies for the rollup and gap-list checks.
+- **Route-manifest scanner — phantom route from a comment.** The scanner regexes client
+  source for `queryKey:["/api/x"]` / `fetch("/api/x")` to assert every frontend GET route is
+  registered server-side, but scanned raw text including comments. An illustrative code
+  example inside a doc comment (`queryKey:["/api/netflow"] …`) was extracted as a real route
+  and reported as unregistered, failing the integration suite — the frontend never calls a
+  bare `/api/netflow`. The scanner now strips comments (string/template-literal aware, so
+  `https://…` URLs survive) before extraction.
+
 ## [2.109.0] - 2026-07-09
 
 ### Correctness sweep — round 47 (dashboards, schema consistency, SOC metrics)
