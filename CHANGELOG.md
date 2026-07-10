@@ -2,6 +2,48 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.129.0] - 2026-07-10
+
+### ClickHouse in the production stack + honest ClickHouse health (round 72)
+
+Addressing the audit finding that ClickHouse — the cold/warm log-storage tier for
+high-volume ingest and analytics — was present in the root Docker compose but absent
+from the `deploy/` production stack, and that System Health reported ClickHouse as a
+green "OK" even when it was not installed.
+
+**ClickHouse wired into the deploy stack.** `deploy/docker-compose.yml` now runs a
+ClickHouse service (`clickhouse/clickhouse-server:24.3-alpine`), reachable by the app
+over the internal network at `http://clickhouse:8123`, mounting the repository's
+`docker/clickhouse/{config,users}.xml` (paths relative to the deploy file, i.e.
+`../docker/clickhouse/...`) and persisting to a `clickhouse_data` volume. The app
+service gains `CLICKHOUSE_URL`/`CLICKHOUSE_USER`/`CLICKHOUSE_PASSWORD`/`CLICKHOUSE_DB`
+and a `depends_on: { clickhouse: service_healthy }` gate; a healthcheck probes
+`/ping`. ClickHouse is **optional** — the ClickHouse client already falls back to
+PostgreSQL for every tier when `CLICKHOUSE_URL` is unset, and the app auto-creates its
+ClickHouse schema (`security_logs`, `eps_counters`, `source_hourly`, `threat_hourly`)
+on boot — so small/lab installs are unaffected. `deploy/.env.production` documents the
+new `CLICKHOUSE_PASSWORD`.
+
+**Honest ClickHouse health status.** The maintenance monitor reported an unconfigured
+ClickHouse as `status: "ok"` with message "Not configured" — a green tile for an absent
+component, which could mislead an operator into believing cold-tier storage was active.
+A new non-alerting `"disabled"` status now represents an optional-and-off component
+("cold-tier log storage is OFF — Postgres serves all tiers; set CLICKHOUSE_URL to
+enable"). `reconcile` treats `"disabled"` exactly like `"ok"` (it never opens a
+maintenance alert and resolves any that was open), so this is a pure honesty
+improvement with no change to the alerting state machine.
+
+**Docs.** DEPLOYMENT.md now has a "ClickHouse (log storage tier)" section explaining the
+auto-wiring, the schema auto-creation, the PostgreSQL fallback, and the disabled-vs-ok
+health distinction.
+
+Two new machine-checked gate invariants (**174 total**). `tsc` clean; smoke 13,882 passed.
+Both Docker compose stacks (root and `deploy/` + TLS overlay) validated with
+`docker compose config`. Note: the ClickHouse and Caddy images could not be pulled in the
+build sandbox (registry blob CDN returns 403), so a live ClickHouse round-trip could not be
+exercised here — the server-side ClickHouse client is pre-existing, unchanged production code
+and this change is deployment wiring + health reporting only.
+
 ## [2.128.0] - 2026-07-10
 
 ### Operational-readiness round 71 (turnkey TLS profile, SOAR counter consistency, deployment docs)

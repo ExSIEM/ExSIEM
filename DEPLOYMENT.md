@@ -52,6 +52,19 @@ OPENAI_API_KEY=sk-...            # OpenAI
 A fresh install runs fully without a model — detection, correlation, UEBA, SOAR, and
 IOC matching are all deterministic and need no LLM. See `docs/AI_MODEL_GUIDE.md`.
 
+### ClickHouse (log storage tier)
+
+The Docker stacks (root `docker-compose.yml` **and** `deploy/docker-compose.yml`) now
+include a ClickHouse service for the cold/warm log-storage tier and high-volume
+analytics (targeting 500k+ EPS). It is wired automatically — the app connects on boot
+(`CLICKHOUSE_URL=http://clickhouse:8123`), **auto-creates its own schema**, and needs
+only `CLICKHOUSE_PASSWORD` set in `.env`.
+
+ClickHouse is **optional**: with `CLICKHOUSE_URL` unset the platform runs entirely on
+PostgreSQL for every tier (fine for lab/small deployments). When it is off, the System
+Health page now shows ClickHouse as *Disabled — cold-tier storage OFF* rather than a
+misleading green "OK", so operators can tell at a glance whether the cold tier is live.
+
 ### Demo data (optional)
 
 To populate a new tenant with realistic offenses, UEBA anomalies, IOCs, and SOAR

@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.128.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.129.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.128.0) — Operational-readiness round 71 (turnkey TLS profile, SOAR counter, deploy docs):**
+> **Latest (2.129.0) — ClickHouse in the production stack + honest health (round 72):**
+> the audits flagged that ClickHouse (the cold/warm log-storage tier for 500k+ EPS) was present in the
+> root Docker compose but **missing from the `deploy/` production stack**, while System Health showed it
+> as a green "OK" even when it wasn't installed. Both fixed. **ClickHouse wired into `deploy/`** —
+> `deploy/docker-compose.yml` now runs a localhost-bound ClickHouse service (mounting the repo's
+> `docker/clickhouse` config/users), and the app service gets `CLICKHOUSE_URL`/`USER`/`PASSWORD`/`DB` +
+> a `depends_on: service_healthy` gate. The app auto-creates its ClickHouse schema on boot and still falls
+> back to PostgreSQL for every tier when `CLICKHOUSE_URL` is unset (so small/lab installs are unaffected).
+> **Honest health —** an unconfigured ClickHouse now reports a distinct non-alerting **`disabled`** state
+> ("cold-tier storage OFF — Postgres serves all tiers"), not a misleading green `ok`; `reconcile` treats
+> `disabled` like `ok` (never opens an alert), so operators can tell at a glance whether the cold tier is
+> actually live. DEPLOYMENT.md documents the tier and the optional/fallback behavior. Two new gate
+> invariants (**174 total**). `tsc` clean; smoke 13,882. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.128.0) — Operational-readiness round 71 (turnkey TLS profile, SOAR counter, deploy docs):**
 > closing the operational gaps the external audits flagged. **Turnkey production TLS —** a new
 > `deploy/docker-compose.tls.yml` overlay adds a [Caddy](https://caddyserver.com) reverse proxy that
 > terminates HTTPS and proxies to the app over the internal network (the app is already bound to
@@ -988,7 +1002,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.128.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.129.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

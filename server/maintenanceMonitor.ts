@@ -28,7 +28,11 @@ import { getActiveLicense } from "./licenseService";
 
 const log = createChildLogger("maintenance");
 
-type Status = "ok" | "warning" | "critical";
+// "disabled" = an OPTIONAL component that is intentionally not configured. It is
+// non-alerting (reconcile treats it like "ok"), but it is reported distinctly so
+// the health UI doesn't show a green "OK" tile for something that isn't installed
+// (an operator could otherwise believe cold-tier storage is active when it isn't).
+type Status = "ok" | "warning" | "critical" | "disabled";
 interface ProbeResult { status: Status; title: string; message: string; details: Record<string, any> }
 interface Probe { key: string; label: string; run: () => Promise<ProbeResult> }
 
@@ -85,7 +89,7 @@ const PROBES: Probe[] = [
     key: "clickhouse",
     label: "ClickHouse connectivity",
     run: async () => {
-      if (!clickhouse.isEnabled) return { status: "ok", title: "ClickHouse", message: "Not configured", details: { enabled: false } };
+      if (!clickhouse.isEnabled) return { status: "disabled", title: "ClickHouse", message: "Not configured — cold-tier log storage is OFF (Postgres serves all tiers). Set CLICKHOUSE_URL to enable.", details: { enabled: false } };
       try {
         const alive = await clickhouse.ping();
         return alive
@@ -309,7 +313,9 @@ async function reconcile(r: ProbeResult & { key: string }): Promise<void> {
   const openRes: any = await db.execute(sql`SELECT id, status FROM maintenance_alerts WHERE check_key = ${r.key} AND resolved_at IS NULL LIMIT 1`);
   const open = (openRes.rows ?? [])[0];
 
-  if (r.status === "ok") {
+  // "disabled" (optional component intentionally off) is non-alerting, exactly
+  // like "ok" — it never opens an alert and resolves any that was open.
+  if (r.status === "ok" || r.status === "disabled") {
     if (open) {
       // Make the resolve UPDATE authoritative for dispatch (same multi-node race
       // as the opened path): only the node whose UPDATE actually flips

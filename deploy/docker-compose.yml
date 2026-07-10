@@ -14,6 +14,13 @@ services:
       - SESSION_SECRET=${SESSION_SECRET:?set SESSION_SECRET in .env (openssl rand -base64 64)}
       - PORT=5000
       - HOST=0.0.0.0
+      # ClickHouse cold/warm tier for high-volume raw log storage + analytics
+      # (500k+ EPS). The app auto-creates its schema on boot and falls back to
+      # Postgres for all tiers if CLICKHOUSE_URL is unset.
+      - CLICKHOUSE_URL=http://clickhouse:8123
+      - CLICKHOUSE_USER=exsiem
+      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in .env}
+      - CLICKHOUSE_DB=exsiem
       # Cluster & Performance
       - CLUSTER_WORKERS=${CLUSTER_WORKERS:-auto}
       - DB_POOL_MAX=${DB_POOL_MAX:-50}
@@ -36,6 +43,8 @@ services:
       - MINIO_ENDPOINT=${MINIO_ENDPOINT:-}
     depends_on:
       postgres:
+        condition: service_healthy
+      clickhouse:
         condition: service_healthy
     ports:
       # Bind the app's HTTP port to localhost only. nginx reaches it over the
@@ -91,6 +100,36 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+
+  # ClickHouse — cold/warm tier for high-volume raw log storage and analytics.
+  # Localhost-bound (Docker's iptables bypass ufw); the app reaches it over the
+  # internal network as http://clickhouse:8123. Config/users are mounted from the
+  # repo's docker/clickhouse/ (paths are relative to this file, i.e. ../docker/...).
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.3-alpine
+    container_name: exsiem-clickhouse
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_DB: exsiem
+      CLICKHOUSE_USER: exsiem
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD in .env}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+      - ../docker/clickhouse/config.xml:/etc/clickhouse-server/config.d/exsiem.xml:ro
+      - ../docker/clickhouse/users.xml:/etc/clickhouse-server/users.d/exsiem.xml:ro
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    networks:
+      - exsiem-network
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8123/ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
 
   # Redis for session storage and caching (optional)
   redis:
@@ -155,6 +194,8 @@ services:
 
 volumes:
   postgres_data:
+    driver: local
+  clickhouse_data:
     driver: local
   redis_data:
     driver: local

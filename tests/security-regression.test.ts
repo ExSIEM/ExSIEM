@@ -1099,6 +1099,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "demoSeeder.ts: seeding soar executions must also update soarPlaybooks.executionCount (UI/history consistency)");
 }
 
+// ── 122. Health probe must not report an unconfigured ClickHouse as green "ok" ──
+{
+  const mm = stripComments(read("server/maintenanceMonitor.ts"));
+  // Not-configured ClickHouse must be a distinct non-alerting "disabled" state,
+  // and reconcile must treat "disabled" as non-alerting (like ok).
+  ok(/!clickhouse\.isEnabled\) return \{ status: "disabled"/.test(mm) &&
+     /r\.status === "ok" \|\| r\.status === "disabled"/.test(mm),
+    "maintenanceMonitor.ts: unconfigured ClickHouse must report status 'disabled' (non-alerting), not a green 'ok'");
+}
+
+// ── 123. ClickHouse must be wired into the deploy production stack ───────────────
+{
+  const dc = read("deploy/docker-compose.yml");
+  ok(/clickhouse:\s*\n\s*image: clickhouse\/clickhouse-server/.test(dc) &&
+     /CLICKHOUSE_URL=http:\/\/clickhouse:8123/.test(dc),
+    "deploy/docker-compose.yml: must include a ClickHouse service and wire CLICKHOUSE_URL into the app");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
