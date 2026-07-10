@@ -309,6 +309,23 @@ async function startServer(): Promise<void> {
     res.status(404).json({ error: 'Not Found' });
   });
 
+  // Recursively redact secrets before logging a failing request. Matches key
+  // names case-insensitively by substring, so NESTED fields (config.apiKey,
+  // credentials.token, headers.authorization, foo.privateKey) are caught — the
+  // previous handler stripped only four TOP-LEVEL body keys and logged req.query
+  // entirely in the clear, so any secret in a query string or nested object
+  // landed in the persisted error log.
+  const SENSITIVE_KEY_RE = /pass|secret|token|api[-_ ]?key|apikey|authorization|cookie|credential|private[-_ ]?key|\bmfa\b|\botp\b|passphrase/i;
+  const deepRedact = (value: any, depth = 0): any => {
+    if (depth > 6 || value == null || typeof value !== "object") return value;
+    if (Array.isArray(value)) return value.map((v) => deepRedact(v, depth + 1));
+    const out: Record<string, any> = {};
+    for (const k of Object.keys(value)) {
+      out[k] = SENSITIVE_KEY_RE.test(k) ? "***REDACTED***" : deepRedact(value[k], depth + 1);
+    }
+    return out;
+  };
+
   app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
     const status = err.status || err.statusCode || 500;
     const rawMessage = err.message || "Internal Server Error";
@@ -317,12 +334,8 @@ async function startServer(): Promise<void> {
       path: req.path,
       method: req.method,
       statusCode: status,
-      query: req.query,
-      body: (() => {
-        const b = { ...req.body };
-        for (const k of ['password','apiKey','token','secret']) delete b[k];
-        return b;
-      })(),
+      query: deepRedact(req.query),
+      body: deepRedact(req.body),
     }, (req as any).user, req);
     if (!res.headersSent) {
       // In production, suppress internal error details to prevent information leakage

@@ -9,9 +9,27 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.116.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.117.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.116.0) — Correctness sweep round 48 (query, ingest, correlation, cold-tier):**
+> **Latest (2.117.0) — External audit remediation (trust-boundary hardening):**
+> a third-party static audit flagged inconsistent application of existing controls at trust
+> boundaries; each finding was re-verified against current source, and six were fixed. **HIGH —
+> machine log ingestion bypassed the API-key policy:** `/api/logs/ingest` and the OTLP path
+> accepted any active x-api-key, skipping the source-IP allowlist, write-scope check, per-key rate
+> limit, and usage recording the central middleware enforces — a leaked or read-only key could
+> inject logs from any host; now all four are applied (legacy unrestricted keys unaffected).
+> **HIGH — generated agents defaulted to TLS-verification OFF:** installer configs embedded only
+> url+apiKey, so an agent against an HTTPS SIEM ran with `rejectUnauthorized=false` (MITM could
+> steal the Bearer key / push active-response); all five installer generators now embed
+> `tlsVerify=true` for `https://` URLs. **HIGH — quick-start compose + 1-hop proxy trust** let a
+> direct caller spoof `X-Forwarded-For` to forge `req.ip`; set `TRUSTED_PROXY_HOPS=0` for the
+> proxy-less compose. **MED — error-log redaction was shallow** (nested secrets + query strings
+> logged in the clear); now recursive. **MED — installer** re-validates DB identifiers after CLI
+> parsing. **LOW —** removed committed runtime log artifacts. Riskier ordering changes (security-
+> middleware placement, duplicate session init, curl\|bash NodeSource) were deferred and flagged.
+> See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.116.0) — Correctness sweep round 48 (query, ingest, correlation, cold-tier):**
 > a four-subsystem multi-agent audit turned up six verified defects. **ExQL** — the `alerts`/
 > `offenses` search sources ignored the query OPERATOR and looked at the field only, so
 > `status != resolved` returned *only* resolved and `message not_contains foo` returned rows that

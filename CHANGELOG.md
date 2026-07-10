@@ -2,6 +2,56 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.117.0] - 2026-07-10
+
+### External audit remediation — trust-boundary hardening
+
+A third-party static audit found that ExSIEM's existing security controls (hashed keys, tenant
+isolation, active-response guardrails, startup secret checks) are strong but were not applied
+uniformly at every trust boundary. Each finding was re-verified against the current source (the
+audit ran on an older snapshot) before any change; six were fixed, the riskier ordering changes
+were deferred and flagged. `tsc --noEmit` clean; smoke 13,882; security-gate 159 invariants;
+agent-installer 91; install.sh syntax OK.
+
+- **HIGH — machine ingestion bypassed the centralized API-key policy.** `POST /api/logs/ingest`
+  and the OTLP `resolveIngestTenant` path accepted any active + unexpired `x-api-key`, skipping the
+  source-IP allowlist, write-scope requirement, per-key rate limit, and usage recording that the
+  central API-key middleware (`server/auth.ts`) enforces. A leaked or deliberately read-only key
+  could therefore inject arbitrary logs from any network (audit-trail poisoning / storage
+  exhaustion / detection evasion). Added a shared `authorizeIngestApiKey()` that applies all four
+  checks at both ingest sites. Legacy keys are unaffected — `keyAllowsWrite`/`ipAllowed` return
+  true for an unrestricted (empty scopes / empty allowedIps) key. Agent Bearer tokens are a
+  separate credential and remain handled independently.
+- **HIGH — generated agents defaulted to TLS verification OFF.** The installer generators embedded
+  only `url` + `apiKey`, so an agent pointed at an HTTPS SIEM fell back to `rejectUnauthorized=false`
+  (a network MITM could impersonate the SIEM, steal the Bearer key, and push active-response
+  actions). All five generators (Linux, macOS, Windows, Docker, `.deb`) now embed `tlsVerify=true`
+  for `https://` URLs; self-signed deployments use `serverFingerprint` pinning.
+- **HIGH — quick-start docker-compose + default 1-hop proxy trust.** The root `docker-compose.yml`
+  publishes the app with no bundled reverse proxy while proxy trust defaults to 1 hop, letting a
+  direct caller spoof `X-Forwarded-For` to forge `req.ip` (weakening the first-admin trusted-IP gate
+  and per-IP rate limits). Set `TRUSTED_PROXY_HOPS=0` for the proxy-less compose (documented raising
+  it to the hop count when a real proxy is placed in front).
+- **MED — error-log redaction was shallow.** The Express error handler stripped only four top-level
+  body keys and logged `req.query` unredacted, so nested secrets (`config.apiKey`,
+  `credentials.token`, `headers.authorization`) and query-string secrets reached persisted logs.
+  Replaced with a recursive, substring/case-insensitive redactor applied to both body and query.
+- **MED — installer validated DB identifiers before CLI parsing.** `install.sh` validated
+  `DB_NAME`/`DB_USER` at startup, but `--db-name`/`--db-user` overrode them afterward and flowed
+  into SQL heredocs unchecked. Added post-parse re-validation of `DB_NAME`/`DB_USER`/`APP_PORT`
+  before any SQL runs.
+- **LOW — runtime log artifacts shipped in the repo.** Removed the committed winston `*-audit.json`
+  rotation files from `logs/`, kept `logs/.gitkeep`, and tightened `.gitignore` (`logs/*` +
+  `!logs/.gitkeep`).
+
+Deferred (verified real, changed nothing yet — flagged for careful follow-up): globalizing
+`requestId`/`sanitizeBody`/`preventPathTraversal`/`detectSQLInjection` ahead of the early routes
+(defense-in-depth; `securityHeaders` is already global; needs correct placement relative to the body
+parsers); the duplicate session/passport initialization and the OIDC callback recording the session
+audit id before `session.regenerate`; and the `curl | bash` NodeSource install path (a pinned-tarball
++ SHA256 fallback already exists). The bootstrap license-key item is informational per the audit and
+aligns with the planned website-generated-key registration model.
+
 ## [2.116.0] - 2026-07-10
 
 ### Correctness sweep — round 48 (query, ingest, correlation, cold-tier)

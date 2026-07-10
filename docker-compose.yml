@@ -113,6 +113,13 @@ services:
       CLUSTER_WORKERS: auto
       PORT: 5000
       HOST: "0.0.0.0"
+      # This quick-start compose has NO bundled reverse proxy and publishes the
+      # app port directly, so trust the real socket peer for req.ip — do NOT honor
+      # client-supplied X-Forwarded-For (default is 1 hop, which lets a direct
+      # caller spoof XFF and forge req.ip, weakening the first-admin trusted-IP
+      # gate and per-IP rate limits). If you place nginx/Caddy/Traefik in front,
+      # set this to the number of trusted proxy hops (usually 1).
+      TRUSTED_PROXY_HOPS: "0"
     volumes:
       - exsiem_uploads:/app/uploads
       - exsiem_logs:/var/log/exsiem

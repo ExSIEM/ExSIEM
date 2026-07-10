@@ -161,7 +161,8 @@ DL "$EXSIEM_URL/downloads/agent/${RUNTIME_POLICY}" "$INSTALL_DIR/${RUNTIME_POLIC
 cat > "$INSTALL_DIR/agent-config.json" <<EOF
 {
   "url": "$EXSIEM_URL",
-  "apiKey": "$EXSIEM_API_KEY"
+  "apiKey": "$EXSIEM_API_KEY",
+  "tlsVerify": ${url.startsWith("https://") ? "true" : "false"}
 }
 EOF
 chmod 600 "$INSTALL_DIR/agent-config.json"
@@ -262,7 +263,8 @@ curl -fsSL "$EXSIEM_URL/downloads/agent/${RUNTIME_POLICY}" -o "$INSTALL_DIR/${RU
 cat > "$INSTALL_DIR/agent-config.json" <<EOF
 {
   "url": "$EXSIEM_URL",
-  "apiKey": "$EXSIEM_API_KEY"
+  "apiKey": "$EXSIEM_API_KEY",
+  "tlsVerify": ${url.startsWith("https://") ? "true" : "false"}
 }
 EOF
 chmod 600 "$INSTALL_DIR/agent-config.json"
@@ -383,7 +385,7 @@ foreach ($f in @(${RUNTIME_JS.map((f) => JSON.stringify(f)).join(", ")})) {
 }
 try { Invoke-WebRequest -UseBasicParsing -Uri "$ExsiemUrl/downloads/agent/${RUNTIME_POLICY}" -OutFile "$InstallDir\\sca-policies\\linux-baseline.json" } catch {}
 
-$config = @{ url = $ExsiemUrl; apiKey = $ExsiemApiKey } | ConvertTo-Json
+$config = @{ url = $ExsiemUrl; apiKey = $ExsiemApiKey; tlsVerify = ${url.startsWith("https://") ? "$true" : "$false"} } | ConvertTo-Json
 Set-Content -Path "$InstallDir\\agent-config.json" -Value $config -Encoding UTF8
 
 $action = New-ScheduledTaskAction -Execute $nodePath -Argument "$InstallDir\\exsiem-agent.js" -WorkingDirectory $InstallDir
@@ -418,6 +420,7 @@ services:
     environment:
       EXSIEM_URL: "${url}"
       EXSIEM_API_KEY: "${opts.apiKey}"
+      TLS_VERIFY: "${url.startsWith("https://") ? "true" : "false"}"
     volumes:
       - /var/log:/var/log:ro
     working_dir: /app
@@ -506,7 +509,8 @@ if [ ! -f "$CONFIG" ]; then
   cat > "$CONFIG" <<EOF
 {
   "url": "${shDq(url)}",
-  "apiKey": "${shDq(opts.apiKey)}"
+  "apiKey": "${shDq(opts.apiKey)}",
+  "tlsVerify": ${url.startsWith("https://") ? "true" : "false"}
 }
 EOF
   chmod 600 "$CONFIG"

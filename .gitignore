@@ -19,8 +19,9 @@ deploy/.env.production
 # Claude Code internal directory
 .claude/
 
-# Runtime logs
-logs/
+# Runtime logs (keep the directory, ignore its contents incl. winston *-audit.json rotation state)
+logs/*
+!logs/.gitkeep
 *.log
 # Scratch scan runners created in repo root for playwright node_modules resolution
 /_*.mjs

@@ -132,7 +132,7 @@ import { subscribeLiveLogs, liveSubscriberCount } from './liveLogBus';
 import { seedCloudDetectionRules } from './cloudDetectionRules';
 import { seedDefaultRoles } from './seedDefaultRoles';
 import { listRoutes } from './routeInventory';
-import { requireScope } from './apiKeyService';
+import { requireScope, ipAllowed, keyAllowsWrite, apiKeyRateExceeded, recordApiKeyUsage } from './apiKeyService';
 import { initReportScheduler, scheduleReport, cancelScheduledReport, runReportNow, validateCronExpression } from './reportScheduler';
 import { getAllThreatActors, getThreatActorById, attributeThreatActors } from './threatActorAttribution';
 import { logManager, emergencyLogCleanup } from './lib/log-management';
@@ -1660,6 +1660,27 @@ async function ensureIocUniqueConstraint(): Promise<void> {
 
 /** Resolve the tenant for a machine-ingestion request from its Bearer agent
  *  token or x-api-key header. Returns null if neither is valid. */
+/** Apply the SAME per-key policy the central API-key middleware enforces
+ *  (server/auth.ts) to an x-api-key used for machine ingestion. Ingestion is a
+ *  state-changing write, so a key that is IP-restricted, read-only, or over its
+ *  per-minute limit must be rejected here too — the ingest paths previously
+ *  accepted any active+unexpired key, so a leaked or deliberately read-only key
+ *  could inject arbitrary logs from any host (audit-trail poisoning / storage
+ *  exhaustion / detection evasion). Legacy keys are unaffected: keyAllowsWrite
+ *  and ipAllowed both return true for an unrestricted (empty scopes / empty
+ *  allowedIps) key. Returns { tenantId } on success, or { status, message } to
+ *  send. Agent Bearer tokens are a separate credential handled by the caller. */
+function authorizeIngestApiKey(key: any, req: any): { tenantId: string } | { status: number; message: string } {
+  if (!key || key.isActive === false || key.revokedAt) return { status: 401, message: "API key is inactive or revoked." };
+  if (key.expiresAt && new Date(key.expiresAt) < new Date()) return { status: 401, message: "API key has expired." };
+  const clientIp = (req.ip || (req.socket as any)?.remoteAddress || "").replace(/^::ffff:/, "");
+  if (!ipAllowed(key.allowedIps, clientIp)) return { status: 403, message: "API key not permitted from this IP address" };
+  if (!keyAllowsWrite(key.scopes)) return { status: 403, message: "This API key is read-only (no write/ingest scope) and cannot ingest logs." };
+  if (apiKeyRateExceeded(key.id, key.rateLimitPerMin, Date.now())) return { status: 429, message: "API key per-minute rate limit exceeded." };
+  recordApiKeyUsage(key.id, clientIp, req.headers?.["user-agent"] as string | undefined);
+  return { tenantId: key.tenantId };
+}
+
 async function resolveIngestTenant(req: any): Promise<string | null> {
   const authHeader = req.headers?.authorization as string | undefined;
   const apiKeyHeader = req.headers?.["x-api-key"] as string | undefined;
@@ -1674,10 +1695,8 @@ async function resolveIngestTenant(req: any): Promise<string | null> {
     const hash = createHash("sha256").update(apiKeyHeader).digest("hex");
     try {
       const key = await (storage as any).getApiKeyByHash?.(hash);
-      if (key && key.isActive !== false) {
-        const expired = key.expiresAt && new Date(key.expiresAt) < new Date();
-        if (!expired) return key.tenantId;
-      }
+      const verdict = authorizeIngestApiKey(key, req);
+      if ("tenantId" in verdict) return verdict.tenantId;
     } catch { /* ignore */ }
   }
   return null;
@@ -16070,13 +16089,17 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       if (!tenantId && apiKeyHeader) {
         const hash = createHash("sha256").update(apiKeyHeader).digest("hex");
-        try {
-          const key = await (storage as any).getApiKeyByHash?.(hash);
-          if (key && key.isActive !== false) {
-            const expired = key.expiresAt && new Date(key.expiresAt) < new Date();
-            if (!expired) tenantId = key.tenantId;
+        let key: any;
+        try { key = await (storage as any).getApiKeyByHash?.(hash); } catch { /* ignore */ }
+        if (key) {
+          // Enforce the full per-key policy (IP allowlist, write scope, per-key
+          // rate limit, usage recording) — same as the central middleware.
+          const verdict = authorizeIngestApiKey(key, req);
+          if ("status" in verdict) {
+            return res.status(verdict.status).json({ message: verdict.message });
           }
-        } catch { /* ignore */ }
+          tenantId = verdict.tenantId;
+        }
       }
 
       if (!tenantId) {

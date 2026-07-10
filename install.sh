@@ -3042,6 +3042,14 @@ main() {
     # Parse arguments first (before logging banner, so --help exits cleanly)
     parse_args "$@"
 
+    # Re-validate identifiers AFTER parsing: --db-name/--db-user override the
+    # values validated at script start and then flow into SQL heredocs / psql -c
+    # and config templates. Without a post-parse check a hostile flag (e.g.
+    # --db-name 'x; DROP DATABASE ...--') would reach those unchecked.
+    [[ "$DB_NAME" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || { echo "ERROR: --db-name must be a valid PostgreSQL identifier (a-z, 0-9, _)" >&2; exit 1; }
+    [[ "$DB_USER" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || { echo "ERROR: --db-user must be a valid PostgreSQL identifier (a-z, 0-9, _)" >&2; exit 1; }
+    [[ "$APP_PORT" =~ ^[0-9]{1,5}$ ]] && (( APP_PORT >= 1 && APP_PORT <= 65535 )) || { echo "ERROR: --port must be an integer 1-65535" >&2; exit 1; }
+
     clear 2>/dev/null || true
     echo -e "${BOLD}"
     echo "╔═══════════════════════════════════════════════════╗"
