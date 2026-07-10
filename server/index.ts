@@ -372,6 +372,17 @@ async function startServer(): Promise<void> {
     // Start batch log writer — must start before syslog server
     batchLogWriter.start();
 
+    // Zero-drop: replay any durably-spooled events left by a prior crash or
+    // shutdown, straight into storage with an idempotent write (ON CONFLICT id,
+    // so a re-presented row can't duplicate). Non-blocking so startup isn't
+    // delayed; no-op unless INGEST_SPOOL_ENABLED and a spool exists on disk.
+    if (batchLogWriter.hasSpooledData()) {
+      batchLogWriter
+        .replayFromSpool((logs) => storage.createSecurityLogBatch(logs as any, { idempotent: true }).then(() => {}))
+        .then((r) => { if (r.replayed > 0) log(`Replayed ${r.replayed} durably-spooled events from a prior run`); })
+        .catch((e: any) => log(`Spool replay failed (will retry next boot): ${e?.message ?? String(e)}`));
+    }
+
     // Start staging table flusher when SYSLOG_STAGING_TABLE=true.
     // Only worker 1 (or single-process mode) runs the flusher — one drainer
     // is enough, and running it in every cluster worker wastes copyPool slots.
@@ -661,6 +672,11 @@ async function startServer(): Promise<void> {
       // Flush and stop log writer last (it needs DB connection)
       try {
         await batchLogWriter.flushAll();
+        // Zero-drop: anything that couldn't be flushed (DB down at shutdown) is
+        // spilled to the durable spool so it survives the restart and replays at
+        // boot. No-op when INGEST_SPOOL_ENABLED is unset.
+        const spilled = batchLogWriter.spillAllLanes();
+        if (spilled > 0) log(`Spilled ${spilled} unflushed events to the durable ingest spool`);
         batchLogWriter.stop();
       } catch (e: any) { log(`batchLogWriter flush failed: ${e?.message}`); }
 

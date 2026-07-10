@@ -388,7 +388,7 @@ export interface IStorage {
 
   // Security Log operations
   createSecurityLog(log: InsertSecurityLog): Promise<SecurityLog>;
-  createSecurityLogBatch(logs: InsertSecurityLog[]): Promise<SecurityLog[]>;
+  createSecurityLogBatch(logs: InsertSecurityLog[], opts?: { idempotent?: boolean }): Promise<SecurityLog[]>;
   getSecurityLogs(tenantId?: string, limit?: number): Promise<SecurityLog[]>;
   getSecurityLogsPaginated(options: {
     tenantId?: string;
@@ -1462,8 +1462,16 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async createSecurityLogBatch(logs: InsertSecurityLog[]): Promise<SecurityLog[]> {
+  async createSecurityLogBatch(logs: InsertSecurityLog[], opts?: { idempotent?: boolean }): Promise<SecurityLog[]> {
     if (logs.length === 0) return [];
+
+    // Idempotent mode (durable-spool replay): a crash mid-flush can re-present
+    // rows already written, so replay must dedup by id. COPY FROM STDIN CANNOT
+    // express ON CONFLICT (a duplicate id aborts the whole batch), so skip the
+    // COPY fast path and use the unnest path below, which is idempotent via
+    // ON CONFLICT (id) DO NOTHING. Steady-state ingest (idempotent unset) keeps
+    // the fast raw COPY — zero perf change.
+    const idempotent = opts?.idempotent === true;
 
     // Inline anomaly score on every event before persistence. ~5µs/log
     // statistical heuristic. Stamps aiPriorityScore so downstream
@@ -1513,8 +1521,9 @@ export class DatabaseStorage implements IStorage {
       return '"' + s.replace(/"/g, '""') + '"';
     };
 
-    // COPY path: primary fast path using PostgreSQL COPY FROM STDIN (CSV format)
-    try {
+    // COPY path: primary fast path using PostgreSQL COPY FROM STDIN (CSV format).
+    // Skipped for idempotent replay (COPY can't do ON CONFLICT — see above).
+    if (!idempotent) try {
       const now = new Date();
       const rows = logs.map(l => {
         const id = (l as any).id ?? randomUUID();
