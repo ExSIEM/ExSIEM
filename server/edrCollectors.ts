@@ -15,6 +15,7 @@
 import crypto from "crypto";
 import { db, pool } from "./db";
 import { batchLogWriter, type BatchLogEntry } from "./batchLogWriter";
+import { nextPollCursor } from "./cloudPollerCursor";
 import { createChildLogger } from "./logger";
 import { sql } from "drizzle-orm";
 import { encryptField, decryptField, isEncrypted } from "./security";
@@ -1185,7 +1186,7 @@ function isAllowedBaseUrl(raw: string | null | undefined): boolean {
 
 export async function runCollectorPoll(
   c: EdrCollector
-): Promise<{ eventsIngested: number; cursor: string }> {
+): Promise<{ eventsIngested: number; cursor: string | null }> {
   // Re-validate baseUrl at poll time — the route-level check only fires on create/update.
   // A DB-side modification or TOCTOU window could otherwise slip a private-range URL through.
   if (!isAllowedBaseUrl(c.baseUrl)) {
@@ -1218,16 +1219,29 @@ export async function runCollectorPoll(
     }
   }
 
-  const { accepted } = batchLogWriter.enqueueMany(result.events);
+  const { accepted, dropped } = batchLogWriter.enqueueMany(result.events);
+
+  // Zero-loss cursor gate (same as cloudApiPoller): if ingest backpressure shed
+  // any event in this page, DO NOT advance the cursor past it — hold the current
+  // cursor and re-fetch the window next cycle. These are timestamp/ID watermark
+  // cursors with no downstream dedup for EDR pages, so advancing over a shed
+  // event is permanent silent loss. Re-fetching may re-deliver boundary events —
+  // always preferable to losing a real security log.
+  if (dropped > 0) {
+    log.warn(
+      `EDR collector "${c.platform}" (${c.id}): ${dropped}/${result.events.length} events shed by ingest backpressure — holding cursor to re-fetch next cycle (no data loss)`,
+    );
+  }
+  const nextCursor = nextPollCursor(dropped, result.cursor, c.lastEventCursor);
 
   await updateCursorAndStats(c.id, {
     lastPolledAt:     new Date(),
-    lastEventCursor:  result.cursor,
+    lastEventCursor:  nextCursor,
     eventsCollected:  accepted,
     lastError:        null,
   });
 
-  return { eventsIngested: accepted, cursor: result.cursor };
+  return { eventsIngested: accepted, cursor: nextCursor };
 }
 
 /** Test authentication connectivity for a collector — returns latency in ms */

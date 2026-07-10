@@ -1296,8 +1296,11 @@ function detectUnusualLoginHours(tenantId: string, logs: any[]): DetectedAnomaly
     if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD) {
       anomalies.push({
         entityId: user, entityType: "user",
-        detectorName: "unusual_login_hours", mitreTactic: "Defense Evasion",
-        mitreTechniqueId: "T1036", mitreTechniqueName: "Masquerading",
+        // Off-baseline login TIMING by an otherwise-valid account maps to Valid
+        // Accounts, not Masquerading (T1036 is disguising files/processes — an
+        // unrelated technique that mis-buckets these for analysts pivoting on ATT&CK).
+        detectorName: "unusual_login_hours", mitreTactic: "Initial Access",
+        mitreTechniqueId: "T1078", mitreTechniqueName: "Valid Accounts",
         severity: severityFromZScore(z),
         description: `${user} authenticated at unusual hour ${hour}:00 (baseline: ${Math.round(baseline.mean)}:00 ± ${Math.round(baseline.stddev)}h)`,
         baselineDeviation: z,

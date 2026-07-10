@@ -155,6 +155,8 @@ jobs:
         run: npx tsx tests/recent-fixes-regression.test.ts
       - name: Round-48 regression guards (rule-regex cap, non-cached negation, SOAR condition DSL)
         run: npx tsx tests/round48-regression.test.ts
+      - name: Round-49 regression guards (baseline typical-hours, integration masked-secret)
+        run: npx tsx tests/round49-regression.test.ts
       - name: Installer source-resolution (local-source-first, idempotent clone)
         run: bash tests/installer-source.test.sh
       - name: Uninstaller destructive-path safety guard

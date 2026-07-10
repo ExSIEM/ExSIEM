@@ -15,14 +15,27 @@ import { encryptField, isEncrypted } from './security';
 // unchanged config never double-encrypts. Mirrors decryptConfigSecrets on the read
 // side (integrationService). webhookUrl/apiEndpoint are URLs (SSRF-checked, used as
 // fetch targets) and are intentionally NOT in the secret-key set.
-function encryptConfigSecrets(config: Record<string, any> | null | undefined): Record<string, any> | null | undefined {
+export function encryptConfigSecrets(
+  config: Record<string, any> | null | undefined,
+  existingConfig?: Record<string, any> | null | undefined,
+): Record<string, any> | null | undefined {
   if (!config || typeof config !== 'object') return config;
   const out: Record<string, any> = { ...config };
   for (const k of INTEGRATION_SECRET_KEYS) {
     const v = out[k];
-    // Skip the mask sentinel echoed by GET responses so an unchanged re-save never
-    // encrypts the placeholder (the underlying secret update contract is unchanged).
-    if (typeof v === 'string' && v.length > 0 && v !== '••••••••' && !isEncrypted(v)) out[k] = encryptField(v);
+    // The mask sentinel echoed by GET responses means "this secret is unchanged".
+    // Never persist the placeholder: restore the previously-stored (encrypted)
+    // value when we have it, otherwise drop the key so the secret is left
+    // untouched. Writing the sentinel through would destroy the real secret —
+    // `.set({ config })` replaces the whole jsonb column, so for token/key-only
+    // providers (no SSRF-checked webhookUrl to trip a 400) every subsequent
+    // dispatch would auth with "••••••••" and silently fail.
+    if (typeof v === 'string' && v === '••••••••') {
+      const prev = existingConfig && typeof existingConfig === 'object' ? existingConfig[k] : undefined;
+      if (prev !== undefined) out[k] = prev; else delete out[k];
+      continue;
+    }
+    if (typeof v === 'string' && v.length > 0 && !isEncrypted(v)) out[k] = encryptField(v);
   }
   return out;
 }
@@ -189,8 +202,10 @@ router.patch('/:id', isAuthenticated, requireAdmin, async (req: Request, res: Re
     }
 
     // Encrypt credential sub-keys before persisting (if a new config was supplied).
+    // Pass the existing stored config so a resubmitted masked secret ("••••••••")
+    // is restored to its real value instead of overwriting it with the sentinel.
     if (validation.data.config) {
-      validation.data.config = encryptConfigSecrets(validation.data.config) as any;
+      validation.data.config = encryptConfigSecrets(validation.data.config, (existing as any)?.config) as any;
     }
     const [updated] = await db.update(integrationConnectors)
       .set({

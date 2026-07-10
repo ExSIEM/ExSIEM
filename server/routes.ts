@@ -1748,12 +1748,28 @@ async function processIngestedLogs(
       destinationIp: gate.parsedFields.destinationIp ?? log.destinationIp,
       user: gate.parsedFields.user ?? log.user,
       action: gate.parsedFields.action,
+      // Carry the parser's port/protocol/iocs into their first-class columns.
+      // The syslog path forwards these; this HTTP/OTLP/agent path dropped them,
+      // so IOC-pivot detection + port/protocol network analytics silently saw
+      // NULL for every event that didn't arrive over syslog.
+      port: gate.parsedFields.port,
+      protocol: gate.parsedFields.protocol,
+      iocs: gate.parsedFields.iocs,
       sourceAgentType: ingestSource,
       ingestBatchId: batchId,
       rawPayload: rp,
     };
-    if (useQueue) queueRows.push(entry);
-    else batchLogWriter.enqueue(entry as any);
+    if (useQueue) {
+      queueRows.push(entry);
+    } else if (!batchLogWriter.enqueue(entry as any)) {
+      // Ingest lane saturated and the durable spool is off — the event was NOT
+      // held. Count it as dropped (not accepted) so the caller (OTLP/HTTP) can
+      // signal backpressure and the source retries instead of being told the
+      // batch fully succeeded. The write path is idempotent by id (ON CONFLICT),
+      // so a retry re-delivers without duplicating.
+      accepted--; dropped++;
+      return;
+    }
     kafkaBatch.push({ tenantId, line: gate.message, receivedAt: log.timestamp.toISOString(), ingestSource });
     aiClassifier.enqueueFireAndForget({
       id: logId, tenantId, message: gate.message, level: gate.level,
@@ -16256,12 +16272,22 @@ Be specific, actionable, and concise. Use security terminology.`;
           destinationIp:   gate.parsedFields.destinationIp,
           user:            gate.parsedFields.user,
           action:          gate.parsedFields.action,
+          // Carry parser port/protocol/iocs into their columns (see processIngestedLogs).
+          port:            gate.parsedFields.port,
+          protocol:        gate.parsedFields.protocol,
+          iocs:            gate.parsedFields.iocs,
           sourceAgentType: "direct_api",
           ingestBatchId:   batchId,
           rawPayload:      rp,
         };
-        if (useQueue) queueRows.push(entry);
-        else batchLogWriter.enqueue(entry as any);
+        if (useQueue) {
+          queueRows.push(entry);
+        } else if (!batchLogWriter.enqueue(entry as any)) {
+          // Lane saturated + spool off → event NOT held. Report as rejected so
+          // the client retries (idempotent by id). See processIngestedLogs.
+          gateAccepted--; gateDropped++;
+          return;
+        }
         // Publish to Kafka for Go processor → ClickHouse high-throughput path
         kafkaBatch.push({
           tenantId:     tenantId as string,

@@ -9,9 +9,29 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.120.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.121.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.120.0) — Correctness sweep round 48 (detection hot path, ExQL, cold-tier fan-out, SOAR):**
+> **Latest (2.121.0) — Correctness sweep round 49 (EDR ingestion, write-path fields, route authz, UEBA):**
+> a four-subsystem multi-agent audit surfaced nine verified defects (4 HIGH). **EDR/cloud ingestion —**
+> the 17-platform EDR poller advanced its cursor *unconditionally*, discarding the batch writer's
+> `dropped` count; when ingest backpressure shed a fetched page (spool off) the cursor still moved past
+> those events, so the next poll never re-fetched them — permanent silent log loss. It now uses the
+> same zero-loss cursor gate the cloud API poller already had (hold the cursor when anything was shed;
+> re-delivery is idempotent by id). **Write path —** the HTTP/OTLP/agent ingest path never copied the
+> parser's `port`/`protocol`/`iocs` into their first-class columns, so IOC-pivot detection and network
+> analytics saw NULL for every event that didn't arrive over syslog; and events shed at lane capacity
+> were **acked as success**, so OTLP/HTTP clients never retried — both fixed. **Authorization —** two
+> state-changing routes shipped without an admin guard: `POST /storage/tier-cycle` (a cross-tenant
+> hot→cold migration for *all* tenants — a viewer could force an expensive DoS) and
+> `POST /ai/ollama-discover` (registers AI models and repoints the default model *globally* — a viewer
+> could redirect the AI used for analysis); both now require admin. **Integrations —** a re-saved
+> masked secret (`••••••••`) overwrote the real stored credential for token/key-only providers; the
+> stored value is now preserved. **UEBA —** the network `off_hours` detector could never fire (any hour
+> ever seen counted as "typical", so 24/7 hosts and one-off late-night events suppressed it) — now
+> frequency-weighted; plus a `blade:profiles` pagination-count fix and a corrected MITRE mapping. See
+> [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.120.0) — Correctness sweep round 48 (detection hot path, ExQL, cold-tier fan-out, SOAR):**
 > a four-subsystem multi-agent audit surfaced nine verified defects. **Detection engine —**
 > the ReDoS input cap (truncate a rule's regex input to 4 KB) lived only in an interpreted fallback
 > that never runs; the compiled hot-path closures ran ~1,839 message-regex rules against the

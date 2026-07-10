@@ -7,7 +7,7 @@ import { Router, Request, Response } from "express";
 import { z } from "zod";
 import { db } from "../db";
 import { isAuthenticated } from "../auth";
-import { requireContentDev } from "../rbac";
+import { requireContentDev, requireAdmin } from "../rbac";
 import { enforceTenantIsolation, apiLimiter, aiSearchLimiter } from "../security";
 import { createChildLogger } from "../logger";
 const featureLog = createChildLogger("features");
@@ -90,7 +90,11 @@ router.get("/storage/tier-stats", isAuthenticated, enforceTenantIsolation, async
   }
 });
 
-router.post("/storage/tier-cycle", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+// Admin-only: runTieringCycle() migrates log data across hot/warm/cold/frozen
+// tiers for ALL tenants (it ignores the request tenant, so enforceTenantIsolation
+// alone is no protection). A cron-driven maintenance job; a viewer must not be
+// able to force an expensive cross-tenant migration (DoS + premature demotion).
+router.post("/storage/tier-cycle", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     await runTieringCycle();
     res.json({ message: "Tiering cycle completed" });
@@ -125,7 +129,12 @@ router.get("/artifacts/cross-case/:value", isAuthenticated, enforceTenantIsolati
 // ===== OLLAMA AUTO-DISCOVERY =====
 
 
-router.post("/ai/ollama-discover", isAuthenticated, async (req: Request, res: Response) => {
+// Admin-only: discovery registers AI-model config rows and repoints the
+// default/highest-priority model GLOBALLY (non-tenant-scoped). Merely testing a
+// model already requires requireAdmin (productionSiem.ts /ai-models/:id/test), so
+// registering + re-prioritizing must too — otherwise any viewer could inject or
+// redirect the AI model used for analysis system-wide.
+router.post("/ai/ollama-discover", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
   try {
     const result = await handleOllamaDiscovery();
     res.json(result);

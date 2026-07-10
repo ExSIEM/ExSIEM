@@ -2,6 +2,89 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.121.0] - 2026-07-10
+
+### Correctness sweep round 49 (EDR ingestion, write-path fields, route authz, UEBA)
+
+A four-subsystem multi-agent audit (auth/RBAC, UEBA/BLADE, ingest/batch-writer,
+integrations/cloud); each finding re-verified against current source. Nine
+defects fixed (4 HIGH, 3 MED, 2 LOW). Several low/non-exploitable observations
+were deferred and documented.
+
+**EDR / cloud ingestion (`server/edrCollectors.ts`)**
+- **HIGH — poller advanced its cursor past shed events (silent log loss).**
+  `runCollectorPoll` destructured only `accepted` from `enqueueMany` and set
+  `lastEventCursor = result.cursor` unconditionally. When ingest backpressure shed
+  a fetched page (durable spool off by default), the cursor still moved past those
+  events, so the next poll's `> cursor` query never re-fetched them — permanent
+  loss across all 17 EDR/cloud platforms. Now uses the same `nextPollCursor`
+  zero-loss gate as `cloudApiPoller` (hold the cursor when `dropped > 0`;
+  re-delivery is idempotent by id).
+
+**Ingest write path (`server/routes.ts`)**
+- **HIGH — parser `port`/`protocol`/`iocs` dropped on HTTP/OTLP/agent ingest.**
+  `processIngestedLogs` and the inline `/api/logs/ingest` handler never copied
+  those fields out of `gate.parsedFields` into the entry, so the first-class
+  columns were written NULL. IOC-pivot detection + threat-intel enrichment and
+  port/protocol network analytics silently saw nothing for any event not arriving
+  over syslog (which forwards them). Both entry builders now carry all three.
+- **MED — capacity drops were acked as success.** Both paths incremented
+  `accepted` before `batchLogWriter.enqueue` and ignored its boolean; an event
+  shed at lane capacity (spool off) was reported as accepted, so OTLP/HTTP clients
+  never retried — permanent loss from the source's view. A `false` return is now
+  counted as dropped so the caller backpressures (re-delivery is idempotent).
+
+**Route authorization (`server/routes/featureRoutes.ts`)**
+- **HIGH — `POST /storage/tier-cycle` had no admin guard.** `runTieringCycle()`
+  migrates log data across hot/warm/cold/frozen tiers for **all** tenants and
+  ignores the request tenant (so `enforceTenantIsolation` was inert). Any viewer
+  could force an expensive cross-tenant migration (DoS + premature hot→cold
+  demotion). Added `requireAdmin`.
+- **HIGH — `POST /ai/ollama-discover` had no admin guard.** It registers AI-model
+  config rows and repoints the default/highest-priority model **globally** (not
+  tenant-scoped). Any viewer could inject or redirect the AI model used for
+  analysis system-wide, while merely *testing* a model already required admin.
+  Added `requireAdmin`.
+
+**Integrations (`server/integrationRoutes.ts`)**
+- **MED — re-saved masked secret destroyed the stored credential.** `GET` masks
+  secrets to `••••••••`; `encryptConfigSecrets` skipped the sentinel but left it
+  in the object, and `PATCH` does `.set({ config })` (whole-column replace), so a
+  UI re-save of an unchanged config wrote `••••••••` over the real secret for
+  token/key-only providers (no SSRF-checked `webhookUrl` to trip a 400) — every
+  later dispatch then auth'd with the sentinel. The stored value is now restored
+  (or the key dropped) when the sentinel is echoed back.
+
+**UEBA (`server/networkBaseline.ts`, `server/exqlEngine.ts`, `server/uebaEngine.ts`)**
+- **MED — network `off_hours` detector could never fire.** `typicalActiveHours`
+  was the union of every hour-of-day seen on *any* of 30 days, so a single 03:00
+  event permanently marked that hour typical and any 24/7 host got all 24 hours.
+  Now frequency-weighted — an hour is typical only if it recurs on ≥20% of days
+  (floor 2); extracted a pure `selectTypicalActiveHours` for testing.
+- **LOW — `blade:profiles` reported a truncated total.** It set
+  `totalCount = rows.length` after the LIMIT; now runs a real `count(*)` like the
+  sibling sources.
+- **LOW — `unusual_login_hours` MITRE mapping was wrong** (T1036 Masquerading);
+  remapped to T1078 Valid Accounts.
+
+### Deferred (documented; low/non-exploitable)
+- `POST /api/auth/change-password` + `/logout` skip the 12h absolute-session-expiry
+  (requires the current password, so negligible).
+- WebSocket realtime feed reads the native session shape, so OIDC users get no
+  feed (fails closed — a functionality gap, not a leak).
+- Cold-NDJSON bucket path records `gzip` but writes raw (reader falls back to
+  plaintext; wasted storage only).
+- SOAR dry-run `/test` context shape diverges from the live engine (preview only,
+  no real actions).
+
+### Tests
+- `tests/round49-regression.test.ts` — 13 DB-free assertions (frequency-weighted
+  baseline typical-hours, integration masked-secret preservation), wired into the
+  `typecheck-and-tests` CI job. The route-authz, EDR-cursor, and write-path fixes
+  are covered by the http-integration + api-coverage suites. Updated the
+  integration-secret invariant in `security-regression.test.ts` to allow
+  `encryptConfigSecrets`' new existing-config argument.
+
 ## [2.120.0] - 2026-07-10
 
 ### Correctness sweep round 48 (detection hot path, ExQL, cold-tier fan-out, SOAR)

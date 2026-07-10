@@ -4,6 +4,34 @@ import { createChildLogger } from './logger';
 
 const log = createChildLogger('network-baseline');
 
+/**
+ * Select an IP's "typical active hours" from per-(day,hour) activity rows.
+ *
+ * An hour counts as typical only if it recurs on a meaningful fraction of the
+ * observed days (≥20%, floor 2). The old logic marked an hour typical if it was
+ * seen on ANY single day, so one late-night maintenance event permanently added
+ * that hour and any 24/7 host ended up with all 24 hours — leaving the off_hours
+ * detector unable to ever fire. Pure + exported so it's unit-testable.
+ */
+export function selectTypicalActiveHours(dayHourRows: { day: string; hour: number }[]): number[] {
+  const daysByHour = new Map<number, Set<string>>();
+  const distinctDays = new Set<string>();
+  for (const row of dayHourRows) {
+    const day = String(row.day).slice(0, 10);
+    const hr = Number(row.hour);
+    if (!Number.isFinite(hr)) continue;
+    distinctDays.add(day);
+    let daySet = daysByHour.get(hr);
+    if (!daySet) { daySet = new Set<string>(); daysByHour.set(hr, daySet); }
+    daySet.add(day);
+  }
+  const minDaysForTypical = Math.max(2, Math.ceil(distinctDays.size * 0.2));
+  return [...daysByHour.entries()]
+    .filter(([, days]) => days.size >= minDaysForTypical)
+    .map(([h]) => h)
+    .sort((a, b) => a - b);
+}
+
 export interface NetworkBaseline {
   entityId: string;  // IP address or subnet CIDR
   entityType: 'ip' | 'subnet';
@@ -52,17 +80,22 @@ export async function computeIpBaseline(ip: string, tenantId: string): Promise<N
 
     // Group by day for avg/stddev
     const byDay = new Map<string, number>();
-    const hoursActive = new Set<number>();
     const categories = new Set<string>();
 
     for (const row of dailyStats as any[]) {
       const day = String(row.day).slice(0, 10);
       byDay.set(day, (byDay.get(day) || 0) + Number(row.events || 0));
-      hoursActive.add(Number(row.hour));
       if (Array.isArray(row.categories)) {
         for (const c of row.categories) if (c) categories.add(c);
       }
     }
+
+    // Typical hours are frequency-weighted (recurring on ≥20% of days), not the
+    // union of every hour ever seen — so a stray 03:00 event no longer pollutes
+    // the baseline and 24/7 hosts don't swallow all 24 hours. See helper.
+    const typicalActiveHours = selectTypicalActiveHours(
+      (dailyStats as any[]).map((row) => ({ day: String(row.day), hour: Number(row.hour) })),
+    );
 
     const dailyCounts = [...byDay.values()];
     const n = Math.max(dailyCounts.length, 1);
@@ -80,7 +113,7 @@ export async function computeIpBaseline(ip: string, tenantId: string): Promise<N
       stdDevDailyEvents: Math.round(stdDev),
       topDestinationPorts: [],
       topProtocols: [],
-      typicalActiveHours: [...hoursActive].sort((a, b) => a - b),
+      typicalActiveHours,
       topCategories: [...categories].slice(0, 5),
       // Earliest observed day = MIN over the collected days. The query has no
       // ORDER BY, so indexing dailyStats by position is unsound; and

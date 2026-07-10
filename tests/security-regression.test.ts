@@ -797,7 +797,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const ir = stripComments(read("server/integrationRoutes.ts"));
   ok(/function encryptConfigSecrets/.test(ir) &&
      /config: encryptConfigSecrets\(data\.config\)/.test(ir) &&
-     /validation\.data\.config = encryptConfigSecrets\(validation\.data\.config\)/.test(ir),
+     // PATCH passes the existing config as a 2nd arg so a resubmitted mask
+     // sentinel restores the stored secret instead of overwriting it — allow
+     // the extra argument while still requiring the update-side encryption call.
+     /validation\.data\.config = encryptConfigSecrets\(validation\.data\.config/.test(ir),
     "integrationRoutes.ts: connector config secrets must be encrypted on create AND update");
 }
 

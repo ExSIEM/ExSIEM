@@ -4069,8 +4069,16 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
         const orderCol = sortPipe?.args?.direction === "asc" ? asc(uebaUserProfiles.riskScore) : desc(uebaUserProfiles.riskScore);
-        rows = await db.select().from(uebaUserProfiles).where(and(...conditions)).orderBy(orderCol, desc(uebaUserProfiles.id)).limit(Math.min(headPipe?.args.n || 200, 500)).offset(Math.max(0, offset));
-        totalCount = rows.length;
+        const profilesWhere = and(...conditions);
+        // Real count(*) for the total — was `rows.length` (post-LIMIT), so any
+        // tenant with more than a page of profiles reported a truncated total,
+        // breaking pagination. Mirrors the anomalies/offenses/iocs branches.
+        const [profilesCnt, profilesRows] = await Promise.all([
+          db.select({ count: sql<number>`count(*)::int` }).from(uebaUserProfiles).where(profilesWhere),
+          db.select().from(uebaUserProfiles).where(profilesWhere).orderBy(orderCol, desc(uebaUserProfiles.id)).limit(Math.min(headPipe?.args.n || 200, 500)).offset(Math.max(0, offset)),
+        ]);
+        totalCount = profilesCnt[0]?.count || 0;
+        rows = profilesRows;
         rows = applyPostProcessing(rows, parsed.pipes);
         break;
       }
