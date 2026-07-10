@@ -319,9 +319,104 @@ All database queries, WebSocket channels, API responses, and AI calls are automa
 
 ## Documentation Index
 
-| Document | Description |
+Every guide that ships with ExSIEM, grouped by task. Links are relative to this
+`docs/` directory; `../` links point at repository-root documents.
+
+### Start here
+
+| Document | What it covers |
 |---|---|
-| [API.md](API.md) | Complete REST API reference — all endpoints, request/response formats, authentication |
-| [DEPLOYMENT.md](DEPLOYMENT.md) | Ubuntu and Docker deployment guides, systemd configuration, Nginx setup |
-| [CONFIGURATION.md](CONFIGURATION.md) | All environment variables, database pool tuning, AI model configuration |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | Deep-dive into the 500K+ EPS pipeline, batch writer design, GPU routing |
+| [../README.md](../README.md) | Project overview, feature tour, install quick-start, changelog banner |
+| [../GETTING_STARTED.md](../GETTING_STARTED.md) | First-run walkthrough: boot the stack, create a tenant/admin, ingest first logs |
+| [../ARCHITECTURE.md](../ARCHITECTURE.md) | High-level architecture: pipeline, tiers, multi-tenancy, cluster model |
+| [../CONTRIBUTING.md](../CONTRIBUTING.md) | Dev setup, coding conventions, how to run tests and the security gate |
+| [../LICENSING.md](../LICENSING.md) | License model, feature flags, entitlement keys |
+
+### Deployment & operations
+
+| Document | What it covers |
+|---|---|
+| [../DEPLOYMENT.md](../DEPLOYMENT.md) | Deployment modes at a glance (lab HTTP, one-command production HTTPS via Caddy, VM `install.sh --tls-cert`), ClickHouse tier, AI provisioning, demo data |
+| [DEPLOYMENT.md](DEPLOYMENT.md) | Extended deployment reference (Docker + Ubuntu, systemd, Nginx, sizing) |
+| [UBUNTU_DEPLOYMENT.md](UBUNTU_DEPLOYMENT.md) | Step-by-step Ubuntu 22.04/24.04 bare-metal / VM install |
+| [UBUNTU_24_COMPATIBILITY.md](UBUNTU_24_COMPATIBILITY.md) | Ubuntu 24.04.3 LTS compatibility notes |
+| [CONFIGURATION.md](CONFIGURATION.md) | Every environment variable, DB pool tuning, AI model config, storage tiers |
+| [LOG_ROTATION_CONFIGURATION.md](LOG_ROTATION_CONFIGURATION.md) | Log rotation, retention, and disk-management configuration |
+| [../SECURITY.md](../SECURITY.md) | Security policy and vulnerability-reporting process |
+| [SYSTEM_SECURITY_LOCKDOWN_GUIDE.md](SYSTEM_SECURITY_LOCKDOWN_GUIDE.md) | Hardening a production host: OS lockdown, TLS, secrets, firewalling |
+
+### API & SDK
+
+| Document | What it covers |
+|---|---|
+| [API.md](API.md) | REST API reference — endpoints, auth, request/response formats |
+| [API_DOCUMENTATION.md](API_DOCUMENTATION.md) | Exhaustive endpoint-by-endpoint API documentation |
+| [SOC_API_REFERENCE.md](SOC_API_REFERENCE.md) | SOC-operations API (offenses, cases, response actions) |
+| [SDK_CODE_EXAMPLES.md](SDK_CODE_EXAMPLES.md) | Copy-paste SDK examples (auth, ingest, search, integrations) in multiple languages |
+| [openapi-spec.yaml](openapi-spec.yaml) | Machine-readable OpenAPI 3 spec for the whole REST surface |
+| [API_GAPS.md](API_GAPS.md) | Known API coverage backlog / not-yet-documented endpoints |
+
+> **ExQL search language.** The complete, always-current ExQL syntax reference and
+> examples are served **in-app** at `GET /api/exql/syntax` (also surfaced in the
+> Search UI's help panel). ExQL is a pipe-based query language — e.g.
+> `logs | search "failed password" | stats count by sourceIp | sort -count` — with
+> pipes including `search`, `where`, `stats`/`eventstats`, `dedup`, `sort`, `eval`,
+> `fields`, `head`/`limit`, `join`, `enrich`, and `ioclookup`, plus match operators
+> such as `contains`, `starts_with`, `ends_with`, `in`, `not_in`, `regex`, and
+> `not_regex`. Query the endpoint for the authoritative, versioned grammar rather
+> than duplicating it here so it never drifts from the engine.
+
+### Log ingestion & integration
+
+| Document | What it covers |
+|---|---|
+| [LOG_INGESTION_GUIDE.md](LOG_INGESTION_GUIDE.md) | All ingestion paths (syslog UDP/TCP, HTTP/JSON/NDJSON, agent, OTLP) + AI search |
+| [SUPPORTED_LOG_SOURCES.md](SUPPORTED_LOG_SOURCES.md) | Vendor/format coverage across the 3,800+ parser families |
+| [DATABASE_LOGGING_GUIDE.md](DATABASE_LOGGING_GUIDE.md) | Ingesting database/application logs |
+| [SECURITY_LOGGING_INTEGRATION_GUIDE.md](SECURITY_LOGGING_INTEGRATION_GUIDE.md) | Emitting security events into ExSIEM from your own apps |
+| [ERROR_HANDLING_INTEGRATION_GUIDE.md](ERROR_HANDLING_INTEGRATION_GUIDE.md) | Exception/error logging integration |
+| [PERFORMANCE_MONITORING_INTEGRATION_GUIDE.md](PERFORMANCE_MONITORING_INTEGRATION_GUIDE.md) | Performance/metrics telemetry integration |
+| [AI_LOGGING_INTEGRATION_GUIDE.md](AI_LOGGING_INTEGRATION_GUIDE.md) | Logging AI-model interactions for observability |
+
+### Detection, AI & threat intelligence
+
+| Document | What it covers |
+|---|---|
+| [AI_MODEL_GUIDE.md](AI_MODEL_GUIDE.md) | AI model management, GPU hosting, bring-your-own-model (Ollama/vLLM/cloud), tiered routing |
+| [THREAT_INTELLIGENCE_GUIDE.md](THREAT_INTELLIGENCE_GUIDE.md) | Threat-intel APIs, IOC enrichment, MISP sync, community feed |
+| [DASHBOARD_VISUALIZATION_GUIDE.md](DASHBOARD_VISUALIZATION_GUIDE.md) | Dashboard/visualization APIs and building custom views |
+
+### Endpoint agent (XDR)
+
+| Document | What it covers |
+|---|---|
+| [AGENT_SPECS.md](AGENT_SPECS.md) | Full endpoint-agent specification: modules, protocol, capabilities |
+| [../agent/README.md](../agent/README.md) | Agent runtime layout, install, and per-collector reference |
+| [KERNEL_TELEMETRY_SCOPING.md](KERNEL_TELEMETRY_SCOPING.md) | Gated eBPF (Linux) / ETW (Windows) kernel-telemetry sidecar design |
+
+### Identity, tenancy & access
+
+| Document | What it covers |
+|---|---|
+| [AUTHENTICATION_GUIDE.md](AUTHENTICATION_GUIDE.md) | Native auth + TOTP 2FA, OIDC/SAML, sessions, API keys |
+| [USER_MANAGEMENT_GUIDE.md](USER_MANAGEMENT_GUIDE.md) | Users, RBAC roles, and multi-tenant isolation model |
+
+### Security posture & business
+
+| Document | What it covers |
+|---|---|
+| [SECURITY_AUDIT.md](SECURITY_AUDIT.md) | Internal security & reliability audit findings and controls |
+| [../AUDIT_REPORT.md](../AUDIT_REPORT.md) | Platform security audit report |
+| [MSSP_BUSINESS_GUIDE.md](MSSP_BUSINESS_GUIDE.md) | Running ExSIEM as an MSSP: tenants, billing model, operations |
+
+### Change history
+
+| Document | What it covers |
+|---|---|
+| [../CHANGELOG.md](../CHANGELOG.md) | Complete, versioned change log (every release, newest first) |
+
+> **Note on overlaps.** `API.md` is the concise reference and `API_DOCUMENTATION.md`
+> the exhaustive one; `../DEPLOYMENT.md` is the mode-oriented quick guide while
+> `docs/DEPLOYMENT.md` + `UBUNTU_DEPLOYMENT.md` are the long-form references. When they
+> disagree, the repository-root `../DEPLOYMENT.md` and this `docs/` set are kept current
+> first.

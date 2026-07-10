@@ -2,6 +2,32 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.133.0] - 2026-07-10
+
+### Documentation index and navigability
+
+The platform already ships ~35 documentation guides (deployment, API/SDK, ingestion, AI
+models, auth/RBAC, agent/XDR, threat intel, hardening, MSSP, kernel telemetry, and more)
+plus an OpenAPI spec and architecture diagrams, but they were hard to navigate.
+
+- **Complete documentation index** (`docs/README.md`): the "Documentation Index" listed only
+  4 of ~35 guides and its links to repository-root docs (e.g. `ARCHITECTURE.md`) were broken
+  (missing the `../` prefix). Replaced with a categorized catalog of **every** guide — Start
+  here, Deployment & operations, API & SDK, Log ingestion & integration, Detection/AI/threat
+  intel, Endpoint agent (XDR), Identity/tenancy/access, Security posture & business, and Change
+  history — with correct relative links. All 38 catalog links verified to resolve.
+- **README "Documentation" section**: the top-level README had no consolidated pointer to the
+  guides. Added a task-oriented table linking the docs hub and the key guides (first run,
+  architecture, deploy/TLS/ClickHouse, configuration, API/SDK, ingestion, AI models, auth/RBAC,
+  agent, threat intel, hardening, contributing).
+- **ExQL**: documented that the authoritative, versioned ExQL search-language reference is served
+  in-app at `GET /api/exql/syntax` (rather than duplicating and drifting), and listed only the
+  pipes/operators verified present in the engine (`search`, `where`, `stats`/`eventstats`,
+  `dedup`, `sort`, `eval`, `fields`, `head`/`limit`, `join`, `enrich`, `ioclookup`; `contains`,
+  `starts_with`, `ends_with`, `in`, `not_in`, `regex`, `not_regex`).
+
+Documentation-only change; no code was modified.
+
 ## [2.132.0] - 2026-07-10
 
 ### Full code review, part 2 — data-loss, DoS, cross-tenant, and false-positive fixes

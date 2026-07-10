@@ -9,9 +9,17 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.132.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.133.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.132.0) — Full code review, part 2 (data-loss, DoS, cross-tenant, false-positive fixes):**
+> **Latest (2.133.0) — Documentation index + navigability:** the ~35 shipped guides are now catalogued in a
+> complete, categorized **[documentation index](docs/README.md)** (previously only 4 of them were listed, and
+> the root-doc links were broken). The top-level README gained a **Documentation** section linking the hub and
+> the key guides by task (first-run, deploy/TLS/ClickHouse, config, API/SDK, ingestion, AI models, auth/RBAC,
+> agent/XDR, threat intel, hardening). All 38 catalog links verified resolving; the ExQL search language is
+> pointed at its authoritative in-app reference (`GET /api/exql/syntax`) with the real pipes/operators listed
+> (no invented syntax). Docs-only change — no code touched.
+
+> **Previous (2.132.0) — Full code review, part 2 (data-loss, DoS, cross-tenant, false-positive fixes):**
 > the second wave of fixes from the whole-codebase sweep — 15 verified defects across storage, detection,
 > routes, mobile, AI, syslog, UEBA, and the client. **HIGH:** ExQL `dedup <field>` ran an unbounded
 > `SELECT DISTINCT ON` (the `.limit(50000)` was dead code) → multi-tenant OOM — now capped. **Data loss:**
@@ -4125,6 +4133,28 @@ Error responses:
 | `POST` | `/api/siem/ai-task-assignments/:taskType/test` | Test the model assigned to a task (latency + model used) |
 | `POST` | `/api/ai-models/:id/test` | Test a model's connection (cloud API or local runtime) |
 | `POST` | `/api/logs/identify` | Identify a log's format/vendor (rule-based or AI fallback) |
+
+---
+
+## Documentation
+
+The full documentation set lives in [`docs/`](docs/), with a categorized, always-current
+index in **[docs/README.md](docs/README.md)**. Quick links:
+
+| Area | Guide |
+|---|---|
+| First run | [GETTING_STARTED.md](GETTING_STARTED.md) |
+| Architecture | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| Deploy (modes, TLS, ClickHouse, AI, demo data) | [DEPLOYMENT.md](DEPLOYMENT.md) · [docs/UBUNTU_DEPLOYMENT.md](docs/UBUNTU_DEPLOYMENT.md) |
+| Configuration (every env var) | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) |
+| REST API + SDK | [docs/API.md](docs/API.md) · [docs/SDK_CODE_EXAMPLES.md](docs/SDK_CODE_EXAMPLES.md) · [docs/openapi-spec.yaml](docs/openapi-spec.yaml) |
+| Log ingestion & sources | [docs/LOG_INGESTION_GUIDE.md](docs/LOG_INGESTION_GUIDE.md) · [docs/SUPPORTED_LOG_SOURCES.md](docs/SUPPORTED_LOG_SOURCES.md) |
+| AI models (BYO / GPU) | [docs/AI_MODEL_GUIDE.md](docs/AI_MODEL_GUIDE.md) |
+| Auth, RBAC & tenancy | [docs/AUTHENTICATION_GUIDE.md](docs/AUTHENTICATION_GUIDE.md) · [docs/USER_MANAGEMENT_GUIDE.md](docs/USER_MANAGEMENT_GUIDE.md) |
+| Endpoint agent (XDR) | [docs/AGENT_SPECS.md](docs/AGENT_SPECS.md) · [agent/README.md](agent/README.md) |
+| Threat intel & IOCs | [docs/THREAT_INTELLIGENCE_GUIDE.md](docs/THREAT_INTELLIGENCE_GUIDE.md) |
+| Security & hardening | [SECURITY.md](SECURITY.md) · [docs/SYSTEM_SECURITY_LOCKDOWN_GUIDE.md](docs/SYSTEM_SECURITY_LOCKDOWN_GUIDE.md) |
+| Contributing | [CONTRIBUTING.md](CONTRIBUTING.md) |
 
 ---
 
