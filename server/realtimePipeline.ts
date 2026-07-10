@@ -86,18 +86,28 @@ let rulesWithoutSource: CompiledRule[] = [];
  * pre-lowered field values (built once in evaluateLogImmediate, reused
  * across every rule check for that log).
  */
-function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<string, string>) => boolean {
+export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<string, string>) => boolean {
   const checks: ((log: BatchLogEntry, lc: Record<string, string>) => boolean)[] = [];
   for (const c of r.conditions) {
     const field = c.field || "message";
     const value = c.value || "";
     const cLower = value.toLowerCase();
+    // Resolve a lowercased field value for the string ops. buildLowerCache only
+    // pre-lowers 9 standard fields; for anything else `lc[field]` is undefined.
+    // Reading the raw field off the log (as equals/regex/numeric ops already do)
+    // makes string ops evaluate the ACTUAL field instead of "". Without this,
+    // positive ops (contains/starts_with/in) silently MISSED on non-cached fields
+    // and — worse — negation ops (not_contains/not_in) evaluated `!("".includes(x))`
+    // === true for EVERY log, firing the rule on the entire stream (false-positive
+    // storm). Cached fields keep the O(1) pre-lowered fast path.
+    const lcVal = (log: BatchLogEntry, lc: Record<string, string>): string =>
+      lc[field] ?? (((log as any)[field] == null) ? "" : String((log as any)[field]).toLowerCase());
     switch (c.operator) {
       case "contains":
-        checks.push((_log, lc) => (lc[field] ?? "").includes(cLower));
+        checks.push((log, lc) => lcVal(log, lc).includes(cLower));
         break;
       case "not_contains":
-        checks.push((_log, lc) => !(lc[field] ?? "").includes(cLower));
+        checks.push((log, lc) => !lcVal(log, lc).includes(cLower));
         break;
       case "equals":
         checks.push((log) => String((log as any)[field] ?? "") === value);
@@ -106,19 +116,24 @@ function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<string, s
         checks.push((log) => String((log as any)[field] ?? "") !== value);
         break;
       case "starts_with":
-        checks.push((_log, lc) => (lc[field] ?? "").startsWith(cLower));
+        checks.push((log, lc) => lcVal(log, lc).startsWith(cLower));
         break;
       case "ends_with":
-        checks.push((_log, lc) => (lc[field] ?? "").endsWith(cLower));
+        checks.push((log, lc) => lcVal(log, lc).endsWith(cLower));
         break;
       case "regex": {
+        // Cap the input fed to a rule regex to 4 KB. ~1750 built-in rules use a
+        // super-linear `A.*B.*C` shape; an unbounded 64 KB message against one
+        // would stall the synchronous ingest hot path for every tenant. The
+        // interpreted fallback (evaluateCondition) already caps — this is the
+        // path that actually runs, so the cap must live here too.
         const rx = c.regex;
-        checks.push((log) => rx?.test(String((log as any)[field] ?? "")) ?? false);
+        checks.push((log) => { const s = String((log as any)[field] ?? ""); return rx?.test(s.length > 4096 ? s.slice(0, 4096) : s) ?? false; });
         break;
       }
       case "not_regex": {
         const rx = c.regex;
-        checks.push((log) => !(rx?.test(String((log as any)[field] ?? "")) ?? false));
+        checks.push((log) => { const s = String((log as any)[field] ?? ""); return !(rx?.test(s.length > 4096 ? s.slice(0, 4096) : s) ?? false); });
         break;
       }
       case "gt": {
@@ -183,7 +198,7 @@ function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<string, s
  * paths that use raw field access (equals, regex, exists, numeric ops)
  * don't depend on `lc`.
  */
-function buildLowerCache(log: BatchLogEntry): Record<string, string> {
+export function buildLowerCache(log: BatchLogEntry): Record<string, string> {
   const lc: Record<string, string> = {};
   const fields = ["source", "level", "category", "sourceIp", "destinationIp",
                   "user", "action", "protocol", "message"] as const;

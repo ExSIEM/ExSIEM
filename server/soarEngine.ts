@@ -100,6 +100,47 @@ function resolveConfig(config: Record<string, any>, context: Record<string, any>
 // the context object's prototype, and engine-managed keys can't be clobbered.
 const PROTECTED_CONTEXT_KEYS = new Set(["tenantId", "playbookName", "executionId", "triggerData", "__proto__", "constructor", "prototype"]);
 
+// Resolve a dotted/indexed path (a.b.c, a[0].b) from an object, without touching
+// prototype keys.
+function resolvePath(obj: any, path: string): any {
+  const parts = path.replace(/\[(\d+)\]/g, ".$1").split(".");
+  let cur = obj;
+  for (const p of parts) {
+    if (cur == null || p === "__proto__" || p === "constructor" || p === "prototype") return undefined;
+    cur = cur[p];
+  }
+  return cur;
+}
+
+// Evaluate a string condition DSL of the form "<path> <op> <value>" against the
+// execution context. Out-of-box condition steps author their branch this way
+// (e.g. "lateral_movement_hosts.count > 0"), a shape the field/operator/value
+// executor never understood — it fell back to comparing severity===undefined and
+// ALWAYS took the false branch, making the trueAction/escalate branch dead code.
+// Supported ops: > < >= <= == === != !== contains. Paths resolve against context
+// first, then context.triggerData. Returns false on an unparseable expression.
+export function evaluateConditionExpr(condition: string, context: Record<string, any>): boolean {
+  const m = String(condition).trim().match(/^(.+?)\s*(>=|<=|===|!==|==|!=|>|<|\bcontains\b)\s*(.+)$/);
+  if (!m) return false;
+  const [, lhsPath, op, rhsRaw] = m;
+  const lhs = resolvePath(context, lhsPath.trim()) ?? resolvePath(context?.triggerData, lhsPath.trim());
+  const rhs = rhsRaw.trim().replace(/^['"]|['"]$/g, "");
+  const lhsNum = Number(lhs), rhsNum = Number(rhs);
+  const bothNum = !isNaN(lhsNum) && !isNaN(rhsNum) && rhs !== "" && lhs != null && lhs !== "";
+  switch (op) {
+    case ">":  return bothNum && lhsNum >  rhsNum;
+    case "<":  return bothNum && lhsNum <  rhsNum;
+    case ">=": return bothNum && lhsNum >= rhsNum;
+    case "<=": return bothNum && lhsNum <= rhsNum;
+    case "==":
+    case "===": return bothNum ? lhsNum === rhsNum : String(lhs ?? "") === rhs;
+    case "!=":
+    case "!==": return bothNum ? lhsNum !== rhsNum : String(lhs ?? "") !== rhs;
+    case "contains": return String(lhs ?? "").includes(rhs);
+    default: return false;
+  }
+}
+
 // ── Step Executors ───────────────────────────────────────────────────────────
 
 async function executeStep(step: any, context: Record<string, any>): Promise<StepResult> {
@@ -296,6 +337,11 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
           ioc,
           found: matches.length > 0,
           matches: matches.map((r: any) => ({
+            // `value` is the enriched indicator the lookup surfaced (e.g. the
+            // known-bad C2 address). block_ip with source:"enrichment_result"
+            // reads matches[0].value — omitting it here collapsed that path to
+            // enrichmentResult.ioc (the INPUT value), blocking the wrong entity.
+            value: r.value,
             type: r.type, threatLevel: r.threat_level,
             confidence: r.confidence, source: r.source,
             description: r.description,
@@ -319,6 +365,39 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
       }
 
       case "condition": {
+        // Shape A — string DSL: `condition` holds "<path> <op> <value>" and the
+        // branch is chosen by trueAction/falseAction (continue|skip_next|end|
+        // escalate). This is what the out-of-box playbooks author; the legacy
+        // field/operator/value shape (B, below) never handled it, so the branch
+        // was dead. `config` is already {{}}-resolved (resolveConfig at the top).
+        if (typeof config.condition === "string" && config.condition.trim()) {
+          const match = evaluateConditionExpr(config.condition, context);
+          const branch = (match ? config.trueAction : config.falseAction) || "continue";
+          output = { condition: config.condition, match, branch };
+          if (branch === "skip_next") {
+            context._skipNext = true;
+          } else if (branch === "end") {
+            context._endPlaybook = true;
+          } else if (branch === "escalate") {
+            // No dedicated escalate action type exists; surface the outbreak the
+            // condition detected by raising an alert at the requested severity.
+            const sev = ["critical", "high", "medium", "low"].includes(String(config.escalationSeverity))
+              ? String(config.escalationSeverity) : "high";
+            if (context.tenantId) {
+              await db.insert(alerts).values({
+                tenantId: context.tenantId,
+                title: `SOAR escalation: ${context.playbookName}`,
+                description: String(config.escalationMessage || `Playbook "${context.playbookName}" escalated: ${config.condition}`),
+                severity: sev as any,
+                category: "policy_violation",
+                status: "new",
+              } as any);
+            }
+            (output as any).escalated = true;
+          }
+          break;
+        }
+        // Shape B — legacy field/operator/value.
         const field = config.field || "severity";
         const operator = config.operator || "equals";
         const value = config.value;
@@ -655,6 +734,12 @@ export async function executePlaybook(
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i];
 
+    // A prior step chose the 'end' branch (condition trueAction/falseAction=end,
+    // or a non-condition step's onSuccess=end) → stop the playbook cleanly.
+    if (context._endPlaybook) {
+      break;
+    }
+
     // Skip if previous condition flagged skip
     if (context._skipNext) {
       delete context._skipNext;
@@ -727,6 +812,24 @@ export async function executePlaybook(
       // engine-managed key or write a __proto__/constructor/prototype key into context.
       if (typeof storeAs === "string" && storeAs && !PROTECTED_CONTEXT_KEYS.has(storeAs)) {
         context[storeAs] = result!.output;
+      }
+      // Honor the success-path branch directive for NON-condition steps. Schema:
+      // on_success ∈ continue|skip_next|goto_step|end. Previously only the
+      // condition executor consulted onSuccess (for its skip), so an operator who
+      // set "On Success: End" on a triage step to stop before the destructive
+      // steps (block_ip/isolate_host/disable_user) was ignored and every later
+      // step still ran. Condition steps encode their branch via _skipNext/
+      // _endPlaybook already, so they're excluded here to avoid double-handling.
+      if (step.actionType !== "condition") {
+        const onSuccess = (step.onSuccess ?? "continue") as string;
+        if (onSuccess === "end") {
+          finalStatus = "completed";
+          break;
+        } else if (onSuccess === "skip_next") {
+          context._skipNext = true;
+        } else if (onSuccess === "goto_step") {
+          slog.warn(`Playbook step "${step.name}" has onSuccess='goto_step' but goto_step is not implemented; treating as 'continue'`);
+        }
       }
     } else {
       stepsFailed++;

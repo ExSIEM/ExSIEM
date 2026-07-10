@@ -9,9 +9,30 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.119.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.120.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.119.0) — Regression guards for the recent correctness/security fixes (2.116–2.118):**
+> **Latest (2.120.0) — Correctness sweep round 48 (detection hot path, ExQL, cold-tier fan-out, SOAR):**
+> a four-subsystem multi-agent audit surfaced nine verified defects. **Detection engine —**
+> the ReDoS input cap (truncate a rule's regex input to 4 KB) lived only in an interpreted fallback
+> that never runs; the compiled hot-path closures ran ~1,839 message-regex rules against the
+> *untruncated* field, so a 64 KB log line against a super-linear rule regex stalled the synchronous
+> ingest path for **every** tenant — the cap now lives on the path that actually executes. And the
+> compiled string ops read only the 9 pre-lowered cache fields, so `not_contains`/`not_in` on any
+> other field (`url`, `hostname`, …) evaluated to **true for every log** — a user rule fired on the
+> whole stream; they now read the raw field. **ExQL —** `offset` was consumed only by the `logs`
+> source, so paging `alerts`/`offenses`/`iocs`/… re-returned page 1 forever (now threaded through all
+> 11 sources with a stable `id` tiebreaker); the `alerts` source discarded the sort *field* (always
+> `createdAt`, so `sort severity desc` returned the newest not the most severe); and
+> `not_between`/`not_in_numeric` weren't NULL-inclusive, so `NOT port:22,23` silently dropped
+> null-port events. **Cold tier —** the ClickHouse long-range fan-out capped its query at the 30d
+> boundary while Postgres only physically retains ~7d, leaving the **[7d, 30d] window served by
+> neither tier** (silently missing rows); CH now spans the full range with id-dedup against the PG
+> overlap. **SOAR —** enrichment results dropped the surfaced indicator `value`, so a
+> `block_ip source:enrichment_result` step blocked the *input* IOC instead of the C2 the lookup
+> found; the out-of-box `condition` string-DSL branch (`trueAction: escalate`) was dead code; and
+> `onSuccess: end` was ignored on non-condition steps. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.119.0) — Regression guards for the recent correctness/security fixes (2.116–2.118):**
 > a new DB-free suite (`tests/recent-fixes-regression.test.ts`, 36 assertions, wired into the
 > `typecheck-and-tests` CI job) locks in every fix that can be proven without Postgres so a future
 > refactor can't silently undo it: the agent installer embeds `tlsVerify=true` for `https://` across

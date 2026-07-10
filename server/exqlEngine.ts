@@ -3734,8 +3734,6 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           const isLongRange = since != null && (Date.now() - since.getTime()) > CH_FANOUT_DAYS * 86_400_000;
           const useFanout = isLongRange && clickhouse.isEnabled;
           if (useFanout) {
-            const chCutoff = new Date(Date.now() - CH_FANOUT_DAYS * 86_400_000);
-
             // Extract simple filter values that ClickHouse understands
             const _levelPipe = parsed.pipes.find(p => p.type === "where" && (p.args as any).field === "level" && (p.args as any).operator === "=");
             const levelFilter = parsed.filters.find(f => f.field === "level" && f.operator === "=")?.value
@@ -3753,7 +3751,14 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               clickhouse.queryLogs({
                 tenantId: tenantId ?? "",
                 since,
-                until: chCutoff,
+                // Query CH over the FULL requested range — NOT capped at the 30d
+                // fan-out boundary. PG only physically retains ~warmRetentionDays
+                // (default 7d; warm→cold DELETEs older rows from PG), so a 30d cap
+                // left the [warmRetention, 30d] window — ~23 days by default —
+                // served by NEITHER tier and silently missing. CH is the complete
+                // 90d raw store, so it can serve the whole range; the recent
+                // overlap with PG is removed by id-dedup at merge time below.
+                until: parsed.timeRange?.end ?? undefined,
                 level: levelFilter,
                 source: sourceFilter,
                 sourceIp: sourceIpFilter,
@@ -3773,19 +3778,25 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               log.warn(`ClickHouse fan-out failed: ${String((chSettled as PromiseRejectedResult).reason)}`);
             }
 
-            // Merge: PG rows first (newest), CH rows appended (older), respect
-            // overall limit. Use concat instead of `[...rows, ...chRows]` to
-            // dodge the V8 spread stack-overflow once either side is in the
-            // ~100 k range — ExQL queries with high limits absolutely can be.
-            rows = rows.concat(chRows).slice(0, queryLimit);
-            totalCount = pgTotal + chTotal;
-            fanoutMeta = { enabled: true, pgRows: pgRowCount, chRows: chRows.length };
+            // Merge: PG rows first (newest, the hot/warm authority), then the CH
+            // rows PG doesn't already hold. Because CH now spans the full range it
+            // overlaps PG's recent window, so dedup by id (PG wins) to avoid
+            // double-listing; CH rows without an id are kept. Use concat instead
+            // of `[...rows, ...chRows]` to dodge the V8 spread stack-overflow once
+            // either side is in the ~100 k range — high-limit ExQL queries can be.
+            const seenIds = new Set(rows.map((r: any) => r.id).filter((v: any) => v != null));
+            const chFresh = chRows.filter((r: any) => r.id == null || !seenIds.has(r.id));
+            rows = rows.concat(chFresh).slice(0, queryLimit);
+            // CH holds the complete retained range (⊇ PG's recent window), so its
+            // count is the best total; max() degrades to pgTotal if CH errored.
+            totalCount = Math.max(pgTotal, chTotal);
+            fanoutMeta = { enabled: true, pgRows: pgRowCount, chRows: chFresh.length };
             queryPlan = {
               tiers: ["hot_warm", "clickhouse"],
               reason: `time range crosses ${CH_FANOUT_DAYS}d boundary; ClickHouse enabled — using as long-range tier`,
               perTier: [
                 { tier: "hot_warm", rows: pgRowCount },
-                { tier: "clickhouse", rows: chRows.length },
+                { tier: "clickhouse", rows: chFresh.length },
               ],
             };
           } else if (isLongRange && tenantId) {
@@ -3900,10 +3911,22 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         if (aggPipe) return await executeAggregation(query, tenantId, alerts, where, aggPipe, t0, parsed.pipes);
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
-        const orderCol = sortPipe?.args?.direction === "asc" ? asc(alerts.createdAt) : desc(alerts.createdAt);
+        // Honor the sort FIELD, not just its direction. Previously the column was
+        // hard-wired to createdAt, so `alerts | sort severity desc` returned the
+        // NEWEST alerts, not the most severe — wrong subset AND wrong order.
+        // Mirror OFFENSE_SORT; unknown fields fall back to createdAt.
+        const ALERT_SORT: Record<string, any> = {
+          severity: alerts.severity, status: alerts.status, category: alerts.category,
+          threatScore: alerts.threatScore, confidenceScore: alerts.confidenceScore,
+          duplicateCount: alerts.duplicateCount, createdAt: alerts.createdAt, updatedAt: alerts.updatedAt,
+        };
+        const alertSortCol = (sortPipe?.args.field && ALERT_SORT[sortPipe.args.field]) || alerts.createdAt;
+        const orderCol = sortPipe?.args?.direction === "asc" ? asc(alertSortCol) : desc(alertSortCol);
         const [alertsCnt, alertsRows] = await Promise.all([
           db.select({ count: sql<number>`count(*)::int` }).from(alerts).where(where),
-          db.select().from(alerts).where(where).orderBy(orderCol).limit(Math.min(headPipe?.args.n || 200, 500)),
+          // Stable tiebreaker (id) + offset: `offset` was ignored on this source,
+          // so page 2 (offset=200) re-returned the same first 200 rows as page 1.
+          db.select().from(alerts).where(where).orderBy(orderCol, desc(alerts.id)).limit(Math.min(headPipe?.args.n || 200, 500)).offset(Math.max(0, offset)),
         ]);
         totalCount = alertsCnt[0]?.count || 0;
         rows = alertsRows;
@@ -3984,7 +4007,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
         const [offensesCnt, offensesRows] = await Promise.all([
           db.select({ count: sql<number>`count(*)::int` }).from(offenses).where(where),
-          db.select().from(offenses).where(where).orderBy(orderCol).limit(Math.min(headPipe?.args.n || 200, 500)),
+          db.select().from(offenses).where(where).orderBy(orderCol, desc(offenses.id)).limit(Math.min(headPipe?.args.n || 200, 500)).offset(Math.max(0, offset)),
         ]);
         totalCount = offensesCnt[0]?.count || 0;
         rows = offensesRows;
@@ -4014,7 +4037,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
         const [anomaliesCnt, anomaliesRows] = await Promise.all([
           db.select({ count: sql<number>`count(*)::int` }).from(uebaAnomalies).where(where),
-          db.select().from(uebaAnomalies).where(where).orderBy(desc(uebaAnomalies.detectedAt)).limit(Math.min(headPipe?.args.n || 200, 500)),
+          db.select().from(uebaAnomalies).where(where).orderBy(desc(uebaAnomalies.detectedAt), desc(uebaAnomalies.id)).limit(Math.min(headPipe?.args.n || 200, 500)).offset(Math.max(0, offset)),
         ]);
         totalCount = anomaliesCnt[0]?.count || 0;
         rows = anomaliesRows;
@@ -4046,7 +4069,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         const sortPipe = parsed.pipes.find(p => p.type === "sort" || p.type === "timeline");
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
         const orderCol = sortPipe?.args?.direction === "asc" ? asc(uebaUserProfiles.riskScore) : desc(uebaUserProfiles.riskScore);
-        rows = await db.select().from(uebaUserProfiles).where(and(...conditions)).orderBy(orderCol).limit(Math.min(headPipe?.args.n || 200, 500));
+        rows = await db.select().from(uebaUserProfiles).where(and(...conditions)).orderBy(orderCol, desc(uebaUserProfiles.id)).limit(Math.min(headPipe?.args.n || 200, 500)).offset(Math.max(0, offset));
         totalCount = rows.length;
         rows = applyPostProcessing(rows, parsed.pipes);
         break;
@@ -4081,7 +4104,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         const orderCol = sortPipe?.args?.direction === "asc" ? asc(iocEntries.createdAt) : desc(iocEntries.createdAt);
         const [iocsCnt, iocsRows] = await Promise.all([
           db.select({ count: sql<number>`count(*)::int` }).from(iocEntries).where(where),
-          db.select().from(iocEntries).where(where).orderBy(orderCol).limit(Math.min(headPipe?.args.n || 200, 500)),
+          db.select().from(iocEntries).where(where).orderBy(orderCol, desc(iocEntries.id)).limit(Math.min(headPipe?.args.n || 200, 500)).offset(Math.max(0, offset)),
         ]);
         totalCount = iocsCnt[0]?.count || 0;
         rows = iocsRows;
@@ -4122,7 +4145,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           status: networkAssets.status, department: networkAssets.department,
           owner: networkAssets.owner, lastSeen: networkAssets.lastSeen,
           discoveredAt: networkAssets.discoveredAt,
-        }).from(networkAssets).where(where).orderBy(orderCol).limit(Math.min(headPipe?.args.n || 200, 500));
+        }).from(networkAssets).where(where).orderBy(orderCol, desc(networkAssets.id)).limit(Math.min(headPipe?.args.n || 200, 500)).offset(Math.max(0, offset));
         const [assetsCnt, assetsRows] = await Promise.all([
           db.select({ count: sql<number>`count(*)::int` }).from(networkAssets).where(where),
           assetsDataQuery,
@@ -4175,7 +4198,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           category: correlationRules.outputCategory,
           severity: correlationRules.outputSeverity,
           type: correlationRules.ruleType,
-        }).from(correlationRules).where(where).orderBy(orderCol).limit(fetchLimit);
+        }).from(correlationRules).where(where).orderBy(orderCol, desc(correlationRules.id)).limit(fetchLimit).offset(inMemAggPipe ? 0 : Math.max(0, offset));
         const [rulesCnt, rulesRows] = await Promise.all([
           db.select({ count: sql<number>`count(*)::int` }).from(correlationRules).where(where),
           rulesDataQuery,
@@ -4216,7 +4239,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             id: users.id, email: users.email, firstName: users.firstName, lastName: users.lastName,
             role: users.role, mfaEnabled: users.mfaEnabled, lastLoginAt: users.lastLoginAt,
             loginAttempts: users.loginAttempts, createdAt: users.createdAt,
-          }).from(users).where(usersWhere).orderBy(orderCol).limit(Math.min(headPipe?.args.n || 200, 500)),
+          }).from(users).where(usersWhere).orderBy(orderCol, desc(users.id)).limit(Math.min(headPipe?.args.n || 200, 500)).offset(Math.max(0, offset)),
         ]);
         totalCount = usersCnt[0]?.count || 0;
         rows = usersRows;
@@ -4260,7 +4283,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           priority: soarPlaybooks.priority, executionCount: soarPlaybooks.executionCount,
           successCount: soarPlaybooks.successCount, failureCount: soarPlaybooks.failureCount,
           lastExecutedAt: soarPlaybooks.lastExecutedAt, updatedAt: soarPlaybooks.updatedAt,
-        }).from(soarPlaybooks).where(and(...conditions)).orderBy(orderCol).limit(Math.min(headPipe?.args.n || 200, 500));
+        }).from(soarPlaybooks).where(and(...conditions)).orderBy(orderCol, desc(soarPlaybooks.id)).limit(Math.min(headPipe?.args.n || 200, 500)).offset(Math.max(0, offset));
         rows = applyPostProcessing(rows, parsed.pipes);
         break;
       }
@@ -4287,7 +4310,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           hostname: agents.hostname, ipAddress: agents.ipAddress, operatingSystem: agents.operatingSystem,
           agentVersion: agents.agentVersion, status: agents.status,
           lastSeen: agents.lastSeen, lastIpAddress: agents.lastIpAddress, createdAt: agents.createdAt,
-        }).from(agents).where(and(...conditions)).orderBy(orderCol).limit(Math.min(headPipe?.args.n || 200, 500));
+        }).from(agents).where(and(...conditions)).orderBy(orderCol, desc(agents.id)).limit(Math.min(headPipe?.args.n || 200, 500)).offset(Math.max(0, offset));
         rows = applyPostProcessing(rows, parsed.pipes);
         break;
       }
@@ -4323,7 +4346,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           id: tenants.id, name: tenants.name, contactEmail: tenants.contactEmail,
           alertThreshold: tenants.alertThreshold, emailEnabled: tenants.emailEnabled,
           autoOffenseThreshold: tenants.autoOffenseThreshold, createdAt: tenants.createdAt,
-        }).from(tenants).where(where).orderBy(orderCol).limit(Math.min(headPipe?.args.n || 200, 500));
+        }).from(tenants).where(where).orderBy(orderCol, desc(tenants.id)).limit(Math.min(headPipe?.args.n || 200, 500)).offset(Math.max(0, offset));
         rows = applyPostProcessing(rows, parsed.pipes);
         break;
       }
@@ -6506,8 +6529,12 @@ function buildCondition(table: any, filter: Filter): any {
     case "not_between": {
       const nb_v2 = filter.value2 ?? filter.value;
       const nb_n1 = Number(filter.value), nb_n2 = Number(nb_v2);
-      if (!isNaN(nb_n1) && !isNaN(nb_n2)) return sql`(${col}::numeric < ${nb_n1} OR ${col}::numeric > ${nb_n2})`;
-      return sql`(${col}::numeric < ${filter.value} OR ${col}::numeric > ${nb_v2})`;
+      // NULL-inclusive negation (see `!=`/`not_in`): a NULL row is "not between"
+      // any range, so it must be RETURNED. Without the `IS NULL` disjunct SQL
+      // three-valued logic drops NULLs — the detection-evasion class the engine
+      // fixes for every other negation operator (and the in-memory not_between).
+      if (!isNaN(nb_n1) && !isNaN(nb_n2)) return sql`(${col} IS NULL OR ${col}::numeric < ${nb_n1} OR ${col}::numeric > ${nb_n2})`;
+      return sql`(${col} IS NULL OR ${col}::numeric < ${filter.value} OR ${col}::numeric > ${nb_v2})`;
     }
     case "regex": {
       if (!safeRegex(filter.value)) return sql`1=0`;
@@ -6571,7 +6598,9 @@ function buildCondition(table: any, filter: Filter): any {
       if (ni_vals.length === 0) return sql`1=1`;
       const ni_nums = ni_vals.map(v => Number(v)).filter(n => !isNaN(n));
       if (ni_nums.length === 0) return sql`1=1`;
-      return not(inArray(col as any, ni_nums));
+      // NULL-inclusive negation (see `not_in`): a bare NOT IN drops NULL rows.
+      // `NOT port:22,23` must still return non-network events whose port is NULL.
+      return sql`(${col} IS NULL OR ${not(inArray(col as any, ni_nums))})`;
     }
     default: return eq(col, filter.value);
   }

@@ -2,6 +2,81 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.120.0] - 2026-07-10
+
+### Correctness sweep round 48 (detection hot path, ExQL, cold-tier fan-out, SOAR)
+
+A four-subsystem multi-agent audit; each finding re-verified against current
+source before fixing. Nine defects fixed; two LOW findings (bucket-NDJSON gzip
+label, SOAR dry-run context divergence) deferred as cosmetic/efficiency with
+graceful existing handling.
+
+**Detection engine (`server/realtimePipeline.ts`)**
+- **HIGH — ReDoS cap was on the dead path.** The systemic mitigation that
+  truncates a rule's regex input to 4 KB was added only to `evaluateCondition`,
+  an interpreted fallback that never runs (`compiled.match` is always set). The
+  compiled `regex`/`not_regex` closures — the real hot path for ~1,839
+  message-regex rules — ran against the untruncated field, so a 64 KB log line
+  against a super-linear (`A.*B.*C`) rule regex stalled the synchronous ingest
+  path for every tenant. The cap now lives in the compiled closures too.
+- **MED — negation on non-cached fields matched everything.** `buildLowerCache`
+  pre-lowers 9 fields; for any other field `lc[field]` was `undefined`, so
+  `not_contains`/`not_in` evaluated `!("".includes(x)) === true` for every log
+  (a rule on `url`/`hostname`/… fired on the whole stream) and positive ops
+  silently missed. The string ops now fall back to the raw field.
+- `compileRule`/`buildLowerCache` exported for direct testing (no behaviour
+  change).
+
+**ExQL engine (`server/exqlEngine.ts`)**
+- **HIGH — pagination was broken for every non-`logs` source.** `offset` was
+  consumed only by the `logs` branch; `alerts`/`offenses`/`anomalies`/`profiles`/
+  `iocs`/`assets`/`rules`/`users`/`playbooks`/`agents`/`tenants` ignored it, so
+  page 2 (`offset=200`) re-returned the same first 200 rows. `offset` + a stable
+  `id` tiebreaker are now threaded into all 11 branches (`rules` skips offset
+  under in-memory aggregation).
+- **MED — `alerts` ignored the sort field.** It honored the sort *direction* but
+  always ordered by `createdAt`, so `alerts | sort severity desc` returned the
+  newest, not the most severe. Added `ALERT_SORT` (mirrors `OFFENSE_SORT`).
+- **MED — `not_between`/`not_in_numeric` weren't NULL-inclusive.** Unlike every
+  other negation operator (and the in-memory `not_between`), the SQL paths
+  dropped NULL rows, so `NOT port:22,23` / `NOT port:80-443` silently excluded
+  null-port (non-network) events. Both are now NULL-inclusive.
+
+**Cold tier (`server/exqlEngine.ts` fan-out)**
+- **HIGH — long-range ClickHouse fan-out dropped the middle of the range.** The
+  CH query was capped at `until = now − 30d` (`CH_FANOUT_DAYS`) while Postgres
+  only physically retains ~`warmRetentionDays` (default 7d; warm→cold DELETEs
+  older PG rows). The **[7d, 30d] window — ~23 days by default — was served by
+  neither tier** and silently missing from results, with `fanout.enabled=true`
+  reported as complete. CH (the full 90d raw store) is now queried over the whole
+  range and merged with id-dedup (PG wins) to remove the recent overlap;
+  `totalCount` uses `max(pgTotal, chTotal)` instead of summing (which
+  double-counted the overlap).
+
+**SOAR engine (`server/soarEngine.ts`)**
+- **MED — enrichment `block_ip` blocked the wrong entity.** The enrichment
+  executor's `matches[]` omitted `value`, so `block_ip` with
+  `source:"enrichment_result"` read `matches[0].value === undefined` and fell back
+  to the *input* IOC instead of the C2 address the lookup surfaced. `value` is now
+  included.
+- **MED — the out-of-box `condition` branch was dead code.** OOB condition steps
+  author a `"<path> <op> <value>"` string DSL with `trueAction: escalate`, which
+  the field/operator/value executor never understood (it compared
+  `severity === undefined` and always took the false branch). Added
+  `evaluateConditionExpr` (exported, pure) and branch handling for
+  `continue`/`skip_next`/`end`/`escalate`.
+- **MED — `onSuccess` was ignored on non-condition steps.** Only the condition
+  executor consulted it, so an operator's "On Success: End" on a triage step
+  didn't stop the playbook before the destructive steps. The main loop now honors
+  `end`/`skip_next`/`goto_step` for non-condition steps (condition steps still
+  encode their branch via `_skipNext`/`_endPlaybook`).
+
+### Tests
+- `tests/round48-regression.test.ts` — 21 DB-free assertions (compiled-rule regex
+  cap, non-cached negation, SOAR condition DSL), wired into the
+  `typecheck-and-tests` CI job. The DB-backed fixes are covered by the
+  http-integration + fresh-db-smoke suites.
+
 ## [2.119.0] - 2026-07-10
 
 ### Regression guards for the recent correctness/security fixes (2.116–2.118)
