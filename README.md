@@ -9,9 +9,25 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.123.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.124.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.123.0) — Correctness sweep round 50 (vuln reconcile, compliance, offense lifecycle, threat-intel, scheduler):**
+> **Latest (2.124.0) — Security-hardening sweep round 68 (SOAR self-approval, cost abuse, authz):**
+> three fresh-threat-class reviews — resource-exhaustion / expensive-operation abuse,
+> information disclosure, and authorization/business-logic — surfaced three verified MED
+> defects (info-disclosure reviewed clean). **SOAR separation-of-duties bypass:** a
+> `requiresApproval` playbook (the human checkpoint for host isolation / `run_script`) could
+> be **self-approved** — one analyst triggered it (`triggeredBy = self`) and then approved
+> their own execution, fully defeating the gate; approval now rejects `requester === approver`.
+> **Cost abuse (×2):** the causality-engine `analyze`/`offense` routes ran heavy tenant-wide
+> graph computation with no role gate (any viewer could trigger it, unlike every sibling
+> engine) — now `requireAnalyst`; and the two autonomous-investigation LLM endpoints lacked the
+> tight `aiSearchLimiter` their sibling `/ai-analyst/investigate` has (per-id dedup didn't
+> throttle distinct ids, so an analyst could burst ~500 LLM investigations / 15 min) — now
+> rate-limited. RBAC hierarchy/operators, offense/case state machines, tenant isolation, secret
+> masking, and error handling all reviewed **clean**. Three new gate invariants (163 total). See
+> [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.123.0) — Correctness sweep round 50 (vuln reconcile, compliance, offense lifecycle, threat-intel, scheduler):**
 > a four-subsystem multi-agent audit surfaced nine verified defects (2 HIGH). **Vulnerability management —**
 > a failed or empty inventory pull silently marked **every** one of a host's vulnerabilities "resolved":
 > the OSV scan returned an empty match set for a transient OSV outage / cold cache / unversioned
@@ -897,7 +913,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.122.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.124.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

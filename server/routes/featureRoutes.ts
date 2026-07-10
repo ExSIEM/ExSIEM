@@ -7,7 +7,7 @@ import { Router, Request, Response } from "express";
 import { z } from "zod";
 import { db } from "../db";
 import { isAuthenticated } from "../auth";
-import { requireContentDev, requireAdmin } from "../rbac";
+import { requireContentDev, requireAdmin, requireAnalyst } from "../rbac";
 import { enforceTenantIsolation, apiLimiter, aiSearchLimiter } from "../security";
 import { createChildLogger } from "../logger";
 const featureLog = createChildLogger("features");
@@ -426,7 +426,7 @@ router.get("/blade/detectors", isAuthenticated, async (req: Request, res: Respon
 
 
 // Trigger causality analysis for a tenant
-router.post("/causality/analyze", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/causality/analyze", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
@@ -439,7 +439,7 @@ router.post("/causality/analyze", apiLimiter, isAuthenticated, enforceTenantIsol
 });
 
 // Analyze causality chain for a specific offense
-router.post("/causality/offense/:offenseId", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/causality/offense/:offenseId", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     if (!tenantId) return res.status(400).json({ error: "Tenant context required" });

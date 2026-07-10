@@ -2,6 +2,43 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.124.0] - 2026-07-10
+
+### Security-hardening sweep — round 68 (SOAR self-approval, cost abuse, authz logic)
+
+Three fresh-threat-class adversarial reviews (resource-exhaustion / expensive-operation
+abuse, information disclosure, authorization/business-logic). `tsc --noEmit` clean; 13,882
+project tests green; the security-regression gate at 163 invariants (3 new).
+
+**SOAR separation-of-duties bypass (MED):**
+- A `requiresApproval` SOAR playbook is the human checkpoint for dangerous actions (host
+  isolation, `run_script`). The approval transition (`PATCH /api/soar/executions/:id`,
+  `waiting_approval → approved`) never checked that the approver differed from the requester,
+  so one analyst could trigger a dangerous playbook (`triggeredBy = self`) and immediately
+  self-approve it — fully defeating the gate. Approval now rejects the transition when
+  `existing.triggeredBy === userId` (separation of duties).
+
+**Expensive-operation cost abuse (MED ×2):**
+- The causality-engine routes `POST /causality/analyze` and `POST /causality/offense/:id`
+  (`featureRoutes.ts`) ran heavy tenant-wide event-collection + graph-correlation with no
+  role gate — any authenticated `viewer` could trigger it, and there was no per-tenant
+  compute backstop, inconsistent with every sibling engine (`ueba/analyze`,
+  `attack-chains/analyze` all require analyst). Both now require `requireAnalyst`.
+- The autonomous-investigation endpoints `POST /api/investigate/alert/:id` and
+  `/offense/:id` (`investigatorRoutes.ts`) each run a full LLM pipeline (token cost) but
+  carried only the generous global `apiLimiter`; the per-id dedup set doesn't throttle
+  distinct ids, so an analyst could burst ~500 LLM investigations / 15 min. Both now carry
+  the tight `aiSearchLimiter` (10/5min) their sibling `/api/ai-analyst/investigate` uses.
+
+**Reviewed clean:** the RBAC hierarchy + every `roleAtLeast` comparison (no operator/off-by-one
+bug, fail-closed to viewer), offense/case state machines (allowlisted transitions, terminal
+states forward-only, FKs re-validated against the caller's tenant), user create/update
+(roleId stripped, outrank checks, self-demotion blocked), and the information-disclosure
+surface (secrets masked, route errors return static messages, no user/tenant enumeration).
+
+**Regression gate:** invariants #110–#112 added — SOAR approval separation-of-duties, causality
+routes require analyst, and the investigation routes carry `aiSearchLimiter`.
+
 ## [2.123.0] - 2026-07-10
 
 ### Correctness sweep round 50 (vuln reconcile, compliance, offense lifecycle, threat-intel, scheduler)

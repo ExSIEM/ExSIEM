@@ -8,6 +8,7 @@
 
 import type { Express } from "express";
 import { requireAnalyst } from "./rbac";
+import { aiSearchLimiter } from "./security";
 import {
   investigateAlert,
   investigateOffense,
@@ -28,7 +29,10 @@ export function registerInvestigatorRoutes(
 ): void {
 
   // POST /api/investigate/alert/:alertId
-  app.post("/api/investigate/alert/:alertId", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
+  // aiSearchLimiter (10/5min) in front of apiLimiter: each call runs a full LLM pipeline
+  // ($$$ tokens). The per-id dedup set does not throttle distinct ids, so without the tight
+  // limiter an analyst could burst ~500 LLM investigations/15min (matches /api/ai-analyst/investigate).
+  app.post("/api/investigate/alert/:alertId", aiSearchLimiter, apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     const { alertId } = req.params;
     const tenantId = (req as any).tenantId;
     if (_running.has(`alert:${tenantId}:${alertId}`)) {
@@ -47,8 +51,8 @@ export function registerInvestigatorRoutes(
     }
   });
 
-  // POST /api/investigate/offense/:offenseId
-  app.post("/api/investigate/offense/:offenseId", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
+  // POST /api/investigate/offense/:offenseId  (aiSearchLimiter — same LLM-cost reason as above)
+  app.post("/api/investigate/offense/:offenseId", aiSearchLimiter, apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     const { offenseId } = req.params;
     const tenantId = (req as any).tenantId;
     if (_running.has(`offense:${tenantId}:${offenseId}`)) {

@@ -1003,6 +1003,29 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "forensicExporter.ts: verifyBundleIntegrity must compare the HMAC signature with timingSafeEqual (no timing-forge oracle)");
 }
 
+// ── 110. SOAR execution approval must enforce separation of duties ──────────────
+{
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/existing\.triggeredBy === userId/.test(rt) && /separation of duties/i.test(rt),
+    "routes.ts: SOAR execution approval must reject self-approval (requester !== approver)");
+}
+
+// ── 111. Causality analyze routes must carry a role gate (not viewer-triggerable) ─
+{
+  const fr = stripComments(read("server/routes/featureRoutes.ts"));
+  ok(/"\/causality\/analyze", apiLimiter, isAuthenticated, requireAnalyst/.test(fr) &&
+     /"\/causality\/offense\/:offenseId", apiLimiter, isAuthenticated, requireAnalyst/.test(fr),
+    "featureRoutes.ts: causality analyze/offense routes must require analyst (heavy tenant-wide compute)");
+}
+
+// ── 112. Autonomous-investigation LLM routes must carry the AI rate limiter ──────
+{
+  const ir = stripComments(read("server/investigatorRoutes.ts"));
+  const guarded = (ir.match(/aiSearchLimiter, apiLimiter, isAuthenticated, requireAnalyst/g) || []).length;
+  ok(guarded >= 2,
+    "investigatorRoutes.ts: /investigate/alert and /investigate/offense must carry aiSearchLimiter (LLM cost abuse)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

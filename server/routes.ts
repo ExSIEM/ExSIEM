@@ -14882,6 +14882,13 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
       const updateData: Record<string, unknown> = { status };
       if (status === "approved") {
+        // Separation of duties: the approver must differ from the requester. A
+        // requiresApproval playbook is the human checkpoint for dangerous actions
+        // (host isolation, run_script), so letting the analyst who triggered it also
+        // approve it fully defeats the gate.
+        if (existing.triggeredBy && existing.triggeredBy === userId) {
+          return res.status(403).json({ message: "You cannot approve a playbook execution you requested (separation of duties)." });
+        }
         updateData.approvedBy = userId;
         updateData.approvedAt = new Date();
       }
