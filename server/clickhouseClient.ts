@@ -298,16 +298,24 @@ class ClickHouseService {
 
   async getThreatSummary(tenantId: string, since: Date): Promise<any[]> {
     if (!this.client) throw new Error("ClickHouse not enabled");
+    // Compute directly from security_logs, NOT the threat_hourly materialized
+    // view. AI category/technique/score are applied post-insert via
+    // `updateAIEnrichment` (an ALTER … UPDATE mutation), and ClickHouse mutations
+    // do NOT fire materialized views — so every row entered threat_hourly_mv with
+    // ai_category='' and was filtered out, leaving the MV permanently empty and
+    // this summary always []. Aggregating the base table sees the enriched values.
     const result = await this.client.query({
       query: `
         SELECT
           ai_category,
-          mitre_technique,
-          sum(count)                                   AS total,
-          sum(total_score) / nullIf(sum(count), 0)     AS avgScore
-        FROM threat_hourly
-        WHERE tenant_id = {tenantId:String} AND hour >= {since:DateTime}
-        GROUP BY ai_category, mitre_technique
+          ai_mitre_technique                            AS mitre_technique,
+          count()                                       AS total,
+          sum(ai_threat_score) / nullIf(count(), 0)     AS avgScore
+        FROM security_logs
+        WHERE tenant_id = {tenantId:String}
+          AND timestamp >= {since:DateTime}
+          AND ai_category != ''
+        GROUP BY ai_category, ai_mitre_technique
         ORDER BY total DESC
         LIMIT 50
       `,

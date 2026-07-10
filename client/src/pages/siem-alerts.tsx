@@ -320,6 +320,17 @@ export default function SIEMAlerts() {
   const openAlerts = safeAlerts.filter((a: Alert) => !['resolved', 'closed', 'false_positive'].includes(a?.status || ''));
   const criticalAlerts = safeAlerts.filter((a: Alert) => a?.severity === 'critical' && a?.status === 'new');
 
+  // KPI cards must reflect GLOBAL totals, not the filtered/limit:200 alerts fetch.
+  // Selecting Status="Resolved" refetches only resolved alerts, which made
+  // "Open"/"Critical" read 0 and "Total" cap at 200. Drive the cards from the
+  // unfiltered /metrics/realtime query, falling back to the list while it loads.
+  const mAlerts = metrics?.alerts;
+  const kpiCritical = mAlerts?.bySeverity?.critical ?? criticalAlerts.length;
+  const kpiOpen = mAlerts?.byStatus
+    ? (mAlerts.byStatus.new + mAlerts.byStatus.investigating + mAlerts.byStatus.escalated)
+    : openAlerts.length;
+  const kpiTotal = mAlerts?.total ?? alerts.length;
+
   const selectAll = () => {
     if (selectedAlertIds.size === filteredAlerts.length) setSelectedAlertIds(new Set());
     else setSelectedAlertIds(new Set(filteredAlerts.map((a: Alert) => a.id)));
@@ -352,7 +363,7 @@ export default function SIEMAlerts() {
                   <div className="flex items-center justify-between">
                     <div>
                       <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Critical Alerts</p>
-                      <p className="text-3xl font-bold text-red-600">{criticalAlerts.length}</p>
+                      <p className="text-3xl font-bold text-red-600">{kpiCritical}</p>
                     </div>
                     <AlertTriangle className="h-8 w-8 text-red-500" />
                   </div>
@@ -363,7 +374,7 @@ export default function SIEMAlerts() {
                   <div className="flex items-center justify-between">
                     <div>
                       <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Open Alerts</p>
-                      <p className="text-3xl font-bold text-orange-600">{openAlerts.length}</p>
+                      <p className="text-3xl font-bold text-orange-600">{kpiOpen}</p>
                     </div>
                     <Bell className="h-8 w-8 text-orange-500" />
                   </div>
@@ -374,7 +385,7 @@ export default function SIEMAlerts() {
                   <div className="flex items-center justify-between">
                     <div>
                       <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Total Alerts</p>
-                      <p className="text-3xl font-bold text-blue-600">{alerts.length}</p>
+                      <p className="text-3xl font-bold text-blue-600">{kpiTotal}</p>
                     </div>
                     <Shield className="h-8 w-8 text-blue-500" />
                   </div>

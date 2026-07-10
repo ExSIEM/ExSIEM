@@ -2,6 +2,84 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.125.0] - 2026-07-10
+
+### Correctness sweep round 51 (ClickHouse write path, agent collection, client UI)
+
+A four-subsystem multi-agent audit (Go processor/agents, client React,
+realtime/WS/Kafka/ClickHouse, provisioning/licensing/cost); each finding
+re-verified against current source. No XSS or cross-tenant leak found (both
+client `dangerouslySetInnerHTML` uses HTML-escape first; WS channels are
+tenant-prefixed and re-checked). A HIGH Go-processor durability item and several
+LOW/dead-code items were deferred and documented.
+
+**ClickHouse write path (`server/batchLogWriter.ts`, `server/clickhouseClient.ts`)**
+- **MED — parsed `port`/`protocol` dropped on the CH insert.** The map omitted
+  both even though the entry carries them (round 49), `CHSecurityLog` declares
+  them, and `queryLogs` SELECTs them back. Since the PG `rawPayload` is nulled once
+  the CH insert succeeds (CH becomes the store of record), the parsed network
+  fields were permanently lost for any query served from the CH tier
+  (`port=0`/`protocol=''`). Both are now carried through.
+- **MED — the AI threat-summary was always empty.** `getThreatSummary` read the
+  `threat_hourly` materialized view, which is permanently empty: AI category is
+  applied post-insert via `updateAIEnrichment` (an `ALTER … UPDATE` mutation), and
+  ClickHouse mutations do NOT fire materialized views, so every row entered the MV
+  with `ai_category=''` and was filtered out. Now aggregates `security_logs`
+  directly (the MV is left defined so the schema test is unaffected).
+
+**Endpoint agent (`agent/exsiem-agent.js`)**
+- **MED — Windows Security-event watcher dropped events and mis-advanced its
+  cursor.** Each 30s poll capped at `/c:20` then set the cursor to wall-clock now,
+  so on a busy host/DC every logon event past the newest 20 in an interval was
+  permanently missed; it also used a `>=` boundary (re-emitting the boundary event
+  as a duplicate) and, on first run, shipped up to 20 arbitrarily-old historical
+  events. Now seeds the cursor on first run, uses a strict `>` boundary, and raises
+  the cap to `/c:500`.
+- **LOW — file-descriptor leak in `startFileTail`.** `fs.readSync` throwing skipped
+  `closeSync` (the outer catch swallowed it), leaking one fd per failing 2s tick.
+  Wrapped the read in `try/finally`.
+
+**Client UI (`client/src/pages`)**
+- **HIGH — case Assign-To dropdown crashed.** Radix `Select.Item value=""` throws,
+  so opening the dropdown on any case tripped the ErrorBoundary and broke
+  reassignment. Uses the `"unassigned"` sentinel (mapped back to null).
+- **MED — offense SLA badge falsely showed "SLA Breached" for closed offenses.** It
+  judged against `now`, ignoring the resolution time; a terminal offense is now
+  judged against `resolvedAt` (breached only if it closed past the deadline).
+- **MED — AI correlation-rule saved with a 60× time window.** The AI `timeWindow`
+  (seconds) was written into the minutes field (a 300s rule became 300 minutes).
+  Convert `/60` on apply.
+- **MED — security Login-History hid fetch failures.** The login-events query didn't
+  capture `isError`, so a 500 showed "No login events found" and 0 failed/suspicious
+  counts — indistinguishable from a clean log on a security page. The error state is
+  now surfaced.
+- **MED — federated-search instance checkboxes were inverted.** An empty selection
+  rendered all boxes checked and unchecking one ADDED it to the set, so only that
+  one was checked and searched (the opposite of intent). The selection is seeded
+  with all instances and `checked` is a direct membership test.
+- **MED — alert KPI cards reflected the filtered fetch.** Critical/Open/Total were
+  derived from the `limit:200`, severity/status-filtered alerts query, so selecting
+  Status="Resolved" made Open/Critical read 0 and Total cap at 200. Now driven by
+  the unfiltered `/metrics/realtime` query.
+- **MED — executive dashboard could white-screen.** `weeklyTrend` was destructured
+  with no default (unlike its siblings) and `RiskTrendChart` does `data.map()`
+  unguarded. Defaulted to `[]`.
+
+### Deferred (documented)
+- **HIGH (Go processor):** Kafka offsets auto-commit on a 1s timer decoupled from
+  durable ClickHouse persistence (at-most-once loss on crash / CH failure) — an
+  explicitly-deferred consume-loop change the `clickhouse.go` comments already
+  track; plus the coupled `wait_for_async_insert=0` setting and the currently
+  caller-less `subscribeAndConsume` error-swallow.
+- **MED (provisioning):** the `aiLoadBalancer.ts` per-tenant AI budget never resets
+  and `costLimit` is unenforced — but `executeRequest` (its only consumer) is dead
+  code, so there is no live mis-billing (the live `aiTokenBudget.ts` path is
+  correct); reconciling the enterprise budget UI to the live counters is left as a
+  follow-up.
+- **LOW:** IOC/reference-set edit posts a new record (no update mutation);
+  retention-policy assignment uses the globally-selected tenant header; several
+  smaller client polish items.
+
 ## [2.124.0] - 2026-07-10
 
 ### Security-hardening sweep — round 68 (SOAR self-approval, cost abuse, authz logic)

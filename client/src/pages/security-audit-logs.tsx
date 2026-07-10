@@ -103,7 +103,7 @@ export default function SecurityAuditLogs() {
     refetchInterval: 60000,
   });
 
-  const { data: loginEvents, isLoading: loginsLoading, refetch: refetchLogins, isFetching: loginsFetching } = useQuery<LoginEvent[]>({
+  const { data: loginEvents, isLoading: loginsLoading, isError: loginsError, refetch: refetchLogins, isFetching: loginsFetching } = useQuery<LoginEvent[]>({
     queryKey: ["/api/security/login-events"],
     refetchInterval: 60000,
   });
@@ -448,7 +448,14 @@ export default function SecurityAuditLogs() {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {paginatedLogins.length === 0 ? (
+                      {loginsError ? (
+                        <TableRow>
+                          <TableCell colSpan={8} className="text-center py-12 text-red-500">
+                            <LogIn className="h-8 w-8 mx-auto mb-2 opacity-50" />
+                            Failed to load login events — the counts above may be incomplete. Try refreshing.
+                          </TableCell>
+                        </TableRow>
+                      ) : paginatedLogins.length === 0 ? (
                         <TableRow>
                           <TableCell colSpan={8} className="text-center py-12 text-gray-500 dark:text-gray-400">
                             <LogIn className="h-8 w-8 mx-auto mb-2 opacity-50" />

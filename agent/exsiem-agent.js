@@ -1044,10 +1044,20 @@ function startWindowsEventWatcher() {
 
   async function pollWindowsEvents() {
     try {
-      const timeFilter = lastWinEventTime
-        ? `and TimeCreated[@SystemTime >= '${lastWinEventTime}']`
-        : "";
-      const cmd = `wevtutil qe Security "/q:*[System[(EventID=4624 or EventID=4625 or EventID=4634) ${timeFilter}]]" /f:text /rd:true /c:20 2>nul`;
+      // First run: seed the cursor to "now" and collect only NEW events from here
+      // on. The old empty time filter shipped up to /c arbitrarily-old historical
+      // logon events on startup as if they had just occurred.
+      if (lastWinEventTime === null) {
+        lastWinEventTime = new Date().toISOString();
+        return;
+      }
+      // Strict `>` (was `>=`) so the event sitting exactly on the cursor boundary
+      // isn't re-fetched and re-emitted as a duplicate each poll.
+      const timeFilter = `and TimeCreated[@SystemTime > '${lastWinEventTime}']`;
+      // /c cap raised 20 → 500: a busy host/DC produces far more than 20 logon
+      // events per 30s poll, and the cursor then advances past them — at /c:20
+      // every event beyond the newest 20 in an interval was permanently missed.
+      const cmd = `wevtutil qe Security "/q:*[System[(EventID=4624 or EventID=4625 or EventID=4634) ${timeFilter}]]" /f:text /rd:true /c:500 2>nul`;
       exec(cmd, { encoding: "utf8", timeout: 8000 }, (err, stdout) => {
         if (err || !stdout) return;
         lastWinEventTime = new Date().toISOString();
@@ -1123,8 +1133,14 @@ function startFileTail(filePath, source, category) {
       const fd = fs.openSync(filePath, "r");
       const readSize = stat.size - position;
       const buf = Buffer.alloc(Math.min(readSize, 64 * 1024)); // read up to 64KB at once
-      const bytesRead = fs.readSync(fd, buf, 0, buf.length, position);
-      fs.closeSync(fd);
+      // finally-close: if readSync throws, the outer catch used to swallow it and
+      // the fd was never closed — leaking one descriptor every failing 2s tick.
+      let bytesRead;
+      try {
+        bytesRead = fs.readSync(fd, buf, 0, buf.length, position);
+      } finally {
+        fs.closeSync(fd);
+      }
       position += bytesRead;
 
       const text = buf.slice(0, bytesRead).toString("utf8");

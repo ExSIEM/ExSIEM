@@ -323,6 +323,12 @@ class BatchLogWriter {
             message:     log.message ?? "",
             source_ip:   (log as any).sourceIp ?? "",
             dest_ip:     (log as any).destinationIp ?? "",
+            // Carry parsed port/protocol into ClickHouse. Once the CH insert
+            // succeeds the PG rawPayload is nulled (CH becomes the store of
+            // record), so omitting these here permanently lost the parsed network
+            // fields — queries served from the CH tier returned port=0/protocol=''.
+            port:        (log as any).port ?? 0,
+            protocol:    (log as any).protocol ?? "",
             user:        (log as any).user ?? "",
             action:      (log as any).action ?? "",
             hostname:    log.source ?? "",

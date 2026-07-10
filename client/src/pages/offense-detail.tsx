@@ -318,7 +318,22 @@ function SLACountdown({ offense }: { offense: Offense }) {
   const deadline = createdAtMs + slaHours * 3600 * 1000;
   const remaining = deadline - now;
 
-  if (remaining <= 0 || offense.status === "resolved" || offense.status === "closed") {
+  // A terminal (resolved/closed) offense's SLA clock stopped when it closed —
+  // judge it against the RESOLUTION time, not `now`. Marking every closed offense
+  // "SLA Breached" (as before) falsely flagged offenses closed well within their
+  // window. Breached only if it closed after the deadline (or, lacking a
+  // resolvedAt, don't alarm — show "SLA Met").
+  if (offense.status === "resolved" || offense.status === "closed") {
+    const resolvedMs = (offense as any).resolvedAt ? new Date((offense as any).resolvedAt).getTime() : null;
+    const breached = resolvedMs != null ? resolvedMs > deadline : false;
+    return (
+      <Badge variant="outline" className={`${breached ? "border-red-500 text-red-400" : "border-green-500 text-green-400"} text-xs`}>
+        <Clock className="h-3 w-3 mr-1" />
+        {breached ? "SLA Breached" : "SLA Met"}
+      </Badge>
+    );
+  }
+  if (remaining <= 0) {
     return (
       <Badge variant="outline" className="border-red-500 text-red-400 text-xs">
         <Clock className="h-3 w-3 mr-1" />

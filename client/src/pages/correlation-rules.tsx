@@ -357,7 +357,9 @@ export default function CorrelationRules() {
         mitreAttackIds: (aiGeneratedRule.mitreAttackIds || []).join(', '),
         ruleLogic: {
           conditions: aiGeneratedRule.conditions || [{ field: "message", operator: "contains", value: "" }],
-          timeWindow: aiGeneratedRule.timeWindow || 300,
+          // AI emits timeWindow in SECONDS (preview shows `${timeWindow}s`) but this
+          // field is MINUTES — writing it raw saved a 300s rule as 300 minutes (5h).
+          timeWindow: Math.max(1, Math.round((aiGeneratedRule.timeWindow || 300) / 60)),
           threshold: aiGeneratedRule.threshold || 1,
           customExpression: aiGeneratedRule.customExpression || ""
         },

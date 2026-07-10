@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -377,6 +377,18 @@ export default function FederatedSearchPage() {
   }
 
   // Toggle instance selection
+  // Seed the selection with ALL instances once loaded so `checked` is a direct
+  // membership test. Previously the set started empty and `checked` treated
+  // empty as "all checked" — so unchecking one box ADDED it, leaving only that
+  // one checked and searched (the exact inverse of intent).
+  const seededRef = useRef(false);
+  useEffect(() => {
+    if (!seededRef.current && instances.length > 0) {
+      setSelectedInstances(new Set(instances.map((i) => i.id)));
+      seededRef.current = true;
+    }
+  }, [instances]);
+
   function toggleInstance(id: string) {
     setSelectedInstances((prev) => {
       const next = new Set(prev);
@@ -545,8 +557,7 @@ export default function FederatedSearchPage() {
                   </div>
                   <div className="flex flex-wrap gap-3">
                     {instances.map((inst) => {
-                      const checked =
-                        selectedInstances.size === 0 || selectedInstances.has(inst.id);
+                      const checked = selectedInstances.has(inst.id);
                       return (
                         <label key={inst.id} className="flex items-center gap-1.5 cursor-pointer text-sm">
                           <Checkbox

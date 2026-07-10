@@ -439,7 +439,7 @@ export default function ExecutiveDashboard() {
     meanTimeToRespond,
     securityPostureGrade,
     topRisks = [],
-    weeklyTrend,
+    weeklyTrend = [], // default like its siblings — RiskTrendChart does data.map() with no guard, so a null/omitted weeklyTrend white-screened the whole page
     complianceStatus = [],
     recommendations = [],
   } = data;

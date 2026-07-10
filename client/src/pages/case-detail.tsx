@@ -654,15 +654,16 @@ export default function CaseDetailPage() {
                   <div className="space-y-1">
                     <Label className="text-xs">Assign To</Label>
                     <Select
-                      value={caseData.assignedTo ?? ""}
-                      onValueChange={(v) => updateMutation.mutate({ assignedTo: v || null })}
+                      value={caseData.assignedTo ?? "unassigned"}
+                      onValueChange={(v) => updateMutation.mutate({ assignedTo: v === "unassigned" ? null : v })}
                       disabled={updateMutation.isPending}
                     >
                       <SelectTrigger className="h-8 text-sm">
                         <SelectValue placeholder="Unassigned" />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="">Unassigned</SelectItem>
+                        {/* Radix Select.Item throws on value="" — use the "unassigned" sentinel (mapped back to null above). */}
+                        <SelectItem value="unassigned">Unassigned</SelectItem>
                         {usersData.map((u) => (
                           <SelectItem key={u.id} value={u.id}>
                             {u.firstName && u.lastName

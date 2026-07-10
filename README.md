@@ -9,9 +9,30 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.124.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.125.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.124.0) — Security-hardening sweep round 68 (SOAR self-approval, cost abuse, authz):**
+> **Latest (2.125.0) — Correctness sweep round 51 (CH write path, agent collection, client UI):**
+> a four-subsystem multi-agent audit (Go processor/agents, client React, realtime/WS/Kafka/CH,
+> provisioning/licensing) surfaced verified defects across the ingest tail and the UI. **ClickHouse
+> write path —** the batch writer's CH insert omitted the parsed `port`/`protocol`; because the PG
+> rawPayload is nulled once CH holds the row (CH becomes the store of record), those network fields
+> were permanently lost for any query served from the CH tier. And the AI threat-summary read the
+> `threat_hourly` materialized view, which is **permanently empty** — AI category is applied
+> post-insert via an `ALTER…UPDATE` mutation, and ClickHouse mutations don't fire materialized views,
+> so the dashboard always showed nothing; it now aggregates `security_logs` directly. **Endpoint
+> agent —** the Windows Security-event watcher capped each poll at 20 events then advanced its cursor
+> to wall-clock now (silently dropping every logon past the newest 20 on a busy host), used a `>=`
+> boundary (duplicates), and dumped old historical events on startup — now seeded, strict-`>`, and
+> raised to 500; plus a file-descriptor leak in the log tailer on read error. **Client UI —** the
+> case Assign-To dropdown crashed (Radix rejects `value=""`); the offense SLA badge labelled every
+> *closed* offense "SLA Breached" regardless of when it closed; an AI-generated rule's seconds value
+> was written into a minutes field (60× error); the security Login-History hid fetch failures behind
+> "No login events"; the federated-search instance checkboxes were inverted; the alert KPI cards
+> reflected the filtered fetch instead of global totals; and the executive dashboard could
+> white-screen on a partial payload. The HIGH Go-processor Kafka-durability item (offset commit
+> decoupled from durable persistence) is a documented, deliberately-deferred consume-loop change. See
+
+> **Previous (2.124.0) — Security-hardening sweep round 68 (SOAR self-approval, cost abuse, authz):**
 > three fresh-threat-class reviews — resource-exhaustion / expensive-operation abuse,
 > information disclosure, and authorization/business-logic — surfaced three verified MED
 > defects (info-disclosure reviewed clean). **SOAR separation-of-duties bypass:** a
