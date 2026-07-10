@@ -261,11 +261,11 @@ section("normalizeEvent — exit + unknown + null");
   assertEq(ex.event.metadata.exitCode, 137, "exit: exitCode");
   assert(ex.event.metadata.mitre == null, "exit: no mitre");
 
-  const unk = normalizeEvent({ t: "bpf", pid: 88, comm: "loader" }, {});
+  const unk = normalizeEvent({ t: "xyzzy_unknown_type", pid: 88, comm: "loader" }, {});
   assertEq(unk.event.category, "process", "unknown t: falls back to category process");
   assertEq(unk.event.level, "info", "unknown t: level info");
-  assert(/bpf/.test(unk.event.message), "unknown t: message names the type");
-  assertEq(unk.event.metadata.t, "bpf", "unknown t: metadata carries raw t");
+  assert(/xyzzy/.test(unk.event.message), "unknown t: message names the type");
+  assertEq(unk.event.metadata.t, "xyzzy_unknown_type", "unknown t: metadata carries raw t");
   assertEq(unk.procRecord, null, "unknown t: no procRecord");
 
   assertEq(normalizeEvent(null as any, {}), null, "normalizeEvent(null) -> null (no throw)");
@@ -296,6 +296,52 @@ section("normalizeEvent — kill (signal)");
   assert(/SIGTERM/.test(benign.event.message), "kill(benign): message names SIGTERM");
   assertEq(benign.procRecord, null, "kill: no procRecord");
   assertEq(benign.connRecord, null, "kill: no connRecord");
+}
+
+section("normalizeEvent — bpf (eBPF program load)");
+{
+  const r = normalizeEvent({ t: "bpf", pid: 501, ppid: 1, comm: "loader", exe: "/tmp/x", args: "/tmp/x --load", prog_type: "kprobe" }, {});
+  assertEq(r.event.category, "kernel", "bpf: category kernel");
+  assertEq(r.event.level, "warning", "bpf: level warning");
+  assertEq(r.event.metadata.mitre.techniqueId, "T1014", "bpf: mitre T1014 (rootkit)");
+  assertEq(r.event.metadata.progType, "kprobe", "bpf: progType surfaced");
+  assert(/BPF program/.test(r.event.message), "bpf: message describes the load");
+  assert(r.procRecord != null && r.procRecord.pid === 501, "bpf: feeds a procRecord (loader → process rules)");
+  assertEq(r.procRecord.cmd, "/tmp/x --load", "bpf: procRecord.cmd from args");
+}
+section("normalizeEvent — image_load (Windows DLL/driver)");
+{
+  const unsigned = normalizeEvent({ t: "image_load", pid: 620, comm: "winword.exe", image: "C:\\Temp\\evil.dll", signed: false, args: "winword.exe /n" }, { platform: "windows" });
+  assertEq(unsigned.event.category, "process", "image_load: category process");
+  assertEq(unsigned.event.level, "warning", "image_load(unsigned): escalated to warning");
+  assertEq(unsigned.event.metadata.mitre.techniqueId, "T1574", "image_load: mitre T1574 (hijack execution flow)");
+  assertEq(unsigned.event.metadata.image, "C:\\Temp\\evil.dll", "image_load: image path");
+  assertEq(unsigned.event.metadata.signed, false, "image_load: signed=false surfaced");
+  assert(/unsigned/.test(unsigned.event.message), "image_load(unsigned): message flags unsigned");
+  assert(unsigned.procRecord != null && unsigned.procRecord.pid === 620, "image_load: feeds a procRecord");
+
+  const signed = normalizeEvent({ t: "image_load", pid: 621, comm: "app.exe", image: "C:\\Windows\\System32\\ok.dll", signed: true }, {});
+  assertEq(signed.event.level, "info", "image_load(signed): stays info");
+}
+section("normalizeEvent — reg_set (Windows Kernel-Registry)");
+{
+  const r = normalizeEvent({ t: "reg_set", pid: 700, comm: "malware.exe", key: "HKLM\\...\\Run", value: "Updater", data: "C:\\Temp\\m.exe", args: "malware.exe" }, { platform: "windows" });
+  assertEq(r.event.category, "persistence", "reg_set: category persistence");
+  assertEq(r.event.metadata.mitre.techniqueId, "T1112", "reg_set: mitre T1112 (modify registry)");
+  assertEq(r.event.metadata.key, "HKLM\\...\\Run", "reg_set: key path");
+  assertEq(r.event.metadata.valueName, "Updater", "reg_set: value name");
+  assert(r.procRecord != null && r.procRecord.pid === 700, "reg_set: feeds a procRecord (writer → process rules)");
+}
+section("normalizeEvent — lsass_access (Windows ETW-TI credential dumping)");
+{
+  const r = normalizeEvent({ t: "lsass_access", pid: 800, comm: "mimikatz.exe", target: 640, access: "0x1010", args: "mimikatz.exe sekurlsa::logonpasswords" }, { platform: "windows" });
+  assertEq(r.event.category, "credential-access", "lsass_access: category credential-access");
+  assertEq(r.event.level, "error", "lsass_access: level error (highest fidelity)");
+  assertEq(r.event.metadata.mitre.techniqueId, "T1003.001", "lsass_access: mitre T1003.001 (LSASS memory)");
+  assertEq(r.event.metadata.targetPid, 640, "lsass_access: targetPid (LSASS)");
+  assertEq(r.event.metadata.access, "0x1010", "lsass_access: access mask surfaced");
+  assert(/LSASS/.test(r.event.message), "lsass_access: message names LSASS");
+  assert(r.procRecord != null && r.procRecord.cmd === "mimikatz.exe sekurlsa::logonpasswords", "lsass_access: feeds accessing process cmdline");
 }
 
 // ── isSuspiciousMount ───────────────────────────────────────────────────────────

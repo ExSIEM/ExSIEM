@@ -30,17 +30,26 @@
  * ── Sidecar wire contract (NDJSON — one JSON event per line on the sidecar's
  *    stdout) ───────────────────────────────────────────────────────────────────
  * The future compiled sidecars MUST emit newline-delimited JSON, one event per line:
- *   { "t": "exec"|"exit"|"connect"|"file_open"|"ptrace"|"module_load"|"setuid"|"mount"|"kill",
+ *   { "t": "exec"|"exit"|"connect"|"file_open"|"ptrace"|"module_load"|"setuid"|"mount"|"kill"
+ *          |"bpf"|"image_load"|"reg_set"|"lsass_access",
  *     "ts": <unix ms>, "pid": N, "ppid": N, "comm": "...", "exe": "...",
  *     "args": "...", "user": "...", "raddr": "...", "rport": N, "proto": "tcp",
  *     "direction": "outbound", "path": "...", "module": "...", "target": N,
- *     "newuid": N, "signal": N, "targetcomm": "...", "source": "...", ... }
+ *     "newuid": N, "signal": N, "targetcomm": "...", "source": "...",
+ *     "prog_type": "...", "image": "...", "signed": <bool>, "key": "...",
+ *     "value": "...", "data": "...", "access": "0x....", ... }
+ * Linux eBPF tracepoints: exec/exit/connect/file_open(openat)/ptrace/module_load/
+ * setuid/mount/kill + bpf() (eBPF-rootkit program loads). Windows ETW providers:
+ * Kernel-Process (exec/exit), Kernel-Network (connect), image_load (Kernel-Process/
+ * Image + Kernel-File → DLL side-load / BYOVD), reg_set (Kernel-Registry → Run-key /
+ * IFEO persistence), and lsass_access (Microsoft-Windows-Threat-Intelligence, the
+ * PPL ETW-TI provider → LSASS handle-open = credential dumping).
  * Unknown / extra fields are ignored; a malformed line is dropped (never throws);
  * an unknown `t` becomes a generic process info event. The t→{category,level,mitre,
  * evalAs} mapping is the KTEL_EVENT_MAP table below — the events reuse the agent's
  * EXISTING promotable categories (process / network / credential-access / kernel /
- * identity), so no new category is introduced and the same detection rules fire on
- * the real-time kernel stream.
+ * identity / persistence), so no new category is introduced and the same detection
+ * rules fire on the real-time kernel stream.
  *
  * Supervision: the sidecar is spawned with stdio ['ignore','pipe','pipe']; its stdout
  * is read as NDJSON with partial-line buffering across chunks; its stderr is logged
@@ -153,6 +162,48 @@ const KTEL_EVENT_MAP = {
     level: "info",
     mitre: { techniqueId: "T1562.001", techniqueName: "Impair Defenses: Disable or Modify Tools" },
     evalAs: null,
+  },
+  // bpf — a process loaded an eBPF program (Linux bpf() syscall). Modern eBPF
+  // rootkits/backdoors load BPF programs to hook syscalls, hide PIDs/ports, or
+  // tap traffic; legitimate loaders (systemd, cilium, bpftrace) exist too, so the
+  // sidecar comm/path-filters and we surface at warning with the loading process
+  // as a rule-matchable subject.
+  bpf: {
+    category: "kernel",
+    level: "warning",
+    mitre: { techniqueId: "T1014", techniqueName: "Rootkit" },
+    evalAs: "process",
+  },
+  // image_load — Windows ETW image/DLL/driver load (Kernel-Process/Image + the
+  // Kernel-File provider). DLL side-loading and BYOVD driver loads ride this; the
+  // sidecar filters to unsigned / out-of-baseline / suspicious-path images. The
+  // loading process is the rule-matchable subject.
+  image_load: {
+    category: "process",
+    level: "info",
+    mitre: { techniqueId: "T1574", techniqueName: "Hijack Execution Flow" },
+    evalAs: "process",
+  },
+  // reg_set — Windows ETW Kernel-Registry set/create on a security-relevant key
+  // (Run/RunOnce, services, IFEO, Winlogon, ...). Persistence + defense-evasion
+  // surface; the sidecar filters to the interesting hives. The writing process is
+  // the rule-matchable subject.
+  reg_set: {
+    category: "persistence",
+    level: "info",
+    mitre: { techniqueId: "T1112", techniqueName: "Modify Registry" },
+    evalAs: "process",
+  },
+  // lsass_access — Windows ETW-TI (Microsoft-Windows-Threat-Intelligence, PPL) a
+  // process opened a handle to LSASS with read / VM-read rights: the textbook
+  // credential-dumping signal (mimikatz, comsvcs MiniDump, procdump, nanodump).
+  // Highest fidelity of the set — emitted at error. The accessing process is the
+  // rule-matchable subject.
+  lsass_access: {
+    category: "credential-access",
+    level: "error",
+    mitre: { techniqueId: "T1003.001", techniqueName: "OS Credential Dumping: LSASS Memory" },
+    evalAs: "process",
   },
 };
 
@@ -407,6 +458,78 @@ function normalizeEvent(ev, options) {
           pid, comm, exe, targetPid: target, targetComm, signal, tamper,
           user, stream: "kernel", mitre: tamper ? mitre : null,
         },
+      };
+      break;
+    }
+    case "bpf": {
+      const progType = clampField(ev.progType != null ? ev.progType : ev.prog_type);
+      event = {
+        ...base,
+        message: `kernel bpf: ${comm || "pid " + pid} loaded a BPF program${progType ? ` (${progType})` : ""}`,
+        metadata: { pid, ppid, comm, exe, progType, user, stream: "kernel", mitre },
+      };
+      // The loading process is a real cmdline subject — route it through pre-
+      // detection so eBPF-rootkit loader rules fire on the live kernel signal.
+      procRecord = {
+        pid, ppid,
+        parentName: parentName || undefined,
+        exe: exe || undefined,
+        cmd: args || comm || "",
+        user: user || undefined,
+      };
+      break;
+    }
+    case "image_load": {
+      const image = clampField(ev.image != null ? ev.image : ev.path);
+      // A sidecar may tag signature state; an unsigned image is the escalated shape.
+      const signed = ev.signed === true ? true : ev.signed === false ? false : null;
+      event = {
+        ...base,
+        level: signed === false ? "warning" : base.level,
+        message: `kernel image_load: ${comm || "pid " + pid} ← ${image || "?"}${signed === false ? " (unsigned)" : ""}`,
+        metadata: { pid, ppid, comm, exe, image, signed, user, stream: "kernel", mitre },
+      };
+      procRecord = {
+        pid, ppid,
+        parentName: parentName || undefined,
+        exe: exe || undefined,
+        cmd: args || comm || "",
+        user: user || undefined,
+      };
+      break;
+    }
+    case "reg_set": {
+      const key = clampField(ev.key != null ? ev.key : ev.path);
+      const valueName = clampField(ev.value != null ? ev.value : ev.valueName);
+      const data = clampField(ev.data);
+      event = {
+        ...base,
+        message: `kernel reg_set: ${comm || "pid " + pid} ${key || "?"}${valueName ? "\\" + valueName : ""}`,
+        metadata: { pid, ppid, comm, exe, key, valueName, data, user, stream: "kernel", mitre },
+      };
+      procRecord = {
+        pid, ppid,
+        parentName: parentName || undefined,
+        exe: exe || undefined,
+        cmd: args || comm || "",
+        user: user || undefined,
+      };
+      break;
+    }
+    case "lsass_access": {
+      const target = toInt(ev.target != null ? ev.target : ev.tpid);
+      const access = clampField(ev.access != null ? ev.access : ev.accessMask);
+      event = {
+        ...base,
+        message: `kernel lsass_access: ${comm || "pid " + pid} opened a handle to LSASS (pid ${target != null ? target : "?"})${access ? ` [${access}]` : ""}`,
+        metadata: { pid, ppid, comm, exe, targetPid: target, access, user, stream: "kernel", mitre },
+      };
+      procRecord = {
+        pid, ppid,
+        parentName: parentName || undefined,
+        exe: exe || undefined,
+        cmd: args || comm || "",
+        user: user || undefined,
       };
       break;
     }
