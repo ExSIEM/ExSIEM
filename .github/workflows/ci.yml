@@ -151,6 +151,8 @@ jobs:
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)
         run: npx tsx tests/breach-window.test.ts
+      - name: Attack-chain predictor (tactic mapping, kill-chain progress, confidence, next-move prediction)
+        run: npx tsx tests/attack-chain-predictor.test.ts
       - name: Agent sidecar auto-provisioner (manifest fetch, os/arch select, download+verify, fail-closed, idempotent)
         run: npx tsx tests/agent-ktelfetch.test.ts
       - name: Hardware harness simulation

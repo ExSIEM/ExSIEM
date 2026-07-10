@@ -159,7 +159,7 @@ function generateChainName(): string {
 
 // ── Core Logic ────────────────────────────────────────────────────────────────
 
-function mapAlertToTactics(alert: any): string[] {
+export function mapAlertToTactics(alert: any): string[] {
   const tactics = new Set<string>();
 
   // From MITRE technique IDs
@@ -196,9 +196,11 @@ export function predictNextMoves(chain: AttackChain): PredictedMove[] {
   const predictions: PredictedMove[] = [];
   const observedSet = new Set(observed);
 
-  // Predict next 3 tactics not yet seen
+  // Predict the next tactics not yet seen, up to 2 kill-chain steps ahead
+  // (distance 1 = direct successor, distance 2 = one skip). The distance>=3
+  // break below bounds this to at most 2 predictions by design — attribution
+  // beyond two phases is too speculative to action.
   for (const tactic of TACTIC_ORDER) {
-    if (predictions.length >= 3) break;
     if (observedSet.has(tactic.id)) continue;
 
     const distance = tactic.order - maxOrder;
@@ -264,7 +266,7 @@ function inferAttackerProfile(
   return "unknown";
 }
 
-function calculateConfidence(
+export function calculateConfidence(
   alertCount: number,
   uniqueIps: number,
   tacticCount: number,
@@ -289,7 +291,7 @@ function calculateConfidence(
   return Math.min(100, Math.round(conf));
 }
 
-function calculateKillChainProgress(observedTactics: string[]): number {
+export function calculateKillChainProgress(observedTactics: string[]): number {
   if (observedTactics.length === 0) return 0;
   const maxOrder = Math.max(...observedTactics.map((t) => TACTIC_ORDER_MAP.get(t) ?? 0));
   return Math.round((maxOrder / 14) * 100);
