@@ -112,6 +112,28 @@ function resolvePath(obj: any, path: string): any {
   return cur;
 }
 
+// Resolve a step's goto_step target to a 0-based index into the ordered `steps`
+// array, or -1 when unresolvable. The target is authored in the step's
+// actionConfig (gotoStep / gotoStepOrder / gotoStepName / goto) so goto_step needs
+// no schema column. A number (or all-digit string) matches a step's stepOrder; a
+// non-numeric string matches its name (case-insensitive, trimmed). Pure; never
+// throws — an unresolvable target returns -1 and the caller falls back + warns.
+export function resolveGotoStepIndex(
+  step: any,
+  steps: Array<{ stepOrder?: number; name?: string }>,
+): number {
+  const cfg = (step && step.actionConfig) || {};
+  const raw = cfg.gotoStep ?? cfg.gotoStepOrder ?? cfg.gotoStepName ?? cfg.goto;
+  if (raw == null) return -1;
+  const asNum = typeof raw === "number"
+    ? raw
+    : (/^\d+$/.test(String(raw).trim()) ? parseInt(String(raw).trim(), 10) : null);
+  if (asNum != null) return steps.findIndex((s) => (s.stepOrder ?? 0) === asNum);
+  const name = String(raw).trim().toLowerCase();
+  if (!name) return -1;
+  return steps.findIndex((s) => String(s.name || "").trim().toLowerCase() === name);
+}
+
 // Evaluate a string condition DSL of the form "<path> <op> <value>" against the
 // execution context. Out-of-box condition steps author their branch this way
 // (e.g. "lateral_movement_hosts.count > 0"), a shape the field/operator/value
@@ -730,6 +752,14 @@ export async function executePlaybook(
   let stepsFailed = 0;
   let finalStatus = "completed";
 
+  // goto_step target resolution is the exported pure resolveGotoStepIndex below.
+  const resolveGotoIndex = (step: any): number => resolveGotoStepIndex(step, steps);
+  // Bound total goto jumps so a self-referential playbook (A→B, B→A) can't run
+  // forever. Scales with step count for legitimate retry-loop / cleanup-branch
+  // patterns but stays hard-capped; exceeding it fails the run loudly.
+  const MAX_GOTO_JUMPS = Math.min(200, Math.max(20, steps.length * 5));
+  let gotoJumps = 0;
+
   // Execute steps
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i];
@@ -828,22 +858,45 @@ export async function executePlaybook(
         } else if (onSuccess === "skip_next") {
           context._skipNext = true;
         } else if (onSuccess === "goto_step") {
-          slog.warn(`Playbook step "${step.name}" has onSuccess='goto_step' but goto_step is not implemented; treating as 'continue'`);
+          const target = resolveGotoIndex(step);
+          if (target < 0) {
+            slog.warn(`Playbook step "${step.name}" onSuccess='goto_step' but target (actionConfig.gotoStep) is missing/unresolvable; treating as 'continue'`);
+          } else if (++gotoJumps > MAX_GOTO_JUMPS) {
+            slog.error(`Playbook "${playbook.name}" exceeded ${MAX_GOTO_JUMPS} goto jumps — aborting to prevent an infinite loop`);
+            finalStatus = "failed";
+            break;
+          } else {
+            slog.info(`Playbook step "${step.name}" onSuccess='goto_step' → jumping to step ${steps[target].stepOrder} ("${steps[target].name}")`);
+            i = target - 1; // the for-loop's i++ lands on the target
+            continue;
+          }
         }
       }
     } else {
       stepsFailed++;
       // Schema enumerates onFailure as 'stop' | 'continue' | 'retry' | 'goto_step'.
       // 'retry' is handled above by the retryCount loop, so by the time we get
-      // here all retries are already exhausted. 'goto_step' has no target
-      // field in the schema yet — explicitly fall back to 'stop' and warn so
-      // operators know their playbook needs updating. Any other value is
-      // treated as 'continue' but logged so we surface schema drift.
+      // here all retries are already exhausted. 'goto_step' jumps to a recovery /
+      // cleanup / notify branch (target in actionConfig.gotoStep). Any other value
+      // is treated as 'continue' but logged so we surface schema drift.
       const onFailure = (step.onFailure ?? "stop") as string;
-      if (onFailure === "stop" || onFailure === "goto_step") {
-        if (onFailure === "goto_step") {
-          slog.warn(`Playbook step "${step.name}" has onFailure='goto_step' but goto_step is not implemented; treating as 'stop'`);
+      if (onFailure === "goto_step") {
+        const target = resolveGotoIndex(step);
+        if (target < 0) {
+          slog.warn(`Playbook step "${step.name}" onFailure='goto_step' but target (actionConfig.gotoStep) is missing/unresolvable; treating as 'stop'`);
+          finalStatus = "failed";
+          break;
         }
+        if (++gotoJumps > MAX_GOTO_JUMPS) {
+          slog.error(`Playbook "${playbook.name}" exceeded ${MAX_GOTO_JUMPS} goto jumps — aborting to prevent an infinite loop`);
+          finalStatus = "failed";
+          break;
+        }
+        slog.info(`Playbook step "${step.name}" onFailure='goto_step' → jumping to step ${steps[target].stepOrder} ("${steps[target].name}") for recovery`);
+        i = target - 1; // the for-loop's i++ lands on the target
+        continue;
+      }
+      if (onFailure === "stop") {
         finalStatus = "failed";
         break;
       }

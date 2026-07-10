@@ -145,6 +145,8 @@ jobs:
         run: npx tsx tests/capacity-monitor.test.ts
       - name: Cold/frozen remote purge + read (physical erase across s3/gcs/minio/local, idempotent, no false destruction attestation)
         run: npx tsx tests/storage-tiering-purge.test.ts
+      - name: SOAR goto_step (forward/backward jump by order or name, infinite-loop cap)
+        run: npx tsx tests/soar-goto-step.test.ts
       - name: Agent sidecar auto-provisioner (manifest fetch, os/arch select, download+verify, fail-closed, idempotent)
         run: npx tsx tests/agent-ktelfetch.test.ts
       - name: Hardware harness simulation
