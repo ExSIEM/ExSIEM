@@ -113,6 +113,7 @@ import { kafka } from './kafkaClient';
 import { aiClassifier } from './aiStreamClassifier';
 import { aiLoadBalancer, invalidateAiModelCache } from './aiLoadBalancer';
 import { shouldForwardLogs, forwardLogsToManager } from './ingestForwarder';
+import { ingestQueueEnabled, enqueueToIngestQueue } from './ingestQueue';
 import { otlpLogsToEntries, countOtlpLogRecords } from './otlpIngest';
 import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig } from './samlAuth';
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
@@ -1714,12 +1715,19 @@ interface IngestableLog {
 async function processIngestedLogs(
   logs: IngestableLog[], tenantId: string, batchId: string, ingestSource: string,
 ): Promise<{ accepted: number; dropped: number; forwarded?: number; total: number }> {
-  if (shouldForwardLogs()) {
+  // INGEST_QUEUE_MODE=pg replaces the single-manager HTTP forward with a durable
+  // Postgres queue drained by any node (sub-phase 2). When it's on, we still gate
+  // locally (same rules, same UUID, same kafka/AI enrichment) but land the finished
+  // rows in ingest_queue instead of the in-process batch writer — so the persist
+  // step is durable + horizontally drainable and the ingestForwarder SPOF is retired.
+  const useQueue = ingestQueueEnabled();
+  if (shouldForwardLogs() && !useQueue) {
     const result = await forwardLogsToManager(logs as any, tenantId);
     return { accepted: result.forwarded, dropped: 0, forwarded: result.forwarded, total: logs.length };
   }
   let accepted = 0, dropped = 0;
   const kafkaBatch: import('./kafkaClient').RawLogMessage[] = [];
+  const queueRows: any[] = [];
   await Promise.all(logs.map(async (log) => {
     const gate = await gateLog(log.message, log.source, log.level, log.category, tenantId);
     if (gate.action === 'drop') { dropped++; return; }
@@ -1731,7 +1739,7 @@ async function processIngestedLogs(
     // this exact row. The old synthetic `batchId + "-" + accepted` id was never a
     // UUID and never matched a stored row, so enrichment was a silent no-op.
     const logId = randomUUID();
-    batchLogWriter.enqueue({
+    const entry = {
       id: logId,
       tenantId, source: log.source, level: gate.level, category: gate.category, message: gate.message,
       timestamp: log.timestamp,
@@ -1742,13 +1750,18 @@ async function processIngestedLogs(
       sourceAgentType: ingestSource,
       ingestBatchId: batchId,
       rawPayload: rp,
-    } as any);
+    };
+    if (useQueue) queueRows.push(entry);
+    else batchLogWriter.enqueue(entry as any);
     kafkaBatch.push({ tenantId, line: gate.message, receivedAt: log.timestamp.toISOString(), ingestSource });
     aiClassifier.enqueueFireAndForget({
       id: logId, tenantId, message: gate.message, level: gate.level,
       source: log.source, category: gate.category, sourceIp: gate.parsedFields.sourceIp ?? log.sourceIp,
     });
   }));
+  // Durable enqueue is awaited: if Postgres is down it THROWS, so the caller
+  // backpressures its source (HTTP 503 / syslog pause) rather than dropping.
+  if (useQueue && queueRows.length > 0) await enqueueToIngestQueue(queueRows);
   if (kafkaBatch.length > 0) kafka.publishRawLogBatch(kafkaBatch).catch((e) => reportKafkaPublishDrop(e, kafkaBatch.length));
   return { accepted, dropped, total: logs.length };
 }
@@ -16202,8 +16215,11 @@ Be specific, actionable, and concise. Use security terminology.`;
         }
       }
 
-      // In ingest-node mode, forward to manager instead of processing locally
-      if (shouldForwardLogs()) {
+      // In ingest-node mode, forward to manager instead of processing locally —
+      // unless the durable PG queue is on (sub-phase 2), which supersedes the
+      // single-manager forward with a horizontally-drained ingest_queue.
+      const useQueue = ingestQueueEnabled();
+      if (shouldForwardLogs() && !useQueue) {
         const result = await forwardLogsToManager(logs, tenantId as string);
         return res.json({ accepted: result.forwarded, rejected: 0, batchId, total: logs.length, forwarded: true });
       }
@@ -16213,12 +16229,16 @@ Be specific, actionable, and concise. Use security terminology.`;
       let gateAccepted = 0;
       let gateDropped  = 0;
       const kafkaBatch: import('./kafkaClient').RawLogMessage[] = [];
+      const queueRows: any[] = [];
       await Promise.all(logs.map(async (log) => {
         const gate = await gateLog(log.message, log.source, log.level, log.category, tenantId as string);
         if (gate.action === 'drop') { gateDropped++; return; }
         gateAccepted++;
         const rp = { ...(log.rawPayload as any), parserUsed: gate.parserUsed, gateReason: gate.reason, originalMessage: (gate.message && log.message && gate.message !== log.message) ? log.message : undefined };
-        batchLogWriter.enqueue({
+        // Stable UUID shared by the stored row and its AI-enrichment target.
+        const logId = randomUUID();
+        const entry = {
+          id:              logId,
           tenantId,
           source:          log.source,
           level:           gate.level,
@@ -16232,7 +16252,9 @@ Be specific, actionable, and concise. Use security terminology.`;
           sourceAgentType: "direct_api",
           ingestBatchId:   batchId,
           rawPayload:      rp,
-        } as any);
+        };
+        if (useQueue) queueRows.push(entry);
+        else batchLogWriter.enqueue(entry as any);
         // Publish to Kafka for Go processor → ClickHouse high-throughput path
         kafkaBatch.push({
           tenantId:     tenantId as string,
@@ -16242,7 +16264,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         });
         // AI classification (heuristic fast-path + async Ollama)
         aiClassifier.enqueueFireAndForget({
-          id:       batchId + "-" + gateAccepted,
+          id:       logId,
           tenantId: tenantId as string,
           message:  gate.message,
           level:    gate.level,
@@ -16251,6 +16273,8 @@ Be specific, actionable, and concise. Use security terminology.`;
           sourceIp: gate.parsedFields.sourceIp ?? log.sourceIp,
         });
       }));
+      // Durable enqueue is awaited so a DB outage backpressures (throws) instead of dropping.
+      if (useQueue && queueRows.length > 0) await enqueueToIngestQueue(queueRows);
       // Publish batch to Kafka (fire-and-forget; falls back to no-op when broker unavailable)
       if (kafkaBatch.length > 0) {
         kafka.publishRawLogBatch(kafkaBatch).catch((e) => reportKafkaPublishDrop(e, kafkaBatch.length));

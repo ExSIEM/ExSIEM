@@ -29,6 +29,7 @@ import { startUebaEngine } from "./uebaEngine";
 import { startDarkWebMonitor } from "./darkWebMonitor";
 import { optimizeDatabase, optimizeBrinIndexes, startPartitionScheduler } from "./dbOptimize";
 import { startStagingFlusher } from "./stagingFlusher";
+import { startIngestQueueDrain } from "./ingestQueueDrain";
 import { startRollupRefresher } from "./rollupRefresher";
 import { startDistinctRollupRefresher } from "./distinctRollupRefresher";
 import { startRetentionEnforcement } from "./retentionEngine";
@@ -390,6 +391,14 @@ async function startServer(): Promise<void> {
       startStagingFlusher();
     }
 
+    // Start the durable ingest-queue drain when INGEST_QUEUE_MODE=pg (sub-phase 2).
+    // Runs on worker 1 of every node — FOR UPDATE SKIP LOCKED lets all nodes drain
+    // the shared queue concurrently, so adding a node raises burn-down throughput
+    // and retires the single-manager ingestForwarder SPOF. No-op when the flag is off.
+    if (workerId() <= 1) {
+      startIngestQueueDrain();
+    }
+
     // Start real-time analysis pipeline (AI sampling + correlation engine)
     startRealtimePipeline();
 
@@ -668,6 +677,13 @@ async function startServer(): Promise<void> {
         const { stopIngestForwarder } = await import("./ingestForwarder");
         stopIngestForwarder();
       } catch (e: any) { log(`ingestForwarder stop failed: ${e?.message}`); }
+      // Stop the durable ingest-queue drain. In-flight rows are safe: the drain
+      // move is an atomic CTE, so anything not yet committed stays queued in
+      // Postgres and is redelivered when a drainer next runs. No-op when off.
+      try {
+        const { stopIngestQueueDrain } = await import("./ingestQueueDrain");
+        stopIngestQueueDrain();
+      } catch (e: any) { log(`ingestQueueDrain stop failed: ${e?.message}`); }
 
       // Flush and stop log writer last (it needs DB connection)
       try {

@@ -1,0 +1,175 @@
+/**
+ * Durable cross-node ingest queue (Phase-0 sub-phase 2 — horizontal drain).
+ *
+ * Retires the ingestForwarder single-manager SPOF. Instead of HTTP-forwarding
+ * gated logs to one EXSIEM_MANAGER_URL (whose in-memory buffer silently drops
+ * oldest-on-overflow — ingestForwarder.ts:23-31,154-163), an ingest node gates
+ * locally and INSERTs the finished rows into a LOGGED `ingest_queue` table. Any
+ * number of nodes then drain it into `security_logs` via
+ * `FOR UPDATE SKIP LOCKED` + `ON CONFLICT (id) DO NOTHING` — the exact atomic
+ * move `stagingFlusher.ts` already runs at ~240k rows/s. See ingestQueueDrain.ts.
+ *
+ * Why this is zero-drop where the forwarder was not:
+ *   - The queue is durable Postgres, not a heap buffer — a crash loses nothing.
+ *   - The drain is an ATOMIC CTE (DELETE...RETURNING → INSERT), so a drainer
+ *     crash mid-move rolls back and the rows are redelivered (at-least-once);
+ *     ON CONFLICT (id) collapses redelivery to exactly-once.
+ *   - No single manager → no SPOF. Add a node and its drainer joins the pool.
+ *
+ * `ingest_queue` is `LIKE security_logs` (identical column set + order) so the
+ * drain can `INSERT INTO security_logs SELECT *`. It carries no extra columns
+ * and (deliberately) no indexes — an index-free append/drain table is fastest,
+ * matching the staging design.
+ *
+ * Flag: INGEST_QUEUE_MODE (off|pg|kafka, default off). `off` ⇒ this module is
+ * never touched and behavior is byte-for-byte the forwarder path.
+ */
+
+import { copyPool } from "./db";
+import { createChildLogger } from "./logger";
+
+const qlog = createChildLogger("ingest-queue");
+
+export type IngestQueueMode = "off" | "pg" | "kafka";
+
+export function ingestQueueMode(): IngestQueueMode {
+  const m = (process.env.INGEST_QUEUE_MODE ?? "off").toLowerCase();
+  return m === "pg" || m === "kafka" ? (m as IngestQueueMode) : "off";
+}
+
+/** True when the Postgres durable queue should intercept the ingest path. */
+export function ingestQueueEnabled(): boolean {
+  return ingestQueueMode() === "pg";
+}
+
+let _tableReady = false;
+let _enqueuedTotal = 0;
+
+/**
+ * Create the durable queue table if absent. LOGGED (survives crash, unlike the
+ * UNLOGGED staging table) and shaped `LIKE security_logs INCLUDING DEFAULTS`
+ * so `id`/`timestamp`/`created_at` defaults apply to a column-subset INSERT and
+ * the drain's `SELECT *` lines up column-for-column with security_logs.
+ */
+export async function ensureIngestQueueTable(): Promise<void> {
+  if (_tableReady) return;
+  await copyPool.query(
+    `CREATE TABLE IF NOT EXISTS ingest_queue (LIKE security_logs INCLUDING DEFAULTS)`,
+  );
+  // LIKE does not copy the source PK, so add a single cheap unique btree on id.
+  // Needed for the enqueue ON CONFLICT (id) (collapses source-resend duplicates
+  // before they reach the drain). Deliberately the ONLY index — the queue stays
+  // index-light for fast append/drain; the heavy security_logs GIN/trigram
+  // indexes are not copied.
+  await copyPool.query(
+    `CREATE UNIQUE INDEX IF NOT EXISTS ingest_queue_id_uidx ON ingest_queue (id)`,
+  );
+  _tableReady = true;
+  qlog.info("[IngestQueue] durable ingest_queue table ready (INGEST_QUEUE_MODE=pg)");
+}
+
+// Columns the gate populates. The remaining security_logs columns default to
+// NULL in both ingest_queue and security_logs, so the drain's SELECT * matches.
+// Kept intentionally aligned with storage.createSecurityLogBatch's unnest so a
+// queued row is byte-identical to one written on the direct path.
+export interface IngestQueueRow {
+  id?: string;
+  tenantId?: string | null;
+  source?: string;
+  level?: string;
+  message?: string;
+  category?: string;
+  timestamp?: Date | string;
+  sourceIp?: string | null;
+  destinationIp?: string | null;
+  port?: number | null;
+  protocol?: string | null;
+  action?: string | null;
+  user?: string | null;
+  iocs?: string[] | null;
+  threatScore?: number | null;
+  sourceAgentType?: string | null;
+  sourceAgentId?: string | null;
+  ingestBatchId?: string | null;
+  rawPayload?: any;
+  normalizedPayload?: any;
+}
+
+/**
+ * Durably enqueue gated log rows. Bulk unnest INSERT into the index-free queue
+ * table (fast, ~240k rows/s). NEVER drops: on a DB error it throws so the caller
+ * backpressures its source (HTTP 503 / syslog pause) rather than discard.
+ * Returns the number of rows accepted into the durable queue.
+ */
+export async function enqueueToIngestQueue(rows: IngestQueueRow[]): Promise<{ enqueued: number }> {
+  if (rows.length === 0) return { enqueued: 0 };
+  if (!_tableReady) await ensureIngestQueueTable();
+
+  const ids          = rows.map(r => r.id ?? null);
+  const timestamps   = rows.map(r => {
+    const t = r.timestamp instanceof Date ? r.timestamp : (r.timestamp ? new Date(r.timestamp) : new Date());
+    return isNaN(t.getTime()) ? new Date() : t;
+  });
+  const sources      = rows.map(r => r.source ?? "");
+  const levels       = rows.map(r => r.level ?? "info");
+  const messages     = rows.map(r => r.message ?? "");
+  const sourceIps    = rows.map(r => r.sourceIp ?? null);
+  const destIps      = rows.map(r => r.destinationIp ?? null);
+  const ports        = rows.map(r => (r.port == null ? null : r.port));
+  const protocols    = rows.map(r => r.protocol ?? null);
+  const actions      = rows.map(r => r.action ?? null);
+  const users        = rows.map(r => r.user ?? null);
+  const categories   = rows.map(r => r.category ?? "general");
+  const threatScores = rows.map(r => r.threatScore ?? null);
+  const iocArrays    = rows.map(r =>
+    r.iocs == null ? null : `{${(r.iocs as string[]).map(v => `"${String(v).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`).join(",")}}`,
+  );
+  const tenantIds    = rows.map(r => r.tenantId ?? null);
+  const agentTypes   = rows.map(r => r.sourceAgentType ?? null);
+  const agentIds     = rows.map(r => r.sourceAgentId ?? null);
+  const batchIds     = rows.map(r => r.ingestBatchId ?? null);
+  const rawPayloads  = rows.map(r => r.rawPayload != null ? JSON.stringify(r.rawPayload) : null);
+  const normPayloads = rows.map(r => r.normalizedPayload != null ? JSON.stringify(r.normalizedPayload) : null);
+
+  // ON CONFLICT (id) DO NOTHING: if the same batch is retried after a partial
+  // failure (source resend), a duplicate id is a no-op rather than an abort.
+  await copyPool.query(
+    `INSERT INTO ingest_queue (
+        id, timestamp, source, level, message,
+        source_ip, destination_ip, port, protocol, action, "user",
+        category, threat_score, iocs, tenant_id,
+        source_agent_type, source_agent_id, ingest_batch_id,
+        raw_payload, normalized_payload
+     )
+     SELECT
+        unnest($1::uuid[]),  unnest($2::timestamptz[]), unnest($3::text[]),
+        unnest($4::text[]),  unnest($5::text[]),
+        unnest($6::text[]),  unnest($7::text[]),  unnest($8::int4[]),
+        unnest($9::text[]),  unnest($10::text[]), unnest($11::text[]),
+        unnest($12::text[]), unnest($13::int4[]), unnest($14::text[])::text[],
+        unnest($15::text[]),
+        unnest($16::text[]), unnest($17::text[]), unnest($18::text[]),
+        unnest($19::jsonb[]), unnest($20::jsonb[])
+     ON CONFLICT (id) DO NOTHING`,
+    [ids, timestamps, sources, levels, messages, sourceIps, destIps, ports, protocols, actions, users,
+     categories, threatScores, iocArrays, tenantIds, agentTypes, agentIds, batchIds, rawPayloads, normPayloads],
+  );
+
+  _enqueuedTotal += rows.length;
+  return { enqueued: rows.length };
+}
+
+/** Current queue backlog (rows awaiting drain) + lifetime enqueued count. */
+export async function getIngestQueueDepth(): Promise<number> {
+  if (!_tableReady) return 0;
+  try {
+    const r = await copyPool.query(`SELECT count(*)::int AS c FROM ingest_queue`);
+    return r.rows[0]?.c ?? 0;
+  } catch {
+    return -1;
+  }
+}
+
+export function getIngestQueueStats(): { mode: IngestQueueMode; enqueuedTotal: number; tableReady: boolean } {
+  return { mode: ingestQueueMode(), enqueuedTotal: _enqueuedTotal, tableReady: _tableReady };
+}

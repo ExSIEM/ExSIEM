@@ -137,6 +137,8 @@ jobs:
         run: npx tsx tests/cloud-poller-cursor.test.ts
       - name: Durable ingest spool (append/at-least-once replay/restart durability/corrupt-line skip/bounded-disk eviction counted)
         run: npx tsx tests/ingest-spool.test.ts
+      - name: Durable ingest queue + horizontal drain (no-op by default, FOR UPDATE SKIP LOCKED exactly-once, resend-dedup, SPOF retired)
+        run: npx tsx tests/ingest-queue.test.ts
       - name: Agent sidecar auto-provisioner (manifest fetch, os/arch select, download+verify, fail-closed, idempotent)
         run: npx tsx tests/agent-ktelfetch.test.ts
       - name: Hardware harness simulation
