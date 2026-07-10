@@ -139,7 +139,7 @@ async function main() {
     L({ user: "bob", sourceIp: "8.8.4." + i, category: "authentication", message: "login" })), "T1078");
   expectFires("unusual_login_hours", [
     L({ user: "carol", category: "authentication", message: "login", timestamp: (() => { const t = new Date(); t.setHours(3, 0, 0, 0); return t; })() }),
-  ], "T1036");
+  ], "T1078"); // off-baseline login timing by a valid account → Valid Accounts, not T1036 Masquerading
   expectFires("mass_file_access", Array.from({ length: 80 }, (_, i) =>
     L({ user: "dave", category: "file", message: "file.read /srv/share/f" + i })), "T1005");
 
