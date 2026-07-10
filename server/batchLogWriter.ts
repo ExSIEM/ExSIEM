@@ -27,6 +27,19 @@ import { publishLog } from "./liveLogBus";
 import { db } from "./db";
 import { logIngestionSources } from "@shared/schema";
 import { eq, and, sql, inArray } from "drizzle-orm";
+import { createIngestSpool, workerSpoolDir, type IngestSpool, type FsyncPolicy } from "./ingestSpool";
+import path from "path";
+
+// ── Durable ingest spool (zero-drop) ─────────────────────────────────────────
+// When a lane is saturated or a flush fails, valid logs are spilled to a durable
+// on-disk spool instead of being dropped, then replayed once capacity frees. OFF
+// by default (INGEST_SPOOL_ENABLED unset ⇒ byte-for-byte the previous drop
+// behavior); when enabled, the ONLY loss is a counted disk-full eviction.
+const SPOOL_ENABLED = process.env.INGEST_SPOOL_ENABLED === "true";
+const SPOOL_DIR = process.env.INGEST_SPOOL_DIR || path.join(process.cwd(), ".ingest-spool");
+const SPOOL_MAX_DISK_MB = parseInt(process.env.INGEST_SPOOL_MAX_DISK_MB ?? "10240", 10); // 10 GB
+const SPOOL_SEGMENT_MB = parseInt(process.env.INGEST_SPOOL_SEGMENT_MB ?? "64", 10);
+const SPOOL_FSYNC: FsyncPolicy = process.env.INGEST_SPOOL_FSYNC === "always" ? "always" : "os";
 
 // Adaptive batching: don't flush tiny batches. Wait until MIN_BATCH_SIZE is
 // reached OR MAX_WAIT_MS passes since the last actual flush, whichever comes first.
@@ -66,6 +79,13 @@ interface BatchWriterStats {
   peakEps: number;
   lastFlushMs: number;
   queueDepths: Record<LogPriority, number>;
+  // Zero-drop spool: events durably spilled to disk instead of dropped, and the
+  // ONLY sanctioned loss — events evicted when the spool disk cap is physically
+  // full. When the spool is enabled and disk is sufficient, totalDropped stays 0.
+  totalSpooled: number;
+  spoolDroppedDiskFull: number;
+  spoolBytes: number;
+  spoolEnabled: boolean;
 }
 
 class BatchLogWriter {
@@ -91,7 +111,38 @@ class BatchLogWriter {
     peakEps: 0,
     lastFlushMs: 0,
     queueDepths: { critical: 0, high: 0, medium: 0, low: 0 },
+    totalSpooled: 0,
+    spoolDroppedDiskFull: 0,
+    spoolBytes: 0,
+    spoolEnabled: SPOOL_ENABLED,
   };
+
+  // Lazily-created durable spool (per-worker dir to avoid SO_REUSEPORT races).
+  private spool: IngestSpool<BatchLogEntry> | null = null;
+  private getSpool(): IngestSpool<BatchLogEntry> | null {
+    if (!SPOOL_ENABLED) return null;
+    if (!this.spool) {
+      const wid = parseInt(process.env.WORKER_INDEX ?? "0", 10) || 0;
+      this.spool = createIngestSpool<BatchLogEntry>({
+        dir: workerSpoolDir(SPOOL_DIR, wid),
+        maxDiskMb: SPOOL_MAX_DISK_MB,
+        segmentMaxBytes: SPOOL_SEGMENT_MB * 1024 * 1024,
+        fsync: SPOOL_FSYNC,
+      });
+    }
+    return this.spool;
+  }
+
+  /** Spill entries to the durable spool. Returns true if durably held (accepted,
+   *  not dropped); false only when the spool is off or the append itself failed. */
+  private spill(entries: BatchLogEntry[]): boolean {
+    const spool = this.getSpool();
+    if (!spool) return false;
+    const { appended, dropped } = spool.append(entries);
+    if (dropped > 0) this.stats.spoolDroppedDiskFull += dropped;
+    if (appended > 0) { this.stats.totalSpooled += appended; return true; }
+    return false;
+  }
 
   // Sliding-window EPS counter (last 60 buckets × 1 s each)
   private epsBuckets: number[] = new Array(60).fill(0);
@@ -144,23 +195,15 @@ class BatchLogWriter {
   // drains catch up. At 500k EPS the medium lane fills in ~3s at this limit.
   private static readonly GLOBAL_QUEUE_MAX = FAST_LANE ? 3_000_000 : 900_000;
 
-  enqueue(entry: BatchLogEntry): boolean {
-    const priority = this.classifyPriority(entry);
-    const lane = this.lanes[priority];
-
-    if (lane.buffer.length >= lane.maxSize || this.totalQueueDepth >= BatchLogWriter.GLOBAL_QUEUE_MAX) {
-      this.stats.totalDropped++;
-      return false;
-    }
-
-    // Ensure required fields have defaults
+  // Assign a stable id and coerce poison fields (timestamp/port). Run BEFORE the
+  // capacity check so a spilled copy has a stable id (dedup on replay) and can't
+  // sink a batch on replay.
+  private normalize(entry: BatchLogEntry): void {
     if (!entry.id) (entry as any).id = randomUUID();
     // Timestamp guard. A missing timestamp defaults to now; an Invalid Date
-    // (e.g. new Date("garbage") built from a malformed agent/log timestamp) is
-    // truthy but throws RangeError at Date.toISOString() during the bulk INSERT,
-    // which fails the ENTIRE batch flush and drops every other log in it — the
-    // same catastrophic failure mode as the port-overflow guard below. Coerce
-    // any unparseable timestamp to now so one poisoned row can't sink the batch.
+    // (e.g. new Date("garbage") from a malformed agent/log timestamp) is truthy
+    // but throws RangeError at Date.toISOString() during the bulk INSERT, failing
+    // the ENTIRE batch. Coerce any unparseable timestamp to now.
     if (!entry.timestamp) {
       entry.timestamp = new Date();
     } else if (entry.timestamp instanceof Date) {
@@ -169,20 +212,29 @@ class BatchLogWriter {
       const d = new Date(entry.timestamp as any);
       entry.timestamp = isNaN(d.getTime()) ? new Date() : d;
     }
-    // v13 QA bug #8: belt-and-suspenders for port int overflow.
-    // Real Palo Alto logs sometimes carry port=2147483648 (an internal
-    // sentinel beyond the PG `integer` max). Without clamping, the entire
-    // batch INSERT fails with "value out of range for type integer" and
-    // EVERY log in that batch — including legitimate threats — disappears.
-    // Parsers also clamp at extraction time; this is the last gate before
-    // the writer hands the row to drizzle.
+    // Port int-overflow guard: a port beyond PG `integer` max (e.g. Palo Alto's
+    // 2147483648 sentinel) fails the whole batch INSERT. Keep a valid in-range
+    // port; drop only genuinely invalid values.
     const p = (entry as any).port;
     if (p !== undefined && p !== null) {
-      // Coerce first: a legitimate numeric-string port ("443") is NOT Number.isFinite
-      // as a string, so the old check silently discarded it. Keep a valid in-range
-      // port (as a number); drop only genuinely invalid / out-of-range values.
       const pn = Number(p);
       (entry as any).port = (Number.isFinite(pn) && pn >= 0 && pn <= 65535) ? pn : undefined;
+    }
+  }
+
+  enqueue(entry: BatchLogEntry): boolean {
+    const priority = this.classifyPriority(entry);
+    const lane = this.lanes[priority];
+
+    // Normalize FIRST so a spilled copy is stable + insertable on replay.
+    this.normalize(entry);
+
+    if (lane.buffer.length >= lane.maxSize || this.totalQueueDepth >= BatchLogWriter.GLOBAL_QUEUE_MAX) {
+      // Zero-drop: spill this valid log to the durable spool rather than drop it.
+      // A drop happens ONLY when the spool is disabled or physically out of disk.
+      if (this.spill([entry])) return true;
+      this.stats.totalDropped++;
+      return false;
     }
 
     // Pre-write hook: fires immediately for streaming correlation (sub-100ms detection).
@@ -440,8 +492,12 @@ class BatchLogWriter {
         // that would lose the whole batch precisely during a DB outage.
         lane.buffer = batch.slice(0, requeued).concat(lane.buffer);
       }
-      if (batch.length - requeued > 0) {
-        this.stats.totalDropped += (batch.length - requeued);
+      const overflow = batch.length - requeued;
+      if (overflow > 0) {
+        // Zero-drop: spill the remainder that didn't fit back into the lane to the
+        // durable spool (this IS the DB-outage case) instead of dropping it.
+        const tail = batch.slice(requeued);
+        if (!this.spill(tail)) this.stats.totalDropped += overflow;
       }
     }
   }
@@ -471,7 +527,62 @@ class BatchLogWriter {
   }
 
   getStats(): BatchWriterStats {
+    // Refresh live spool depth (cheap — cached in the spool, no fs touch).
+    this.stats.spoolBytes = this.spool ? this.spool.sizeBytes() : 0;
     return { ...this.stats };
+  }
+
+  /** True when there are durably-spooled events awaiting replay. */
+  hasSpooledData(): boolean {
+    const spool = this.getSpool();
+    return !!spool && spool.hasData();
+  }
+
+  /**
+   * Drain all in-heap lanes to the durable spool. Called on graceful shutdown so
+   * queued-but-unwritten logs survive the restart (replayed at boot). No-op when
+   * the spool is disabled — in that case the caller should flush to the DB first.
+   */
+  spillAllLanes(): number {
+    if (!SPOOL_ENABLED) return 0;
+    let spilled = 0;
+    for (const lane of Object.values(this.lanes)) {
+      if (lane.buffer.length === 0) continue;
+      const batch = lane.buffer;
+      lane.buffer = [];
+      if (this.spill(batch)) spilled += batch.length;
+      else lane.buffer = batch; // spill failed (disk full) — keep in heap for the flush
+    }
+    return spilled;
+  }
+
+  /**
+   * Replay durably-spooled events into storage via the provided idempotent
+   * writer (must use ON CONFLICT (id) DO NOTHING so a crash mid-replay can't
+   * create duplicate rows). Writes straight to storage — NEVER back through
+   * enqueue() — so a saturated lane can't block its own drain. At-least-once:
+   * a segment is ack'd (and deleted) only after its write succeeds.
+   */
+  async replayFromSpool(
+    writeBatch: (logs: BatchLogEntry[]) => Promise<void>,
+    opts?: { batchSize?: number },
+  ): Promise<{ replayed: number }> {
+    const spool = this.getSpool();
+    if (!spool || !spool.hasData()) return { replayed: 0 };
+    const size = opts?.batchSize && opts.batchSize > 0 ? opts.batchSize : 5000;
+    let replayed = 0;
+    while (spool.hasData()) {
+      const b = spool.nextBatch(size);
+      if (!b) break;
+      if (b.events.length === 0) { b.ack(); continue; }
+      // If this throws (DB still down), we do NOT ack → the same segment is
+      // retried next call. No loss.
+      await writeBatch(b.events);
+      b.ack();
+      replayed += b.events.length;
+    }
+    if (replayed > 0) writerLog.info(`[BatchWriter] replayed ${replayed} spooled events into storage`);
+    return { replayed };
   }
 
   // ── Private helpers ────────────────────────────────────────────────────
