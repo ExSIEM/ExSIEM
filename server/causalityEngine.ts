@@ -151,21 +151,41 @@ interface CausalityChain {
 // every event sharing the placeholder (e.g. sourceIp "0.0.0.0", user "-") would
 // be union-linked into one giant bogus causality chain — fabricating multi-stage
 // incidents and burying real chains. So they must not identify an entity.
-const NON_ENTITY_VALUES = new Set(["", "-", "n/a", "na", "unknown", "null", "none", "undefined"]);
+export const NON_ENTITY_VALUES = new Set(["", "-", "n/a", "na", "unknown", "null", "none", "undefined"]);
 const NON_ENTITY_IPS = new Set(["0.0.0.0", "255.255.255.255", "::", "::1", "127.0.0.1"]);
 
-function usableEntity(val: string | null | undefined): string | null {
+export function usableEntity(val: string | null | undefined): string | null {
   if (val == null) return null;
   const t = String(val).trim();
   return t && !NON_ENTITY_VALUES.has(t.toLowerCase()) ? t : null;
 }
 
-function extractEntities(event: ChainEvent): Set<string> {
+// True when an IP is a loopback / unspecified / broadcast placeholder that must
+// not identify an entity. Normalizes the common textual variants the compact
+// NON_ENTITY_IPS set misses: Node dual-stack sockets emit IPv4-mapped IPv6
+// ("::ffff:127.0.0.1"), and some parsers emit fully-expanded IPv6
+// ("0:0:0:0:0:0:0:1"). Without this, a loopback logged in one of those forms
+// slipped through and union-linked every event sharing it into one bogus chain.
+export function isNonEntityIp(val: string): boolean {
+  let ip = val.trim().toLowerCase();
+  if (NON_ENTITY_IPS.has(ip)) return true;
+  // IPv4-mapped IPv6 → re-check the embedded v4 (e.g. ::ffff:127.0.0.1 → 127.0.0.1).
+  if (ip.startsWith("::ffff:")) {
+    const v4 = ip.slice(7);
+    if (NON_ENTITY_IPS.has(v4)) return true;
+    ip = v4;
+  }
+  if (/^0(:0){7}$/.test(ip)) return true;   // expanded ::  (unspecified)
+  if (/^(0:){7}0*1$/.test(ip)) return true; // expanded ::1 (loopback)
+  return false;
+}
+
+export function extractEntities(event: ChainEvent): Set<string> {
   const entities = new Set<string>();
   const sip = usableEntity(event.sourceIp);
-  if (sip && !NON_ENTITY_IPS.has(sip.toLowerCase())) entities.add(`ip:${sip}`);
+  if (sip && !isNonEntityIp(sip)) entities.add(`ip:${sip}`);
   const dip = usableEntity(event.destinationIp);
-  if (dip && !NON_ENTITY_IPS.has(dip.toLowerCase())) entities.add(`ip:${dip}`);
+  if (dip && !isNonEntityIp(dip)) entities.add(`ip:${dip}`);
   const user = usableEntity(event.user);
   if (user) entities.add(`user:${user}`);
   const host = usableEntity(event.hostname);
