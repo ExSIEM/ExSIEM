@@ -334,9 +334,10 @@ function scanIocs(raw: Record<string, unknown>): string[] {
   const rawText = JSON.stringify(raw);
   const text = rawText.length > IOC_TEXT_MAX ? rawText.slice(0, IOC_TEXT_MAX) : rawText;
 
-  for (const m of text.matchAll(IPV4_RE)) collected.add(m[0]);
-  for (const m of text.matchAll(SHA256_RE)) collected.add(m[0].toLowerCase());
+  for (const m of text.matchAll(IPV4_RE)) { collected.add(m[0]); if (collected.size >= IOC_SCAN_MAX) break; }
+  for (const m of text.matchAll(SHA256_RE)) { collected.add(m[0].toLowerCase()); if (collected.size >= IOC_SCAN_MAX) break; }
   for (const m of text.matchAll(SHA1_RE)) {
+    if (collected.size >= IOC_SCAN_MAX) break;
     const candidate = m[0].toLowerCase();
     let alreadyCovered = false;
     for (const existing of collected) {

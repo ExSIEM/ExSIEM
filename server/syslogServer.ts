@@ -473,22 +473,13 @@ function drainAccBuf(): void {
   const snapshot = [..._accBuf.entries()];
   _accBuf.clear();
 
-  if (FAST_LANE && snapshot.length > 1) {
-    // FAST_LANE: merge ALL source-IP buffers into one processBatch call.
-    // Avoids N Piscina pool.run() calls (each ~0.5ms overhead) when
-    // hundreds of source IPs are sending simultaneously.
-    // Source IP per line is embedded in the syslog header — workers parse it.
-    // Use flat() instead of push-in-loop: native implementation is faster for
-    // arrays that are already allocated (avoids repeated .push bounds checks).
-    const allLines: string[] = ([] as string[]).concat(...snapshot.map(([, lines]) => lines));
-    // Use the first source IP for the merged batch (tenantId lookup key)
-    const primaryIp = snapshot[0][0];
-    processBatch(allLines, primaryIp).catch((err: any) => {
-      sysLog.error(`[Syslog] processBatch (merged) error: ${err?.message ?? err}`);
-    });
-    return;
-  }
-
+  // Process each source IP's buffer with ITS OWN IP. The old FAST_LANE path merged
+  // ALL source-IP buffers into one processBatch(allLines, snapshot[0][0]) call to save
+  // Piscina overhead — but the fastLane worker returns sourceIp = primaryIp for every
+  // line (it does NOT parse the per-line syslog header, contrary to the old comment),
+  // so under >1 concurrent source IP every stored row got the FIRST datagram's IP,
+  // corrupting source attribution / geo for all of them. Correct attribution outranks
+  // the per-batch overhead; keep one processBatch call per source IP.
   for (const [ip, lines] of snapshot) {
     processBatch(lines, ip).catch((err: any) => {
       sysLog.error(`[Syslog] processBatch error from ${ip}: ${err?.message ?? err}`);

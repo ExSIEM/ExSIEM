@@ -482,8 +482,13 @@ async function promoteToCustomParser(verdict: AIVerdict, pending: PendingUnknown
     if (verdict.fields?.user)            fieldRules.push({ field: 'user',           value: verdict.fields.user });
     if (verdict.fields?.action)          fieldRules.push({ field: 'action',         value: verdict.fields.action });
 
+    // Never promote to a GLOBAL (tenant_id = NULL) parser: a NULL-tenant custom
+    // parser is loaded into parsersGlobal and executed against EVERY tenant's ingest,
+    // so one tenant's AI-discovered pattern would mis-categorize/override all other
+    // tenants' logs. Only promote when we know which tenant the sample belongs to.
+    if (!pending.tenantId) return;
     await db.insert(customParsers).values({
-      tenantId:        pending.tenantId ?? null,
+      tenantId:        pending.tenantId,
       name:            `AI-discovered: ${verdict.detectedFormat}`,
       description:     `Auto-generated from AI gate classification. Source: ${pending.source}`,
       isEnabled:       true,

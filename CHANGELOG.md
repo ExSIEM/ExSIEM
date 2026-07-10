@@ -2,6 +2,77 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.132.0] - 2026-07-10
+
+### Full code review, part 2 — data-loss, DoS, cross-tenant, and false-positive fixes
+
+Second wave of verified fixes from the whole-codebase adversarial review (15 defects).
+
+**HIGH — ExQL `dedup <field>` unbounded query (multi-tenant OOM/DoS).** `server/exqlEngine.ts` compiled
+`logs | dedup <db-field>` to `SELECT DISTINCT ON (...) * FROM security_logs WHERE tenant_id=$1` with **no
+LIMIT** (the intended `.limit(50000)` branch was unreachable because `dedupCol` is always truthy when the
+dedup field is a real column). With no time range this streams the tenant's entire table into the Node
+process. Added `.limit(50000)` to the `selectDistinctOn` branch.
+
+**Data loss — default NDJSON cold export dropped 8 investigative fields.** `server/storageTieringEngine.ts`
+NDJSON (the default cold format) serialized only id/timestamp/source/level/category/message/sourceIp/
+destinationIp/tenantId, then the PG source rows are hard-deleted; `user`, `action`, `protocol`, `port`,
+`threatScore`, `hostname`, `application`, and `iocs` were permanently lost for the 90–180d window (ClickHouse
+retains only 90d) and unsearchable in the cold tier. Now serializes the full field set (mirroring the Parquet
+writer).
+
+**Cross-tenant — fleet routes leaked all tenants' node data.** `server/fleetRoutes.ts` `/api/fleet/*` used
+`requireAdmin` (a tenant-scoped role), but `getFleetOverview`/history/eps-trend/storage/alerts have no tenant
+filter and `/alerts` fans out to every online node with the shared `CLUSTER_KEY`, returning all tenants'
+critical/high alerts. Re-gated to superadmin, matching the sibling `/api/cluster/nodes` registry.
+
+**Detection correctness.**
+- `server/realtimePipeline.ts`: the threshold count-clause for a `regex`/`not_regex` first condition emitted
+  Postgres `~*` with the JS regex source. POSIX ARE rejects `(?=…)` lookahead (the whole count query throws
+  and is swallowed) and treats `\b` as backspace, so the SQL count silently mismatched the in-memory JS
+  matcher → threshold gate saw 0 → the alert never persisted despite a real match. Now counts-all (the
+  in-memory matcher already confirmed the trigger).
+- `server/exqlEngine.ts`: ClickHouse fan-out rows were merged without snake→camel normalization, so
+  `sourceIp`/`destinationIp`/`threatScore`/`storageTier` rendered blank for any row served from the CH tier.
+  Now normalized like the cold-Parquet branch.
+
+**Safety / abuse.**
+- `server/mobileRoutes.ts`: `POST /playbooks/:id/execute` only bumped `executionCount` and returned a fake
+  executionId — no steps ran, no execution row was recorded, and the `requiresApproval` gate (host isolation /
+  `run_script`) was skipped. Now calls `executePlaybook` (enforces approval + concurrency + counters).
+- `server/routes.ts` + `server/localAiDiscovery.ts`: the AI `/probe-endpoint` validated the URL with only the
+  literal `isAllowedWebhookUrl` and followed redirects — added the DNS-resolving `isPublicFetchUrlSafe` and
+  `redirect:"error"` on the probe fetches (DNS-rebind + redirect SSRF).
+- `server/routes.ts`: `POST /api/alerts/:id/investigate` and `/api/offenses/:id/investigate` make synchronous
+  LLM calls but lacked the LLM rate limiter — added `aiSearchLimiter` (matching sibling AI routes).
+- `server/syslogServer.ts`: FAST_LANE merged all source-IP buffers into one `processBatch(allLines,
+  firstIp)`; the fastLane worker returns `sourceIp = primaryIp` per line, so every stored row got the first
+  datagram's IP. Now one batch per source IP (correct attribution over per-batch overhead).
+- `server/breachCalculator.ts`: PATCH spread raw body into `calculateBreachExposure` without the POST path's
+  `Math.max(0, …)` clamp, so a negative `estimatedRecordsAffected` produced inverted negative statutory fine
+  ranges. Now clamped.
+
+**False positives / correctness.**
+- `server/uebaEngine.ts`: `detectUnusualLoginHours` floored the login-hour stddev at ~0.001, so a benign login
+  one hour off a single-hour baseline scored z≈1000 → daily CRITICAL anomaly + BLADE offense. Floored at 0.5h.
+- `client/src/pages/offenses.tsx`: three KPI stat cards read `filteredOffenses` (search/status/severity-
+  filtered) instead of the full dataset, under-reporting whenever a filter was active. Now read the full set
+  (matching the Resolved card).
+- `client/src/pages/correlation-rules.tsx`: edit-form fallback used `timeWindow: 300` where the field is
+  minutes; now 5.
+- `server/logGate.ts`: an AI-discovered parser with an absent tenant was promoted with `tenant_id = NULL` →
+  loaded globally and run against every tenant's ingest. Now skipped unless the tenant is known.
+- `server/logNormalizer.ts`: the IPv4/SHA256/SHA1 IOC-scan loops lacked the `IOC_SCAN_MAX` early-break the
+  URL/domain loops have. Added.
+- `agent/exsiem-agent.js`: `downloadToFile` (self-update / sidecar) buffered the whole body unbounded — a
+  MITM could OOM the root agent before the sha256 check. Added a configurable 256 MB cap (mirrors `doRequest`).
+
+Five new machine-checked gate invariants (**182 total**). `tsc` clean; smoke 13,882 passed; server bundles
+clean. Deliberately deferred as documented follow-ups (larger refactors or deployment-posture changes needing
+care): attack-chain hour-bucketing / lifecycle, causality host/user pivots, threat-hunt `assignedTo`
+tenant-validation, the UEBA impossible-travel geo/velocity test, the agent's accept-any-TLS default, and the
+cluster-update cleartext-HTTP `CLUSTER_KEY` transport.
+
 ## [2.131.0] - 2026-07-10
 
 ### CRITICAL — restore ~1,700 silently-disabled correlation rules (full code review, part 1)

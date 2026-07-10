@@ -511,8 +511,14 @@ function firstConditionCountClause(firstCond: CompiledRule["conditions"][0] | un
   const col = sql.raw(meta.col);
   const op = firstCond.operator;
   const v = firstCond.value ?? "";
-  if (op === "regex" && firstCond.regex) return sql`AND ${col} ~* ${firstCond.regex.source}`;
-  if (op === "not_regex" && firstCond.regex) return sql`AND (${col} IS NULL OR NOT (${col} ~* ${firstCond.regex.source}))`;
+  // Do NOT translate a JS regex to Postgres `~*`: POSIX ARE has different semantics
+  // — it rejects `(?=…)` lookahead (the whole db.execute then throws and the count is
+  // swallowed) and treats `\b` as a backspace, not a word boundary — so the SQL count
+  // silently mismatches the in-memory JS matcher and the threshold gate returns count 0
+  // → the alert never persists despite a real match. Fall through to count-all (the
+  // in-memory rule.match already confirmed the trigger event matched), matching this
+  // file's "unmappable condition ⇒ don't filter the count" philosophy.
+  if (op === "regex" || op === "not_regex") return sql``;
   if (meta.numeric) {
     const n = Number(v);
     if (isNaN(n)) return sql``;

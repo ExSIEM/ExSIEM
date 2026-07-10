@@ -9,9 +9,30 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.131.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.132.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.131.0) — CRITICAL: restore ~1,700 silently-disabled correlation rules (full code review, part 1):**
+> **Latest (2.132.0) — Full code review, part 2 (data-loss, DoS, cross-tenant, false-positive fixes):**
+> the second wave of fixes from the whole-codebase sweep — 15 verified defects across storage, detection,
+> routes, mobile, AI, syslog, UEBA, and the client. **HIGH:** ExQL `dedup <field>` ran an unbounded
+> `SELECT DISTINCT ON` (the `.limit(50000)` was dead code) → multi-tenant OOM — now capped. **Data loss:**
+> the default NDJSON warm→cold export persisted only 9 of 17 fields then hard-deleted the Postgres source
+> rows, so `user`/`action`/`protocol`/`port`/`threatScore`/`hostname`/`application`/`iocs` were permanently
+> gone for the 90–180d window — now the full field set is written. **Cross-tenant:** `/api/fleet/*` returned
+> **every tenant's** node inventory + fanned out critical alerts to any tenant-scoped admin — now
+> superadmin-gated (matching the node registry). **Detection correctness:** the correlation threshold count-
+> clause translated a JS regex to Postgres `~*` (which rejects `(?=…)` and mis-handles `\b`) → the alert
+> silently never persisted — now counts-all; ClickHouse fan-out rows weren't camelCase-normalized (blank UI
+> columns) — now normalized. **Safety/abuse:** mobile "execute playbook" was a no-op that bypassed the
+> approval gate and inflated the counter — now runs through the engine; the AI `/probe-endpoint` gained the
+> DNS-resolving SSRF guard + `redirect:"error"`; the two `/investigate` LLM routes gained `aiSearchLimiter`;
+> syslog FAST_LANE no longer stamps every merged line with the first source IP; breach-calculator PATCH now
+> clamps negative record counts; two UEBA false-positive sources fixed (login-hour stddev floor); offenses
+> KPI cards read the full dataset; plus AI-parser global-promotion, IOC-scan caps, and an agent download OOM
+> cap. Five new gate invariants (**182 total**). `tsc` clean; smoke 13,882. A few larger items (attack-chain
+> windowing, causality host/user pivots, agent TLS-default posture, cluster-update cleartext) are documented
+> follow-ups. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.131.0) — CRITICAL: restore ~1,700 silently-disabled correlation rules (full code review, part 1):**
 > a whole-codebase adversarial sweep (11 parallel reviewers over ingestion, storage, detection, routes, AI,
 > SOAR, integrations, client, agent, cluster, auth) surfaced a **CRITICAL detection blackout** tracing back to
 > a ReDoS guard. The `broadUnboundedQuantifierCount ≥ 3` shape-reject (added round 69 for untrusted user
@@ -1034,7 +1055,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.131.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.132.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

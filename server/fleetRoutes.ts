@@ -2,7 +2,14 @@ import type { Express } from "express";
 import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { isAuthenticated } from "./auth";
-import { requireAdmin } from "./rbac";
+import { requireRole } from "./rbac";
+// Fleet/cluster nodes are provider-operated ingest INFRASTRUCTURE spanning all
+// tenants (cluster_nodes / node_metrics have no per-tenant scoping, and
+// getFleetOverview/alerts aggregate every node). A tenant-scoped `admin` must not
+// see or fan out to other tenants' nodes — gate these on superadmin, matching the
+// sibling /api/cluster/nodes registry. (`admin` is tenant-scoped; only superadmin
+// is cross-tenant — see rbac.ts.)
+const requireSuperAdmin = requireRole("superadmin");
 import { createChildLogger } from "./logger";
 import { getFleetOverview, pollNode } from "./fleetMonitor";
 
@@ -28,7 +35,7 @@ async function fetchWithTimeout(
 
 export function registerFleetRoutes(app: Express): void {
   // GET /api/fleet/overview
-  app.get("/api/fleet/overview", isAuthenticated, requireAdmin, async (_req: any, res) => {
+  app.get("/api/fleet/overview", isAuthenticated, requireSuperAdmin, async (_req: any, res) => {
     try {
       const overview = await getFleetOverview();
       return res.json(overview);
@@ -39,7 +46,7 @@ export function registerFleetRoutes(app: Express): void {
   });
 
   // GET /api/fleet/nodes/:nodeId/history
-  app.get("/api/fleet/nodes/:nodeId/history", isAuthenticated, requireAdmin, async (req: any, res) => {
+  app.get("/api/fleet/nodes/:nodeId/history", isAuthenticated, requireSuperAdmin, async (req: any, res) => {
     try {
       const { nodeId } = req.params as { nodeId: string };
       let hours = parseInt((req.query as any).hours ?? "24", 10);
@@ -63,7 +70,7 @@ export function registerFleetRoutes(app: Express): void {
   });
 
   // GET /api/fleet/eps-trend
-  app.get("/api/fleet/eps-trend", isAuthenticated, requireAdmin, async (_req: any, res) => {
+  app.get("/api/fleet/eps-trend", isAuthenticated, requireSuperAdmin, async (_req: any, res) => {
     try {
       const result = await db.execute(sql`
         SELECT
@@ -109,7 +116,7 @@ export function registerFleetRoutes(app: Express): void {
   });
 
   // GET /api/fleet/alerts
-  app.get("/api/fleet/alerts", isAuthenticated, requireAdmin, async (_req: any, res) => {
+  app.get("/api/fleet/alerts", isAuthenticated, requireSuperAdmin, async (_req: any, res) => {
     try {
       const clusterResult = await db.execute(sql`
         SELECT id, node_name, ip_address, port
@@ -188,7 +195,7 @@ export function registerFleetRoutes(app: Express): void {
   });
 
   // GET /api/fleet/storage
-  app.get("/api/fleet/storage", isAuthenticated, requireAdmin, async (_req: any, res) => {
+  app.get("/api/fleet/storage", isAuthenticated, requireSuperAdmin, async (_req: any, res) => {
     try {
       const result = await db.execute(sql`
         SELECT DISTINCT ON (node_id)

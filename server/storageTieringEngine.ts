@@ -252,7 +252,12 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
       fileFormat = "ndjson";
       compressionFormat = "gzip";
 
-      // Serialize to NDJSON
+      // Serialize to NDJSON — persist the FULL investigative field set (mirror the
+      // Parquet writer). This is the DEFAULT cold format and the PG source rows are
+      // hard-deleted right after export, so any field omitted here is permanently
+      // lost for the 90–180d window (ClickHouse only retains 90d). The prior 9-field
+      // subset dropped user/action/protocol/port/threatScore/hostname/application/iocs,
+      // making them unrecoverable and unsearchable in the cold tier.
       const ndjson = warmLogs.map((log: any) => JSON.stringify({
         id: log.id,
         timestamp: log.timestamp,
@@ -262,6 +267,14 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
         message: log.message,
         sourceIp: log.sourceIp,
         destinationIp: log.destinationIp,
+        user: log.user,
+        action: log.action,
+        protocol: log.protocol,
+        port: log.port,
+        threatScore: log.threatScore,
+        hostname: log.hostname,
+        application: log.application,
+        iocs: log.iocs,
         tenantId: log.tenantId,
       })).join("\n");
       uncompressedBytes = ndjson.length;

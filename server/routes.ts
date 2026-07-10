@@ -5617,7 +5617,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // ── AI-Powered Alert Investigation ──────────────────────────────────────────
 
-  app.post("/api/alerts/:id/investigate", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/alerts/:id/investigate", aiSearchLimiter, apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
       const tenantId = (req as any).tenantId;
@@ -10031,7 +10031,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
   });
 
   // ── AI-Powered Offense Investigation ────────────────────────────────────────
-  app.post("/api/offenses/:id/investigate", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/offenses/:id/investigate", aiSearchLimiter, apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
       const tenantId = (req as any).tenantId;
@@ -16599,6 +16599,13 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
 
       
+      // DNS-resolving SSRF re-check: the literal isAllowedWebhookUrl above cannot
+      // catch a public hostname that RESOLVES to a private/metadata address
+      // (DNS-rebinding). Every other outbound-to-user-URL surface pairs the literal
+      // check with isPublicFetchUrlSafe — this admin probe route must too.
+      if (!(await isPublicFetchUrlSafe(url))) {
+        return res.status(400).json({ error: 'URL resolves to a private or disallowed network address' });
+      }
       const t0 = Date.now();
       const result = await probeAnyEndpoint(url);
       const latencyMs = Date.now() - t0;

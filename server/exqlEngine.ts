@@ -3538,7 +3538,12 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
 
         // Count + data run in parallel — eliminates one full DB round-trip per query
         const dataQuery = dedupCol
-          ? db.selectDistinctOn([dedupCol]).from(securityLogs).where(where).orderBy(dedupCol, desc(securityLogs.timestamp))
+          // Cap the DISTINCT ON scan: without this a `logs | dedup <field>` with no
+          // time range streams the tenant's entire security_logs table into the Node
+          // process before the downstream slice — a trivial multi-tenant OOM/DoS. The
+          // sibling non-dedupCol branch already caps at 50k; match it here (this branch
+          // is the one actually taken whenever the dedup field is a real DB column).
+          ? db.selectDistinctOn([dedupCol]).from(securityLogs).where(where).orderBy(dedupCol, desc(securityLogs.timestamp)).limit(50000)
           : useDistinctOnDedup
             ? db.select().from(securityLogs).where(where).orderBy(orderCol, desc(securityLogs.id)).limit(50000).offset(0)
             // Append a unique tiebreaker so paginated (limit/offset) reads are stable:
@@ -3785,7 +3790,32 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // of `[...rows, ...chRows]` to dodge the V8 spread stack-overflow once
             // either side is in the ~100 k range — high-limit ExQL queries can be.
             const seenIds = new Set(rows.map((r: any) => r.id).filter((v: any) => v != null));
-            const chFresh = chRows.filter((r: any) => r.id == null || !seenIds.has(r.id));
+            // ClickHouse hands back snake_case columns (source_ip, dest_ip,
+            // ai_threat_score, tenant_id); PG rows are Drizzle camelCase. Normalize
+            // the CH rows to the same shape the cold-Parquet branch produces, or the
+            // UI's sourceIp/destinationIp/threatScore/storageTier render blank for
+            // every row served from the ClickHouse tier.
+            const chFresh = chRows
+              .filter((r: any) => r.id == null || !seenIds.has(r.id))
+              .map((r: any) => ({
+                id: r.id,
+                timestamp: r.timestamp,
+                tenantId: r.tenant_id ?? r.tenantId,
+                source: r.source,
+                level: r.level,
+                category: r.category,
+                sourceIp: r.source_ip ?? r.sourceIp,
+                destinationIp: r.dest_ip ?? r.destination_ip ?? r.destinationIp,
+                user: r.user,
+                action: r.action,
+                protocol: r.protocol,
+                port: r.port,
+                threatScore: r.ai_threat_score ?? r.threat_score ?? r.threatScore,
+                message: r.message,
+                hostname: r.hostname,
+                application: r.application,
+                storageTier: r.storage_tier ?? r.storageTier ?? "warm",
+              }));
             rows = rows.concat(chFresh).slice(0, queryLimit);
             // CH holds the complete retained range (⊇ PG's recent window), so its
             // count is the best total; max() degrades to pgTotal if CH errored.

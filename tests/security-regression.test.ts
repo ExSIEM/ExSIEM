@@ -1148,6 +1148,44 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "clickhouseClient.ts: column DDL must not place CODEC before DEFAULT (ClickHouse syntax error → security_logs never created)");
 }
 
+// ── 127. Fleet routes (cross-tenant infra) must be superadmin-gated ──────────────
+{
+  const fr = read("server/fleetRoutes.ts");
+  ok(!/requireAdmin/.test(fr) && /requireSuperAdmin/.test(fr) &&
+     /"\/api\/fleet\/overview", isAuthenticated, requireSuperAdmin/.test(fr),
+    "fleetRoutes.ts: fleet/cluster routes must require superadmin (cross-tenant node inventory/alerts), not tenant-scoped admin");
+}
+
+// ── 128. ExQL dedup DISTINCT ON must be row-capped (no unbounded stream) ─────────
+{
+  const eq = stripComments(read("server/exqlEngine.ts"));
+  ok(/selectDistinctOn\(\[dedupCol\]\)[\s\S]{0,160}\.limit\(50000\)/.test(eq),
+    "exqlEngine.ts: dedup selectDistinctOn must have .limit() (unbounded DISTINCT ON is a multi-tenant OOM/DoS)");
+}
+
+// ── 129. Default NDJSON cold export must persist the full investigative field set ─
+{
+  const st = stripComments(read("server/storageTieringEngine.ts"));
+  ok(/action: log\.action/.test(st) && /threatScore: log\.threatScore/.test(st) && /iocs: log\.iocs/.test(st),
+    "storageTieringEngine.ts: NDJSON cold export must include user/action/protocol/port/threatScore/hostname/application/iocs (PG rows are deleted after export)");
+}
+
+// ── 130. Correlation count-clause must not translate a JS regex to Postgres ~* ────
+{
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  ok(!/~\* \$\{firstCond\.regex\.source\}/.test(rp) &&
+     /op === "regex" \|\| op === "not_regex"\) return sql``/.test(rp),
+    "realtimePipeline.ts: regex/not_regex first-condition count clause must not use PG ~* (silent detection miss on JS-only regex)");
+}
+
+// ── 131. Mobile playbook execute must go through the engine (approval + counters) ─
+{
+  const mr = stripComments(read("server/mobileRoutes.ts"));
+  ok(/executePlaybook\(id, user\.id, "mobile"/.test(mr) &&
+     !/set\(\{\s*executionCount: sql`\$\{soarPlaybooks\.executionCount\} \+ 1`/.test(mr),
+    "mobileRoutes.ts: /playbooks/:id/execute must call executePlaybook (enforces approval + maintains counters), not a manual counter bump");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -1172,7 +1172,7 @@ export default function OffensesPage() {
                   </div>
                   <div className="ml-4">
                     <p className="text-2xl font-bold">
-                      {filteredOffenses.filter((o: Offense) => o.status === "open").length}
+                      {(Array.isArray(offenses) ? offenses : []).filter((o: Offense) => o.status === "open").length}
                     </p>
                     <p className="text-sm text-muted-foreground">Open Offenses</p>
                   </div>
@@ -1188,7 +1188,7 @@ export default function OffensesPage() {
                   </div>
                   <div className="ml-4">
                     <p className="text-2xl font-bold">
-                      {filteredOffenses.reduce((sum: number, o: Offense) => sum + (o.artifactCount || 0), 0)}
+                      {(Array.isArray(offenses) ? offenses : []).reduce((sum: number, o: Offense) => sum + (o.artifactCount || 0), 0)}
                     </p>
                     <p className="text-sm text-muted-foreground">Artifacts</p>
                   </div>
@@ -1204,7 +1204,7 @@ export default function OffensesPage() {
                   </div>
                   <div className="ml-4">
                     <p className="text-2xl font-bold">
-                      {filteredOffenses.filter((o: Offense) => o.status === "investigating").length}
+                      {(Array.isArray(offenses) ? offenses : []).filter((o: Offense) => o.status === "investigating").length}
                     </p>
                     <p className="text-sm text-muted-foreground">Investigating</p>
                   </div>

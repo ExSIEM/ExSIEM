@@ -7,6 +7,7 @@ const mobileLog = createChildLogger("mobile");
 import { db } from './db';
 import { offenses, alerts, uebaAnomalies, soarPlaybooks } from '@shared/schema';
 import { desc, eq, and, gte, count, sql, inArray } from 'drizzle-orm';
+import { executePlaybook } from './soarEngine';
 import { z } from 'zod';
 
 const router = Router();
@@ -383,17 +384,21 @@ router.post('/playbooks/:id/execute', isAuthenticated, requireAnalyst, async (re
       return res.status(400).json({ error: 'Playbook is disabled' });
     }
 
-    await db.update(soarPlaybooks)
-      .set({
-        executionCount: sql`${soarPlaybooks.executionCount} + 1`,
-        lastExecutedAt: new Date(),
-      })
-      .where(and(eq(soarPlaybooks.id, id), eq(soarPlaybooks.tenantId, tenantId)));
+    // Actually RUN the playbook through the engine — the previous code only bumped
+    // executionCount and returned a fabricated executionId, so no steps ran, no
+    // execution row was recorded (never appeared in history), the requiresApproval
+    // gate (host isolation / run_script) was skipped entirely, AND the manual bump
+    // double-counted because executePlaybook maintains execution_count itself. The
+    // engine enforces approval, concurrency limits, and the counters.
+    const execution = await executePlaybook(id, user.id, "mobile", undefined, undefined, req.body?.triggerEvent);
 
-    return res.json({ 
-      success: true, 
-      message: `Playbook "${playbook[0].name}" execution started`,
-      executionId: `exec-${Date.now()}`,
+    return res.json({
+      success: true,
+      message: execution?.status === "waiting_approval"
+        ? `Playbook "${playbook[0].name}" queued — approval required before it runs`
+        : `Playbook "${playbook[0].name}" execution started`,
+      executionId: execution?.executionId,
+      status: execution?.status,
     });
   } catch (error: any) {
     mobileLog.error(`Mobile POST /playbooks/:id/execute error: ${error?.message ?? String(error)}`, { stack: error?.stack });

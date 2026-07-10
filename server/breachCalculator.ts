@@ -1068,6 +1068,10 @@ export function registerBreachCalculatorRoutes(app: Express): void {
       const merged = { ...dbRowToAssessment(existing), ...body };
       merged.breachDiscoveredAt = new Date(merged.breachDiscoveredAt);
       if (merged.breachOccurredAt) merged.breachOccurredAt = new Date(merged.breachOccurredAt);
+      // Clamp like the POST path: a negative record count flips statutory fine ranges
+      // negative and breaks the min ≤ likely ≤ max invariant (e.g. CCPA
+      // 2500 × -1e6 → minFine > maxFine), which then persists and sums into totals.
+      merged.estimatedRecordsAffected = Math.max(0, Math.trunc(Number(merged.estimatedRecordsAffected) || 0));
 
       const exposure = calculateBreachExposure(merged);
 

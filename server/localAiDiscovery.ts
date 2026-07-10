@@ -72,7 +72,7 @@ export async function probeAnyEndpoint(rawUrl: string): Promise<DiscoveredServer
 
   // Strategy 1: OpenAI-compatible /v1/models
   try {
-    const resp = await fetch(`${withV1(base)}/models`, { signal: AbortSignal.timeout(5000) });
+    const resp = await fetch(`${withV1(base)}/models`, { signal: AbortSignal.timeout(5000), redirect: "error" });
     if (resp.ok) {
       const body = await resp.json() as any;
       const models: string[] = (body.data || [])
@@ -95,7 +95,7 @@ export async function probeAnyEndpoint(rawUrl: string): Promise<DiscoveredServer
 
   // Strategy 2: Ollama /api/tags
   try {
-    const resp = await fetch(`${base}/api/tags`, { signal: AbortSignal.timeout(5000) });
+    const resp = await fetch(`${base}/api/tags`, { signal: AbortSignal.timeout(5000), redirect: "error" });
     if (resp.ok) {
       const body = await resp.json() as any;
       const models: string[] = (body.models || [])
@@ -122,6 +122,7 @@ export async function probeAnyEndpoint(rawUrl: string): Promise<DiscoveredServer
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model: 'default', messages: [{ role: 'user', content: 'hi' }], max_tokens: 1 }),
       signal: AbortSignal.timeout(8000),
+      redirect: "error",
     });
     // 200 or 400/422 (bad request but server exists) both mean the server is alive
     if (resp.status < 500) {
@@ -230,7 +231,7 @@ async function probeKnownPort(
 ): Promise<DiscoveredServer | null> {
   const base = `http://127.0.0.1:${port}`;
   try {
-    const resp = await fetch(profile.probeUrl(base), { signal: AbortSignal.timeout(3000) });
+    const resp = await fetch(profile.probeUrl(base), { signal: AbortSignal.timeout(3000), redirect: "error" });
     if (!resp.ok) return null;
     const body = await resp.json();
     const models = profile.parseModels(body).filter(Boolean);

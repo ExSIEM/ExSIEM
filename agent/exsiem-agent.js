@@ -2405,8 +2405,19 @@ function downloadToFile(url, destPath, timeoutMs = 30000) {
         reject(new Error(`HTTP ${res.statusCode} downloading ${url}`));
         return;
       }
+      // Cap the download body the same way doRequest caps control-plane responses:
+      // a compromised/MITM server must not be able to stream an unbounded body and
+      // OOM-kill the root agent before the post-download sha256 check ever runs.
+      // Downloads (Node runtime, sidecars) are larger than API bodies, so use a
+      // generous, configurable cap (default 256 MB).
+      const MAX_DOWNLOAD_BYTES = Number(config.maxDownloadBytes) > 0 ? Number(config.maxDownloadBytes) : 256 * 1024 * 1024;
       const chunks = [];
-      res.on("data", (c) => chunks.push(c));
+      let total = 0;
+      res.on("data", (c) => {
+        total += c.length;
+        if (total > MAX_DOWNLOAD_BYTES) { req.destroy(new Error(`Download exceeds ${Math.round(MAX_DOWNLOAD_BYTES / 1048576)} MB cap`)); return; }
+        chunks.push(c);
+      });
       res.on("end", () => {
         try {
           const dir = path.dirname(destPath);

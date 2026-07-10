@@ -572,7 +572,7 @@ export default function CorrelationRules() {
                             variant="ghost"
                             onClick={() => {
                               setSelectedRule(rule);
-                              const ruleLogicData = rule.ruleLogic || { conditions: [], timeWindow: 300, threshold: 1, customExpression: "" };
+                              const ruleLogicData = rule.ruleLogic || { conditions: [], timeWindow: 5, threshold: 1, customExpression: "" };
                               // Prefer top-level conditions over ruleLogic.conditions
                               const existingConditions =
                                 (rule.conditions?.length ? rule.conditions : null) ??

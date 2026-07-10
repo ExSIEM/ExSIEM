@@ -1291,7 +1291,13 @@ function detectUnusualLoginHours(tenantId: string, logs: any[]): DetectedAnomaly
     // not 23h — linear scoring produced ~23σ false positives for night-shift and
     // around-midnight users.
     if (baseline.stddev <= 0 || !isFinite(baseline.stddev)) continue;
-    const z = circularHourDistance(hour, baseline.mean) / baseline.stddev;
+    // Floor the login-hour stddev at 0.5h. A user whose logins cluster in one
+    // integer hour yields a circular stddev floored to ~0.001, so a benign login
+    // one hour off scored z = 1/0.001 = 1000 → a CRITICAL anomaly + BLADE offense
+    // every day. 0.5h keeps a real 3–4h deviation anomalous without flagging the
+    // normal ±1h jitter of a regular-schedule user.
+    const stddevHours = Math.max(baseline.stddev, 0.5);
+    const z = circularHourDistance(hour, baseline.mean) / stddevHours;
 
     if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD) {
       anomalies.push({
