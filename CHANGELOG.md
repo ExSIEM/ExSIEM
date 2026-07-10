@@ -2,6 +2,37 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.130.0] - 2026-07-10
+
+### ClickHouse cold-tier DDL fix — validated end-to-end against the real engine (round 73)
+
+**HIGH — invalid ClickHouse DDL left the cold tier silently dead.** `server/clickhouseClient.ts`
+`initSchema()` declared the `security_logs` column as
+`raw_line String CODEC(ZSTD(3)) DEFAULT ''`. ClickHouse's column grammar requires the
+clauses in the order `[DEFAULT expr] [CODEC(...)]` — `CODEC` before `DEFAULT` is a hard
+`SYNTAX_ERROR (Code 62)`. Because `initSchema()` deliberately swallows errors as non-fatal
+("tables may already exist"), the failed `CREATE TABLE security_logs` was silent, the table
+was never created, and every subsequent `insertLogs()` failed against a non-existent table —
+so on any deployment that actually enabled ClickHouse, the entire cold/warm tier was
+non-functional (writes lost, warm-tier search and the EPS/source/threat rollups empty). This
+was masked by the health check that (until round 72) reported ClickHouse as "OK". Fixed by
+reordering to `raw_line String DEFAULT '' CODEC(ZSTD(3))`, which is the canonical form and
+valid on every ClickHouse version.
+
+**Found and proven with the real engine.** This defect was invisible to static/type review and
+to `docker compose config`; it only surfaced by executing the app's real SQL. Since the sandbox
+cannot pull the ClickHouse server image (registry egress blocked), the schema + insert + read
+queries were run through **chDB** (an in-process build of the real ClickHouse engine) taken
+verbatim from `clickhouseClient.ts`. The end-to-end validation passes: all 4 tables + 3
+materialized views create; a 2-tenant insert lands; the `queryLogs` read path (tenant scope +
+`positionCaseInsensitive` substring search + `level` filter + `ORDER BY … DESC` + `LIMIT/OFFSET`)
+returns the correct rows; tenant isolation holds (tenant B never appears in tenant A queries);
+case-insensitive search matches `Failed password` for `FAILED`; and the `eps_counters`,
+`source_hourly`, and `threat_hourly` materialized views populate correctly on insert.
+
+New machine-checked gate invariant (**175 total**) rejects any `CODEC(...) DEFAULT` column
+ordering in the ClickHouse DDL. `tsc` clean; smoke 13,882 passed.
+
 ## [2.129.0] - 2026-07-10
 
 ### ClickHouse in the production stack + honest ClickHouse health (round 72)

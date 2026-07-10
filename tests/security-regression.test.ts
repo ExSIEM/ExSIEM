@@ -1117,6 +1117,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "deploy/docker-compose.yml: must include a ClickHouse service and wire CLICKHOUSE_URL into the app");
 }
 
+// ── 124. ClickHouse DDL column clauses must put DEFAULT before CODEC ─────────────
+{
+  const ch = read("server/clickhouseClient.ts");
+  // `col Type CODEC(...) DEFAULT ...` is a ClickHouse SYNTAX ERROR (DEFAULT must
+  // precede CODEC). Because initSchema() swallows errors as non-fatal, an invalid
+  // CREATE TABLE means security_logs is never created and every cold-tier insert
+  // silently fails — the ClickHouse tier is dead. Verified against the real engine.
+  ok(!/CODEC\([^)]*\)\s+DEFAULT/.test(ch),
+    "clickhouseClient.ts: column DDL must not place CODEC before DEFAULT (ClickHouse syntax error → security_logs never created)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

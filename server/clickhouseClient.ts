@@ -397,7 +397,7 @@ class ClickHouseService {
             user         LowCardinality(String) DEFAULT '',
             hostname     String DEFAULT '',
             application  LowCardinality(String) DEFAULT '',
-            raw_line     String CODEC(ZSTD(3)) DEFAULT '',
+            raw_line     String DEFAULT '' CODEC(ZSTD(3)),
             parser_used  LowCardinality(String) DEFAULT 'raw',
             ai_threat_score   Float32 DEFAULT 0,
             ai_category       LowCardinality(String) DEFAULT '',

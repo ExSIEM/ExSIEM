@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.129.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.130.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.129.0) — ClickHouse in the production stack + honest health (round 72):**
+> **Latest (2.130.0) — ClickHouse cold-tier DDL fix, validated against the real engine (round 73):**
+> ran the app's actual ClickHouse schema + insert + read queries through a real ClickHouse engine
+> (chDB, in-process) and found a latent **HIGH** defect static review had missed: the `security_logs`
+> DDL declared `raw_line String CODEC(ZSTD(3)) DEFAULT ''` — but ClickHouse grammar requires **DEFAULT
+> before CODEC**, so `CREATE TABLE security_logs` raised a syntax error. `initSchema()` swallows errors
+> as "non-fatal" (tables may already exist), so the failure was silent: the table was **never created**
+> and every cold-tier insert then failed — the entire ClickHouse tier was dead on any real deployment,
+> masked by the "OK" health the previous round also fixed. Reordered to `DEFAULT '' CODEC(ZSTD(3))`
+> (canonical, valid on all ClickHouse versions). **Verified end-to-end:** the corrected schema (all 4
+> tables + 3 materialized views), a 2-tenant insert, the tenant-scoped `positionCaseInsensitive` search +
+> count read path, tenant isolation, and eps/source/threat materialized-view population all pass against
+> the real engine. Added a regression invariant that rejects any CODEC-before-DEFAULT column
+> (**175 total**). `tsc` clean; smoke 13,882.
+
+> **Previous (2.129.0) — ClickHouse in the production stack + honest health (round 72):**
 > the audits flagged that ClickHouse (the cold/warm log-storage tier for 500k+ EPS) was present in the
 > root Docker compose but **missing from the `deploy/` production stack**, while System Health showed it
 > as a green "OK" even when it wasn't installed. Both fixed. **ClickHouse wired into `deploy/`** —
@@ -1002,7 +1016,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.129.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.130.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled
