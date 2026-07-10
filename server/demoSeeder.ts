@@ -1343,6 +1343,30 @@ async function seedFeatureTables(tenantId: string): Promise<void> {
         });
       }
       await db.insert(soarPlaybookExecutions).values(execRows);
+
+      // Reconcile the parent playbook's rollup counters with the execution rows
+      // we just seeded. Without this the soar_playbook_executions history tab
+      // shows runs while the playbook card's executionCount stays 0 (the live
+      // executePlaybook() and megaSeeder both maintain these counters, so demo
+      // data must too, or the UI and history disagree).
+      const stats = new Map<string, { total: number; success: number; failure: number; last: Date }>();
+      for (const r of execRows) {
+        const s = stats.get(r.playbookId) ?? { total: 0, success: 0, failure: 0, last: r.startedAt };
+        s.total += 1;
+        if (r.status === "completed") s.success += 1;
+        else if (r.status === "failed") s.failure += 1;
+        const when: Date = r.completedAt ?? r.startedAt;
+        if (when > s.last) s.last = when;
+        stats.set(r.playbookId, s);
+      }
+      for (const [pbId, s] of stats) {
+        await db.update(soarPlaybooks).set({
+          executionCount: sql`COALESCE(execution_count, 0) + ${s.total}`,
+          successCount: sql`COALESCE(success_count, 0) + ${s.success}`,
+          failureCount: sql`COALESCE(failure_count, 0) + ${s.failure}`,
+          lastExecutedAt: s.last,
+        }).where(eq(soarPlaybooks.id, pbId));
+      }
       log.info("Seeded SOAR playbook executions", { count: execRows.length });
     } else {
       log.warn("soar_playbook_executions seed skipped: no startup-seeded playbooks for tenant");

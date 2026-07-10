@@ -1089,6 +1089,16 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "auth.ts: setupAuth must not re-mount getSession()/passport (double session+passport per request)");
 }
 
+// ── 121. Demo seeder must reconcile playbook executionCount with seeded runs ─────
+{
+  const ds = stripComments(read("server/demoSeeder.ts"));
+  // After inserting soarPlaybookExecutions, the parent playbook rollup counters
+  // must be bumped, or the UI shows 0 executions while the history tab has rows.
+  ok(/insert\(soarPlaybookExecutions\)/.test(ds) &&
+     /update\(soarPlaybooks\)\.set\(\{[\s\S]*executionCount:/.test(ds),
+    "demoSeeder.ts: seeding soar executions must also update soarPlaybooks.executionCount (UI/history consistency)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

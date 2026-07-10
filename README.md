@@ -9,9 +9,26 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.127.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.128.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.127.0) — External-audit remediation round 70 (Bearer-ingest regression, ingest scope, session double-init):**
+> **Latest (2.128.0) — Operational-readiness round 71 (turnkey TLS profile, SOAR counter, deploy docs):**
+> closing the operational gaps the external audits flagged. **Turnkey production TLS —** a new
+> `deploy/docker-compose.tls.yml` overlay adds a [Caddy](https://caddyserver.com) reverse proxy that
+> terminates HTTPS and proxies to the app over the internal network (the app is already bound to
+> `127.0.0.1`, never publicly reachable except through the proxy). TLS is zero-config: by default Caddy
+> serves a locally-trusted self-signed cert (`EXSIEM_TLS_MODE=internal`) — instant HTTPS, no cert files;
+> set `EXSIEM_DOMAIN` + an email in `EXSIEM_TLS_MODE` for automatic Let's Encrypt. This also resolves the
+> "COOKIE_SECURE breaks login" report: with TLS terminated and `X-Forwarded-Proto` forwarded under
+> `trust proxy`, secure session cookies work as intended. **SOAR execution-counter fix —** the demo
+> seeder inserted `soar_playbook_executions` rows without reconciling the parent playbook's
+> `executionCount`/`successCount`/`lastExecutedAt`, so the UI showed 0 executions while the history tab
+> had rows (a real data-consistency defect an audit caught); the seeder now bumps the rollups like the
+> live `executePlaybook()` and `megaSeeder` already do. **Deployment docs —** DEPLOYMENT.md now leads with
+> a "deployment modes" matrix (lab HTTP vs production HTTPS vs VM) plus AI-model provisioning
+> (Claude/OpenAI/local Ollama-compatible) and demo-data steps, closing the discoverability gap. One new
+> gate invariant (**172 total**). `tsc` clean; smoke 13,882. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.127.0) — External-audit remediation round 70 (Bearer-ingest regression, ingest scope, session double-init):**
 > a third-party static code audit of the current build (Manus AI) surfaced a set of verified defects, four of
 > which were confirmed against the tree and fixed. **HIGH — Bearer machine-ingest regression:** `/api/logs/ingest`
 > and OTLP `/v1/logs` resolved the agent tenant by calling `storage.getLogAgentConfigsByTokenHash(...)` — a method
@@ -971,7 +988,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.127.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.128.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

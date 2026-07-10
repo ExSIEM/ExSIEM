@@ -1,0 +1,35 @@
+# ExSIEM — turnkey TLS reverse proxy (Caddy)
+#
+# Used by the production TLS overlay:
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.tls.yml up -d
+#
+# Default (EXSIEM_DOMAIN unset → "localhost", EXSIEM_TLS_MODE → "internal"):
+# Caddy serves HTTPS immediately using its own locally-trusted CA — no
+# certificate files, no openssl, no Let's Encrypt round-trip. Ideal for a lab or
+# internal host.
+#
+# Public deployment: in deploy/.env set
+#     EXSIEM_DOMAIN=siem.example.com
+#     EXSIEM_TLS_MODE=you@example.com     # any email → automatic Let's Encrypt
+# point DNS at this host, and open 80/443. Caddy then provisions and renews a
+# real certificate automatically. (`tls <email>` is valid Caddy syntax and puts
+# the site into ACME mode; `tls internal` uses the self-signed local CA.)
+
+{$EXSIEM_DOMAIN:localhost} {
+	tls {$EXSIEM_TLS_MODE:internal}
+
+	encode zstd gzip
+
+	# Preserve the real client IP / proto for the app's trust-proxy logic
+	# (the app runs with TRUSTED_PROXY_HOPS=1 behind this single proxy).
+	reverse_proxy exsiem:5000 {
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Real-IP {remote_host}
+	}
+
+	# HSTS is safe to advertise here because this vhost is TLS-terminated.
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	header X-Content-Type-Options "nosniff"
+	header X-Frame-Options "DENY"
+	header Referrer-Policy "strict-origin-when-cross-origin"
+}

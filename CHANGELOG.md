@@ -2,6 +2,48 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.128.0] - 2026-07-10
+
+### Operational-readiness round 71 (turnkey TLS profile, SOAR counter consistency, deployment docs)
+
+Closing the operational/deployment gaps surfaced by the external production-readiness
+audits. These are the "packaging and polish" items, not detection-engine changes.
+
+**Turnkey production TLS profile.** New `deploy/docker-compose.tls.yml` overlay + `deploy/Caddyfile`
+add a Caddy reverse proxy that terminates HTTPS on 80/443 and proxies to the app over the internal
+Docker network. The base stack already binds the app to `127.0.0.1`, so it is never publicly reachable
+except through the proxy; the overlay `!reset`s the bundled nginx's published ports so Caddy owns 80/443
+without collision. TLS is zero-config: `EXSIEM_TLS_MODE=internal` (default) serves a locally-trusted
+self-signed certificate with no cert files or openssl step; setting `EXSIEM_DOMAIN` to a public FQDN and
+`EXSIEM_TLS_MODE` to a contact email switches to automatic Let's Encrypt issuance/renewal. Usage:
+`docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.tls.yml up -d`. This also resolves
+the audit's "COOKIE_SECURE breaks login over HTTP" item — with real TLS at the proxy and
+`X-Forwarded-Proto` forwarded under `trust proxy`, the default secure-cookie behavior is correct and no
+`COOKIE_SECURE=false` override is needed (that override remains only for a deliberately plain-HTTP lab).
+
+**SOAR execution-counter data consistency (audit finding).** `demoSeeder` inserted
+`soar_playbook_executions` history rows but never updated the parent playbook's
+`executionCount`/`successCount`/`failureCount`/`lastExecutedAt`, so a freshly-seeded tenant showed 0
+executions on the playbook cards while the executions history tab listed runs. The live
+`executePlaybook()` and `megaSeeder` both maintain these rollups; `demoSeeder` now reconciles them from
+the rows it inserts, so the UI and history agree.
+
+**Deployment documentation.** DEPLOYMENT.md now opens with a "deployment modes at a glance" matrix
+(lab HTTP quick-start vs one-command production HTTPS vs VM/bare-metal `install.sh --tls-cert`), a
+turnkey-HTTPS walkthrough, AI-model provisioning (Anthropic / OpenAI / local Ollama-compatible endpoint,
+with the platform fully functional sans model), and how to load demo data (admin **Load Demo Data** /
+`POST /api/demo/seed` — never automatic). This closes the "no deployment guide / TLS unclear / AI not
+configured" discoverability gap; the underlying capabilities (nginx TLS install flow, `AI_MODEL_GUIDE.md`)
+already existed.
+
+Triaged from the audits, no change required: the "six broken API paths" are the auditor's assumed REST
+conventions (the real routes exist and respond); the `syslogWorker` `.ts`/`.js` resolution already has a
+fallback + explicit error; ClickHouse is optional (Postgres-only runs fine, CH is for 500k+ EPS).
+
+One new machine-checked gate invariant (**172 total**). `tsc` clean; smoke 13,882 passed.
+Note: the Caddy config uses standard documented syntax and the merged compose was validated with
+`docker compose config`; the Caddy image could not be pulled in the build sandbox to run `caddy validate`.
+
 ## [2.127.0] - 2026-07-10
 
 ### External-audit remediation round 70 (Bearer-ingest regression, ingest scope, session double-init, version drift)

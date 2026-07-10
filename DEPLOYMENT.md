@@ -2,6 +2,63 @@
 
 This guide covers deploying ExSIEM on your own virtual machine for production use.
 
+## Deployment modes at a glance
+
+Pick the mode that matches your goal. **Production means HTTPS** — do not expose the
+plain-HTTP quick-start stack on an untrusted network.
+
+| Mode | Command | TLS | Use for |
+|------|---------|-----|---------|
+| **Lab / quick start (HTTP)** | `docker compose up -d` (repo root) | none | local evaluation, an isolated VLAN |
+| **Production (HTTPS, turnkey)** | `docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.tls.yml up -d` | Caddy, automatic | real deployments |
+| **VM / bare-metal** | `./install.sh --tls-cert <crt> --tls-key <key>` | nginx + your cert | non-Docker hosts (see steps below) |
+
+### Production HTTPS in one command (Docker)
+
+The `deploy/docker-compose.tls.yml` overlay adds a [Caddy](https://caddyserver.com)
+reverse proxy that terminates TLS and proxies to the app over the internal network
+(the app itself is bound to `127.0.0.1` and never publicly reachable except through
+the proxy). TLS is turnkey:
+
+```bash
+cd deploy
+cp .env.production .env        # set POSTGRES/SESSION/FIELD secrets (openssl rand ...)
+
+# Self-signed, locally-trusted cert — instant HTTPS, no cert files (default):
+docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d
+
+# OR automatic Let's Encrypt — set a public FQDN + email, then the same command:
+#   EXSIEM_DOMAIN=siem.example.com
+#   EXSIEM_TLS_MODE=you@example.com
+```
+
+Because TLS now terminates at the proxy and `X-Forwarded-Proto` is forwarded with
+`trust proxy` enabled, the default secure-session-cookie behavior works as intended —
+there is no need to weaken `COOKIE_SECURE` (that override is only for a deliberately
+plain-HTTP lab install).
+
+### AI models (optional, enables the AI Analyst)
+
+The AI features are provider-agnostic and OFF until a model is configured. Set **one**
+of the following in your `.env` (or the Admin → AI Models UI) and restart:
+
+```bash
+ANTHROPIC_API_KEY=sk-ant-...     # Claude
+# or
+OPENAI_API_KEY=sk-...            # OpenAI
+# or point at a local/self-hosted OpenAI-compatible endpoint (Ollama, vLLM, LM Studio)
+```
+
+A fresh install runs fully without a model — detection, correlation, UEBA, SOAR, and
+IOC matching are all deterministic and need no LLM. See `docs/AI_MODEL_GUIDE.md`.
+
+### Demo data (optional)
+
+To populate a new tenant with realistic offenses, UEBA anomalies, IOCs, and SOAR
+execution history for a walkthrough, an admin can click **Load Demo Data** in the UI
+(or `POST /api/demo/seed` with an admin session). It is never seeded automatically, so
+a production tenant shows only real ingested data.
+
 ## Pre-Deployment Checklist
 
 - [ ] VM with Ubuntu 20.04+ through 24.04.3 LTS (minimum 4GB RAM, 20GB storage) - Fully tested on Ubuntu 24.04.3 LTS
