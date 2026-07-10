@@ -2,6 +2,49 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.116.0] - 2026-07-10
+
+### Correctness sweep — round 48 (query, ingest, correlation, cold-tier)
+
+A four-subsystem multi-agent audit (parsers/ingest, ExQL/search, tiering/cold-storage,
+threat-intel/correlation). Every fix below was verified by tracing the code path; `tsc --noEmit`
+clean, smoke (13,882) and parser suites green.
+
+- **HIGH — ExQL `alerts`/`offenses` sources ignored the operator (opposite results).** Unlike the
+  logs path (`buildCondition`), the alerts and offenses source builders mapped on the filter FIELD
+  only and never consulted the OPERATOR, so `status != resolved` returned only resolved,
+  `severity >= high` returned only high, and `message not_contains foo` returned rows that *do*
+  contain foo. Added operator-aware helpers (`sourceEq`/`sourceLike`/`sourceInList`) with
+  NULL-inclusive negation and severity-ranked ordered comparisons, mirroring the logs path.
+- **MED — ExQL log pagination was unstable.** The logs query ordered by `timestamp` only; security
+  logs routinely share a millisecond and Postgres does not order equal keys deterministically, so
+  `limit`/`offset` pages could skip or duplicate rows. Appended `desc(id)` as a unique tiebreaker.
+- **HIGH — parser `extractTimestamp` `RangeError` discarded a parsed event.** Its ISO branch called
+  `new Date(match).toISOString()` without the `isNaN` guard the other branches have. A line with an
+  out-of-range but regex-valid token (e.g. `2026-13-45T25:99:99`) threw, and the parser's outer
+  catch turned the event into a `parse_error` row — losing every field already extracted. Guarded.
+- **HIGH (detection) — extracted IOCs dropped on ingest.** `gateLog` built `parsedFields` without
+  `iocs`, and the syslog warm (steady-state) path omitted the `iocs` key, so `security_logs.iocs`
+  was NULL on every non-fast-lane ingest — detection rules and threat-intel enrichment could not
+  pivot on parser-extracted hashes/URLs/CVEs. Carried `iocs` through both paths.
+- **HIGH — correlation `groupBy` field-name mismatch disabled grouping on ~97 rules.** Out-of-box
+  threshold rules author `groupBy` in snake_case (`src_ip`/`source_ip`/`dst_ip`); the engine read
+  `log[groupByField]` and indexed the column map with the raw string, both camelCase-only, so
+  grouping silently no-op'd — the window `COUNT` ran tenant-wide with no per-group cooldown, firing
+  password-spray / port-scan rules across unrelated hosts. The IP aliases are normalized to the
+  canonical keys at rule-compile time (per-group counts only tighten firing).
+- **HIGH (ClickHouse deployments) — cold-tier rows inserted twice.** When ClickHouse is enabled the
+  batch writer already persists every log to CH at ingest (CH is the raw store), but
+  `transitionWarmToCold` re-inserted the same ids into the same plain `MergeTree` (no dedup) on the
+  warm→cold move — duplicating long-range fan-out results and double-counting the EPS / source /
+  threat materialized views for all tiered data. Removed the redundant re-insert.
+
+Deferred (flagged for a follow-up, not fixed here): ExQL `offset` is ignored on non-log sources
+(alerts/offenses/etc.); the non-grouped correlation `last_triggered` cooldown vs. per-source
+fingerprint interaction (needs an alert-volume product decision); `uniqueField` distinct-count
+rules count with plain `COUNT(*)`; and, in encrypted separate-frozen-bucket setups, the cold→frozen
+move rebinds the GCM AAD to the new key without re-encrypting.
+
 ## [2.115.0] - 2026-07-09
 
 ### Security-hardening sweep — round 66 (upload / deserialization / prototype-pollution)

@@ -9,9 +9,26 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.115.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.116.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.115.0) — Security-hardening sweep round 66 (upload / deserialization / proto-pollution):**
+> **Latest (2.116.0) — Correctness sweep round 48 (query, ingest, correlation, cold-tier):**
+> a four-subsystem multi-agent audit turned up six verified defects. **ExQL** — the `alerts`/
+> `offenses` search sources ignored the query OPERATOR and looked at the field only, so
+> `status != resolved` returned *only* resolved and `message not_contains foo` returned rows that
+> *do* contain foo (exact-opposite results); now operator-aware with NULL-inclusive negation, plus
+> a stable sort tiebreaker so paginated log reads don't skip/duplicate rows. **Ingest** — a
+> parser timestamp helper threw a `RangeError` on an out-of-range-but-regex-valid date token,
+> collapsing a fully-parsed event into a `parse_error` row and discarding every extracted field;
+> and parser-extracted **IOCs (hashes/URLs/CVEs) were dropped** on every non-fast-lane ingest so
+> detection/enrichment couldn't pivot on them. **Correlation** — ~97 out-of-box threshold rules
+> author `groupBy` in snake_case (`src_ip`/`source_ip`/`dst_ip`), which silently disabled grouping
+> and made the window count run **tenant-wide with no per-group cooldown**, firing spray/scan rules
+> on unrelated hosts; the aliases are now normalized to real columns. **Cold tier** — when
+> ClickHouse is enabled, warm→cold re-inserted rows already written at ingest into the same
+> dedup-less MergeTree, **doubling long-range results and every EPS/source/threat rollup**; removed
+> the redundant insert. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.115.0) — Security-hardening sweep round 66 (upload / deserialization / proto-pollution):**
 > three fresh-threat-class reviews — file-upload/multer (incl. zip-slip/zip-bomb), import &
 > deserialization parsers (Sigma YAML, STIX/OpenIOC XML, MISP, dashboard/playbook import), and
 > prototype-pollution across every recursive merge / dynamic-key write — all reviewed **clean,

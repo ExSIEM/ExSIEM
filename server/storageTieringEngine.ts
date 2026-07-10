@@ -27,7 +27,6 @@ const tlog = createChildLogger("tiering");
  */
 
 import { db } from "./db";
-import { clickhouse, type CHSecurityLog } from "./clickhouseClient";
 import {
   securityLogs, retentionPolicies, tenants,
   logStorageBuckets, logObjectReferences,
@@ -361,27 +360,15 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
       `).catch(() => {});
     }
 
-    // Also insert into ClickHouse cold tier (non-blocking if enabled)
-    if (clickhouse.isEnabled) {
-      const chLogs: CHSecurityLog[] = warmLogs.map((log: SecurityLog) => ({
-        id:          log.id,
-        tenant_id:   log.tenantId ?? "",
-        timestamp:   log.timestamp instanceof Date ? log.timestamp : new Date(log.timestamp),
-        source:      log.source || "unknown",
-        level:       (log.level as CHSecurityLog["level"]) || "info",
-        category:    log.category || "general",
-        message:     log.message || "",
-        source_ip:   log.sourceIp || undefined,
-        dest_ip:     log.destinationIp || undefined,
-        port:        log.port || undefined,
-        protocol:    log.protocol || undefined,
-        action:      log.action || undefined,
-        parser_used: "raw",
-      }));
-      await clickhouse.insertLogs(chLogs).catch((err: any) =>
-        tlog.warn(`ClickHouse cold-tier insert failed: ${err?.message ?? String(err)}`, { stack: err?.stack })
-      );
-    }
+    // NOTE: do NOT re-insert these rows into ClickHouse here. When ClickHouse is
+    // enabled, the batch writer already persists every log to the CH security_logs
+    // table at INGEST (batchLogWriter.ts, with the same `id` plus raw_line/user/
+    // hostname — CH is the raw store). The CH table is a plain MergeTree, which
+    // does NOT deduplicate by key, so a second insert of the same id on the
+    // warm→cold transition produced a DUPLICATE row — doubling long-range
+    // fan-out results and double-counting every materialized view (EPS, source,
+    // threat rollups) for all tiered data. The ingest write is authoritative;
+    // this transition only needs to move the row out of Postgres (below).
 
     // Delete exported logs from PostgreSQL using a parameterized IN list
     const ids = warmLogs.map((l: any) => l.id);

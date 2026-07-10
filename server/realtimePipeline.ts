@@ -331,6 +331,26 @@ async function refreshIocCache(): Promise<void> {
   }
 }
 
+// Normalize a rule's authoring `groupBy` field to the canonical camelCase key
+// that BOTH the log-object read (`log[field]`) and the grouped-count column map
+// (colMap in fireIfThresholdMet) understand. Many out-of-box rules author the
+// group field in snake_case (`src_ip`, `source_ip`, `dst_ip`, …); left as-is,
+// `log["src_ip"]` is undefined AND colMap has no such key, so grouping silently
+// disabled — the window COUNT then ran tenant-wide (every source lumped
+// together) with no per-group cooldown, firing spray/scan rules on unrelated
+// hosts. Mapping the common IP spellings to the real columns restores per-source
+// grouping (per-group counts are ≤ the tenant-wide count, so this only tightens
+// firing). Unmapped fields (e.g. process_name/url that live in the JSONB payload,
+// not a column) are left untouched — column-based grouping can't serve them.
+const GROUPBY_FIELD_ALIASES: Record<string, string> = {
+  src_ip: "sourceIp", source_ip: "sourceIp", srcip: "sourceIp", src: "sourceIp",
+  dst_ip: "destinationIp", destination_ip: "destinationIp", dstip: "destinationIp",
+};
+function normalizeGroupByField(gb: string | null | undefined): string | null {
+  if (!gb) return null;
+  return GROUPBY_FIELD_ALIASES[gb] ?? gb;
+}
+
 async function refreshCorrelationRules(): Promise<void> {
   try {
     // Exclude BOTH NULL and empty-string tenants: a rule with tenant_id = ''
@@ -372,7 +392,7 @@ async function refreshCorrelationRules(): Promise<void> {
         })),
         timeWindowMs: (rule.timeWindowMinutes || 5) * 60 * 1000,
         threshold: ruleLogic.threshold || 1,
-        groupByField: ruleLogic.groupBy || null,
+        groupByField: normalizeGroupByField(ruleLogic.groupBy),
         enabled: true,
       };
       // Build the tight match closure once per rule. See compileRule.

@@ -267,7 +267,7 @@ export function gateLogSync(
     isNoise: boolean;
     parsedOk: boolean;
     parsedMessage: string;
-    parsedFields: { sourceIp?: string; destinationIp?: string; user?: string; action?: string; application?: string; hostname?: string; protocol?: string; port?: number };
+    parsedFields: { sourceIp?: string; destinationIp?: string; user?: string; action?: string; application?: string; hostname?: string; protocol?: string; port?: number; iocs?: string[] };
     parserUsed?: string;
     effectiveLevel: string;
     effectiveCategory: string;
@@ -706,7 +706,12 @@ export async function gateLog(
       ? parsed.level : level;
     const score = scoreSecurityRelevance(parsed.message || text, effectiveLevel, effectiveCategory);
 
-    const parsedFields = { sourceIp: parsed.sourceIp, destinationIp: parsed.destinationIp, user: parsed.user, action: parsed.action, application: parsed.application, hostname: parsed.hostname, protocol: parsed.protocol, port: parsed.port };
+    // Carry the parser-extracted IOCs (hashes/URLs/CVEs/emails) through to the
+    // stored row: GateResult.parsedFields.iocs is declared and the ingest paths
+    // (processIngestedLogs, /api/logs/ingest, syslog cold/warm) copy it into
+    // security_logs.iocs so detection rules and threat-intel enrichment can pivot
+    // on them. Omitting it here left iocs NULL on every non-FAST_LANE ingest.
+    const parsedFields = { sourceIp: parsed.sourceIp, destinationIp: parsed.destinationIp, user: parsed.user, action: parsed.action, application: parsed.application, hostname: parsed.hostname, protocol: parsed.protocol, port: parsed.port, iocs: parsed.iocs };
 
     if (score < MIN_SCORE) {
       gateStats.droppedLowScore++;

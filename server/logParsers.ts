@@ -192,7 +192,16 @@ function parseSeverityFromPRI(pri: number): { facility: number; severity: number
 
 function extractTimestamp(line: string): string {
   const iso = line.match(/\b(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+\-]\d{2}:?\d{2})?)\b/);
-  if (iso) return new Date(iso[1]).toISOString();
+  // Guard with isNaN like the branches below: the regex matches structurally-
+  // valid but out-of-range values (e.g. "2026-13-45T25:99:99"), and
+  // `new Date(bad).toISOString()` throws a RangeError. Unguarded, that throw
+  // propagates up through the ~1300 parser call sites into parseLogLine's outer
+  // catch, collapsing a fully-parsed event to a parse_error row and discarding
+  // every field already extracted. Fall through to the other formats instead.
+  if (iso) {
+    const d = new Date(iso[1]);
+    if (!isNaN(d.getTime())) return d.toISOString();
+  }
   const rfc3164 = line.match(/^([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})/);
   if (rfc3164) {
     const d = new Date(`${rfc3164[1]} ${new Date().getFullYear()}`);

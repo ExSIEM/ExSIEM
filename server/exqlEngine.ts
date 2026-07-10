@@ -3540,8 +3540,12 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         const dataQuery = dedupCol
           ? db.selectDistinctOn([dedupCol]).from(securityLogs).where(where).orderBy(dedupCol, desc(securityLogs.timestamp))
           : useDistinctOnDedup
-            ? db.select().from(securityLogs).where(where).orderBy(orderCol).limit(50000).offset(0)
-            : db.select().from(securityLogs).where(where).orderBy(orderCol).limit(fetchLimit).offset(dbFetchOffset);
+            ? db.select().from(securityLogs).where(where).orderBy(orderCol, desc(securityLogs.id)).limit(50000).offset(0)
+            // Append a unique tiebreaker so paginated (limit/offset) reads are stable:
+            // security logs routinely share a timestamp (same ms / bulk ingest) and
+            // Postgres does not guarantee a deterministic order among equal sort keys,
+            // so without this, page N and N+1 could skip or duplicate rows.
+            : db.select().from(securityLogs).where(where).orderBy(orderCol, desc(securityLogs.id)).limit(fetchLimit).offset(dbFetchOffset);
 
         const [cntRows, fetchedRows] = await Promise.all([
           db.select({ count: sql<number>`count(*)::int` }).from(securityLogs).where(where),
@@ -3929,16 +3933,29 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter),
         ];
         for (const f of allFilters) {
-          if (f.field === "severity")   conditions.push(eq(offenses.severity, f.value as any));
-          else if (f.field === "status") conditions.push(eq(offenses.status, f.value as any));
-          else if (f.field === "source") conditions.push(ilike(offenses.source, `%${escapeLike(f.value)}%`));
-          else if (f.field === "category") conditions.push(ilike(offenses.category, `%${escapeLike(f.value)}%`));
-          else if (f.field === "title")  conditions.push(ilike(offenses.title, `%${escapeLike(f.value)}%`));
-          else if (f.field === "assignedTo") conditions.push(ilike(offenses.assignedTo, `%${escapeLike(f.value)}%`));
-          else if (f.field === "message") conditions.push(or(
-            ilike(offenses.title, `%${escapeLike(f.value)}%`),
-            ilike(offenses.description, `%${escapeLike(f.value)}%`),
-          ));
+          const op = f.operator;
+          if (f.field === "severity") {
+            // Ordered severity comparison ranks within the offense severity domain;
+            // otherwise honor in/not_in and NULL-inclusive `!=` (was a bare eq()
+            // that returned only the exact value and ignored negation entirely).
+            const toks = ORDERED_OPS.has(op)
+              ? severityTokensFor(op, f.value, ["informational", "low", "medium", "high", "critical"])
+              : null;
+            if (toks) conditions.push(toks.length ? sourceInList(offenses.severity, toks, "in") : sql`1=0`);
+            else if (op === "in" || op === "not_in") conditions.push(sourceInList(offenses.severity, f.value.split(","), op));
+            else conditions.push(sourceEq(offenses.severity, f.value, op));
+          }
+          else if (f.field === "status") {
+            if (op === "in" || op === "not_in") conditions.push(sourceInList(offenses.status, f.value.split(","), op));
+            else conditions.push(sourceEq(offenses.status, f.value, op));
+          }
+          else if (f.field === "source") conditions.push(sourceLike(offenses.source, f.value, op));
+          else if (f.field === "category") conditions.push(sourceLike(offenses.category, f.value, op));
+          else if (f.field === "title")  conditions.push(sourceLike(offenses.title, f.value, op));
+          else if (f.field === "assignedTo") conditions.push(sourceLike(offenses.assignedTo, f.value, op));
+          else if (f.field === "message") conditions.push(isNegLike(op)
+            ? and(sourceLike(offenses.title, f.value, op), sourceLike(offenses.description, f.value, op))
+            : or(sourceLike(offenses.title, f.value, "contains"), sourceLike(offenses.description, f.value, "contains")));
           else if (f.field === "riskScore") {
             const val = parseFloat(f.value);
             if (!isNaN(val)) {
@@ -6560,7 +6577,36 @@ function buildCondition(table: any, filter: Filter): any {
   }
 }
 
+// ── Operator-aware helpers for the alerts/offenses source builders ──────────
+// The logs path (buildCondition) already handles negation/exclusion operators
+// NULL-inclusively; the alerts and offenses builders historically looked at the
+// FIELD only and ignored the OPERATOR, so `status != resolved` returned only
+// resolved and `message not_contains foo` returned rows that DO contain foo —
+// the exact opposite of the request. These helpers restore correct, NULL-
+// inclusive negation (a row whose field is NULL is not the excluded value, so an
+// exclusion filter must return it — mirrors buildCondition).
+function isNegLike(op: string): boolean {
+  return op === "not_contains" || op === "not_ilike" || op === "!=";
+}
+// Exact eq / NULL-inclusive not-equal for enum-ish columns (status, severity, category=).
+function sourceEq(col: any, value: string, op: string): any {
+  return op === "!=" ? sql`(${col} IS NULL OR ${col} <> ${value})` : eq(col, value as any);
+}
+// Substring contains / NULL-inclusive NOT-contains for free-text columns.
+function sourceLike(col: any, value: string, op: string): any {
+  const pat = `%${escapeLike(value)}%`;
+  return isNegLike(op) ? sql`(${col} IS NULL OR ${col} NOT ILIKE ${pat})` : ilike(col, pat);
+}
+// IN / NULL-inclusive NOT IN over a value set.
+function sourceInList(col: any, values: string[], op: string): any {
+  const uniq = [...new Set(values.map(v => v.trim()).filter(v => v.length))];
+  if (!uniq.length) return op === "not_in" ? sql`1=1` : sql`1=0`;
+  const list = sql.join(uniq.map(v => sql`${v}`), sql`, `);
+  return op === "not_in" ? sql`(${col} IS NULL OR ${col} NOT IN (${list}))` : sql`${col} IN (${list})`;
+}
+
 function buildAlertCondition(filter: Filter): any {
+  const op = filter.operator;
   // Map security_logs level values to alert severity equivalents so that
   // "alerts level:error" or "alerts sev:high" work naturally across both tables.
   const ALERT_LEVEL_TO_SEV: Record<string, string[]> = {
@@ -6585,27 +6631,32 @@ function buildAlertCondition(filter: Filter): any {
         return matches.length === 1 ? eq(alerts.severity, matches[0] as any) : or(...matches.map(v => eq(alerts.severity, v as any)));
       }
     }
-    if (filter.operator === "in") {
+    if (op === "in" || op === "not_in") {
       const vals = filter.value.split(",").flatMap(v => ALERT_LEVEL_TO_SEV[v.trim().toLowerCase()] ?? [v.trim()]);
-      const unique = [...new Set(vals)];
-      return unique.length === 1 ? eq(alerts.severity, unique[0] as any) : or(...unique.map(v => eq(alerts.severity, v as any)));
+      return sourceInList(alerts.severity, vals, op);
     }
-    const sevVals = ALERT_LEVEL_TO_SEV[filter.value.toLowerCase()] ?? [filter.value];
+    const sevVals = [...new Set(ALERT_LEVEL_TO_SEV[filter.value.toLowerCase()] ?? [filter.value])];
+    // `severity != high` must exclude ALL of high's mapped values, NULL-inclusively.
+    if (op === "!=") return sourceInList(alerts.severity, sevVals, "not_in");
     return sevVals.length === 1 ? eq(alerts.severity, sevVals[0] as any) : or(...sevVals.map(v => eq(alerts.severity, v as any)));
   }
-  if (filter.field === "status")     return eq(alerts.status, filter.value as any);
-  if (filter.field === "category")   {
-    if (filter.operator === "contains" || filter.operator === "ilike")
-      return ilike(alerts.category, `%${escapeLike(filter.value)}%`);
-    return eq(alerts.category, filter.value as any);
+  if (filter.field === "status") {
+    if (op === "in" || op === "not_in") return sourceInList(alerts.status, filter.value.split(","), op);
+    return sourceEq(alerts.status, filter.value, op);
   }
-  if (filter.field === "message")    return or(
-    ilike(alerts.title, `%${escapeLike(filter.value)}%`),
-    ilike(alerts.description, `%${escapeLike(filter.value)}%`),
-  );
-  if (filter.field === "title")      return ilike(alerts.title, `%${escapeLike(filter.value)}%`);
-  if (filter.field === "assignedTo") return ilike(alerts.assignedTo, `%${escapeLike(filter.value)}%`);
-  if (filter.field === "source")     return ilike(alerts.title, `%${escapeLike(filter.value)}%`);
+  if (filter.field === "category") {
+    if (op === "contains" || op === "ilike" || isNegLike(op)) return sourceLike(alerts.category, filter.value, op);
+    return sourceEq(alerts.category, filter.value, op);
+  }
+  if (filter.field === "message") {
+    // NULL-inclusive negation must exclude the term from BOTH title and description.
+    return isNegLike(op)
+      ? and(sourceLike(alerts.title, filter.value, op), sourceLike(alerts.description, filter.value, op))
+      : or(sourceLike(alerts.title, filter.value, "contains"), sourceLike(alerts.description, filter.value, "contains"));
+  }
+  if (filter.field === "title")      return sourceLike(alerts.title, filter.value, op);
+  if (filter.field === "assignedTo") return sourceLike(alerts.assignedTo, filter.value, op);
+  if (filter.field === "source")     return sourceLike(alerts.title, filter.value, op);
   return sql`1=1`;
 }
 
