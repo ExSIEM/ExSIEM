@@ -595,6 +595,136 @@ export class LogStorageService {
     return this.writeToBucket(bucket, objectKey, data);
   }
 
+  /** Read an object's raw bytes from ANY backend (local/gcs/s3/minio). The
+   *  symmetric partner of putRawObject; used by the tiering engine for remote
+   *  cold/frozen reads (which previously threw "not implemented"). */
+  async getRawObject(bucket: LogStorageBucket, objectKey: string): Promise<Buffer> {
+    if (!objectKey || objectKey.includes("..") || objectKey.startsWith("/")) {
+      throw new Error("Invalid objectKey");
+    }
+    return this.readFromBucket(bucket, objectKey);
+  }
+
+  /** Delete an object's raw bytes from ANY backend (local/gcs/s3/minio). The
+   *  symmetric partner of putRawObject; used by the tiering engine's frozen purge
+   *  so remote-stored tenant data is PHYSICALLY erased at retention expiry (a
+   *  GDPR/PCI right-to-erasure requirement), not merely dereferenced. Idempotent:
+   *  an already-absent object resolves successfully rather than throwing, so a
+   *  half-completed prior purge can be retried to completion. */
+  async deleteRawObject(bucket: LogStorageBucket, objectKey: string): Promise<void> {
+    if (!objectKey || objectKey.includes("..") || objectKey.startsWith("/")) {
+      throw new Error("Invalid objectKey");
+    }
+    return this.deleteFromBucket(bucket, objectKey);
+  }
+
+  private async deleteFromBucket(bucket: LogStorageBucket, objectKey: string): Promise<void> {
+    const backend = bucket.storageBackend || "local";
+    switch (backend) {
+      case "gcs":
+        return await this.deleteFromGCSBucket(bucket, objectKey);
+      case "s3":
+        return await this.deleteFromS3Bucket(bucket, objectKey);
+      case "minio":
+        return await this.deleteFromMinioBucket(bucket, objectKey);
+      case "local":
+      default:
+        return await this.deleteFromLocalBucket(bucket, objectKey);
+    }
+  }
+
+  private async deleteFromLocalBucket(bucket: LogStorageBucket, objectKey: string): Promise<void> {
+    const basePath = path.resolve(bucket.basePath || this.localBasePath);
+    const fullPath = path.resolve(basePath, objectKey);
+    if (!fullPath.startsWith(basePath + path.sep) && fullPath !== basePath) {
+      throw new Error("Path traversal detected in objectKey");
+    }
+    try {
+      await fs.unlink(fullPath);
+    } catch (e: any) {
+      if (e?.code !== "ENOENT") throw e; // already gone → success (idempotent)
+    }
+  }
+
+  private async deleteFromGCSBucket(bucket: LogStorageBucket, objectKey: string): Promise<void> {
+    const gcsClient = this.getGCSClientForBucket(bucket);
+    const bucketName = bucket.bucketName;
+    if (!bucketName) throw new Error("GCS bucket name not configured");
+    try {
+      await gcsClient.bucket(bucketName).file(objectKey).delete();
+    } catch (e: any) {
+      if (e?.code === 404 || e?.code === "404") return; // already gone → success
+      throw e;
+    }
+  }
+
+  private async deleteFromS3Bucket(bucket: LogStorageBucket, objectKey: string): Promise<void> {
+    // S3 DELETE with AWS Sig V4 — mirrors writeToS3Bucket's signing. S3 returns
+    // 204 whether or not the key existed, so delete is naturally idempotent.
+    const region = bucket.bucketRegion || process.env.AWS_REGION || "us-east-1";
+    const bucketName = bucket.bucketName || bucket.name;
+    const accessKey = bucket.awsAccessKeyId || process.env.AWS_ACCESS_KEY_ID;
+    const secretKey = bucket.awsSecretAccessKey || process.env.AWS_SECRET_ACCESS_KEY;
+    const endpoint = bucket.customEndpoint;
+
+    if (!accessKey || !secretKey) {
+      throw new Error("S3 credentials not configured for this bucket");
+    }
+
+    const host = endpoint
+      ? new URL(endpoint).host
+      : `${bucketName}.s3.${region}.amazonaws.com`;
+    const baseUrl = endpoint || `https://${host}`;
+    const url = `${baseUrl}/${objectKey}`;
+
+    const sha256 = (d: string | Buffer) => crypto.createHash("sha256").update(d).digest("hex");
+    const hmac = (key: Buffer | string, data: string) => crypto.createHmac("sha256", key).update(data).digest();
+
+    const now = new Date();
+    const dateStamp = now.toISOString().replace(/[-:]/g, "").split(".")[0] + "Z";
+    const shortDate = dateStamp.substring(0, 8);
+    const payloadHash = sha256(""); // empty body for DELETE
+
+    const canonicalHeaders = `host:${host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${dateStamp}\n`;
+    const signedHeaders = "host;x-amz-content-sha256;x-amz-date";
+    const canonicalRequest = `DELETE\n/${objectKey}\n\n${canonicalHeaders}\n${signedHeaders}\n${payloadHash}`;
+    const credentialScope = `${shortDate}/${region}/s3/aws4_request`;
+    const stringToSign = `AWS4-HMAC-SHA256\n${dateStamp}\n${credentialScope}\n${sha256(canonicalRequest)}`;
+
+    const kDate = hmac(`AWS4${secretKey}`, shortDate);
+    const kRegion = hmac(kDate, region);
+    const kService = hmac(kRegion, "s3");
+    const kSigning = hmac(kService, "aws4_request");
+    const signature = crypto.createHmac("sha256", kSigning).update(stringToSign).digest("hex");
+
+    const authorization = `AWS4-HMAC-SHA256 Credential=${accessKey}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
+
+    const response = await fetch(url, {
+      method: "DELETE",
+      headers: {
+        "Host": host,
+        "x-amz-content-sha256": payloadHash,
+        "x-amz-date": dateStamp,
+        "Authorization": authorization,
+      },
+    });
+
+    // 204 No Content is the success code; 404 (some S3-compatible stores) means
+    // it's already gone — both are success for an idempotent erase.
+    if (!response.ok && response.status !== 404) {
+      const body = await response.text().catch(() => "");
+      throw new Error(`S3 bucket delete failed: ${response.status} ${body.substring(0, 200)}`);
+    }
+  }
+
+  private async deleteFromMinioBucket(bucket: LogStorageBucket, objectKey: string): Promise<void> {
+    // MinIO is S3-compatible — reuse the S3 deleter with the MinIO endpoint.
+    await this.deleteFromS3Bucket({
+      ...bucket,
+      customEndpoint: bucket.customEndpoint || process.env.MINIO_ENDPOINT || "http://localhost:9000",
+    } as any, objectKey);
+  }
+
   private async writeToBucket(
     bucket: LogStorageBucket,
     objectKey: string,

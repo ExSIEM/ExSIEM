@@ -480,45 +480,64 @@ async function purgeFrozenData(tenantId: string, config: TierConfig): Promise<nu
     try {
       const backend = (obj as any).storageBackend || "local";
 
-      // Remote (S3/GCS/MinIO) byte deletion is NOT wired in the tiering engine
-      // yet. The old code deleted the DB reference regardless of where the bytes
-      // actually lived — attesting destruction that never happened and orphaning
-      // tenant PII with no record left to ever find it (a GDPR/PCI "right to
-      // erasure" failure). Retain the reference for remote backends so the data
-      // stays tracked/queryable until remote purge is implemented; never fake it.
-      if (backend !== "local") {
-        tlog.warn(`Frozen purge skipped for ${obj.objectKey}: remote backend '${backend}' delete not implemented — reference retained (no false destruction attestation)`);
-        continue;
-      }
-
-      // Local backend: the bytes live under the object's bucket basePath, or
-      // COLD_EXPORT_DIR for label-only frozen objects (the tier LABEL changed but
-      // the file never physically moved out of the cold dir). The old code looked
-      // under FROZEN_EXPORT_DIR, which almost never held the bytes.
-      let basePath = COLD_EXPORT_DIR;
-      if ((obj as any).bucketId) {
-        const [bucket] = await db.select().from(logStorageBuckets)
-          .where(eq(logStorageBuckets.id, (obj as any).bucketId)).limit(1);
-        if (bucket?.basePath) basePath = bucket.basePath;
-      }
-      const baseResolved = path.resolve(basePath);
-      const localPath = path.resolve(baseResolved, obj.objectKey || "");
-      if (!localPath.startsWith(baseResolved + path.sep)) {
-        tlog.error(`Path traversal blocked for objectKey: ${obj.objectKey} — reference retained`);
-        continue;
-      }
-
       // Only delete the DB reference once the bytes are actually gone (deleted
       // now, or confirmed already-absent). A transient error leaves the reference
-      // in place for the next cycle to retry rather than silently losing track.
+      // in place for the next cycle to retry rather than silently losing track —
+      // never fake destruction (a GDPR/PCI "right to erasure" attestation must be
+      // truthful).
       let bytesGone = false;
-      try {
-        await fs.unlink(localPath);
-        bytesGone = true;
-      } catch (e: any) {
-        if (e?.code === "ENOENT") bytesGone = true;
-        else tlog.error(`Frozen purge: byte deletion failed for ${localPath}: ${e?.message ?? String(e)} — reference retained for retry`);
+
+      if (backend !== "local") {
+        // Remote (S3/GCS/MinIO): physically erase the object via the storage
+        // service (idempotent — an already-absent object counts as gone). The
+        // bucket row carries the credentials/endpoint, so a remote object with no
+        // bucketId can't be safely erased — retain its reference and warn rather
+        // than lose track of undeletable tenant data.
+        if (!(obj as any).bucketId) {
+          tlog.warn(`Frozen purge skipped for ${obj.objectKey}: remote backend '${backend}' object has no bucketId — reference retained (cannot resolve credentials to erase)`);
+          continue;
+        }
+        const [bucket] = await db.select().from(logStorageBuckets)
+          .where(eq(logStorageBuckets.id, (obj as any).bucketId)).limit(1);
+        if (!bucket) {
+          tlog.warn(`Frozen purge skipped for ${obj.objectKey}: bucket ${(obj as any).bucketId} not found — reference retained`);
+          continue;
+        }
+        try {
+          const { LogStorageService } = await import("./logStorageService");
+          const { DatabaseStorage } = await import("./storage");
+          const service = new (LogStorageService as any)(new DatabaseStorage());
+          await service.deleteRawObject(bucket, obj.objectKey || "");
+          bytesGone = true;
+        } catch (e: any) {
+          tlog.error(`Frozen purge: remote byte deletion failed for ${backend}:${obj.objectKey}: ${e?.message ?? String(e)} — reference retained for retry`);
+        }
+      } else {
+        // Local backend: the bytes live under the object's bucket basePath, or
+        // COLD_EXPORT_DIR for label-only frozen objects (the tier LABEL changed but
+        // the file never physically moved out of the cold dir). The old code looked
+        // under FROZEN_EXPORT_DIR, which almost never held the bytes.
+        let basePath = COLD_EXPORT_DIR;
+        if ((obj as any).bucketId) {
+          const [bucket] = await db.select().from(logStorageBuckets)
+            .where(eq(logStorageBuckets.id, (obj as any).bucketId)).limit(1);
+          if (bucket?.basePath) basePath = bucket.basePath;
+        }
+        const baseResolved = path.resolve(basePath);
+        const localPath = path.resolve(baseResolved, obj.objectKey || "");
+        if (!localPath.startsWith(baseResolved + path.sep)) {
+          tlog.error(`Path traversal blocked for objectKey: ${obj.objectKey} — reference retained`);
+          continue;
+        }
+        try {
+          await fs.unlink(localPath);
+          bytesGone = true;
+        } catch (e: any) {
+          if (e?.code === "ENOENT") bytesGone = true;
+          else tlog.error(`Frozen purge: byte deletion failed for ${localPath}: ${e?.message ?? String(e)} — reference retained for retry`);
+        }
       }
+
       if (!bytesGone) continue;
 
       await db.delete(logObjectReferences).where(eq(logObjectReferences.id, obj.id));
@@ -612,7 +631,14 @@ async function readFromBucket(bucket: any, objectKey: string): Promise<Buffer> {
     }
     return await fs.readFile(fullPath);
   }
-  throw new Error(`Read from ${backend} not implemented in tiering engine — use logStorageService`);
+  // Remote (S3/GCS/MinIO): route through the storage service, which holds the
+  // per-backend read implementations + credentials. Previously this threw
+  // "not implemented", so a cold/frozen object living on a remote bucket could
+  // be written but never read back (re-hydration / restore silently broken).
+  const { LogStorageService } = await import("./logStorageService");
+  const { DatabaseStorage } = await import("./storage");
+  const service = new (LogStorageService as any)(new DatabaseStorage());
+  return await service.getRawObject(bucket, objectKey);
 }
 
 // ── Get tenant tier config from retention policies ───────────────────────────

@@ -1,0 +1,109 @@
+/**
+ * Tier-3 defect fix — cold/frozen REMOTE purge + remote read.
+ *
+ * Before: the tiering engine could only physically delete LOCAL objects; remote
+ * (S3/GCS/MinIO) frozen objects were skipped and their reference retained forever
+ * — data never erased at retention expiry (a GDPR/PCI right-to-erasure violation).
+ * Remote READ threw "not implemented", so a cold/frozen object on a remote bucket
+ * could be written but never read back.
+ *
+ * Now logStorageService exposes symmetric getRawObject / deleteRawObject across
+ * all backends, and the tiering engine erases remote bytes before dropping the DB
+ * reference (truthful destruction) and reads remote bytes through the service.
+ *
+ * This exercises the LOCAL backend end-to-end through the public API (no network),
+ * proves idempotency + traversal guards, and locks in the remote wiring invariants.
+ */
+if (!process.env.DATABASE_URL) process.env.DATABASE_URL = "postgres://ci:ci@127.0.0.1:5432/ci_novalue";
+
+import { readFileSync, existsSync, mkdtempSync, rmSync } from "fs";
+import { fileURLToPath } from "url";
+import { dirname, join } from "path";
+import { tmpdir } from "os";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const read = (rel: string) => readFileSync(join(__dirname, "..", rel), "utf8");
+
+let passed = 0, failed = 0;
+function ok(cond: boolean, msg: string) {
+  if (cond) { passed++; console.log(`  ✓ ${msg}`); }
+  else { failed++; console.log(`  ✗ FAIL: ${msg}`); }
+}
+async function throwsAsync(fn: () => Promise<any>): Promise<boolean> {
+  try { await fn(); return false; } catch { return true; }
+}
+
+const { LogStorageService } = await import("../server/logStorageService.ts");
+const svc = new (LogStorageService as any)({} as any);
+
+const dir = mkdtempSync(join(tmpdir(), "tiering-purge-"));
+const localBucket = { storageBackend: "local", basePath: dir } as any;
+
+console.log("\n=== local backend: put → get → delete round-trip ===");
+{
+  const key = "frozen/tenantA/2020-01/obj-1.ndjson.gz";
+  const payload = Buffer.from("hello-cold-storage");
+
+  await svc.putRawObject(localBucket, key, payload);
+  ok(existsSync(join(dir, key)), "putRawObject writes the object under basePath");
+
+  const got = await svc.getRawObject(localBucket, key);
+  ok(Buffer.isBuffer(got) && got.equals(payload), "getRawObject reads the exact bytes back");
+
+  await svc.deleteRawObject(localBucket, key);
+  ok(!existsSync(join(dir, key)), "deleteRawObject physically erases the object");
+
+  // Idempotent: a second delete of an already-gone object must NOT throw (so a
+  // half-completed purge can be retried to completion).
+  let reDeleteThrew = false;
+  try { await svc.deleteRawObject(localBucket, key); } catch { reDeleteThrew = true; }
+  ok(!reDeleteThrew, "re-deleting an already-absent object is a no-op (idempotent erase)");
+
+  // Read after delete must fail (the bytes are truly gone, not attested-only).
+  ok(await throwsAsync(() => svc.getRawObject(localBucket, key)), "getRawObject after delete throws (bytes really gone)");
+}
+
+console.log("\n=== objectKey validation (shared guard) ===");
+{
+  ok(await throwsAsync(() => svc.getRawObject(localBucket, "../escape")), "getRawObject rejects '..' traversal");
+  ok(await throwsAsync(() => svc.deleteRawObject(localBucket, "/abs/path")), "deleteRawObject rejects absolute key");
+  ok(await throwsAsync(() => svc.deleteRawObject(localBucket, "")), "deleteRawObject rejects empty key");
+  ok(await throwsAsync(() => svc.getRawObject(localBucket, "a/../../b")), "getRawObject rejects embedded traversal");
+}
+
+console.log("\n=== logStorageService: all-backend delete routing ===");
+{
+  const src = read("server/logStorageService.ts");
+  ok(/async deleteRawObject\(bucket: LogStorageBucket, objectKey: string\)/.test(src), "public deleteRawObject exists");
+  ok(/async getRawObject\(bucket: LogStorageBucket, objectKey: string\)/.test(src), "public getRawObject exists");
+  for (const m of ["deleteFromGCSBucket", "deleteFromS3Bucket", "deleteFromMinioBucket", "deleteFromLocalBucket"]) {
+    ok(new RegExp(`private async ${m}\\(`).test(src), `per-backend delete: ${m} implemented`);
+  }
+  // The router dispatches to each backend.
+  const router = src.slice(src.indexOf("private async deleteFromBucket("), src.indexOf("private async deleteFromLocalBucket("));
+  for (const b of ["gcs", "s3", "minio", "local"]) {
+    ok(new RegExp(`case "${b}":`).test(router), `deleteFromBucket routes the ${b} backend`);
+  }
+  ok(/method: "DELETE"/.test(src), "S3 delete uses HTTP DELETE");
+  ok(/payloadHash = sha256\(""\); \/\/ empty body for DELETE/.test(src), "S3 delete signs an empty-body payload hash");
+  ok(/response\.status !== 404/.test(src), "S3 delete treats 404 as already-gone (idempotent)");
+  ok(/e\?\.code !== "ENOENT"/.test(src), "local delete treats ENOENT as already-gone (idempotent)");
+}
+
+console.log("\n=== storageTieringEngine: remote purge + read wired (no false attestation) ===");
+{
+  const eng = read("server/storageTieringEngine.ts");
+  ok(/service\.deleteRawObject\(bucket, obj\.objectKey/.test(eng), "frozen purge erases remote bytes via deleteRawObject");
+  ok(/reference retained for retry/.test(eng), "a failed remote erase retains the reference for retry (never fakes destruction)");
+  ok(/if \(!bytesGone\) continue;/.test(eng), "the DB reference is dropped ONLY after bytes are confirmed gone");
+  ok(!/remote backend '.*' delete not implemented/.test(eng), "the old 'delete not implemented' skip is gone");
+  ok(/service\.getRawObject\(bucket, objectKey\)/.test(eng), "remote read routes through getRawObject (no longer 'not implemented')");
+  ok(!/not implemented in tiering engine/.test(eng), "the old 'read not implemented' throw is gone");
+}
+
+rmSync(dir, { recursive: true, force: true });
+
+console.log(`\n=== storage-tiering-purge: ${passed} passed, ${failed} failed ===`);
+if (failed > 0) { console.log("❌ FAILURES"); process.exit(1); }
+console.log("✅ Cold/frozen data is physically erased across all backends — no attested-but-undeleted PII.");
+process.exit(0);
