@@ -20,6 +20,7 @@ import { logIngestionSources } from "@shared/schema";
 import { eq, and, lte, sql, or, isNull } from "drizzle-orm";
 import { batchLogWriter } from "./batchLogWriter";
 import { createChildLogger } from "./logger";
+import { nextPollCursor } from "./cloudPollerCursor";
 import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
 import { encryptField, decryptField, isEncrypted } from "./security";
 
@@ -331,10 +332,21 @@ async function pollSource(source: any): Promise<void> {
     };
   });
 
-  // Inject through batchLogWriter. No `as any[]` cast — the entries must satisfy
-  // BatchLogEntry so a future field-name drift is caught at compile time.
+  // Inject through batchLogWriter and CAPTURE the result. These are valid
+  // security events — if any were dropped by ingest backpressure (lanes
+  // saturated), we must NOT advance the poll cursor past them, or they are lost
+  // forever. Instead hold the cursor and re-fetch the whole page next cycle
+  // (cloud APIs are cursor-based; at worst this re-delivers already-accepted
+  // events, deduped downstream by id — never silent loss of a real log).
+  let enqueueDropped = 0;
   if (entries.length > 0) {
-    batchLogWriter.enqueueMany(entries);
+    const enq = batchLogWriter.enqueueMany(entries);
+    enqueueDropped = enq.dropped;
+    if (enqueueDropped > 0) {
+      log.warn(
+        `Cloud source "${source.name}": ${enqueueDropped}/${entries.length} events shed by ingest backpressure — holding poll cursor to re-fetch next cycle (no data loss)`,
+      );
+    }
   }
 
   // Update source state
@@ -350,7 +362,9 @@ async function pollSource(source: any): Promise<void> {
       lastEventAt: now,
       status: "active",
       errorMessage: null,
-      pollCursor: newCursor ?? source.pollCursor,
+      // Only advance the cursor when nothing was shed; otherwise keep the
+      // current cursor so the shed events are re-fetched (zero loss).
+      pollCursor: nextPollCursor(enqueueDropped, newCursor, source.pollCursor),
       eventsReceived: sql`COALESCE(events_received, 0) + ${entries.length}`,
       eventsLastHour: resetHourly ? entries.length : sql`COALESCE(events_last_hour, 0) + ${entries.length}`,
       hourlyWindowStart: resetHourly ? now : source.hourlyWindowStart,
