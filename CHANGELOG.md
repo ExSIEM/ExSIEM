@@ -2,6 +2,40 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.122.0] - 2026-07-10
+
+### Security-hardening sweep — round 67 (session/CSRF, cache-key, timing-safe compares)
+
+Three fresh-threat-class adversarial reviews. `tsc --noEmit` clean; 13,882 project tests
+green; the security-regression gate at 160 invariants (1 new).
+
+**Reviewed clean (no live exploitable defects):**
+- **Session / cookie / CSRF:** the session cookie is `httpOnly: true` + `sameSite: 'lax'`
+  + `secure` in production; `SESSION_SECRET` fails fast at load (≥16 chars, no default
+  fallback); the session id is regenerated on every privilege transition (native login,
+  MFA pending/verify, first-install, OIDC, SAML); CORS is a strict allowlist (never origin
+  reflection) with `credentials: true`. SameSite=Lax blocks cross-site state-changing
+  requests, so CSRF is defended without a token. No custom cookies, no over-broad domain.
+- **Cache-key cross-tenant bleed:** every tenant-scoped cache (IOC/MISP/AI enrichment,
+  dashboards, offenses, rules, exec-reports, security-briefs, UEBA profiles, AI-model/config,
+  ingest dedup/threat-scoring, per-tenant parsers) includes `tenantId` in the key, and
+  invalidation is keyed to match the set. Un-keyed caches hold tenant-independent data
+  (query-text ASTs, NetFlow wire templates, public OSV data, install-level license).
+- **Timing-safe secret compares:** every live, attacker-reachable secret/token/HMAC/fingerprint
+  comparison (per-source ingest token, federated apiKey, cluster key, per-node secret, agent
+  action/query HMAC, mTLS fingerprint, MFA backup codes, update-manifest HMAC) uses
+  `crypto.timingSafeEqual` with a length pre-check.
+
+**Latent hardening applied:**
+- `verifyBundleIntegrity` (`server/forensicExporter.ts`) compared the forensic-bundle HMAC
+  signature with a plain `!==`. The function is currently unreferenced (dead code), so it's
+  not attacker-reachable today, but a plain compare would be a byte-by-byte timing-forge
+  oracle if it were ever wired to an import/verify endpoint. Switched to a length-guarded
+  `crypto.timingSafeEqual`.
+
+**Regression gate:** invariant #109 added — the forensic-bundle signature compare must use
+`timingSafeEqual`.
+
 ## [2.121.0] - 2026-07-10
 
 ### Correctness sweep round 49 (EDR ingestion, write-path fields, route authz, UEBA)

@@ -667,9 +667,14 @@ export async function verifyBundleIntegrity(bundleJson: string): Promise<{
     );
   }
 
-  // 2. Verify HMAC signature
+  // 2. Verify HMAC signature — constant-time. A plain `!==` on the signature leaks, via
+  // response timing, how many leading bytes matched, which (if this verifier is ever wired
+  // to an import/verify endpoint) would let an attacker forge a signature byte-by-byte.
   const expectedSig = hmacSha256B64(bundle.evidenceHash);
-  if (expectedSig !== bundle.signatureB64) {
+  const expBuf = Buffer.from(expectedSig);
+  const gotBuf = Buffer.from(String(bundle.signatureB64 ?? ""));
+  const sigValid = expBuf.length === gotBuf.length && crypto.timingSafeEqual(expBuf, gotBuf);
+  if (!sigValid) {
     issues.push("HMAC signature is invalid. Bundle may have been tampered with or signed with a different key.");
   }
 

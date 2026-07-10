@@ -996,6 +996,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "soarEngine.ts: the storeAs context write must be guarded by PROTECTED_CONTEXT_KEYS (same as set_variable)");
 }
 
+// ── 109. Forensic bundle HMAC signature must be compared in constant time ────────
+{
+  const fe = stripComments(read("server/forensicExporter.ts"));
+  ok(/crypto\.timingSafeEqual\(expBuf, gotBuf\)/.test(fe) && !/expectedSig !== bundle\.signatureB64/.test(fe),
+    "forensicExporter.ts: verifyBundleIntegrity must compare the HMAC signature with timingSafeEqual (no timing-forge oracle)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

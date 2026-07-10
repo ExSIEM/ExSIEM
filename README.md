@@ -9,9 +9,22 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.121.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.122.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.121.0) — Correctness sweep round 49 (EDR ingestion, write-path fields, route authz, UEBA):**
+> **Latest (2.122.0) — Security-hardening sweep round 67 (session/CSRF, cache, timing-safe):**
+> three fresh-threat-class reviews — session/cookie/CSRF posture, cache-key cross-tenant bleed,
+> and non-constant-time secret comparisons — all reviewed **clean, no live exploitable defects**.
+> Session cookies are `httpOnly` + `sameSite: 'lax'` + secure-in-prod with the id regenerated on
+> every privilege transition, `SESSION_SECRET` fails fast (no default), and CORS is a strict
+> allowlist — so CSRF is blocked by SameSite. Every tenant-scoped cache includes `tenantId` in its
+> key with invalidation aligned to the set keys. Every *live, attacker-reachable* secret/token/HMAC
+> compare already uses `crypto.timingSafeEqual` with a length guard. One latent hardening applied:
+> `verifyBundleIntegrity` (a forensic-bundle verifier, currently unreferenced dead code) compared
+> its HMAC signature with `!==`; switched to a length-guarded `timingSafeEqual` so it can't become a
+> timing-forge oracle if ever wired to an import endpoint. One new gate invariant (160 total). See
+> [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.121.0) — Correctness sweep round 49 (EDR ingestion, write-path fields, route authz, UEBA):**
 > a four-subsystem multi-agent audit surfaced nine verified defects (4 HIGH). **EDR/cloud ingestion —**
 > the 17-platform EDR poller advanced its cursor *unconditionally*, discarding the batch writer's
 > `dropped` count; when ingest backpressure shed a fetched page (spool off) the cursor still moved past
@@ -865,7 +878,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.115.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.122.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled
