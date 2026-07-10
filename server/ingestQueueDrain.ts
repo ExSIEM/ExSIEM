@@ -25,8 +25,22 @@ const dlog = createChildLogger("ingest-queue-drain");
 
 const FLUSH_MS     = parseInt(process.env.INGEST_QUEUE_DRAIN_MS   ?? "500",   10);
 const BATCH_MAX    = parseInt(process.env.INGEST_QUEUE_BATCH_MAX  ?? "10000", 10);
-const LANES        = parseInt(process.env.INGEST_QUEUE_LANES      ?? "4",     10);
+const BASE_LANES   = parseInt(process.env.INGEST_QUEUE_LANES      ?? "4",     10);
+const MAX_LANES    = Math.max(BASE_LANES, parseInt(process.env.INGEST_QUEUE_LANES_MAX ?? String(BASE_LANES * 4), 10));
 const MAX_DRAIN_MS = parseInt(process.env.INGEST_QUEUE_MAX_DRAIN_MS ?? "4000", 10);
+
+// Elastic lane count: capacityMonitor bumps this toward MAX_LANES when the queue
+// is backing up (orchestrator-independent, in-node relief) and eases it back to
+// BASE_LANES when healthy. Clamped to [BASE_LANES, MAX_LANES]; each lane takes
+// its own copyPool connection, so MAX_LANES bounds the connection draw.
+let _lanes = BASE_LANES;
+export function setDrainLanes(n: number): number {
+  _lanes = Math.max(BASE_LANES, Math.min(MAX_LANES, Math.round(n)));
+  return _lanes;
+}
+export function getDrainLaneInfo(): { lanes: number; base: number; max: number } {
+  return { lanes: _lanes, base: BASE_LANES, max: MAX_LANES };
+}
 
 let _timer: NodeJS.Timeout | null = null;
 let _stopped = false;
@@ -92,15 +106,16 @@ async function drainCycle(): Promise<number> {
   const deadline = Date.now() + MAX_DRAIN_MS;
   let total = 0;
   try {
+    const laneCount = _lanes;
     const results = await Promise.all(
-      Array.from({ length: LANES }, (_, i) => drainLane(i, deadline)),
+      Array.from({ length: laneCount }, (_, i) => drainLane(i, deadline)),
     );
     total = results.reduce((s, n) => s + n, 0);
     if (total > 0) {
       _drainedTotal += total;
       _cycleCount++;
       if (_cycleCount % 20 === 0 || total > 25_000) {
-        dlog.info(`[IngestQueueDrain] cycle=${_cycleCount} moved=${total} lanes=${LANES} total=${_drainedTotal}`);
+        dlog.info(`[IngestQueueDrain] cycle=${_cycleCount} moved=${total} lanes=${laneCount} total=${_drainedTotal}`);
       }
     }
   } catch (err: any) {
@@ -117,7 +132,7 @@ export function startIngestQueueDrain(): void {
   ensureIngestQueueTable()
     .then(() => {
       dlog.info(
-        `[IngestQueueDrain] started — interval=${FLUSH_MS}ms lanes=${LANES} ` +
+        `[IngestQueueDrain] started — interval=${FLUSH_MS}ms lanes=${BASE_LANES}..${MAX_LANES} ` +
         `batch=${BATCH_MAX} maxDrain=${MAX_DRAIN_MS}ms`,
       );
       // Continuous-drain: if a cycle moved a full-ish batch the queue is still

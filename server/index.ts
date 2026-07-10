@@ -30,6 +30,7 @@ import { startDarkWebMonitor } from "./darkWebMonitor";
 import { optimizeDatabase, optimizeBrinIndexes, startPartitionScheduler } from "./dbOptimize";
 import { startStagingFlusher } from "./stagingFlusher";
 import { startIngestQueueDrain } from "./ingestQueueDrain";
+import { startCapacityMonitor } from "./capacityMonitor";
 import { startRollupRefresher } from "./rollupRefresher";
 import { startDistinctRollupRefresher } from "./distinctRollupRefresher";
 import { startRetentionEnforcement } from "./retentionEngine";
@@ -399,6 +400,15 @@ async function startServer(): Promise<void> {
       startIngestQueueDrain();
     }
 
+    // Capacity signal + scale-out (sub-phase 3): sample queue/spool depth and
+    // enqueue-vs-drain rate, drive the healthy→backing_up→spilling→critical state
+    // machine, elastically add drain lanes under backlog, and poke the scale-out
+    // webhook on critical. Feeds /api/health's ingest block and /metrics. Runs on
+    // every node's worker 1 (each node monitors its own local pressure).
+    if (workerId() <= 1) {
+      startCapacityMonitor();
+    }
+
     // Start real-time analysis pipeline (AI sampling + correlation engine)
     startRealtimePipeline();
 
@@ -684,6 +694,10 @@ async function startServer(): Promise<void> {
         const { stopIngestQueueDrain } = await import("./ingestQueueDrain");
         stopIngestQueueDrain();
       } catch (e: any) { log(`ingestQueueDrain stop failed: ${e?.message}`); }
+      try {
+        const { stopCapacityMonitor } = await import("./capacityMonitor");
+        stopCapacityMonitor();
+      } catch (e: any) { log(`capacityMonitor stop failed: ${e?.message}`); }
 
       // Flush and stop log writer last (it needs DB connection)
       try {

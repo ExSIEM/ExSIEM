@@ -139,6 +139,8 @@ jobs:
         run: npx tsx tests/ingest-spool.test.ts
       - name: Durable ingest queue + horizontal drain (no-op by default, FOR UPDATE SKIP LOCKED exactly-once, resend-dedup, SPOF retired)
         run: npx tsx tests/ingest-queue.test.ts
+      - name: Capacity signal + scale-out (state machine healthy→backing_up→spilling→critical, spilling stays 200, Prometheus SLO exsiem_ingest_dropped_total)
+        run: npx tsx tests/capacity-monitor.test.ts
       - name: Agent sidecar auto-provisioner (manifest fetch, os/arch select, download+verify, fail-closed, idempotent)
         run: npx tsx tests/agent-ktelfetch.test.ts
       - name: Hardware harness simulation

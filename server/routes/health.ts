@@ -3,6 +3,7 @@ import { createChildLogger } from "../logger";
 const healthLog = createChildLogger("health");
 import { db } from '../db';
 import { sql } from 'drizzle-orm';
+import { getIngestMetrics, isIngestReady, getCapacityState } from '../capacityMonitor';
 import { readFileSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
@@ -70,8 +71,17 @@ export async function healthCheck(req: Request, res: Response) {
     // dominant cost of the endpoint (p99 ~900ms under load).
     const modules = await getCachedModuleStatuses();
 
+    // Ingest capacity block. A `spilling`/`backing_up` node is WORKING (draining
+    // its durable spool/queue) — it must stay in the load balancer, so it does
+    // NOT degrade the top-level status or the HTTP code. Only `critical` (active
+    // loss / spool disk near full / deep queue not draining) is surfaced as a
+    // degraded status; readiness (below) is what pulls it from rotation.
+    const ingest = getIngestMetrics();
+
     const healthData = {
-      status: dbStatus === 'healthy' ? 'healthy' : 'degraded',
+      status: dbStatus === 'healthy'
+        ? (ingest.state === 'critical' ? 'degraded' : 'healthy')
+        : 'degraded',
       timestamp: new Date().toISOString(),
       uptime: Math.floor(uptime),
       version: _appVersion,
@@ -86,12 +96,15 @@ export async function healthCheck(req: Request, res: Response) {
         external: Math.round(memoryUsage.external / 1024 / 1024) // MB
       },
       modules,
+      ingest,
       responseTime: Date.now() - startTime
     };
 
-    // Set appropriate status code
+    // Set appropriate status code. Note: a healthy DB + spilling ingest stays 200
+    // — the node is absorbing a burst durably, not failing. Only a DB failure or
+    // ingest `critical` degrades to 503.
     const statusCode = healthData.status === 'healthy' ? 200 : 503;
-    
+
     res.status(statusCode).json(healthData);
     
   } catch (error) {
@@ -114,12 +127,27 @@ export async function readinessCheck(req: Request, res: Response) {
   try {
     // Test critical dependencies
     await db.execute(sql`SELECT 1`);
-    
+
+    // Ingest readiness: pull this node out of rotation ONLY when capacity is
+    // `critical` (active loss / spool disk near full / deep queue not draining).
+    // A spilling or backing_up node stays ready — it's draining a durable burst
+    // and evicting it would strand its backlog and shift load onto its peers.
+    const state = getCapacityState();
+    if (!isIngestReady(state)) {
+      res.status(503).json({
+        status: 'not_ready',
+        reason: `ingest_${state}`,
+        ingest: getIngestMetrics(),
+        timestamp: new Date().toISOString(),
+      });
+      return;
+    }
+
     res.status(200).json({
       status: 'ready',
       timestamp: new Date().toISOString()
     });
-    
+
   } catch (error) {
     healthLog.error(`Readiness check failed: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     

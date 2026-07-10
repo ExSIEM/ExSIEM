@@ -1,0 +1,94 @@
+/**
+ * Prometheus /metrics endpoint (Phase-0 sub-phase 3; also the Tier-4 metrics item).
+ *
+ * Exposes the zero-drop SLO and ingest-pipeline gauges in Prometheus text format.
+ * The headline series is `exsiem_ingest_dropped_total` — its SLO target is 0:
+ * valid security logs are never dropped for performance. Disk-full evictions (the
+ * one sanctioned physical loss) are surfaced separately and loudly as
+ * `exsiem_ingest_spool_evicted_total` so they can't hide.
+ *
+ * Flag: METRICS_ENABLED (default off ⇒ 404, endpoint absent). Optional
+ * METRICS_TOKEN adds a Bearer gate for scrapers on an untrusted network.
+ */
+
+import { Request, Response } from "express";
+import { getIngestMetrics, getCapacityState } from "../capacityMonitor";
+import { batchLogWriter } from "../batchLogWriter";
+import { getIngestQueueStats } from "../ingestQueue";
+import { getIngestQueueDrainStats } from "../ingestQueueDrain";
+
+export function metricsEnabled(): boolean {
+  return process.env.METRICS_ENABLED === "true";
+}
+
+const STATES = ["healthy", "backing_up", "spilling", "critical"] as const;
+
+function line(name: string, help: string, type: "counter" | "gauge", value: number, labels = ""): string {
+  return `# HELP ${name} ${help}\n# TYPE ${name} ${type}\n${name}${labels} ${value}\n`;
+}
+
+export function renderPrometheus(): string {
+  const m = getIngestMetrics();
+  const bw = batchLogWriter.getStats();
+  const q = getIngestQueueStats();
+  const d = getIngestQueueDrainStats();
+  let out = "";
+
+  // ── The SLO ────────────────────────────────────────────────────────────────
+  out += line("exsiem_ingest_dropped_total",
+    "Valid security logs dropped for performance. SLO target: 0 (zero-drop).",
+    "counter", m.droppedTotal);
+  out += line("exsiem_ingest_spool_evicted_total",
+    "Logs evicted by a physically-full disk spool — the only sanctioned loss.",
+    "counter", m.spoolEvictedTotal);
+
+  // ── Backlog depth ────────────────────────────────────────────────────────
+  out += line("exsiem_ingest_queue_depth",
+    "Rows in the durable ingest_queue awaiting cross-node drain.",
+    "gauge", m.queueDepth);
+  out += line("exsiem_ingest_spool_bytes",
+    "Bytes currently held in the durable on-disk ingest spool.",
+    "gauge", m.spoolBytes);
+
+  // ── Rates ────────────────────────────────────────────────────────────────
+  out += line("exsiem_ingest_events_per_second",
+    "Events per second through the batch writer (sliding 60s).", "gauge", m.eventsPerSecond);
+  out += line("exsiem_ingest_enqueue_rate",
+    "Events per second entering the pipeline (last sample).", "gauge", m.enqueueRate);
+  out += line("exsiem_ingest_drain_rate",
+    "Rows per second the queue drain is moving (last sample).", "gauge", m.drainRate);
+  out += line("exsiem_ingest_drain_lanes",
+    "Active drain lanes (elastic: rises under backlog).", "gauge", m.drainLanes);
+
+  // ── Lifetime counters ────────────────────────────────────────────────────
+  out += line("exsiem_ingest_enqueued_total", "Total events enqueued.", "counter", bw.totalEnqueued);
+  out += line("exsiem_ingest_written_total", "Total events written to storage.", "counter", bw.totalWritten);
+  out += line("exsiem_ingest_spooled_total", "Total events durably spilled to disk (not dropped).", "counter", bw.totalSpooled);
+  out += line("exsiem_ingest_queue_enqueued_total", "Total rows enqueued to the durable queue.", "counter", q.enqueuedTotal);
+  out += line("exsiem_ingest_queue_drained_total", "Total rows drained from the queue into storage.", "counter", d.drainedTotal);
+
+  // ── Capacity state (one series per state, active = 1) ────────────────────
+  const state = getCapacityState();
+  out += "# HELP exsiem_ingest_capacity_state Ingest capacity state (1 = active).\n";
+  out += "# TYPE exsiem_ingest_capacity_state gauge\n";
+  for (const s of STATES) out += `exsiem_ingest_capacity_state{state="${s}"} ${state === s ? 1 : 0}\n`;
+
+  out += line("exsiem_ingest_ready",
+    "1 when the node should receive ingest traffic (0 only when critical).",
+    "gauge", m.ready ? 1 : 0);
+  out += line("exsiem_ingest_spool_enabled", "1 when the durable disk spool is enabled.", "gauge", m.spoolEnabled ? 1 : 0);
+  out += line("exsiem_ingest_queue_enabled", "1 when the durable PG queue is enabled.", "gauge", m.queueEnabled ? 1 : 0);
+
+  return out;
+}
+
+export function prometheusMetrics(req: Request, res: Response): void {
+  if (!metricsEnabled()) { res.status(404).end(); return; }
+  const token = process.env.METRICS_TOKEN;
+  if (token) {
+    const auth = req.headers.authorization;
+    if (auth !== `Bearer ${token}`) { res.status(401).end(); return; }
+  }
+  res.setHeader("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
+  res.status(200).send(renderPrometheus());
+}

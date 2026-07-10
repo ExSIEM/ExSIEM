@@ -37,6 +37,7 @@ function reportKafkaPublishDrop(err: any, batchLen: number): void {
 }
 import { setupLocalAuth, hashPassword, verifyPassword, isTotpReplayed, markTotpUsed } from "./localAuth";
 import { healthCheck, readinessCheck, livenessCheck } from "./routes/health";
+import { prometheusMetrics } from "./routes/metrics";
 import productionSiemRoutes from "./routes/productionSiem";
 import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId } from "./security";
 import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs } from "@shared/schema";
@@ -1783,6 +1784,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.get('/ready', readinessCheck);
   app.get('/api/liveness', livenessCheck);
   app.get('/alive', livenessCheck);
+
+  // Prometheus scrape endpoint — zero-drop SLO (exsiem_ingest_dropped_total) +
+  // ingest queue/spool depth, EPS, drain rate, capacity state. Self-guards on
+  // METRICS_ENABLED (404 when off) and an optional METRICS_TOKEN bearer.
+  app.get('/metrics', prometheusMetrics);
+  app.get('/api/metrics/prometheus', prometheusMetrics);
 
   // GET /api/clickhouse/status
   app.get("/api/clickhouse/status", apiLimiter, isAuthenticated, async (_req, res) => {
