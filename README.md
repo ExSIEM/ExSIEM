@@ -9,9 +9,26 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.126.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.127.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.126.0) — Security-hardening sweep round 69 (custom-parser ReDoS, WS session, redirect SSRF, queue OOM):**
+> **Latest (2.127.0) — External-audit remediation round 70 (Bearer-ingest regression, ingest scope, session double-init):**
+> a third-party static code audit of the current build (Manus AI) surfaced a set of verified defects, four of
+> which were confirmed against the tree and fixed. **HIGH — Bearer machine-ingest regression:** `/api/logs/ingest`
+> and OTLP `/v1/logs` resolved the agent tenant by calling `storage.getLogAgentConfigsByTokenHash(...)` — a method
+> that **does not exist**; the optional-chain silently returned `undefined`, so Bearer-token log ingestion failed
+> to resolve a tenant (silent 401) while X-API-Key and the endpoint-agent path kept working. Both call sites now
+> use the real `getAgentByTokenHash`. **Least-privilege ingest scope:** the API-key ingest check accepted any
+> write-ish scope (`use:ai`, `write:cases`, …); it now specifically requires `write:logs` (or admin), so a key
+> scoped for another write area can no longer inject logs. **Session double-init:** `getSession()` + `passport`
+> middleware were mounted twice (once in `index.ts`, again in `setupAuth`), running the whole session/passport
+> stack — with `rolling:true` — twice per request; the duplicate in `setupAuth` is removed (single init in
+> `index.ts`). **Version drift:** the `VERSION` file (2.4.0) disagreed with `package.json` — now unified.
+> The audit's other items were triaged: the "six broken API paths" are the auditor's guessed paths (the real
+> routes exist and respond); TLS/reverse-proxy and public compose ports are deployment-profile guidance; the
+> syslogWorker `.ts`/`.js` startup already has a fallback+clear error; AI-model provisioning is expected on a
+> fresh install. Three new gate invariants (**171 total**). `tsc` clean; smoke 13,882. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.126.0) — Security-hardening sweep round 69 (custom-parser ReDoS, WS session, redirect SSRF, queue OOM):**
 > five parallel adversarial reviews over fresh surfaces (custom-parser/Sigma import, websocket/event-queue,
 > export/report/backup crypto, node/fleet enrollment, saved-search/integration SSRF) surfaced one **HIGH**
 > and four MED verified defects. **HIGH — custom-parser catastrophic ReDoS:** `isSafeRegex` only rejected
@@ -954,7 +971,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.126.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.127.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

@@ -219,9 +219,12 @@ export async function setupAuth(app: Express) {
   // gate or per-IP rate limits.
   const _hops = Number.parseInt(process.env.TRUSTED_PROXY_HOPS ?? "1", 10);
   app.set("trust proxy", Number.isFinite(_hops) && _hops >= 0 ? _hops : 1);
-  app.use(getSession());
-  app.use(passport.initialize());
-  app.use(passport.session());
+  // NOTE: session + passport middleware are mounted ONCE, early, in
+  // server/index.ts (before any authenticated route). setupAuth() is called
+  // later from registerRoutes(), so re-mounting getSession()/passport here ran
+  // the whole session+passport stack twice per request — with rolling:true that
+  // means a double touch/save and non-deterministic ordering. This function now
+  // only sets trust-proxy and registers the passport strategies below.
 
   if (!OIDC_ENABLED) {
     passport.serializeUser((user: Express.User, cb) => cb(null, user));

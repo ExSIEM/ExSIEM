@@ -134,7 +134,7 @@ import { subscribeLiveLogs, liveSubscriberCount } from './liveLogBus';
 import { seedCloudDetectionRules } from './cloudDetectionRules';
 import { seedDefaultRoles } from './seedDefaultRoles';
 import { listRoutes } from './routeInventory';
-import { requireScope, ipAllowed, keyAllowsWrite, apiKeyRateExceeded, recordApiKeyUsage } from './apiKeyService';
+import { requireScope, ipAllowed, keyHasScope, apiKeyRateExceeded, recordApiKeyUsage } from './apiKeyService';
 import { initReportScheduler, scheduleReport, cancelScheduledReport, runReportNow, validateCronExpression } from './reportScheduler';
 import { getAllThreatActors, getThreatActorById, attributeThreatActors } from './threatActorAttribution';
 import { logManager, emergencyLogCleanup } from './lib/log-management';
@@ -1668,16 +1668,19 @@ async function ensureIocUniqueConstraint(): Promise<void> {
  *  per-minute limit must be rejected here too — the ingest paths previously
  *  accepted any active+unexpired key, so a leaked or deliberately read-only key
  *  could inject arbitrary logs from any host (audit-trail poisoning / storage
- *  exhaustion / detection evasion). Legacy keys are unaffected: keyAllowsWrite
- *  and ipAllowed both return true for an unrestricted (empty scopes / empty
- *  allowedIps) key. Returns { tenantId } on success, or { status, message } to
- *  send. Agent Bearer tokens are a separate credential handled by the caller. */
+ *  exhaustion / detection evasion). Least-privilege: ingestion specifically
+ *  requires the `write:logs` scope (or admin) — a key scoped only for, say,
+ *  `use:ai` or `write:cases` is write-capable elsewhere but must NOT be able to
+ *  ingest. Legacy keys are unaffected: keyHasScope and ipAllowed both return
+ *  true for an unrestricted (empty scopes / empty allowedIps) key. Returns
+ *  { tenantId } on success, or { status, message } to send. Agent Bearer tokens
+ *  are a separate credential handled by the caller. */
 function authorizeIngestApiKey(key: any, req: any): { tenantId: string } | { status: number; message: string } {
   if (!key || key.isActive === false || key.revokedAt) return { status: 401, message: "API key is inactive or revoked." };
   if (key.expiresAt && new Date(key.expiresAt) < new Date()) return { status: 401, message: "API key has expired." };
   const clientIp = (req.ip || (req.socket as any)?.remoteAddress || "").replace(/^::ffff:/, "");
   if (!ipAllowed(key.allowedIps, clientIp)) return { status: 403, message: "API key not permitted from this IP address" };
-  if (!keyAllowsWrite(key.scopes)) return { status: 403, message: "This API key is read-only (no write/ingest scope) and cannot ingest logs." };
+  if (!keyHasScope(key.scopes, "write:logs")) return { status: 403, message: "API key requires the write:logs scope to ingest logs." };
   if (apiKeyRateExceeded(key.id, key.rateLimitPerMin, Date.now())) return { status: 429, message: "API key per-minute rate limit exceeded." };
   recordApiKeyUsage(key.id, clientIp, req.headers?.["user-agent"] as string | undefined);
   return { tenantId: key.tenantId };
@@ -1689,8 +1692,12 @@ async function resolveIngestTenant(req: any): Promise<string | null> {
   if (authHeader?.startsWith("Bearer ")) {
     const hash = createHash("sha256").update(authHeader.substring(7)).digest("hex");
     try {
-      const agents = await (storage as any).getLogAgentConfigsByTokenHash?.(hash);
-      if (agents && agents.length > 0) return agents[0].tenantId;
+      // storage exposes getAgentByTokenHash (single LogAgentConfig), NOT the
+      // getLogAgentConfigsByTokenHash array method this used to call — that name
+      // does not exist, so the optional-chain silently returned undefined and
+      // Bearer-token machine ingest never resolved a tenant (silent 401).
+      const agentCfg = await storage.getAgentByTokenHash?.(hash);
+      if (agentCfg?.tenantId) return agentCfg.tenantId;
     } catch { /* ignore */ }
   }
   if (apiKeyHeader) {
@@ -16123,9 +16130,12 @@ Be specific, actionable, and concise. Use security terminology.`;
         const token = authHeader.substring(7);
         const hash = createHash("sha256").update(token).digest("hex");
         try {
-          const agents = await (storage as any).getLogAgentConfigsByTokenHash?.(hash);
-          if (agents && agents.length > 0) {
-            tenantId = agents[0].tenantId;
+          // getAgentByTokenHash returns a single LogAgentConfig; the old
+          // getLogAgentConfigsByTokenHash array method never existed (silent
+          // undefined → Bearer OTLP/agent ingest failed to resolve a tenant).
+          const agentCfg = await storage.getAgentByTokenHash?.(hash);
+          if (agentCfg?.tenantId) {
+            tenantId = agentCfg.tenantId;
           }
         } catch { /* ignore */ }
       }

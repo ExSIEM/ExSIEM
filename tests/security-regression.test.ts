@@ -1065,6 +1065,30 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "websocket.ts: heartbeat must re-validate the backing session and drop logged-out/revoked sockets");
 }
 
+// ── 118. Machine-ingest Bearer path must call the real storage method ───────────
+{
+  const rt = stripComments(read("server/routes.ts"));
+  ok(!/getLogAgentConfigsByTokenHash/.test(rt) && /getAgentByTokenHash\?\.\(hash\)/.test(rt),
+    "routes.ts: Bearer machine-ingest must resolve tenant via getAgentByTokenHash (getLogAgentConfigsByTokenHash does not exist → silent 401)");
+}
+
+// ── 119. Ingest API-key authorization must require the write:logs scope ─────────
+{
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/keyHasScope\(key\.scopes, "write:logs"\)/.test(rt) &&
+     !/if \(!keyAllowsWrite\(key\.scopes\)\)/.test(rt),
+    "routes.ts: authorizeIngestApiKey must require write:logs (not any write-ish scope) for least-privilege ingest");
+}
+
+// ── 120. Session + passport middleware must be initialized exactly once ──────────
+{
+  const au = stripComments(read("server/auth.ts"));
+  // setupAuth must NOT re-mount the session/passport stack (index.ts owns it).
+  ok(!/app\.use\(getSession\(\)\)/.test(au) &&
+     !/app\.use\(passport\.initialize\(\)\)/.test(au),
+    "auth.ts: setupAuth must not re-mount getSession()/passport (double session+passport per request)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -2,6 +2,49 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.127.0] - 2026-07-10
+
+### External-audit remediation round 70 (Bearer-ingest regression, ingest scope, session double-init, version drift)
+
+A third-party static code audit (Manus AI) of the current build surfaced several
+findings; four were confirmed against the tree and fixed, the rest triaged.
+
+**HIGH — Bearer machine-ingest calls a non-existent storage method.**
+`resolveIngestTenant` and the OTLP `/v1/logs` handler (`server/routes.ts`) resolved the
+agent tenant via `(storage as any).getLogAgentConfigsByTokenHash?.(hash)` — a method that
+exists nowhere. The optional-chain silently evaluated to `undefined`, so Bearer-token
+machine ingestion (`/api/logs/ingest`, OTLP `/v1/logs`) never resolved a tenant and failed
+with a silent 401, even though X-API-Key ingestion and the endpoint-agent `/api/agents/logs`
+path worked. Both call sites now use the real `storage.getAgentByTokenHash(hash)` (single
+`LogAgentConfig`).
+
+**MEDIUM — Ingest API-key scope check too broad.** `authorizeIngestApiKey` gated ingestion
+with `keyAllowsWrite(key.scopes)`, which accepts any write-ish scope (`use:ai`,
+`write:cases`, `respond:*`, …). A key scoped for a different write area could therefore
+inject logs. It now requires `keyHasScope(key.scopes, "write:logs")` (or admin/unrestricted
+legacy key), restoring least-privilege for machine ingestion.
+
+**MEDIUM — Session + Passport middleware initialized twice.** `getSession()`,
+`passport.initialize()`, and `passport.session()` were mounted in `server/index.ts` (early,
+before any authenticated route) and again in `setupAuth()` (`server/auth.ts`), so every
+request traversed the entire session/passport stack twice — and with `rolling: true` that
+doubled the cookie touch/save. `setupAuth` no longer re-mounts them (verified the sole
+caller runs after index.ts's init); it retains only trust-proxy configuration and passport
+strategy registration.
+
+**LOW — Version drift.** The `VERSION` file read `2.4.0` while `package.json` was on the
+2.12x line, so installers / diagnostics / upgrade logic could disagree about the build.
+`VERSION` is now kept in lockstep with `package.json`.
+
+Triaged, no code change: the audit's "six broken API paths" are the auditor's assumed REST
+conventions — the real routes (`/api/agents/attack-coverage`, `/api/ioc/enrich/:indicator`,
+`/api/siem/sigma/rules`, `/api/dark-web-mentions`, `/api/investigate/*`, `/api/health`)
+exist and respond; TLS termination and public compose ports are reverse-proxy deployment
+guidance; the `syslogWorker` `.ts`/`.js` resolution already has a fallback and an explicit
+error message; AI-model provisioning is expected configuration on a fresh install.
+
+Three new machine-checked gate invariants (**171 total**). `tsc` clean; smoke 13,882 passed.
+
 ## [2.126.0] - 2026-07-10
 
 ### Security-hardening sweep round 69 (custom-parser ReDoS, WebSocket session, redirect SSRF, queue OOM)
