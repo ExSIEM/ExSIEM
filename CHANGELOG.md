@@ -2,6 +2,39 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.115.0] - 2026-07-09
+
+### Security-hardening sweep — round 66 (upload / deserialization / prototype-pollution)
+
+Three fresh-threat-class adversarial reviews, all via parallel reviewers. `tsc --noEmit`
+clean; 13,882 project tests green; the security-regression gate at 159 invariants (1 new).
+
+**Reviewed clean (no exploitable defects):**
+- **File upload / multer (incl. zip-slip / zip-bomb):** every upload endpoint sanitizes the
+  filename (or never uses it in a path), stores under a server-controlled tenant-scoped key,
+  and enforces a size limit + MIME/extension allowlist. The AdmZip path (MaxMind GeoIP) reads
+  entries into memory (`getData()`, no `extractAllTo`) with an uncompressed-size cap — no
+  zip-slip, no zip-bomb. Attachment downloads force `Content-Disposition: attachment` +
+  `X-Content-Type-Options: nosniff`, neutralizing stored-XSS via an uploaded SVG/HTML.
+- **Import / deserialization:** the Sigma importer uses `js-yaml` v4's safe `DEFAULT_SCHEMA`
+  (no `!!js/function` code-exec types); there is no XML parser in app code, so no XXE surface;
+  imported rule regexes pass through `isSafeRegex`; import handlers derive `tenantId` from the
+  session, not the payload; and inputs are body-size / entry-count capped.
+- **Prototype pollution:** a global `sanitizeBody` middleware recursively strips
+  `__proto__`/`constructor`/`prototype` (and `$`-prefixed keys) from every request body before
+  handlers run; every recursive merge rebuilds fresh objects (no in-place target mutation);
+  dynamic-key writes are single-level or keyed off a fixed allowlist (including the
+  server-pushed agent config merge, which iterates `REMOTE_CONFIG_KEYS`, not `Object.keys`).
+
+**Consistency hardening applied:**
+- The SOAR `storeAs` output-alias write (`context[storeAs] = …`) now shares the same
+  module-scope `PROTECTED_CONTEXT_KEYS` guard as `set_variable`. It was a single-level write
+  that could not reach `Object.prototype` (non-exploitable), but is now guarded for parity so a
+  playbook-authored alias can't clobber an engine-managed context key.
+
+**Regression gate:** invariant #108 added — the SOAR `storeAs` write must be guarded by
+`PROTECTED_CONTEXT_KEYS`.
+
 ## [2.114.0] - 2026-07-09
 
 ### CI — removed the CodeQL workflow (all jobs green)

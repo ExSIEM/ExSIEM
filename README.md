@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.114.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.115.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.114.0) — CI: removed the CodeQL workflow (all jobs green):**
+> **Latest (2.115.0) — Security-hardening sweep round 66 (upload / deserialization / proto-pollution):**
+> three fresh-threat-class reviews — file-upload/multer (incl. zip-slip/zip-bomb), import &
+> deserialization parsers (Sigma YAML, STIX/OpenIOC XML, MISP, dashboard/playbook import), and
+> prototype-pollution across every recursive merge / dynamic-key write — all reviewed **clean,
+> no exploitable defects**. The upload paths sanitize filenames, use server-controlled
+> tenant-scoped storage keys, read archives to memory (no `extractAllTo`, so no zip-slip) with
+> uncompressed-size caps, and force `attachment` + `nosniff` on download; the YAML importer uses
+> `js-yaml` v4's safe default schema (no `!!js/function`), there is no XML/XXE surface, imported
+> rule regexes go through `isSafeRegex`, and a global `sanitizeBody` middleware strips
+> `__proto__`/`constructor`/`prototype` from every request body (verified reaching every handler).
+> One consistency hardening applied: the SOAR `storeAs` output-alias write now shares the same
+> `PROTECTED_CONTEXT_KEYS` guard as `set_variable` (it was single-level and non-exploitable, but
+> is now guarded for parity). One new gate invariant (159 total). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.114.0) — CI: removed the CodeQL workflow (all jobs green):**
 > the `CodeQL` workflow's `Analyze` jobs ran but always failed at the result-upload step —
 > *"code scanning is not enabled for this repository"* — because code scanning requires GitHub
 > Advanced Security, a paid add-on for private repos, so the jobs could never go green and only
@@ -747,7 +761,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.108.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.115.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

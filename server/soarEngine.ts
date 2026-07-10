@@ -94,6 +94,12 @@ function resolveConfig(config: Record<string, any>, context: Record<string, any>
   return resolveVars(config, context) as Record<string, any>;
 }
 
+// Reserved execution-context keys + prototype-pollution guards. Any playbook-authored key
+// that would write into the shared context object (set_variable name, storeAs alias) is
+// checked against this set so a name like __proto__/constructor/prototype can never touch
+// the context object's prototype, and engine-managed keys can't be clobbered.
+const PROTECTED_CONTEXT_KEYS = new Set(["tenantId", "playbookName", "executionId", "triggerData", "__proto__", "constructor", "prototype"]);
+
 // ── Step Executors ───────────────────────────────────────────────────────────
 
 async function executeStep(step: any, context: Record<string, any>): Promise<StepResult> {
@@ -389,10 +395,7 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
       case "set_variable": {
         const varName = config.name || config.variable;
         if (!varName || typeof varName !== "string") throw new Error("set_variable requires a 'name' field");
-        // Reserved keys + prototype-pollution guards. __proto__/constructor/prototype
-        // are rejected so a playbook-authored variable name can never reach the prototype
-        // chain of the shared context object.
-        const PROTECTED_CONTEXT_KEYS = new Set(["tenantId", "playbookName", "executionId", "triggerData", "__proto__", "constructor", "prototype"]);
+        // Reserved keys + prototype-pollution guards (module-scope PROTECTED_CONTEXT_KEYS).
         if (PROTECTED_CONTEXT_KEYS.has(varName)) throw new Error(`Cannot overwrite reserved context key: ${varName}`);
         const varValue = config.value;
         context[varName] = varValue;
@@ -720,7 +723,11 @@ export async function executePlaybook(
       // Also expose it under the step's `storeAs` alias (out-of-box playbooks
       // reference cross-step data as {{alias.field}} rather than {{step_N_output.field}}).
       const storeAs = step.storeAs || step.actionConfig?.storeAs;
-      if (typeof storeAs === "string" && storeAs) context[storeAs] = result!.output;
+      // Same guard as set_variable: a playbook-authored alias must not clobber an
+      // engine-managed key or write a __proto__/constructor/prototype key into context.
+      if (typeof storeAs === "string" && storeAs && !PROTECTED_CONTEXT_KEYS.has(storeAs)) {
+        context[storeAs] = result!.output;
+      }
     } else {
       stepsFailed++;
       // Schema enumerates onFailure as 'stop' | 'continue' | 'retry' | 'goto_step'.

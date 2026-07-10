@@ -984,6 +984,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes.ts: enterprise-MFA Okta/Duo test must DNS-resolve the domain via isPublicFetchUrlSafe (SSRF)");
 }
 
+// ── 108. SOAR storeAs alias write must share the set_variable proto guard ────────
+{
+  const soar = stripComments(read("server/soarEngine.ts"));
+  // The playbook-authored storeAs alias writes into the shared context; it must be
+  // guarded by PROTECTED_CONTEXT_KEYS exactly like set_variable (consistency + DiD).
+  ok(/storeAs && !PROTECTED_CONTEXT_KEYS\.has\(storeAs\)/.test(soar),
+    "soarEngine.ts: the storeAs context write must be guarded by PROTECTED_CONTEXT_KEYS (same as set_variable)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
