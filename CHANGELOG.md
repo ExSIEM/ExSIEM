@@ -2,6 +2,82 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.123.0] - 2026-07-10
+
+### Correctness sweep round 50 (vuln reconcile, compliance, offense lifecycle, threat-intel, scheduler)
+
+A four-subsystem multi-agent audit (threat-intel/IOC, incident/offense lifecycle,
+compliance/reporting/scheduler, attack-graph/risk/vuln); each finding re-verified
+against current source. Nine defects fixed (2 HIGH, 6 MED, 1 LOW). Two lower items
+deferred and documented.
+
+**Vulnerability management (`server/vulnScanner.ts`)**
+- **HIGH — a failed/empty inventory marked all of a host's vulns "resolved".**
+  `scanPackages` returned `[]` for a transient OSV outage / cold cache / empty or
+  unversioned inventory exactly as it did for a genuinely-clean host, and both
+  reconcile loops (`runAssetScan`, `runDependencyScan`) resolve any active finding
+  not in the match set — so a real unpatched host presented a false all-clear
+  during the outage window. `scanPackages` now returns `null` when the scan did
+  not complete (no versioned candidates, a shed OSV batch/detail request, or an
+  exception) vs `[]` for a genuinely-clean scan; callers skip reconciliation on
+  `null` (per-ecosystem for dependency scans). Mirrors the existing
+  `runWindowsUpdateScan` guard ("a failed scan is not a clean bill of health").
+
+**Compliance attestation (`server/routes/productionSiem.ts`)**
+- **MED — Access-Control controls passed with zero evidence.** SOC2 CC6.1 and
+  NIST_CSF PR.AC used `failedLogins30d < 100/200 ? "pass" : "partial"`; an empty
+  tenant has 0 failed logins (0 logs), which satisfied the threshold, and neither
+  branch could ever return "fail". A brand-new/empty tenant was attested as fully
+  passing access controls with no supporting evidence, inflating `overallScore`.
+  Both now score "fail" when `logEvents30d === 0`, consistent with the file's own
+  `hasLogs()` and HIPAA §164.312(a)(1).
+
+**Offense lifecycle (`server/mobileRoutes.ts`, `server/routes/socOperations.ts`)**
+- **HIGH — mobile offense status PATCH bypassed the terminal-state guard.** Every
+  other status write path blocks transitions out of `closed`/`false_positive`; the
+  mobile handler had none, so a terminal offense could be silently reopened. It
+  also never set/cleared `resolvedAt`. Now loads the offense, rejects terminal
+  transitions, and maintains `resolvedAt` like the canonical PATCH.
+- **MED — SOC bulk update didn't maintain `resolvedAt`.** MTTR keys on
+  `resolvedAt` presence (not status), so closing via bulk dropped the MTTR sample
+  and reopening left a phantom sample. Now set on resolve/close, cleared on any
+  active status.
+- **LOW — SOC bulk update reported `updated = offenseIds.length`** even though the
+  terminal-state guard skips already-terminal rows; returns the actual changed-row
+  count via `returning()`.
+
+**Threat-intel enrichment (`server/iocEnrichmentService.ts`)**
+- **MED — `isPrivateIp()` leaked internal addresses to third-party reputation
+  APIs.** It was case-sensitive and missed `127.0.0.0/8`, `169.254/16` (incl. the
+  `169.254.169.254` cloud-metadata address), `100.64/10` CGNAT, uppercase IPv6,
+  and `fc/fd` unique-local, so enriching those addresses issued outbound
+  VirusTotal/AbuseIPDB lookups. Replaced with the hardened sibling implementation.
+
+**Report scheduler (`server/reportScheduler.ts`)**
+- **MED — multi-replica dedup could double-fire.** The read-then-CAS (SELECT
+  `last_run_at`, UPDATE WHERE unchanged) double-fired when replica B's SELECT
+  landed after replica A's UPDATE committed (B read A's fresh value as its own
+  baseline). Replaced with a single atomic time-guarded claim (`UPDATE … WHERE
+  last_run_at IS NULL OR < NOW() - 50s`), so exactly one replica wins.
+
+**NetFlow analytics (`server/netflowCollector.ts`)**
+- **MED — port-scan tracker never rolled its window.** `dstPorts`/`dstHosts` only
+  grew (pruned solely by a 5-min staleness sweep that never fires under continuous
+  flow), so a busy NAT gateway/proxy/web server that touched ≥15 ports over minutes
+  stayed permanently tagged `port-scan`. Added a 60s window reset.
+
+### Deferred (documented)
+- `threatIntelHub` domain-backfill correlation matches IOCs as raw message
+  substrings (`evil.com` matches `notevil.com`) — a false-positive source needing
+  token-boundary rework.
+- The executive report's "Open Offenses" counts only offenses `created_at >= since`
+  (period activity), which undercounts the current open backlog — a labelling/scope
+  ambiguity rather than a hard defect.
+
+### Tests
+- `tests/vuln-scanner.test.ts` updated to the new `scanPackages` `null`-on-incomplete
+  contract (a failed/empty scan must never look like a clean one).
+
 ## [2.122.0] - 2026-07-10
 
 ### Security-hardening sweep — round 67 (session/CSRF, cache-key, timing-safe compares)

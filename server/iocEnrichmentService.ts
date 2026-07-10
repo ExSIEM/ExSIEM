@@ -119,13 +119,20 @@ function detectType(indicator: string): 'ip' | 'domain' | 'hash' | 'url' | null 
   return null;
 }
 
-function isPrivateIp(ip: string): boolean {
-  return ip.startsWith('10.') ||
-    ip.startsWith('192.168.') ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(ip) ||
-    ip === '127.0.0.1' || ip === '::1' ||
-    ip.startsWith('fe80:') ||
-    ip === '0.0.0.0';
+function isPrivateIp(ipRaw: string): boolean {
+  // Must match the hardened siblings (ipReputationEngine / alertEnrichmentPipeline):
+  // the old version was case-sensitive and missed 127.0.0.0/8, 169.254/16 (incl.
+  // the 169.254.169.254 cloud-metadata addr), 100.64/10 CGNAT, uppercase IPv6,
+  // and fc/fd unique-local — so those internal addresses were disclosed to
+  // VirusTotal/AbuseIPDB instead of being short-circuited.
+  const ip = String(ipRaw || "").toLowerCase();
+  if (ip === '::1' || /^fe[89ab][0-9a-f]:/.test(ip) || ip.startsWith('fc') || ip.startsWith('fd')) return true;
+  return ip.startsWith('10.') || ip.startsWith('192.168.') ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(ip) ||   // 172.16.0.0/12
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(ip) || // CGNAT 100.64.0.0/10
+    ip.startsWith('169.254.') ||   // link-local (incl. cloud metadata 169.254.169.254)
+    ip.startsWith('127.') ||       // loopback /8
+    ip === '0.0.0.0' || ip === '255.255.255.255';
 }
 
 // Known suspicious CIDR prefixes (high-confidence heuristic fallback)

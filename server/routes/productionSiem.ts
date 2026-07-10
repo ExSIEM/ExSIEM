@@ -5181,9 +5181,12 @@ router.post("/compliance/report", isAuthenticated, requireAnalyst, enforceTenant
         {
           controlId: "CC6.1",
           controlName: "Logical and Physical Access Controls",
-          status: evidence.failedLogins30d < 100 ? "pass" : "partial",
+          // No access/auth logs at all ⇒ "fail", NOT "pass": a tenant with zero
+          // ingested logs has 0 failed logins, which used to satisfy `< 100` and
+          // attest full pass with no supporting evidence. Mirrors hasLogs().
+          status: evidence.logEvents30d === 0 ? "fail" : evidence.failedLogins30d < 100 ? "pass" : "partial",
           evidence: `${evidence.failedLogins30d} failed login attempts in last 30 days. ${alertSevMap.critical ?? 0} critical alerts.`,
-          recommendation: evidence.failedLogins30d >= 100 ? "Investigate high failed-login volume; consider account lockout policies." : "Continue monitoring access attempts.",
+          recommendation: evidence.logEvents30d === 0 ? "No access/authentication logs ingested — access controls cannot be attested; begin log collection." : evidence.failedLogins30d >= 100 ? "Investigate high failed-login volume; consider account lockout policies." : "Continue monitoring access attempts.",
         },
         {
           controlId: "CC7.1",
@@ -5309,9 +5312,11 @@ router.post("/compliance/report", isAuthenticated, requireAnalyst, enforceTenant
         {
           controlId: "PR.AC",
           controlName: "Access Control (Protect)",
-          status: evidence.failedLogins30d < 200 ? "pass" : "partial",
+          // No access/auth logs ⇒ "fail" (see CC6.1) — 0 failed logins from an
+          // empty tenant must not satisfy `< 200` and attest a false pass.
+          status: evidence.logEvents30d === 0 ? "fail" : evidence.failedLogins30d < 200 ? "pass" : "partial",
           evidence: `${evidence.failedLogins30d} failed authentications in 30 days. Access events logged.`,
-          recommendation: "Enforce least-privilege and MFA; review failed login patterns.",
+          recommendation: evidence.logEvents30d === 0 ? "No access/authentication logs ingested — access controls cannot be attested; begin log collection." : "Enforce least-privilege and MFA; review failed login patterns.",
         },
         {
           controlId: "DE.CM",

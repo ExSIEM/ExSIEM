@@ -79,6 +79,7 @@ const C2_PORTS = new Set([4444, 1337, 31337, 8080, 9999, 6666, 1234, 54321]);
 interface SrcTracker {
   dstPorts: Set<number>;
   dstHosts: Set<string>;
+  windowStart: number;
   lastSeen: number;
 }
 const lateralTrackers = new Map<string, SrcTracker>();
@@ -272,12 +273,20 @@ function computeThreatScore(f: FlowData): { score: number; tags: string[] } {
     tags.push("lateral-movement-port");
   }
 
-  // Port scan detection: one src hitting many dst ports in the current window
+  // Port scan detection: one src hitting many dst ports in the current 60s window
   {
-    const tracker = lateralTrackers.get(f.srcIp) ?? { dstPorts: new Set(), dstHosts: new Set(), lastSeen: 0 };
+    const now = Date.now();
+    let tracker = lateralTrackers.get(f.srcIp);
+    // Roll the 60s window. Without this the sets only grew (pruned solely by a
+    // 5-min staleness sweep that never fires while flows keep arriving), so a busy
+    // NAT gateway / proxy / web server that legitimately touched ≥15 ports over
+    // minutes stayed PERMANENTLY tagged port-scan until a ≥5-min idle gap.
+    if (!tracker || now - tracker.windowStart > 60_000) {
+      tracker = { dstPorts: new Set(), dstHosts: new Set(), windowStart: now, lastSeen: now };
+    }
     if (tracker.dstPorts.size < 10_000) tracker.dstPorts.add(f.dstPort);
     if (tracker.dstHosts.size < 10_000) tracker.dstHosts.add(f.dstIp);
-    tracker.lastSeen = Date.now();
+    tracker.lastSeen = now;
     capInsert(lateralTrackers, f.srcIp, tracker);
     if (tracker.dstPorts.size >= 15) {
       score += 4;

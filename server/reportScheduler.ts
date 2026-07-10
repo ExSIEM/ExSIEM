@@ -141,25 +141,26 @@ export function scheduleReport(sched: any): void {
         // Atomically claim this run before generating. On a multi-replica
         // deployment each pod's worker-1 registers its own cron task, so without
         // a claim every replica fires the same report at the scheduled time →
-        // duplicate persisted artifacts and duplicate recipient deliveries. Read
-        // the current last_run_at, then UPDATE only if it's unchanged (optimistic
-        // claim, interval-agnostic — mirrors the savedSearches scheduler); exactly
-        // one replica's UPDATE wins the row.
-        const beforeRow = await db.execute(
-          sql`SELECT last_run_at FROM scheduled_reports WHERE id = ${id} AND tenant_id = ${sched.tenant_id} LIMIT 1`
-        );
-        const beforeList = ((beforeRow as any).rows ?? beforeRow) as any[];
-        if (beforeList.length === 0) { log.warn("Scheduled report row gone; skipping", { id }); return; }
-        const prevLastRun = beforeList[0]?.last_run_at ?? null;
+        // duplicate persisted artifacts and duplicate recipient deliveries.
+        //
+        // Single time-guarded CAS — exactly one replica wins regardless of read
+        // interleaving. The old read-then-CAS (SELECT last_run_at, then UPDATE
+        // WHERE last_run_at IS NOT DISTINCT FROM the value read) could double-fire:
+        // if replica B's SELECT landed AFTER replica A's UPDATE committed, B read
+        // A's freshly-written last_run_at as its own baseline, so B's CAS also
+        // matched and B ran the report a second time. Claiming in one statement
+        // guarded on "not run in the last 50s" collapses same-tick firings to one
+        // while still admitting the next scheduled interval (reports run
+        // daily/weekly/monthly — never sub-minute).
         const claim = await db.execute(
           sql`UPDATE scheduled_reports SET last_run_at = NOW()
               WHERE id = ${id} AND tenant_id = ${sched.tenant_id}
-                AND last_run_at IS NOT DISTINCT FROM ${prevLastRun}
+                AND (last_run_at IS NULL OR last_run_at < NOW() - INTERVAL '50 seconds')
               RETURNING id`
         );
         const claimList = ((claim as any).rows ?? claim) as any[];
         if (claimList.length === 0) {
-          log.debug("Scheduled report already claimed by another replica; skipping", { id });
+          log.debug("Scheduled report already claimed (or ran <50s ago) by another replica; skipping", { id });
           return;
         }
         // Resolve the tenant name for the report header

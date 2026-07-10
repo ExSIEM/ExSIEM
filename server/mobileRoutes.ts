@@ -181,8 +181,26 @@ router.patch('/offenses/:id/status', isAuthenticated, requireAnalyst, async (req
     
     const { status } = validation.data;
 
+    // Enforce the same forward-only state machine + resolvedAt maintenance every
+    // other offense-status write path uses (routes.ts single PATCH / bulk, socOps
+    // bulk). Without loading the current offense first, the mobile app could
+    // reopen a terminal (closed/false_positive) offense, and it never set/cleared
+    // resolvedAt — MTTR keys on resolvedAt presence, so both gaps corrupt metrics.
+    const [existing] = await db.select({ status: offenses.status })
+      .from(offenses)
+      .where(and(eq(offenses.id, id), eq(offenses.tenantId, tenantId)))
+      .limit(1);
+    if (!existing) {
+      return res.status(404).json({ error: 'Offense not found' });
+    }
+    const terminalStatuses = ['closed', 'false_positive'];
+    if (terminalStatuses.includes(existing.status ?? '') && existing.status !== status) {
+      return res.status(400).json({ error: `Offense is ${existing.status} and cannot be transitioned` });
+    }
+    const resolvedAt = (status === 'resolved' || status === 'closed') ? new Date() : null;
+
     const updated = await db.update(offenses)
-      .set({ status, lastUpdated: new Date() })
+      .set({ status, lastUpdated: new Date(), resolvedAt })
       .where(and(eq(offenses.id, id), eq(offenses.tenantId, tenantId)))
       .returning({ id: offenses.id });
 

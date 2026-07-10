@@ -215,19 +215,22 @@ async function main() {
     eq(calls.length, callsAfterFirst, "second identical scan is fully served from cache");
   }
 
-  section("scanPackages: API failure → empty, never throws");
+  section("scanPackages: incomplete scan → null (never resolves findings), never throws");
   {
     clearVulnCaches();
+    // A network failure is NOT a clean scan — it must return null so callers
+    // leave existing findings untouched (a failed scan is not a clean bill of health).
     const matches = await scanPackages("Ubuntu:22.04", [{ name: "openssl", version: "3.0.2" }], failingFetch);
-    eq(matches.length, 0, "network failure yields empty match list");
+    eq(matches, null, "network failure yields null (scan did not complete)");
 
     const http500: FetchLike = async (url: string) =>
       url.endsWith("/v1/querybatch") ? jsonResponse({ error: "boom" }, 500) : jsonResponse({}, 500);
     clearVulnCaches();
     const matches2 = await scanPackages("Ubuntu:22.04", [{ name: "openssl", version: "3.0.2" }], http500);
-    eq(matches2.length, 0, "HTTP 500 from querybatch yields empty match list");
+    eq(matches2, null, "HTTP 500 from querybatch yields null (scan did not complete)");
 
-    eq((await scanPackages("Ubuntu:22.04", [], failingFetch)).length, 0, "empty package list yields empty match list");
+    // Empty/unversioned inventory can't assess anything → null, not "clean".
+    eq(await scanPackages("Ubuntu:22.04", [], failingFetch), null, "empty package list yields null (no scan)");
   }
 
   section("runAssetScan: reconcile — create, refresh, resolve");

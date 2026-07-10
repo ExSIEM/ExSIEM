@@ -67,7 +67,14 @@ router.post("/offenses/bulk/update", isAuthenticated, requireAnalyst, enforceTen
     // the offense uncounted by every ('open','investigating') dashboard/metric
     // bucket. Normalize to the canonical active status; escalation urgency is
     // carried by severity, not this column.
-    if (status) updates.status = status === "escalated" ? "investigating" : status;
+    if (status) {
+      const canonical = status === "escalated" ? "investigating" : status;
+      updates.status = canonical;
+      // Maintain resolvedAt like every other status write path — MTTR keys on its
+      // presence, not on status. Closing without setting it drops the MTTR sample;
+      // reopening (resolved→active) without clearing it leaves a phantom sample.
+      updates.resolvedAt = (canonical === "resolved" || canonical === "closed") ? new Date() : null;
+    }
     if (severity) updates.severity = severity;
     if (assignedTo) {
       // Validate the assignee is a real user in the CALLER's tenant. offenses
@@ -87,10 +94,13 @@ router.post("/offenses/bulk/update", isAuthenticated, requireAnalyst, enforceTen
     const statusGuard = status
       ? sql`(${offenses.status} NOT IN ('closed','false_positive') OR ${offenses.status} = ${status})`
       : sql`true`;
-    await db.update(offenses).set(updates)
-      .where(and(eq(offenses.tenantId, tenantId), inArray(offenses.id, offenseIds), statusGuard));
+    const changed = await db.update(offenses).set(updates)
+      .where(and(eq(offenses.tenantId, tenantId), inArray(offenses.id, offenseIds), statusGuard))
+      .returning({ id: offenses.id });
 
-    res.json({ success: true, updated: offenseIds.length, changes: updates });
+    // Report the ACTUAL rows changed — statusGuard skips rows already terminal,
+    // so offenseIds.length overstated the result.
+    res.json({ success: true, updated: changed.length, changes: updates });
   } catch (error: any) {
     log.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Bulk update failed" });

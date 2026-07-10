@@ -9,9 +9,28 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.122.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.123.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.122.0) — Security-hardening sweep round 67 (session/CSRF, cache, timing-safe):**
+> **Latest (2.123.0) — Correctness sweep round 50 (vuln reconcile, compliance, offense lifecycle, threat-intel, scheduler):**
+> a four-subsystem multi-agent audit surfaced nine verified defects (2 HIGH). **Vulnerability management —**
+> a failed or empty inventory pull silently marked **every** one of a host's vulnerabilities "resolved":
+> the OSV scan returned an empty match set for a transient OSV outage / cold cache / unversioned
+> inventory exactly as it did for a genuinely-clean host, and the reconcile loop resolves any active
+> finding not in the match set — so a real unpatched host flipped to a false all-clear. The scan now
+> signals "did not complete" (distinct from "clean") and callers leave findings untouched, mirroring the
+> Windows-update guard. **Compliance —** SOC2 CC6.1 and NIST PR.AC attested **pass with zero evidence**
+> (an empty tenant has 0 failed logins, which satisfied the `< 100/200` threshold, and neither could ever
+> score "fail"); they now fail closed when no access logs exist. **Offense lifecycle —** the mobile
+> status PATCH had no terminal-state guard (a closed/false_positive offense could be silently reopened)
+> and, like the SOC bulk update, never maintained `resolvedAt` — corrupting MTTR; both now mirror the
+> canonical single-item PATCH. **Threat-intel —** the IOC-enrichment private-IP check was case-sensitive
+> and missed loopback/8, link-local (incl. the `169.254.169.254` metadata address), CGNAT, and
+> uppercase IPv6, leaking internal addresses to VirusTotal/AbuseIPDB — replaced with the hardened
+> sibling. **Scheduler —** the multi-replica report dedup was a read-then-CAS that could double-fire
+> (duplicate artifacts + deliveries); replaced with a single atomic time-guarded claim. Plus a NetFlow
+> port-scan window fix (busy gateways no longer stay permanently flagged). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.122.0) — Security-hardening sweep round 67 (session/CSRF, cache, timing-safe):**
 > three fresh-threat-class reviews — session/cookie/CSRF posture, cache-key cross-tenant bleed,
 > and non-constant-time secret comparisons — all reviewed **clean, no live exploitable defects**.
 > Session cookies are `httpOnly` + `sameSite: 'lax'` + secure-in-prod with the id regenerated on
