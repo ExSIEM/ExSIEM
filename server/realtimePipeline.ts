@@ -36,7 +36,7 @@ import { getSuppressionRules, shouldSuppress, recordSuppressionHit } from "./sup
 import { enqueueNarrativeGeneration } from "./incidentNarrativeEngine";
 import { sendNotificationToAllIntegrations, sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, sendEmailNotification } from "./integrationService";
 import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
-import { isSafeRegex } from "./customParserEngine";
+import { isSafeRegexShape } from "./customParserEngine";
 
 const plog = createChildLogger("pipeline");
 
@@ -445,18 +445,18 @@ async function refreshCorrelationRules(): Promise<void> {
 }
 
 // ReDoS guard for correlation-rule regexes compiled onto the ingest hot path.
-// This MUST use the canonical isSafeRegex (customParserEngine) — the previous
-// home-grown REDOS_CHECKS covered only 2 of its 7 catastrophic-shape patterns
-// (it missed alternation-group quantifiers like (a|a)+, multiple .*, quantified
-// lookaheads, and had no nested-quantifier walk), so an unsafe rule regex — e.g.
-// one imported via Sigma's |re modifier, which wasn't validated at all — could
-// reach rx.test(log.message) synchronously in onPreWrite and stall the entire
-// ingest pipeline for every tenant. isSafeRegex also enforces a 500-char cap.
+// Uses the catastrophic-SHAPE gate (isSafeRegexShape): nested/quantified quantifiers
+// ((a+)+, (a|a)+), adjacent .*.*, quantified lookaheads, plus a 500-char cap. It does
+// NOT apply the strict quantifier-count / greedy-degree limits (those are for the
+// untrusted 16 KB user-parser + Sigma-import path): correlation matches against a hard
+// 4 KB-capped input where even a degree-3/4 multi-anchor rule stays under a few ms, and
+// applying the strict gate here false-rejected ~1,700 shipped vendor rules — regex
+// undefined → `rx?.test() ?? false` → rule never fires — a silent detection blackout.
 function safeRegex(pattern: string): RegExp | undefined {
   if (!pattern) return undefined;
   // Strip PCRE/Python inline flags ((?i), (?m), (?s), (?x)) — JS uses flags arg instead
   const cleaned = pattern.replace(/^\(\?[imsx]+\)/i, "");
-  if (!isSafeRegex(cleaned)) {
+  if (!isSafeRegexShape(cleaned)) {
     plog.warn("Correlation rule regex rejected (potential ReDoS)", { pattern: cleaned.substring(0, 80) });
     return undefined;
   }

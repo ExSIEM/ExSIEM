@@ -2,6 +2,55 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.131.0] - 2026-07-10
+
+### CRITICAL — restore ~1,700 silently-disabled correlation rules (full code review, part 1)
+
+A whole-codebase adversarial review (11 parallel reviewers across ingestion, storage/tiering,
+detection/correlation, routes, AI, SOAR, integrations, client, agent runtime, cluster, and the
+auth core) surfaced a **critical detection blackout**, traced to a ReDoS guard.
+
+**Root cause.** The `broadUnboundedQuantifierCount(pattern) >= 3` shape-reject was added in round 69
+to protect the *untrusted* user-custom-parser and Sigma-import paths (16 KB ingest line) against a
+degree-≥3 greedy chain (`.*a.*a.*a.*a.*b`) that no length cap tames. But `isSafeRegex` is also called
+by the **correlation engine** via `server/realtimePipeline.ts` `safeRegex`, so the reject silently
+applied to the shipped correlation library. The counter summed broad-unbounded quantifiers across
+top-level alternation `|` boundaries, so the vendor rules — big alternations like
+`(DCOM.*lateral|impacket.*dcom|dcomcnfg.*remote)` where each `.*` lives in a *separate* branch (which
+are tried independently and do NOT compound backtracking) — were scored degree ≥3 and rejected.
+`refreshCorrelationRules` sets `regex: undefined` on rejection but keeps the rule enabled, and the
+matcher is `rx?.test(s) ?? false`, so **the rule never fires**. Empirically: **1,725 of 1,838**
+`operator:"regex"` conditions were rejected — a detection blackout across DCOM/SMB lateral movement,
+LSASS credential dumping, webshell upload, cloud IAM abuse, k8s privilege escalation, and ~1,700 more
+techniques, for every tenant. (The blackout predates round 69 — the blunt `quantifierCount > 10`
+check, wired into the correlation path in an earlier hardening commit, already rejected ~1,200 of
+these; round 69's degree check widened it to ~1,725.)
+
+**Fix.**
+1. `broadUnboundedQuantifierCount` is now **alternation-aware**: a recursive descent that takes the
+   MAX greedy-degree across `|` branches and SUMs only within a concatenation (recursing into groups).
+   So `(.*a|.*b|.*c)` scores 1, `.*a.*a.*a` scores 3, `.*a.*a.*a.*a.*b` scores 5.
+2. `isSafeRegex` is split into `isSafeRegexShape` (length cap + catastrophic-SHAPE checks: nested/
+   quantified quantifiers `(a+)+`, adjacent `.*.*`, alternation-then-quantifier) and the strict
+   `isSafeRegex` (shape gate PLUS the quantifier-count and greedy-degree limits). The **trusted,
+   4 KB-capped correlation hot path** (`realtimePipeline`) now uses `isSafeRegexShape`; the
+   **untrusted 16 KB user-parser + Sigma-import paths** keep the strict `isSafeRegex`.
+
+**Verified against the real functions** (not a re-implementation): `isSafeRegexShape` rejects **0 of
+1,838** vendor rules (all restored), while the strict gate still rejects the attack `.*a.*a.*a.*a.*b`
+and accepts `(.*a|.*b|.*c)`, and the shape gate still blocks `(a+)+` and `.*.*x`. Timing on adversarial
+4 KB input: vendor multi-anchor rules (`OneDrive.*personal.*sync.*sensitive`, degree-3/4) run
+0.04–2.2 ms — the multi-character word anchors prune backtracking — whereas the single-char-anchor
+attack is 46 ms at n=40 and 775 ms at n=80 (doubling per character), confirming the 4 KB cap is
+sufficient protection for the trusted correlation path and the degree-reject is only needed for the
+untrusted 16 KB path.
+
+Two new machine-checked gate invariants (**177 total**): the correlation path must use
+`isSafeRegexShape`, and the greedy-degree counter must be alternation-aware. `tsc` clean; smoke 13,882
+passed. Additional verified findings from the same review (storage-tier field loss, an unbounded ExQL
+dedup query, a fleet-overview cross-tenant read, several UEBA false-positive detectors, and more) are
+being fixed in follow-up releases.
+
 ## [2.130.0] - 2026-07-10
 
 ### ClickHouse cold-tier DDL fix — validated end-to-end against the real engine (round 73)

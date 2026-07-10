@@ -1065,6 +1065,26 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "websocket.ts: heartbeat must re-validate the backing session and drop logged-out/revoked sockets");
 }
 
+// ── 125. Correlation hot path must use the SHAPE gate, not the strict user-parser gate ─
+{
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  // The trusted, 4KB-capped correlation engine must gate rule regexes with
+  // isSafeRegexShape (catastrophe-shape only). Using the strict isSafeRegex here
+  // false-rejected ~1,700 vendor alternation rules → regex undefined → rule never
+  // fires → silent detection blackout. Guard against regressing to strict.
+  ok(/isSafeRegexShape\(cleaned\)/.test(rp) && !/[^A-Za-z]isSafeRegex\(cleaned\)/.test(rp),
+    "realtimePipeline.ts: correlation safeRegex must use isSafeRegexShape (shape gate), not the strict isSafeRegex (which blacked out ~1,700 vendor rules)");
+}
+
+// ── 126. broadUnboundedQuantifierCount must be alternation-aware ─────────────────
+{
+  const cpe = stripComments(read("server/customParserEngine.ts"));
+  // The greedy-degree counter must take MAX across `|` branches (recursive
+  // parseAlt/parseConcat), or big vendor/user alternations are wrongly rejected.
+  ok(/const parseAlt = \(\): number =>/.test(cpe) && /Math\.max\(best, parseConcat\(\)\)/.test(cpe),
+    "customParserEngine.ts: broadUnboundedQuantifierCount must be alternation-aware (max across | branches, sum within concat)");
+}
+
 // ── 118. Machine-ingest Bearer path must call the real storage method ───────────
 {
   const rt = stripComments(read("server/routes.ts"));

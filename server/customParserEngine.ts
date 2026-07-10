@@ -106,49 +106,88 @@ const REDOS_PATTERNS = [
 // far under the 16 KB ingest cap — so `broadUnboundedQuantifierCount` below rejects it. This
 // closes a cross-tenant ingest DoS reachable via user custom parsers and Sigma `|re` imports.
 
-// Count "broad unbounded" quantifiers that can OVERLAP: a matcher that matches
-// almost every character — `.`, a NEGATED class `[^…]`, or a negated shorthand
-// `\S \D \W` — immediately followed by an unbounded quantifier (`*`, `+`, `{n,}`).
-// Three or more of these in sequence give O(nᵏ) (k≥3) catastrophic backtracking on
-// a non-matching input, which no input-length cap tames.
+// Max number of OVERLAPPING "broad unbounded" quantifiers along any single
+// concatenation path — a matcher that matches almost every character (`.`, a
+// NEGATED class `[^…]`, or a negated shorthand `\S \D \W`) immediately followed by
+// an unbounded quantifier (`*`, `+`, `{n,}`). Three or more of these IN SEQUENCE
+// give O(nᵏ) (k≥3) catastrophic backtracking on a non-matching input.
+//
+// ALTERNATION-AWARE: alternation branches (`a|b|c`) are tried independently and do
+// NOT compound backtracking, so this takes the MAX across `|` branches and SUMs only
+// within a concatenation, recursing into groups. Counting across `|` boundaries
+// (the naive scan) wrongly flags the shipped correlation library — big alternations
+// like `(DCOM.*lat|impacket.*dcom|dcomcnfg.*rem)` where each `.*` lives in a separate
+// branch (per-branch degree 1) — as degree ≥3.
 //
 // POSITIVE shorthands (`\d \w \s`) and small positive classes are deliberately NOT
 // counted: they match a narrow subset, so a separating literal the atom cannot match
-// (the `.` in `\d+\.\d+\.\d+\.\d+`, the `@` in `\w+@\w+`) segments the greedy runs
-// into disjoint spans — no overlap, no super-linear backtracking. Counting them would
-// wrongly reject ubiquitous, safe IPv4/email/field parsers.
+// (the `.` in `\d+\.\d+\.\d+\.\d+`, the `@` in `\w+@\w+`) segments the greedy runs —
+// no overlap, no super-linear backtracking.
 function broadUnboundedQuantifierCount(re: string): number {
-  let count = 0;
-  for (let i = 0; i < re.length; i++) {
+  let i = 0;
+  const n = re.length;
+  // Consume a quantifier at position i; return true iff it is unbounded (`*`,`+`,`{k,}`).
+  const consumeQuant = (): boolean => {
+    if (i >= n) return false;
+    const q = re[i];
+    if (q === "*" || q === "+") { i++; if (i < n && (re[i] === "?" || re[i] === "+")) i++; return true; }
+    if (q === "?") { i++; if (i < n && (re[i] === "?" || re[i] === "+")) i++; return false; } // 0/1 — bounded
+    if (q === "{") {
+      let k = i + 1, body = "";
+      while (k < n && re[k] !== "}") { body += re[k]; k++; }
+      if (k < n) { i = k + 1; if (i < n && (re[i] === "?" || re[i] === "+")) i++; return /^\d*,$/.test(body); }
+    }
+    return false;
+  };
+  const parseAtom = (): number => {
+    let broad = false;
     const c = re[i];
-    let broadAtom = false;
-    if (c === "\\") {
-      const n = re[i + 1];
-      if (n === "S" || n === "D" || n === "W") broadAtom = true; // negated shorthands only
-      i++; // consume the escaped char
-    } else if (c === ".") {
-      broadAtom = true;
-    } else if (c === "[") {
-      const start = i;
+    if (c === "(") {
       i++;
-      if (re[i] === "^") i++;
-      if (re[i] === "]") i++; // a `]` in first position is a literal member
-      while (i < re.length && re[i] !== "]") { if (re[i] === "\\") i++; i++; }
-      const body = re.slice(start + 1, i);
-      broadAtom = body.startsWith("^"); // only NEGATED classes match near-everything
-    }
-    if (broadAtom) {
-      const q = re[i + 1];
-      if (q === "*" || q === "+") {
-        count++;
-      } else if (q === "{") {
-        let k = i + 2, body = "";
-        while (k < re.length && re[k] !== "}") { body += re[k]; k++; }
-        if (/^\d*,$/.test(body)) count++; // {n,} is open-ended
+      if (i < n && re[i] === "?") { // skip (?: (?= (?! (?<= (?<! (?<name>
+        i++;
+        if (i < n && (re[i] === ":" || re[i] === "=" || re[i] === "!")) i++;
+        else if (i < n && re[i] === "<") {
+          i++;
+          if (i < n && (re[i] === "=" || re[i] === "!")) i++;
+          else { while (i < n && re[i] !== ">") i++; if (i < n) i++; }
+        }
       }
+      const inner = parseAlt();
+      if (i < n && re[i] === ")") i++;
+      consumeQuant(); // a quantifier on the whole group; nesting handled by hasNestedQuantifier
+      return inner;
+    } else if (c === "\\") {
+      const nx = re[i + 1];
+      if (nx === "S" || nx === "D" || nx === "W") broad = true; // negated shorthands only
+      i += 2;
+    } else if (c === ".") {
+      broad = true; i++;
+    } else if (c === "[") {
+      const start = i; i++;
+      if (i < n && re[i] === "^") i++;
+      if (i < n && re[i] === "]") i++;
+      while (i < n && re[i] !== "]") { if (re[i] === "\\") i++; i++; }
+      const body = re.slice(start + 1, i);
+      broad = body.startsWith("^"); // only NEGATED classes match near-everything
+      if (i < n) i++;
+    } else {
+      i++;
     }
-  }
-  return count;
+    const unbounded = consumeQuant();
+    return broad && unbounded ? 1 : 0;
+  };
+  const parseConcat = (): number => {
+    let sum = 0;
+    while (i < n && re[i] !== "|" && re[i] !== ")") sum += parseAtom();
+    return sum;
+  };
+  const parseAlt = (): number => {
+    let best = parseConcat();
+    while (i < n && re[i] === "|") { i++; best = Math.max(best, parseConcat()); }
+    return best;
+  };
+  return parseAlt();
 }
 
 // Balanced-paren walk for NESTED quantifiers. The regex heuristics above use
@@ -197,18 +236,34 @@ function hasNestedQuantifier(re: string): boolean {
   return false;
 }
 
-export function isSafeRegex(pattern: string): boolean {
-  // Hard length cap — complex alternation can be catastrophic well below 2000 chars
+// SHAPE gate — rejects the genuinely catastrophic-SHAPE regexes (nested/quantified
+// quantifiers `(a+)+`, adjacent `.*.*`, alternation-then-quantifier `(a|b)+`) that
+// are super-linear regardless of input size. This is the appropriate gate for the
+// correlation hot path, which (a) matches against a hard 4 KB-capped input — proven
+// to keep even degree-3/4 multi-anchor patterns under a few ms — and (b) runs a
+// large library of trusted, vendor-curated alternation rules. It deliberately does
+// NOT apply the blunt total-quantifier-count or per-branch greedy-degree limits,
+// which false-reject ~1,700 shipped rules (big `(A.*x|B.*y|…)` alternations) and
+// caused a silent detection blackout.
+export function isSafeRegexShape(pattern: string): boolean {
   if (pattern.length > 500) return false;
   for (const check of REDOS_PATTERNS) {
     if (check.test(pattern)) return false;
   }
   if (hasNestedQuantifier(pattern)) return false;
-  // Reject the non-adjacent greedy-star class at degree ≥3 (`.*X.*Y.*Z…`), which
-  // the adjacent-only `(\.\*){2,}` heuristic and the quantifier-count cap both miss.
-  // This is O(nᵏ) polynomial backtracking that input-length caps cannot tame.
+  return true;
+}
+
+// STRICT gate — the shape gate PLUS quantitative limits. For UNTRUSTED, attacker-
+// authored patterns that run against the larger 16 KB ingest line: user custom-parser
+// detectRegex/field regexes and imported Sigma `|re` modifiers. There a degree-≥3
+// greedy chain (`.*a.*a.*a.*a.*b`) is O(nᵏ) that the 16 KB cap cannot tame — empirically
+// hangs the event loop — so it must be rejected even though the trusted 4 KB-capped
+// correlation path tolerates it. broadUnboundedQuantifierCount is alternation-aware so
+// legitimate `(.*a|.*b|.*c)` user patterns are still accepted.
+export function isSafeRegex(pattern: string): boolean {
+  if (!isSafeRegexShape(pattern)) return false;
   if (broadUnboundedQuantifierCount(pattern) >= 3) return false;
-  // Count total quantifiers — excessive quantifiers increase backtracking risk
   const quantifierCount = (pattern.match(/[+*?]/g) || []).length;
   if (quantifierCount > 10) return false;
   return true;

@@ -9,9 +9,27 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.130.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.131.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.130.0) — ClickHouse cold-tier DDL fix, validated against the real engine (round 73):**
+> **Latest (2.131.0) — CRITICAL: restore ~1,700 silently-disabled correlation rules (full code review, part 1):**
+> a whole-codebase adversarial sweep (11 parallel reviewers over ingestion, storage, detection, routes, AI,
+> SOAR, integrations, client, agent, cluster, auth) surfaced a **CRITICAL detection blackout** tracing back to
+> a ReDoS guard. The `broadUnboundedQuantifierCount ≥ 3` shape-reject (added round 69 for untrusted user
+> parsers) is reached by the correlation engine via `realtimePipeline`'s `safeRegex`, and it **false-rejected
+> ~1,700 of ~1,800 shipped correlation rules**: the vendor rules are big alternations like
+> `(DCOM.*lateral|impacket.*dcom|dcomcnfg.*remote)` where each `.*` is in a *separate* `|` branch (which do not
+> compound backtracking), but the counter summed across branches → `regex undefined` → `rx?.test() ?? false` →
+> the rule never fired, for every tenant. Empirically confirmed: 1,725/1,838 rejected — a blackout across
+> DCOM/SMB lateral movement, LSASS dumping, webshells, cloud IAM abuse, and ~1,700 more. **Fix:** the counter
+> is now **alternation-aware** (max across `|` branches, sum within a concatenation), and the trusted,
+> 4 KB-capped correlation path uses a catastrophe-**shape** gate (`isSafeRegexShape`: nested quantifiers,
+> adjacent `.*.*`) instead of the strict user-parser gate. Verified against the real functions: **0 / 1,838
+> vendor rules rejected** now, while `.*a.*a.*a.*a.*b` is still rejected on the untrusted path and `(a+)+`/`.*.*`
+> shapes still blocked. Timing proof: vendor multi-anchor rules run 0.04–2.2 ms on adversarial 4 KB input; the
+> single-char-anchor attack is 46 ms→775 ms (doubling/char). Two new gate invariants (**177 total**). More
+> fixes from the sweep follow. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.130.0) — ClickHouse cold-tier DDL fix, validated against the real engine (round 73):**
 > ran the app's actual ClickHouse schema + insert + read queries through a real ClickHouse engine
 > (chDB, in-process) and found a latent **HIGH** defect static review had missed: the `security_logs`
 > DDL declared `raw_line String CODEC(ZSTD(3)) DEFAULT ''` — but ClickHouse grammar requires **DEFAULT
@@ -1016,7 +1034,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.130.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.131.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled
