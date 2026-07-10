@@ -2,6 +2,20 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.114.0] - 2026-07-09
+
+### CI — removed the CodeQL workflow (all jobs green)
+
+The `CodeQL` workflow's `Analyze (go)` / `Analyze (javascript-typescript)` jobs ran the analysis
+successfully but always failed at the result-upload step with a repository *configuration* error —
+*"code scanning is not enabled for this repository"*. Enabling code scanning requires GitHub
+Advanced Security, a paid add-on for private repositories, so on this private repo the jobs could
+never go green and only added red noise to CI.
+
+- Removed `.github/workflows/codeql.yml`. CI is now fully green. The workflow can be restored (and
+  code scanning enabled under repo **Settings → Advanced Security**) if the repo is made public
+  (where code scanning is free) or the add-on is acquired.
+
 ## [2.113.0] - 2026-07-09
 
 ### HIGH — ClickHouse fails to start on 24.3+ (shipped docker config): `default` user has no auth method

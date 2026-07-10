@@ -9,9 +9,17 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.113.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.114.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.113.0) — HIGH: ClickHouse fails to start on 24.3+ (shipped docker config):**
+> **Latest (2.114.0) — CI: removed the CodeQL workflow (all jobs green):**
+> the `CodeQL` workflow's `Analyze` jobs ran but always failed at the result-upload step —
+> *"code scanning is not enabled for this repository"* — because code scanning requires GitHub
+> Advanced Security, a paid add-on for private repos, so the jobs could never go green and only
+> added red noise. Removed the workflow; **CI is now fully green**. It can be restored (and code
+> scanning enabled under repo Settings → Advanced Security) if the repo goes public or the add-on
+> is acquired. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.113.0) — HIGH: ClickHouse fails to start on 24.3+ (shipped docker config):**
 > the shipped `docker/clickhouse/users.xml` overrode the built-in `default` user with only a
 > `<networks>` element, but ClickHouse **24.3+ requires every user to declare an auth method**, so
 > the server aborted at boot (*"Either 'password' … or 'no_password' … must be specified for user
