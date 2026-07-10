@@ -1000,6 +1000,13 @@ export class LogStorageService {
         return await this.readFromGCS(config, objectKey);
       case "s3":
         return await this.readFromS3(config, objectKey);
+      case "minio":
+        // minio previously fell through to readFromLocal — an archived object on
+        // MinIO could not be read back (restore/re-hydrate silently broke).
+        return await this.readFromS3({
+          ...config,
+          customEndpoint: config.customEndpoint || process.env.MINIO_ENDPOINT || "http://localhost:9000",
+        } as any, objectKey);
       case "local":
       default:
         return await this.readFromLocal(config, objectKey);
@@ -1144,16 +1151,38 @@ export class LogStorageService {
 
   private async deleteFromStorage(config: LogStorageConfig, objectKey: string): Promise<void> {
     const backend = config.storageBackend || "local";
-    
+
     switch (backend) {
       case "gcs":
         await this.deleteFromGCS(config, objectKey);
+        break;
+      case "s3":
+        // Previously s3/minio fell through to deleteFromLocal — an S3-archived
+        // object's key was fs.unlink'd as a local path (a no-op / ENOENT), so the
+        // remote bytes were NEVER erased by deleteArchivedLogs (retention/GDPR gap).
+        await this.deleteFromS3(config, objectKey);
+        break;
+      case "minio":
+        await this.deleteFromS3({
+          ...config,
+          customEndpoint: config.customEndpoint || process.env.MINIO_ENDPOINT || "http://localhost:9000",
+        } as any, objectKey);
         break;
       case "local":
       default:
         await this.deleteFromLocal(config, objectKey);
         break;
     }
+  }
+
+  private async deleteFromS3(config: LogStorageConfig, objectKey: string): Promise<void> {
+    return this.deleteFromS3Bucket({
+      bucketName: config.bucketName,
+      bucketRegion: config.bucketRegion,
+      awsAccessKeyId: (config as any).awsAccessKeyId || process.env.AWS_ACCESS_KEY_ID,
+      awsSecretAccessKey: (config as any).awsSecretAccessKey || process.env.AWS_SECRET_ACCESS_KEY,
+      customEndpoint: config.customEndpoint,
+    } as any, objectKey);
   }
 
   private async deleteFromLocal(config: LogStorageConfig, objectKey: string): Promise<void> {

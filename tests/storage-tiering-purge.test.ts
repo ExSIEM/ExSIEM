@@ -88,6 +88,15 @@ console.log("\n=== logStorageService: all-backend delete routing ===");
   ok(/payloadHash = sha256\(""\); \/\/ empty body for DELETE/.test(src), "S3 delete signs an empty-body payload hash");
   ok(/response\.status !== 404/.test(src), "S3 delete treats 404 as already-gone (idempotent)");
   ok(/e\?\.code !== "ENOENT"/.test(src), "local delete treats ENOENT as already-gone (idempotent)");
+
+  // The config-based deleteArchivedLogs path had the same gap: s3/minio fell
+  // through to the LOCAL deleter/reader, so remote archived bytes were never
+  // erased and minio objects could not be read back.
+  const delFromStorage = src.slice(src.indexOf("private async deleteFromStorage("), src.indexOf("private async deleteFromS3("));
+  ok(/case "s3":/.test(delFromStorage), "deleteFromStorage now handles s3 (was gcs+local only → never erased s3/minio)");
+  ok(/case "minio":/.test(delFromStorage), "deleteFromStorage now handles minio");
+  const readFromStorage = src.slice(src.indexOf("private async readFromStorage("), src.indexOf("private async readFromLocal(config"));
+  ok(/case "minio":/.test(readFromStorage), "readFromStorage now handles minio (was falling through to local read)");
 }
 
 console.log("\n=== storageTieringEngine: remote purge + read wired (no false attestation) ===");
