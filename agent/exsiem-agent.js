@@ -1599,7 +1599,7 @@ const fwMon = createFwMon({
   platform: PLATFORM,
   pollSecs: config.fwMonPollSecs,
   log: (m) => console.warn("[firewall-monitor] " + m),
-  emit: (ev) => enqueue(ev),
+  emit: (ev) => { enqueue(ev); feedPollDetection(ev, "firewall"); },
 });
 let fwMonStarted = false;
 
@@ -1655,7 +1655,7 @@ const kmod = createKmod({
   platform: PLATFORM,
   pollSecs: config.kernelMonPollSecs,
   log: (m) => console.warn("[kernel-monitor] " + m),
-  emit: (ev) => enqueue(ev),
+  emit: (ev) => { enqueue(ev); feedPollDetection(ev, "kernel"); },
 });
 let kmodStarted = false;
 
@@ -1714,7 +1714,7 @@ const dnsMon = createDnsMon({
   queryLogPath: config.dnsQueryLogPath,
   blocklist: config.dnsBlocklist,
   log: (m) => console.warn("[dns-monitor] " + m),
-  emit: (ev) => enqueue(ev),
+  emit: (ev) => { enqueue(ev); feedPollDetection(ev, "dns"); },
 });
 let dnsMonStarted = false;
 
@@ -1771,7 +1771,7 @@ const cryptoMine = createCryptoMine({
   cpuThreshold: config.cryptoCpuThreshold,
   signatures: config.minerSignatures,
   log: (m) => console.warn("[cryptominer] " + m),
-  emit: (ev) => enqueue(ev),
+  emit: (ev) => { enqueue(ev); feedPollDetection(ev, "cryptominer"); },
 });
 let cryptoMineStarted = false;
 
@@ -2047,6 +2047,43 @@ function feedDetectionLog(line, source) {
     for (const ev of preDetect.evalLog({ line, source })) enqueue(ev);
   } catch {
     // Isolated inside the engine already; belt-and-suspenders here.
+  }
+}
+
+// Route a poll-monitor detection event (kernel-module / firewall / DNS /
+// cryptominer) through the on-device pre-detection engine so operator + content-
+// pack rules can ALSO fire on these streams — not just each module's built-in
+// heuristic. The modules deliberately take no eval hook (a loaded module, a
+// firewall change, or a resolved domain is not a live process/connection tuple,
+// so evalProcess/evalConnection don't apply), but each IS a log-shaped textual
+// observation, so it matches LOG-target rules via the event's message. A
+// cryptominer verdict additionally carries a real process (pid/exe/cmdline), so
+// it ALSO runs the PROCESS rules. Wiring this at the agent's emit seam — rather
+// than inside the modules — keeps each module's "emits only its own source" unit
+// contract intact. Gated + isolated exactly like feedDetectionLog; a rule-engine
+// hiccup must never break telemetry emit. Detections (source 'pre-detection')
+// are enqueued but never re-fed, so there is no feedback loop.
+function feedPollDetection(ev, sourceTag) {
+  if (!config.enableLocalDetection || !ev) return;
+  try {
+    if (ev.message) {
+      for (const d of preDetect.evalLog({ line: String(ev.message), source: sourceTag })) enqueue(d);
+    }
+    // Only the cryptominer stream carries a genuine process; the others are
+    // module/firewall/domain observations, so we don't misfeed them as processes.
+    if (sourceTag === "cryptominer") {
+      const md = ev.metadata;
+      if (md && (md.exe || md.cmd || md.name)) {
+        for (const d of preDetect.evalProcess({
+          pid: md.pid,
+          cmd: md.cmd || md.name || "",
+          exe: md.exe || undefined,
+          user: md.user || undefined,
+        })) enqueue(d);
+      }
+    }
+  } catch {
+    // Isolated; pre-detection must never break the telemetry emit path.
   }
 }
 
@@ -2798,13 +2835,17 @@ async function scanRootcheck() {
     const result = rootcheck.scan({ paths: config.rootcheckPaths });
 
     for (const f of result.findings) {
-      enqueue({
+      const ev = {
         message: f.message,
         source: "rootcheck",
         level: f.level,
         category: "rootcheck",
         metadata: { check: f.check, ...f.metadata },
-      });
+      };
+      enqueue(ev);
+      // Also run rootkit findings through on-device pre-detection so operator
+      // rules (e.g. a specific hidden-port or SUID path) fire locally too.
+      feedPollDetection(ev, "rootcheck");
     }
 
     const total = Object.values(result.counts).reduce((a, b) => a + b, 0);

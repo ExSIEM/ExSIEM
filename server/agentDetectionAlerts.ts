@@ -48,6 +48,12 @@ export const AGENT_DETECTION_CATEGORIES = new Set([
   "kernel",
   "dns",
   "cryptominer",
+  // "rootcheck" is emitted by the agent's rootkit/anomaly scanner (exsiem-rootcheck):
+  // hidden processes (PID visible in /proc but not to ps), hidden listening ports,
+  // new SUID binaries, world-writable/unowned system files. These are high-fidelity
+  // host-integrity findings — an error/warn finding is a textbook rootkit/backdoor
+  // indicator that must reach the alert + SOAR path, not just the log store.
+  "rootcheck",
   // "detection" is emitted by the agent's pre-detection engine (exsiem-predetect)
   // when a server-pushed / built-in content-pack rule matches a process,
   // connection, log, or container — a high-fidelity, MITRE-tagged rule hit. Its
@@ -120,6 +126,8 @@ function mapAgentCategoryToAlertCategory(agentCategory: string): AlertCategory {
     // DNS C2 / tunneling / exfil is an active intrusion channel. (data_exfil
     // exists, but intrusion is consistent with the other host detectors here.)
     case "dns":
+    // A rootcheck hit (hidden process/port, new SUID) is a host-compromise signal.
+    case "rootcheck":
       return "intrusion";
     case "device":
       return "policy_violation";
@@ -170,6 +178,8 @@ function humanizeCategory(agentCategory: string): string {
       return "Suspicious DNS activity";
     case "cryptominer":
       return "Cryptomining / resource hijacking";
+    case "rootcheck":
+      return "Rootkit / host-integrity anomaly";
     case "container":
       return "Container runtime anomaly";
     case "network":
