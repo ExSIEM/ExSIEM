@@ -9,9 +9,27 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.133.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.134.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.133.0) — Documentation index + navigability:** the ~35 shipped guides are now catalogued in a
+> **Latest (2.134.0) — Correctness sweep round 52 (AI ACL/budget, suppression expiry, forensic signature, OIDC refresh):**
+> a four-subsystem multi-agent audit (AI/ML, suppression/hunt, backup/evidence, SAML/SSO/mTLS)
+> surfaced verified defects, several security-relevant. **AI —** a restricted user's per-user model
+> ACL was bypassed by the process-level env-key fallback (a disabled/undecryptable allowed model fell
+> through to the platform `ANTHROPIC_API_KEY`, a model outside their allowlist); and the live per-log
+> AI path called the model with **no budget gate and no usage recording**, so a tenant past its monthly
+> `ai_token_budget` still incurred unbounded cost on the highest-volume path. **Suppression —**
+> `createSuppressionRule` silently discarded the caller's `expiresAt`, so a *temporary* suppression
+> created with only an expiry got `expires_at=NULL` and became **permanent**, silently dropping real
+> alerts forever. **Forensic export —** the HMAC signed only the evidence hash, leaving the
+> chain-of-custody timeline and the "Created By" attribution **unsigned and forgeable** while
+> verification still passed — a recipient could rewrite custody on a legal/IR bundle; the signature now
+> binds the full envelope. **OIDC —** the token-refresh path skipped the DB role/tenant re-stamp the
+> valid-token path enforces, so a deprovisioned user got one more request at their stale privilege. Plus
+> defense-in-depth: dropped the untrusted `claims.role` IdP fallback at several straggler role checks,
+> defanged the compliance-report CSV export, and fixed a secure-backup truncation off-by-one. See
+> [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.133.0) — Documentation index + navigability:** the ~35 shipped guides are now catalogued in a
 > complete, categorized **[documentation index](docs/README.md)** (previously only 4 of them were listed, and
 > the root-doc links were broken). The top-level README gained a **Documentation** section linking the hub and
 > the key guides by task (first-run, deploy/TLS/ClickHouse, config, API/SDK, ingestion, AI models, auth/RBAC,

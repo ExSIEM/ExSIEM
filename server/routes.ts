@@ -14474,7 +14474,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
-      const userRole = req.user?.role || req.user?.claims?.role;
+      const userRole = req.user?.role;
 
       // Validate input before hitting the DB. Without this, a malformed body
       // (e.g. empty {}) reached storage.createSoarPlaybook → all-default
@@ -15095,7 +15095,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const userId = req.user?.claims?.sub;
-      const userRole = req.user?.role || req.user?.claims?.role;
+      const userRole = req.user?.role;
       const { playbook: pbData, steps: stepsData } = req.body;
       if (!pbData?.name) return res.status(400).json({ message: "Invalid import: playbook.name required" });
       // Same gate as POST /api/soar/playbooks: imports carrying run_script

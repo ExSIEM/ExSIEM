@@ -91,6 +91,26 @@ function hmacSha256B64(data: string): string {
   return crypto.createHmac("sha256", SIGN_KEY).update(data, "utf8").digest("base64");
 }
 
+// The HMAC must bind the WHOLE bundle envelope, not just the evidence hash.
+// Previously only `evidenceHash` was signed, so a recipient could edit the
+// chain-of-custody timeline, the "Created By" attribution, or the timestamps
+// (recomputing chainHashes from GENESIS needs no key) and still pass verification
+// — forging custody/attribution on a legal/IR artifact. Canonical, order-fixed
+// serialization so sign and verify agree byte-for-byte.
+function bundleSignaturePayload(f: {
+  evidenceHash: string; hashChain: unknown; createdBy: string;
+  createdAt: string; offenseId: string; tenantId: string;
+}): string {
+  return sha256(JSON.stringify({
+    evidenceHash: f.evidenceHash,
+    hashChain: f.hashChain ?? [],
+    createdBy: f.createdBy ?? "",
+    createdAt: f.createdAt ?? "",
+    offenseId: f.offenseId ?? "",
+    tenantId: f.tenantId ?? "",
+  }));
+}
+
 // ─── PII redaction ────────────────────────────────────────────────────────────
 
 const EMAIL_RE = /[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/g;
@@ -580,9 +600,12 @@ export async function exportForensicBundle(
   }
 
   const evidenceHash = sha256(JSON.stringify(evidenceForExport));
-  const signatureB64 = hmacSha256B64(evidenceHash);
   const bundleId = `FRN-${Date.now()}-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
   const createdAt = new Date().toISOString();
+  // Sign the full envelope (evidence hash + custody chain + attribution + scope).
+  const signatureB64 = hmacSha256B64(bundleSignaturePayload({
+    evidenceHash, hashChain: chain.entries, createdBy: requestedBy, createdAt, offenseId, tenantId,
+  }));
 
   // Manifest
   const bundleJsonRaw = JSON.stringify(evidenceForExport, null, 2);
@@ -670,7 +693,14 @@ export async function verifyBundleIntegrity(bundleJson: string): Promise<{
   // 2. Verify HMAC signature — constant-time. A plain `!==` on the signature leaks, via
   // response timing, how many leading bytes matched, which (if this verifier is ever wired
   // to an import/verify endpoint) would let an attacker forge a signature byte-by-byte.
-  const expectedSig = hmacSha256B64(bundle.evidenceHash);
+  const expectedSig = hmacSha256B64(bundleSignaturePayload({
+    evidenceHash: bundle.evidenceHash,
+    hashChain: bundle.hashChain ?? [],
+    createdBy: bundle.createdBy,
+    createdAt: bundle.createdAt,
+    offenseId: bundle.offenseId,
+    tenantId: bundle.tenantId,
+  }));
   const expBuf = Buffer.from(expectedSig);
   const gotBuf = Buffer.from(String(bundle.signatureB64 ?? ""));
   const sigValid = expBuf.length === gotBuf.length && crypto.timingSafeEqual(expBuf, gotBuf);

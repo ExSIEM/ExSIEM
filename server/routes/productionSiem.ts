@@ -5406,12 +5406,19 @@ router.post("/compliance/report", isAuthenticated, requireAnalyst, enforceTenant
     };
 
     if (format === "csv") {
+      // Quote every cell and defang spreadsheet-formula injection (=, +, -, @,
+      // tab, CR) by prefixing a tab — same helper contract the other CSV exports
+      // use. These controls are server-generated today, but routing all cells
+      // through this keeps the path safe if any tenant-supplied text is ever
+      // folded into evidence/recommendation.
+      const cell = (v: any) => {
+        let s = String(v ?? "");
+        if (/^[=+\-@\t\r]/.test(s)) s = "\t" + s;
+        return `"${s.replace(/"/g, '""')}"`;
+      };
       const header = "controlId,controlName,status,evidence,recommendation";
       const rows = controls.map(c =>
-        [c.controlId, c.controlName, c.status,
-         `"${c.evidence.replace(/"/g, '""')}"`,
-         `"${c.recommendation.replace(/"/g, '""')}"`
-        ].join(",")
+        [c.controlId, c.controlName, c.status, c.evidence, c.recommendation].map(cell).join(",")
       );
       res.setHeader("Content-Type", "text/csv");
       res.setHeader("Content-Disposition", `attachment; filename="${framework}_compliance_report.csv"`);

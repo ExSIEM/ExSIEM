@@ -747,7 +747,21 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
     const config = await getOidcConfig();
     const tokenResponse = await client.refreshTokenGrant(config, refreshToken);
     updateUserSession(user, tokenResponse);
-    
+
+    // Re-stamp role/tenant from the DB after refresh too — same fail-closed
+    // invariant the valid-token branch enforces. updateUserSession only rewrites
+    // the token fields, so without this a deprovisioned/downgraded OIDC user
+    // would get one more request at their stale (login-time) role/tenant on the
+    // request that triggers the refresh.
+    try {
+      const dbUser = await storage.getUser(userId);
+      if (!dbUser) return res.status(401).json({ message: "Unauthorized" });
+      (user as any).role = dbUser.role || "viewer";
+      if ((dbUser as any).tenantId) (user as any).tenantId = (dbUser as any).tenantId;
+    } catch {
+      (user as any).role = "viewer";
+    }
+
     // Log successful token refresh
     auditLog(
       'token_refresh_success',

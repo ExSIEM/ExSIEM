@@ -251,16 +251,20 @@ export async function createSecureBackup(
           // Scope to the requesting tenant's own row.
           records = await db.select().from(tenants).where(eq(tenants.id, tenantId)).limit(BACKUP_ROW_CAP);
         } else if (isTenanted) {
-          records = await db.select().from(table).where(eq((table as any).tenantId, tenantId)).limit(BACKUP_ROW_CAP);
+          // Fetch CAP+1 so we can distinguish "exactly CAP rows" (complete) from
+          // ">CAP" (truncated) — matches backupService.ts. limit(CAP) + >=CAP
+          // falsely flagged a table with exactly CAP rows as partial.
+          records = await db.select().from(table).where(eq((table as any).tenantId, tenantId)).limit(BACKUP_ROW_CAP + 1);
         } else {
           // Fail CLOSED: never dump an unrecognized non-tenanted table in full
           // (matches backupService.ts). A new global table must be added to an
           // explicit superadmin whitelist before it can be backed up.
           records = [];
         }
-        if (records.length >= BACKUP_ROW_CAP) {
+        if (records.length > BACKUP_ROW_CAP) {
           secureLog.warn(`Secure-backup table ${name} hit row cap (${BACKUP_ROW_CAP}); backup is partial`);
           truncatedTables.push(name);
+          records = records.slice(0, BACKUP_ROW_CAP);
         }
         const processed: any[] = [];
 

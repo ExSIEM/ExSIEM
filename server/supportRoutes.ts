@@ -52,7 +52,9 @@ export function registerSupportRoutes(app: Express): void {
         return res.status(401).json({ message: "Not authenticated" });
       }
 
-      const userRole = (req.user as any)?.role ?? (req.user as any)?.claims?.role;
+      // Fail closed on the server-stamped role only — never the untrusted IdP
+      // id_token claim (a user-influenceable attribute could set claims.role).
+      const userRole = (req.user as any)?.role;
       if (!["admin", "superadmin"].includes(userRole)) {
         return res.status(403).json({ message: "Admin role required" });
       }

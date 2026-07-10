@@ -1185,6 +1185,43 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
      !/set\(\{\s*executionCount: sql`\$\{soarPlaybooks\.executionCount\} \+ 1`/.test(mr),
     "mobileRoutes.ts: /playbooks/:id/execute must call executePlaybook (enforces approval + maintains counters), not a manual counter bump");
 }
+// ── 113. Per-user AI model ACL must not be bypassed by the env-key fallback ──────
+{
+  const mp = stripComments(read("server/aiModelProvider.ts"));
+  // A restricted user (non-null allowlist) with no usable allowed model must be
+  // denied BEFORE the process-level ANTHROPIC/OPENAI env fallbacks.
+  ok(/if \(allowed\) return null;/.test(mp) &&
+     mp.indexOf("if (allowed) return null;") < mp.indexOf("process.env.ANTHROPIC_API_KEY"),
+    "aiModelProvider.ts: restricted user is denied before the env-key fallback (ACL bypass)");
+}
+
+// ── 114. OIDC token-refresh must re-stamp role/tenant from the DB (fail-closed) ──
+{
+  const au = stripComments(read("server/auth.ts"));
+  // Both the valid-token branch and the refresh branch must re-stamp from the DB;
+  // require at least two getUser→role re-stamps so refresh isn't left stale.
+  const restamps = (au.match(/const dbUser = await storage\.getUser\(userId\)/g) || []).length;
+  ok(restamps >= 2 && /refreshTokenGrant/.test(au),
+    "auth.ts: OIDC refresh path re-stamps role/tenant from DB (deprovisioned user can't linger)");
+}
+
+// ── 115. Forensic bundle signature must bind the whole envelope, not just evidence ─
+{
+  const fe = stripComments(read("server/forensicExporter.ts"));
+  ok(/function bundleSignaturePayload/.test(fe) &&
+     /hashChain:/.test(fe) && /createdBy:/.test(fe) &&
+     /hmacSha256B64\(bundleSignaturePayload\(/.test(fe),
+    "forensicExporter.ts: HMAC signs the full bundle envelope (chain-of-custody + attribution), not only evidenceHash");
+}
+
+// ── 116. Role checks must not fall back to the untrusted IdP claims.role ─────────
+{
+  for (const f of ["fleetRoutes.ts", "netflowRoutes.ts", "supportRoutes.ts", "supplyChainRoutes.ts"]) {
+    const src = stripComments(read("server/" + f));
+    ok(!/role\s*(\|\||\?\?)\s*[^\n;]*claims\?\.role/.test(src),
+      `${f}: role check must not fall back to the untrusted IdP claims.role`);
+  }
+}
 
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);

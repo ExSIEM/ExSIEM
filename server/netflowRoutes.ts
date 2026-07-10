@@ -310,7 +310,7 @@ router.get("/collectors", async (req: Request, res: Response) => {
 
 router.delete("/flows", async (req: Request, res: Response) => {
   try {
-    const userRole = (req as any).user?.role || (req as any).user?.claims?.role;
+    const userRole = (req as any).user?.role;
     if (!["admin", "superadmin"].includes(userRole)) {
       return res.status(403).json({ error: "Admin access required to delete flow records" });
     }

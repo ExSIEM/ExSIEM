@@ -218,9 +218,19 @@ export async function createSuppressionRule(
   await ensureTable();
 
   const id = randomUUID();
-  const expiresAt = rule.suppressDurationMinutes > 0
+  // Honor an explicitly-provided rule expiry; only fall back to the
+  // duration-derived value when the caller didn't set one. The caller's
+  // expiresAt used to be dropped entirely — a temporary suppression created with
+  // only `expiresAt` (no suppressDurationMinutes) got expires_at=NULL and became
+  // PERMANENT, silently suppressing real alerts forever past its intended lapse.
+  const derivedExpiry = rule.suppressDurationMinutes > 0
     ? new Date(Date.now() + rule.suppressDurationMinutes * 60_000)
     : null;
+  let expiresAt = derivedExpiry;
+  if (rule.expiresAt) {
+    const d = new Date(rule.expiresAt as any);
+    if (!isNaN(d.getTime())) expiresAt = d;
+  }
 
   await db.execute(sql`
     INSERT INTO suppression_rules

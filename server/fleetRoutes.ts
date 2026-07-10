@@ -226,7 +226,7 @@ export function registerFleetRoutes(app: Express): void {
   // POST /api/fleet/nodes/:nodeId/ping
   app.post("/api/fleet/nodes/:nodeId/ping", isAuthenticated, async (req: any, res) => {
     try {
-      const userRole = req.user?.role || req.user?.claims?.role;
+      const userRole = req.user?.role;
       if (!["admin", "superadmin"].includes(userRole)) {
         return res.status(403).json({ error: "Admin access required" });
       }

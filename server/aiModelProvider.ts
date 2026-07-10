@@ -319,6 +319,13 @@ export class AIModelProvider {
         };
       }
 
+      // A restricted user (per-user model ACL) whose allowed models are all
+      // disabled or have unusable credentials must be DENIED — the process-level
+      // env keys below are a model OUTSIDE their allowlist. Falling through to
+      // them silently upgraded a restricted user to the platform key (and burned
+      // it), defeating the ACL. Only unrestricted users reach the env fallback.
+      if (allowed) return null;
+
       const anthropicKey = process.env.ANTHROPIC_API_KEY;
       if (anthropicKey) {
         return {

@@ -23,6 +23,7 @@
 import { batchLogWriter, type BatchLogEntry, type LogPriority } from "./batchLogWriter";
 import { aiAnalysisSampler } from "./aiAnalysisSampler";
 import { callAIForAnalysis, performRuleBasedAnalysis, type AIModelConfig } from "./aiService";
+import { isOverBudget, recordUsage } from "./aiTokenBudget";
 import { COMPREHENSIVE_THREAT_PROMPT, matchMitrePatterns, extractIOCs } from "./mitreAttackLibrary";
 import { storage } from "./storage";
 import { createHash } from "crypto";
@@ -1259,6 +1260,14 @@ async function analyzeLogWithAI(log: BatchLogEntry): Promise<void> {
       return;
     }
 
+    // Respect the tenant's monthly AI-token budget on the HIGHEST-VOLUME AI path.
+    // This per-log path called the model directly, skipping isOverBudget and
+    // recordUsage entirely — so a tenant past its cap still incurred unbounded
+    // real API cost here, and that spend was never counted. Gate first, then
+    // accrue an estimate (callAIForAnalysis returns no usage; over-estimating is
+    // the safe direction for a hard ceiling).
+    if (await isOverBudget(log.tenantId)) return;
+
     const prompt = buildSecurityPrompt(log);
     const config: AIModelConfig = {
       modelType: activeModel.modelType || "openai",
@@ -1269,6 +1278,8 @@ async function analyzeLogWithAI(log: BatchLogEntry): Promise<void> {
 
     const result = await callAIForAnalysis(config, prompt);
     pipelineStats.aiAnalyzed++;
+    // Approximate: prompt input tokens (~chars/4) + a modest output allowance.
+    recordUsage(log.tenantId, Math.ceil(prompt.length / 4) + 256).catch(() => {});
 
     if (result.success && result.threats.length > 0) {
       await saveAIInsights(result.threats, activeModel.name, log);

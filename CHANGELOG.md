@@ -2,6 +2,77 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.134.0] - 2026-07-10
+
+### Correctness sweep round 52 (AI ACL/budget, suppression expiry, forensic signature, OIDC refresh)
+
+A four-subsystem multi-agent audit (AI/ML pipeline, reference-sets/suppression/
+hunt, backup/export/evidence, SAML/SSO/mTLS/enrollment); each finding re-verified
+against current source. Several LOW/latent items were deferred and documented.
+
+**AI/ML pipeline**
+- **HIGH — per-user model ACL bypassed by the env-key fallback**
+  (`server/aiModelProvider.ts`). A restricted user whose only allowed model was
+  disabled or had unusable credentials fell through `getFallbackClient` to the
+  process-level `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` — a model outside their
+  allowlist — getting AI service and burning the platform key. The `ai-model-acl`
+  test only passed because it deletes the env keys; real deployments with an env
+  key set did not deny. Now a restricted user is denied before the env fallback.
+- **MED — live per-log AI path escaped the monthly budget**
+  (`server/realtimePipeline.ts`). `analyzeLogWithAI` called the model with no
+  `isOverBudget` gate and never called `recordUsage`, so a tenant past its
+  `ai_token_budget` still incurred unbounded API cost on the highest-volume path
+  and that spend never accrued. Now gated on `isOverBudget` and records an
+  estimated usage (the analysis helper returns no token counts).
+
+**Suppression (`server/suppressionEngine.ts`)**
+- **HIGH — caller-supplied `expiresAt` silently discarded.** `createSuppressionRule`
+  derived expiry only from `suppressDurationMinutes`, ignoring the explicit
+  `expiresAt` the route parses and passes. A *temporary* suppression created with
+  only `expiresAt` (no duration) got `expires_at=NULL` → treated as PERMANENT,
+  silently suppressing real alerts forever past the operator's intended lapse.
+  Now honors the explicit `expiresAt`, falling back to the duration-derived value.
+
+**Forensic export (`server/forensicExporter.ts`)**
+- **HIGH — chain-of-custody and attribution were not covered by the signature.**
+  The HMAC signed only `evidenceHash`, leaving `hashChain` (custody timeline),
+  `createdBy`/`createdAt` (attribution) and `offenseId`/`tenantId` (scope)
+  unsigned. A recipient could reorder/rewrite the custody entries or change the
+  "Created By" (chainHashes recompute from GENESIS with no key) while the evidence
+  blob — and thus `evidenceHash` and the HMAC — stayed valid, so
+  `verifyBundleIntegrity` returned `{valid:true}` on a forged legal/IR bundle. The
+  signature now binds the full envelope; verification recomputes over the same
+  bound fields.
+
+**OIDC (`server/auth.ts`)**
+- **MED — token-refresh skipped the DB role/tenant re-stamp** the valid-token
+  branch enforces. A deprovisioned/downgraded OIDC user got one more request at
+  their stale (login-time) role/tenant on the request that triggered the refresh.
+  Now re-stamps from the DB after refresh too.
+
+**Defense-in-depth (LOW)**
+- Dropped the untrusted `role || claims.role` IdP fallback at the straggler role
+  checks (`fleetRoutes`, `netflowRoutes`, `supportRoutes`, `supplyChainRoutes`,
+  `routes.ts`) — fail closed on the server-stamped role only, matching the
+  already-scrubbed sites.
+- Compliance-report CSV export now quotes and formula-injection-defangs every cell
+  (`server/routes/productionSiem.ts`), matching the other CSV paths.
+- Secure-backup truncation flag now fetches `limit(CAP+1)` so a table with exactly
+  `CAP` rows isn't falsely marked partial (`server/secureBackupService.ts`).
+
+### Deferred (documented)
+- Live per-log AI usage is *estimated* (the analysis helper returns no token
+  counts); threading real usage is a follow-up.
+- Reference-set by-id storage methods (`getReferenceSet`/`update`/`delete`) lack a
+  tenant filter — a latent cross-tenant primitive with **no callers**; add tenant
+  scoping before wiring any `/api/reference-sets/:id` route.
+- Suppression rule cache is dropped on every hit (throughput regression on
+  high-suppression tenants; correctness unaffected).
+
+### Tests
+- 7 new source-invariant guards in `security-regression.test.ts`: ACL-denied
+  before env fallback, OIDC refresh re-stamps from DB, forensic signature binds the
+  full envelope, and no `claims.role` fallback at the scrubbed sites.
 ## [2.133.0] - 2026-07-10
 
 ### Documentation index and navigability
