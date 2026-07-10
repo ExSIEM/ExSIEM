@@ -78,6 +78,9 @@ const EXPECTED_NON_200 = new Set<string>([
   "/api/login", "/api/logout", "/api/callback",
   "/api/auth/saml", "/api/auth/saml/metadata",
   "/api/security/lockouts",
+  // Prometheus scrape endpoint returns 404 by design when metrics are disabled
+  // (the default — enabled via METRICS_ENABLED); see server/routes/metrics.ts.
+  "/api/metrics/prometheus",
 ]);
 // Endpoints that legitimately return 5xx when a feature is unconfigured.
 const EXPECTED_5XX = new Set<string>([

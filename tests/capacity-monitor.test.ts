@@ -6,6 +6,12 @@
  * Prometheus render shape, the readiness contract (spilling stays in rotation,
  * only critical pulls out), and the wiring invariants.
  */
+// Runs in the DB-free typecheck-and-tests job but dynamically imports
+// ../server/capacityMonitor.ts, which transitively imports ./db (throws at load
+// without DATABASE_URL). A dummy DSN lets the import resolve; these tests call
+// only pure functions (decideCapacityState/isIngestReady) — no query is issued.
+if (!process.env.DATABASE_URL) process.env.DATABASE_URL = "postgres://ci:ci@127.0.0.1:5432/ci_novalue";
+
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";

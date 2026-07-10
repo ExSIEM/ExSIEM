@@ -2,6 +2,40 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.118.0] - 2026-07-10
+
+### External audit follow-ups — the deferred items from 2.117.0
+
+The three findings deferred in 2.117.0 (F4, F5b, F7), done carefully with CI as the safety net.
+`tsc --noEmit` clean; security-regression 159; smoke 13,882; ui-integration 8/8; `install.sh`
+`bash -n` OK.
+
+- **MED (F4) — hardening middleware ran after the early routes.** `requestId`, `sanitizeBody`,
+  `preventPathTraversal`, and `detectSQLInjection` were applied only inside
+  `applySecurityMiddleware()` at the top of `registerRoutes()`, so the routes registered ahead of
+  it — native username/password auth + register, TLS-cert install, license activation, and the
+  update/push/node-registry routes — skipped **prototype-pollution stripping** and the
+  path-traversal / SQL-pattern checks. They are now registered globally in `server/index.ts` right
+  after the body parsers (so `sanitizeBody` sees the parsed body and the audit log records the
+  sanitized one) and before any route; removed from `applySecurityMiddleware` to avoid double-run.
+  `securityHeaders` was already global.
+- **MED (F5b) — OIDC callback recorded the session audit before regeneration.** `recordLoginEvent`
+  / `recordSessionCreation` ran with `req.sessionID` *before* `session.regenerate()`, so the
+  `session_audit` row referenced the id regeneration immediately discards (the forensic trail
+  pointed at a session that no longer existed). Moved the recording into the post-regenerate
+  re-login callback (and the no-regenerate fallback) so it uses the final session id.
+- **MED (F7) — installer piped a remote script into root `bash` for Node.** `install.sh` used
+  `curl … setup_22.x | bash -`. Method 1 now fetches NodeSource's GPG key to a file, dearmors it
+  into an apt keyring, pins the repo with `signed-by`, and installs `nodejs` via apt so every
+  package is signature-verified. The snap and checksummed-tarball fallbacks are unchanged, so a
+  key/network failure still degrades safely.
+
+Still deferred by design: **F5a** — the duplicate session/passport initialization between
+`server/index.ts` and `setupAuth`. It works today (both share one session store) and removing the
+wrong one breaks authentication; with no local runtime harness to exercise the login flows, the
+risk outweighs the redundancy. **F10** (bootstrap license key) remains informational and aligned
+with the planned website-generated-key model.
+
 ## [2.117.0] - 2026-07-10
 
 ### External audit remediation — trust-boundary hardening

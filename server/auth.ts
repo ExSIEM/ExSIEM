@@ -396,22 +396,33 @@ export async function setupAuth(app: Express) {
         // record is filed under the same tenant the authorization layer uses.
         const tenantId = user.tenantId || claims?.tenant_id || "";
 
-        await recordLoginEvent(claims, true, req);
-        await recordSessionCreation(req.sessionID, userId, tenantId, req);
+        // Record the login + session AFTER regeneration so the session-audit row
+        // references the FINAL (post-regenerate) session id — session.regenerate
+        // mints a fresh id and discards the old one, so recording beforehand filed
+        // the audit under a session id that no longer exists.
+        const recordAndRedirect = async () => {
+          await recordLoginEvent(claims, true, req);
+          await recordSessionCreation(req.sessionID, userId, tenantId, req);
+          res.redirect("/");
+        };
 
-        req.session.regenerate?.((regenerateErr: any) => {
-          if (regenerateErr) {
-            authLog.error(`Session regeneration failed: ${(regenerateErr as any)?.message ?? String(regenerateErr)}`, { stack: (regenerateErr as any)?.stack });
-            return res.redirect("/login?error=session");
-          }
-          req.logIn(user, (innerErr: any) => {
-            if (innerErr) {
-              authLog.error(`Post-regenerate login failed: ${innerErr?.message ?? String(innerErr)}`, { stack: innerErr?.stack });
+        if (typeof req.session.regenerate === "function") {
+          req.session.regenerate((regenerateErr: any) => {
+            if (regenerateErr) {
+              authLog.error(`Session regeneration failed: ${(regenerateErr as any)?.message ?? String(regenerateErr)}`, { stack: (regenerateErr as any)?.stack });
               return res.redirect("/login?error=session");
             }
-            res.redirect("/");
+            req.logIn(user, (innerErr: any) => {
+              if (innerErr) {
+                authLog.error(`Post-regenerate login failed: ${innerErr?.message ?? String(innerErr)}`, { stack: innerErr?.stack });
+                return res.redirect("/login?error=session");
+              }
+              void recordAndRedirect();
+            });
           });
-        }) || res.redirect("/");
+        } else {
+          void recordAndRedirect();
+        }
       });
     })(req, res, next);
   });

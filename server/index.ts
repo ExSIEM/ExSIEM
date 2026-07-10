@@ -6,7 +6,7 @@ import { startCluster, workerId, reportWorkerStats } from "./cluster";
 import { registerRoutes } from "./routes";
 import { setupVite, serveStatic, log } from "./vite";
 import { requestContext, auditMiddleware, performanceMiddleware } from "./middleware/audit";
-import { securityHeaders } from "./securityHardening";
+import { securityHeaders, requestId, sanitizeBody, preventPathTraversal, detectSQLInjection } from "./securityHardening";
 import { PerformanceMonitor, initializePerformanceMonitoring, initSystemMetricsPersistence } from "./middleware/performance-monitoring";
 import logger, { errorLog } from "./logger";
 import { wsManager } from "./websocket";
@@ -251,6 +251,18 @@ async function startServer(): Promise<void> {
            "application/x-ndjson", "application/nd-json", "application/ndjson"],
     limit: "10mb",
   }));
+
+  // Core request-hardening middleware, GLOBAL and BEFORE any route (incl. the
+  // early ones — native auth/register, TLS-cert install, license activation —
+  // that register ahead of registerRoutes()). Previously these ran only inside
+  // applySecurityMiddleware() at the top of registerRoutes(), so the early
+  // routes skipped prototype-pollution stripping, path-traversal, and SQL-pattern
+  // checks. sanitizeBody must run AFTER the body parsers above (it walks req.body)
+  // and before audit logging so the audit trail sees the sanitized body.
+  app.use(requestId);
+  app.use(sanitizeBody);
+  app.use(preventPathTraversal);
+  app.use(detectSQLInjection);
 
   app.use(requestContext);
   app.use(auditMiddleware);

@@ -12,6 +12,13 @@
  *   - enqueue collapses source-resend duplicates with ON CONFLICT (id)
  *   - the queue table mirrors security_logs (LIKE) so `INSERT ... SELECT *` lines up
  */
+// This suite runs in the DB-free typecheck-and-tests job, but it dynamically
+// imports ../server/ingestQueue.ts to exercise its pure config functions, and
+// that module transitively imports ./db (which throws at load when DATABASE_URL
+// is unset). Provide a dummy DSN so the import succeeds — no query is issued
+// (the pg pool connects lazily and these tests only call the config helpers).
+if (!process.env.DATABASE_URL) process.env.DATABASE_URL = "postgres://ci:ci@127.0.0.1:5432/ci_novalue";
+
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";

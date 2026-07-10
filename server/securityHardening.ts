@@ -214,24 +214,15 @@ export function redactSensitiveFields(obj: any): any {
 // ── Apply All Security Middleware ─────────────────────────────────────────────
 
 export function applySecurityMiddleware(app: any): void {
-  // These run on EVERY request, before any route handler
-  app.use(requestId);
-  app.use(securityHeaders);
-  app.use(sanitizeBody);
-  app.use(preventPathTraversal);
-  app.use(detectSQLInjection);
-
-  // Error sanitization — never leak internal errors to clients in production
+  // requestId / securityHeaders / sanitizeBody / preventPathTraversal /
+  // detectSQLInjection are now registered GLOBALLY in server/index.ts, right
+  // after the body parsers and BEFORE any early route (native auth/register,
+  // TLS-cert install, license activation) — those used to register ahead of this
+  // call and so skipped these protections. Re-registering here would just
+  // double-run them, so only the route-scoped error sanitizer remains.
   app.use(errorSanitizer);
 
-  log.info("Security middleware applied", {
-    headers: true,
-    sanitizeBody: true,
-    pathTraversal: true,
-    sqlInjection: true,
-    requestId: true,
-    errorSanitizer: true,
-  });
+  log.info("Security middleware applied", { errorSanitizer: true, note: "core hardening registered globally in index.ts" });
 }
 
 // ── Error Response Sanitization ──────────────────────────────────────────────

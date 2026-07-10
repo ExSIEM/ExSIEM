@@ -644,10 +644,23 @@ install_nodejs() {
 
     local installed=false
 
-    # Method 1: nodesource (standard)
-    if curl -fsSL https://deb.nodesource.com/setup_22.x | bash - >/dev/null 2>&1; then
+    # Method 1: NodeSource via a SIGNED apt keyring (verifiable — no curl|bash).
+    # Fetch NodeSource's GPG key to a file, dearmor it into a keyring, pin the repo
+    # to that key with signed-by, then install via apt so every package is
+    # signature-verified. Avoids piping a remote script straight into a root shell.
+    # Any failure here falls through to snap / the checksummed tarball below.
+    mkdir -p /etc/apt/keyrings
+    command -v gpg >/dev/null 2>&1 || DEBIAN_FRONTEND=noninteractive apt-get install -y gnupg -qq >/dev/null 2>&1 || true
+    if curl -fsSL --max-time 60 https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key -o /tmp/nodesource.key 2>/dev/null \
+         && gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg < /tmp/nodesource.key 2>/dev/null; then
+        rm -f /tmp/nodesource.key
+        chmod 644 /etc/apt/keyrings/nodesource.gpg
+        echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" \
+            > /etc/apt/sources.list.d/nodesource.list
+        apt-get update -qq >/dev/null 2>&1
         DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs -qq && installed=true
     fi
+    rm -f /tmp/nodesource.key 2>/dev/null || true
 
     # Method 2: snap fallback
     if [[ "$installed" = false ]] && command -v snap &>/dev/null; then

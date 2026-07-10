@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.117.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.118.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.117.0) — External audit remediation (trust-boundary hardening):**
+> **Latest (2.118.0) — Audit follow-ups (global hardening middleware, OIDC audit id, signed Node keyring):**
+> the three deferred items from the 2.117.0 audit remediation. **Hardening middleware is now
+> global:** `requestId`/`sanitizeBody`/`preventPathTraversal`/`detectSQLInjection` ran only inside
+> `registerRoutes()`, so the routes registered earlier (native auth/register, TLS-cert install,
+> license activation) skipped **prototype-pollution stripping** and the path-traversal / SQL-pattern
+> checks; they're now registered in `index.ts` right after the body parsers, before any route.
+> **OIDC session-audit id:** the callback recorded the session-audit row with the pre-regeneration
+> id (which `session.regenerate()` immediately discards), so the forensic trail pointed at a
+> non-existent session; recording now happens after regeneration, using the final id. **Installer:**
+> the Node install no longer pipes a remote script into root `bash` — it fetches NodeSource's GPG
+> key, dearmors it into an apt keyring, and installs signature-verified via apt (checksummed-tarball
+> fallback unchanged). The duplicate session/passport init (F5a) is intentionally left as-is — it
+> works today and deduping it blind risks the auth path. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.117.0) — External audit remediation (trust-boundary hardening):**
 > a third-party static audit flagged inconsistent application of existing controls at trust
 > boundaries; each finding was re-verified against current source, and six were fixed. **HIGH —
 > machine log ingestion bypassed the API-key policy:** `/api/logs/ingest` and the OTLP path
