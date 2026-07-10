@@ -346,7 +346,7 @@ const GROUPBY_FIELD_ALIASES: Record<string, string> = {
   src_ip: "sourceIp", source_ip: "sourceIp", srcip: "sourceIp", src: "sourceIp",
   dst_ip: "destinationIp", destination_ip: "destinationIp", dstip: "destinationIp",
 };
-function normalizeGroupByField(gb: string | null | undefined): string | null {
+export function normalizeGroupByField(gb: string | null | undefined): string | null {
   if (!gb) return null;
   return GROUPBY_FIELD_ALIASES[gb] ?? gb;
 }

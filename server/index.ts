@@ -6,7 +6,7 @@ import { startCluster, workerId, reportWorkerStats } from "./cluster";
 import { registerRoutes } from "./routes";
 import { setupVite, serveStatic, log } from "./vite";
 import { requestContext, auditMiddleware, performanceMiddleware } from "./middleware/audit";
-import { securityHeaders, requestId, sanitizeBody, preventPathTraversal, detectSQLInjection } from "./securityHardening";
+import { securityHeaders, requestId, sanitizeBody, preventPathTraversal, detectSQLInjection, deepRedact } from "./securityHardening";
 import { PerformanceMonitor, initializePerformanceMonitoring, initSystemMetricsPersistence } from "./middleware/performance-monitoring";
 import logger, { errorLog } from "./logger";
 import { wsManager } from "./websocket";
@@ -323,22 +323,10 @@ async function startServer(): Promise<void> {
     res.status(404).json({ error: 'Not Found' });
   });
 
-  // Recursively redact secrets before logging a failing request. Matches key
-  // names case-insensitively by substring, so NESTED fields (config.apiKey,
-  // credentials.token, headers.authorization, foo.privateKey) are caught — the
-  // previous handler stripped only four TOP-LEVEL body keys and logged req.query
-  // entirely in the clear, so any secret in a query string or nested object
-  // landed in the persisted error log.
-  const SENSITIVE_KEY_RE = /pass|secret|token|api[-_ ]?key|apikey|authorization|cookie|credential|private[-_ ]?key|\bmfa\b|\botp\b|passphrase/i;
-  const deepRedact = (value: any, depth = 0): any => {
-    if (depth > 6 || value == null || typeof value !== "object") return value;
-    if (Array.isArray(value)) return value.map((v) => deepRedact(v, depth + 1));
-    const out: Record<string, any> = {};
-    for (const k of Object.keys(value)) {
-      out[k] = SENSITIVE_KEY_RE.test(k) ? "***REDACTED***" : deepRedact(value[k], depth + 1);
-    }
-    return out;
-  };
+  // deepRedact (recursive, substring, case-insensitive) lives in securityHardening
+  // so it is shared + unit-tested. It replaces the old handler's shallow, four-key,
+  // top-level-only redaction that logged req.query in the clear and missed any
+  // nested secret (config.apiKey, credentials.token, headers.authorization).
 
   app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
     const status = err.status || err.statusCode || 500;

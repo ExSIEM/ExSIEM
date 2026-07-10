@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.118.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.119.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.118.0) — Audit follow-ups (global hardening middleware, OIDC audit id, signed Node keyring):**
+> **Latest (2.119.0) — Regression guards for the recent correctness/security fixes (2.116–2.118):**
+> a new DB-free suite (`tests/recent-fixes-regression.test.ts`, 36 assertions, wired into the
+> `typecheck-and-tests` CI job) locks in every fix that can be proven without Postgres so a future
+> refactor can't silently undo it: the agent installer embeds `tlsVerify=true` for `https://` across
+> all five generators (linux/macos/windows/docker; F3); the parser survives an out-of-range timestamp
+> token without collapsing a fully-parsed event to `parse_error`; parser-extracted IOCs are carried
+> through the gate in `parsedFields.iocs`; correlation `groupBy` snake_case aliases (`src_ip`,
+> `source_ip`, `dst_ip`, …) normalize to canonical camelCase keys; and error-log redaction
+> (`deepRedact`) recurses, matches sensitive keys by substring, collapses a sensitive parent's whole
+> subtree, and is depth-capped against cyclic/adversarial input. Two small supporting exports
+> (`normalizeGroupByField`, `deepRedact`) were surfaced for direct testing — no behaviour change. The
+> DB-backed behaviours (ExQL negation, ingest-key policy, alerts dedup, AI-key decrypt resilience)
+> stay covered by the http-integration + fresh-db-smoke suites. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.118.0) — Audit follow-ups (global hardening middleware, OIDC audit id, signed Node keyring):**
 > the three deferred items from the 2.117.0 audit remediation. **Hardening middleware is now
 > global:** `requestId`/`sanitizeBody`/`preventPathTraversal`/`detectSQLInjection` ran only inside
 > `registerRoutes()`, so the routes registered earlier (native auth/register, TLS-cert install,

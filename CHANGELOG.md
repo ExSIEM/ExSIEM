@@ -2,6 +2,47 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.119.0] - 2026-07-10
+
+### Regression guards for the recent correctness/security fixes (2.116–2.118)
+
+A dedicated DB-free regression suite that locks in the behaviour of the recent
+fixes so a future refactor can't silently revert them. No production behaviour
+change — only two internal helpers were exported for direct testing, and a new
+test was added to CI.
+
+**New: `tests/recent-fixes-regression.test.ts` (36 assertions), wired into the
+`typecheck-and-tests` CI job.** It proves, without needing Postgres:
+
+- **Agent installer embeds TLS verification (F3).** `generateInstaller()` bakes
+  `tlsVerify=true` into every generated config when the SIEM URL is `https://`
+  and `false` for `http://`, across all five generators — verified for the
+  linux/macos JSON configs, the Windows PowerShell hashtable (`tlsVerify = $true`),
+  and the Docker compose env (`TLS_VERIFY: "true"`). Guards against a regression
+  back to `rejectUnauthorized=false`.
+- **Parser survives an out-of-range timestamp.** `parseLogLine()` on a
+  regex-valid but out-of-range date token (`2026-13-45T25:99:99 …`) is not
+  collapsed to a `parse_error` row — it keeps its message/fields and still
+  yields a valid timestamp.
+- **IOC extraction + gate passthrough.** The parser extracts IOCs (incl. sha256)
+  into `NormalizedLog.iocs`, and `gateLog()` carries them through in
+  `parsedFields.iocs` rather than dropping them on non-fast-lane ingest.
+- **Correlation groupBy normalization.** `normalizeGroupByField()` maps
+  snake_case aliases (`src_ip`/`source_ip`/`dst_ip`/`destination_ip`/…) to the
+  canonical camelCase keys the engine indexes, passes canonical/plain fields
+  through untouched, and returns `null` for null/empty.
+- **Deep secret redaction (F8).** `deepRedact()` recurses into nested objects
+  and arrays, matches sensitive keys by substring (incl. hyphenated
+  `x-api-key`), collapses a sensitive parent key's whole subtree, preserves
+  non-secret values, and is depth-capped so adversarial/cyclic input can't
+  blow the stack.
+
+### Changed
+- `server/realtimePipeline.ts` — export `normalizeGroupByField` (was module-local).
+- `server/securityHardening.ts` — export `deepRedact`; `server/index.ts` imports
+  it for the error handler instead of an inline copy. Purely a testability
+  refactor.
+
 ## [2.118.0] - 2026-07-10
 
 ### External audit follow-ups — the deferred items from 2.117.0

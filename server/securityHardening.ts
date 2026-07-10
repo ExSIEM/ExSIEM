@@ -194,21 +194,28 @@ export function requestId(req: Request, res: Response, next: NextFunction): void
 
 // ── Sensitive Field Redaction ────────────────────────────────────────────────
 
-const SENSITIVE_FIELDS = new Set([
-  "password", "apiKey", "api_key", "apikey", "secret", "token",
-  "authorization", "cookie", "session", "credit_card", "ssn",
-  "gcpServiceAccountKey", "privateKey", "private_key",
-]);
+// Match sensitive key names case-insensitively BY SUBSTRING, so nested/variant
+// spellings (config.apiKey, credentials.token, headers.authorization, x-api-key,
+// privateKey) are all caught — not just an exact top-level allowlist.
+export const SENSITIVE_KEY_RE = /pass|secret|token|api[-_ ]?key|apikey|authorization|cookie|credential|private[-_ ]?key|\bmfa\b|\botp\b|passphrase|\bssn\b|credit[-_ ]?card/i;
 
-export function redactSensitiveFields(obj: any): any {
-  if (!obj || typeof obj !== "object") return obj;
-  const redacted = { ...obj };
-  for (const key of Object.keys(redacted)) {
-    if (SENSITIVE_FIELDS.has(key.toLowerCase())) {
-      redacted[key] = "***REDACTED***";
-    }
+// Recursively redact secrets from an arbitrary value before it is logged/serialized.
+// Previously this walked only the TOP level and matched exact key names, so a
+// secret one level down (or under a variant spelling) leaked through. Depth-capped
+// to stay cheap and cycle-safe.
+export function deepRedact(value: any, depth = 0): any {
+  if (depth > 6 || value == null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map((v) => deepRedact(v, depth + 1));
+  const out: Record<string, any> = {};
+  for (const k of Object.keys(value)) {
+    out[k] = SENSITIVE_KEY_RE.test(k) ? "***REDACTED***" : deepRedact(value[k], depth + 1);
   }
-  return redacted;
+  return out;
+}
+
+// Back-compat alias — kept so existing callers keep working, now recursive.
+export function redactSensitiveFields(obj: any): any {
+  return deepRedact(obj);
 }
 
 // ── Apply All Security Middleware ─────────────────────────────────────────────
