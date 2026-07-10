@@ -547,13 +547,21 @@ function deriveRiskLevel(
   return "minimal";
 }
 
-function estimateBreachWindow(
+export function estimateBreachWindow(
   p1h: number,
   p4h: number,
 ): string | null {
-  if (p1h >= 0.6)  return "within 1 hour";
-  if (p1h >= 0.35) return "within 2 hours";
-  if (p4h >= 0.6)  return "within 4 hours";
+  // Derive the window from p4h — the model's actual sigmoid output. The previous
+  // logic gated the two most-urgent windows on p1h, but p1h is a fixed 0.4×
+  // down-scaling of p4h (see computeScores) that maxes out near 0.40, so the old
+  // "p1h >= 0.6 → within 1 hour" branch could NEVER fire — the single most urgent
+  // window was dead code, and a near-certain imminent breach was reported only as
+  // "within 2 hours". Basing all tiers on p4h keeps them reachable and monotonic
+  // (higher p4h ⇒ more imminent). p1h is retained for signature stability.
+  void p1h;
+  if (p4h >= 0.90) return "within 1 hour";
+  if (p4h >= 0.75) return "within 2 hours";
+  if (p4h >= 0.60) return "within 4 hours";
   if (p4h >= 0.35) return "within 6 hours";
   return null;
 }
