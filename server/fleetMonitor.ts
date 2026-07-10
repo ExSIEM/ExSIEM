@@ -1,6 +1,7 @@
 import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
+import ipaddr from "ipaddr.js";
 
 const log = createChildLogger("fleet-monitor");
 
@@ -106,10 +107,27 @@ interface NodeDescriptor {
 // target the cloud metadata endpoint.
 function isValidNodeAddress(ip: string, port: number): boolean {
   if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
-  const h = (ip ?? "").toLowerCase();
+  let h = (ip ?? "").toLowerCase();
   if (h === "metadata.google.internal") return false;
   if (/^::ffff:/i.test(h)) return false;
   if (/^\d+$/.test(h) || /^0x[0-9a-f]+$/i.test(h)) return false;
+  // Canonicalize a parseable IP before the string blocklist runs. Otherwise a
+  // fully-expanded IPv6 loopback/ULA (e.g. 0:0:0:0:0:0:0:1) sails past the
+  // compressed-form patterns below (^::1$ / ^fc../ ^fd..) while still matching
+  // the permissive ^[\da-fA-F:]+$ accept — an internal-address SSRF. ipaddr's
+  // range() classifies both IPv4 and IPv6 canonically, so reject anything that
+  // isn't ordinary global unicast (loopback, private, link-local, ULA, CGNAT,
+  // reserved, multicast, unspecified, teredo/6to4/mapped tunnels).
+  {
+    const stripped = h.replace(/^\[|\]$/g, "");
+    try {
+      if (ipaddr.isValid(stripped)) {
+        const addr = ipaddr.process(stripped); // maps IPv4-in-IPv6 → IPv4
+        if (addr.range() !== "unicast") return false;
+        h = addr.toString().toLowerCase(); // compressed canonical form
+      }
+    } catch { /* not a parseable IP — the numeric-IP requirement below rejects it */ }
+  }
   const BLOCKED = [
     /^127\./, /^10\./, /^192\.168\./,
     /^172\.(1[6-9]|2\d|3[01])\./,

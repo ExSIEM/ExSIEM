@@ -15,6 +15,10 @@ interface WebSocketClient extends WebSocket {
   tenantId?: string;
   isAlive?: boolean;
   authenticated?: boolean;
+  // Backing session id, retained so the heartbeat can periodically re-check
+  // that the session still exists / still authenticates the same user, and
+  // terminate the socket otherwise (logout / admin session-revoke).
+  sessionId?: string;
 }
 
 interface BroadcastMessage {
@@ -200,6 +204,7 @@ class WebSocketManager {
 
             if (userId) {
               ws.userId = userId;
+              ws.sessionId = sessionId; // retained for periodic re-validation
               // Fall back to the default tenant, NOT the userId: broadcasts go to
               // broadcastToTenant(tenantId, …) and clients are bucketed only by
               // ws.tenantId, so a phantom self-id bucket (userId) is never reached
@@ -268,8 +273,14 @@ class WebSocketManager {
     return cookieValue;
   }
 
+  // ~30s tick; re-validate the backing session every Nth tick (~5 min).
+  private heartbeatTicks = 0;
+  private static readonly REVALIDATE_EVERY_TICKS = 10;
+
   private startHeartbeat() {
     this.heartbeatInterval = setInterval(() => {
+      this.heartbeatTicks++;
+      const revalidate = this.heartbeatTicks % WebSocketManager.REVALIDATE_EVERY_TICKS === 0;
       this.wss?.clients.forEach((ws) => {
         const client = ws as WebSocketClient;
         if (client.isAlive === false) {
@@ -278,10 +289,43 @@ class WebSocketManager {
         }
         client.isAlive = false;
         client.ping();
+        // A socket authenticates once at handshake and would otherwise keep
+        // streaming its tenant's live feed for the socket's whole lifetime —
+        // even after the user logs out or an admin revokes their sessions.
+        // Periodically confirm the session still exists and still maps to the
+        // same user; terminate otherwise. Bounds stale-privilege exposure to
+        // one revalidation window instead of "until the client disconnects".
+        if (revalidate) this.revalidateSession(client);
       });
     }, 30000);
 
     wsLog.info("WebSocket server initialized on /ws");
+  }
+
+  /** Re-check a client's backing session; drop the socket if the session is
+   *  gone or no longer authenticates the same user. No-op when the socket has
+   *  no recoverable session id (e.g. dev without SESSION_SECRET). */
+  private revalidateSession(client: WebSocketClient): void {
+    if (!this.sessionStore || !client.authenticated || !client.sessionId) return;
+    this.sessionStore.get(client.sessionId, (err: any, session: any) => {
+      // Transient store error (e.g. DB blip): don't kill the socket on a blip.
+      if (err) return;
+      if (!session) { this.dropClient(client, "Session ended"); return; }
+      const data = session as SessionData;
+      const userId = data?.user?.id || data?.nativeUserId;
+      if (!userId) { this.dropClient(client, "Session no longer authenticated"); return; }
+      if (client.userId && userId !== client.userId) { this.dropClient(client, "Session user changed"); return; }
+    });
+  }
+
+  private dropClient(client: WebSocketClient, reason: string): void {
+    try {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(JSON.stringify({ type: "session_revoked", payload: { message: reason }, timestamp: new Date().toISOString() }));
+      }
+    } catch { /* ignore send failure — we terminate regardless */ }
+    this.removeClient(client);
+    client.terminate();
   }
 
   private handleMessage(ws: WebSocketClient, message: any) {

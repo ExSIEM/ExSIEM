@@ -71,7 +71,13 @@ export class EventQueueService {
     },
     backPressureThreshold: 0.8, // 80% capacity triggers back-pressure
     circuitBreakerThreshold: 10, // 10 consecutive failures opens circuit
-    circuitBreakerResetTime: 30000 // 30 seconds
+    circuitBreakerResetTime: 30000, // 30 seconds
+    // Every priority queue above is capacity-bounded; the dead-letter queue must
+    // be too. It holds each event's full raw payload across ALL tenants, and it
+    // grows on two unbounded paths (no-processor events, retry-exhausted events).
+    // A sustained downstream outage or a flood of events whose type has no
+    // registered processor would otherwise grow it until the shared pipeline OOMs.
+    maxDeadLetterSize: 10000
   };
   
   // Metrics
@@ -315,17 +321,17 @@ export class EventQueueService {
         } else {
           // No processor - send to dead letter queue
           queueLog.warn(`[EventQueue] No processor for event type: ${eventType}`);
-          this.deadLetterQueue.push(...events);
+          this.pushDeadLetter(...events);
         }
       }
-      
+
       // Handle failed events
       for (const event of failedEvents) {
         if (event.retryCount < event.maxRetries) {
           event.retryCount++;
           queue.push(event); // Re-queue for retry
         } else {
-          this.deadLetterQueue.push(event);
+          this.pushDeadLetter(event);
           this.stats.totalFailed++;
         }
       }
@@ -347,6 +353,22 @@ export class EventQueueService {
     }
   }
   
+  /**
+   * Append to the dead-letter queue with a hard size cap (drop-oldest ring
+   * buffer). Prevents unbounded memory growth when many events have no
+   * processor or exhaust their retries during a downstream outage. Evicted
+   * events are counted as failed so the metric still reflects the loss.
+   */
+  private pushDeadLetter(...events: QueuedEvent[]): void {
+    for (const event of events) {
+      this.deadLetterQueue.push(event);
+      if (this.deadLetterQueue.length > this.config.maxDeadLetterSize) {
+        this.deadLetterQueue.shift(); // drop oldest
+        this.stats.totalFailed++;
+      }
+    }
+  }
+
   /**
    * Handle processor failure (circuit breaker)
    */

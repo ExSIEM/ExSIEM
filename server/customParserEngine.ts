@@ -96,14 +96,60 @@ const REDOS_PATTERNS = [
   /(\.\*){2,}/,                         // multiple ADJACENT .* (catastrophic with long input)
   /\(\?=.*\)\+/,                        // quantified lookahead
 ];
-// NOTE on the `.*X.*Y` (two greedy stars separated by a literal) class: it IS super-linear
-// on a long non-matching input, but it is also the dominant shape across ~1750 trusted
-// built-in detection rules, so rejecting it wholesale here would silently disable most of
-// the shipped content. Instead that class is bounded at the CALL SITE by capping the input
-// length before every hot-path regex test (realtimePipeline rule eval, matchMitrePatterns,
-// UEBA detectors) — a cap makes even O(n²) trivial and is content-safe. The specific
-// pathological built-in patterns (bracket-stacked `\[.*\].*`) were additionally rewritten
-// to bounded spans. User-supplied patterns still get the nested-quantifier + length checks.
+// NOTE on the `.*X.*Y` (two greedy stars separated by a literal) class: at DEGREE 2 it is
+// only O(n²) on a long non-matching input, which the CALL-SITE input caps (parseLogLine
+// truncates to 16 KB; the test endpoint to 2 KB; hot-path rule eval / matchMitrePatterns /
+// UEBA detectors all cap first) keep tractable — and it is the dominant shape across ~1750
+// trusted built-in rules, so rejecting degree-2 wholesale would silently disable most
+// shipped content. But DEGREE ≥3 (`.*X.*Y.*Z…`) is O(nᵏ) polynomial backtracking that NO
+// practical length cap tames — empirically `.*a.*a.*a.*a.*b` hangs the event loop at n≈1000,
+// far under the 16 KB ingest cap — so `broadUnboundedQuantifierCount` below rejects it. This
+// closes a cross-tenant ingest DoS reachable via user custom parsers and Sigma `|re` imports.
+
+// Count "broad unbounded" quantifiers that can OVERLAP: a matcher that matches
+// almost every character — `.`, a NEGATED class `[^…]`, or a negated shorthand
+// `\S \D \W` — immediately followed by an unbounded quantifier (`*`, `+`, `{n,}`).
+// Three or more of these in sequence give O(nᵏ) (k≥3) catastrophic backtracking on
+// a non-matching input, which no input-length cap tames.
+//
+// POSITIVE shorthands (`\d \w \s`) and small positive classes are deliberately NOT
+// counted: they match a narrow subset, so a separating literal the atom cannot match
+// (the `.` in `\d+\.\d+\.\d+\.\d+`, the `@` in `\w+@\w+`) segments the greedy runs
+// into disjoint spans — no overlap, no super-linear backtracking. Counting them would
+// wrongly reject ubiquitous, safe IPv4/email/field parsers.
+function broadUnboundedQuantifierCount(re: string): number {
+  let count = 0;
+  for (let i = 0; i < re.length; i++) {
+    const c = re[i];
+    let broadAtom = false;
+    if (c === "\\") {
+      const n = re[i + 1];
+      if (n === "S" || n === "D" || n === "W") broadAtom = true; // negated shorthands only
+      i++; // consume the escaped char
+    } else if (c === ".") {
+      broadAtom = true;
+    } else if (c === "[") {
+      const start = i;
+      i++;
+      if (re[i] === "^") i++;
+      if (re[i] === "]") i++; // a `]` in first position is a literal member
+      while (i < re.length && re[i] !== "]") { if (re[i] === "\\") i++; i++; }
+      const body = re.slice(start + 1, i);
+      broadAtom = body.startsWith("^"); // only NEGATED classes match near-everything
+    }
+    if (broadAtom) {
+      const q = re[i + 1];
+      if (q === "*" || q === "+") {
+        count++;
+      } else if (q === "{") {
+        let k = i + 2, body = "";
+        while (k < re.length && re[k] !== "}") { body += re[k]; k++; }
+        if (/^\d*,$/.test(body)) count++; // {n,} is open-ended
+      }
+    }
+  }
+  return count;
+}
 
 // Balanced-paren walk for NESTED quantifiers. The regex heuristics above use
 // `[^)]*`, which stops at the first `)` and so miss a double-paren wrap like
@@ -158,6 +204,10 @@ export function isSafeRegex(pattern: string): boolean {
     if (check.test(pattern)) return false;
   }
   if (hasNestedQuantifier(pattern)) return false;
+  // Reject the non-adjacent greedy-star class at degree ≥3 (`.*X.*Y.*Z…`), which
+  // the adjacent-only `(\.\*){2,}` heuristic and the quantifier-count cap both miss.
+  // This is O(nᵏ) polynomial backtracking that input-length caps cannot tame.
+  if (broadUnboundedQuantifierCount(pattern) >= 3) return false;
   // Count total quantifiers — excessive quantifiers increase backtracking risk
   const quantifierCount = (pattern.match(/[+*?]/g) || []).length;
   if (quantifierCount > 10) return false;

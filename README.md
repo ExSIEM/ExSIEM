@@ -9,9 +9,29 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.125.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.126.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.125.0) — Correctness sweep round 51 (CH write path, agent collection, client UI):**
+> **Latest (2.126.0) — Security-hardening sweep round 69 (custom-parser ReDoS, WS session, redirect SSRF, queue OOM):**
+> five parallel adversarial reviews over fresh surfaces (custom-parser/Sigma import, websocket/event-queue,
+> export/report/backup crypto, node/fleet enrollment, saved-search/integration SSRF) surfaced one **HIGH**
+> and four MED verified defects. **HIGH — custom-parser catastrophic ReDoS:** `isSafeRegex` only rejected
+> *adjacent* `.*.*`; the non-adjacent greedy-star class `.*X.*Y.*Z…` (degree ≥3, O(nᵏ) backtracking) sailed
+> through and, once persisted as a custom parser or imported via a Sigma `|re` modifier, ran on the ingest
+> hot path — `.*a.*a.*a.*a.*b` empirically hangs the event loop at n≈1000, a cross-tenant ingest DoS. The
+> guard now counts overlap-capable unbounded quantifiers (`.`, `[^…]`, `\S \D \W`) and rejects degree ≥3,
+> while still permitting the ubiquitous safe shapes (IPv4 `\d+\.\d+…`, email, key=value, degree-2 `.*x.*y`).
+> **WebSocket stale session:** a socket authenticated once at handshake and streamed its tenant's live feed
+> for the socket's whole lifetime — even after logout or an admin session-revoke; the heartbeat now
+> re-validates the backing session (~5 min) and drops revoked sockets. **Redirect SSRF:** the export
+> webhook/HEC *test* fetches vetted the initial URL with `isPublicFetchUrlSafe` but followed 3xx redirects
+> (TOCTOU to `169.254.169.254`/internal) — now `redirect:"error"`. **Event-queue OOM:** the dead-letter
+> queue (full raw payloads, all tenants) was the one unbounded structure — now a drop-oldest ring buffer.
+> Plus a LOW fleet-monitor IPv6 canonicalization gap (expanded `0:0:…:1` past the loopback blocklist).
+> Export/report/backup crypto, IOC-enrichment SSRF, node-secret handling reviewed **clean**; a MED
+> node-enrollment tenant-binding item was triaged as deployment-dependent and deferred (no unsafe change).
+> Five new gate invariants (168 total). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.125.0) — Correctness sweep round 51 (CH write path, agent collection, client UI):**
 > a four-subsystem multi-agent audit (Go processor/agents, client React, realtime/WS/Kafka/CH,
 > provisioning/licensing) surfaced verified defects across the ingest tail and the UI. **ClickHouse
 > write path —** the batch writer's CH insert omitted the parsed `port`/`protocol`; because the PG
@@ -934,7 +954,7 @@
 > risk 100× too small, an always-0 "Resolved" card, an always-full MTTR gauge).
 > See [CHANGELOG.md](CHANGELOG.md) for the full per-fix detail.
 
-> **Security-hardening sweep (2.51.0 → 2.124.0) — ingest-path DoS, tenant
+> **Security-hardening sweep (2.51.0 → 2.126.0) — ingest-path DoS, tenant
 > isolation, ReDoS class close-out):** a sustained series of adversarial
 > code-review rounds hardened the platform's highest-consequence surfaces. Ingest
 > hot-path **ReDoS was enumerated and closed** across every user/server-controlled

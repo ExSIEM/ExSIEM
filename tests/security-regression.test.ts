@@ -1026,6 +1026,45 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "investigatorRoutes.ts: /investigate/alert and /investigate/offense must carry aiSearchLimiter (LLM cost abuse)");
 }
 
+// ── 113. Custom-parser ReDoS guard must reject the degree-≥3 greedy-star class ───
+{
+  const cpe = stripComments(read("server/customParserEngine.ts"));
+  ok(/function broadUnboundedQuantifierCount/.test(cpe) &&
+     /broadUnboundedQuantifierCount\(pattern\) >= 3/.test(cpe),
+    "customParserEngine.ts: isSafeRegex must reject non-adjacent greedy stars at degree ≥3 (`.*X.*Y.*Z` catastrophic ReDoS)");
+}
+
+// ── 114. Event-queue dead-letter queue must be size-capped (no unbounded OOM) ────
+{
+  const eq = stripComments(read("server/eventQueueService.ts"));
+  ok(/maxDeadLetterSize/.test(eq) &&
+     /this\.deadLetterQueue\.length > this\.config\.maxDeadLetterSize/.test(eq) &&
+     !/this\.deadLetterQueue\.push\(/.test(eq.replace(/private pushDeadLetter[\s\S]*?\n  \}/, "")),
+    "eventQueueService.ts: dead-letter queue must be bounded via pushDeadLetter (drop-oldest), not raw .push");
+}
+
+// ── 115. Export webhook/HEC test fetches must block redirect-based SSRF ──────────
+{
+  const de = stripComments(read("server/dataExportRoutes.ts"));
+  const redirects = (de.match(/redirect:\s*"error"/g) || []).length;
+  ok(redirects >= 2,
+    "dataExportRoutes.ts: sendWebhookTest and sendHecTest must set redirect:\"error\" (TOCTOU redirect SSRF past isPublicFetchUrlSafe)");
+}
+
+// ── 116. Fleet-monitor node-address guard must canonicalize IPs (no expanded-IPv6 bypass) ─
+{
+  const fm = stripComments(read("server/fleetMonitor.ts"));
+  ok(/ipaddr\.process\(stripped\)/.test(fm) && /addr\.range\(\) !== "unicast"/.test(fm),
+    "fleetMonitor.ts: isValidNodeAddress must canonicalize via ipaddr and reject non-unicast (expanded-IPv6 loopback/ULA SSRF)");
+}
+
+// ── 117. WebSocket sessions must be periodically re-validated post-handshake ─────
+{
+  const ws = stripComments(read("server/websocket.ts"));
+  ok(/revalidateSession\(client\)/.test(ws) && /this\.sessionStore\.get\(client\.sessionId/.test(ws),
+    "websocket.ts: heartbeat must re-validate the backing session and drop logged-out/revoked sockets");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

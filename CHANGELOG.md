@@ -2,6 +2,65 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.126.0] - 2026-07-10
+
+### Security-hardening sweep round 69 (custom-parser ReDoS, WebSocket session, redirect SSRF, queue OOM)
+
+Five parallel adversarial reviews over previously-unswept surfaces — custom-parser /
+Sigma import, websocket / event-queue, export / report / backup crypto, node / fleet
+enrollment, saved-search / integration SSRF — yielding one HIGH and four MED verified
+defects (three modules reviewed fully clean).
+
+**HIGH — Custom-parser catastrophic ReDoS (cross-tenant ingest DoS).** `isSafeRegex`
+(`server/customParserEngine.ts`) rejected only *adjacent* `.*.*` via `(\.\*){2,}`; the
+non-adjacent greedy-star class `.*X.*Y.*Z…` (degree ≥3, O(nᵏ) polynomial backtracking)
+passed the shape blocklist and the `>10` quantifier cap. Empirically, `.*a.*a.*a.*a.*b`
+does not complete within 2 minutes at n≈1000 — far under the 16 KB ingest truncation and
+the 2 KB test-endpoint cap, so no input-length cap tames it. Reachable three ways: a
+persisted custom parser (`detectRegex`) evaluated on every ingested log line via
+`parseLogLine → tryCustomParsers`; the synchronous `POST /custom-parsers/test` endpoint;
+and a Sigma `|re` modifier through `sigmaImporter.ts` (same guard). A single crafted log
+line stalls the shared event loop for every tenant on the worker. Fixed by adding
+`broadUnboundedQuantifierCount`, which counts only *overlap-capable* unbounded quantifiers
+(`.`, negated classes `[^…]`, negated shorthands `\S \D \W`) and rejects degree ≥3. Positive
+shorthands (`\d \w \s`) and positive classes are deliberately not counted — a separator the
+atom cannot match (the `.` in `\d+\.\d+\.\d+\.\d+`, the `@` in `\w+@\w+`) segments the greedy
+runs, so ubiquitous IPv4 / email / key=value / degree-2 `.*x.*y` parsers stay valid.
+
+**MED — WebSocket stale session.** A socket authenticated once at the upgrade handshake and
+then streamed its tenant's live alert/offense/insight feed for the socket's entire lifetime,
+even after the user logged out or an admin revoked their sessions (the heartbeat only pinged
+for liveness). The heartbeat now re-validates the backing session (~every 5 min) against the
+session store and terminates sockets whose session ended or no longer maps to the same user.
+
+**MED — Redirect-based SSRF in export test fetches.** `sendWebhookTest` / `sendHecTest`
+(`server/dataExportRoutes.ts`) validated the initial URL with the DNS-resolving
+`isPublicFetchUrlSafe`, but the subsequent `fetch` followed up to 20 redirects, so a public
+host that 302s to `169.254.169.254` / an internal service defeated the guard (TOCTOU). Both
+fetches now set `redirect:"error"`.
+
+**MED — Event-queue dead-letter OOM.** Every priority lane in `server/eventQueueService.ts`
+was capacity-bounded except `deadLetterQueue`, which holds each event's full raw payload
+across all tenants and grows on two paths (no-processor events, retry-exhausted events). A
+sustained downstream outage or a flood of processor-less event types would grow it until the
+shared pipeline OOMs. Now a drop-oldest ring buffer (`maxDeadLetterSize`, evictions counted
+as failed).
+
+**LOW — Fleet-monitor IPv6 canonicalization.** `isValidNodeAddress`
+(`server/fleetMonitor.ts`) matched only compressed IPv6 loopback/ULA (`::1`, `fc../fd..`); a
+fully-expanded `0:0:0:0:0:0:0:1` slipped past into an SSRF GET. Addresses are now canonicalized
+via `ipaddr.js` and rejected unless ordinary global unicast.
+
+Reviewed **clean**: report/backup crypto (AES-256-GCM fresh-IV, PBKDF2 600k), forensic export
+escaping, IOC-enrichment (fixed-host, IMDS-blocked), integration outbound (DNS guard +
+`redirect:"error"` + header-CRLF strip), saved-search IDOR, node-secret strength / timing-safe
+compares, agent-installer shell escaping. A MED node-enrollment tenant-binding item (a
+`CLUSTER_KEY` holder can register a node into another tenant) was triaged as deployment-model
+dependent and deliberately deferred rather than apply an architecturally-significant change
+that could break legitimate cluster forwarding.
+
+Five new machine-checked gate invariants (**168 total**). `tsc` clean; smoke 13,882 passed.
+
 ## [2.125.0] - 2026-07-10
 
 ### Correctness sweep round 51 (ClickHouse write path, agent collection, client UI)

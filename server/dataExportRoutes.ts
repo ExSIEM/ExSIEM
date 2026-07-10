@@ -115,6 +115,11 @@ async function sendWebhookTest(
       },
       body: payload,
       signal: controller.signal,
+      // isPublicFetchUrlSafe only vetted the INITIAL url; Node's fetch would
+      // otherwise follow up to 20 redirects, so a public host that 302s to
+      // 169.254.169.254 / an internal service defeats the guard (TOCTOU redirect
+      // SSRF). Treat any 3xx as an error so we never leave the vetted origin.
+      redirect: "error",
     });
     clearTimeout(timer);
     return { success: res.ok, status: res.status, ms: Date.now() - start };
@@ -157,6 +162,9 @@ async function sendHecTest(
       },
       body: payload,
       signal: controller.signal,
+      // See sendWebhookTest: block redirect-based SSRF that would escape the
+      // endpoint isPublicFetchUrlSafe() already vetted.
+      redirect: "error",
     });
     clearTimeout(timer);
     return { success: res.ok, status: res.status, ms: Date.now() - start };
