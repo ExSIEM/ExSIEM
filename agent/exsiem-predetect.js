@@ -70,6 +70,18 @@
 const DEFAULT_MAX_RULES = 512;            // compiled rules kept
 const MAX_CONDITIONS_PER_RULE = 32;
 const MAX_PATTERN_LEN = 8192;             // per condition pattern
+
+// True when a regex risks catastrophic backtracking. Agent regexes are .test()'d
+// synchronously with no preemption, so a `(a+)+$` from a malicious/MITM server
+// would freeze the whole event loop on the first long input. Reject nested/adjacent
+// quantifiers + quantified alternation groups. Shared by the single-rule and
+// sequence-step validators.
+function isCatastrophicRegex(pattern) {
+  const p = String(pattern);
+  return /(\([^)]*[+*][^)]*\)|\{\d+,?\d*\})\s*[+*{]/.test(p)
+      || /[+*]\s*[+*]/.test(p)
+      || /\([^)]*\|[^)]*\)\s*[+*{]/.test(p);
+}
 const DEFAULT_PER_EVAL_MS = 50;           // wall-clock budget per evaluated event
 const DEFAULT_MAX_WINDOW_ENTRIES = 4096;  // sliding-window timestamps kept per rule
 const MAX_MATCHED_LEN = 240;              // truncation of the matched string in metadata
@@ -230,8 +242,7 @@ function validateDetectionRule(rule) {
       // server pushes `(a+)+$` and freezes the whole agent — monitoring,
       // heartbeats, spool delivery, active-response — on the first long match.
       // Mirrors the guard already in exsiem-threatscan.js / exsiem-credguard.js.
-      if (/(\([^)]*[+*][^)]*\)|\{\d+,?\d*\})\s*[+*{]/.test(c.regex) || /[+*]\s*[+*]/.test(c.regex)
-          || /\([^)]*\|[^)]*\)\s*[+*{]/.test(c.regex)) {   // alternation-group quantifier, e.g. (a|a)+
+      if (isCatastrophicRegex(c.regex)) {   // e.g. (a+)+$, (a|a)+ — nested/alternation quantifier
         return { ok: false, reason: `condition regex risks catastrophic backtracking (nested quantifier)` };
       }
       try { new RegExp(c.regex, c.nocase ? "i" : ""); }
@@ -294,6 +305,121 @@ function compileDetectionRule(rule) {
   };
 }
 
+// ── On-device sequence correlation (Tier 5) ──────────────────────────────────
+// A "durable, joined" multi-step detector that fires when an ORDERED sequence of
+// sub-matches occurs within a window, tied together by a shared entity key (pid /
+// user / remoteIp …). e.g. "a process ran an encoded PowerShell (step 0), then the
+// SAME pid opened a connection to :4444 (step 1) within 60s". State is kept in the
+// engine (survives across evals) and is bounded per rule. Additive: a rule with a
+// `sequence` field is a sequence rule; everything else is the existing single-event
+// path, untouched.
+const MAX_SEQUENCE_STEPS = 6;
+const DEFAULT_SEQ_MAX_KEYS = 5000;
+
+// Build condition testers for a step's `match` ({ any|all: [{field, regex|contains
+// |equals, nocase?}] }). Returns { mode, conditions:[{field, test}] } or throws.
+function compileMatchConditions(match, target) {
+  const allowedFields = FIELDS_BY_TARGET[target];
+  const mode = match.any !== undefined ? "any" : "all";
+  const raw = match[mode];
+  const conditions = raw.map((c) => {
+    if (!allowedFields.has(c.field)) throw new Error(`field '${c.field}' invalid for target ${target}`);
+    if (c.regex !== undefined) {
+      const re = new RegExp(c.regex, c.nocase ? "i" : "");
+      return { field: c.field, test: (v) => (v ? re.test(v) : false) };
+    }
+    if (c.contains !== undefined) {
+      const needle = c.nocase ? c.contains.toLowerCase() : c.contains;
+      return { field: c.field, test: (v) => (v ? (c.nocase ? v.toLowerCase() : v).indexOf(needle) !== -1 : false) };
+    }
+    const eq = c.nocase ? String(c.equals).toLowerCase() : String(c.equals);
+    return { field: c.field, test: (v) => (v == null ? false : (c.nocase ? String(v).toLowerCase() : String(v)) === eq) };
+  });
+  return { mode, conditions };
+}
+
+// Validate a sequence rule. Returns { ok, reason }. Pure; never throws.
+function validateSequenceRule(rule) {
+  if (typeof rule.id !== "string" || !rule.id.trim()) return { ok: false, reason: "rule.id (string) is required" };
+  if (typeof rule.name !== "string" || !rule.name.trim()) return { ok: false, reason: "rule.name (string) is required" };
+  if (rule.severity !== undefined && !VALID_SEVERITIES.has(String(rule.severity).toLowerCase())) {
+    return { ok: false, reason: `invalid severity '${rule.severity}'` };
+  }
+  if (rule.response !== undefined && rule.response !== null && rule.response !== ""
+      && !PREVENTION_ACTIONS.has(String(rule.response).toLowerCase())) {
+    return { ok: false, reason: `response must be one of ${[...PREVENTION_ACTIONS].join("|")}` };
+  }
+  const seq = rule.sequence;
+  if (!seq || typeof seq !== "object") return { ok: false, reason: "rule.sequence must be an object" };
+  if (typeof seq.join !== "string" || !seq.join.trim()) return { ok: false, reason: "sequence.join (a field name) is required" };
+  const within = Number(seq.withinSecs);
+  if (!Number.isFinite(within) || within <= 0 || within > MAX_WINDOW_SECS) {
+    return { ok: false, reason: `sequence.withinSecs must be 1..${MAX_WINDOW_SECS}` };
+  }
+  if (!Array.isArray(seq.steps) || seq.steps.length < 2) return { ok: false, reason: "sequence.steps needs at least 2 steps" };
+  if (seq.steps.length > MAX_SEQUENCE_STEPS) return { ok: false, reason: `too many steps (max ${MAX_SEQUENCE_STEPS})` };
+  for (const st of seq.steps) {
+    const t = String(st && st.target || "").toLowerCase();
+    if (!VALID_TARGETS.has(t)) return { ok: false, reason: `step.target must be one of ${[...VALID_TARGETS].join(", ")}` };
+    if (!st.match || typeof st.match !== "object") return { ok: false, reason: "each step needs a match object" };
+    const modes = ["any", "all"].filter((k) => st.match[k] !== undefined);
+    if (modes.length !== 1) return { ok: false, reason: "step.match needs exactly one of any|all" };
+    const conds = st.match[modes[0]];
+    if (!Array.isArray(conds) || conds.length === 0 || conds.length > MAX_CONDITIONS_PER_RULE) {
+      return { ok: false, reason: "step conditions must be a non-empty bounded array" };
+    }
+    const allowed = FIELDS_BY_TARGET[t];
+    for (const c of conds) {
+      if (!c || typeof c.field !== "string" || !allowed.has(c.field)) return { ok: false, reason: `bad step condition field for target ${t}` };
+      const matchers = ["regex", "contains", "equals"].filter((k) => c[k] !== undefined);
+      if (matchers.length !== 1) return { ok: false, reason: "step condition needs exactly one of regex|contains|equals" };
+      if (typeof c[matchers[0]] !== "string" || !c[matchers[0]] || c[matchers[0]].length > MAX_PATTERN_LEN) {
+        return { ok: false, reason: "step condition matcher must be a bounded non-empty string" };
+      }
+      if (matchers[0] === "regex" && isCatastrophicRegex(c.regex)) return { ok: false, reason: "step regex rejected (ReDoS risk)" };
+    }
+  }
+  return { ok: true };
+}
+
+function compileSequenceRule(rule) {
+  const seq = rule.sequence;
+  return {
+    id: rule.id,
+    name: rule.name,
+    severity: rule.severity ? String(rule.severity).toLowerCase() : "high",
+    mitre: rule.mitre || null,
+    response: rule.response ? String(rule.response).toLowerCase() : "detect",
+    builtin: rule.builtin === true,
+    join: seq.join,
+    withinMs: Number(seq.withinSecs) * 1000,
+    maxKeys: DEFAULT_SEQ_MAX_KEYS,
+    steps: seq.steps.map((st) => {
+      const target = String(st.target).toLowerCase();
+      return { target, ...compileMatchConditions(st.match, target) };
+    }),
+  };
+}
+
+/**
+ * PURE sequence state transition for one join key. `prev` is {step, startedAt} or
+ * null (step = the next expected step index). `expectedMatched` is whether the
+ * current event matched the expected step. Returns { state, fired }:
+ *   - an expired partial (older than withinMs) is dropped, so a match restarts at 0
+ *   - matching the last step fires and resets the key (state=null)
+ *   - a non-matching event leaves the (still-valid) partial untouched
+ * Never throws.
+ */
+function sequenceAdvance(prev, expectedMatched, nowMs, withinMs, totalSteps) {
+  const cur = (prev && (nowMs - prev.startedAt) <= withinMs) ? prev : null;
+  if (!expectedMatched) return { state: cur, fired: false };
+  const expectedIdx = cur ? cur.step : 0;
+  const startedAt = cur ? cur.startedAt : nowMs;
+  const nextStep = expectedIdx + 1;
+  if (nextStep >= totalSteps) return { state: null, fired: true };
+  return { state: { step: nextStep, startedAt }, fired: false };
+}
+
 // ── Factory ───────────────────────────────────────────────────────────────────
 /**
  * createPreDetect(deps) — deps: { now?, log?, maxRules?, perEvalMs?,
@@ -314,6 +440,11 @@ function createPreDetect(deps = {}) {
     : "detect";
 
   let compiledRules = [];
+  let compiledSequences = [];
+  // seqState: ruleId → (joinKey → { step, startedAt }). Bounded per rule; expired
+  // partials are dropped lazily on access + swept periodically.
+  const seqState = new Map();
+  let _lastSeqSweep = 0;
   const loggedOnce = new Set();
   function logOnce(key, msg) {
     if (loggedOnce.has(key)) return;
@@ -333,12 +464,23 @@ function createPreDetect(deps = {}) {
     const includeDefaults = cfg.includeDefaults !== false;
     const seen = new Set();
     compiledRules = [];
+    compiledSequences = [];
+    seqState.clear(); // partial-sequence state never carries across a rule reload
 
     const add = (r, isDefault) => {
-      if (compiledRules.length >= maxRules) { warnings.push("rule set truncated at cap"); return false; }
+      if ((compiledRules.length + compiledSequences.length) >= maxRules) { warnings.push("rule set truncated at cap"); return false; }
+      if (r && r.id && seen.has(r.id)) { warnings.push(`duplicate rule id '${r.id}' skipped`); return true; }
+      // A rule with a `sequence` field is a multi-step correlation rule.
+      if (r && r.sequence !== undefined) {
+        const v = validateSequenceRule(r);
+        if (!v.ok) { warnings.push(`skipped sequence rule '${r && r.id}': ${v.reason}`); return true; }
+        seen.add(r.id);
+        try { compiledSequences.push(compileSequenceRule(isDefault ? { ...r, builtin: true } : r)); }
+        catch (e) { warnings.push(`failed to compile sequence '${r.id}': ${e.message}`); }
+        return true;
+      }
       const v = validateDetectionRule(r);
       if (!v.ok) { warnings.push(`skipped rule '${r && r.id}': ${v.reason}`); return true; }
-      if (seen.has(r.id)) { warnings.push(`duplicate rule id '${r.id}' skipped`); return true; }
       seen.add(r.id);
       try { compiledRules.push(compileDetectionRule(isDefault ? { ...r, builtin: true } : r)); }
       catch (e) { warnings.push(`failed to compile rule '${r.id}': ${e.message}`); }
@@ -362,11 +504,92 @@ function createPreDetect(deps = {}) {
       connectionRuleCount: compiledRules.filter((r) => r.target === "connection").length,
       containerRuleCount: compiledRules.filter((r) => r.target === "container").length,
       thresholdRuleCount: compiledRules.filter((r) => r.threshold).length,
+      sequenceRuleCount: compiledSequences.length,
       warnings,
     };
   }
 
-  function isActive() { return compiledRules.length > 0; }
+  function isActive() { return compiledRules.length > 0 || compiledSequences.length > 0; }
+
+  // Does one event (target + fields) satisfy a compiled sequence STEP? Same
+  // any/all semantics as matchRule, but over the step's own compiled conditions.
+  function matchStep(step, target, fields) {
+    if (step.target !== target) return false;
+    let all = true;
+    for (const c of step.conditions) {
+      let hit = false;
+      const v = fields[c.field];
+      try { hit = c.test(v == null ? "" : String(v)); } catch { hit = false; }
+      if (step.mode === "any") { if (hit) return true; }
+      else if (!hit) { all = false; }
+    }
+    return step.mode === "all" ? all : false;
+  }
+
+  // Feed one event into every sequence rule, advancing/firing per join key.
+  // Bounded + expiry-swept so a flood of distinct keys can't grow unbounded.
+  function feedSequences(target, fields, ctx, events) {
+    if (compiledSequences.length === 0) return;
+    const nowMs = now();
+    // Periodic sweep of expired partials across all rules (cheap; every ~30s).
+    if (nowMs - _lastSeqSweep > 30_000) {
+      _lastSeqSweep = nowMs;
+      for (const seq of compiledSequences) {
+        const byKey = seqState.get(seq.id);
+        if (!byKey) continue;
+        for (const [k, st] of byKey) if (nowMs - st.startedAt > seq.withinMs) byKey.delete(k);
+      }
+    }
+    for (const seq of compiledSequences) {
+      const joinVal = fields[seq.join];
+      if (joinVal == null || joinVal === "") continue;
+      const key = String(joinVal);
+      let byKey = seqState.get(seq.id);
+      if (!byKey) { byKey = new Map(); seqState.set(seq.id, byKey); }
+      const prev = byKey.get(key) || null;
+      const expectedIdx = (prev && (nowMs - prev.startedAt) <= seq.withinMs) ? prev.step : 0;
+      const matched = matchStep(seq.steps[expectedIdx], target, fields);
+      const r = sequenceAdvance(prev, matched, nowMs, seq.withinMs, seq.steps.length);
+      if (r.state) {
+        // Bound distinct in-flight keys per rule — evict an arbitrary existing one
+        // (Map insertion order → oldest) before admitting a brand-new key.
+        if (!byKey.has(key) && byKey.size >= seq.maxKeys) {
+          const oldest = byKey.keys().next().value;
+          if (oldest !== undefined) byKey.delete(oldest);
+        }
+        byKey.set(key, r.state);
+      } else {
+        byKey.delete(key);
+      }
+      if (r.fired) events.push(buildSequenceEvent(seq, target, fields, key, ctx));
+    }
+  }
+
+  function buildSequenceEvent(seq, target, fields, joinKey, ctx) {
+    const level = severityToLevel(seq.severity);
+    const enforcement = resolveEnforcement(seq.response, preventionMode);
+    const metadata = {
+      ruleId: seq.id,
+      ruleName: seq.name,
+      severity: seq.severity,
+      correlation: "sequence",
+      steps: seq.steps.length,
+      join: seq.join,
+      joinValue: truncate(joinKey, 240),
+      builtin: seq.builtin,
+      response: seq.response || "detect",
+      enforcement,
+    };
+    if (seq.mitre) metadata.mitre = seq.mitre;
+    if (ctx && ctx.who) metadata.who = ctx.who;
+    return {
+      message: `Pre-detection (sequence): ${seq.name} [${seq.join}=${truncate(joinKey, 80)}]`,
+      source: "pre-detection",
+      level,
+      category: "detection",
+      metadata,
+    };
+  }
   function summary() {
     return {
       ruleCount: compiledRules.length,
@@ -498,6 +721,8 @@ function createPreDetect(deps = {}) {
   // detection events (possibly empty). Never throws.
   function evalTarget(target, fields, ctx) {
     const events = [];
+    // Multi-step sequence correlation sees EVERY event (it joins across targets).
+    feedSequences(target, fields, ctx, events);
     if (compiledRules.length === 0) return events;
     const started = now();
     for (const rule of compiledRules) {
@@ -638,4 +863,9 @@ module.exports = {
   resolveEnforcement,
   PREVENTION_ACTIONS,
   VALID_PREVENTION_MODES,
+  // On-device sequence correlation (Tier 5).
+  validateSequenceRule,
+  compileSequenceRule,
+  sequenceAdvance,
+  isCatastrophicRegex,
 };
