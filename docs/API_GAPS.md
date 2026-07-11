@@ -7,8 +7,11 @@
 > (correlation-rules, sla-configs, suppression-rules, ai-task-assignments); later
 > increments added offense-artifacts, report-templates, saved-searches, gate-rules,
 > scheduled-reports, themes, ueba-anomalies, dark-web-mentions,
-> credential-breaches, network-assets, network-segments, and ueba-risk-rules (each tenant-scoped, mirroring its sibling
-> PATCH/PUT/DELETE gate).
+> credential-breaches, network-assets, network-segments, ueba-risk-rules, and the
+> secret-masking set (notification-channels, misp-configs, webhooks,
+> credential-monitoring-domains) — each tenant-scoped, mirroring its sibling
+> PATCH/PUT/DELETE gate, and masking credentials with the same helper the list
+> route uses.
 
 | Resource | Existing item methods | Notes |
 |----------|----------------------|-------|
@@ -16,7 +19,6 @@
 | `/api/api-keys/:id` | DELETE |  |
 | `/api/backups/secure/:id` | DELETE |  |
 | `/api/cluster/nodes/:id` | DELETE |  |
-| `/api/credential-monitoring/domains/:id` | DELETE, PATCH | ⚠️ mask secrets/credentials |
 | `/api/dashboard-widgets/:id` | DELETE, PUT |  |
 | `/api/data-export/webhooks/:id` | DELETE, PUT | ⚠️ mask secrets/credentials |
 | `/api/deception/honeypots/:id` | DELETE, PATCH |  |
@@ -26,8 +28,6 @@
 | `/api/hunts/:id` | DELETE, PUT |  |
 | `/api/ip-access-rules/:id` | DELETE, PATCH |  |
 | `/api/maintenance-alerts/config/:id` | PUT |  |
-| `/api/misp-configs/:id` | DELETE, PATCH | ⚠️ mask secrets/credentials |
-| `/api/notification-channels/:id` | DELETE, PATCH | ⚠️ mask secrets/credentials |
 | `/api/playbooks/:id` | DELETE, PATCH |  |
 | `/api/siem/integrations/:id` | DELETE, PATCH |  |
 | `/api/supply-chain/allowlist/:id` | DELETE |  |
@@ -35,4 +35,3 @@
 | `/api/system-security/:id` | PATCH |  |
 | `/api/threat-intel/feeds/:id` | DELETE |  |
 | `/api/users/:id` | DELETE, PATCH |  |
-| `/api/webhooks/:id` | DELETE, PATCH | ⚠️ mask secrets/credentials |

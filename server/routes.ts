@@ -7876,6 +7876,20 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // Single-item GET (API_GAPS backlog closure). Secrets are masked with the same
+  // helper the list/POST/PATCH use — the response never carries plaintext creds.
+  app.get('/api/notification-channels/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const ch: any = await storage.getNotificationChannel(req.params.id);
+      if (!ch) return res.status(404).json({ message: "Notification channel not found" });
+      if (!assertTenantAccess(req, res, ch.tenantId, "Resource")) return;
+      res.json(maskChannelSecrets({ ...ch, configuration: ch.config || ch.configuration || {}, testStatus: ch.testStatus || null }));
+    } catch (error: any) {
+      routeLog.error(`Error fetching notification channel: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch notification channel" });
+    }
+  });
+
   app.patch('/api/notification-channels/:id', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
@@ -10562,6 +10576,20 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`Error creating MISP configuration: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to create MISP configuration" });
+    }
+  });
+
+  // Single-item GET (API_GAPS backlog closure). apiKey is masked exactly as the
+  // list route does, so the response never carries the plaintext MISP key.
+  app.get("/api/misp-configs/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const config: any = await storage.getMispConfiguration(req.params.id);
+      if (!config) return res.status(404).json({ message: "MISP configuration not found" });
+      if (!assertTenantAccess(req, res, config.tenantId, "Configuration")) return;
+      res.json({ ...config, apiKey: "***hidden***" });
+    } catch (error: any) {
+      routeLog.error(`Error fetching MISP configuration: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch MISP configuration" });
     }
   });
 
@@ -14439,11 +14467,25 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // Single-item GET (API_GAPS backlog closure). Secrets masked with maskWebhook,
+  // exactly as the list route — the response never carries the plaintext secret.
+  app.get("/api/webhooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const webhook = await storage.getIntegrationWebhook(req.params.id);
+      if (!webhook) return res.status(404).json({ message: "Webhook not found" });
+      if (!assertTenantAccess(req, res, (webhook as any).tenantId, "Webhook")) return;
+      res.json(maskWebhook(webhook));
+    } catch (error: any) {
+      routeLog.error(`Error fetching webhook: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch webhook" });
+    }
+  });
+
   app.patch("/api/webhooks/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const webhook = await storage.getIntegrationWebhook(req.params.id);
-      
+
       if (!webhook) return res.status(404).json({ message: "Webhook not found" });
       if (!assertTenantAccess(req, res, (webhook as any).tenantId, "Webhook")) return;
       
@@ -15875,6 +15917,22 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`Error creating monitored domain: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to create monitored domain" });
+    }
+  });
+
+  // Single-item GET (API_GAPS backlog closure). Tenant-scoped via the same
+  // list-scan the PATCH uses; returns the record exactly as the list route does
+  // (the verificationCode is a DNS-TXT token the admin must see to verify).
+  app.get("/api/credential-monitoring/domains/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const domains = await storage.getCredentialMonitoringDomains(tenantId);
+      const domain = domains.find((d: any) => d.id === req.params.id);
+      if (!domain) return res.status(404).json({ message: "Domain not found" });
+      res.json(domain);
+    } catch (error: any) {
+      routeLog.error(`Error fetching monitored domain: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch monitored domain" });
     }
   });
 
