@@ -4,7 +4,9 @@
 > by id but have no single-item GET, so editing UIs fetch the full list and filter
 > client-side. Add GET /:id incrementally, each with tenant-scoping and secret
 > masking (per-resource security review). Four were added in 2.3.1
-> (correlation-rules, sla-configs, suppression-rules, ai-task-assignments).
+> (correlation-rules, sla-configs, suppression-rules, ai-task-assignments); a
+> later increment added offense-artifacts, report-templates, and saved-searches
+> (each tenant-scoped, mirroring its sibling PATCH/DELETE gate).
 
 | Resource | Existing item methods | Notes |
 |----------|----------------------|-------|
@@ -29,10 +31,7 @@
 | `/api/network-assets/:id` | DELETE, PATCH |  |
 | `/api/network-segments/:id` | DELETE, PATCH |  |
 | `/api/notification-channels/:id` | DELETE, PATCH | ⚠️ mask secrets/credentials |
-| `/api/offense-artifacts/:id` | DELETE, PATCH |  |
 | `/api/playbooks/:id` | DELETE, PATCH |  |
-| `/api/report-templates/:id` | DELETE, PATCH |  |
-| `/api/saved-searches/:id` | DELETE, PATCH |  |
 | `/api/scheduled-reports/:id` | DELETE, PUT |  |
 | `/api/siem/integrations/:id` | DELETE, PATCH |  |
 | `/api/supply-chain/allowlist/:id` | DELETE |  |

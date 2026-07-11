@@ -9249,12 +9249,35 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // Single-item GET (closes an API_GAPS backlog entry). Tenant isolation is
+  // verified via the parent offense, exactly like the PATCH/DELETE below.
+  app.get("/api/offense-artifacts/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const tenantId = req.tenantId;
+      const artifact = await storage.getOffenseArtifact(id);
+      if (!artifact) {
+        return res.status(404).json({ message: "Artifact not found" });
+      }
+      if (artifact.offenseId) {
+        const offense = await storage.getOffense(artifact.offenseId);
+        if (tenantId && offense?.tenantId && offense.tenantId !== tenantId) {
+          return res.status(404).json({ message: "Artifact not found" });
+        }
+      }
+      res.json(artifact);
+    } catch (error: any) {
+      routeLog.error(`Error fetching offense artifact: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch artifact" });
+    }
+  });
+
   app.patch("/api/offense-artifacts/:id", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
       const { description, confidence, isMalicious, retentionDays, expiresAt } = req.body;
       const tenantId = req.tenantId;
-      
+
       const artifact = await storage.getOffenseArtifact(id);
       if (!artifact) {
         return res.status(404).json({ message: "Artifact not found" });
@@ -11623,6 +11646,20 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`Error creating saved search: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to create saved search" });
+    }
+  });
+
+  // Single-item GET (closes an API_GAPS backlog entry): the editing UI previously
+  // fetched the whole list and filtered client-side. Tenant-scoped read.
+  app.get("/api/saved-searches/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const existing = await getSavedSearch(String(req.params.id));
+      if (!existing || existing.tenantId !== tenantId) return res.status(404).json({ message: "Saved search not found" });
+      res.json(existing);
+    } catch (error: any) {
+      routeLog.error(`Error fetching saved search: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch saved search" });
     }
   });
 
@@ -14114,14 +14151,28 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // Single-item GET (closes an API_GAPS backlog entry). Same tenant gate as the
+  // PATCH/DELETE — assertTenantAccess allows platform-wide (null tenant) templates.
+  app.get("/api/report-templates/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const template = await storage.getReportTemplate(req.params.id);
+      if (!template) return res.status(404).json({ message: "Report template not found" });
+      if (!assertTenantAccess(req, res, (template as any).tenantId, "Template")) return;
+      res.json(template);
+    } catch (error: any) {
+      routeLog.error(`Error fetching report template: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch report template" });
+    }
+  });
+
   app.patch("/api/report-templates/:id", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const template = await storage.getReportTemplate(req.params.id);
-      
+
       if (!template) return res.status(404).json({ message: "Report template not found" });
       if (!assertTenantAccess(req, res, (template as any).tenantId, "Template")) return;
-      
+
       const { tenantId: _, createdBy: __, ...updateData } = req.body;
       const updated = await storage.updateReportTemplate(req.params.id, updateData);
       res.json(updated);

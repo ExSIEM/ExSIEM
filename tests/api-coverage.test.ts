@@ -174,6 +174,7 @@ async function main() {
     await crudLogSource();
     await crudIoc();
     await crudCorrelationRule();
+    await crudReportTemplate();
     await apiKeyLifecycle();
 
     finish(server);
@@ -224,6 +225,27 @@ async function crudCorrelationRule() {
   check([200, 404].includes(read.status), "correlation-rule get-by-id reachable", `got ${read.status}`);
   const del = await api(`/api/siem/correlation-rules/${id}`, { method: "DELETE", auth: true });
   check([200, 204].includes(del.status), "correlation-rule delete", `got ${del.status}`);
+}
+
+// Full lifecycle for report templates — exercises the newly-added single-item
+// GET /:id (an API_GAPS backlog closure) end-to-end: create → GET-by-id → delete.
+async function crudReportTemplate() {
+  const create = await api("/api/report-templates", {
+    auth: true,
+    body: {
+      name: `apicov-tmpl-${Date.now()}`,
+      templateType: "technical",
+      sections: [{ id: "summary", title: "Summary" }],
+      dataQueries: [{ name: "alerts", query: "SELECT 1" }],
+    },
+  });
+  check([200, 201, 400].includes(create.status), "report-template create reachable", `got ${create.status}`);
+  const id = create.json?.id;
+  if (!id) return;
+  const read = await api(`/api/report-templates/${id}`, { auth: true });
+  check(read.status === 200 && read.json?.id === id, "report-template get-by-id", `got ${read.status}`);
+  const del = await api(`/api/report-templates/${id}`, { method: "DELETE", auth: true });
+  check([200, 204].includes(del.status), "report-template delete", `got ${del.status}`);
 }
 
 // Exercise the enterprise API-key lifecycle + scope enforcement.
