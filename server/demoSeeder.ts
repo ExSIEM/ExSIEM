@@ -588,7 +588,7 @@ async function seedRandomActivity(tenantId: string): Promise<{ logs: number; ale
       firstSeen: new Date(now - randInt(1, 7) * DAY), lastSeen: new Date(now - randInt(0, DAY)),
     });
   }
-  await db.insert(iocEntries).values(iocRows as any).onConflictDoNothing();
+  rec("ioc_entries", await db.insert(iocEntries).values(iocRows as any).onConflictDoNothing().returning({ id: iocEntries.id }));
 
   // ── Generate logs and push them through the REAL ingestion pipeline ─────────
   // batchLogWriter.enqueue() writes to Postgres (searchable in Log Search / ExQL
@@ -710,7 +710,7 @@ async function seedRandomActivity(tenantId: string): Promise<{ logs: number; ale
       isWatched: risk >= 75,
     };
   });
-  const insertedProfiles = await db.insert(uebaUserProfiles).values(profileRows as any).returning({ id: uebaUserProfiles.id });
+  const insertedProfiles = rec("ueba_user_profiles", await db.insert(uebaUserProfiles).values(profileRows as any).returning({ id: uebaUserProfiles.id }));
 
   const anomTypes: Array<[string, string]> = [
     ["impossible_travel", "location"], ["unusual_hours", "timing"], ["excessive_access", "data"],
@@ -738,7 +738,7 @@ async function seedRandomActivity(tenantId: string): Promise<{ logs: number; ale
       status: pick(["new", "investigating", "confirmed"]),
     });
   }
-  await db.insert(uebaAnomalies).values(anomalyRows as any);
+  rec("ueba_anomalies", await db.insert(uebaAnomalies).values(anomalyRows as any).returning({ id: uebaAnomalies.id }));
 
   log.info("Seeded random activity", {
     logs: entries.length, accepted: enq.accepted, alerts: alertRows.length,
@@ -779,7 +779,7 @@ async function seedSupportingTelemetry(tenantId: string): Promise<void> {
       createdAt: new Date(now - randInt(0, 2 * DAY)),
     });
   }
-  await db.insert(loginEvents).values(logins);
+  rec("login_events", await db.insert(loginEvents).values(logins).returning({ id: loginEvents.id }));
 
   // ── security_audit_events ─────────────────────────────────────────────────
   const audits: any[] = [];
@@ -804,7 +804,7 @@ async function seedSupportingTelemetry(tenantId: string): Promise<void> {
       createdAt: new Date(now - randInt(0, 2 * DAY)),
     });
   }
-  await db.insert(securityAuditEvents).values(audits);
+  rec("security_audit_events", await db.insert(securityAuditEvents).values(audits).returning({ id: securityAuditEvents.id }));
 
   // ── log_ingestion_sources ─────────────────────────────────────────────────
   const sources = [
@@ -829,7 +829,7 @@ async function seedSupportingTelemetry(tenantId: string): Promise<void> {
     eventsDropped: randInt(0, 200),
     errorMessage: i === 4 ? "TLS handshake failed (demo)" : null,
   }));
-  await db.insert(logIngestionSources).values(srcRows as any).onConflictDoNothing();
+  rec("log_ingestion_sources", await db.insert(logIngestionSources).values(srcRows as any).onConflictDoNothing().returning({ id: logIngestionSources.id }));
 
   // ── network_assets ────────────────────────────────────────────────────────
   const assetRows = hosts.map((h, i) => ({
@@ -844,7 +844,7 @@ async function seedSupportingTelemetry(tenantId: string): Promise<void> {
     department: pick(["Finance", "Engineering", "IT", "Marketing"]),
     lastSeen: new Date(now - randInt(0, 3600000)),
   }));
-  await db.insert(networkAssets).values(assetRows as any).onConflictDoNothing();
+  rec("network_assets", await db.insert(networkAssets).values(assetRows as any).onConflictDoNothing().returning({ id: networkAssets.id }));
 
   // ── attack_chains (SOC command center / attack-chain dashboard) ────────────
   // observedTechniques and predictedNextTactics MUST be arrays of objects (the
@@ -912,7 +912,7 @@ async function seedSupportingTelemetry(tenantId: string): Promise<void> {
   });
   try {
     await ensureAttackChainsTable(); // table is created lazily by the analyzer cycle
-    await db.insert(attackChains).values(chainRows as any).onConflictDoNothing();
+    rec("attack_chains", await db.insert(attackChains).values(chainRows as any).onConflictDoNothing().returning({ id: attackChains.id }));
   } catch (e: any) { log.warn(`attack_chains seed skipped: ${e?.message ?? String(e)}`); }
 
   // ── cases (case management) ────────────────────────────────────────────────
@@ -931,7 +931,7 @@ async function seedSupportingTelemetry(tenantId: string): Promise<void> {
       activityCount: randInt(1, 15),
     };
   });
-  try { await db.insert(cases).values(caseRows as any).onConflictDoNothing(); }
+  try { rec("cases", await db.insert(cases).values(caseRows as any).onConflictDoNothing().returning({ id: cases.id })); }
   catch (e: any) { log.warn(`cases seed skipped: ${e?.message ?? String(e)}`); }
 
   // ── saved hunts + saved searches (threat hunting) ──────────────────────────
@@ -942,14 +942,14 @@ async function seedSupportingTelemetry(tenantId: string): Promise<void> {
     { name: "Mass file rename (ransomware)", query: "file_system | search message=\"*.locked\" | stats count by source" },
   ];
   try {
-    await db.insert(savedHunts).values(huntDefs.map((h) => ({
+    rec("saved_hunts", await db.insert(savedHunts).values(huntDefs.map((h) => ({
       tenantId, name: h.name, description: "Demo hunt", query: h.query,
       tags: ["demo"], lastRunAt: new Date(now - randInt(1, 48) * 3600000), lastRunCount: randInt(0, 50), isActive: true,
-    })) as any).onConflictDoNothing();
-    await db.insert(savedSearches).values(huntDefs.map((h) => ({
+    })) as any).onConflictDoNothing().returning({ id: savedHunts.id }));
+    rec("saved_searches", await db.insert(savedSearches).values(huntDefs.map((h) => ({
       tenantId, name: h.name, query: h.query, description: "Demo saved search",
       tags: ["demo"], runCount: randInt(1, 30), lastRunAt: new Date(now - randInt(1, 48) * 3600000), lastRunResults: randInt(0, 200),
-    })) as any).onConflictDoNothing();
+    })) as any).onConflictDoNothing().returning({ id: savedSearches.id }));
   } catch (e: any) { log.warn(`hunts/searches seed skipped: ${e?.message ?? String(e)}`); }
 
   log.info("Seeded supporting telemetry", {
@@ -1073,7 +1073,7 @@ async function seedFeatureTables(tenantId: string): Promise<void> {
       firstSeen: new Date(now - randInt(1, 20) * DAY),
       lastSeen: recentTs(),
     }));
-    await db.insert(vulnerabilityFindings).values(vulnRows).onConflictDoNothing();
+    rec("vulnerability_findings", await db.insert(vulnerabilityFindings).values(vulnRows).onConflictDoNothing().returning({ id: vulnerabilityFindings.id }));
     log.info("Seeded vulnerability findings", { count: vulnRows.length });
   } catch (e: any) { log.warn(`vulnerability_findings seed skipped: ${e?.message ?? String(e)}`); }
 
@@ -1105,8 +1105,8 @@ async function seedFeatureTables(tenantId: string): Promise<void> {
       lastSeen: recentTs(),
       status: chance(0.6) ? "active" as const : pick(["watchlisted", "resolved"]) as any,
     }));
-    const insertedEntities = await db.insert(entityProfiles).values(profileRows)
-      .onConflictDoNothing().returning({ id: entityProfiles.id });
+    const insertedEntities = rec("entity_profiles", await db.insert(entityProfiles).values(profileRows)
+      .onConflictDoNothing().returning({ id: entityProfiles.id }));
     if (insertedEntities.length > 0) {
       const sightingSources = ["ioc_entry", "security_log", "ueba_anomaly", "ai_insight", "offense_artifact"] as const;
       const sightingRows: any[] = [];
@@ -1125,7 +1125,7 @@ async function seedFeatureTables(tenantId: string): Promise<void> {
           });
         }
       }
-      await db.insert(entitySightings).values(sightingRows);
+      rec("entity_sightings", await db.insert(entitySightings).values(sightingRows).returning({ id: entitySightings.id }));
       log.info("Seeded entity profiles + sightings", { profiles: insertedEntities.length, sightings: sightingRows.length });
     }
   } catch (e: any) { log.warn(`entity_profiles seed skipped: ${e?.message ?? String(e)}`); }
@@ -1225,7 +1225,7 @@ async function seedFeatureTables(tenantId: string): Promise<void> {
       discoveredAt: recentTs(),
       status: pick(["new", "reviewing", "confirmed"]),
     }));
-    await db.insert(darkWebMentions).values(mentionRows as any);
+    rec("dark_web_mentions", await db.insert(darkWebMentions).values(mentionRows as any).returning({ id: darkWebMentions.id }));
 
     const breachSources = ["Collection #1", "LinkedIn 2021", "Dropbox 2012", "Adobe 2013", "MOVEit 2023", "Ticketmaster 2024"];
     const breachRows = breachSources.map((bs) => {
@@ -1244,7 +1244,7 @@ async function seedFeatureTables(tenantId: string): Promise<void> {
         status: pick(["new", "notified", "investigating"]),
       };
     });
-    await db.insert(credentialBreaches).values(breachRows as any).onConflictDoNothing();
+    rec("credential_breaches", await db.insert(credentialBreaches).values(breachRows as any).onConflictDoNothing().returning({ id: credentialBreaches.id }));
     log.info("Seeded dark web mentions + credential breaches", { mentions: mentionRows.length, breaches: breachRows.length });
   } catch (e: any) { log.warn(`dark_web/credential_breaches seed skipped: ${e?.message ?? String(e)}`); }
 
@@ -1274,7 +1274,7 @@ async function seedFeatureTables(tenantId: string): Promise<void> {
         responseTemplate: "HTTP/1.1 200 OK\\r\\n\\r\\n<html><body>Loading...</body></html>",
       };
     });
-    await db.insert(honeypots).values(hpRows as any).onConflictDoNothing();
+    rec("honeypots", await db.insert(honeypots).values(hpRows as any).onConflictDoNothing().returning({ id: honeypots.id }));
     log.info("Seeded honeypots", { count: hpRows.length });
   } catch (e: any) { log.warn(`honeypots seed skipped: ${e?.message ?? String(e)}`); }
 
@@ -1311,7 +1311,7 @@ async function seedFeatureTables(tenantId: string): Promise<void> {
         flowEndAt: new Date(start.getTime() + randInt(1000, 600000)),
       });
     }
-    await db.insert(networkFlows).values(flowRows);
+    rec("network_flows", await db.insert(networkFlows).values(flowRows).returning({ id: networkFlows.id }));
     log.info("Seeded network flows", { count: flowRows.length });
   } catch (e: any) { log.warn(`network_flows seed skipped: ${e?.message ?? String(e)}`); }
 
@@ -1337,7 +1337,7 @@ async function seedFeatureTables(tenantId: string): Promise<void> {
       status: pick(["active", "investigating"]),
       detectedAt: recentTs(),
     }));
-    await db.insert(supplyChainRisks).values(scRows as any);
+    rec("supply_chain_risks", await db.insert(supplyChainRisks).values(scRows as any).returning({ id: supplyChainRisks.id }));
     log.info("Seeded supply chain risks", { count: scRows.length });
   } catch (e: any) { log.warn(`supply_chain_risks seed skipped: ${e?.message ?? String(e)}`); }
 
@@ -1386,7 +1386,7 @@ async function seedFeatureTables(tenantId: string): Promise<void> {
           ],
         },
       }));
-      await db.insert(customDashboards).values(dashRows as any).onConflictDoNothing();
+      rec("custom_dashboards", await db.insert(customDashboards).values(dashRows as any).onConflictDoNothing().returning({ id: customDashboards.id }));
       log.info("Seeded custom dashboards", { count: dashRows.length });
     } else {
       log.warn("custom_dashboards seed skipped: no tenant user for createdBy");
@@ -1429,7 +1429,7 @@ async function seedFeatureTables(tenantId: string): Promise<void> {
       source: "demo-seed",
       createdBy: seedUserId,
     });
-    await db.insert(threatRules).values(ruleRows).onConflictDoNothing();
+    rec("threat_rules", await db.insert(threatRules).values(ruleRows).onConflictDoNothing().returning({ id: threatRules.id }));
     log.info("Seeded threat rules", { count: ruleRows.length });
   } catch (e: any) { log.warn(`threat_rules seed skipped: ${e?.message ?? String(e)}`); }
 
@@ -1466,7 +1466,7 @@ async function seedFeatureTables(tenantId: string): Promise<void> {
           tenantId,
         });
       }
-      await db.insert(soarPlaybookExecutions).values(execRows);
+      rec("soar_playbook_executions", await db.insert(soarPlaybookExecutions).values(execRows).returning({ id: soarPlaybookExecutions.id }));
 
       // Reconcile the parent playbook's rollup counters with the execution rows
       // we just seeded. Without this the soar_playbook_executions history tab

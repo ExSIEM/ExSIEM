@@ -47,6 +47,15 @@ async function main() {
   for (const t of ["security_logs", "alerts", "offenses"]) {
     ok(src.includes(`rec("${t}"`), `demoSeeder records ${t} rows into the ledger`);
   }
+
+  console.log("\n=== the feature-page tables are recorded too (comprehensive purge) ===");
+  for (const t of ["ioc_entries", "ueba_anomalies", "network_flows", "vulnerability_findings",
+                   "entity_profiles", "dark_web_mentions", "honeypots", "soar_playbook_executions",
+                   "login_events", "network_assets"]) {
+    ok(src.includes(`rec("${t}"`), `demoSeeder records ${t} rows`);
+  }
+  // Shared reference data must NEVER be recorded (a purge must not remove it).
+  ok(!src.includes(`rec("mitre_attack_techniques"`), "MITRE techniques (shared) are NOT recorded → never purged");
   // The ledger flush + purge path exist and are wired to the routes.
   ok(/seedLedgerCtx\.run\(/.test(src), "seed runs inside the ledger context (ids captured per-run)");
   ok(/DELETE FROM \$\{tableId\} WHERE id IN \(\$\{idList\}\)/.test(src), "purge deletes by recorded ids (id IN (...)), not by a broad predicate");
