@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { RoleGuard } from "@/components/RoleGuard";
+import { RoleGuard, ContentDevOnly } from "@/components/RoleGuard";
 import { useAuth } from "@/hooks/useAuth";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -523,18 +523,24 @@ export default function IOCManagement() {
             </div>
           </div>
           <div className="flex space-x-2">
-            <Button variant="outline" onClick={() => setShowImportModal(true)}>
-              <Upload className="h-4 w-4 mr-2" />
-              Import
-            </Button>
+            {/* Create/import require content_developer server-side (POST /api/iocs);
+                analysts keep read + export only. */}
+            <ContentDevOnly>
+              <Button variant="outline" onClick={() => setShowImportModal(true)}>
+                <Upload className="h-4 w-4 mr-2" />
+                Import
+              </Button>
+            </ContentDevOnly>
             <Button variant="outline" onClick={exportIOCs}>
               <Download className="h-4 w-4 mr-2" />
               Export
             </Button>
-            <Button onClick={() => { setEditingIOC(null); setNewIOC({ type: "IP", confidence: 80, threatLevel: "medium", isActive: true, tlp: "white", tags: [] }); setShowAddIOC(true); }}>
-              <Plus className="h-4 w-4 mr-2" />
-              Add IOC
-            </Button>
+            <ContentDevOnly>
+              <Button onClick={() => { setEditingIOC(null); setNewIOC({ type: "IP", confidence: 80, threatLevel: "medium", isActive: true, tlp: "white", tags: [] }); setShowAddIOC(true); }}>
+                <Plus className="h-4 w-4 mr-2" />
+                Add IOC
+              </Button>
+            </ContentDevOnly>
           </div>
         </div>
       </header>
@@ -745,6 +751,7 @@ export default function IOCManagement() {
                           >
                             <Copy className="h-3 w-3" />
                           </Button>
+                          <ContentDevOnly>
                           <Button
                             size="sm"
                             variant="outline"
@@ -766,6 +773,7 @@ export default function IOCManagement() {
                           >
                             <Edit className="h-3 w-3" />
                           </Button>
+                          </ContentDevOnly>
                         </div>
                       </div>
                     </div>
@@ -785,10 +793,12 @@ export default function IOCManagement() {
                         ? "No IOCs match your current filters."
                         : "No indicators of compromise have been added yet."}
                     </p>
-                    <Button onClick={() => { setEditingIOC(null); setNewIOC({ type: "IP", confidence: 80, threatLevel: "medium", isActive: true, tlp: "white", tags: [] }); setShowAddIOC(true); }}>
-                      <Plus className="h-4 w-4 mr-2" />
-                      Add Your First IOC
-                    </Button>
+                    <ContentDevOnly>
+                      <Button onClick={() => { setEditingIOC(null); setNewIOC({ type: "IP", confidence: 80, threatLevel: "medium", isActive: true, tlp: "white", tags: [] }); setShowAddIOC(true); }}>
+                        <Plus className="h-4 w-4 mr-2" />
+                        Add Your First IOC
+                      </Button>
+                    </ContentDevOnly>
                   </CardContent>
                 </Card>
               )}

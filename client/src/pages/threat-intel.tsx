@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { RoleGuard } from "@/components/RoleGuard";
+import { RoleGuard, ContentDevOnly } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -155,6 +155,9 @@ export default function ThreatIntelHub() {
         {/* Controls */}
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-semibold">Intelligence Feeds</h2>
+          {/* Feed create/poll/delete require content_developer server-side
+              (POST /api/threat-intel/feeds, /poll, DELETE …/:id); analysts view only. */}
+          <ContentDevOnly>
           <div className="flex gap-2">
             <Button
               variant="outline"
@@ -171,6 +174,7 @@ export default function ThreatIntelHub() {
               <Plus className="h-4 w-4 mr-1" /> Add Feed
             </Button>
           </div>
+          </ContentDevOnly>
         </div>
 
         {/* Feed List */}
@@ -222,6 +226,7 @@ export default function ThreatIntelHub() {
                         <p>{feed.lastPollAt && !isNaN(new Date(feed.lastPollAt).getTime()) ? new Date(feed.lastPollAt).toLocaleTimeString() : "—"}</p>
                       </div>
                     )}
+                    <ContentDevOnly>
                     <Button
                       variant="ghost"
                       size="sm"
@@ -236,6 +241,7 @@ export default function ThreatIntelHub() {
                         <Trash2 className="h-4 w-4" />
                       )}
                     </Button>
+                    </ContentDevOnly>
                   </div>
                 </div>
               </CardContent>

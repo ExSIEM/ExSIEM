@@ -347,6 +347,10 @@ export default function TenantsPage() {
         icon={Building2}
         backTo="/"
       >
+        {/* Creating a tenant is superadmin-only server-side (POST /api/tenants
+            enforces an inline superadmin check); a plain tenant admin who saw this
+            got a hard 403 on submit. */}
+        <RoleGuard minimum="superadmin" fallback={null}>
         <Dialog open={open} onOpenChange={setOpen}>
           <DialogTrigger asChild>
             <Button data-testid="button-add-tenant">
@@ -548,6 +552,7 @@ export default function TenantsPage() {
             </Form>
           </DialogContent>
         </Dialog>
+        </RoleGuard>
       </SIEMNavigation>
 
       <div className="container mx-auto py-6 space-y-6">

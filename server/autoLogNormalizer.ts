@@ -207,7 +207,11 @@ function tryCef(line: string): RuleResult | null {
   }
   const sip = fields["src"] ?? fields["sourceAddress"] ?? "";
   const dip = fields["dst"] ?? fields["destinationAddress"] ?? "";
-  const usr = fields["suser"] ?? fields["duser"] ?? fields["act"] ?? "";
+  // `act` is the CEF action-taken extension (blocked/deny/allowed), never a
+  // username; using it as a user-field fallback mislabels the action verb as the
+  // user on every CEF event without suser/duser (most firewall/IDS traffic). Mirror
+  // the canonical parseCEF: suser || duser || user.
+  const usr = fields["suser"] ?? fields["duser"] ?? fields["user"] ?? "";
   const ts = fields["rt"] ?? fields["start"] ?? fields["end"] ?? "";
   const lvl = mapCefSeverity(severity);
   // v13 QA #2: surface msg= in the normalised message field so the scorer
@@ -257,7 +261,11 @@ function tryLeef(line: string): RuleResult | null {
   const dip = fields["dst"] ?? fields["dstip"] ?? "";
   const usr = fields["usrName"] ?? fields["username"] ?? "";
   const ts = fields["devTime"] ?? fields["rt"] ?? "";
-  return { detectedFormat: "leef", confidence: 0.92, fields, timestamp: ts, source: `${vendor}|${product}`, level: "info", message: fields["cat"] ?? fields["msg"] ?? eventId, sourceIp: sip, destinationIp: dip, user: usr, eventType: eventId };
+  // LEEF sev is a 0-10 numeric severity (same scale as CEF). Hardcoding "info"
+  // dropped it entirely, under-leveling e.g. sev=9 alerts to info (and lowering
+  // their ingest/gate score). Map it through the shared CEF-severity bucketing.
+  const lvl = fields["sev"] ? mapCefSeverity(fields["sev"]) : "info";
+  return { detectedFormat: "leef", confidence: 0.92, fields, timestamp: ts, source: `${vendor}|${product}`, level: lvl, message: fields["cat"] ?? fields["msg"] ?? eventId, sourceIp: sip, destinationIp: dip, user: usr, eventType: eventId };
 }
 
 function tryRfc5424(line: string): RuleResult | null {
@@ -298,11 +306,14 @@ function tryRfc3164(line: string): RuleResult | null {
 }
 
 function mapSyslogSeverity(sev: number): string {
-  if (sev <= 2) return "error";   // emerg, alert, crit
-  if (sev === 3) return "error";
-  if (sev === 4) return "warning";
-  if (sev <= 6) return "info";    // notice, informational
-  return "debug";
+  // Match the canonical parseSeverityFromPRI / syslogWorker / Go priToLevel
+  // bucketing (a documented cross-pipeline invariant): 0-3 error, 4-5 warn,
+  // 6 info, 7 debug. Severity 5 (notice) is warn, not info — the same raw line
+  // must not be leveled differently depending on which path handled it.
+  if (sev <= 3) return "error";   // emerg, alert, crit, err
+  if (sev <= 5) return "warning"; // warning, notice
+  if (sev === 6) return "info";   // informational
+  return "debug";                 // debug
 }
 
 function tryApacheNginx(line: string): RuleResult | null {

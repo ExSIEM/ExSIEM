@@ -16,7 +16,7 @@ import {
   Plus, Trash2, RefreshCw, Loader2, Filter, Shield, CheckCircle, Lightbulb, X,
 } from "lucide-react";
 import SIEMNavigation from "@/components/SIEMNavigation";
-import { RoleGuard, AdminOnly } from "@/components/RoleGuard";
+import { RoleGuard, ContentDevOnly } from "@/components/RoleGuard";
 
 interface SuppressionCondition {
   field: string;
@@ -182,10 +182,14 @@ export default function SuppressionRules() {
                   : <Lightbulb className="h-4 w-4 mr-2" />}
                 Suggest Rules
               </Button>
-              <Button onClick={() => { setFormData(defaultForm()); setIsCreateOpen(true); }}>
-                <Plus className="h-4 w-4 mr-2" />
-                New Rule
-              </Button>
+              {/* Create/delete require content_developer server-side
+                  (POST/DELETE /suppression-rules); analysts view + suggest only. */}
+              <ContentDevOnly>
+                <Button onClick={() => { setFormData(defaultForm()); setIsCreateOpen(true); }}>
+                  <Plus className="h-4 w-4 mr-2" />
+                  New Rule
+                </Button>
+              </ContentDevOnly>
             </div>
           </div>
 
@@ -244,10 +248,12 @@ export default function SuppressionRules() {
                 <div className="text-center py-12 text-gray-500 dark:text-gray-400">
                   <Filter className="h-12 w-12 mx-auto mb-4 text-gray-400" />
                   <p>No suppression rules found</p>
-                  <Button className="mt-4" onClick={() => { setFormData(defaultForm()); setIsCreateOpen(true); }}>
-                    <Plus className="h-4 w-4 mr-2" />
-                    Create First Rule
-                  </Button>
+                  <ContentDevOnly>
+                    <Button className="mt-4" onClick={() => { setFormData(defaultForm()); setIsCreateOpen(true); }}>
+                      <Plus className="h-4 w-4 mr-2" />
+                      Create First Rule
+                    </Button>
+                  </ContentDevOnly>
                 </div>
               ) : (
                 <Table>
@@ -291,7 +297,7 @@ export default function SuppressionRules() {
                           {rule.createdAt && !isNaN(new Date(rule.createdAt).getTime()) ? new Date(rule.createdAt).toLocaleDateString() : "—"}
                         </TableCell>
                         <TableCell className="text-right">
-                          <AdminOnly fallback={null}>
+                          <ContentDevOnly>
                             <Button
                               variant="ghost"
                               size="icon"
@@ -306,7 +312,7 @@ export default function SuppressionRules() {
                             >
                               <Trash2 className="h-4 w-4" />
                             </Button>
-                          </AdminOnly>
+                          </ContentDevOnly>
                         </TableCell>
                       </TableRow>
                     ))}

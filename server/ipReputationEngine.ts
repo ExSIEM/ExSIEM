@@ -251,11 +251,20 @@ export async function getIpReputation(ip: string, tenantId: string): Promise<IpR
         AND created_at >= ${since30d}
     `).then((r: any) => (r.rows ?? r)[0]).catch(() => null);
 
+    // Offenses have no IP column; an IP is tied to an offense through
+    // offense_artifacts (artifact_type='ip_address'), which the stitching engine
+    // populates. The prior query referenced non-existent offenses.source_ip /
+    // raw_data columns, so it raised 42703 every call, the .catch swallowed it, and
+    // offenseCount was permanently 0 — silently zeroing out the highest-weighted
+    // scoring signal (Internal Offense History, ×3 weight).
     const offenseStats = await db.execute(sql`
-      SELECT COUNT(*) as n FROM offenses
-      WHERE tenant_id = ${tenantId}
-        AND (source_ip = ${ip} OR raw_data->>'sourceIp' = ${ip})
-        AND created_at >= ${since30d}
+      SELECT COUNT(DISTINCT o.id) as n
+      FROM offenses o
+      JOIN offense_artifacts oa ON oa.offense_id = o.id
+      WHERE o.tenant_id = ${tenantId}
+        AND oa.artifact_type = 'ip_address'
+        AND oa.value = ${ip}
+        AND o.created_at >= ${since30d}
     `).then((r: any) => (r.rows ?? r)[0]).catch(() => null);
 
     if (logStats) {

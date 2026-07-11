@@ -39,7 +39,7 @@ function isAllowedSoarUrl(raw: string): Promise<boolean> {
 
 import { db } from "./db";
 import { soarPlaybooks, soarPlaybookSteps, soarPlaybookExecutions, alerts, offenses } from "@shared/schema";
-import { eq, and, ne, desc, sql, asc } from "drizzle-orm";
+import { eq, and, ne, desc, sql, asc, inArray } from "drizzle-orm";
 import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification } from "./integrationService";
 import { storage } from "./storage";
 
@@ -554,18 +554,32 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
 
       case "add_to_watchlist": {
         const ioc = config.ioc || context.triggerData?.sourceIp;
-        const iocType = config.iocType || "ip";
+        // ioc_entries.type is a mixed-case enum (IP/Domain/URL/Hash/Email/…) and the
+        // hot-path matcher (refreshIocCache) filters type IN ('IP','Domain'), so a
+        // lowercase "ip" would never match even once stored. Normalise to canonical
+        // casing; fall back to the caller's value if already canonical.
+        const IOC_TYPE_MAP: Record<string, string> = {
+          ip: "IP", ipv4: "IP", ipv6: "IP", domain: "Domain", host: "Domain",
+          fqdn: "Domain", url: "URL", uri: "URL", hash: "Hash", md5: "Hash",
+          sha1: "Hash", sha256: "Hash", email: "Email", registry: "Registry", file: "File",
+        };
+        const rawType = config.iocType || "ip";
+        const iocType = IOC_TYPE_MAP[String(rawType).toLowerCase()] || rawType;
         if (!ioc) throw new Error("No IOC specified for add_to_watchlist");
         try {
+          // The only unique index is (tenant_id, type, value); ON CONFLICT (tenant_id,
+          // value) matched no constraint (42P10 every call, swallowed by the catch), so
+          // the IOC was never actually persisted — the step reported a benign
+          // "skipped" while nothing landed in the DB. Target the real constraint.
           await db.execute(sql`
             INSERT INTO ioc_entries (id, tenant_id, value, type, confidence, source, first_seen, last_seen)
             VALUES (gen_random_uuid(), ${context.tenantId}, ${ioc}, ${iocType}, 80, ${"soar_playbook"}, NOW(), NOW())
-            ON CONFLICT (tenant_id, value) DO UPDATE SET last_seen = NOW(), confidence = GREATEST(ioc_entries.confidence, 80)
+            ON CONFLICT (tenant_id, type, value) DO UPDATE SET last_seen = NOW(), confidence = GREATEST(ioc_entries.confidence, 80)
           `);
           output = { action: "added_to_watchlist", ioc, iocType };
         } catch (err: any) {
           slog.debug(`SOAR watchlist upsert failed for IOC ${ioc}: ${err?.message ?? String(err)}`);
-          output = { action: "watchlist_update_skipped", ioc, note: "IOC table may not support ON CONFLICT — IOC noted in context" };
+          output = { action: "watchlist_update_skipped", ioc, note: "IOC watchlist upsert failed — IOC noted in context" };
           context.watchlist = [...(context.watchlist || []), { ioc, iocType }];
         }
         break;
@@ -711,23 +725,29 @@ export async function executePlaybook(
   let execution: typeof soarPlaybookExecutions.$inferSelect;
   if (existingExecutionId) {
     // Defense-in-depth: the resume update must ONLY promote a row that is genuinely
-    // an approved, still-pending execution for THIS playbook's tenant. Filtering by
-    // id alone trusted the caller to have verified approval — a footgun if any route
-    // (mobile/AI/a future one) ever passes an existingExecutionId without the atomic
-    // status check the /executions approve route does. Requiring
-    // status='waiting_approval' + matching playbookId + tenantId makes the engine
-    // fail-closed: an arbitrary/already-run/other-tenant id updates zero rows → throw,
-    // so a requiresApproval playbook can't be run unattended by replaying an id.
+    // a *pre-execution* row for THIS playbook's tenant. Filtering by id alone trusted
+    // the caller to have verified approval — a footgun if any route (mobile/AI/a future
+    // one) ever passes an existingExecutionId without the check the /executions approve
+    // route does. The two legitimate resume states are:
+    //   • 'approved' — the manual-approval route already CAS-transitioned
+    //     waiting_approval→approved (with separation-of-duties enforced) before calling us;
+    //   • 'running'  — checkPlaybookTriggers pre-inserted the row for an auto-response.
+    // Crucially we must NOT accept 'waiting_approval': that is the *un*approved state, so
+    // resuming it directly would run a requiresApproval playbook without the human gate —
+    // exactly the replay this guard exists to prevent. Scoping by status IN
+    // ('approved','running') + playbookId + tenantId keeps the engine fail-closed (an
+    // arbitrary / not-yet-approved / other-tenant id updates zero rows → throw) while
+    // still driving both real resume paths to running.
     const [resumed] = await db.update(soarPlaybookExecutions)
       .set({ status: "running", startedAt: new Date(), totalSteps: steps.length })
       .where(and(
         eq(soarPlaybookExecutions.id, existingExecutionId),
-        eq(soarPlaybookExecutions.status, "waiting_approval"),
+        inArray(soarPlaybookExecutions.status, ["approved", "running"]),
         eq(soarPlaybookExecutions.playbookId, playbookId),
         eq(soarPlaybookExecutions.tenantId, playbook.tenantId),
       ))
       .returning();
-    if (!resumed) throw new Error("Execution record not found, not awaiting approval, or not owned by this playbook/tenant");
+    if (!resumed) throw new Error("Execution record not found, not approved/running, or not owned by this playbook/tenant");
     execution = resumed;
   } else {
     // Atomically enforce the per-playbook concurrent execution limit and insert the

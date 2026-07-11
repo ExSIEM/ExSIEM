@@ -9,9 +9,27 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.156.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.157.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.156.0) — Round 69: client role-guard cluster + billing-usage contract fix:** a UI-authorization
+> **Latest (2.157.0) — Round 70: SOAR execution regression + silent-failure sweep + RBAC contract fixes:** a
+> multi-agent hunt that surfaced a **critical SOAR regression**. The prior "approval-replay defense" scoped the
+> `existingExecutionId` resume update to `status='waiting_approval'` — but at resume time the row is never in that
+> state (it's `approved` after the approve route's CAS, or `running` when pre-inserted by the auto-trigger), so
+> the update matched **zero rows and threw on every path**: every analyst-approved playbook (host isolation,
+> `run_script`) and every alert/offense auto-response silently failed to execute. The resume scope is now
+> `status IN ('approved','running')` + `playbookId` + `tenantId` — driving both real paths while still refusing to
+> resume an un-approved (`waiting_approval`) row. Two more **swallowed-error** bugs: SOAR `add_to_watchlist`
+> upserted with `ON CONFLICT (tenant_id, value)` against an index that's actually `(tenant_id, type, value)`
+> (42P10 every call → the IOC never persisted while the step reported success; also normalized the off-enum
+> lowercase `ip` type), and IP-reputation's "Internal Offense History" — the **highest-weighted** scoring signal —
+> queried non-existent `offenses.source_ip`/`raw_data` columns (42703 → `offenseCount` permanently 0); it now joins
+> `offense_artifacts` on `artifact_type='ip_address'`. Plus three `autoLogNormalizer` field-extraction fixes (CEF
+> `act` mislabeled as user, LEEF severity hardcoded to `info`, syslog notice/sev-5 → warn not info) and four
+> **RBAC contract** fixes (IOC / threat-feed / suppression-rule create+delete gated to `content_developer`,
+> Add-Tenant to `superadmin`) matching the server guards. 4 new/rewritten gate invariants; gate 214/214, tsc +
+> smoke (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.156.0) — Round 69: client role-guard cluster + billing-usage contract fix:** a UI-authorization
 > and data-contract pass, each fix aligned to a server-side check that was already enforced but not reflected in
 > the client. **Role guards —** the cluster-management per-node registry query now runs only for superadmins
 > (the `/api/cluster/nodes` route is superadmin-only server-side; non-superadmins previously saw a spinning,

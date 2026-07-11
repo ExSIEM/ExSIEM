@@ -2,6 +2,62 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.157.0] - 2026-07-11
+
+### Round 70: SOAR execution regression + silent-failure sweep + RBAC contract fixes
+
+A four-way multi-agent hunt whose headline finding is a **critical SOAR
+regression**, alongside two more swallowed-error data bugs, three parser
+field-extraction fixes, and four client/server RBAC contract corrections. Every
+finding was verified against source (and, for the SOAR regression, against both
+caller paths) before fixing.
+
+- **SOAR resume broke every execution path (`soarEngine.ts`).** The prior
+  approval-replay hardening scoped the `existingExecutionId` resume update to
+  `status='waiting_approval'`. But at resume time the row is never in that state:
+  the manual-approval route CAS-transitions it to `approved` before calling
+  `executePlaybook`, and `checkPlaybookTriggers` pre-inserts it as `running`. So the
+  update matched **zero rows and threw on every invocation** — every analyst-approved
+  `requiresApproval` playbook (host isolation, `run_script`, `disable_user`) and every
+  `alert_based`/`offense_based` auto-response silently failed to run, leaving the
+  pre-inserted row orphaned in `running` until the 6h cleanup. The filter was also
+  inverted in intent: `waiting_approval` is the *un*approved state, so had it ever
+  matched it would have run playbooks that were never approved. Resume is now scoped
+  to `status IN ('approved','running')` + `playbookId` + `tenantId` — driving both
+  real paths while still refusing to resume an un-approved row (fail-closed). Gate
+  invariant #140 rewritten accordingly.
+- **SOAR `add_to_watchlist` never persisted the IOC (`soarEngine.ts`).** The upsert
+  used `ON CONFLICT (tenant_id, value)`, but the only unique index on `ioc_entries`
+  is `(tenant_id, type, value)` — a conflict target matching no constraint raises
+  `42P10` on every call, which the surrounding try/catch swallowed, so the indicator
+  was only ever added to an in-memory context while the step reported a benign
+  `watchlist_update_skipped`. Fixed the conflict target, and normalized the IOC type
+  (a lowercase `"ip"` default is not in the `IP/Domain/…` enum the hot-path matcher
+  filters on, so even a persisted row would never match). New gate invariant #146.
+- **IP-reputation internal offense signal was dead (`ipReputationEngine.ts`).** The
+  "Internal Offense History" source — the **highest-weighted** input in the model
+  (×3, confidence 1.0) — counted offenses via `offenses.source_ip` /
+  `raw_data->>'sourceIp'`, columns that don't exist (`42703`, swallowed by `.catch`),
+  so `offenseCount` was permanently 0 and an IP tied to many prior offenses scored as
+  if it had none. It now joins `offense_artifacts` on `artifact_type='ip_address'`
+  (the real linkage the stitching engine populates). New gate invariant #147.
+- **`autoLogNormalizer` field-extraction fixes.** Three divergences from the canonical
+  `logParsers.ts`: CEF `act` (the action-taken verb) was used as a `user` fallback,
+  mislabeling the action as the user on most firewall/IDS CEF; LEEF severity was
+  hardcoded to `info`, dropping `sev` (a `sev=9` alert normalized to `info`); and
+  syslog severity 5 (notice) mapped to `info` instead of `warn`, disagreeing with
+  every other pipeline (`parseSeverityFromPRI`, `syslogWorker`, Go `priToLevel`).
+- **RBAC contract fixes (client).** Four pages exposed mutating controls to roles the
+  server rejects (hard 403 on submit): `ioc-management` (create/import/edit →
+  `requireContentDev`), `threat-intel` (feed add/poll/delete → `requireContentDev`),
+  `suppression-rules` (create + delete → `requireContentDev`; delete was previously
+  over-gated to admin), and `tenants` (Add Tenant → superadmin-only). Each mutating
+  control is now wrapped to match its server guard; read views stay open to the
+  page's existing minimum role.
+
+Gates: tsc clean, smoke 13,882/0, security-regression 214/0 (2 new invariants, 1
+rewritten).
+
 ## [2.156.0] - 2026-07-11
 
 ### Round 69: client role-guard cluster + billing-usage contract fix

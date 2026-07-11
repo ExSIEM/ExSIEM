@@ -1426,13 +1426,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 {
   const soar = stripComments(read("server/soarEngine.ts"));
   // The existingExecutionId resume update must not trust id alone; require the row
-  // to be waiting_approval AND belong to this playbook + tenant, so a replayed/
-  // arbitrary/cross-tenant id promotes zero rows (throws) rather than running an
-  // unapproved requiresApproval playbook.
-  ok(/eq\(soarPlaybookExecutions\.status,\s*["']waiting_approval["']\)/.test(soar) &&
+  // to be in a legitimate *pre-execution* state (approved — after the approve route's
+  // CAS — or running — pre-inserted by checkPlaybookTriggers) AND belong to this
+  // playbook + tenant, so a replayed/arbitrary/cross-tenant id promotes zero rows
+  // (throws). Crucially the scope must NOT accept 'waiting_approval': resuming that
+  // state directly would run a requiresApproval playbook without the human gate — and
+  // scoping to waiting_approval alone (as an earlier revision did) matched neither real
+  // resume state, silently breaking every approved + auto-triggered execution.
+  ok(/inArray\(soarPlaybookExecutions\.status,\s*\[\s*["']approved["']\s*,\s*["']running["']\s*\]\)/.test(soar) &&
+     !/eq\(soarPlaybookExecutions\.status,\s*["']waiting_approval["']\)/.test(soar) &&
      /eq\(soarPlaybookExecutions\.playbookId,\s*playbookId\)/.test(soar) &&
      /eq\(soarPlaybookExecutions\.tenantId,\s*playbook\.tenantId\)/.test(soar),
-    "soarEngine.ts: resume update must be scoped by status='waiting_approval' + playbookId + tenantId (approval-replay defense)");
+    "soarEngine.ts: resume update must be scoped by status IN ('approved','running') + playbookId + tenantId — never waiting_approval (drives both real resume paths while staying fail-closed)");
 }
 
 // ── 141. Reference-set by-id storage methods must accept a tenant scope ──────────
@@ -1442,6 +1447,31 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
      /async updateReferenceSet\(id: string, refSet: Partial<ReferenceSet>, tenantId\?: string\)/.test(st) &&
      /async deleteReferenceSet\(id: string, tenantId\?: string\)/.test(st),
     "storage.ts: getReferenceSet/updateReferenceSet/deleteReferenceSet must accept a tenantId to scope by-id access (latent cross-tenant primitive)");
+}
+
+// ── 146. SOAR add_to_watchlist upsert must target the real unique index ──────────
+{
+  const soar = stripComments(read("server/soarEngine.ts"));
+  // ioc_entries' only unique index is (tenant_id, type, value); an ON CONFLICT
+  // (tenant_id, value) target matches no constraint → 42P10 every call, swallowed by
+  // the surrounding catch, so the watchlist IOC was never persisted while the step
+  // reported success. The conflict target must include `type`.
+  ok(/ON CONFLICT \(tenant_id, type, value\)/.test(soar) &&
+     !/ON CONFLICT \(tenant_id, value\)/.test(soar),
+    "soarEngine.ts: add_to_watchlist ON CONFLICT must target (tenant_id, type, value) — the real ioc_entries unique index — so the IOC actually persists");
+}
+
+// ── 147. IP-reputation internal offense count must query a real linkage ──────────
+{
+  const ipr = stripComments(read("server/ipReputationEngine.ts"));
+  // The offenses table has no source_ip / raw_data column; an IP is tied to an
+  // offense via offense_artifacts (artifact_type='ip_address'). The old query hit
+  // non-existent columns (42703, swallowed), zeroing the highest-weighted scoring
+  // signal. It must join offense_artifacts and must not reference offenses.source_ip.
+  ok(/JOIN offense_artifacts/.test(ipr) &&
+     /artifact_type = 'ip_address'/.test(ipr) &&
+     !/raw_data->>'sourceIp'/.test(ipr),
+    "ipReputationEngine.ts: internal offense count must join offense_artifacts (artifact_type='ip_address'), not reference non-existent offenses.source_ip/raw_data");
 }
 
 console.log("\n═══════════════════════════════════════════════════");
