@@ -1,6 +1,6 @@
 import { db } from './db';
 import { createChildLogger } from "./logger";
-import { isPublicFetchUrlSafe } from './lib/ssrfGuard';
+import { isPublicFetchUrlSafe, safeFetchJson } from './lib/ssrfGuard';
 import { createHash } from 'crypto';
 const intLog = createChildLogger("integrations");
 
@@ -234,12 +234,11 @@ export async function sendSlackNotification(
       });
     }
 
-    const response = await fetch(webhookUrl, {
+    const response = await safeFetchJson(webhookUrl, {
       method: 'POST',
-      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(slackPayload),
-      signal: AbortSignal.timeout(10000),
+      timeoutMs: 10000,
     });
 
     if (!response.ok) {
@@ -278,12 +277,11 @@ export async function sendDiscordNotification(
       }],
     };
 
-    const response = await fetch(webhookUrl, {
+    const response = await safeFetchJson(webhookUrl, {
       method: 'POST',
-      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(discordPayload),
-      signal: AbortSignal.timeout(10000),
+      timeoutMs: 10000,
     });
 
     if (!response.ok) {
@@ -331,12 +329,11 @@ export async function sendTeamsNotification(
       }] : [],
     };
 
-    const response = await fetch(webhookUrl, {
+    const response = await safeFetchJson(webhookUrl, {
       method: 'POST',
-      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(teamsPayload),
-      signal: AbortSignal.timeout(10000),
+      timeoutMs: 10000,
     });
 
     if (!response.ok) {
@@ -365,9 +362,8 @@ ${escapeMarkdown(payload.message)}
 ⚡ *Severity:* ${payload.severity.toUpperCase()}
 🕐 *Time:* ${new Date(payload.timestamp).toLocaleString()}${payload.link ? `\n\n[View Details](${payload.link})` : ''}`;
 
-    const response = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+    const response = await safeFetchJson(`https://api.telegram.org/bot${botToken}/sendMessage`, {
       method: 'POST',
-      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         chat_id: chatId,
@@ -375,7 +371,7 @@ ${escapeMarkdown(payload.message)}
         parse_mode: 'MarkdownV2',
         disable_web_page_preview: false,
       }),
-      signal: AbortSignal.timeout(10000),
+      timeoutMs: 10000,
     });
 
     if (!response.ok) {
@@ -419,12 +415,11 @@ export async function sendMattermostNotification(
       }],
     };
 
-    const response = await fetch(webhookUrl, {
+    const response = await safeFetchJson(webhookUrl, {
       method: 'POST',
-      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(mattermostPayload),
-      signal: AbortSignal.timeout(10000),
+      timeoutMs: 10000,
     });
 
     if (!response.ok) {
@@ -451,9 +446,8 @@ export async function sendCustomWebhook(
     for (const [k, v] of Object.entries(config.headers || {})) {
       safeHeaders[k.replace(/[\r\n]/g, '')] = String(v).replace(/[\r\n]/g, '');
     }
-    const response = await fetch(webhookUrl, {
+    const response = await safeFetchJson(webhookUrl, {
       method: config.method || 'POST',
-      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         ...safeHeaders,
@@ -462,7 +456,7 @@ export async function sendCustomWebhook(
         event_type: 'security_alert',
         ...payload,
       }),
-      signal: AbortSignal.timeout(10000),
+      timeoutMs: 10000,
     });
 
     if (!response.ok) {
@@ -505,12 +499,11 @@ export async function sendPagerDutyNotification(
       links: payload.link ? [{ href: payload.link, text: 'View in ExSIEM' }] : [],
     };
 
-    const response = await fetch('https://events.pagerduty.com/v2/enqueue', {
+    const response = await safeFetchJson('https://events.pagerduty.com/v2/enqueue', {
       method: 'POST',
-      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(pagerDutyPayload),
-      signal: AbortSignal.timeout(10000),
+      timeoutMs: 10000,
     });
 
     if (!response.ok) {
@@ -550,15 +543,14 @@ export async function sendOpsGenieNotification(
       },
     };
 
-    const response = await fetch('https://api.opsgenie.com/v2/alerts', {
+    const response = await safeFetchJson('https://api.opsgenie.com/v2/alerts', {
       method: 'POST',
-      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `GenieKey ${apiKey}`,
       },
       body: JSON.stringify(opsGeniePayload),
-      signal: AbortSignal.timeout(10000),
+      timeoutMs: 10000,
     });
 
     if (!response.ok) {
@@ -600,16 +592,15 @@ export async function sendServiceNowNotification(
 
     const auth = Buffer.from(`${config.username}:${config.password}`).toString('base64');
     
-    const response = await fetch(`${config.instanceUrl}/api/now/table/incident`, {
+    const response = await safeFetchJson(`${config.instanceUrl}/api/now/table/incident`, {
       method: 'POST',
-      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Basic ${auth}`,
         'Accept': 'application/json',
       },
       body: JSON.stringify(incidentPayload),
-      signal: AbortSignal.timeout(10000),
+      timeoutMs: 10000,
     });
 
     if (!response.ok) {
@@ -672,16 +663,15 @@ export async function sendJiraNotification(
 
     const auth = Buffer.from(`${config.email}:${config.apiToken}`).toString('base64');
     
-    const response = await fetch(`${config.instanceUrl}/rest/api/3/issue`, {
+    const response = await safeFetchJson(`${config.instanceUrl}/rest/api/3/issue`, {
       method: 'POST',
-      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Basic ${auth}`,
         'Accept': 'application/json',
       },
       body: JSON.stringify(issuePayload),
-      signal: AbortSignal.timeout(10000),
+      timeoutMs: 10000,
     });
 
     if (!response.ok) {
@@ -720,9 +710,8 @@ export async function sendNtfyNotification(
     if (!safeTopic) {
       return { success: false, provider: 'ntfy', error: 'Invalid ntfy topic' };
     }
-    const response = await fetch(`${serverUrl}/${encodeURIComponent(safeTopic)}`, {
+    const response = await safeFetchJson(`${serverUrl}/${encodeURIComponent(safeTopic)}`, {
       method: 'POST',
-      redirect: 'error',
       headers: {
         // CR/LF must be stripped from header values (undici rejects them and the
         // send silently fails) — same sanitization as sendCustomWebhook
@@ -732,7 +721,7 @@ export async function sendNtfyNotification(
         ...(payload.link ? { 'Click': String(payload.link).replace(/[\r\n]/g, '') } : {}),
       },
       body: payload.message,
-      signal: AbortSignal.timeout(10000),
+      timeoutMs: 10000,
     });
 
     if (!response.ok) {
@@ -767,12 +756,11 @@ export async function sendGoogleChatNotification(
         }],
       }],
     };
-    const response = await fetch(webhookUrl, {
+    const response = await safeFetchJson(webhookUrl, {
       method: 'POST',
-      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(10000),
+      timeoutMs: 10000,
     });
     if (!response.ok) throw new Error(`Google Chat API error: ${response.status}`);
     return { success: true, provider: 'google_chat' };
@@ -798,12 +786,11 @@ export async function sendVictorOpsNotification(
     const routingKey = config.routingKey || 'default';
     const url = `https://alert.victorops.com/integrations/generic/20131114/alert/${config.apiKey}/${routingKey}`;
     if (!(await isAllowedWebhookUrlSafe(url))) return { success: false, provider: 'victorops', error: 'URL not allowed' };
-    const response = await fetch(url, {
+    const response = await safeFetchJson(url, {
       method: 'POST',
-      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(10000),
+      timeoutMs: 10000,
     });
     if (!response.ok) throw new Error(`VictorOps API error: ${response.status}`);
     return { success: true, provider: 'victorops' };
@@ -835,15 +822,14 @@ export async function sendSplunkHECNotification(
         timestamp: payload.timestamp,
       },
     };
-    const response = await fetch(config.hecUrl, {
+    const response = await safeFetchJson(config.hecUrl, {
       method: 'POST',
-      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Splunk ${config.token}`,
       },
       body: JSON.stringify(event),
-      signal: AbortSignal.timeout(10000),
+      timeoutMs: 10000,
     });
     if (!response.ok) throw new Error(`Splunk HEC error: ${response.status}`);
     return { success: true, provider: 'splunk_hec' };
@@ -888,8 +874,9 @@ export async function sendEmailNotification(
     `;
 
     // The SendGrid SDK has no request timeout — a hung TCP/TLS connection would
-    // stall the whole notification dispatch loop (every other fetch in this file
-    // uses AbortSignal.timeout). Race it against a hard 15s cap.
+    // stall the whole notification dispatch loop (every other dispatch in this
+    // file goes through safeFetchJson, which enforces a timeoutMs). Race it
+    // against a hard 15s cap.
     await Promise.race([
       mailService.send({
         to: toAddresses,

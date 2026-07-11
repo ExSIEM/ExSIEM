@@ -1,7 +1,7 @@
 import { createChildLogger } from "./logger";
 import { wsManager } from "./websocket";
 import { createHash } from "crypto";
-import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
+import { isPublicFetchUrlSafe, safeFetchJson } from "./lib/ssrfGuard";
 const slog = createChildLogger("soar");
 
 // SSRF guard for SOAR api_call and send_notification webhook URLs — delegates
@@ -260,12 +260,15 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
         } else if (channel === "teams" && config.webhookUrl) {
           output = await sendTeamsNotification(config.webhookUrl, payload);
         } else if (config.webhookUrl) {
-          const resp = await fetch(config.webhookUrl, {
+          // safeFetchJson pins the SSRF check to the socket's actual resolution
+          // (connect-time lookup), closing the DNS-rebinding window the pre-flight
+          // isAllowedSoarUrl check above cannot, and refuses redirects + literal
+          // metadata hosts. See lib/ssrfGuard.ts.
+          const resp = await safeFetchJson(config.webhookUrl, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload),
-            redirect: "error", // don't follow 3xx to an internal/metadata address
-            signal: AbortSignal.timeout(10000),
+            timeoutMs: 10000,
           });
           output = { sent: resp.ok, status: resp.status };
         } else {
@@ -317,18 +320,18 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
           const sv = String(v).replace(/[\r\n\0]/g, '');
           if (sk) safeHeaders[sk] = sv;
         }
-        const resp = await fetch(url, {
+        // safeFetchJson pins the SSRF check to the socket's ACTUAL resolution
+        // (connect-time lookup), closing the DNS-rebinding TOCTOU the pre-flight
+        // isAllowedSoarUrl check can't; it also refuses redirects (a validated
+        // public endpoint can't 3xx to 169.254.169.254/loopback) and blocks
+        // literal metadata IPs. See lib/ssrfGuard.ts (matches cloudApiPoller.ts).
+        const resp = await safeFetchJson(url, {
           method,
           headers: safeHeaders,
           body: method !== "GET" ? JSON.stringify(config.body || context.triggerData || {}) : undefined,
-          // redirect:"error" — the URL was SSRF-validated above, but the default
-          // redirect:"follow" would let a validated public endpoint 3xx to an
-          // internal/metadata address (169.254.169.254, loopback) that bypasses
-          // the guard. Refuse to follow redirects (matches cloudApiPoller.ts).
-          redirect: "error",
-          signal: AbortSignal.timeout(config.timeoutMs || 30000),
+          timeoutMs: config.timeoutMs || 30000,
         });
-        const body = await resp.text();
+        const body = resp.text();
         output = { status: resp.status, ok: resp.ok, body: body.substring(0, 2000) };
         if (!resp.ok && !config.allowFailure) throw new Error(`API call failed: ${resp.status}`);
         break;
@@ -519,18 +522,17 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
         if (!username) throw new Error("No username specified for disable_user");
         if (config.apiUrl) {
           if (!(await isAllowedSoarUrl(config.apiUrl))) throw new Error("disable_user API URL is not allowed");
-          const resp = await fetch(config.apiUrl, {
+          // safeFetchJson: connect-time SSRF guard (closes DNS-rebinding) +
+          // no-redirect. Critical here — this request carries a Bearer token, so a
+          // rebind/redirect to an attacker/internal host would leak the credential.
+          const resp = await safeFetchJson(config.apiUrl, {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
               ...(config.apiToken ? { Authorization: `Bearer ${config.apiToken}` } : {}),
             },
             body: JSON.stringify({ username, action: "disable", reason: config.reason || "SOAR auto-disable" }),
-            // redirect:"error" — critical here: this request carries a Bearer
-            // token, so following a 3xx to an attacker/internal host would leak
-            // the credential and hit internal services. Refuse redirects.
-            redirect: "error",
-            signal: AbortSignal.timeout(15000),
+            timeoutMs: 15000,
           });
           output = { action: "user_disabled", username, apiStatus: resp.status, ok: resp.ok };
         } else {

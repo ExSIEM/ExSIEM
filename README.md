@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.150.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.151.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.150.0) — Round 65: ingest durability (spool never replayed, netflow/shutdown loss) + a hot-path ReDoS:**
+> **Latest (2.151.0) — Adversarial review round 57 (DNS-rebinding SSRF in every notification + SOAR outbound path):**
+> a five-cluster parallel sweep. WebSocket/push, license/entitlement, and ingestion reviewed **clean**
+> (auth-on-upgrade + tenant-bucketed fan-out; Ed25519 license verify with an in-source public key; hashed-token
+> ingest with tenant from the principal only). The real finding: **every tenant-controlled outbound dispatch had
+> a DNS-rebinding TOCTOU** — the webhook/notification senders (Slack, Discord, Teams, Mattermost, custom-webhook,
+> ServiceNow, Jira, ntfy, Google Chat, VictorOps, Splunk HEC) and the SOAR outbound steps (`api_call`,
+> `send_notification` webhook, `disable_user`) validated the URL with a **pre-flight** resolve then issued the
+> request with global `fetch()`, which re-resolves at connect time. A tenant admin pointing a connector at an
+> attacker-controlled TTL-0 hostname could pass the check (public IP) then connect to `169.254.169.254` — a
+> blind-SSRF POST into the metadata plane (and a Bearer-token leak for `disable_user`). Same class as the
+> round-54 cloud-poller fix. All ~14 dispatch sites now route through `safeFetchJson`, whose connect-time
+> `guardedLookup` pins the SSRF check to the socket's actual resolution and refuses redirects + literal metadata
+> IPs; verified empirically. gate 208/208, tsc + smoke green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.150.0) — Round 65: ingest durability (spool never replayed, netflow/shutdown loss) + a hot-path ReDoS:**
 > a four-way multi-agent sweep (ingest/batch-writer, incident/offense/case lifecycle, notifications, parser engine),
 > every finding verified against source. **Ingest —** the durable disk spool (where valid logs are written under
 > backpressure/DB blips) was only ever drained once, at **boot** — so logs spilled during a live burst stayed

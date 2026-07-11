@@ -2,6 +2,41 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.151.0] - 2026-07-11
+
+### Adversarial review round 57 — DNS-rebinding SSRF in every notification + SOAR outbound path
+
+A five-cluster parallel adversarial sweep (WebSocket/push, SOAR step-execution,
+integration/notification dispatch, license/entitlement, ingestion). WebSocket/push,
+license, and ingestion reviewed **clean** (auth-on-upgrade + tenant-bucketed fan-out;
+Ed25519 license verification with an in-source public key and superadmin-gated
+activation; hashed-token ingest auth with tenant derived only from the principal).
+Two clusters surfaced the same real defect:
+
+- **MED — DNS-rebinding TOCTOU SSRF across all tenant-controlled outbound dispatch.**
+  Every webhook/notification sender (`integrationService.ts`: Slack, Discord, Teams,
+  Mattermost, custom-webhook, ServiceNow, Jira, ntfy, Google Chat, VictorOps, Splunk
+  HEC) and every SOAR outbound step (`soarEngine.ts`: `api_call`, `send_notification`
+  webhook, `disable_user`) validated the target with a **pre-flight** resolve-and-check
+  (`isAllowedWebhookUrlSafe`/`isAllowedSoarUrl` → `isPublicFetchUrlSafe`) and then
+  issued the request with the global `fetch()`, which re-resolves DNS independently at
+  connect time. A tenant admin (or playbook author) pointing a connector/step at an
+  attacker-controlled hostname with an alternating TTL-0 record could pass the check
+  (benign public IP) and then connect to `169.254.169.254` / an internal service —
+  a blind-SSRF POST primitive into the metadata plane, and for `disable_user` a
+  Bearer-token leak. Same class as the cloud-poller finding fixed in round 54. Fixed
+  by routing all ~14 dispatch sites through `safeFetchJson`, whose connect-time
+  `guardedLookup` pins the SSRF check to the socket's actual resolution (the checked
+  IP is the connected IP), refuses redirects, and blocks literal metadata IPs. The
+  `isAllowed*Url` pre-checks stay as cheap config-time defense-in-depth. Verified
+  empirically: literal-metadata block through the Slack sender, and `safeFetchJson`
+  returning ok/200 on a POST (the sender happy path).
+
+### Tests
+- Invariant #2 (`security-regression.test.ts`) rewritten from "every integration
+  fetch sets redirect:'error'" to the stronger "no bare fetch — all dispatch via
+  safeFetchJson", and a new #139 requires the same for `soarEngine.ts`. gate 208/208.
+
 ## [2.150.0] - 2026-07-11
 
 ### Round 65: ingest durability (spool never replayed, netflow/shutdown loss) + a hot-path ReDoS

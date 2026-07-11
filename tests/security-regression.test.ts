@@ -45,13 +45,16 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "auth.ts: OIDC session must fail-closed to 'viewer' when no DB role resolved");
 }
 
-// ── 2. Every outbound integration fetch must refuse redirects (SSRF) ───────────
+// ── 2. Every outbound integration dispatch must use the connect-time SSRF guard ─
 {
   const svc = read("server/integrationService.ts");
-  const fetches = (svc.match(/await fetch\(/g) || []).length;
-  const redirects = (svc.match(/redirect:\s*['"]error['"]/g) || []).length;
-  ok(fetches > 0 && redirects >= fetches,
-    `integrationService.ts: every outbound fetch (${fetches}) must set redirect:'error' (found ${redirects})`);
+  // Dispatch moved from `fetch(..., redirect:'error')` (pre-flight-resolve + global
+  // fetch, which leaves a DNS-rebinding TOCTOU) to safeFetchJson, whose connect-time
+  // guardedLookup pins the checked IP to the connected IP AND refuses redirects.
+  // Requiring redirect:'error' on a bare fetch is therefore obsolete; the stronger
+  // contract is "no bare fetch — all dispatch via safeFetchJson".
+  ok(/safeFetchJson/.test(svc) && (svc.match(/await fetch\(/g) || []).length === 0,
+    "integrationService.ts: outbound dispatch must go through safeFetchJson (connect-time SSRF guard), not bare fetch");
   // Chat senders must escape attacker-controlled content
   ok(/escapeSlackMrkdwn\(/.test(svc) && /escapeChatMarkdown\(/.test(svc),
     "integrationService.ts: chat senders must escape message/source (mrkdwn + markdown)");
@@ -1375,6 +1378,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/function hasAdjacentOverlapQuantifiers/.test(cpe) &&
      /if \(hasAdjacentOverlapQuantifiers\(pattern\)\) return false;/.test(cpe),
     "customParserEngine.ts: isSafeRegex must reject adjacent overlapping greedy quantifiers (ReDoS)");
+}
+
+// ── 139. Integration + SOAR outbound dispatch must use the connect-time SSRF guard ─
+{
+  const isvc = stripComments(read("server/integrationService.ts"));
+  const soar = stripComments(read("server/soarEngine.ts"));
+  // A pre-flight isAllowed*Url check + global fetch() leaves a DNS-rebinding TOCTOU
+  // (validated public IP at check time, internal/metadata IP at connect time). All
+  // outbound dispatch must go through safeFetchJson (connect-time lookup pins the
+  // checked IP to the connected IP). Forbid bare `await fetch(` in these files.
+  ok(/safeFetchJson/.test(isvc) && !/await fetch\(/.test(isvc),
+    "integrationService.ts: notification/webhook dispatch must use safeFetchJson (connect-time SSRF guard), not bare fetch");
+  ok(/safeFetchJson/.test(soar) && !/await fetch\(/.test(soar),
+    "soarEngine.ts: playbook api_call/send_notification/disable_user must use safeFetchJson, not bare fetch");
 }
 
 console.log("\n═══════════════════════════════════════════════════");
