@@ -341,7 +341,11 @@ function CategoryDonutWidget() {
 
 function RecentAlertsWidget({ config }: { config: any }) {
   const limit: number = parseInt(config.limit) || 5;
-  const severityFilter: string = config.severity || "all";
+  // config.severity is an ARRAY (WidgetConfigurationModal). The old `=== severityFilter`
+  // string compare against an array never matched, so the widget always showed zero
+  // alerts. Empty array = no filter (show all); otherwise keep alerts whose severity is
+  // in the selected set.
+  const severityFilter: string[] = Array.isArray(config.severity) ? config.severity : [];
 
   const { data: offensesRaw, isLoading } = useQuery<any[]>({
     queryKey: ["/api/offenses"],
@@ -357,8 +361,8 @@ function RecentAlertsWidget({ config }: { config: any }) {
   }
 
   let filtered = offensesRaw || [];
-  if (severityFilter !== "all") {
-    filtered = filtered.filter((o: any) => o.severity === severityFilter);
+  if (severityFilter.length > 0) {
+    filtered = filtered.filter((o: any) => severityFilter.includes(o.severity));
   }
   const alerts = filtered.slice(0, limit);
 

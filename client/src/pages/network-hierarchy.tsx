@@ -56,9 +56,9 @@ interface NetworkAsset {
   assetType: string;
   operatingSystem?: string;
   segmentId: string;
-  status: "online" | "offline" | "unknown";
+  status: "active" | "inactive" | "maintenance" | "decommissioned";
   lastSeen: string;
-  vulnerabilityScore?: number;
+  riskScore?: number;
   aiAnalyzed?: boolean;
   createdAt: string;
   updatedAt: string;
@@ -289,10 +289,13 @@ export default function NetworkHierarchy() {
   };
 
   const getStatusColor = (status: string) => {
+    // network_assets.status vocabulary is active/inactive/maintenance/decommissioned
+    // (schema), not online/offline — so the dots always fell through to gray.
     switch (status) {
-      case "online": return "bg-green-500";
-      case "offline": return "bg-red-500";
-      case "unknown": return "bg-gray-500";
+      case "active": return "bg-green-500";
+      case "maintenance": return "bg-yellow-500";
+      case "inactive": return "bg-red-500";
+      case "decommissioned": return "bg-gray-500";
       default: return "bg-gray-500";
     }
   };
@@ -413,12 +416,12 @@ export default function NetworkHierarchy() {
                             </span>
                             <div className={`w-2 h-2 rounded-full ${getStatusColor(asset.status)}`} />
                             <span className="text-xs text-gray-500 dark:text-gray-400 capitalize">{asset.status}</span>
-                            {asset.vulnerabilityScore && (
+                            {asset.riskScore && (
                               <Badge 
-                                variant={asset.vulnerabilityScore > 7 ? "destructive" : 
-                                       asset.vulnerabilityScore > 4 ? "default" : "secondary"}
+                                variant={asset.riskScore > 7 ? "destructive" : 
+                                       asset.riskScore > 4 ? "default" : "secondary"}
                               >
-                                Risk: {asset.vulnerabilityScore}/10
+                                Risk: {asset.riskScore}/10
                               </Badge>
                             )}
                           </div>
@@ -568,7 +571,7 @@ export default function NetworkHierarchy() {
                 <div>
                   <p className="text-sm font-medium text-gray-600 dark:text-gray-300">Online Assets</p>
                   <p className="text-lg font-bold text-green-600">
-                    {assets.filter(a => a.status === "online").length}
+                    {assets.filter(a => a.status === "active").length}
                   </p>
                 </div>
               </div>
@@ -586,7 +589,7 @@ export default function NetworkHierarchy() {
                 <div>
                   <p className="text-sm font-medium text-gray-600 dark:text-gray-300">High Risk Assets</p>
                   <p className="text-lg font-bold text-orange-600">
-                    {assets.filter(a => a.vulnerabilityScore && a.vulnerabilityScore > 7).length}
+                    {assets.filter(a => a.riskScore && a.riskScore > 7).length}
                   </p>
                 </div>
               </div>
@@ -924,8 +927,8 @@ Core Router,router,10.0.0.1,AA:BB:CC:DD:EE:03,core-rtr.local,Cisco IOS,online,Co
                 <div className="space-y-2">
                   {(() => {
                     const filteredAssets = assetListFilter === "all" ? assets :
-                      assetListFilter === "online" ? assets.filter(a => a.status === "online") :
-                      assets.filter(a => a.vulnerabilityScore && a.vulnerabilityScore > 7);
+                      assetListFilter === "online" ? assets.filter(a => a.status === "active") :
+                      assets.filter(a => a.riskScore && a.riskScore > 7);
                     
                     if (filteredAssets.length === 0) {
                       return <p className="text-gray-500 dark:text-gray-400 text-center py-8">No assets found</p>;
@@ -945,12 +948,12 @@ Core Router,router,10.0.0.1,AA:BB:CC:DD:EE:03,core-rtr.local,Cisco IOS,online,Co
                           <div className="flex items-center gap-2">
                             <div className={`w-2 h-2 rounded-full ${getStatusColor(asset.status)}`} />
                             <span className="text-sm capitalize">{asset.status}</span>
-                            {asset.vulnerabilityScore && (
+                            {asset.riskScore && (
                               <Badge 
-                                variant={asset.vulnerabilityScore > 7 ? "destructive" : 
-                                       asset.vulnerabilityScore > 4 ? "default" : "secondary"}
+                                variant={asset.riskScore > 7 ? "destructive" : 
+                                       asset.riskScore > 4 ? "default" : "secondary"}
                               >
-                                Risk: {asset.vulnerabilityScore}/10
+                                Risk: {asset.riskScore}/10
                               </Badge>
                             )}
                             <Button

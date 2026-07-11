@@ -2,6 +2,70 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.146.0] - 2026-07-11
+
+### Round 61: client-UI contract-drift cluster + SSE/WS robustness + a dead deception trap
+
+A multi-agent sweep (client React, realtime WS/SSE, deception/zero-trust, provisioning).
+Each finding verified against source; the clean high-confidence fixes:
+
+**Client React (contract drift / broken widgets)**
+- **HIGH — "Recent Alerts" widget always showed zero alerts** (`DashboardWidget.tsx`).
+  It filtered `o.severity === config.severity`, but `config.severity` is an array — the
+  string-vs-array compare never matched. Treat it as a set (empty = all).
+- **HIGH — Purple Team fully broken** (`purple-team.tsx`). The run mutation cast POST
+  `/run` as `SimulationRun` but the server returns `{run}` (200) or 202 with no run, so
+  `activeRun` was malformed and polling never started; and the coverage query read
+  `overall`/`byTactic` which the server never sends (it returns `overallCoverage`/
+  `tacticSummary`), so the KPI + matrix were permanently empty. Unwrap `{run}`; read the
+  real coverage shape.
+- **MED — Network Hierarchy KPIs read nonexistent fields** (`network-hierarchy.tsx`):
+  status `"online"` (real vocab active/inactive/maintenance/decommissioned) and
+  `vulnerabilityScore` (API returns `riskScore`), so "Online Assets"/"High Risk Assets"
+  were always 0 and status dots always gray. Use the real enum + `riskScore`.
+- **MED — Fleet Dashboard page guarded at `admin` but its APIs require `superadmin`**
+  (`fleet-dashboard.tsx`) — a non-superadmin admin passed the guard only to hit four
+  403s and a broken page. Raised the guard.
+- **MED — stale UI after edits:** the Retention "Active Policy" card reads a separate
+  `/default` query the mutations never invalidated; the Widget Configuration Modal (RHF,
+  unmounts only on Save) showed the prior widget's values on Edit A → Cancel → Edit B and
+  could write A's fields onto B. Invalidate the default key; add `key={widget.id}`.
+- **LOW — Fleet Dashboard deployment badge** used a dead ternary ("MANAGER" on both
+  branches); reflect the real `nodeType`.
+
+**Realtime WS/SSE robustness (`server/routes.ts`, `server/liveLogBus.ts`, `server/websocket.ts`)**
+- **MED — `/api/logs/live` (SSE) could crash the process on an abrupt disconnect.** It
+  wired only `close` handlers and its `res.write`s were un-guarded, so a drop surfacing as
+  an `error` (EPIPE/ECONNRESET) threw out of the write. Added `error` handlers (matching
+  the sibling SSE routes) + try/catch around the heartbeat and data writes.
+- **LOW — stranded WebSocket.** A socket whose post-handshake auth didn't resolve a user
+  (session vanished / native row deleted) was left OPEN forever — never joined
+  `this.clients`, still answered pings so the heartbeat never reaped it. Terminate on
+  non-authentication.
+
+**Deception (`server/deceptionEngine.ts`)**
+- **LOW-MED — a shipped honeypot could never fire.** The built-in "Fake Admin Export API"
+  trap sat at `/api/v1/admin/export`, which the reserved-namespace guard refuses to
+  register — so it was seeded and listed in the UI but no handler was ever attached.
+  Relocated to a non-reserved decoy path.
+
+### Deferred (documented, not dropped)
+- **Client:** the detection-rules create/edit form is defined *inside* its component, so
+  every keystroke remounts it and loses input focus (needs a hoist); federated-search
+  excludes newly-added instances; two low cosmetic items.
+- **Deception:** honey-token *use* is never detected (`checkHoneyToken` has zero callers —
+  needs auth/ingest wiring); canary payloads self-identify as fake (`canary`/`exsiem`/
+  `DoNotUse` markers); colliding custom honeypot paths across tenants attribute the hit to
+  one arbitrary tenant.
+- **Realtime:** no per-tenant SSE connection cap (the WS layer has one); a latent
+  double-delivery if channel subscriptions are ever used.
+- **Provisioning:** the in-memory `TenantBudget` in `aiLoadBalancer.ts` is dead code
+  (`executeRequest` has zero callers) that never resets at its period boundary and always
+  reports `tokensUsed:0`, so `/api/enterprise/ai/budget` meters/enforces nothing — needs an
+  architectural reconcile with the working DB-backed `aiTokenBudget.ts`, not a point fix.
+- **HIGH — the cluster leader-election split-brain** (a demoted leader never stops its
+  singleton engines) remains open, left to that subsystem's author.
+
 ## [2.145.0] - 2026-07-11
 
 ### Round 60: retention data-integrity (archived-log enforcement + can't-delete-un-archived) + asset/DNS/IPFIX

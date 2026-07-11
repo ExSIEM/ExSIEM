@@ -9,9 +9,26 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.145.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.146.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.145.0) — Round 60: retention data-integrity (archived-log enforcement + can't-delete-un-archived) + asset/DNS/IPFIX:**
+> **Latest (2.146.0) — Round 61: client-UI contract-drift cluster + SSE/WS robustness + a dead deception trap:**
+> a multi-agent sweep (client React, realtime WS/SSE, deception, provisioning). **Client —** several dashboard
+> widgets read fields the API never returns: the "Recent Alerts" widget compared a severity **string** to an
+> array (always zero alerts); **Purple Team** was fully broken (the run mutation didn't unwrap the server's
+> `{run}`/202, and the coverage view read `overall`/`byTactic` instead of `overallCoverage`/`tacticSummary`, so
+> the KPI + matrix were always empty); Network Hierarchy KPIs read a nonexistent `"online"` status and
+> `vulnerabilityScore` (real: `active`, `riskScore`); the Fleet Dashboard guarded the page at `admin` while its
+> APIs require `superadmin` (admins hit a permanently-broken page); the Retention "Active Policy" card and the
+> Widget config modal showed stale data after edits. **Realtime —** `/api/logs/live` (SSE) lacked the `error`
+> handlers its siblings have and its writes were un-guarded, so an abrupt disconnect (EPIPE) could crash the
+> process — added handlers + write guards; and a WebSocket whose post-handshake auth didn't resolve a user was
+> left stranded open forever (now terminated). **Deception —** the shipped "Fake Admin Export API" honeypot sat
+> at `/api/v1/admin/export`, which the reserved-namespace guard refuses to register — so it was listed in the UI
+> but could never fire; relocated. **Deferred:** the detection-rules form focus-loss (needs a component hoist),
+> honey-token *use* detection being unwired, and a dead-code per-tenant AI-budget path — plus the still-open HIGH
+> leader-election split-brain. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.145.0) — Round 60: retention data-integrity (archived-log enforcement + can't-delete-un-archived) + asset/DNS/IPFIX:**
 > closes the two retention gaps deferred in round 58. **`logRetentionDays` was enforced only on live Postgres
 > tables** — but after the warm→cold export (at `warmRetentionDays`, default 7d) logs live only in object storage,
 > which retention never purged, so archived logs **outlived the configured window forever** (a compliance/GDPR gap;

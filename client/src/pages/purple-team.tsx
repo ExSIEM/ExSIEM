@@ -58,9 +58,20 @@ interface SimulationRun {
   partialCount: number;
 }
 
+interface TacticCoverageSummary {
+  tacticId: string;
+  tacticName: string;
+  totalScenarios: number;
+  coveragePercent: number;
+  detectedCount: number;
+  partialCount: number;
+  missedCount: number;
+}
 interface CoverageData {
-  byTactic: Record<string, { detected: number; total: number; pct: number }>;
-  overall: number;
+  // Matches the /api/purple-team/coverage response (was byTactic/overall, which the
+  // server never returned → the KPI and matrix rendered empty).
+  overallCoverage: number;
+  tacticSummary: TacticCoverageSummary[];
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -139,12 +150,18 @@ function PurpleTeamInner() {
 
   const runMutation = useMutation({
     mutationFn: (body: { scenarioIds: string[] | "all" }) =>
-      apiJson("/api/purple-team/run", "POST", body) as Promise<SimulationRun>,
-    onSuccess: (run) => {
+      // The server returns { run } (200, finished fast) OR 202 with no run (async —
+      // poll runs). The old code cast to SimulationRun and set a malformed object.
+      apiJson("/api/purple-team/run", "POST", body) as Promise<{ run?: SimulationRun }>,
+    onSuccess: (resp) => {
+      const run = resp?.run ?? null;
       setActiveRun(run);
       qc.invalidateQueries({ queryKey: ["/api/purple-team/runs"] });
       qc.invalidateQueries({ queryKey: ["/api/purple-team/coverage"] });
-      toast({ title: run.status === "complete" ? "Simulation complete" : "Simulation started", description: `Coverage: ${run.overallCoverageScore?.toFixed(0) ?? "—"}%` });
+      toast({
+        title: run?.status === "complete" ? "Simulation complete" : "Simulation started",
+        description: run ? `Coverage: ${run.overallCoverageScore?.toFixed(0) ?? "—"}%` : "Running — results will appear shortly.",
+      });
     },
     onError: (e: any) => toast({ title: "Simulation failed", description: e.message, variant: "destructive" }),
   });
@@ -210,9 +227,9 @@ function PurpleTeamInner() {
           <div className="grid grid-cols-4 gap-4">
             <Card>
               <CardContent className="pt-4">
-                <div className="text-3xl font-bold text-purple-600">{coverageData?.overall?.toFixed(0) ?? "—"}%</div>
+                <div className="text-3xl font-bold text-purple-600">{coverageData?.overallCoverage?.toFixed(0) ?? "—"}%</div>
                 <div className="text-sm text-gray-500 dark:text-gray-400 mt-1">Overall Coverage</div>
-                <Progress value={coverageData?.overall ?? 0} className="mt-2 h-2" />
+                <Progress value={coverageData?.overallCoverage ?? 0} className="mt-2 h-2" />
               </CardContent>
             </Card>
             <Card>
@@ -343,29 +360,29 @@ function PurpleTeamInner() {
                 <div className="text-center text-gray-500 dark:text-gray-400 py-12">Run a simulation to see coverage data</div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {Object.entries(coverageData.byTactic ?? {}).map(([tacticId, data]) => {
-                    const Icon = TACTIC_ICONS[tacticId] ?? Shield;
-                    const tacticName = scenarios.find(s => s.tacticId === tacticId)?.tacticName ?? tacticId;
+                  {(coverageData.tacticSummary ?? []).map((data) => {
+                    const Icon = TACTIC_ICONS[data.tacticId] ?? Shield;
+                    const pct = data.coveragePercent ?? 0;
                     return (
-                      <Card key={tacticId}>
+                      <Card key={data.tacticId}>
                         <CardContent className="pt-4">
                           <div className="flex items-center gap-3 mb-3">
                             <div className="p-2 bg-purple-100 rounded">
                               <Icon className="h-4 w-4 text-purple-600" />
                             </div>
                             <div className="flex-1">
-                              <div className="font-medium text-sm">{tacticName}</div>
-                              <div className="text-xs text-gray-500 dark:text-gray-400 font-mono">{tacticId}</div>
+                              <div className="font-medium text-sm">{data.tacticName ?? data.tacticId}</div>
+                              <div className="text-xs text-gray-500 dark:text-gray-400 font-mono">{data.tacticId}</div>
                             </div>
-                            <div className={`text-2xl font-bold ${coverageColor(data.pct ?? 0)}`}>{(data.pct ?? 0).toFixed(0)}%</div>
+                            <div className={`text-2xl font-bold ${coverageColor(pct)}`}>{pct.toFixed(0)}%</div>
                           </div>
                           <div className="relative h-2 bg-gray-200 rounded-full overflow-hidden">
                             <div
-                              className={`h-full rounded-full transition-all ${coverageBarColor(data.pct)}`}
-                              style={{ width: `${data.pct}%` }}
+                              className={`h-full rounded-full transition-all ${coverageBarColor(pct)}`}
+                              style={{ width: `${pct}%` }}
                             />
                           </div>
-                          <div className="text-xs text-gray-500 dark:text-gray-400 mt-1">{data.detected}/{data.total} scenarios detected</div>
+                          <div className="text-xs text-gray-500 dark:text-gray-400 mt-1">{data.detectedCount}/{data.totalScenarios} scenarios detected</div>
                         </CardContent>
                       </Card>
                     );

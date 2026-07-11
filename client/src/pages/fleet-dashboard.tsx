@@ -703,10 +703,14 @@ export default function FleetDashboard() {
   });
 
   const nodes = overview?.nodes ?? [];
-  const deploymentMode = nodes[0]?.nodeType === "manager" ? "MANAGER" : "MANAGER";
+  // Reflect the actual node type (the old ternary returned "MANAGER" on both branches).
+  const deploymentMode = (nodes[0]?.nodeType ?? "manager").toUpperCase();
 
   return (
-    <RoleGuard minimum="admin" fallback="page">
+    // The fleet overview/eps-trend/alerts/storage APIs require superadmin; guarding the
+    // page at "admin" let a non-superadmin admin in only to hit four 403s and a
+    // permanently broken page. Match the API requirement.
+    <RoleGuard minimum="superadmin" fallback="page">
       <div className="flex h-screen bg-gray-900 text-white">
         <SIEMNavigation title="Fleet Management" icon={Globe} />
         <div className="flex-1 overflow-auto">

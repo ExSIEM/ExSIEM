@@ -58,9 +58,12 @@ export function subscribeLiveLogs(
   res.setHeader("X-Accel-Buffering", "no");
   res.flushHeaders();
 
-  // Send a heartbeat every 15s to keep connection alive through proxies
+  // Send a heartbeat every 15s to keep connection alive through proxies. Guard the
+  // write — a dead socket surfacing an error here (not a close event) would otherwise
+  // throw EPIPE out of the timer. res.end() cascades to the route's close handler
+  // (unsubscribe → clearInterval).
   const heartbeat = setInterval(() => {
-    res.write(": heartbeat\n\n");
+    try { res.write(": heartbeat\n\n"); } catch { try { res.end(); } catch { /* already closing */ } }
   }, 15_000);
 
   // Outbound backpressure. publishLog fires on every flushed log (100K+ EPS by
@@ -84,7 +87,13 @@ export function subscribeLiveLogs(
       try { res.end(); } catch { /* already closing */ }
       return;
     }
-    const ok = res.write(`data: ${JSON.stringify(entry)}\n\n`);
+    let ok = true;
+    try {
+      ok = res.write(`data: ${JSON.stringify(entry)}\n\n`);
+    } catch {
+      try { res.end(); } catch { /* already closing */ }
+      return;
+    }
     if (!ok) {
       paused = true;
       res.once("drain", () => { paused = false; });

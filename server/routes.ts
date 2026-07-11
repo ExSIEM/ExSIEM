@@ -5718,9 +5718,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       searchFilter,
     });
 
-    // Both req.close and res.close can fire depending on how the connection drops
+    // Both req.close and res.close can fire depending on how the connection drops.
+    // Also unsubscribe on `error` (EPIPE/ECONNRESET) — an abrupt drop surfaces as an
+    // error, not close, and without a listener that write kills the process (matches
+    // the /api/stream/* siblings).
     req.on("close", () => { unsubscribe(); });
     res.on("close", () => { unsubscribe(); });
+    req.on("error", () => { unsubscribe(); });
+    res.on("error", () => { unsubscribe(); });
   });
 
   // GET /api/stream/ingest-metrics — SSE stream for real-time ingest stats

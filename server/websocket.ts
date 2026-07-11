@@ -197,7 +197,7 @@ class WebSocketManager {
             let tenantId = sessionData?.user?.tenantId;
             if (!userId && sessionData?.nativeUserId) {
               const dbUser = await storage.getUser(sessionData.nativeUserId);
-              if (!dbUser) { resolve(); return; }
+              if (!dbUser) { try { ws.terminate(); } catch {} resolve(); return; }
               userId = dbUser.id;
               tenantId = (dbUser as any).tenantId || DEFAULT_TENANT_ID; // match auth.ts derivation exactly (NULL → default tenant, not phantom self-id)
             }
@@ -220,9 +220,16 @@ class WebSocketManager {
                 payload: { userId: ws.userId, tenantId: ws.tenantId },
                 timestamp: new Date().toISOString()
               }));
+            } else {
+              // Not authenticated (session vanished between upgrade and this call, or
+              // the native user row is gone) — terminate rather than leaving a stranded
+              // OPEN socket that never joins this.clients, still answers pings so the
+              // heartbeat never reaps it, and can never subscribe.
+              try { ws.terminate(); } catch {}
             }
             resolve();
           } catch {
+            try { ws.terminate(); } catch {}
             resolve();
           }
         });

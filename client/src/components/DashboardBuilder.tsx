@@ -429,6 +429,10 @@ export function DashboardBuilder({
       {/* Widget Configuration Modal */}
       {selectedWidget && (
         <WidgetConfigurationModal
+          // Remount per widget so react-hook-form re-seeds its defaultValues — the
+          // modal only unmounts on Save, so Edit A → Cancel → Edit B previously showed
+          // A's values and saving B wrote A's fields onto B.
+          key={selectedWidget.id ?? "new"}
           open={showWidgetConfig}
           onOpenChange={setShowWidgetConfig}
           widget={selectedWidget}

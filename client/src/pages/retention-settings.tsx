@@ -174,6 +174,8 @@ export default function RetentionSettings() {
     mutationFn: (data: PolicyFormData) => apiJson<RetentionPolicy>('/api/retention-policies', 'POST', data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/retention-policies'] });
+      // Also refresh the "Active Policy" card, which reads a separate default query.
+      queryClient.invalidateQueries({ queryKey: ['/api/retention-policies/default'] });
       toast({ title: "Success", description: "Retention policy created successfully" });
       resetForm();
     },
@@ -187,6 +189,8 @@ export default function RetentionSettings() {
       apiJson<RetentionPolicy>(`/api/retention-policies/${id}`, 'PATCH', data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/retention-policies'] });
+      // Also refresh the "Active Policy" card, which reads a separate default query.
+      queryClient.invalidateQueries({ queryKey: ['/api/retention-policies/default'] });
       toast({ title: "Success", description: "Retention policy updated successfully" });
       resetForm();
     },
@@ -199,6 +203,8 @@ export default function RetentionSettings() {
     mutationFn: (id: string) => apiJson(`/api/retention-policies/${id}`, 'DELETE'),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/retention-policies'] });
+      // Also refresh the "Active Policy" card, which reads a separate default query.
+      queryClient.invalidateQueries({ queryKey: ['/api/retention-policies/default'] });
       toast({ title: "Success", description: "Retention policy deleted successfully" });
     },
     onError: (error: any) => {

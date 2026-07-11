@@ -194,7 +194,11 @@ const BUILT_IN_TRAPS: TrapTemplate[] = [
     name: "Fake Admin Export API",
     description: "API endpoint honeypot targeting insider threats and API key abuse",
     honeypotType: "http_endpoint",
-    path: "/api/v1/admin/export",
+    // NOT under /api — the reserved-namespace guard (isReservedHoneypotPath) refuses to
+    // register any honeypot whose first segment is a reserved root (api/downloads/…), so
+    // the old "/api/v1/admin/export" was seeded + listed in the UI but never attached a
+    // handler and could never fire. Use a non-reserved decoy path.
+    path: "/admin-export",
     alertSeverity: "critical",
     responseTemplate: JSON.stringify({
       content: JSON.stringify({
