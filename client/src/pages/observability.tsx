@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { RoleGuard } from "@/components/RoleGuard";
+import { useRole } from "@/hooks/useRole";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
@@ -144,6 +145,11 @@ function formatNumber(n: number): string {
 export default function ObservabilityPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  // The AI resource-mode override is a process-global control the server gates at
+  // superadmin (enterpriseRoutes POST /ai-resource/mode). The page renders for
+  // admin, so disable the mode buttons for a non-superadmin admin — otherwise
+  // clicking them just 403s. (Read-only view stays available to admins.)
+  const { isSuperAdmin } = useRole();
 
   const { data: aiResource, isLoading: aiResourceLoading } = useQuery<AIResourceData>({
     queryKey: ['/api/enterprise/ai-resource'],
@@ -741,8 +747,9 @@ export default function ObservabilityPage() {
                       <button
                         key={mode}
                         onClick={() => setModeMutation.mutate(mode)}
-                        disabled={setModeMutation.isPending}
-                        className={`w-full text-left p-3 rounded-lg border-2 transition-all flex items-start gap-3 ${
+                        disabled={setModeMutation.isPending || !isSuperAdmin}
+                        title={!isSuperAdmin ? "Global AI resource mode is superadmin-only" : undefined}
+                        className={`w-full text-left p-3 rounded-lg border-2 transition-all flex items-start gap-3 disabled:opacity-60 disabled:cursor-not-allowed ${
                           isActive
                             ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/40'
                             : 'border-gray-200 dark:border-gray-700 hover:border-gray-300 dark:hover:border-gray-600'

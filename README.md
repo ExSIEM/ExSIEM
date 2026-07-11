@@ -9,9 +9,25 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.152.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.153.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.152.0) — Round 66: EDR SSRF + duplicate ingestion, a false-green SLA dashboard, and broken UI features:**
+> **Latest (2.153.0) — Round 67: EDR event-time + redirect hardening, broken dashboard/timeline, role-guard:**
+> clears the backlog deferred from round 66. **EDR —** 11 vendor pollers stamped every ingested event with the
+> *poll* time instead of the real event time (`created_timestamp`/`createdDateTime`/`published`/…), collapsing
+> timelines and breaking time-based correlation — each now uses the timestamp it already parses for its cursor; and
+> all 43 poller/health-check `fetch()` calls now set `redirect:"error"` so a validated public endpoint can't 302 into
+> the metadata plane (closing the second half of the round-66 EDR SSRF). **Dashboard —** the main dashboard was a
+> permanent red error box for every non-admin (analyst/content-dev): `/api/metrics` is admin-only (global,
+> non-tenant-scoped) so analysts always 403'd, and that was treated as fatal — the metric cards already degrade
+> gracefully, so only a genuine dashboard-stats failure is fatal now. **Offense timeline —** the Timeline tab was
+> always "No correlated events" because the server returned `{events}` with a `detail` field while the client read
+> `{timeline}`/`summary` with `description` — the handler now emits the shape the tab renders. **Role-guard —** the
+> Observability "AI Resource Mode" override (a process-global, superadmin-only control) was clickable by non-superadmin
+> admins and just 403'd — the buttons are now disabled with an explanatory tooltip for non-superadmins. **Still
+> deferred:** the remaining role-guard mismatches (cluster-nodes, entity-profiling config, ueba page, notifications),
+> billing-usage endpoint, suggest-rules, and the Enterprise AI-budget consolidation. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.152.0) — Round 66: EDR SSRF + duplicate ingestion, a false-green SLA dashboard, and broken UI features:**
 > a four-way multi-agent sweep (client React, cloud/EDR collectors, AI/ML pipeline, vuln/asset). **Security —** the
 > EDR collector poll-time SSRF guard was literal-hostname only, so a public name an attacker controls that *resolves*
 > to `169.254.169.254`/RFC1918 passed it — a poller could then read the SIEM host's cloud IAM metadata into

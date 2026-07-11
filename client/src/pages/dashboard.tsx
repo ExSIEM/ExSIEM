@@ -922,7 +922,12 @@ export default function Dashboard() {
     refetchInterval: 60000,
   });
 
-  if (metricsError || dashboardStatsError) return (
+  // Only a dashboard-stats failure is fatal. /api/metrics is admin-only (global,
+  // non-tenant-scoped platform metrics), so an analyst — who this page admits —
+  // always gets a 403 there; making that fatal turned the whole dashboard into an
+  // error box for every non-admin. The metric cards already fall back (metrics is
+  // read with optional-chaining / ?? 0), so a metrics 403 just degrades gracefully.
+  if (dashboardStatsError) return (
     <div className="p-6">
       <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
         Failed to load dashboard data. Please refresh the page.

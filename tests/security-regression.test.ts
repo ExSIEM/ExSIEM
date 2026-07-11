@@ -1405,6 +1405,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "edrCollectors.ts: runCollectorPoll must validate baseUrl with the DNS-resolving isPublicFetchUrlSafe guard");
 }
 
+// ── 145. Every EDR collector fetch must refuse redirects (SSRF) ────────────────
+{
+  const edr = read("server/edrCollectors.ts");
+  const fetches = (edr.match(/\bfetch\(/g) || []).length;
+  const redirects = (edr.match(/redirect:\s*["']error["']/g) || []).length;
+  // A validated public endpoint can 302 to an internal/metadata address; every
+  // poller/health-check fetch must set redirect:'error' (matches cloudApiPoller).
+  ok(fetches > 0 && redirects >= fetches,
+    `edrCollectors.ts: every fetch (${fetches}) must set redirect:'error' (found ${redirects})`);
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

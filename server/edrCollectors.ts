@@ -414,6 +414,17 @@ function toNormalizedLog(
   } as BatchLogEntry;
 }
 
+/**
+ * Parse a vendor-supplied event timestamp into a Date, falling back to the
+ * current time when the value is missing or unparseable. Guards against
+ * new Date(undefined)/new Date(NaN) (both Invalid Date), which would otherwise
+ * corrupt the stored event time.
+ */
+function eventTimestamp(value: unknown): Date {
+  const ts = Date.parse(String(value));
+  return Number.isFinite(ts) ? new Date(ts) : new Date();
+}
+
 function mapOktaEventType(eventType: string): string {
   if (!eventType) return "Security";
   if (eventType.startsWith("user.authentication")) return "Authentication";
@@ -440,6 +451,7 @@ export async function pollCrowdstrike(c: EdrCollector): Promise<{ events: BatchL
     method:  "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body:    tokenForm.toString(),
+    redirect: "error",
     signal:  AbortSignal.timeout(10000),
   });
   checkApiResponse(tokenRes, 'CrowdStrike auth');
@@ -453,6 +465,7 @@ export async function pollCrowdstrike(c: EdrCollector): Promise<{ events: BatchL
 
   const queryRes = await fetch(queryUrl, {
     headers: { Authorization: `Bearer ${accessToken}` },
+    redirect: "error",
     signal:  AbortSignal.timeout(10000),
   });
   checkApiResponse(queryRes, 'CrowdStrike query');
@@ -468,6 +481,7 @@ export async function pollCrowdstrike(c: EdrCollector): Promise<{ events: BatchL
       "Content-Type": "application/json",
     },
     body:   JSON.stringify({ ids }),
+    redirect: "error",
     signal: AbortSignal.timeout(10000),
   });
   checkApiResponse(summaryRes, 'CrowdStrike summaries');
@@ -488,6 +502,7 @@ export async function pollCrowdstrike(c: EdrCollector): Promise<{ events: BatchL
     const device = (det.device as Record<string, unknown> | undefined) ?? {};
     return toNormalizedLog(c.tenantId, {
       source:   "crowdstrike_falcon",
+      timestamp: eventTimestamp(created),
       category: "Malware",
       level,
       message:  msg,
@@ -509,6 +524,7 @@ export async function pollSentinelOne(c: EdrCollector): Promise<{ events: BatchL
 
   const res = await fetch(url, {
     headers: { Authorization: `ApiToken ${c.apiToken ?? ""}` },
+    redirect: "error",
     signal:  AbortSignal.timeout(10000),
   });
   checkApiResponse(res, 'SentinelOne');
@@ -529,6 +545,7 @@ export async function pollSentinelOne(c: EdrCollector): Promise<{ events: BatchL
     const level = confidence === "malicious" ? "error" : "warn";
     return toNormalizedLog(c.tenantId, {
       source:   "sentinelone",
+      timestamp: eventTimestamp(created),
       category: "Malware",
       level,
       message:  (info.threatName as string | undefined) ?? "SentinelOne threat",
@@ -557,6 +574,7 @@ export async function pollMsDefender(c: EdrCollector): Promise<{ events: BatchLo
       method:  "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body:    tokenForm.toString(),
+      redirect: "error",
       signal:  AbortSignal.timeout(10000),
     }
   );
@@ -569,6 +587,7 @@ export async function pollMsDefender(c: EdrCollector): Promise<{ events: BatchLo
     `https://api.securitycenter.microsoft.com/api/alerts?$filter=createdDateTime ge ${cur}&$top=100&$orderby=createdDateTime asc`,
     {
       headers: { Authorization: `Bearer ${accessToken}` },
+      redirect: "error",
       signal:  AbortSignal.timeout(10000),
     }
   );
@@ -587,6 +606,7 @@ export async function pollMsDefender(c: EdrCollector): Promise<{ events: BatchLo
     const firstEvidence = evidence[0] as Record<string, unknown> | undefined;
     return toNormalizedLog(c.tenantId, {
       source:   "ms_defender",
+      timestamp: eventTimestamp(created),
       category: "Malware",
       level,
       message:  (alert.title as string | undefined) ?? "MS Defender alert",
@@ -635,6 +655,7 @@ export async function pollAwsSecurityHub(c: EdrCollector): Promise<{ events: Bat
     method:  "POST",
     headers: sigHeaders,
     body,
+    redirect: "error",
     signal:  AbortSignal.timeout(10000),
   });
   checkApiResponse(res, 'AWS Security Hub');
@@ -656,6 +677,7 @@ export async function pollAwsSecurityHub(c: EdrCollector): Promise<{ events: Bat
     const ips = (ec2.IpV4Addresses as string[] | undefined) ?? [];
     return toNormalizedLog(c.tenantId, {
       source:   "aws_securityhub",
+      timestamp: eventTimestamp(created),
       category: "Network",
       level,
       message:  (finding.Title as string | undefined) ?? "AWS Security Hub finding",
@@ -676,6 +698,7 @@ export async function pollOkta(c: EdrCollector): Promise<{ events: BatchLogEntry
 
   const res = await fetch(url, {
     headers: { Authorization: `SSWS ${c.apiToken ?? ""}` },
+    redirect: "error",
     signal:  AbortSignal.timeout(10000),
   });
   checkApiResponse(res, 'Okta');
@@ -699,6 +722,7 @@ export async function pollOkta(c: EdrCollector): Promise<{ events: BatchLogEntry
     const client = (event.client as Record<string, unknown> | undefined) ?? {};
     return toNormalizedLog(c.tenantId, {
       source:   "okta",
+      timestamp: eventTimestamp(published),
       category: mapOktaEventType((event.eventType as string | undefined) ?? ""),
       level,
       message:  (event.displayMessage as string | undefined) ?? "Okta event",
@@ -729,6 +753,7 @@ export async function pollGithubAudit(c: EdrCollector): Promise<{ events: BatchL
       Accept:        "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
     },
+    redirect: "error",
     signal: AbortSignal.timeout(10000),
   });
   checkApiResponse(res, 'GitHub Audit Log');
@@ -745,6 +770,7 @@ export async function pollGithubAudit(c: EdrCollector): Promise<{ events: BatchL
     if (created > newCursor) newCursor = created;
     return toNormalizedLog(c.tenantId, {
       source:   "github_audit",
+      timestamp: eventTimestamp(created),
       category: "Authentication",
       level:    "info",
       message:  (event.action as string | undefined) ?? "GitHub audit event",
@@ -783,6 +809,7 @@ export async function pollCloudflare(c: EdrCollector): Promise<{ events: BatchLo
         "Content-Type": "application/json",
       },
       body,
+      redirect: "error",
       signal: AbortSignal.timeout(10000),
     }
   );
@@ -804,6 +831,7 @@ export async function pollCloudflare(c: EdrCollector): Promise<{ events: BatchLo
     const path    = (event.ClientRequestPath as string | undefined) ?? "";
     return toNormalizedLog(c.tenantId, {
       source:   "cloudflare",
+      timestamp: eventTimestamp(ts),
       category: "Network",
       level:    action === "block" ? "warn" : "info",
       message:  `${action} ${method} ${path}`.trim(),
@@ -832,6 +860,7 @@ export async function pollDuo(c: EdrCollector): Promise<{ events: BatchLogEntry[
 
   const res = await fetch(`${host}${path}?${params}`, {
     headers: { Authorization: authHeader, Date: date },
+    redirect: "error",
     signal:  AbortSignal.timeout(10000),
   });
   checkApiResponse(res, 'Duo');
@@ -854,6 +883,7 @@ export async function pollDuo(c: EdrCollector): Promise<{ events: BatchLogEntry[
     const isFail = result === "failure" || result === "denied" || result === "fraud";
     return toNormalizedLog(c.tenantId, {
       source:   "duo",
+      timestamp: eventTimestamp(ts),
       category: "Authentication",
       level:    isFail ? "warn" : "info",
       message:  `Duo auth ${result || "unknown"} for ${(entry.user as any)?.name ?? "unknown"} via ${entry.factor ?? "unknown"}`,
@@ -880,7 +910,7 @@ export async function pollAzureEntra(c: EdrCollector): Promise<{ events: BatchLo
   });
   const tokenRes = await fetch(
     `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`,
-    { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: form.toString(), signal: AbortSignal.timeout(10000) }
+    { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: form.toString(), redirect: "error", signal: AbortSignal.timeout(10000) }
   );
   checkApiResponse(tokenRes, 'Azure Entra auth');
   const tokenData = await tokenRes.json() as { access_token: string };
@@ -889,7 +919,7 @@ export async function pollAzureEntra(c: EdrCollector): Promise<{ events: BatchLo
   const filter = encodeURIComponent(`createdDateTime gt ${cur}`);
   const signInRes = await fetch(
     `https://graph.microsoft.com/v1.0/auditLogs/signIns?$filter=${filter}&$top=100&$orderby=createdDateTime`,
-    { headers: { Authorization: `Bearer ${tokenData.access_token}` }, signal: AbortSignal.timeout(15000) }
+    { headers: { Authorization: `Bearer ${tokenData.access_token}` }, redirect: "error", signal: AbortSignal.timeout(15000) }
   );
   checkApiResponse(signInRes, 'Azure Entra signIns');
   const signInData = await signInRes.json() as { value?: Record<string, unknown>[] };
@@ -904,6 +934,7 @@ export async function pollAzureEntra(c: EdrCollector): Promise<{ events: BatchLo
     const success = status.errorCode === 0;
     return toNormalizedLog(c.tenantId, {
       source:   "azure_entra",
+      timestamp: eventTimestamp(ts),
       category: "Authentication",
       level:    success ? "info" : "warn",
       message:  `Azure Entra sign-in ${success ? "success" : "failure"}: ${entry.userPrincipalName} → ${entry.appDisplayName}`,
@@ -932,6 +963,7 @@ export async function pollGcpAudit(c: EdrCollector): Promise<{ events: BatchLogE
       method:  "POST",
       headers: { Authorization: `Bearer ${serviceKey}`, "Content-Type": "application/json" },
       body:    JSON.stringify({ resourceNames: [`projects/${projectId}`], filter, pageSize: 100, orderBy: "timestamp asc" }),
+      redirect: "error",
       signal:  AbortSignal.timeout(15000),
     }
   );
@@ -952,6 +984,7 @@ export async function pollGcpAudit(c: EdrCollector): Promise<{ events: BatchLogE
     const authInfo = (proto.authenticationInfo as Record<string, unknown> | undefined) ?? {};
     return toNormalizedLog(c.tenantId, {
       source:   "gcp_audit",
+      timestamp: eventTimestamp(ts),
       category: "Cloud",
       level,
       message:  `GCP ${entry.logName ?? "audit"}: ${msg}`,
@@ -995,6 +1028,7 @@ export async function pollPaloAlto(c: EdrCollector): Promise<{ events: BatchLogE
         sort: { field: "creation_time", keyword: "asc" },
       }
     }),
+    redirect: "error",
     signal: AbortSignal.timeout(15000),
   });
   checkApiResponse(res, 'Palo Alto XDR');
@@ -1011,6 +1045,7 @@ export async function pollPaloAlto(c: EdrCollector): Promise<{ events: BatchLogE
     const level = sev === "high" || sev === "critical" ? "error" : sev === "medium" ? "warn" : "info";
     return toNormalizedLog(c.tenantId, {
       source:   "palo_alto_xdr",
+      timestamp: eventTimestamp(ts),
       category: "Malware",
       level,
       message:  (alert.description as string | undefined) ?? `XDR alert: ${alert.alert_name ?? "unknown"}`,
@@ -1048,6 +1083,7 @@ export async function pollSplunk(c: EdrCollector): Promise<{ events: BatchLogEnt
       exec_mode: "oneshot",
       count: "200",
     }).toString(),
+    redirect: "error",
     signal: AbortSignal.timeout(20000),
   });
   checkApiResponse(jobRes, "Splunk search");
@@ -1093,6 +1129,7 @@ export async function pollCarbonBlack(c: EdrCollector): Promise<{ events: BatchL
       rows:       200,
       sort:       [{ field: "create_time", order: "ASC" }],
     }),
+    redirect: "error",
     signal: AbortSignal.timeout(15000),
   });
   checkApiResponse(res, "Carbon Black");
@@ -1140,6 +1177,7 @@ export async function pollElastic(c: EdrCollector): Promise<{ events: BatchLogEn
         },
       },
     }),
+    redirect: "error",
     signal: AbortSignal.timeout(15000),
   });
   checkApiResponse(res, "Elasticsearch");
@@ -1275,6 +1313,7 @@ export async function testCollectorConnectivity(
           method:  "POST",
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
           body:    form.toString(),
+          redirect: "error",
           signal:  AbortSignal.timeout(10000),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1283,6 +1322,7 @@ export async function testCollectorConnectivity(
       case "sentinelone": {
         const res = await fetch(`${c.baseUrl ?? "https://usea1.sentinelone.net"}/api/v2.1/system/status`, {
           headers: { Authorization: `ApiToken ${c.apiToken ?? ""}` },
+          redirect: "error",
           signal:  AbortSignal.timeout(10000),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1301,6 +1341,7 @@ export async function testCollectorConnectivity(
             method:  "POST",
             headers: { "Content-Type": "application/x-www-form-urlencoded" },
             body:    form.toString(),
+            redirect: "error",
             signal:  AbortSignal.timeout(10000),
           }
         );
@@ -1319,7 +1360,7 @@ export async function testCollectorConnectivity(
           secretAccessKey: c.extraConfig?.awsSecretAccessKey ?? c.extraConfig?.aws_secret_access_key ?? "",
         });
         const res = await fetch(`https://${host}${path}`, {
-          method: "POST", headers: sigHeaders, body, signal: AbortSignal.timeout(10000),
+          method: "POST", headers: sigHeaders, body, redirect: "error", signal: AbortSignal.timeout(10000),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         break;
@@ -1327,6 +1368,7 @@ export async function testCollectorConnectivity(
       case "okta": {
         const res = await fetch(`${c.baseUrl ?? "https://your-domain.okta.com"}/api/v1/users/me`, {
           headers: { Authorization: `SSWS ${c.apiToken ?? ""}` },
+          redirect: "error",
           signal:  AbortSignal.timeout(10000),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1341,6 +1383,7 @@ export async function testCollectorConnectivity(
               Authorization: `Bearer ${c.apiToken ?? ""}`,
               Accept:        "application/vnd.github+json",
             },
+            redirect: "error",
             signal: AbortSignal.timeout(10000),
           }
         );
@@ -1353,6 +1396,7 @@ export async function testCollectorConnectivity(
           `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(zoneId)}`,
           {
             headers: { Authorization: `Bearer ${c.apiToken ?? ""}` },
+            redirect: "error",
             signal:  AbortSignal.timeout(10000),
           }
         );
@@ -1370,6 +1414,7 @@ export async function testCollectorConnectivity(
         const authHeader = `Basic ${Buffer.from(`${ikey}:${sig}`).toString("base64")}`;
         const res = await fetch(`${host}${path}`, {
           headers: { Authorization: authHeader, Date: date },
+          redirect: "error",
           signal:  AbortSignal.timeout(10000),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1387,6 +1432,7 @@ export async function testCollectorConnectivity(
           method: "POST",
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
           body: form.toString(),
+          redirect: "error",
           signal: AbortSignal.timeout(10000),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1398,6 +1444,7 @@ export async function testCollectorConnectivity(
           `https://logging.googleapis.com/v2/projects/${encodeURIComponent(projectId)}/logs?pageSize=1`,
           {
             headers: { Authorization: `Bearer ${c.apiToken ?? ""}` },
+            redirect: "error",
             signal:  AbortSignal.timeout(10000),
           }
         );
@@ -1419,6 +1466,7 @@ export async function testCollectorConnectivity(
             "Content-Type": "application/json",
           },
           body: JSON.stringify({ request_data: { filters: [], search_from: 0, search_to: 1 } }),
+          redirect: "error",
           signal: AbortSignal.timeout(10000),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1429,6 +1477,7 @@ export async function testCollectorConnectivity(
           `${c.baseUrl ?? "https://localhost:8089"}/services/server/info?output_mode=json`,
           {
             headers: { Authorization: `Bearer ${c.apiToken ?? ""}` },
+            redirect: "error",
             signal: AbortSignal.timeout(10000),
           }
         );
@@ -1445,6 +1494,7 @@ export async function testCollectorConnectivity(
               "Content-Type": "application/json",
             },
             body: JSON.stringify({ rows: 0 }),
+            redirect: "error",
             signal: AbortSignal.timeout(10000),
           }
         );
@@ -1454,6 +1504,7 @@ export async function testCollectorConnectivity(
       case "elastic": {
         const res = await fetch(`${c.baseUrl ?? "https://localhost:9200"}/_cluster/health`, {
           headers: { Authorization: `ApiKey ${c.apiToken ?? ""}` },
+          redirect: "error",
           signal: AbortSignal.timeout(10000),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1466,6 +1517,7 @@ export async function testCollectorConnectivity(
           method:  "POST",
           headers: { Authorization: `Basic ${basic}`, "Content-Type": "application/x-www-form-urlencoded" },
           body:    "grant_type=client_credentials",
+          redirect: "error",
           signal:  AbortSignal.timeout(10000),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1482,7 +1534,7 @@ export async function testCollectorConnectivity(
         });
         const res = await fetch(
           `https://login.microsoftonline.com/${c.extraConfig?.azureTenantId ?? c.extraConfig?.azure_tenant_id ?? ""}/oauth2/v2.0/token`,
-          { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: form.toString(), signal: AbortSignal.timeout(10000) },
+          { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: form.toString(), redirect: "error", signal: AbortSignal.timeout(10000) },
         );
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         break;
@@ -1496,7 +1548,7 @@ export async function testCollectorConnectivity(
         });
         const res = await fetch(
           `https://login.microsoftonline.com/${c.extraConfig?.azureTenantId ?? c.extraConfig?.azure_tenant_id ?? ""}/oauth2/v2.0/token`,
-          { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: form.toString(), signal: AbortSignal.timeout(10000) },
+          { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: form.toString(), redirect: "error", signal: AbortSignal.timeout(10000) },
         );
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         break;
@@ -1660,6 +1712,7 @@ export async function pollCiscoUmbrella(c: EdrCollector): Promise<{ events: Batc
       "Content-Type": "application/x-www-form-urlencoded",
     },
     body:   "grant_type=client_credentials",
+    redirect: "error",
     signal: AbortSignal.timeout(10000),
   });
   checkApiResponse(tokenRes, "Cisco Umbrella auth");
@@ -1670,6 +1723,7 @@ export async function pollCiscoUmbrella(c: EdrCollector): Promise<{ events: Batc
             + `?from=${fromMs}&to=${toMs}&limit=1000`;
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${tokenData.access_token}` },
+    redirect: "error",
     signal:  AbortSignal.timeout(15000),
   });
   checkApiResponse(res, "Cisco Umbrella activity");
@@ -1723,6 +1777,7 @@ export async function pollM365Audit(c: EdrCollector): Promise<{ events: BatchLog
       method:  "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body:    tokenForm.toString(),
+      redirect: "error",
       signal:  AbortSignal.timeout(10000),
     },
   );
@@ -1737,13 +1792,13 @@ export async function pollM365Audit(c: EdrCollector): Promise<{ events: BatchLog
   // started, 400 with "AF20024" if not. Either is fine for the next step.
   const startUrl = `https://manage.office.com/api/v1.0/${encodeURIComponent(azureTenantId)}/activity/feed/subscriptions/start?contentType=${encodeURIComponent(contentType)}`;
   try {
-    await fetch(startUrl, { method: "POST", headers: authHeader, signal: AbortSignal.timeout(10000) });
+    await fetch(startUrl, { method: "POST", headers: authHeader, redirect: "error", signal: AbortSignal.timeout(10000) });
   } catch { /* idempotent best-effort */ }
 
   // List available content references since the cursor
   const since = encodeURIComponent(cur);
   const listUrl = `https://manage.office.com/api/v1.0/${encodeURIComponent(azureTenantId)}/activity/feed/subscriptions/content?contentType=${encodeURIComponent(contentType)}&startTime=${since}`;
-  const listRes = await fetch(listUrl, { headers: authHeader, signal: AbortSignal.timeout(15000) });
+  const listRes = await fetch(listUrl, { headers: authHeader, redirect: "error", signal: AbortSignal.timeout(15000) });
   checkApiResponse(listRes, "M365 Audit content list");
   const blobs = await listRes.json() as Array<{ contentUri: string; contentCreated: string; contentId: string }>;
   if (!Array.isArray(blobs) || blobs.length === 0) {
@@ -1768,7 +1823,7 @@ export async function pollM365Audit(c: EdrCollector): Promise<{ events: BatchLog
   for (const blob of ordered) {
     let processed = false;
     try {
-      const bRes = await fetch(blob.contentUri, { headers: authHeader, signal: AbortSignal.timeout(15000) });
+      const bRes = await fetch(blob.contentUri, { headers: authHeader, redirect: "error", signal: AbortSignal.timeout(15000) });
       if (!bRes.ok) break; // gap — stop; retried next poll from the un-advanced watermark
       const auditEvents = await bRes.json() as Record<string, unknown>[];
       if (!Array.isArray(auditEvents)) break;
@@ -1822,6 +1877,7 @@ export async function pollMsSentinel(c: EdrCollector): Promise<{ events: BatchLo
       method:  "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body:    tokenForm.toString(),
+      redirect: "error",
       signal:  AbortSignal.timeout(10000),
     },
   );
@@ -1840,6 +1896,7 @@ export async function pollMsSentinel(c: EdrCollector): Promise<{ events: BatchLo
 
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` },
+    redirect: "error",
     signal:  AbortSignal.timeout(15000),
   });
   checkApiResponse(res, "MS Sentinel incidents");

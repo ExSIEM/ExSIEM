@@ -2,6 +2,51 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.153.0] - 2026-07-11
+
+### Round 67: EDR event-time + redirect hardening, broken dashboard/timeline, role-guard
+
+Clears the backlog explicitly deferred from round 66. Each item was already verified
+against source during the round-66 sweep; this round implements the fixes.
+
+**Cloud / EDR** (`edrCollectors.ts`)
+- **MED — 11 pollers stamped events with poll-time, not event-time.** `toNormalizedLog`
+  defaults `timestamp: new Date()`, and CrowdStrike / SentinelOne / MS-Defender / AWS
+  Security Hub / Okta / GitHub / Cloudflare / Duo / Azure Entra / GCP / Palo Alto all parsed
+  the real event time for their cursor but never passed it as the event timestamp — so
+  stored events all bore the poll instant, collapsing incident timelines and skewing every
+  time-based correlation/detection. Each now uses the same parsed timestamp (via an
+  `eventTimestamp()` helper that falls back to now on an unparseable value).
+- **HIGH (completes the round-66 EDR SSRF) — pollers followed redirects.** All 43
+  poller/health-check `fetch()` calls now set `redirect:"error"`, so a validated public
+  endpoint can't 302 into `169.254.169.254`/an internal service. (Round 66 added the
+  DNS-resolving baseUrl guard; this closes the redirect vector.)
+
+**Client**
+- **HIGH — main dashboard was a permanent error box for non-admins.** `/api/metrics` is
+  admin-only (global, non-tenant-scoped platform metrics), so an analyst/content-developer —
+  who the dashboard admits — always 403'd there, and that error was treated as fatal. The
+  metric cards already degrade gracefully (optional-chaining / `?? 0`), so only a genuine
+  dashboard-stats failure is fatal now.
+- **HIGH — offense Timeline tab was always empty.** The server returned `{events, total}`
+  with a `detail` field, but the client reads `{timeline}` + `summary` with `description` —
+  so the tab always showed "No correlated events." The handler now emits `timeline`/`summary`
+  and renames `detail`→`description` (keeps `events`/`total` for other consumers).
+- **MED (role-guard) — Observability "AI Resource Mode" override.** A process-global,
+  superadmin-only control (`enterpriseRoutes` POST `/ai-resource/mode`) was clickable by a
+  non-superadmin admin and just 403'd; the buttons are now disabled with an explanatory
+  tooltip for non-superadmins (read-only view preserved for admins).
+
+**Still deferred (documented)**
+- The remaining role-guard mismatches — cluster-nodes (`superadmin`-only endpoint vs `admin`
+  page), entity-profiling config tab, ueba page (no guard / viewer sees analyst controls),
+  notifications page (analyst page vs admin mutations), plus the secondary
+  supply-chain/community/dark-web/threat-intel mutation controls — need per-page
+  hide-vs-disable-vs-page-guard product decisions.
+- Billing "Usage" KPIs (wrong endpoint), Suggest-Rules (needs `alertId`), AI riskFactors
+  (cosmetic), and consolidating the dead Enterprise per-tenant AI-budget route onto the
+  DB-backed `aiTokenBudget`.
+
 ## [2.152.0] - 2026-07-11
 
 ### Round 66: EDR SSRF + duplicate ingestion, false-green SLA dashboard, broken UI features

@@ -8954,11 +8954,13 @@ Be specific, actionable, and concise. Use security terminology.`;
       ]);
 
       // Merge into a single timeline
+      // `description` (not `detail`) — the offenses.tsx Timeline tab renders
+      // event.description, so `detail` left the body blank for every row.
       const events: any[] = [
         // Offense created event
-        { id: `offense-created-${offenseId}`, type: "offense_created", timestamp: (offense as any).createdAt, title: "Offense Created", detail: (offense as any).title, severity: (offense as any).severity },
-        ...activities.map((a: any) => ({ id: a.id, type: "activity", timestamp: a.createdAt, title: a.activityType ?? "Activity", detail: a.description ?? "", severity: "info" })),
-        ...artifacts.map((a: any) => ({ id: a.id, type: "artifact", timestamp: a.firstSeen, title: `Artifact: ${a.artifactType}`, detail: a.value, severity: a.isMalicious ? "high" : "low", isMalicious: a.isMalicious })),
+        { id: `offense-created-${offenseId}`, type: "offense_created", timestamp: (offense as any).createdAt, title: "Offense Created", description: (offense as any).title, severity: (offense as any).severity },
+        ...activities.map((a: any) => ({ id: a.id, type: "activity", timestamp: a.createdAt, title: a.activityType ?? "Activity", description: a.description ?? "", severity: "info" })),
+        ...artifacts.map((a: any) => ({ id: a.id, type: "artifact", timestamp: a.firstSeen, title: `Artifact: ${a.artifactType}`, description: a.value, severity: a.isMalicious ? "high" : "low", isMalicious: a.isMalicious })),
       ];
 
       // Decorate-sort-undecorate so each event's timestamp is parsed
@@ -8968,7 +8970,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       const decorated = events.map(e => ({ e, _t: new Date(e.timestamp).getTime() }));
       decorated.sort((a, b) => b._t - a._t);
       const sortedEvents = decorated.map(d => d.e);
-      res.json({ events: sortedEvents, total: sortedEvents.length });
+      // The client Timeline tab reads `timeline` + `summary`; keep `events`/`total`
+      // for any other consumer. Without `timeline` the tab was permanently empty.
+      res.json({
+        timeline: sortedEvents,
+        summary: { totalEvents: sortedEvents.length },
+        events: sortedEvents,
+        total: sortedEvents.length,
+      });
     } catch (error: any) {
       routeLog.error(`GET /api/offenses/:offenseId/timeline failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch timeline" });
