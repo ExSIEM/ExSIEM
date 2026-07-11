@@ -121,6 +121,8 @@ import {
   mispConfigurations,
   iocEntries,
   referencesets,
+  referenceSetEntries,
+  type ReferenceSetEntry,
   iocReferenceSetMapping,
   type BrandingConfiguration, type InsertBrandingConfiguration, brandingConfigurations,
   type CustomTheme, type InsertCustomTheme, customThemes,
@@ -2476,6 +2478,51 @@ export class DatabaseStorage implements IStorage {
     await db.delete(referencesets).where(tenantId
       ? and(eq(referencesets.id, id), eq(referencesets.tenantId, tenantId))
       : eq(referencesets.id, id));
+  }
+
+  // ── Reference-set entries (membership values) ──────────────────────────────
+  async listReferenceSetEntries(referenceSetId: string, tenantId: string): Promise<ReferenceSetEntry[]> {
+    return await db.select().from(referenceSetEntries)
+      .where(and(eq(referenceSetEntries.referenceSetId, referenceSetId), eq(referenceSetEntries.tenantId, tenantId)))
+      .orderBy(desc(referenceSetEntries.createdAt))
+      .limit(10000);
+  }
+
+  /** Bulk add values to a set, idempotent per (set, value). Returns rows inserted. */
+  async addReferenceSetEntries(referenceSetId: string, tenantId: string, values: string[], addedBy?: string): Promise<number> {
+    const clean = Array.from(new Set(values.map(v => String(v ?? "").trim()).filter(Boolean))).slice(0, 100000);
+    if (clean.length === 0) return 0;
+    const rows = clean.map(value => ({ referenceSetId, tenantId, value, addedBy: addedBy ?? null }));
+    const inserted = await db.insert(referenceSetEntries).values(rows as any).onConflictDoNothing().returning({ id: referenceSetEntries.id });
+    return inserted.length;
+  }
+
+  /** Remove one value from a set (tenant-scoped). Returns true if a row was deleted. */
+  async removeReferenceSetEntry(referenceSetId: string, tenantId: string, value: string): Promise<boolean> {
+    const deleted = await db.delete(referenceSetEntries)
+      .where(and(
+        eq(referenceSetEntries.referenceSetId, referenceSetId),
+        eq(referenceSetEntries.tenantId, tenantId),
+        eq(referenceSetEntries.value, value),
+      ))
+      .returning({ id: referenceSetEntries.id });
+    return deleted.length > 0;
+  }
+
+  /**
+   * All (tenantId, referenceSetName, value) triples — used by the detection
+   * pipeline to build its per-tenant membership cache. Joined to referencesets
+   * so rules can reference a set by its human name, not its uuid.
+   */
+  async getAllReferenceSetValues(): Promise<Array<{ tenantId: string | null; name: string; value: string }>> {
+    return await db.select({
+      tenantId: referenceSetEntries.tenantId,
+      name: referencesets.name,
+      value: referenceSetEntries.value,
+    })
+      .from(referenceSetEntries)
+      .innerJoin(referencesets, eq(referenceSetEntries.referenceSetId, referencesets.id))
+      .limit(1000000);
   }
 
   // Custom Dashboard operations

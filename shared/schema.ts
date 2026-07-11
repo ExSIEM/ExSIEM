@@ -1374,6 +1374,24 @@ export const iocReferenceSetMapping = pgTable("ioc_referenceset_mapping", {
   createdAt: timestamp("created_at").defaultNow(),
 });
 
+// The actual VALUES in a reference set — the piece that made the feature inert
+// when absent (a reference set had metadata but held no members, and nothing
+// could test membership). Detection rules test membership via the
+// `in_referenceset` / `not_in_referenceset` operators against a set's name.
+export const referenceSetEntries = pgTable("reference_set_entries", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  referenceSetId: varchar("reference_set_id").notNull().references(() => referencesets.id, { onDelete: "cascade" }),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
+  value: text("value").notNull(),
+  addedBy: varchar("added_by").references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => [
+  // One row per (set, value); a re-add is idempotent (ON CONFLICT DO NOTHING).
+  uniqueIndex("reference_set_entries_set_value_uidx").on(table.referenceSetId, table.value),
+  index("reference_set_entries_set_idx").on(table.referenceSetId),
+  index("reference_set_entries_tenant_idx").on(table.tenantId),
+]);
+
 // Additional types
 export type Role = typeof roles.$inferSelect;
 export type InsertRole = z.infer<typeof insertRoleSchema>;
@@ -1633,6 +1651,9 @@ export type IocEntry = typeof iocEntries.$inferSelect;
 export type InsertIocEntry = z.infer<typeof insertIocEntrySchema>;
 export type ReferenceSet = typeof referencesets.$inferSelect;
 export type InsertReferenceSet = z.infer<typeof insertReferenceSetSchema>;
+export type ReferenceSetEntry = typeof referenceSetEntries.$inferSelect;
+export const insertReferenceSetEntrySchema = createInsertSchema(referenceSetEntries).omit({ id: true, createdAt: true });
+export type InsertReferenceSetEntry = z.infer<typeof insertReferenceSetEntrySchema>;
 export type IocReferenceSetMapping = typeof iocReferenceSetMapping.$inferSelect;
 export type InsertIocReferenceSetMapping = z.infer<typeof insertIocReferenceSetMappingSchema>;
 

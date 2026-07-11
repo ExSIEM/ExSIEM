@@ -11887,6 +11887,59 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // ── Reference-set entries (the membership VALUES). A rule's in_referenceset
+  // operator tests a log field against these; empty until populated here. All
+  // tenant-scoped via the parent set, mirroring the reference-set PATCH gate.
+  const refSetGuard = async (req: any, res: any): Promise<boolean> => {
+    const existing = await storage.getReferenceSet(req.params.id);
+    if (!existing) { res.status(404).json({ message: "Reference set not found" }); return false; }
+    if (!assertTenantAccess(req, res, (existing as any).tenantId, "reference set")) return false;
+    return true;
+  };
+
+  app.get("/api/reference-sets/:id/entries", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      if (!(await refSetGuard(req, res))) return;
+      const entries = await storage.listReferenceSetEntries(req.params.id, (req as any).tenantId);
+      res.json(entries);
+    } catch (error: any) {
+      routeLog.error(`Error listing reference-set entries: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to list reference-set entries" });
+    }
+  });
+
+  app.post("/api/reference-sets/:id/entries", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      if (!(await refSetGuard(req, res))) return;
+      // Accept a single {value} or a bulk {values:[...]}.
+      const raw = req.body?.values ?? (req.body?.value !== undefined ? [req.body.value] : []);
+      const values = Array.isArray(raw) ? raw.map((v: any) => String(v)) : [];
+      if (values.length === 0) return res.status(400).json({ message: "value or values[] required" });
+      const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
+      const added = await storage.addReferenceSetEntries(req.params.id, (req as any).tenantId, values, userId);
+      auditLog(SecurityEvents.CONFIG_CHANGED, { referenceSetId: req.params.id, entriesAdded: added }, req);
+      res.status(201).json({ added });
+    } catch (error: any) {
+      routeLog.error(`Error adding reference-set entries: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(400).json({ message: "Failed to add reference-set entries" });
+    }
+  });
+
+  app.delete("/api/reference-sets/:id/entries", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      if (!(await refSetGuard(req, res))) return;
+      const value = req.body?.value ?? req.query?.value;
+      if (value === undefined) return res.status(400).json({ message: "value required" });
+      const removed = await storage.removeReferenceSetEntry(req.params.id, (req as any).tenantId, String(value));
+      if (!removed) return res.status(404).json({ message: "Value not found in set" });
+      auditLog(SecurityEvents.CONFIG_CHANGED, { referenceSetId: req.params.id, entryRemoved: String(value) }, req);
+      res.json({ removed: true });
+    } catch (error: any) {
+      routeLog.error(`Error removing reference-set entry: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(400).json({ message: "Failed to remove reference-set entry" });
+    }
+  });
+
   // MFA enforcement policy (admin-only)
   app.get('/api/admin/mfa-policy', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {

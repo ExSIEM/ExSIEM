@@ -90,6 +90,91 @@ let rulesWithoutSource: CompiledRule[] = [];
  * pre-lowered field values (built once in evaluateLogImmediate, reused
  * across every rule check for that log).
  */
+// ── Reference-set membership (the consumer that makes reference sets real) ────
+//
+// A per-node, per-tenant cache: tenantId → setNameLower → Set<valueLower>. Rules
+// test membership with the `in_referenceset` / `not_in_referenceset` operators,
+// referencing a set by NAME. Refreshed on an interval so an operator editing a
+// set's members takes effect without a rule recompile. Empty by default (no sets)
+// → referenceSetHas short-circuits false, so this is a strict no-op until used.
+const referenceSetCache: Map<string, Map<string, Set<string>>> = new Map();
+
+/** O(1) case-insensitive membership test against the cached reference sets. */
+export function referenceSetHas(tenantId: string, setNameLower: string, valueLower: string): boolean {
+  if (!valueLower || !tenantId) return false;
+  return referenceSetCache.get(tenantId)?.get(setNameLower)?.has(valueLower) ?? false;
+}
+
+/** Pure: fold the flat (tenant, name, value) rows into the cache structure. Exported for tests. */
+export function buildReferenceSetCache(
+  rows: Array<{ tenantId: string | null; name: string; value: string }>,
+): Map<string, Map<string, Set<string>>> {
+  const cache = new Map<string, Map<string, Set<string>>>();
+  for (const r of rows) {
+    const tenant = r.tenantId ?? "";
+    const nameLower = String(r.name ?? "").toLowerCase().trim();
+    const valLower = String(r.value ?? "").toLowerCase().trim();
+    if (!tenant || !nameLower || !valLower) continue;
+    let byName = cache.get(tenant);
+    if (!byName) { byName = new Map(); cache.set(tenant, byName); }
+    let set = byName.get(nameLower);
+    if (!set) { set = new Set(); byName.set(nameLower, set); }
+    set.add(valLower);
+  }
+  return cache;
+}
+
+/** Test hook: replace the live cache (used by unit tests; production uses refreshReferenceSets). */
+export function __setReferenceSetCacheForTests(cache: Map<string, Map<string, Set<string>>>): void {
+  referenceSetCache.clear();
+  for (const [k, v] of cache) referenceSetCache.set(k, v);
+}
+
+let _refSetTableEnsured = false;
+async function ensureReferenceSetEntriesTable(): Promise<void> {
+  if (_refSetTableEnsured) return;
+  try {
+    await db.execute(sql`CREATE TABLE IF NOT EXISTS reference_set_entries (
+      id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+      reference_set_id varchar NOT NULL REFERENCES referencesets(id) ON DELETE CASCADE,
+      tenant_id varchar REFERENCES tenants(id) ON DELETE CASCADE,
+      value text NOT NULL,
+      added_by varchar REFERENCES users(id),
+      created_at timestamp DEFAULT now()
+    )`);
+    await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS reference_set_entries_set_value_uidx ON reference_set_entries (reference_set_id, value)`);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS reference_set_entries_set_idx ON reference_set_entries (reference_set_id)`);
+    await db.execute(sql`CREATE INDEX IF NOT EXISTS reference_set_entries_tenant_idx ON reference_set_entries (tenant_id)`);
+    _refSetTableEnsured = true;
+  } catch (err: any) {
+    plog.warn(`ensureReferenceSetEntriesTable failed: ${err?.message ?? String(err)}`);
+  }
+}
+
+/** Rebuild the reference-set membership cache from the DB (per node). */
+export async function refreshReferenceSets(): Promise<void> {
+  try {
+    await ensureReferenceSetEntriesTable();
+    const rows = await storage.getAllReferenceSetValues();
+    const next = buildReferenceSetCache(rows);
+    referenceSetCache.clear();
+    for (const [k, v] of next) referenceSetCache.set(k, v);
+  } catch (err: any) {
+    plog.warn(`refreshReferenceSets failed: ${err?.message ?? String(err)}`);
+  }
+}
+
+let _refSetTimer: NodeJS.Timeout | null = null;
+export function startReferenceSetRefresher(intervalMs = 120_000): void {
+  if (_refSetTimer) return;
+  void refreshReferenceSets();
+  _refSetTimer = setInterval(() => void refreshReferenceSets(), intervalMs);
+  _refSetTimer.unref?.();
+}
+export function stopReferenceSetRefresher(): void {
+  if (_refSetTimer) { clearInterval(_refSetTimer); _refSetTimer = null; }
+}
+
 export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<string, string>) => boolean {
   const checks: ((log: BatchLogEntry, lc: Record<string, string>) => boolean)[] = [];
   for (const c of r.conditions) {
@@ -172,6 +257,20 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
       case "not_in": {
         const set = new Set(value.toLowerCase().split(",").map(v => v.trim()));
         checks.push((log, lc) => !set.has(lcVal(log, lc)));
+        break;
+      }
+      case "in_referenceset": {
+        // `value` is the reference set NAME; membership is resolved live against
+        // the per-tenant cache so member edits take effect without a recompile.
+        const setName = value.toLowerCase().trim();
+        const tenant = r.tenantId;
+        checks.push((log, lc) => referenceSetHas(tenant, setName, lcVal(log, lc)));
+        break;
+      }
+      case "not_in_referenceset": {
+        const setName = value.toLowerCase().trim();
+        const tenant = r.tenantId;
+        checks.push((log, lc) => !referenceSetHas(tenant, setName, lcVal(log, lc)));
         break;
       }
       case "exists":
@@ -733,6 +832,8 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
     case "lte": { const a = Number(fieldValue), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a <= b; }
     case "in":            return cond.value.split(",").map(v => v.trim().toLowerCase()).includes(lower);
     case "not_in":        return !cond.value.split(",").map(v => v.trim().toLowerCase()).includes(lower);
+    case "in_referenceset":     return referenceSetHas(String((log as any).tenantId ?? ""), cond.value.toLowerCase().trim(), lower);
+    case "not_in_referenceset": return !referenceSetHas(String((log as any).tenantId ?? ""), cond.value.toLowerCase().trim(), lower);
     case "exists":        return raw !== undefined && raw !== null && raw !== "";
     case "not_exists":    return raw === undefined || raw === null || raw === "";
     default:              return lower.includes(condLower);
@@ -1492,6 +1593,9 @@ export function startRealtimePipeline(): void {
   // Load initial rules and IOC cache
   refreshCorrelationRules().catch(err => plog.warn(`Rule refresh failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
   refreshIocCache().catch(err => plog.warn(`IOC cache refresh failed on startup: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
+  // Reference-set membership cache — read by the in_referenceset rule operator on
+  // this node's flush path, so every worker maintains it (not leader-gated).
+  startReferenceSetRefresher();
 
   // Sub-second path: evaluate single-event rules synchronously before any batch delay
   batchLogWriter.onPreWrite((entry) => {
