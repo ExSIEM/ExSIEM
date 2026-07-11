@@ -6,8 +6,8 @@
 > masking (per-resource security review). Four were added in 2.3.1
 > (correlation-rules, sla-configs, suppression-rules, ai-task-assignments); later
 > increments added offense-artifacts, report-templates, saved-searches, gate-rules,
-> scheduled-reports, themes, ueba-anomalies, dark-web-mentions, and
-> credential-breaches (each tenant-scoped, mirroring its sibling
+> scheduled-reports, themes, ueba-anomalies, dark-web-mentions,
+> credential-breaches, network-assets, network-segments, and ueba-risk-rules (each tenant-scoped, mirroring its sibling
 > PATCH/PUT/DELETE gate).
 
 | Resource | Existing item methods | Notes |
@@ -27,8 +27,6 @@
 | `/api/ip-access-rules/:id` | DELETE, PATCH |  |
 | `/api/maintenance-alerts/config/:id` | PUT |  |
 | `/api/misp-configs/:id` | DELETE, PATCH | ⚠️ mask secrets/credentials |
-| `/api/network-assets/:id` | DELETE, PATCH |  |
-| `/api/network-segments/:id` | DELETE, PATCH |  |
 | `/api/notification-channels/:id` | DELETE, PATCH | ⚠️ mask secrets/credentials |
 | `/api/playbooks/:id` | DELETE, PATCH |  |
 | `/api/siem/integrations/:id` | DELETE, PATCH |  |
@@ -36,6 +34,5 @@
 | `/api/supply-chain/risks/:id` | PATCH |  |
 | `/api/system-security/:id` | PATCH |  |
 | `/api/threat-intel/feeds/:id` | DELETE |  |
-| `/api/ueba/risk-rules/:id` | DELETE, PATCH |  |
 | `/api/users/:id` | DELETE, PATCH |  |
 | `/api/webhooks/:id` | DELETE, PATCH | ⚠️ mask secrets/credentials |

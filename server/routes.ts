@@ -8043,6 +8043,19 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // Single-item GET (API_GAPS backlog closure). Same tenant gate as the PATCH.
+  app.get('/api/network-segments/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const segment = await storage.getNetworkSegment(req.params.id);
+      if (!segment) return res.status(404).json({ message: "Network segment not found" });
+      if (!assertTenantAccess(req, res, (segment as any).tenantId, "Resource")) return;
+      res.json(segment);
+    } catch (error: any) {
+      routeLog.error(`Error fetching network segment: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch network segment" });
+    }
+  });
+
   app.patch('/api/network-segments/:id', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
@@ -8284,6 +8297,19 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ message: `Validation failed: ${fieldErrors}` });
       }
       res.status(400).json({ message: "Failed to create network asset" });
+    }
+  });
+
+  // Single-item GET (API_GAPS backlog closure). Same tenant gate as the PATCH.
+  app.get('/api/network-assets/:id', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const asset = await storage.getNetworkAsset(req.params.id);
+      if (!asset) return res.status(404).json({ message: "Network asset not found" });
+      if (!assertTenantAccess(req, res, (asset as any).tenantId, "Resource")) return;
+      res.json(asset);
+    } catch (error: any) {
+      routeLog.error(`Error fetching network asset: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch network asset" });
     }
   });
 
@@ -16267,6 +16293,19 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`Error creating UEBA risk rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to create risk rule" });
+    }
+  });
+
+  // Single-item GET (API_GAPS backlog closure). Same tenant gate as the PATCH.
+  app.get("/api/ueba/risk-rules/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const [rule] = await db.select().from(uebaRiskRules).where(eq(uebaRiskRules.id, req.params.id)).limit(1);
+      if (!rule) return res.status(404).json({ message: "Risk rule not found" });
+      if (!assertTenantAccess(req, res, (rule as any).tenantId, "Resource")) return;
+      res.json(rule);
+    } catch (error: any) {
+      routeLog.error(`Error fetching UEBA risk rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch risk rule" });
     }
   });
 
