@@ -2,6 +2,68 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.142.0] - 2026-07-11
+
+### Correctness sweep round 57 (correlation uniqueField, PagerDuty dedup, offense/case SLA, email delivery)
+
+A four-agent sweep (correlation/Sigma engine, offense/case lifecycle, cloud
+connectors, notifications/integrations). Each finding traced to source and verified.
+
+**Correlation engine (`server/realtimePipeline.ts`)**
+- **HIGH — `uniqueField` (distinct-count) was compiled away.** ~35 shipped rules
+  specify `{threshold, groupBy, uniqueField}`, but the engine only counted `COUNT(*)`.
+  "Password Spray" (`{threshold:10, groupBy:sourceIp, uniqueField:user}`) fired when a
+  **single** account was brute-forced 10× from one IP (should require 10 *distinct*
+  users); a distinct-destination scan rule fired on repeated hits to one host. Plumbed
+  `uniqueField` onto `CompiledRule` and emit `COUNT(DISTINCT <col>)` when it maps to a
+  real column; payload-only fields fall back to `COUNT(*)` — no regression.
+- **MED — `in`/`not_in` read only the 9-field lowercase cache.** The compiled operators
+  used `lc[field]` directly instead of the raw-field `lcVal()` fallback the sibling
+  string ops use, so for any non-cached field (port/…) `in` never matched and `not_in`
+  was `!has("")` === true for EVERY log — a null-inclusive negation no-op diverging from
+  the interpreted path. Use `lcVal()`.
+
+**Notifications**
+- **MED/HIGH — PagerDuty/VictorOps dedup key defeated** (`server/realtimePipeline.ts` /
+  `server/integrationService.ts`). `dispatchAlertNotifications` put `alertId` at the
+  payload top level, but `stableAlertKey` (the `dedup_key`/`entity_id`) reads
+  `metadata.alertId` — so it fell back to `title|source` and every distinct alert from
+  one correlation rule collapsed to a single dedup key, suppressing all but the first as
+  duplicates and never paging on-call for genuinely separate incidents. Nest the id
+  under `metadata`.
+- **MED — email reported "delivered" when unconfigured** (`server/integrationService.ts`).
+  `sendEmailNotification` returned `{success:true}` with no `SENDGRID_API_KEY`, so
+  dropped security-alert emails were counted as delivered and the connector's Test
+  flipped to active — a silent alerting blind spot. Return failure (mirrors
+  `emailService.ts`).
+
+**Offense / case lifecycle**
+- **MED — alert reopen didn't clear `resolvedAt`** (`server/routes/productionSiem.ts`).
+  `resolved → investigating/new` left the stale resolve time, which kept counting the
+  now-open alert as "resolved within SLA" and corrupted MTTR (the SLA aggregation keys
+  on `resolved_at IS NOT NULL`). Clear it on reopen (mirrors the offense fix).
+- **MED — case SLA breaches were invisible until a case was opened** (`server/caseRoutes.ts`).
+  The stored `sla_breached` flag is only flipped on open/edit (no sweeper), so an
+  overdue-but-untouched case showed in-SLA in the KPI count and list. Compute the live
+  breach in the stats query and the list rows.
+- **LOW — case PATCH SLA-deadline clear** (`server/caseRoutes.ts`).
+  `updates.slaDeadline ?? prev.slaDeadline` meant explicitly clearing the deadline
+  (`slaDeadline:null`) fell back to the OLD deadline and could mark the case breached in
+  the same request that removed its SLA. Use key-presence.
+
+### Deferred (documented, not dropped)
+- **The cloud detection rule pack is largely inert.** Rules AND a `source contains
+  "CloudTrail"/"AzureActiveDirectory"/"GCPAudit"` guard, but the cloud parsers populate
+  `source` with the service identifier (`iam.amazonaws.com`, a resourceId,
+  `storage.googleapis.com`); others AND a second `message contains` against raw-body
+  fields the compact synthesized message drops. Fixing the ~50-rule pack safely needs a
+  dedicated round verifying each rule against parser output (and likely a normalized
+  provider tag / a `raw_payload` rule field).
+- Sigma cross-selection `OR`/`1 of` collapsing to `AND` (needs an OR-capable condition
+  node); `groupBy` on a payload-only field disabling per-group counting (acknowledged in
+  code); case-reopen stale `closedAt` (cosmetic); the `autoCreateCaseForOffense` TOCTOU
+  (needs a unique index / advisory lock).
+
 ## [2.141.0] - 2026-07-11
 
 ### Closed the three deferred items from round 54

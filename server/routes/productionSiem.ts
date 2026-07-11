@@ -1464,6 +1464,13 @@ router.patch("/alerts/:id", isAuthenticated, requireAnalyst, enforceTenantIsolat
     if (validation.data.status === 'resolved' && existingAlert.status !== 'resolved') {
       updateData.resolvedAt = new Date();
     }
+    // Reopening (resolved → investigating/new/…) must CLEAR resolvedAt — otherwise
+    // the stale resolve time keeps counting the now-open alert as "resolved within
+    // SLA" and corrupts MTTR (the SLA aggregation keys purely on resolved_at IS NOT
+    // NULL). Mirrors the offense reopen fix in routes.ts.
+    if (validation.data.status && validation.data.status !== 'resolved' && validation.data.status !== 'closed') {
+      updateData.resolvedAt = null;
+    }
     if (validation.data.status === 'closed') {
       updateData.closedAt = new Date();
     }

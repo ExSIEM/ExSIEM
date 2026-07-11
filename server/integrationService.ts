@@ -858,8 +858,12 @@ export async function sendEmailNotification(
 ): Promise<IntegrationResult> {
   try {
     if (!process.env.SENDGRID_API_KEY) {
-      intLog.info(`Email notifications disabled (no SENDGRID_API_KEY) - would have sent to ${Array.isArray(config.to) ? config.to.join(', ') : config.to}`);
-      return { success: true, provider: 'email_smtp' };
+      // Report FAILURE, not success, when email can't actually be delivered.
+      // Returning success here made the delivery counters treat dropped security
+      // alerts as sent and flipped the connector's "Test" to active — a silent
+      // alerting blind spot. Mirrors emailService.ts's no-key behavior.
+      intLog.warn(`Email notification NOT sent — SENDGRID_API_KEY unset (to ${Array.isArray(config.to) ? config.to.join(', ') : config.to})`);
+      return { success: false, provider: 'email_smtp', error: 'SENDGRID_API_KEY not configured' };
     }
 
     const emoji = severityEmoji[payload.severity] || '';

@@ -9,9 +9,25 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.141.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.142.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.141.0) — Closed the three deferred items from round 54:** all three now fixed and verified
+> **Latest (2.142.0) — Correctness sweep round 57 (correlation uniqueField, PagerDuty dedup, offense/case SLA):**
+> a four-agent sweep across the correlation/Sigma engine, offense/case lifecycle, cloud connectors, and
+> notifications. **Detection —** the `uniqueField` (distinct-count) rule setting was compiled away, so ~35 shipped
+> rules degraded to plain event counts: "Password Spray" ({threshold:10, groupBy:sourceIp, **uniqueField:user**})
+> fired when a **single** account was brute-forced 10× from one IP instead of requiring 10 *distinct* users —
+> now `COUNT(DISTINCT user)` when the field maps to a real column; the compiled `in`/`not_in` operators also read
+> only the 9-field lowercase cache (so `not_in` on any other field was a no-op that passed every log). **Paging —**
+> alert notifications put the alert id at the payload top level while the PagerDuty/VictorOps dedup key reads
+> `metadata.alertId`, so every distinct alert from one rule collapsed to a **single** dedup key and on-call was
+> **never paged** for the 2nd+ incident; and the email connector reported dropped alerts as "delivered" (and
+> tested green) when SendGrid was unconfigured. **Offense/case —** reopening a resolved alert never cleared
+> `resolvedAt` (stale MTTR / SLA); case SLA breaches were only flagged when a case was opened/edited, so
+> overdue-but-untouched cases showed in-SLA in the KPI and list — now computed live. **Deferred:** the cloud
+> detection rule pack is largely inert (rules match a `source`/`message` shape the cloud parsers don't emit) —
+> flagged for a dedicated per-rule round. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.141.0) — Closed the three deferred items from round 54:** all three now fixed and verified
 > against a real Postgres. **Backups are now cluster-safe:** metadata lived in per-process in-memory arrays,
 > so under clustering a backup created on one worker was invisible to the others (list/download/storage-info
 > returned per-worker views — a backup made on worker 2 404'd from worker 3). It now persists in a shared

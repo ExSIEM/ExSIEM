@@ -239,7 +239,10 @@ export function registerCaseRoutes(app: any) {
         `),
         db.execute(sql`
           SELECT COUNT(*)::int AS cnt FROM cases
-          WHERE tenant_id = ${tenantId} AND sla_breached = true
+          WHERE tenant_id = ${tenantId}
+            AND (sla_breached = true
+                 OR (sla_deadline IS NOT NULL AND sla_deadline < NOW()
+                     AND status NOT IN ('resolved', 'closed')))
         `),
         db.execute(sql`
           SELECT COUNT(*)::int AS cnt FROM cases WHERE tenant_id = ${tenantId}
@@ -305,7 +308,20 @@ export function registerCaseRoutes(app: any) {
         .limit(limit)
         .offset(offset);
 
-      res.json(rows);
+      // Compute an effective SLA-breach flag for display. The stored `slaBreached`
+      // is only flipped when a case is opened or edited (no background sweeper), so
+      // a case whose deadline passed while untouched shows as in-SLA. Reflect the
+      // live breach here without mutating the row.
+      const now = Date.now();
+      const withLiveSla = rows.map((r: any) => ({
+        ...r,
+        slaBreached: r.slaBreached || (
+          r.slaDeadline != null && new Date(r.slaDeadline).getTime() < now &&
+          r.status !== 'resolved' && r.status !== 'closed'
+        ),
+      }));
+
+      res.json(withLiveSla);
     } catch (error: any) {
       caseLog.error(`GET /api/cases failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to fetch cases" });
@@ -495,8 +511,10 @@ export function registerCaseRoutes(app: any) {
           userId, prev.assignedTo ?? "", assignedTo ?? "");
       }
 
-      // SLA check
-      const deadlineToCheck = updates.slaDeadline ?? prev.slaDeadline;
+      // SLA check. Use key-presence, not `??`: a caller explicitly clearing the
+      // deadline (slaDeadline: null) would otherwise fall back to the OLD deadline
+      // and could get marked slaBreached in the same request that removed the SLA.
+      const deadlineToCheck = ('slaDeadline' in updates) ? updates.slaDeadline : prev.slaDeadline;
       const statusToCheck = updates.status ?? prev.status;
       if (deadlineToCheck && statusToCheck !== "resolved" && statusToCheck !== "closed") {
         if (new Date(deadlineToCheck) < new Date()) {

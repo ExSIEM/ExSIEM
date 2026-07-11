@@ -57,6 +57,9 @@ export interface CompiledRule {
   timeWindowMs: number;
   threshold: number;
   groupByField: string | null;
+  // When set (and mappable to a real column), the threshold is compared against
+  // COUNT(DISTINCT uniqueField) — "N distinct users from one IP", not N events.
+  uniqueField?: string | null;
   enabled: boolean;
   // Compiled closure (built at refresh time). One tight function per rule
   // that returns true if every condition matches the log. Pre-lowered
@@ -159,12 +162,16 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
       }
       case "in": {
         const set = new Set(value.toLowerCase().split(",").map(v => v.trim()));
-        checks.push((_log, lc) => set.has(lc[field] ?? ""));
+        // Use lcVal (raw-field fallback), not lc[field] — for a non-cached field
+        // (port, destinationPort, payload fields) lc[field] is undefined → "", so
+        // `in` never matched and `not_in` was `!set.has("")` === true for EVERY log
+        // (a null-inclusive negation no-op), diverging from the interpreted path.
+        checks.push((log, lc) => set.has(lcVal(log, lc)));
         break;
       }
       case "not_in": {
         const set = new Set(value.toLowerCase().split(",").map(v => v.trim()));
-        checks.push((_log, lc) => !set.has(lc[field] ?? ""));
+        checks.push((log, lc) => !set.has(lcVal(log, lc)));
         break;
       }
       case "exists":
@@ -367,6 +374,15 @@ export function normalizeGroupByField(gb: string | null | undefined): string | n
   return GROUPBY_FIELD_ALIASES[gb] ?? gb;
 }
 
+// Whitelist: normalized field name → real security_logs column (SQL-safe literal).
+// `user` is a reserved word so it must be emitted quoted. Used by both the groupBy
+// restriction and the uniqueField distinct-count. Fields absent here (process_name,
+// url, file_path, … which live in the JSONB payload) fall back to the count-all path.
+const SECURITY_LOG_COLUMN_MAP: Record<string, string> = {
+  source: "source", sourceIp: "source_ip", destinationIp: "destination_ip",
+  user: '"user"', category: "category", level: "level",
+};
+
 async function refreshCorrelationRules(): Promise<void> {
   try {
     // Exclude BOTH NULL and empty-string tenants: a rule with tenant_id = ''
@@ -409,6 +425,7 @@ async function refreshCorrelationRules(): Promise<void> {
         timeWindowMs: (rule.timeWindowMinutes || 5) * 60 * 1000,
         threshold: ruleLogic.threshold || 1,
         groupByField: normalizeGroupByField(ruleLogic.groupBy),
+        uniqueField: normalizeGroupByField(ruleLogic.uniqueField),
         enabled: true,
       };
       // Build the tight match closure once per rule. See compileRule.
@@ -600,25 +617,26 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
       // map lets each group have its own cooldown window.
       if (isGroupOnCooldown(rule.id, groupVal, rule.timeWindowMs)) return;
 
-      // Map camelCase field names to DB column names — only whitelisted fields allowed.
-      // NOTE: the security_logs column is literally named `user`, a SQL reserved
-      // word, so it must be emitted QUOTED ("user"). The prior mapping to a
-      // nonexistent `user_field` made every grouped-by-user count query throw
-      // ("column user_field does not exist") — so grouped-by-user rules (e.g.
-      // password-spray by account) never fired. Quoted identifier fixes it.
-      const colMap: Record<string, string> = {
-        source: "source", sourceIp: "source_ip", destinationIp: "destination_ip",
-        user: '"user"', category: "category", level: "level",
-      };
-      const col = colMap[rule.groupByField];
+      // Map field names to DB columns via the shared whitelist (the security_logs
+      // column is literally named `user`, a reserved word, so it is emitted QUOTED).
+      const col = SECURITY_LOG_COLUMN_MAP[rule.groupByField];
       if (col) {
         groupByClause = sql`AND ${sql.raw(col)} = ${groupVal}`;
       }
     }
   }
 
+  // uniqueField (distinct-count) support: a rule like Password Spray
+  // {threshold: 10, groupBy: sourceIp, uniqueField: user} means "10 DISTINCT users
+  // from one IP", not 10 events. Previously uniqueField was ignored, so a single
+  // account brute-forced 10× from one IP false-fired the spray alert. When the
+  // field maps to a real column, count DISTINCT of it; otherwise fall back to
+  // COUNT(*) (unchanged behavior, no regression for payload-only fields).
+  const uniqueCol = rule.uniqueField ? SECURITY_LOG_COLUMN_MAP[rule.uniqueField] : undefined;
+  const countExpr = uniqueCol ? sql`COUNT(DISTINCT ${sql.raw(uniqueCol)})` : sql`COUNT(*)`;
+
   const countSubquery = sql`(
-    SELECT COUNT(*) FROM security_logs
+    SELECT ${countExpr} FROM security_logs
      WHERE tenant_id = ${tenantId}
        AND timestamp >= ${windowStart}
        ${patternClause}
@@ -1463,6 +1481,12 @@ export async function dispatchAlertNotifications(alert: any, tenantId: string): 
       category: alert.category || "other",
       timestamp: new Date().toISOString(),
       alertId: alert.id,
+      // stableAlertKey (PagerDuty dedup_key / VictorOps entity_id) derives from
+      // metadata.alertId — without this the id lived only at the top level, so it
+      // fell back to title|source and EVERY distinct alert from one correlation rule
+      // collapsed to a single dedup key, suppressing all but the first as duplicates
+      // and never paging on-call for genuinely separate incidents.
+      metadata: { alertId: alert.id, offenseId: alert.offenseId },
       source: "correlation_engine",
     };
 
