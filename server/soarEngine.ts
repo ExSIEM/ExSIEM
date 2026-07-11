@@ -710,11 +710,24 @@ export async function executePlaybook(
   // to running→completed in place (instead of spawning a parallel execution).
   let execution: typeof soarPlaybookExecutions.$inferSelect;
   if (existingExecutionId) {
+    // Defense-in-depth: the resume update must ONLY promote a row that is genuinely
+    // an approved, still-pending execution for THIS playbook's tenant. Filtering by
+    // id alone trusted the caller to have verified approval — a footgun if any route
+    // (mobile/AI/a future one) ever passes an existingExecutionId without the atomic
+    // status check the /executions approve route does. Requiring
+    // status='waiting_approval' + matching playbookId + tenantId makes the engine
+    // fail-closed: an arbitrary/already-run/other-tenant id updates zero rows → throw,
+    // so a requiresApproval playbook can't be run unattended by replaying an id.
     const [resumed] = await db.update(soarPlaybookExecutions)
       .set({ status: "running", startedAt: new Date(), totalSteps: steps.length })
-      .where(eq(soarPlaybookExecutions.id, existingExecutionId))
+      .where(and(
+        eq(soarPlaybookExecutions.id, existingExecutionId),
+        eq(soarPlaybookExecutions.status, "waiting_approval"),
+        eq(soarPlaybookExecutions.playbookId, playbookId),
+        eq(soarPlaybookExecutions.tenantId, playbook.tenantId),
+      ))
       .returning();
-    if (!resumed) throw new Error("Execution record not found for resume");
+    if (!resumed) throw new Error("Execution record not found, not awaiting approval, or not owned by this playbook/tenant");
     execution = resumed;
   } else {
     // Atomically enforce the per-playbook concurrent execution limit and insert the

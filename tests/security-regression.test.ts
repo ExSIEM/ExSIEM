@@ -1416,6 +1416,28 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     `edrCollectors.ts: every fetch (${fetches}) must set redirect:'error' (found ${redirects})`);
 }
 
+// ── 140. SOAR resume must fail-closed: status + tenant + playbook scoped ─────────
+{
+  const soar = stripComments(read("server/soarEngine.ts"));
+  // The existingExecutionId resume update must not trust id alone; require the row
+  // to be waiting_approval AND belong to this playbook + tenant, so a replayed/
+  // arbitrary/cross-tenant id promotes zero rows (throws) rather than running an
+  // unapproved requiresApproval playbook.
+  ok(/eq\(soarPlaybookExecutions\.status,\s*["']waiting_approval["']\)/.test(soar) &&
+     /eq\(soarPlaybookExecutions\.playbookId,\s*playbookId\)/.test(soar) &&
+     /eq\(soarPlaybookExecutions\.tenantId,\s*playbook\.tenantId\)/.test(soar),
+    "soarEngine.ts: resume update must be scoped by status='waiting_approval' + playbookId + tenantId (approval-replay defense)");
+}
+
+// ── 141. Reference-set by-id storage methods must accept a tenant scope ──────────
+{
+  const st = stripComments(read("server/storage.ts"));
+  ok(/async getReferenceSet\(id: string, tenantId\?: string\)/.test(st) &&
+     /async updateReferenceSet\(id: string, refSet: Partial<ReferenceSet>, tenantId\?: string\)/.test(st) &&
+     /async deleteReferenceSet\(id: string, tenantId\?: string\)/.test(st),
+    "storage.ts: getReferenceSet/updateReferenceSet/deleteReferenceSet must accept a tenantId to scope by-id access (latent cross-tenant primitive)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

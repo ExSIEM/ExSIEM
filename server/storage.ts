@@ -2449,21 +2449,33 @@ export class DatabaseStorage implements IStorage {
     return await db.select().from(referencesets).orderBy(desc(referencesets.createdAt)).limit(500);
   }
 
-  async getReferenceSet(id: string): Promise<ReferenceSet | undefined> {
-    const [result] = await db.select().from(referencesets).where(eq(referencesets.id, id));
+  // The by-id reference-set methods take an OPTIONAL tenantId. When a caller
+  // supplies it, the query is scoped so a foreign id can't be read/updated/deleted
+  // across tenants (a latent cross-tenant primitive — these are the only refset
+  // methods without a tenant filter). Any route that wires these up MUST pass the
+  // request's tenantId; the param is optional only for privileged/system callers.
+  async getReferenceSet(id: string, tenantId?: string): Promise<ReferenceSet | undefined> {
+    const [result] = await db.select().from(referencesets)
+      .where(tenantId
+        ? and(eq(referencesets.id, id), eq(referencesets.tenantId, tenantId))
+        : eq(referencesets.id, id));
     return result;
   }
 
-  async updateReferenceSet(id: string, refSet: Partial<ReferenceSet>): Promise<ReferenceSet> {
+  async updateReferenceSet(id: string, refSet: Partial<ReferenceSet>, tenantId?: string): Promise<ReferenceSet> {
     const [result] = await db.update(referencesets)
       .set({ ...refSet, updatedAt: new Date() })
-      .where(eq(referencesets.id, id))
+      .where(tenantId
+        ? and(eq(referencesets.id, id), eq(referencesets.tenantId, tenantId))
+        : eq(referencesets.id, id))
       .returning();
     return result;
   }
 
-  async deleteReferenceSet(id: string): Promise<void> {
-    await db.delete(referencesets).where(eq(referencesets.id, id));
+  async deleteReferenceSet(id: string, tenantId?: string): Promise<void> {
+    await db.delete(referencesets).where(tenantId
+      ? and(eq(referencesets.id, id), eq(referencesets.tenantId, tenantId))
+      : eq(referencesets.id, id));
   }
 
   // Custom Dashboard operations

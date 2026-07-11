@@ -2,6 +2,44 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.155.0] - 2026-07-11
+
+### Audit-backlog close-out: SOAR approval-replay + reference-set tenant scoping
+
+Two defense-in-depth items from the standing audit backlog, both fail-closed
+hardenings on tenant/authorization boundaries (neither exploitable today; both
+removed a footgun a future route could trip).
+
+- **SOAR approval-replay defense (`soarEngine.ts`).** `executePlaybook`'s resume
+  branch promoted a `waiting_approval` execution to `running` filtering by
+  `existingExecutionId` **alone** — trusting the caller to have verified approval.
+  The `/api/soar/executions` approve route does gate correctly (atomic
+  `updateSoarPlaybookExecutionIfStatus`), but any other path passing an
+  `existingExecutionId` (mobile/AI/a future route) could have replayed an arbitrary,
+  already-run, or cross-tenant id to run a `requiresApproval` playbook (e.g. host
+  isolation, `run_script`) unattended. The resume update is now scoped by
+  `status='waiting_approval'` AND `playbookId` AND `tenantId`, so a mismatched id
+  promotes zero rows and throws — the engine fails closed regardless of the caller.
+- **Reference-set by-id tenant scoping (`storage.ts`).** `getReferenceSet` /
+  `updateReferenceSet` / `deleteReferenceSet` filtered by `id` only — a latent
+  cross-tenant read/write/delete primitive (the only refset methods without a
+  tenant filter; no callers today). Each now takes an optional `tenantId` that,
+  when supplied, scopes the query with `AND tenant_id = …`, so any route that wires
+  these up gets tenant isolation by construction.
+
+### Tests
+- 2 new source-invariant guards in `security-regression.test.ts` (#140–141): the
+  SOAR resume update must be status/playbook/tenant scoped, and the reference-set
+  by-id methods must accept a tenant scope. gate 212/212.
+
+### Still open (coordinated with the active parallel effort)
+- **EDR-collector DNS-rebinding SSRF** (`edrCollectors.ts`, ~43 poller fetches):
+  pre-flight `isPublicFetchUrlSafe(baseUrl)` + global `fetch()` re-resolves at
+  connect. Same TOCTOU class fixed elsewhere via `safeFetchJson`; round 67 added
+  `redirect:"error"` and the full `safeFetchJson` retrofit is on that round's own
+  deferred list. Left to that workstream to avoid a large collision on an
+  actively-churning file.
+
 ## [2.154.0] - 2026-07-11
 
 ### Round 68: hunt-workbench duplicate runs + silent-miss, license status

@@ -9,9 +9,22 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.154.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.155.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.154.0) — Round 68: hunt-workbench duplicate runs + silent-miss, license status:**
+> **Latest (2.155.0) — Audit-backlog close-out: SOAR approval-replay + reference-set tenant scoping:** two
+> fail-closed hardenings on authorization/tenant boundaries (neither exploitable today; both remove a footgun a
+> future route could trip). **SOAR —** `executePlaybook`'s resume branch promoted a `waiting_approval` execution
+> to `running` by `existingExecutionId` **alone**, trusting the caller to have verified approval; the approve
+> route does gate correctly, but any other path (mobile/AI/future) passing an id could replay an arbitrary,
+> already-run, or cross-tenant execution to run a `requiresApproval` playbook (host isolation, `run_script`)
+> unattended. The resume update is now scoped by `status='waiting_approval'` + `playbookId` + `tenantId` →
+> fails closed. **Reference sets —** the by-id `get`/`update`/`delete` storage methods filtered by `id` only (a
+> latent cross-tenant primitive, no callers today); each now takes an optional `tenantId` that scopes the query.
+> 2 new gate invariants (#140–141); gate 212/212, tsc + smoke green. The remaining live item — the EDR-collector
+> DNS-rebinding SSRF (~43 poller fetches) — is left to the active parallel round that owns that file. See
+> [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.154.0) — Round 68: hunt-workbench duplicate runs + silent-miss, license status:**
 > a four-way multi-agent sweep (reference-sets/suppression/saved-searches/hunt, provisioning/tenant/quota/licensing,
 > data-export/forensics/backup, realtime WS/SSE/schedulers); three subsystems reviewed largely clean. **Hunt
 > workbench —** the scheduled-hunt runner was gated only by a **per-node** `workerId()` check with no leader gate or
