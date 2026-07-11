@@ -7,19 +7,17 @@
 > (correlation-rules, sla-configs, suppression-rules, ai-task-assignments); later
 > increments added offense-artifacts, report-templates, saved-searches, gate-rules,
 > scheduled-reports, themes, ueba-anomalies, dark-web-mentions,
-> credential-breaches, network-assets, network-segments, ueba-risk-rules, and the
-> secret-masking set (notification-channels, misp-configs, webhooks,
-> credential-monitoring-domains) — each tenant-scoped, mirroring its sibling
-> PATCH/PUT/DELETE gate, and masking credentials with the same helper the list
-> route uses.
+> credential-breaches, network-assets, network-segments, ueba-risk-rules,
+> dashboard-widgets, and the secret-masking set (notification-channels,
+> misp-configs, webhooks, credential-monitoring-domains, ai-models) — each
+> tenant-scoped, mirroring its sibling PATCH/PUT/DELETE gate; the secret-masking
+> set additionally masks credentials with the same helper the list route uses.
 
 | Resource | Existing item methods | Notes |
 |----------|----------------------|-------|
-| `/api/ai-models/:id` | PATCH |  |
 | `/api/api-keys/:id` | DELETE |  |
 | `/api/backups/secure/:id` | DELETE |  |
 | `/api/cluster/nodes/:id` | DELETE |  |
-| `/api/dashboard-widgets/:id` | DELETE, PUT |  |
 | `/api/data-export/webhooks/:id` | DELETE, PUT | ⚠️ mask secrets/credentials |
 | `/api/deception/honeypots/:id` | DELETE, PATCH |  |
 | `/api/entity-profiling-configs/:id` | DELETE, PATCH |  |

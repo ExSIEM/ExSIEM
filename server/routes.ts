@@ -6990,11 +6990,25 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // Single-item GET (API_GAPS backlog closure). apiKey is masked with maskModel,
+  // the same helper the list route uses — the response never carries the key.
+  app.get("/api/ai-models/:id", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const model = await storage.getAiModel(req.params.id);
+      if (!model) return res.status(404).json({ message: "Model not found" });
+      if (!assertTenantAccess(req, res, (model as any).tenantId, "Model")) return;
+      res.json(maskModel(model));
+    } catch (error: any) {
+      routeLog.error(`Error fetching AI model: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch AI model" });
+    }
+  });
+
   app.patch("/api/ai-models/:id", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
     try {
       const { id } = req.params;
       const tenantId = (req as any).tenantId;
-      
+
       // Verify model exists and belongs to tenant
       const existingModel = await storage.getAiModel(id);
       if (!existingModel) return res.status(404).json({ message: "Model not found" });
@@ -13191,11 +13205,29 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // Single-item GET (API_GAPS backlog closure). A widget has no tenantId of its
+  // own, so access is verified via the parent dashboard's tenant — exactly as the
+  // PUT/DELETE do.
+  app.get("/api/dashboard-widgets/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const widget = await storage.getDashboardWidget(req.params.id);
+      if (!widget) return res.status(404).json({ message: "Widget not found" });
+      const dashboard = await storage.getCustomDashboard(widget.dashboardId);
+      if (!dashboard || dashboard.tenantId !== req.tenantId) {
+        return res.status(404).json({ message: "Widget not found" });
+      }
+      res.json(widget);
+    } catch (error: any) {
+      routeLog.error(`Error fetching dashboard widget: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch dashboard widget" });
+    }
+  });
+
   app.put("/api/dashboard-widgets/:id", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
       const userId = req.user?.claims?.sub;
-      
+
       const existingWidget = await storage.getDashboardWidget(id);
       if (!existingWidget) {
         return res.status(404).json({ message: "Widget not found" });
