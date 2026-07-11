@@ -115,6 +115,7 @@ import { aiClassifier } from './aiStreamClassifier';
 import { aiLoadBalancer, invalidateAiModelCache } from './aiLoadBalancer';
 import { shouldForwardLogs, forwardLogsToManager } from './ingestForwarder';
 import { ingestQueueEnabled, enqueueToIngestQueue } from './ingestQueue';
+import { toOcsf, fromOcsf, isOcsfEvent, OCSF_VERSION } from './ocsf';
 import { otlpLogsToEntries, countOtlpLogRecords } from './otlpIngest';
 import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig } from './samlAuth';
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
@@ -2224,6 +2225,54 @@ export async function registerRoutes(app: Express): Promise<Server> {
       routeLog.info('agent-addons/dist not present — /downloads/agent-addons/ links will 404 (optional sidecars)');
     }
   }
+
+  // ── OCSF 1.1 interop (Tier 4) ─────────────────────────────────────────────
+  // Export recent security logs as OCSF events (AWS Security Lake / Splunk /
+  // Snowflake / Panther ingest), and import foreign OCSF events into the pipeline.
+  // GET /api/logs/ocsf/export?limit=N
+  app.get("/api/logs/ocsf/export", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId;
+      const limit = Math.min(10_000, Math.max(1, parseInt(req.query.limit as string, 10) || 1000));
+      const logs = await storage.getSecurityLogs(tenantId, limit);
+      res.json({ version: OCSF_VERSION, count: logs.length, events: logs.map((l: any) => toOcsf(l)) });
+    } catch (err: any) {
+      routeLog.error(`OCSF export failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      res.status(500).json({ message: "OCSF export failed" });
+    }
+  });
+
+  // POST /api/logs/ocsf/import — body: an OCSF event or an array (or {events:[…]}).
+  app.post("/api/logs/ocsf/import", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId;
+      const body = req.body;
+      const rawEvents: any[] = Array.isArray(body) ? body : Array.isArray(body?.events) ? body.events : [body];
+      const MAX = 10_000;
+      if (rawEvents.length > MAX) {
+        return res.status(413).json({ message: `Too many events (${rawEvents.length}); cap is ${MAX} per request.` });
+      }
+      const valid = rawEvents.filter(isOcsfEvent);
+      const rejected = rawEvents.length - valid.length;
+      const logs = valid.map((ev) => {
+        const n = fromOcsf(ev);
+        return {
+          timestamp: n.timestamp, source: n.source, level: n.level, category: n.category,
+          message: n.message, rawPayload: n.rawPayload,
+          sourceIp: n.sourceIp, user: n.user, destinationIp: n.destinationIp,
+        };
+      });
+      let accepted = 0, dropped = 0;
+      if (logs.length > 0) {
+        const r = await processIngestedLogs(logs as any, tenantId, randomUUID(), "ocsf");
+        accepted = r.accepted; dropped = r.dropped;
+      }
+      res.json({ received: rawEvents.length, rejected, accepted, dropped });
+    } catch (err: any) {
+      routeLog.error(`OCSF import failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      res.status(500).json({ message: "OCSF import failed" });
+    }
+  });
 
   // Production SIEM Routes (alerts, correlation rules, compliance, integrations)
   app.use('/api/siem', productionSiemRoutes);

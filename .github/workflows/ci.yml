@@ -157,6 +157,8 @@ jobs:
         run: npx tsx tests/community-simulated-label.test.ts
       - name: Cluster leader election (advisory-lock single leader for cluster-wide engines; per-node work stays per-node; single-node preserved)
         run: npx tsx tests/leader-election.test.ts
+      - name: OCSF 1.1 import/export (class/severity mapping, observables, loss-free round-trip, route wiring)
+        run: npx tsx tests/ocsf.test.ts
       - name: Agent sidecar auto-provisioner (manifest fetch, os/arch select, download+verify, fail-closed, idempotent)
         run: npx tsx tests/agent-ktelfetch.test.ts
       - name: Hardware harness simulation
