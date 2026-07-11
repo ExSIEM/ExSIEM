@@ -9,9 +9,30 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.147.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.148.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.147.0) — Round 62: fix the HIGH leader-election split-brain + close deferred client/SSE backlog:**
+> **Latest (2.148.0) — Round 63: historical-tier query correctness + SOAR paging + endpoint-agent data-loss fixes:**
+> a four-way multi-agent sweep (ClickHouse/cold read path, ExQL, SOAR executors, Go processor + endpoint agents),
+> every finding verified against source. **Search —** long-range queries silently lost data: the cold/ClickHouse
+> fan-out gate fired only past a fixed 30-day boundary, but Postgres physically deletes warm rows at
+> `warmRetentionDays` (default **7d**), so any query starting in the **7–30 day window** was served by Postgres
+> alone — which no longer held those rows — and the historical tier was never consulted (a ~23-day silent hole).
+> The fan-out now triggers on the tenant's actual warm-retention boundary. Two more ExQL correctness fixes: a `|
+> where` DB-field filter was dropped for the historical portion of a long-range query (over-inclusive results), and
+> `ioclookup … | where ioc_match = true` ignored the page cursor so page 2+ repeated page 1. **SOAR —** the
+> `send_notification` executor recorded a step as **successful even when delivery failed** (the Slack/Discord/Teams
+> helpers return `{success:false}` without throwing, and a plain webhook 500 set `{sent:false}`) — so a failed
+> incident page left the run all-green and the on-call was never told; it now surfaces the failure. **Endpoint
+> agent —** the file tailer split a log line into two events when a read landed mid-line (mid-write or the 64KB cap);
+> the Windows event watcher advanced its time cursor to the post-query callback time, silently dropping any
+> 4624/4625/4634 auth event written while `wevtutil` ran; and the live queue drained only one 100-event batch per
+> flush, so a high-volume source out-ran the drain and grew memory without bound (OOM). All three fixed. **Deferred
+> (documented):** the ExQL virtual-source predicate (`firewall last 90d`) isn't yet re-applied in-memory to
+> historical-tier rows (needs a matcher mirroring ~90 SQL blocks), cross-tier pagination beyond page 1 can still
+> duplicate, and the out-of-box SOAR playbook pack has broad content drift (`$var`/`endpoint`/`ipList`) needing a
+> coordinated rewrite. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.147.0) — Round 62: fix the HIGH leader-election split-brain + close deferred client/SSE backlog:**
 > the multi-node HA leader election (`CLUSTER_LEADER_ELECTION=true`) elected one leader and started the
 > cluster-singleton engines (UEBA, retention, tiering, community-sync, …) on it — but had **no demotion path**.
 > When a leader's pinned Postgres session died (network blip, failover), `pg_advisory_lock` auto-released and a peer

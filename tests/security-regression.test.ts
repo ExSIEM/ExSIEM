@@ -1322,6 +1322,32 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "index.ts: must register onLoseLeader → stopSingletonEngines so a demoted node stops cluster-singleton work");
 }
 
+// ── 140. SOAR send_notification must surface delivery failures ─────────────────
+{
+  const se = stripComments(read("server/soarEngine.ts"));
+  // The delivery helpers return { success:false } (they don't throw) and the
+  // plain-webhook branch sets { sent: resp.ok }; executeStep only fails a step on
+  // a throw. Without this check a failed page was recorded as a SUCCESSFUL step —
+  // onFailure never fired and the on-call was silently never notified.
+  ok(/output\.sent === false \|\| output\.success === false/.test(se) &&
+     /case "send_notification"/.test(se),
+    "soarEngine.ts: send_notification must throw on failed delivery (sent/success===false) so the step isn't falsely marked success");
+}
+
+// ── 141. ExQL long-range fan-out must gate on the warm-retention boundary ───────
+{
+  const eq = stripComments(read("server/exqlEngine.ts"));
+  const st = stripComments(read("server/storageTieringEngine.ts"));
+  // PG physically retains only ~warmRetentionDays of logs (warm→cold DELETEs
+  // older rows), so gating the cold/CH fan-out on a fixed 30d constant left a
+  // [warmRetention, 30d] window served by NEITHER tier — silent data loss. The
+  // fan-out boundary must be driven by the tenant's warm-retention days.
+  ok(/getWarmRetentionDays/.test(eq) && /fanoutBoundaryDays\s*=\s*Math\.min/.test(eq),
+    "exqlEngine.ts: long-range fan-out must gate on min(CH_FANOUT_DAYS, warmRetentionDays), not a fixed constant");
+  ok(/export async function getWarmRetentionDays/.test(st),
+    "storageTieringEngine.ts: must export getWarmRetentionDays for the read-path fan-out gate");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

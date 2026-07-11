@@ -271,6 +271,16 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
         } else {
           output = { sent: false, message: "No webhook URL configured" };
         }
+        // The delivery helpers (sendSlack/Discord/Teams) return { success:false }
+        // on failure and DO NOT throw, and the plain-webhook branch sets
+        // { sent: resp.ok }; executeStep only marks a step failed when it throws.
+        // Without this check a failed page (webhook 500, rate-limit, missing URL)
+        // was recorded as a SUCCESSFUL step — onFailure never fired, stepsFailed
+        // stayed 0, and the on-call was silently never notified. Surface the
+        // failure so the execution reflects reality.
+        if (output && (output.sent === false || output.success === false)) {
+          throw new Error(output.error || output.message || "Notification delivery failed");
+        }
         break;
       }
 

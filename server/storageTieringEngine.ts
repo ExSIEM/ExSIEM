@@ -730,6 +730,31 @@ async function getTierConfig(tenantId: string, defaultPolicy?: any, preloadedPol
   return DEFAULT_CONFIG;
 }
 
+// ── Warm-retention boundary lookup (read path) ───────────────────────────────
+// The query fan-out gate (exqlEngine) needs to know, cheaply and per query, how
+// far back Postgres physically retains logs. warm→cold DELETEs rows older than
+// warmRetentionDays from PG, so any query starting older than that boundary MUST
+// consult the cold/ClickHouse tier or it silently returns incomplete data. A
+// short TTL cache keeps this off the DB on the hot query path.
+const _warmRetentionCache = new Map<string, { days: number; expires: number }>();
+const WARM_RETENTION_CACHE_TTL_MS = 60_000;
+
+/** Effective warmRetentionDays for a tenant (cached ~60s). Falls back to the
+ *  default on any error — safe, since fanning out slightly early is harmless
+ *  (the cold tier just contributes fewer rows and the id-dedup drops overlap). */
+export async function getWarmRetentionDays(tenantId: string): Promise<number> {
+  const now = Date.now();
+  const cached = _warmRetentionCache.get(tenantId);
+  if (cached && cached.expires > now) return cached.days;
+  let days = DEFAULT_CONFIG.warmRetentionDays;
+  try {
+    const cfg = await getTierConfig(tenantId);
+    days = cfg.warmRetentionDays;
+  } catch { /* keep default on error */ }
+  _warmRetentionCache.set(tenantId, { days, expires: now + WARM_RETENTION_CACHE_TTL_MS });
+  return days;
+}
+
 // ── Main Tiering Cycle ───────────────────────────────────────────────────────
 
 let tieringCycleRunning = false;

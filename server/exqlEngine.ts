@@ -3686,7 +3686,14 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             totalCount = rows.length;
             rows = rows.slice(0, requestedLimit);
           } else {
-            rows = rows.slice(0, requestedLimit);
+            // Re-apply the caller's page cursor. A query that pools ONLY because of
+            // ioclookup + a virtual-IOC `where` (e.g. `… | ioclookup sourceIp |
+            // where ioc_match = true`) isn't covered by the offset-slice guard
+            // above (its condition omits the ioc-where case), and pooled queries
+            // fetch from row 0 — so slicing [0, limit) here returned page 1 again
+            // for every page. poolOffset is 0 on the non-pooled path (DB already
+            // offset), so this is a no-op there; totalCount was set pre-slice above.
+            rows = rows.slice(poolOffset, poolOffset + requestedLimit);
           }
         }
         // In-memory aggregation for skipDbAgg without ioclookup (e.g. bin+top, bin+stats)
@@ -3739,8 +3746,38 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // which have already returned above via executeAggregation/executeTimechart).
         {
           const since = parsed.timeRange?.start;
-          const isLongRange = since != null && (Date.now() - since.getTime()) > CH_FANOUT_DAYS * 86_400_000;
+          // Fan-out boundary: PG physically retains only ~warmRetentionDays of logs
+          // (warm→cold DELETEs older rows), so a query starting older than that MUST
+          // consult the cold/ClickHouse tier or it silently misses the
+          // [warmRetention, CH_FANOUT_DAYS] window (~23 days with the defaults:
+          // warm=7d, fan-out const=30d — a HIGH data-loss hole). Trigger on the
+          // SMALLER of the operator fan-out constant and the tenant's warm-retention
+          // boundary so the hole closes regardless of config; fanning out earlier
+          // than strictly necessary is harmless (id-dedup drops the PG overlap).
+          let fanoutBoundaryDays = CH_FANOUT_DAYS;
+          if (since != null && tenantId) {
+            try {
+              const { getWarmRetentionDays } = await import("./storageTieringEngine");
+              fanoutBoundaryDays = Math.min(CH_FANOUT_DAYS, await getWarmRetentionDays(tenantId));
+            } catch { /* keep CH_FANOUT_DAYS on error */ }
+          }
+          const isLongRange = since != null && (Date.now() - since.getTime()) > fanoutBoundaryDays * 86_400_000;
           const useFanout = isLongRange && clickhouse.isEnabled;
+          // Residual filters re-applied to historical-tier rows in memory. The
+          // fan-out pushes only a few equality fields down to CH/cold, so without
+          // this a long-range query's `action:`/`port:`/etc. base filters AND its
+          // `| where` DB-field pipes were dropped for the historical window,
+          // returning over-inclusive rows. `| where` pipes live in parsed.pipes
+          // (never parsed.filters), so merge them in here. Only AND-semantics
+          // `where` pipes are added — `where_or` (OR) can't be expressed through
+          // filterTierRows' all-must-match pass and stays unhandled (conservative:
+          // it over-includes rather than wrongly excludes). filterTierRows itself
+          // restricts to SAFE_TIER_FILTER_FIELDS, so virtual-source/computed
+          // predicates the tier rows don't carry are still skipped.
+          const tierResidualFilters = [
+            ...parsed.filters,
+            ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as unknown as Filter),
+          ];
           if (useFanout) {
             // Extract simple filter values that ClickHouse understands
             const _levelPipe = parsed.pipes.find(p => p.type === "where" && (p.args as any).field === "level" && (p.args as any).operator === "=");
@@ -3822,7 +3859,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // Re-apply the query's non-pushed-down filters (action/port/user/protocol/…)
             // in memory — CH only received level/source/sourceIp/search, so without this
             // a long-range `action:denied` returned every historical row unfiltered.
-            const chFiltered = filterTierRows(chFresh, parsed.filters);
+            const chFiltered = filterTierRows(chFresh, tierResidualFilters);
             rows = rows.concat(chFiltered).slice(0, queryLimit);
             // CH holds the complete retained range (⊇ PG's recent window), so its
             // count is the best total; max() degrades to pgTotal if CH errored.
@@ -3830,7 +3867,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             fanoutMeta = { enabled: true, pgRows: pgRowCount, chRows: chFiltered.length };
             queryPlan = {
               tiers: ["hot_warm", "clickhouse"],
-              reason: `time range crosses ${CH_FANOUT_DAYS}d boundary; ClickHouse enabled — using as long-range tier`,
+              reason: `time range crosses the ${fanoutBoundaryDays}d warm-retention boundary; ClickHouse enabled — using as long-range tier`,
               perTier: [
                 { tier: "hot_warm", rows: pgRowCount },
                 { tier: "clickhouse", rows: chFiltered.length },
@@ -3891,7 +3928,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               // memory — the cold reader only received level/source/source_ip/category/
               // search, so without this a long-range `action:denied` merged in every
               // cold row regardless of the filter and inflated totalCount.
-              const coldFiltered = filterTierRows(normalized, parsed.filters);
+              const coldFiltered = filterTierRows(normalized, tierResidualFilters);
               // concat instead of spread — see fanout merge above for rationale.
               rows = rows.concat(coldFiltered).slice(0, requestedLimit);
               totalCount += coldFiltered.length;
@@ -3907,7 +3944,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               const filesPruned = Math.max(0, cold.filesEligible - cold.filesScanned);
               queryPlan = {
                 tiers: ["hot_warm", "cold_parquet"],
-                reason: `time range crosses ${CH_FANOUT_DAYS}d boundary; ClickHouse off — using Parquet cold tier${filesPruned ? ` (${filesPruned} files pruned via column_stats/bloom)` : ""}`,
+                reason: `time range crosses the ${fanoutBoundaryDays}d warm-retention boundary; ClickHouse off — using Parquet cold tier${filesPruned ? ` (${filesPruned} files pruned via column_stats/bloom)` : ""}`,
                 perTier: [
                   { tier: "hot_warm", rows: rows.length - coldFiltered.length },
                   { tier: "cold_parquet", rows: coldFiltered.length, ms: cold.ms, filesScanned: cold.filesScanned, filesPruned, bytesRead: cold.bytesRead },
@@ -3925,7 +3962,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             queryPlan = {
               tiers: ["hot_warm"],
               reason: since
-                ? `time range within ${CH_FANOUT_DAYS}d — no long-range fanout needed`
+                ? `time range within the ${fanoutBoundaryDays}d warm-retention boundary — no long-range fanout needed`
                 : "no time range — defaulted to hot/warm only",
               perTier: [{ tier: "hot_warm", rows: rows.length }],
             };

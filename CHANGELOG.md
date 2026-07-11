@@ -2,6 +2,74 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.148.0] - 2026-07-11
+
+### Round 63: historical-tier query correctness + SOAR paging + endpoint-agent data-loss fixes
+
+A four-way multi-agent sweep (ClickHouse/cold read path, ExQL, SOAR executors, Go
+processor + endpoint agents). Every finding was traced against current source before
+fixing; the risky/ambiguous ones are deferred with documentation below.
+
+**Search / historical tier**
+- **HIGH — long-range queries silently lost the 7–30 day window** (`exqlEngine.ts`,
+  `storageTieringEngine.ts`). The cold/ClickHouse fan-out gate fired only when a query's
+  start was older than a fixed `CH_FANOUT_DAYS` (default 30d), but the tiering engine
+  physically DELETEs warm rows from Postgres at `warmRetentionDays` (default 7d). So any
+  query starting between 7 and 30 days ago was served by Postgres alone — which no longer
+  held those rows — and the cold/CH tier was never consulted, silently returning
+  incomplete data (a ~23-day hole with the default config, even when ClickHouse held the
+  full 90 days). The fan-out now triggers on `min(CH_FANOUT_DAYS, warmRetentionDays)` via
+  a new cached `getWarmRetentionDays(tenantId)`, so the hole closes for any config;
+  fanning out earlier than strictly necessary is harmless (id-dedup drops the overlap).
+- **MED — `| where` DB-field filters dropped on the historical tier** (`exqlEngine.ts`).
+  Only base-segment `parsed.filters` were re-applied to cold/CH rows; `| where` pipes live
+  in `parsed.pipes` and were never re-applied, so a long-range `… | where action = block`
+  returned every action for the historical window. AND-semantics `where` pipes are now
+  merged into the residual filter pass (restricted to the safe tier fields).
+- **MED — `ioclookup … | where ioc_match = true` ignored pagination** (`exqlEngine.ts`).
+  A query that pooled solely because of an IOC-virtual `where` wasn't covered by the
+  offset-slice guard, so it sliced `[0, limit)` and page 2+ repeated page 1. Now re-applies
+  the caller's page cursor after the post-enrichment filter.
+
+**SOAR**
+- **HIGH — `send_notification` reported success on failed delivery** (`soarEngine.ts`). The
+  Slack/Discord/Teams helpers return `{success:false}` on failure (they don't throw) and
+  the plain-webhook branch sets `{sent: resp.ok}`; `executeStep` only fails a step on a
+  throw. So a failed incident page (webhook 500, rate-limit, missing URL) was recorded as a
+  SUCCESSFUL step — `onFailure` never fired, `stepsFailed` stayed 0, and the on-call was
+  silently never notified. The executor now throws when `sent`/`success` is false.
+
+**Endpoint agent** (`agent/exsiem-agent.js`)
+- **HIGH — file tailer split log lines into two events.** A read landing mid-line (file
+  written mid-poll, or the 64KB read cap) shipped the trailing partial line as a complete
+  event and advanced past it, so `Failed password for admin from 1.2.3.4` could arrive as
+  two corrupted events — defeating downstream brute-force/threshold detection. A partial
+  trailing line is now held back until its newline arrives.
+- **MED — Windows event watcher lost auth events.** The time cursor was advanced to the
+  post-query callback time, so any 4624/4625/4634 event written between the `wevtutil`
+  snapshot and the callback (up to the 8s timeout on a busy DC) was permanently skipped by
+  the next poll's `> cursor` filter. The cursor is now captured pre-query — over-delivering
+  (bounded duplicates during a slow poll) rather than dropping security-relevant auth
+  events, the correct trade for a sensor.
+- **MED — unbounded live-queue growth (OOM).** `flushQueue` drained only one 100-event
+  batch per tick while flushes fire sparsely, so a high-volume source out-ran the drain and
+  grew `logQueue` without bound on the healthy-delivery path. The flush now loops until the
+  queue empties or a send fails, and `enqueue` spills the oldest batch to the durable disk
+  spool past a high-water mark.
+
+**Deferred (documented, not fixed this round)**
+- ExQL virtual-source predicates (`firewall last 90d`) aren't yet re-applied in-memory to
+  historical-tier rows — needs an in-memory matcher mirroring the ~90 SQL `_pushVCond`
+  blocks (kept in sync), so a `firewall`/`auth`/`dns` hunt still over-includes other sources
+  for the historical window.
+- Cross-tier pagination beyond page 1 can still duplicate (the fan-out queries CH/cold at
+  `offset:0` and doesn't re-apply the caller offset to the merged set).
+- The out-of-box SOAR playbook pack has broad content drift — `$var` interpolation the
+  engine's `{{ }}` resolver doesn't handle (and whose names don't map to real trigger
+  fields), `endpoint`/`payload` where the `api_call` executor reads `url`/`body`, and
+  `ipList`/`hosts`/`script` the executors don't accept — leaving much of the pack's
+  remediation inert or targeting the wrong entity. Needs a coordinated content remediation.
+
 ## [2.147.0] - 2026-07-11
 
 ### Round 62: fix the HIGH leader-election split-brain + close deferred client/SSE backlog

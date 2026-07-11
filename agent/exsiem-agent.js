@@ -703,6 +703,12 @@ function sleep(ms) {
 // ── Log queue ─────────────────────────────────────────────────────────────────
 let logQueue = [];
 const BATCH_SIZE = 100;
+// High-water mark for the in-memory live queue. A burst can enqueue faster than
+// a single flush drains, so past this many events we spill the OLDEST batch to
+// the durable disk spool (ordered, at-least-once, disk-cap managed) instead of
+// growing memory without bound. No-op when spooling is disabled — then the
+// failure-path 5000 cap in flushQueue is the only bound.
+const QUEUE_MAX_MEM = 50_000;
 
 // Durable spillover: batches that can't be delivered (server unreachable /
 // non-2xx after retries) are journaled to NDJSON segment files under
@@ -748,10 +754,22 @@ function enqueue(logEntry) {
   if (config.enableLogPipeline && logPipeline.isActive() && !isAgentOwnEvent(event)) {
     const shaped = logPipeline.applyPipeline(event);
     if (shaped === null) return; // dropped or sampled out at the edge
-    logQueue.push(shaped);
+    pushToQueue(shaped);
     return;
   }
+  pushToQueue(event);
+}
+
+// Push onto the live queue, spilling the oldest batch to the durable disk spool
+// if the queue has grown past QUEUE_MAX_MEM — bounds memory during a burst that
+// out-runs the flush cadence without losing events (the spool is ordered,
+// at-least-once, and disk-cap managed). Falls back to unbounded growth only when
+// spooling is disabled, matching the pre-existing failure-path behavior.
+function pushToQueue(event) {
   logQueue.push(event);
+  if (logQueue.length > QUEUE_MAX_MEM && logSpool.enabled()) {
+    spoolFailedBatch(logQueue.splice(0, BATCH_SIZE));
+  }
 }
 
 // Queue-health meta events flow through the normal pipeline via enqueue(),
@@ -838,7 +856,13 @@ async function flushQueue() {
   if (flushInProgress) return; // another flush is draining; this tick's data stays queued
   flushInProgress = true;
   try {
-    if (logQueue.length > 0) {
+    // Drain the live queue in successive batches this tick, not just ONE. A
+    // single high-volume source (syslog UDP, file tails) enqueues faster than
+    // one BATCH_SIZE per flush, but flushes fire only from the 5s timer and
+    // sparse capability ticks — so a one-batch-per-flush drain (~20-40 EPS) let
+    // logQueue grow without bound on the HAPPY path (delivery healthy) until the
+    // agent OOMed. Loop until the queue empties or a send fails.
+    while (logQueue.length > 0) {
       const batch = logQueue.splice(0, BATCH_SIZE);
       try {
         await sendWithRetry(
@@ -1058,9 +1082,19 @@ function startWindowsEventWatcher() {
       // events per 30s poll, and the cursor then advances past them — at /c:20
       // every event beyond the newest 20 in an interval was permanently missed.
       const cmd = `wevtutil qe Security "/q:*[System[(EventID=4624 or EventID=4625 or EventID=4634) ${timeFilter}]]" /f:text /rd:true /c:500 2>nul`;
+      // Capture the cursor BEFORE issuing the query. wevtutil snapshots the log at
+      // query time but the callback runs later (up to the 8s timeout on a busy
+      // DC); advancing the cursor to the callback wall-clock skipped every auth
+      // event written in that window — permanently missed by the next poll's
+      // `> cursor` filter (silent loss of 4624/4625/4634). Advancing to the
+      // pre-query time instead can only re-fetch events already inside this
+      // result's window (bounded duplicates during a slow poll), which for a
+      // security sensor is the correct trade — over-deliver rather than drop
+      // logon/failed-logon events. Strict `>` still de-dups the boundary event.
+      const polledAt = new Date().toISOString();
       exec(cmd, { encoding: "utf8", timeout: 8000 }, (err, stdout) => {
-        if (err || !stdout) return;
-        lastWinEventTime = new Date().toISOString();
+        if (err || !stdout) return; // don't advance the cursor on failure
+        lastWinEventTime = polledAt;
         const lines = stdout.split("\n").filter((l) => l.trim());
         let current = [];
         for (const line of lines) {
@@ -1106,6 +1140,9 @@ function startFileTail(filePath, source, category) {
 
   let position = 0;
   let inode = null;
+  // Holds a trailing partial line (bytes consumed from the file but not yet
+  // terminated by a newline) between reads — see the read handler below.
+  let pending = "";
 
   try {
     const stat = fs.statSync(filePath);
@@ -1126,6 +1163,7 @@ function startFileTail(filePath, source, category) {
         console.log(`[tail] Log rotation detected: ${filePath}`);
         position = 0;
         inode = stat.ino;
+        pending = ""; // the old file's partial tail can't continue into the new file
       }
 
       if (stat.size === position) return;
@@ -1143,10 +1181,23 @@ function startFileTail(filePath, source, category) {
       }
       position += bytesRead;
 
-      const text = buf.slice(0, bytesRead).toString("utf8");
-      const lines = text.split("\n").filter((l) => l.trim());
+      // Hold back a trailing partial line (bytes consumed but not yet terminated
+      // by a newline) until its newline arrives, so a read that lands mid-line —
+      // either the file being written mid-poll or the 64KB read cap splitting a
+      // line — can't ship one log line as two events. Splitting corrupts the
+      // message and can defeat downstream regex/threshold detections (e.g.
+      // brute-force rules via feedDetectionLog). The tail lives in `pending` and
+      // is prepended to the next read.
+      const combined = pending + buf.slice(0, bytesRead).toString("utf8");
+      const segments = combined.split("\n");
+      pending = segments.pop() ?? ""; // last element is the (possibly empty) unterminated tail
+      // Bound `pending` against a source that never emits a newline / a single
+      // pathologically long line — flush it as a line past 1 MB rather than grow
+      // memory without limit.
+      if (pending.length > 1024 * 1024) { segments.push(pending); pending = ""; }
 
-      for (const line of lines) {
+      for (const line of segments) {
+        if (!line.trim()) continue;
         const level = detectLogLevel(line);
         enqueue({
           message: line.slice(0, 2048),
