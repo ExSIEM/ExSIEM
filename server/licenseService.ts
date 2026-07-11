@@ -206,13 +206,21 @@ function verifyLegacyHmac(rest: string): LicenseStatus {
 export async function getActiveLicense(): Promise<LicenseStatus> {
   if (_cache && Date.now() - _cache.at < CACHE_TTL_MS) return _cache.status;
 
-  // Priority 1: env var (Docker / air-gapped installs set this at deploy time)
+  // Priority 1: env var (Docker / air-gapped installs set this at deploy time).
+  // Only short-circuit on a VALID env key. A stale/typo'd/expired env key used to
+  // be cached and returned unconditionally, masking a validly-activated DB key —
+  // so `/api/license/status` and the maintenance-monitor probe kept reporting
+  // unlicensed/expired (a false "License expired" critical health alert) even
+  // after the operator activated a good key in the UI. Fall through on invalid.
   const envKey = process.env.EXSIEM_LICENSE_KEY?.trim();
   if (envKey) {
     const status = validateKey(envKey);
-    if (status.valid) status.source = "env";
-    _cache = { status, at: Date.now() };
-    return status;
+    if (status.valid) {
+      status.source = "env";
+      _cache = { status, at: Date.now() };
+      return status;
+    }
+    log.warn("EXSIEM_LICENSE_KEY is set but invalid/expired — falling back to the DB-activated license");
   }
 
   // Priority 2: key previously activated via the UI and stored in DB

@@ -9,9 +9,26 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.153.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.154.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.153.0) — Round 67: EDR event-time + redirect hardening, broken dashboard/timeline, role-guard:**
+> **Latest (2.154.0) — Round 68: hunt-workbench duplicate runs + silent-miss, license status:**
+> a four-way multi-agent sweep (reference-sets/suppression/saved-searches/hunt, provisioning/tenant/quota/licensing,
+> data-export/forensics/backup, realtime WS/SSE/schedulers); three subsystems reviewed largely clean. **Hunt
+> workbench —** the scheduled-hunt runner was gated only by a **per-node** `workerId()` check with no leader gate or
+> atomic claim, so in a multi-node cluster every node's worker-1 ran the same hunt each interval — duplicate compute
+> and inflated run history; now an atomic `lastRunAt` compare-and-set makes each scheduled run exactly-once
+> cluster-wide (mirroring the saved-search scheduler). And a hunt with `alertOnResults` computed and stored its
+> `triggered` flag but **nothing consumed it** — no alert row, no notification — so a matching scheduled hunt was a
+> silent miss (unlike the saved-search path); it now raises a tenant-scoped alert + WS broadcast on trigger.
+> **Licensing —** a stale/typo'd `EXSIEM_LICENSE_KEY` env var short-circuited and masked a validly-activated DB
+> license key, so `/api/license/status` and the maintenance-monitor probe reported unlicensed/expired (a false
+> "License expired" critical health alert) even after activating a good key in the UI; an invalid env key now falls
+> through to the DB key. **Deferred:** the HTML forensic report sits outside the HMAC boundary (the report embeds the
+> signature, so closing it needs a verify-side regenerate-and-compare) and the reference-set membership feature is
+> inert (no `values` column / no consumer). Realtime/WS, schedulers, quota/entitlement, and backup/export reviewed
+> clean. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.153.0) — Round 67: EDR event-time + redirect hardening, broken dashboard/timeline, role-guard:**
 > clears the backlog deferred from round 66. **EDR —** 11 vendor pollers stamped every ingested event with the
 > *poll* time instead of the real event time (`created_timestamp`/`createdDateTime`/`published`/…), collapsing
 > timelines and breaking time-based correlation — each now uses the timestamp it already parses for its cursor; and

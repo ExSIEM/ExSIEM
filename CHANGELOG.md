@@ -2,6 +2,47 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.154.0] - 2026-07-11
+
+### Round 68: hunt-workbench duplicate runs + silent-miss, license status
+
+A four-way multi-agent sweep (reference-sets/suppression/saved-searches/hunt,
+provisioning/tenant/quota/licensing, data-export/forensics/backup, realtime WS/SSE +
+schedulers). Three of the four subsystems reviewed largely clean; the genuine defects
+were in the hunt workbench and license-status path.
+
+**Hunt workbench** (`huntWorkbenchRoutes.ts`)
+- **MED–HIGH — scheduled hunts double-ran across a multi-node cluster.** `startHuntScheduler`
+  was gated only by `if (workerId() > 1) return;` — a *per-node* worker index, with no
+  leader gate and no atomic per-run claim. Every other periodic singleton runs under
+  `onBecomeLeader`; the hunt scheduler didn't, so in an N-node cluster each node's worker-1
+  ran the same scheduled hunt every interval → N× duplicate ExQL compute and N× inflated
+  `hunt_results` history. Added an atomic `lastRunAt` compare-and-set before each run so it's
+  exactly-once cluster-wide (mirrors `savedSearches.schedulerCycle`).
+- **MED — `alertOnResults` hunts never alerted.** `runHunt` computed `triggered =
+  alertOnResults && count >= threshold` and persisted it to `hunt_results`, but nothing ever
+  consumed the flag — no `alerts` insert, no notification — so a scheduled hunt matching
+  malicious activity was a silent miss (the parallel `runSavedSearch` path *does* alert). Now
+  inserts a tenant-scoped alert + `wsManager` broadcast on trigger.
+
+**Licensing** (`licenseService.ts`)
+- **LOW — a bad `EXSIEM_LICENSE_KEY` env var masked a valid DB-activated key.** `getActiveLicense`
+  returned/cached the env-key result whenever the env var was set, without falling through when
+  that env key was invalid/expired. So an operator with a stale/typo'd env var who activated a
+  good key in the UI still saw `/api/license/status` and the maintenance-monitor probe report
+  unlicensed/expired — a false "License expired" critical health alert. An invalid env key now
+  falls through to the DB key (impact is status/health display only; nothing gates on license).
+
+**Deferred (documented)**
+- The HTML forensic report (`report_*.html`) is outside the HMAC integrity boundary
+  (`forensicExporter.ts`): the signature covers evidence + chain + attribution + scope but not
+  the manifest, and the HTML *embeds* the signature — so its hash can't be inside the signature
+  it displays. Closing it needs a `verifyBundleIntegrity` change (regenerate the deterministic
+  HTML from the signed evidence and compare) or reformatting the report to not embed the raw
+  signature — a forensic-integrity change deferred to do correctly.
+- Reference-set membership is inert: `referencesets` has no `values` column and no route/detection
+  code populates or reads the mapping table, so reference sets store/serve nothing.
+
 ## [2.153.0] - 2026-07-11
 
 ### Round 67: EDR event-time + redirect hardening, broken dashboard/timeline, role-guard
