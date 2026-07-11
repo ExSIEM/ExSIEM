@@ -1405,15 +1405,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "edrCollectors.ts: runCollectorPoll must validate baseUrl with the DNS-resolving isPublicFetchUrlSafe guard");
 }
 
-// ── 145. Every EDR collector fetch must refuse redirects (SSRF) ────────────────
+// ── 145. EDR collector fetches must be connect-time SSRF-safe (rebind-proof) ────
 {
-  const edr = read("server/edrCollectors.ts");
-  const fetches = (edr.match(/\bfetch\(/g) || []).length;
-  const redirects = (edr.match(/redirect:\s*["']error["']/g) || []).length;
-  // A validated public endpoint can 302 to an internal/metadata address; every
-  // poller/health-check fetch must set redirect:'error' (matches cloudApiPoller).
-  ok(fetches > 0 && redirects >= fetches,
-    `edrCollectors.ts: every fetch (${fetches}) must set redirect:'error' (found ${redirects})`);
+  const edr = stripComments(read("server/edrCollectors.ts"));
+  // Pollers call a module-scoped `fetch` indirection (shadowing the global) whose
+  // production impl is `rebindSafeFetch`, which routes through `safeFetchJson` —
+  // connect-time guardedLookup pins the SSRF-checked IP to the socket, defeating
+  // DNS-rebinding (a validated public IP can't swing to metadata/RFC1918 at connect)
+  // and refusing redirects. This replaced the earlier per-call `redirect:'error'`
+  // count once the pollers were routed through the wrapper. Assert the wrapper is
+  // wired and backed by safeFetchJson, and that baseUrl still passes the DNS guard.
+  ok(/async function rebindSafeFetch/.test(edr) &&
+     /safeFetchJson\(/.test(edr) &&
+     /=\s*rebindSafeFetch;/.test(edr) &&
+     /c\.baseUrl && !\(await isPublicFetchUrlSafe\(c\.baseUrl\)\)/.test(edr),
+    "edrCollectors.ts: pollers must route through the safeFetchJson-backed rebindSafeFetch wrapper (connect-time SSRF guard) with the DNS-resolving baseUrl check");
 }
 
 // ── 140. SOAR resume must fail-closed: status + tenant + playbook scoped ─────────
