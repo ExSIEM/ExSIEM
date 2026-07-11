@@ -926,7 +926,11 @@ function detectBeaconing(tenantId: string, logs: any[]): DetectedAnomaly[] {
 
 function detectAbnormalDNS(tenantId: string, logs: any[]): DetectedAnomaly[] {
   const anomalies: DetectedAnomaly[] = [];
-  const dnsLogs = logs.filter(l => l.category === "dns" || l.protocol === "dns" || /dns|query|nxdomain/i.test(l.message || ""));
+  // Drop the bare `query` alternative — it matched non-DNS logs ("query executed",
+  // SQL/API query lines), inflating totalDNSBySource (the failRate denominator) and
+  // thus SUPPRESSING the DGA/C2 detector, and skewing the volume-spike numerator vs a
+  // baseline built with the strict category/protocol==="dns" test. Require dns/nxdomain.
+  const dnsLogs = logs.filter(l => l.category === "dns" || l.protocol === "dns" || /\bdns\b|nxdomain/i.test(l.message || ""));
   if (dnsLogs.length === 0) return anomalies;
 
   // Failed/NXDOMAIN DNS queries per source. Same N×K → N×1 fix as the
@@ -946,14 +950,10 @@ function detectAbnormalDNS(tenantId: string, logs: any[]): DetectedAnomaly[] {
     dnsLogsBySource.get(src)!.push(l);
   }
 
+  // High failed-DNS rate = possible DGA/C2 — over the sources that HAD failures.
   for (const [src, failedCount] of failedDNSBySource) {
     const total = totalDNSBySource.get(src) || 1;
     const failRate = failedCount / total;
-
-    const profile = profileCache.get(`endpoint:${tenantId}:${src}`);
-    const baseline = profile?.baselines.dnsQueriesPerHour;
-
-    // High failed DNS rate = possible DGA or C2
     if (failRate > 0.5 && failedCount > 10) {
       anomalies.push({
         entityId: src, entityType: "endpoint",
@@ -966,26 +966,31 @@ function detectAbnormalDNS(tenantId: string, logs: any[]): DetectedAnomaly[] {
         sourceIp: src, relatedLogIds: (dnsLogsBySource.get(src) ?? []).slice(0, 10).map(l => l.id),
       });
     }
+  }
 
-    // Volume spike
-    if (baseline && baseline.count >= 10) {
-      const scaledTotal = total * (60 / CONFIG.ANALYSIS_WINDOW_MINUTES);
-      const z = zScore(scaledTotal, baseline);
-      // High side only — a volume "spike" must exceed baseline (see
-      // detectConnectionSpike); an absolute z on below-baseline DNS volume
-      // would raise a false spike.
-      if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && scaledTotal > baseline.mean) {
-        anomalies.push({
-          entityId: src, entityType: "endpoint",
-          detectorName: "dns_volume_spike", mitreTactic: "Command and Control",
-          mitreTechniqueId: "T1071.004", mitreTechniqueName: "DNS Tunneling",
-          severity: severityFromZScore(z),
-          description: `${src} generated ${total} DNS queries in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min (baseline: ~${Math.round(baseline.mean)}/hr)`,
-          baselineDeviation: z,
-          evidence: { queries: total, baselinePerHour: baseline.mean },
-          sourceIp: src, relatedLogIds: (dnsLogsBySource.get(src) ?? []).slice(0, 10).map(l => l.id),
-        });
-      }
+  // DNS volume spike (T1071.004 DNS Tunneling) — over ALL DNS sources, not just those
+  // with failures. Classic DNS tunneling/exfil uses SUCCESSFUL queries (the attacker's
+  // authoritative server answers, so no NXDOMAIN), so a high-volume tunneling host with
+  // zero failures never appeared in failedDNSBySource and its spike was never scored —
+  // exactly the case this detector exists to catch.
+  for (const [src, total] of totalDNSBySource) {
+    const profile = profileCache.get(`endpoint:${tenantId}:${src}`);
+    const baseline = profile?.baselines.dnsQueriesPerHour;
+    if (!baseline || baseline.count < 10) continue;
+    const scaledTotal = total * (60 / CONFIG.ANALYSIS_WINDOW_MINUTES);
+    const z = zScore(scaledTotal, baseline);
+    // High side only — a volume "spike" must exceed baseline (see detectConnectionSpike).
+    if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && scaledTotal > baseline.mean) {
+      anomalies.push({
+        entityId: src, entityType: "endpoint",
+        detectorName: "dns_volume_spike", mitreTactic: "Command and Control",
+        mitreTechniqueId: "T1071.004", mitreTechniqueName: "DNS Tunneling",
+        severity: severityFromZScore(z),
+        description: `${src} generated ${total} DNS queries in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min (baseline: ~${Math.round(baseline.mean)}/hr)`,
+        baselineDeviation: z,
+        evidence: { queries: total, baselinePerHour: baseline.mean },
+        sourceIp: src, relatedLogIds: (dnsLogsBySource.get(src) ?? []).slice(0, 10).map(l => l.id),
+      });
     }
   }
   return anomalies;

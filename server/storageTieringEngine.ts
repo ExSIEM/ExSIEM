@@ -501,13 +501,29 @@ async function transitionColdToFrozen(tenantId: string, config: TierConfig): Pro
 
 async function purgeFrozenData(tenantId: string, config: TierConfig): Promise<number> {
   if (config.frozenRetentionDays <= 0) return 0; // 0 = unlimited, never purge
-
   const cutoff = new Date(Date.now() - config.frozenRetentionDays * 24 * 60 * 60 * 1000);
+  return purgeObjectReferencesOlderThan(tenantId, cutoff, ["frozen"]);
+}
+
+/**
+ * Physically erase archived object references (and their bytes) whose ENTIRE batch
+ * is past `cutoff`, for the given storage tiers. This is the single audited byte-
+ * deletion path (remote/local, path-traversal guard, idempotency, bytes-then-ref
+ * ordering) — reused by the frozen-retention purge AND the retention engine's
+ * logRetentionDays enforcement against archived logs (which live only in cold/frozen
+ * object storage after warm→cold export, so the live-table retention never saw them).
+ */
+export async function purgeObjectReferencesOlderThan(
+  tenantId: string, cutoff: Date, tiers: Array<"cold" | "frozen">,
+): Promise<number> {
+  if (tiers.length === 0) return 0;
 
   const expiredObjects = await db.select().from(logObjectReferences)
     .where(and(
       eq(logObjectReferences.tenantId, tenantId),
-      eq(logObjectReferences.storageTier, "frozen"),
+      tiers.length === 1
+        ? eq(logObjectReferences.storageTier, tiers[0])
+        : inArray(logObjectReferences.storageTier, tiers),
       // Gate the DESTRUCTIVE purge on the NEWEST row (maxTimestamp), not the
       // oldest. Each object bundles a batch spanning [minTimestamp, maxTimestamp];
       // deleting it when only its oldest row aged out (minTimestamp < cutoff)

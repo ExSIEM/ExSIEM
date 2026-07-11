@@ -461,11 +461,23 @@ function parseNetflowV9(buf: Buffer, senderIp: string): void {
           if (tPos + 4 > pos + flowSetLen) break;
           const fType = buf.readUInt16BE(tPos);
           const fLen = buf.readUInt16BE(tPos + 2);
+          tPos += 4;
+          // IPFIX (flowSetId 2) enterprise field: the high bit of the type is set and a
+          // 4-byte Private Enterprise Number FOLLOWS the type/length pair. It MUST be
+          // consumed or `tPos` advances 4 bytes short and every subsequent field —
+          // plus recordLen — desyncs, corrupting all data records for exporters that
+          // emit enterprise fields (Cisco ASA, Palo Alto, nProbe, YAF). v9 (flowSetId
+          // 0) has no enterprise concept. Mask the bit so the type isn't confused with
+          // a standard IANA field in the data-record mapping.
+          const isEnterprise = flowSetId === 2 && (fType & 0x8000) !== 0;
+          if (isEnterprise) {
+            if (tPos + 4 > pos + flowSetLen) break;
+            tPos += 4; // skip the Private Enterprise Number
+          }
           // Skip zero-length or excessively large fields to prevent readUIntBE(rPos, 0) crash
           if (fLen > 0 && fLen <= 65535) {
-            fields.push({ type: fType, length: fLen });
+            fields.push({ type: isEnterprise ? (fType & 0x7fff) : fType, length: fLen });
           }
-          tPos += 4;
         }
         // Bound the per-exporter template map. templateId is attacker-controlled
         // (0..65535) over unauthenticated UDP, and a single datagram can define

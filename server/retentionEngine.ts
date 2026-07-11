@@ -33,6 +33,7 @@ interface ResolvedRetention {
   logDays: number;
   alertDays: number;
   aiInsightDays: number;
+  warmDays: number;
   autoDelete: boolean;
 }
 
@@ -50,6 +51,11 @@ function resolveRetention(policy: any): ResolvedRetention {
     logDays: posDays(policy?.logRetentionDays, 90),
     alertDays: posDays(policy?.alertRetentionDays, 180),
     aiInsightDays: posDays(policy?.aiInsightRetentionDays, 365),
+    // The warm→cold archival boundary (storageTieringEngine). Used to CLAMP the
+    // security_logs delete so retention never hard-deletes a row younger than this
+    // (it hasn't been archived to cold yet → deleting it would be permanent loss
+    // when a misconfigured policy has logRetentionDays < warmRetentionDays).
+    warmDays: posDays(policy?.warmRetentionDays, 7),
     // auto_delete_enabled is the master purge opt-in (default false). Missing
     // policy → false. The engine must PURGE NOTHING unless this is explicitly
     // true (see the gate in runRetentionEnforcement).
@@ -64,9 +70,19 @@ async function enforceRetentionForTenant(tenantId: string, ret: ResolvedRetentio
 
   const results: RetentionResult[] = [];
   const DAY_MS = 24 * 60 * 60 * 1000;
-  const cutoff = new Date(Date.now() - ret.logDays * DAY_MS);       // security_logs / ueba / soar
+  const cutoff = new Date(Date.now() - ret.logDays * DAY_MS);       // ueba / soar (not tiered)
   const alertCutoff = new Date(Date.now() - ret.alertDays * DAY_MS);
   const aiCutoff = new Date(Date.now() - ret.aiInsightDays * DAY_MS);
+
+  // security_logs is TIERED: rows younger than warmRetentionDays haven't been
+  // archived to cold yet. Clamp the delete cutoff to the OLDER of {logRetentionDays,
+  // warmRetentionDays} so a misconfigured policy (logDays < warmDays) can never
+  // hard-delete an un-archived row (permanent loss). When well-ordered
+  // (logDays >= warmDays) this is a no-op. The remaining [logDays, warmDays] rows
+  // get archived by tiering at warmDays, then purged from cold by the object-purge
+  // below (they're already past logRetentionDays). Strictly deletes FEWER rows.
+  const warmCutoff = new Date(Date.now() - ret.warmDays * DAY_MS);
+  const securityLogsCutoff = new Date(Math.min(cutoff.getTime(), warmCutoff.getTime()));
 
   // security_logs — the big one, delete in batches
   // rowCount may be undefined on some driver versions; treat that as 0 (no more to delete).
@@ -77,7 +93,7 @@ async function enforceRetentionForTenant(tenantId: string, ret: ResolvedRetentio
       DELETE FROM security_logs
       WHERE id IN (
         SELECT id FROM security_logs
-        WHERE tenant_id = ${tenantId} AND timestamp < ${cutoff}
+        WHERE tenant_id = ${tenantId} AND timestamp < ${securityLogsCutoff}
         LIMIT ${BATCH_SIZE}
       )
     `);
@@ -85,6 +101,21 @@ async function enforceRetentionForTenant(tenantId: string, ret: ResolvedRetentio
     totalDeleted += batchDeleted;
   }
   if (totalDeleted > 0) results.push({ table: "security_logs", deletedCount: totalDeleted });
+
+  // Archived logs (cold/frozen object storage) — enforce logRetentionDays here too.
+  // After warm→cold export the rows are DELETEd from security_logs and live only in
+  // log_object_references, which the live-table deletes above never touch — so an
+  // archived log outlived the configured window forever (a compliance/GDPR gap;
+  // frozenRetentionDays defaults to 0 = never). This purge is gated by the same
+  // auto_delete opt-in as everything else (the caller skips this whole function when
+  // autoDelete is off), and erases bytes-then-ref via the audited tiering helper.
+  try {
+    const { purgeObjectReferencesOlderThan } = await import("./storageTieringEngine");
+    const archivedPurged = await purgeObjectReferencesOlderThan(tenantId, cutoff, ["cold", "frozen"]);
+    if (archivedPurged > 0) results.push({ table: "log_object_references", deletedCount: archivedPurged });
+  } catch (err: any) {
+    rlog.error(`Archived-object retention purge failed for tenant ${tenantId}: ${err?.message ?? String(err)}`, { stack: err?.stack });
+  }
 
   // alerts — only delete resolved/closed/false_positive
   const alertResult = await db.execute(sql`

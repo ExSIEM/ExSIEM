@@ -9,9 +9,26 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.144.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.145.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.144.0) — Round 59: revive the Azure cloud rules + CloudTrail parser enrichment:**
+> **Latest (2.145.0) — Round 60: retention data-integrity (archived-log enforcement + can't-delete-un-archived) + asset/DNS/IPFIX:**
+> closes the two retention gaps deferred in round 58. **`logRetentionDays` was enforced only on live Postgres
+> tables** — but after the warm→cold export (at `warmRetentionDays`, default 7d) logs live only in object storage,
+> which retention never purged, so archived logs **outlived the configured window forever** (a compliance/GDPR gap;
+> `frozenRetentionDays` defaults to *never*). The audited byte-then-ref deletion is now factored into a shared
+> helper and the retention engine purges cold/frozen objects past `logRetentionDays` — gated by the same
+> `auto_delete_enabled` opt-in. And because retention and tiering both delete `security_logs` on independent
+> cutoffs, a misconfigured `logRetentionDays < warmRetentionDays` could **hard-delete a row before it was archived**
+> (permanent loss) — the delete cutoff is now **clamped** so it never touches an un-archived row (strictly deletes
+> fewer rows), plus save-time ordering validation. **Asset inventory —** an agent check-in resolved its asset via a
+> 500/1000-capped list scan, so past that cap every check-in inserted a **duplicate asset row**; now a targeted
+> `(tenant, hostname)` lookup. **DNS/NetFlow —** the DNS-tunneling volume-spike detector only ran for hosts with
+> *failed* queries, missing classic tunneling over *successful* queries (now runs for all DNS sources), the DNS
+> classifier no longer folds in non-DNS `query` logs (which had suppressed the DGA detector), and the IPFIX template
+> parser now consumes the enterprise-field PEN it was skipping (which desynced every field for Cisco ASA / Palo Alto
+> / nProbe / YAF exporters). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.144.0) — Round 59: revive the Azure cloud rules + CloudTrail parser enrichment:**
 > completes the cloud detection rule-pack remediation (round 58 fixed AWS/GCP). All **15 Azure rules were
 > inert** — they AND-ed a `source contains "AzureActiveDirectory"/"AzureActivity"/…` guard, but `parseAzureLog`
 > sets `source` to a `/subscriptions/…` resourceId or `azure`, never those tokens. **9 are now fixed** (drop the

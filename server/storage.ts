@@ -318,6 +318,7 @@ export interface IStorage {
   createNetworkAsset(asset: InsertNetworkAsset): Promise<NetworkAsset>;
   getNetworkAssets(tenantId?: string): Promise<NetworkAsset[]>;
   getNetworkAsset(id: string): Promise<NetworkAsset | undefined>;
+  getNetworkAssetByHostname(tenantId: string, hostname: string): Promise<NetworkAsset | undefined>;
   updateNetworkAsset(id: string, asset: Partial<NetworkAsset>): Promise<NetworkAsset>;
   deleteNetworkAsset(id: string, tenantId?: string): Promise<void>;
   getAssetsBySegment(segmentId: string): Promise<NetworkAsset[]>;
@@ -2287,6 +2288,19 @@ export class DatabaseStorage implements IStorage {
 
   async getNetworkAsset(id: string): Promise<NetworkAsset | undefined> {
     const [result] = await db.select().from(networkAssets).where(eq(networkAssets.id, id));
+    return result;
+  }
+
+  // Targeted (tenant, hostname) lookup for agent inventory check-ins. The old path
+  // scanned getNetworkAssets() (capped at 1000, newest-first) and .find()'d by
+  // hostname, so past 1000 assets an existing host wasn't found and every check-in
+  // INSERTed a duplicate row (the (tenant,ip) unique index doesn't fire for the
+  // null-IP inventory insert).
+  async getNetworkAssetByHostname(tenantId: string, hostname: string): Promise<NetworkAsset | undefined> {
+    const [result] = await db.select().from(networkAssets)
+      .where(and(eq(networkAssets.tenantId, tenantId), eq(networkAssets.hostname, hostname)))
+      .orderBy(desc(networkAssets.createdAt))
+      .limit(1);
     return result;
   }
 
@@ -6969,6 +6983,7 @@ export class MemStorage implements IStorage {
   async createNetworkAsset(_a: any): Promise<any> { throw new Error("Not implemented"); }
   async getNetworkAssets(_tenantId: string, _filter?: any): Promise<any[]> { return []; }
   async getNetworkAsset(_id: string): Promise<any> { return undefined; }
+  async getNetworkAssetByHostname(_tenantId: string, _hostname: string): Promise<any> { return undefined; }
   async updateNetworkAsset(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
   async deleteNetworkAsset(_id: string, _tenantId?: string): Promise<void> {}
   async getVulnerabilityFindings(_tenantId: string, _filters?: any): Promise<any[]> { return []; }

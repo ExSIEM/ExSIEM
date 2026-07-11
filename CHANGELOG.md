@@ -2,6 +2,64 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.145.0] - 2026-07-11
+
+### Round 60: retention data-integrity (archived-log enforcement + can't-delete-un-archived) + asset/DNS/IPFIX
+
+Closes the two retention data-integrity gaps deferred in round 58, plus a three-agent
+breadth sweep (vuln/asset, netflow/DNS). Retention changes reviewed carefully (deletion).
+
+**Retention lifecycle (`server/retentionEngine.ts`, `server/storageTieringEngine.ts`, `server/routes.ts`)**
+- **MED-HIGH — `logRetentionDays` never enforced on archived logs.** Retention deleted
+  only from live PG tables, but warm→cold export (at `warmRetentionDays`, default 7d)
+  removes the rows from `security_logs` — after which they live only in
+  `log_object_references`/object storage, which retention never touched. So an archived
+  log outlived the configured window forever (`frozenRetentionDays` defaults to 0 =
+  never). Factored the audited byte-then-ref deletion out of `purgeFrozenData` into an
+  exported `purgeObjectReferencesOlderThan(tenant, cutoff, tiers)` and call it from the
+  retention engine for `['cold','frozen']` at the `logRetentionDays` cutoff — gated by
+  the same `auto_delete_enabled` opt-in (nothing purged unless the tenant enabled it).
+- **MED (data-loss) — retention could hard-delete un-archived rows.** Retention and
+  tiering both delete from `security_logs` on independent cutoffs from the same policy,
+  no ordering. With `logRetentionDays < warmRetentionDays`, a row was deleted at
+  `logDays` before tiering archived it at `warmDays` — permanent loss. The
+  `security_logs` delete cutoff is now **clamped to `min(logDays, warmDays)`** so it can
+  never delete an un-archived row (a no-op when well-ordered; strictly deletes *fewer*
+  rows). Plus save-time ordering validation (`logDays >= warmDays >= coldDays`) on
+  POST/PATCH `/api/retention-policies` as UX defense-in-depth (the clamp is the
+  authoritative non-destructive safety net for existing policies).
+
+**Vuln / asset inventory (`server/routes.ts`, `server/storage.ts`)**
+- **MED — duplicate asset rows past the list cap.** `/api/agents/inventory` resolved the
+  existing asset via `getNetworkAssets()` (capped at 1000, newest-first) then `.find()`
+  by hostname, so past 1000 assets a returning host wasn't found and every check-in
+  INSERTed a duplicate row (the `(tenant,ip)` unique index doesn't fire for the null-IP
+  inventory insert), inflating inventory + feeding the risk scheduler stale/dup rows.
+  Added a targeted `getNetworkAssetByHostname(tenant, hostname)`.
+
+**Netflow / DNS (`server/uebaEngine.ts`, `server/netflowCollector.ts`)**
+- **MED — DNS-tunneling volume-spike unreachable for zero-failure sources.** The
+  `dns_volume_spike` (T1071.004) check lived inside the failed-DNS loop, so a source with
+  no NXDOMAIN/errors was never visited — but classic DNS tunneling/exfil uses *successful*
+  queries, exactly the case it exists to catch. Split it into its own loop over all DNS
+  sources.
+- **LOW-MED — DNS classifier too loose.** It matched a bare `query` substring, folding
+  non-DNS logs ("query executed", SQL/API lines) into `totalDNSBySource` — inflating the
+  `failRate` denominator (suppressing the DGA/C2 detector) and skewing the volume-spike
+  numerator vs a baseline built with the strict `category/protocol==="dns"` test. Require
+  `\bdns\b`/`nxdomain`.
+- **MED — IPFIX enterprise-field desync.** The template parser never consumed the 4-byte
+  Private Enterprise Number that follows an enterprise field (type high-bit set), so
+  `tPos` advanced 4 bytes short and every subsequent field + `recordLen` desynced —
+  corrupting/dropping all data records for exporters that emit enterprise fields (Cisco
+  ASA, Palo Alto, nProbe, YAF). Consume the PEN (IPFIX only) and mask the type bit.
+
+### Deferred (still open from round 59)
+- **HIGH — split-brain in the concurrently-added cluster leader-election**: a demoted
+  leader (lost PG session, process alive) never stops its singleton engines while a
+  follower also starts its own → duplicate writes until restart. Only with
+  `CLUSTER_LEADER_ELECTION=true`. Left to that subsystem's author.
+
 ## [2.144.0] - 2026-07-11
 
 ### Round 59: revive the Azure cloud rules + CloudTrail parser enrichment + capped-KPI fixes

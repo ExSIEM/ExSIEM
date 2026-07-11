@@ -4833,8 +4833,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         collectedAt: new Date().toISOString(),
       };
 
-      const existingAssets = await storage.getNetworkAssets(agent.tenantId);
-      const existing = existingAssets.find((a: any) => a.hostname === targetHostname);
+      // Targeted (tenant, hostname) lookup — the old getNetworkAssets().find() scanned
+      // only the newest 1000 assets, so past 1000 a returning host wasn't found and
+      // every check-in inserted a duplicate row.
+      const existing = await storage.getNetworkAssetByHostname(agent.tenantId, targetHostname);
 
       let assetId: string | null = null;
       if (existing) {
@@ -14384,6 +14386,18 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!validation.success) {
         return res.status(400).json({ message: "Invalid request body", errors: validation.error.issues });
       }
+      // Reject a policy where logRetentionDays < the tiering boundaries: warm→cold
+      // archives at warmRetentionDays, so a shorter logRetentionDays would (absent the
+      // engine-side clamp) delete rows before they're archived, or leave archived rows
+      // outliving the window. The runtime clamp makes this non-destructive regardless,
+      // but rejecting the config avoids a surprising, hard-to-reason-about policy.
+      {
+        const vd: any = validation.data;
+        if (vd.logRetentionDays != null && vd.warmRetentionDays != null && vd.logRetentionDays < vd.warmRetentionDays)
+          return res.status(400).json({ message: "logRetentionDays must be >= warmRetentionDays (logs are archived to cold at warmRetentionDays)." });
+        if (vd.logRetentionDays != null && vd.coldRetentionDays != null && vd.logRetentionDays < vd.coldRetentionDays)
+          return res.status(400).json({ message: "logRetentionDays must be >= coldRetentionDays." });
+      }
 
       // isDefault creates a platform-wide (tenantId=null) policy that governs
       // EVERY tenant lacking its own. Only a superadmin may set it — otherwise a
@@ -14426,6 +14440,16 @@ Be specific, actionable, and concise. Use security terminology.`;
       const validation = updateSchema.safeParse(req.body);
       if (!validation.success) {
         return res.status(400).json({ message: "Invalid request body", errors: validation.error.issues });
+      }
+      // Ordering check when both fields are present in the update (the engine-side
+      // clamp is the authoritative non-destructive safety net; this is UX). A partial
+      // update touching only one side is left to the clamp.
+      {
+        const vd: any = validation.data;
+        if (vd.logRetentionDays != null && vd.warmRetentionDays != null && vd.logRetentionDays < vd.warmRetentionDays)
+          return res.status(400).json({ message: "logRetentionDays must be >= warmRetentionDays (logs are archived to cold at warmRetentionDays)." });
+        if (vd.logRetentionDays != null && vd.coldRetentionDays != null && vd.logRetentionDays < vd.coldRetentionDays)
+          return res.status(400).json({ message: "logRetentionDays must be >= coldRetentionDays." });
       }
 
       // Same guard as create: only a superadmin may flip a policy to the
