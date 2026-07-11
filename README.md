@@ -2546,6 +2546,15 @@ CPU/RAM/disk usage, and bulk revoke.
 - **Application-Dependency (SCA) CVE Detection** — Agents walk deployed code roots for dependency *lockfiles* (npm, PyPI, Go, RubyGems, Packagist, crates.io, NuGet, Maven) and correlate them against OSV on **any** OS — endpoint software-composition analysis of code dependencies, lockfiles only (no code execution). Windows hosts additionally surface **missing security updates** (installed/pending KBs — honest patch inventory, not Windows-OS CVE matching)
 - **AI Incident Narratives** — One-click auto-generated structured narrative (executive summary, timeline, blast radius, MITRE techniques) stored as offense notes
 - **Deep Health Readiness** — `/api/health` reports module-level readiness (`reportScheduler`, `dataExport`, `threatHunting`) separately from core liveness — operators see exactly which modules initialized successfully
+- **Zero-Drop Durable Ingest** — Under load, a valid security log is **never dropped for performance**. When an ingest lane saturates or the database is briefly unreachable, events spill to a durable, `fsync`-policied on-disk NDJSON spool (`0o600`, per-worker, disk-MB bounded) instead of being discarded; on boot the spool is replayed **straight to storage** with an idempotent, dedup-on-`id` write path (`INSERT … ON CONFLICT (id) DO NOTHING`) so at-least-once replay lands **exactly once**. Source backpressure (TCP syslog `pause()`/`resume()` at spool high/low-water, HTTP/OTLP `503 + Retry-After`) throttles the sender rather than shedding. The only sanctioned losses are malformed/non-security lines (dead-lettered loudly) and a physically-full disk (counted, alerted). SLO: `exsiem_ingest_dropped_total == 0`. Off by default (`INGEST_SPOOL_ENABLED`), byte-for-byte identical to prior behavior when disabled
+- **Horizontal Ingest Drain (no manager SPOF)** — An optional Postgres `ingest_queue` table is drained by **N nodes concurrently** via `FOR UPDATE SKIP LOCKED` + an atomic claim→insert CTE, replacing the single-manager forward buffer that trimmed-oldest-in-heap under pressure. Add a drain node and backlog burn-down rate rises; each queued row is processed exactly once cluster-wide. Elastic drain-lane pool scales lanes up under backlog and back down when clear. Off by default (`INGEST_QUEUE_MODE=off|pg|kafka`)
+- **Capacity Signal + Scale-Out** — A capacity state machine (`healthy → backing_up → spilling → critical`) over queue depth, spool depth, and enqueue-vs-drain rate surfaces on `/api/health` as an `ingest` block that **stays HTTP 200 while spilling** (a spilling node is working — the LB must not evict it) and flips readiness only on `critical`. A debounced `INGEST_SCALEOUT_WEBHOOK` fires under sustained backlog for orchestrator-driven (k8s HPA) provisioning, while the in-node elastic lane pool provides orchestrator-independent relief. Off by default
+- **Prometheus `/metrics`** — A guarded (`METRICS_ENABLED`, optional bearer token) Prometheus text-format endpoint exposes the ingest SLO (`exsiem_ingest_dropped_total`), queue/spool depth, EPS, drain rate, and capacity state — drop-in for Grafana/Alertmanager. Off by default
+- **Distributed Leader Election** — Multi-node singleton engines (UEBA, storage tiering, SOAR schedulers, partition/rollup refreshers) are gated by a Postgres advisory-lock leader (`pg_try_advisory_lock`) instead of a process-local `workerId()` check, so a cluster runs each scheduled engine **exactly once**, not once per node; leadership is released and re-elected on failure, and late `onBecomeLeader` registrations fire immediately when already elected. Per-node engines (ingest drain, capacity monitor) stay per-node by design. Falls back to the single-node worker gate when disabled (`CLUSTER_LEADER_ELECTION`)
+- **OCSF 1.1 Import/Export** — Native round-trip mapping to the **Open Cybersecurity Schema Framework** (v1.1.0): `GET /api/logs/ocsf/export` emits OCSF events (category/class/severity taxonomy) and `POST /api/logs/ocsf/import` ingests them, both auth-gated and tenant-isolated. ExSIEM-specific fields (threat score, IOCs, protocol, action, category) ride in the OCSF `unmapped` object for **loss-free** round-trip — interoperate with any OCSF-speaking data lake or tool without discarding native context
+- **Agent Inline Prevention (gated, detect-only default)** — Pre-detection rules carry an optional `response` field (`block`/`kill`/`quarantine`) resolved through a hard-gated `resolveEnforcement` that **defaults to detect-only** — a rule's prevention action is honored only when the agent is explicitly run in a prevention mode (`EXSIEM_PREVENTION_MODE`). The enforcement decision is stamped into event metadata so the server sees exactly what would have (or did) fire. Read-only LSM-BPF/minifilter enforcement remains a separate gated phase; detection is unchanged when prevention is off
+- **On-Device Sequence Correlation** — The endpoint pre-detection engine correlates **ordered multi-step sequences** (e.g. "encoded PowerShell → outbound to :4444 on the same pid") joined by a shared entity key (pid/user/ip) within a bounded window — a pure, ReDoS-guarded state machine with bounded per-key state that survives across evals and fires join-isolated, exactly once. Multi-stage attacks are caught **on the endpoint, offline**, without a server round-trip or a brittle free-text correlation rule
+- **Community Feed Honesty** — The Community Threat Network's seeded/simulated IOCs are now explicitly flagged (`is_simulated`) end-to-end — in the schema, the sync path, and the feed API/response — so an analyst can always distinguish simulated demo intelligence from real shared indicators (`COMMUNITY_SIMULATE_FEED`)
 
 ---
 
@@ -2557,7 +2566,10 @@ CPU/RAM/disk usage, and bulk revoke.
   ──────────────────►  Log Parser (3,869 parsers, all formats)    │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
-  ──────────────────►  Real-Time Pipeline                         │
+  ──────────────────►  Zero-Drop Ingest (spool → durable queue)   │
+                    │       │   drops=0 SLO · backpressure sources │
+                    │       ▼                                     │
+                    │  Real-Time Pipeline                         │
                     │    ├─ Correlation Engine (1,802+ rules)     │
   CEF / LEEF        │    ├─ AI Sampler → AI Models                │
   ──────────────────►    ├─ MITRE Pattern Matcher (60 techniques) │
@@ -2573,7 +2585,9 @@ CPU/RAM/disk usage, and bulk revoke.
                     │    ├─ SSE Bus → Live Log Viewer (/live-logs)│
                     │    └─ WebSocket → Real-Time UI              │
                     │                                             │
-                    │  Background Engines:                        │
+                    │  Background Engines (leader-elected):       │
+                    │    ├─ Ingest Queue Drain (N-node, per-node) │
+                    │    ├─ Capacity Monitor → /metrics + scale   │
                     │    ├─ Alert Stitching + SmartScore (60s)    │
                     │    ├─ UEBA / BLADE Anomaly Detection (5min) │
                     │    ├─ Network Baseline Profiler (30-day)    │
