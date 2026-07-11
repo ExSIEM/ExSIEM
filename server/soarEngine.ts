@@ -620,7 +620,12 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
       }
 
       default:
-        output = { message: `Unknown action type: ${step.actionType}` };
+        // An unrecognized actionType (a typo like `block_ips`, or a renamed/removed
+        // action) must NOT be reported as a successful step — that lets a playbook
+        // authored to block an IP / isolate a host finish `completed` while performing
+        // no containment at all (silent false-positive on incident response, inflated
+        // success metrics). Fail loudly so the run is marked failed.
+        throw new Error(`Unknown action type: ${step.actionType}`);
     }
 
     return {

@@ -11633,6 +11633,32 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  app.patch("/api/reference-sets/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      // Verify ownership before updating — no update route existed, so the UI's
+      // "Update Reference Set" POSTed a duplicate instead of editing.
+      const existing = await storage.getReferenceSet(id);
+      if (!existing) return res.status(404).json({ message: "Reference set not found" });
+      if (!assertTenantAccess(req, res, (existing as any).tenantId, "reference set")) return;
+      // Whitelist mutable fields — prevent tenantId/id/owner injection.
+      const { name, description, category, isPublic, tags } = req.body;
+      const updateData: Record<string, any> = {};
+      if (name        !== undefined) updateData.name        = name;
+      if (description !== undefined) updateData.description = description;
+      if (category    !== undefined) updateData.category    = category;
+      if (isPublic    !== undefined) updateData.isPublic    = isPublic;
+      if (tags        !== undefined) updateData.tags        = tags;
+
+      const refSet = await storage.updateReferenceSet(id, updateData);
+      auditLog(SecurityEvents.CONFIG_CHANGED, { referenceSetId: id, changes: Object.keys(updateData) }, req);
+      res.json(refSet);
+    } catch (error: any) {
+      routeLog.error(`Error updating reference set: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(400).json({ message: "Failed to update reference set" });
+    }
+  });
+
   // MFA enforcement policy (admin-only)
   app.get('/api/admin/mfa-policy', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
@@ -14799,7 +14825,13 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/soar/playbooks/:id/execute", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const userId = req.user?.claims?.sub;
+      // Resolve the requester the SAME way the approval route does
+      // (`claims.sub || req.user.id`). Native/local logins have no `claims.sub`, so
+      // the old claims-only read stored `triggeredBy = undefined`; the approval-side
+      // separation-of-duties guard is `existing.triggeredBy && ...`, which then
+      // short-circuits on null — letting a native-auth user approve their own
+      // requiresApproval execution (host isolation, run_script). Match the resolution.
+      const userId = req.user?.claims?.sub || req.user?.id;
       const { triggerSource, triggerEntityId, triggerEntityType, inputData } = req.body;
 
       const playbook = await storage.getSoarPlaybook(req.params.id);

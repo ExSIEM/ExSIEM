@@ -174,6 +174,16 @@ export default function IOCManagement() {
     }
   });
 
+  const updateIocMutation = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: any }) => apiJson(`/api/iocs/${id}`, 'PATCH', data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['/api/iocs'] });
+    },
+    onError: (error: any) => {
+      toast({ title: "Failed to update IOC", description: error?.message || 'Operation failed', variant: "destructive" });
+    }
+  });
+
   const createRefSetMutation = useMutation({
     mutationFn: (data: any) => apiJson('/api/reference-sets', 'POST', data),
     onSuccess: () => {
@@ -181,6 +191,16 @@ export default function IOCManagement() {
     },
     onError: (error: any) => {
       toast({ title: "Failed to create reference set", description: error?.message || 'Operation failed', variant: "destructive" });
+    }
+  });
+
+  const updateRefSetMutation = useMutation({
+    mutationFn: ({ id, data }: { id: string; data: any }) => apiJson(`/api/reference-sets/${id}`, 'PATCH', data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['/api/reference-sets'] });
+    },
+    onError: (error: any) => {
+      toast({ title: "Failed to update reference set", description: error?.message || 'Operation failed', variant: "destructive" });
     }
   });
 
@@ -307,7 +327,21 @@ export default function IOCManagement() {
   });
 
   const addIOC = () => {
-    if (!newIOC.value || !newIOC.source) {
+    // The dialog only writes fields the user actually edits into `newIOC`; the rest
+    // display from `editingIOC`. Merge so an edit that changes one field keeps the
+    // others, and so create-mode still requires value+source.
+    const eff = {
+      type: (newIOC.type ?? editingIOC?.type) as IOCEntry['type'],
+      value: newIOC.value ?? editingIOC?.value,
+      confidence: newIOC.confidence ?? editingIOC?.confidence ?? 80,
+      source: newIOC.source ?? editingIOC?.source,
+      tags: newIOC.tags ?? editingIOC?.tags ?? [],
+      description: newIOC.description ?? editingIOC?.description ?? '',
+      threatLevel: (newIOC.threatLevel ?? editingIOC?.threatLevel) as IOCEntry['threatLevel'],
+      isActive: newIOC.isActive ?? editingIOC?.isActive ?? true,
+      tlp: (newIOC.tlp ?? editingIOC?.tlp) as IOCEntry['tlp'],
+    };
+    if (!eff.value || !eff.source) {
       toast({
         title: "Missing Information",
         description: "Please provide IOC value and source",
@@ -316,45 +350,44 @@ export default function IOCManagement() {
       return;
     }
 
-    const ioc: IOCEntry = {
-      id: `ioc-${Date.now()}`,
-      type: newIOC.type as IOCEntry['type'],
-      value: newIOC.value,
-      confidence: newIOC.confidence || 80,
-      source: newIOC.source,
-      tags: newIOC.tags || [],
-      description: newIOC.description || '',
-      firstSeen: new Date(),
-      lastSeen: new Date(),
-      threatLevel: newIOC.threatLevel as IOCEntry['threatLevel'],
-      isActive: newIOC.isActive ?? true,
-      tlp: newIOC.tlp as IOCEntry['tlp'],
-      detectionCount: 0,
-      falsePositiveCount: 0
+    const payload = {
+      type: eff.type,
+      value: eff.value,
+      confidence: eff.confidence,
+      source: eff.source,
+      tags: eff.tags,
+      description: eff.description,
+      threatLevel: eff.threatLevel,
+      isActive: eff.isActive,
+      tlp: eff.tlp,
     };
 
-    createIocMutation.mutate({
-      type: ioc.type,
-      value: ioc.value,
-      confidence: ioc.confidence,
-      source: ioc.source,
-      tags: ioc.tags,
-      description: ioc.description,
-      threatLevel: ioc.threatLevel,
-      isActive: ioc.isActive,
-      tlp: ioc.tlp,
-    });
+    if (editingIOC) {
+      // Update the existing record — the old code always POSTed, creating a duplicate.
+      updateIocMutation.mutate({ id: editingIOC.id, data: payload });
+    } else {
+      createIocMutation.mutate(payload);
+    }
     setNewIOC({ type: "IP", confidence: 80, threatLevel: "medium", isActive: true, tlp: "white", tags: [] });
+    setEditingIOC(null);
     setShowAddIOC(false);
-    
+
     toast({
-      title: "IOC Added",
-      description: `Successfully added ${ioc.type} indicator: ${ioc.value}`,
+      title: editingIOC ? "IOC Updated" : "IOC Added",
+      description: `Successfully ${editingIOC ? "updated" : "added"} ${eff.type} indicator: ${eff.value}`,
     });
   };
 
   const addRefSet = () => {
-    if (!newRefSet.name || !newRefSet.description) {
+    // Merge edited fields over the record being edited (same pattern as addIOC).
+    const eff = {
+      name: newRefSet.name ?? editingRefSet?.name,
+      description: newRefSet.description ?? editingRefSet?.description,
+      category: newRefSet.category ?? editingRefSet?.category ?? "General",
+      isPublic: newRefSet.isPublic ?? editingRefSet?.isPublic ?? false,
+      tags: newRefSet.tags ?? editingRefSet?.tags ?? [],
+    };
+    if (!eff.name || !eff.description) {
       toast({
         title: "Missing Information",
         description: "Please provide reference set name and description",
@@ -363,33 +396,27 @@ export default function IOCManagement() {
       return;
     }
 
-    const refSet: RefSet = {
-      id: `ref-${Date.now()}`,
-      name: newRefSet.name,
-      description: newRefSet.description,
-      iocCount: 0,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-      category: newRefSet.category || "General",
-      isPublic: newRefSet.isPublic ?? false,
-      owner: (user as any)?.email || "Unknown",
-      subscriberCount: 0,
-      tags: newRefSet.tags || []
+    const payload = {
+      name: eff.name,
+      description: eff.description,
+      category: eff.category,
+      isPublic: eff.isPublic,
+      tags: eff.tags,
     };
 
-    createRefSetMutation.mutate({
-      name: refSet.name,
-      description: refSet.description,
-      category: refSet.category,
-      isPublic: refSet.isPublic,
-      tags: refSet.tags,
-    });
+    if (editingRefSet) {
+      // Update the existing record — the old code always POSTed, creating a duplicate.
+      updateRefSetMutation.mutate({ id: editingRefSet.id, data: payload });
+    } else {
+      createRefSetMutation.mutate(payload);
+    }
     setNewRefSet({ category: "General", isPublic: false, tags: [] });
+    setEditingRefSet(null);
     setShowAddRefSet(false);
-    
+
     toast({
-      title: "Reference Set Created",
-      description: `Successfully created reference set: ${refSet.name}`,
+      title: editingRefSet ? "Reference Set Updated" : "Reference Set Created",
+      description: `Successfully ${editingRefSet ? "updated" : "created"} reference set: ${eff.name}`,
     });
   };
 
@@ -504,7 +531,7 @@ export default function IOCManagement() {
               <Download className="h-4 w-4 mr-2" />
               Export
             </Button>
-            <Button onClick={() => setShowAddIOC(true)}>
+            <Button onClick={() => { setEditingIOC(null); setNewIOC({ type: "IP", confidence: 80, threatLevel: "medium", isActive: true, tlp: "white", tags: [] }); setShowAddIOC(true); }}>
               <Plus className="h-4 w-4 mr-2" />
               Add IOC
             </Button>
@@ -723,6 +750,15 @@ export default function IOCManagement() {
                             variant="outline"
                             onClick={() => {
                               setEditingIOC(ioc);
+                              // Seed the form from the record. `newIOC` is otherwise
+                              // pre-filled with create defaults (type "IP", …), which
+                              // would both display and save over the edited record's
+                              // real values.
+                              setNewIOC({
+                                type: ioc.type, value: ioc.value, confidence: ioc.confidence,
+                                source: ioc.source, tags: ioc.tags, description: ioc.description,
+                                threatLevel: ioc.threatLevel, isActive: ioc.isActive, tlp: ioc.tlp,
+                              });
                               setShowAddIOC(true);
                             }}
                             aria-label={`Edit indicator ${ioc.value}`}
@@ -749,7 +785,7 @@ export default function IOCManagement() {
                         ? "No IOCs match your current filters."
                         : "No indicators of compromise have been added yet."}
                     </p>
-                    <Button onClick={() => setShowAddIOC(true)}>
+                    <Button onClick={() => { setEditingIOC(null); setNewIOC({ type: "IP", confidence: 80, threatLevel: "medium", isActive: true, tlp: "white", tags: [] }); setShowAddIOC(true); }}>
                       <Plus className="h-4 w-4 mr-2" />
                       Add Your First IOC
                     </Button>
@@ -877,7 +913,7 @@ export default function IOCManagement() {
                 <h2 className="text-xl font-semibold text-foreground">Reference Sets</h2>
                 <p className="text-muted-foreground">Organize and share IOC collections</p>
               </div>
-              <Button onClick={() => setShowAddRefSet(true)}>
+              <Button onClick={() => { setEditingRefSet(null); setNewRefSet({ category: "General", isPublic: false, tags: [] }); setShowAddRefSet(true); }}>
                 <Plus className="h-4 w-4 mr-2" />
                 Create Reference Set
               </Button>
@@ -953,6 +989,10 @@ export default function IOCManagement() {
                           variant="outline"
                           onClick={() => {
                             setEditingRefSet(refSet);
+                            setNewRefSet({
+                              name: refSet.name, description: refSet.description,
+                              category: refSet.category, isPublic: refSet.isPublic, tags: refSet.tags,
+                            });
                             setShowAddRefSet(true);
                           }}
                           aria-label="Edit reference set"
@@ -977,7 +1017,7 @@ export default function IOCManagement() {
                   <p className="text-muted-foreground mb-4">
                     Create your first reference set to organize IOCs into collections.
                   </p>
-                  <Button onClick={() => setShowAddRefSet(true)}>
+                  <Button onClick={() => { setEditingRefSet(null); setNewRefSet({ category: "General", isPublic: false, tags: [] }); setShowAddRefSet(true); }}>
                     <Plus className="h-4 w-4 mr-2" />
                     Create Reference Set
                   </Button>
@@ -1172,6 +1212,10 @@ export default function IOCManagement() {
                     className="flex-1"
                     onClick={() => {
                       setEditingRefSet(viewingRefSet);
+                      if (viewingRefSet) setNewRefSet({
+                        name: viewingRefSet.name, description: viewingRefSet.description,
+                        category: viewingRefSet.category, isPublic: viewingRefSet.isPublic, tags: viewingRefSet.tags,
+                      });
                       setShowViewRefSet(false);
                       setShowAddRefSet(true);
                     }}

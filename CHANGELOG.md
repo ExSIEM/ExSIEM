@@ -2,6 +2,85 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.139.0] - 2026-07-11
+
+### Correctness sweep round 55 (SOAR tenant isolation + SoD, ExQL/cold-tier, broken client editing)
+
+A four-agent sweep (ExQL/search, SOAR execution, ClickHouse/cold-tier read path,
+client React). Each finding traced to source and verified.
+
+**SOAR (security-relevant)**
+- **HIGH — cross-tenant IDOR in the executions list.** `getSoarPlaybookExecutions`
+  applied the `tenantId` filter only when no `playbookId` was given, so
+  `GET /api/soar/executions?playbookId=<other-tenant-uuid>` returned another tenant's
+  executions — `inputData`/`outputData`/`executionLog` carry alert contents, IPs,
+  hostnames, enrichment. Both `DatabaseStorage` impls now AND the tenant filter.
+- **MED/HIGH — separation-of-duties bypass for native-auth users.** The `/execute`
+  route captured the requester as `claims.sub` only, but the approval route resolves
+  `claims.sub || req.user.id`. Native/local logins have no `claims.sub`, so
+  `triggeredBy` was stored null and the approval-side SoD guard
+  (`existing.triggeredBy && …`) short-circuited — a user could approve their own
+  `requiresApproval` execution (host isolation, run_script). Resolution now matches.
+- **MED — unknown `actionType` counted as success.** The engine's `default` branch
+  returned `status:"success"`, so a mistyped/renamed containment action let the
+  playbook finish `completed` while performing no containment (silent IR
+  false-positive + inflated success metrics). It now throws → the run is marked failed.
+
+**ExQL / search (`server/exqlEngine.ts`)**
+- **MED — `timechart` dropped the newest data.** It capped at 500 buckets ordered
+  ASC, so a `span=1h count` over `last 30d` (720 buckets) returned only the earliest
+  500 — the most-recent ~9 days were missing. Order DESC, cap at 10k, re-sort ASC
+  for downstream delta/accum/streamstats.
+- **MED — long-range fan-out returned unfiltered historical rows.** The cold/ClickHouse
+  fan-out only pushed level/source/sourceIp/category/search down and merged the tier
+  rows without re-applying the rest, so `logs last 90d action:denied` (or
+  port:/user:/protocol:/`| where`) returned every historical row regardless of the
+  filter and inflated `totalCount`. Residual filters are now re-applied in memory
+  (`filterTierRows`, restricted to directly-mapped content fields).
+- **LOW — needless cold scan when the page was already full.** `searchColdTier` floors
+  a 0 limit up to 1, so a full PG page still triggered a cold scan that returned 1 row
+  (dropped by the slice) yet bumped `totalCount` by 1. Skip the fan-out when the
+  remaining limit is ≤ 0.
+- **LOW — `eval` modulo-by-zero leaked NaN** (division was already guarded). Return null.
+- **LOW — mixed `port:` shortcut ignored `NOT`.** `NOT port:22 port:80-90` built a
+  positive inclusion filter. Honor `portNegated` (De Morgan) in the mixed branch.
+- **LOW — `aggregation.values` summary was wrong for multi-field GROUP BY** (keyed on
+  `key0` only, collapsing `stats count by a, b` combos) and coerced string aggregations
+  to NaN. Key on the composite group; guard non-finite/string values to 0.
+
+**Client (broken editing + KPI/chart correctness)**
+- **HIGH — IOC and reference-set "Edit" created duplicates.** Both "Update" buttons
+  always POSTed (no update mutation existed). Added `updateIocMutation`
+  (`PATCH /api/iocs/:id`, route already present), a **new** tenant-scoped
+  `PATCH /api/reference-sets/:id` route + `updateRefSetMutation`, and seed/clear the
+  form on edit/add so the dialog shows and saves the real record.
+- **HIGH — `sla-config.tsx` crashed on a query error.** An early `return` sat between
+  its two `useQuery` and two `useMutation` calls, so an errored render ran fewer hooks
+  → "Rendered fewer hooks than expected". Moved the return below all hooks.
+- **MED — offense note submission never refreshed the list** (no `invalidateQueries`);
+  a new note didn't appear until reload. Invalidate the notes key on success.
+- **MED — "Open Alerts" KPI dropped `acknowledged`** (summed only new+investigating+
+  escalated) and went NaN if a `byStatus` key was absent. Add acknowledged, coalesce.
+- **MED — breach-likelihood gauges always rendered a full arc** — the `RadialBarChart`
+  lacked a `PolarAngleAxis domain={[0,100]}`, so 5% and 90% both filled the semicircle.
+  Added it (mirrors the existing `soc-metrics.tsx` fix).
+- **MED — `roles.tsx` dialogs leaked edit state** on Escape/outside-click (next "Add"
+  reopened in edit mode → a create silently edited the prior record), and the role enum
+  only allowed `admin`/`analyst` so editing a `viewer`/`content_developer` user failed
+  validation. Reset editing state on close; widen the enum + Select to the full
+  assignable set.
+- **LOW — `saved-searches` "Manual only" persisted the literal string `"manual"`** (an
+  invalid cron) instead of `""`. Map `manual` ↔ `""`.
+
+### Deferred (documented, not dropped)
+- **Cross-tier sort order** (the ClickHouse query hardcodes `DESC` regardless of the
+  user `sort`; cold Parquet rows aren't timestamp-ordered) and **tier pagination
+  offset** (CH `offset:0` hardcoded) — both need careful sort-direction/offset threading
+  and dedicated tests.
+- Several LOW client items: fleet-health cross-key invalidation (self-heals on
+  remount), compliance overall-score fallback, live-logs buffer reset on filter change,
+  billing period selector wiring, fleet-dashboard dead ternary.
+
 ## [2.138.0] - 2026-07-11
 
 ### Cross-cutting correctness sweep round 54 (input validation, worker reentrancy, tenant isolation, time/math)

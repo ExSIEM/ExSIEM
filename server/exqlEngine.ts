@@ -806,15 +806,18 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
         for (let p = lo; p <= hi; p++) expandedPorts.add(p);
       } else {
         hasLargeRange = true;
-        // For large ranges, add a BETWEEN filter separately
-        filters.push({ field: "port", operator: "between", value: String(lo), value2: String(hi) });
+        // For large ranges, add a BETWEEN filter separately. Honor NOT: negating a
+        // mix is De Morgan — "not (range OR singles)" = "not range AND not singles".
+        filters.push({ field: "port", operator: portNegated ? "not_between" : "between", value: String(lo), value2: String(hi) });
       }
     }
     const allExpanded = [...expandedPorts].map(String);
     if (allExpanded.length > 1) {
-      filters.push({ field: "port", operator: "in_numeric", value: allExpanded.join(",") });
+      // The mixed branch previously ignored portNegated, so `NOT port:22 port:80-90`
+      // built a positive inclusion filter — the opposite of intent.
+      filters.push({ field: "port", operator: portNegated ? "not_in_numeric" : "in_numeric", value: allExpanded.join(",") });
     } else if (allExpanded.length === 1 && !hasLargeRange) {
-      filters.push({ field: "port", operator: "=", value: allExpanded[0] });
+      filters.push({ field: "port", operator: portNegated ? "!=" : "=", value: allExpanded[0] });
     }
   }
 
@@ -3816,22 +3819,29 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 application: r.application,
                 storageTier: r.storage_tier ?? r.storageTier ?? "warm",
               }));
-            rows = rows.concat(chFresh).slice(0, queryLimit);
+            // Re-apply the query's non-pushed-down filters (action/port/user/protocol/…)
+            // in memory — CH only received level/source/sourceIp/search, so without this
+            // a long-range `action:denied` returned every historical row unfiltered.
+            const chFiltered = filterTierRows(chFresh, parsed.filters);
+            rows = rows.concat(chFiltered).slice(0, queryLimit);
             // CH holds the complete retained range (⊇ PG's recent window), so its
             // count is the best total; max() degrades to pgTotal if CH errored.
             totalCount = Math.max(pgTotal, chTotal);
-            fanoutMeta = { enabled: true, pgRows: pgRowCount, chRows: chFresh.length };
+            fanoutMeta = { enabled: true, pgRows: pgRowCount, chRows: chFiltered.length };
             queryPlan = {
               tiers: ["hot_warm", "clickhouse"],
               reason: `time range crosses ${CH_FANOUT_DAYS}d boundary; ClickHouse enabled — using as long-range tier`,
               perTier: [
                 { tier: "hot_warm", rows: pgRowCount },
-                { tier: "clickhouse", rows: chFresh.length },
+                { tier: "clickhouse", rows: chFiltered.length },
               ],
             };
-          } else if (isLongRange && tenantId) {
+          } else if (isLongRange && tenantId && requestedLimit - rows.length > 0) {
             // Cold-tier (Parquet / gzip-NDJSON) fan-out for long-range queries
-            // when ClickHouse isn't available. Reads from log_object_references
+            // when ClickHouse isn't available. Skipped when PG already filled the
+            // page (remaining ≤ 0): searchColdTier floors a 0 limit up to 1, so the
+            // old code did a needless cold scan that returned 1 row (dropped by the
+            // slice) yet still bumped totalCount by 1. Reads from log_object_references
             // with file-level skipping by tenant + time-range, then streams
             // each file through the format-appropriate decoder.
             try {
@@ -3877,14 +3887,19 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 iocs: r.iocs,
                 storageTier: r.storage_tier ?? r.storageTier ?? "cold",
               }));
+              // Re-apply non-pushed-down filters (action/port/user/protocol/…) in
+              // memory — the cold reader only received level/source/source_ip/category/
+              // search, so without this a long-range `action:denied` merged in every
+              // cold row regardless of the filter and inflated totalCount.
+              const coldFiltered = filterTierRows(normalized, parsed.filters);
               // concat instead of spread — see fanout merge above for rationale.
-              rows = rows.concat(normalized).slice(0, requestedLimit);
-              totalCount += normalized.length;
+              rows = rows.concat(coldFiltered).slice(0, requestedLimit);
+              totalCount += coldFiltered.length;
               fanoutMeta = {
                 enabled: true,
-                pgRows: rows.length - normalized.length,
-                chRows: normalized.length, // surfaces under the same UI counter
-                coldRows: normalized.length,
+                pgRows: rows.length - coldFiltered.length,
+                chRows: coldFiltered.length, // surfaces under the same UI counter
+                coldRows: coldFiltered.length,
                 coldFilesScanned: cold.filesScanned,
                 coldBytesRead: cold.bytesRead,
                 coldMs: cold.ms,
@@ -3894,8 +3909,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 tiers: ["hot_warm", "cold_parquet"],
                 reason: `time range crosses ${CH_FANOUT_DAYS}d boundary; ClickHouse off — using Parquet cold tier${filesPruned ? ` (${filesPruned} files pruned via column_stats/bloom)` : ""}`,
                 perTier: [
-                  { tier: "hot_warm", rows: rows.length - normalized.length },
-                  { tier: "cold_parquet", rows: normalized.length, ms: cold.ms, filesScanned: cold.filesScanned, filesPruned, bytesRead: cold.bytesRead },
+                  { tier: "hot_warm", rows: rows.length - coldFiltered.length },
+                  { tier: "cold_parquet", rows: coldFiltered.length, ms: cold.ms, filesScanned: cold.filesScanned, filesPruned, bytesRead: cold.bytesRead },
                 ],
               };
             } catch (err: any) {
@@ -5733,7 +5748,9 @@ class ExprParser {
       const op = this.consume()!;
       const right = this.parseUnary(row);
       const l = Number(left) || 0, r = Number(right) || 0;
-      left = op === '*' ? l * r : op === '/' ? (r !== 0 ? l / r : null) : l % r;
+      // Guard `%` against a zero divisor exactly like `/` — `l % 0` is NaN, which
+      // would otherwise leak into the output row (e.g. `eval x = bytes % 0`).
+      left = op === '*' ? l * r : op === '/' ? (r !== 0 ? l / r : null) : (r !== 0 ? l % r : null);
     }
     return left;
   }
@@ -6302,6 +6319,26 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
     }
     default:             return true; // unknown operator — pass through
   }
+}
+
+// Content fields present verbatim in the normalized cold/ClickHouse tier row shape
+// (see the fan-out branches). Residual filtering is restricted to these so we never
+// over-filter on aliased/computed fields the tier rows don't carry (e.g. `_hostname`,
+// the PG-only computed `severity`), which would drop valid historical rows.
+const SAFE_TIER_FILTER_FIELDS = new Set([
+  "level", "source", "sourceIp", "destinationIp", "category", "action",
+  "protocol", "port", "user", "message", "threatScore", "hostname", "application",
+]);
+
+// Re-apply the query's filters to cold/CH tier rows in memory. The fan-out only
+// pushes a handful of equality fields (level/source/sourceIp/category/search) down
+// to the historical tier, so without this a long-range query like
+// `logs last 90d action:denied` (or port:/user:/protocol:) returned EVERY historical
+// row regardless of the filter — over-inclusive, wrong results, inflated totals.
+function filterTierRows(rows: any[], filters: Filter[]): any[] {
+  const residual = filters.filter(f => SAFE_TIER_FILTER_FIELDS.has(f.field));
+  if (residual.length === 0) return rows;
+  return rows.filter(r => residual.every(f => applyInMemoryFilter(r, f)));
 }
 
 async function applyIOCLookup(rows: any[], field: string, tenantId: string | null): Promise<any[]> {
@@ -6877,14 +6914,23 @@ async function executeAggregation(
     }
   }
 
-  const values: Record<string, number> = {};
-  for (const r of results) {
-    values[String((r as any).key0 ?? "null")] = Number((r as any).value);
-  }
-
   // Convert values to appropriate type — numeric aggs become Number, string aggs stay as string
   const STRING_AGG_FNS = new Set(["values", "list", "first", "last", "mode"]);
   const isStringAgg = STRING_AGG_FNS.has(aggFn);
+
+  // Key the summary map on the FULL composite group, not just key0 — otherwise
+  // `stats count by category, level` collapsed every distinct (category,level)
+  // combo sharing a category and dropped all but the last. Guard the numeric
+  // coercion too: a string aggregation (values/list/first/…) is not a number, so
+  // `Number(...)` produced NaN that leaked into the chart summary.
+  const values: Record<string, number> = {};
+  for (const r of results) {
+    const keyParts: string[] = [];
+    for (let i = 0; i < groupFields.length; i++) keyParts.push(String((r as any)[`key${i}`] ?? "null"));
+    const compositeKey = keyParts.join(" | ") || "null";
+    const num = Number((r as any).value);
+    values[compositeKey] = isStringAgg || !Number.isFinite(num) ? 0 : num;
+  }
   let rows = results.map((r: any) => {
     const row: Record<string, any> = {};
     for (let i = 0; i < groupFields.length; i++) {
@@ -6961,6 +7007,13 @@ async function executeTimechart(
   const byField = pipe.args.byField ? safeField(pipe.args.byField) : undefined;
   const byFieldSql = byField ? fieldSqlExpr(byField) : undefined;
 
+  // Order buckets DESC and cap so the cap drops the OLDEST buckets, not the
+  // newest. The old `orderBy(1) ASC .limit(500)` returned the earliest 500
+  // buckets, so a `timechart span=1h count` over `last 30d` (720 buckets) silently
+  // lost the most-recent ~9 days — precisely the data a SIEM chart cares about.
+  // 10k buckets covers hourly over a year and 1-min over ~7 days; rows are
+  // re-sorted ascending below so downstream delta/accum/streamstats stay correct.
+  const TIMECHART_MAX_BUCKETS = 10_000;
   let results: any[];
   if (byField && byFieldSql) {
     results = await db
@@ -6971,7 +7024,7 @@ async function executeTimechart(
       })
       .from(table).where(where)
       .groupBy(sql`1`, sql.raw(byFieldSql))
-      .orderBy(sql`1`).limit(500);
+      .orderBy(sql`1 desc`).limit(TIMECHART_MAX_BUCKETS);
   } else {
     results = await db
       .select({
@@ -6980,7 +7033,7 @@ async function executeTimechart(
       })
       .from(table).where(where)
       .groupBy(sql`1`)
-      .orderBy(sql`1`).limit(500);
+      .orderBy(sql`1 desc`).limit(TIMECHART_MAX_BUCKETS);
   }
 
   let rows: any[] = results.map((r: any) => ({
@@ -6988,6 +7041,11 @@ async function executeTimechart(
     ...(byField ? { [byField]: r.groupValue } : {}),
     count: r.count,
   }));
+
+  // Re-sort ascending by bucket (ISO strings sort chronologically). The query
+  // fetched newest-first to make the cap keep recent buckets; chart consumers and
+  // the delta/accum/streamstats post-pipes need chronological order.
+  rows.sort((a, b) => (a._bucket ?? "") < (b._bucket ?? "") ? -1 : (a._bucket ?? "") > (b._bucket ?? "") ? 1 : 0);
 
   // Apply downstream post-processing pipes (delta, accum, eval, rename, etc.)
   if (allPipes) {

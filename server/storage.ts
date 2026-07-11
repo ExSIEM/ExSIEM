@@ -4027,7 +4027,13 @@ export class DatabaseStorage implements IStorage {
 
   async getSoarPlaybookExecutions(playbookId?: string, tenantId?: string, limit = 500): Promise<SoarPlaybookExecution[]> {
     if (playbookId) {
-      return await db.select().from(soarPlaybookExecutions).where(eq(soarPlaybookExecutions.playbookId, playbookId)).orderBy(desc(soarPlaybookExecutions.createdAt)).limit(limit);
+      // ALWAYS AND the tenant filter when supplied — a user-controlled playbookId
+      // must not read another tenant's executions (inputData/outputData/executionLog
+      // carry alert contents, IPs, hostnames). The old branch ignored tenantId here.
+      const cond = tenantId
+        ? and(eq(soarPlaybookExecutions.playbookId, playbookId), eq(soarPlaybookExecutions.tenantId, tenantId))
+        : eq(soarPlaybookExecutions.playbookId, playbookId);
+      return await db.select().from(soarPlaybookExecutions).where(cond).orderBy(desc(soarPlaybookExecutions.createdAt)).limit(limit);
     }
     if (tenantId) {
       return await db.select().from(soarPlaybookExecutions).where(eq(soarPlaybookExecutions.tenantId, tenantId)).orderBy(desc(soarPlaybookExecutions.createdAt)).limit(limit);
@@ -6339,7 +6345,13 @@ export class MemStorage implements IStorage {
 
   async getSoarPlaybookExecutions(playbookId?: string, tenantId?: string, limit = 500): Promise<SoarPlaybookExecution[]> {
     if (playbookId) {
-      return await db.select().from(soarPlaybookExecutions).where(eq(soarPlaybookExecutions.playbookId, playbookId)).orderBy(desc(soarPlaybookExecutions.createdAt)).limit(limit);
+      // ALWAYS AND the tenant filter when supplied — a user-controlled playbookId
+      // must not read another tenant's executions (inputData/outputData/executionLog
+      // carry alert contents, IPs, hostnames). The old branch ignored tenantId here.
+      const cond = tenantId
+        ? and(eq(soarPlaybookExecutions.playbookId, playbookId), eq(soarPlaybookExecutions.tenantId, tenantId))
+        : eq(soarPlaybookExecutions.playbookId, playbookId);
+      return await db.select().from(soarPlaybookExecutions).where(cond).orderBy(desc(soarPlaybookExecutions.createdAt)).limit(limit);
     }
     if (tenantId) {
       return await db.select().from(soarPlaybookExecutions).where(eq(soarPlaybookExecutions.tenantId, tenantId)).orderBy(desc(soarPlaybookExecutions.createdAt)).limit(limit);

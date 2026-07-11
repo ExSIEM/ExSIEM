@@ -101,14 +101,6 @@ export default function SLAConfiguration() {
     queryKey: ['/api/siem/sla-metrics'],
   });
 
-  if (configsError || metricsError) return (
-    <div className="p-6">
-      <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
-        Failed to load SLA data. Please refresh the page.
-      </div>
-    </div>
-  );
-
   const createMutation = useMutation({
     // PATCH the existing policy when editing; POST a new one otherwise. Without
     // the PATCH branch, "Update Policy" created a duplicate instead of saving.
@@ -141,6 +133,17 @@ export default function SLAConfiguration() {
       toast({ title: "Error", description: e?.message || "Failed to delete SLA config.", variant: "destructive" });
     }
   });
+
+  // Early return MUST come after every hook (both useQuery AND both useMutation),
+  // or an errored render calls fewer hooks than a successful one → React throws
+  // "Rendered fewer hooks than expected" instead of showing this message.
+  if (configsError || metricsError) return (
+    <div className="p-6">
+      <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
+        Failed to load SLA data. Please refresh the page.
+      </div>
+    </div>
+  );
 
   function openEdit(config: SLAConfig) {
     setSelectedConfig(config);

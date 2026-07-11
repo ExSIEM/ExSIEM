@@ -1232,11 +1232,15 @@ function CaseActivityFeed({ offenseId, notes }: { offenseId: string; notes: Note
   const [showInput, setShowInput] = useState(false);
   const [noteText, setNoteText] = useState("");
   const { toast } = useToast();
+  const queryClient = useQueryClient();
 
   const addNote = useMutation({
     mutationFn: () =>
       apiJson(`/api/offenses/${offenseId}/notes`, "POST", { content: noteText, noteType: "general" }),
     onSuccess: () => {
+      // Refresh the notes list — the parent fetches it under this key and passes it
+      // in as a prop, so without invalidation a new note didn't appear until reload.
+      queryClient.invalidateQueries({ queryKey: [`/api/offenses/${offenseId}/notes`] });
       setNoteText("");
       setShowInput(false);
     },

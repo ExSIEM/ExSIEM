@@ -288,7 +288,7 @@ export default function SavedSearchesPage() {
                   </div>
                   <div>
                     <Label>Schedule</Label>
-                    <Select value={formData.schedule} onValueChange={(v) => setFormData({ ...formData, schedule: v })}>
+                    <Select value={formData.schedule || "manual"} onValueChange={(v) => setFormData({ ...formData, schedule: v === "manual" ? "" : v })}>
                       <SelectTrigger><SelectValue placeholder="Manual only" /></SelectTrigger>
                       <SelectContent>
                         {SCHEDULE_PRESETS.map((p) => (

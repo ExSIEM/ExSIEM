@@ -9,9 +9,30 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.138.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.139.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.138.0) — Cross-cutting correctness sweep round 54 (input validation, worker reentrancy, tenant isolation, time/math):**
+> **Latest (2.139.0) — Correctness sweep round 55 (SOAR tenant isolation + SoD, ExQL/cold-tier, broken client editing):**
+> a four-agent sweep across ExQL/search, SOAR execution, the ClickHouse/cold-tier read path, and the client.
+> **SOAR (security) —** `GET /api/soar/executions?playbookId=…` ignored the tenant filter whenever a
+> `playbookId` was supplied, so a user could read **another tenant's** executions (which carry alert contents,
+> IPs, hostnames) — a cross-tenant IDOR, now AND-ed with the tenant. The `/execute` route resolved the requester
+> as `claims.sub` only while the approval route uses `claims.sub || req.user.id`, so for native-auth logins
+> `triggeredBy` was stored null and the **separation-of-duties** guard short-circuited — a user could approve
+> their own `requiresApproval` execution (host isolation, run_script); the resolution now matches. And an unknown
+> `actionType` returned `status:"success"`, letting a mistyped containment step finish "completed" while doing
+> nothing — now it fails. **ExQL —** `timechart` hard-capped at the 500 **oldest** buckets (a `span=1h` chart
+> over `last 30d` dropped the newest ~9 days); and the long-range cold/ClickHouse fan-out only pushed a handful
+> of fields down and merged the rest **unfiltered**, so `logs last 90d action:denied` returned every historical
+> row regardless of the filter — the residual filters are now re-applied in memory. Plus modulo-by-zero NaN, a
+> mixed-`port:` negation inversion, and multi-field `stats` summary collisions. **Client —** IOC and
+> reference-set **"Edit" created duplicates** (no update mutation — added `PATCH /api/iocs/:id` wiring and a new
+> `PATCH /api/reference-sets/:id` route); `sla-config` **crashed** (a return between `useQuery` and `useMutation`
+> → "Rendered fewer hooks than expected"); the "Open Alerts" KPI dropped `acknowledged` (and went NaN on a
+> missing key); breach-likelihood gauges always rendered a full arc; the roles dialog leaked edit state and its
+> role enum rejected `viewer`/`content_developer`; and offense notes didn't refresh after adding. See
+> [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.138.0) — Cross-cutting correctness sweep round 54 (input validation, worker reentrancy, tenant isolation, time/math):**
 > a four-agent sweep across input validation, error-handling/resource-management, date-time/numeric math, and
 > throttling. **Input validation —** bulk & quick IOC import trusted `threatLevel` against a Drizzle enum with
 > no DB CHECK, so a single non-string element threw inside the batch INSERT and discarded the **whole batch (up

@@ -72,7 +72,10 @@ const createUserSchema = insertUserSchema.extend({
   email: z.string().email("Valid email is required"),
   firstName: z.string().min(1, "First name is required"),
   lastName: z.string().min(1, "Last name is required"),
-  role: z.enum(["admin", "analyst"])
+  // Match the full assignable role set (users.tsx / useRole) — the old
+  // ["admin","analyst"] enum failed zodResolver when editing a viewer or
+  // content_developer user, so a plain edit silently did nothing.
+  role: z.enum(["admin", "content_developer", "analyst", "viewer"])
 });
 
 type CreateRoleForm = z.infer<typeof createRoleSchema>;
@@ -362,7 +365,7 @@ export default function RolesPage() {
                 <h2 className="text-2xl font-bold">Role Management</h2>
                 <p className="text-muted-foreground">Define custom roles with specific permissions</p>
               </div>
-              <Dialog open={roleDialogOpen} onOpenChange={setRoleDialogOpen}>
+              <Dialog open={roleDialogOpen} onOpenChange={(open) => { setRoleDialogOpen(open); if (!open) { setEditingRole(null); roleForm.reset(); } }}>
                 <DialogTrigger asChild>
                   <Button data-testid="button-create-role">
                     <Plus className="h-4 w-4 mr-2" />
@@ -559,7 +562,7 @@ export default function RolesPage() {
                     data-testid="input-search-users"
                   />
                 </div>
-                <Dialog open={userDialogOpen} onOpenChange={setUserDialogOpen}>
+                <Dialog open={userDialogOpen} onOpenChange={(open) => { setUserDialogOpen(open); if (!open) { setEditingUser(null); userForm.reset(); } }}>
                   <DialogTrigger asChild>
                     <Button data-testid="button-create-user">
                       <UserPlus className="h-4 w-4 mr-2" />
@@ -628,7 +631,9 @@ export default function RolesPage() {
                                 </FormControl>
                                 <SelectContent>
                                   <SelectItem value="admin">Administrator</SelectItem>
+                                  <SelectItem value="content_developer">Content Developer</SelectItem>
                                   <SelectItem value="analyst">Security Analyst</SelectItem>
+                                  <SelectItem value="viewer">Viewer (Read Only)</SelectItem>
                                 </SelectContent>
                               </Select>
                               <FormMessage />

@@ -327,7 +327,10 @@ export default function SIEMAlerts() {
   const mAlerts = metrics?.alerts;
   const kpiCritical = mAlerts?.bySeverity?.critical ?? criticalAlerts.length;
   const kpiOpen = mAlerts?.byStatus
-    ? (mAlerts.byStatus.new + mAlerts.byStatus.investigating + mAlerts.byStatus.escalated)
+    // Include `acknowledged` (a valid open status the list-derived count already
+    // treats as open) and coalesce each term — a missing key made the whole sum NaN.
+    ? ((mAlerts.byStatus.new ?? 0) + (mAlerts.byStatus.investigating ?? 0)
+       + (mAlerts.byStatus.escalated ?? 0) + (mAlerts.byStatus.acknowledged ?? 0))
     : openAlerts.length;
   const kpiTotal = mAlerts?.total ?? alerts.length;
 
