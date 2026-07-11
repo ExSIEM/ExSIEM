@@ -6,7 +6,8 @@
 > masking (per-resource security review). Four were added in 2.3.1
 > (correlation-rules, sla-configs, suppression-rules, ai-task-assignments); later
 > increments added offense-artifacts, report-templates, saved-searches, gate-rules,
-> scheduled-reports, and themes (each tenant-scoped, mirroring its sibling
+> scheduled-reports, themes, ueba-anomalies, dark-web-mentions, and
+> credential-breaches (each tenant-scoped, mirroring its sibling
 > PATCH/PUT/DELETE gate).
 
 | Resource | Existing item methods | Notes |
@@ -15,9 +16,7 @@
 | `/api/api-keys/:id` | DELETE |  |
 | `/api/backups/secure/:id` | DELETE |  |
 | `/api/cluster/nodes/:id` | DELETE |  |
-| `/api/credential-breaches/:id` | PATCH |  |
 | `/api/credential-monitoring/domains/:id` | DELETE, PATCH | ⚠️ mask secrets/credentials |
-| `/api/dark-web-mentions/:id` | PATCH |  |
 | `/api/dashboard-widgets/:id` | DELETE, PUT |  |
 | `/api/data-export/webhooks/:id` | DELETE, PUT | ⚠️ mask secrets/credentials |
 | `/api/deception/honeypots/:id` | DELETE, PATCH |  |
@@ -37,7 +36,6 @@
 | `/api/supply-chain/risks/:id` | PATCH |  |
 | `/api/system-security/:id` | PATCH |  |
 | `/api/threat-intel/feeds/:id` | DELETE |  |
-| `/api/ueba/anomalies/:id` | PATCH |  |
 | `/api/ueba/risk-rules/:id` | DELETE, PATCH |  |
 | `/api/users/:id` | DELETE, PATCH |  |
 | `/api/webhooks/:id` | DELETE, PATCH | ⚠️ mask secrets/credentials |

@@ -15910,6 +15910,19 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // Single-item GET (API_GAPS backlog closure). Same tenant gate as the PATCH.
+  app.get("/api/credential-breaches/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const [breach] = await db.select().from(credentialBreaches).where(eq(credentialBreaches.id, req.params.id)).limit(1);
+      if (!breach) return res.status(404).json({ message: "Breach not found" });
+      if (!assertTenantAccess(req, res, (breach as any).tenantId, "Breach")) return;
+      res.json(breach);
+    } catch (error: any) {
+      routeLog.error(`Error fetching credential breach: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch credential breach" });
+    }
+  });
+
   app.patch("/api/credential-breaches/:id", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
@@ -15949,6 +15962,19 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`Error creating dark web mention: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to create dark web mention" });
+    }
+  });
+
+  // Single-item GET (API_GAPS backlog closure). Same tenant gate as the PATCH.
+  app.get("/api/dark-web-mentions/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const [mention] = await db.select().from(darkWebMentions).where(eq(darkWebMentions.id, req.params.id)).limit(1);
+      if (!mention) return res.status(404).json({ message: "Mention not found" });
+      if (!assertTenantAccess(req, res, (mention as any).tenantId, "Mention")) return;
+      res.json(mention);
+    } catch (error: any) {
+      routeLog.error(`Error fetching dark web mention: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch dark web mention" });
     }
   });
 
@@ -16134,6 +16160,19 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`Error creating UEBA anomaly: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(400).json({ message: "Failed to create anomaly" });
+    }
+  });
+
+  // Single-item GET (API_GAPS backlog closure). Same tenant gate as the PATCH.
+  app.get("/api/ueba/anomalies/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const [anomaly] = await db.select().from(uebaAnomalies).where(eq(uebaAnomalies.id, req.params.id)).limit(1);
+      if (!anomaly) return res.status(404).json({ message: "Anomaly not found" });
+      if (!assertTenantAccess(req, res, (anomaly as any).tenantId, "Anomaly")) return;
+      res.json(anomaly);
+    } catch (error: any) {
+      routeLog.error(`Error fetching UEBA anomaly: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch anomaly" });
     }
   });
 
