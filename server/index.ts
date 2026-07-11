@@ -31,6 +31,7 @@ import { optimizeDatabase, optimizeBrinIndexes, startPartitionScheduler } from "
 import { startStagingFlusher } from "./stagingFlusher";
 import { startIngestQueueDrain } from "./ingestQueueDrain";
 import { startCapacityMonitor } from "./capacityMonitor";
+import { startLeaderElection, stopLeaderElection, onBecomeLeader } from "./leaderElection";
 import { startRollupRefresher } from "./rollupRefresher";
 import { startDistinctRollupRefresher } from "./distinctRollupRefresher";
 import { startRetentionEnforcement } from "./retentionEngine";
@@ -409,6 +410,16 @@ async function startServer(): Promise<void> {
       startCapacityMonitor();
     }
 
+    // Cluster leader election (Tier 2 HA). One election participant per node
+    // (worker ≤1). When CLUSTER_LEADER_ELECTION=true it acquires a Postgres
+    // advisory lock so the cluster-wide singleton engines below run on exactly
+    // ONE node; when off, isClusterLeader() falls back to the per-node worker gate
+    // and onBecomeLeader fires immediately (unchanged single-node behavior).
+    if (workerId() <= 1) {
+      startLeaderElection().catch((e: any) =>
+        startLog.error(`[Leader] election start failed: ${e?.message ?? String(e)}`));
+    }
+
     // Start real-time analysis pipeline (AI sampling + correlation engine)
     startRealtimePipeline();
 
@@ -489,10 +500,14 @@ async function startServer(): Promise<void> {
     setCustomParserHook(tryCustomParsers, isBuiltInOverridden);
     startCustomParserRefresh();
 
-    // Heavy background engines that write to the DB run only on worker 1 (or non-cluster).
-    // Running them on every worker wastes resources and causes duplicate writes / race conditions.
-    // Engines are staggered by 4 seconds each to avoid DB connection pool exhaustion at startup.
-    if (wid === 0 || wid === 1) {
+    // Heavy background engines that write to shared tenant tables run on exactly
+    // ONE process cluster-wide — running them on every worker (or every NODE)
+    // causes duplicate writes / race conditions (UEBA anomalies, retention deletes,
+    // tiering moves, community-sync fabrication, …). Gated on cluster leadership:
+    // with election off this is the historical per-node worker-1 gate; with it on,
+    // only the elected leader node runs the block (fires now if leader, or on a
+    // later failover promotion). Staggered by 4s each to avoid pool exhaustion.
+    onBecomeLeader(() => {
       let _delay = 0;
       const _stagger = (fn: () => void) => { setTimeout(fn, _delay).unref(); _delay += 4_000; };
 
@@ -605,7 +620,7 @@ async function startServer(): Promise<void> {
 
       // Start IOC enrichment worker (10-second cycle, enriches recent source IPs)
       _stagger(() => startEnrichmentWorker());
-    }
+    });
 
     // Start EDR / cloud pull integrations (scheduled pollers, worker 1 only)
     if (wid === 0 || wid === 1) {
@@ -698,6 +713,9 @@ async function startServer(): Promise<void> {
         const { stopCapacityMonitor } = await import("./capacityMonitor");
         stopCapacityMonitor();
       } catch (e: any) { log(`capacityMonitor stop failed: ${e?.message}`); }
+      // Release cluster leadership so a peer promotes immediately (don't wait for
+      // the DB session to time out).
+      try { stopLeaderElection(); } catch (e: any) { log(`leaderElection stop failed: ${e?.message}`); }
 
       // Flush and stop log writer last (it needs DB connection)
       try {

@@ -1,0 +1,143 @@
+/**
+ * Cluster leader election (Tier 2 — HA correctness).
+ *
+ * The "heavy background engines" block in index.ts (UEBA, storage tiering,
+ * retention enforcement, alert stitching, community sync, causality, …) writes to
+ * shared tenant tables and MUST run on exactly ONE process cluster-wide. It was
+ * gated only by `workerId() <= 1`, which is process-local: in a multi-NODE
+ * deployment every node's worker-1 ran the whole block, so a 3-node cluster ran
+ * retention deletes, UEBA anomaly writes, tiering moves, and community-sync
+ * fabrication 3× — duplicate writes and races (the exact hazard the block's own
+ * comment warns about).
+ *
+ * This elects a single leader across the whole cluster with a Postgres SESSION
+ * advisory lock: the first process to win `pg_try_advisory_lock(k1,k2)` on a
+ * pinned connection is the leader and holds the lock for its lifetime. If the
+ * leader dies, its session ends, Postgres auto-releases the lock, and a follower
+ * acquires it on its next poll (automatic failover). onBecomeLeader() fires the
+ * singleton-engine startup exactly once — at boot for the initial winner, or later
+ * for a promoted follower.
+ *
+ * Flag: CLUSTER_LEADER_ELECTION (default OFF). When off, isClusterLeader() falls
+ * back to the historical `workerId() <= 1` gate, so single-node / current
+ * deployments behave byte-for-byte as before and onBecomeLeader fires immediately
+ * on worker 1. Turn it ON for multi-node clusters sharing one Postgres.
+ */
+
+import { copyPool } from "./db";
+import { createChildLogger } from "./logger";
+import { workerId } from "./cluster";
+
+const llog = createChildLogger("leader");
+
+// A stable advisory-lock key pair identifying the "cluster singleton engines"
+// leadership. Two int4s (pg_try_advisory_lock(int4,int4)) — fixed constants so
+// every node contends for the SAME lock.
+const LOCK_K1 = 0x4558_5349 | 0; // "EXSI" folded into a signed int4
+const LOCK_K2 = 0x0001;          // lock #1: cluster-singleton engines
+
+const ENABLED = process.env.CLUSTER_LEADER_ELECTION === "true";
+const POLL_MS = Math.max(2000, parseInt(process.env.CLUSTER_LEADER_POLL_MS ?? "15000", 10));
+
+let _leader = false;
+let _client: any = null;              // pinned connection holding the lock (leader only)
+let _timer: NodeJS.Timeout | null = null;
+let _stopped = false;
+let _onElected: Array<() => void> = [];
+let _electedFired = false;
+
+/** True when THIS process should run cluster-wide singleton work. With election
+ *  disabled, defers to the historical per-node worker gate so nothing changes for
+ *  single-node deployments. */
+export function isClusterLeader(): boolean {
+  if (!ENABLED) return workerId() <= 1;
+  return _leader;
+}
+
+/** Register a callback fired exactly once when this process becomes leader —
+ *  immediately if it already is (or election is disabled and this is worker ≤1),
+ *  otherwise when it wins the lock (boot or failover). */
+export function onBecomeLeader(cb: () => void): void {
+  // Already leader (won the lock, or election disabled and this is worker ≤1) →
+  // run now. Otherwise queue it for fireElected() when the lock is won. Registering
+  // AFTER election still runs immediately, so a late caller is never dropped.
+  if (isClusterLeader()) {
+    try { cb(); } catch (e: any) { llog.error(`onBecomeLeader callback failed: ${e?.message ?? e}`); }
+    return;
+  }
+  _onElected.push(cb);
+}
+
+function fireElected(): void {
+  if (_electedFired) return;
+  _electedFired = true;
+  const cbs = _onElected;
+  _onElected = [];
+  for (const cb of cbs) {
+    try { cb(); } catch (e: any) { llog.error(`onBecomeLeader callback failed: ${e?.message ?? e}`); }
+  }
+}
+
+async function tryAcquire(): Promise<void> {
+  if (_stopped) return;
+
+  // Already leader → verify the pinned session is still alive; if it died, drop
+  // leadership so the next poll (here or on a peer) can re-acquire.
+  if (_leader && _client) {
+    try { await _client.query("SELECT 1"); return; }
+    catch {
+      llog.warn("Leader session lost — relinquishing leadership");
+      _leader = false;
+      try { _client.release(); } catch {}
+      _client = null;
+    }
+  }
+
+  const client = await copyPool.connect();
+  try {
+    const r = await client.query("SELECT pg_try_advisory_lock($1, $2) AS ok", [LOCK_K1, LOCK_K2]);
+    if (r.rows?.[0]?.ok === true) {
+      _client = client;        // PIN — never release while leader; the session holds the lock
+      _leader = true;
+      llog.info("Acquired cluster leadership (advisory lock held)");
+      fireElected();
+    } else {
+      client.release();        // a peer holds the lock → stay a follower
+    }
+  } catch (e: any) {
+    try { client.release(); } catch {}
+    llog.warn(`Leader acquisition attempt failed (will retry): ${e?.message ?? e}`);
+  }
+}
+
+/** Begin leader election. Awaits the FIRST acquisition attempt so isClusterLeader()
+ *  is accurate for synchronous boot gating, then polls for failover. No-op (resolves
+ *  immediately) when election is disabled — the worker gate stands in. */
+export async function startLeaderElection(): Promise<void> {
+  if (!ENABLED) {
+    llog.info("CLUSTER_LEADER_ELECTION off — using per-node worker gate (single-node behavior)");
+    return;
+  }
+  _stopped = false;
+  await tryAcquire();
+  _timer = setInterval(() => { void tryAcquire(); }, POLL_MS);
+  _timer.unref?.();
+  llog.info(`Leader election started (poll=${POLL_MS}ms, leader=${_leader})`);
+}
+
+export function stopLeaderElection(): void {
+  _stopped = true;
+  if (_timer) { clearInterval(_timer); _timer = null; }
+  // Release the lock explicitly on graceful shutdown so a peer promotes fast
+  // (don't wait for the TCP session to time out).
+  if (_client) {
+    const c = _client; _client = null; _leader = false;
+    c.query("SELECT pg_advisory_unlock($1, $2)", [LOCK_K1, LOCK_K2])
+      .catch(() => {})
+      .finally(() => { try { c.release(); } catch {} });
+  }
+}
+
+export function getLeaderStatus(): { enabled: boolean; leader: boolean } {
+  return { enabled: ENABLED, leader: isClusterLeader() };
+}
