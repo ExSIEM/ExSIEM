@@ -179,6 +179,24 @@ export function registerDeceptionRoutes(app: Express): void {
   });
 
   // PATCH /api/deception/honeypots/:id
+  // Single-item GET (API_GAPS backlog closure). Tenant-scoped in the query, so a
+  // cross-tenant id returns 404 — same boundary as the PATCH/DELETE below.
+  app.get("/api/deception/honeypots/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
+    try {
+      const tenantId = (req as any).tenantId as string;
+      const [honeypot] = await db
+        .select()
+        .from(honeypots)
+        .where(and(eq(honeypots.id, req.params.id), eq(honeypots.tenantId, tenantId)))
+        .limit(1);
+      if (!honeypot) return res.status(404).json({ message: "Honeypot not found" });
+      res.json(honeypot);
+    } catch (err: any) {
+      log.error(`GET /api/deception/honeypots/:id failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      res.status(500).json({ message: "Failed to fetch honeypot" });
+    }
+  });
+
   app.patch("/api/deception/honeypots/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
       const tenantId = (req as any).tenantId as string;

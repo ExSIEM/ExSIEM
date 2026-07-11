@@ -223,6 +223,24 @@ export function registerHuntWorkbenchRoutes(app: any) {
 
   // ── PUT /api/hunts/:id — update a hunt ────────────────────────────────────
 
+  // Single-item GET (API_GAPS backlog closure). Tenant-scoped in the query, so a
+  // cross-tenant id returns 404 — same boundary as the PUT/DELETE below.
+  app.get("/api/hunts/:id", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      const tenantId: string = req.tenantId;
+      const [hunt] = await db
+        .select()
+        .from(savedHunts)
+        .where(and(eq(savedHunts.id, req.params.id), eq(savedHunts.tenantId, tenantId)))
+        .limit(1);
+      if (!hunt) return res.status(404).json({ error: "Hunt not found" });
+      return res.json(hunt);
+    } catch (err) {
+      log.error(`GET /api/hunts/:id failed: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });
+      return res.status(500).json({ error: "Failed to fetch hunt" });
+    }
+  });
+
   app.put("/api/hunts/:id", isAuthenticated, requireAnalyst, async (req: any, res: any) => {
     try {
       const tenantId: string = req.tenantId;

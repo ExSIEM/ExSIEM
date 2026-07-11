@@ -14356,11 +14356,24 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // Single-item GET (API_GAPS backlog closure). Same tenant gate as the PATCH.
+  app.get("/api/playbooks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const playbook = await (storage as any).getAutomationPlaybook(req.params.id);
+      if (!playbook) return res.status(404).json({ message: "Playbook not found" });
+      if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
+      res.json(playbook);
+    } catch (error: any) {
+      routeLog.error(`Error fetching playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch playbook" });
+    }
+  });
+
   app.patch("/api/playbooks/:id", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const playbook = await (storage as any).getAutomationPlaybook(req.params.id);
-      
+
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
       if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
       

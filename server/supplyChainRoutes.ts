@@ -133,6 +133,23 @@ export function registerSupplyChainRoutes(app: Express): void {
    * Update the status (or other fields) of a risk.
    * Body: { status, notes }
    */
+  // Single-item GET (API_GAPS backlog closure). Tenant-scoped SELECT, matching
+  // the list route's auth; a cross-tenant id returns 404.
+  app.get("/api/supply-chain/risks/:id", isAuthenticated, async (req: Request, res: Response) => {
+    try {
+      const tenantId = getTenantId(req);
+      const result = await db.execute(
+        sql`SELECT * FROM supply_chain_risks WHERE id = ${req.params.id} AND tenant_id = ${tenantId} LIMIT 1`
+      );
+      const rows = ((result as any).rows ?? result) as any[];
+      if (!rows.length) return res.status(404).json({ message: "Risk not found" });
+      res.json(rows[0]);
+    } catch (err: any) {
+      log.error(`GET /api/supply-chain/risks/:id error: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      res.status(500).json({ message: "Failed to fetch risk" });
+    }
+  });
+
   app.patch("/api/supply-chain/risks/:id", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
     try {
       const tenantId = getTenantId(req);

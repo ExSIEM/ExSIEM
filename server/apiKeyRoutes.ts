@@ -298,6 +298,19 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
     }
   });
 
+  // Single-item GET (API_GAPS backlog closure). Tenant-scoped via the same
+  // list-scan the PATCH uses; a cross-tenant id is simply not found → 404.
+  app.get("/api/ip-access-rules/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      const rule = (await storage.getIpAccessRules(req.tenantId)).find(r => r.id === req.params.id);
+      if (!rule) return res.status(404).json({ error: "Rule not found" });
+      res.json(rule);
+    } catch (error: any) {
+      apiKeyLog.error(`Error fetching IP access rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Failed to fetch IP access rule" });
+    }
+  });
+
   app.patch("/api/ip-access-rules/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId = req.tenantId;

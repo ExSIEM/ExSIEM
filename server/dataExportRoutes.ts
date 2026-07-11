@@ -258,6 +258,26 @@ export function registerDataExportRoutes(
   });
 
   // PUT /api/data-export/webhooks/:id
+  // Single-item GET (API_GAPS backlog closure). Uses the SAME explicit column
+  // list as the list route — the HMAC signing `secret` is never returned (a
+  // holder could forge valid X-ExSIEM-Signature headers for the export feed).
+  app.get("/api/data-export/webhooks/:id", ...mw, async (req: any, res: any) => {
+    try {
+      const tenantId: string = (req as any).tenantId;
+      const { id } = req.params as { id: string };
+      const rows = await db.execute(
+        sql`SELECT id, tenant_id, name, url, format, events, enabled, created_at
+            FROM data_export_webhooks WHERE id = ${id} AND tenant_id = ${tenantId} LIMIT 1`,
+      );
+      if (rows.rows.length === 0) return res.status(404).json({ error: "Webhook not found" });
+      res.json(rows.rows[0]);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      log.error(`GET /api/data-export/webhooks/:id failed: ${message}`);
+      res.status(500).json({ error: "Failed to fetch webhook" });
+    }
+  });
+
   app.put("/api/data-export/webhooks/:id", ...mw, async (req: any, res: any) => {
     try {
       const tenantId: string = (req as any).tenantId;
