@@ -9,9 +9,30 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.148.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.149.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.148.0) — Round 63: historical-tier query correctness + SOAR paging + endpoint-agent data-loss fixes:**
+> **Latest (2.149.0) — Round 64: a phantom deactivation control, inflated breach risk, dead Sigma rules, false-green SLA:**
+> a four-way multi-agent sweep (auth/RBAC, UEBA/BLADE, compliance/reporting, threat-intel/correlation), every finding
+> verified against source. **Auth —** the admin "deactivate user" control was a **phantom**: the `users` table had no
+> `is_active` column, so `PATCH /api/users {isActive:false}` returned 200 and revoked sessions but never persisted
+> anything and no login path checked it — a disabled (offboarded/compromised) account could log straight back in.
+> Added the column + idempotent migration and fail-closed enforcement at every entrypoint (password login, MFA-verify,
+> OIDC, native session, and API-key). **UEBA —** the breach-likelihood engine divided `kill_chain_progress` (already a
+> 0–100 **percentage**) by 14 as if it were a tactic count, over-scaling the 2nd-heaviest feature ~7× → chronic
+> false-high breach probability; and the brute-force baseline and detector used **different** auth-failure regexes, so
+> a tenant whose failures read "incorrect password" got a spurious severity escalation. **Detection —** long Sigma
+> value-lists (e.g. a 30-entry LOLBin `CommandLine|contains`) collapsed into a >500-char regex the correlation engine
+> silently rejects → the rule imported enabled but **never fired**; now surfaced as a visible import error instead of a
+> silent blackout. Sigma `startswith`/`endswith` on process/command/url fields (which flatten into `message`) anchored
+> to the **whole message** with `^`/`$`, missing every event with surrounding args (e.g. `Image|endswith:'\powershell.exe'`
+> vs "powershell.exe -enc …"); now substring-matched. Plus a threshold window-count that didn't escape `%`/`_` LIKE
+> metacharacters. **Compliance —** the `/api/siem/sla-metrics` alias (the SLA dashboard's source) windowed on
+> `resolved_at`, excluding every still-open overdue alert → **100% compliance, 0 breaches** while alerts were in
+> breach; now windows on `created_at` like the fixed sibling handler. **Deferred:** making long Sigma value-lists
+> actually detectable (an engine-level any-of operator), scheduled-report email delivery, and the PATCH-roles
+> reserved-name guard was added. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.148.0) — Round 63: historical-tier query correctness + SOAR paging + endpoint-agent data-loss fixes:**
 > a four-way multi-agent sweep (ClickHouse/cold read path, ExQL, SOAR executors, Go processor + endpoint agents),
 > every finding verified against source. **Search —** long-range queries silently lost data: the cold/ClickHouse
 > fan-out gate fired only past a fixed 30-day boundary, but Postgres physically deletes warm rows at

@@ -3617,8 +3617,17 @@ router.get("/sla-metrics", isAuthenticated, enforceTenantIsolation, async (req: 
     const days = Math.min(Math.max(parseInt(req.query.days as string) || 30, 1), 365);
     const startDate = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
     
-    const resolvedAlerts = await db.select().from(alerts)
-      .where(and(eq(alerts.tenantId, tenantId), sql`${alerts.resolvedAt} >= ${startDate}`))
+    // Scope the window on when the alert EXISTED (created_at), NOT resolved_at.
+    // `resolved_at >= startDate` is false for NULL, so the old predicate admitted
+    // only already-resolved alerts — every still-open alert blown past its
+    // resolution deadline was excluded, so resolveCompliance computed over the
+    // resolved subset was ~100% and `breached = totalWithSla - totalResolveMet`
+    // was ~0: a false-green SLA dashboard (this alias feeds sla-config.tsx). The
+    // precomputed slaResolutionMet/slaResponseMet are false for an unresolved
+    // alert, so an overdue-open alert now correctly counts against compliance and
+    // as a breach. Mirrors the fixed /alerts/sla/metrics handler above.
+    const windowAlerts = await db.select().from(alerts)
+      .where(and(eq(alerts.tenantId, tenantId), sql`${alerts.createdAt} >= ${startDate}`))
       .limit(10000);
     
     const slaConfigs = await db.select().from(slaConfigurations)
@@ -3626,7 +3635,7 @@ router.get("/sla-metrics", isAuthenticated, enforceTenantIsolation, async (req: 
     
     const metrics: any = {
       period: { days, startDate: startDate.toISOString() },
-      overall: { totalResolved: resolvedAlerts.length, slaCompliance: { acknowledge: 0, resolve: 0 } },
+      overall: { totalResolved: windowAlerts.length, slaCompliance: { acknowledge: 0, resolve: 0 } },
       // Count of SLA-tracked alerts that MISSED their resolution SLA — surfaced so
       // the "SLA Breaches" dashboard tile has a backing field (was always 0).
       breached: 0,
@@ -3635,7 +3644,7 @@ router.get("/sla-metrics", isAuthenticated, enforceTenantIsolation, async (req: 
     
     let totalAckMet = 0, totalResolveMet = 0, totalWithSla = 0;
     for (const severity of ['critical', 'high', 'medium', 'low', 'informational']) {
-      const sevAlerts = resolvedAlerts.filter((a: any) => a.severity === severity);
+      const sevAlerts = windowAlerts.filter((a: any) => a.severity === severity);
       const slaConfig = slaConfigs.find((s: any) => s.severity === severity);
       if (!slaConfig || sevAlerts.length === 0) continue;
       

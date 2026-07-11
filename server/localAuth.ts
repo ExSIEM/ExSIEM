@@ -230,6 +230,15 @@ export function setupLocalAuth(app: Express) {
         return res.status(401).json({ message: `Account locked. Try again in ${mins} minutes.` });
       }
 
+      // Deactivated accounts cannot log in (admin "deactivate user"). Fail closed
+      // on an explicit `false` only — a null/undefined (pre-migration row) stays
+      // enabled so a partially-migrated DB can't lock everyone out. Distinct
+      // message + audit, matching the locked-account precedent above.
+      if ((user as any).isActive === false) {
+        storage.createSecurityAuditEvent({ eventType: 'login_failure', severity: 'high', source: 'authentication', description: `Login attempt for deactivated account: ${email}`, details: { userId: user.id, email, ip }, userId: user.id, tenantId: (user as any).tenantId || "", ipAddress: ip, userAgent, outcome: 'failure' }).catch((err: any) => authLog.error(`Failed to record login_failure audit event: ${err?.message ?? String(err)}`));
+        return res.status(403).json({ message: 'Account is deactivated. Contact your administrator.' });
+      }
+
       const passwordHash = (user as any).passwordHash;
       if (!passwordHash) {
         // Return the same generic error as unknown-email / wrong-password so a
@@ -327,6 +336,11 @@ export function setupLocalAuth(app: Express) {
       if (user.lockedUntil && new Date() < user.lockedUntil) {
         const mins = Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60000);
         return res.status(401).json({ message: `Account locked. Try again in ${mins} minutes.` });
+      }
+      // A user deactivated between the password step and the MFA step must not be
+      // able to complete login. Fail closed on explicit false (see the login handler).
+      if ((user as any).isActive === false) {
+        return res.status(403).json({ message: 'Account is deactivated. Contact your administrator.' });
       }
       // Atomic increment + conditional lock (see storage.registerAuthFailure): the MFA
       // step is the cross-IP backstop the per-IP limiter can't provide, so it must not

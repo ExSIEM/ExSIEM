@@ -8,7 +8,7 @@
 import yaml from 'js-yaml';
 import { db } from './db';
 import { correlationRules } from '@shared/schema';
-import { isSafeRegex } from './customParserEngine';
+import { isSafeRegex, isSafeRegexShape } from './customParserEngine';
 import type { InsertCorrelationRule } from '@shared/schema';
 import { eq, and, sql, inArray } from 'drizzle-orm';
 import { createChildLogger } from './logger';
@@ -158,9 +158,21 @@ function parseFieldModifier(
       }
       conditions.push({ field: exsiemField, operator: 'regex', value: strVal });
     } else if (isStartsWith) {
-      conditions.push({ field: exsiemField, operator: 'regex', value: `(?i)^${escapeRegex(strVal)}` });
+      // Only a field mapped to a DEDICATED column (user/sourceIp/destinationIp)
+      // can be truly anchored — its stored value IS the field. Process/command/
+      // url/file fields all flatten into `message`, which carries surrounding
+      // content (args, paths), so `^`/`$` on the full message misses every event
+      // that isn't EXACTLY the value. For those fall back to substring (contains)
+      // — recall-favoring and correct, vs the anchored regex that matched nothing.
+      conditions.push(exsiemField === 'message'
+        ? { field: exsiemField, operator: 'contains', value: strVal }
+        : { field: exsiemField, operator: 'regex', value: `(?i)^${escapeRegex(strVal)}` });
     } else if (isEndsWith) {
-      conditions.push({ field: exsiemField, operator: 'regex', value: `(?i)${escapeRegex(strVal)}$` });
+      // See startswith above — `X$` on the full message misses "…X <args>".
+      // e.g. Image|endswith:'\powershell.exe' vs the real "powershell.exe -enc …".
+      conditions.push(exsiemField === 'message'
+        ? { field: exsiemField, operator: 'contains', value: strVal }
+        : { field: exsiemField, operator: 'regex', value: `(?i)${escapeRegex(strVal)}$` });
     } else if (isContains) {
       conditions.push({ field: exsiemField, operator: 'contains', value: strVal });
     } else {
@@ -203,7 +215,21 @@ function orCollapseToRegex(field: string, conds: ParsedCondition[]): ParsedCondi
       ? c.value.replace(/^\(\?[imsx]+\)/i, '') // reuse the anchored/validated pattern, drop inline flag
       : escapeRegex(c.value)                    // contains / default equality → literal substring
   );
-  return { field, operator: 'regex', value: `(?i)(?:${frags.join('|')})` };
+  const value = `(?i)(?:${frags.join('|')})`;
+  // The runtime correlation gate (realtimePipeline.safeRegex → isSafeRegexShape)
+  // rejects any pattern over 500 chars, returning undefined → `rx?.test() ?? false`
+  // → the rule NEVER fires. A long value-list (e.g. a 30-entry SigmaHQ LOLBin
+  // `CommandLine|contains` list) collapses past that cap, so it would import as a
+  // permanently-dead but enabled rule — a SILENT detection blackout the operator
+  // can't see. Validate against the exact runtime predicate here and throw so the
+  // per-rule catch in importSigmaRules records it in errors[] (visible failure)
+  // instead of importing a rule that can never match. (Making such long
+  // literal-alternation value-lists actually detectable — via an engine-level
+  // OR/any-of operator or by splitting into chunked rules — is tracked separately.)
+  if (!isSafeRegexShape(value.replace(/^\(\?[imsx]+\)/i, ''))) {
+    throw new Error(`OR value-list for field '${field}' collapses to a regex the correlation engine rejects (likely >500 chars) — rule cannot be activated; split the value-list into smaller rules`);
+  }
+  return { field, operator: 'regex', value };
 }
 
 function escapeRegex(str: string): string {

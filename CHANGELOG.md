@@ -2,6 +2,75 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.149.0] - 2026-07-11
+
+### Round 64: phantom deactivation control, inflated breach risk, dead Sigma rules, false-green SLA
+
+A four-way multi-agent sweep (auth/RBAC/session, UEBA/BLADE, compliance/reporting,
+threat-intel/correlation). Every finding traced against current source before fixing;
+risky/ambiguous ones deferred with docs.
+
+**Auth / account lifecycle**
+- **MED–HIGH — "deactivate user" was a phantom control** (`shared/schema.ts`, `server/index.ts`,
+  `server/localAuth.ts`, `server/auth.ts`, `server/routes.ts`). The `users` table had no
+  `is_active` column, yet `PATCH /api/users/:id` accepted `{isActive:false}`, returned 200, and
+  revoked the target's sessions — but Drizzle silently dropped the unknown key so nothing
+  persisted, and no auth path checked it. A deactivated (offboarded / compromised) account could
+  immediately log back in with valid credentials or an unrevoked API key. Added `is_active boolean
+  NOT NULL DEFAULT true` (schema + idempotent `ALTER TABLE … ADD COLUMN IF NOT EXISTS`) and
+  fail-closed enforcement (`isActive === false`) at every entrypoint: password login, MFA-verify,
+  OIDC verify, native-session re-check, and the API-key branch. Fails closed on explicit `false`
+  only, so a pre-migration null can't lock everyone out.
+- **LOW (latent) — PATCH `/api/roles/:id` lacked the reserved-name guard** (`missingRoutes.ts`).
+  POST blocks minting a role named `superadmin`/`admin` (effective role is `COALESCE(roles.name,
+  users.role)`), but PATCH could rename a custom role into one. No `roleId`-assignment path exists
+  today so it's latent, but the same guard now applies to PATCH (defense-in-depth).
+
+**UEBA / risk scoring** (`breachLikelihoodEngine.ts`, `uebaEngine.ts`)
+- **HIGH — breach-likelihood over-scaled the attack-chain feature ~7×.** `kill_chain_progress` is a
+  0–100 **percentage** (`calculateKillChainProgress` returns `round((maxTacticOrder/14)*100)`), but
+  the engine divided it by 14 as if it were a 0–14 tactic count, over-scaling the 2nd-heaviest
+  feature (weight 0.18) by 100/14. A single chain at ≥70% progress saturated it to 1.0 → chronic
+  false-high `probability`/`riskLevel`/breach-window. Divide by 100.
+- **LOW — brute-force baseline vs detector used divergent auth-failure regexes.** The per-user
+  `failedAuthRate` baseline matched `reject` but not `incorrect`/`wrong`; the detector matched the
+  reverse. A tenant whose failures read "incorrect password" had a ~0 baseline and a huge
+  `baselineZ`, spuriously bumping brute-force/password-spray one severity tier. Unified via a shared
+  `isAuthFailure()` predicate.
+
+**Detection / Sigma import + correlation** (`sigmaImporter.ts`, `realtimePipeline.ts`)
+- **HIGH — long Sigma value-lists imported as silently-dead rules.** A value-list (implicit OR)
+  collapses to one alternation regex; a 30-entry LOLBin `CommandLine|contains` list exceeds the
+  runtime's 500-char `isSafeRegexShape` cap, so `safeRegex` returns undefined → `rx?.test() ?? false`
+  → the rule never fires, yet imports enabled with no operator-visible error. Now validated against
+  the exact runtime predicate at import time and thrown as a visible `errors[]` entry instead of a
+  silent blackout. (Making such lists actually detectable — an engine any-of operator or chunked
+  rules — is deferred.)
+- **MED — `startswith`/`endswith` anchored to the whole message.** Process/command/url/file Sigma
+  fields flatten into `message` (which carries surrounding args/paths), so `^`/`$` anchoring missed
+  every event that wasn't exactly the value (e.g. `Image|endswith:'\powershell.exe'` vs the real
+  "powershell.exe -enc …"). For message-flattened fields these now fall back to substring; true
+  anchoring is kept only for dedicated columns (user/sourceIp/destinationIp).
+- **LOW — threshold window-count didn't escape LIKE metacharacters.** `contains`/`starts_with`/
+  `ends_with` interpolated the value into an `ILIKE` pattern without escaping `%`/`_`, so a value
+  like `100%` wildcard-matched in the count while the in-memory matcher required the literal → the
+  count over-counted and could fire the threshold prematurely. Now escapes `\`/`%`/`_`.
+
+**Compliance / reporting**
+- **HIGH — `/api/siem/sla-metrics` reported false-green SLA** (`routes/productionSiem.ts`). The alias
+  that feeds the SLA dashboard windowed on `resolved_at >= startDate`, which is false for NULL, so
+  every still-open overdue alert was excluded → `resolveCompliance` computed ~100% and `breached`
+  ~0 while alerts were actually in breach. Windows on `created_at` (existence time) like the fixed
+  `/alerts/sla/metrics` sibling; `slaResolutionMet` is false for open alerts so they now count
+  against compliance and as breaches.
+
+**Deferred (documented, not fixed this round)**
+- Making long Sigma value-lists actually detectable (needs an engine-level any-of/OR operator or
+  splitting into chunked rules) — this round only makes the failure visible.
+- Scheduled reports (`reportScheduler.ts`) generate a PDF but discard the buffer and never deliver
+  to the configured `recipients` (no report-send path in `emailService`) — needs email-delivery
+  infrastructure + artifact persistence.
+
 ## [2.148.0] - 2026-07-11
 
 ### Round 63: historical-tier query correctness + SOAR paging + endpoint-agent data-loss fixes

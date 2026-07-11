@@ -223,6 +223,14 @@ async function startServer(): Promise<void> {
   db.execute(sql.raw("ALTER TABLE tenants ADD COLUMN IF NOT EXISTS mfa_required BOOLEAN DEFAULT false"))
     .catch((e: any) => startLog.warn(`tenants mfa_required column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
 
+  // Account-enablement column backing the admin "deactivate user" control. Was
+  // accepted by PATCH /api/users/:id and used to revoke sessions but never
+  // persisted (no column) and never checked at login — a disabled user could log
+  // straight back in. NOT NULL DEFAULT true so existing rows stay enabled; auth
+  // paths fail closed on is_active = false.
+  db.execute(sql.raw("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT true"))
+    .catch((e: any) => startLog.warn(`users is_active column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+
   // Purge any plaintext agent API keys left over from before hash-only storage.
   // Agents now authenticate via api_key_hash (see storage.getAgentByApiKey), so
   // scrubbing the plaintext column removes a directly-usable credential from the

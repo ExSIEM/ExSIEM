@@ -127,6 +127,14 @@ router.patch("/roles/:id", isAuthenticated, requireAdmin, enforceTenantIsolation
     if (!parsed.success) {
       return res.status(400).json({ message: "Validation failed", details: parsed.error.errors });
     }
+    // Mirror the POST guard: the effective authz role is COALESCE(roles.name,
+    // users.role), so renaming a tenant-local role TO 'superadmin'/'admin' would
+    // grant that authority to anyone it's attached to. POST blocks minting such a
+    // name; PATCH must block renaming into one too (defense-in-depth — becomes a
+    // real escalation the moment any roleId-assignment path is added).
+    if (parsed.data.name && new Set(["superadmin", "admin"]).has(parsed.data.name.trim().toLowerCase())) {
+      return res.status(400).json({ message: `Role name '${parsed.data.name}' is reserved` });
+    }
     const role = await storage.updateRole(req.params.id, parsed.data, tenantId);
     res.json(role);
   } catch (error: any) {

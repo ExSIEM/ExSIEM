@@ -207,6 +207,19 @@ function buildBaseline(values: number[]): Baseline {
   return { mean, stddev, count: n, min, max, p95 };
 }
 
+// Shared auth-failure classifier. The brute-force detector z-scores the current
+// cycle's failure RATE against a per-user baseline of the same rate, so the
+// baseline builder and the detector MUST classify "failure" identically — else
+// they measure different things. They previously used divergent regexes
+// (baseline had "reject" but not "incorrect"/"wrong"; the detector had the
+// reverse), so a tenant whose failures read "incorrect password" had a ~0
+// baseline while the detector saw a high rate → astronomical baselineZ and a
+// spurious one-tier severity escalation. One predicate keeps them in lockstep.
+const AUTH_FAILURE_RE = /fail|denied|reject|invalid|incorrect|wrong/i;
+function isAuthFailure(message: string | null | undefined): boolean {
+  return AUTH_FAILURE_RE.test(message || "");
+}
+
 // Circular ("clock") baseline for hour-of-day values. A linear buildBaseline is
 // wrong for time-of-day: a user who logs in at 23:00 and 01:00 has a linear mean
 // of ~12:00 (noon — the opposite of the truth) and a huge stddev, so a normal
@@ -379,7 +392,7 @@ async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<vo
       if (!failedByDay.has(day)) failedByDay.set(day, { failed: 0, total: 0 });
       const b = failedByDay.get(day)!;
       b.total++;
-      if (/fail|denied|reject|invalid/i.test(l.message || "")) b.failed++;
+      if (isAuthFailure(l.message)) b.failed++;
     }
     const dailyRates = [...failedByDay.values()].filter(b => b.total > 0).map(b => b.failed / b.total);
     if (dailyRates.length > 0) existing.baselines.failedAuthRate = buildBaseline(dailyRates);
@@ -1064,7 +1077,7 @@ function detectBruteForce(tenantId: string, logs: any[]): DetectedAnomaly[] {
     if (!byUser.has(user)) byUser.set(user, { count: 0, totalAuth: 0, ips: new Set(), logs: [] });
     const entry = byUser.get(user)!;
     entry.totalAuth++;
-    if (/fail|denied|invalid|incorrect|wrong/i.test(l.message || "")) {
+    if (isAuthFailure(l.message)) {
       entry.count++;
       if (l.sourceIp) entry.ips.add(l.sourceIp);
       entry.logs.push(l);

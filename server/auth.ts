@@ -259,6 +259,12 @@ export async function setupAuth(app: Express) {
       try {
         const dbUser = await storage.getUser(claims.sub);
         if (dbUser) {
+          // A deactivated account must not complete OIDC login. Fail closed on an
+          // explicit false only (a pre-migration null stays enabled).
+          if ((dbUser as any).isActive === false) {
+            authLog.warn(`[Auth] OIDC login denied for deactivated user ${claims.sub}`);
+            return verified(null, false);
+          }
           user.role = dbUser.role;
           user.tenantId = dbUser.tenantId;
         }
@@ -521,6 +527,13 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
     try {
       const dbUser = await storage.getUser(nativeUserId);
       if (dbUser) {
+        // A deactivated user's live native session must stop working (the PATCH
+        // handler also revokes sessions, but this re-check closes the gap if a
+        // session survived). Fail closed on explicit false only.
+        if ((dbUser as any).isActive === false) {
+          req.session.destroy(() => {});
+          return res.status(403).json({ message: "Account is deactivated. Contact your administrator." });
+        }
         (req as any).user = {
           id: dbUser.id,
           email: dbUser.email,
@@ -607,6 +620,13 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
         }
         const dbUser = await storage.getUser(apiKey.userId);
         if (dbUser) {
+          // An API key owned by a deactivated user must stop authenticating —
+          // otherwise "deactivate user" leaves a live, directly-usable credential.
+          // Fail closed on explicit false only.
+          if ((dbUser as any).isActive === false) {
+            authLog.warn(`API key ${apiKey.keyPrefix} rejected: owner ${dbUser.id} is deactivated`);
+            return res.status(403).json({ message: 'Account is deactivated. Contact your administrator.' });
+          }
           (req as any).user = {
             id: dbUser.id,
             email: dbUser.email,

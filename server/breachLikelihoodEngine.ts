@@ -89,7 +89,7 @@ function normalise(value: number, saturationAt: number): number {
 
 interface RawFeatures {
   criticalOffenseCount: number;
-  chainKillChainScore: number;  // MAX(kill_chain_progress)/14 × count, normalised
+  chainKillChainScore: number;  // MAX(kill_chain_progress)/100 × count, normalised (progress is a 0-100 percent)
   chainCount: number;
   dwellTimeHours: number;
   lateralMovementTargets: number;
@@ -169,8 +169,14 @@ async function extractFeatures(tenantId: string): Promise<RawFeatures> {
         const p = c.killChainProgress ?? 0;
         if (p > maxProgress) maxProgress = p;
       }
-      // Normalise: kill chain has 14 tactics max, multiply by chain density
-      chainKillChainScore = normalise((maxProgress / 14) * chainCount, 5);
+      // Normalise to 0..1, multiplied by chain density. kill_chain_progress is
+      // already a 0-100 PERCENTAGE (calculateKillChainProgress returns
+      // round((maxTacticOrder/14)*100) — attackChainPredictor.ts:294), so divide
+      // by 100, not 14. The old /14 treated the percent as a 0-14 tactic count and
+      // over-scaled this feature ~7.14× (100/14), so a single chain at ≥70%
+      // progress saturated it to 1.0 — chronic false-high breach probability, and
+      // this is the 2nd-heaviest feature (weight 0.18).
+      chainKillChainScore = normalise((maxProgress / 100) * chainCount, 5);
 
       // Dwell time: hours since earliest first_observed_at
       const earliest = chains.reduce(
@@ -408,7 +414,7 @@ function buildFeatureVector(f: RawFeatures): WeightedFeature[] {
       rawValue:    f.chainKillChainScore,
       normValue:   clamp(f.chainKillChainScore, 0, 1),
       saturation:  1,
-      description: "MAX(kill_chain_progress)/14 × active chain count, capped at 5 chains",
+      description: "MAX(kill_chain_progress)/100 × active chain count, capped at 5 chains",
     },
     {
       name:        "Attacker dwell time",

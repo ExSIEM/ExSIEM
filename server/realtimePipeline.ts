@@ -551,7 +551,14 @@ function firstConditionCountClause(firstCond: CompiledRule["conditions"][0] | un
     }
   }
   const lv = v.toLowerCase();
-  const like = `%${lv}%`;
+  // Escape LIKE metacharacters (%, _, and the \ escape char itself) before
+  // building the ILIKE pattern. The in-memory matcher (compileRule/
+  // evaluateCondition) compares with literal String.includes/startsWith, so an
+  // unescaped % or _ in the value made the SQL window count wildcard-match while
+  // the matcher required the literal char — the count over-counted and the
+  // threshold could fire prematurely (a value like "100%" ran ILIKE '%100%%').
+  const lvEsc = lv.replace(/[\\%_]/g, (c) => "\\" + c);
+  const like = `%${lvEsc}%`;
   switch (op) {
     case "contains":     return sql`AND ${col} ILIKE ${like}`;
     case "not_contains": return sql`AND (${col} IS NULL OR ${col} NOT ILIKE ${like})`;
@@ -564,8 +571,8 @@ function firstConditionCountClause(firstCond: CompiledRule["conditions"][0] | un
     // rejects → premature fire. Compare against the original-case value.
     case "equals":       return sql`AND ${col} = ${v}`;
     case "not_equals":   return sql`AND (${col} IS NULL OR ${col} <> ${v})`;
-    case "starts_with":  return sql`AND ${col} ILIKE ${lv + "%"}`;
-    case "ends_with":    return sql`AND ${col} ILIKE ${"%" + lv}`;
+    case "starts_with":  return sql`AND ${col} ILIKE ${lvEsc + "%"}`;
+    case "ends_with":    return sql`AND ${col} ILIKE ${"%" + lvEsc}`;
     case "exists":       return sql`AND ${col} IS NOT NULL AND ${col} <> ''`;
     case "not_exists":   return sql`AND (${col} IS NULL OR ${col} = '')`;
     case "in": {

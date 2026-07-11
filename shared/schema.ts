@@ -211,6 +211,9 @@ export const users = pgTable("users", {
   roleId: varchar("role_id").references(() => roles.id),
   passwordHash: text("password_hash"),
   role: text("role").default("analyst"),
+  // Account enablement. An admin "deactivating" a user (isActive=false) must
+  // actually block login — every auth entrypoint fails closed on `=== false`.
+  isActive: boolean("is_active").notNull().default(true),
   mfaEnabled: boolean("mfa_enabled").default(false),
   mfaSecret: text("mfa_secret"),
   backupCodes: text("backup_codes").array(),

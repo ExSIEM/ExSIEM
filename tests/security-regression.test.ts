@@ -1348,6 +1348,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "storageTieringEngine.ts: must export getWarmRetentionDays for the read-path fan-out gate");
 }
 
+// ── 142. Deactivated accounts (isActive=false) must be blocked at every auth path ─
+{
+  const sch = stripComments(read("shared/schema.ts"));
+  ok(/isActive:\s*boolean\("is_active"\)/.test(sch),
+    "schema.ts: users table must have an is_active column backing the deactivation control");
+  const la = stripComments(read("server/localAuth.ts"));
+  // Both the password login and the MFA-verify step must fail closed on isActive===false.
+  const laHits = (la.match(/isActive === false/g) || []).length;
+  ok(laHits >= 2,
+    "localAuth.ts: both password login and mfa-login-verify must reject isActive===false");
+  const au = stripComments(read("server/auth.ts"));
+  // OIDC verify, native session, and API-key branch must each re-check isActive.
+  const auHits = (au.match(/isActive === false/g) || []).length;
+  ok(auHits >= 3,
+    "auth.ts: OIDC, native-session, and API-key auth must each reject a deactivated user (isActive===false)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
