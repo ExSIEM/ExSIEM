@@ -77,6 +77,32 @@ const MAX_WINDOW_SECS = 86400;            // 24h ceiling on a threshold window
 const MAX_THRESHOLD_COUNT = 100000;
 
 const VALID_TARGETS = new Set(["process", "log", "connection", "container"]);
+
+// ── Inline prevention (Tier 1) — DETECT-ONLY BY DEFAULT, HARD-GATED ──────────
+// A detection rule MAY request a response beyond logging. The agent only ever
+// escalates past "detect" when the operator has explicitly armed enforcement
+// (preventionMode === "enforce") AND the rule opts in with a response. This is a
+// deliberately conservative decision layer: the resolved `enforcement` rides on
+// the detection event so a downstream actioner (exsiem-actions.js) can act, but
+// the DEFAULT — and the default for any unknown/absent response or mode — is
+// always "detect" (log only, never touch the endpoint).
+const PREVENTION_ACTIONS = new Set(["detect", "block", "quarantine", "kill"]);
+const VALID_PREVENTION_MODES = new Set(["detect", "enforce"]);
+
+/**
+ * Resolve what the agent should actually DO for a matched rule. Pure; never
+ * throws. Returns one of PREVENTION_ACTIONS. Guarantees:
+ *   - mode !== "enforce"           → "detect" (gate closed: never enforce)
+ *   - unknown/absent ruleResponse  → "detect" (fail safe)
+ *   - armed + valid rule response  → that response
+ */
+function resolveEnforcement(ruleResponse, mode) {
+  const m = String(mode || "detect").toLowerCase();
+  if (m !== "enforce") return "detect";                       // hard gate closed
+  const req = String(ruleResponse || "detect").toLowerCase();
+  if (!PREVENTION_ACTIONS.has(req)) return "detect";          // unknown → fail safe
+  return req;
+}
 const FIELDS_BY_TARGET = {
   // cmd/user are the classic fields the periodic process monitor supplies; the
   // process-EXEC telemetry stream (exsiem-proctree.js) additionally supplies
@@ -164,6 +190,14 @@ function validateDetectionRule(rule) {
   if (rule.mitre !== undefined && rule.mitre !== null && rule.mitre !== "") {
     if (typeof rule.mitre !== "string" || !/^T\d{4}(\.\d{3})?$/.test(rule.mitre)) {
       return { ok: false, reason: `mitre must be a technique id like 'T1059' or 'T1059.001'` };
+    }
+  }
+  // Optional inline-prevention response. Absent ⇒ detect (log only). Requesting
+  // block/quarantine/kill only takes effect when the agent is armed with
+  // preventionMode="enforce"; otherwise it's recorded but not acted on.
+  if (rule.response !== undefined && rule.response !== null && rule.response !== "") {
+    if (typeof rule.response !== "string" || !PREVENTION_ACTIONS.has(String(rule.response).toLowerCase())) {
+      return { ok: false, reason: `response must be one of ${[...PREVENTION_ACTIONS].join("|")}` };
     }
   }
 
@@ -256,6 +290,7 @@ function compileDetectionRule(rule) {
     threshold,
     window: [],       // sliding-window timestamps (thresholded rules only)
     builtin: rule.builtin === true,
+    response: rule.response ? String(rule.response).toLowerCase() : "detect",
   };
 }
 
@@ -272,6 +307,11 @@ function createPreDetect(deps = {}) {
   const maxRules = deps.maxRules || DEFAULT_MAX_RULES;
   const perEvalMs = deps.perEvalMs || DEFAULT_PER_EVAL_MS;
   const maxWindowEntries = deps.maxWindowEntries || DEFAULT_MAX_WINDOW_ENTRIES;
+  // Inline-prevention arming. DETECT-only unless the operator explicitly sets
+  // "enforce"; any unknown value fails safe to "detect".
+  const preventionMode = VALID_PREVENTION_MODES.has(String(deps.preventionMode || "detect").toLowerCase())
+    ? String(deps.preventionMode).toLowerCase()
+    : "detect";
 
   let compiledRules = [];
   const loggedOnce = new Set();
@@ -390,6 +430,9 @@ function createPreDetect(deps = {}) {
       : target === "container"
       ? `${fields.name || fields.containerId || "container"}`
       : `${fields.source || "log"}`;
+    // Inline prevention: `response` is what the rule REQUESTED; `enforcement` is
+    // what the agent will actually do given its arming (detect-only unless armed).
+    const enforcement = resolveEnforcement(rule.response, preventionMode);
     const metadata = {
       ruleId: rule.id,
       ruleName: rule.name,
@@ -397,6 +440,8 @@ function createPreDetect(deps = {}) {
       target,
       matchedOn: truncate(matchedOn, MAX_MATCHED_LEN),
       builtin: rule.builtin,
+      response: rule.response || "detect",
+      enforcement,
     };
     if (rule.mitre) metadata.mitre = rule.mitre;
     if (target === "process") {
@@ -589,4 +634,8 @@ module.exports = {
   VALID_SEVERITIES,
   VALID_TARGETS,
   FIELDS_BY_TARGET,
+  // Inline prevention (Tier 1) — decision layer, detect-only by default.
+  resolveEnforcement,
+  PREVENTION_ACTIONS,
+  VALID_PREVENTION_MODES,
 };

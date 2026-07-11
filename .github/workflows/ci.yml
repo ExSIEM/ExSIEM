@@ -95,6 +95,8 @@ jobs:
         run: npx tsx tests/agent-predetect.test.ts
       - name: Poll monitors → on-device pre-detection (kernel/firewall/DNS/cryptominer/rootcheck fire operator rules)
         run: npx tsx tests/agent-poll-predetect.test.ts
+      - name: Inline prevention (detect-only by default, hard-gated, fail-safe block/quarantine/kill decision)
+        run: npx tsx tests/agent-inline-prevention.test.ts
       - name: Agent-detection-rules server (rule validator, config-pull assembly, RBAC)
         run: npx tsx tests/agent-detection-rules-api.test.ts
       - name: Agent ATT&CK coverage (capability→technique map validity, capability-gated + rule-folded coverage, rollup math, tenant isolation, RBAC)

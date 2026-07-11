@@ -352,6 +352,10 @@ function loadConfig() {
     // the server (GET /api/agents/detection-rules) PLUS any inline list here.
     enableLocalDetection: getBool("ENABLE_LOCAL_DETECTION", "enableLocalDetection", true),
     localDetectionRules: getList("LOCAL_DETECTION_RULES", "localDetectionRules"),
+    // Inline prevention (Tier 1): "detect" (default — log only, never touch the
+    // endpoint) or "enforce" (honor rule `response` block/quarantine/kill). Hard-
+    // gated so an operator must consciously arm on-device blocking.
+    preventionMode: get("EXSIEM_PREVENTION_MODE", "preventionMode", "detect"),
     // Edge log pipeline (see exsiem-logpipe.js): an ordered drop/sample/redact/
     // enrich rule set that runs INSIDE enqueue() BEFORE events ship, so a noisy
     // host stops flooding the SIEM (cost + bandwidth + storage). OFF BY DEFAULT
@@ -492,7 +496,7 @@ const REMOTE_CONFIG_KEYS = [
   "enableActiveResponse", "actionPollSecs",
   "enableLiveQuery", "queryPollSecs",
   "enableThreatScan", "threatScanMaxBytes", "threatHashes", "threatYaraRules",
-  "enableLocalDetection", "localDetectionRules",
+  "enableLocalDetection", "localDetectionRules", "preventionMode",
   "enableLogPipeline", "logPipelineRules",
   "enableNetworkMonitor", "netMonitorIntervalSecs", "netMonitorIncludeInternal",
   "enableContainerMonitor", "containerMonitorIntervalSecs",
@@ -2090,7 +2094,7 @@ async function pullThreatRules() {
 // server-pulled (GET /api/agents/detection-rules) + inline localDetectionRules
 // ADD to them. A match rides the durable spool so offline detections deliver on
 // reconnect.
-const preDetect = createPreDetect({ log: (m) => console.warn("[pre-detect] " + m) });
+const preDetect = createPreDetect({ log: (m) => console.warn("[pre-detect] " + m), preventionMode: config.preventionMode });
 // Last rule set pulled from the server, kept so we can re-merge with local
 // config whenever either side changes without another network round trip.
 let serverDetectionRules = [];
