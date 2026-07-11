@@ -14,8 +14,9 @@
  * It is "synthetic" in the sense that no actual syslog forwarders are involved.
  */
 
+import { AsyncLocalStorage } from "async_hooks";
 import { db } from "./db";
-import { securityLogs, alerts, offenses, uebaAnomalies, uebaUserProfiles, iocEntries, logOffenseMapping, mitreAttackTechniques, complianceFrameworks, uebaRiskRules, loginEvents, securityAuditEvents, logIngestionSources, networkAssets, savedHunts, savedSearches, vulnerabilityFindings, entityProfiles, entitySightings, attackPaths, attackPathNodes, attackPathEdges, darkWebMentions, credentialBreaches, customDashboards, threatRules, soarPlaybookExecutions, soarPlaybooks, users } from "@shared/schema";
+import { securityLogs, alerts, offenses, uebaAnomalies, uebaUserProfiles, iocEntries, logOffenseMapping, mitreAttackTechniques, complianceFrameworks, uebaRiskRules, loginEvents, securityAuditEvents, logIngestionSources, networkAssets, savedHunts, savedSearches, vulnerabilityFindings, entityProfiles, entitySightings, attackPaths, attackPathNodes, attackPathEdges, darkWebMentions, credentialBreaches, customDashboards, threatRules, soarPlaybookExecutions, soarPlaybooks, users, demoSeedLedger } from "@shared/schema";
 import { attackChains, ensureAttackChainsTable } from "./attackChainPredictor";
 import { honeypots } from "./deceptionEngine";
 import { networkFlows } from "./netflowCollector";
@@ -29,6 +30,122 @@ import { runCausalityAnalysis } from "./causalityEngine";
 import { backfillRollups } from "./rollupRefresher";
 
 const log = createChildLogger("demo-seeder");
+
+// ── Demo-seed ledger: record exactly which rows we create so a purge can delete
+// precisely those and nothing else. rec() is a pass-through wrapper around each
+// insert's returned rows; it records ids into a run-scoped store (AsyncLocalStorage
+// isolates concurrent seed runs) and returns the rows unchanged. Only tables in
+// DEMO_PURGE_TABLES can be purged (a fixed allowlist — the table name is never
+// interpolated from untrusted input).
+const seedLedgerCtx = new AsyncLocalStorage<Array<{ table: string; id: string }>>();
+
+function rec<T extends { id: string }>(table: string, rows: T[]): T[] {
+  const store = seedLedgerCtx.getStore();
+  if (store && Array.isArray(rows)) {
+    for (const r of rows) if (r && r.id) store.push({ table, id: String(r.id) });
+  }
+  return rows;
+}
+
+// Allowlist of physical table names the demo seeder writes AND whether the table
+// has a tenant_id column (so the purge DELETE can be double-scoped by tenant).
+export const DEMO_PURGE_TABLES: Record<string, { tenantScoped: boolean }> = {
+  security_logs: { tenantScoped: true },
+  alerts: { tenantScoped: true },
+  offenses: { tenantScoped: true },
+  log_offense_mapping: { tenantScoped: false },
+  ioc_entries: { tenantScoped: true },
+  ueba_anomalies: { tenantScoped: true },
+  ueba_user_profiles: { tenantScoped: true },
+  ueba_risk_rules: { tenantScoped: true },
+  vulnerability_findings: { tenantScoped: true },
+  threat_rules: { tenantScoped: true },
+  supply_chain_risks: { tenantScoped: true },
+  soar_playbook_executions: { tenantScoped: true },
+  security_audit_events: { tenantScoped: true },
+  saved_searches: { tenantScoped: true },
+  saved_hunts: { tenantScoped: true },
+  network_flows: { tenantScoped: true },
+  network_assets: { tenantScoped: true },
+  login_events: { tenantScoped: true },
+  log_ingestion_sources: { tenantScoped: true },
+  honeypots: { tenantScoped: true },
+  entity_sightings: { tenantScoped: true },
+  entity_profiles: { tenantScoped: true },
+  dark_web_mentions: { tenantScoped: true },
+  custom_dashboards: { tenantScoped: true },
+  credential_breaches: { tenantScoped: true },
+  cases: { tenantScoped: true },
+  attack_paths: { tenantScoped: true },
+  attack_path_nodes: { tenantScoped: false },
+  attack_path_edges: { tenantScoped: false },
+  attack_chains: { tenantScoped: true },
+};
+
+let _demoLedgerEnsured = false;
+async function ensureDemoLedgerTable(): Promise<void> {
+  if (_demoLedgerEnsured) return;
+  await db.execute(sql`CREATE TABLE IF NOT EXISTS demo_seed_ledger (
+    id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id varchar NOT NULL,
+    table_name text NOT NULL,
+    row_id varchar NOT NULL,
+    created_at timestamp DEFAULT now()
+  )`);
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS demo_seed_ledger_tenant_idx ON demo_seed_ledger (tenant_id)`);
+  _demoLedgerEnsured = true;
+}
+
+/** Count of ledger-recorded demo rows for a tenant (0 = no demo data present). */
+export async function getDemoDataStatus(tenantId: string): Promise<{ present: boolean; rows: number; byTable: Record<string, number> }> {
+  await ensureDemoLedgerTable();
+  const res = await db.execute(sql`SELECT table_name, COUNT(*)::int AS n FROM demo_seed_ledger WHERE tenant_id = ${tenantId} GROUP BY table_name`);
+  const rows = ((res as any).rows ?? res) as Array<{ table_name: string; n: number }>;
+  const byTable: Record<string, number> = {};
+  let total = 0;
+  for (const r of rows) { byTable[r.table_name] = Number(r.n); total += Number(r.n); }
+  return { present: total > 0, rows: total, byTable };
+}
+
+/**
+ * Delete exactly the rows the demo seeder created for this tenant (from the
+ * ledger), then clear the ledger. Only allowlisted tables are touched and the
+ * DELETE is scoped by the recorded ids (and tenant_id where the table has it),
+ * so a real row can never be removed.
+ */
+export async function purgeDemoData(tenantId: string): Promise<{ deleted: number; byTable: Record<string, number> }> {
+  await ensureDemoLedgerTable();
+  const res = await db.execute(sql`SELECT table_name, row_id FROM demo_seed_ledger WHERE tenant_id = ${tenantId}`);
+  const rows = ((res as any).rows ?? res) as Array<{ table_name: string; row_id: string }>;
+  const idsByTable = new Map<string, string[]>();
+  for (const r of rows) {
+    if (!DEMO_PURGE_TABLES[r.table_name]) continue; // skip anything not on the allowlist
+    const list = idsByTable.get(r.table_name) ?? [];
+    list.push(r.row_id);
+    idsByTable.set(r.table_name, list);
+  }
+  const byTable: Record<string, number> = {};
+  let deleted = 0;
+  for (const [table, ids] of idsByTable) {
+    const meta = DEMO_PURGE_TABLES[table];
+    // table is an allowlist key (never user input) → safe to sql.raw the identifier.
+    const tableId = sql.raw(`"${table}"`);
+    const tenantClause = meta.tenantScoped ? sql` AND tenant_id = ${tenantId}` : sql``;
+    // Chunked IN-list (each id individually parameterized via sql.join) — bounds
+    // the per-statement parameter count and avoids any driver ambiguity around
+    // binding a JS array to ANY().
+    for (let i = 0; i < ids.length; i += 1000) {
+      const chunk = ids.slice(i, i + 1000);
+      const idList = sql.join(chunk.map((id) => sql`${id}`), sql`, `);
+      const del = await db.execute(sql`DELETE FROM ${tableId} WHERE id IN (${idList})${tenantClause}`);
+      byTable[table] = (byTable[table] ?? 0) + ((del as any).rowCount ?? 0);
+      deleted += (del as any).rowCount ?? 0;
+    }
+  }
+  await db.execute(sql`DELETE FROM demo_seed_ledger WHERE tenant_id = ${tenantId}`);
+  log.info("Purged demo data", { tenantId, deleted, tables: Object.keys(byTable).length });
+  return { deleted, byTable };
+}
 
 interface SeedOptions {
   tenantId: string;
@@ -118,7 +235,7 @@ async function seedSshBruteForce(tenantId: string): Promise<{ logs: number; aler
     });
   }
 
-  const insertedLogs = await db.insert(securityLogs).values(logs).returning({ id: securityLogs.id });
+  const insertedLogs = rec("security_logs", await db.insert(securityLogs).values(logs).returning({ id: securityLogs.id }));
 
   // Create the alert that correlation engine would have created
   const [alert] = await db.insert(alerts).values({
@@ -131,6 +248,7 @@ async function seedSshBruteForce(tenantId: string): Promise<{ logs: number; aler
     sourceIp: attackerIp,
     mitreTechniqueIds: ["T1110.001", "T1078", "T1059.004"],
   } as any).returning();
+      rec("alerts", alert ? [alert] : []);
 
   // Create the offense from the alert
   const [offense] = await db.insert(offenses).values({
@@ -148,6 +266,7 @@ async function seedSshBruteForce(tenantId: string): Promise<{ logs: number; aler
     firstSeen: new Date(now - 10 * 60000),
     lastUpdated: new Date(),
   } as any).returning();
+      rec("offenses", offense ? [offense] : []);
 
   // Link alert to offense (both may be undefined if DB had conflicts)
   if (alert && offense) {
@@ -234,7 +353,7 @@ async function seedRansomware(tenantId: string): Promise<{ logs: number; alerts:
     });
   }
 
-  const insertedLogs2 = await db.insert(securityLogs).values(logs).returning({ id: securityLogs.id });
+  const insertedLogs2 = rec("security_logs", await db.insert(securityLogs).values(logs).returning({ id: securityLogs.id }));
 
   const [alert] = await db.insert(alerts).values({
     tenantId,
@@ -246,6 +365,7 @@ async function seedRansomware(tenantId: string): Promise<{ logs: number; alerts:
     sourceIp: "10.0.2.45",
     mitreTechniqueIds: ["T1059.001", "T1071.001", "T1486"],
   } as any).returning();
+      rec("alerts", alert ? [alert] : []);
 
   const [offense] = await db.insert(offenses).values({
     tenantId,
@@ -262,6 +382,7 @@ async function seedRansomware(tenantId: string): Promise<{ logs: number; alerts:
     firstSeen: new Date(now - 600000),
     lastUpdated: new Date(),
   } as any).returning();
+      rec("offenses", offense ? [offense] : []);
 
   if (alert && offense) {
     await db.update(alerts).set({ offenseId: offense.id } as any).where(eq(alerts.id, alert.id));
@@ -336,7 +457,7 @@ async function seedInsiderThreat(tenantId: string): Promise<{ logs: number; aler
     eventType: "removable_media",
   });
 
-  const insertedLogs3 = await db.insert(securityLogs).values(logs).returning({ id: securityLogs.id });
+  const insertedLogs3 = rec("security_logs", await db.insert(securityLogs).values(logs).returning({ id: securityLogs.id }));
 
   const [alert] = await db.insert(alerts).values({
     tenantId,
@@ -347,6 +468,7 @@ async function seedInsiderThreat(tenantId: string): Promise<{ logs: number; aler
     category: "data_exfil",
     mitreTechniqueIds: ["T1530", "T1052.001"],
   } as any).returning();
+      rec("alerts", alert ? [alert] : []);
 
   const [offense] = await db.insert(offenses).values({
     tenantId,
@@ -363,6 +485,7 @@ async function seedInsiderThreat(tenantId: string): Promise<{ logs: number; aler
     firstSeen: new Date(now - 3660000),
     lastUpdated: new Date(),
   } as any).returning();
+      rec("offenses", offense ? [offense] : []);
 
   if (alert && offense) {
     await db.update(alerts).set({ offenseId: offense.id } as any).where(eq(alerts.id, alert.id));
@@ -532,7 +655,7 @@ async function seedRandomActivity(tenantId: string): Promise<{ logs: number; ale
       confidenceScore: randInt(40, 99),
     });
   }
-  const insertedAlerts = await db.insert(alerts).values(alertRows as any).returning({ id: alerts.id });
+  const insertedAlerts = rec("alerts", await db.insert(alerts).values(alertRows as any).returning({ id: alerts.id }));
 
   // Group a few alerts into standalone offenses so the offenses list/causality
   // have material beyond the three scripted scenarios.
@@ -556,6 +679,7 @@ async function seedRandomActivity(tenantId: string): Promise<{ logs: number; ale
         firstSeen: new Date(now - randInt(1, 12) * 3600000),
         lastUpdated: new Date(),
       } as any).returning();
+      rec("offenses", off ? [off] : []);
       if (off) {
         offenseCount++;
         const linked = insertedAlerts.slice(o * 2, o * 2 + 2).map((a: { id: string }) => a.id);
@@ -894,7 +1018,7 @@ async function seedFimScaLogs(tenantId: string): Promise<void> {
     });
   }
 
-  await db.insert(securityLogs).values(logs);
+  rec("security_logs", await db.insert(securityLogs).values(logs).returning({ id: securityLogs.id }));
   log.info("Seeded FIM/SCA logs", { count: logs.length });
 }
 
@@ -1387,6 +1511,10 @@ export async function seedDemoData(opts: SeedOptions): Promise<{
 
   log.info("Seeding demo data", { tenantId: opts.tenantId, scenario: which });
 
+  await ensureDemoLedgerTable();
+  const _ledger: Array<{ table: string; id: string }> = [];
+  const _out = await seedLedgerCtx.run(_ledger, async () => {
+
   if (which === "all" || which === "ssh_brute_force") {
     const r = await seedSshBruteForce(opts.tenantId);
     scenarios.push("SSH Brute Force → Compromise");
@@ -1472,6 +1600,19 @@ export async function seedDemoData(opts: SeedOptions): Promise<{
 
   log.info("Demo data seeded", totals);
   return { scenarios, totals };
+
+  }); // end seedLedgerCtx.run
+
+  // Flush the recorded ids so a later purge can delete exactly these rows.
+  if (_ledger.length > 0) {
+    const rows = _ledger.map(e => ({ tenantId: opts.tenantId, tableName: e.table, rowId: e.id }));
+    for (let i = 0; i < rows.length; i += 1000) {
+      try { await db.insert(demoSeedLedger).values(rows.slice(i, i + 1000)); }
+      catch (err: any) { log.warn(`demo ledger flush chunk failed: ${err?.message ?? String(err)}`); }
+    }
+    log.info("Recorded demo-seed ledger", { tenantId: opts.tenantId, rows: rows.length });
+  }
+  return _out;
 }
 
 async function seedMitreTechniques(): Promise<void> {

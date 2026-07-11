@@ -1392,6 +1392,19 @@ export const referenceSetEntries = pgTable("reference_set_entries", {
   index("reference_set_entries_tenant_idx").on(table.tenantId),
 ]);
 
+// Records exactly which rows the demo seeder created, so "Purge demo data" can
+// delete precisely those and nothing else (never a real row). Keyed by table +
+// row id; a purge deletes by these ids then clears the ledger.
+export const demoSeedLedger = pgTable("demo_seed_ledger", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").notNull(),
+  tableName: text("table_name").notNull(),
+  rowId: varchar("row_id").notNull(),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => [
+  index("demo_seed_ledger_tenant_idx").on(table.tenantId),
+]);
+
 // Additional types
 export type Role = typeof roles.$inferSelect;
 export type InsertRole = z.infer<typeof insertRoleSchema>;

@@ -105,7 +105,7 @@ import { gateRules, insertGateRuleSchema, offenseArtifacts, offenseActivities, o
 import { TACTIC_META, tacticMeta, tacticsForTechniques, tacticForCategory } from './lib/killChain';
 import { investigate as agenticInvestigate, getAvailableActions } from './agenticAI';
 import { executePlaybook, checkPlaybookTriggers } from './soarEngine';
-import { seedDemoData } from './demoSeeder';
+import { seedDemoData, purgeDemoData, getDemoDataStatus } from './demoSeeder';
 import { runFullIntegrationSeed } from './fullIntegrationSeeder';
 import { alerts as alertsTable, uebaAnomalies, uebaRiskRules, uebaUserProfiles, credentialMonitoringDomains, credentialBreaches, darkWebMentions } from '@shared/schema';
 import { tenants as tenantsTable, offenses as offensesTable, users as usersTable } from '@shared/schema';
@@ -17385,6 +17385,35 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`Demo seed failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Seed failed" });
+    }
+  });
+
+  // Is there demo data present for this tenant? (drives a "demo data" banner +
+  // enables the one-click purge). Counts exactly what the seeder recorded.
+  app.get("/api/demo/status", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = configTenantId(req);
+      if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+      res.json(await getDemoDataStatus(tenantId));
+    } catch (error: any) {
+      routeLog.error(`Demo status failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Failed to read demo status" });
+    }
+  });
+
+  // One-click purge: delete exactly the rows the seeder recorded for this tenant
+  // (from the ledger) — never a real row. Admin-gated like the seed route.
+  app.post("/api/demo/purge", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = configTenantId(req);
+      if (!tenantId) return res.status(400).json({ error: "Tenant context required" });
+      routeLog.info("Demo purge requested", { tenantId });
+      const result = await purgeDemoData(tenantId);
+      auditLog(SecurityEvents.CONFIG_CHANGED, { action: "demo_data_purged", deleted: result.deleted }, req);
+      res.json({ success: true, ...result });
+    } catch (error: any) {
+      routeLog.error(`Demo purge failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Purge failed" });
     }
   });
 
