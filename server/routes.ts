@@ -2817,6 +2817,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Single-item GET (API_GAPS backlog closure). Admin-gated like the PATCH, and
+  // masks the same sensitive fields the list route strips (passwordHash /
+  // mfaSecret / backupCodes are never returned). A cross-tenant id → 404.
+  app.get("/api/users/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
+      if (!['admin','superadmin'].includes(currentUser?.role || '')) {
+        return res.status(403).json({ message: "Admin access required" });
+      }
+      const targetUser = await storage.getUser(req.params.id);
+      if (!targetUser || targetUser.tenantId !== (req as any).tenantId) {
+        return res.status(404).json({ message: "User not found" });
+      }
+      const { passwordHash: _ph, mfaSecret: _ms, backupCodes: _bc, ...safe } = targetUser as any;
+      res.json(safe);
+    } catch (error: any) {
+      routeLog.error(`Error fetching user: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch user" });
+    }
+  });
+
   app.patch("/api/users/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const currentUser = await storage.getUser(req.user?.claims?.sub || req.user?.id);
@@ -13622,6 +13643,23 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch (error: any) {
       routeLog.error(`Error disabling system lockdown: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to disable system lockdown" });
+    }
+  });
+
+  // Single-item GET (API_GAPS backlog closure). system_security is one row per
+  // tenant, so this returns the caller's tenant record when :id matches it —
+  // mirroring the PATCH's non-superadmin cross-tenant guard (updateSystemSecurity
+  // filters by id alone, so the route must verify tenant ownership).
+  app.get("/api/system-security/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const own = await storage.getSystemSecurity((req as any).tenantId);
+      if (!own || own.id !== req.params.id) {
+        return res.status(404).json({ message: "System security record not found" });
+      }
+      res.json(own);
+    } catch (error: any) {
+      routeLog.error(`Error fetching system security record: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch system security record" });
     }
   });
 

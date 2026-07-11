@@ -11,21 +11,33 @@
 > dashboard-widgets, hunts, ip-access-rules, deception-honeypots,
 > supply-chain-risks, playbooks, and the secret-masking set (notification-channels,
 > misp-configs, webhooks, credential-monitoring-domains, ai-models,
-> data-export-webhooks) — each
-> tenant-scoped, mirroring its sibling PATCH/PUT/DELETE gate; the secret-masking
-> set additionally masks credentials with the same helper the list route uses.
+> data-export-webhooks, users) — plus system-security. Each is tenant-scoped,
+> mirroring its sibling PATCH/PUT/DELETE gate; the secret-masking set additionally
+> strips credentials with the same helper the list route uses.
 
-| Resource | Existing item methods | Notes |
-|----------|----------------------|-------|
-| `/api/api-keys/:id` | DELETE |  |
-| `/api/backups/secure/:id` | DELETE |  |
-| `/api/cluster/nodes/:id` | DELETE |  |
-| `/api/entity-profiling-configs/:id` | DELETE, PATCH |  |
-| `/api/exql/learned/:id` | DELETE |  |
-| `/api/federated/instances/:id` | DELETE, PATCH | ⚠️ mask secrets/credentials |
-| `/api/maintenance-alerts/config/:id` | PUT |  |
-| `/api/siem/integrations/:id` | DELETE, PATCH |  |
-| `/api/supply-chain/allowlist/:id` | DELETE |  |
-| `/api/system-security/:id` | PATCH |  |
-| `/api/threat-intel/feeds/:id` | DELETE |  |
-| `/api/users/:id` | DELETE, PATCH |  |
+users and system-security were added in a later increment (users masks
+passwordHash/mfaSecret/backupCodes like its list route; system-security returns
+the caller's tenant record when :id matches).
+
+The remaining entries are **not** the "edit-UI fetches the full list" gap and are
+intentionally left:
+
+**Delete-only** (no PATCH/PUT, so no list-fetch-and-filter edit UI needs a GET):
+
+| Resource | Existing item methods |
+|----------|----------------------|
+| `/api/api-keys/:id` | DELETE |
+| `/api/backups/secure/:id` | DELETE |
+| `/api/cluster/nodes/:id` | DELETE |
+| `/api/exql/learned/:id` | DELETE |
+| `/api/supply-chain/allowlist/:id` | DELETE |
+| `/api/threat-intel/feeds/:id` | DELETE |
+
+**Stale** — listed by an older route-inventory snapshot but **no such route is
+registered anywhere in `server/`** today (the sibling PATCH/DELETE the entry
+claims does not exist), so there is nothing to mirror:
+
+- `/api/entity-profiling-configs/:id`
+- `/api/federated/instances/:id`
+- `/api/siem/integrations/:id`
+- `/api/maintenance-alerts/config/:id` (the live route is keyed by `:key`, not `:id`)
