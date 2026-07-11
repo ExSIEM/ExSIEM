@@ -2,6 +2,76 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.140.0] - 2026-07-11
+
+### Correctness sweep round 56 (ingest capacity/dedup, UEBA decay, SLA window, cross-pipeline parser levels)
+
+A four-agent sweep (UEBA/BLADE, ingest/batch-writer, compliance/reporting,
+parsers/agents). Each finding traced to source and verified.
+
+**Ingest pipeline**
+- **MED/HIGH — capacity monitor never triggered scale-out in PG-queue mode**
+  (`server/capacityMonitor.ts`). `enqueueRate` was computed from
+  `batchLogWriter.totalEnqueued`, but `queueDepth`/`drainRate` describe the durable
+  `ingest_queue`, which the HTTP/OTLP/agent path fills via `enqueueToIngestQueue` (a
+  different counter). So `enqueueRate` read ~0 while the queue filled, and the
+  `critical`/`backing_up` rate clauses (`queueDepth >= X && enqueueRate > drainRate`)
+  never fired — no readiness 503, no scale-out webhook — in the exact mode built for
+  horizontal scale-out. Source `enqueueRate` from `getIngestQueueStats().enqueuedTotal`
+  in queue mode.
+- **MED — batch writer double-counted after a CH-success/PG-fail requeue**
+  (`server/batchLogWriter.ts`). `flush()` re-queued the rows `_pgOnly` for a PG-only
+  retry but did not `return`, falling through to the success accounting for a batch
+  NOT yet in PG — which then ran AGAIN when the retry landed: `totalWritten`
+  double-counted, SSE subscribers got the events twice, `log_ingestion_sources.
+  eventsReceived` inflated, and the AI enrichment callback fired twice. Return after
+  the requeue.
+
+**UEBA / BLADE (`server/uebaEngine.ts`)**
+- **LOW — risk never decayed for quiet tenants.** The `continue` on a zero-log window
+  skipped Phase-5 decay, so an entity that spiked to high risk stayed frozen there
+  (CONFIG promises 5%/cycle decay). Extracted `decayStaleRiskScores()` and run it on
+  the no-logs path too.
+- **LOW/MED — beaconing false-positive on batch-imported logs.** Logs sharing a
+  timestamp give inter-arrival intervals ≈ 0 → CoV 0 → a "beaconing every ~0s"
+  detection. Require a ≥1s period floor.
+- **LOW — MITRE tactic mislabeled.** The registry labeled `unusual_login_hours`
+  "Defense Evasion" while the detector emits "Initial Access"/T1078, misreporting the
+  startup coverage count. Aligned.
+
+**Compliance / reporting**
+- **MED — SLA metrics excluded open/overdue alerts** (`server/routes/productionSiem.ts`).
+  The window filtered on `resolved_at >= startDate`, false for NULL, so only
+  already-resolved alerts entered the query — an alert past its resolve deadline but
+  still open was invisible, overstating resolve compliance (and ack compliance was
+  measured over the resolved subset only). Scope the window on `created_at`; the
+  compliant-count CASEs already require the timestamp IS NOT NULL, so overdue-open
+  alerts now count against compliance.
+- **LOW — executive board narrative cited the wrong breach-cost figure**
+  (`server/executiveRiskRoutes.ts`): "$4.24M average" while the calculation uses the
+  correct $4.88M. Fixed the text.
+
+**Parsers**
+- **MED — Go processor syslog level map diverged from the TS pipeline**
+  (`go-processor/internal/parser/parser.go`). `priToLevel` sent severities 5 (notice)
+  and 7 (debug) both to `info` via `default`, so the `debug` tier was unreachable and
+  the SAME raw line got a different level than the TS path (syslogWorker/logParsers map
+  4-5→warn, 7→debug). Aligned: `case 4,5→warn; case 7→debug`.
+- **MED — CEF textual severity mapped to `debug`** (`server/autoLogNormalizer.ts`).
+  `mapCefSeverity(Number(severity))` turned a textual CEF severity (High/Very-High/
+  Medium/Low) into NaN → `debug`, burying a high-severity threat below info. Handle the
+  textual forms first; unrecognized non-numeric → `info`.
+
+### Deferred (documented, not dropped)
+- **UEBA short-window ×6 scaling vs hourly-stddev variance mismatch** — a real
+  false-positive source, but the fix (analysis-window-granularity baselines or a
+  validated magnitude floor) is a detection-tuning change that can't be validated
+  against real traffic here.
+- **`impossible_travel` performs no geo/velocity check** (fires on any two distinct
+  IPs within 30 min) — needs maxmind enrichment.
+- Phase-5 decay running outside the per-tenant advisory lock; scheduled reports are
+  generated/persisted but never delivered to `recipients` (descoped).
+
 ## [2.139.0] - 2026-07-11
 
 ### Correctness sweep round 55 (SOAR tenant isolation + SoD, ExQL/cold-tier, broken client editing)

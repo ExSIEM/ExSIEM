@@ -27,7 +27,7 @@
 
 import { createChildLogger } from "./logger";
 import { batchLogWriter } from "./batchLogWriter";
-import { getIngestQueueDepth, ingestQueueEnabled } from "./ingestQueue";
+import { getIngestQueueDepth, ingestQueueEnabled, getIngestQueueStats } from "./ingestQueue";
 import { getIngestQueueDrainStats, setDrainLanes, getDrainLaneInfo } from "./ingestQueueDrain";
 
 const clog = createChildLogger("capacity-monitor");
@@ -111,7 +111,14 @@ async function sample(): Promise<void> {
     const dtSec = _lastSampleAt ? Math.max(0.001, (now - _lastSampleAt) / 1000) : SAMPLE_MS / 1000;
 
     const drainRate = Math.max(0, (drained - _prevDrained) / dtSec);
-    const enqueueRate = Math.max(0, (bw.totalEnqueued - _prevEnqueued) / dtSec);
+    // enqueueRate MUST measure the same population as queueDepth/drainRate. In
+    // PG-queue mode the HTTP/OTLP/agent path routes to enqueueToIngestQueue (which
+    // bumps the queue's own counter), NOT the batch writer — so sourcing this from
+    // bw.totalEnqueued read ~0 while the queue filled, and the critical/backing_up
+    // rate clauses (queueDepth >= X && enqueueRate > drainRate) never fired in the
+    // exact mode built for horizontal scale-out. Use the queue counter in queue mode.
+    const enqueuedTotal = ingestQueueEnabled() ? getIngestQueueStats().enqueuedTotal : bw.totalEnqueued;
+    const enqueueRate = Math.max(0, (enqueuedTotal - _prevEnqueued) / dtSec);
     const totalDropped = bw.totalDropped;
     const spoolEvicted = bw.spoolDroppedDiskFull;
 
@@ -163,7 +170,7 @@ async function sample(): Promise<void> {
     _prevDropped = totalDropped;
     _prevEvicted = spoolEvicted;
     _prevDrained = drained;
-    _prevEnqueued = bw.totalEnqueued;
+    _prevEnqueued = enqueuedTotal;
     _lastSampleAt = now;
   } catch (err: any) {
     clog.error(`[Capacity] sample error: ${err?.message ?? err}`);

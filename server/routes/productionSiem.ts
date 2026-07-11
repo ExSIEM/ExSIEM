@@ -1909,7 +1909,14 @@ router.get("/alerts/sla/metrics", isAuthenticated, enforceTenantIsolation, async
     }).from(alerts)
       .where(and(
         eq(alerts.tenantId, tenantId),
-        sql`${alerts.resolvedAt} >= ${startDate}`
+        // Scope the window on when the alert EXISTED (created_at), not resolved_at.
+        // `resolved_at >= startDate` is false for NULL, so the old predicate admitted
+        // only already-resolved alerts — an alert blown past its resolve deadline but
+        // still open was invisible, overstating resolve compliance (and ack compliance
+        // was measured over the resolved subset only). The compliant-count CASEs below
+        // already require the respective timestamp IS NOT NULL, so an unresolved/overdue
+        // alert now correctly counts against compliance instead of being excluded.
+        sql`${alerts.createdAt} >= ${startDate}`
       ))
       .groupBy(alerts.severity);
 

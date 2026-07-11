@@ -902,8 +902,11 @@ function detectBeaconing(tenantId: string, logs: any[]): DetectedAnomaly[] {
     const rawCoV = intervalBaseline.stddev / Math.max(intervalBaseline.mean, 1);
     const coeffOfVariation = isFinite(rawCoV) ? rawCoV : 1; // default to high variance on invalid data
 
-    // CoV < 0.3 with 5+ connections = likely beaconing
-    if (coeffOfVariation < 0.3 && timestamps.length >= 5 && intervalBaseline.mean < 600000) {
+    // CoV < 0.3 with 5+ connections = likely beaconing. Require a realistic period
+    // floor (≥1s): bulk/batch-imported logs that share (or near-share) a timestamp
+    // give intervals ≈ 0 → mean ≈ 0, CoV = 0 — a degenerate "beaconing every ~0s"
+    // false positive. Real C2 beacons have a non-trivial interval.
+    if (coeffOfVariation < 0.3 && timestamps.length >= 5 && intervalBaseline.mean >= 1000 && intervalBaseline.mean < 600000) {
       const [src, dst] = pair.split("->");
       anomalies.push({
         entityId: src, entityType: "endpoint",
@@ -1549,7 +1552,9 @@ const DETECTORS: { name: string; fn: Detector; tactic: string }[] = [
   // Defense Evasion (TA0005)
   { name: "log_clearing", fn: detectLogClearing, tactic: "Defense Evasion" },
   { name: "security_tool_disabled", fn: detectSecurityToolDisabled, tactic: "Defense Evasion" },
-  { name: "unusual_login_hours", fn: detectUnusualLoginHours, tactic: "Defense Evasion" },
+  // Registry tactic must match the tactic the detector emits (Initial Access /
+  // T1078) — the old "Defense Evasion" label misreported the startup coverage count.
+  { name: "unusual_login_hours", fn: detectUnusualLoginHours, tactic: "Initial Access" },
   // Execution (TA0002)
   { name: "suspicious_execution", fn: detectSuspiciousExecution, tactic: "Execution" },
   // Persistence (TA0003)
@@ -1569,6 +1574,31 @@ const DETECTORS: { name: string; fn: Detector; tactic: string }[] = [
 // ══════════════════════════════════════════════════════════════════════════════
 // ENGINE CYCLE
 // ══════════════════════════════════════════════════════════════════════════════
+
+// Decay risk scores for this tenant's users with no new anomalies in the last 10
+// minutes. Independent of the current cycle's log volume — a tenant whose log flow
+// stops must still trend down, so this runs even when there are no recent logs
+// (the `continue` in the cycle otherwise skipped it, freezing spiked risk forever).
+async function decayStaleRiskScores(tenantId: string): Promise<void> {
+  await db.execute(sql`
+    UPDATE ueba_user_profiles
+    SET risk_score = GREATEST(0, risk_score * ${CONFIG.RISK_SCORE_DECAY_RATE}),
+        risk_level = CASE
+          WHEN risk_score * ${CONFIG.RISK_SCORE_DECAY_RATE} >= 80 THEN 'critical'
+          WHEN risk_score * ${CONFIG.RISK_SCORE_DECAY_RATE} >= 60 THEN 'high'
+          WHEN risk_score * ${CONFIG.RISK_SCORE_DECAY_RATE} >= 30 THEN 'medium'
+          ELSE 'low'
+        END,
+        updated_at = NOW()
+    WHERE tenant_id = ${tenantId}
+    AND id NOT IN (
+      SELECT DISTINCT user_profile_id FROM ueba_anomalies
+      WHERE detected_at >= NOW() - INTERVAL '10 minutes'
+      AND user_profile_id IS NOT NULL
+      AND tenant_id = ${tenantId}
+    )
+  `);
+}
 
 async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound: number; detectorsRun: number }> {
   let totalAnomalies = 0;
@@ -1632,7 +1662,13 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
           .limit(10000) as unknown as BladeLog[];
       }
 
-      if (recentLogs.length === 0) continue;
+      if (recentLogs.length === 0) {
+        // No logs this cycle, but risk must still decay — Phase 5 below is skipped
+        // by this continue, so a quiet tenant's spiked entities would freeze forever.
+        await decayStaleRiskScores(tenantId).catch((e: any) =>
+          log.warn(`Risk decay (no-logs path) failed for tenant ${tenantId}: ${e?.message ?? String(e)}`));
+        continue;
+      }
 
       // Phase 3: Run all detectors
       const allAnomalies: DetectedAnomaly[] = [];
@@ -1875,24 +1911,7 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
       }
 
       // Phase 5: Decay risk scores for users with no new anomalies
-      await db.execute(sql`
-        UPDATE ueba_user_profiles
-        SET risk_score = GREATEST(0, risk_score * ${CONFIG.RISK_SCORE_DECAY_RATE}),
-            risk_level = CASE
-              WHEN risk_score * ${CONFIG.RISK_SCORE_DECAY_RATE} >= 80 THEN 'critical'
-              WHEN risk_score * ${CONFIG.RISK_SCORE_DECAY_RATE} >= 60 THEN 'high'
-              WHEN risk_score * ${CONFIG.RISK_SCORE_DECAY_RATE} >= 30 THEN 'medium'
-              ELSE 'low'
-            END,
-            updated_at = NOW()
-        WHERE tenant_id = ${tenantId}
-        AND id NOT IN (
-          SELECT DISTINCT user_profile_id FROM ueba_anomalies
-          WHERE detected_at >= NOW() - INTERVAL '10 minutes'
-          AND user_profile_id IS NOT NULL
-          AND tenant_id = ${tenantId}
-        )
-      `);
+      await decayStaleRiskScores(tenantId);
 
       // Phase 6: WebSocket push — this tenant's own count only
       if (tenantAnomalies > 0) {

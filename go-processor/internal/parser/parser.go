@@ -494,14 +494,18 @@ func priToLevel(pri int) string {
 	severity := pri % 8
 	switch severity {
 	// RFC 5424 numerical severity: 0=emerg 1=alert 2=crit 3=err 4=warning
-	// 5=notice 6=info 7=debug. Severity 3 is "Error" — bucketing it into "warn"
-	// (as the old case 3,4 did) downgraded every error-severity syslog event, so
-	// it landed in the wrong priority lane and was missed by level=="error"
-	// detections. Matches the TS parsers (logParsers.ts, autoLogNormalizer.ts).
+	// 5=notice 6=info 7=debug. Must match the TS pipeline (syslogWorker.ts
+	// SEVERITY_LEVEL, logParsers.ts parseSeverityFromPRI), which map 4-5→warn,
+	// 6→info, 7→debug — otherwise the SAME raw line gets a different level depending
+	// on which pipeline handled it. The old `default→info` swallowed 5 (should be
+	// warn) and 7 (should be debug), so the debug tier was unreachable and
+	// notice-severity events were under-levelled.
 	case 0, 1, 2, 3:
 		return "error"
-	case 4:
+	case 4, 5:
 		return "warn"
+	case 7:
+		return "debug"
 	default:
 		return "info"
 	}

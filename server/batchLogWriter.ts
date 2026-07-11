@@ -368,6 +368,12 @@ class BatchLogWriter {
           // duplicates every row. Same fix already applied to the outer catch.
           lane.buffer = retryEntries.concat(lane.buffer);
           this.stats.queueDepths[priority] = lane.buffer.length;
+          // These rows are NOT yet in PG — the _pgOnly retry will persist them on a
+          // later flush. Return before the success accounting below, or totalWritten,
+          // the SSE publishLog fan-out, source-health eventsReceived, and the AI
+          // onFlushCallback all run now AND AGAIN when the retry lands — double-counting
+          // every event and double-firing enrichment for PG-fail-after-CH-success.
+          return;
         } else {
           throw pgErr; // PG-only path — propagate to outer catch for re-queue
         }

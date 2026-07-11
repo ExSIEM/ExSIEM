@@ -209,14 +209,28 @@ function tryCef(line: string): RuleResult | null {
   const dip = fields["dst"] ?? fields["destinationAddress"] ?? "";
   const usr = fields["suser"] ?? fields["duser"] ?? fields["act"] ?? "";
   const ts = fields["rt"] ?? fields["start"] ?? fields["end"] ?? "";
-  const lvl = mapCefSeverity(Number(severity));
+  const lvl = mapCefSeverity(severity);
   // v13 QA #2: surface msg= in the normalised message field so the scorer
   // sees the threat description, not just the CEF Name label.
   const finalMessage = fields["msg"] ? `${name}: ${fields["msg"]}` : name;
   return { detectedFormat: "cef", confidence: 0.92, fields, timestamp: ts, source: `${vendor}|${product}`, level: lvl, message: finalMessage, sourceIp: sip, destinationIp: dip, user: usr, eventType: sigId };
 }
 
-function mapCefSeverity(n: number): string {
+function mapCefSeverity(raw: string | number): string {
+  // CEF severity (header field 7) is legally either 0-10 OR a textual value
+  // (Unknown|Low|Medium|High|Very-High). The old code did `Number(raw)` and, for a
+  // textual severity, every `>=` compared against NaN → "debug", burying a
+  // "High"/"Very-High" threat below info. Handle the textual forms first.
+  const s = String(raw).trim().toLowerCase();
+  switch (s) {
+    case "very-high": case "very high": return "error";
+    case "high":   return "warning";   // matches the numeric 7-8 bucket
+    case "medium": return "warning";
+    case "low":    return "info";
+    case "unknown": return "info";
+  }
+  const n = Number(s);
+  if (!Number.isFinite(n)) return "info"; // unrecognized non-numeric → info, never debug
   if (n >= 9) return "error";
   if (n >= 7) return "warning";
   if (n >= 4) return "info";

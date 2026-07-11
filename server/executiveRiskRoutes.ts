@@ -411,7 +411,7 @@ OVERALL SECURITY POSTURE: ${grade} (Risk Score: ${riskScore}/100)
 As of ${today}, the organisation's security posture is rated "${grade}" with an overall risk score of ${riskScore} out of 100. The security risk trend is currently ${trend === "improving" ? "improving — a positive development reflecting recent investments in detection capability" : trend === "worsening" ? "worsening — requiring immediate board-level attention and resource allocation" : "stable — consistent with prior reporting periods"}.
 
 BREACH RISK OUTLOOK (NEXT 30 DAYS)
-The estimated probability of a security breach within the next 30 days stands at ${breachProb}%. Based on IBM's 2024 Cost of a Data Breach report ($4.24M average), the risk-adjusted financial exposure is approximately ${cost}. This figure accounts for regulatory fines, remediation costs, reputational damage, and business disruption.
+The estimated probability of a security breach within the next 30 days stands at ${breachProb}%. Based on IBM's 2024 Cost of a Data Breach report ($4.88M average), the risk-adjusted financial exposure is approximately ${cost}. This figure accounts for regulatory fines, remediation costs, reputational damage, and business disruption.
 
 OPERATIONAL METRICS
 • Mean Time to Detect (MTTD): ${mttd} hours ${mttd <= 4 ? "(industry benchmark: <24 hours — EXCEEDING TARGET)" : mttd <= 24 ? "(industry benchmark: <24 hours — ON TARGET)" : "(industry benchmark: <24 hours — ACTION REQUIRED)"}

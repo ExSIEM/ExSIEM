@@ -9,9 +9,26 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.139.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.140.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.139.0) — Correctness sweep round 55 (SOAR tenant isolation + SoD, ExQL/cold-tier, broken client editing):**
+> **Latest (2.140.0) — Correctness sweep round 56 (ingest capacity/dedup, UEBA decay, SLA window, cross-pipeline parser levels):**
+> a four-agent sweep across UEBA/BLADE, the ingest/batch-writer pipeline, compliance/reporting, and parsers.
+> **Ingest —** in PG-queue mode the capacity monitor measured `enqueueRate` from the batch writer while the queue
+> it drains is filled by a **different** counter, so the rate read ~0 and the `critical`/scale-out trigger
+> **never fired** in the exact mode built for horizontal scale-out (now sourced from the queue's own counter); and
+> the batch writer lacked a `return` after a CH-success/PG-fail requeue, so it ran the success accounting
+> (totalWritten, SSE publish, source-health, AI enrichment) for a batch **not yet in PG** and then **again** when
+> the retry landed — double-counting every such event. **UEBA —** risk decay was skipped for tenants with no
+> logs in the window, freezing spiked entities at high risk forever; beaconing flagged bulk-imported logs sharing
+> a timestamp as C2 "every ~0s"; and a detector's MITRE tactic was mislabeled. **Compliance —** `/alerts/sla/metrics`
+> scoped its window on `resolved_at`, silently **excluding open/overdue alerts** and overstating resolve
+> compliance — now scoped on `created_at` so a blown deadline counts as a breach. **Parsers —** the Go
+> processor's syslog level map never emitted `debug` and disagreed with the TS pipeline on `notice`/`debug`
+> severities (same raw line, different level depending on which pipeline handled it); and the CEF normalizer
+> mapped **textual** severities (High/Very-High) to `debug` via `Number("High")=NaN`, burying real threats below
+> info. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.139.0) — Correctness sweep round 55 (SOAR tenant isolation + SoD, ExQL/cold-tier, broken client editing):**
 > a four-agent sweep across ExQL/search, SOAR execution, the ClickHouse/cold-tier read path, and the client.
 > **SOAR (security) —** `GET /api/soar/executions?playbookId=…` ignored the tenant filter whenever a
 > `playbookId` was supplied, so a user could read **another tenant's** executions (which carry alert contents,
