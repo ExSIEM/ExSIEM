@@ -7,10 +7,18 @@ const backupLog = createChildLogger("backup");
 // Shared by createDatabaseBackup and exportTableData so the two export paths
 // can't drift (exportTableData previously had no redaction and leaked these).
 // For full-fidelity export including these, use the encrypted secure-backup path.
+// NOTE: the field names must match the ACTUAL Drizzle/SQL columns on each table.
+// integration_connectors previously listed credentials/apiKey/apiSecret — columns
+// that DO NOT EXIST on that table (its real columns are `config` and
+// `credentialSecretId`), so the redaction was a silent no-op. `config` is a jsonb
+// blob that provider setups can embed secrets into (webhook URLs with tokens, SMTP
+// creds, Twilio auth tokens), and `credentialSecretId` points at the external
+// secret store — both are withheld from the UNENCRYPTED export (use the secure
+// backup for a full, encrypted round-trip).
 const BACKUP_REDACTED_FIELDS: Record<string, string[]> = {
   users: ["passwordHash", "mfaSecret", "backupCodes"],
   api_keys: ["keyHash"],
-  integration_connectors: ["credentials", "apiKey", "apiSecret"],
+  integration_connectors: ["config", "credentialSecretId"],
 };
 function redactBackupRecords(tableName: string, records: any[]): any[] {
   const redactList = BACKUP_REDACTED_FIELDS[tableName];
@@ -31,7 +39,7 @@ import {
   iocEntries, soarPlaybooks, complianceReports, loginEvents, securityAuditEvents,
   apiKeys, ipAccessRules, integrationConnectors
 } from '@shared/schema';
-import { desc, eq, and } from 'drizzle-orm';
+import { desc, eq, and, sql } from 'drizzle-orm';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 // Object storage client — uses local filesystem when no cloud storage configured
@@ -64,17 +72,90 @@ export interface BackupMetadata {
   tenantId?: string;
 }
 
-const backupHistory: BackupMetadata[] = [];
-const MAX_BACKUP_HISTORY = 50;
+// Backup metadata is persisted in a shared Postgres table (backup_records), NOT
+// an in-process array. Under clustering the app forks N workers; a backup created
+// on one worker must be listable/downloadable from any other worker (the kernel
+// load-balances each request to a different worker). The old per-process array
+// made list/download/storage-info return per-worker views — a backup created on
+// worker 2 404'd from worker 3. Created lazily via CREATE TABLE IF NOT EXISTS
+// (self-contained, no drizzle migration required), matching the aiTokenBudget
+// pattern. Rows are shared across `plain` (backupService) and `secure`
+// (secureBackupService) backups via the `kind` discriminator.
+let _backupTableReady = false;
+export async function ensureBackupTable(): Promise<void> {
+  if (_backupTableReady) return;
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS backup_records (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'plain',
+      status TEXT NOT NULL DEFAULT 'running',
+      tables JSONB NOT NULL DEFAULT '[]'::jsonb,
+      total_records INTEGER NOT NULL DEFAULT 0,
+      size_bytes BIGINT NOT NULL DEFAULT 0,
+      storage_path TEXT,
+      error TEXT,
+      created_by TEXT,
+      format_version TEXT,
+      sensitive_records INTEGER NOT NULL DEFAULT 0,
+      salt TEXT,
+      verification_hash TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `);
+  await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_backup_records_tenant_created ON backup_records (tenant_id, created_at DESC)`);
+  _backupTableReady = true;
+}
 
-export async function getBackupHistory(): Promise<BackupMetadata[]> {
-  return backupHistory.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+function rowToPlainMeta(r: any): BackupMetadata {
+  return {
+    id: r.id,
+    timestamp: r.created_at instanceof Date ? r.created_at.toISOString() : new Date(r.created_at).toISOString(),
+    tables: Array.isArray(r.tables) ? r.tables : [],
+    totalRecords: Number(r.total_records) || 0,
+    sizeBytes: Number(r.size_bytes) || 0,
+    status: r.status,
+    storagePath: r.storage_path ?? undefined,
+    error: r.error ?? undefined,
+    createdBy: r.created_by ?? undefined,
+    tenantId: r.tenant_id ?? undefined,
+  };
+}
+
+// Insert-or-update a plain-backup row (idempotent on id): called at start
+// (status=running) and at completion/failure with the final counts + path.
+async function persistPlainBackup(m: BackupMetadata): Promise<void> {
+  await ensureBackupTable();
+  await db.execute(sql`
+    INSERT INTO backup_records (id, tenant_id, kind, status, tables, total_records, size_bytes, storage_path, error, created_by, created_at, updated_at)
+    VALUES (${m.id}, ${m.tenantId ?? null}, 'plain', ${m.status}, ${JSON.stringify(m.tables)}::jsonb, ${m.totalRecords}, ${m.sizeBytes}, ${m.storagePath ?? null}, ${m.error ?? null}, ${m.createdBy ?? null}, ${new Date(m.timestamp)}, now())
+    ON CONFLICT (id) DO UPDATE SET
+      status = EXCLUDED.status, tables = EXCLUDED.tables, total_records = EXCLUDED.total_records,
+      size_bytes = EXCLUDED.size_bytes, storage_path = EXCLUDED.storage_path, error = EXCLUDED.error, updated_at = now()
+  `);
+}
+
+export async function getBackupHistory(tenantId?: string): Promise<BackupMetadata[]> {
+  await ensureBackupTable();
+  const res = tenantId
+    ? await db.execute(sql`SELECT * FROM backup_records WHERE kind='plain' AND tenant_id=${tenantId} ORDER BY created_at DESC LIMIT 200`)
+    : await db.execute(sql`SELECT * FROM backup_records WHERE kind='plain' ORDER BY created_at DESC LIMIT 500`);
+  return (res.rows as any[]).map(rowToPlainMeta);
 }
 
 export async function createDatabaseBackup(createdBy?: string, tenantId?: string): Promise<BackupMetadata> {
   if (!tenantId) throw new Error("tenantId is required for backup");
 
-  if (backupHistory.some(b => b.status === 'running' && b.tenantId === tenantId)) {
+  await ensureBackupTable();
+  // In-progress guard is now cluster-wide (shared table). A 'running' row older
+  // than an hour is treated as stale (crashed worker) so it can't block forever.
+  const running = await db.execute(sql`
+    SELECT 1 FROM backup_records
+    WHERE kind='plain' AND tenant_id=${tenantId} AND status='running'
+      AND created_at > now() - interval '1 hour' LIMIT 1
+  `);
+  if ((running.rows as any[]).length > 0) {
     throw new Error("A backup is already in progress for this tenant");
   }
 
@@ -92,14 +173,8 @@ export async function createDatabaseBackup(createdBy?: string, tenantId?: string
     tenantId,
   };
 
-  backupHistory.push(metadata);
-  // Cap history to prevent unbounded growth
-  while (backupHistory.length > MAX_BACKUP_HISTORY) {
-    const idx = backupHistory.findIndex(b => b.status !== 'running');
-    if (idx === -1) break;
-    backupHistory.splice(idx, 1);
-  }
-  
+  await persistPlainBackup(metadata);
+
   try {
     const tableExports: Record<string, any[]> = {};
     // Per-table row cap. Sized to fit alerts/IOCs of a busy tenant without
@@ -175,24 +250,36 @@ export async function createDatabaseBackup(createdBy?: string, tenantId?: string
     await fs.writeFile(storagePath, jsonData, 'utf8');
     metadata.storagePath = storagePath;
     metadata.status = 'completed';
-    
+    await persistPlainBackup(metadata);
+
     backupLog.info(`Backup ${backupId} completed: ${metadata.totalRecords} records, ${metadata.sizeBytes} bytes`);
-    
+
     return metadata;
   } catch (error: any) {
     metadata.status = 'failed';
     metadata.error = error instanceof Error ? error.message : String(error);
+    await persistPlainBackup(metadata).catch(() => {});
     backupLog.error(`Backup ${backupId} failed: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
     return metadata;
   }
 }
 
-export async function downloadBackup(backupId: string): Promise<{ data: string; filename: string } | null> {
-  const backup = backupHistory.find(b => b.id === backupId);
-  if (!backup || !backup.storagePath) return null;
-  
+export async function downloadBackup(backupId: string, tenantId?: string): Promise<{ data: string; filename: string } | null> {
+  await ensureBackupTable();
+  // Scope the lookup to the caller's tenant when provided — the ref is fetched
+  // from the shared table, so ownership is enforced in SQL (not a per-worker view).
+  const res = await db.execute(sql`
+    SELECT * FROM backup_records
+    WHERE id=${backupId} AND kind='plain'
+    ${tenantId ? sql`AND tenant_id=${tenantId}` : sql``}
+    LIMIT 1
+  `);
+  const row = (res.rows as any[])[0];
+  if (!row || !row.storage_path) return null;
+  const backup = rowToPlainMeta(row);
+
   try {
-    const data = await fs.readFile(backup.storagePath, 'utf8');
+    const data = await fs.readFile(backup.storagePath as string, 'utf8');
     return {
       data,
       filename: `exsiem-backup-${backup.timestamp.replace(/[:.]/g, '-')}.json`,
@@ -266,7 +353,7 @@ export async function exportTableData(tableName: string, format: 'json' | 'csv' 
   }
 }
 
-export async function getStorageInfo(): Promise<{
+export async function getStorageInfo(tenantId?: string): Promise<{
   storageBackend: string;
   backupDir: string;
   backupCount: number;
@@ -275,13 +362,21 @@ export async function getStorageInfo(): Promise<{
   publicDir: string;
   privateDir: string;
 }> {
-  const completedBackups = backupHistory.filter(b => b.status === 'completed');
+  // Counts/sizes are tenant-scoped from the shared table (the /api/storage-info
+  // route also recomputes per-tenant, but keep this correct for any direct caller).
+  let backupCount = 0, totalBackupSize = 0, lastBackup: BackupMetadata | undefined;
+  if (tenantId) {
+    const mine = (await getBackupHistory(tenantId)).filter(b => b.status === 'completed');
+    backupCount = mine.length;
+    totalBackupSize = mine.reduce((sum, b) => sum + b.sizeBytes, 0);
+    lastBackup = mine[0];
+  }
   return {
     storageBackend: process.env.OBJECT_STORAGE_ENDPOINT ? 'cloud' : 'local',
     backupDir: process.env.BACKUP_DIR || '/opt/exsiem-backups',
-    backupCount: completedBackups.length,
-    totalBackupSize: completedBackups.reduce((sum, b) => sum + b.sizeBytes, 0),
-    lastBackup: completedBackups[0],
+    backupCount,
+    totalBackupSize,
+    lastBackup,
     publicDir: process.env.PUBLIC_OBJECT_SEARCH_PATHS || '',
     privateDir: process.env.PRIVATE_OBJECT_DIR || '',
   };

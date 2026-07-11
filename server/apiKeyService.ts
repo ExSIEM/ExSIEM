@@ -173,6 +173,78 @@ export function keyAllowsWrite(scopes: string[] | null | undefined): boolean {
   return scopes.some((s) => WRITE_SCOPE_RE.test(String(s)));
 }
 
+// Resource-aware write authorization for a mutating (POST/PUT/PATCH/DELETE) request.
+//
+// The coarse floor above (`keyAllowsWrite`) only asks "does this key hold ANY
+// write-ish scope?", so a key scoped strictly to `write:logs` could still POST to
+// /api/soar/playbooks/import or /api/threat-intel/feeds — mutations its scope never
+// granted. This maps a request path to the write scope(s) that actually authorize a
+// mutation there and requires the key to hold one of them (or `admin`). For any path
+// NOT in the map we fall back to the coarse floor, so unmapped/long-tail routes keep
+// their existing behavior (no new false denials) while the high-value, clearly-named
+// resource namespaces get real per-resource confinement.
+//
+// Rules are evaluated in order; the first whose prefix matches wins. Accepted-scope
+// sets are generous (a resource's write AND manage scopes both pass) to avoid
+// breaking legitimate keys. AI sub-actions (investigate/analyze/ask) additionally
+// accept the AI scopes since those endpoints hang off alert/offense namespaces.
+const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
+  // Active response — the most dangerous mutations (isolate host, block IP).
+  { prefixes: ["/api/response/", "/api/active-response", "/api/soc/block-ip", "/api/soc/unblock-ip", "/api/soc/isolate-host", "/api/soc/unisolate-host"], scopes: ["respond:actions", "manage:soar"] },
+  // Log ingestion.
+  { prefixes: ["/api/logs", "/api/log/", "/api/ingest", "/api/siem/logs", "/api/agents/logs", "/api/otlp", "/api/hec", "/api/collector"], scopes: ["write:logs"] },
+  // Detection content (rules / sigma / suppression / gate).
+  { prefixes: ["/api/correlation-rules", "/api/detection-rules", "/api/siem/correlation-rules", "/api/siem/rules", "/api/sigma", "/api/rules", "/api/suppression", "/api/log-gate", "/api/gate-rules", "/api/agent-detection-rules"], scopes: ["manage:rules"] },
+  // SOAR playbooks.
+  { prefixes: ["/api/soar", "/api/playbooks"], scopes: ["manage:soar", "respond:actions"] },
+  // Threat intel (feeds, MISP, dark web, community, TAXII/STIX).
+  { prefixes: ["/api/threat-intel", "/api/misp", "/api/dark-web", "/api/darkweb", "/api/community", "/api/taxii", "/api/stix"], scopes: ["manage:threat-intel"] },
+  // IOCs.
+  { prefixes: ["/api/iocs", "/api/ioc"], scopes: ["write:ioc", "manage:threat-intel"] },
+  // Alerts (incl. AI investigate sub-action).
+  { prefixes: ["/api/alerts", "/api/soc/alerts"], scopes: ["write:alerts", "use:ai", "manage:ai"] },
+  // Offenses (incl. AI investigate sub-action).
+  { prefixes: ["/api/offenses", "/api/siem/offenses"], scopes: ["write:offenses", "use:ai", "manage:ai"] },
+  // Cases.
+  { prefixes: ["/api/cases"], scopes: ["write:cases"] },
+  // UEBA.
+  { prefixes: ["/api/ueba"], scopes: ["manage:ueba"] },
+  // Reports.
+  { prefixes: ["/api/reports", "/api/report-templates"], scopes: ["manage:reports"] },
+  // Assets & network.
+  { prefixes: ["/api/assets", "/api/asset", "/api/network-segments"], scopes: ["write:assets"] },
+  // AI harness / analysis.
+  { prefixes: ["/api/ai", "/api/harness", "/api/agentic"], scopes: ["use:ai", "manage:ai"] },
+  // Compliance.
+  { prefixes: ["/api/compliance"], scopes: ["manage:compliance"] },
+  // Users / roles / access.
+  { prefixes: ["/api/users", "/api/roles", "/api/access-control", "/api/user-management"], scopes: ["manage:users"] },
+  // Tenants.
+  { prefixes: ["/api/tenants"], scopes: ["manage:tenants"] },
+  // Configuration / integrations / storage / notifications / log sources.
+  { prefixes: ["/api/config", "/api/settings", "/api/integrations", "/api/connectors", "/api/storage", "/api/notifications", "/api/siem/log-sources"], scopes: ["manage:config"] },
+];
+
+// AI sub-actions can hang off many namespaces (e.g. /api/alerts/:id/investigate).
+const AI_ACTION_RE = /(investigate|\/analyze|\/ask\b|ai-analysis|\/summarize)/i;
+
+export function keyAllowsWriteToPath(scopes: string[] | null | undefined, path: string): boolean {
+  if (!scopes || scopes.length === 0) return true; // unrestricted key — owner role governs
+  if (scopes.includes("admin")) return true;
+  const held = new Set(scopes.map(String));
+  const p = (path || "").toLowerCase();
+  for (const rule of WRITE_PATH_RULES) {
+    if (rule.prefixes.some((pre) => p === pre || p.startsWith(pre + "/") || p.startsWith(pre))) {
+      const accepted = new Set(rule.scopes);
+      if (AI_ACTION_RE.test(p)) { accepted.add("use:ai"); accepted.add("manage:ai"); }
+      for (const s of held) if (accepted.has(s)) return true;
+      return false; // mapped resource, but the key holds no scope that covers it
+    }
+  }
+  // Unmapped path — preserve prior behavior (coarse write-floor).
+  return keyAllowsWrite(scopes);
+}
+
 // Per-key fixed-window rate limiter. `rateLimitPerMin` was persisted, validated,
 // and shown in the UI but never enforced — an operator's per-key throttle was a
 // phantom control. Keyed on the key id (not IP+user, which all a user's keys

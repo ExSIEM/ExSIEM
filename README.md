@@ -9,9 +9,25 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.140.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.141.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.140.0) — Correctness sweep round 56 (ingest capacity/dedup, UEBA decay, SLA window, cross-pipeline parser levels):**
+> **Latest (2.141.0) — Closed the three deferred items from round 54:** all three now fixed and verified
+> against a real Postgres. **Backups are now cluster-safe:** metadata lived in per-process in-memory arrays,
+> so under clustering a backup created on one worker was invisible to the others (list/download/storage-info
+> returned per-worker views — a backup made on worker 2 404'd from worker 3). It now persists in a shared
+> `backup_records` table (lazy `CREATE TABLE IF NOT EXISTS`, `plain`/`secure` discriminator, salt +
+> verification hash), with list/download/delete tenant-scoped **in SQL** (no IDOR) and a cluster-wide
+> in-progress guard. **API-key write scopes now confine by resource:** the write-floor only asked "any write
+> scope?", so a `write:logs` key could `POST /api/soar/playbooks/import` — now `keyAllowsWriteToPath` maps
+> the path to the scope(s) that authorize a mutation there (SOAR→`manage:soar`, threat-intel→
+> `manage:threat-intel`, active-response→`respond:actions`, …), falling back to the coarse floor for unmapped
+> paths so nothing legit breaks (verified 17 cases). **Backup redaction now names real columns:** both the
+> redaction and secure-encryption lists referenced `credentials`/`apiKey`/`apiSecret` on
+> `integration_connectors` — columns that don't exist (real: `config`, `credentialSecretId`) — so the
+> protection was a silent no-op; the lists now cover the real columns. 3 new gate invariants (#136–138); gate
+> 196/196, tsc + smoke green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.140.0) — Correctness sweep round 56 (ingest capacity/dedup, UEBA decay, SLA window, cross-pipeline parser levels):**
 > a four-agent sweep across UEBA/BLADE, the ingest/batch-writer pipeline, compliance/reporting, and parsers.
 > **Ingest —** in PG-queue mode the capacity monitor measured `enqueueRate` from the batch writer while the queue
 > it drains is filled by a **different** counter, so the rate read ~0 and the `critical`/scale-out trigger

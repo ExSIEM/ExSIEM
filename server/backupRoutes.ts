@@ -16,8 +16,7 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
   app.get('/api/backups', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId = req.tenantId;
-      const history = await getBackupHistory();
-      const filtered = history.filter((b: any) => b.tenantId === tenantId);
+      const filtered = await getBackupHistory(tenantId);
       res.json(filtered);
     } catch (error: any) {
       backupLog.error(`Error fetching backup history: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -40,13 +39,9 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
   app.get('/api/backups/:id/download', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const tenantId = req.tenantId;
-      // Verify backup belongs to this tenant before serving the file
-      const history = await getBackupHistory();
-      const backup = history.find((b: any) => b.id === req.params.id);
-      if (!backup || backup.tenantId !== tenantId) {
-        return res.status(404).json({ error: 'Backup not found' });
-      }
-      const result = await downloadBackup(req.params.id);
+      // Ownership is enforced in SQL: downloadBackup only resolves a row whose
+      // tenant_id matches, so a foreign or unknown id returns null → 404.
+      const result = await downloadBackup(req.params.id, tenantId);
       if (!result) return res.status(404).json({ error: 'Backup not found' });
 
       // Sanitize filename to prevent header injection via Content-Disposition
@@ -97,8 +92,8 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
       // another tenant's backup count, sizes, and last-backup metadata (id,
       // timestamp, record count, byte size). Scope like the sibling routes.
       const info = await getStorageInfo();
-      const history = await getBackupHistory(); // newest-first
-      const mine = history.filter((b: any) => b.tenantId === tenantId && b.status === 'completed');
+      const history = await getBackupHistory(tenantId); // newest-first, tenant-scoped
+      const mine = history.filter((b: any) => b.status === 'completed');
       const last = mine[0];
       const safeInfo = {
         storageBackend: info.storageBackend,

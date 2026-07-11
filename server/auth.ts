@@ -590,7 +590,7 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
   if (rawApiKey) {
     try {
       const { createHash } = await import('crypto');
-      const { ipAllowed, recordApiKeyUsage, keyAllowsWrite, apiKeyRateExceeded } = await import('./apiKeyService');
+      const { ipAllowed, recordApiKeyUsage, keyAllowsWriteToPath, apiKeyRateExceeded } = await import('./apiKeyService');
       const hash = createHash('sha256').update(rawApiKey).digest('hex');
       const apiKey = await (storage as any).getApiKeyByHash?.(hash);
       if (apiKey && apiKey.isActive && !apiKey.revokedAt && (!apiKey.expiresAt || apiKey.expiresAt > new Date())) {
@@ -621,14 +621,17 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
           // Expose the authenticating key so requireScope() can enforce scopes.
           (req as any).apiKey = apiKey;
           (req as any).authMethod = 'api_key';
-          // Default-deny writes for a restricted (explicit-scope) key that holds
-          // no write-capable scope. Per-route requireScope() covers only a few
-          // routes, so without this a read-only key inherited the owner's full
-          // role and could isolate hosts / block IPs / ingest / import.
+          // Default-deny writes for a restricted (explicit-scope) key unless it
+          // holds a write scope that COVERS THE TARGET RESOURCE. Per-route
+          // requireScope() covers only a few routes, so without this a key scoped
+          // to e.g. write:logs could still mutate SOAR/threat-intel/users. The
+          // resource-aware floor maps the path to the write scope(s) that authorize
+          // a mutation there (falling back to the coarse "holds any write scope"
+          // floor for unmapped paths, so the long tail is unchanged).
           const m = (req.method || 'GET').toUpperCase();
-          if ((m === 'POST' || m === 'PUT' || m === 'PATCH' || m === 'DELETE') && !keyAllowsWrite(apiKey.scopes)) {
-            authLog.warn(`API key ${apiKey.keyPrefix} denied ${m} ${req.path}: read-only scope`);
-            return res.status(403).json({ error: 'insufficient_scope', message: 'This API key is read-only (no write/manage/respond scope) and cannot perform state-changing requests.' });
+          if ((m === 'POST' || m === 'PUT' || m === 'PATCH' || m === 'DELETE') && !keyAllowsWriteToPath(apiKey.scopes, req.path)) {
+            authLog.warn(`API key ${apiKey.keyPrefix} denied ${m} ${req.path}: scope does not cover this resource`);
+            return res.status(403).json({ error: 'insufficient_scope', message: 'This API key does not hold a write scope that covers this resource.' });
           }
           // Enforce the per-key rate limit (was stored/advertised but never applied).
           if (apiKeyRateExceeded(apiKey.id, apiKey.rateLimitPerMin, Date.now())) {

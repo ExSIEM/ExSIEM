@@ -1263,6 +1263,41 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "cloudApiPoller.ts: outbound poll/validate fetches must go through safeFetchJson (connect-time SSRF guard closes DNS-rebinding), not bare fetch");
 }
 
+// ── 136. Backup redaction lists must name REAL integration_connectors columns ───
+{
+  const bs = stripComments(read("server/backupService.ts"));
+  const sb = stripComments(read("server/secureBackupService.ts"));
+  // The old lists named credentials/apiKey/apiSecret — columns that don't exist on
+  // integration_connectors (real: config, credentialSecretId) — so redaction/
+  // encryption was a silent no-op. Require the real columns and forbid the phantoms.
+  ok(/integration_connectors:\s*\["config", "credentialSecretId"\]/.test(bs) &&
+     /integrationConnectors:\s*\["config", "credentialSecretId"\]/.test(sb) &&
+     !/\["credentials", "apiKey", "apiSecret"\]/.test(bs + sb),
+    "backup redaction/encryption field lists must reference real integration_connectors columns (config, credentialSecretId), not non-existent ones");
+}
+
+// ── 137. Backup history must be shared (DB-backed), not a per-worker array ───────
+{
+  const bs = stripComments(read("server/backupService.ts"));
+  const sb = stripComments(read("server/secureBackupService.ts"));
+  // A per-process array makes list/download/delete return per-worker views under
+  // clustering (create on worker 2 → 404 from worker 3). Require the shared table.
+  ok(/CREATE TABLE IF NOT EXISTS backup_records/.test(bs) &&
+     !/const backupHistory:\s*BackupMetadata\[\]\s*=\s*\[\]/.test(bs) &&
+     !/const secureBackupHistory:\s*SecureBackupMetadata\[\]\s*=\s*\[\]/.test(sb) &&
+     /backup_records/i.test(sb),
+    "backup history must be persisted in the shared backup_records table (cluster-safe), not an in-process array");
+}
+
+// ── 138. API-key write-floor must be resource-aware (not just "any write scope") ─
+{
+  const au = stripComments(read("server/auth.ts"));
+  const ak = stripComments(read("server/apiKeyService.ts"));
+  ok(/keyAllowsWriteToPath\(apiKey\.scopes, req\.path\)/.test(au) &&
+     /export function keyAllowsWriteToPath/.test(ak) && /WRITE_PATH_RULES/.test(ak),
+    "auth.ts must enforce the resource-aware write-floor (keyAllowsWriteToPath) so a scope can't mutate unrelated resources");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

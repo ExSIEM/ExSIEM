@@ -2,6 +2,53 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.141.0] - 2026-07-11
+
+### Closed the three deferred items from round 54
+
+Round 54 documented three deferred findings; this release fixes all three, each
+verified empirically against a real Postgres.
+
+- **Backup listing/download/delete is now cluster-safe (persistent shared store).**
+  Backup metadata lived in per-process in-memory arrays (`backupHistory` /
+  `secureBackupHistory`), so under clustering a backup created on one worker was
+  invisible to the others — `GET /api/backups`, `/:id/download`, `/api/storage-info`,
+  and the secure-backup list/verify/delete routes returned per-worker views (a
+  backup made on worker 2 404'd from worker 3). Metadata now persists in a shared
+  `backup_records` table (created lazily via `CREATE TABLE IF NOT EXISTS` — no
+  migration required — with a `plain`/`secure` discriminator, salt + verification
+  hash for secure backups, and a `(tenant_id, created_at)` index). List/download/
+  delete are tenant-scoped **in SQL** (a foreign id returns null/false → 404, no
+  IDOR), and the in-progress guard is now cluster-wide with a 1-hour stale-row
+  window so a crashed worker can't block backups forever. Verified end-to-end
+  against Postgres: cross-worker visibility, tenant-scoped download/delete (IDOR
+  blocked), and secure crypto material round-tripping (12/12 assertions).
+- **API-key write scopes now confine by resource.** The write-floor only checked
+  "does this key hold ANY write-ish scope?", so a key scoped to `write:logs` could
+  still `POST /api/soar/playbooks/import` or `/api/threat-intel/feeds`. Added
+  `keyAllowsWriteToPath`, which maps the request path to the write scope(s) that
+  actually authorize a mutation there (SOAR→`manage:soar`, threat-intel→
+  `manage:threat-intel`, users→`manage:users`, active-response→`respond:actions`,
+  …) and requires the key to hold a matching scope (or `admin`); AI sub-actions
+  (`/investigate`, `/analyze`) additionally accept `use:ai`. Unmapped/long-tail
+  paths fall back to the previous coarse floor, so no legitimate key newly breaks.
+  Verified with 17 cases (every round-54 exploit path now denied; matching scopes
+  and the unrestricted/owner-bounded key still pass).
+- **Backup redaction/encryption field lists now name real columns.** Both the
+  unencrypted redaction list and the secure-backup encryption list referenced
+  `credentials`/`apiKey`/`apiSecret` on `integration_connectors` — **columns that
+  don't exist** (real columns: `config`, `credentialSecretId`) — so the protection
+  was a silent no-op. Aligned both lists to the real columns: `config` (a jsonb
+  blob that provider setups can embed secrets into) and `credentialSecretId` are
+  now redacted from unencrypted exports and AES-256-GCM field-encrypted (and
+  decrypted on restore) in secure backups.
+
+### Tests
+- 3 new source-invariant guards in `security-regression.test.ts` (#136–138):
+  backup history must be the shared `backup_records` table (not an in-process
+  array), the write-floor must be resource-aware (`keyAllowsWriteToPath`), and the
+  redaction/encryption field lists must name the real connector columns.
+
 ## [2.140.0] - 2026-07-11
 
 ### Correctness sweep round 56 (ingest capacity/dedup, UEBA decay, SLA window, cross-pipeline parser levels)

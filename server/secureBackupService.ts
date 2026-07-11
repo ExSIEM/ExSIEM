@@ -16,7 +16,8 @@
  *   - users.mfaSecret       → AES-256-GCM encrypted
  *   - users.backupCodes     → AES-256-GCM encrypted (array)
  *   - apiKeys.keyHash       → AES-256-GCM encrypted
- *   - integrationConnectors.credentials → AES-256-GCM encrypted
+ *   - integrationConnectors.config            → AES-256-GCM encrypted (may embed provider secrets)
+ *   - integrationConnectors.credentialSecretId → AES-256-GCM encrypted (external secret-store reference)
  *
  * ⚠️  WHAT IS NOT ENCRYPTED — the bulk of the backup is PLAINTEXT:
  *   - Offenses, alerts, security_logs, detection rules, IOCs, login/audit
@@ -43,7 +44,8 @@ import {
   iocEntries, soarPlaybooks, complianceReports, loginEvents, securityAuditEvents,
   apiKeys, ipAccessRules, integrationConnectors, roles,
 } from '@shared/schema';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
+import { ensureBackupTable } from './backupService';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 
@@ -60,10 +62,16 @@ const BACKUP_FORMAT_VERSION = "2.0"; // v2.0 introduces encryption
  * Sensitive fields keyed by table name. During backup these are encrypted.
  * During restore these are decrypted. Keep this list in sync with schema.
  */
+// Field names MUST match the actual columns. integrationConnectors previously
+// listed credentials/apiKey/apiSecret — none of which exist on that table (real
+// columns: `config`, `credentialSecretId`), so nothing was ever encrypted. `config`
+// is a jsonb blob that can embed provider secrets, and `credentialSecretId` points
+// at the external secret store; both are field-encrypted here and decrypted on
+// restore, so the connector round-trips through a secure backup.
 const SENSITIVE_FIELDS: Record<string, string[]> = {
   users: ["passwordHash", "mfaSecret", "backupCodes"],
   apiKeys: ["keyHash"],
-  integrationConnectors: ["credentials", "apiKey", "apiSecret"],
+  integrationConnectors: ["config", "credentialSecretId"],
 };
 
 export interface SecureBackupMetadata {
@@ -84,8 +92,43 @@ export interface SecureBackupMetadata {
   verificationHash: string;  // SHA-256(key) — for checking passphrase without decrypting
 }
 
-const secureBackupHistory: SecureBackupMetadata[] = [];
-const MAX_SECURE_BACKUP_HISTORY = 50;
+// Secure-backup metadata is persisted in the SHARED backup_records table (kind =
+// 'secure'), NOT a per-process array — see backupService.ts for why (clustering:
+// a backup made on one worker must be listable/verifiable/deletable from any
+// other). The salt + verificationHash live in the row so restore can verify the
+// passphrase on any worker.
+function rowToSecureMeta(r: any): SecureBackupMetadata {
+  return {
+    id: r.id,
+    timestamp: r.created_at instanceof Date ? r.created_at.toISOString() : new Date(r.created_at).toISOString(),
+    formatVersion: r.format_version ?? BACKUP_FORMAT_VERSION,
+    tables: Array.isArray(r.tables) ? r.tables : [],
+    totalRecords: Number(r.total_records) || 0,
+    sensitiveRecords: Number(r.sensitive_records) || 0,
+    sizeBytes: Number(r.size_bytes) || 0,
+    status: r.status,
+    storagePath: r.storage_path ?? undefined,
+    error: r.error ?? undefined,
+    createdBy: r.created_by ?? undefined,
+    tenantId: r.tenant_id ?? undefined,
+    salt: r.salt ?? "",
+    verificationHash: r.verification_hash ?? "",
+  };
+}
+
+// Insert-or-update a secure-backup row (idempotent on id): called at start
+// (status=running) and at completion/failure with the final counts + path.
+async function persistSecureBackup(m: SecureBackupMetadata): Promise<void> {
+  await ensureBackupTable();
+  await db.execute(sql`
+    INSERT INTO backup_records (id, tenant_id, kind, status, tables, total_records, size_bytes, storage_path, error, created_by, format_version, sensitive_records, salt, verification_hash, created_at, updated_at)
+    VALUES (${m.id}, ${m.tenantId ?? null}, 'secure', ${m.status}, ${JSON.stringify(m.tables)}::jsonb, ${m.totalRecords}, ${m.sizeBytes}, ${m.storagePath ?? null}, ${m.error ?? null}, ${m.createdBy ?? null}, ${m.formatVersion}, ${m.sensitiveRecords}, ${m.salt}, ${m.verificationHash}, ${new Date(m.timestamp)}, now())
+    ON CONFLICT (id) DO UPDATE SET
+      status = EXCLUDED.status, tables = EXCLUDED.tables, total_records = EXCLUDED.total_records,
+      size_bytes = EXCLUDED.size_bytes, storage_path = EXCLUDED.storage_path, error = EXCLUDED.error,
+      sensitive_records = EXCLUDED.sensitive_records, updated_at = now()
+  `);
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // KEY DERIVATION
@@ -197,17 +240,19 @@ export async function createSecureBackup(
 
   if (!tenantId) throw new Error("tenantId is required for secure backup");
 
-  if (secureBackupHistory.some(b => b.status === "running" && b.tenantId === tenantId)) {
+  await ensureBackupTable();
+  // Cluster-wide in-progress guard (shared table); a 'running' row older than an
+  // hour is treated as stale so a crashed worker can't block forever.
+  const running = await db.execute(sql`
+    SELECT 1 FROM backup_records
+    WHERE kind='secure' AND tenant_id=${tenantId} AND status='running'
+      AND created_at > now() - interval '1 hour' LIMIT 1
+  `);
+  if ((running.rows as any[]).length > 0) {
     throw new Error("A backup is already in progress for this tenant");
   }
 
-  secureBackupHistory.push(metadata);
-  // Cap history to prevent unbounded growth
-  while (secureBackupHistory.length > MAX_SECURE_BACKUP_HISTORY) {
-    const idx = secureBackupHistory.findIndex(b => b.status !== "running");
-    if (idx === -1) break;
-    secureBackupHistory.splice(idx, 1);
-  }
+  await persistSecureBackup(metadata);
 
   try {
     const tableExports: Record<string, any[]> = {};
@@ -331,6 +376,7 @@ export async function createSecureBackup(
 
     metadata.storagePath = storagePath;
     metadata.status = "completed";
+    await persistSecureBackup(metadata);
 
     secureLog.info(
       `Secure backup ${backupId} completed: ${metadata.totalRecords} records ` +
@@ -345,6 +391,7 @@ export async function createSecureBackup(
   } catch (error: any) {
     metadata.status = "failed";
     metadata.error = error instanceof Error ? error.message : String(error);
+    await persistSecureBackup(metadata).catch(() => {});
     secureLog.error(`Secure backup ${backupId} failed: ${error instanceof Error ? error.message : String(error)}`, { stack: error instanceof Error ? error.stack : undefined });
     key.fill(0);
     return metadata;
@@ -446,27 +493,34 @@ export async function decryptBackup(
 // ─────────────────────────────────────────────────────────────────────────────
 
 export async function getSecureBackupHistory(tenantId?: string): Promise<SecureBackupMetadata[]> {
-  // When a tenantId is supplied, only return that tenant's backups (prevents
-  // cross-tenant disclosure). Callers in privileged/system contexts may omit it.
-  const scoped = tenantId
-    ? secureBackupHistory.filter((b) => b.tenantId === tenantId)
-    : [...secureBackupHistory];
-  return scoped.sort(
-    (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime(),
-  );
+  // Reads from the shared table so every worker sees every backup. When a tenantId
+  // is supplied, scope to that tenant (prevents cross-tenant disclosure); privileged
+  // system callers may omit it.
+  await ensureBackupTable();
+  const res = tenantId
+    ? await db.execute(sql`SELECT * FROM backup_records WHERE kind='secure' AND tenant_id=${tenantId} ORDER BY created_at DESC LIMIT 200`)
+    : await db.execute(sql`SELECT * FROM backup_records WHERE kind='secure' ORDER BY created_at DESC LIMIT 500`);
+  return (res.rows as any[]).map(rowToSecureMeta);
 }
 
 export async function deleteSecureBackup(backupId: string, tenantId?: string): Promise<boolean> {
-  const idx = secureBackupHistory.findIndex((b) => b.id === backupId);
-  if (idx === -1) return false;
-  const backup = secureBackupHistory[idx];
-  // Enforce tenant ownership when a tenantId is supplied — block cross-tenant deletes
-  if (tenantId && backup.tenantId !== tenantId) return false;
-  if (backup.storagePath) {
-    try {
-      await fs.unlink(backup.storagePath);
-    } catch {}
+  await ensureBackupTable();
+  // Ownership is enforced in SQL — a foreign id won't match, so the delete is a
+  // no-op and returns false. Fetch the row first to unlink the on-disk file.
+  const res = await db.execute(sql`
+    SELECT storage_path FROM backup_records
+    WHERE id=${backupId} AND kind='secure'
+    ${tenantId ? sql`AND tenant_id=${tenantId}` : sql``}
+    LIMIT 1
+  `);
+  const row = (res.rows as any[])[0];
+  if (!row) return false;
+  if (row.storage_path) {
+    try { await fs.unlink(row.storage_path as string); } catch {}
   }
-  secureBackupHistory.splice(idx, 1);
+  await db.execute(sql`
+    DELETE FROM backup_records WHERE id=${backupId} AND kind='secure'
+    ${tenantId ? sql`AND tenant_id=${tenantId}` : sql``}
+  `);
   return true;
 }
