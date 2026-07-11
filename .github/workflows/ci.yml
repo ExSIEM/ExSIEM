@@ -287,6 +287,8 @@ jobs:
         run: npx tsx tests/e2e-full.ts
       - name: ExQL search engine (operators, aggregation, tenant isolation, injection safety)
         run: npx tsx tests/exql-search.test.ts
+      - name: ExQL long-range aggregation coverage (honest partial-tier warning, not a silent undercount)
+        run: npx tsx tests/exql-aggregation-coverage.test.ts
       - name: AI-ExQL generation + active learning (mock model, validation, self-correction)
         run: npx tsx tests/exql-ai.test.ts
       - name: AI-ExQL adversarial/stress (injection, concurrency, tenant isolation, malformed LLM)

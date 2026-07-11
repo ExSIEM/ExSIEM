@@ -3474,7 +3474,20 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             const normAggPipe = aggPipe.args.field === "severity"
               ? { ...aggPipe, args: { ...aggPipe.args, field: "level" } }
               : aggPipe;
-            return await executeAggregation(query, tenantId, securityLogs, where, normAggPipe, t0, parsed.pipes);
+            // Honest coverage: SQL aggregations run on PG (hot/warm) only, so a
+            // range starting before the warm-retention boundary undercounts the
+            // historical tier. Warn (mirrors the row path's fan-out boundary).
+            let aggCoverageWarning: string | null = null;
+            const aggSince = parsed.timeRange?.start;
+            if (aggSince != null && tenantId) {
+              let boundaryDays = CH_FANOUT_DAYS;
+              try {
+                const { getWarmRetentionDays } = await import("./storageTieringEngine");
+                boundaryDays = Math.min(CH_FANOUT_DAYS, await getWarmRetentionDays(tenantId));
+              } catch { /* keep CH_FANOUT_DAYS on error */ }
+              aggCoverageWarning = longRangeCoverageWarning(aggSince.getTime(), Date.now(), boundaryDays);
+            }
+            return await executeAggregation(query, tenantId, securityLogs, where, normAggPipe, t0, parsed.pipes, aggCoverageWarning);
           }
           // Has non-DB by fields (computed): fetch all matching rows with a cap, then in-memory agg
           // (falls through to regular row fetch path below, where applyPostProcessing handles in-memory stats)
@@ -6816,9 +6829,30 @@ function fieldSqlExpr(field: string): string {
   return `"${dbColName(field)}"`;
 }
 
+/**
+ * Warn when an aggregation's time range starts before the warm-retention
+ * boundary. SQL aggregations run on Postgres only (the hot/warm tier); rows
+ * already tiered out to the historical store (ClickHouse / cold Parquet) are NOT
+ * counted, so a long-range `stats count` silently undercounts. The row-query path
+ * fans out to the historical tier, but aggregation fan-out (mergeable partials)
+ * is not implemented, so we make the coverage honest instead of silently wrong.
+ * Pure + exported for tests.
+ */
+export function longRangeCoverageWarning(
+  sinceMs: number | null | undefined, nowMs: number, boundaryDays: number,
+): string | null {
+  if (sinceMs == null) return null;
+  if (nowMs - sinceMs <= boundaryDays * 86_400_000) return null;
+  return `Aggregation covers only the hot/warm tier (~${boundaryDays}d). The query range ` +
+    `starts before the warm-retention boundary, so logs already moved to the historical ` +
+    `tier (ClickHouse/cold) are NOT included in these totals — the counts undercount older ` +
+    `data. Narrow the time range, or run the equivalent row query (which fans out to the ` +
+    `historical tier) for complete results.`;
+}
+
 async function executeAggregation(
   query: string, tenantId: string | null, table: any, where: any, pipe: Pipe, t0: number,
-  allPipes?: Pipe[],
+  allPipes?: Pipe[], coverageWarning?: string | null,
 ): Promise<ExQLResult> {
   // stats/count without by field → single-row aggregate across all matched rows
   if (pipe.args.totalOnly) {
@@ -6864,7 +6898,7 @@ async function executeAggregation(
       );
       if (postPipes.length > 0) totalOnlyRows = applyPostProcessing(totalOnlyRows, postPipes);
     }
-    return { success: true, query, rows: totalOnlyRows, totalCount: totalOnlyRows.length, executionMs: Date.now() - t0, columns: totalOnlyRows.length > 0 ? Object.keys(totalOnlyRows[0]) : [alias] };
+    return { success: true, query, rows: totalOnlyRows, totalCount: totalOnlyRows.length, executionMs: Date.now() - t0, columns: totalOnlyRows.length > 0 ? Object.keys(totalOnlyRows[0]) : [alias], ...(coverageWarning ? { warnings: [coverageWarning] } : {}) };
   }
   // Support multi-field GROUP BY: parse byFields array (from parser) or fall back to single field
   const rawByFields: string[] = Array.isArray(pipe.args.byFields) && pipe.args.byFields.length > 0
@@ -6944,7 +6978,7 @@ async function executeAggregation(
         results = countResults;
       } catch {
         // Group field also doesn't exist in this table — return empty result
-        return { success: true, query, rows: [], totalCount: 0, executionMs: Date.now() - t0, columns: [...groupFields, "count"] };
+        return { success: true, query, rows: [], totalCount: 0, executionMs: Date.now() - t0, columns: [...groupFields, "count"], ...(coverageWarning ? { warnings: [coverageWarning] } : {}) };
       }
     } else {
       throw aggErr;
@@ -7033,6 +7067,7 @@ async function executeAggregation(
     executionMs: Date.now() - t0,
     columns: rows.length > 0 ? Object.keys(rows[0]) : [...groupFields, aggLabel],
     aggregation: { groupBy: groupField, values },
+    ...(coverageWarning ? { warnings: [coverageWarning] } : {}),
   };
 }
 
