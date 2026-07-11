@@ -182,7 +182,7 @@ export function registerCommunityRoutes(app: Express): void {
         SELECT
           id, ioc_type, ioc_value, threat_level, tags, malware_family,
           community_seen_count, community_first_seen, community_latest_seen,
-          source_anonymized_id, created_at
+          source_anonymized_id, is_simulated, created_at
         FROM community_shares
         WHERE tenant_id = ${tenantId}
           ${whereExtra}
@@ -210,6 +210,9 @@ export function registerCommunityRoutes(app: Express): void {
           communityFirstSeen: r.community_first_seen,
           communityLatestSeen: r.community_latest_seen,
           sourceAnonymizedId: r.source_anonymized_id,
+          // Honesty flag: TRUE = built-in demo/sample IOC, not real community
+          // intel. The UI badges these so analysts don't act on synthetic data.
+          isSimulated: r.is_simulated === true,
           createdAt: r.created_at,
         })),
         pagination: { page, limit, total, pages: Math.ceil(total / limit) },

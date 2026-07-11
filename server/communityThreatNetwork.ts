@@ -19,8 +19,12 @@
  * HOW IT WORKS:
  *   1. When high-confidence IOCs (threat score > 7) are created locally, they
  *      are optionally hashed and contributed to the community feed.
- *   2. A simulated community feed (500 pre-seeded realistic IOCs) provides
- *      immediate value before a real central endpoint exists.
+ *   2. A SIMULATED community feed (500 pre-seeded sample IOCs + a small batch of
+ *      synthetic "new sightings" each sync) provides immediate demo value before a
+ *      real central endpoint exists. Every synthetic row is flagged is_simulated
+ *      = TRUE and surfaced as such in the feed API, so analysts never mistake
+ *      sample data for real community intelligence. Set COMMUNITY_SIMULATE_FEED
+ *      =false to run real-data-only (no sample seeding, no synthetic sightings).
  *   3. "Seen by N others" enrichment gives every IOC lookup community context.
  *   4. A 30-minute background cycle syncs all opted-in tenants.
  *
@@ -68,6 +72,12 @@ export const communityShares = pgTable("community_shares", {
   communityFirstSeen: timestamp("community_first_seen"),
   communityLatestSeen: timestamp("community_latest_seen"),
   sourceAnonymizedId: text("source_anonymized_id"),
+  // Honesty marker: TRUE for the built-in demo/sample feed (pre-seeded IOCs and
+  // the simulated 30-min "new sightings"). A real IOC contributed by this install
+  // or received from a real central endpoint is FALSE. Surfaced in the feed API so
+  // the UI can badge synthetic entries and analysts never mistake sample data for
+  // live community intelligence.
+  isSimulated: boolean("is_simulated").default(false),
   createdAt: timestamp("created_at").defaultNow(),
 });
 
@@ -395,8 +405,14 @@ async function ensureTables(): Promise<void> {
         community_first_seen TIMESTAMPTZ,
         community_latest_seen TIMESTAMPTZ,
         source_anonymized_id TEXT,
+        is_simulated BOOLEAN DEFAULT FALSE,
         created_at TIMESTAMPTZ DEFAULT NOW()
       )
+    `);
+    // Existing installs pre-date the honesty marker — add it idempotently.
+    await db.execute(sql`
+      ALTER TABLE community_shares
+      ADD COLUMN IF NOT EXISTS is_simulated BOOLEAN DEFAULT FALSE
     `);
 
     await db.execute(sql`
@@ -435,7 +451,20 @@ async function ensureTables(): Promise<void> {
 
 // ── Seed community data ────────────────────────────────────────────────────────
 
+/** Whether the built-in SIMULATED feed (sample seeding + synthetic sightings) is
+ *  active. Default on for out-of-box demo value; COMMUNITY_SIMULATE_FEED=false
+ *  runs real-data-only so a production install never carries sample IOCs. */
+export function simulationEnabled(): boolean {
+  return process.env.COMMUNITY_SIMULATE_FEED !== "false";
+}
+
 async function seedCommunityData(tenantId: string): Promise<void> {
+  // Real-data-only mode: never plant sample IOCs.
+  if (!simulationEnabled()) {
+    log.info(`COMMUNITY_SIMULATE_FEED=false — skipping sample IOC seeding for tenant ${tenantId} (real-data-only)`);
+    return;
+  }
+
   // Check if already seeded for this tenant
   const existing = await db.execute(sql`
     SELECT COUNT(*) as cnt
@@ -472,6 +501,7 @@ async function seedCommunityData(tenantId: string): Promise<void> {
       communityFirstSeen: firstSeen,
       communityLatestSeen: latestSeen,
       sourceAnonymizedId: `src-${sha256(`anon-${seed.iocValue}-${seed.iocType}`).substring(0, 16)}`,
+      isSimulated: true, // built-in sample data — never presented as real intel
     };
   });
 
@@ -642,6 +672,16 @@ export async function syncCommunityFeed(tenantId: string): Promise<{ received: n
         AND RANDOM() < 0.08
     `);
 
+    // Real-data-only mode: do not fabricate "new sightings" or inflate the
+    // received count. A real central endpoint (if wired) is the only source then.
+    if (!simulationEnabled()) {
+      await db.execute(sql`
+        UPDATE community_feed_config SET last_sync_at = NOW(), updated_at = NOW()
+        WHERE tenant_id = ${tenantId}
+      `);
+      return { received: 0 };
+    }
+
     // Simulate receiving a small batch of "new" IOCs from remote
     const newBatchSize = Math.floor(Math.random() * 8) + 2; // 2–9 new IOCs per sync
     const recentTypes: IocType[] = ["ip", "domain", "hash_sha256", "url"];
@@ -682,7 +722,7 @@ export async function syncCommunityFeed(tenantId: string): Promise<{ received: n
           is_contributed, is_received,
           community_seen_count,
           community_first_seen, community_latest_seen,
-          source_anonymized_id
+          source_anonymized_id, is_simulated
         ) VALUES (
           ${tenantId}, ${iocType}, ${anonValue}, ${valueHash},
           ${level}, ${JSON.stringify(["c2", "malware"])}, ${family},
@@ -691,7 +731,7 @@ export async function syncCommunityFeed(tenantId: string): Promise<{ received: n
           ${randomSeenCount()},
           ${daysAgo(Math.floor(Math.random() * 30)).toISOString()},
           NOW(),
-          ${anonId}
+          ${anonId}, TRUE
         )
         ON CONFLICT DO NOTHING
       `);
