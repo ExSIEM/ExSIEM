@@ -153,7 +153,7 @@ async function stopSingletonEngines(): Promise<void> {
     causality, threatIntel, savedSearch, ueba, darkWeb, retention,
     alertStitch, tiering, artifact, maintenance, assetDisc, assetRisk,
     attackChain, federated, community, supplyChain, zeroTrust, nodeReg,
-    fleet, update, breach, enrichment,
+    fleet, update, breach, enrichment, rollup, distinctRollup,
   ] = await Promise.all([
     mod("./causalityEngine"), mod("./threatIntelHub"), mod("./savedSearches"),
     mod("./uebaEngine"), mod("./darkWebMonitor"), mod("./retentionEngine"),
@@ -162,11 +162,18 @@ async function stopSingletonEngines(): Promise<void> {
     mod("./attackChainPredictor"), mod("./federatedSearch"), mod("./communityThreatNetwork"),
     mod("./supplyChainMonitor"), mod("./zeroTrustEngine"), mod("./nodeRegistry"),
     mod("./fleetMonitor"), mod("./updateService"), mod("./breachLikelihoodEngine"),
-    mod("./iocEnrichmentService"),
+    mod("./iocEnrichmentService"), mod("./rollupRefresher"), mod("./distinctRollupRefresher"),
   ]);
 
   const stops: Array<[string, () => void]> = [
     ["enrichmentWorker",     () => enrichment.stopEnrichmentWorker?.()],
+    // Rollup refreshers UPSERT shared aggregate tables (log_rollup_hourly + HLL
+    // sketches) with no per-run CAS, so a demoted ex-leader must stop them or it
+    // and the new leader double-write the same aggregates. (The report scheduler
+    // is intentionally NOT here: its per-firing DB CAS already collapses multi-node
+    // firings to one, and the partition manager is idempotent CREATE IF NOT EXISTS.)
+    ["distinctRollupRefresher", () => distinctRollup.stopDistinctRollupRefresher?.()],
+    ["rollupRefresher",      () => rollup.stopRollupRefresher?.()],
     ["breachLikelihood",     () => breach.stopBreachLikelihoodScheduler?.()],
     ["updateChecker",        () => update.stopUpdateChecker?.()],
     ["fleetMonitor",         () => fleet.stopFleetMonitor?.()],
@@ -519,19 +526,14 @@ async function startServer(): Promise<void> {
       optimizeDatabase().catch((err: any) => startLog.error(`[DB-Optimize] Error: ${err?.message ?? String(err)}`, { stack: err?.stack }));
       optimizeBrinIndexes().catch((err: any) => startLog.error(`[DB-Optimize] BRIN error: ${err?.message ?? String(err)}`, { stack: err?.stack }));
 
-      // Start daily partition manager (only one scheduler needed across all workers)
-      startPartitionScheduler();
-
-      // Dashboard rollup refresher — pre-aggregates security_logs into
-      // log_rollup_hourly every 60s so dashboards hit constant-time
-      // index seeks instead of full-table aggregations.
-      startRollupRefresher();
-
-      // HLL distinct-cardinality rollup — sibling to startRollupRefresher
-      // that maintains hourly sketches of distinct users / source-IPs so
-      // "unique users per hour" panels merge a tiny number of mergeable
-      // sketches instead of deduplicating millions of raw rows.
-      startDistinctRollupRefresher();
+      // Cluster-wide singleton schedulers — exactly one across the whole cluster,
+      // not one per node. Gated on leadership (onBecomeLeader fires now on the
+      // leader / single node, or on a later failover promotion). Partition manager,
+      // rollup refresher, and HLL distinct rollup all UPSERT shared aggregate
+      // tables; running them on every node duplicates the work and races.
+      onBecomeLeader(() => startPartitionScheduler());
+      onBecomeLeader(() => startRollupRefresher());
+      onBecomeLeader(() => startDistinctRollupRefresher());
     }
 
     // Seed AI harness task policies (no-op if already present) and warm hardware cache
@@ -543,9 +545,14 @@ async function startServer(): Promise<void> {
         startLog.warn(`[AI Harness] Hardware profile warm-up skipped: ${err?.message ?? String(err)}`, { stack: err?.stack })
       );
 
-      // Initialize scheduled report delivery system
-      initReportScheduler().catch((err: any) =>
-        startLog.warn(`[Report Scheduler] Init skipped: ${err?.message ?? String(err)}`, { stack: err?.stack })
+      // Initialize scheduled report delivery — a cluster-wide singleton. On the
+      // per-node worker gate this DELIVERED every scheduled report once PER NODE
+      // (duplicate report emails to customers in a multi-node cluster). Gate on
+      // leadership so exactly one node delivers.
+      onBecomeLeader(() =>
+        initReportScheduler().catch((err: any) =>
+          startLog.warn(`[Report Scheduler] Init skipped: ${err?.message ?? String(err)}`, { stack: err?.stack })
+        )
       );
 
       // TimescaleDB hypertable (non-fatal if extension not installed)

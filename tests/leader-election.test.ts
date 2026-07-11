@@ -87,6 +87,15 @@ console.log("\n=== index.ts wiring: singleton block gated on leadership ===");
   // Per-NODE engines must NOT be leader-gated — every node drains the queue.
   ok(/if \(workerId\(\) <= 1\) \{\s*startIngestQueueDrain\(\);/.test(idx),
     "the per-node ingest-queue drain stays on the worker gate (all nodes drain)");
+
+  // Cluster-wide singleton SCHEDULERS are leader-gated too (not just the heavy engines).
+  ok(/onBecomeLeader\(\(\) => startPartitionScheduler\(\)\)/.test(idx), "partition scheduler is leader-gated");
+  ok(/onBecomeLeader\(\(\) => startRollupRefresher\(\)\)/.test(idx), "rollup refresher is leader-gated");
+  ok(/onBecomeLeader\(\(\) => startDistinctRollupRefresher\(\)\)/.test(idx), "HLL distinct rollup is leader-gated");
+  ok(/onBecomeLeader\(\(\) =>\s*initReportScheduler\(\)/.test(idx), "report scheduler init is leader-gated");
+  // A demoted ex-leader must stop the CAS-less shared-aggregate writers (split-brain).
+  ok(/stopRollupRefresher\?\.\(\)/.test(idx) && /stopDistinctRollupRefresher\?\.\(\)/.test(idx),
+    "rollup refreshers are stopped on leadership loss (no double-write of shared aggregates)");
 }
 
 console.log(`\n=== leader-election: ${passed} passed, ${failed} failed ===`);
