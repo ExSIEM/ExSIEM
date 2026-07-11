@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { RoleGuard } from "@/components/RoleGuard";
+import { useRole } from "@/hooks/useRole";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -472,6 +473,11 @@ function AddNodeCard() {
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
 export default function ClusterManagement() {
+  // /api/cluster/nodes is superadmin-only (global infra), but this page is admin-
+  // guarded and status/ai-pool are admin-visible. Only fetch the nodes list for a
+  // superadmin so a plain admin doesn't hit a 403 + red "Failed to load nodes" box;
+  // the render shows a superadmin-only note in its place.
+  const { isSuperAdmin } = useRole();
   const {
     data: status,
     isLoading: statusLoading,
@@ -492,6 +498,7 @@ export default function ClusterManagement() {
     queryKey: ["/api/cluster/nodes"],
     queryFn: () => apiJson<ClusterNode[]>("/api/cluster/nodes"),
     refetchInterval: 30_000,
+    enabled: isSuperAdmin,
   });
 
   const {
@@ -568,7 +575,12 @@ export default function ClusterManagement() {
             )}
           </div>
 
-          {nodesLoading ? (
+          {!isSuperAdmin ? (
+            <div className="flex flex-col items-center justify-center h-32 text-gray-500 dark:text-gray-400 gap-2 border border-dashed border-gray-700 rounded-xl">
+              <Server className="w-7 h-7 opacity-30" />
+              <p className="text-sm">The per-node registry is visible to superadmins only.</p>
+            </div>
+          ) : nodesLoading ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
               {[0, 1, 2, 3].map((i) => (
                 <SkeletonCard key={i} />

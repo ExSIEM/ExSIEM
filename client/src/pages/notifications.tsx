@@ -231,7 +231,11 @@ export default function Notifications() {
   }
 
   return (
-    <RoleGuard minimum="analyst" fallback="page">
+    // Notification-channel management is entirely admin work — every mutation
+    // (create/edit/delete/test/toggle) is requireAdmin server-side, and the page is
+    // pure channel config with no analyst-only read value. Guarding at analyst let
+    // analysts open a page whose every control 403s; match the server at admin.
+    <RoleGuard minimum="admin" fallback="page">
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
       {/* Header */}
       <header className="border-b bg-white dark:bg-gray-800 shadow-sm">

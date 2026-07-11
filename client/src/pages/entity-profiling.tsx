@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
+import { useRole } from "@/hooks/useRole";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiJson, queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -597,6 +598,11 @@ function ConfigCard({ config, Icon }: { config: EntityProfilingConfig; Icon: typ
 }
 
 export default function EntityProfilingPage() {
+  // The Configuration tab creates/updates profiling configs via POST/PATCH
+  // /api/entity-profiling-configs, both requireAdmin. The page admits analysts, so
+  // show the config tab only to admins — otherwise an analyst opens it and every
+  // "Save Configuration" click 403s.
+  const { isAdmin } = useRole();
   return (
     <RoleGuard minimum="analyst" fallback="page">
       <div className="min-h-screen bg-gray-50 dark:bg-gray-950">
@@ -609,19 +615,23 @@ export default function EntityProfilingPage() {
                 <Shield className="h-4 w-4 mr-2" />
                 Entity Profiles
               </TabsTrigger>
-              <TabsTrigger value="configuration" className="text-gray-700 dark:text-gray-300 data-[state=active]:bg-cyan-600 data-[state=active]:text-white">
-                <Settings className="h-4 w-4 mr-2" />
-                Configuration
-              </TabsTrigger>
+              {isAdmin && (
+                <TabsTrigger value="configuration" className="text-gray-700 dark:text-gray-300 data-[state=active]:bg-cyan-600 data-[state=active]:text-white">
+                  <Settings className="h-4 w-4 mr-2" />
+                  Configuration
+                </TabsTrigger>
+              )}
             </TabsList>
 
             <TabsContent value="profiles">
               <EntityProfilesTab />
             </TabsContent>
 
-            <TabsContent value="configuration">
-              <ConfigurationTab />
-            </TabsContent>
+            {isAdmin && (
+              <TabsContent value="configuration">
+                <ConfigurationTab />
+              </TabsContent>
+            )}
           </Tabs>
         </div>
       </div>

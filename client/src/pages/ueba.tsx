@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useRole } from "@/hooks/useRole";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -510,6 +511,10 @@ export default function UebaPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { subscribe } = useWebSocket();
+  // Anomaly triage/feedback/resolve/watch mutations all require analyst; reads are
+  // viewer-accessible by design. The page has no RoleGuard, so a viewer sees the
+  // action buttons and every click 403s — disable them for non-analysts (view stays).
+  const { isAnalyst: canAct } = useRole();
 
   // Subscribe to real-time BLADE anomaly detections
   useEffect(() => {
@@ -826,7 +831,7 @@ export default function UebaPage() {
                               isWatched: !selectedUser.isWatched,
                               reason: "Manual watch"
                             })}
-                           disabled={watchUserMutation.isPending}>
+                           disabled={!canAct || watchUserMutation.isPending}>
                             <Eye className="h-4 w-4 mr-2" />
                             {selectedUser.isWatched ? "Stop Watching" : "Watch User"}
                           </Button>
@@ -1009,7 +1014,7 @@ export default function UebaPage() {
                             variant="outline"
                             size="sm"
                             onClick={() => triageMutation.mutate(anomaly.id)}
-                            disabled={triageMutation.isPending}
+                            disabled={!canAct || triageMutation.isPending}
                             data-testid="ai-triage-btn">
                             <Sparkles className="h-4 w-4 mr-1" /> AI Triage
                           </Button>
@@ -1019,14 +1024,14 @@ export default function UebaPage() {
                                 variant="outline"
                                 size="sm"
                                 onClick={() => updateAnomalyMutation.mutate({ id: anomaly.id, status: "investigating" })}
-                               disabled={updateAnomalyMutation.isPending}>
+                               disabled={!canAct || updateAnomalyMutation.isPending}>
                                 Investigate
                               </Button>
                               <Button
                                 variant="ghost"
                                 size="sm"
                                 onClick={() => feedbackMutation.mutate({ id: anomaly.id, verdict: "false_positive" })}
-                               disabled={feedbackMutation.isPending}>
+                               disabled={!canAct || feedbackMutation.isPending}>
                                 False Positive
                               </Button>
                             </>
@@ -1037,21 +1042,21 @@ export default function UebaPage() {
                                 variant="outline"
                                 size="sm"
                                 onClick={() => feedbackMutation.mutate({ id: anomaly.id, verdict: "confirmed" })}
-                               disabled={feedbackMutation.isPending}>
+                               disabled={!canAct || feedbackMutation.isPending}>
                                 Confirm
                               </Button>
                               <Button
                                 variant="outline"
                                 size="sm"
                                 onClick={() => updateAnomalyMutation.mutate({ id: anomaly.id, status: "resolved" })}
-                               disabled={updateAnomalyMutation.isPending}>
+                               disabled={!canAct || updateAnomalyMutation.isPending}>
                                 Resolve
                               </Button>
                               <Button
                                 variant="ghost"
                                 size="sm"
                                 onClick={() => feedbackMutation.mutate({ id: anomaly.id, verdict: "false_positive" })}
-                               disabled={feedbackMutation.isPending}>
+                               disabled={!canAct || feedbackMutation.isPending}>
                                 False Positive
                               </Button>
                             </>
@@ -1061,7 +1066,7 @@ export default function UebaPage() {
                               variant="outline"
                               size="sm"
                               onClick={() => updateAnomalyMutation.mutate({ id: anomaly.id, status: "resolved" })}
-                             disabled={updateAnomalyMutation.isPending}>
+                             disabled={!canAct || updateAnomalyMutation.isPending}>
                               Resolve
                             </Button>
                           )}

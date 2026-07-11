@@ -2,6 +2,51 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.156.0] - 2026-07-11
+
+### Round 69: client role-guard cluster + billing-usage contract fix
+
+A UI-authorization and data-contract pass. Every fix aligns the client to a
+server-side check that was already enforced but not reflected in the UI —
+non-privileged users saw controls that could only fail, or panels wired to the
+wrong endpoint. No server authorization was weakened; these close the gap where
+the client offered actions the server would reject (confusing, not exploitable)
+and one where the client read a mismatched shape (silently wrong numbers).
+
+- **Cluster management — superadmin-only node registry (`cluster-management.tsx`).**
+  The per-node registry query hit `/api/cluster/nodes`, which is superadmin-only
+  server-side (`nodeRegistry.ts`), so every non-superadmin saw a perpetually
+  spinning / silently-401'ing panel. The query is now `enabled: isSuperAdmin`, and
+  non-superadmins get an explicit "visible to superadmins only" note instead of a
+  dead grid.
+- **Entity profiling — admin-only Configuration tab (`entity-profiling.tsx`).** The
+  **Configuration** tab drives `POST`/`PATCH /api/entity-profiling-configs`, both
+  `requireAdmin`; the tab (trigger + content) is now gated behind `isAdmin` so
+  non-admins don't land on a form whose every save 403s.
+- **Notifications — page guard raised analyst → admin (`notifications.tsx`).** Every
+  notification-channel mutation is `requireAdmin` server-side; the page `RoleGuard`
+  was `minimum="analyst"`, letting analysts open a page where nothing they touched
+  would persist. Raised to `minimum="admin"`.
+- **UEBA — analyst-action buttons disabled for viewers (`ueba.tsx`).** The eight
+  mutating controls (watch-user, triage, anomaly-status ×3, feedback ×3) are now
+  `disabled` for below-analyst roles (the routes are analyst-gated), matching the
+  rest of the app's viewer-read-only convention.
+- **Billing — usage panel pointed at the usage endpoint (`billing-dashboard.tsx`,
+  `missingRoutes.ts`).** The usage card queried `/api/cost-metrics` (a *cost/dollars*
+  shape) while rendering a *usage* shape, so logs-processed / storage / AI-queries /
+  alerts / reports all displayed 0. It now queries `/api/billing/usage` with a
+  `select` transform mapping the real fields (MB→GB for storage), and the endpoint
+  gained a tenant-scoped 30-day `alertsGenerated` count so the "alerts generated"
+  tile is populated.
+
+**Deferred:** the page-level "Suggest Rules" button (suppression-rules page) POSTs
+`/api/siem/suppression-rules/suggest` with no body and expects `{suggestions:[…]}`,
+but the endpoint requires a single `alertId` and returns `{suggestion}` — a
+false-positive-history-wide suggestion endpoint is needed and is left for a
+follow-up round.
+
+tsc clean, smoke 13,882/0, security-regression 212/0.
+
 ## [2.155.0] - 2026-07-11
 
 ### Audit-backlog close-out: SOAR approval-replay + reference-set tenant scoping

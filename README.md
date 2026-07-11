@@ -9,9 +9,24 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.155.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.156.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.155.0) — Audit-backlog close-out: SOAR approval-replay + reference-set tenant scoping:** two
+> **Latest (2.156.0) — Round 69: client role-guard cluster + billing-usage contract fix:** a UI-authorization
+> and data-contract pass, each fix aligned to a server-side check that was already enforced but not reflected in
+> the client. **Role guards —** the cluster-management per-node registry query now runs only for superadmins
+> (the `/api/cluster/nodes` route is superadmin-only server-side; non-superadmins previously saw a spinning,
+> silently-failing panel and now get an explicit "visible to superadmins only" note); the entity-profiling
+> **Configuration** tab (config writes are `requireAdmin`) is hidden from non-admins; the notifications page
+> guard is raised from `analyst` to `admin` (every channel mutation is `requireAdmin`); and UEBA's eight
+> analyst-action buttons (watch/triage/anomaly-update ×3/feedback ×3) are disabled for viewers. **Billing —**
+> the usage panel queried `/api/cost-metrics` (cost dollars) but rendered a *usage* shape, so logs/storage/AI/
+> alerts/reports all read 0; it now queries `/api/billing/usage` with a `select` transform mapping the real
+> fields, and the endpoint gained a tenant-scoped 30-day `alertsGenerated` count. tsc + smoke (13,882) +
+> security-regression (212) all green. **Deferred:** the page-level "Suggest Rules" button still needs an
+> FP-history-wide server endpoint (the current `/suppression-rules/suggest` requires a single `alertId`). See
+> [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.155.0) — Audit-backlog close-out: SOAR approval-replay + reference-set tenant scoping:** two
 > fail-closed hardenings on authorization/tenant boundaries (neither exploitable today; both remove a footgun a
 > future route could trip). **SOAR —** `executePlaybook`'s resume branch promoted a `waiting_approval` execution
 > to `running` by `existingExecutionId` **alone**, trusting the caller to have verified approval; the approve

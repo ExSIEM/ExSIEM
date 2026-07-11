@@ -115,10 +115,19 @@ export default function BillingDashboard() {
   });
 
   const { data: usageMetrics, isError: usageMetricsError } = useQuery<UsageMetrics>({
-    queryKey: ["/api/cost-metrics"],
-    // /api/cost-metrics returns CostMetric[] (one row per period), but this page
-    // reads a single object — pick the most recent so the Usage tiles aren't all 0.
-    select: (data: any) => (Array.isArray(data) ? data[0] : data),
+    // /api/cost-metrics (cost_metrics table) only carries logsProcessed +
+    // alertsGenerated, so storageUsedGb / aiQueriesUsed / activeUsers /
+    // reportsGenerated were always 0. /api/billing/usage computes the real usage
+    // (logs, AI, users, storage, alerts) live — map its fields onto the tiles' shape.
+    queryKey: ["/api/billing/usage"],
+    select: (d: any): UsageMetrics => ({
+      logsProcessed:   d?.logsIngested ?? 0,
+      storageUsedGb:   Math.round(((d?.storageUsedMB ?? 0) / 1024) * 100) / 100,
+      aiQueriesUsed:   d?.aiAnalyses ?? 0,
+      activeUsers:     d?.activeUsers ?? 0,
+      alertsGenerated: d?.alertsGenerated ?? 0,
+      reportsGenerated: d?.reportsGenerated ?? 0,
+    }),
   });
 
   const { data: systemStatus, isError: systemStatusError } = useQuery<any>({

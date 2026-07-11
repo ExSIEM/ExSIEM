@@ -232,6 +232,12 @@ router.get("/billing/usage", isAuthenticated, enforceTenantIsolation, async (req
       .from(offenses)
       .where(and(eq(offenses.tenantId, tenantId), gte(offenses.createdAt, since30d)));
 
+    // Alerts this month (surfaced so the billing dashboard's "Alerts" usage tile
+    // has a real backing count instead of reading a field cost_metrics never had).
+    const [alertCount] = await db.select({ count: sql<number>`count(*)::int` })
+      .from(alerts)
+      .where(and(eq(alerts.tenantId, tenantId), gte(alerts.createdAt, since30d)));
+
     // Users
     const [userCount] = await db.select({ count: sql<number>`count(*)::int` })
       .from(users)
@@ -246,6 +252,7 @@ router.get("/billing/usage", isAuthenticated, enforceTenantIsolation, async (req
       logsToday: dayCount?.count || 0,
       aiAnalyses: aiCount?.count || 0,
       offenses: offCount?.count || 0,
+      alertsGenerated: alertCount?.count || 0,
       activeUsers: userCount?.count || 0,
       storageUsedMB: estimatedStorageMB,
       cost: 0,
