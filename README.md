@@ -9,9 +9,19 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.134.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.135.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.134.0) — Correctness sweep round 52 (AI ACL/budget, suppression expiry, forensic signature, OIDC refresh):**
+> **Latest (2.135.0) — Detection & correlation rule authoring guide:** a new
+> **[DETECTION_RULES_GUIDE.md](docs/DETECTION_RULES_GUIDE.md)** documents how to write, tune, and deploy
+> detection rules — verified line-by-line against the running engine (no aspirational syntax). It covers rule
+> anatomy, the **14 match operators** the pipeline actually implements (`contains`/`regex`/`in`/`gt`/`exists`/…),
+> the `threshold`/`groupBy`/`uniqueField` volumetric model, the 4 KB input cap + `isSafeRegexShape` ReDoS
+> limits, MITRE mapping, four worked examples drawn from the shipped rule pack, the `/api/correlation-rules`
+> CRUD + test/backtest endpoints (with the correct field aliases and the `timeWindow`→`timeWindowMinutes`
+> verbatim-store caveat), UI authoring, and how alerts auto-trigger SOAR playbooks via `triggerConditions`.
+> Added to the docs index. Docs-only change — no code touched.
+
+> **Previous (2.134.0) — Correctness sweep round 52 (AI ACL/budget, suppression expiry, forensic signature, OIDC refresh):**
 > a four-subsystem multi-agent audit (AI/ML, suppression/hunt, backup/evidence, SAML/SSO/mTLS)
 > surfaced verified defects, several security-relevant. **AI —** a restricted user's per-user model
 > ACL was bypassed by the process-level env-key fallback (a disabled/undecryptable allowed model fell

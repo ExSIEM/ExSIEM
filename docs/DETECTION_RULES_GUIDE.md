@@ -1,0 +1,448 @@
+# Detection & Correlation Rule Authoring Guide
+
+This guide explains how to write, tune, and deploy detection (correlation)
+rules in ExSIEM. Every field, operator, and behavior described here is drawn
+directly from the running engine (`server/realtimePipeline.ts`,
+`server/routes/productionSiem.ts`, `server/outOfBoxRules.ts`) — there are no
+aspirational features. If it's in this doc, the engine does it.
+
+- [How rules run](#how-rules-run)
+- [Rule anatomy](#rule-anatomy)
+- [Rule types](#rule-types)
+- [Conditions and operators](#conditions-and-operators)
+- [Fields you can match on](#fields-you-can-match-on)
+- [Threshold logic (`ruleLogic`)](#threshold-logic-rulelogic)
+- [Regex safety limits](#regex-safety-limits)
+- [MITRE ATT&CK mapping](#mitre-attck-mapping)
+- [Worked examples](#worked-examples)
+- [Creating rules via the API](#creating-rules-via-the-api)
+- [Creating rules in the UI](#creating-rules-in-the-ui)
+- [Testing and backtesting a rule](#testing-and-backtesting-a-rule)
+- [Wiring a rule to an automated response (SOAR)](#wiring-a-rule-to-an-automated-response-soar)
+- [Tuning noisy rules](#tuning-noisy-rules)
+
+---
+
+## How rules run
+
+Every normalized log event flows through the real-time correlation pipeline.
+For each event the engine:
+
+1. **Scopes by tenant.** A rule only sees logs belonging to its own tenant. A
+   tenant-scoped rule never matches a log from another tenant, and a tenantless
+   rule matches only tenantless logs. This is enforced with strict equality on
+   both sides, so it cannot be bypassed by a missing `tenantId`.
+2. **Evaluates every condition.** All conditions in a rule are combined with
+   **AND** — the rule matches only when *every* condition is true
+   (`rule.conditions.every(...)`). There is no per-condition OR; express
+   alternatives inside a single regex (`(?i)(a|b|c)`) or the `in` operator.
+3. **Applies the threshold gate.** For `threshold`/`aggregation` rules the
+   engine counts matching events in a rolling time window (see
+   [Threshold logic](#threshold-logic-rulelogic)) and only raises an alert when
+   the count crosses the threshold. `pattern_match` rules with a threshold of 1
+   fire on the first matching event (the count gate is skipped when
+   `threshold <= 1`).
+4. **Raises an alert** with the rule's `outputSeverity`, `outputCategory`,
+   `alertTitle`, and MITRE mapping, then hands the alert to the SOAR
+   auto-response evaluator (`checkPlaybookTriggers`).
+
+Matching happens on the synchronous ingest hot path, so rule cost matters —
+see [Regex safety limits](#regex-safety-limits).
+
+---
+
+## Rule anatomy
+
+A rule is a row in the `correlation_rules` table. These are the fields you set
+when authoring one (names shown are the canonical stored columns; the API
+accepts convenient aliases — see [the API section](#creating-rules-via-the-api)):
+
+| Field | Type | Purpose |
+|-------|------|---------|
+| `name` | string (1–255) | Human-readable rule name. |
+| `description` | string (≤2000) | What the rule detects and why. |
+| `ruleType` | enum | `threshold`, `pattern_match`, `sequence`, `aggregation`, `baseline_deviation`. See [Rule types](#rule-types). |
+| `conditions` | array | List of `{ field, operator, value }` match clauses, AND-combined. |
+| `ruleLogic` | object | `{ threshold, groupBy, uniqueField }` for volumetric detection. |
+| `timeWindowMinutes` | int (1–1440) | Rolling window for threshold counting. Defaults to 5. |
+| `outputSeverity` | enum | `critical`, `high`, `medium`, `low` — severity of the raised alert. |
+| `outputCategory` | string | Category label on the alert (e.g. `Brute Force`, `Lateral Movement`). |
+| `alertTitle` | string | Title shown on the generated alert. |
+| `mitreTactics` | string[] | MITRE tactic IDs, e.g. `["TA0006"]`. |
+| `mitreTechniqueIds` | string[] | MITRE technique IDs, e.g. `["T1110.003"]`. |
+| `isEnabled` | boolean | Whether the rule is active. Defaults to true. |
+
+---
+
+## Rule types
+
+- **`threshold`** — Count matching events in the window; alert when the count
+  reaches `ruleLogic.threshold`. Use for brute force, scanning, floods.
+- **`pattern_match`** — Fire on a single matching event (threshold of 1). Use
+  for "this specific thing happened once" signatures (log cleared, admin group
+  change, known-bad command line).
+- **`aggregation`** — Like `threshold`, but pairs naturally with
+  `groupBy`/`uniqueField` to count *distinct* values (e.g. distinct accounts
+  targeted from one source = password spray).
+- **`sequence`** — Ordered multi-stage detection. The condition/threshold model
+  applies; author sequences as staged rules feeding an offense/attack-chain.
+- **`baseline_deviation`** — Accepted by the API for UEBA-style rules whose
+  scoring is driven by the behavioral-analytics engine rather than a static
+  threshold.
+
+For most hand-authored content you will use `threshold` (volumetric) or
+`pattern_match` (single-shot signature).
+
+---
+
+## Conditions and operators
+
+Each condition is `{ field, operator, value }`. The engine supports exactly
+these operators (from the matcher in `realtimePipeline.ts` — this list is
+complete):
+
+| Operator | Matches when… | Notes |
+|----------|---------------|-------|
+| `contains` | field contains `value` | case-insensitive substring |
+| `not_contains` | field does **not** contain `value` | case-insensitive |
+| `equals` | field **exactly** equals `value` | case-sensitive |
+| `not_equals` | field does not exactly equal `value` | case-sensitive |
+| `starts_with` | field starts with `value` | case-insensitive |
+| `ends_with` | field ends with `value` | case-insensitive |
+| `regex` | field matches the regex `value` | case-insensitive if `(?i)`; input capped at 4 KB |
+| `not_regex` | field does **not** match the regex | same cap |
+| `gt` / `lt` / `gte` / `lte` | numeric compare (`field <op> value`) | both sides coerced to Number; non-numeric → no match |
+| `in` | field equals one of a comma-separated list | case-insensitive; e.g. `value: "4624,4625,4634"` |
+| `not_in` | field is not in the comma-separated list | case-insensitive |
+| `exists` | field is present and non-empty | ignores `value` |
+| `not_exists` | field is absent, null, or empty | ignores `value` |
+
+Notes:
+- The default (unknown operator) falls back to case-insensitive `contains`.
+- If a condition names a field that isn't present on the event, the engine
+  falls back to matching against `message`, so a `message`-field rule always
+  has data to test.
+
+---
+
+## Fields you can match on
+
+`field` is any property of the normalized event. The most useful fields:
+
+- `message` — the full normalized log text (the most common target)
+- `source` — the log source / device
+- `level` — severity level of the source log
+- `category` — normalized event category
+- `sourceIp`, `destinationIp` — parsed IPs
+- `user` — parsed username/account
+- `action`, `protocol`, `port`, `hostname`, `application` — normalized fields
+- `threatScore` — numeric risk score (use with `gt`/`gte`)
+
+For `groupBy`/`uniqueField` the engine normalizes common aliases to canonical
+names (e.g. `src_ip`, `source_ip`, `srcip`, `src` → `sourceIp`), so you can use
+whichever spelling your team is used to.
+
+---
+
+## Threshold logic (`ruleLogic`)
+
+`ruleLogic` drives volumetric detection:
+
+```jsonc
+{
+  "threshold": 5,          // raise an alert when the count reaches 5
+  "groupBy": "sourceIp",   // count separately per distinct sourceIp
+  "uniqueField": "user"    // (optional) count DISTINCT values of this field
+}
+```
+
+- **`threshold`** — how many matches (or distinct `uniqueField` values) are
+  needed in the window. Defaults to 1. A threshold `<= 1` skips the count gate
+  entirely (single-shot, like `pattern_match`).
+- **`groupBy`** — partition the count by this field. `groupBy: "sourceIp"` means
+  "5 matches *from the same source IP*", not 5 across the whole tenant.
+- **`uniqueField`** — count **distinct** values instead of raw events. This is
+  what turns a threshold rule into spray/fan-out detection:
+  `groupBy: "sourceIp", uniqueField: "user"` = "one source IP failed logins to
+  10 *different* accounts."
+
+The window is `timeWindowMinutes` (defaults to 5). Counting is done
+atomically against the database using `windowStart = now - timeWindowMinutes`,
+so counts are correct across cluster workers and restarts.
+
+---
+
+## Regex safety limits
+
+Rule regexes run synchronously on the ingest hot path, for every tenant, on
+every matching event — a catastrophically-backtracking pattern would stall
+ingestion platform-wide. Two protections apply:
+
+1. **Input is capped at 4 KB.** For `regex`/`not_regex` the field value is
+   truncated to the first 4096 characters before testing. Detection markers
+   appear well within 4 KB, and this bounds even an O(n²) pattern to
+   microseconds. Do **not** author rules that expect to match text beyond the
+   first 4 KB of a field.
+2. **Pattern shape is validated (`isSafeRegexShape`).** On the trusted
+   correlation path a rule regex is rejected if it is over 500 characters, or
+   contains a known catastrophic construct (nested unbounded quantifiers such
+   as `(a+)+`, or other REDOS shapes). User-facing parser and Sigma-import
+   paths apply the *stricter* `isSafeRegex` gate on top of that (also rejecting
+   patterns with 3+ broad unbounded quantifiers, alternation-aware, or more
+   than 10 quantifiers total).
+
+Practical guidance:
+- **Anchor and bound.** Prefer `(?i)failed\s+(login|auth)` over `.*failed.*`.
+- **Avoid nested quantifiers** like `(.*)+`, `(\d+)*`, `(a|a)*`.
+- **Use `(?i)` for case-insensitivity** rather than character classes like
+  `[Ff][Aa][Ii][Ll]`.
+- The built-in rule pack uses the `A.*B.*C` multi-anchor shape widely; that
+  shape is safe under the 4 KB input cap. Just don't stack unbounded
+  quantifiers.
+
+If the API rejects your regex with `"unsafe or invalid regex pattern"`, simplify
+the pattern per the guidance above.
+
+---
+
+## MITRE ATT&CK mapping
+
+Set `mitreTactics` (tactic IDs like `TA0006` — Credential Access) and
+`mitreTechniqueIds` (technique IDs like `T1110.003` — Password Spraying). These
+drive the ATT&CK coverage map and enrich generated alerts. Map every rule you
+author — coverage reporting depends on it.
+
+---
+
+## Worked examples
+
+All examples below are real, engine-valid rules (they mirror the shipped
+out-of-box content in `server/outOfBoxRules.ts`).
+
+### 1. Brute force — threshold per source IP
+
+Five failed logins from one source in five minutes:
+
+```jsonc
+{
+  "name": "Brute Force - 5 Failed Logins in 5 Minutes",
+  "ruleType": "threshold",
+  "conditions": [
+    { "field": "message", "operator": "regex",
+      "value": "(?i)(failed|invalid|incorrect)\\s+(login|logon|auth|password)" }
+  ],
+  "ruleLogic": { "threshold": 5, "groupBy": "sourceIp" },
+  "timeWindowMinutes": 5,
+  "outputSeverity": "high",
+  "outputCategory": "Brute Force",
+  "alertTitle": "Brute Force Attack Detected",
+  "mitreTactics": ["TA0006"],
+  "mitreTechniqueIds": ["T1110"]
+}
+```
+
+### 2. Password spray — distinct accounts (`uniqueField`)
+
+One source, failed logins against 10 *different* users in 15 minutes:
+
+```jsonc
+{
+  "name": "Password Spray - Failed Logins to Multiple Accounts",
+  "ruleType": "threshold",
+  "conditions": [
+    { "field": "message", "operator": "regex",
+      "value": "(?i)failed.{0,30}(login|auth|password)" }
+  ],
+  "ruleLogic": { "threshold": 10, "groupBy": "sourceIp", "uniqueField": "user" },
+  "timeWindowMinutes": 15,
+  "outputSeverity": "critical",
+  "outputCategory": "Credential Attack",
+  "alertTitle": "Password Spray Attack Detected",
+  "mitreTactics": ["TA0006"],
+  "mitreTechniqueIds": ["T1110.003"]
+}
+```
+
+### 3. Single-shot signature — `pattern_match`
+
+Fire once when a lateral-movement marker appears (threshold 1, count gate
+skipped):
+
+```jsonc
+{
+  "name": "DCOM Lateral Movement",
+  "ruleType": "pattern_match",
+  "conditions": [
+    { "field": "message", "operator": "regex",
+      "value": "(?i)(DCOM|MMC20\\.Application|ShellWindows).{0,60}(lateral|remote|exec)" }
+  ],
+  "ruleLogic": { "threshold": 1 },
+  "timeWindowMinutes": 5,
+  "outputSeverity": "high",
+  "outputCategory": "Lateral Movement",
+  "alertTitle": "DCOM Lateral Movement Detected",
+  "mitreTactics": ["TA0008"],
+  "mitreTechniqueIds": ["T1021.003"]
+}
+```
+
+### 4. Multi-condition (AND) with a numeric guard
+
+High-volume outbound transfer from a specific protocol — both conditions must
+hold:
+
+```jsonc
+{
+  "name": "Large Outbound Transfer",
+  "ruleType": "threshold",
+  "conditions": [
+    { "field": "action",    "operator": "equals", "value": "allow" },
+    { "field": "threatScore","operator": "gte",   "value": "70" }
+  ],
+  "ruleLogic": { "threshold": 3, "groupBy": "sourceIp" },
+  "timeWindowMinutes": 10,
+  "outputSeverity": "high",
+  "outputCategory": "Exfiltration",
+  "alertTitle": "Repeated High-Risk Outbound Activity",
+  "mitreTactics": ["TA0010"],
+  "mitreTechniqueIds": ["T1048"]
+}
+```
+
+Remember: multiple conditions are AND-ed. To express OR, put the alternatives
+inside one regex or use `in`.
+
+---
+
+## Creating rules via the API
+
+`POST /api/correlation-rules` (rewritten internally to the canonical
+`/api/siem/correlation-rules` handler). Requires an authenticated session with
+the **content-developer** role, and operates within your tenant.
+
+The API accepts convenient aliases and maps them to stored columns:
+
+| Request field | Stored as |
+|---------------|-----------|
+| `severity` | `outputSeverity` |
+| `category` | `outputCategory` |
+| `timeWindow` or `ruleLogic.timeWindow` | `timeWindowMinutes` |
+| `mitreAttackIds` (alias) or `mitreTechniqueIds` | `mitreTechniqueIds` |
+
+> Note: the value you send as `timeWindow` is stored **verbatim** as
+> `timeWindowMinutes` — there is no seconds→minutes conversion. Send the number
+> of **minutes** you want (e.g. `5` for a five-minute window). Always set it
+> explicitly: if omitted, the request-schema default is large, so an unset
+> window will not behave as a short one.
+
+Example:
+
+```bash
+curl -X POST https://<host>/api/correlation-rules \
+  -H "Content-Type: application/json" \
+  -H "Cookie: <session>" \
+  -d '{
+    "name": "Brute Force - 5 Failed Logins",
+    "ruleType": "threshold",
+    "severity": "high",
+    "category": "Brute Force",
+    "conditions": [
+      { "field": "message", "operator": "regex",
+        "value": "(?i)(failed|invalid)\\s+(login|auth|password)" }
+    ],
+    "ruleLogic": { "threshold": 5, "groupBy": "sourceIp" },
+    "timeWindow": 5,
+    "mitreTechniqueIds": ["T1110"]
+  }'
+```
+
+Other endpoints:
+
+- `GET /api/correlation-rules` — list your tenant's rules
+- `GET /api/correlation-rules/:id` — fetch one
+- `PATCH /api/correlation-rules/:id` — update (same field aliases; partial)
+- `DELETE /api/correlation-rules/:id` — delete
+- `POST /api/correlation-rules/:id/test` — dry-run conditions against a sample
+- `POST /api/correlation-rules/:id/backtest` — run against historical logs
+- `GET /api/correlation-rules/:id/stats` — trigger stats / false-positive rate
+- `POST /api/correlation-rules/ai-generate` — draft a rule from a description
+- `POST /api/correlation-rules/:id/suppress` — add a suppression to a noisy rule
+
+There is also a parallel `/api/detection-rules` surface (create/patch/delete/
+backtest) for the detection-rule model; correlation rules are the primary,
+real-time-evaluated content.
+
+---
+
+## Creating rules in the UI
+
+Open **Correlation Rules** in the app. The rule editor exposes the same model:
+name, rule type, conditions (field / operator / value rows, AND-combined),
+threshold + group-by, time window (in minutes), severity, category, and MITRE
+mapping. The **AI Generate** button drafts a rule from a plain-language
+description that you then review and save. Use **Test** / **Backtest** before
+enabling.
+
+---
+
+## Testing and backtesting a rule
+
+- **Test** (`POST /api/correlation-rules/:id/test`) compiles the rule's
+  conditions exactly as the pipeline does and evaluates them against a sample
+  payload you provide — a fast sanity check that your operators and fields
+  match what you expect.
+- **Backtest** (`POST /api/correlation-rules/:id/backtest`, body `{ "days": N }`,
+  1–90) replays the rule against your historical logs so you can see how often
+  it would have fired and gauge noise before enabling it.
+
+Always backtest a new threshold rule to calibrate `threshold` and
+`timeWindowMinutes` against real volume.
+
+---
+
+## Wiring a rule to an automated response (SOAR)
+
+When a rule raises an alert, the SOAR engine (`checkPlaybookTriggers`)
+automatically evaluates your enabled **alert-based** playbooks against that
+alert. A playbook runs if its `triggerConditions` match. You do **not** link a
+playbook to a rule by ID — you match on alert attributes the rule produces:
+
+- `minSeverity` / `severity` / `alertSeverities` — match on the alert's
+  `outputSeverity`
+- `alertCategory` / `alertCategories` / `category` — match on `outputCategory`
+- `alertTitle` — substring match on the alert's title
+- `ruleNames` — substring match against the originating rule's title
+
+So to auto-respond to your brute-force rule, create a playbook with
+`triggerType: "alert_based"`, and set (for example)
+`triggerConditions: { minSeverity: "high", alertCategory: "Brute Force" }` — or
+`{ ruleNames: ["Brute Force"] }` to key off the rule name.
+
+Important behaviors:
+- Playbooks with `requiresApproval: true` are **skipped** on the auto-trigger
+  path — they must be run manually/approved. This prevents disruptive actions
+  from firing unattended.
+- A dedup + cooldown guard (advisory lock, per playbook+entity per 5-minute
+  bucket, plus the playbook's `cooldownMinutes`) prevents duplicate executions
+  across cluster workers and alert bursts.
+- Higher-`priority` playbooks are evaluated first.
+
+See `docs/` SOAR/playbook material for authoring the response steps themselves.
+
+---
+
+## Tuning noisy rules
+
+- **Raise the threshold or shrink the window** to cut volumetric noise.
+- **Add a `not_contains`/`not_regex` condition** to carve out known-benign
+  sources (all conditions AND, so this narrows matches).
+- **Use `POST /api/correlation-rules/:id/suppress`** to add targeted
+  suppressions, and **`GET /api/correlation-rules/noisy`** to find the rules
+  generating the most low-value alerts.
+- **Check `GET /api/correlation-rules/:id/stats`** for the false-positive rate
+  before and after a change.
+
+---
+
+*This guide reflects the engine as implemented. If you extend the matcher,
+operators, or `ruleLogic` handling, update this document alongside the code.*

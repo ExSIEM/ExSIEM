@@ -2,6 +2,41 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.135.0] - 2026-07-11
+
+### Detection & correlation rule authoring guide
+
+The platform ships 1,800+ correlation rules and a full authoring API/UI, but there was no
+single document explaining how the rule engine actually evaluates a rule — so hand-authored
+content risked using operators, fields, or a `timeWindow` unit the engine doesn't honor.
+
+- **New `docs/DETECTION_RULES_GUIDE.md`** — written by reading the engine, not the marketing:
+  every operator, field, and behavior is verified against `server/realtimePipeline.ts`,
+  `server/routes/productionSiem.ts`, and `server/outOfBoxRules.ts`.
+  - **How rules run:** strict per-tenant scoping, conditions are **AND-combined**
+    (`.every(...)` — no implicit OR), the threshold count gate, and the hand-off to SOAR.
+  - **The 14 match operators the matcher implements** — `contains`/`not_contains`/`equals`/
+    `not_equals`/`starts_with`/`ends_with`/`regex`/`not_regex`/`gt`/`lt`/`gte`/`lte`/`in`/
+    `not_in`/`exists`/`not_exists` — with case-sensitivity and the missing-field→`message`
+    fallback documented. No invented operators.
+  - **Volumetric model:** `ruleLogic.threshold` / `groupBy` / `uniqueField` (distinct-value
+    counting for spray/fan-out), and the rolling `timeWindowMinutes` window.
+  - **ReDoS limits:** the 4 KB regex input cap on the ingest hot path and the
+    `isSafeRegexShape` (trusted correlation path) vs stricter `isSafeRegex` (user/Sigma path)
+    shape gates, with practical anchor/avoid-nested-quantifier guidance.
+  - **Four worked examples** mirroring shipped rules (brute-force threshold, password-spray
+    `uniqueField`, single-shot `pattern_match`, multi-condition numeric guard).
+  - **API/UI creation:** the `/api/correlation-rules` CRUD + `test`/`backtest`/`stats`/
+    `suppress`/`ai-generate` endpoints, the request→column aliases (`severity`→`outputSeverity`,
+    `category`→`outputCategory`, `mitreAttackIds`→`mitreTechniqueIds`), and the **`timeWindow`
+    is stored verbatim as `timeWindowMinutes`** caveat (send minutes, not seconds).
+  - **SOAR linkage:** alerts auto-trigger `alert_based` playbooks via `triggerConditions`
+    (`minSeverity`/`alertCategory`/`alertTitle`/`ruleNames`), with the approval-skip and
+    dedup/cooldown behavior noted.
+- **Docs index:** added the guide to the Detection/AI section of `docs/README.md`.
+
+Docs-only change — no code touched.
+
 ## [2.134.0] - 2026-07-10
 
 ### Correctness sweep round 52 (AI ACL/budget, suppression expiry, forensic signature, OIDC refresh)

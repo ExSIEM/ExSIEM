@@ -382,6 +382,7 @@ Every guide that ships with ExSIEM, grouped by task. Links are relative to this
 
 | Document | What it covers |
 |---|---|
+| [DETECTION_RULES_GUIDE.md](DETECTION_RULES_GUIDE.md) | Authoring detection/correlation rules: rule anatomy, the 14 match operators, threshold/groupBy/uniqueField logic, ReDoS-safe regex, MITRE mapping, worked examples, API/UI creation, SOAR linkage |
 | [AI_MODEL_GUIDE.md](AI_MODEL_GUIDE.md) | AI model management, GPU hosting, bring-your-own-model (Ollama/vLLM/cloud), tiered routing |
 | [THREAT_INTELLIGENCE_GUIDE.md](THREAT_INTELLIGENCE_GUIDE.md) | Threat-intel APIs, IOC enrichment, MISP sync, community feed |
 | [DASHBOARD_VISUALIZATION_GUIDE.md](DASHBOARD_VISUALIZATION_GUIDE.md) | Dashboard/visualization APIs and building custom views |
