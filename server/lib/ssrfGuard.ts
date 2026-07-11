@@ -138,6 +138,19 @@ export interface SafeFetchResult {
   statusText: string;
   json(): any;
   text(): string;
+  /** Response headers, keys lowercased, multi-value joined with ", ". */
+  headers: Record<string, string>;
+}
+
+// Flatten Node's IncomingHttpHeaders (values string | string[]) to a plain
+// lowercased-key record so callers can do a case-insensitive header lookup.
+function flattenHeaders(h: Record<string, string | string[] | undefined>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(h)) {
+    if (v === undefined) continue;
+    out[k.toLowerCase()] = Array.isArray(v) ? v.join(", ") : String(v);
+  }
+  return out;
 }
 
 /**
@@ -153,7 +166,7 @@ export interface SafeFetchResult {
  */
 export async function safeFetchJson(
   raw: string,
-  opts: { method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number; maxBytes?: number } = {},
+  opts: { method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number; maxBytes?: number; signal?: AbortSignal } = {},
 ): Promise<SafeFetchResult> {
   const url = new URL(raw);
   if (url.protocol !== "https:" && url.protocol !== "http:") {
@@ -169,8 +182,12 @@ export async function safeFetchJson(
       throw new Error(`SSRF blocked: ${literalHost} is a private/loopback/metadata host`);
     }
   }
-  const { method = "GET", headers = {}, body, timeoutMs = 30_000, maxBytes = 16 * 1024 * 1024 } = opts;
+  const { method = "GET", headers = {}, body, timeoutMs = 30_000, maxBytes = 16 * 1024 * 1024, signal } = opts;
   const doRequest = url.protocol === "https:" ? httpsRequest : httpRequest;
+
+  if (signal?.aborted) {
+    return Promise.reject(new Error("The operation was aborted"));
+  }
 
   return await new Promise<SafeFetchResult>((resolve, reject) => {
     const req = doRequest(
@@ -183,11 +200,12 @@ export async function safeFetchJson(
       },
       (res) => {
         const status = res.statusCode ?? 0;
+        const resHeaders = flattenHeaders(res.headers as any);
         // Never follow redirects for a server-side fetch of an untrusted endpoint:
         // a 3xx to an internal/metadata address would bypass the host guard.
         if (status >= 300 && status < 400) {
           res.resume();
-          resolve({ ok: false, status, statusText: res.statusMessage ?? "Redirect", json: () => { throw new Error("redirect not followed"); }, text: () => "" });
+          resolve({ ok: false, status, statusText: res.statusMessage ?? "Redirect", json: () => { throw new Error("redirect not followed"); }, text: () => "", headers: resHeaders });
           return;
         }
         const chunks: Buffer[] = [];
@@ -205,11 +223,19 @@ export async function safeFetchJson(
             statusText: res.statusMessage ?? "",
             json: () => JSON.parse(text),
             text: () => text,
+            headers: resHeaders,
           });
         });
         res.on("error", reject);
       },
     );
+    // Honor an external AbortSignal (e.g. AbortSignal.timeout(n) that callers pass
+    // in place of a raw timeout), in addition to the hard request timeout.
+    if (signal) {
+      const onAbort = () => req.destroy(new Error("The operation was aborted"));
+      signal.addEventListener("abort", onAbort, { once: true });
+      req.on("close", () => signal.removeEventListener("abort", onAbort));
+    }
     req.setTimeout(timeoutMs, () => req.destroy(new Error(`Request timed out (${timeoutMs}ms)`)));
     req.on("error", reject);
     if (body) req.write(body);

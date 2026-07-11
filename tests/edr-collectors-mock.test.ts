@@ -59,8 +59,15 @@ function jsonResponse(status: number, body: any, headers: Record<string, string>
   });
 }
 
-function installFetchMock(): void {
-  globalThis.fetch = (async (input: any, init?: RequestInit) => {
+// The pollers no longer call global fetch — they use a rebind-safe module-scoped
+// wrapper (safeFetchJson pins the validated IP into the socket, closing the
+// DNS-rebinding TOCTOU). So we inject the canned handler through the module's
+// test seam instead of monkey-patching globalThis.fetch (which the shadow would
+// bypass). A real Response satisfies the wrapper's EdrFetchResponse shape.
+let edrTestModule: typeof import("../server/edrCollectors") | null = null;
+async function installFetchMock(): Promise<void> {
+  edrTestModule = edrTestModule ?? await import("../server/edrCollectors");
+  edrTestModule.__setEdrFetchForTests((async (input: any, init?: RequestInit) => {
     const url = typeof input === "string" ? input : (input.url ?? String(input));
     const headers = init?.headers as Record<string, string> | undefined;
     seenRequests.push({
@@ -73,10 +80,11 @@ function installFetchMock(): void {
       if (r.match(url, init)) return r.handler(url, init);
     }
     throw new Error(`unmocked fetch: ${init?.method ?? "GET"} ${url}`);
-  }) as typeof fetch;
+  }) as any);
 }
 function uninstallFetchMock(): void {
-  globalThis.fetch = originalFetch;
+  edrTestModule?.__setEdrFetchForTests(null);
+  void originalFetch;
 }
 function resetRoutes(): void {
   routes.length = 0;
@@ -742,7 +750,7 @@ async function main(): Promise<void> {
   console.log("  EDR Collectors — Mock vendor responses");
   console.log("═══════════════════════════════════════════════════");
 
-  installFetchMock();
+  await installFetchMock();
   try {
     await testCiscoUmbrella();
     await testM365Audit();

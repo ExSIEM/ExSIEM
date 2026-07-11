@@ -19,9 +19,84 @@ import { nextPollCursor } from "./cloudPollerCursor";
 import { createChildLogger } from "./logger";
 import { sql } from "drizzle-orm";
 import { encryptField, decryptField, isEncrypted } from "./security";
-import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
+import { isPublicFetchUrlSafe, safeFetchJson } from "./lib/ssrfGuard";
 
 const log = createChildLogger("edr-collectors");
+
+/**
+ * DNS-rebinding-safe replacement for global fetch, scoped to this module.
+ *
+ * Every EDR/cloud poll calls a tenant-configured vendor endpoint. The pre-poll
+ * `isPublicFetchUrlSafe()` check resolves the host and rejects private targets,
+ * but native fetch RE-RESOLVES DNS at connect time — so an attacker who controls
+ * a configured hostname's DNS can rebind it to 169.254.169.254 / an RFC1918
+ * address in the window between the check and the connect (TOCTOU), turning a
+ * poller into an SSRF into the SIEM host's cloud metadata / internal network.
+ *
+ * `safeFetchJson` closes that window: it pins the validated IP into the socket
+ * (guardedLookup — the guard IS the resolver, so the connected IP is the checked
+ * IP) and never follows redirects. Shadowing `fetch` here makes every poll call
+ * site rebind-safe with no per-site change; the returned object exposes exactly
+ * the Response members the pollers use (ok/status/statusText/json/text/headers).
+ */
+interface EdrFetchResponse {
+  ok: boolean;
+  status: number;
+  statusText: string;
+  json(): Promise<any>;
+  text(): Promise<string>;
+  headers: { get(name: string): string | null };
+}
+async function rebindSafeFetch(input: string, init: any = {}): Promise<EdrFetchResponse> {
+  // Normalize a Headers instance or entries array to a plain record.
+  let headers: Record<string, string> | undefined;
+  const h = init?.headers;
+  if (h) {
+    if (typeof h.forEach === "function" && !Array.isArray(h)) {
+      headers = {}; h.forEach((v: string, k: string) => { headers![k] = v; });
+    } else if (Array.isArray(h)) {
+      headers = Object.fromEntries(h);
+    } else {
+      headers = h as Record<string, string>;
+    }
+  }
+  const body = typeof init?.body === "string" ? init.body
+    : init?.body != null ? String(init.body) : undefined;
+  const r = await safeFetchJson(String(input), {
+    method: init?.method,
+    headers,
+    body,
+    signal: init?.signal,
+    // Backstop timeout; every poll site also passes AbortSignal.timeout(n) which
+    // safeFetchJson honors, so the effective timeout matches the prior behavior.
+    timeoutMs: 45_000,
+    // Vendor alert pages are paginated and small; this ceiling is well above any
+    // real page while still bounding memory against a hostile/huge response.
+    maxBytes: 128 * 1024 * 1024,
+  });
+  return {
+    ok: r.ok,
+    status: r.status,
+    statusText: r.statusText,
+    json: async () => r.json(),
+    text: async () => r.text(),
+    headers: { get: (name: string) => r.headers[String(name).toLowerCase()] ?? null },
+  };
+}
+
+// Pollers call this indirection rather than global fetch. In production it is the
+// rebind-safe implementation above; the unit test injects canned vendor responses
+// through __setEdrFetchForTests so it never touches the real network (and so its
+// mock isn't silently bypassed by the module-scoped fetch shadow).
+let _edrFetchImpl: (input: string, init?: any) => Promise<EdrFetchResponse> = rebindSafeFetch;
+function fetch(input: string, init: any = {}): Promise<EdrFetchResponse> {
+  return _edrFetchImpl(input, init);
+}
+export function __setEdrFetchForTests(
+  fn: ((input: string, init?: any) => Promise<EdrFetchResponse>) | null,
+): void {
+  _edrFetchImpl = fn ?? rebindSafeFetch;
+}
 
 /** Thrown when an API returns HTTP 429 — carries the retry delay from Retry-After header */
 class RateLimitError extends Error {
@@ -42,7 +117,7 @@ function parseRetryAfterMs(header: string | null, defaultMs = 60_000): number {
 }
 
 /** Throw RateLimitError for 429 responses, generic error otherwise */
-function checkApiResponse(res: Response, context: string): void {
+function checkApiResponse(res: EdrFetchResponse, context: string): void {
   if (res.status === 429) {
     throw new RateLimitError(parseRetryAfterMs(res.headers.get("Retry-After")), context);
   }
