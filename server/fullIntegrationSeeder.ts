@@ -664,10 +664,18 @@ function buildIntegrationAlerts(tenantId: string, attackLogs: Map<string, any[]>
     const offenseId = uuid();
     const logIds = logs.slice(0, 20).map((l: any) => l.id);
 
+    // alerts.status/category are enum-constrained (unlike the free-text offense
+    // columns): "open" and the semantic categories below aren't members, so the
+    // seeded alerts were invisible to every status/category-scoped filter, count,
+    // and facet. Map to valid enum values (the offense rows keep the descriptive
+    // category as free text).
+    const ALERT_CATEGORY: Record<string, string> = {
+      authentication: "intrusion", network: "reconnaissance", endpoint: "malware",
+    };
     alertRows.push({
       id: alertId, tenantId, title,
       description: `${title} detected — ${logs.length} correlated events`,
-      severity, status: "open", category,
+      severity, status: "new", category: (ALERT_CATEGORY[category] ?? "other"),
       offenseId, sourceLogIds: logIds,
       firstSeenAt: logs[0]?.timestamp || minsAgo(15),
       lastSeenAt: logs[logs.length - 1]?.timestamp || minsAgo(1),

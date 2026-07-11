@@ -1149,14 +1149,21 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
 
 export async function createOffenseFromAlert(alert: any, tenantId: string, log: BatchLogEntry): Promise<void> {
   try {
-    // Dedup: if there's already an open/investigating offense from the same correlation
-    // rule in the last 24 h, link this alert to it instead of creating a new offense.
-    if (alert.correlationRuleId) {
-      // Use a single transaction with FOR UPDATE to prevent TOCTOU race:
-      // without this, two concurrent alerts from the same rule could both see no
-      // existing offense and both try to create a new one.
-      let linked = false;
-      await db.transaction(async (tx: typeof db) => {
+    // The whole dedup-check-then-create must be one atomic, serialized unit.
+    // The old code used `SELECT … FOR UPDATE` to guard the check, but FOR UPDATE
+    // on a ZERO-row result locks nothing, so two concurrent alerts (different
+    // groups of the same rule, or two cluster workers) both saw "no offense" and
+    // both inserted — AND the INSERT ran outside that transaction entirely. Take
+    // a transaction-scoped advisory lock keyed on (tenant, rule) — the same
+    // pattern soarEngine uses — and do the check + create inside it, so a second
+    // creator blocks until the first commits and then finds its offense to link.
+    let offense: any = null;
+    await db.transaction(async (tx: typeof db) => {
+      if (alert.correlationRuleId) {
+        const lockKey = parseInt(
+          createHash("sha256").update(`offense:${tenantId}:${alert.correlationRuleId}`).digest("hex").slice(0, 15), 16
+        ) % 9007199254740991;
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(${lockKey})`);
         const existing = await tx.execute(sql`
           SELECT o.id FROM offenses o
           JOIN alerts a ON a.offense_id = o.id
@@ -1165,47 +1172,44 @@ export async function createOffenseFromAlert(alert: any, tenantId: string, log: 
             AND o.status IN ('open', 'investigating')
             AND o.last_updated  >= NOW() - INTERVAL '24 hours'
           LIMIT 1
-          FOR UPDATE
         `);
         const existingRows = (existing as any).rows ?? (existing as any) ?? [];
         if (existingRows.length > 0) {
           const existingId = existingRows[0].id;
           await tx.execute(sql`UPDATE alerts SET offense_id = ${existingId} WHERE id = ${alert.id}`);
           await tx.execute(sql`UPDATE offenses SET log_count = COALESCE(log_count, 0) + 1, last_updated = NOW() WHERE id = ${existingId}`);
-          linked = true;
+          return; // linked to existing → offense stays null, skip create/broadcast
         }
-      });
-      if (linked) return;
-    }
+      }
 
-    const [offense] = await db.insert(offenses).values({
-      tenantId,
-      title: `Auto: ${alert.title}`,
-      description: `${alert.description || ""}\n\nSource IP: ${log.sourceIp || "N/A"}`,
-      severity: alert.severity,
-      status: "open",
-      source: "correlation_engine",
-      category: alert.category || "other",
-      logCount: 1,
-      lastUpdated: new Date(),
-    } as any).returning();
+      const [created] = await tx.insert(offenses).values({
+        tenantId,
+        title: `Auto: ${alert.title}`,
+        description: `${alert.description || ""}\n\nSource IP: ${log.sourceIp || "N/A"}`,
+        severity: alert.severity,
+        status: "open",
+        source: "correlation_engine",
+        category: alert.category || "other",
+        logCount: 1,
+        lastUpdated: new Date(),
+      } as any).returning();
+      if (!created) return;
+      offense = created;
 
-    if (!offense) return;
-
-    // Link this alert to the new offense atomically, and link source logs if available
-    await db.transaction(async (tx: typeof db) => {
-      await tx.execute(sql`UPDATE alerts SET offense_id = ${offense.id} WHERE id = ${alert.id}`);
+      await tx.execute(sql`UPDATE alerts SET offense_id = ${created.id} WHERE id = ${alert.id}`);
       const sourceLogIds = (alert as any).sourceLogIds as string[] | null;
       if (Array.isArray(sourceLogIds) && sourceLogIds.length > 0) {
         await tx.insert(logOffenseMapping).values(
-          sourceLogIds.map((logId: string) => ({ logId, offenseId: offense.id, relevance: "primary" as const, confidence: 80 }))
+          sourceLogIds.map((logId: string) => ({ logId, offenseId: created.id, relevance: "primary" as const, confidence: 80 }))
         ).onConflictDoNothing();
       } else if (log.id) {
         await tx.insert(logOffenseMapping).values(
-          [{ logId: log.id, offenseId: offense.id, relevance: "primary" as const, confidence: 75 }]
+          [{ logId: log.id, offenseId: created.id, relevance: "primary" as const, confidence: 75 }]
         ).onConflictDoNothing();
       }
     });
+
+    if (!offense) return; // linked to an existing offense (or insert failed) — nothing new to announce
 
     pipelineStats.offensesCreated++;
 

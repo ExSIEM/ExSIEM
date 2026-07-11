@@ -2,6 +2,71 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.136.0] - 2026-07-10
+
+### Deep correctness sweep round 53 (schema throws, dead rules, parser field bugs, offense race)
+
+A four-agent deep hunt (parser field extractors, detection-rule content, schema/
+migrations/FKs, concurrency). Each finding traced to source and verified.
+
+**Schema / runtime throws**
+- **HIGH — `POST /api/threat-hunts/:id/escalate` always 500'd.** The INSERT named
+  `offenses.updated_at`, which doesn't exist (the table has `last_updated`), so
+  escalating a hunt to an offense always threw. Use `last_updated`.
+- **HIGH — deleting a rule that had fired an alert threw an FK violation.**
+  `alerts.correlation_rule_id` has no `ON DELETE` action, so once a
+  correlation/Sigma rule had fired ≥1 alert (the normal case — alerts persist
+  until resolved/closed) the bare delete threw 23503 → 500, making most rules
+  undeletable. Both DELETE routes now detach the referencing alerts (tenant-scoped
+  `SET NULL`) first, and the schema FKs (`correlationRuleId` + the latent
+  `sourceRuleId`) gained `onDelete: "set null"` so fresh DBs self-heal.
+
+**Concurrency (`server/realtimePipeline.ts`)**
+- **MED — offense-dedup TOCTOU race.** `createOffenseFromAlert` guarded its dedup
+  with `SELECT … FOR UPDATE`, but FOR UPDATE on a zero-row match locks nothing and
+  the INSERT ran outside the transaction, so two concurrent alerts for the same
+  rule (different groups / cluster workers) both created an offense — duplicate
+  incidents, duplicate `offense_created` broadcasts, duplicate AI-narrative spend.
+  The check + create now run inside one transaction under a
+  `pg_advisory_xact_lock(tenant, rule)` (the soarEngine pattern).
+
+**Detection rule content (`server/outOfBoxRules.ts`)** — the compiled engine reads
+only flat top-level log fields, so conditions on `process_name`/`parent_process`/
+`event_type` never matched:
+- **HIGH — three built-in rules could never fire:** "Living-Off-the-Land Binary
+  Execution Chain", "Browser Zero-Day Exploitation Attempt", and "User Accessing
+  Unusual Number of Distinct Resources". Rewritten to match the `message` (verified
+  against the engine's `isSafeRegexShape` gate so they compile and fire).
+- **LOW — "Off-Hours Access to Sensitive Systems"** used the unimplemented operator
+  `eq` (silently degraded to a substring match); changed to `equals`.
+
+**Parsers (`server/logParsers.ts`)**
+- **MED — `normalizeLevel` mapped "emergency"/"notification" to `info`.** The
+  anchored regex only listed the abbreviations, so a vendor's HIGHEST-severity
+  event fell below the routine `warn` floor. Added the full words.
+- **MED — PostgreSQL parser produced Invalid Date for non-US timezone abbrevs**
+  (CET/IST/JST/MSK/AEST/…), and the wrapper then silently replaced the real event
+  time with ingest time (breaking correlation windows). Guarded + strips the tz.
+- **MED — LEEF `devTime` as epoch-millis became Invalid Date** (CEF already handled
+  it); numeric strings are coerced and guarded.
+- **MED — Palo Alto SYSTEM logs read destinationIp/port/protocol/user from the
+  TRAFFIC/THREAT column positions** (storing the Event-ID string in destinationIp
+  and the Module name in user); those columns are now gated on
+  `logType !== "SYSTEM"` and the user is pulled from the description.
+- **LOW — Zeek `ssl.log` wrote the TLS version ("TLSv12") into `protocol`;** SSL/TLS
+  is always over TCP.
+
+**Seeder enum drift (`server/fullIntegrationSeeder.ts`)**
+- **MED — seeded alerts were invisible to every status/category filter.** The
+  full-integration seeder wrote `alerts` with `status: "open"` and categories
+  `authentication`/`network`/`endpoint` — none in the `alerts` status/category
+  enums — so those alerts dropped out of status/category-scoped counts, facets, and
+  the grid filter. Mapped to valid enum values (offense rows keep free-text
+  categories).
+
+### Verification
+`tsc` clean · smoke 13882/0 · security-regression 189/0 · parser-completeness 195/0
+· parser-corpus 397/0.
 ## [2.135.0] - 2026-07-11
 
 ### Detection & correlation rule authoring guide

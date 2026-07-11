@@ -739,7 +739,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Privileged access to sensitive data or systems detected outside business hours",
     ruleType: "pattern_match",
     conditions: [
-      { field: "level", operator: "eq", value: "info" },
+      { field: "level", operator: "equals", value: "info" },
       { field: "message", operator: "regex", value: "(?i)(login|authenticated|access.granted|session.created)" },
     ],
     ruleLogic: { threshold: 1, timeCondition: "outside_business_hours" },
@@ -9100,8 +9100,11 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects chained execution of multiple LOLBins indicating hands-on-keyboard attacker activity.",
     ruleType: "sequence",
     conditions: [
-      { field: "process_name", operator: "regex", value: "(?i)(certutil|bitsadmin|regsvr32|mshta|wscript|cscript|rundll32|msiexec)" },
-      { field: "parent_process", operator: "regex", value: "(?i)(cmd\\.exe|powershell\\.exe|wscript\\.exe|cscript\\.exe)" },
+      // Was two conditions on process_name/parent_process — fields the engine
+      // never populates on the flat log (only `message` and the standard columns
+      // are readable), so this rule could NEVER fire. Match the LOLBin binaries in
+      // the message like the sibling rules; the sequence/threshold does the chain.
+      { field: "message", operator: "regex", value: "(?i)\\b(certutil|bitsadmin|regsvr32|mshta|wscript|cscript|rundll32|msiexec)\\b" },
     ],
     ruleLogic: { threshold: 3, groupBy: "host" },
     timeWindowMinutes: 30,
@@ -9381,8 +9384,12 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects exploitation of browser engines through unusual child process creation patterns.",
     ruleType: "sequence",
     conditions: [
-      { field: "parent_process", operator: "regex", value: "(?i)(chrome\\.exe|firefox\\.exe|msedge\\.exe|iexplore\\.exe|safari)" },
-      { field: "process_name", operator: "regex", value: "(?i)(cmd\\.exe|powershell\\.exe|wscript\\.exe|mshta\\.exe|rundll32\\.exe)" },
+      // Was parent_process/process_name — fields the engine can't read on the flat
+      // log, so this never fired. Both conditions now match the `message` (ANDed by
+      // the engine): a process-creation log line carries both parent and child, so
+      // this fires when a browser engine is seen spawning a shell/LOLBin child.
+      { field: "message", operator: "regex", value: "(?i)\\b(chrome|firefox|msedge|iexplore|safari)\\b" },
+      { field: "message", operator: "regex", value: "(?i)\\b(cmd\\.exe|powershell|wscript\\.exe|mshta\\.exe|rundll32\\.exe)\\b" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,
@@ -12521,7 +12528,12 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects a user accessing far more distinct resources than their historical baseline.",
     ruleType: "aggregation",
     conditions: [
-      { field: "event_type", operator: "equals", value: "resource_access" },
+      // Was `event_type equals resource_access` — event_type isn't a field the
+      // engine populates, so this never fired. Match resource-access markers in
+      // the message instead. (The compiled engine doesn't implement `uniqueField`,
+      // so this is a per-user VOLUME threshold — 50 access events/60m — rather than
+      // a distinct-resource count; still a meaningful bulk-collection signal.)
+      { field: "message", operator: "regex", value: "(?i)(resource[_ ]?access|object[_ ]?access|file[_ ]?access|data[_ ]?access|getobject|readfile|download|retrieve|\\bfile (read|opened|accessed)\\b)" },
     ],
     ruleLogic: { threshold: 50, groupBy: "user", uniqueField: "resource" },
     timeWindowMinutes: 60,

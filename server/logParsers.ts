@@ -160,8 +160,11 @@ function _str(v: unknown): string | undefined {
 
 function normalizeLevel(level: string): "error" | "warn" | "info" | "debug" {
   const l = (level || "").toLowerCase();
-  if (/^(emerg|alert|crit|critical|error|err|fatal|10|9|8)$/.test(l)) return "error";
-  if (/^(warn|warning|notice|high|7|6|5|4)$/.test(l)) return "warn";
+  // Include the full-word forms (emergency/notification) alongside the abbrevs —
+  // the anchored regex otherwise let a vendor's HIGHEST-severity "emergency" fall
+  // through to the default "info", below the routine "warn" floor.
+  if (/^(emerg|emergency|alert|crit|critical|error|err|fatal|10|9|8)$/.test(l)) return "error";
+  if (/^(warn|warning|notice|notification|high|7|6|5|4)$/.test(l)) return "warn";
   if (/^(debug|trace|verbose|0|1)$/.test(l)) return "debug";
   return "info";
 }
@@ -545,8 +548,14 @@ function parseLEEF(line: string): NormalizedLog | null {
   if (extensions.url && /^https?:/i.test(extensions.url)) leefIocs.push(`url:${extensions.url}`);
   if (extensions.cve && /^CVE-/i.test(extensions.cve)) leefIocs.push(`cve:${extensions.cve.toUpperCase()}`);
 
+  // LEEF devTime is commonly epoch-millis (a numeric string): new Date("1622642400000")
+  // is Invalid Date. Coerce numeric strings first (mirrors the CEF `rt` handling),
+  // and guard so an unparseable value falls back to ingest time instead of NaN.
+  const leefTs = extensions.devTime
+    ? new Date(/^\d+$/.test(String(extensions.devTime)) ? parseInt(extensions.devTime, 10) : extensions.devTime)
+    : new Date();
   return {
-    timestamp: extensions.devTime ? new Date(extensions.devTime) : new Date(),
+    timestamp: isNaN(leefTs.getTime()) ? new Date() : leefTs,
     source: `${vendor}/${product}`,
     level: normalizeLevel(extensions.sev || "info"),
     category: eventId || "leef",
@@ -1260,15 +1269,20 @@ function parsePaloAlto(line: string): NormalizedLog | null {
     // are timestamps/blanks there, and any relevant IP lives in the free-text
     // event description ("User admin logged in via Web from 192.168.10.99").
     sourceIp: logType === "SYSTEM" ? extractIPs(line)[0] : fields[7],
-    destinationIp: fields[8],
+    // SYSTEM logs don't use the TRAFFIC/THREAT column layout, so destinationIp/
+    // port/protocol/user must NOT be read from those fixed positions — doing so
+    // stored the Event-ID string in destinationIp and the Module name in user.
+    // For SYSTEM, leave the network columns empty and pull the user from the
+    // free-text description ("User admin logged in via Web from …").
+    destinationIp: logType === "SYSTEM" ? undefined : fields[8],
     // v13 QA #8: Palo Alto port field can carry the int32-max sentinel
     // (2147483648) which overflows the PG `integer` column and aborts the
     // whole batch insert. safePort clamps to valid 0..65535 or returns
     // undefined for anything outside.
-    port: safePort(fields[25]),
-    protocol: fields[29],
+    port: logType === "SYSTEM" ? undefined : safePort(fields[25]),
+    protocol: logType === "SYSTEM" ? undefined : fields[29],
     action: fields[30] || subType,
-    user: fields[12],
+    user: logType === "SYSTEM" ? (line.match(/\buser\s+([A-Za-z0-9._\\@\-]+)/i)?.[1]) : fields[12],
     hostname: fields[2],
     rawLine: line,
     parserUsed: "paloalto",
@@ -1734,7 +1748,10 @@ function parseZeek(line: string): NormalizedLog | null {
     sourceIp: srcIp,
     destinationIp: dstIp,
     port: safePort(dstPort),
-    protocol: logTypeResolved === "http" ? "http" : proto,
+    // For ssl records, fields[off+6] is the TLS VERSION (e.g. "TLSv12"), not a
+    // transport — SSL/TLS is always over TCP. Writing the version into `protocol`
+    // corrupted protocol analytics; the version stays in the message.
+    protocol: logTypeResolved === "http" ? "http" : logTypeResolved === "ssl" ? "tcp" : proto,
     action: zeekAction,
     rawLine: line,
     parserUsed: `zeek-${logTypeResolved}`,
@@ -2142,8 +2159,18 @@ function parseDatabaseLog(line: string): NormalizedLog | null {
       : /^disconnection/.test(msg) ? "disconnect"
       : /authentication failed/.test(msg) ? "auth_failed"
       : undefined;
+    // pg[1] ends with a tz abbreviation. V8's Date only understands a few US ones
+    // (UTC/GMT/EST/PST/…); CET/IST/JST/MSK/AEST/… yield Invalid Date, and the
+    // wrapper then silently replaces the real event time with ingest time (which
+    // breaks correlation windows). Guard: try as-is, else strip the trailing tz
+    // token and parse the wall-clock time, else fall back to now.
+    const pgTs = (() => {
+      let d = new Date(pg[1]);
+      if (isNaN(d.getTime())) d = new Date(pg[1].replace(/\s+[A-Za-z]+$/, ""));
+      return isNaN(d.getTime()) ? new Date() : d;
+    })();
     return {
-      timestamp: new Date(pg[1]),
+      timestamp: pgTs,
       source: "postgresql",
       level: /ERROR|FATAL|PANIC/.test(pg[4]) ? "error" : /WARNING/.test(pg[4]) ? "warn" : "info",
       category: "database",

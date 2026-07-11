@@ -2184,6 +2184,13 @@ router.delete("/correlation-rules/:id", isAuthenticated, requireContentDev, enfo
       return res.status(400).json({ error: "Tenant context required" });
     }
 
+    // Detach alerts that reference this rule first. alerts.correlation_rule_id
+    // has no ON DELETE action, so once the rule has fired ≥1 alert (the normal
+    // case — alerts are only purged when resolved/closed) the bare delete threw a
+    // 23503 FK violation → 500, making most rules undeletable. Null the reference
+    // (tenant-scoped) before deleting, matching deleteOffense/deleteSoarPlaybook.
+    await db.execute(sql`UPDATE alerts SET correlation_rule_id = NULL WHERE correlation_rule_id = ${req.params.id} AND tenant_id = ${tenantId}`);
+
     const [deleted] = await db.delete(correlationRules)
       .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId)))
       .returning();
@@ -4820,6 +4827,10 @@ router.delete("/sigma/rules/:id", isAuthenticated, requireContentDev, enforceTen
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
+    // Detach referencing alerts first (see correlation-rules delete) — the FK has
+    // no ON DELETE, so a fired-once Sigma-derived rule would otherwise 500 on delete.
+    await db.execute(sql`UPDATE alerts SET correlation_rule_id = NULL WHERE correlation_rule_id = ${req.params.id} AND tenant_id = ${tenantId}`);
+
     const [deleted] = await db.delete(correlationRules)
       .where(and(eq(correlationRules.id, req.params.id), eq(correlationRules.tenantId, tenantId)))
       .returning();

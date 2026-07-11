@@ -9,9 +9,29 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.135.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.136.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.135.0) — Detection & correlation rule authoring guide:** a new
+> **Latest (2.136.0) — Deep correctness sweep round 53 (schema throws, dead rules, parser field bugs, offense race):**
+> a four-agent deep hunt into the parser extractors, detection-rule content, schema/FKs, and
+> concurrency. **Schema —** `POST /api/threat-hunts/:id/escalate` always 500'd because its INSERT named
+> a non-existent `offenses.updated_at` (the column is `last_updated`), and deleting any
+> correlation/Sigma rule that had ever fired an alert threw a foreign-key violation (500) — the
+> referencing alerts are now detached before delete and the FK is `ON DELETE SET NULL`. **Detection
+> rules —** three shipped built-ins ("Living-Off-the-Land Binary Execution Chain", "Browser Zero-Day
+> Exploitation Attempt", "User Accessing Unusual Number of Distinct Resources") could **never fire**
+> because their conditions read log fields (`process_name`/`parent_process`/`event_type`) the engine
+> doesn't populate; rewritten to match the message. **Parsers —** `normalizeLevel` mapped the full
+> words "emergency"/"notification" to `info` (a vendor's highest-severity event fell below the routine
+> floor); the PostgreSQL and LEEF parsers produced Invalid Dates (non-US timezone abbrevs / epoch-millis)
+> that silently replaced the real event time with ingest time; Palo Alto SYSTEM logs read
+> destinationIp/user from the wrong CSV columns; and Zeek `ssl.log` wrote the TLS version into
+> `protocol`. **Concurrency —** the auto-offense dedup had a TOCTOU race (`FOR UPDATE` on a zero-row
+> match locks nothing, and the insert ran outside the transaction) that created duplicate offenses +
+> duplicate AI-narrative spend under concurrent/multi-worker load — now serialized with an advisory
+> lock. Plus a seeder enum-drift fix (seeded alerts were invisible to status/category filters). See
+> [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.135.0) — Detection & correlation rule authoring guide:** a new
 > **[DETECTION_RULES_GUIDE.md](docs/DETECTION_RULES_GUIDE.md)** documents how to write, tune, and deploy
 > detection rules — verified line-by-line against the running engine (no aspirational syntax). It covers rule
 > anatomy, the **14 match operators** the pipeline actually implements (`contains`/`regex`/`in`/`gt`/`exists`/…),

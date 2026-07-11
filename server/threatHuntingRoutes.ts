@@ -678,7 +678,7 @@ export function registerThreatHuntingRoutes(app: any) {
       // Create an offense record
       const offenseId = randomUUID();
       await db.execute(sql`
-        INSERT INTO offenses (id, tenant_id, title, description, severity, status, category, source, risk_score, created_by, created_at, updated_at)
+        INSERT INTO offenses (id, tenant_id, title, description, severity, status, category, source, risk_score, created_by, created_at, last_updated)
         VALUES (
           ${offenseId},
           ${tenantId},

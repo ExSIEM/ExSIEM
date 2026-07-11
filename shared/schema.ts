@@ -2797,8 +2797,11 @@ export const alerts = pgTable("alerts", {
   
   // Source information
   sourceLogIds: text("source_log_ids").array(), // Related security log IDs
-  sourceRuleId: varchar("source_rule_id").references(() => detectionRules.id),
-  correlationRuleId: varchar("correlation_rule_id").references(() => correlationRules.id),
+  // ON DELETE SET NULL: deleting a rule must not be blocked by (or cascade-delete)
+  // the alerts it fired. Fresh DBs get this from drizzle-push; existing DBs are
+  // covered by the routes nulling the reference before delete (productionSiem.ts).
+  sourceRuleId: varchar("source_rule_id").references(() => detectionRules.id, { onDelete: "set null" }),
+  correlationRuleId: varchar("correlation_rule_id").references(() => correlationRules.id, { onDelete: "set null" }),
   
   // MITRE ATT&CK mapping
   mitreTechniqueIds: text("mitre_technique_ids").array(), // e.g., ["T1566.001", "T1204"]
