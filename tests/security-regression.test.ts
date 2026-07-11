@@ -1223,6 +1223,46 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   }
 }
 
+// ── 132. Cold→frozen must NOT rewrite objectKey (breaks GCM AAD → data loss) ─────
+{
+  const st = stripComments(read("server/storageTieringEngine.ts"));
+  // The AAD binds ciphertext to `${tenantId}:${objectKey}`; renaming the key on the
+  // frozen copy (without re-encrypting) makes the read-side AAD mismatch → every
+  // encrypted frozen object becomes permanently undecryptable.
+  ok(!/\.replace\(\s*["']cold\/["']\s*,\s*["']frozen\/["']\s*\)/.test(st),
+    "storageTieringEngine.ts: cold→frozen must not rewrite the objectKey prefix (GCM AAD is bound to objectKey; renaming makes encrypted objects unreadable)");
+}
+
+// ── 133. Encrypted cold export must abort (throw) if encryption metadata can't persist ─
+{
+  const st = stripComments(read("server/storageTieringEngine.ts"));
+  // The encryption-metadata UPDATE must NOT be a swallowed best-effort .catch():
+  // failing it silently, then hard-deleting the warm source, loses data (ciphertext
+  // on disk but ref says plaintext). It must throw BEFORE the DELETE.
+  ok(/Refusing to delete warm source rows/.test(st) &&
+     !/SET encryption_algorithm[\s\S]{0,400}?\`\)\.catch\(/.test(st),
+    "storageTieringEngine.ts: encryption-metadata persist must throw on failure (abort before source DELETE), not swallow the error");
+}
+
+// ── 134. Honeypot paths must not shadow real application routes ──────────────────
+{
+  const de = stripComments(read("server/deceptionEngine.ts"));
+  const dr = stripComments(read("server/deceptionRoutes.ts"));
+  ok(/export function isReservedHoneypotPath/.test(de) &&
+     /if \(isReservedHoneypotPath\(honeypot\.path\)\)/.test(de) &&
+     /isReservedHoneypotPath/.test(dr),
+    "deception: reserved-path guard must reject honeypots on real namespaces (/api, /downloads, …) at both registration and route validation (route-shadow DoS)");
+}
+
+// ── 135. Cloud poller must use the connect-time SSRF guard, not bare fetch ───────
+{
+  const cp = stripComments(read("server/cloudApiPoller.ts"));
+  const sg = stripComments(read("server/lib/ssrfGuard.ts"));
+  ok(/safeFetchJson/.test(cp) && !/await fetch\(/.test(cp) &&
+     /export async function safeFetchJson/.test(sg) && /lookup: guardedLookup/.test(sg),
+    "cloudApiPoller.ts: outbound poll/validate fetches must go through safeFetchJson (connect-time SSRF guard closes DNS-rebinding), not bare fetch");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

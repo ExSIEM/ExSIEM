@@ -9,9 +9,27 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.136.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.137.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.136.0) — Deep correctness sweep round 53 (schema throws, dead rules, parser field bugs, offense race):**
+> **Latest (2.137.0) — Adversarial review round 54 (cold-tier crypto data-loss, SSRF rebinding, honeypot route-shadow):**
+> a five-cluster parallel adversarial sweep, each finding re-verified against source. **Cold tier (HIGH) —**
+> encrypted objects became **permanently undecryptable** after a cold→frozen move to a separate frozen bucket:
+> the GCM AAD is bound to the object key, but the transition copied ciphertext verbatim while renaming
+> `cold/`→`frozen/`, so the read-side AAD no longer matched and every such object was silently dropped from
+> queries — now the key is kept stable across the transition. Also fixed an atomicity data-loss: the encrypted
+> export stamped its `encryption_*` metadata best-effort then hard-deleted the warm source, so a transient
+> failure left unreadable ciphertext with the source gone — the metadata persist now throws to abort before the
+> DELETE. **Deception (MED) —** a tenant admin could create a honeypot at a real path (`/api/cases`,
+> `/api/auth/user`); because honeypots register `app.all()` before the real routes, it would shadow that
+> endpoint for **every** tenant after a restart — now a reserved-namespace guard rejects `/api`, `/downloads`,
+> `/assets`, … at both validation and registration. **Cloud poller (MED) —** a DNS-rebinding TOCTOU let a
+> tenant SSRF the poller to `169.254.169.254` (cloud-metadata credential theft) because the guard resolved DNS
+> but `fetch` re-resolved; added `safeFetchJson`, which pins the SSRF check to the **actual socket resolution**
+> (connect-time lookup), refuses redirects, and blocks literal-metadata IPs — verified empirically. Plus an AI
+> budget docstring accuracy fix. 4 new gate invariants (#132–135); gate 193/193, tsc + smoke green. See
+> [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.136.0) — Deep correctness sweep round 53 (schema throws, dead rules, parser field bugs, offense race):**
 > a four-agent deep hunt into the parser extractors, detection-rule content, schema/FKs, and
 > concurrency. **Schema —** `POST /api/threat-hunts/:id/escalate` always 500'd because its INSERT named
 > a non-existent `offenses.updated_at` (the column is `last_updated`), and deleting any

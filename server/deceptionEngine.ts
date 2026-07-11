@@ -414,10 +414,37 @@ async function handleTrapTriggered(
 // means (older row, direct write) can never register a cross-tenant catch-all.
 const LITERAL_PATH_RE = /^\/[A-Za-z0-9._~%\-\/]*$/;
 
+// First-path-segments owned by the real application. A honeypot is registered via
+// app.all(path, …) BEFORE registerRoutes(app) runs (server/index.ts), so Express —
+// which matches layers in registration order — lets an earlier honeypot layer
+// SHADOW the real handler for that path across EVERY tenant. A tenant-scoped admin
+// creating a honeypot at e.g. "/api/cases" or "/api/auth/user" would therefore
+// hijack that endpoint globally after the next restart (decoy 200 instead of the
+// real, auth-gated handler → platform-wide outage / auth-surface break). Honeypots
+// are meant to occupy DECOY paths (/admin, /.env, /wp-login.php), never the real
+// API/asset namespace. Reject any path whose first segment collides with an
+// application-owned root. Boundary-matched on the first segment so legitimate
+// decoys like "/api-docs" (segment "api-docs", not "api") are still allowed.
+const RESERVED_HONEYPOT_ROOTS = new Set([
+  "api", "downloads", "assets", "ws", "health", "healthz", "metrics", "socket.io",
+]);
+
+export function isReservedHoneypotPath(p: string | null | undefined): boolean {
+  if (!p) return false;
+  const norm = p.replace(/\/+$/, "") || "/";
+  if (norm === "/") return true; // the SPA/root — never trap the whole site
+  const seg = (norm.split("/")[1] ?? "").toLowerCase();
+  return RESERVED_HONEYPOT_ROOTS.has(seg);
+}
+
 function registerHoneypotRoute(app: Express, honeypot: Honeypot): void {
   if (!honeypot.path || !honeypot.isActive) return;
   if (!LITERAL_PATH_RE.test(honeypot.path)) {
     log.warn(`Refusing to register honeypot route with non-literal path: ${JSON.stringify(honeypot.path)} (${honeypot.name})`);
+    return;
+  }
+  if (isReservedHoneypotPath(honeypot.path)) {
+    log.warn(`Refusing to register honeypot route on reserved application path: ${JSON.stringify(honeypot.path)} (${honeypot.name}) — would shadow real routes for all tenants`);
     return;
   }
 

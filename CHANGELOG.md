@@ -2,6 +2,79 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.137.0] - 2026-07-11
+
+### Adversarial review round 54 (cold-tier crypto data-loss, SSRF rebinding, honeypot route-shadow)
+
+A five-cluster parallel adversarial sweep (billing/quota/API-keys, cold-tier crypto,
+data-export/backup, case/deception/enterprise RBAC, cloud-poller/enrichment); each
+finding re-verified against source before fixing.
+
+**Cold-tier storage (`server/storageTieringEngine.ts`)**
+- **HIGH — encrypted cold objects became permanently undecryptable after a cold→frozen
+  move to a separate frozen bucket.** The GCM AAD binds the ciphertext to
+  `${tenantId}:${objectKey}`, but `transitionColdToFrozen` copied the ciphertext
+  *verbatim* (no re-encryption) while rewriting the key `cold/…`→`frozen/…`; the reader
+  recomputes the AAD from the ref's current key, so the auth-tag check then failed and
+  **every** encrypted object that transitioned to a separate frozen bucket was silently
+  skipped from all queries — unrecoverable loss of cold evidence. Fixed by keeping the
+  objectKey stable across the transition (the tier is denoted by `storageTier`, not the
+  key prefix); byte-safe for both plaintext and encrypted objects.
+- **Data-loss (atomicity) — encrypted export could delete its warm source after a failed
+  metadata write.** The `encryption_algorithm/iv/auth_tag` stamp was a best-effort
+  `.catch()`-swallowed UPDATE, after which the warm PG rows were hard-deleted
+  unconditionally. A transient failure (or an un-migrated schema) left ciphertext on disk
+  but a ref that looks like plaintext — unreadable — with the source already gone. Now the
+  encryption-metadata persist THROWS on failure, aborting the batch before the DELETE so
+  the source survives for a retry.
+
+**Deception (`server/deceptionEngine.ts`, `server/deceptionRoutes.ts`)**
+- **MED — a honeypot path could shadow real application routes for every tenant.** Honeypot
+  paths are registered as `app.all(path, …)` *before* the real routes, and the path
+  validator only blocked wildcards — so a tenant admin creating a honeypot at e.g.
+  `/api/cases` or `/api/auth/user` would, after the next restart, hijack that endpoint
+  globally (decoy 200 instead of the real, auth-gated handler → platform-wide outage /
+  auth-surface break). Added a reserved-namespace guard (`isReservedHoneypotPath`) that
+  rejects paths under `/api`, `/downloads`, `/assets`, `/ws`, `/health`, `/metrics`, … and
+  the root, enforced at both route validation (400) and engine registration (fail-closed);
+  boundary-matched so legitimate decoys like `/api-docs` still work.
+
+**Cloud API poller (`server/cloudApiPoller.ts`, `server/lib/ssrfGuard.ts`)**
+- **MED — DNS-rebinding TOCTOU let a tenant SSRF the poller to cloud metadata.** The SSRF
+  guard resolved the endpoint host and rejected private IPs, but the subsequent `fetch`
+  re-resolved independently, so an attacker-controlled name with an alternating TTL-0
+  record could pass the check then connect to `169.254.169.254` — exposing the host's IAM
+  credentials into the tenant's own logs. Added `safeFetchJson`, a dependency-free helper
+  that pins the SSRF check to the *actual socket resolution* via a connect-time `lookup`
+  (the checked IP is the connected IP), refuses redirects, caps the body, and blocks
+  literal-IP metadata hosts; routed both poller fetches through it. Verified empirically
+  (literal-metadata block, connect-time rebinding block, redirect-not-followed, normal 200).
+
+**AI budget (`server/aiTokenBudget.ts`)**
+- **Accuracy — softened the "hard cost ceiling" docstring** to describe the actual
+  check-then-record semantics: concurrency can overshoot the cap by
+  ~(in-flight × tokens/call) within a period (bounded, not unbounded; recorded total is
+  exact). A strict cap needs pre-flight reservation — documented as the follow-up.
+
+### Deferred (documented, not dropped)
+- **Backup listing/download is per-worker under clustering** (`backupService.ts` /
+  `secureBackupService.ts` keep history in in-process arrays; a backup created on one
+  worker 404s from another). Fails closed (404), not a leak. The clean fix needs a shared
+  persistent backups table (new schema) — a migration-bearing change deferred to its own
+  focused release.
+- **Per-key API scopes don't confine writes on most mutating routes** (coarse write-floor;
+  `requireScope` is wired on ~10 routes). Acknowledged least-privilege gap; closing it is a
+  broad per-route sweep that risks breaking existing keys.
+- **Backup redaction field lists reference non-existent connector columns** — a silent
+  no-op today (no cleartext secret in the exported columns), becomes real only if a
+  credential column is later added under a different name.
+
+### Tests
+- 4 new source-invariant guards in `security-regression.test.ts` (#132–135): cold→frozen
+  must not rewrite objectKey, encrypted-export metadata persist must throw (not swallow),
+  honeypot reserved-path guard is wired at both layers, and the cloud poller uses the
+  connect-time SSRF `safeFetchJson` rather than bare `fetch`.
+
 ## [2.136.0] - 2026-07-10
 
 ### Deep correctness sweep round 53 (schema throws, dead rules, parser field bugs, offense race)

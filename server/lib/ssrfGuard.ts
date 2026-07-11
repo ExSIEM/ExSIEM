@@ -1,5 +1,8 @@
 import { lookup } from "dns";
 import { promisify } from "util";
+import { request as httpsRequest } from "https";
+import { request as httpRequest } from "http";
+import type { LookupFunction } from "net";
 
 const dnsLookup = promisify(lookup);
 
@@ -100,4 +103,116 @@ export async function isPublicFetchUrlSafe(raw: string): Promise<boolean> {
   }
 
   return true;
+}
+
+/**
+ * A dns.lookup-shaped function that resolves the host and REJECTS the request if
+ * the address actually being connected to is private/loopback/metadata. Passed as
+ * the `lookup` option to http(s).request, it runs at CONNECT time and returns the
+ * exact IP the socket will use — so it closes the DNS-rebinding TOCTOU that a
+ * pre-flight resolve-then-fetch leaves open (the pre-flight check and the socket's
+ * own later resolution can differ; this one IS the socket's resolution).
+ */
+const guardedLookup: LookupFunction = (hostname, options, callback) => {
+  (dnsLookup as any)(hostname, options, (err: any, address: any, family: any) => {
+    if (err) return (callback as any)(err, address, family);
+    // options.all === true → address is an array of {address, family}
+    if (Array.isArray(address)) {
+      for (const a of address) {
+        if (isPrivateHost(a.address)) {
+          return (callback as any)(new Error(`SSRF blocked: ${hostname} resolved to private address ${a.address}`));
+        }
+      }
+      return (callback as any)(null, address as any);
+    }
+    if (isPrivateHost(address)) {
+      return (callback as any)(new Error(`SSRF blocked: ${hostname} resolved to private address ${address}`));
+    }
+    return (callback as any)(null, address, family);
+  });
+};
+
+export interface SafeFetchResult {
+  ok: boolean;
+  status: number;
+  statusText: string;
+  json(): any;
+  text(): string;
+}
+
+/**
+ * SSRF-safe server-side JSON GET/POST for untrusted (tenant-configured) endpoints.
+ * Unlike global fetch, this pins the SSRF guard to the actual socket resolution
+ * (guardedLookup) so DNS rebinding cannot swing a validated public name to an
+ * internal IP between check and connect. It also refuses redirects (a 3xx is
+ * returned as a non-ok result, never followed) and caps the response body.
+ *
+ * The scheme + literal/first-resolution guard should still be applied by the
+ * caller (isPublicFetchUrlSafe / isAllowedCloudApiUrl) as defense-in-depth; this
+ * function additionally guarantees the connected IP is public.
+ */
+export async function safeFetchJson(
+  raw: string,
+  opts: { method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number; maxBytes?: number } = {},
+): Promise<SafeFetchResult> {
+  const url = new URL(raw);
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    throw new Error("Only http(s) URLs are allowed");
+  }
+  const allowPrivate = process.env.EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS === "true";
+  // Literal-IP hosts (http://169.254.169.254/, http://127.0.0.1/) skip DNS
+  // resolution entirely, so guardedLookup would never fire for them. Guard the
+  // literal here too, making this helper self-safe regardless of the caller.
+  if (!allowPrivate) {
+    const literalHost = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (isPrivateHost(literalHost)) {
+      throw new Error(`SSRF blocked: ${literalHost} is a private/loopback/metadata host`);
+    }
+  }
+  const { method = "GET", headers = {}, body, timeoutMs = 30_000, maxBytes = 16 * 1024 * 1024 } = opts;
+  const doRequest = url.protocol === "https:" ? httpsRequest : httpRequest;
+
+  return await new Promise<SafeFetchResult>((resolve, reject) => {
+    const req = doRequest(
+      url,
+      {
+        method,
+        headers,
+        // The guard IS the socket's resolver — the connected IP is the checked IP.
+        ...(allowPrivate ? {} : { lookup: guardedLookup }),
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        // Never follow redirects for a server-side fetch of an untrusted endpoint:
+        // a 3xx to an internal/metadata address would bypass the host guard.
+        if (status >= 300 && status < 400) {
+          res.resume();
+          resolve({ ok: false, status, statusText: res.statusMessage ?? "Redirect", json: () => { throw new Error("redirect not followed"); }, text: () => "" });
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let total = 0;
+        res.on("data", (c: Buffer) => {
+          total += c.length;
+          if (total > maxBytes) { req.destroy(new Error("response body exceeds cap")); return; }
+          chunks.push(c);
+        });
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          resolve({
+            ok: status >= 200 && status < 300,
+            status,
+            statusText: res.statusMessage ?? "",
+            json: () => JSON.parse(text),
+            text: () => text,
+          });
+        });
+        res.on("error", reject);
+      },
+    );
+    req.setTimeout(timeoutMs, () => req.destroy(new Error(`Request timed out (${timeoutMs}ms)`)));
+    req.on("error", reject);
+    if (body) req.write(body);
+    req.end();
+  });
 }

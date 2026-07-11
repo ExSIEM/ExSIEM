@@ -29,6 +29,7 @@ import {
   reconcileHoneypotRoute,
   testTriggerHoneypot,
   getHoneypotStats,
+  isReservedHoneypotPath,
   type Honeypot,
 } from "./deceptionEngine";
 import { eq, and, desc, gte, ilike, sql, count } from "drizzle-orm";
@@ -48,6 +49,13 @@ const log = createChildLogger("deception-routes");
 const honeypotPath = z.string()
   .max(512)
   .regex(/^\/[A-Za-z0-9._~%\-\/]*$/, "path must be a literal absolute path (no wildcards, params, or regex)")
+  // A honeypot path becomes an app.all() route registered BEFORE the real routes,
+  // so a path under a real application namespace (/api/*, /downloads/*, /assets/*,
+  // the root, …) would SHADOW the genuine handler for every tenant. Reject those
+  // here with a clear 400 (defense-in-depth: registerHoneypotRoute also refuses).
+  .refine((p) => !isReservedHoneypotPath(p), {
+    message: "path collides with a reserved application namespace (e.g. /api, /downloads, /assets, or /) and would shadow real routes",
+  })
   .optional();
 
 const createHoneypotSchema = z.object({

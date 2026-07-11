@@ -337,22 +337,35 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
       fileSizeBytes,
       isEncrypted: encryptionAlgorithm !== null,
     } as any);
-    // Stamp encryption metadata if we encrypted this batch. Same back-
-    // compat shape as uncompressed_bytes / column_stats — raw SQL with
-    // catch so installs that haven't run drizzle-kit push gracefully
-    // skip the columns. The reader handles null encryption_* columns
-    // as "this file is plaintext".
+    // Stamp encryption metadata if we encrypted this batch. Unlike the
+    // best-effort uncompressed_bytes / column_stats stamps below, this one is
+    // CRITICAL and must NOT be swallowed: the on-disk blob is already encrypted,
+    // and the source PG rows are hard-deleted a few lines down. If this UPDATE
+    // fails (transient deadlock/connection blip, or the encryption_* columns are
+    // missing on an un-migrated install), the ref would say "plaintext" (reader
+    // treats null encryption_algorithm as plaintext) while the bytes are
+    // ciphertext — the object becomes permanently unreadable AND its source is
+    // gone. So on failure we THROW to abort this batch BEFORE the DELETE, leaving
+    // the source rows intact for a retry. Operators on an old schema see a clear
+    // "run drizzle-kit push" signal instead of silent, unrecoverable data loss.
     if (encryptionAlgorithm) {
-      await db.execute(sql`
-        UPDATE log_object_references
-        SET encryption_algorithm = ${encryptionAlgorithm},
-            encryption_iv        = ${encryptionIv},
-            encryption_auth_tag  = ${encryptionAuthTag}
-        WHERE tenant_id = ${tenantId}
-          AND object_key = ${objectKey}
-      `).catch((err: any) => {
-        tlog.warn(`Could not persist encryption metadata (column may not exist on older installs): ${err?.message ?? String(err)}`);
-      });
+      try {
+        await db.execute(sql`
+          UPDATE log_object_references
+          SET encryption_algorithm = ${encryptionAlgorithm},
+              encryption_iv        = ${encryptionIv},
+              encryption_auth_tag  = ${encryptionAuthTag}
+          WHERE tenant_id = ${tenantId}
+            AND object_key = ${objectKey}
+        `);
+      } catch (err: any) {
+        throw new Error(
+          `Refusing to delete warm source rows: could not persist encryption metadata for ${objectKey} ` +
+          `(the blob is encrypted-at-rest but the reference would look like plaintext). ` +
+          `Ensure the log_object_references encryption_* columns exist (run drizzle-kit push). ` +
+          `Underlying error: ${err?.message ?? String(err)}`
+        );
+      }
     }
     // Best-effort: stamp the uncompressed-bytes column on the row we
     // just inserted, so the UI can compute the ratio. Silently no-op
@@ -426,12 +439,22 @@ async function transitionColdToFrozen(tenantId: string, config: TierConfig): Pro
       let finalKey = obj.objectKey || "";
 
       if (hasSeparateFrozenBucket) {
-        // Copy bytes from cold bucket to the frozen bucket under a new key
-        const frozenKey = finalKey.replace("cold/", "frozen/");
+        // Copy bytes VERBATIM from cold bucket to the frozen bucket under the
+        // SAME objectKey. We deliberately do NOT rewrite the "cold/"→"frozen/"
+        // prefix: for encrypted objects the GCM AAD is bound to
+        // `${tenantId}:${objectKey}` at write time (see transitionWarmToCold /
+        // encryptColdBlob), and the reader recomputes that AAD from the ref's
+        // current objectKey (coldTierQuery). Renaming the key while copying the
+        // ciphertext unchanged (no re-encryption) makes the read-side AAD differ
+        // from the write-side AAD, so the auth-tag check fails and EVERY
+        // encrypted object that transitions to a separate frozen bucket becomes
+        // permanently undecryptable — silent, unrecoverable loss of cold
+        // evidence. Keeping the key stable (only bucketId changes below) is
+        // byte-safe for both plaintext and encrypted objects; the "frozen"
+        // tier is already denoted by storageTier, not by the key prefix.
         try {
           const data = await readFromBucket(coldBucket!, finalKey);
-          await writeToBucket(frozenBucket!, frozenKey, data);
-          finalKey = frozenKey;
+          await writeToBucket(frozenBucket!, finalKey, data);
         } catch (copyErr: any) {
           tlog.error(`Cold→Frozen copy failed for ${finalKey}: ${copyErr?.message ?? String(copyErr)}`, { stack: copyErr?.stack });
           continue; // Don't relabel if the copy failed — data would be unreachable

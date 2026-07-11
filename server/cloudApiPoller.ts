@@ -21,7 +21,7 @@ import { eq, and, lte, sql, or, isNull } from "drizzle-orm";
 import { batchLogWriter } from "./batchLogWriter";
 import { createChildLogger } from "./logger";
 import { nextPollCursor } from "./cloudPollerCursor";
-import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
+import { isPublicFetchUrlSafe, safeFetchJson } from "./lib/ssrfGuard";
 import { encryptField, decryptField, isEncrypted } from "./security";
 
 const log = createChildLogger("cloud-api-poller");
@@ -222,15 +222,16 @@ async function pollSource(source: any): Promise<void> {
 
   let responseData: any;
   try {
-    // redirect: "error" — the endpoint was SSRF-validated above, but the default
-    // redirect:"follow" would let a public endpoint 3xx to an internal/metadata
-    // address (169.254.169.254, 127.0.0.1), which the initial-URL check can't
-    // see. Refuse to follow redirects for these server-side data fetches.
-    const res = await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(30_000) });
+    // safeFetchJson pins the SSRF host guard to the actual socket resolution
+    // (connect-time lookup) so DNS rebinding can't swing this validated public
+    // endpoint to an internal/metadata IP (169.254.169.254, 127.0.0.1) between the
+    // isAllowedCloudApiUrl check above and the connect. It also refuses redirects
+    // (a 3xx bounce to an internal address is never followed) and caps the body.
+    const res = await safeFetchJson(url, { headers, timeoutMs: 30_000 });
     if (!res.ok) {
       throw new Error(`HTTP ${res.status} ${res.statusText}`);
     }
-    responseData = await res.json();
+    responseData = res.json();
     // Clear any prior failure streak so the source comes back online on the
     // first successful response — operators who just fixed bad credentials
     // see the green status immediately, not after a 10-minute backoff window.
@@ -487,14 +488,13 @@ export async function validateCloudApiEndpoint(config: {
 
   let responseData: any;
   try {
-    // redirect: "error" — refuse to follow redirects so a public endpoint can't
-    // 3xx-bounce this validation fetch to an internal/metadata address after
-    // passing the initial SSRF check (see production poll path).
-    const res = await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(10_000) });
+    // safeFetchJson: connect-time SSRF guard (closes DNS-rebinding) + no redirect
+    // follow + body cap — same protection as the production poll path.
+    const res = await safeFetchJson(url, { headers, timeoutMs: 10_000 });
     if (!res.ok) {
       return { ok: false, eventCount: 0, sample: [], error: `HTTP ${res.status} ${res.statusText}` };
     }
-    responseData = await res.json();
+    responseData = res.json();
   } catch (err: any) {
     const msg = err?.name === "TimeoutError" ? "Request timed out (10s)" : (err?.message?.slice(0, 200) ?? "Connection failed");
     return { ok: false, eventCount: 0, sample: [], error: msg };

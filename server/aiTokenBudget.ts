@@ -1,11 +1,20 @@
 /**
- * Monthly AI token budget — a hard cost ceiling for token-based API plans.
+ * Monthly AI token budget — a cost ceiling for token-based API plans.
  *
  * Per-tenant: once a tenant's total tokens for the current month reach its
  * configured limit, aiModelProvider.chat() stops calling the model out
  * (graceful deny → callers fall back to their rule-based path). Usage is
  * recorded from the provider's real token counts when available, otherwise
  * estimated from text length.
+ *
+ * Enforcement is check-then-record (isOverBudget before the call, recordUsage
+ * after), so it is NOT a strict per-token ceiling under concurrency: a burst of
+ * requests that all read "under budget" before any of their usage is recorded can
+ * overshoot the limit by roughly (in-flight requests × tokens-per-call) within a
+ * single period. The overshoot is bounded by concurrency, not unbounded, and the
+ * recorded total is exact (the increment is atomic). Pre-flight token reservation
+ * would be required to make the cap strict; the current design trades that for not
+ * charging tenants for calls that never happen.
  *
  * Self-contained: the two tables are created with CREATE TABLE IF NOT EXISTS
  * (no migration required), matching the bladeAI ensure-table pattern. Every
