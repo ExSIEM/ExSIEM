@@ -16,6 +16,7 @@ import { getIngestMetrics, getCapacityState } from "../capacityMonitor";
 import { batchLogWriter } from "../batchLogWriter";
 import { getIngestQueueStats } from "../ingestQueue";
 import { getIngestQueueDrainStats } from "../ingestQueueDrain";
+import { isReplicaConfigured, isReplicaHealthy } from "../db";
 
 export function metricsEnabled(): boolean {
   return process.env.METRICS_ENABLED === "true";
@@ -78,6 +79,14 @@ export function renderPrometheus(): string {
     "gauge", m.ready ? 1 : 0);
   out += line("exsiem_ingest_spool_enabled", "1 when the durable disk spool is enabled.", "gauge", m.spoolEnabled ? 1 : 0);
   out += line("exsiem_ingest_queue_enabled", "1 when the durable PG queue is enabled.", "gauge", m.queueEnabled ? 1 : 0);
+
+  // ── DB read-replica routing (Tier 2 HA) ─────────────────────────────────────
+  out += line("exsiem_db_replica_configured",
+    "1 when a read replica (DATABASE_REPLICA_URL) is configured.",
+    "gauge", isReplicaConfigured() ? 1 : 0);
+  out += line("exsiem_db_replica_healthy",
+    "1 when the read replica is healthy and receiving replica-safe reads (0 = reads on primary).",
+    "gauge", isReplicaHealthy() ? 1 : 0);
 
   return out;
 }

@@ -163,6 +163,8 @@ jobs:
         run: npx tsx tests/community-simulated-label.test.ts
       - name: Cluster leader election (advisory-lock single leader for cluster-wide engines; per-node work stays per-node; single-node preserved)
         run: npx tsx tests/leader-election.test.ts
+      - name: DB read-replica routing + failover (replica only when configured+healthy; conn-error failover; default primary)
+        run: npx tsx tests/db-replica-routing.test.ts
       - name: OCSF 1.1 import/export (class/severity mapping, observables, loss-free round-trip, route wiring)
         run: npx tsx tests/ocsf.test.ts
       - name: Forensic report HMAC boundary (HTML report bound + regenerable; signed id/host; tamper rejected)

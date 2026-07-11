@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import { createChildLogger } from "../logger";
 const healthLog = createChildLogger("health");
-import { db } from '../db';
+import { db, isReplicaConfigured, isReplicaHealthy } from '../db';
 import { sql } from 'drizzle-orm';
 import { getIngestMetrics, isIngestReady, getCapacityState } from '../capacityMonitor';
 import { readFileSync } from 'fs';
@@ -88,7 +88,13 @@ export async function healthCheck(req: Request, res: Response) {
       environment: process.env.NODE_ENV || 'development',
       database: {
         status: dbStatus,
-        responseTime: dbResponseTime
+        responseTime: dbResponseTime,
+        // Read-replica routing (Tier 2 HA). When a replica is configured but
+        // unhealthy, reads have transparently failed over to the primary — the
+        // node is still fully serving, so this never degrades overall status.
+        replica: isReplicaConfigured()
+          ? { configured: true, healthy: isReplicaHealthy() }
+          : { configured: false },
       },
       memory: {
         used: Math.round(memoryUsage.heapUsed / 1024 / 1024), // MB

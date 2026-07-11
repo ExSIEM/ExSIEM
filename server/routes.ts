@@ -42,7 +42,7 @@ import productionSiemRoutes from "./routes/productionSiem";
 import { setupSecurity, authLimiter, apiLimiter, aiSearchLimiter, uploadLimiter, enforceTenantIsolation, auditLog, SecurityEvents, encryptField, decryptField, decryptMfaSecret, assertTenantAccess, getEffectiveTenantId, configTenantId } from "./security";
 import { insertUploadedFileSchema, insertAiInsightSchema, insertReportSchema, insertTenantSchema, insertAiModelSchema, insertUserSchema, insertOffenseSchema, insertMispConfigurationSchema, insertIocEntrySchema, insertReferenceSetSchema, insertNetworkAssetSchema, insertNetworkSegmentSchema, insertCustomDashboardSchema, insertDashboardWidgetSchema, insertDashboardSharedAccessSchema, insertRetentionPolicySchema, insertNotificationChannelSchema, insertBrandingConfigurationSchema, insertCustomThemeSchema, insertDetectionRuleSchema, insertReportTemplateSchema, insertAutomationPlaybookSchema, insertOffenseNoteSchema, insertCostMetricSchema, insertCredentialMonitoringDomainSchema, insertCredentialBreachSchema, insertDarkWebMentionSchema, insertUebaUserProfileSchema, insertUebaAnomalySchema, insertUebaRiskRuleSchema, securityLogs } from "@shared/schema";
 import { z } from "zod";
-import { db } from "./db";
+import { db, readQuery } from "./db";
 import { sql, and, eq, inArray, desc } from "drizzle-orm";
 import { sendThreatAlertEmail } from "./emailService";
 import { broadcastToTenant } from "./webPushService";
@@ -17365,13 +17365,16 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
       const periodMs = period === "7d" ? 7 * 86400000 : period === "48h" ? 2 * 86400000 : 86400000;
       const since = new Date(Date.now() - periodMs);
-      const [alertStats, offenseStats, logVolume, topCategories, topRules] = await Promise.all([
-        db.execute(sql`SELECT COUNT(*) FILTER (WHERE severity = 'critical') as critical_count, COUNT(*) FILTER (WHERE severity = 'high') as high_count, COUNT(*) FILTER (WHERE status = 'open') as open_count, COUNT(*) as total_count FROM alerts WHERE tenant_id = ${tenantId} AND created_at >= ${since}`),
-        db.execute(sql`SELECT COUNT(*) FILTER (WHERE status = 'open') as open_count, COUNT(*) FILTER (WHERE severity = 'critical') as critical_count, COUNT(*) as total_count FROM offenses WHERE tenant_id = ${tenantId} AND created_at >= ${since}`),
-        db.execute(sql`SELECT COUNT(*) as log_count FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since}`),
-        db.execute(sql`SELECT category, COUNT(*) as cnt FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} GROUP BY category ORDER BY cnt DESC LIMIT 5`),
-        db.execute(sql`SELECT title as rule_name, COUNT(*) as cnt FROM alerts WHERE tenant_id = ${tenantId} AND created_at >= ${since} GROUP BY title ORDER BY cnt DESC LIMIT 5`),
-      ]);
+      // Pure read-only aggregation over a time window — tolerant of a few seconds
+      // of replication lag, so route it to the read replica when one is healthy
+      // (readQuery falls back to the primary automatically otherwise).
+      const [alertStats, offenseStats, logVolume, topCategories, topRules] = await readQuery((d) => Promise.all([
+        d.execute(sql`SELECT COUNT(*) FILTER (WHERE severity = 'critical') as critical_count, COUNT(*) FILTER (WHERE severity = 'high') as high_count, COUNT(*) FILTER (WHERE status = 'open') as open_count, COUNT(*) as total_count FROM alerts WHERE tenant_id = ${tenantId} AND created_at >= ${since}`),
+        d.execute(sql`SELECT COUNT(*) FILTER (WHERE status = 'open') as open_count, COUNT(*) FILTER (WHERE severity = 'critical') as critical_count, COUNT(*) as total_count FROM offenses WHERE tenant_id = ${tenantId} AND created_at >= ${since}`),
+        d.execute(sql`SELECT COUNT(*) as log_count FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since}`),
+        d.execute(sql`SELECT category, COUNT(*) as cnt FROM security_logs WHERE tenant_id = ${tenantId} AND timestamp >= ${since} GROUP BY category ORDER BY cnt DESC LIMIT 5`),
+        d.execute(sql`SELECT title as rule_name, COUNT(*) as cnt FROM alerts WHERE tenant_id = ${tenantId} AND created_at >= ${since} GROUP BY title ORDER BY cnt DESC LIMIT 5`),
+      ]));
       const aRow = (alertStats.rows[0] as any) ?? {};
       const oRow = (offenseStats.rows[0] as any) ?? {};
       const lRow = (logVolume.rows[0] as any) ?? {};

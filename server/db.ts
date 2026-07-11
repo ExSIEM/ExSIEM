@@ -117,7 +117,124 @@ copyPool.on?.("error", (err: any) => {
   dbConnLog.error(`[DB] idle COPY client error (recovered): ${err?.message ?? String(err)}`);
 });
 
-export { pool, db, copyPool };
+// ── Read-replica routing + failover (Tier 2 HA) ──────────────────────────────
+//
+// Off by default: with DATABASE_REPLICA_URL unset, readDb() === db and
+// readQuery() runs straight on the primary — byte-for-byte current behavior.
+//
+// When set, replica-safe reads (analytics/dashboard aggregations, log search,
+// reports — anything that tolerates a few seconds of replication lag) can opt in
+// via readQuery()/readDb(). Writes and read-after-write paths keep using `db`
+// (the primary). If the replica is unhealthy (idle-connection error or a failed
+// health ping) reads transparently fall back to the primary, and readQuery()
+// additionally retries a connection-level failure on the primary in-flight — so
+// a replica outage degrades to primary-only, never to an error.
+const REPLICA_URL = process.env.DATABASE_REPLICA_URL?.trim() || "";
+const REPLICA_PING_MS = Math.max(1_000, parseInt(process.env.DB_REPLICA_PING_MS ?? "10000", 10));
+let replicaPool: any = null;
+let replicaDb: any = null;
+let replicaHealthy = false; // pessimistic until the first successful ping
+
+/** Pure routing decision — exported for tests. */
+export function chooseReadTarget(state: { configured: boolean; healthy: boolean }): "replica" | "primary" {
+  return state.configured && state.healthy ? "replica" : "primary";
+}
+
+/** A connection-level (not query-logic) failure that warrants failover to primary. */
+export function isConnectionError(err: any): boolean {
+  const code = err?.code ? String(err.code) : "";
+  // pg/network connection failure classes — NOT constraint/syntax/etc.
+  if (["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EPIPE", "ENOTFOUND", "EHOSTUNREACH", "57P01", "57P03", "08006", "08001", "08004"].includes(code)) return true;
+  const msg = String(err?.message ?? "").toLowerCase();
+  return /connect|connection|terminat|shut\s?(down|ting)|shutdown|timeout|socket/.test(msg);
+}
+
+if (REPLICA_URL) {
+  const replicaIsNeon = REPLICA_URL.includes("neon.tech") || REPLICA_URL.includes("neon.database");
+  const REPLICA_POOL_MAX = Math.max(2, Math.floor(POOL_TOTAL_MAX / Math.max(1, RESOLVED_WORKER_COUNT)));
+  if (replicaIsNeon) {
+    const { Pool: NeonPool } = await import('@neondatabase/serverless');
+    const { drizzle: neonDrizzle } = await import('drizzle-orm/neon-serverless');
+    replicaPool = new NeonPool({ connectionString: REPLICA_URL, max: REPLICA_POOL_MAX, min: POOL_MIN, idleTimeoutMillis: IDLE_TIMEOUT, connectionTimeoutMillis: 5_000 });
+    replicaDb = neonDrizzle({ client: replicaPool, schema });
+  } else {
+    const { Pool: PgPool } = await import('pg');
+    const { drizzle: pgDrizzle } = await import('drizzle-orm/node-postgres');
+    replicaPool = new PgPool({ connectionString: REPLICA_URL, max: REPLICA_POOL_MAX, min: POOL_MIN, idleTimeoutMillis: IDLE_TIMEOUT, connectionTimeoutMillis: 5_000, statement_timeout: 30_000 });
+    replicaDb = pgDrizzle({ client: replicaPool, schema });
+  }
+  replicaPool.on?.("error", (err: any) => {
+    replicaHealthy = false;
+    dbConnLog.error(`[DB] replica idle client error → failing over reads to primary: ${err?.message ?? String(err)}`);
+  });
+  const pingReplica = async () => {
+    try {
+      const c = await replicaPool.connect();
+      try { await c.query("SELECT 1"); } finally { c.release(); }
+      if (!replicaHealthy) dbConnLog.info("[DB] read replica healthy — routing replica-safe reads to it");
+      replicaHealthy = true;
+    } catch (err: any) {
+      if (replicaHealthy) dbConnLog.error(`[DB] read replica ping failed → reads on primary: ${err?.message ?? String(err)}`);
+      replicaHealthy = false;
+    }
+  };
+  void pingReplica();
+  setInterval(pingReplica, REPLICA_PING_MS).unref?.();
+  dbConnLog.info(`[DB] Read replica configured (pool ${REPLICA_POOL_MAX}/worker, ping ${REPLICA_PING_MS}ms)`);
+}
+
+export function isReplicaConfigured(): boolean { return !!REPLICA_URL; }
+export function isReplicaHealthy(): boolean { return replicaHealthy; }
+
+/** The drizzle instance to use for a replica-safe read: the replica when healthy, else the primary. */
+export function readDb(): typeof db {
+  return chooseReadTarget({ configured: !!REPLICA_URL, healthy: replicaHealthy }) === "replica" ? replicaDb : db;
+}
+
+/**
+ * Pure failover algorithm — exported for tests. Runs the replica exec for a
+ * "replica" target; on a connection-level error it invokes onReplicaConnError
+ * and retries on the primary exec. Non-connection (query-logic) errors propagate
+ * unchanged and never retry. A "primary" target runs the primary exec directly.
+ */
+export async function runReadWithFailover<T>(
+  target: "replica" | "primary",
+  replicaExec: () => Promise<T>,
+  primaryExec: () => Promise<T>,
+  onReplicaConnError: () => void,
+): Promise<T> {
+  if (target === "primary") return primaryExec();
+  try {
+    return await replicaExec();
+  } catch (err: any) {
+    if (isConnectionError(err)) {
+      onReplicaConnError();
+      return primaryExec();
+    }
+    throw err;
+  }
+}
+
+/**
+ * Run a replica-safe read with automatic failover. `fn` receives the chosen
+ * drizzle instance. On a connection-level failure against the replica the query
+ * is retried once on the primary (and the replica is marked unhealthy); query
+ * errors (constraint/syntax/etc.) are NOT retried and propagate unchanged.
+ */
+export async function readQuery<T>(fn: (d: typeof db) => Promise<T>): Promise<T> {
+  const target = chooseReadTarget({ configured: !!REPLICA_URL, healthy: replicaHealthy });
+  return runReadWithFailover<T>(
+    target,
+    () => fn(replicaDb),
+    () => fn(db),
+    () => {
+      replicaHealthy = false;
+      dbConnLog.error("[DB] replica read failed (connection) → retried on primary; replica marked unhealthy");
+    },
+  );
+}
+
+export { pool, db, copyPool, replicaPool };
 
 /**
  * Warm up the connection pool by establishing POOL_MIN connections immediately
