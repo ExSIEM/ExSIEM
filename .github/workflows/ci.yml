@@ -165,6 +165,8 @@ jobs:
         run: npx tsx tests/ocsf.test.ts
       - name: Forensic report HMAC boundary (HTML report bound + regenerable; signed id/host; tamper rejected)
         run: npx tsx tests/forensic-report-integrity.test.ts
+      - name: AI output clamp on the flush path (severity enum, score/confidence range, bounded strings/tags)
+        run: npx tsx tests/ai-output-clamp.test.ts
       - name: Agent sidecar auto-provisioner (manifest fetch, os/arch select, download+verify, fail-closed, idempotent)
         run: npx tsx tests/agent-ktelfetch.test.ts
       - name: Hardware harness simulation

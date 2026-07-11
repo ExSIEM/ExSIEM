@@ -1362,6 +1362,55 @@ ${indicators.length > 0 ? `\nPre-detected indicators: ${indicators.join(", ")}` 
 ${log.level === "error" ? "\nNote: ERROR-level log — evaluate with higher scrutiny." : ""}`;
 }
 
+// Allowed insight/offense severities. A model (or a prompt-injected log steering
+// the model's output) must not be able to widen this set.
+const AI_SEVERITY_SET = new Set(["critical", "high", "medium", "low", "info"]);
+
+/**
+ * Clamp a single AI-produced "threat" to safe, in-range values before it is
+ * persisted or allowed to drive offense creation. This is the output-validation
+ * boundary on the highest-volume AI path: `callAIForAnalysis` returns whatever the
+ * model emitted, and that output is influenced by log content an attacker can
+ * write. Without clamping, a hallucinated (or injected) `threatScore: "9999"` or
+ * `severity: "critical"` auto-spawns critical offenses at will (alert-flood /
+ * false-positive DoS), and unbounded title/description/tags pollute the store and
+ * reach the UI. Pure and exported for tests.
+ */
+export function normalizeAiThreat(raw: any, fallbackIocCount = 0): {
+  title: string; description: string; category: string; severity: string;
+  confidence: string; threatScore: string; iocCount: number; mispTags: string[];
+} {
+  const clean = (v: unknown, max: number) =>
+    String(v ?? "").replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, max);
+  const clampNum = (v: unknown, lo: number, hi: number, dflt: number): number => {
+    const n = typeof v === "number" ? v : parseFloat(String(v ?? ""));
+    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
+  };
+  const sev = String(raw?.severity ?? "").toLowerCase().trim();
+  const iocRaw = Number(raw?.iocCount);
+  // Match the prior `threat.iocCount || logIocCount` intent: a positive model
+  // count wins (clamped), otherwise fall back to the count extracted from the log.
+  const iocCount = Number.isFinite(iocRaw) && iocRaw > 0
+    ? Math.min(1_000_000, Math.floor(iocRaw))
+    : Math.max(0, fallbackIocCount | 0);
+  const tags = [
+    ...(Array.isArray(raw?.mispTags) ? raw.mispTags : []),
+    ...(raw?.mitreTacticId ? [raw.mitreTacticId] : []),
+    ...(raw?.mitreTechniqueId ? [raw.mitreTechniqueId] : []),
+  ].filter((t: unknown) => typeof t === "string")
+    .map((t: string) => clean(t, 64)).filter(Boolean).slice(0, 32);
+  return {
+    title: clean(raw?.title, 200) || "AI Threat Detection",
+    description: clean(raw?.description, 4000),
+    category: clean(raw?.category, 64) || "threat_detection",
+    severity: AI_SEVERITY_SET.has(sev) ? sev : "medium",
+    confidence: clampNum(raw?.confidence, 0, 100, 75).toFixed(1),
+    threatScore: clampNum(raw?.threatScore, 0, 10, 5).toFixed(1),
+    iocCount,
+    mispTags: tags,
+  };
+}
+
 async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEntry): Promise<void> {
   const tenantId = log.tenantId;
   if (!tenantId || threats.length === 0) return;
@@ -1369,20 +1418,20 @@ async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEn
   const logIocs = extractIOCs(log.message || "");
   const iocCount = Object.values(logIocs).reduce((sum, arr) => sum + arr.length, 0);
 
+  // Validate/clamp every model-produced field ONCE, then drive both persistence
+  // and the offense-creation decision off the clamped values (not the raw output).
+  const normalized = threats.map(t => normalizeAiThreat(t, iocCount));
+
   // Build all insight rows in-memory then batch-insert (N inserts → 1)
-  const insightRows = threats.map(threat => ({
-    title: threat.title || "AI Threat Detection",
-    description: threat.description || "",
-    category: threat.category || "threat_detection",
-    severity: threat.severity || "medium",
-    confidence: threat.confidence || "75.0",
-    threatScore: threat.threatScore || "5.0",
-    iocCount: threat.iocCount || iocCount,
-    mispTags: [
-      ...(threat.mispTags || []),
-      ...(threat.mitreTacticId ? [threat.mitreTacticId] : []),
-      ...(threat.mitreTechniqueId ? [threat.mitreTechniqueId] : []),
-    ],
+  const insightRows = normalized.map(t => ({
+    title: t.title,
+    description: t.description,
+    category: t.category,
+    severity: t.severity,
+    confidence: t.confidence,
+    threatScore: t.threatScore,
+    iocCount: t.iocCount,
+    mispTags: t.mispTags,
     aiModel: modelName,
     tenantId,
     emailSent: false,
@@ -1407,17 +1456,17 @@ async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEn
   // Build a single batch of offense rows for all qualifying threats
   const offenseRows: any[] = [];
   for (let i = 0; i < insertedInsights.length; i++) {
-    const threat = threats[i];
-    const score = parseFloat(threat.threatScore || "0");
-    if (threat.severity === "critical" || score >= threshold) {
+    const t = normalized[i];
+    const score = parseFloat(t.threatScore); // already clamped to [0,10]
+    if (t.severity === "critical" || score >= threshold) {
       offenseRows.push({
         tenantId,
-        title: `AI: ${threat.title}`,
-        description: `${threat.description || ""}\n\nSource IP: ${log.sourceIp || "N/A"}`,
-        severity: threat.severity,
+        title: `AI: ${t.title}`,
+        description: `${t.description}\n\nSource IP: ${log.sourceIp || "N/A"}`,
+        severity: t.severity,
         status: "open",
         source: `ai/${modelName}`,
-        category: threat.category || "other",
+        category: t.category,
         lastUpdated: new Date(),
       });
     }
