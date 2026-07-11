@@ -606,12 +606,25 @@ interface PersistArgs {
 const flushBuffer: any[] = [];
 let flushTimer: NodeJS.Timeout | null = null;
 
+const MAX_FLUSH_BUFFER = 5000;
+
 function scheduledFlush(): Promise<void> {
   if (flushBuffer.length === 0) return Promise.resolve();
   const rows = flushBuffer.splice(0, flushBuffer.length);
   return db.insert(networkFlows)
     .values(rows)
-    .catch((err: any) => nfLog.error(`DB insert error: ${err?.message ?? String(err)}`, { stack: err?.stack }));
+    .then(() => {})
+    .catch((err: any) => {
+      nfLog.error(`DB insert error: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      // Requeue the spliced batch (front, preserving order) so a transient DB
+      // error / pool exhaustion doesn't silently DROP network flows — the next
+      // timer retries. Cap the buffer so a sustained outage can't grow memory
+      // without bound (drop oldest past the cap, matching the log path's bias).
+      flushBuffer.unshift(...rows);
+      if (flushBuffer.length > MAX_FLUSH_BUFFER) {
+        flushBuffer.splice(0, flushBuffer.length - MAX_FLUSH_BUFFER);
+      }
+    });
 }
 
 function persistFlow(args: PersistArgs): void {

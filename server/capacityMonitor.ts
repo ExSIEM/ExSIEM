@@ -91,6 +91,7 @@ export function isIngestReady(state: CapacityState): boolean {
 // ── Live monitor ────────────────────────────────────────────────────────────
 
 let _timer: NodeJS.Timeout | null = null;
+let _replayInFlight = false;
 let _state: CapacityState = "healthy";
 let _lastSample: CapacitySample | null = null;
 let _prevDropped = 0;
@@ -165,6 +166,35 @@ async function sample(): Promise<void> {
     } else if (next === "critical" && now - _lastWebhookAt >= WEBHOOK_COOLDOWN_MS) {
       // Sustained critical — keep asking for capacity until it clears.
       void pokeScaleOut(s);
+    }
+
+    // Runtime spool replay — the missing "capacity freed → replay" edge. The
+    // durable spool was otherwise only drained once at boot, so logs spilled
+    // during a transient burst/DB blip stayed invisible to search/detection/
+    // correlation until the next restart, and spoolBytes>0 pinned the node in
+    // "spilling" forever. When the spool has data and there's spare capacity
+    // (not critical, queue shallow, no active loss this tick), replay a BOUNDED
+    // slice back into storage. Guarded against overlap; replayFromSpool only
+    // ack's a segment after a successful write, so a mid-replay DB failure loses
+    // nothing (the segment is retried next tick). No-op when spooling is off.
+    const newLoss = (totalDropped - _prevDropped) > 0 || (spoolEvicted - _prevEvicted) > 0;
+    if (bw.spoolBytes > 0 && !_replayInFlight && next !== "critical" && !newLoss
+        && s.queueDepth < BACKUP_QUEUE) {
+      _replayInFlight = true;
+      void (async () => {
+        try {
+          const { storage } = await import("./storage");
+          const { replayed } = await batchLogWriter.replayFromSpool(
+            (logs) => storage.createSecurityLogBatch(logs as any, { idempotent: true }).then(() => {}),
+            { maxBatches: 4 },
+          );
+          if (replayed > 0) clog.info(`[Capacity] replayed ${replayed} spooled events back into storage`);
+        } catch (err: any) {
+          clog.warn(`[Capacity] spool replay failed (will retry next tick): ${err?.message ?? err}`);
+        } finally {
+          _replayInFlight = false;
+        }
+      })();
     }
 
     _prevDropped = totalDropped;

@@ -1234,7 +1234,7 @@ function parseHAProxyLog(line: string): NormalizedLog | null {
     category: "web",
     message: line,
     sourceIp: m[1],
-    port: parseInt(m[2]),
+    port: safePort(m[2]),
     action: method ?? (Number.isFinite(status) ? (status >= 400 ? "denied" : "allowed") : undefined),
     rawLine: line,
     parserUsed: "haproxy",
@@ -1837,7 +1837,7 @@ function parseVPCFlowLog(line: string): NormalizedLog | null {
     message: `${action} ${fields[7]} ${fields[3]}:${fields[5]} → ${fields[4]}:${fields[6]} (${fields[8]} packets, ${fields[9]} bytes)`,
     sourceIp: fields[3],
     destinationIp: fields[4],
-    port: parseInt(fields[6]) || undefined,
+    port: safePort(fields[6]),
     protocol: fields[7] === "6" ? "tcp" : fields[7] === "17" ? "udp" : fields[7],
     action: action === "REJECT" ? "blocked" : "allowed",
     rawLine: line,
@@ -2296,7 +2296,7 @@ function parseJuniper(line: string): NormalizedLog | null {
     return {
       timestamp: new Date(), source: "juniper", level: /DENY|CLOSE/.test(rtFlow[1]) ? "warn" : "info",
       category: "firewall", message: line, sourceIp: rtFlow[2], destinationIp: rtFlow[4],
-      port: parseInt(rtFlow[5]), protocol, action: /DENY/.test(rtFlow[1]) ? "blocked" : "allowed",
+      port: safePort(rtFlow[5]), protocol, action: /DENY/.test(rtFlow[1]) ? "blocked" : "allowed",
       rawLine: line, parserUsed: "juniper",
     };
   }

@@ -9,9 +9,30 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.149.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.150.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.149.0) — Round 64: a phantom deactivation control, inflated breach risk, dead Sigma rules, false-green SLA:**
+> **Latest (2.150.0) — Round 65: ingest durability (spool never replayed, netflow/shutdown loss) + a hot-path ReDoS:**
+> a four-way multi-agent sweep (ingest/batch-writer, incident/offense/case lifecycle, notifications, parser engine),
+> every finding verified against source. **Ingest —** the durable disk spool (where valid logs are written under
+> backpressure/DB blips) was only ever drained once, at **boot** — so logs spilled during a live burst stayed
+> invisible to search/detection/correlation until the next restart (days), and the node was pinned in the "spilling"
+> capacity state forever; added the missing "capacity-freed → replay" edge (bounded, overlap-guarded, replays only
+> when there's spare capacity). The **NetFlow** flush spliced its batch out *before* the insert and only logged on
+> error, so a transient DB hiccup silently dropped up to a full buffer of flows every failed flush — now requeued
+> (bounded). And graceful shutdown never stopped the **syslog/netflow collectors**, so every clean shutdown lost the
+> netflow buffer (process.exit fired before its 500ms flush timer) and raced late syslog parses into torn-down writer
+> lanes — the producers are now stopped (and their buffers drained) first. **Parsers —** the strict ReDoS gate for
+> untrusted custom-parser / Sigma `|re` regexes missed **adjacent overlapping greedy quantifiers** (`\d+\d+\d+\d+\d+x`,
+> `\w+\w+x`, `[a-z]+[a-z]+x`) — a positive-shorthand run the "broad" degree counter skips but which backtracks O(nᵏ)
+> and hangs the ingest worker on a ~1KB line (a cross-tenant DoS reachable from an authored parser regex); added a
+> precise char-set overlap check that rejects those while still accepting safe disjoint runs like `\d+\s+\w+`. Plus
+> `safePort` clamping on three vendor parsers (HAProxy/VPC-Flow/Juniper) that used raw `parseInt` (an out-of-range
+> port aborts the whole batch insert). **Incident —** bulk-acknowledging a *resolved* offense left `resolvedAt` set
+> (a phantom MTTR sample) — now cleared like the single-item path; and a superadmin compliance view counted open
+> offenses across **all** tenants — now scoped. **Notifications:** swept, no defects (already hardened). See
+> [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.149.0) — Round 64: a phantom deactivation control, inflated breach risk, dead Sigma rules, false-green SLA:**
 > a four-way multi-agent sweep (auth/RBAC, UEBA/BLADE, compliance/reporting, threat-intel/correlation), every finding
 > verified against source. **Auth —** the admin "deactivate user" control was a **phantom**: the `users` table had no
 > `is_active` column, so `PATCH /api/users {isActive:false}` returned 200 and revoked sessions but never persisted

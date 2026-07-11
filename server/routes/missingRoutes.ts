@@ -704,11 +704,15 @@ router.get("/data-fields", isAuthenticated, async (_req: Request, res: Response)
 router.get("/compliance/assessments", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
-    // Derive assessment coverage from actual offense data (best-effort)
-    const openCount = await db.select({ n: count() }).from(offenses)
-      .where(tenantId
-        ? and(eq(offenses.tenantId, tenantId), sql`${offenses.status} IN ('open','new','investigating')`)
-        : sql`${offenses.status} IN ('open','new','investigating')`);
+    // Derive assessment coverage from actual offense data (best-effort). Only
+    // count within the caller's tenant — when tenantId is null (a superadmin with
+    // no tenant selected) the old query dropped the predicate and counted open
+    // offenses across EVERY tenant, feeding a cross-tenant aggregate into the
+    // score. Skip the count in that case (baseline 0) rather than leak.
+    const openCount = tenantId
+      ? await db.select({ n: count() }).from(offenses)
+          .where(and(eq(offenses.tenantId, tenantId), sql`${offenses.status} IN ('open','investigating')`))
+      : [{ n: 0 }];
     const open = Number(openCount[0]?.n || 0);
     res.json([
       { id: "pci-dss",  framework: "PCI DSS 4.0",       status: open > 5 ? "at_risk" : "compliant", score: Math.max(60, 100 - open * 4), lastAssessed: new Date().toISOString() },

@@ -577,13 +577,19 @@ class BatchLogWriter {
    */
   async replayFromSpool(
     writeBatch: (logs: BatchLogEntry[]) => Promise<void>,
-    opts?: { batchSize?: number },
+    opts?: { batchSize?: number; maxBatches?: number },
   ): Promise<{ replayed: number }> {
     const spool = this.getSpool();
     if (!spool || !spool.hasData()) return { replayed: 0 };
     const size = opts?.batchSize && opts.batchSize > 0 ? opts.batchSize : 5000;
+    // Bound the number of segments drained per call. Boot replay leaves this
+    // unset (drain everything at once), but the runtime capacity-monitor trigger
+    // caps it so a large spool is replayed GRADUALLY across sample ticks rather
+    // than in one burst that competes with live ingest.
+    const maxBatches = opts?.maxBatches && opts.maxBatches > 0 ? opts.maxBatches : Infinity;
     let replayed = 0;
-    while (spool.hasData()) {
+    let batches = 0;
+    while (spool.hasData() && batches < maxBatches) {
       const b = spool.nextBatch(size);
       if (!b) break;
       if (b.events.length === 0) { b.ack(); continue; }
@@ -592,6 +598,7 @@ class BatchLogWriter {
       await writeBatch(b.events);
       b.ack();
       replayed += b.events.length;
+      batches++;
     }
     if (replayed > 0) writerLog.info(`[BatchWriter] replayed ${replayed} spooled events into storage`);
     return { replayed };

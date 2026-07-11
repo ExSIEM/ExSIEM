@@ -792,6 +792,21 @@ async function startServer(): Promise<void> {
         }
       }
 
+      // Stop the ingest PRODUCERS first so no new events enter the writer's
+      // lanes after we flush/spill them. The netflow collector's stop awaits its
+      // own buffer flush (up to 200 rows / a pending 500ms timer) — otherwise
+      // process.exit fired before that timer and every graceful shutdown lost the
+      // buffered flows; the syslog stop closes the UDP/TCP sockets + Piscina pool
+      // so late parser callbacks can't enqueue into lanes whose timers are cleared.
+      try {
+        const { stopNetflowCollector } = await import("./netflowCollector");
+        await stopNetflowCollector();
+      } catch (e: any) { log(`netflowCollector stop failed: ${e?.message}`); }
+      try {
+        const { stopSyslogServer } = await import("./syslogServer");
+        stopSyslogServer();
+      } catch (e: any) { log(`syslogServer stop failed: ${e?.message}`); }
+
       // Stop WebSocket server and ingest forwarder before log writer
       try { wsManager.shutdown(); } catch (e: any) { log(`wsManager shutdown failed: ${e?.message}`); }
       try {

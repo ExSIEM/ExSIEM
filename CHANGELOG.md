@@ -2,6 +2,56 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.150.0] - 2026-07-11
+
+### Round 65: ingest durability (spool never replayed, netflow/shutdown loss) + a hot-path ReDoS
+
+A four-way multi-agent sweep (ingest/batch-writer, incident/offense/case lifecycle,
+notifications/integrations, parser engine). Every finding traced against current source
+before fixing; the notifications subsystem swept clean (already hardened).
+
+**Ingest durability** (`batchLogWriter.ts`, `capacityMonitor.ts`, `netflowCollector.ts`, `index.ts`)
+- **HIGH — the durable spool was never replayed at runtime.** Valid logs spilled to the
+  disk spool under backpressure / a DB blip (`INGEST_SPOOL_ENABLED`) were only ever drained
+  back into storage once, at boot (`replayFromSpool` had a single caller). So logs spilled
+  during a live burst stayed absent from search/detection/correlation until the next process
+  restart (potentially days), and `spoolBytes > 0` pinned the node in the `spilling` capacity
+  state forever. Added the missing "capacity-freed → replay" edge to the capacity sampler:
+  when the spool has data and there's spare capacity (not critical, queue shallow, no active
+  loss this tick), it replays a bounded slice (`maxBatches`) back into storage — overlap-guarded,
+  and each segment is only ack'd after a successful write so a mid-replay failure loses nothing.
+- **MED — NetFlow flush dropped its batch on any DB error.** `scheduledFlush` spliced all rows
+  out of the buffer *before* the insert and the `.catch` only logged, so a transient pool
+  exhaustion / DB restart silently discarded up to a full buffer of flows every failed flush.
+  Now requeues the batch (front, order-preserving) for the next timer, bounded to 5000 rows.
+- **MED — graceful shutdown never stopped the ingest producers.** `stopNetflowCollector` /
+  `stopSyslogServer` were defined but never called, so every clean shutdown lost the netflow
+  buffer (`process.exit` fired before its 500ms flush timer) and raced late syslog parser
+  callbacks into writer lanes whose timers were already cleared. The collectors are now stopped
+  (netflow awaits its own final flush) before the batch writer is torn down.
+
+**Parser engine** (`customParserEngine.ts`, `logParsers.ts`)
+- **HIGH — ReDoS bypass in the strict untrusted-regex gate.** `isSafeRegex` (which guards user
+  custom-parser `detectRegex`/field regexes and imported Sigma `|re` patterns) missed adjacent
+  overlapping greedy quantifiers — `\d+\d+\d+\d+\d+x`, `\w+\w+x`, `[a-z]+[a-z]+x` — because
+  `broadUnboundedQuantifierCount` deliberately ignores positive shorthands/classes (safe only
+  when a separating literal segments the run). Adjacent with no separator they backtrack O(nᵏ)
+  and hang the single-threaded ingest worker on a ~1KB non-matching line — a cross-tenant ingest
+  DoS reachable from an authored parser regex. Added a precise char-set overlap check (bitmask
+  over disjoint DIGIT/ALPHA/SPACE/OTHER categories) that rejects overlapping adjacent runs while
+  still accepting safe disjoint ones (`\d+\s+\w+`, `\s+\S+`, `\W+\w+`).
+- **LOW — three vendor parsers used raw `parseInt` for ports** (HAProxy, VPC Flow, Juniper) where
+  an out-of-range value overflows the Postgres `integer` column and aborts the whole batch insert.
+  Switched to the existing `safePort` clamp (introduced for exactly this on the PAN-OS path).
+
+**Incident / offense lifecycle** (`routes.ts`, `routes/missingRoutes.ts`)
+- **MED — `bulkUpdateOffenses` left `resolvedAt` set when reopening a resolved offense**
+  (`bulk/acknowledge` → `investigating`). MTTR keys on `resolvedAt` presence, not status, so the
+  now-active offense kept contributing a phantom MTTR sample. Now cleared on non-terminal
+  transitions, matching the single-item PATCH and the SOC bulk path.
+- **LOW — compliance-assessment open-offense count could span all tenants** when `tenantId` was
+  null (a superadmin with no tenant selected). Now scoped to the caller's tenant.
+
 ## [2.149.0] - 2026-07-11
 
 ### Round 64: phantom deactivation control, inflated breach risk, dead Sigma rules, false-green SLA

@@ -254,6 +254,71 @@ export function isSafeRegexShape(pattern: string): boolean {
   return true;
 }
 
+// Character-set model as a bitmask over four DISJOINT categories, so overlap is a
+// precise set-intersection test (mask & mask). This distinguishes complements
+// like \s vs \S (disjoint) from genuine overlaps like \d vs \w.
+const _CC_DIGIT = 1;  // 0-9
+const _CC_ALPHA = 2;  // a-zA-Z_ (the non-digit part of \w)
+const _CC_SPACE = 4;  // whitespace
+const _CC_OTHER = 8;  // punctuation / everything else
+const _CC_ALL = _CC_DIGIT | _CC_ALPHA | _CC_SPACE | _CC_OTHER;
+
+// Detect adjacent greedy quantifiers over OVERLAPPING character sets — the
+// polynomial-backtracking shape broadUnboundedQuantifierCount misses because it
+// deliberately ignores positive shorthands/classes (safe ONLY when a separating
+// literal segments the run). `\d+\d+\d+\d+\d+x`, `\w+\w+x`, `[a-z]+[a-z]+x`,
+// `\S+\S+x` all backtrack O(nᵏ) on a non-matching tail and hang the ingest
+// worker; `\d+\s+\w+` and `\s+\S+` do NOT (disjoint sets) and stay accepted.
+// Groups/alternation break the adjacency chain (grouped high-degree forms are
+// caught by the shape gate's repeated-group pattern), so this targets the
+// ungrouped case. Returns the atom's char-set mask, or 0 for a narrow literal.
+function hasAdjacentOverlapQuantifiers(re: string): boolean {
+  let i = 0; const n = re.length;
+  const consumeQuant = (): boolean => {
+    if (i >= n) return false;
+    const q = re[i];
+    if (q === "*" || q === "+") { i++; if (i < n && (re[i] === "?" || re[i] === "+")) i++; return true; }
+    if (q === "?") { i++; if (i < n && (re[i] === "?" || re[i] === "+")) i++; return false; }
+    if (q === "{") {
+      let k = i + 1, body = "";
+      while (k < n && re[k] !== "}") { body += re[k]; k++; }
+      if (k < n) { i = k + 1; if (i < n && (re[i] === "?" || re[i] === "+")) i++; return /^\d*,$/.test(body); }
+    }
+    return false;
+  };
+  let prev = 0; // char-set mask of the immediately-preceding unbounded-quantified wide atom (0 = none)
+  while (i < n) {
+    const c = re[i];
+    let mask = 0;
+    if (c === "(" || c === ")" || c === "|") { prev = 0; i++; continue; } // group/alt boundary resets adjacency
+    else if (c === "\\") {
+      const nx = re[i + 1];
+      if (nx === "d") mask = _CC_DIGIT;
+      else if (nx === "w") mask = _CC_DIGIT | _CC_ALPHA;
+      else if (nx === "s") mask = _CC_SPACE;
+      else if (nx === "S") mask = _CC_ALL & ~_CC_SPACE;   // non-whitespace
+      else if (nx === "D") mask = _CC_ALL & ~_CC_DIGIT;   // non-digit
+      else if (nx === "W") mask = _CC_ALL & ~(_CC_DIGIT | _CC_ALPHA); // non-word
+      else mask = 0; // escaped literal — narrow separator
+      i += 2;
+    } else if (c === ".") { mask = _CC_ALL; i++; }
+    else if (c === "[") {
+      i++; if (i < n && re[i] === "^") i++; if (i < n && re[i] === "]") i++;
+      while (i < n && re[i] !== "]") { if (re[i] === "\\") i++; i++; }
+      if (i < n) i++;
+      mask = _CC_ALL; // conservative — a class can match many chars
+    } else { mask = 0; i++; }
+    const unbounded = consumeQuant();
+    if (mask && unbounded) {
+      if (prev && (prev & mask) !== 0) return true;
+      prev = mask;
+    } else {
+      prev = 0; // a narrow literal or a bounded atom breaks the chain
+    }
+  }
+  return false;
+}
+
 // STRICT gate — the shape gate PLUS quantitative limits. For UNTRUSTED, attacker-
 // authored patterns that run against the larger 16 KB ingest line: user custom-parser
 // detectRegex/field regexes and imported Sigma `|re` modifiers. There a degree-≥3
@@ -264,6 +329,10 @@ export function isSafeRegexShape(pattern: string): boolean {
 export function isSafeRegex(pattern: string): boolean {
   if (!isSafeRegexShape(pattern)) return false;
   if (broadUnboundedQuantifierCount(pattern) >= 3) return false;
+  // Reject adjacent overlapping greedy quantifiers (`\d+\d+…`, `\w+\w+`,
+  // `[a-z]+[a-z]+`) — positive-shorthand/class runs the broad-degree counter
+  // skips but which still backtrack polynomially with no separating literal.
+  if (hasAdjacentOverlapQuantifiers(pattern)) return false;
   const quantifierCount = (pattern.match(/[+*?]/g) || []).length;
   if (quantifierCount > 10) return false;
   return true;

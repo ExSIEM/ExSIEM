@@ -16887,7 +16887,12 @@ Be specific, actionable, and concise. Use security terminology.`;
     // excluded from the UPDATE unless the target status equals their current one
     // (a harmless no-op).
     const result = await db.update(offensesTable)
-      .set({ status: status as any, ...(status === "resolved" || status === "closed" ? { resolvedAt: new Date() } : {}) })
+      // Set resolvedAt when moving to a terminal-ish state, and CLEAR it when
+      // moving back to an active one (e.g. bulk/acknowledge → investigating on a
+      // previously-resolved offense). MTTR keys on resolvedAt presence, not status,
+      // so leaving a stale resolvedAt on a reopened offense kept a phantom MTTR
+      // sample. Mirrors the single-item PATCH and the SOC bulk path.
+      .set({ status: status as any, resolvedAt: (status === "resolved" || status === "closed") ? new Date() : null })
       .where(and(
         inArray(offensesTable.id, offenseIds),
         eq(offensesTable.tenantId, tenantId),

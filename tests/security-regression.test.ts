@@ -1365,6 +1365,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "auth.ts: OIDC, native-session, and API-key auth must each reject a deactivated user (isActive===false)");
 }
 
+// ── 143. Untrusted-regex gate must reject adjacent overlapping greedy quantifiers ─
+{
+  const cpe = stripComments(read("server/customParserEngine.ts"));
+  // isSafeRegex (the STRICT gate for user custom-parser / Sigma |re patterns) must
+  // reject `\d+\d+…`, `\w+\w+`, `[a-z]+[a-z]+` etc. — positive-shorthand/class runs
+  // that broadUnboundedQuantifierCount skips but which still backtrack polynomially
+  // (a hot-path ReDoS DoS). The adjacency check must be wired into isSafeRegex.
+  ok(/function hasAdjacentOverlapQuantifiers/.test(cpe) &&
+     /if \(hasAdjacentOverlapQuantifiers\(pattern\)\) return false;/.test(cpe),
+    "customParserEngine.ts: isSafeRegex must reject adjacent overlapping greedy quantifiers (ReDoS)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
