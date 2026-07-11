@@ -881,16 +881,21 @@ export function registerSOCGamificationRoutes(app: Express): void {
       let sumFp = 0;
       let totalScore = 0;
       let top: any = rows[0];
+      let mttrContributors = 0;
       for (const r of rows as any[]) {
         totalAlertsTriaged += r.alertsTriaged ?? 0;
         totalOffensesResolved += r.offensesResolved ?? 0;
         totalHunts += r.threatHuntsCompleted ?? 0;
-        sumMttr += r.meanTimeToResolve ?? 0;
+        // Only fold analysts who actually resolved something into the team MTTR.
+        // Averaging over every row counted non-resolvers (default mttr=0,
+        // sampleCount=0) as 0-minute resolvers, halving the true team MTTR and
+        // hiding the "consider playbook automation" signal.
+        if ((r.mttrSampleCount ?? 0) > 0) { sumMttr += r.meanTimeToResolve ?? 0; mttrContributors++; }
         sumFp += r.falsePositives ?? 0;
         totalScore += r.score ?? 0;
         if ((r.score ?? 0) > (top.score ?? 0)) top = r;
       }
-      const avgMttr = rows.length > 0 ? sumMttr / rows.length : 0;
+      const avgMttr = mttrContributors > 0 ? sumMttr / mttrContributors : 0;
       const avgFpRate = totalAlertsTriaged > 0 ? (sumFp / totalAlertsTriaged) * 100 : 0;
       const topDemoMatch = DEMO_ANALYSTS.find(a => (top.userId ?? "").includes(a.name.toLowerCase().replace(/\s+/g, "_")));
 

@@ -59,6 +59,14 @@ export const threatHunts = pgTable("threat_hunts", {
 
 export type ThreatHunt = typeof threatHunts.$inferSelect;
 
+// status/priority/huntType are Drizzle enums (compile-time only, no DB CHECK), so
+// the create/update handlers must whitelist them at runtime — an off-enum value
+// from the body otherwise persists and corrupts the status-index queries,
+// dashboard filters, and MTTR math. Sibling route files already do this.
+const HUNT_STATUS = new Set(["draft", "active", "evidence_gathering", "analyzing", "concluded", "false_positive"]);
+const HUNT_PRIORITY = new Set(["critical", "high", "medium", "low"]);
+const HUNT_TYPE = new Set(["hypothesis", "ioc_sweep", "ttp_hunt", "anomaly_hunt", "scheduled"]);
+
 // ── DB Initialization ─────────────────────────────────────────────────────────
 
 async function ensureTableExists() {
@@ -301,6 +309,8 @@ export function registerThreatHuntingRoutes(app: any) {
       const { title, hypothesis, huntType, priority, assignedTo, tags } = req.body;
 
       if (!title) return res.status(400).json({ error: "title is required" });
+      if (huntType != null && !HUNT_TYPE.has(huntType)) return res.status(400).json({ error: "Invalid huntType" });
+      if (priority != null && !HUNT_PRIORITY.has(priority)) return res.status(400).json({ error: "Invalid priority" });
 
       const newHunt: typeof threatHunts.$inferInsert = {
         id: randomUUID(),
@@ -359,6 +369,15 @@ export function registerThreatHuntingRoutes(app: any) {
     try {
       const tenantId: string = req.tenantId;
       const { id } = req.params;
+
+      // Whitelist the enum-typed fields (no DB CHECK backs the Drizzle enums), so
+      // a bad body value can't persist an off-enum status/priority/huntType that
+      // corrupts status-index queries, filters and MTTR math.
+      const b = req.body ?? {};
+      if (b.status !== undefined && !HUNT_STATUS.has(b.status)) return res.status(400).json({ error: "Invalid status" });
+      if (b.priority !== undefined && !HUNT_PRIORITY.has(b.priority)) return res.status(400).json({ error: "Invalid priority" });
+      if (b.huntType !== undefined && !HUNT_TYPE.has(b.huntType)) return res.status(400).json({ error: "Invalid huntType" });
+      // severity is intentionally free-text (no enum), so it's left unvalidated.
 
       const allowed = ["title", "hypothesis", "status", "priority", "huntType", "assignedTo",
         "targetScope", "conclusion", "severity", "mitreMapping", "tags", "aiAnalysis"];

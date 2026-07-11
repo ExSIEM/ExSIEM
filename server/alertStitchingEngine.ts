@@ -709,8 +709,17 @@ async function seedStitchIndex(): Promise<void> {
   }
 }
 
+let stitchRunning = false;
+
 export function startAlertStitching(): void {
   function cycle() {
+    // Reentrancy guard: stitchAlerts processes up to 200 alerts with several
+    // sequential DB round-trips each, so a cycle can exceed the 60s interval.
+    // Without this, setInterval fired a second concurrent run — both saw the same
+    // `offense_id IS NULL` alerts and inserted DUPLICATE offenses / double-counted
+    // log_count. Skip a tick if the prior one is still in flight.
+    if (stitchRunning) return;
+    stitchRunning = true;
     stitchAlerts().then(result => {
       if (result.stitched > 0 || result.newOffenses > 0) {
         log.info(`Stitched ${result.stitched} alerts into existing offenses, created ${result.newOffenses} new offenses, scored ${result.scored}`);
@@ -718,7 +727,7 @@ export function startAlertStitching(): void {
     }).catch((e: any) => {
       const _c = e?.cause?.message ?? '';
       log.error(`Alert stitching cycle error: ${e?.message ?? String(e)}${_c ? ` | cause: ${_c}` : ''}`, { stack: e?.stack });
-    });
+    }).finally(() => { stitchRunning = false; });
   }
 
   // Seed in-memory index from DB before first cycle to prevent post-restart duplicates

@@ -89,7 +89,12 @@ async function drainLane(laneId: number, deadline: number): Promise<number> {
       const result = await client.query(DRAIN_SQL, [BATCH_MAX]);
       const claimed = result.rows[0]?.claimed_count ?? 0;
       if (claimed === 0) break;             // queue is empty
-      moved += result.rows[0]?.inserted_count ?? 0;
+      // Count CLAIMED (physically drained from the queue), not INSERTED. On
+      // redelivery after a restart every id already exists in security_logs, so
+      // ON CONFLICT DO NOTHING inserts 0 while a full batch is drained — reporting
+      // inserted_count made drainRate read 0 mid-drain and corrupted the capacity
+      // state machine's enqueueRate>drainRate comparison.
+      moved += claimed;
       if (claimed < BATCH_MAX) break;       // drained the last (partial) batch this cycle
     }
   } catch (err: any) {

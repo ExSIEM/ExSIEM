@@ -137,7 +137,11 @@ export async function detectNetworkAnomalies(ip: string, tenantId: string, basel
   try {
     const since1h = new Date(Date.now() - 3_600_000);
     const recentLogs = await db.execute(sql`
-      SELECT COUNT(*) as events, EXTRACT(HOUR FROM NOW()) as current_hour
+      -- Current hour in UTC to match the baseline, which extracts the hour from a
+      -- timestamp-without-time-zone column (stored UTC). NOW() is timestamptz and
+      -- extracts in the session TimeZone, so a non-UTC session would offset
+      -- currentHour from typicalActiveHours and misfire the off-hours detector.
+      SELECT COUNT(*) as events, EXTRACT(HOUR FROM (NOW() AT TIME ZONE 'UTC')) as current_hour
       FROM security_logs
       WHERE tenant_id = ${tenantId}
         AND source_ip = ${ip}

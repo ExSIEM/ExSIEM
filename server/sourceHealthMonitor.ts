@@ -47,10 +47,14 @@ async function checkSourceHealth(): Promise<void> {
       else newStatus = "active";
 
       const previous = alertedSources.get(source.id);
+      // Alert on a genuine status TRANSITION (silent→dead is a real escalation) OR
+      // when the cooldown has elapsed for the same status. AND-ing the cooldown in
+      // suppressed the critical silent→dead escalation for ~15-20 min: the `silent`
+      // alert set alertedAt, and the later `dead` transition — though a new status
+      // — was blocked until now-alertedAt exceeded the 1h cooldown.
       const shouldAlert =
         (newStatus === "dead" || newStatus === "silent") &&
-        (!previous || previous.status !== newStatus) &&
-        (!previous || now - previous.alertedAt > ALERT_COOLDOWN_MS);
+        (!previous || previous.status !== newStatus || now - previous.alertedAt > ALERT_COOLDOWN_MS);
 
       if (shouldAlert && newStatus !== "active") {
         const severity = newStatus === "dead" ? "critical" : "high";

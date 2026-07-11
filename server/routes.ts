@@ -15375,7 +15375,33 @@ Be specific, actionable, and concise. Use security terminology.`;
   // shared estimates that all tenants depend on.
   app.post("/api/threat-value-estimates", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const estimate = await storage.upsertThreatValueEstimate(req.body);
+      // Validate + sanitize before this feeds the install-wide ROI/cost math.
+      // The raw `req.body` upsert let a bad type on a NOT NULL numeric column 500
+      // the request, and a negative/garbage cost silently poisoned every tenant's
+      // cost calculations. Whitelist the columns and bound the numerics.
+      const b = (req.body ?? {}) as Record<string, any>;
+      const num = (v: any) => (typeof v === "number" && Number.isFinite(v) ? v : NaN);
+      const avg = num(b.averageCostUsd);
+      if (typeof b.threatCategory !== "string" || !b.threatCategory.trim()
+          || typeof b.displayName !== "string" || !b.displayName.trim()
+          || !Number.isFinite(avg) || avg < 0) {
+        return res.status(400).json({ message: "threatCategory, displayName, and a non-negative numeric averageCostUsd are required" });
+      }
+      for (const k of ["minimumCostUsd", "maximumCostUsd", "recoveryTimeHours"]) {
+        if (b[k] != null && (!Number.isFinite(num(b[k])) || num(b[k]) < 0)) {
+          return res.status(400).json({ message: `${k} must be a non-negative number` });
+        }
+      }
+      const estimate = await storage.upsertThreatValueEstimate({
+        threatCategory: b.threatCategory.trim(),
+        displayName: b.displayName.trim(),
+        description: typeof b.description === "string" ? b.description : undefined,
+        averageCostUsd: avg,
+        minimumCostUsd: b.minimumCostUsd ?? undefined,
+        maximumCostUsd: b.maximumCostUsd ?? undefined,
+        recoveryTimeHours: b.recoveryTimeHours ?? undefined,
+        dataSource: typeof b.dataSource === "string" ? b.dataSource : undefined,
+      } as any);
       res.status(201).json(estimate);
     } catch (error: any) {
       routeLog.error(`Error upserting threat value estimate: ${error?.message ?? String(error)}`, { stack: error?.stack });

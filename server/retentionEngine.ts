@@ -228,11 +228,20 @@ async function runRetentionEnforcement(): Promise<void> {
       // under legal hold never consented to delete.
       if (!ret.autoDelete) continue;
 
-      const results = await enforceRetentionForTenant(tenant.id, ret);
-
-      if (results.length > 0) {
-        const summary = results.map(r => `${r.table}: ${r.deletedCount}`).join(", ");
-        rlog.info(`Tenant ${tenant.name} (logs=${ret.logDays}d alerts=${ret.alertDays}d ai=${ret.aiInsightDays}d): ${summary}`);
+      // Isolate each tenant: enforceRetentionForTenant issues unguarded DELETEs,
+      // so one tenant's transient failure (deadlock, statement timeout on a huge
+      // backlog) used to propagate out of the loop and SKIP every remaining
+      // tenant that cycle — a tenant that consistently errored early starved all
+      // tenants after it (unbounded storage growth + retention-SLA breach). Every
+      // sibling engine wraps its per-tenant body; this one was the exception.
+      try {
+        const results = await enforceRetentionForTenant(tenant.id, ret);
+        if (results.length > 0) {
+          const summary = results.map(r => `${r.table}: ${r.deletedCount}`).join(", ");
+          rlog.info(`Tenant ${tenant.name} (logs=${ret.logDays}d alerts=${ret.alertDays}d ai=${ret.aiInsightDays}d): ${summary}`);
+        }
+      } catch (tErr: any) {
+        rlog.error(`Retention failed for tenant ${tenant.name} (${tenant.id}); continuing with remaining tenants: ${tErr?.message ?? String(tErr)}`, { stack: tErr?.stack });
       }
     }
   } catch (err: any) {

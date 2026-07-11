@@ -2,6 +2,58 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.138.0] - 2026-07-11
+
+### Cross-cutting correctness sweep round 54 (input validation, worker reentrancy, tenant isolation, time/math)
+
+A four-agent cross-cutting sweep (input validation, error-handling/resource-management,
+date-time & numeric math, throttling/quota). Each finding traced to source and verified.
+
+**Input validation**
+- **MED — bulk & quick IOC import trusted `threatLevel`** (`server/routes/socOperations.ts`).
+  The column is a Drizzle enum with no DB CHECK, so a single non-string element threw
+  inside the batch INSERT and discarded the **whole batch (up to 50k rows)** as a 500,
+  while an off-enum string persisted as under-scored/filtered garbage. Both paths now
+  whitelist to a valid level (`IOC_LEVELS`), defaulting to `medium`.
+- **MED — `POST /api/threat-value-estimates` upserted raw `req.body`** (`server/routes.ts`)
+  into the install-wide, tenant-less cost table — a bad type 500'd and a negative/garbage
+  cost poisoned every tenant's ROI math. Now validates the required strings, bounds the
+  numerics (finite, ≥0), and whitelists the columns; 400 on invalid.
+- **MED — threat-hunt create/PATCH wrote `status`/`priority`/`huntType`** straight from
+  the body (`server/threatHuntingRoutes.ts`) — Drizzle enums with no CHECK, so off-enum
+  drift corrupted status-index queries and filters. Whitelisted (`severity` is genuine
+  free-text and left as-is).
+
+**Error handling / resource management**
+- **MED — retention engine per-tenant loop had no try/catch** (`server/retentionEngine.ts`),
+  so one tenant's DELETE error (deadlock/timeout on a huge backlog) propagated out and
+  skipped **every remaining tenant** that cycle — unbounded storage growth + retention-SLA
+  breach for everyone after the erroring tenant. Each tenant is now isolated.
+- **MED — worker cycles had no reentrancy guard.** `alertStitchingEngine`,
+  `iocEnrichmentService` and `supplyChainMonitor` async cycles could overlap themselves
+  when a cycle exceeded its interval, double-inserting offenses/risks or piling up
+  unbounded work. Added running-flags with `finally` reset.
+- **MED — fleetMonitor's self-rescheduling timer re-armed after `stop()`** (polled
+  forever post-shutdown) and checked its double-start guard after an `await`. Added a
+  `_stopped` flag and moved the guard before the await; `supplyChainMonitor` also gained
+  a double-start guard.
+
+**Date/time & numeric math**
+- **MED — ingest-queue drain reported `inserted_count` as progress** (`server/ingestQueueDrain.ts`).
+  On redelivery after a restart, ON CONFLICT DO NOTHING inserts 0 while a full batch
+  drains, so `drainRate` read 0 mid-drain and corrupted the capacity state machine's
+  `enqueueRate > drainRate` comparison. Count claimed (physically drained) rows.
+- **MED — SOC team-MTTR averaged over non-resolvers** (`server/socGamificationRoutes.ts`),
+  folding analysts with `mttrSampleCount=0`/`mttr=0` in as 0-minute resolvers — halving
+  the true MTTR and hiding the automation signal. Only average rows with `mttrSampleCount>0`.
+- **MED — source-health cooldown suppressed the silent→dead escalation** (`server/sourceHealthMonitor.ts`).
+  The cooldown was AND-ed with the status-change test, so the critical silent→dead
+  transition (T1562.006) was suppressed for ~15-20 min. OR the cooldown with the
+  status change.
+- **LOW — network-baseline off-hours compared mismatched timezones** (`server/networkBaseline.ts`).
+  The baseline extracts the hour from a UTC timestamp column while `NOW()` extracts in
+  the session TimeZone; the current hour is now `EXTRACT(HOUR FROM (NOW() AT TIME ZONE 'UTC'))`.
+
 ## [2.137.0] - 2026-07-11
 
 ### Adversarial review round 54 (cold-tier crypto data-loss, SSRF rebinding, honeypot route-shadow)

@@ -9,9 +9,28 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.137.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.138.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.137.0) — Adversarial review round 54 (cold-tier crypto data-loss, SSRF rebinding, honeypot route-shadow):**
+> **Latest (2.138.0) — Cross-cutting correctness sweep round 54 (input validation, worker reentrancy, tenant isolation, time/math):**
+> a four-agent sweep across input validation, error-handling/resource-management, date-time/numeric math, and
+> throttling. **Input validation —** bulk & quick IOC import trusted `threatLevel` against a Drizzle enum with
+> no DB CHECK, so a single non-string element threw inside the batch INSERT and discarded the **whole batch (up
+> to 50k rows)** as a 500 while off-enum strings persisted as under-scored garbage; `POST /api/threat-value-estimates`
+> upserted raw `req.body` into the install-wide, tenant-less cost table (a negative/garbage cost poisoned every
+> tenant's ROI math); and threat-hunt create/PATCH wrote `status`/`priority`/`huntType` (enums, no CHECK) straight
+> from the body. All three now whitelist + bound their inputs. **Resource management —** the retention engine's
+> per-tenant loop had no try/catch, so one tenant's DELETE error (deadlock/timeout on a huge backlog) skipped
+> **every remaining tenant** that cycle (unbounded storage growth); the alert-stitching, IOC-enrichment and
+> supply-chain worker cycles had no reentrancy guard and overlapped themselves under load (double-inserted
+> offenses/risks); and fleetMonitor's self-rescheduling timer polled forever after `stop()`. **Time/math —**
+> the ingest-queue drain reported `inserted_count` as progress, so redelivery after a restart (ON CONFLICT
+> inserts 0 while a full batch drains) read `drainRate=0` and corrupted the capacity state machine; SOC team-MTTR
+> averaged over non-resolvers (halving the true figure); the source-health cooldown was AND-ed with the
+> status-change, suppressing the critical **silent→dead** escalation (T1562.006) for ~15-20 min; and the
+> network-baseline off-hours detector compared a UTC baseline hour against a session-timezone `NOW()`. See
+> [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.137.0) — Adversarial review round 54 (cold-tier crypto data-loss, SSRF rebinding, honeypot route-shadow):**
 > a five-cluster parallel adversarial sweep, each finding re-verified against source. **Cold tier (HIGH) —**
 > encrypted objects became **permanently undecryptable** after a cold→frozen move to a separate frozen bucket:
 > the GCM AAD is bound to the object key, but the transition copied ciphertext verbatim while renaming

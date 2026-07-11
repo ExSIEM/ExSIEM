@@ -283,10 +283,14 @@ export async function pollNode(node: NodeDescriptor): Promise<void> {
 
 const POLL_INTERVAL_MS = 30_000;
 let monitorTimer: NodeJS.Timeout | null = null;
+let monitorStopped = false;
 
 export async function startFleetMonitor(): Promise<void> {
+  // Double-start / re-arm-after-stop guard must be checked BEFORE the await —
+  // otherwise two concurrent starts both pass it and spawn two polling loops.
+  if (monitorTimer) return;
+  monitorStopped = false;
   await ensureNodeMetricsTable();
-
   if (monitorTimer) return;
 
   async function cycle() {
@@ -339,6 +343,10 @@ export async function startFleetMonitor(): Promise<void> {
       log.error(`[fleet-monitor] Cycle error: ${_e?.message ?? String(err)}${_c ? ` | cause: ${_c}` : ''}`, { stack: _e?.stack });
     }
 
+    // Don't re-arm if stop() ran while this cycle (already fired, so clearTimeout
+    // was a no-op) was in flight — otherwise the monitor keeps polling forever
+    // after shutdown.
+    if (monitorStopped) return;
     monitorTimer = setTimeout(cycle, POLL_INTERVAL_MS);
     monitorTimer.unref();
   }
@@ -348,6 +356,7 @@ export async function startFleetMonitor(): Promise<void> {
 }
 
 export function stopFleetMonitor(): void {
+  monitorStopped = true;
   if (monitorTimer) {
     clearTimeout(monitorTimer);
     monitorTimer = null;

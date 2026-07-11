@@ -99,6 +99,7 @@ let abuseCallCount = 0;
 let totalEnriched = 0;
 let totalMalicious = 0;
 let workerInterval: ReturnType<typeof setInterval> | null = null;
+let workerRunning = false;
 
 // ── Validators ────────────────────────────────────────────────────────────────
 
@@ -480,6 +481,13 @@ export function startEnrichmentWorker(): void {
   log.info('IOC enrichment worker started (10s cycle)');
 
   workerInterval = setInterval(async () => {
+    // Reentrancy guard: when the upstream feeds (VirusTotal/AbuseIPDB) are slow, a
+    // batch takes far longer than the 10s tick to drain, and the DISTINCT-recent
+    // query returns essentially the same IPs each tick. Without this, overlapping
+    // cycles re-enqueue the same IPs — the unbounded semaphore queue and promise
+    // closures pile up without bound and rate-limit quota is burned on duplicates.
+    if (workerRunning) return;
+    workerRunning = true;
     try {
       // Fetch distinct sourceIps from the last hour only — without the
       // time bound the planner can't use the (source_ip, timestamp)
@@ -518,6 +526,8 @@ export function startEnrichmentWorker(): void {
       }
     } catch (err: any) {
       log.warn(`Enrichment worker cycle error: ${err?.message ?? String(err)}`, { stack: err?.stack });
+    } finally {
+      workerRunning = false;
     }
   }, 10_000);
 

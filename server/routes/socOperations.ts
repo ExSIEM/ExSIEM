@@ -33,6 +33,12 @@ import { requireScope } from "../apiKeyService";
 const router = Router();
 const log = createChildLogger("soc-api");
 
+// iocEntries.threatLevel is a Drizzle enum (no DB CHECK), so the import paths must
+// whitelist it at runtime — a non-string value throws inside the batch INSERT
+// (whole-batch 500), an off-enum string persists as garbage. Shared by both the
+// bulk and quick IOC import handlers.
+const IOC_LEVELS = new Set(["low", "medium", "high", "critical"]);
+
 // Apply rate limiting to all SOC operation routes
 router.use(apiLimiter);
 
@@ -333,11 +339,16 @@ router.post("/iocs/bulk/import", isAuthenticated, requireContentDev, enforceTena
     //    never match correlation — validate it against the real enum;
     //  - coerce `value` to a trimmed non-empty string.
     const IOC_TYPES = new Set(["IP", "Domain", "URL", "Hash", "Email", "Registry", "File"]);
+    // threatLevel is the same class as `type`: a Drizzle enum with no DB CHECK. A
+    // non-string element (e.g. threatLevel:{}) threw inside the batch INSERT and
+    // the outer catch discarded the WHOLE batch (up to 50k IOCs) as a 500; an
+    // off-enum string persisted as garbage and was silently under-scored/filtered.
+    // Whitelist to a valid level, defaulting to "medium" (IOC_LEVELS is module-scoped).
     const validRows = iocs
       .filter((ioc: any) => ioc && typeof ioc === "object" && typeof ioc.value === "string" && IOC_TYPES.has(ioc.type))
       .map((ioc: any) => ({
         tenantId, value: String(ioc.value).trim().slice(0, 2048), type: ioc.type,
-        threatLevel: ioc.threatLevel || "medium",
+        threatLevel: IOC_LEVELS.has(ioc.threatLevel) ? ioc.threatLevel : "medium",
         source: typeof ioc.source === "string" ? ioc.source.slice(0, 255) : "bulk-import",
         isActive: true,
         description: typeof ioc.description === "string" ? ioc.description : undefined,
@@ -739,7 +750,7 @@ router.post("/iocs/quick-import", isAuthenticated, requireContentDev, enforceTen
           type,
           value: line,
           source: source || "quick-import",
-          threatLevel: threatLevel || "medium",
+          threatLevel: IOC_LEVELS.has(threatLevel) ? threatLevel : "medium",
           confidence: 75,
           isActive: true,
           firstSeen: new Date(),

@@ -736,11 +736,19 @@ export async function getSupplyChainRisks(
 // ── Periodic Monitor ──────────────────────────────────────────────────────────
 
 let scanTimer: NodeJS.Timeout | null = null;
+let scanRunning = false;
 const SCAN_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes
 
 export function startSupplyChainMonitor(): void {
+  if (scanTimer) return; // double-start guard: a second call would orphan the prior interval
   ensureTablesExist().then(() => {
     async function cycle() {
+      // Reentrancy guard: a cycle scans up to 1000 tenants × up to 5000 logs
+      // through 7 detectors and can exceed the 15-min interval. There is no unique
+      // constraint (dedup is a pre-insert SELECT), so two overlapping runs both
+      // insert duplicate risks and fire duplicate alerts. Skip if still running.
+      if (scanRunning) return;
+      scanRunning = true;
       try {
         const allTenants = await db.select({ id: tenants.id }).from(tenants).limit(1000);
         for (const tenant of allTenants) {
@@ -756,6 +764,8 @@ export function startSupplyChainMonitor(): void {
         }
       } catch (err: any) {
         log.error(`Supply chain monitor cycle error: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      } finally {
+        scanRunning = false;
       }
     }
 
