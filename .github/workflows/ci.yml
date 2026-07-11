@@ -163,6 +163,8 @@ jobs:
         run: npx tsx tests/leader-election.test.ts
       - name: OCSF 1.1 import/export (class/severity mapping, observables, loss-free round-trip, route wiring)
         run: npx tsx tests/ocsf.test.ts
+      - name: Forensic report HMAC boundary (HTML report bound + regenerable; signed id/host; tamper rejected)
+        run: npx tsx tests/forensic-report-integrity.test.ts
       - name: Agent sidecar auto-provisioner (manifest fetch, os/arch select, download+verify, fail-closed, idempotent)
         run: npx tsx tests/agent-ktelfetch.test.ts
       - name: Hardware harness simulation
