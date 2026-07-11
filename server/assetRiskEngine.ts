@@ -323,3 +323,10 @@ export function scheduleAssetRiskScoring(): void {
 
   log.info("Asset risk scoring scheduler started (interval: 15 min)");
 }
+
+// Stop the scheduler — needed so a demoted cluster leader can shut this singleton
+// engine down (see leaderElection onLoseLeader). Clearing the timer cancels the next
+// cycle; an in-flight runAll() completes (its writes are idempotent upserts).
+export function stopAssetRiskScoring(): void {
+  if (_riskTimer) { clearInterval(_riskTimer); _riskTimer = null; }
+}

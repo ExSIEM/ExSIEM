@@ -9,9 +9,25 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.146.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.147.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.146.0) — Round 61: client-UI contract-drift cluster + SSE/WS robustness + a dead deception trap:**
+> **Latest (2.147.0) — Round 62: fix the HIGH leader-election split-brain + close deferred client/SSE backlog:**
+> the multi-node HA leader election (`CLUSTER_LEADER_ELECTION=true`) elected one leader and started the
+> cluster-singleton engines (UEBA, retention, tiering, community-sync, …) on it — but had **no demotion path**.
+> When a leader's pinned Postgres session died (network blip, failover), `pg_advisory_lock` auto-released and a peer
+> was promoted and started its **own** copy of every engine, while the demoted ex-leader **kept its engines running**
+> — so both nodes double-wrote shared tenant tables (the exact split-brain the leader gate exists to prevent). Added
+> `onLoseLeader` + `fireLost()` to `leaderElection.ts` (fired when the session is lost), made the elected-callback
+> registry **persistent** so a re-promoted node re-starts its engines (the old code fired once and dropped the
+> callbacks), and wired `stopSingletonEngines()` in `index.ts` to tear down all ~24 leader-only engines in reverse
+> order on demotion (added the missing `stop*` exports for asset-risk / community-sync / node-health / update-checker
+> and hoisted the agent-health sweep timer). **Client —** the detection-rules editor lost input focus on every
+> keystroke (a nested `<RuleForm>` component remounted per render) — now called inline; and federated-search
+> auto-select only seeded once, so newly-added instances were never checked — now a union that respects user
+> de-selection. **Realtime —** `/api/logs/live` now enforces a per-tenant SSE connection cap (`MAX_SSE_PER_TENANT`,
+> default 50) so one tenant can't exhaust the worker's socket budget. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.146.0) — Round 61: client-UI contract-drift cluster + SSE/WS robustness + a dead deception trap:**
 > a multi-agent sweep (client React, realtime WS/SSE, deception, provisioning). **Client —** several dashboard
 > widgets read fields the API never returns: the "Recent Alerts" widget compared a severity **string** to an
 > array (always zero alerts); **Purple Team** was fully broken (the run mutation didn't unwrap the server's

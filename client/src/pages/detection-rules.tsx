@@ -738,16 +738,22 @@ export default function DetectionRules() {
             <DialogHeader>
               <DialogTitle>{selectedRule ? "Edit Detection Rule" : "Create Detection Rule"}</DialogTitle>
             </DialogHeader>
-            <RuleForm
-              onSubmit={data => {
+            {/* Call RuleForm as a plain function, NOT <RuleForm/>. It's defined inside
+                this component, so rendering it as an element gave it a fresh identity on
+                every parent re-render (each keystroke → setFormData → re-render), which
+                unmounted/remounted the whole form subtree and lost input focus after
+                every character. Inlining its JSX (it uses no hooks of its own) keeps a
+                stable tree. */}
+            {RuleForm({
+              onSubmit: data => {
                 if (selectedRule) {
                   updateMutation.mutate({ id: selectedRule.id, data });
                 } else {
                   createMutation.mutate(data);
                 }
-              }}
-              loading={createMutation.isPending || updateMutation.isPending}
-            />
+              },
+              loading: createMutation.isPending || updateMutation.isPending,
+            })}
           </DialogContent>
         </Dialog>
 

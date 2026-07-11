@@ -2,6 +2,67 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.147.0] - 2026-07-11
+
+### Round 62: fix the HIGH leader-election split-brain + close deferred client/SSE backlog
+
+A verification-first round that takes up the HIGH HA defect deferred since round 59 and
+clears the smaller deferred backlog. Each finding was traced against current source before
+fixing.
+
+**HIGH — leader-election split-brain (no demotion path)** (`server/leaderElection.ts`, `server/index.ts`)
+- The multi-node HA leader election (gated on `CLUSTER_LEADER_ELECTION=true`) elects a
+  single leader via a Postgres session advisory lock and starts the cluster-singleton
+  engines (UEBA, retention, storage tiering, alert stitching, community sync, causality,
+  asset-risk, breach-likelihood, … ~24 engines) on it via `onBecomeLeader`. But there was
+  **no demotion handling**: when a leader's pinned session died (network partition, DB
+  restart, kill), Postgres auto-released the advisory lock and a follower was promoted and
+  started its **own** copy of every engine — while the demoted ex-leader **kept its engines
+  running**. Result: two nodes concurrently ran retention deletes, UEBA anomaly writes,
+  tiering moves and community-sync fabrication against the same shared tenant tables — the
+  exact split-brain / duplicate-write hazard the leader gate exists to prevent.
+- Fix, three parts:
+  - `leaderElection.ts`: added `onLoseLeader(cb)` + `fireLost()`. `tryAcquire()` now calls
+    `fireLost()` when it detects the leader session died (after clearing `_leader`/`_client`).
+  - Made the elected-callback registry **persistent**: the old `onBecomeLeader` dropped the
+    callback on the immediate-fire path and `fireElected()` emptied the queue, so a
+    demoted-then-re-promoted node never restarted its engines. Now the registry is kept and
+    `fireElected()` iterates without clearing; `fireLost()` resets the `_electedFired` latch
+    so a later re-promotion re-fires cleanly. All stops are idempotent, so a loss→regain flap
+    is harmless.
+  - `index.ts`: added `stopSingletonEngines()` — stops all leader-only engines in **reverse**
+    startup order (dynamic-imported, each optional-chained + try/caught so one failure can't
+    block the rest) — and registered it via `onLoseLeader`. Added the missing `stop*` exports
+    this required: `stopAssetRiskScoring` (assetRiskEngine), `stopCommunitySyncCycle`
+    (communityThreatNetwork), `stopNodeHealthMonitor` (nodeRegistry), `stopUpdateChecker`
+    (updateService), and hoisted the inline agent-health-sweep `setInterval` into a
+    module-scoped timer with `stopAgentHealthSweep()`.
+- No behavior change when election is off (the default): `onLoseLeader` never fires under the
+  historical per-node worker-1 gate.
+
+**Client (deferred UI defects from round 61)**
+- **HIGH — detection-rules editor lost input focus on every keystroke** (`detection-rules.tsx`).
+  `<RuleForm>` was rendered as a nested component defined inside the parent, so React
+  remounted it (new element type) on every parent re-render — each keystroke re-created the
+  inputs and dropped focus. `RuleForm` uses no hooks, so it's now **called inline** as a
+  function, keeping the same DOM nodes across renders.
+- **MED — federated-search auto-select only seeded once** (`federated-search.tsx`). A one-shot
+  `seededRef` meant instances added after first load were never auto-checked. Replaced with a
+  `knownIdsRef` union that auto-selects genuinely-new instances while respecting instances the
+  user has explicitly un-checked.
+
+**Realtime**
+- **MED — per-tenant SSE connection cap** (`liveLogBus.ts`). `/api/logs/live` accepted unbounded
+  Server-Sent-Events subscriptions per tenant, so one tenant could exhaust a worker's socket
+  budget (noisy-neighbor DoS). Added `MAX_SSE_PER_TENANT` (env, default 50) with a per-tenant
+  counter, a `429` over the cap, and a teardown-guarded decrement.
+
+**Deferred (documented, not fixed this round)**
+- Honey-token *use* detection wiring (needs an efficient per-log token-match design — hot-path
+  sensitive), the dead-code per-tenant AI-budget reconcile path (aiLoadBalancer `TenantBudget`
+  vs the DB-backed `aiTokenBudget.ts`), deception canary self-identification / cross-tenant
+  honeypot collision, and realtime latent double-delivery.
+
 ## [2.146.0] - 2026-07-11
 
 ### Round 61: client-UI contract-drift cluster + SSE/WS robustness + a dead deception trap

@@ -31,7 +31,7 @@ import { optimizeDatabase, optimizeBrinIndexes, startPartitionScheduler } from "
 import { startStagingFlusher } from "./stagingFlusher";
 import { startIngestQueueDrain } from "./ingestQueueDrain";
 import { startCapacityMonitor } from "./capacityMonitor";
-import { startLeaderElection, stopLeaderElection, onBecomeLeader } from "./leaderElection";
+import { startLeaderElection, stopLeaderElection, onBecomeLeader, onLoseLeader } from "./leaderElection";
 import { startRollupRefresher } from "./rollupRefresher";
 import { startDistinctRollupRefresher } from "./distinctRollupRefresher";
 import { startRetentionEnforcement } from "./retentionEngine";
@@ -129,6 +129,76 @@ process.on('uncaughtException', (err: Error) => {
   // Give logger time to flush, then exit — cluster will restart the worker
   setTimeout(() => process.exit(1), 500);
 });
+
+// Timer for the leader-only agent-health sweep (see onBecomeLeader block).
+// Module-scoped so stopSingletonEngines() can clear it when this node loses
+// leadership — the sweep runs setInterval, not a self-contained engine module.
+let _agentSweepTimer: NodeJS.Timeout | null = null;
+function stopAgentHealthSweep(): void {
+  if (_agentSweepTimer) { clearInterval(_agentSweepTimer); _agentSweepTimer = null; }
+}
+
+// Stop every cluster-singleton engine started in the onBecomeLeader block.
+// Fired when this node LOSES leadership (see the onLoseLeader registration) so a
+// demoted ex-leader stops writing to shared tenant tables — otherwise it and the
+// newly-elected leader both run UEBA/retention/tiering/community-sync/etc.,
+// duplicating writes and racing (the split-brain the leader gate exists to
+// prevent). Engines are stopped in reverse order of startup. Each stop fn is
+// optional-chained (?.()) as a safety net against name drift and wrapped so one
+// failure never blocks the rest. Idempotent: every stop* is a no-op if already
+// stopped, so a spurious loss→(re)gain flap is harmless.
+async function stopSingletonEngines(): Promise<void> {
+  const mod = async (p: string): Promise<any> => { try { return await import(p); } catch { return {}; } };
+  const [
+    causality, threatIntel, savedSearch, ueba, darkWeb, retention,
+    alertStitch, tiering, artifact, maintenance, assetDisc, assetRisk,
+    attackChain, federated, community, supplyChain, zeroTrust, nodeReg,
+    fleet, update, breach, enrichment,
+  ] = await Promise.all([
+    mod("./causalityEngine"), mod("./threatIntelHub"), mod("./savedSearches"),
+    mod("./uebaEngine"), mod("./darkWebMonitor"), mod("./retentionEngine"),
+    mod("./alertStitchingEngine"), mod("./storageTieringEngine"), mod("./artifactLifecycle"),
+    mod("./maintenanceMonitor"), mod("./assetDiscovery"), mod("./assetRiskEngine"),
+    mod("./attackChainPredictor"), mod("./federatedSearch"), mod("./communityThreatNetwork"),
+    mod("./supplyChainMonitor"), mod("./zeroTrustEngine"), mod("./nodeRegistry"),
+    mod("./fleetMonitor"), mod("./updateService"), mod("./breachLikelihoodEngine"),
+    mod("./iocEnrichmentService"),
+  ]);
+
+  const stops: Array<[string, () => void]> = [
+    ["enrichmentWorker",     () => enrichment.stopEnrichmentWorker?.()],
+    ["breachLikelihood",     () => breach.stopBreachLikelihoodScheduler?.()],
+    ["updateChecker",        () => update.stopUpdateChecker?.()],
+    ["fleetMonitor",         () => fleet.stopFleetMonitor?.()],
+    ["nodeHealthMonitor",    () => nodeReg.stopNodeHealthMonitor?.()],
+    ["zeroTrust",            () => zeroTrust.stopZeroTrustScheduler?.()],
+    ["supplyChain",          () => supplyChain.stopSupplyChainMonitor?.()],
+    ["communitySync",        () => community.stopCommunitySyncCycle?.()],
+    ["federatedPing",        () => federated.stopFederatedPingCycle?.()],
+    ["attackChain",          () => attackChain.stopAttackChainAnalyzer?.()],
+    ["assetRisk",            () => assetRisk.stopAssetRiskScoring?.()],
+    ["assetDiscovery",       () => assetDisc.stopAssetDiscovery?.()],
+    ["agentHealthSweep",     () => stopAgentHealthSweep()],
+    ["maintenanceMonitor",   () => maintenance.stopMaintenanceMonitor?.()],
+    ["artifactLifecycle",    () => artifact.stopArtifactLifecycle?.()],
+    ["storageTiering",       () => tiering.stopStorageTiering?.()],
+    ["alertStitching",       () => alertStitch.stopAlertStitching?.()],
+    ["retentionEnforcement", () => retention.stopRetentionEnforcement?.()],
+    ["darkWebMonitor",       () => darkWeb.stopDarkWebMonitor?.()],
+    ["uebaEngine",           () => ueba.stopUebaEngine?.()],
+    ["aiResourceManager",    () => aiResourceManager.stop()],
+    ["savedSearchScheduler", () => savedSearch.stopSavedSearchScheduler?.()],
+    ["cloudApiPoller",       () => stopCloudApiPoller()],
+    ["sourceHealthMonitor",  () => stopSourceHealthMonitor()],
+    ["threatIntelHub",       () => threatIntel.stopThreatIntelHub?.()],
+    ["causalityEngine",      () => causality.stopCausalityEngine?.()],
+  ];
+  for (const [name, stop] of stops) {
+    try { stop(); } catch (e: any) {
+      startLog.error(`[Leader] singleton stop failed (${name}): ${e?.message ?? String(e)}`);
+    }
+  }
+}
 
 /**
  * Main server startup — called once per worker process (or once in single-process mode).
@@ -571,7 +641,8 @@ async function startServer(): Promise<void> {
             .catch((e: any) => startLog.error(`[fleet-health] sweep failed: ${e?.message ?? String(e)}`));
         };
         sweep();
-        setInterval(sweep, 60_000).unref();
+        _agentSweepTimer = setInterval(sweep, 60_000);
+        _agentSweepTimer.unref?.();
       });
 
       // Auto-discover assets from ingested log IPs every 5 minutes
@@ -620,6 +691,16 @@ async function startServer(): Promise<void> {
 
       // Start IOC enrichment worker (10-second cycle, enriches recent source IPs)
       _stagger(() => startEnrichmentWorker());
+    });
+
+    // Failover safety: if this node is demoted (lock lost / DB blip / a peer wins
+    // re-election), stop every singleton engine started above so the demoted node
+    // stops racing the new leader on shared tenant tables. No-op when leader
+    // election is disabled (onLoseLeader never fires — the historical worker-1
+    // gate has no demotion event).
+    onLoseLeader(() => {
+      startLog.warn("[Leader] lost leadership — stopping cluster-singleton engines");
+      void stopSingletonEngines();
     });
 
     // Start EDR / cloud pull integrations (scheduled pollers, worker 1 only)

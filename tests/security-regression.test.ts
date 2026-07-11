@@ -1303,6 +1303,25 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "auth.ts must enforce the resource-aware write-floor (keyAllowsWriteToPath) with the mount-safe full path so a scope can't mutate unrelated resources");
 }
 
+// ── 139. Leader failover must stop singleton engines (no split-brain) ──────────
+{
+  const le = stripComments(read("server/leaderElection.ts"));
+  const ix = stripComments(read("server/index.ts"));
+  // On losing the pinned session, tryAcquire must fire the lost-leadership hook —
+  // otherwise a demoted ex-leader keeps its engines running and double-writes
+  // shared tenant tables against the newly-elected leader (split-brain).
+  ok(/export function onLoseLeader/.test(le) && /function fireLost\(\)/.test(le) &&
+     /_leader\s*=\s*false;[\s\S]*?fireLost\(\);/.test(le),
+    "leaderElection.ts: losing the leader session must call fireLost() so demoted-leader engines stop");
+  // fireElected must NOT clear the callback registry (re-promotion after failover
+  // must re-fire), and fireLost must reset the latch so it can.
+  ok(/_electedFired\s*=\s*false;/.test(le),
+    "leaderElection.ts: fireLost() must reset _electedFired so a re-promotion re-fires the engine-start hook");
+  // index.ts must register the demotion handler that stops singleton engines.
+  ok(/onLoseLeader\(/.test(ix) && /stopSingletonEngines\(\)/.test(ix),
+    "index.ts: must register onLoseLeader → stopSingletonEngines so a demoted node stops cluster-singleton work");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

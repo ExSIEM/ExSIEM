@@ -44,6 +44,7 @@ let _client: any = null;              // pinned connection holding the lock (lea
 let _timer: NodeJS.Timeout | null = null;
 let _stopped = false;
 let _onElected: Array<() => void> = [];
+let _onLost: Array<() => void> = [];
 let _electedFired = false;
 
 /** True when THIS process should run cluster-wide singleton work. With election
@@ -58,23 +59,39 @@ export function isClusterLeader(): boolean {
  *  immediately if it already is (or election is disabled and this is worker ≤1),
  *  otherwise when it wins the lock (boot or failover). */
 export function onBecomeLeader(cb: () => void): void {
-  // Already leader (won the lock, or election disabled and this is worker ≤1) →
-  // run now. Otherwise queue it for fireElected() when the lock is won. Registering
-  // AFTER election still runs immediately, so a late caller is never dropped.
+  // Keep the callback in a PERMANENT registry so it re-fires on every promotion
+  // (initial win AND a later failover after leadership was lost). The old code
+  // dropped it on the immediate-fire path and fireElected() emptied the queue, so a
+  // demoted-then-repromoted process never restarted its engines. If already leader,
+  // also run it now (the _electedFired latch prevents a same-term double-fire).
+  _onElected.push(cb);
   if (isClusterLeader()) {
     try { cb(); } catch (e: any) { llog.error(`onBecomeLeader callback failed: ${e?.message ?? e}`); }
-    return;
   }
-  _onElected.push(cb);
+}
+
+/** Register a callback fired when this process LOSES leadership (its pinned PG
+ *  session died / was killed). Used to STOP the cluster-singleton engines so a
+ *  promoted follower is the only process running them — without this the demoted
+ *  leader kept its engines running and both processes double-wrote (split-brain). */
+export function onLoseLeader(cb: () => void): void {
+  _onLost.push(cb);
 }
 
 function fireElected(): void {
   if (_electedFired) return;
   _electedFired = true;
-  const cbs = _onElected;
-  _onElected = [];
-  for (const cb of cbs) {
+  // Iterate the PERSISTENT registry (do not clear it) so re-promotion works.
+  for (const cb of _onElected) {
     try { cb(); } catch (e: any) { llog.error(`onBecomeLeader callback failed: ${e?.message ?? e}`); }
+  }
+}
+
+function fireLost(): void {
+  if (!_electedFired) return;   // never elected → nothing was started, nothing to stop
+  _electedFired = false;        // reset the latch so a later re-promotion re-fires fireElected()
+  for (const cb of _onLost) {
+    try { cb(); } catch (e: any) { llog.error(`onLoseLeader callback failed: ${e?.message ?? e}`); }
   }
 }
 
@@ -86,10 +103,20 @@ async function tryAcquire(): Promise<void> {
   if (_leader && _client) {
     try { await _client.query("SELECT 1"); return; }
     catch {
-      llog.warn("Leader session lost — relinquishing leadership");
+      llog.warn("Leader session lost — relinquishing leadership and stopping singleton engines");
       _leader = false;
       try { _client.release(); } catch {}
       _client = null;
+      // Stop the cluster-singleton engines this process started — a follower on
+      // another node will acquire the (PG-auto-released) lock and start its own, so
+      // without this both processes run them (split-brain / duplicate writes). Return
+      // rather than re-acquire in the SAME tick: the next poll (≤ POLL_MS) re-acquires,
+      // avoiding a stop→start thrash. There is a bounded, self-healing overlap window
+      // (our detection latency + the follower's head start); the singleton writes are
+      // idempotent (retention deletes already-expired rows, tiering/UEBA/stitching are
+      // keyed upserts), so a transient double-run is safe.
+      fireLost();
+      return;
     }
   }
 

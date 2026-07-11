@@ -867,3 +867,9 @@ export function startCommunitySyncCycle(): void {
   syncInterval = setInterval(runCycle, SYNC_INTERVAL_MS).unref();
   log.info("Community sync cycle started (30-minute interval)");
 }
+
+// Stop the sync cycle — lets a demoted cluster leader shut this singleton engine down
+// (leaderElection onLoseLeader). Clears the interval; an in-flight cycle completes.
+export function stopCommunitySyncCycle(): void {
+  if (syncInterval) { clearInterval(syncInterval); syncInterval = null; }
+}

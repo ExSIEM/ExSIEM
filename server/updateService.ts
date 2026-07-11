@@ -441,13 +441,21 @@ export function initUpdateChecker(): void {
   }, 30_000).unref();
 
   // Then every 6 hours
-  setInterval(() => {
+  if (_updateTimer) return; // don't double-start
+  _updateTimer = setInterval(() => {
     checkForUpdates().catch((err) =>
       log.error(`Periodic update check failed: ${err?.message ?? String(err)}`, { stack: err?.stack })
     );
-  }, SIX_HOURS).unref();
+  }, SIX_HOURS);
+  _updateTimer.unref?.();
 
   log.info("Update checker initialized (first check in 30s, then every 6h)");
+}
+
+let _updateTimer: NodeJS.Timeout | null = null;
+// Stop the periodic checker — lets a demoted cluster leader shut this singleton down.
+export function stopUpdateChecker(): void {
+  if (_updateTimer) { clearInterval(_updateTimer); _updateTimer = null; }
 }
 
 // ── registerUpdateRoutes ──────────────────────────────────────────────────────

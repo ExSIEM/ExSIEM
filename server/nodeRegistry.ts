@@ -511,6 +511,14 @@ export async function startNodeHealthMonitor(): Promise<void> {
     }
   };
 
-  setInterval(checkOfflineNodes, 60_000).unref();
+  if (_healthTimer) return; // don't double-start
+  _healthTimer = setInterval(checkOfflineNodes, 60_000);
+  _healthTimer.unref?.();
   log.info("Node health monitor started (60s interval, 90s timeout)");
+}
+
+let _healthTimer: NodeJS.Timeout | null = null;
+// Stop the monitor — lets a demoted cluster leader shut this singleton engine down.
+export function stopNodeHealthMonitor(): void {
+  if (_healthTimer) { clearInterval(_healthTimer); _healthTimer = null; }
 }

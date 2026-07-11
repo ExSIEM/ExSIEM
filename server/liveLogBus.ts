@@ -26,6 +26,13 @@ export interface LiveLogEntry {
 // Per-tenant emitters — avoids cross-tenant data leakage
 const tenantEmitters = new Map<string, EventEmitter>();
 
+// Per-tenant SSE connection cap (the WS layer caps at 50/tenant; the SSE layer had
+// no equivalent, so one user could hold hundreds of long-lived /api/logs/live streams
+// — each an interval + up to 8 MB of buffer — amplifying memory/timers on the shared
+// process). Reject past the cap.
+const MAX_SSE_PER_TENANT = parseInt(process.env.MAX_SSE_PER_TENANT ?? "50", 10);
+const sseCountByTenant = new Map<string, number>();
+
 function getEmitter(tenantId: string): EventEmitter {
   let emitter = tenantEmitters.get(tenantId);
   if (!emitter) {
@@ -50,6 +57,14 @@ export function subscribeLiveLogs(
   res: Response,
   opts: { levelFilter?: string; categoryFilter?: string; searchFilter?: string }
 ): () => void {
+  // Enforce the per-tenant connection cap before committing to an SSE stream.
+  const current = sseCountByTenant.get(tenantId) ?? 0;
+  if (current >= MAX_SSE_PER_TENANT) {
+    try { res.status(429).json({ error: "too_many_live_streams", message: `Max ${MAX_SSE_PER_TENANT} concurrent live-log streams per tenant.` }); } catch { /* headers may be sent */ }
+    return () => {}; // no-op teardown
+  }
+  sseCountByTenant.set(tenantId, current + 1);
+
   const emitter = getEmitter(tenantId);
 
   res.setHeader("Content-Type", "text/event-stream");
@@ -113,6 +128,9 @@ export function subscribeLiveLogs(
   return () => {
     if (closed) return;
     closed = true;
+    // Release this connection's slot in the per-tenant cap.
+    const c = (sseCountByTenant.get(tenantId) ?? 1) - 1;
+    if (c <= 0) sseCountByTenant.delete(tenantId); else sseCountByTenant.set(tenantId, c);
     clearInterval(heartbeat);
     emitter.off("log", handler);
     const remaining = emitter.listenerCount("log");

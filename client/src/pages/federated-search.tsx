@@ -381,12 +381,21 @@ export default function FederatedSearchPage() {
   // membership test. Previously the set started empty and `checked` treated
   // empty as "all checked" — so unchecking one box ADDED it, leaving only that
   // one checked and searched (the exact inverse of intent).
-  const seededRef = useRef(false);
+  // Auto-select instances as they APPEAR (initial load selects all; an instance
+  // registered later is also auto-selected), instead of a one-shot seed that silently
+  // excluded newly-added instances from searches. Tracks known ids so a user-unchecked
+  // instance stays unchecked — only genuinely new ids are added.
+  const knownIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (!seededRef.current && instances.length > 0) {
-      setSelectedInstances(new Set(instances.map((i) => i.id)));
-      seededRef.current = true;
-    }
+    if (instances.length === 0) return;
+    const newIds = instances.map((i) => i.id).filter((id) => !knownIdsRef.current.has(id));
+    if (newIds.length === 0) return;
+    setSelectedInstances((prev) => {
+      const next = new Set(prev);
+      for (const id of newIds) next.add(id);
+      return next;
+    });
+    for (const id of newIds) knownIdsRef.current.add(id);
   }, [instances]);
 
   function toggleInstance(id: string) {
