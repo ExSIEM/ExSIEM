@@ -313,7 +313,7 @@ export default function SecurityDashboard() {
                               variant="ghost"
                               size="sm"
                               className="text-red-400 hover:text-red-300 hover:bg-red-500/10"
-                              onClick={() => revokeMutation.mutate(session.id)}
+                              onClick={() => revokeMutation.mutate(session.sessionId)}
                               disabled={revokeMutation.isPending}
                             >
                               <Trash2 className="h-4 w-4 mr-1" />

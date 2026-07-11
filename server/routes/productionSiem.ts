@@ -3642,10 +3642,17 @@ router.get("/sla-metrics", isAuthenticated, enforceTenantIsolation, async (req: 
       bySeverity: {} as Record<string, any>,
     };
     
+    // Existence gate for an SLA policy. sla_configurations has NO `severity`
+    // column — targets are per-severity COLUMNS (critical/high/…ResponseMinutes)
+    // on one row keyed by isDefault, not one row per severity. The old
+    // `find(s => s.severity === severity)` therefore matched NOTHING, so every
+    // iteration `continue`d and the whole dashboard reported 0% / 0% / 0 breaches
+    // regardless of real data. Gate on the default (or any) policy's presence; the
+    // compliance math runs off the precomputed slaResponseMet/slaResolutionMet.
+    const slaConfig = slaConfigs.find((s: any) => s.isDefault) ?? slaConfigs[0];
     let totalAckMet = 0, totalResolveMet = 0, totalWithSla = 0;
     for (const severity of ['critical', 'high', 'medium', 'low', 'informational']) {
       const sevAlerts = windowAlerts.filter((a: any) => a.severity === severity);
-      const slaConfig = slaConfigs.find((s: any) => s.severity === severity);
       if (!slaConfig || sevAlerts.length === 0) continue;
       
       let ackMet = 0, resolveMet = 0;
@@ -3755,6 +3762,7 @@ router.get("/metrics/realtime", isAuthenticated, enforceTenantIsolation, async (
       [{ n: investigating }],
       [{ n: escalated }],
       [{ n: resolved }],
+      [{ n: acknowledged }],
       [{ n: critAlerts }],
       [{ n: highAlerts }],
       [{ n: medAlerts }],
@@ -3771,6 +3779,7 @@ router.get("/metrics/realtime", isAuthenticated, enforceTenantIsolation, async (
       countWhere(eq(alerts.status, 'investigating')),
       countWhere(eq(alerts.status, 'escalated')),
       countWhere(eq(alerts.status, 'resolved')),
+      countWhere(eq(alerts.status, 'acknowledged')),
       countWhere(eq(alerts.severity, 'critical')),
       countWhere(eq(alerts.severity, 'high')),
       countWhere(eq(alerts.severity, 'medium')),
@@ -3790,7 +3799,7 @@ router.get("/metrics/realtime", isAuthenticated, enforceTenantIsolation, async (
         total:       totalAlerts,
         lastHour:    lastHour,
         last24Hours: last24h,
-        byStatus:   { new: newAlerts, investigating, escalated, resolved },
+        byStatus:   { new: newAlerts, investigating, escalated, resolved, acknowledged },
         bySeverity: { critical: critAlerts, high: highAlerts, medium: medAlerts, low: lowAlerts, informational: infoAlerts },
       },
       correlationRules: { active: activeRulesRows[0]?.n || 0 },

@@ -111,6 +111,12 @@ const roleUpdateSchema = z.object({
   description: z.string().max(500).optional(),
   permissions: z.any().optional(),
   displayName: z.string().max(100).optional(),
+  // The edit form (react-hook-form + insertRoleSchema defaults) always submits
+  // isSystemRole, so a `.strict()` schema 400'd EVERY role update from the UI —
+  // role editing was completely broken. Accept the field for validation but NEVER
+  // persist a client-supplied value (a client must not be able to flip the system
+  // flag); it's stripped from the update payload below.
+  isSystemRole: z.boolean().optional(),
 }).strict();
 
 router.patch("/roles/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
@@ -135,7 +141,9 @@ router.patch("/roles/:id", isAuthenticated, requireAdmin, enforceTenantIsolation
     if (parsed.data.name && new Set(["superadmin", "admin"]).has(parsed.data.name.trim().toLowerCase())) {
       return res.status(400).json({ message: `Role name '${parsed.data.name}' is reserved` });
     }
-    const role = await storage.updateRole(req.params.id, parsed.data, tenantId);
+    // Strip isSystemRole so a client can never set/clear the system flag via PATCH.
+    const { isSystemRole: _ignoredSystemFlag, ...updateData } = parsed.data;
+    const role = await storage.updateRole(req.params.id, updateData, tenantId);
     res.json(role);
   } catch (error: any) {
     missingLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });

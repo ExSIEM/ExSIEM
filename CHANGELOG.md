@@ -2,6 +2,69 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.152.0] - 2026-07-11
+
+### Round 66: EDR SSRF + duplicate ingestion, false-green SLA dashboard, broken UI features
+
+A four-way multi-agent sweep (client React, cloud/EDR collectors, AI/ML pipeline,
+vuln/asset inventory) that used many verification sub-agents. Every finding was traced
+against current source before fixing; a large remaining client-contract/role-guard cluster
+plus EDR hardening is deferred to a dedicated follow-up round (documented below).
+
+**Cloud / EDR** (`edrCollectors.ts`)
+- **HIGH — SSRF via the collector baseUrl.** The poll-time guard (`isAllowedBaseUrl`) was a
+  literal-hostname regex that never resolved DNS, and the pollers use `fetch(c.baseUrl…)`. A
+  tenant admin could set a public hostname they control that resolves to `169.254.169.254` /
+  an RFC1918 host; the poller then reads the SIEM host's cloud IAM metadata into
+  `security_logs`, where it's searchable. `runCollectorPoll` now validates baseUrl with the
+  DNS-resolving `isPublicFetchUrlSafe` (resolves + re-checks every returned IP; honors
+  `EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS` for on-prem Splunk/Elastic).
+- **HIGH — Cloudflare poller ignored its cursor.** It computed the cursor watermark but hard-
+  coded the request to a rolling `now - 1h` window, so every poll (default 120s) re-queried the
+  same hour; batchLogWriter doesn't dedup EDR pages, so each event ingested ~30× (and a poll
+  interval > 1h silently missed the gap). Now queries from the cursor to now.
+
+**Compliance** (`routes/productionSiem.ts`)
+- **HIGH — SLA dashboard reported false-green.** `/api/siem/sla-metrics` matched
+  `slaConfigs.find(s => s.severity === severity)`, but `sla_configurations` has no `severity`
+  column (targets are per-severity COLUMNS keyed by `isDefault`), so the loop `continue`d every
+  iteration → 0% / 0% / 0 breaches regardless of data. This also silently no-op'd the round-64
+  window fix (the loop body never ran). Now gates on the default (or any) policy's presence.
+- **MED — "Open Alerts" KPI dropped acknowledged alerts.** `metrics/realtime` `byStatus` omitted
+  `acknowledged`, so acknowledging an alert removed it from the Open count. Added the count.
+
+**Broken UI features** (client + server)
+- **HIGH — role editing 400'd on every save** (`routes/missingRoutes.ts`). The edit form always
+  submits `isSystemRole`, which the `.strict()` PATCH schema rejected. Now accepted for
+  validation but stripped before persistence (a client can never set the system flag).
+- **HIGH — "Revoke session" always 404'd** (`security-dashboard.tsx`): it sent the row PK `id`,
+  but the server matches on `sessionId`. Now sends `sessionId`.
+- **HIGH — "Dismiss attack chain" always 404'd** (`attack-chains.tsx`): PATCHed
+  `/api/attack-chains/:id` but the route is `/:id/status`. Fixed the URL.
+- **MED — Supply-Chain risks table showed blank Type/Component/Detected** (`supplyChainMonitor.ts`):
+  `getSupplyChainRisks` returned raw `db.execute` snake_case rows cast to the camelCase type, so
+  `riskType`/`affectedComponent`/`detectedAt` read undefined. Now maps rows to camelCase.
+- **MED — LDAP "Sync Users" always 400'd** (`routes.ts`): the UI is env-var driven and sends an
+  empty body, but the handler required non-empty host/baseDn/bindDn. Now falls back to the
+  `LDAP_*` env vars before the guard.
+
+**Inventory** (`routes.ts` asset CSV import)
+- **MED — naive `split(',')` corrupted quoted-comma fields** (e.g. `operating_system="…, Datacenter"`),
+  shifting columns so the wrong value landed in ip_address/hostname. Now uses the quote-aware
+  parser the network-segments importer already has.
+- **LOW — status defaulted to the off-value `"online"`** (no badge color, matched no grouping);
+  now defaults to/validates against the canonical `active/inactive/maintenance/decommissioned`.
+
+**Deferred (documented, for a dedicated client + EDR-hardening round)**
+- The remaining client contract-drift / role-guard cluster (~10 pages: dashboard `/api/metrics`
+  admin-only, offense timeline envelope, billing usage endpoint, suggest-rules, AI riskFactors,
+  cluster-nodes/entity-profiling/ueba/observability/notifications role-guard mismatches).
+- EDR per-event timestamps (11 pollers stamp poll-time instead of the parsed event time) and
+  `redirect:"error"` / full `safeFetchJson` retrofit on poller fetches.
+- Consolidating the dead Enterprise per-tenant AI-budget route onto the DB-backed `aiTokenBudget`
+  (the Enterprise budget map is never enforced). Duo HMAC param ordering (needs vendor
+  confirmation). Vuln-reconcile 1000-row cap; network-segment parent tenant validation.
+
 ## [2.151.0] - 2026-07-11
 
 ### Adversarial review round 57 — DNS-rebinding SSRF in every notification + SOAR outbound path

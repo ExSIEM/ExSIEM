@@ -19,6 +19,7 @@ import { nextPollCursor } from "./cloudPollerCursor";
 import { createChildLogger } from "./logger";
 import { sql } from "drizzle-orm";
 import { encryptField, decryptField, isEncrypted } from "./security";
+import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
 
 const log = createChildLogger("edr-collectors");
 
@@ -761,9 +762,16 @@ export async function pollCloudflare(c: EdrCollector): Promise<{ events: BatchLo
   if (!zoneId) throw new Error("Cloudflare requires zoneId in extraConfig");
   const cur = cursor(c);
 
+  // Query from the cursor watermark (last max EdgeStartTimestamp, or the 24h
+  // default on first poll) up to now — NOT a fixed rolling 1h window. The old
+  // hardcoded `now - 1h` re-fetched the same hour every poll (default 120s), so
+  // batchLogWriter (which doesn't dedup EDR pages) ingested each event ~30×; and
+  // with a poll interval > 1h it silently missed the gap. newCursor still tracks
+  // the max event timestamp below.
   const body = JSON.stringify({
-    startTime: new Date(Date.now() - 60 * 60 * 1000).toISOString(), // last 1h
-    limit:     100,
+    start: cur,
+    end:   new Date().toISOString(),
+    limit: 100,
   });
 
   const res = await fetch(
@@ -1189,8 +1197,14 @@ export async function runCollectorPoll(
 ): Promise<{ eventsIngested: number; cursor: string | null }> {
   // Re-validate baseUrl at poll time — the route-level check only fires on create/update.
   // A DB-side modification or TOCTOU window could otherwise slip a private-range URL through.
-  if (!isAllowedBaseUrl(c.baseUrl)) {
-    throw new Error(`Collector ${c.id} baseUrl rejected by SSRF guard`);
+  // Use the DNS-RESOLVING guard (not just the literal-hostname check): a public
+  // hostname an attacker controls that RESOLVES to 169.254.169.254 / an RFC1918
+  // host passed the old regex-only check, letting a poller read cloud IAM metadata
+  // into security_logs. isPublicFetchUrlSafe resolves the host and re-checks every
+  // returned IP; it honors EXSIEM_ALLOW_PRIVATE_INTEGRATION_URLS for on-prem
+  // Splunk/Elastic. (Null baseUrl = pollers that build fixed vendor URLs.)
+  if (c.baseUrl && !(await isPublicFetchUrlSafe(c.baseUrl))) {
+    throw new Error(`Collector ${c.id} baseUrl rejected by SSRF guard (resolves to a private/reserved address)`);
   }
 
   let result: { events: BatchLogEntry[]; cursor: string };

@@ -730,7 +730,16 @@ export async function getSupplyChainRisks(
     LIMIT ${limit}
   `);
 
-  return (result.rows ?? []) as unknown as SupplyChainRisk[];
+  // Raw db.execute returns snake_case column names (risk_type, affected_component,
+  // detected_at, ioc_matches, …), NOT the Drizzle camelCase the SupplyChainRisk type
+  // and the client expect — so the UI's riskType/affectedComponent/detectedAt read
+  // undefined and rendered blank Type/Component/Detected columns. Map to camelCase.
+  const toCamel = (s: string) => s.replace(/_([a-z])/g, (_m, ch) => ch.toUpperCase());
+  return (result.rows ?? []).map((row: any) => {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(row)) out[toCamel(k)] = v;
+    return out;
+  }) as unknown as SupplyChainRisk[];
 }
 
 // ── Periodic Monitor ──────────────────────────────────────────────────────────

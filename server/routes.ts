@@ -8335,7 +8335,24 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ message: "CSV file must have a header row and at least one data row" });
       }
 
-      const headers = lines[0].split(',').map((h: string) => h.trim().toLowerCase().replace(/['"]/g, ''));
+      // Quote-aware CSV line split (matches the network-segments importer). A
+      // naive split(',') corrupted any quoted field containing a comma
+      // (e.g. operating_system="Windows Server 2019, Datacenter") — the row was
+      // sharded into extra columns, shifting every subsequent value so the wrong
+      // string landed in ip_address/hostname, persisting bad inventory rows or
+      // tripping the required-field check.
+      const splitCsvLine = (line: string): string[] => {
+        const out: string[] = [];
+        let inQuotes = false, cur = '';
+        for (const ch of line) {
+          if (ch === '"') inQuotes = !inQuotes;
+          else if (ch === ',' && !inQuotes) { out.push(cur.trim()); cur = ''; }
+          else cur += ch;
+        }
+        out.push(cur.trim());
+        return out.map((v) => v.replace(/^["']|["']$/g, ''));
+      };
+      const headers = splitCsvLine(lines[0]).map((h: string) => h.toLowerCase());
       const results = { success: 0, failed: 0, errors: [] as string[] };
 
       // Get existing segments for segment_name lookup
@@ -8343,7 +8360,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const segmentMap = new Map(existingSegments.map((s: any) => [s.name.toLowerCase(), s.id]));
 
       for (let i = 1; i < lines.length; i++) {
-        const values = lines[i].split(',').map((v: string) => v.trim().replace(/^["']|["']$/g, ''));
+        const values = splitCsvLine(lines[i]);
         const row: Record<string, string> = {};
         headers.forEach((header: string, index: number) => {
           row[header] = values[index] || '';
@@ -8365,7 +8382,12 @@ Be specific, actionable, and concise. Use security terminology.`;
           const macAddress = row['mac_address'] || row['macaddress'] || row['mac'];
           const hostname = row['hostname'] || row['host'];
           const operatingSystem = row['operating_system'] || row['operatingsystem'] || row['os'];
-          const status = row['status'] || 'online';
+          // Canonical asset status vocab is active/inactive/maintenance (template,
+          // form, discovery, agent-inventory all use these). The old "online"
+          // default was an off-value: no STATUS_COLORS entry (gray badge) and it
+          // matched neither the active nor inactive grouping.
+          const rawStatus = (row['status'] || '').toLowerCase();
+          const status = ['active', 'inactive', 'maintenance', 'decommissioned'].includes(rawStatus) ? rawStatus : 'active';
           const segmentName = row['segment_name'] || row['segmentname'] || row['segment'];
 
           // Lookup segment ID by name
@@ -12290,21 +12312,29 @@ Be specific, actionable, and concise. Use security terminology.`;
   // POST /api/ldap/sync — trigger user sync
   app.post("/api/ldap/sync", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
+      // LDAP is configured via env vars (see GET /api/ldap/config), and the UI
+      // sends empty host/baseDn/bindDn expecting the server to source them — so
+      // fall back to the LDAP_* env before the required-field guard, otherwise
+      // "Sync Users" 400'd on every click.
       const config = {
         ...req.body,
         tenantId: (req as any).tenantId,
-        port: req.body.port || 389,
-        userFilter: req.body.userFilter || "(objectClass=user)",
-        emailAttr: req.body.emailAttr || "mail",
-        firstNameAttr: req.body.firstNameAttr || "givenName",
-        lastNameAttr: req.body.lastNameAttr || "sn",
-        groupAttr: req.body.groupAttr || "memberOf",
-        adminGroupDn: req.body.adminGroupDn || "",
-        analystGroupDn: req.body.analystGroupDn || "",
-        useSsl: req.body.useSsl === true,
+        host: req.body.host || process.env.LDAP_HOST || "",
+        baseDn: req.body.baseDn || process.env.LDAP_BASE_DN || "",
+        bindDn: req.body.bindDn || process.env.LDAP_BIND_DN || "",
+        bindPassword: req.body.bindPassword || process.env.LDAP_BIND_PASSWORD || "",
+        port: req.body.port || parseInt(process.env.LDAP_PORT || "389", 10),
+        userFilter: req.body.userFilter || process.env.LDAP_USER_FILTER || "(objectClass=user)",
+        emailAttr: req.body.emailAttr || process.env.LDAP_EMAIL_ATTR || "mail",
+        firstNameAttr: req.body.firstNameAttr || process.env.LDAP_FIRST_NAME_ATTR || "givenName",
+        lastNameAttr: req.body.lastNameAttr || process.env.LDAP_LAST_NAME_ATTR || "sn",
+        groupAttr: req.body.groupAttr || process.env.LDAP_GROUP_ATTR || "memberOf",
+        adminGroupDn: req.body.adminGroupDn || process.env.LDAP_ADMIN_GROUP_DN || "",
+        analystGroupDn: req.body.analystGroupDn || process.env.LDAP_ANALYST_GROUP_DN || "",
+        useSsl: req.body.useSsl === true || process.env.LDAP_USE_SSL === "true",
       };
       if (!config.host || !config.baseDn || !config.bindDn) {
-        return res.status(400).json({ message: "host, baseDn, and bindDn are required" });
+        return res.status(400).json({ message: "host, baseDn, and bindDn are required (set them in the request or the LDAP_* env vars)" });
       }
       const result = await syncLdapUsers(config);
       auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { operation: "ldap_sync", ...result }, req);

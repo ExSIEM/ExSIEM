@@ -1394,6 +1394,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "soarEngine.ts: playbook api_call/send_notification/disable_user must use safeFetchJson, not bare fetch");
 }
 
+// ── 144. EDR collector baseUrl must pass the DNS-resolving SSRF guard ───────────
+{
+  const edr = stripComments(read("server/edrCollectors.ts"));
+  // The poll-time baseUrl check must resolve DNS (isPublicFetchUrlSafe) — the old
+  // literal-hostname regex let a public name that RESOLVES to 169.254.169.254 /
+  // an RFC1918 host through, so a poller could read cloud IAM metadata into logs.
+  ok(/isPublicFetchUrlSafe/.test(edr) &&
+     /c\.baseUrl && !\(await isPublicFetchUrlSafe\(c\.baseUrl\)\)/.test(edr),
+    "edrCollectors.ts: runCollectorPoll must validate baseUrl with the DNS-resolving isPublicFetchUrlSafe guard");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

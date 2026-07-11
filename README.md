@@ -9,9 +9,28 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.151.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.152.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.151.0) — Adversarial review round 57 (DNS-rebinding SSRF in every notification + SOAR outbound path):**
+> **Latest (2.152.0) — Round 66: EDR SSRF + duplicate ingestion, a false-green SLA dashboard, and broken UI features:**
+> a four-way multi-agent sweep (client React, cloud/EDR collectors, AI/ML pipeline, vuln/asset). **Security —** the
+> EDR collector poll-time SSRF guard was literal-hostname only, so a public name an attacker controls that *resolves*
+> to `169.254.169.254`/RFC1918 passed it — a poller could then read the SIEM host's cloud IAM metadata into
+> `security_logs`; now validated with the DNS-resolving guard. **Ingestion —** the Cloudflare EDR poller ignored its
+> cursor and re-queried a fixed rolling 1-hour window every poll (default 120s), ingesting each event ~30× (and
+> missing the gap if the interval exceeded 1h) — now queries from the cursor watermark. **SLA —** the
+> `/api/siem/sla-metrics` handler (SLA dashboard) matched a non-existent `severity` column, so its per-severity loop
+> `continue`d every time and reported **0% / 0% / 0 breaches** regardless of data (this also silently no-op'd the
+> round-64 window fix); now gates on the default policy. **Broken UI —** the "Revoke session" button sent the wrong
+> identifier (PK vs `sessionId`) → 404 every time; "Dismiss attack chain" PATCHed a non-existent route → 404; the
+> Supply-Chain risks table showed blank Type/Component/Detected (raw snake_case rows vs camelCase reads); the
+> "Open Alerts" KPI dropped acknowledged alerts; role editing 400'd on every save (`isSystemRole` rejected by a
+> strict schema); LDAP "Sync Users" 400'd (env-driven config, empty body). **Inventory —** the asset CSV import used a
+> naive `split(',')` that corrupted quoted-comma fields (wrong IP/hostname) and defaulted status to an off-value
+> `"online"`. **Deferred to a client+EDR-hardening round:** the remaining client contract-drift/role-guard cluster
+> (~10 pages), EDR per-event timestamps (11 pollers stamp poll-time) + `redirect:"error"`, and consolidating the dead
+> Enterprise AI-budget route onto the DB-backed budget. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.151.0) — Adversarial review round 57 (DNS-rebinding SSRF in every notification + SOAR outbound path):**
 > a five-cluster parallel sweep. WebSocket/push, license/entitlement, and ingestion reviewed **clean**
 > (auth-on-upgrade + tenant-bucketed fan-out; Ed25519 license verify with an in-source public key; hashed-token
 > ingest with tenant from the principal only). The real finding: **every tenant-controlled outbound dispatch had

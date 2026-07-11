@@ -309,7 +309,7 @@ function ChainDetailDialog({ chain, open, onClose }: {
 
   const dismissMutation = useMutation({
     mutationFn: (id: string) =>
-      apiJson(`/api/attack-chains/${id}`, "PATCH", { status: "resolved" }),
+      apiJson(`/api/attack-chains/${id}/status`, "PATCH", { status: "resolved" }),
     onSuccess: () => {
       toast({ title: "Chain dismissed", description: "Attack chain marked as resolved." });
       queryClient.invalidateQueries({ queryKey: ["/api/attack-chains"] });
