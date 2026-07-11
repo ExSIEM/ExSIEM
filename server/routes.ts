@@ -5199,12 +5199,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
       let criticalAlerts = 0;
       let weightSum = 0;
       try {
-        const rows: any = await db.execute(sql`
+        // KPI aggregation, 30s-cached and lag-tolerant → replica-safe.
+        const rows: any = await readQuery((d) => d.execute(sql`
           SELECT COALESCE(severity,'low') AS severity, COUNT(*)::int AS n
           FROM offenses
           WHERE tenant_id = ${tenantId} AND status IN ('open','new','investigating')
           GROUP BY COALESCE(severity,'low')
-        `);
+        `));
         for (const r of ((rows as any).rows ?? [])) {
           const n = Number(r.n) || 0;
           activeOffenses += n;
@@ -5253,12 +5254,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const allowedGroup = new Set(["source", "level", "category", "hour"]);
       const groupBy = allowedGroup.has(String(req.query.groupBy)) ? String(req.query.groupBy) : "source";
 
-      const { db } = await import("./db");
+      const { readQuery } = await import("./db");
       const { sql } = await import("drizzle-orm");
       const startedAt = Date.now();
       const tFilter = tenantId ? sql`tenant_id = ${tenantId}` : sql`TRUE`;
       const col = groupBy === "hour" ? sql`hour_bucket` : sql.raw(`"${groupBy}"`);
-      const rows = await db.execute(sql`
+      // Pre-aggregated rollup read, inherently lag-tolerant → route to the read
+      // replica when one is healthy (readQuery falls back to primary otherwise).
+      const rows = await readQuery((d) => d.execute(sql`
         SELECT ${col} AS bucket, SUM(count)::int AS n
         FROM log_rollup_hourly
         WHERE ${tFilter}
@@ -5266,7 +5269,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         GROUP BY ${col}
         ORDER BY n DESC
         LIMIT ${limit}
-      `);
+      `));
       res.json({
         groupBy, windowHours, limit,
         ms: Date.now() - startedAt,
@@ -5299,7 +5302,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ error: "groupBy must be 'hour' or 'source'" });
       }
 
-      const { db } = await import("./db");
+      const { readQuery } = await import("./db");
       const { sql } = await import("drizzle-orm");
       const { ensureDistinctRollupReady, isDistinctRollupExtensionActive } =
         await import("./distinctRollupRefresher");
@@ -5316,8 +5319,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       if (useExtension) {
         // Single round-trip — postgres-hll does the union + cardinality
-        // in-database. The sketch never crosses the wire.
-        const rows = await db.execute(sql`
+        // in-database. The sketch never crosses the wire. Pre-aggregated rollup
+        // read → replica-safe (falls back to primary if the replica is down).
+        const rows = await readQuery((d) => d.execute(sql`
           SELECT ${groupCol} AS bucket,
                  hll_cardinality(hll_union_agg(${col}))::bigint AS distinct_count
           FROM log_rollup_distinct_hourly
@@ -5326,7 +5330,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
             AND ${col} IS NOT NULL
           GROUP BY ${groupCol}
           ORDER BY bucket
-        `);
+        `));
         return res.json({
           dimension: dim, groupBy, windowHours,
           path: "postgres-hll",
@@ -5344,14 +5348,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const JS_FALLBACK_MAX_HOURS = 24 * 7;
       const JS_FALLBACK_MAX_ROWS = 20_000;
       const fbWindowHours = Math.min(windowHours, JS_FALLBACK_MAX_HOURS);
-      const rowsResult = await db.execute(sql`
+      const rowsResult = await readQuery((d) => d.execute(sql`
         SELECT ${groupCol} AS bucket, ${col} AS sketch
         FROM log_rollup_distinct_hourly
         WHERE ${tFilter}
           AND hour_bucket >= NOW() - (${fbWindowHours} || ' hours')::interval
           AND ${col} IS NOT NULL
         LIMIT ${JS_FALLBACK_MAX_ROWS}
-      `);
+      `));
       const rows = (rowsResult as any).rows as Array<{ bucket: any; sketch: Buffer }>;
       const byBucket = new Map<string, HLLType>();
       const bucketKey = (b: any) => (b instanceof Date ? b.toISOString() : String(b));
