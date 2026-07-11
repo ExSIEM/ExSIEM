@@ -46,7 +46,7 @@ const AWS_RULES: CloudRule[] = [
     outputSeverity: "critical",
     conditions: [
       { field: "message", operator: "contains", value: "Root" },
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-001", threshold: 1 },
     ruleType: "pattern_match",
@@ -63,7 +63,7 @@ const AWS_RULES: CloudRule[] = [
     outputSeverity: "medium",
     conditions: [
       { field: "message", operator: "contains", value: "CreateUser" },
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-002", threshold: 1 },
     ruleType: "pattern_match",
@@ -80,7 +80,7 @@ const AWS_RULES: CloudRule[] = [
     outputSeverity: "high",
     conditions: [
       { field: "message", operator: "contains", value: "AttachUserPolicy" },
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-003", threshold: 1 },
     ruleType: "pattern_match",
@@ -97,7 +97,7 @@ const AWS_RULES: CloudRule[] = [
     outputSeverity: "medium",
     conditions: [
       { field: "message", operator: "contains", value: "AuthorizeSecurityGroupIngress" },
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-004", threshold: 1 },
     ruleType: "pattern_match",
@@ -114,7 +114,7 @@ const AWS_RULES: CloudRule[] = [
     outputSeverity: "critical",
     conditions: [
       { field: "message", operator: "contains", value: "PutBucketAcl" },
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-005", threshold: 1 },
     ruleType: "pattern_match",
@@ -131,7 +131,7 @@ const AWS_RULES: CloudRule[] = [
     outputSeverity: "critical",
     conditions: [
       { field: "message", operator: "contains", value: "StopLogging" },
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-006", threshold: 1 },
     ruleType: "pattern_match",
@@ -147,8 +147,9 @@ const AWS_RULES: CloudRule[] = [
     outputCategory: "Threat Intelligence",
     outputSeverity: "high",
     conditions: [
-      { field: "message", operator: "contains", value: "GuardDuty" },
-      { field: "message", operator: "contains", value: "finding" },
+      // GuardDuty events are normalized with source="guardduty" (both parser
+      // variants); the compact message carries neither "GuardDuty" nor "finding".
+      { field: "source", operator: "equals", value: "guardduty" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-007", threshold: 1 },
     ruleType: "pattern_match",
@@ -164,8 +165,10 @@ const AWS_RULES: CloudRule[] = [
     outputCategory: "Configuration",
     outputSeverity: "medium",
     conditions: [
-      { field: "message", operator: "contains", value: "ConfigRuleComplianceChange" },
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      // AWS Config compliance is parsed by parseAWSConfigJson: source="aws-config",
+      // message "[AWS Config] rule=… NON_COMPLIANT …" — not a CloudTrail eventName.
+      { field: "source", operator: "equals", value: "aws-config" },
+      { field: "message", operator: "contains", value: "NON_COMPLIANT" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-008", threshold: 1 },
     ruleType: "pattern_match",
@@ -199,7 +202,7 @@ const AWS_RULES: CloudRule[] = [
     outputSeverity: "critical",
     conditions: [
       { field: "message", operator: "contains", value: "ScheduleKeyDeletion" },
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-010", threshold: 1 },
     ruleType: "pattern_match",
@@ -216,7 +219,7 @@ const AWS_RULES: CloudRule[] = [
     outputSeverity: "low",
     conditions: [
       { field: "message", operator: "contains", value: "CreateFunction" },
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-011", threshold: 1 },
     ruleType: "pattern_match",
@@ -250,7 +253,7 @@ const AWS_RULES: CloudRule[] = [
     outputSeverity: "high",
     conditions: [
       { field: "message", operator: "contains", value: "DeleteFlowLogs" },
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-013", threshold: 1 },
     ruleType: "pattern_match",
@@ -301,7 +304,7 @@ const AWS_RULES: CloudRule[] = [
     outputSeverity: "medium",
     conditions: [
       { field: "message", operator: "contains", value: "CreateAccessKey" },
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-016", threshold: 1 },
     ruleType: "pattern_match",
@@ -318,7 +321,7 @@ const AWS_RULES: CloudRule[] = [
     outputSeverity: "medium",
     conditions: [
       { field: "message", operator: "contains", value: "RunInstances" },
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-017", threshold: 1 },
     ruleType: "pattern_match",
@@ -335,7 +338,7 @@ const AWS_RULES: CloudRule[] = [
     outputSeverity: "high",
     conditions: [
       { field: "message", operator: "contains", value: "DeleteBucket" },
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-018", threshold: 1 },
     ruleType: "pattern_match",
@@ -352,7 +355,7 @@ const AWS_RULES: CloudRule[] = [
     outputSeverity: "high",
     conditions: [
       { field: "message", operator: "contains", value: "AccessDenied" },
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-019", threshold: 10, groupBy: "sourceIp" },
     ruleType: "threshold",
@@ -391,7 +394,7 @@ const AWS_RULES: CloudRule[] = [
     outputSeverity: "low",
     conditions: [
       { field: "message", operator: "contains", value: "CreateHostedZone" },
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-021", threshold: 1 },
     ruleType: "pattern_match",
@@ -408,7 +411,7 @@ const AWS_RULES: CloudRule[] = [
     outputSeverity: "medium",
     conditions: [
       { field: "message", operator: "contains", value: "DeleteStack" },
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-022", threshold: 1 },
     ruleType: "pattern_match",
@@ -425,7 +428,8 @@ const AWS_RULES: CloudRule[] = [
     outputSeverity: "critical",
     conditions: [
       { field: "message", operator: "contains", value: "AssumeRole" },
-      { field: "message", operator: "contains", value: "sts.amazonaws.com" },
+      // sts.amazonaws.com is the eventSource → normalized `source`, not the message.
+      { field: "source", operator: "contains", value: "sts.amazonaws.com" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-023", threshold: 1 },
     ruleType: "pattern_match",
@@ -442,7 +446,7 @@ const AWS_RULES: CloudRule[] = [
     outputSeverity: "high",
     conditions: [
       { field: "message", operator: "contains", value: "GetSecretValue" },
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-024", threshold: 1 },
     ruleType: "pattern_match",
@@ -459,7 +463,7 @@ const AWS_RULES: CloudRule[] = [
     outputSeverity: "high",
     conditions: [
       { field: "message", operator: "contains", value: "DeleteCluster" },
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-025", threshold: 1 },
     ruleType: "pattern_match",
@@ -741,7 +745,7 @@ const GCP_RULES: CloudRule[] = [
     outputSeverity: "medium",
     conditions: [
       { field: "message", operator: "contains", value: "CreateServiceAccountKey" },
-      { field: "source", operator: "contains", value: "GCPAudit" },
+      { field: "source", operator: "contains", value: "googleapis.com" },
     ],
     ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-001", threshold: 1 },
     ruleType: "pattern_match",
@@ -792,7 +796,7 @@ const GCP_RULES: CloudRule[] = [
     outputSeverity: "high",
     conditions: [
       { field: "message", operator: "contains", value: "SetOrgPolicy" },
-      { field: "source", operator: "contains", value: "GCPAudit" },
+      { field: "source", operator: "contains", value: "googleapis.com" },
     ],
     ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-004", threshold: 1 },
     ruleType: "pattern_match",
@@ -809,7 +813,7 @@ const GCP_RULES: CloudRule[] = [
     outputSeverity: "high",
     conditions: [
       { field: "message", operator: "contains", value: "compute.firewalls.insert" },
-      { field: "source", operator: "contains", value: "GCPAudit" },
+      { field: "source", operator: "contains", value: "googleapis.com" },
     ],
     ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-005", threshold: 1 },
     ruleType: "pattern_match",
@@ -826,7 +830,7 @@ const GCP_RULES: CloudRule[] = [
     outputSeverity: "medium",
     conditions: [
       { field: "message", operator: "contains", value: "iam.roles.create" },
-      { field: "source", operator: "contains", value: "GCPAudit" },
+      { field: "source", operator: "contains", value: "googleapis.com" },
     ],
     ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-006", threshold: 1 },
     ruleType: "pattern_match",
@@ -843,7 +847,7 @@ const GCP_RULES: CloudRule[] = [
     outputSeverity: "critical",
     conditions: [
       { field: "message", operator: "contains", value: "DestroyCryptoKeyVersion" },
-      { field: "source", operator: "contains", value: "GCPAudit" },
+      { field: "source", operator: "contains", value: "googleapis.com" },
     ],
     ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-007", threshold: 1 },
     ruleType: "pattern_match",
@@ -860,7 +864,7 @@ const GCP_RULES: CloudRule[] = [
     outputSeverity: "critical",
     conditions: [
       { field: "message", operator: "contains", value: "resourcemanager.projects.delete" },
-      { field: "source", operator: "contains", value: "GCPAudit" },
+      { field: "source", operator: "contains", value: "googleapis.com" },
     ],
     ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-008", threshold: 1 },
     ruleType: "pattern_match",
@@ -877,7 +881,7 @@ const GCP_RULES: CloudRule[] = [
     outputSeverity: "high",
     conditions: [
       { field: "message", operator: "contains", value: "GenerateAccessToken" },
-      { field: "source", operator: "contains", value: "GCPAudit" },
+      { field: "source", operator: "contains", value: "googleapis.com" },
     ],
     ruleLogic: { type: "cloud", source: "gcp", sigmaId: "cloud-gcp-009", threshold: 1 },
     ruleType: "pattern_match",
@@ -960,6 +964,27 @@ export async function seedCloudDetectionRules(
     } catch (err: any) {
       log.warn("Failed to batch-insert cloud detection rules", { error: err.message });
     }
+  }
+
+  // Self-heal already-seeded rows still carrying the dead source guards
+  // (`source contains "CloudTrail"/"GCPAudit"`), which the parsers never emit —
+  // every such rule was inert. This is idempotent (after the first repair the dead
+  // tokens are gone) and scoped to cloud rules still on the broken value, so a
+  // user-customized rule (which wouldn't contain the dead token) is left untouched.
+  try {
+    const healed: any = await db.execute(sql`
+      UPDATE correlation_rules
+      SET conditions = replace(replace(conditions::text,
+            '"CloudTrail"', '"amazonaws.com"'),
+            '"GCPAudit"', '"googleapis.com"')::jsonb
+      WHERE tenant_id = ${tenantId}
+        AND rule_logic->>'type' = 'cloud'
+        AND (conditions::text LIKE '%"CloudTrail"%' OR conditions::text LIKE '%"GCPAudit"%')
+    `);
+    const healedCount = healed?.rowCount ?? 0;
+    if (healedCount > 0) log.info("Repaired dead cloud rule source guards", { tenantId, healed: healedCount });
+  } catch (err: any) {
+    log.warn("Cloud rule source-guard self-heal failed", { error: err?.message });
   }
 
   log.info("Cloud detection rules seeded", { tenantId, inserted, skipped });

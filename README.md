@@ -9,9 +9,28 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.142.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.143.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.142.0) — Correctness sweep round 57 (correlation uniqueField, PagerDuty dedup, offense/case SLA):**
+> **Latest (2.143.0) — Round 58: revive the (inert) cloud detection rule pack + API-key/IOC/cold-tier fixes:**
+> a prior audit found the shipped cloud rule pack was **largely inert** — rules AND-ed a `source contains
+> "CloudTrail"/"GCPAudit"` guard, but the AWS/GCP parsers set `source` to the service identifier
+> (`iam.amazonaws.com`, `storage.googleapis.com`) and build a compact `message`, so the guard could **never
+> match**. This round corrects the AWS (18) and GCP (7) source guards to the value the parser actually emits
+> (the message/action conditions already matched), plus specials — GuardDuty (`source equals "guardduty"`), AWS
+> Config (`source equals "aws-config"` + `NON_COMPLIANT`), and cross-account AssumeRole (the `sts.amazonaws.com`
+> token is the source, not the message) — so **~28 cloud rules now fire**; a self-heal repairs already-seeded
+> tenants, not just fresh installs. **API keys —** the per-key resource write-floor called
+> `keyAllowsWriteToPath(scopes, req.path)`, but inside sub-mounted routers (`/api/siem`, `/api/soc`) Express
+> strips the mount prefix, so a narrowly-scoped key fell back to the coarse "holds any write scope" floor and
+> could mutate unrelated resources — now reconstructs the full path. **Threat-intel —** the enrichment merge
+> bound the `malicious` verdict to the max-confidence source, but VirusTotal (detection-ratio) and AbuseIPDB
+> (0-100 score) use incompatible scales, so AbuseIPDB's higher number could silently flip a real VT detection to
+> clean; the verdict is now OR-ed across sources. **Cold tier —** the default NDJSON export to a configured
+> bucket wrote **uncompressed** bytes despite the `.ndjson.gz` key (~10× bloat) — now gzipped. **Deferred:** the
+> 15 Azure rules (no single source token + several wrong operationName literals) and the AWS/GCP rules whose
+> discriminator lives in the dropped request body, plus two retention-lifecycle gaps. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.142.0) — Correctness sweep round 57 (correlation uniqueField, PagerDuty dedup, offense/case SLA):**
 > a four-agent sweep across the correlation/Sigma engine, offense/case lifecycle, cloud connectors, and
 > notifications. **Detection —** the `uniqueField` (distinct-count) rule setting was compiled away, so ~35 shipped
 > rules degraded to plain event counts: "Password Spray" ({threshold:10, groupBy:sourceIp, **uniqueField:user**})

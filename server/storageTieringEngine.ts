@@ -286,7 +286,13 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
         // encryption-at-rest for the default ndjson format. We encrypt the exact
         // bytes the plaintext path would persist so the reader (decrypt → same
         // bytes) is unchanged.
-        let blob = Buffer.from(ndjson);
+        // gzip to match the `.ndjson.gz` key and compressionFormat="gzip" metadata —
+        // the bucket branch previously wrote RAW ndjson (only the local fallback
+        // gzipped), so every cold file in a configured bucket was ~10x larger than
+        // intended and the `.gz` name/metadata lied. The reader gunzips (decrypt →
+        // gunzip for the encrypted case), matching the local path's semantics.
+        const { gzipSync } = await import("zlib");
+        let blob = gzipSync(Buffer.from(ndjson));
         if (shouldEncrypt) {
           const { encryptColdBlob } = await import("./coldTierEncryption");
           const enc = encryptColdBlob(blob, `${tenantId}:${objectKey}`);
@@ -311,8 +317,10 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
         await fs.writeFile(finalPath, enc.ciphertext);
         fileSizeBytes = enc.ciphertext.length;
       } else {
-        await writeToLocalColdStorage(tenantId, objectKey, ndjson);
-        fileSizeBytes = ndjson.length;
+        // Record the actual on-disk (gzip-compressed) size, not the uncompressed
+        // NDJSON length — the latter made the storage-settings compression-ratio card
+        // report ~1.0x for files that are heavily compressed.
+        fileSizeBytes = await writeToLocalColdStorage(tenantId, objectKey, ndjson);
       }
     }
 
@@ -623,16 +631,16 @@ function coldLocalPath(objectKey: string): string {
   return full;
 }
 
-async function writeToLocalColdStorage(tenantId: string, objectKey: string, data: string): Promise<void> {
+async function writeToLocalColdStorage(tenantId: string, objectKey: string, data: string): Promise<number> {
   const fullPath = coldLocalPath(objectKey);
   await fs.mkdir(path.dirname(fullPath), { recursive: true });
 
   // Compress with gzip
-  const { createGzip } = await import("zlib");
   const { writeFile } = await import("fs/promises");
   const { gzipSync } = await import("zlib");
   const compressed = gzipSync(Buffer.from(data));
   await writeFile(fullPath, compressed);
+  return compressed.length; // actual on-disk size for accurate fileSizeBytes metadata
 }
 
 async function writeToBucket(bucket: any, objectKey: string, data: Buffer): Promise<void> {

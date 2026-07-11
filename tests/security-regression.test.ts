@@ -1293,9 +1293,14 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 {
   const au = stripComments(read("server/auth.ts"));
   const ak = stripComments(read("server/apiKeyService.ts"));
-  ok(/keyAllowsWriteToPath\(apiKey\.scopes, req\.path\)/.test(au) &&
+  // Must call keyAllowsWriteToPath with the FULL path (baseUrl+path), not the
+  // mount-relative req.path — inside sub-mounted routers (/api/siem, /api/soc)
+  // Express strips the mount prefix, so req.path alone matched no full-path rule
+  // and silently fell back to the coarse write-floor, defeating key confinement.
+  ok(/keyAllowsWriteToPath\(apiKey\.scopes, fullWritePath\)/.test(au) &&
+     /fullWritePath\s*=\s*\(req\.baseUrl\b/.test(au) &&
      /export function keyAllowsWriteToPath/.test(ak) && /WRITE_PATH_RULES/.test(ak),
-    "auth.ts must enforce the resource-aware write-floor (keyAllowsWriteToPath) so a scope can't mutate unrelated resources");
+    "auth.ts must enforce the resource-aware write-floor (keyAllowsWriteToPath) with the mount-safe full path so a scope can't mutate unrelated resources");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

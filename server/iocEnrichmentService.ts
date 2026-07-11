@@ -391,12 +391,17 @@ export async function enrichIndicator(indicator: string, tenantId?: string): Pro
       const heuristic = await localHeuristic(indicator, type, tenantId);
       merged = { ...merged, ...heuristic };
     } else {
-      // Merge results: take highest confidence, union sources/tags
+      // Merge results: take highest confidence, but OR the malicious verdict across
+      // sources. VirusTotal and AbuseIPDB use INCOMPATIBLE confidence scales — VT's
+      // is a detection ratio (2/80 engines → confidence 3, malicious:true) while
+      // AbuseIPDB's is a 0-100 community score. Binding `malicious` to the
+      // max-confidence source let AbuseIPDB's higher-numbered score (malicious:false)
+      // silently override a real VT detection → a flagged indicator reported clean.
       for (const r of successful) {
         if ((r.confidence ?? 0) > (merged.confidence ?? 0)) {
           merged.confidence = r.confidence;
-          merged.malicious = r.malicious;
         }
+        if (r.malicious) merged.malicious = true;
         merged.sources = [...new Set([...(merged.sources ?? []), ...(r.sources ?? [])])];
         merged.tags = [...new Set([...(merged.tags ?? []), ...(r.tags ?? [])])];
         if (r.country && !merged.country) merged.country = r.country;

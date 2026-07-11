@@ -629,8 +629,15 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
           // a mutation there (falling back to the coarse "holds any write scope"
           // floor for unmapped paths, so the long tail is unchanged).
           const m = (req.method || 'GET').toUpperCase();
-          if ((m === 'POST' || m === 'PUT' || m === 'PATCH' || m === 'DELETE') && !keyAllowsWriteToPath(apiKey.scopes, req.path)) {
-            authLog.warn(`API key ${apiKey.keyPrefix} denied ${m} ${req.path}: scope does not cover this resource`);
+          // Use the FULL path, not req.path. When isAuthenticated runs inside a
+          // sub-mounted router (app.use('/api/siem', …) / '/api/soc'), Express strips
+          // the mount prefix from req.path, so a mount-relative path like
+          // '/correlation-rules' matched NO full-path write rule and silently fell back
+          // to the coarse "holds any write scope" floor — defeating per-key resource
+          // confinement on every sub-router route. baseUrl+path reconstructs the mount.
+          const fullWritePath = (req.baseUrl || '') + (req.path || '');
+          if ((m === 'POST' || m === 'PUT' || m === 'PATCH' || m === 'DELETE') && !keyAllowsWriteToPath(apiKey.scopes, fullWritePath)) {
+            authLog.warn(`API key ${apiKey.keyPrefix} denied ${m} ${fullWritePath}: scope does not cover this resource`);
             return res.status(403).json({ error: 'insufficient_scope', message: 'This API key does not hold a write scope that covers this resource.' });
           }
           // Enforce the per-key rate limit (was stored/advertised but never applied).

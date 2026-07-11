@@ -2,6 +2,72 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.143.0] - 2026-07-11
+
+### Round 58: revive the inert cloud detection rule pack + API-key/IOC/cold-tier fixes
+
+A focused cloud-rule-pack remediation plus a three-agent breadth sweep (threat-intel,
+auth/RBAC, retention/backup). Each finding traced to source and verified.
+
+**Cloud detection rule pack (`server/cloudDetectionRules.ts`) — was largely inert**
+- The 50 shipped rules AND-ed a `source contains "CloudTrail"/"AzureActiveDirectory"/
+  "GCPAudit"` guard, but the cloud parsers populate `source` with the service
+  identifier (`iam.amazonaws.com`, an Azure resourceId, `storage.googleapis.com`) and
+  build a compact synthesized `message`, so the guard could never match — the whole
+  pack was seeded, enabled, and silently non-firing.
+- **Fixed the AWS source guard (18 rules)** → `source contains "amazonaws.com"` and the
+  **GCP guard (7 rules)** → `source contains "googleapis.com"`. The message/action
+  conditions already matched the parser output (the parser sets `action`=eventName and
+  the message includes it), so these rules now fire.
+- **Specials:** aws-007 (GuardDuty) → single `source equals "guardduty"` (both parser
+  variants set it; the compact message has neither "GuardDuty" nor "finding"); aws-008
+  (Config) → `source equals "aws-config"` + `message contains "NON_COMPLIANT"`
+  (parseAWSConfigJson's real output); aws-023 (AssumeRole) → the `sts.amazonaws.com`
+  token is the `source`, not the message.
+- **Self-heal:** `seedCloudDetectionRules` dedups by sigmaId and skips re-seeding, so
+  editing the definitions wouldn't reach already-seeded tenants. Added an idempotent
+  UPDATE that repairs the dead `CloudTrail`/`GCPAudit` source guards in existing rows
+  (scoped to rows still on the dead token, so customized rules are untouched).
+
+**Auth / API keys (`server/auth.ts`)**
+- **MED — per-key resource confinement defeated on sub-mounted routers.** The write-floor
+  called `keyAllowsWriteToPath(scopes, req.path)`, but inside `app.use('/api/siem', …)` /
+  `'/api/soc'` Express strips the mount prefix, so a mount-relative path
+  (`/correlation-rules`) matched no full-path rule and fell back to the coarse "holds any
+  write scope" floor — a key scoped to e.g. `write:logs` could mutate
+  `/api/siem/correlation-rules`, `/api/siem/suppression-rules`, etc. Reconstruct the full
+  path (`baseUrl+path`); the regression invariant is strengthened to pin the mount-safe path.
+
+**Threat-intel (`server/iocEnrichmentService.ts`)**
+- **MED — enrichment merge could flip a malicious verdict to clean.** `malicious` was
+  bound to the max-confidence source, but VirusTotal (detection-ratio confidence: 2/80 →
+  conf 3, malicious:true) and AbuseIPDB (0-100 community score) use incompatible scales,
+  so AbuseIPDB's higher number (malicious:false) silently overrode a real VT detection —
+  the indicator was reported clean and cached that way. OR the verdict across sources;
+  keep `confidence = max`.
+
+**Retention / cold tier (`server/storageTieringEngine.ts`)**
+- **MED — default NDJSON cold export to a configured bucket wrote uncompressed bytes**
+  despite the `.ndjson.gz` key and `compressionFormat="gzip"` (only the local fallback
+  gzipped), so every cold file in a bucket was ~10× larger than intended. gzip before
+  write (and before encryption, matching the local encrypted path); record the actual
+  on-disk (compressed) size for `fileSizeBytes` so the compression-ratio card is honest.
+
+### Deferred (documented, not dropped)
+- **The 15 Azure cloud rules** — Azure `source` is a `/subscriptions/…` resourceId or
+  `azure` with no single reliable provider token, so the guard must be *removed*
+  per-rule; several also carry wrong operationName literals (`Delete ResourceGroup` vs
+  `…/resourceGroups/delete`) or need the dropped request body. A dedicated round.
+- **AWS/GCP "needs raw body" rules** (aws-009/012/014/015/020, gcp-002/003/010): the
+  discriminator (port 22, `allUsers`, MFA flag, ConsoleLogin failure) lives in the raw
+  event body the compact message drops — needs targeted parser enrichment. Left inert
+  (no regression).
+- **Retention lifecycle:** `logRetentionDays` is enforced only on live PG tables, not on
+  archived `log_object_references` (archived logs outlive the configured window), and
+  retention can hard-delete un-archived `security_logs` rows when
+  `logRetentionDays < warmRetentionDays` — both need a compliance-reviewed change
+  (cold-ref purge driven by `logRetentionDays` + a policy-ordering validation).
+
 ## [2.142.0] - 2026-07-11
 
 ### Correctness sweep round 57 (correlation uniqueField, PagerDuty dedup, offense/case SLA, email delivery)
