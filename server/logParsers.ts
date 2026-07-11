@@ -1780,7 +1780,17 @@ function parseCloudTrail(obj: any): NormalizedLog | null {
     || (obj.eventTime && obj.sourceIPAddress && typeof obj.userIdentity === "object");
   if (!looksAws) return null;
 
-  const isError = !!obj.errorCode;
+  // A ConsoleLogin FAILURE is signalled by responseElements.ConsoleLogin==="Failure",
+  // NOT errorCode — so key isError on both, or failed console logins carried no FAILED
+  // marker and the login-failure/brute-force rules could never fire. MFAUsed==="No"
+  // (additionalEventData) is surfaced as a compact ` MFA:No` token, gated on SUCCESS so
+  // the "login without MFA" rule doesn't also fire on failed logins. Optional chaining
+  // means missing nested objects yield undefined → false (no throw).
+  const consoleLoginFailed = typeof obj.responseElements?.ConsoleLogin === "string"
+    && obj.responseElements.ConsoleLogin.toLowerCase() === "failure";
+  const noMfa = typeof obj.additionalEventData?.MFAUsed === "string"
+    && obj.additionalEventData.MFAUsed.toLowerCase() === "no";
+  const isError = !!obj.errorCode || consoleLoginFailed;
   const isSecurity = /IAM|STS|Auth|Login|Console|Access|Key|Policy|Security/i.test(
     `${obj.eventSource} ${obj.eventName} ${obj.errorCode || ""}`
   );
@@ -1790,7 +1800,9 @@ function parseCloudTrail(obj: any): NormalizedLog | null {
     source: obj.eventSource || "cloudtrail",
     level: isError ? "warn" : "info",
     category: isSecurity ? "authentication" : "cloud",
-    message: `${obj.eventName} by ${obj.userIdentity?.arn || obj.userIdentity?.userName || "unknown"} ${isError ? `FAILED: ${obj.errorCode}` : ""}`,
+    // FAILED marker is decoupled from errorCode (a ConsoleLogin failure has none, and
+    // this avoids "FAILED: undefined"); ` MFA:No` appended only on a successful no-MFA login.
+    message: `${obj.eventName} by ${obj.userIdentity?.arn || obj.userIdentity?.userName || "unknown"} ${isError ? `FAILED${obj.errorCode ? `: ${obj.errorCode}` : ""}` : ""}${noMfa && !consoleLoginFailed ? " MFA:No" : ""}`,
     sourceIp: obj.sourceIPAddress,
     user: obj.userIdentity?.userName || obj.userIdentity?.arn,
     application: obj.eventSource,

@@ -2,6 +2,68 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.144.0] - 2026-07-11
+
+### Round 59: revive the Azure cloud rules + CloudTrail parser enrichment + capped-KPI fixes
+
+Completes the cloud detection rule-pack remediation deferred from round 58 (AWS/GCP were
+fixed there), plus two capped-page dashboard-KPI fixes. Verified against the parser output
+and the detection e2e corpus.
+
+**Azure cloud rules (`server/cloudDetectionRules.ts`) — all 15 were inert**
+- They AND-ed a `source contains "AzureActiveDirectory"/"AzureActivity"/"AzureKeyVault"/
+  "AzureStorage"` guard, but `parseAzureLog` sets `source` to a `/subscriptions/…`
+  resourceId or the literal `"azure"` — never those tokens.
+- **9 FIXED** — drop the dead guard and match the operationName via `action` (the parser
+  sets `action`=operationName): 001 (Add member to role), 004 (Add user), 007 (KeyDelete),
+  008 (firewallPolicies) — literal already correct; and **corrected literals** 002
+  (`Disable Strong Authentication`, was `Disable StrongAuthentication`), 006
+  (`resourceGroups/delete`, was `Delete ResourceGroup`), 010 (`snapshots/beginGetAccess`,
+  was bare `snapshot` which also matched routine snapshot *creation*), 012 (`SetContainerACL`),
+  013 (`activityLogAlerts/delete`, was `Delete ActivityLogAlert`).
+- **6 DISABLED** (`enabled:false`, added to the `CloudRule` type + threaded through the
+  seed): 003 (riskState), 005 (Global Administrator role name), 014 (unfamiliarFeatures) —
+  the discriminator is a nested property the compact message/action drops; and 009 (Activity
+  Logs are immutable — no delete op), 011 (op varies + admin scoping is a dropped prop), 015
+  (no single `transferSubscription` op). They no longer masquerade as active coverage.
+- Extended the seed self-heal to repair already-seeded Azure rows (a token swap can't fix
+  these — the guard must be dropped + switched to `action`), scoped to rows still on a dead
+  Azure token.
+
+**CloudTrail parser enrichment (`server/logParsers.ts`) — enables 3 more inert AWS rules**
+- Derive login failure from `responseElements.ConsoleLogin==="Failure"` (not just
+  `errorCode`), so a failed ConsoleLogin now carries a `FAILED` marker (decoupled from
+  `errorCode`, so no `FAILED: undefined`). Enables aws-014 (Console Login Failure) and
+  aws-015 (brute-force, threshold 5/sourceIp).
+- Surface `additionalEventData.MFAUsed==="No"` as a compact ` MFA:No` message token, gated
+  on SUCCESS so aws-020 ("login without MFA") doesn't also fire on failed logins; aws-020
+  switched from a dead regex on the raw `MFAUsed` to `message contains "MFA:No"` (cached
+  field → O(1), ReDoS-free). Optional chaining means missing nested objects don't throw;
+  byte-identical output for every non-ConsoleLogin/MFA event.
+- Verified: detection e2e corpus — the ConsoleLogin-failure case now fires 3 rules (was 0),
+  87/87 cases pass, 0 regex failures.
+
+**Dashboard KPIs (`server/routes.ts`)**
+- **HIGH — `/api/dashboard/metrics` capped Active-Offenses/Critical-Alerts at 500.** The
+  KPIs were counted over `storage.getOffenses()` (limit 500, ordered lastUpdated DESC), so a
+  tenant with >500 offenses undercounted both cards. Aggregate active offenses in the DB
+  (`GROUP BY severity`), mirroring the `/api/dashboard-stats` fix; fall back to the page on
+  error.
+- **MED — `/api/ueba/stats` `totalProfiles`/`byRiskLevel` capped at 500 and risk-skewed.**
+  Counted over the risk-DESC-capped page, so on >500 users the total maxed at 500 and the
+  distribution over-represented critical/high. `COUNT + GROUP BY risk_level` instead.
+
+### Deferred (documented, not dropped)
+- **HIGH — split-brain in the concurrently-added cluster leader-election**
+  (`server/leaderElection.ts` / `server/index.ts`): a leader that loses its Postgres session
+  (restart/blip) but stays alive never stops its singleton engines while a follower also
+  acquires leadership and starts its own, so retention/UEBA/tiering/alert-stitching run in
+  BOTH processes (duplicate writes) until a restart — there is no `onLoseLeader` step-down.
+  Only triggers with `CLUSTER_LEADER_ELECTION=true`. Left to that actively-developed
+  subsystem's author to avoid conflicting/duplicated fixes; flagged prominently here. Also:
+  per-node health probes (disk/db_pool) run only on the leader once election is on, and
+  several leader-started engines are missing from the graceful-shutdown stop list.
+
 ## [2.143.0] - 2026-07-11
 
 ### Round 58: revive the inert cloud detection rule pack + API-key/IOC/cold-tier fixes

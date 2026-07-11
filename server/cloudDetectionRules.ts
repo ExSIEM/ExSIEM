@@ -33,6 +33,10 @@ interface CloudRule {
   mitreTactics: string[];
   mitreTechniqueIds: string[];
   alertTitle: string;
+  // Default true. Set false for rules whose discriminating signal isn't present in
+  // the parser's normalized output (needs raw body / an unverifiable operationName),
+  // so they don't masquerade as active coverage while silently never firing.
+  enabled?: boolean;
 }
 
 // ── AWS Rules (25) ───────────────────────────────────────────────────────────
@@ -270,7 +274,7 @@ const AWS_RULES: CloudRule[] = [
     outputSeverity: "medium",
     conditions: [
       { field: "message", operator: "contains", value: "ConsoleLogin" },
-      { field: "message", operator: "contains", value: "Failed" },
+      { field: "message", operator: "contains", value: "FAILED" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-014", threshold: 1 },
     ruleType: "pattern_match",
@@ -287,7 +291,7 @@ const AWS_RULES: CloudRule[] = [
     outputSeverity: "high",
     conditions: [
       { field: "message", operator: "contains", value: "ConsoleLogin" },
-      { field: "message", operator: "contains", value: "Failed" },
+      { field: "message", operator: "contains", value: "FAILED" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-015", threshold: 5, groupBy: "sourceIp" },
     ruleType: "threshold",
@@ -372,12 +376,11 @@ const AWS_RULES: CloudRule[] = [
     outputSeverity: "high",
     conditions: [
       { field: "message", operator: "contains", value: "ConsoleLogin" },
-      // CloudTrail emits MFAUsed on EVERY console login (value "Yes"/"No"), so
-      // `contains "MFAUsed"` fired on MFA-protected logins too — a high-severity
-      // false positive on essentially all logins. Match the negative value
-      // instead. Regex is spacing/quote/case tolerant across serializations
-      // ("MFAUsed":"No", "MFAUsed": "No", MFAUsed=No) and ReDoS-safe.
-      { field: "message", operator: "regex", value: "MFAUsed[\"':=\\s]+No" },
+      // parseCloudTrail appends a compact ` MFA:No` token only on a SUCCESSFUL console
+      // login with additionalEventData.MFAUsed==="No" (the raw MFAUsed field never
+      // reached the normalized message). `message` is a cached field, so this is the
+      // O(1), case-insensitive, ReDoS-free path — cheaper than the old (dead) regex.
+      { field: "message", operator: "contains", value: "MFA:No" },
     ],
     ruleLogic: { type: "cloud", source: "aws", sigmaId: "cloud-aws-020", threshold: 1 },
     ruleType: "pattern_match",
@@ -484,8 +487,9 @@ const AZURE_RULES: CloudRule[] = [
     outputCategory: "Privilege Escalation",
     outputSeverity: "critical",
     conditions: [
-      { field: "message", operator: "contains", value: "Add member to role" },
-      { field: "source", operator: "contains", value: "AzureActiveDirectory" },
+      // Azure `source` is a resourceId or "azure" — never "AzureActiveDirectory".
+      // Match the operationName via `action` (parser sets action=operationName).
+      { field: "action", operator: "contains", value: "Add member to role" },
     ],
     ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-001", threshold: 1 },
     ruleType: "pattern_match",
@@ -501,8 +505,8 @@ const AZURE_RULES: CloudRule[] = [
     outputCategory: "Authentication",
     outputSeverity: "high",
     conditions: [
-      { field: "message", operator: "contains", value: "Disable StrongAuthentication" },
-      { field: "source", operator: "contains", value: "AzureActiveDirectory" },
+      // Real AAD audit op is "Disable Strong Authentication" (with space).
+      { field: "action", operator: "contains", value: "Disable Strong Authentication" },
     ],
     ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-002", threshold: 1 },
     ruleType: "pattern_match",
@@ -527,6 +531,8 @@ const AZURE_RULES: CloudRule[] = [
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1078.004"],
     alertTitle: "Azure AD Risky Sign-In Detected",
+    // Disabled: riskState lives in a nested sign-in property the compact message/action drops.
+    enabled: false,
   },
   // 29. Azure AD User Account Created
   {
@@ -535,8 +541,7 @@ const AZURE_RULES: CloudRule[] = [
     outputCategory: "Identity",
     outputSeverity: "low",
     conditions: [
-      { field: "message", operator: "contains", value: "Add user" },
-      { field: "source", operator: "contains", value: "AzureActiveDirectory" },
+      { field: "action", operator: "contains", value: "Add user" },
     ],
     ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-004", threshold: 1 },
     ruleType: "pattern_match",
@@ -561,6 +566,9 @@ const AZURE_RULES: CloudRule[] = [
     mitreTactics: ["TA0004"],
     mitreTechniqueIds: ["T1098.003"],
     alertTitle: "Azure AD Global Administrator Added",
+    // Disabled: the "Global Administrator" role name lives in properties.targetResources,
+    // not operationName — can't distinguish from any other role add.
+    enabled: false,
   },
   // 31. Azure Resource Group Deleted
   {
@@ -569,8 +577,8 @@ const AZURE_RULES: CloudRule[] = [
     outputCategory: "Impact",
     outputSeverity: "high",
     conditions: [
-      { field: "message", operator: "contains", value: "Delete ResourceGroup" },
-      { field: "source", operator: "contains", value: "AzureActivity" },
+      // Real ARM op is Microsoft.Resources/subscriptions/resourceGroups/delete.
+      { field: "action", operator: "contains", value: "resourceGroups/delete" },
     ],
     ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-006", threshold: 1 },
     ruleType: "pattern_match",
@@ -586,8 +594,7 @@ const AZURE_RULES: CloudRule[] = [
     outputCategory: "Data Protection",
     outputSeverity: "critical",
     conditions: [
-      { field: "message", operator: "contains", value: "KeyDelete" },
-      { field: "source", operator: "contains", value: "AzureKeyVault" },
+      { field: "action", operator: "contains", value: "KeyDelete" },
     ],
     ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-007", threshold: 1 },
     ruleType: "pattern_match",
@@ -603,8 +610,7 @@ const AZURE_RULES: CloudRule[] = [
     outputCategory: "Network",
     outputSeverity: "medium",
     conditions: [
-      { field: "message", operator: "contains", value: "firewallPolicies" },
-      { field: "source", operator: "contains", value: "AzureActivity" },
+      { field: "action", operator: "contains", value: "firewallPolicies" },
     ],
     ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-008", threshold: 1 },
     ruleType: "pattern_match",
@@ -629,6 +635,8 @@ const AZURE_RULES: CloudRule[] = [
     mitreTactics: ["TA0005"],
     mitreTechniqueIds: ["T1070"],
     alertTitle: "Azure Audit Log Cleared",
+    // Disabled: Azure Activity Logs are immutable (no delete API) — no such operationName.
+    enabled: false,
   },
   // 35. Azure VM Disk Snapshot Exported
   {
@@ -637,8 +645,9 @@ const AZURE_RULES: CloudRule[] = [
     outputCategory: "Data Exposure",
     outputSeverity: "high",
     conditions: [
-      { field: "message", operator: "contains", value: "snapshot" },
-      { field: "source", operator: "contains", value: "AzureActivity" },
+      // Export = the SAS-generation op (…/snapshots/beginGetAccess/action); bare
+      // "snapshot" also matched routine snapshot creation (false positives).
+      { field: "action", operator: "contains", value: "snapshots/beginGetAccess" },
     ],
     ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-010", threshold: 1 },
     ruleType: "pattern_match",
@@ -663,6 +672,9 @@ const AZURE_RULES: CloudRule[] = [
     mitreTactics: ["TA0006"],
     mitreTechniqueIds: ["T1098"],
     alertTitle: "Azure AD Admin Password Reset",
+    // Disabled: real operationName varies and the "for Admin" scoping is a dropped
+    // nested property — would fire on every password reset.
+    enabled: false,
   },
   // 37. Azure Storage Container Made Public
   {
@@ -671,8 +683,8 @@ const AZURE_RULES: CloudRule[] = [
     outputCategory: "Data Exposure",
     outputSeverity: "critical",
     conditions: [
-      { field: "message", operator: "contains", value: "SetContainerAcl" },
-      { field: "source", operator: "contains", value: "AzureStorage" },
+      // StorageBlobLogs data-plane op is SetContainerACL (contains is case-insensitive).
+      { field: "action", operator: "contains", value: "SetContainerACL" },
     ],
     ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-012", threshold: 1 },
     ruleType: "pattern_match",
@@ -688,8 +700,8 @@ const AZURE_RULES: CloudRule[] = [
     outputCategory: "Defense Evasion",
     outputSeverity: "high",
     conditions: [
-      { field: "message", operator: "contains", value: "Delete ActivityLogAlert" },
-      { field: "source", operator: "contains", value: "AzureActivity" },
+      // Real ARM op is Microsoft.Insights/activityLogAlerts/delete.
+      { field: "action", operator: "contains", value: "activityLogAlerts/delete" },
     ],
     ruleLogic: { type: "cloud", source: "azure", sigmaId: "cloud-azure-013", threshold: 1 },
     ruleType: "pattern_match",
@@ -714,6 +726,8 @@ const AZURE_RULES: CloudRule[] = [
     mitreTactics: ["TA0001"],
     mitreTechniqueIds: ["T1078.004"],
     alertTitle: "Azure AD Sign-In from Unfamiliar Location",
+    // Disabled: unfamiliarFeatures is a nested risk-detection property the compact message drops.
+    enabled: false,
   },
   // 40. Azure Subscription Transfer
   {
@@ -731,6 +745,8 @@ const AZURE_RULES: CloudRule[] = [
     mitreTactics: ["TA0004"],
     mitreTechniqueIds: ["T1548"],
     alertTitle: "Azure Subscription Transfer Initiated",
+    // Disabled: no single "transferSubscription" operationName is emitted for ownership transfer.
+    enabled: false,
   },
 ];
 
@@ -948,7 +964,7 @@ export async function seedCloudDetectionRules(
           tenantId,
           name: rule.name,
           description: rule.description,
-          isEnabled: true,
+          isEnabled: rule.enabled ?? true,
           ruleType: rule.ruleType,
           conditions: rule.conditions,
           ruleLogic: rule.ruleLogic,
@@ -985,6 +1001,27 @@ export async function seedCloudDetectionRules(
     if (healedCount > 0) log.info("Repaired dead cloud rule source guards", { tenantId, healed: healedCount });
   } catch (err: any) {
     log.warn("Cloud rule source-guard self-heal failed", { error: err?.message });
+  }
+
+  // Azure rules can't be repaired by a token swap — the dead `source contains "Azure…"`
+  // guard must be DROPPED and the condition switched to `action`, and 6 rules are
+  // disabled (unverifiable operationName / needs raw body). Replace the whole
+  // conditions array + isEnabled for already-seeded Azure rows still carrying a dead
+  // Azure source token (a user-customized row wouldn't contain it, so it's untouched).
+  try {
+    for (const rule of ALL_CLOUD_RULES) {
+      if (rule.ruleLogic.source !== "azure") continue;
+      await db.execute(sql`
+        UPDATE correlation_rules
+        SET conditions = ${JSON.stringify(rule.conditions)}::jsonb,
+            is_enabled = ${rule.enabled ?? true}
+        WHERE tenant_id = ${tenantId}
+          AND rule_logic->>'sigmaId' = ${rule.ruleLogic.sigmaId}
+          AND conditions::text ~ '"Azure(ActiveDirectory|Activity|KeyVault|Storage)"'
+      `).catch(() => {});
+    }
+  } catch (err: any) {
+    log.warn("Azure cloud rule self-heal failed", { error: err?.message });
   }
 
   log.info("Cloud detection rules seeded", { tenantId, inserted, skipped });

@@ -9,9 +9,29 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.143.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.144.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.143.0) — Round 58: revive the (inert) cloud detection rule pack + API-key/IOC/cold-tier fixes:**
+> **Latest (2.144.0) — Round 59: revive the Azure cloud rules + CloudTrail parser enrichment:**
+> completes the cloud detection rule-pack remediation (round 58 fixed AWS/GCP). All **15 Azure rules were
+> inert** — they AND-ed a `source contains "AzureActiveDirectory"/"AzureActivity"/…` guard, but `parseAzureLog`
+> sets `source` to a `/subscriptions/…` resourceId or `azure`, never those tokens. **9 are now fixed** (drop the
+> dead guard, match the operationName via `action`) — including corrected literals (`Disable Strong
+> Authentication`, `resourceGroups/delete`, `activityLogAlerts/delete`, and `snapshots/beginGetAccess` which
+> replaces a bare `snapshot` that also matched routine snapshot *creation*). **6 are explicitly disabled**
+> (`enabled:false`) because their discriminator (riskState, the "Global Administrator" role name,
+> unfamiliarFeatures, …) lives in a nested property the compact message drops — so they no longer masquerade as
+> active coverage. A **minimal CloudTrail parser enrichment** then enables 3 more AWS rules whose signal lived in
+> the raw body: a ConsoleLogin **failure** (`responseElements.ConsoleLogin==="Failure"`, which isn't an
+> `errorCode`) now carries a `FAILED` marker (enabling the console-login-failure and brute-force rules), and a
+> successful login **without MFA** (`additionalEventData.MFAUsed==="No"`) gets a compact `MFA:No` token. Verified
+> against the detection corpus: the ConsoleLogin-failure case now fires 3 rules (was 0), 87/87 cases pass.
+> **Dashboard KPIs —** `/api/dashboard/metrics` (Active Offenses / Critical Alerts) and `/api/ueba/stats`
+> (total profiles / risk distribution) were counted over a **500-row capped page**, so large tenants saw
+> undercounted (and, for UEBA, risk-skewed) cards — both now aggregate in the DB. **Deferred:** a HIGH
+> split-brain risk flagged in the concurrently-added cluster leader-election (a demoted leader never stops its
+> singleton engines) — left to that subsystem's author. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.143.0) — Round 58: revive the (inert) cloud detection rule pack + API-key/IOC/cold-tier fixes:**
 > a prior audit found the shipped cloud rule pack was **largely inert** — rules AND-ed a `source contains
 > "CloudTrail"/"GCPAudit"` guard, but the AWS/GCP parsers set `source` to the service identifier
 > (`iam.amazonaws.com`, `storage.googleapis.com`) and build a compact `message`, so the guard could **never

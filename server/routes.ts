@@ -5118,21 +5118,36 @@ export async function registerRoutes(app: Express): Promise<Server> {
         res.set("Cache-Control", "private, max-age=30, stale-while-revalidate=60");
         return res.json(cached);
       }
-      const offenses = await storage.getOffenses(tenantId);
-      // Single-pass over offenses computing all three aggregates at once
-      // (active count, critical-active count, severity-weight sum) — the
-      // prior implementation did one filter then a second filter then a
-      // reduce, three passes for the same data.
+      // Aggregate the ACTIVE offenses in the DB, not over storage.getOffenses()
+      // which caps at 500 (ordered by lastUpdated DESC) — on a tenant with >500
+      // offenses the KPI cards silently undercounted activeOffenses/criticalAlerts.
+      // Mirrors the /api/dashboard-stats fix. Fall back to the capped page on error.
       const severityWeights: Record<string, number> = { critical: 10, high: 7, medium: 4, low: 1 };
       let activeOffenses = 0;
       let criticalAlerts = 0;
       let weightSum = 0;
-      for (const o of offenses as any[]) {
-        const st = o.status;
-        if (st !== "open" && st !== "new" && st !== "investigating") continue;
-        activeOffenses++;
-        if (o.severity === "critical") criticalAlerts++;
-        weightSum += severityWeights[o.severity] || 2;
+      try {
+        const rows: any = await db.execute(sql`
+          SELECT COALESCE(severity,'low') AS severity, COUNT(*)::int AS n
+          FROM offenses
+          WHERE tenant_id = ${tenantId} AND status IN ('open','new','investigating')
+          GROUP BY COALESCE(severity,'low')
+        `);
+        for (const r of ((rows as any).rows ?? [])) {
+          const n = Number(r.n) || 0;
+          activeOffenses += n;
+          if (r.severity === "critical") criticalAlerts += n;
+          weightSum += n * (severityWeights[r.severity] || 2);
+        }
+      } catch {
+        const offenses = await storage.getOffenses(tenantId);
+        for (const o of offenses as any[]) {
+          const st = o.status;
+          if (st !== "open" && st !== "new" && st !== "investigating") continue;
+          activeOffenses++;
+          if (o.severity === "critical") criticalAlerts++;
+          weightSum += severityWeights[o.severity] || 2;
+        }
       }
       const threatScore = activeOffenses === 0 ? 0 : Math.min(10,
         Math.round((weightSum / activeOffenses) * 10) / 10
@@ -15781,18 +15796,39 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.get("/api/ueba/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const profiles = await storage.getUebaUserProfiles(tenantId, undefined);
       // "open" is not a valid UEBA anomaly status (valid: new/investigating/
       // confirmed/false_positive/resolved), so this counter always returned 0 and
       // the dashboard showed no behavioral anomalies. Count the unreviewed set.
       const anomalies = await storage.getUebaAnomalies(undefined, tenantId, ["new", "investigating"]);
+      // Aggregate profiles in the DB, not over getUebaUserProfiles() which caps at 500
+      // ordered by riskScore DESC — on a tenant with >500 users totalProfiles maxed at
+      // 500 AND byRiskLevel was skewed toward critical/high (the loaded page is the
+      // highest-risk profiles). COUNT + GROUP BY risk_level is exact. Fall back on error.
       const byRisk = { critical: 0, high: 0, medium: 0, low: 0, none: 0 };
-      for (const p of profiles as any[]) {
-        const r = (p.riskLevel ?? "none") as keyof typeof byRisk;
-        if (r in byRisk) byRisk[r]++;
+      let totalProfiles = 0;
+      try {
+        const rows: any = await db.execute(sql`
+          SELECT COALESCE(risk_level,'none') AS risk_level, COUNT(*)::int AS n
+          FROM ueba_user_profiles
+          WHERE tenant_id = ${tenantId}
+          GROUP BY COALESCE(risk_level,'none')
+        `);
+        for (const r of ((rows as any).rows ?? [])) {
+          const n = Number(r.n) || 0;
+          totalProfiles += n;
+          const rl = r.risk_level as keyof typeof byRisk;
+          if (rl in byRisk) byRisk[rl] += n;
+        }
+      } catch {
+        const profiles = await storage.getUebaUserProfiles(tenantId, undefined);
+        totalProfiles = profiles.length;
+        for (const p of profiles as any[]) {
+          const r = (p.riskLevel ?? "none") as keyof typeof byRisk;
+          if (r in byRisk) byRisk[r]++;
+        }
       }
       res.json({
-        totalProfiles: profiles.length,
+        totalProfiles,
         openAnomalies: anomalies.length,
         byRiskLevel: byRisk,
       });
