@@ -4,9 +4,10 @@
 > by id but have no single-item GET, so editing UIs fetch the full list and filter
 > client-side. Add GET /:id incrementally, each with tenant-scoping and secret
 > masking (per-resource security review). Four were added in 2.3.1
-> (correlation-rules, sla-configs, suppression-rules, ai-task-assignments); a
-> later increment added offense-artifacts, report-templates, and saved-searches
-> (each tenant-scoped, mirroring its sibling PATCH/DELETE gate).
+> (correlation-rules, sla-configs, suppression-rules, ai-task-assignments); later
+> increments added offense-artifacts, report-templates, saved-searches, gate-rules,
+> scheduled-reports, and themes (each tenant-scoped, mirroring its sibling
+> PATCH/PUT/DELETE gate).
 
 | Resource | Existing item methods | Notes |
 |----------|----------------------|-------|
@@ -23,7 +24,6 @@
 | `/api/entity-profiling-configs/:id` | DELETE, PATCH |  |
 | `/api/exql/learned/:id` | DELETE |  |
 | `/api/federated/instances/:id` | DELETE, PATCH | ⚠️ mask secrets/credentials |
-| `/api/gate-rules/:id` | DELETE, PUT |  |
 | `/api/hunts/:id` | DELETE, PUT |  |
 | `/api/ip-access-rules/:id` | DELETE, PATCH |  |
 | `/api/maintenance-alerts/config/:id` | PUT |  |
@@ -32,12 +32,10 @@
 | `/api/network-segments/:id` | DELETE, PATCH |  |
 | `/api/notification-channels/:id` | DELETE, PATCH | ⚠️ mask secrets/credentials |
 | `/api/playbooks/:id` | DELETE, PATCH |  |
-| `/api/scheduled-reports/:id` | DELETE, PUT |  |
 | `/api/siem/integrations/:id` | DELETE, PATCH |  |
 | `/api/supply-chain/allowlist/:id` | DELETE |  |
 | `/api/supply-chain/risks/:id` | PATCH |  |
 | `/api/system-security/:id` | PATCH |  |
-| `/api/themes/:id` | DELETE, PATCH |  |
 | `/api/threat-intel/feeds/:id` | DELETE |  |
 | `/api/ueba/anomalies/:id` | PATCH |  |
 | `/api/ueba/risk-rules/:id` | DELETE, PATCH |  |

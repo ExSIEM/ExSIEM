@@ -13833,14 +13833,28 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // Single-item GET (API_GAPS backlog closure). Same tenant gate as the
+  // PATCH/DELETE — assertTenantAccess allows platform-wide (null tenant) themes.
+  app.get("/api/themes/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const theme = await storage.getCustomTheme(req.params.id);
+      if (!theme) return res.status(404).json({ message: "Theme not found" });
+      if (!assertTenantAccess(req, res, (theme as any).tenantId, "Theme")) return;
+      res.json(theme);
+    } catch (error: any) {
+      routeLog.error(`Error fetching theme: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to fetch theme" });
+    }
+  });
+
   app.patch("/api/themes/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const theme = await storage.getCustomTheme(req.params.id);
-      
+
       if (!theme) return res.status(404).json({ message: "Theme not found" });
       if (!assertTenantAccess(req, res, (theme as any).tenantId, "Theme")) return;
-      
+
       const { tenantId: _, createdBy: __, ...updateData } = req.body;
       const updated = await storage.updateCustomTheme(req.params.id, updateData);
       res.json(updated);
@@ -16733,6 +16747,21 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // Single-item GET (API_GAPS backlog closure). Tenant-scoped in the query, so a
+  // cross-tenant id returns 404 — same boundary as the PUT/DELETE below.
+  app.get("/api/gate-rules/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const [rule] = await db.select().from(gateRules)
+        .where(and(eq(gateRules.id, req.params.id), eq(gateRules.tenantId, tenantId)));
+      if (!rule) return res.status(404).json({ error: 'Rule not found' });
+      res.json(rule);
+    } catch (error: any) {
+      routeLog.error(`Failed to fetch gate rule: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: 'Failed to fetch gate rule' });
+    }
+  });
+
   app.put("/api/gate-rules/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
@@ -17474,6 +17503,24 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // PUT /api/scheduled-reports/:id — update a schedule
+  // Single-item GET (API_GAPS backlog closure). Tenant-scoped in the query, so a
+  // cross-tenant id returns 404 — same boundary as the PUT/DELETE below.
+  app.get("/api/scheduled-reports/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = (req as any).tenantId;
+      const { id } = req.params;
+      const result = await db.execute(
+        sql`SELECT * FROM scheduled_reports WHERE id = ${id} AND tenant_id = ${tenantId} LIMIT 1`
+      );
+      const rows = ((result as any).rows ?? result) as any[];
+      if (!rows.length) return res.status(404).json({ error: "Scheduled report not found" });
+      res.json(rows[0]);
+    } catch (error: any) {
+      routeLog.error(`GET /api/scheduled-reports/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Failed to fetch scheduled report" });
+    }
+  });
+
   app.put("/api/scheduled-reports/:id", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;

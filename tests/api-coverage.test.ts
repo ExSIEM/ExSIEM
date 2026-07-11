@@ -175,6 +175,7 @@ async function main() {
     await crudIoc();
     await crudCorrelationRule();
     await crudReportTemplate();
+    await crudScheduledReport();
     await apiKeyLifecycle();
 
     finish(server);
@@ -246,6 +247,21 @@ async function crudReportTemplate() {
   check(read.status === 200 && read.json?.id === id, "report-template get-by-id", `got ${read.status}`);
   const del = await api(`/api/report-templates/${id}`, { method: "DELETE", auth: true });
   check([200, 204].includes(del.status), "report-template delete", `got ${del.status}`);
+}
+
+// Full lifecycle for scheduled reports — exercises the newly-added GET /:id.
+async function crudScheduledReport() {
+  const create = await api("/api/scheduled-reports", {
+    auth: true,
+    body: { name: `apicov-sched-${Date.now()}`, reportType: "executive", schedule: "0 9 * * 1", format: "pdf" },
+  });
+  check([200, 201, 400].includes(create.status), "scheduled-report create reachable", `got ${create.status}`);
+  const id = create.json?.id;
+  if (!id) return;
+  const read = await api(`/api/scheduled-reports/${id}`, { auth: true });
+  check(read.status === 200 && String(read.json?.id) === String(id), "scheduled-report get-by-id", `got ${read.status}`);
+  const del = await api(`/api/scheduled-reports/${id}`, { method: "DELETE", auth: true });
+  check([200, 204].includes(del.status), "scheduled-report delete", `got ${del.status}`);
 }
 
 // Exercise the enterprise API-key lifecycle + scope enforcement.
