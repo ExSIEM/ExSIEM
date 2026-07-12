@@ -1510,6 +1510,16 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "productionSiem.ts: auditLog must be called (event, details, req) — never with the actor (userId/'webhook') as the first positional arg");
 }
 
+// ── 150. Performance-alert persistence must set the NOT-NULL tenantId ────────────
+{
+  const pm = stripComments(read("server/middleware/performance-monitoring.ts"));
+  // The onAlert handler guards `if (!alert.tenantId) return`, then inserts into the
+  // NOT-NULL-tenantId alerts table — omitting tenantId made every insert throw a
+  // swallowed NOT-NULL violation, so the whole persist-to-SIEM feature was dead.
+  ok(/db\.insert\(schema\.alerts\)\.values\(\{[\s\S]*?tenantId: alert\.tenantId,/.test(pm),
+    "performance-monitoring.ts: performance-alert insert must include tenantId (alerts.tenantId is NOT NULL)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -9,9 +9,20 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.159.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.160.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.159.0) — Round 71: AI-budget cap bypass, plaintext bucket secrets, broken audit trail, peer-comparison:**
+> **Latest (2.160.0) — Round 72: dead performance-alert persistence + cross-node metrics double-count:** two
+> realtime/observability fixes. **Performance alerts —** the handler that persists critical/high system-performance
+> alerts to the SIEM `alerts` table guarded on `alert.tenantId` being present, then inserted **without** it — but
+> `alerts.tenantId` is `NOT NULL`, so every insert threw a violation the surrounding catch swallowed; the whole
+> feature was silently dead. The insert now sets `tenantId`. **Metrics singleton —** `initSystemMetricsPersistence`
+> (which appends non-idempotent per-tenant `system_metrics` / `system_health_metrics` snapshot rows) was gated on a
+> **per-node** `workerId() <= 1` check instead of the cluster leader gate its sibling shared-aggregate writers use,
+> so on a multi-node cluster every node's worker-1 appended its own rows each cycle and dashboards over-counted by
+> the node count; it now registers via `onBecomeLeader` like the rollup/partition schedulers. 1 new gate invariant;
+> gate 218/218, tsc + smoke (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.159.0) — Round 71: AI-budget cap bypass, plaintext bucket secrets, broken audit trail, peer-comparison:**
 > a four-agent hunt on the AI/ML, compliance/reporting, UEBA, and provisioning surfaces. **AI-token budget —**
 > three route paths (`POST /ai-analyses`, the file-upload analyzer, the offense AI-summary endpoint) called the
 > model directly, skipping the `isOverBudget`/`recordUsage` gate every other AI path uses, so a tenant past its

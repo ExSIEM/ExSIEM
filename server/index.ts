@@ -452,10 +452,10 @@ async function startServer(): Promise<void> {
 
     initializePerformanceMonitoring(workerId());
 
-    // Persist system metrics + performance alerts to DB (leader worker only)
-    if (workerId() <= 1) {
-      initSystemMetricsPersistence({ db, storage, schema, sql });
-    }
+    // NOTE: system-metrics/health persistence is a cluster-wide singleton and is
+    // registered via onBecomeLeader below (next to the other shared-aggregate
+    // writers), NOT here — persistSystemMetrics appends non-idempotent per-tenant
+    // rows, so a per-node worker-1 gate would over-count by the node count.
 
     // Start batch log writer — must start before syslog server
     batchLogWriter.start();
@@ -542,6 +542,10 @@ async function startServer(): Promise<void> {
       onBecomeLeader(() => startPartitionScheduler());
       onBecomeLeader(() => startRollupRefresher());
       onBecomeLeader(() => startDistinctRollupRefresher());
+      // Same singleton requirement: persistSystemMetrics appends per-tenant
+      // system_metrics / system_health_metrics rows (no upsert), so it must run on
+      // exactly one node, not every node's worker-1.
+      onBecomeLeader(() => initSystemMetricsPersistence({ db, storage, schema, sql }));
     }
 
     // Seed AI harness task policies (no-op if already present) and warm hardware cache

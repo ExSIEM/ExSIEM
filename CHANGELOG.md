@@ -2,6 +2,32 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.160.0] - 2026-07-12
+
+### Round 72: dead performance-alert persistence + cross-node metrics double-count
+
+Two realtime/observability defects, each verified against source before fixing.
+
+- **Performance-alert persistence was silently dead (`middleware/performance-monitoring.ts`).**
+  The `PerformanceMonitor.onAlert` handler guards `if (!alert.tenantId) return`
+  — so a tenant id is in hand — then inserted the critical/high alert into the SIEM
+  `alerts` table **without** `tenantId`. Since `alerts.tenantId` is `NOT NULL`, every
+  insert threw a violation that the surrounding try/catch swallowed (logged as a warn),
+  so no system-performance alert was ever persisted. The insert now sets `tenantId`.
+  New gate invariant #150.
+- **System-metrics persistence double-ran across nodes (`index.ts`).**
+  `initSystemMetricsPersistence` — which appends non-idempotent per-tenant
+  `system_metrics` / `system_health_metrics` snapshot rows (no upsert) — was gated on a
+  per-node `workerId() <= 1` check rather than the cluster leader gate. Its sibling
+  shared-aggregate writers (`startRollupRefresher`, `startDistinctRollupRefresher`,
+  `startPartitionScheduler`) were deliberately moved under `onBecomeLeader` precisely
+  because running them on every node duplicates work and races. On a multi-node cluster
+  every node's worker-1 appended its own snapshot rows each cycle, so any dashboard that
+  sums/aggregates these over-counted by the node count. It now registers via
+  `onBecomeLeader` alongside the other singletons (single-node behavior unchanged).
+
+Gates: tsc clean, smoke 13,882/0, security-regression 218/0 (1 new invariant).
+
 ## [2.159.0] - 2026-07-12
 
 ### Round 71: AI-budget cap bypass, plaintext bucket secrets, broken audit trail, peer-comparison

@@ -901,6 +901,10 @@ export function initSystemMetricsPersistence(deps: {
     if (!alert.tenantId) return;
     try {
       await db.insert(schema.alerts).values({
+        // alerts.tenantId is NOT NULL; omitting it (despite the guard above proving
+        // it's present) made every performance-alert INSERT throw a NOT-NULL violation
+        // that the catch swallowed — so this whole persist-to-SIEM feature was dead.
+        tenantId: alert.tenantId,
         title: `System Performance: ${alert.message}`,
         description: `Component: ${alert.component ?? 'system'}. Threshold: ${alert.threshold}, Current: ${alert.currentValue?.toFixed?.(2) ?? alert.currentValue}. Detected at ${alert.timestamp}.`,
         severity: alert.severity,
