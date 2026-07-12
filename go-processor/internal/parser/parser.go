@@ -52,8 +52,11 @@ var (
 	reCEF = regexp.MustCompile(`^CEF:\d+\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(\d+)\|(.*)$`)
 	// LEEF
 	reLEEF = regexp.MustCompile(`^LEEF:(\d+\.\d+)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)$`)
-	// RFC 5424
-	reSys5424 = regexp.MustCompile(`^<(\d+)>1\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)?\s*(.*)$`)
+	// RFC 5424. SD (group 7) is either NILVALUE '-' or one-or-more bracketed elements
+	// whose params contain spaces and quotes; the old `(\S+)?` stopped at the first
+	// space and spilled the rest of the SD into the message field. Match the full SD
+	// like the TS parseSyslog5424 so group 8 (message) is clean.
+	reSys5424 = regexp.MustCompile(`^<(\d+)>1\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(-|(?:\[(?:[^\]\\]|\\.)*\])+)\s*(.*)$`)
 	// RFC 3164
 	reSys3164 = regexp.MustCompile(`^<(\d+)>(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+([^\s:]+)(?:\[\d+\])?:\s*(.*)$`)
 	// JSON generic
@@ -106,11 +109,17 @@ func inferLevel(msg string) string {
 }
 
 func cefSeverityToLevel(sev int) string {
+	// Match the TS normalizeLevel numeric buckets (logParsers.ts) exactly so a CEF/LEEF
+	// event gets the SAME level regardless of which pipeline ingested it: 8-10 error,
+	// 4-7 warn, 0-1 debug, 2-3 info. The old boundary put sev 7 at error (TS: warn) and
+	// sev 0-1 at info (TS: debug), so identical lines were leveled differently.
 	switch {
-	case sev >= 7:
+	case sev >= 8:
 		return "error"
 	case sev >= 4:
 		return "warn"
+	case sev <= 1:
+		return "debug"
 	default:
 		return "info"
 	}
@@ -396,7 +405,10 @@ func Parse(line string) *ParsedLog {
 			return p
 		}
 	}
-	if reSysmon.MatchString(line) {
+	// Sysmon and generic Windows Event XML both route to parseWindowsXML. reWinXML
+	// (<Event…>) is specific enough to check up front; the looser text form
+	// (EventID:N) is checked LATE (just before raw) so structured formats win first.
+	if reSysmon.MatchString(line) || reWinXML.MatchString(line) {
 		return parseWindowsXML(line)
 	}
 	if reSys5424.MatchString(line) {
@@ -427,6 +439,12 @@ func Parse(line string) *ParsedLog {
 			return p
 		}
 	}
+	// Text-form Windows Event (EventID:N) — loose pattern, so checked only after all
+	// structured formats have had a chance to claim the line. Previously compiled but
+	// never dispatched, so plain Windows Event lines fell to raw (no EventID/level).
+	if reWinText.MatchString(line) {
+		return parseWindowsXML(line)
+	}
 
 	// Raw fallback with IP extraction
 	return parseRaw(line)
@@ -451,21 +469,29 @@ func parseRaw(line string) *ParsedLog {
 }
 
 func parseWindowsXML(line string) *ParsedLog {
-	// Extract EventID
+	// Extract EventID from the XML form (<EventID>N</EventID>), falling back to the
+	// text form (EventID:N) so plain Windows Event lines extract an EventID too.
 	eventID := ""
 	if m := reWinEventID.FindStringSubmatch(line); m != nil {
+		eventID = m[1]
+	} else if m := reWinText.FindStringSubmatch(line); m != nil {
 		eventID = m[1]
 	}
 	computer := ""
 	if m := reWinComputer.FindStringSubmatch(line); m != nil {
 		computer = m[1]
 	}
+	// Sysmon keeps its label (pinned by tests); other Windows events are windows_event.
+	parserName := "windows_event"
+	if reSysmon.MatchString(line) {
+		parserName = "sysmon"
+	}
 	level := eventIDToLevel(eventID)
 	msg := "Windows Event " + eventID
 	return &ParsedLog{
 		Timestamp: time.Now().UTC(), Source: "windows",
 		Level: level, Category: "windows", Message: msg,
-		Hostname: computer, ParserUsed: "sysmon", RawLine: line,
+		Hostname: computer, ParserUsed: parserName, RawLine: line,
 	}
 }
 

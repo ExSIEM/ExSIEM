@@ -2,6 +2,39 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.163.0] - 2026-07-12
+
+### Round 74: Go log-processor ↔ TS parser reconciliation
+
+Three fixes to the Go ingest path (`go-processor/internal/parser/parser.go`) that
+align it with the canonical TS parsers, so the same raw line normalizes identically
+regardless of which pipeline ingested it. Verified with `go vet`, `go test`
+(parser package), and a full `go build`.
+
+- **CEF/LEEF numeric severity diverged from TS.** Go `cefSeverityToLevel` bucketed
+  `>=7 error, >=4 warn, else info`, but the TS `normalizeLevel` table is
+  `8-10 error, 4-7 warn, 0-1 debug, 2-3 info`. So a CEF/LEEF event with severity 7
+  (a "High" alert) was `error` in Go but `warn` in TS, and severity 0-1 was `info`
+  in Go but `debug` in TS — level-keyed detection rules, routing, and dashboards
+  fired inconsistently by pipeline. Reconciled Go to the TS buckets.
+- **RFC 5424 structured data corrupted the message.** The `reSys5424` regex captured
+  the SD slot as `(\S+)?`, which stops at the first space — so any 5424 log with
+  multi-param structured data (`[exampleSDID@32473 iut="3" eventSource="App"]`, very
+  common) captured only `[exampleSDID@32473` and spilled the rest of the SD into the
+  message field. It now matches the full bracketed SD (`-` or one-or-more `[...]`
+  elements) like the TS `parseSyslog5424`, keeping the message clean.
+- **Generic Windows Event logs were never routed.** `reWinText` (`EventID:(\d+)`) and
+  `reWinXML` (`<Event…>`) were compiled but never referenced in `Parse()`, which only
+  tested `reSysmon`. So a plain Windows Event XML log or a text `EventID:4625` line
+  fell through to `parseRaw`, losing EventID/computer extraction and the
+  `eventIDToLevel` severity mapping. Both forms now route to `parseWindowsXML`
+  (which gained a text-EventID fallback); Sysmon keeps its `sysmon` parser label
+  (pinned by tests), other Windows events are labeled `windows_event`. The loose text
+  pattern is dispatched last (after all structured formats) to avoid hijacking lines
+  that merely mention an EventID.
+
+JS gates unchanged: tsc clean, smoke 13,882/0, security-regression 221/0.
+
 ## [2.162.0] - 2026-07-12
 
 ### Round 73: cold-tier credential decrypt, Sigma OR blackout, SOAR condition/target, SmartScore

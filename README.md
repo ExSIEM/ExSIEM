@@ -9,9 +9,24 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.162.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.163.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.162.0) — Round 73: cold-tier credential decrypt, Sigma OR blackout, SOAR condition/target, SmartScore:**
+> **Latest (2.163.0) — Round 74: Go log-processor ↔ TS parser reconciliation:** three fixes that align the Go
+> ingest path with the canonical TS parsers so the SAME raw line normalizes identically on either pipeline.
+> **Severity —** the Go CEF/LEEF numeric-severity buckets (`>=7 error, >=4 warn, else info`) disagreed with the TS
+> `normalizeLevel` table at two boundaries: severity 7 (a "High" alert) was `error` in Go but `warn` in TS, and
+> 0–1 was `info` in Go but `debug` in TS, so level-keyed detection/routing/dashboards fired inconsistently
+> depending on which pipeline ingested the event; now `8-10 error, 4-7 warn, 0-1 debug, 2-3 info` on both.
+> **RFC 5424 —** the Go structured-data capture `(\S+)?` stopped at the first space, so any 5424 log with
+> multi-param structured data (e.g. `[sd@1 iut="3" src="App"]`) leaked the SD params into the message field;
+> it now matches the full bracketed SD like the TS parser, keeping the message clean. **Windows Events —** the Go
+> `reWinText`/`reWinXML` patterns were compiled but never dispatched, so every non-Sysmon Windows Event (plain XML
+> or `EventID:N` text) fell through to the raw parser, losing EventID/computer extraction and the `eventIDToLevel`
+> severity map; both forms now route to the Windows handler (Sysmon keeps its label; others are `windows_event`).
+> Verified with `go vet` + `go test` (parser package) + full `go build`; JS gates unchanged (221/221). See
+> [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.162.0) — Round 73: cold-tier credential decrypt, Sigma OR blackout, SOAR condition/target, SmartScore:**
 > five defects across storage, detection, and SOAR. **Cold-tier creds (critical) —** bucket credentials are stored
 > **encrypted** at rest but `logStorageService` never decrypted them on read, feeding ciphertext straight into
 > `JSON.parse` (GCS) and AWS SigV4 signing (S3/MinIO); every remote warm→cold export, cold→frozen copy, and GDPR
