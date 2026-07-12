@@ -2,6 +2,40 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.164.0] - 2026-07-12
+
+### AI-budget route consolidation — retire the dead in-memory copy
+
+A dead-code cleanup that removes a second, non-functional tenant token-budget
+store hiding behind the enterprise API.
+
+- **Two parallel budget stores; the enterprise routes wrote the dead one
+  (`enterpriseRoutes.ts`, `aiTokenBudget.ts`).** `GET`/`POST
+  /api/enterprise/ai/budget`, `GET /api/enterprise/ai/budgets`, and the
+  `/observability` dashboard's budget block read and wrote an **in-memory**
+  `aiLoadBalancer` budget (`getTenantBudget`/`setTenantBudget`/`getAllBudgets`).
+  That store is process-local, resets on every restart, and was only ever
+  populated by the enterprise `POST` itself — so setting a limit there governed
+  nothing. The real ceiling is the **DB-backed** `aiTokenBudget`
+  (`ai_token_budget` + `ai_token_usage`), which is what `aiModelProvider.chat()`
+  checks via `isOverBudget`/`recordUsage` and what the client's AI-token-budget
+  UI reads/writes through `/api/siem/ai-token-budget`. An admin configuring a
+  budget via the enterprise route watched it silently evaporate on the next
+  deploy while real AI spend ran uncapped.
+- **Repointed onto the single DB-backed source of truth.** All three enterprise
+  routes and the observability budget block now use
+  `getBudgetStatus(tenantId)` (read) and `setMonthlyBudget(tenantId, tokenLimit)`
+  (persist, returning the fresh status). `POST` still accepts the legacy
+  `costLimit`/`warningThreshold` fields for backward compatibility but the
+  enforced ceiling is the persisted token limit. Added
+  `getAllBudgetStatuses()` — left-joins `ai_token_usage` for the current period
+  so the superadmin all-tenants view lists every configured limit (with spend),
+  including tenants with a limit but no spend yet. No `aiLoadBalancer` budget
+  calls remain in `enterpriseRoutes`.
+- **Test:** new DB-free source-invariant test `ai-budget-consolidation.test.ts`
+  (11 assertions) pins the route wiring onto the DB-backed functions and the
+  absence of any in-memory budget call. Security gate 221/221, tsc green.
+
 ## [2.163.0] - 2026-07-12
 
 ### Round 74: Go log-processor ↔ TS parser reconciliation

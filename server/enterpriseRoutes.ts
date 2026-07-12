@@ -11,6 +11,7 @@ import { enforceTenantIsolation } from './security';
 import { requireAdmin, requireRole } from './rbac';
 import { eventQueue, EventQueueService } from './eventQueueService';
 import { aiLoadBalancer } from './aiLoadBalancer';
+import { getBudgetStatus, setMonthlyBudget, getAllBudgetStatuses } from './aiTokenBudget';
 import { cache, invalidateTenantCache } from './cacheService';
 import { batchLogWriter } from './batchLogWriter';
 import { aiResourceManager } from './aiResourceManager';
@@ -144,12 +145,17 @@ router.get('/ai/health', isAuthenticated, async (req, res) => {
 
 /**
  * Tenant Token Budget
+ *
+ * Reads the DB-backed monthly token budget (aiTokenBudget) — the same budget
+ * that actually gates aiModelProvider.chat(). Previously this read a separate
+ * in-memory aiLoadBalancer budget that was only ever populated by the POST
+ * below and reset on restart, so it never reflected the real cost ceiling.
  */
 router.get('/ai/budget', isAuthenticated, async (req, res) => {
   try {
     const tenantId = (req as any).tenantId;
-    const budget = aiLoadBalancer.getTenantBudget(tenantId);
-    return res.json(budget || { message: 'No budget configured' });
+    const budget = await getBudgetStatus(tenantId);
+    return res.json(budget);
   } catch (error: any) {
     entLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return res.status(500).json({ error: "Internal server error" });
@@ -158,21 +164,26 @@ router.get('/ai/budget', isAuthenticated, async (req, res) => {
 
 /**
  * Set Tenant Token Budget
+ *
+ * Persists the monthly token limit to the DB-backed budget so it survives
+ * restarts and governs real AI spend. costLimit/warningThreshold are accepted
+ * for backward compatibility but the enforced ceiling is the token limit.
  */
 router.post('/ai/budget', requireAdmin, async (req, res) => {
   try {
     const schema = z.object({
-      tokenLimit: z.number().positive(),
-      costLimit: z.number().positive(),
+      tokenLimit: z.number().nonnegative(),
+      costLimit: z.number().positive().optional(),
       warningThreshold: z.number().min(0).max(1).optional()
     });
-    
+
     const config = schema.parse(req.body);
     const tenantId = (req as any).tenantId;
-    
-    aiLoadBalancer.setTenantBudget(tenantId, config);
-    
-    return res.json({ success: true, message: 'Budget configured' });
+
+    await setMonthlyBudget(tenantId, config.tokenLimit);
+    const budget = await getBudgetStatus(tenantId);
+
+    return res.json({ success: true, message: 'Budget configured', budget });
   } catch (error: any) {
     entLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     return res.status(400).json({ error: "Internal server error" });
@@ -185,11 +196,11 @@ router.post('/ai/budget', requireAdmin, async (req, res) => {
 router.get('/ai/budgets', requireAdmin, async (req, res) => {
   try {
     // Cross-tenant view is superadmin-only; a per-tenant admin sees only their
-    // own budget (getAllBudgets() returns every tenant's budget + spend).
+    // own DB-backed budget.
     const scope = scopeTenant(req);
     const budgets = scope === null
-      ? aiLoadBalancer.getAllBudgets()
-      : [aiLoadBalancer.getTenantBudget(scope)].filter(Boolean);
+      ? await getAllBudgetStatuses()
+      : [await getBudgetStatus(scope)].filter((b) => b.limit > 0 || b.used > 0);
     return res.json({ budgets });
   } catch (error: any) {
     entLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -209,8 +220,8 @@ router.get('/observability', isAuthenticated, async (req, res) => {
     const batchStats = batchLogWriter.getStats();
     const aiStats = aiLoadBalancer.getStats();
     const modelHealth = aiLoadBalancer.getModelHealth();
-    const budget = aiLoadBalancer.getTenantBudget(tenantId);
-    
+    const budget = await getBudgetStatus(tenantId);
+
     // System metrics
     const systemMetrics = {
       uptime: process.uptime(),
@@ -271,13 +282,13 @@ router.get('/observability', isAuthenticated, async (req, res) => {
         lastFlushMs: batchStats.lastFlushMs,
         queueDepths: batchStats.queueDepths,
       },
-      budget: budget ? {
-        tokensUsed: budget.tokensUsed,
-        tokenLimit: budget.tokenLimit,
-        usagePercent: ((budget.tokensUsed / budget.tokenLimit) * 100).toFixed(1),
-        costUsed: budget.costUsed.toFixed(4),
-        costLimit: budget.costLimit,
-        alerts: budget.alerts.filter(a => !a.acknowledged)
+      budget: budget.limit > 0 ? {
+        tokensUsed: budget.used,
+        tokenLimit: budget.limit,
+        usagePercent: ((budget.used / budget.limit) * 100).toFixed(1),
+        remaining: budget.remaining,
+        over: budget.over,
+        period: budget.period,
       } : null,
       system: {
         uptime: Math.round(systemMetrics.uptime),

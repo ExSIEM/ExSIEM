@@ -99,6 +99,45 @@ export async function getBudgetStatus(tenantId?: string | null): Promise<BudgetS
   return { limit, used, period, over, remaining: limit > 0 ? Math.max(0, limit - used) : 0 };
 }
 
+export interface TenantBudgetStatus extends BudgetStatus {
+  tenantId: string;
+}
+
+/**
+ * Budget + usage for every tenant that has a configured limit, for the current
+ * period. Left-joins usage so a tenant with a limit but no spend yet still
+ * appears (used === 0). Fails open to an empty list.
+ */
+export async function getAllBudgetStatuses(): Promise<TenantBudgetStatus[]> {
+  const period = currentPeriod();
+  try {
+    await ensureTables();
+    const r: any = await db.execute(sql`
+      SELECT b.tenant_id,
+             b.monthly_token_limit AS limit,
+             COALESCE(u.total_tokens, 0) AS used
+      FROM ai_token_budget b
+      LEFT JOIN ai_token_usage u
+        ON u.tenant_id = b.tenant_id AND u.period = ${period}
+      ORDER BY b.tenant_id`);
+    return ((r.rows ?? []) as any[]).map((row) => {
+      const limit = Number(row.limit ?? 0) || 0;
+      const used = Number(row.used ?? 0) || 0;
+      return {
+        tenantId: String(row.tenant_id),
+        limit,
+        used,
+        period,
+        over: limit > 0 && used >= limit,
+        remaining: limit > 0 ? Math.max(0, limit - used) : 0,
+      };
+    });
+  } catch (e: any) {
+    log.warn(`getAllBudgetStatuses failed: ${e?.message ?? String(e)}`);
+    return [];
+  }
+}
+
 /**
  * True only when the tenant has an active limit and has reached it. Runs on
  * every AI call, so the common "no budget set" case costs a single indexed

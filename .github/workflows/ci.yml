@@ -107,6 +107,8 @@ jobs:
         run: npx tsx tests/honey-token-scan.test.ts
       - name: Scheduled-report email delivery (recipients emailed w/ PDF, best-effort, no false success)
         run: npx tsx tests/scheduled-report-email.test.ts
+      - name: AI budget route consolidation (enterprise budget routes govern the real DB-backed spend ceiling, in-memory copy retired)
+        run: npx tsx tests/ai-budget-consolidation.test.ts
       - name: Agent-detection-rules server (rule validator, config-pull assembly, RBAC)
         run: npx tsx tests/agent-detection-rules-api.test.ts
       - name: Agent ATT&CK coverage (capability→technique map validity, capability-gated + rule-folded coverage, rollup math, tenant isolation, RBAC)

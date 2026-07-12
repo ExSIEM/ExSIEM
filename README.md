@@ -9,9 +9,22 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.163.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.164.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.163.0) — Round 74: Go log-processor ↔ TS parser reconciliation:** three fixes that align the Go
+> **Latest (2.164.0) — AI-budget route consolidation (retire the dead in-memory copy):** there were two parallel
+> "tenant token budget" stores. The enterprise API's `GET`/`POST /api/enterprise/ai/budget` (and `/ai/budgets`,
+> plus the observability block) read and wrote an **in-memory** `aiLoadBalancer` budget that was process-local,
+> reset on restart, and only ever populated by that same `POST` — so "configuring a budget" there governed
+> nothing: it never touched the **DB-backed** `aiTokenBudget` that actually gates `aiModelProvider.chat()` and
+> backs the client's AI-token-budget UI. An admin who set a limit via the enterprise route saw it silently
+> evaporate on the next deploy while real spend ran uncapped. All three routes (and the observability dashboard's
+> budget block) now read/write the persistent DB-backed budget via `getBudgetStatus`/`setMonthlyBudget`, and a new
+> `getAllBudgetStatuses()` left-joins usage so the superadmin all-tenants view shows every configured limit (spend
+> included) for the current period. No in-memory `aiLoadBalancer` budget calls remain in `enterpriseRoutes`. Dead
+> code removed, one source of truth. New DB-free source-invariant test (`ai-budget-consolidation`); security gate
+> 221/221, tsc green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.163.0) — Round 74: Go log-processor ↔ TS parser reconciliation:** three fixes that align the Go
 > ingest path with the canonical TS parsers so the SAME raw line normalizes identically on either pipeline.
 > **Severity —** the Go CEF/LEEF numeric-severity buckets (`>=7 error, >=4 warn, else info`) disagreed with the TS
 > `normalizeLevel` table at two boundaries: severity 7 (a "High" alert) was `error` in Go but `warn` in TS, and
