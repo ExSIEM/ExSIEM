@@ -3478,16 +3478,24 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // range starting before the warm-retention boundary undercounts the
             // historical tier. Warn (mirrors the row path's fan-out boundary).
             let aggCoverageWarning: string | null = null;
+            let aggWarmDays = CH_FANOUT_DAYS;
             const aggSince = parsed.timeRange?.start;
             if (aggSince != null && tenantId) {
               let boundaryDays = CH_FANOUT_DAYS;
               try {
                 const { getWarmRetentionDays } = await import("./storageTieringEngine");
-                boundaryDays = Math.min(CH_FANOUT_DAYS, await getWarmRetentionDays(tenantId));
+                aggWarmDays = await getWarmRetentionDays(tenantId);
+                boundaryDays = Math.min(CH_FANOUT_DAYS, aggWarmDays);
               } catch { /* keep CH_FANOUT_DAYS on error */ }
               aggCoverageWarning = longRangeCoverageWarning(aggSince.getTime(), Date.now(), boundaryDays);
             }
-            return await executeAggregation(query, tenantId, securityLogs, where, normAggPipe, t0, parsed.pipes, aggCoverageWarning);
+            const aggResult = await executeAggregation(query, tenantId, securityLogs, where, normAggPipe, t0, parsed.pipes, aggCoverageWarning);
+            // Long-range `count` is mergeable — fan out to ClickHouse and complete
+            // the number when possible; otherwise the honest partial label stands.
+            if (aggCoverageWarning && tenantId && aggSince != null && clickhouse.isEnabled) {
+              return await fanoutCountAggregation(aggResult, { parsed, tenantId, aggPipe: normAggPipe, sinceMs: aggSince.getTime(), warmRetentionDays: aggWarmDays, coverageWarning: aggCoverageWarning });
+            }
+            return aggResult;
           }
           // Has non-DB by fields (computed): fetch all matching rows with a cap, then in-memory agg
           // (falls through to regular row fetch path below, where applyPostProcessing handles in-memory stats)
@@ -6833,10 +6841,11 @@ function fieldSqlExpr(field: string): string {
  * Warn when an aggregation's time range starts before the warm-retention
  * boundary. SQL aggregations run on Postgres only (the hot/warm tier); rows
  * already tiered out to the historical store (ClickHouse / cold Parquet) are NOT
- * counted, so a long-range `stats count` silently undercounts. The row-query path
- * fans out to the historical tier, but aggregation fan-out (mergeable partials)
- * is not implemented, so we make the coverage honest instead of silently wrong.
- * Pure + exported for tests.
+ * counted, so a long-range aggregation undercounts. `count` is mergeable and IS
+ * completed via fanoutCountAggregation (which strips this warning on success);
+ * non-mergeable aggregations (avg/distinct/percentile/…) — and `count` when a
+ * filter can't be pushed to CH — keep this honest partial label instead of
+ * returning a silently-wrong number. Pure + exported for tests.
  */
 export function longRangeCoverageWarning(
   sinceMs: number | null | undefined, nowMs: number, boundaryDays: number,
@@ -6848,6 +6857,112 @@ export function longRangeCoverageWarning(
     `tier (ClickHouse/cold) are NOT included in these totals — the counts undercount older ` +
     `data. Narrow the time range, or run the equivalent row query (which fans out to the ` +
     `historical tier) for complete results.`;
+}
+
+// ── Long-range COUNT fan-out to the historical tier (mergeable partial agg) ───
+// SQL aggregations run on Postgres (hot/warm) only. For `count` — which IS
+// mergeable (partial counts sum) — we complete the number by adding ClickHouse's
+// count for the older, PG-evicted window, so a long-range `stats count` is
+// correct rather than merely labeled partial. Only when EVERY filter is
+// CH-pushable (else CH would over-count) and, for group-by, a single group field
+// that maps to a CH column. Best-effort: any issue leaves the honest partial.
+
+// ExQL field → physical ClickHouse column (fixed allowlist; never caller input).
+const AGG_FIELD_TO_CH_COL: Record<string, string> = {
+  source: "source", level: "level", category: "category",
+  sourceIp: "source_ip", source_ip: "source_ip",
+  destinationIp: "dest_ip", destination_ip: "dest_ip",
+  user: "user", action: "action", protocol: "protocol",
+  port: "port", hostname: "hostname", application: "application",
+};
+
+/** Extract CH-pushable equality filters; ok:false if ANY filter can't be represented. Exported for tests. */
+export function extractPushableCountFilters(parsed: ParsedQuery): { ok: boolean; level?: string; source?: string; sourceIp?: string; category?: string; search?: string } {
+  const out: any = { ok: true };
+  if (parsed.pipes.some(p => p.type === "where_or")) return { ok: false }; // OR can't be flattened
+  const flat: Array<{ field: string; operator: string; value: any }> = [
+    ...parsed.filters,
+    ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as any),
+  ];
+  for (const f of flat) {
+    if (f.field === "message" && f.operator === "contains") { out.search = String(f.value); continue; }
+    if (f.operator !== "=") return { ok: false };
+    switch (f.field) {
+      case "level":     out.level = String(f.value); break;
+      case "source":    out.source = String(f.value); break;
+      case "sourceIp":
+      case "source_ip": out.sourceIp = String(f.value); break;
+      case "category":  out.category = String(f.value); break;
+      default: return { ok: false }; // a filter CH can't apply → would over-count
+    }
+  }
+  const sp = parsed.pipes.find(p => p.type === "search");
+  if (sp && (sp.args as any)?.term) out.search = String((sp.args as any).term);
+  return out;
+}
+
+/** Sum PG + CH per-group counts (pure; exported for tests). */
+export function mergeGroupCounts(pgRows: any[], groupKey: string, countKey: string, chRows: Array<{ grp: string; cnt: number }>): any[] {
+  const map = new Map<string, any>();
+  for (const r of pgRows) map.set(String(r[groupKey]), { ...r });
+  for (const { grp, cnt } of chRows) {
+    const ex = map.get(grp);
+    if (ex) ex[countKey] = Number(ex[countKey] || 0) + Number(cnt || 0);
+    else map.set(grp, { [groupKey]: grp, [countKey]: Number(cnt || 0) });
+  }
+  return [...map.values()].sort((a, b) => Number(b[countKey] || 0) - Number(a[countKey] || 0));
+}
+
+function stripWarning(result: ExQLResult, warning: string): ExQLResult {
+  if (!result.warnings) return result;
+  const w = result.warnings.filter(x => x !== warning);
+  return { ...result, warnings: w.length ? w : undefined };
+}
+
+async function fanoutCountAggregation(
+  result: ExQLResult,
+  ctx: { parsed: ParsedQuery; tenantId: string; aggPipe: Pipe; sinceMs: number; warmRetentionDays: number; coverageWarning: string },
+): Promise<ExQLResult> {
+  try {
+    if ((ctx.aggPipe.args.fn || "count").toLowerCase() !== "count") return result;
+    const byFields: string[] = Array.isArray(ctx.aggPipe.args.byFields) && ctx.aggPipe.args.byFields.length > 0
+      ? ctx.aggPipe.args.byFields : (ctx.aggPipe.args.field ? [ctx.aggPipe.args.field] : []);
+    const totalOnly = !!ctx.aggPipe.args.totalOnly || byFields.length === 0;
+    if (!totalOnly && byFields.length !== 1) return result; // CH countBy is single-column
+    const push = extractPushableCountFilters(ctx.parsed);
+    if (!push.ok) return result;
+
+    const since = new Date(ctx.sinceMs);
+    // Disjoint partition at PG's PHYSICAL retention boundary — PG holds only the
+    // recent window, CH holds the older, so there is no overlap to double-count.
+    const chBoundary = new Date(Date.now() - ctx.warmRetentionDays * 86_400_000);
+    const end = ctx.parsed.timeRange?.end ?? undefined;
+    const chUntil = end && end < chBoundary ? end : chBoundary;
+    // Whole range is within PG's physical retention → PG count already complete.
+    if (chUntil.getTime() <= since.getTime()) return stripWarning(result, ctx.coverageWarning);
+
+    const chOpts = { tenantId: ctx.tenantId, since, until: chUntil, level: push.level, source: push.source, sourceIp: push.sourceIp, category: push.category, search: push.search };
+
+    if (totalOnly) {
+      const chTotal = await clickhouse.countTotal(chOpts);
+      const alias = ctx.aggPipe.args.fnAlias || "count";
+      const cur = Number(result.rows?.[0]?.[alias] ?? 0);
+      const rows = [{ ...(result.rows?.[0] ?? {}), [alias]: cur + chTotal }];
+      return stripWarning({ ...result, rows }, ctx.coverageWarning);
+    }
+
+    const rawField = byFields[0];
+    const groupKey = safeField(rawField, "source");
+    const chCol = AGG_FIELD_TO_CH_COL[groupKey] ?? AGG_FIELD_TO_CH_COL[rawField];
+    if (!chCol) return result; // group field is not a CH column → keep partial
+    const countKey = ctx.aggPipe.args.fnAlias || "count";
+    const chRows = await clickhouse.countBy({ ...chOpts, groupColumn: chCol, limit: 5000 });
+    const merged = mergeGroupCounts(result.rows ?? [], groupKey, countKey, chRows);
+    return stripWarning({ ...result, rows: merged, totalCount: merged.length }, ctx.coverageWarning);
+  } catch (err: any) {
+    log.warn(`count fan-out to ClickHouse failed (keeping partial result): ${err?.message ?? String(err)}`);
+    return result;
+  }
 }
 
 async function executeAggregation(

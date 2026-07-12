@@ -55,6 +55,17 @@ export interface CHQueryOptions {
   orderDir?: "ASC" | "DESC";
 }
 
+export interface CHCountOptions {
+  tenantId: string;
+  since?: Date;
+  until?: Date;
+  level?: string;
+  source?: string;
+  sourceIp?: string;
+  category?: string;
+  search?: string;
+}
+
 export interface CHTimeSeriesPoint {
   minute: Date;
   count: number;
@@ -294,6 +305,50 @@ class ClickHouseService {
     });
     const rows = (await result.json<{ eps: string }>()) as any[];
     return parseFloat(rows[0]?.eps || "0");
+  }
+
+  // ── Count aggregation over the long-range tier (for ExQL `stats count` fan-out) ──
+  // Only equality filters that map to a real CH column are accepted; the ExQL
+  // engine must NOT fan out a count when the query carries a filter this can't
+  // represent, or the count would over-include. Column names here are a fixed
+  // allowlist (never caller input).
+  private buildCountWhere(opts: CHCountOptions): { where: string; params: Record<string, any> } {
+    const conditions: string[] = ["tenant_id = {tenantId:String}"];
+    const params: Record<string, any> = { tenantId: opts.tenantId };
+    if (opts.since) { conditions.push("timestamp >= {since:DateTime64(3)}"); params.since = opts.since.toISOString(); }
+    if (opts.until) { conditions.push("timestamp < {until:DateTime64(3)}"); params.until = opts.until.toISOString(); }
+    if (opts.level)    { conditions.push("level = {level:String}"); params.level = opts.level; }
+    if (opts.source)   { conditions.push("source = {source:String}"); params.source = opts.source; }
+    if (opts.sourceIp) { conditions.push("source_ip = {sourceIp:String}"); params.sourceIp = opts.sourceIp; }
+    if (opts.category) { conditions.push("category = {category:String}"); params.category = opts.category; }
+    if (opts.search)   { conditions.push("positionCaseInsensitive(message, {search:String}) > 0"); params.search = opts.search; }
+    return { where: conditions.join(" AND "), params };
+  }
+
+  /** Total row count over the tier for a filtered range. */
+  async countTotal(opts: CHCountOptions): Promise<number> {
+    if (!this.client) throw new Error("ClickHouse not enabled");
+    const { where, params } = this.buildCountWhere(opts);
+    const r = await this.client.query({
+      query: `SELECT count() AS cnt FROM security_logs WHERE ${where}`,
+      query_params: params, format: "JSONEachRow",
+    });
+    const rows = (await r.json<any>()) as any[];
+    return Number(rows[0]?.cnt ?? 0);
+  }
+
+  /** Per-group counts over the tier. `groupColumn` MUST be an allowlisted CH column. */
+  async countBy(opts: CHCountOptions & { groupColumn: string; limit?: number }): Promise<Array<{ grp: string; cnt: number }>> {
+    if (!this.client) throw new Error("ClickHouse not enabled");
+    if (!/^[a-z_]+$/.test(opts.groupColumn)) throw new Error(`bad group column: ${opts.groupColumn}`);
+    const { where, params } = this.buildCountWhere(opts);
+    const lim = Math.min(Math.max(opts.limit ?? 1000, 1), 100_000);
+    const r = await this.client.query({
+      query: `SELECT ${opts.groupColumn} AS grp, count() AS cnt FROM security_logs WHERE ${where} GROUP BY grp ORDER BY cnt DESC LIMIT ${lim}`,
+      query_params: params, format: "JSONEachRow",
+    });
+    const rows = (await r.json<any>()) as any[];
+    return rows.map((x) => ({ grp: String(x.grp ?? ""), cnt: Number(x.cnt) }));
   }
 
   async getThreatSummary(tenantId: string, since: Date): Promise<any[]> {

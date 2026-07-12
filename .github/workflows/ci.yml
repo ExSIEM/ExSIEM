@@ -293,6 +293,8 @@ jobs:
         run: npx tsx tests/exql-search.test.ts
       - name: ExQL long-range aggregation coverage (honest partial-tier warning, not a silent undercount)
         run: npx tsx tests/exql-aggregation-coverage.test.ts
+      - name: ExQL long-range count fan-out (CH partial-count merge + push-down filter guard)
+        run: npx tsx tests/exql-count-fanout.test.ts
       - name: AI-ExQL generation + active learning (mock model, validation, self-correction)
         run: npx tsx tests/exql-ai.test.ts
       - name: AI-ExQL adversarial/stress (injection, concurrency, tenant isolation, malformed LLM)
