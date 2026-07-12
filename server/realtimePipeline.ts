@@ -26,6 +26,7 @@ import { callAIForAnalysis, performRuleBasedAnalysis, type AIModelConfig } from 
 import { isOverBudget, recordUsage } from "./aiTokenBudget";
 import { COMPREHENSIVE_THREAT_PROMPT, matchMitrePatterns, extractIOCs } from "./mitreAttackLibrary";
 import { storage } from "./storage";
+import { scanLogForHoneyTokens, startHoneyTokenScanner } from "./deceptionEngine";
 import { createHash } from "crypto";
 import { wsManager } from "./websocket";
 import { checkPlaybookTriggers } from "./soarEngine";
@@ -1149,6 +1150,13 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
     }
   }
 
+  // ── 1c. Honey-token use — a planted fake secret appearing in a log means the
+  // bait was taken. In-memory scan, guarded so it is a no-op unless the tenant
+  // has active honey tokens; a hit confirms + alerts asynchronously.
+  for (const log of batch) {
+    try { scanLogForHoneyTokens(log); } catch { /* never break ingest */ }
+  }
+
   // ── 2. AI analysis sampling (async, rate-limited) ──────────────────────
   const sampled = aiAnalysisSampler.filterBatch(batch);
   pipelineStats.aiSampled += sampled.length;
@@ -1638,6 +1646,9 @@ export function startRealtimePipeline(): void {
   // Reference-set membership cache — read by the in_referenceset rule operator on
   // this node's flush path, so every worker maintains it (not leader-gated).
   startReferenceSetRefresher();
+  // Honey-token cache — scanned on this node's flush path so a planted token
+  // appearing in any log fires (per node, not leader-gated).
+  startHoneyTokenScanner();
 
   // Sub-second path: evaluate single-event rules synchronously before any batch delay
   batchLogWriter.onPreWrite((entry) => {

@@ -802,6 +802,90 @@ export async function getHoneypotStats(tenantId: string): Promise<{
   };
 }
 
+// ── Honey-token flush-path scanning (the wiring that makes tokens actually fire) ─
+//
+// A honey token is a planted fake secret; its VALUE appearing in any log means an
+// attacker is using the bait. checkHoneyToken() confirms + alerts, but nothing
+// called it — so tokens were inert. This per-node cache lets the ingest flush path
+// scan each log cheaply (in-memory substring check) and only hit the DB/alert on a
+// real match. Empty by default (no tokens) → scan is a strict no-op.
+type HoneyTokenEntry = { lower: string; original: string };
+const honeyTokenCache: Map<string, HoneyTokenEntry[]> = new Map();
+const HONEY_TOKEN_MIN_LEN = 6; // shorter values would false-match ordinary log text
+
+/** Pure: return the matching token's original value, or null. Exported for tests. */
+export function findHoneyTokenHit(haystackLower: string, tokens: HoneyTokenEntry[]): string | null {
+  if (!haystackLower) return null;
+  for (const t of tokens) if (t.lower && haystackLower.includes(t.lower)) return t.original;
+  return null;
+}
+
+/** Rebuild the active honey-token cache from the DB (per node). */
+export async function refreshHoneyTokenCache(): Promise<void> {
+  try {
+    const rows = await db
+      .select({ tenantId: honeypots.tenantId, tokenValue: honeypots.tokenValue })
+      .from(honeypots)
+      .where(and(eq(honeypots.honeypotType, "honey_token"), eq(honeypots.isActive, true)));
+    const next = new Map<string, HoneyTokenEntry[]>();
+    for (const r of rows as Array<{ tenantId: string | null; tokenValue: string | null }>) {
+      const val = String(r.tokenValue ?? "").trim();
+      const tenant = r.tenantId;
+      if (!tenant || val.length < HONEY_TOKEN_MIN_LEN) continue;
+      let arr = next.get(tenant);
+      if (!arr) { arr = []; next.set(tenant, arr); }
+      arr.push({ lower: val.toLowerCase(), original: val });
+    }
+    honeyTokenCache.clear();
+    for (const [k, v] of next) honeyTokenCache.set(k, v);
+  } catch (err: any) {
+    log.warn(`refreshHoneyTokenCache failed: ${err?.message ?? String(err)}`);
+  }
+}
+
+/** Test hook: replace the live cache. */
+export function __setHoneyTokenCacheForTests(entries: Map<string, HoneyTokenEntry[]>): void {
+  honeyTokenCache.clear();
+  for (const [k, v] of entries) honeyTokenCache.set(k, v);
+}
+
+/**
+ * Scan a single ingested log for honey-token use. Sync in-memory check; only a
+ * real hit fires checkHoneyToken (DB confirm + alert), asynchronously. Called
+ * from the correlation flush path per log — guarded so tenants without tokens
+ * pay nothing.
+ */
+export function scanLogForHoneyTokens(logEntry: any): void {
+  const tenant = logEntry?.tenantId;
+  if (!tenant) return;
+  const tokens = honeyTokenCache.get(tenant);
+  if (!tokens || tokens.length === 0) return;
+  let hay = String(logEntry.message ?? "");
+  if (logEntry.user) hay += " " + String(logEntry.user);
+  const rp = logEntry.rawPayload ?? logEntry.normalizedPayload;
+  if (rp) { try { hay += " " + (typeof rp === "string" ? rp : JSON.stringify(rp)); } catch { /* ignore */ } }
+  if (hay.length > 65_536) hay = hay.slice(0, 65_536);
+  const hit = findHoneyTokenHit(hay.toLowerCase(), tokens);
+  if (hit) {
+    checkHoneyToken(hit, {
+      tenantId: tenant,
+      sourceIp: logEntry.sourceIp || undefined,
+      requestPath: logEntry.url || undefined,
+    }).catch(() => { /* best-effort; never break ingest */ });
+  }
+}
+
+let _honeyTokenTimer: NodeJS.Timeout | null = null;
+export function startHoneyTokenScanner(intervalMs = 120_000): void {
+  if (_honeyTokenTimer) return;
+  void refreshHoneyTokenCache();
+  _honeyTokenTimer = setInterval(() => void refreshHoneyTokenCache(), intervalMs);
+  _honeyTokenTimer.unref?.();
+}
+export function stopHoneyTokenScanner(): void {
+  if (_honeyTokenTimer) { clearInterval(_honeyTokenTimer); _honeyTokenTimer = null; }
+}
+
 /**
  * checkHoneyToken — call this from any auth/log pipeline to detect honey token use.
  * If the value matches a honey token honeypot, logs a deception event and fires an alert.
