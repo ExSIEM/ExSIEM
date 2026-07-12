@@ -325,3 +325,48 @@ export async function suggestSuppressionRule(
     return {};
   }
 }
+
+/**
+ * Suggest suppression rules across the tenant's WHOLE false-positive history —
+ * the page-level "Suggest Rules" action (no specific alert). Groups FP-marked
+ * alerts by the recurring category and proposes one rule per category that has
+ * repeated (>= MIN_FP) — the signal that a category is noisy enough to suppress.
+ * Ordered by FP count so the noisiest categories surface first. Each suggestion
+ * carries the same shape as the single-alert path so the UI can apply it as-is.
+ */
+/** Build a category-scoped suppression suggestion (pure; the shape the UI applies). */
+export function buildCategorySuggestion(category: string, fpCount: number): Partial<SuppressionRule> {
+  return {
+    name: `Suppress ${category} (auto-suggested)`,
+    description: `Auto-suggested based on FP history. ${fpCount} previous FP(s) in this category.`,
+    conditions: [{ field: "category", operator: "equals", value: category } as SuppressionCondition],
+    suppressDurationMinutes: 1440, // 24h default
+    reason: `False positive pattern detected in category: ${category}`,
+  };
+}
+
+export async function suggestSuppressionRulesFromHistory(
+  tenantId: string,
+  limit = 10,
+): Promise<Array<Partial<SuppressionRule>>> {
+  const MIN_FP = 2; // a single FP isn't a pattern worth a standing rule
+  try {
+    await ensureTable();
+    const result = await db.execute(sql`
+      SELECT category, COUNT(*)::int AS fp_count
+        FROM alerts
+       WHERE tenant_id = ${tenantId}
+         AND status = 'false_positive'
+         AND category IS NOT NULL AND category <> ''
+       GROUP BY category
+      HAVING COUNT(*) >= ${MIN_FP}
+       ORDER BY fp_count DESC
+       LIMIT ${limit}
+    `);
+    const rows: any[] = (result as any).rows ?? (result as any) ?? [];
+    return rows.map((r) => buildCategorySuggestion(r.category, Number(r.fp_count)));
+  } catch (err: any) {
+    log.warn(`Failed to suggest suppression rules from FP history: ${err?.message ?? String(err)}`, { stack: err?.stack });
+    return [];
+  }
+}

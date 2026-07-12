@@ -5482,6 +5482,7 @@ import {
   createSuppressionRule,
   deleteSuppressionRule,
   suggestSuppressionRule,
+  suggestSuppressionRulesFromHistory,
 } from "../suppressionEngine";
 
 // GET /api/siem/suppression-rules — list rules
@@ -5542,11 +5543,18 @@ router.delete("/suppression-rules/:id", isAuthenticated, requireContentDev, enfo
 router.post("/suppression-rules/suggest", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
-    const { alertId } = req.body;
-    if (!alertId) return res.status(400).json({ error: "alertId is required" });
+    const { alertId } = req.body ?? {};
 
-    const suggestion = await suggestSuppressionRule(alertId, tenantId);
-    res.json({ suggestion });
+    // With an alertId → suggest a rule for that one alert ({suggestion}).
+    // Without one → the page-level "Suggest Rules" action: propose rules across
+    // the tenant's whole FP history ({suggestions:[…]}). The client accepts both.
+    if (alertId) {
+      const suggestion = await suggestSuppressionRule(alertId, tenantId);
+      return res.json({ suggestion });
+    }
+
+    const suggestions = await suggestSuppressionRulesFromHistory(tenantId);
+    return res.json({ suggestions });
   } catch (err: any) {
     siemLog.error(`Suggest suppression rule error: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.status(500).json({ error: "Failed to suggest suppression rule" });
