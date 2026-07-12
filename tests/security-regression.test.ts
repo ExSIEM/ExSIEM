@@ -1587,6 +1587,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "auth.ts: native, api-key, and both OIDC (valid + refresh) paths must reject isActive===false every request");
 }
 
+// ── 151. LDAP group→role mapping must be exact per-DN, not substring ─────────────
+{
+  const ls = stripComments(read("server/ldapSync.ts"));
+  // memberOf must be matched per-value with case-insensitive whole-DN equality.
+  // The old attrAll joined all group DNs into one space-separated string and
+  // substring-matched adminGroupDn — a short/prefix configured DN (e.g. "cn=admin")
+  // then matched a different membership ("cn=admin-readonly,…") and wrongly granted
+  // admin (and a case-mismatched DN denied a legit admin). Require dnEquals + .some,
+  // and forbid the substring `.includes(config.adminGroupDn)` form.
+  ok(/const dnEquals =/.test(ls) &&
+     /memberOf\.some\(\(g\) => dnEquals\(g, config\.adminGroupDn/.test(ls) &&
+     !/memberOf\.includes\(config\.adminGroupDn\)/.test(ls),
+    "ldapSync.ts: group→role mapping must use exact case-insensitive per-DN match (dnEquals + .some), not substring on a joined memberOf string (privilege-mapping bug)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -2,6 +2,47 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.166.0] - 2026-07-12
+
+### Adversarial review: LDAP group→role substring match (+ SAML/quota/export clusters clean)
+
+A three-cluster parallel sweep (SAML/LDAP SSO, tenant quotas + provisioning,
+data-export + API-key auth). Two clusters reviewed **clean** — verified against the
+real library APIs and enforcement code:
+
+- **SAML/LDAP SSO clean** — SAML signature *and* assertion are both enforced
+  (`idpCert` + `wantAssertionsSigned`), Audience/time-bounds/InResponseTo validated,
+  no XXE (`@xmldom/xmldom` with no DTD/entity resolution), JIT users clamped to
+  `analyst` with the tenant taken from server env (never the assertion), globally-
+  unique emails prevent a cross-tenant hop, and SSO→local-password takeover is
+  refused. LDAP sync is DB-authoritative and tenant-scoped.
+- **Tenant quotas + data-export + API keys clean** — the per-tenant API rate limiter
+  is enforced at the mutation point, superadmin-only to set (tenant admins can't
+  raise their own via the PATCH field whitelist), and tenant-scoped; all 8 export
+  routes are admin-gated + tenant-scoped with no arbitrary-table/traversal surface;
+  API keys are SHA-256 hashed (shown once), can't escalate on create/rotate,
+  key-management is session-only, and revoked/expired/IP-allowlist/rate-limit/
+  resource-aware-write-floor are all actively enforced.
+
+One real (low-severity) defect surfaced and fixed:
+
+- **LDAP group→role mapping used a substring match instead of exact per-DN
+  (`ldapSync.ts`).** `attrAll` joined a user's `memberOf` group DNs into one
+  space-separated string, and the role mapping did `memberOf.includes(adminGroupDn)`
+  — a **substring** match. A short/prefix configured group DN (e.g. `cn=admin`) would
+  substring-match a *different* membership (`cn=admin-readonly,…`) and wrongly grant
+  **admin**; and because the compare was case-sensitive while LDAP/AD DNs are not, a
+  directory returning a different-cased DN than the configured one would deny a
+  legitimate admin (fail-closed miss). Reachable only via LDAP admin-config, hence
+  low severity, but a genuine privilege-mapping bug. `attrAll` now returns the DN
+  values as an array and the mapping does an exact, case-insensitive whole-DN match
+  (`dnEquals` + `.some`), fixing both the over-grant and the under-grant. Verified
+  with a 6-case matcher test.
+
+### Tests
+- New gate invariant #151 (LDAP mapping must be exact per-DN, not substring). gate
+  224/224, tsc + smoke green.
+
 ## [2.165.0] - 2026-07-12
 
 ### Round 75: incident-lifecycle + auth-key confinement + client contract

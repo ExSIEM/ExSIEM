@@ -162,12 +162,23 @@ export async function syncLdapUsers(config: LdapConfig): Promise<{ synced: numbe
             // Helper that joins all values of a multi-valued LDAP attribute so
             // group membership checks work correctly even when memberOf has
             // multiple DNs (e.g. user belongs to both Admins and Analysts).
-            const attrAll = (entry: any, name: string): string => {
+            // Return EACH value of a multi-valued attribute as a separate array
+            // element. Group membership (memberOf) must be matched per-DN, not on a
+            // single space-joined blob — joining then substring-matching let a short
+            // configured group DN (e.g. "cn=admin") match a *different* membership
+            // ("cn=admin-readonly,…") and wrongly grant admin, and could bleed a
+            // match across two adjacent DN values.
+            const attrAll = (entry: any, name: string): string[] => {
               const a = entry.attributes?.find(
                 (a: any) => a.type.toLowerCase() === name.toLowerCase()
               );
-              return (a?.values ?? []).join(" ");
+              return (a?.values ?? []).map((v: any) => String(v));
             };
+            // Case-insensitive whole-DN equality (LDAP/AD DNs are case-insensitive;
+            // a plain === would deny a legitimate admin whose directory returns a
+            // different-cased DN than the configured one — a fail-closed miss).
+            const dnEquals = (a: string, b: string) =>
+              a.trim().toLowerCase() === b.trim().toLowerCase();
             const attr = (entry: any, name: string): string => {
               const a = entry.attributes?.find(
                 (a: any) => a.type.toLowerCase() === name.toLowerCase()
@@ -199,8 +210,8 @@ export async function syncLdapUsers(config: LdapConfig): Promise<{ synced: numbe
               if (Number.isFinite(uac) && (uac & 0x2) !== 0) { skippedDisabled++; continue; }
               const memberOf = attrAll(entry, config.groupAttr);
               let role: "admin" | "analyst" | "viewer" = "viewer";
-              if (config.adminGroupDn && memberOf.includes(config.adminGroupDn)) role = "admin";
-              else if (config.analystGroupDn && memberOf.includes(config.analystGroupDn)) role = "analyst";
+              if (config.adminGroupDn && memberOf.some((g) => dnEquals(g, config.adminGroupDn!))) role = "admin";
+              else if (config.analystGroupDn && memberOf.some((g) => dnEquals(g, config.analystGroupDn!))) role = "analyst";
               parsed.push({
                 email,
                 firstName: attr(entry, config.firstNameAttr) || email.split("@")[0],

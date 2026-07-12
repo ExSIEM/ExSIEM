@@ -9,9 +9,21 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.165.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.166.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.165.0) — Round 75: incident-lifecycle + auth-key confinement + client contract:** five fixes across
+> **Latest (2.166.0) — Adversarial review: LDAP group→role substring match (SAML/quota/export clusters clean):** a
+> three-cluster sweep. **SAML/LDAP SSO, tenant quotas, and data-export/API-key auth all reviewed clean** — verified
+> against the real `@node-saml`/`ldapjs` APIs and enforcement code (SAML signature+assertion both enforced, no XXE,
+> JIT users clamped to `analyst` with server-env tenant; quotas superadmin-only and enforced; exports admin-gated +
+> tenant-scoped; API keys SHA-256-hashed, session-only management, revoked/IP/rate-limit/write-floor enforced). One
+> real low-severity defect fixed: **LDAP group→role mapping used a *substring* match** — `attrAll` joined a user's
+> `memberOf` DNs into one string and did `.includes(adminGroupDn)`, so a short configured group DN (`cn=admin`)
+> would substring-match a different membership (`cn=admin-readonly,…`) and wrongly grant **admin**, while a
+> case-mismatched DN denied a legit admin (DNs are case-insensitive). Now an exact, case-insensitive whole-DN match
+> (`dnEquals` + `.some`), fixing both the over-grant and under-grant; verified with a 6-case matcher test. New gate
+> invariant #151; gate 224/224, tsc + smoke green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.165.0) — Round 75: incident-lifecycle + auth-key confinement + client contract:** five fixes across
 > case lifecycle, API-key scoping, OIDC session, SOAR, and the client. **Case reopen —** `PATCH /api/cases/:id`
 > set `closedAt`/`closedBy` when moving to closed/resolved but never cleared them on the reverse transition, so a
 > reopened (active) case kept a stale "Closed" date/actor that the detail view rendered and downstream consumers
