@@ -1474,6 +1474,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "ipReputationEngine.ts: internal offense count must join offense_artifacts (artifact_type='ip_address'), not reference non-existent offenses.source_ip/raw_data");
 }
 
+// ── 142. Network-segment parent must be validated to the segment's tenant ────────
+{
+  const rt = stripComments(read("server/routes.ts"));
+  // POST/PATCH /api/network-segments accept a parentSegmentId; without validating
+  // it belongs to the caller's/segment's tenant, an admin could parent a segment
+  // under another tenant's segment (cross-tenant reference). Require the guard.
+  ok(/parentSegmentId does not reference a network segment in your tenant/.test(rt) &&
+     (rt.match(/parentSegmentId does not reference a network segment in your tenant/g) || []).length >= 2,
+    "routes.ts: network-segment create AND update must validate parentSegmentId is in the same tenant (cross-tenant parent reference)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

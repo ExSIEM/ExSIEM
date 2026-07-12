@@ -8080,11 +8080,23 @@ Be specific, actionable, and concise. Use security terminology.`;
       const userId = req.user?.claims?.sub || req.user?.id;
       const user = await storage.getUser(userId);
       const { cidr, parentId, ...rest } = req.body;
+      const segmentTenantId = (req as any).tenantId ?? user?.tenantId;
+      const parentSegmentId = parentId ?? rest.parentSegmentId;
+      // A parent segment must belong to the SAME tenant as the segment being
+      // created. Without this, a tenant admin could set parentSegmentId to another
+      // tenant's segment id, creating a cross-tenant reference (and letting the
+      // tree/rollup logic pull a foreign segment into this tenant's hierarchy).
+      if (parentSegmentId) {
+        const parent = await storage.getNetworkSegment(parentSegmentId);
+        if (!parent || (parent as any).tenantId !== segmentTenantId) {
+          return res.status(400).json({ message: "parentSegmentId does not reference a network segment in your tenant" });
+        }
+      }
       const _segmentDataParsed = insertNetworkSegmentSchema.safeParse({
         ...rest,
         networkRange: cidr ?? rest.networkRange,
-        parentSegmentId: parentId ?? rest.parentSegmentId,
-        tenantId: (req as any).tenantId ?? user?.tenantId,
+        parentSegmentId,
+        tenantId: segmentTenantId,
       });
       if (!_segmentDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _segmentDataParsed.error.errors });
       const segmentData = _segmentDataParsed.data;
@@ -8117,6 +8129,19 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!existing) return res.status(404).json({ message: "Network segment not found" });
       if (!assertTenantAccess(req, res, (existing as any).tenantId, "Resource")) return;
       const { cidr, parentId, ...rest } = req.body;
+      // Re-parenting must stay within the segment's own tenant (see POST). Reject a
+      // parentSegmentId that doesn't resolve to a segment in this segment's tenant,
+      // and reject self-parenting (a segment can't be its own parent).
+      const newParentId = parentId ?? rest.parentSegmentId;
+      if (newParentId !== undefined && newParentId !== null) {
+        if (newParentId === id) {
+          return res.status(400).json({ message: "A network segment cannot be its own parent" });
+        }
+        const parent = await storage.getNetworkSegment(newParentId);
+        if (!parent || (parent as any).tenantId !== (existing as any).tenantId) {
+          return res.status(400).json({ message: "parentSegmentId does not reference a network segment in your tenant" });
+        }
+      }
       const updateData = insertNetworkSegmentSchema.partial().omit({ tenantId: true }).parse({
         ...rest,
         ...(cidr !== undefined && { networkRange: cidr }),

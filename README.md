@@ -9,9 +9,16 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.157.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.158.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.157.0) — Round 70: SOAR execution regression + silent-failure sweep + RBAC contract fixes:** a
+> **Latest (2.158.0) — Network-segment cross-tenant parenting (last round-66 audit-deferred security item):**
+> `POST`/`PATCH` `/api/network-segments` accepted a `parentSegmentId` without checking the parent belonged to the
+> caller's tenant, so a tenant admin could parent a segment under **another tenant's** segment — a cross-tenant
+> reference the segment tree/rollup would then pull into this tenant's hierarchy. Both routes now validate the
+> parent resolves to a segment in the same tenant (and PATCH rejects self-parenting), returning 400 otherwise.
+> New gate invariant #142; tsc + smoke + security-regression gate green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.157.0) — Round 70: SOAR execution regression + silent-failure sweep + RBAC contract fixes:** a
 > multi-agent hunt that surfaced a **critical SOAR regression**. The prior "approval-replay defense" scoped the
 > `existingExecutionId` resume update to `status='waiting_approval'` — but at resume time the row is never in that
 > state (it's `approved` after the approve route's CAS, or `running` when pre-inserted by the auto-trigger), so
@@ -42,7 +49,6 @@
 > fields, and the endpoint gained a tenant-scoped 30-day `alertsGenerated` count. tsc + smoke (13,882) +
 > security-regression (212) all green. **Deferred:** the page-level "Suggest Rules" button still needs an
 > FP-history-wide server endpoint (the current `/suppression-rules/suggest` requires a single `alertId`). See
-> [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.155.0) — Audit-backlog close-out: SOAR approval-replay + reference-set tenant scoping:** two
 > fail-closed hardenings on authorization/tenant boundaries (neither exploitable today; both remove a footgun a

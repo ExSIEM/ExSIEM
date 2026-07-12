@@ -2,6 +2,22 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.158.0] - 2026-07-12
+
+### Close network-segment cross-tenant parenting (last round-66 audit-deferred security item)
+
+- **Network-segment parent tenant validation (`routes.ts`).** `POST` and `PATCH`
+  `/api/network-segments` accepted a `parentSegmentId` and persisted it without
+  checking the parent belonged to the caller's tenant — a tenant admin could
+  parent a segment under **another tenant's** segment, creating a cross-tenant
+  reference that the segment tree/rollup logic would then pull into this tenant's
+  hierarchy. Both routes now validate that the parent resolves to a segment in the
+  same tenant (and PATCH also rejects self-parenting), returning 400 otherwise.
+
+### Tests
+- New invariant #142 (network-segment create + update must validate the parent's
+  tenant). tsc + smoke + security-regression gate green.
+
 ## [2.157.0] - 2026-07-11
 
 ### Round 70: SOAR execution regression + silent-failure sweep + RBAC contract fixes
