@@ -428,3 +428,54 @@ export async function sendWeeklyThreatReport(
     return false;
   }
 }
+/**
+ * Email a generated scheduled report to its configured recipients, with the PDF
+ * attached (and a download link when persisted). Best-effort: returns false
+ * without throwing when email is disabled or delivery fails, so a delivery
+ * problem never fails the report run itself.
+ */
+export async function sendScheduledReportEmail(
+  recipients: string[],
+  opts: { reportName: string; tenantName?: string; format?: string | null; pdfBuffer?: Buffer; downloadUrl?: string | null; periodDays?: number },
+): Promise<boolean> {
+  const to = (recipients || []).map((r) => String(r).trim()).filter(Boolean);
+  if (to.length === 0) return false;
+  if (!process.env.SENDGRID_API_KEY) {
+    emailLog.info(`Email disabled — would have sent scheduled report "${opts.reportName}" to ${to.length} recipient(s)`);
+    return false;
+  }
+  try {
+    const safeName = (opts.reportName || "report").replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 80) || "report";
+    const attachments = opts.pdfBuffer && opts.pdfBuffer.length
+      ? [{ content: opts.pdfBuffer.toString("base64"), filename: `${safeName}.pdf`, type: "application/pdf", disposition: "attachment" }]
+      : undefined;
+    const period = opts.periodDays ? `${opts.periodDays}-day` : "";
+    const linkHtml = opts.downloadUrl
+      ? `<p style="margin-top:16px;"><a href="${escapeHtml(opts.downloadUrl)}" style="background:#2563eb;color:#fff;padding:10px 20px;text-decoration:none;border-radius:6px;display:inline-block;">Download report</a></p>`
+      : "";
+    const html = `
+      <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;">
+        <div style="background:#111827;color:#fff;padding:20px;border-radius:8px 8px 0 0;">
+          <h1 style="margin:0;font-size:18px;">ExSIEM Scheduled Report</h1>
+        </div>
+        <div style="padding:20px;border:1px solid #e5e7eb;border-top:none;border-radius:0 0 8px 8px;">
+          <p style="font-size:16px;">Your ${escapeHtml(period)} report <strong>${escapeHtml(opts.reportName)}</strong>${opts.tenantName ? ` for ${escapeHtml(opts.tenantName)}` : ""} is ready.</p>
+          ${attachments ? `<p style="color:#374151;">The full report is attached as a PDF.</p>` : `<p style="color:#374151;">Open it from your ExSIEM dashboard.</p>`}
+          ${linkHtml}
+        </div>
+      </div>`;
+    await mailService.send({
+      to,
+      from: process.env.EMAIL_FROM || "reports@exsiem.io",
+      subject: `ExSIEM Scheduled Report: ${opts.reportName}`,
+      text: `Your scheduled report "${opts.reportName}" is ready.${opts.downloadUrl ? ` Download: ${opts.downloadUrl}` : ""}`,
+      html,
+      ...(attachments ? { attachments } : {}),
+    });
+    emailLog.info(`Scheduled report emailed`, { report: opts.reportName, recipients: to.length, attached: !!attachments });
+    return true;
+  } catch (error) {
+    emailLog.error(`Failed to send scheduled report email: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
+    return false;
+  }
+}

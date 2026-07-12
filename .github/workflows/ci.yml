@@ -105,6 +105,8 @@ jobs:
         run: npx tsx tests/sigma-contains-any.test.ts
       - name: Honey-token flush-path scan (planted-secret detection wired into ingest, tenant-scoped, short-token guard)
         run: npx tsx tests/honey-token-scan.test.ts
+      - name: Scheduled-report email delivery (recipients emailed w/ PDF, best-effort, no false success)
+        run: npx tsx tests/scheduled-report-email.test.ts
       - name: Agent-detection-rules server (rule validator, config-pull assembly, RBAC)
         run: npx tsx tests/agent-detection-rules-api.test.ts
       - name: Agent ATT&CK coverage (capability→technique map validity, capability-gated + rule-folded coverage, rollup math, tenant isolation, RBAC)

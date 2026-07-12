@@ -180,6 +180,22 @@ export function scheduleReport(sched: any): void {
         // Persist a retrievable artifact so the run actually delivers something.
         const downloadUrl = await persistReportArtifact(sched, periodDays, `scheduler:${sched.name}`);
 
+        // Deliver to the configured recipients (the piece that was missing — a
+        // scheduled report was generated + persisted but never actually emailed).
+        // Best-effort: a delivery failure must not fail the run or block the CAS.
+        const recipients: string[] = Array.isArray(sched.recipients) ? sched.recipients : [];
+        if (recipients.length > 0) {
+          try {
+            const { sendScheduledReportEmail } = await import("./emailService");
+            const sent = await sendScheduledReportEmail(recipients, {
+              reportName: sched.name, tenantName, format: sched.format, pdfBuffer, downloadUrl, periodDays,
+            });
+            log.info("Scheduled report delivery", { id, name: sched.name, recipients: recipients.length, emailed: sent });
+          } catch (mailErr: any) {
+            log.warn(`Scheduled report email failed (id=${id}): ${mailErr?.message ?? String(mailErr)}`);
+          }
+        }
+
         // last_run_at was already stamped by the claim above.
         log.info("Scheduled report completed", { id, name: sched.name, bytes: pdfBuffer.length, downloadUrl });
       } catch (err: any) {
