@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useAuth } from "@/hooks/useAuth";
+import { useRole } from "@/hooks/useRole";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -54,6 +55,10 @@ export default function Notifications() {
   const { user } = useAuth();
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  // All notification-channel mutations are admin-only server-side; gate the
+  // controls so a non-admin sees them disabled with a reason, not a 403 on click.
+  const { isAdmin } = useRole();
+  const adminOnly = isAdmin ? undefined : "Managing notification channels requires an admin role";
   const [showForm, setShowForm] = useState(false);
   const [editingChannel, setEditingChannel] = useState<NotificationChannel | null>(null);
 
@@ -252,8 +257,10 @@ export default function Notifications() {
               </h1>
             </div>
           </div>
-          <Button 
+          <Button
             onClick={() => setShowForm(true)}
+            disabled={!isAdmin}
+            title={adminOnly}
             className="bg-yellow-600 hover:bg-yellow-700 text-gray-900 font-medium"
           >
             <Plus className="h-4 w-4 mr-2" />
@@ -342,6 +349,8 @@ export default function Notifications() {
                           setEditingChannel(channel);
                           setShowForm(true);
                         }}
+                        disabled={!isAdmin}
+                        title={adminOnly}
                       >
                         <Edit className="h-3 w-3 mr-1" />
                         Edit
@@ -350,7 +359,8 @@ export default function Notifications() {
                         size="sm"
                         variant="outline"
                         onClick={() => testChannelMutation.mutate(channel.id)}
-                        disabled={testChannelMutation.isPending}
+                        disabled={testChannelMutation.isPending || !isAdmin}
+                        title={adminOnly}
                       >
                         <TestTube className="h-3 w-3 mr-1" />
                         Test
@@ -359,7 +369,8 @@ export default function Notifications() {
                         size="sm"
                         variant="outline"
                         onClick={() => deleteChannelMutation.mutate(channel.id)}
-                        disabled={deleteChannelMutation.isPending}
+                        disabled={deleteChannelMutation.isPending || !isAdmin}
+                        title={adminOnly}
                         className="text-red-600 hover:text-red-700"
                       >
                         <Trash2 className="h-3 w-3" />

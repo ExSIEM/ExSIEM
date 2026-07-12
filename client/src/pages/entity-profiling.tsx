@@ -116,6 +116,10 @@ const getStatusBadge = (status: string) => {
 
 function EntityProfilesTab() {
   const { toast } = useToast();
+  // Aggregate + status changes are analyst-gated server-side; disable for a
+  // read-only viewer so the control shows a reason instead of 403ing on click.
+  const { canWrite } = useRole();
+  const writeGate = canWrite ? undefined : "This action requires an analyst role";
   const [entityTypeFilter, setEntityTypeFilter] = useState("");
   const [riskLevelFilter, setRiskLevelFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
@@ -277,7 +281,8 @@ function EntityProfilesTab() {
         </Select>
         <Button
           onClick={() => aggregateMutation.mutate()}
-          disabled={aggregateMutation.isPending}
+          disabled={aggregateMutation.isPending || !canWrite}
+          title={writeGate}
           className="bg-cyan-600 hover:bg-cyan-700 text-white ml-auto"
         >
           {aggregateMutation.isPending ? (
@@ -356,7 +361,8 @@ function EntityProfilesTab() {
                               variant={profile.status === s ? "default" : "outline"}
                               className={profile.status === s ? "bg-cyan-600 text-white text-xs h-7" : "text-xs h-7 border-gray-700 text-gray-300"}
                               onClick={(e) => { e.stopPropagation(); updateStatusMutation.mutate({ id: profile.id, status: s }); }}
-                              disabled={updateStatusMutation.isPending}
+                              disabled={updateStatusMutation.isPending || !canWrite}
+                              title={writeGate}
                             >
                               {s}
                             </Button>
