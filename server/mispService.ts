@@ -1,6 +1,6 @@
 import type { MispConfiguration } from "@shared/schema";
 import { createChildLogger } from "./logger";
-import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
+import { isPublicFetchUrlSafe, safeFetchJson } from "./lib/ssrfGuard";
 const mispLog = createChildLogger("misp");
 
 interface MispAttribute {
@@ -106,59 +106,27 @@ export class MispService {
     }
   }
 
-  // Read a JSON response body under a hard byte cap. The `limit` we send is only
-  // a hint the MISP server may ignore, and a malicious/compromised/MITM'd MISP
-  // instance (http is permitted) could return an arbitrarily large body and OOM
-  // the process — response.json() buffers it all and AbortSignal.timeout bounds
-  // time, not bytes. Reject an oversized Content-Length early, then stream with a
-  // running cap so a lying/absent Content-Length can't bypass it.
-  private async readJsonCapped<T = any>(response: Response): Promise<T> {
-    const MAX_MISP_BYTES = 64 * 1024 * 1024; // 64 MB
-    const declared = Number(response.headers.get('content-length') || 0);
-    if (declared > MAX_MISP_BYTES) {
-      throw new Error(`MISP response too large (${declared} bytes; max ${MAX_MISP_BYTES})`);
-    }
-    const reader = response.body?.getReader();
-    if (!reader) return JSON.parse(await response.text()) as T;
-    const chunks: Uint8Array[] = [];
-    let received = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) {
-        received += value.length;
-        if (received > MAX_MISP_BYTES) {
-          await reader.cancel().catch(() => {});
-          throw new Error(`MISP response exceeds ${MAX_MISP_BYTES}-byte limit`);
-        }
-        chunks.push(value);
-      }
-    }
-    return JSON.parse(Buffer.concat(chunks).toString('utf-8')) as T;
-  }
-
   /**
    * Test connection to MISP instance
    */
   async testConnection() {
     try {
       await this.validateUrl();
-      const response = await fetch(`${this.config.url}/servers/getPyMISPVersion.json`, {
+      const response = await safeFetchJson(`${this.config.url}/servers/getPyMISPVersion.json`, {
         method: 'GET',
         headers: {
           'Authorization': this.config.apiKey,
           'Accept': 'application/json',
           'Content-Type': 'application/json'
         },
-        redirect: 'error', // don't follow a 3xx to an internal/metadata address post-validation
-        signal: AbortSignal.timeout(15_000),
+        timeoutMs: 15_000, maxBytes: 64 * 1024 * 1024,
       });
 
       if (!response.ok) {
         throw new Error(`MISP server responded with status: ${response.status}`);
       }
 
-      const data = await this.readJsonCapped(response);
+      const data = response.json();
 
       return {
         success: true,
@@ -181,7 +149,7 @@ export class MispService {
   async searchAttributes(params: MispSearchParams): Promise<MispAttribute[]> {
     try {
       await this.validateUrl();
-      const response = await fetch(`${this.config.url}/attributes/restSearch`, {
+      const response = await safeFetchJson(`${this.config.url}/attributes/restSearch`, {
         method: 'POST',
         headers: {
           'Authorization': this.config.apiKey,
@@ -204,15 +172,14 @@ export class MispService {
           enforce_warninglist: params.enforce_warninglist !== undefined ? params.enforce_warninglist : true,
           includeEventTags: true
         }),
-        redirect: 'error', // don't follow a 3xx to an internal/metadata address post-validation
-        signal: AbortSignal.timeout(30_000),
+        timeoutMs: 30_000, maxBytes: 64 * 1024 * 1024,
       });
 
       if (!response.ok) {
         throw new Error(`MISP server responded with status: ${response.status}`);
       }
 
-      const data: MispResponse<{ Attribute: MispAttribute[] }> = await this.readJsonCapped(response);
+      const data: MispResponse<{ Attribute: MispAttribute[] }> = response.json();
       return data.response?.Attribute || [];
     } catch (error: any) {
       mispLog.error(`Error searching MISP attributes: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
@@ -226,7 +193,7 @@ export class MispService {
   async searchEvents(params: MispSearchParams): Promise<MispEvent[]> {
     try {
       await this.validateUrl();
-      const response = await fetch(`${this.config.url}/events/restSearch`, {
+      const response = await safeFetchJson(`${this.config.url}/events/restSearch`, {
         method: 'POST',
         headers: {
           'Authorization': this.config.apiKey,
@@ -245,15 +212,14 @@ export class MispService {
           published: params.published !== undefined ? params.published : true,
           metadata: true
         }),
-        redirect: 'error', // don't follow a 3xx to an internal/metadata address post-validation
-        signal: AbortSignal.timeout(30_000),
+        timeoutMs: 30_000, maxBytes: 64 * 1024 * 1024,
       });
 
       if (!response.ok) {
         throw new Error(`MISP server responded with status: ${response.status}`);
       }
 
-      const data: MispResponse<MispEvent[]> = await this.readJsonCapped(response);
+      const data: MispResponse<MispEvent[]> = response.json();
       return data.response || [];
     } catch (error: any) {
       mispLog.error(`Error searching MISP events: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
@@ -269,22 +235,21 @@ export class MispService {
       await this.validateUrl();
       // MISP event IDs are always integers; validate to prevent path traversal
       if (!/^\d+$/.test(eventId)) throw new Error(`Invalid MISP event ID: ${eventId}`);
-      const response = await fetch(`${this.config.url}/events/view/${encodeURIComponent(eventId)}`, {
+      const response = await safeFetchJson(`${this.config.url}/events/view/${encodeURIComponent(eventId)}`, {
         method: 'GET',
         headers: {
           'Authorization': this.config.apiKey,
           'Accept': 'application/json',
           'Content-Type': 'application/json'
         },
-        redirect: 'error', // don't follow a 3xx to an internal/metadata address post-validation
-        signal: AbortSignal.timeout(30_000),
+        timeoutMs: 30_000, maxBytes: 64 * 1024 * 1024,
       });
 
       if (!response.ok) {
         throw new Error(`MISP server responded with status: ${response.status}`);
       }
 
-      const data: { Event: MispEvent } = await this.readJsonCapped(response);
+      const data: { Event: MispEvent } = response.json();
       return data.Event || null;
     } catch (error: any) {
       mispLog.error(`Error getting MISP event: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
@@ -298,7 +263,7 @@ export class MispService {
   async getEventAttributes(eventId: string): Promise<MispAttribute[]> {
     try {
       await this.validateUrl();
-      const response = await fetch(`${this.config.url}/attributes/restSearch`, {
+      const response = await safeFetchJson(`${this.config.url}/attributes/restSearch`, {
         method: 'POST',
         headers: {
           'Authorization': this.config.apiKey,
@@ -310,15 +275,14 @@ export class MispService {
           eventid: eventId,
           includeEventTags: true
         }),
-        redirect: 'error', // don't follow a 3xx to an internal/metadata address post-validation
-        signal: AbortSignal.timeout(30_000),
+        timeoutMs: 30_000, maxBytes: 64 * 1024 * 1024,
       });
 
       if (!response.ok) {
         throw new Error(`MISP server responded with status: ${response.status}`);
       }
 
-      const data: MispResponse<{ Attribute: MispAttribute[] }> = await this.readJsonCapped(response);
+      const data: MispResponse<{ Attribute: MispAttribute[] }> = response.json();
       return data.response?.Attribute || [];
     } catch (error: any) {
       mispLog.error(`Error getting event attributes: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
@@ -413,7 +377,7 @@ export class MispService {
       const mispTypes = typeMapping[iocType] || [];
 
       // Search MISP for this specific IOC value
-      const response = await fetch(`${this.config.url}/attributes/restSearch`, {
+      const response = await safeFetchJson(`${this.config.url}/attributes/restSearch`, {
         method: 'POST',
         headers: {
           'Authorization': this.config.apiKey,
@@ -429,15 +393,14 @@ export class MispService {
           to_ids: true,
           published: true
         }),
-        redirect: 'error', // don't follow a 3xx to an internal/metadata address post-validation
-        signal: AbortSignal.timeout(30_000),
+        timeoutMs: 30_000, maxBytes: 64 * 1024 * 1024,
       });
 
       if (!response.ok) {
         throw new Error(`MISP server responded with status: ${response.status}`);
       }
 
-      const data: MispResponse<{ Attribute: MispAttribute[] }> = await this.readJsonCapped(response);
+      const data: MispResponse<{ Attribute: MispAttribute[] }> = response.json();
       const matchingAttributes = data.response?.Attribute || [];
 
       return {

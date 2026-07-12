@@ -9,9 +9,22 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.160.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.161.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.160.0) — Round 72: dead performance-alert persistence + cross-node metrics double-count:** two
+> **Latest (2.161.0) — Adversarial review: MISP DNS-rebinding SSRF + asset-risk coverage/OOM gaps:** a
+> three-cluster sweep (reporting, threat-intel/MISP, risk/breach). Reporting reviewed clean. **MISP (MED) —**
+> all 6 MISP outbound calls validated the tenant-configured URL with a **pre-flight** `isPublicFetchUrlSafe`
+> resolve then fetched with global `fetch()` (re-resolves at connect), so a content-dev pointing a MISP config at
+> an attacker-controlled TTL-0 hostname could pass the check then connect to `169.254.169.254` — and the internal
+> response body is returned to the caller (exfiltrating metadata/IMDS creds). Routed all 6 through `safeFetchJson`
+> (connect-time IP pinning, no-redirect, 64 MB body cap). **Asset risk —** the scheduler fetched tenants with a
+> hardcoded `LIMIT 1000` so every tenant beyond the cap was silently never scored (now paginated, mirroring the
+> breach-likelihood engine); and the per-tenant risk rollup accumulated every asset into one array + monolithic
+> PG array literal, OOM-able via `assetDiscovery` auto-creating an asset per spoofed public source IP (now capped
+> at 50k/cycle with a logged truncation). 2 new gate invariants (#148/#149), #65 realigned; gate 219/219, tsc +
+> smoke green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.160.0) — Round 72: dead performance-alert persistence + cross-node metrics double-count:** two
 > realtime/observability fixes. **Performance alerts —** the handler that persists critical/high system-performance
 > alerts to the SIEM `alerts` table guarded on `alert.tenantId` being present, then inserted **without** it — but
 > `alerts.tenantId` is `NOT NULL`, so every insert threw a violation the surrounding catch swallowed; the whole

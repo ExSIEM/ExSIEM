@@ -2,6 +2,43 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.161.0] - 2026-07-12
+
+### Adversarial review: MISP DNS-rebinding SSRF + asset-risk coverage/OOM gaps
+
+A three-cluster parallel sweep (compliance/reporting, threat-intel/MISP/dark-web,
+risk/breach analytics). Reporting reviewed **clean**; the other two each surfaced
+verified defects.
+
+- **MED — DNS-rebinding TOCTOU SSRF in every MISP outbound call (`mispService.ts`).**
+  All 6 MISP requests (`testConnection`, `searchAttributes`, `searchEvents`,
+  `getEvent`, `enrichIoc`, feed pull) validated the tenant-configured MISP URL with a
+  **pre-flight** `isPublicFetchUrlSafe` resolve then issued the request with global
+  `fetch()`, which re-resolves DNS at connect. A content-dev pointing a MISP config at
+  an attacker-controlled TTL-0 hostname could pass the check (public IP) then connect
+  to `169.254.169.254` / an internal host — and the internal response body is returned
+  to the caller (`testConnection` → version, `browse-events` → event data), exfiltrating
+  metadata/IMDS creds. Same class as the EDR/cloud-poller and integration/SOAR fixes.
+  Routed all 6 through `safeFetchJson` (connect-time `guardedLookup` pins the checked IP
+  to the connected IP, refuses redirects, caps the body at 64 MB — the OOM protection
+  the bespoke `readJsonCapped` streamer provided is preserved via `maxBytes`).
+- **Asset-risk scheduler skipped every tenant beyond 1000 (`assetRiskEngine.ts`).**
+  `runAll` fetched tenants with a hardcoded `SELECT id FROM tenants LIMIT 1000` (no order,
+  no pagination), so in a >1000-tenant deployment the tenants past the cap never had
+  asset risk scored — empty/stale dashboards, no error. The sibling breach-likelihood
+  scheduler was already fixed for this exact pattern; now paginated to cover all tenants.
+- **Unbounded asset accumulation OOM in the risk rollup (`assetRiskEngine.ts`).**
+  `updateAllAssetRiskScores` accumulated every asset into one `allAssets` array and built
+  one monolithic `{…}::text[]` literal. Since `assetDiscovery` auto-creates a
+  `networkAssets` row per distinct public source IP (attacker-influenceable), an inflated
+  inventory could OOM/stall that tenant's cycle (and, via the sequential scheduler,
+  others'). Capped per cycle at 50k assets with a logged (non-silent) truncation.
+
+### Tests
+- 2 new gate invariants (#148 MISP-via-safeFetchJson; #149 asset-risk pagination + cap);
+  invariant #65 (MISP byte-cap) realigned to the safeFetchJson `maxBytes` contract. gate
+  219/219, tsc + smoke green.
+
 ## [2.160.0] - 2026-07-12
 
 ### Round 72: dead performance-alert persistence + cross-node metrics double-count

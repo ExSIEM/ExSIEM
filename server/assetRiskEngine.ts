@@ -162,7 +162,16 @@ export async function updateAllAssetRiskScores(tenantId: string): Promise<void> 
     )
   `);
 
-  // Fetch all assets (id, criticality, ipAddress) for this tenant in one pass
+  // Fetch this tenant's assets in batches, but CAP the total held in memory per
+  // cycle. networkAssets rows are auto-discovered — assetDiscovery creates one per
+  // distinct public source_ip seen in logs (up to 500/run every 5 min), so an
+  // attacker spoofing many unique public source IPs can slowly inflate a tenant's
+  // inventory to millions. Without a cap, updateAllAssetRiskScores would load them
+  // all into `allAssets` and build one multi-MB `{...}::text[]` array literal,
+  // OOMing / stalling that tenant's cycle (and, via the sequential scheduler,
+  // everyone else's). Mirrors the breach-likelihood engine's per-cycle cap. The
+  // truncation is LOGGED (not silent) so an inflated inventory surfaces.
+  const MAX_ASSETS_PER_CYCLE = 50_000;
   const allAssets: { id: string; criticality: string | null; ipAddress: string | null }[] = [];
   {
     const BATCH_SIZE = 500;
@@ -177,6 +186,11 @@ export async function updateAllAssetRiskScores(tenantId: string): Promise<void> 
         .offset(offset);
       allAssets.push(...batch);
       if (batch.length < BATCH_SIZE) break;
+      if (allAssets.length >= MAX_ASSETS_PER_CYCLE) {
+        log.warn(`Asset risk scoring capped at ${MAX_ASSETS_PER_CYCLE} assets for tenant ${tenantId} (inventory larger than the cap — possibly inflated by spoofed source IPs); remainder deferred to a later cycle`);
+        allAssets.length = MAX_ASSETS_PER_CYCLE;
+        break;
+      }
       offset += BATCH_SIZE;
     }
   }
@@ -301,13 +315,25 @@ export function scheduleAssetRiskScoring(): void {
 
   async function runAll() {
     try {
-      const tenantRows = await db.execute(
-        sql`SELECT id FROM tenants LIMIT 1000`,
-      );
-      for (const { id } of (tenantRows.rows as Array<{ id: string }>) ) {
-        await updateAllAssetRiskScores(id).catch((e: any) =>
-          log.warn(`Risk scoring failed for tenant ${id}: ${e?.message ?? String(e)}`, { stack: e?.stack }),
+      // Paginate over ALL tenants. A single `LIMIT 1000` silently skipped asset
+      // risk scoring for every tenant beyond the cap (in nondeterministic physical
+      // order) → their scores stayed empty/stale with no error. Mirrors the
+      // breach-likelihood scheduler's pagination.
+      const PAGE = 500;
+      let tOffset = 0;
+      for (;;) {
+        const tenantRows = await db.execute(
+          sql`SELECT id FROM tenants ORDER BY id LIMIT ${PAGE} OFFSET ${tOffset}`,
         );
+        const rows = tenantRows.rows as Array<{ id: string }>;
+        if (rows.length === 0) break;
+        for (const { id } of rows) {
+          await updateAllAssetRiskScores(id).catch((e: any) =>
+            log.warn(`Risk scoring failed for tenant ${id}: ${e?.message ?? String(e)}`, { stack: e?.stack }),
+          );
+        }
+        if (rows.length < PAGE) break;
+        tOffset += PAGE;
       }
     } catch (err: any) {
       const _cause = (err as any)?.cause?.message ?? '';

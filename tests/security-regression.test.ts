@@ -627,8 +627,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 65. MISP response body must be byte-capped (no OOM from a hostile feed) ─────
 {
   const ms = stripComments(read("server/mispService.ts"));
-  ok(/readJsonCapped/.test(ms) && !/await response\.json\(\)/.test(ms),
-    "mispService.ts: MISP responses must be read through the byte-capped reader (no unbounded response.json OOM)");
+  // The DNS-rebinding SSRF fix routed all 6 MISP calls through safeFetchJson,
+  // which reads the body under an explicit maxBytes cap — replacing the bespoke
+  // readJsonCapped streamer. The OOM protection is preserved (a hostile/MITM'd
+  // MISP can't OOM the process), just enforced in the helper. Require every MISP
+  // call to pass an explicit maxBytes cap, and forbid a bare uncapped global fetch.
+  ok(/maxBytes:\s*64 \* 1024 \* 1024/.test(ms) &&
+     /safeFetchJson/.test(ms) &&
+     !/await fetch\(/.test(ms),
+    "mispService.ts: MISP responses must be read under an explicit maxBytes cap via safeFetchJson (no unbounded OOM, connect-time SSRF-safe)");
 }
 
 // ── 66. assertTenantAccess must not treat a null-tenant resource as public ─────
@@ -1518,6 +1525,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // swallowed NOT-NULL violation, so the whole persist-to-SIEM feature was dead.
   ok(/db\.insert\(schema\.alerts\)\.values\(\{[\s\S]*?tenantId: alert\.tenantId,/.test(pm),
     "performance-monitoring.ts: performance-alert insert must include tenantId (alerts.tenantId is NOT NULL)");
+}
+
+// ── 148. MISP outbound calls must use the connect-time SSRF guard, not bare fetch ─
+{
+  const misp = stripComments(read("server/mispService.ts"));
+  // A tenant-configured MISP url validated with a pre-flight isPublicFetchUrlSafe
+  // then fetched with global fetch() leaves a DNS-rebinding TOCTOU (validated
+  // public IP at check time → 169.254.169.254 at connect). All 6 MISP requests
+  // must route through safeFetchJson (connect-time guardedLookup pins the checked
+  // IP to the connected IP + refuses redirects). Same class as the EDR/cloud
+  // poller and integration/SOAR dispatch fixes.
+  ok(/safeFetchJson/.test(misp) && !/await fetch\(/.test(misp),
+    "mispService.ts: MISP outbound calls must go through safeFetchJson (connect-time SSRF guard closes DNS-rebinding), not bare fetch");
+}
+
+// ── 149. Asset-risk scheduler must paginate tenants + cap per-cycle assets ───────
+{
+  const are = stripComments(read("server/assetRiskEngine.ts"));
+  // (a) The scheduler must iterate ALL tenants, not a hardcoded LIMIT 1000 (which
+  // silently skipped scoring for every tenant beyond the cap). (b) Per-tenant asset
+  // accumulation must be capped so an inflated (attacker-spoofed) inventory can't
+  // OOM the scoring cycle via a multi-MB PG array literal.
+  ok(!/SELECT id FROM tenants LIMIT 1000/.test(are) &&
+     /ORDER BY id LIMIT \$\{PAGE\} OFFSET \$\{tOffset\}/.test(are) &&
+     /MAX_ASSETS_PER_CYCLE/.test(are) &&
+     /allAssets\.length >= MAX_ASSETS_PER_CYCLE/.test(are),
+    "assetRiskEngine.ts: scheduler must paginate all tenants (no LIMIT 1000) and cap per-cycle asset accumulation (OOM guard)");
 }
 
 console.log("\n═══════════════════════════════════════════════════");
