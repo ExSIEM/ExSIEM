@@ -9,9 +9,27 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.161.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.162.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.161.0) — Adversarial review: MISP DNS-rebinding SSRF + asset-risk coverage/OOM gaps:** a
+> **Latest (2.162.0) — Round 73: cold-tier credential decrypt, Sigma OR blackout, SOAR condition/target, SmartScore:**
+> five defects across storage, detection, and SOAR. **Cold-tier creds (critical) —** bucket credentials are stored
+> **encrypted** at rest but `logStorageService` never decrypted them on read, feeding ciphertext straight into
+> `JSON.parse` (GCS) and AWS SigV4 signing (S3/MinIO); every remote warm→cold export, cold→frozen copy, and GDPR
+> byte-erasure failed (`SignatureDoesNotMatch`/parse throw), so remote cold tiering silently never progressed and
+> data piled up in Postgres warm. All S3/GCS/MinIO readers now decrypt (guarded by `isEncrypted`), the test-connection
+> handler too, and the MinIO path now reads its own `minio*` credential columns instead of the empty `aws*` ones.
+> **Sigma OR blackout —** the importer flattened `selection1 or selection2` and `1 of selection*` into a single
+> **AND**ed condition list, so a rule like `EventID 4728 OR 4732` imported as "contains 4728 AND contains 4732" — a
+> single log can't satisfy both, so the (enabled) rule never fired; OR/`1 of` now collapse same-field alternatives
+> into one alternation regex, and a cross-field OR the flat-AND engine can't represent fails loudly into `errors[]`
+> instead of importing a dead rule. **SOAR —** the condition executor recognized only `gt`/`lt` while the step editor
+> emits `greater_than`/`less_than`, so every UI-authored numeric condition fell through to string-equality and
+> misrouted the branch gating destructive containment steps; and `block_ip` never read the editor's `target` field,
+> so it blocked the trigger's source IP instead of the analyst's typed target. **SmartScore —** the `affectedAssets`
+> factor was computed and passed but never read, so incident blast-radius had zero effect on risk score; now a
+> bounded log-scaled component. 1 new gate invariant; gate 221/221, tsc + smoke (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.161.0) — Adversarial review: MISP DNS-rebinding SSRF + asset-risk coverage/OOM gaps:** a
 > three-cluster sweep (reporting, threat-intel/MISP, risk/breach). Reporting reviewed clean. **MISP (MED) —**
 > all 6 MISP outbound calls validated the tenant-configured URL with a **pre-flight** `isPublicFetchUrlSafe`
 > resolve then fetched with global `fetch()` (re-resolves at connect), so a content-dev pointing a MISP config at

@@ -1554,6 +1554,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "assetRiskEngine.ts: scheduler must paginate all tenants (no LIMIT 1000) and cap per-cycle asset accumulation (OOM guard)");
 }
 
+// ── 152. Log-storage bucket creds must be decrypted before use ───────────────────
+{
+  const lss = stripComments(read("server/logStorageService.ts"));
+  // Bucket creds are stored encrypted at rest (invariant #148 storage-bucket PATCH).
+  // The reader must decrypt before feeding them to JSON.parse (GCS) / SigV4 signing
+  // (S3/MinIO); omitting this fed ciphertext into signing and failed all remote
+  // cold-tier I/O.
+  ok(/from ["']\.\/security["']/.test(lss) &&
+     /decryptField/.test(lss) &&
+     /this\.dec\(/.test(lss),
+    "logStorageService.ts: bucket credentials must be decrypted (decryptField, guarded by isEncrypted) before use in GCS/S3/MinIO clients");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

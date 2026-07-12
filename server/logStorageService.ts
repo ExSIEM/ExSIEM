@@ -6,6 +6,7 @@ import path from "path";
 import zlib from "zlib";
 import { promisify } from "util";
 import { Storage as GCSStorage } from "@google-cloud/storage";
+import { decryptField, isEncrypted } from "./security";
 
 const gzipAsync = promisify(zlib.gzip);
 const gunzipAsync = promisify(zlib.gunzip);
@@ -114,10 +115,20 @@ export class LogStorageService {
     return buckets[0];
   }
 
+  // Bucket credentials are stored encrypted at rest (encryptField on create/update);
+  // every reader must decrypt before use. This was missing entirely — the ciphertext
+  // was fed straight into JSON.parse (GCS) and AWS SigV4 signing (S3/MinIO), so all
+  // remote cold-tier I/O failed (GCS parse throw, S3 SignatureDoesNotMatch). Guarded by
+  // isEncrypted so legacy plaintext / env-var creds pass through unchanged.
+  private dec(v?: string | null): string | undefined {
+    if (!v) return undefined;
+    return isEncrypted(v) ? decryptField(v) : v;
+  }
+
   private getGCSClientForBucket(bucket: LogStorageBucket): GCSStorage {
     if (bucket.gcpServiceAccountKey) {
       try {
-        const credentials = JSON.parse(bucket.gcpServiceAccountKey);
+        const credentials = JSON.parse(this.dec(bucket.gcpServiceAccountKey)!);
         return new GCSStorage({ credentials });
       } catch (error) {
         storageLog.error("Failed to parse bucket GCP credentials, falling back to default client");
@@ -663,8 +674,10 @@ export class LogStorageService {
     // 204 whether or not the key existed, so delete is naturally idempotent.
     const region = bucket.bucketRegion || process.env.AWS_REGION || "us-east-1";
     const bucketName = bucket.bucketName || bucket.name;
-    const accessKey = bucket.awsAccessKeyId || process.env.AWS_ACCESS_KEY_ID;
-    const secretKey = bucket.awsSecretAccessKey || process.env.AWS_SECRET_ACCESS_KEY;
+    // Decrypt at-rest creds; fall back to the minio* columns (MinIO buckets route
+    // through this S3 signer but store their creds there), then to env.
+    const accessKey = this.dec(bucket.awsAccessKeyId) || this.dec((bucket as any).minioAccessKey) || process.env.AWS_ACCESS_KEY_ID;
+    const secretKey = this.dec(bucket.awsSecretAccessKey) || this.dec((bucket as any).minioSecretKey) || process.env.AWS_SECRET_ACCESS_KEY;
     const endpoint = bucket.customEndpoint;
 
     if (!accessKey || !secretKey) {
@@ -793,8 +806,10 @@ export class LogStorageService {
     // S3 bucket write — uses the same AWS Sig V4 approach as writeToS3 above
     const region = bucket.bucketRegion || process.env.AWS_REGION || "us-east-1";
     const bucketName = bucket.bucketName || bucket.name;
-    const accessKey = bucket.awsAccessKeyId || process.env.AWS_ACCESS_KEY_ID;
-    const secretKey = bucket.awsSecretAccessKey || process.env.AWS_SECRET_ACCESS_KEY;
+    // Decrypt at-rest creds; fall back to the minio* columns (MinIO buckets route
+    // through this S3 signer but store their creds there), then to env.
+    const accessKey = this.dec(bucket.awsAccessKeyId) || this.dec((bucket as any).minioAccessKey) || process.env.AWS_ACCESS_KEY_ID;
+    const secretKey = this.dec(bucket.awsSecretAccessKey) || this.dec((bucket as any).minioSecretKey) || process.env.AWS_SECRET_ACCESS_KEY;
     const endpoint = bucket.customEndpoint; // Custom endpoint for S3-compatible services
 
     if (!accessKey || !secretKey) {
@@ -924,8 +939,10 @@ export class LogStorageService {
   private async readFromS3Bucket(bucket: LogStorageBucket, objectKey: string): Promise<Buffer> {
     const region = bucket.bucketRegion || process.env.AWS_REGION || "us-east-1";
     const bucketName = bucket.bucketName || bucket.name;
-    const accessKey = bucket.awsAccessKeyId || process.env.AWS_ACCESS_KEY_ID;
-    const secretKey = bucket.awsSecretAccessKey || process.env.AWS_SECRET_ACCESS_KEY;
+    // Decrypt at-rest creds; fall back to the minio* columns (MinIO buckets route
+    // through this S3 signer but store their creds there), then to env.
+    const accessKey = this.dec(bucket.awsAccessKeyId) || this.dec((bucket as any).minioAccessKey) || process.env.AWS_ACCESS_KEY_ID;
+    const secretKey = this.dec(bucket.awsSecretAccessKey) || this.dec((bucket as any).minioSecretKey) || process.env.AWS_SECRET_ACCESS_KEY;
     const endpoint = bucket.customEndpoint;
 
     if (!accessKey || !secretKey) {

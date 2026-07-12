@@ -122,6 +122,12 @@ function calculateSmartScore(factors: SmartScoreFactors): number {
   // Multi-source correlation (0-10 points)
   score += Math.min(10, factors.uniqueSources * 3);
 
+  // Blast radius — distinct assets/IPs the incident touches (0-8 points), log-scaled
+  // so a single-host incident adds nothing and a wide multi-host intrusion scores
+  // higher. This factor was declared and passed in (allIPs.size) but never read, so
+  // the number of affected assets had zero effect on the risk score.
+  score += Math.min(8, Math.log2(Math.max(0, (factors.affectedAssets || 1) - 1) + 1) * 3);
+
   // IOC density (0-10 points)
   score += Math.min(10, factors.iocDensity * 5);
 

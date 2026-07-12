@@ -6767,7 +6767,10 @@ Be specific, actionable, and concise. Use security terminology.`;
             throw new Error('GCP service account JSON is not configured');
           }
           const { Storage } = require('@google-cloud/storage');
-          const credentials = JSON.parse(bucket.gcpServiceAccountKey);
+          // gcpServiceAccountKey is stored encrypted at rest; decrypt before parsing
+          // (parsing the ciphertext threw, so this test always reported failure).
+          const gcpJson = decryptField(bucket.gcpServiceAccountKey);
+          const credentials = JSON.parse(gcpJson);
           const gcsClient = new Storage({ credentials });
           
           const [bucketExists] = await gcsClient.bucket(bucket.bucketName).exists();

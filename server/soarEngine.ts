@@ -182,7 +182,11 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
         // blocked triggerData.sourceIp — the WRONG entity — and reported success.
         const enrichIp = context.enrichmentResult?.ioc
           || context.enrichmentResult?.matches?.[0]?.value;
+        // `config.target` is the step editor's "Target IP / CIDR" field — the executor
+        // never read it, so a UI-authored block_ip silently ignored the analyst's typed
+        // IP and blocked triggerData.sourceIp (wrong entity) while reporting success.
         const rawIp = (config.ip && !String(config.ip).startsWith("{{")) ? config.ip
+          : (config.target && !String(config.target).startsWith("{{")) ? config.target
           : (config.field && context.triggerData?.[config.field]) ? context.triggerData[config.field]
           : (config.source === "enrichment_result") ? enrichIp
           : null;
@@ -449,8 +453,14 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
           case "equals": match = actual === value; break;
           case "not_equals": match = actual !== value; break;
           case "contains": match = String(actual).includes(value); break;
-          case "gt": match = Number(actual) > Number(value); break;
-          case "lt": match = Number(actual) < Number(value); break;
+          // Accept both the short forms and the step editor's dropdown values
+          // (greater_than/less_than). Without the long forms, a UI-authored numeric
+          // condition fell through to `default` string-equality, almost never matched,
+          // and misrouted the branch gating destructive containment steps.
+          case "gt": case "greater_than": match = Number(actual) > Number(value); break;
+          case "lt": case "less_than": match = Number(actual) < Number(value); break;
+          case "gte": case "greater_than_or_equal": match = Number(actual) >= Number(value); break;
+          case "lte": case "less_than_or_equal": match = Number(actual) <= Number(value); break;
           default: match = actual === value;
         }
         output = { field, operator, value, actual, match };

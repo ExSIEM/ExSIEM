@@ -242,6 +242,33 @@ function orCollapseToRegex(field: string, conds: ParsedCondition[]): ParsedCondi
   return { field, operator: 'regex', value };
 }
 
+/**
+ * Combine OR branches (from `sel_a or sel_b` or `1 of selection*`) into conditions
+ * the flat-AND correlation engine evaluates correctly.
+ *  - 0/1 effective conditions → return as-is.
+ *  - Every alternative a single condition on the SAME field → collapse to one
+ *    alternation regex (a true OR the flat-AND engine honors).
+ *  - Anything the flat-AND model cannot represent (a multi-condition branch = an
+ *    AND inside an OR, or alternatives spanning different fields) → throw, so the
+ *    per-rule catch in importSigmaRules records it in errors[] (a VISIBLE failure)
+ *    rather than silently ANDing the branches into a permanently-dead rule.
+ */
+function combineOrBranches(branches: ParsedCondition[][]): ParsedCondition[] {
+  const nonEmpty = branches.filter((b) => b.length > 0);
+  const flat = nonEmpty.flat();
+  if (flat.length <= 1) return flat;
+  const everyBranchSingle = nonEmpty.every((b) => b.length === 1);
+  const fields = new Set(flat.map((c) => c.field));
+  if (everyBranchSingle && fields.size === 1) {
+    return [orCollapseToRegex(flat[0].field, flat)];
+  }
+  throw new Error(
+    `Sigma OR / '1 of' condition cannot be represented by the flat-AND correlation engine ` +
+    `(alternatives span fields [${[...fields].join(', ')}] or include multi-field selections) — ` +
+    `rule not imported. Split into separate rules or use a single-field value-list.`
+  );
+}
+
 function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -317,14 +344,17 @@ function resolveConditionExpression(
     return withoutNot ? resolveConditionExpression(withoutNot, selections) : [];
   }
 
-  // Handle OR conditions: "selection1 or selection2"
+  // Handle OR conditions: "selection1 or selection2". The correlation engine ANDs a
+  // rule's flat conditions[], so concatenating both branches' conditions (the old
+  // behavior) turned the OR into an AND — e.g. `sel_a: {EventID: 4728}` OR
+  // `sel_b: {EventID: 4732}` imported as "EventID contains 4728 AND EventID contains
+  // 4732", which a single log can never satisfy, so the rule silently never fired.
+  // Collapse into a correct OR where the flat-AND model allows it (all alternatives on
+  // one field → one alternation regex), else fail loudly rather than import a dead rule.
   if (/\bor\b/.test(trimmed)) {
     const parts = trimmed.split(/\bor\b/i).map((p) => p.trim());
-    const combined: ParsedCondition[] = [];
-    for (const part of parts) {
-      combined.push(...resolveConditionExpression(part, selections));
-    }
-    return combined;
+    const branches = parts.map((part) => resolveConditionExpression(part, selections));
+    return combineOrBranches(branches);
   }
 
   // Handle AND conditions: "selection1 and selection2"
@@ -344,15 +374,20 @@ function resolveConditionExpression(
   // matched. Treat them/*/empty as "all selections".
   const ofMatch = /^(1|all) of (.+)$/i.exec(trimmed);
   if (ofMatch) {
+    const quantifier = ofMatch[1].toLowerCase(); // "1" (OR) vs "all" (AND)
     const raw = ofMatch[2].trim().replace(/\*/g, '');
     const matchAll = raw === '' || raw.toLowerCase() === 'them';
-    const combined: ParsedCondition[] = [];
+    const matched: ParsedCondition[][] = [];
     for (const [key, conds] of Object.entries(selections)) {
       if (matchAll || key.startsWith(raw)) {
-        combined.push(...conds);
+        matched.push(conds);
       }
     }
-    return combined;
+    // "all of" is a genuine AND — flatten. "1 of" is an OR across the matched
+    // selections; flattening it (the old behavior) turned it into an AND and the rule
+    // never fired. Combine it as a real OR (same-field → regex, else fail loudly).
+    if (quantifier === 'all') return matched.flat();
+    return combineOrBranches(matched);
   }
 
   // Single selection name

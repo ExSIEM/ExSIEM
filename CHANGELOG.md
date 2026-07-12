@@ -2,6 +2,51 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.162.0] - 2026-07-12
+
+### Round 73: cold-tier credential decrypt, Sigma OR blackout, SOAR condition/target, SmartScore
+
+Five defects from a four-way hunt across storage, detection, and SOAR, each
+verified against source.
+
+- **Cold-tier bucket credentials never decrypted on read (critical) —
+  `logStorageService.ts`, `routes.ts`.** Bucket credentials are stored encrypted at
+  rest (`encryptField`), but `logStorageService` imported nothing from `./security`
+  and fed the ciphertext straight into `JSON.parse` (GCS) and AWS SigV4 signing
+  (S3/MinIO). So warm→cold export, cold→frozen copy, and retention/GDPR byte-erasure
+  all failed (`SignatureDoesNotMatch` / GCS parse throw), the per-tenant loop swallowed
+  the throw, and remote cold tiering silently never progressed — data piled up in
+  Postgres warm indefinitely. The test-connection handler had the same bug (always
+  reported failure). All S3/GCS/MinIO credential reads now decrypt via a shared helper
+  (guarded by `isEncrypted`, so legacy plaintext / env creds pass through), and the S3
+  signer falls back to the `minio*` columns — fixing a second bug where MinIO buckets
+  read the always-null `aws*` columns. New gate invariant #152.
+- **Sigma importer converted OR / `1 of` into AND — silent detection blackout
+  (`sigmaImporter.ts`).** The correlation engine ANDs a rule's flat `conditions[]`, but
+  the importer flattened `selection1 or selection2` and `1 of selection*` into one
+  combined list — turning the OR into an AND. A rule like `sel_a: {EventID: 4728}` OR
+  `sel_b: {EventID: 4732}` imported as "message contains 4728 AND contains 4732", which
+  a single log can never satisfy, so the (enabled) rule never fired. OR and `1 of` now
+  collapse same-field alternatives into one alternation regex (the value-list fix's
+  approach); a cross-field OR the flat-AND engine genuinely can't represent throws into
+  `errors[]` (visible failure) rather than importing a dead rule. `all of` stays AND.
+- **SOAR condition executor ignored the editor's operator names (`soarEngine.ts`).**
+  The Shape-B operator switch recognized only `gt`/`lt`, but the step editor emits
+  `greater_than`/`less_than`; every UI-authored numeric condition fell through to
+  string equality, almost never matched, and misrouted the branch that gates
+  destructive containment steps (block_ip/isolate_host/disable_user). Added the long
+  forms plus `>=`/`<=`.
+- **SOAR `block_ip` ignored the editor's target (`soarEngine.ts`).** The executor read
+  `config.ip`/`field`/`source` but not `config.target`, the field the block_ip step
+  editor writes — so a UI-authored step blocked the trigger's `sourceIp` (wrong entity)
+  while reporting success. `config.target` is now honored.
+- **SmartScore ignored affected-asset count (`alertStitchingEngine.ts`).** The
+  `affectedAssets` factor was declared and passed (`allIPs.size`) but never read by
+  `calculateSmartScore`, so a wide multi-host intrusion scored no higher than a
+  single-host one on that axis. Added a bounded, log-scaled blast-radius component.
+
+Gates: tsc clean, smoke 13,882/0, security-regression 221/0 (1 new invariant).
+
 ## [2.161.0] - 2026-07-12
 
 ### Adversarial review: MISP DNS-rebinding SSRF + asset-risk coverage/OOM gaps
