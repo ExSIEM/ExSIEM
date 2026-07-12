@@ -37,7 +37,7 @@ import { createChildLogger } from "./logger";
 import { getSuppressionRules, shouldSuppress, recordSuppressionHit } from "./suppressionEngine";
 import { enqueueNarrativeGeneration } from "./incidentNarrativeEngine";
 import { sendNotificationToAllIntegrations, sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, sendEmailNotification } from "./integrationService";
-import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
+import { safeFetchJson } from "./lib/ssrfGuard";
 import { isSafeRegexShape } from "./customParserEngine";
 
 const plog = createChildLogger("pipeline");
@@ -1753,18 +1753,20 @@ export async function dispatchAlertNotifications(alert: any, tenantId: string): 
           }
           case "webhook": {
             const url = config.webhookUrl || config.url || (channel as any).webhookUrl;
-            // isPublicFetchUrlSafe resolves DNS and re-checks every A/AAAA record,
-            // closing the DNS-rebinding hole a literal-hostname check leaves open;
-            // redirect:"error" stops a validated public host from 3xx-ing to an
-            // internal/metadata address after the check. Mirrors every other
+            // Deliver through safeFetchJson, which pins the SSRF check to the
+            // socket's actual DNS resolution (guardedLookup) — a pre-flight
+            // isPublicFetchUrlSafe + global fetch() re-resolves the host at
+            // connect time (T2), so an attacker with a short-TTL record can pass
+            // the check at T1 and rebind to 169.254.169.254 / loopback / an
+            // internal service before the socket connects. safeFetchJson also
+            // refuses redirects and caps the body. Mirrors every other
             // notification sender (integrationService) and the SOAR engine.
-            if (url && await isPublicFetchUrlSafe(url)) {
-              await fetch(url, {
+            if (url) {
+              await safeFetchJson(url, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(payload),
-                redirect: "error",
-                signal: AbortSignal.timeout(10000),
+                timeoutMs: 10000,
               });
             }
             break;

@@ -9,9 +9,26 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.166.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.167.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.166.0) — Adversarial review: LDAP group→role substring match (SAML/quota/export clusters clean):** a
+> **Latest (2.167.0) — Adversarial review: webhook SSRF + ClickHouse erasure gap + object-store SSRF + correlation-rule ReDoS bypass:**
+> a three-cluster sweep (notification dispatch, detection/correlation, retention/storage), four verified defects fixed.
+> **Webhook SSRF (HIGH) —** the automated alert-delivery webhook path and the channel *test* endpoint used a pre-flight
+> `isPublicFetchUrlSafe` + global `fetch()` that re-resolves at connect, so a tenant-configured short-TTL host could
+> rebind public→`169.254.169.254`/internal after the check (blind SSRF from the SIEM host); both now deliver through
+> `safeFetchJson` (connect-time IP pinning, no redirects). **ClickHouse erasure gap (HIGH, compliance) —** logs are
+> dual-written to ClickHouse and read back for long-range queries, but retention/GDPR erasure only deleted the Postgres
+> rows + cold objects and never the ClickHouse copy, which then survived (queryable) until a fixed 90-day TTL; added a
+> tenant+cutoff-scoped `deleteLogsOlderThan` and wired it into the purge so erasure is complete across every tier.
+> **Object-store SSRF (MED, blind) —** the S3/MinIO tiering client fetched a tenant-configured `customEndpoint` with no
+> host validation; all persist/test routes now reject a private/loopback/metadata endpoint via `isPublicFetchUrlSafe`.
+> **Correlation-rule ReDoS bypass (HIGH, cross-tenant DoS) —** the rule schema ran the `isSafeRegex` guard only on the
+> top-level `conditions`, but the stored rule falls through to `ruleLogic.conditions` (unguarded), so a
+> catastrophic-backtracking pattern (`.*a.*a.*b`, ~O(n³)) smuggled there compiled onto the shared ingest hot path and
+> stalled the event loop for every tenant; the refinement now runs on both arrays. 4 new gate invariants (#155–#158),
+> #18 realigned; gate 228/228, tsc + smoke (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.166.0) — Adversarial review: LDAP group→role substring match (SAML/quota/export clusters clean):** a
 > three-cluster sweep. **SAML/LDAP SSO, tenant quotas, and data-export/API-key auth all reviewed clean** — verified
 > against the real `@node-saml`/`ldapjs` APIs and enforcement code (SAML signature+assertion both enforced, no XXE,
 > JIT users clamped to `analyst` with server-env tenant; quotas superadmin-only and enforced; exports admin-gated +

@@ -198,14 +198,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes.ts: POST /api/tenants must require superadmin (not any tenant admin)");
 }
 
-// ── 18. Notification-channel webhook test must use the DNS-aware SSRF guard ────
+// ── 18. Notification-channel webhook test must use the connect-time SSRF guard ─
 {
   const rt = stripComments(read("server/routes.ts"));
-  // The webhook *test* branch must use the async isPublicFetchUrlSafe (DNS-
-  // resolving) like the real send path — the sync isAllowedFetchUrl leaves a
-  // DNS-rebinding hole redirect:"error" can't close.
-  ok(/config\.webhookUrl \|\| config\.url[\s\S]{0,200}await isPublicFetchUrlSafe\(webhookUrl\)/.test(rt),
-    "routes.ts: notification-channel webhook test must use await isPublicFetchUrlSafe (DNS-aware SSRF guard)");
+  // The webhook *test* branch must deliver through safeFetchJson (connect-time IP
+  // pinning), matching the real alert-delivery path. A pre-flight
+  // isPublicFetchUrlSafe + global fetch() re-resolves the host at connect
+  // (DNS-rebinding TOCTOU); safeFetchJson closes it and refuses redirects.
+  ok(/config\.webhookUrl \|\| config\.url[\s\S]{0,400}await safeFetchJson\(webhookUrl/.test(rt),
+    "routes.ts: notification-channel webhook test must deliver through safeFetchJson (connect-time SSRF pin), not a pre-flight check + global fetch()");
 }
 
 // ── 19. exQL in-memory ilike must be a linear matcher, NOT a regex (ReDoS) ─────
@@ -1600,6 +1601,57 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
      /memberOf\.some\(\(g\) => dnEquals\(g, config\.adminGroupDn/.test(ls) &&
      !/memberOf\.includes\(config\.adminGroupDn\)/.test(ls),
     "ldapSync.ts: group→role mapping must use exact case-insensitive per-DN match (dnEquals + .some), not substring on a joined memberOf string (privilege-mapping bug)");
+}
+
+// ── 155. Webhook notification delivery must go through the connect-time SSRF guard ─
+{
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  // The automated alert-delivery webhook path must use safeFetchJson (connect-time
+  // IP pinning), never a pre-flight isPublicFetchUrlSafe + global fetch() which
+  // re-resolves the host at connect (DNS-rebinding TOCTOU → blind SSRF to internal
+  // services / cloud metadata).
+  ok(/case "webhook":[\s\S]{0,400}safeFetchJson\(/.test(rp) &&
+     !/case "webhook":[\s\S]{0,400}await fetch\(/.test(rp),
+    "realtimePipeline.ts: webhook notification delivery must use safeFetchJson (connect-time SSRF pin), not a pre-flight check + global fetch()");
+}
+
+// ── 156. Retention/erasure must purge the ClickHouse mirror, not just Postgres ────
+{
+  const re = stripComments(read("server/retentionEngine.ts"));
+  const ch = stripComments(read("server/clickhouseClient.ts"));
+  // Logs are dual-written to ClickHouse and read back for long-range queries. If
+  // retention only deletes the Postgres rows + cold objects, a tenant told "N logs
+  // purged" (or a GDPR erasure) still has a queryable ClickHouse copy until the
+  // fixed 90-day TTL — an incomplete-erasure/compliance defect. The engine must
+  // call a tenant-scoped ClickHouse delete keyed on the same cutoff.
+  ok(/deleteLogsOlderThan/.test(ch) &&
+     /ALTER TABLE security_logs DELETE[\s\S]{0,120}tenant_id = \{tenantId:String\}/.test(ch) &&
+     /clickhouse\.deleteLogsOlderThan\(tenantId, securityLogsCutoff\)/.test(re),
+    "retentionEngine.ts: must delete expired logs from the ClickHouse mirror (clickhouse.deleteLogsOlderThan, tenant+cutoff-scoped), not leave them queryable until the 90-day TTL");
+}
+
+// ── 157. Object-store customEndpoint must be SSRF-validated at config time ─────────
+{
+  const rt = stripComments(read("server/routes.ts"));
+  // customEndpoint becomes the S3/MinIO fetch host in the background tiering job.
+  // Every route that persists or tests it must reject a private/loopback/metadata
+  // endpoint via isPublicFetchUrlSafe so an admin can't point the object-store
+  // client at 169.254.169.254 / an internal service (blind SSRF).
+  const guardCount = (rt.match(/customEndpoint && !\(await isPublicFetchUrlSafe\(/g) || []).length;
+  ok(guardCount >= 4,
+    "routes.ts: storage customEndpoint must be validated with isPublicFetchUrlSafe on every persist/test route (found " + guardCount + ", need >=4)");
+}
+
+// ── 158. Correlation-rule ruleLogic.conditions must be regex-safety refined ────────
+{
+  const ps = stripComments(read("server/routes/productionSiem.ts"));
+  // The persisted rule takes conditions ?? ruleLogic.conditions, so guarding only
+  // the top-level array let a ReDoS pattern smuggle through ruleLogic.conditions
+  // and compile onto the shared ingest hot path (cross-tenant DoS). Both arrays
+  // must run the isSafeRegex refinement.
+  ok(/const refineRegexConditions =/.test(ps) &&
+     (ps.match(/superRefine\(refineRegexConditions\)/g) || []).length >= 2,
+    "productionSiem.ts: both conditions and ruleLogic.conditions must run the isSafeRegex refinement (refineRegexConditions), else a ReDoS pattern bypasses via ruleLogic.conditions");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

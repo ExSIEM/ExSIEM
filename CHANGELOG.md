@@ -2,6 +2,66 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.167.0] - 2026-07-12
+
+### Adversarial review: webhook SSRF + ClickHouse erasure gap + object-store SSRF + correlation-rule ReDoS bypass
+
+A three-cluster parallel sweep (notification/alert dispatch, detection/correlation
+engine, retention/GDPR/storage-tiering). Four real, verified defects fixed; the rest
+of each cluster reviewed clean against the enforcement code.
+
+- **Webhook notification delivery — DNS-rebinding SSRF (HIGH), `realtimePipeline.ts`,
+  `routes.ts`.** The automated alert-delivery webhook path and the
+  `POST /api/notification-channels/:id/test` endpoint both used the known-bad pattern
+  (a pre-flight `isPublicFetchUrlSafe` resolve, then a global `fetch()` that
+  re-resolves the host at connect time). A tenant admin pointing a webhook channel at
+  a short-TTL hostname that rebinds public→`169.254.169.254`/loopback after the check
+  could drive a blind POST from the SIEM host to cloud-metadata / internal services
+  (`redirect:"error"` doesn't help — no redirect is involved). Both paths now deliver
+  through `safeFetchJson`, which pins the SSRF check to the socket's actual DNS
+  resolution (`guardedLookup`) and refuses redirects — matching every integration
+  sender and the SOAR engine.
+- **Retention/GDPR erasure never purged the ClickHouse mirror (HIGH, compliance),
+  `retentionEngine.ts`, `clickhouseClient.ts`.** Every log is dual-written to
+  ClickHouse `security_logs` at ingest and read back for long-range queries, but the
+  table's only lifecycle control was a fixed 90-day TTL. The retention engine deleted
+  the Postgres rows and purged the cold-tier objects yet never touched the ClickHouse
+  copy — so a tenant told "retention purged N logs" (or an Art.17 erasure) still had a
+  queryable mirror for up to ~60 more days, and a `logRetentionDays > 90` policy
+  silently lost data at 90. Added a tenant+cutoff-scoped `deleteLogsOlderThan`
+  (`ALTER TABLE security_logs DELETE`) and wired it into the per-tenant purge (gated
+  on `clickhouse.isEnabled`, best-effort so a CH outage can't abort the rest of the
+  purge), so erasure is now complete across every tier.
+- **Object-store `customEndpoint` SSRF (MEDIUM, blind), `routes.ts`.** The S3/MinIO
+  tiering client fetches a URL built from the tenant-configured `customEndpoint`, but
+  the storage-config/bucket create/update/test routes stored it with no host
+  validation — an admin could set it to an internal/metadata host and have the hourly
+  tiering job issue signed requests there. All persist and test routes now reject a
+  private/loopback/metadata `customEndpoint` via `isPublicFetchUrlSafe` (config-time
+  guard, matching the integration-routes pattern). Blind (no response reflected), so
+  medium.
+- **Correlation-rule ReDoS guard bypass (HIGH, cross-tenant DoS),
+  `productionSiem.ts`.** The correlation-rule create/update schema ran the strict
+  `isSafeRegex` refinement only on the top-level `conditions` array, but the persisted
+  rule takes `conditions?.length ? conditions : ruleLogic.conditions` — so a caller
+  sending an empty top-level array and a catastrophic-backtracking pattern (e.g.
+  `.*a.*a.*b`, measured ~O(n³): 45 s at n=800) in `ruleLogic.conditions` slipped past
+  the gate, then compiled onto the shared ingest hot path where a single crafted log
+  stalls the event loop for **every** tenant. Extracted the refinement into a shared
+  `refineRegexConditions` and applied it to both arrays. Verified `isSafeRegex` rejects
+  the ReDoS patterns and accepts safe literals.
+
+Clusters/areas that reviewed **clean** (evidence in the reviews): the rest of the
+notification/integration senders (all `safeFetchJson`, output-escaped, secrets masked,
+tenant-scoped), correlation-engine tenant isolation / SQL parameterization / resource
+bounds, and storage tenant-isolation-across-tiers / path-traversal / retention-bypass.
+
+### Tests
+- New gate invariants #155 (webhook safeFetchJson), #156 (ClickHouse retention delete),
+  #157 (customEndpoint SSRF validation), #158 (ruleLogic.conditions regex refine);
+  invariant #18 realigned to the safeFetchJson contract. gate 228/228, tsc + smoke
+  (13,882) green.
+
 ## [2.166.0] - 2026-07-12
 
 ### Adversarial review: LDAP group→role substring match (+ SAML/quota/export clusters clean)

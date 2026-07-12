@@ -140,6 +140,22 @@ const alertEscalateSchema = z.object({
   reason: z.string().max(1000).optional()
 });
 
+// Reject unsafe/catastrophic-backtracking regexes in any condition array. Applied
+// to BOTH `conditions` and `ruleLogic.conditions`: the persisted rule takes
+// whichever is non-empty (`conditions?.length ? conditions : ruleLogic.conditions`),
+// so guarding only the top-level array let a caller smuggle a ReDoS pattern through
+// `ruleLogic.conditions` (empty top-level → strict gate a no-op) that then compiles
+// onto the shared ingest hot path — a cross-tenant DoS. Both paths are now gated.
+const refineRegexConditions = (conds: Array<Record<string, unknown>>, ctx: z.RefinementCtx) => {
+  conds.forEach((cond, i) => {
+    const op = cond.operator as string | undefined;
+    const val = cond.value as string | undefined;
+    if ((op === "regex" || op === "not_regex") && val && !isSafeRegex(val)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Condition ${i}: unsafe or invalid regex pattern`, path: [i, "value"] });
+    }
+  });
+};
+
 const correlationRuleSchema = z.object({
   name: z.string().min(1).max(255),
   description: z.string().max(2000).optional(),
@@ -147,22 +163,14 @@ const correlationRuleSchema = z.object({
   isEnabled: z.boolean().optional().default(true),
   severity: z.enum(['critical', 'high', 'medium', 'low']).optional().default('medium'),
   category: z.string().max(100).optional().default('threat_detection'),
-  conditions: z.array(z.record(z.unknown())).optional().default([]).superRefine((conds, ctx) => {
-    conds.forEach((cond, i) => {
-      const op = cond.operator as string | undefined;
-      const val = cond.value as string | undefined;
-      if ((op === "regex" || op === "not_regex") && val && !isSafeRegex(val)) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Condition ${i}: unsafe or invalid regex pattern`, path: [i, "value"] });
-      }
-    });
-  }),
+  conditions: z.array(z.record(z.unknown())).optional().default([]).superRefine(refineRegexConditions),
   timeWindow: z.number().int().min(1).max(86400).optional().default(300),
   threshold: z.number().int().min(1).optional().default(1),
   mitreTechniqueIds: z.array(z.string()).optional(),
   mitreAttackIds: z.array(z.string()).optional(),
   // Support for custom expression logic
   ruleLogic: z.object({
-    conditions: z.array(z.record(z.unknown())).optional().default([]),
+    conditions: z.array(z.record(z.unknown())).optional().default([]).superRefine(refineRegexConditions),
     timeWindow: z.number().optional().default(300),
     threshold: z.number().optional().default(1),
     customExpression: z.string().max(10000).optional().default("")

@@ -419,6 +419,25 @@ class ClickHouseService {
     });
   }
 
+  // Delete a tenant's logs older than `cutoff` from the ClickHouse mirror.
+  // security_logs is dual-written at ingest (batchLogWriter) and read back for
+  // long-range queries (exqlEngine fan-out), but the table's only lifecycle
+  // control was a fixed 90-day TTL — the retention engine deleted the Postgres
+  // rows and purged the cold-tier objects yet never touched this copy, so a
+  // tenant told "retention purged N logs" (or a GDPR erasure) still had a
+  // queryable mirror here until the TTL aged it out. Uses a lightweight
+  // mutation scoped to tenant_id + timestamp; returns silently when disabled.
+  async deleteLogsOlderThan(tenantId: string, cutoff: Date): Promise<void> {
+    if (!this.client || !tenantId) return;
+    await this.client.command({
+      query: `
+        ALTER TABLE security_logs DELETE
+        WHERE tenant_id = {tenantId:String} AND timestamp < {cutoff:DateTime64(3)}
+      `,
+      query_params: { tenantId, cutoff: cutoff.toISOString() },
+    });
+  }
+
   async ping(): Promise<boolean> {
     if (!this.client) return false;
     try {

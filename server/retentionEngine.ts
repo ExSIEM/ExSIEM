@@ -102,6 +102,22 @@ async function enforceRetentionForTenant(tenantId: string, ret: ResolvedRetentio
   }
   if (totalDeleted > 0) results.push({ table: "security_logs", deletedCount: totalDeleted });
 
+  // ClickHouse mirror — every log is dual-written to ClickHouse security_logs at
+  // ingest (batchLogWriter) and read back for long-range queries (exqlEngine
+  // fan-out). Deleting only the Postgres rows above left that copy queryable
+  // until its fixed 90-day TTL, so a tenant told "retention purged N logs" (or a
+  // GDPR erasure) still had the data. Delete the same tenant+cutoff window here
+  // so erasure is complete across every tier. Best-effort: a ClickHouse outage
+  // must not abort the rest of the tenant's purge.
+  try {
+    const { clickhouse } = await import("./clickhouseClient");
+    if (clickhouse.isEnabled) {
+      await clickhouse.deleteLogsOlderThan(tenantId, securityLogsCutoff);
+    }
+  } catch (err: any) {
+    rlog.error(`ClickHouse retention delete failed for tenant ${tenantId}: ${err?.message ?? String(err)}`, { stack: err?.stack });
+  }
+
   // Archived logs (cold/frozen object storage) — enforce logRetentionDays here too.
   // After warm→cold export the rows are DELETEd from security_logs and live only in
   // log_object_references, which the live-table deletes above never touch — so an

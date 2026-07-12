@@ -140,7 +140,7 @@ import { requireScope, ipAllowed, keyHasScope, apiKeyRateExceeded, recordApiKeyU
 import { initReportScheduler, scheduleReport, cancelScheduledReport, runReportNow, validateCronExpression } from './reportScheduler';
 import { getAllThreatActors, getThreatActorById, attributeThreatActors } from './threatActorAttribution';
 import { logManager, emergencyLogCleanup } from './lib/log-management';
-import { isPrivateHost, isPublicFetchUrlSafe } from './lib/ssrfGuard';
+import { isPrivateHost, isPublicFetchUrlSafe, safeFetchJson } from './lib/ssrfGuard';
 import { aiDashboardService } from './aiDashboardService';
 import { enrichAlert } from './alertEnrichmentPipeline';
 import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, isAllowedWebhookUrl } from './integrationService';
@@ -6166,6 +6166,14 @@ Be specific, actionable, and concise. Use security terminology.`;
         minioSecretKey,
       } = req.body;
 
+      // SSRF: customEndpoint drives the S3/MinIO object-store fetch host in the
+      // background tiering job (logStorageService writeToS3Bucket/readFromS3Bucket).
+      // Reject a private/loopback/metadata endpoint at config time so an admin
+      // can't point the tiering client at 169.254.169.254 / an internal service.
+      if (customEndpoint && !(await isPublicFetchUrlSafe(customEndpoint))) {
+        return res.status(400).json({ message: "customEndpoint must be a public HTTP(S) URL, not a private/loopback/metadata address" });
+      }
+
       // Prepare masked credential identifiers for storage (never store actual secrets)
       const configData: any = {
         tenantId,
@@ -6504,6 +6512,12 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ message: "Name, storage backend, and bucket name are required" });
       }
 
+      // SSRF: customEndpoint becomes the object-store fetch host in the tiering
+      // job; reject a private/loopback/metadata endpoint at config time.
+      if (customEndpoint && !(await isPublicFetchUrlSafe(customEndpoint))) {
+        return res.status(400).json({ message: "customEndpoint must be a public HTTP(S) URL, not a private/loopback/metadata address" });
+      }
+
       // Allow-list the storageFormat enum so a bad value falls back to
       // the safe default ('ndjson') instead of crashing the cold writer.
       const _allowedFormats = new Set(["ndjson", "parquet"]);
@@ -6627,6 +6641,13 @@ Be specific, actionable, and concise. Use security terminology.`;
         minioAccessKey,
         minioSecretKey,
       } = req.body;
+
+      // SSRF: a PATCH can repoint an existing bucket's object-store host; reject a
+      // private/loopback/metadata customEndpoint at config time (empty string
+      // clears it, so only validate a non-empty value).
+      if (customEndpoint && !(await isPublicFetchUrlSafe(customEndpoint))) {
+        return res.status(400).json({ message: "customEndpoint must be a public HTTP(S) URL, not a private/loopback/metadata address" });
+      }
 
       const updateData: any = {};
 
@@ -6757,6 +6778,12 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!bucket) return res.status(404).json({ message: "Bucket not found" });
       if (!assertTenantAccess(req, res, (bucket as any).tenantId, "Storage bucket")) return;
 
+      // SSRF: guard a bucket persisted before endpoint validation existed, so
+      // testing it can't probe a private/loopback/metadata address.
+      if ((bucket as any).customEndpoint && !(await isPublicFetchUrlSafe((bucket as any).customEndpoint))) {
+        return res.status(400).json({ message: "customEndpoint must be a public HTTP(S) URL, not a private/loopback/metadata address", success: false });
+      }
+
       let testResult = { success: false, message: '', details: {} as any };
 
       if (bucket.storageBackend === 'local') {
@@ -6861,6 +6888,13 @@ Be specific, actionable, and concise. Use security terminology.`;
         minioAccessKey,
         minioSecretKey,
       } = req.body;
+
+      // SSRF: this pre-save test fetches the S3/MinIO endpoint directly from the
+      // request body; reject a private/loopback/metadata customEndpoint before
+      // any connection is attempted.
+      if (customEndpoint && !(await isPublicFetchUrlSafe(customEndpoint))) {
+        return res.status(400).json({ message: "customEndpoint must be a public HTTP(S) URL, not a private/loopback/metadata address", success: false });
+      }
 
       let testResult = { success: false, message: '', details: {} as any };
 
@@ -8040,30 +8074,25 @@ Be specific, actionable, and concise. Use security terminology.`;
           try {
             const webhookUrl = config.webhookUrl || config.url || (channel as any).webhookUrl;
             if (webhookUrl) {
-              // SSRF guard: use the DNS-resolving async check (same as the real
-              // alert-delivery path). The sync isAllowedFetchUrl only inspects the
-              // literal host, so a public hostname whose A record resolves to
-              // 169.254.169.254 / an internal service (DNS rebinding) would slip
-              // through — redirect:"error" below can't help since no redirect is
-              // involved. isPublicFetchUrlSafe re-checks every resolved address.
-              if (!(await isPublicFetchUrlSafe(webhookUrl))) {
-                result = { success: false, message: "Webhook URL is not allowed (must be a public HTTPS/HTTP URL, not a private address)" };
-                break;
-              }
-              const resp = await fetch(webhookUrl, {
+              // Deliver through safeFetchJson, which pins the SSRF check to the
+              // socket's actual DNS resolution (guardedLookup). A pre-flight
+              // isPublicFetchUrlSafe + global fetch() re-resolves the host at
+              // connect time, so a short-TTL record can pass the check and then
+              // rebind to 169.254.169.254 / loopback / an internal service before
+              // the socket connects (DNS-rebinding TOCTOU). safeFetchJson also
+              // refuses redirects and caps the response body. Mirrors the real
+              // alert-delivery path and every integration sender.
+              const resp = await safeFetchJson(webhookUrl, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(testPayload),
-                signal: AbortSignal.timeout(10000),
-                // A validated public host can still 302 to 169.254.169.254 /
-                // loopback; refuse redirects so the SSRF guard can't be bypassed.
-                redirect: "error",
+                timeoutMs: 10000,
               });
               result = { success: resp.ok, message: resp.ok ? "Webhook delivered" : `HTTP ${resp.status}` };
             }
           } catch (e: any) {
             routeLog.error(`Webhook delivery error: ${e?.message ?? String(e)}`, { stack: e?.stack });
-            result = { success: false, message: "Webhook delivery failed. Check server logs." };
+            result = { success: false, message: "Webhook delivery failed (URL may be blocked or unreachable). Check server logs." };
           }
           break;
         default:
