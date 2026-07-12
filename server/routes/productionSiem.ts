@@ -384,7 +384,7 @@ router.post("/log-sources", isAuthenticated, requireAdmin, enforceTenantIsolatio
       status: initialStatus,
     }).returning();
     
-    auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
+    auditLog(SecurityEvents.CONFIG_CHANGE, { userId,
       action: 'log_source_created',
       sourceId: source.id,
       sourceType: source.sourceType,
@@ -437,7 +437,7 @@ router.patch("/log-sources/:id", isAuthenticated, requireAdmin, enforceTenantIso
       return res.status(404).json({ error: "Log source not found" });
     }
 
-    auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
+    auditLog(SecurityEvents.CONFIG_CHANGE, { userId,
       action: 'log_source_updated',
       sourceId: source.id,
       tenantId
@@ -472,7 +472,7 @@ router.delete("/log-sources/:id", isAuthenticated, requireAdmin, enforceTenantIs
       return res.status(404).json({ error: "Log source not found" });
     }
     
-    auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
+    auditLog(SecurityEvents.CONFIG_CHANGE, { userId,
       action: 'log_source_deleted',
       sourceId: req.params.id,
       tenantId
@@ -505,7 +505,7 @@ router.post("/log-sources/:id/rotate-token", isAuthenticated, requireAdmin, enfo
       .set({ webhookToken: hashSourceToken(newToken), updatedAt: new Date() })
       .where(whereClause);
 
-    auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
+    auditLog(SecurityEvents.CONFIG_CHANGE, { userId,
       action: 'log_source_token_rotated',
       sourceId,
       tenantId: tenantId ?? (source as any).tenantId,
@@ -761,7 +761,7 @@ router.post("/log-sources/:id/webhook", apiLimiter, async (req: Request, res: Re
         .where(and(eq(logIngestionSources.id, sourceId), eq(logIngestionSources.tenantId, source.tenantId)));
     }
 
-    auditLog('webhook', SecurityEvents.DATA_EXPORT, {
+    auditLog(SecurityEvents.DATA_EXPORT, { actor: 'webhook',
       action: 'log_ingestion',
       sourceId,
       tenantId: source.tenantId,
@@ -1401,7 +1401,7 @@ router.post("/alerts", isAuthenticated, requireAnalyst, enforceTenantIsolation, 
         .where(eq(alerts.id, existingAlert.id))
         .returning();
       
-      auditLog(userId, SecurityEvents.ALERT_UPDATED, {
+      auditLog(SecurityEvents.ALERT_UPDATED, { userId,
         alertId: updatedAlert.id,
         action: 'duplicate_merged',
         duplicateCount: updatedAlert.duplicateCount,
@@ -1423,7 +1423,7 @@ router.post("/alerts", isAuthenticated, requireAnalyst, enforceTenantIsolation, 
       duplicateCount: 1
     }).returning();
     
-    auditLog(userId, SecurityEvents.ALERT_CREATED, {
+    auditLog(SecurityEvents.ALERT_CREATED, { userId,
       alertId: alert.id,
       severity: alert.severity,
       tenantId
@@ -1492,7 +1492,7 @@ router.patch("/alerts/:id", isAuthenticated, requireAnalyst, enforceTenantIsolat
       });
     }
     
-    auditLog(userId, SecurityEvents.ALERT_UPDATED, {
+    auditLog(SecurityEvents.ALERT_UPDATED, { userId,
       alertId: alert.id,
       changes: Object.keys(validation.data),
       tenantId
@@ -1531,7 +1531,7 @@ router.post("/alerts/:id/notes", isAuthenticated, requireAnalyst, enforceTenantI
       content: validation.data.content
     }).returning();
     
-    auditLog(userId, SecurityEvents.DATA_MODIFIED, {
+    auditLog(SecurityEvents.DATA_MODIFIED, { userId,
       action: 'alert_note_created',
       alertId: req.params.id,
       tenantId
@@ -1606,7 +1606,7 @@ router.post("/alerts/:id/escalate", isAuthenticated, requireAnalyst, enforceTena
       content: `Alert escalated to ${validation.data.escalatedTo || 'next level'}. Reason: ${validation.data.reason || 'Not specified'}`
     });
     
-    auditLog(userId, SecurityEvents.ALERT_UPDATED, {
+    auditLog(SecurityEvents.ALERT_UPDATED, { userId,
       action: 'alert_escalated',
       alertId: req.params.id,
       escalationLevel: updatedAlert.escalationLevel,
@@ -1657,7 +1657,7 @@ router.post("/alerts/:id/acknowledge", isAuthenticated, requireAnalyst, enforceT
       content: 'Alert acknowledged'
     });
     
-    auditLog(userId, SecurityEvents.ALERT_UPDATED, {
+    auditLog(SecurityEvents.ALERT_UPDATED, { userId,
       action: 'alert_acknowledged',
       alertId: req.params.id,
       tenantId
@@ -1719,7 +1719,7 @@ router.post("/alerts/:id/resolve", isAuthenticated, requireAnalyst, enforceTenan
       content: `Resolution: ${validation.data.resolution}${validation.data.rootCause ? `\nRoot Cause: ${validation.data.rootCause}` : ''}`
     });
     
-    auditLog(userId, SecurityEvents.ALERT_UPDATED, {
+    auditLog(SecurityEvents.ALERT_UPDATED, { userId,
       action: 'alert_resolved',
       alertId: req.params.id,
       status: newStatus,
@@ -2114,7 +2114,7 @@ router.post("/correlation-rules", isAuthenticated, requireContentDev, enforceTen
       ruleLogic: ruleLogic || null,
     }).returning();
 
-    auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
+    auditLog(SecurityEvents.CONFIG_CHANGE, { userId,
       action: 'correlation_rule_created',
       ruleId: rule.id,
       tenantId
@@ -2170,7 +2170,7 @@ router.patch("/correlation-rules/:id", isAuthenticated, requireContentDev, enfor
       return res.status(404).json({ error: "Rule not found" });
     }
 
-    auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
+    auditLog(SecurityEvents.CONFIG_CHANGE, { userId,
       action: 'correlation_rule_updated',
       ruleId: rule.id,
       tenantId
@@ -2213,7 +2213,7 @@ router.delete("/correlation-rules/:id", isAuthenticated, requireContentDev, enfo
       return res.status(404).json({ error: "Rule not found" });
     }
 
-    auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
+    auditLog(SecurityEvents.CONFIG_CHANGE, { userId,
       action: 'correlation_rule_deleted',
       ruleId: req.params.id,
       tenantId
@@ -2851,7 +2851,7 @@ router.post("/compliance-reports/from-template", isAuthenticated, requireContent
       createdBy: userId
     }).returning();
     
-    auditLog(userId, SecurityEvents.DATA_MODIFIED, {
+    auditLog(SecurityEvents.DATA_MODIFIED, { userId,
       action: 'compliance_report_created_from_template',
       reportId: report.id,
       framework: validation.data.framework,
@@ -2902,7 +2902,7 @@ router.post("/compliance-reports", isAuthenticated, requireContentDev, enforceTe
       createdBy: userId
     }).returning();
 
-    auditLog(userId, SecurityEvents.DATA_MODIFIED, {
+    auditLog(SecurityEvents.DATA_MODIFIED, { userId,
       action: 'compliance_report_created',
       reportId: report.id,
       tenantId
@@ -2951,7 +2951,7 @@ router.post("/compliance-reports/:id/generate", isAuthenticated, requireAnalyst,
       status: 'generating'
     }).returning();
     
-    auditLog(userId, SecurityEvents.DATA_EXPORT, {
+    auditLog(SecurityEvents.DATA_EXPORT, { userId,
       action: 'compliance_report_generation_started',
       reportId: req.params.id,
       runId: run.id,
@@ -3275,7 +3275,7 @@ router.post("/integrations/from-provider", isAuthenticated, requireAdmin, enforc
       createdBy: userId
     }).returning();
     
-    auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
+    auditLog(SecurityEvents.CONFIG_CHANGE, { userId,
       action: 'integration_created_from_provider',
       connectorId: connector.id,
       provider: validation.data.provider,
@@ -3360,7 +3360,7 @@ router.post("/integrations", isAuthenticated, requireAdmin, enforceTenantIsolati
       createdBy: userId
     }).returning();
     
-    auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
+    auditLog(SecurityEvents.CONFIG_CHANGE, { userId,
       action: 'integration_created',
       connectorId: connector.id,
       provider: connector.provider,
@@ -3436,7 +3436,7 @@ router.post("/integrations/:id/test", isAuthenticated, requireAdmin, enforceTena
       .set({ status: 'active', lastSyncAt: new Date(), updatedAt: new Date(), errorCount: 0, lastError: null })
       .where(whereClause);
 
-    auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
+    auditLog(SecurityEvents.CONFIG_CHANGE, { userId,
       action: 'integration_tested',
       connectorId: connector.id,
       tenantId: connector.tenantId
@@ -3471,7 +3471,7 @@ router.patch("/integrations/:id", isAuthenticated, requireAdmin, enforceTenantIs
       return res.status(404).json({ error: "Integration not found" });
     }
     
-    auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
+    auditLog(SecurityEvents.CONFIG_CHANGE, { userId,
       action: 'integration_updated',
       connectorId: connector.id,
       tenantId
@@ -3500,7 +3500,7 @@ router.delete("/integrations/:id", isAuthenticated, requireAdmin, enforceTenantI
       return res.status(404).json({ error: "Integration not found" });
     }
     
-    auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
+    auditLog(SecurityEvents.CONFIG_CHANGE, { userId,
       action: 'integration_deleted',
       connectorId: req.params.id,
       tenantId
@@ -3549,7 +3549,7 @@ router.post("/sla-configs", isAuthenticated, requireAdmin, enforceTenantIsolatio
       tenantId
     }).returning();
     
-    auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
+    auditLog(SecurityEvents.CONFIG_CHANGE, { userId,
       action: 'sla_config_created',
       configId: config.id,
       tenantId
@@ -3583,7 +3583,7 @@ router.patch("/sla-configs/:id", isAuthenticated, requireAdmin, enforceTenantIso
       .returning();
     if (!updated) return res.status(404).json({ error: "SLA config not found" });
 
-    auditLog(userId, SecurityEvents.CONFIG_CHANGE, { action: 'sla_config_updated', configId: id, tenantId });
+    auditLog(SecurityEvents.CONFIG_CHANGE, { userId, action: 'sla_config_updated', configId: id, tenantId });
     res.json(updated);
   } catch (error: any) {
     siemLog.error(`Error updating SLA config: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -4869,7 +4869,7 @@ router.delete("/sigma/rules/:id", isAuthenticated, requireContentDev, enforceTen
     if (!deleted) {
       return res.status(404).json({ error: "Rule not found" });
     }
-    auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
+    auditLog(SecurityEvents.CONFIG_CHANGE, { userId,
       action: 'sigma_rule_deleted',
       ruleId: req.params.id,
       tenantId,
@@ -4927,7 +4927,7 @@ router.post("/alerts/:id/feedback", isAuthenticated, enforceTenantIsolation, asy
               NOW())
     `);
 
-    auditLog(userId, SecurityEvents.ALERT_UPDATED, {
+    auditLog(SecurityEvents.ALERT_UPDATED, { userId,
       alertId: req.params.id,
       isFalsePositive,
       reason,
@@ -5016,7 +5016,7 @@ router.post("/correlation-rules/:id/suppress", isAuthenticated, requireContentDe
 
     if (!updated) return res.status(404).json({ error: "Rule not found" });
 
-    auditLog(userId, SecurityEvents.CONFIG_CHANGE, {
+    auditLog(SecurityEvents.CONFIG_CHANGE, { userId,
       action: "correlation_rule_suppressed",
       ruleId: req.params.id,
       hours,

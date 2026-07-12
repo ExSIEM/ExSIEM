@@ -2,6 +2,49 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.159.0] - 2026-07-12
+
+### Round 71: AI-budget cap bypass, plaintext bucket secrets, broken audit trail, peer-comparison
+
+A four-way multi-agent hunt across the AI/ML, compliance/reporting, UEBA, and
+provisioning surfaces. Four HIGH-confidence defects, each verified against source
+(both call sites, where relevant) before fixing.
+
+- **AI-token budget not enforced or recorded on three route paths (`routes.ts`,
+  `routes/missingRoutes.ts`).** The monthly budget is meant to run on every AI call —
+  `aiModelProvider` and the realtime pipeline both `isOverBudget()` before and
+  `recordUsage()` after. But `POST /ai-analyses`, the file-upload analyzer
+  (`callAIModel`), and the offense AI-summary endpoint called `callAIForAnalysis`
+  directly with neither guard, so a tenant past its cap still incurred live model
+  spend and that spend was never counted (cap fails to stop, usage under-reports).
+  All three now gate first — falling back to rule-based/template over cap — and accrue
+  an estimated `recordUsage` after a real call (`callAIForAnalysis` returns no usage).
+- **Storage-bucket PATCH stored credentials in plaintext (`routes.ts`).** The create
+  handler encrypts every cloud secret via `encryptField`; the update handler wrote the
+  AWS secret access key, full GCP service-account JSON, Azure account key / client
+  secret, and MinIO secret key **raw**. Editing a bucket therefore silently persisted
+  plaintext secrets to `log_storage_buckets` (and its backups/replicas), defeating
+  encryption-at-rest (the GET masking is truthiness-based, so it hid the mismatch). The
+  PATCH path now encrypts with parity. New gate invariant #148.
+- **Audit trail mislabeled by wrong `auditLog` argument order (`routes/productionSiem.ts`).**
+  `auditLog`'s string-first signature is `(event, details, req)`, but 28 call sites
+  passed the actor first — `auditLog(userId, SecurityEvents.X, {details})` (and one
+  `auditLog('webhook', …)`). So the record stored the **user id as the event type**,
+  dropped the details object, captured a null actor, and — because the event string
+  wasn't a known `SecurityEvents` value — was never emitted as a security event. This
+  hit exactly the records a compliance auditor relies on (compliance-report generation,
+  data export, config changes). All reordered to the canonical `(event, { userId, …details })`
+  form used elsewhere in the file. New gate invariant #149.
+- **UEBA peer-comparison capped the population at an arbitrary 50 (`routes.ts`).** The
+  endpoint fetched `uebaUserProfiles ... .limit(50)` with no ordering, then found the
+  target user among them and treated the rest as peers. For any tenant with >50
+  profiles the target's row was usually absent (userScore/percentile → 0) and "peers"
+  was a random ≤49-row subset — directly contradicting the handler's own comment that
+  the single-pass loop was written to survive ~100k entries. It now aggregates over the
+  full tenant population (projecting only the three columns needed to keep memory bounded).
+
+Gates: tsc clean, smoke 13,882/0, security-regression 217/0 (2 new invariants).
+
 ## [2.158.0] - 2026-07-12
 
 ### Close network-segment cross-tenant parenting (last round-66 audit-deferred security item)

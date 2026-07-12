@@ -365,6 +365,7 @@ router.post("/ai-analyses", aiSearchLimiter, isAuthenticated, enforceTenantIsola
     // Run AI analysis via the search pipeline
     const { callAIForAnalysis, performRuleBasedAnalysis } = await import("../aiService");
     const { COMPREHENSIVE_THREAT_PROMPT } = await import("../mitreAttackLibrary");
+    const { isOverBudget, recordUsage, estimateTokens } = await import("../aiTokenBudget");
 
     // Scope to caller's tenant — without the filter we'd silently use a
     // different tenant's API key for this tenant's traffic.
@@ -372,13 +373,20 @@ router.post("/ai-analyses", aiSearchLimiter, isAuthenticated, enforceTenantIsola
     const activeModel = aiModels.find(m => m.isEnabled);
 
     let result;
-    if (activeModel) {
+    // Enforce the tenant's monthly AI-token budget (mirrors the realtime pipeline /
+    // aiModelProvider paths). This route called the model directly, skipping
+    // isOverBudget + recordUsage — a tenant past its cap kept incurring live API cost
+    // that was never counted. Over cap → rule-based fallback; accrue an estimate after
+    // a real call (callAIForAnalysis returns no usage).
+    if (activeModel && !(await isOverBudget(tenantId))) {
+      const aiPrompt = `${COMPREHENSIVE_THREAT_PROMPT}\n\nUser query: ${query}`;
       result = await callAIForAnalysis({
         modelType: activeModel.modelType || "openai",
         name: activeModel.name,
         endpoint: activeModel.endpoint || undefined,
         apiKey: activeModel.apiKey || undefined,
-      }, `${COMPREHENSIVE_THREAT_PROMPT}\n\nUser query: ${query}`);
+      }, aiPrompt);
+      recordUsage(tenantId, estimateTokens(aiPrompt) + 256).catch(() => {});
     } else {
       result = performRuleBasedAnalysis(query);
     }

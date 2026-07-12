@@ -1485,6 +1485,31 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes.ts: network-segment create AND update must validate parentSegmentId is in the same tenant (cross-tenant parent reference)");
 }
 
+// ── 148. Storage-bucket PATCH must encrypt credentials at rest ───────────────────
+{
+  const r = stripComments(read("server/routes.ts"));
+  // The create path encrypts every cloud secret via encryptField; the update path
+  // previously stored them raw, so editing a bucket silently persisted plaintext
+  // AWS/GCP/Azure/MinIO secrets to the DB. The PATCH handler must encrypt with parity.
+  ok(/updateData\.awsSecretAccessKey = encryptField\(/.test(r) &&
+     /updateData\.gcpServiceAccountKey = encryptField\(/.test(r) &&
+     /updateData\.azureClientSecret = encryptField\(/.test(r) &&
+     /updateData\.minioSecretKey = encryptField\(/.test(r) &&
+     !/updateData\.awsSecretAccessKey = awsSecretAccessKey;/.test(r),
+    "routes.ts: storage-bucket PATCH must encrypt credentials at rest via encryptField (parity with create), never store them raw");
+}
+
+// ── 149. auditLog must be called (event, details, req), never actor-first ────────
+{
+  const ps = stripComments(read("server/routes/productionSiem.ts"));
+  // auditLog's string-first branch is (event, details, req). Passing the actor
+  // (userId/'webhook') first records the actor as the event name, drops the details
+  // object, captures no actor, and skips security-event classification.
+  ok(!/auditLog\(userId,/.test(ps) &&
+     !/auditLog\('webhook',\s*SecurityEvents/.test(ps),
+    "productionSiem.ts: auditLog must be called (event, details, req) — never with the actor (userId/'webhook') as the first positional arg");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -9,9 +9,26 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.158.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.159.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.158.0) — Network-segment cross-tenant parenting (last round-66 audit-deferred security item):**
+> **Latest (2.159.0) — Round 71: AI-budget cap bypass, plaintext bucket secrets, broken audit trail, peer-comparison:**
+> a four-agent hunt on the AI/ML, compliance/reporting, UEBA, and provisioning surfaces. **AI-token budget —**
+> three route paths (`POST /ai-analyses`, the file-upload analyzer, the offense AI-summary endpoint) called the
+> model directly, skipping the `isOverBudget`/`recordUsage` gate every other AI path uses, so a tenant past its
+> monthly cap kept incurring live API spend that was **never counted**; all three now gate first (falling back to
+> rule-based/template over cap) and accrue an estimate. **Secrets at rest —** the storage-bucket **PATCH** handler
+> stored cloud credentials (AWS secret key, GCP service-account JSON, Azure account key/client secret, MinIO secret)
+> in **plaintext**, while create encrypts them — so editing a bucket silently leaked secrets into the DB and its
+> backups/replicas; PATCH now encrypts with parity. **Audit trail —** 28 `auditLog` calls in `productionSiem.ts`
+> passed the actor as the first positional arg (`auditLog(userId, event, details)`), but the signature is
+> `(event, details, req)` — so compliance-report/data-export/config-change audit records stored the **user id as
+> the event name**, dropped the details, captured no actor, and were never classified as security events; all
+> reordered to the canonical form. **UEBA —** the peer-comparison endpoint capped the population at an arbitrary,
+> unordered `.limit(50)`, so on any tenant with >50 profiles the selected user was usually excluded (risk
+> score/percentile → 0) and "peers" was a random subset; it now aggregates over the full tenant population.
+> 2 new gate invariants; gate 217/217, tsc + smoke (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.158.0) — Network-segment cross-tenant parenting (last round-66 audit-deferred security item):**
 > `POST`/`PATCH` `/api/network-segments` accepted a `parentSegmentId` without checking the parent belonged to the
 > caller's tenant, so a tenant admin could parent a segment under **another tenant's** segment — a cross-tenant
 > reference the segment tree/rollup would then pull into this tenant's hierarchy. Both routes now validate the

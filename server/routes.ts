@@ -97,6 +97,7 @@ import socOperations from "./routes/socOperations";
 import * as OTPAuth from 'otpauth';
 import QRCode from 'qrcode';
 import { callAIForAnalysis, performRuleBasedAnalysis as aiPerformRuleBasedAnalysis, discoverOllamaModels } from './aiService';
+import { isOverBudget as aiIsOverBudget, recordUsage as aiRecordUsage, estimateTokens as aiEstimateTokens } from './aiTokenBudget';
 import { gateLog, getGateStats, invalidateTenantRuleCache } from './logGate';
 import { discoverFromLogs } from './assetDiscovery';
 import { calcAssetRiskScore } from './assetRiskEngine';
@@ -1044,7 +1045,7 @@ async function performFluentbitLogProcessing(uploadedFile: UploadedFile, tenant:
       const model = activeModels[i];
       
       try {
-        const aiAnalysis = await callAIModel(model, logContent, uploadedFile.filename) as any;
+        const aiAnalysis = await callAIModel(model, logContent, uploadedFile.filename, tenant.id) as any;
 
         if (aiAnalysis.success && aiAnalysis.threats.length > 0) {
           const newInsights = await Promise.all(
@@ -1115,7 +1116,7 @@ async function performRealAIProcessing(uploadedFile: UploadedFile, tenant: Tenan
       const model = activeModels[i];
       
       try {
-        const aiAnalysis = await callAIModel(model, content, uploadedFile.filename);
+        const aiAnalysis = await callAIModel(model, content, uploadedFile.filename, tenant.id);
         
         if (aiAnalysis.success && aiAnalysis.threats.length > 0) {
           const newInsights = await Promise.all(
@@ -1161,14 +1162,24 @@ async function performRealAIProcessing(uploadedFile: UploadedFile, tenant: Tenan
 }
 
 // Call actual AI model for analysis
-async function callAIModel(model: any, logContent: string, filename: string) {
+async function callAIModel(model: any, logContent: string, filename: string, tenantId?: string | null) {
   const prompt = `${COMPREHENSIVE_THREAT_PROMPT}
 
 --- LOGS FROM: ${filename} ---
 ${logContent.substring(0, 8000)}
 --- END LOGS ---`;
 
+  // Enforce the tenant's monthly AI-token budget, mirroring the realtime pipeline
+  // and aiModelProvider paths. This upload path called the model directly, skipping
+  // isOverBudget/recordUsage — so a tenant past its cap still incurred live API cost
+  // and that spend was never counted. Over cap → fall back to rule-based; otherwise
+  // accrue an estimate after the call (callAIForAnalysis returns no usage).
+  if (tenantId && await aiIsOverBudget(tenantId)) {
+    return aiPerformRuleBasedAnalysis(logContent);
+  }
+
   const result = await callAIForAnalysis(model, prompt);
+  if (tenantId) aiRecordUsage(tenantId, aiEstimateTokens(prompt) + 256).catch(() => {});
 
   if (!result.success || result.isRuleBased) {
     routeLog.info(`[AI] Falling back to rule-based analysis for model ${model.modelType}/${model.name}: ${result.error ?? "unsupported type"}`);
@@ -6634,35 +6645,39 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (compressionEnabled !== undefined) updateData.compressionEnabled = compressionEnabled;
       if (retentionDays !== undefined) updateData.retentionDays = retentionDays;
 
-      // Handle credentials update
+      // Handle credentials update. These MUST be encrypted at rest exactly like the
+      // create path (encryptField above) — the update path previously wrote every
+      // secret in cleartext, so editing a bucket silently persisted the AWS secret,
+      // GCP service-account JSON, Azure account key / client secret, and MinIO secret
+      // in plaintext to the DB (and its backups/replicas), defeating encryption-at-rest.
       if (gcpServiceAccountJson) {
-        updateData.gcpServiceAccountKey = gcpServiceAccountJson;
+        updateData.gcpServiceAccountKey = encryptField(gcpServiceAccountJson);
         updateData.gcpServiceAccountHash = createHash('sha256').update(gcpServiceAccountJson).digest('hex').slice(0, 16);
         updateData.connectionStatus = 'untested'; // Reset connection status when credentials change
       }
-      
+
       if (awsAccessKeyId && awsSecretAccessKey) {
-        updateData.awsAccessKeyId = awsAccessKeyId;
-        updateData.awsSecretAccessKey = awsSecretAccessKey;
+        updateData.awsAccessKeyId = encryptField(awsAccessKeyId);
+        updateData.awsSecretAccessKey = encryptField(awsSecretAccessKey);
         updateData.awsAccessKeyIdMasked = `****${awsAccessKeyId.slice(-4)}`;
         updateData.connectionStatus = 'untested';
       }
-      
+
       if (azureAccountName) {
         updateData.azureAccountName = azureAccountName;
-        if (azureAccountKey) updateData.azureAccountKey = azureAccountKey;
+        if (azureAccountKey) updateData.azureAccountKey = encryptField(azureAccountKey);
         if (azureTenantId) updateData.azureTenantId = azureTenantId;
         if (azureClientId) {
           updateData.azureClientId = azureClientId;
           updateData.azureClientIdMasked = `****${azureClientId.slice(-4)}`;
         }
-        if (azureClientSecret) updateData.azureClientSecret = azureClientSecret;
+        if (azureClientSecret) updateData.azureClientSecret = encryptField(azureClientSecret);
         updateData.connectionStatus = 'untested';
       }
-      
+
       if (minioAccessKey && minioSecretKey) {
-        updateData.minioAccessKey = minioAccessKey;
-        updateData.minioSecretKey = minioSecretKey;
+        updateData.minioAccessKey = encryptField(minioAccessKey);
+        updateData.minioSecretKey = encryptField(minioSecretKey);
         updateData.minioAccessKeyMasked = `****${minioAccessKey.slice(-4)}`;
         updateData.connectionStatus = 'untested';
       }
@@ -7362,7 +7377,7 @@ Be specific, actionable, and concise. Use security terminology.`;
             // Process with up to 3 AI models in parallel
             const modelsToUse = activeModels.slice(0, 3);
             const aiResults = await Promise.allSettled(
-              modelsToUse.map((model: any) => callAIModel(model, fileContent, uploadedFile.filename))
+              modelsToUse.map((model: any) => callAIModel(model, fileContent, uploadedFile.filename, tenantId))
             );
 
             for (let i = 0; i < aiResults.length; i++) {
@@ -10172,8 +10187,11 @@ Please provide a comprehensive ${summaryType} summary with specific actionable r
       // sites for the cross-tenant API-key bleed this prevents.
       const aiModels = await storage.getAiModels(tenantId);
       const activeModel = aiModels.find((m: any) => m.isEnabled);
-      
-      if (activeModel) {
+      // Enforce the tenant's monthly AI-token budget; over cap, fall back to the
+      // template path (same as no-model) instead of a live, uncounted model call.
+      const aiOverBudget = activeModel ? await aiIsOverBudget(tenantId) : false;
+
+      if (activeModel && !aiOverBudget) {
         // Real AI analysis
         try {
           const aiPrompt = `Analyze this security offense and provide a ${summaryType} assessment:
@@ -10197,8 +10215,9 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
             endpoint: activeModel.endpoint || undefined,
             apiKey: activeModel.apiKey || undefined,
           }, aiPrompt);
+          aiRecordUsage(tenantId, aiEstimateTokens(aiPrompt) + 256).catch(() => {});
 
-          const content = result.threats?.length > 0 
+          const content = result.threats?.length > 0
             ? result.threats.map((t: any) => `### ${t.title}\n${t.description}`).join("\n\n")
             : "Analysis completed — no specific threats identified in this context.";
 
@@ -16633,9 +16652,19 @@ Be specific, actionable, and concise. Use security terminology.`;
       const tenantId = (req as any).tenantId;
       const { userId } = req.params;
 
-      const profiles = await db.select().from(uebaUserProfiles)
-        .where(eq(uebaUserProfiles.tenantId, tenantId))
-        .limit(50);
+      // Aggregate over the FULL tenant population (only the three columns the
+      // comparison needs). The prior `.limit(50)` capped this at an arbitrary,
+      // unordered 50 rows — so for any tenant with >50 profiles the target user's row
+      // was usually absent (userScore/percentile → 0) and "peers" was a random ≤49-row
+      // subset. The single-pass loop below was explicitly written to survive large
+      // populations, so no in-app cap is needed; narrowing the projection keeps memory
+      // bounded even at ~100k profiles.
+      const profiles = await db.select({
+        id: uebaUserProfiles.id,
+        userId: uebaUserProfiles.userId,
+        riskScore: uebaUserProfiles.riskScore,
+      }).from(uebaUserProfiles)
+        .where(eq(uebaUserProfiles.tenantId, tenantId));
 
       type ProfileRow = (typeof profiles)[number];
       // Match on EITHER the profile PK (id) or the userId column. The UEBA page
