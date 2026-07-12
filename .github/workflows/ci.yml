@@ -101,6 +101,8 @@ jobs:
         run: npx tsx tests/agent-inline-prevention.test.ts
       - name: On-device sequence correlation (ordered/windowed/join-isolated multi-step detection)
         run: npx tsx tests/agent-sequence-correlation.test.ts
+      - name: Sigma long value-list any-of (engine contains_any operator + SQL count clause, import no longer dead-rules)
+        run: npx tsx tests/sigma-contains-any.test.ts
       - name: Agent-detection-rules server (rule validator, config-pull assembly, RBAC)
         run: npx tsx tests/agent-detection-rules-api.test.ts
       - name: Agent ATT&CK coverage (capability→technique map validity, capability-gated + rule-folded coverage, rollup math, tenant isolation, RBAC)

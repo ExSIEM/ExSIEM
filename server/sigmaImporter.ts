@@ -227,7 +227,17 @@ function orCollapseToRegex(field: string, conds: ParsedCondition[]): ParsedCondi
   // literal-alternation value-lists actually detectable — via an engine-level
   // OR/any-of operator or by splitting into chunked rules — is tracked separately.)
   if (!isSafeRegexShape(value.replace(/^\(\?[imsx]+\)/i, ''))) {
-    throw new Error(`OR value-list for field '${field}' collapses to a regex the correlation engine rejects (likely >500 chars) — rule cannot be activated; split the value-list into smaller rules`);
+    // Too long for the regex gate. If every alternative is a LITERAL substring
+    // (a plain `contains`/equality — not a startswith/endswith/|re regex frag),
+    // emit an engine-level `contains_any`: an OR of substring checks with no
+    // length cap (realtimePipeline.compileRule), so a 30-entry LOLBin value-list
+    // is actually detectable instead of a rejected/dead rule. A mixed list that
+    // includes real regex fragments still can't be folded — surface it to errors[].
+    const allLiteral = conds.every((c) => c.operator !== 'regex');
+    if (allLiteral) {
+      return { field, operator: 'contains_any', value: JSON.stringify(conds.map((c) => c.value)) };
+    }
+    throw new Error(`OR value-list for field '${field}' collapses to a regex the correlation engine rejects (likely >500 chars) and mixes regex modifiers — split the value-list into smaller rules`);
   }
   return { field, operator: 'regex', value };
 }

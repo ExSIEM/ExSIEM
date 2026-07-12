@@ -175,6 +175,19 @@ export function stopReferenceSetRefresher(): void {
   if (_refSetTimer) { clearInterval(_refSetTimer); _refSetTimer = null; }
 }
 
+/**
+ * Parse a `contains_any` / `not_contains_any` value list, lowercased. Sigma
+ * import stores it as a JSON array (robust to commas inside values); a plain
+ * comma-separated string is also accepted. Exported for tests.
+ */
+export function parseAnyList(value: string): string[] {
+  const v = String(value ?? "").trim();
+  if (v.startsWith("[")) {
+    try { const a = JSON.parse(v); if (Array.isArray(a)) return a.map((x) => String(x).toLowerCase()).filter(Boolean); } catch { /* fall through */ }
+  }
+  return v.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+}
+
 export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<string, string>) => boolean {
   const checks: ((log: BatchLogEntry, lc: Record<string, string>) => boolean)[] = [];
   for (const c of r.conditions) {
@@ -257,6 +270,19 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
       case "not_in": {
         const set = new Set(value.toLowerCase().split(",").map(v => v.trim()));
         checks.push((log, lc) => !set.has(lcVal(log, lc)));
+        break;
+      }
+      case "contains_any": {
+        // Field CONTAINS any of N substrings — an OR value-list with NO regex
+        // length cap (a long Sigma `|contains` list collapses past the engine's
+        // 500-char regex limit; this replaces that with O(N) substring checks).
+        const needles = parseAnyList(value);
+        checks.push((log, lc) => { const s = lcVal(log, lc); return needles.some(n => s.includes(n)); });
+        break;
+      }
+      case "not_contains_any": {
+        const needles = parseAnyList(value);
+        checks.push((log, lc) => { const s = lcVal(log, lc); return !needles.some(n => s.includes(n)); });
         break;
       }
       case "in_referenceset": {
@@ -682,6 +708,20 @@ function firstConditionCountClause(firstCond: CompiledRule["conditions"][0] | un
       const parts = v.split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
       return parts.length ? sql`AND (${col} IS NULL OR NOT (lower(${col}) = ANY(${parts})))` : sql``;
     }
+    case "contains_any": {
+      // OR of ILIKEs — matches the in-memory `some(n => includes(n))` so the
+      // window count agrees with the matcher (no over- or under-count).
+      const parts = parseAnyList(v);
+      if (!parts.length) return sql``;
+      const likes = parts.map((p) => sql`${col} ILIKE ${"%" + p.replace(/[\\%_]/g, (c) => "\\" + c) + "%"}`);
+      return sql`AND (${sql.join(likes, sql` OR `)})`;
+    }
+    case "not_contains_any": {
+      const parts = parseAnyList(v);
+      if (!parts.length) return sql``;
+      const nlikes = parts.map((p) => sql`${col} NOT ILIKE ${"%" + p.replace(/[\\%_]/g, (c) => "\\" + c) + "%"}`);
+      return sql`AND (${col} IS NULL OR (${sql.join(nlikes, sql` AND `)}))`;
+    }
     default: return sql`AND ${col} ILIKE ${like}`;
   }
 }
@@ -832,6 +872,8 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
     case "lte": { const a = Number(fieldValue), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a <= b; }
     case "in":            return cond.value.split(",").map(v => v.trim().toLowerCase()).includes(lower);
     case "not_in":        return !cond.value.split(",").map(v => v.trim().toLowerCase()).includes(lower);
+    case "contains_any":        return parseAnyList(cond.value).some(n => lower.includes(n));
+    case "not_contains_any":    return !parseAnyList(cond.value).some(n => lower.includes(n));
     case "in_referenceset":     return referenceSetHas(String((log as any).tenantId ?? ""), cond.value.toLowerCase().trim(), lower);
     case "not_in_referenceset": return !referenceSetHas(String((log as any).tenantId ?? ""), cond.value.toLowerCase().trim(), lower);
     case "exists":        return raw !== undefined && raw !== null && raw !== "";
