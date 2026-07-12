@@ -9489,7 +9489,22 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!assertTenantAccess(req, res, (offense as any).tenantId, "Offense")) return;
       
       const notes = await storage.getOffenseNotes(offenseId, tenantId);
-      res.json(notes);
+      // Enrich with the author's display name. The raw rows carry only `authorId`
+      // (a user UUID); the client rendered a non-existent `createdBy`, so every note
+      // showed author "System" / initials "??". Resolve authorId → name once per
+      // distinct author.
+      const authorIds = Array.from(new Set(notes.map((n: any) => n.authorId).filter(Boolean)));
+      const authorMap = new Map<string, string>();
+      await Promise.all(authorIds.map(async (aid: any) => {
+        try {
+          const u = await storage.getUser(aid);
+          if (u) {
+            const name = [u.firstName, u.lastName].filter(Boolean).join(" ").trim() || u.email || String(aid);
+            authorMap.set(aid, name);
+          }
+        } catch { /* leave unmapped → fall back to the id */ }
+      }));
+      res.json(notes.map((n: any) => ({ ...n, authorName: authorMap.get(n.authorId) || n.authorId })));
     } catch (error: any) {
       routeLog.error(`Error fetching offense notes: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch offense notes" });

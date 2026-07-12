@@ -9,9 +9,26 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.164.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.165.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.164.0) — AI-budget route consolidation (retire the dead in-memory copy):** there were two parallel
+> **Latest (2.165.0) — Round 75: incident-lifecycle + auth-key confinement + client contract:** five fixes across
+> case lifecycle, API-key scoping, OIDC session, SOAR, and the client. **Case reopen —** `PATCH /api/cases/:id`
+> set `closedAt`/`closedBy` when moving to closed/resolved but never cleared them on the reverse transition, so a
+> reopened (active) case kept a stale "Closed" date/actor that the detail view rendered and downstream consumers
+> treated as still-closed; it now clears them (mirroring the offense reopen fix). **API-key confinement —** the
+> `/api/logs` namespace hosts both ingestion (`write:logs`) and destructive admin routes (mass delete / archive /
+> cleanup), and the write-floor matcher authorized all of them for a `write:logs` key — so an admin minting a
+> narrow "push logs" key unknowingly granted it the power to wipe all logs; the destructive routes now require
+> `manage:config`. **OIDC session —** the token-valid and post-refresh re-read paths re-stamped role/tenant but
+> didn't re-check `isActive`, so a live OIDC session could outlast account deactivation until token expiry (the
+> native-session and API-key paths already reject it every request); added the same check. **SOAR —** `create_ticket`
+> wrote `config.severity` to the offense with no enum validation, so an off-enum value (e.g. the alert-only
+> `informational`) persisted a severity no dashboard bucket or filter matches; now clamped. **Client —** the offense
+> activity feed read a non-existent `createdBy` (the notes carry `authorId`), so every note showed author "System";
+> the endpoint now resolves `authorId` → display name and the feed renders it. 2 new gate invariants; gate 223/223,
+> tsc + smoke (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.164.0) — AI-budget route consolidation (retire the dead in-memory copy):** there were two parallel
 > "tenant token budget" stores. The enterprise API's `GET`/`POST /api/enterprise/ai/budget` (and `/ai/budgets`,
 > plus the observability block) read and wrote an **in-memory** `aiLoadBalancer` budget that was process-local,
 > reset on restart, and only ever populated by that same `POST` — so "configuring a budget" there governed

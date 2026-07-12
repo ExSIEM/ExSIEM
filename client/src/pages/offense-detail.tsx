@@ -126,7 +126,8 @@ interface LogEntry {
 interface NoteEntry {
   id: string;
   content: string;
-  createdBy?: string;
+  authorId?: string;
+  authorName?: string;
   createdAt: string;
   noteType?: string;
 }
@@ -1304,11 +1305,11 @@ function CaseActivityFeed({ offenseId, notes }: { offenseId: string; notes: Note
               .map((note) => (
                 <div key={note.id} className="flex gap-3">
                   <div className="flex-shrink-0 w-8 h-8 rounded-full bg-gradient-to-br from-blue-600 to-purple-600 flex items-center justify-center">
-                    <span className="text-xs font-bold text-white">{getInitials(note.createdBy)}</span>
+                    <span className="text-xs font-bold text-white">{getInitials(note.authorName || note.authorId)}</span>
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 mb-1">
-                      <span className="text-xs font-medium text-gray-300">{note.createdBy || "System"}</span>
+                      <span className="text-xs font-medium text-gray-300">{note.authorName || note.authorId || "System"}</span>
                       {note.noteType && (
                         <Badge
                           variant="outline"

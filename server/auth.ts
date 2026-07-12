@@ -724,6 +724,10 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
     try {
       const dbUser = await storage.getUser(userId);
       if (!dbUser) return res.status(401).json({ message: "Unauthorized" });
+      // Reject a deactivated user every request, matching the native-session and
+      // API-key paths — otherwise a still-valid OIDC session survives account
+      // deactivation until token expiry (the other paths already close this gap).
+      if ((dbUser as any).isActive === false) return res.status(401).json({ message: "Account deactivated" });
       (user as any).role = dbUser.role || "viewer";
       if ((dbUser as any).tenantId) (user as any).tenantId = (dbUser as any).tenantId;
     } catch {
@@ -786,6 +790,10 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
     try {
       const dbUser = await storage.getUser(userId);
       if (!dbUser) return res.status(401).json({ message: "Unauthorized" });
+      // Reject a deactivated user every request, matching the native-session and
+      // API-key paths — otherwise a still-valid OIDC session survives account
+      // deactivation until token expiry (the other paths already close this gap).
+      if ((dbUser as any).isActive === false) return res.status(401).json({ message: "Account deactivated" });
       (user as any).role = dbUser.role || "viewer";
       if ((dbUser as any).tenantId) (user as any).tenantId = (dbUser as any).tenantId;
     } catch {

@@ -191,6 +191,11 @@ export function keyAllowsWrite(scopes: string[] | null | undefined): boolean {
 const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // Active response — the most dangerous mutations (isolate host, block IP).
   { prefixes: ["/api/response/", "/api/active-response", "/api/soc/block-ip", "/api/soc/unblock-ip", "/api/soc/isolate-host", "/api/soc/unisolate-host"], scopes: ["respond:actions", "manage:soar"] },
+  // Destructive log administration (mass delete / archive / cleanup). Checked BEFORE
+  // the ingestion rule (first match wins), so a narrowly-scoped write:logs ingestion
+  // key can't reach these — they require config-management. Otherwise an admin who
+  // mints a "push logs" key unknowingly grants it the power to wipe/archive all logs.
+  { prefixes: ["/api/logs/emergency-cleanup", "/api/logs/archive", "/api/logs/cleanup"], scopes: ["manage:config"] },
   // Log ingestion.
   { prefixes: ["/api/logs", "/api/log/", "/api/ingest", "/api/siem/logs", "/api/agents/logs", "/api/otlp", "/api/hec", "/api/collector"], scopes: ["write:logs"] },
   // Detection content (rules / sigma / suppression / gate).

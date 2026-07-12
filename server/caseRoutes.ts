@@ -497,6 +497,13 @@ export function registerCaseRoutes(app: any) {
         if (status === "closed" || status === "resolved") {
           updates.closedAt = new Date();
           updates.closedBy = closedBy ?? userId;
+        } else {
+          // Reopening a closed/resolved case must clear the terminal stamps —
+          // otherwise the active case keeps a stale "Closed" date/actor that the
+          // detail view renders and downstream consumers treat as still-closed.
+          // (Mirrors the offense PATCH reopen fix.)
+          updates.closedAt = null;
+          updates.closedBy = null;
         }
         await logActivity(id, tenantId, "status_change",
           `Status changed from ${prev.status} to ${status}`,

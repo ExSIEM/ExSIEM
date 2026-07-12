@@ -1567,6 +1567,26 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logStorageService.ts: bucket credentials must be decrypted (decryptField, guarded by isEncrypted) before use in GCS/S3/MinIO clients");
 }
 
+// ── 153. write:logs must not authorize destructive log-admin routes ──────────────
+{
+  const aks = stripComments(read("server/apiKeyService.ts"));
+  // The /api/logs namespace hosts both ingestion (write:logs) and destructive admin
+  // routes (emergency-cleanup/archive/cleanup). A higher-priority rule must map the
+  // destructive ones to manage:config so a narrow write:logs key can't wipe logs.
+  ok(/prefixes:\s*\[\s*["']\/api\/logs\/emergency-cleanup["'][\s\S]{0,160}scopes:\s*\[\s*["']manage:config["']/.test(aks),
+    "apiKeyService.ts: destructive log-admin routes (emergency-cleanup/archive/cleanup) must require manage:config, not be reachable by a write:logs ingestion key");
+}
+
+// ── 154. All auth paths must reject a deactivated user every request ──────────────
+{
+  const auth = stripComments(read("server/auth.ts"));
+  // Native-session, API-key, AND both OIDC re-read paths (valid token + post-refresh)
+  // must 401 a user whose isActive===false, so a surviving session can't outlast
+  // account deactivation until token expiry.
+  ok((auth.match(/isActive === false/g) || []).length >= 5,
+    "auth.ts: native, api-key, and both OIDC (valid + refresh) paths must reject isActive===false every request");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

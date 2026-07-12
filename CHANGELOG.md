@@ -2,6 +2,44 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.165.0] - 2026-07-12
+
+### Round 75: incident-lifecycle + auth-key confinement + client contract
+
+Five defects from a four-way hunt across case lifecycle, API-key scoping, OIDC
+session, SOAR, and the client, each verified against source.
+
+- **Case reopen left stale terminal timestamps (`caseRoutes.ts`).** `PATCH
+  /api/cases/:id` set `closedAt`/`closedBy` when moving to closed/resolved but had no
+  `else` clearing them on the reverse transition (which the handler allows). So a
+  reopened, active case kept a stale "Closed" date/actor that `case-detail.tsx`
+  renders and any `closedAt`-keyed consumer treats as still-closed. Now cleared on
+  reopen, mirroring the offense PATCH fix.
+- **API-key `write:logs` scope authorized destructive log admin (`apiKeyService.ts`).**
+  The `/api/logs` namespace hosts both ingestion (`write:logs`) and destructive admin
+  routes (`emergency-cleanup` mass-delete, `archive`, `cleanup`), and the write-floor
+  matcher (`startsWith`) authorized all of them for a `write:logs` key — so an admin
+  who minted a narrow "push logs" ingestion key unknowingly granted it the power to
+  wipe/archive all logs. A higher-priority rule now maps the destructive routes to
+  `manage:config`. New gate invariant #153.
+- **OIDC session didn't re-check `isActive` (`auth.ts`).** The token-valid and
+  post-refresh paths re-read the DB user and re-stamped role/tenant but only 401'd on
+  hard delete, not on `isActive===false` — so a live OIDC session could outlast account
+  deactivation until token expiry. The native-session and API-key paths already reject
+  a deactivated user every request; the two OIDC paths now do too. New gate invariant
+  #154.
+- **SOAR `create_ticket` wrote an unvalidated severity (`soarEngine.ts`).** It persisted
+  `config.severity || "high"` to `offenses.severity` (a fixed enum) with no validation,
+  so a playbook reusing an off-enum value (e.g. the alert-only `informational`) stored
+  a severity no dashboard bucket or `?severity=` filter matches. Clamped to the valid
+  set.
+- **Offense activity feed always showed author "System" (`offense-detail.tsx`,
+  `routes.ts`).** The client read a non-existent `createdBy`; the notes carry `authorId`
+  (a user UUID). The `GET …/notes` endpoint now resolves each distinct `authorId` to a
+  display name (firstName/lastName or email), and the feed renders `authorName`.
+
+Gates: tsc clean, smoke 13,882/0, security-regression 223/0 (2 new invariants).
+
 ## [2.164.0] - 2026-07-12
 
 ### AI-budget route consolidation — retire the dead in-memory copy

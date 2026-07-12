@@ -297,11 +297,17 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
           const stripUnresolved = (s: string) => s.replace(/\{\{[^}]+\}\}/g, '').trim().replace(/\s+/g, ' ');
           const rawTitle = config.title || `SOAR: ${context.playbookName}`;
           const rawDesc = config.description || `Auto-created by playbook "${context.playbookName}"`;
+          // offenses.severity is a fixed enum; a playbook config reusing an off-enum
+          // value (e.g. the alert-only "informational") would persist a severity no
+          // dashboard bucket or ?severity= filter matches. Clamp to the valid set.
+          const OFFENSE_SEVERITIES = ["critical", "high", "medium", "low"];
+          const ticketSeverity = OFFENSE_SEVERITIES.includes(String(config.severity))
+            ? String(config.severity) : "high";
           const [offense] = await db.insert(offenses).values({
             tenantId: context.tenantId,
             title: stripUnresolved(rawTitle),
             description: stripUnresolved(rawDesc),
-            severity: config.severity || "high",
+            severity: ticketSeverity,
             status: "open",
             source: "soar_playbook",
             category: config.category || "other",
