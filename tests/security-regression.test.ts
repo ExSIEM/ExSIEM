@@ -2100,6 +2100,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "attack-path.tsx: kill-chain panel must display+compare the MITRE tactic names the server stores (no Lockheed list / lowercase transform)");
 }
 
+// ── 196. API-key rules must map /api/mobile mounts and not over-grant via use:ai ────
+{
+  const ak = stripComments(read("server/apiKeyService.ts"));
+  // mobileRoutes' offense/alert/playbook mutations carry no inline requireScope, so the
+  // /api/mobile spellings must be mapped or a coarse-floor key bypasses confinement. And
+  // use:ai/manage:ai must NOT sit in the alerts/offenses BASE scopes (that let a use:ai-only
+  // key mutate alerts/offenses) — AI_ACTION_RE adds them only for genuine AI sub-actions.
+  ok(/\/api\/mobile\/offenses/.test(ak) && /\/api\/mobile\/alerts/.test(ak) && /\/api\/mobile\/playbooks/.test(ak) &&
+     /prefixes: \["\/api\/alerts"[^\]]*\], scopes: \["write:alerts"\] \}/.test(ak) &&
+     /prefixes: \["\/api\/offenses"[^\]]*\], scopes: \["write:offenses"\] \}/.test(ak) &&
+     /AI_ACTION_RE\.test\(p\)\) \{ accepted\.add\("use:ai"\)/.test(ak),
+    "apiKeyService.ts: WRITE_PATH_RULES must map /api/mobile offense/alert/playbook mounts and must not list use:ai/manage:ai in the alerts/offenses base scopes");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

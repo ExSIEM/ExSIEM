@@ -202,8 +202,10 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   { prefixes: ["/api/logs", "/api/log/", "/api/ingest", "/api/siem/logs", "/api/agents/logs", "/api/otlp", "/api/hec", "/api/collector", "/api/soc/logs", "/api/v1/logs"], scopes: ["write:logs"] },
   // Detection content (rules / sigma / suppression / gate).
   { prefixes: ["/api/correlation-rules", "/api/detection-rules", "/api/siem/correlation-rules", "/api/siem/rules", "/api/sigma", "/api/rules", "/api/suppression", "/api/log-gate", "/api/gate-rules", "/api/agent-detection-rules"], scopes: ["manage:rules"] },
-  // SOAR playbooks.
-  { prefixes: ["/api/soar", "/api/playbooks"], scopes: ["manage:soar", "respond:actions"] },
+  // SOAR playbooks. mobileRoutes (POST /playbooks/:id/execute, no inline requireScope)
+  // is mounted at /api/mobile, so include that spelling or a key lacking manage:soar/
+  // respond:actions can trigger playbooks through the mobile alias.
+  { prefixes: ["/api/soar", "/api/playbooks", "/api/mobile/playbooks"], scopes: ["manage:soar", "respond:actions"] },
   // Threat intel (feeds, MISP, dark web, community, TAXII/STIX).
   { prefixes: ["/api/threat-intel", "/api/misp", "/api/dark-web", "/api/darkweb", "/api/community", "/api/taxii", "/api/stix"], scopes: ["manage:threat-intel"] },
   // IOCs. socOperations is mounted at /api, /api/soc, AND /api/v1, so the IOC
@@ -211,16 +213,17 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // all or a key lacking write:ioc slips through the coarse write-floor at the
   // /api/soc and /api/v1 mounts.
   { prefixes: ["/api/iocs", "/api/ioc", "/api/soc/iocs", "/api/soc/ioc", "/api/v1/iocs", "/api/v1/ioc"], scopes: ["write:ioc", "manage:threat-intel"] },
-  // Alerts (incl. AI investigate sub-action). The canonical alert-mutation
-  // handlers live at /api/siem/alerts (productionSiem mount); /api/alerts is an
-  // alias rewritten to it. Include /api/siem/alerts or write:alerts is
-  // unenforceable on the real mount.
-  { prefixes: ["/api/alerts", "/api/soc/alerts", "/api/siem/alerts"], scopes: ["write:alerts", "use:ai", "manage:ai"] },
-  // Offenses (incl. AI investigate sub-action). socOperations (POST /offenses/bulk/update
-  // — status/severity/assignee/close on up to 1000 offenses, no inline requireScope) is
-  // mounted at /api, /api/soc AND /api/v1, so include the /api/soc and /api/v1 spellings or
-  // a key lacking write:offenses slips through the coarse write-floor at those mounts.
-  { prefixes: ["/api/offenses", "/api/siem/offenses", "/api/soc/offenses", "/api/v1/offenses"], scopes: ["write:offenses", "use:ai", "manage:ai"] },
+  // Alerts. Canonical mutation handlers live at /api/siem/alerts (productionSiem); /api/alerts
+  // is an alias rewritten to it; mobileRoutes (PATCH /alerts/:id/acknowledge, no inline
+  // requireScope) mounts at /api/mobile. AI scopes are NOT listed here — AI_ACTION_RE below
+  // adds use:ai/manage:ai only for the /investigate|/analyze|… sub-action paths, so a key
+  // scoped strictly use:ai can't acknowledge/resolve/escalate real alerts.
+  { prefixes: ["/api/alerts", "/api/soc/alerts", "/api/siem/alerts", "/api/mobile/alerts"], scopes: ["write:alerts"] },
+  // Offenses. socOperations (POST /offenses/bulk/update — status/severity/assignee/close on
+  // up to 1000 offenses, no inline requireScope) mounts at /api, /api/soc AND /api/v1;
+  // mobileRoutes (PATCH /offenses/:id/status) mounts at /api/mobile. AI scopes are NOT in the
+  // base (AI_ACTION_RE adds them only for genuine AI sub-action paths).
+  { prefixes: ["/api/offenses", "/api/siem/offenses", "/api/soc/offenses", "/api/v1/offenses", "/api/mobile/offenses"], scopes: ["write:offenses"] },
   // Cases.
   { prefixes: ["/api/cases"], scopes: ["write:cases"] },
   // UEBA.

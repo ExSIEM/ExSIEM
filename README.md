@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.192.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.193.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.192.0) — Round 95: client render contract-drift (entity confidence, attack-path kill-chain):** two
+> **Latest (2.193.0) — Round 96: two API-key scope-confinement bypasses (HIGH):** the per-key write-floor
+> (`apiKeyService.ts`) governs restricted (explicit-scope) API keys. **`/api/mobile/*` mutations were unmapped.**
+> `mobileRoutes` carries `isAuthenticated + requireAnalyst` but no inline `requireScope`, and `WRITE_PATH_RULES` had no
+> `/api/mobile` prefixes — so `keyAllowsWriteToPath` fell through to the coarse "holds any write scope" floor. A key
+> scoped strictly `write:logs` could `PATCH /api/mobile/offenses/:id/status` (reopen/close offenses), `PATCH
+> /api/mobile/alerts/:id/acknowledge`, and **`POST /api/mobile/playbooks/:id/execute` (trigger SOAR playbooks)** — none
+> of which its scopes granted. The mobile spellings are now added to the offense/alert/SOAR rules. **`use:ai`/`manage:ai`
+> over-granted alert/offense mutations.** Those two AI scopes were listed in the *base* `scopes` of the alerts and
+> offenses rules, so a key scoped strictly `use:ai` (AI-analysis only) could acknowledge/resolve/escalate alerts and
+> bulk-close/reassign up to 1000 offenses — not "AI analysis." The design already adds `use:ai`/`manage:ai` for genuine
+> AI sub-action paths (`/investigate`, `/analyze`, …) via `AI_ACTION_RE`, so they're now removed from the base scopes;
+> real mutations again require `write:alerts`/`write:offenses` while AI-assisted investigation keeps working. New gate
+> invariant #196; tsc + smoke (13,882) + security-regression (266) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.192.0) — Round 95: client render contract-drift (entity confidence, attack-path kill-chain):** two
 > verified UI defects where the client rendered/compared a field in a form the server never produces. **Entity-sighting
 > confidence shown at 100× ("5000%"), `entity-profiling.tsx`.** `entity_sightings.confidence` is a 0–100 integer
 > (schema + server both write 0–100), but the sighting row rendered `(confidence ?? 0) * 100` → `50` displayed as

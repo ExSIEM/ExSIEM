@@ -2,6 +2,36 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.193.0] - 2026-07-13
+
+### Round 96: two API-key scope-confinement bypasses (HIGH)
+
+Both let a restricted (explicit-scope) API key mutate resources its scopes never granted, surfaced by
+the auth/RBAC hunt agent and confirmed against source. Neither overlaps the earlier alt-mount fixes.
+
+- **`/api/mobile/*` mutations bypassed the API-key write-floor, `server/apiKeyService.ts`.**
+  `mobileRoutes` (mounted at `/api/mobile`, `routes.ts`) exposes `PATCH /offenses/:id/status`,
+  `PATCH /alerts/:id/acknowledge`, and `POST /playbooks/:id/execute` with `isAuthenticated +
+  requireAnalyst` and **no inline `requireScope`**. `WRITE_PATH_RULES` contained no `/api/mobile`
+  prefixes, so `keyAllowsWriteToPath` found no match and fell through to the coarse `keyAllowsWrite`
+  floor ("holds any write-ish scope"). A key scoped strictly `["write:logs"]` could reopen/close
+  offenses, acknowledge alerts, and — most seriously — **trigger SOAR playbooks** via the mobile
+  aliases despite lacking `write:offenses` / `write:alerts` / `manage:soar`. The offense, alert, and
+  SOAR rules now list `/api/mobile/offenses`, `/api/mobile/alerts`, and `/api/mobile/playbooks`.
+- **`use:ai`/`manage:ai` in the alert/offense base rules over-granted non-AI mutations,
+  `server/apiKeyService.ts`.** The alerts and offenses `WRITE_PATH_RULES` entries listed `use:ai` and
+  `manage:ai` in their base `scopes`, so those scopes were accepted for *every* alert/offense
+  mutation — not just AI sub-actions. Since the alert-mutation handlers (`PATCH /alerts/:id`,
+  acknowledge/resolve/escalate) and the offense bulk-update carry no inline `requireScope`, a key
+  scoped strictly `["use:ai"]` could acknowledge/resolve/escalate alerts and mass-close/reassign up to
+  1000 offenses. The intended design (`AI_ACTION_RE`, applied in `keyAllowsWriteToPath`) already adds
+  `use:ai`/`manage:ai` for the `/investigate|/analyze|/ask|ai-analysis|/summarize` sub-action paths,
+  so the two scopes were removed from the base — AI-assisted investigation still works, but real
+  alert/offense mutations again require `write:alerts` / `write:offenses`.
+
+Gates: `tsc --noEmit` clean, smoke 13,882/0, security-regression 265 → 266 (invariant #196 /api/mobile
+mount coverage + no use:ai over-grant in alert/offense base scopes).
+
 ## [2.192.0] - 2026-07-13
 
 ### Round 95: client render contract-drift (entity confidence, attack-path kill-chain)
