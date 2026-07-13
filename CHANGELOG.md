@@ -2,6 +2,34 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.175.0] - 2026-07-13
+
+### Ingest memory leak — threat-scoring state now stays bounded
+
+- **`evictStaleIpState()` had no caller, so per-IP scoring state leaked
+  (`ingestThreatScoring.ts`).** `computeThreatScore()` runs inline on every
+  ingested log (via `storage.createSecurityLogBatch`) and, as a side effect,
+  maintains a per-tenant → per-IP map of sliding-window state for novelty/burst
+  detection. Nothing ever removed stale entries: the 100k-per-tenant soft cap only
+  evicts on *overflow* (never on staleness), and the outer per-tenant map was never
+  trimmed at all. So an idle tenant that once observed a wide spread of source IPs —
+  or any deployment that churns through tenantIds — retained that state
+  indefinitely: a slow, unbounded memory leak on the system's hottest path. The
+  eviction routine to fix it (`evictStaleIpState`) already existed but was dead
+  code.
+- **Fix: run the eviction inline, throttled to once a minute.** The scorer now
+  calls `evictStaleIpState()` itself when at least 60s have elapsed since the last
+  sweep — a single timestamp comparison per event, with the full O(state) sweep
+  firing only on the minute boundary. Stale per-IP entries are reclaimed and
+  emptied per-tenant submaps are deleted, keeping memory bounded wherever scoring
+  runs, without depending on a separate per-worker interval being wired up and
+  remembered. Scoring output (scores/flags) is unchanged.
+- **Test:** new deterministic, DB-free `ingest-scoring-eviction.test.ts` (9
+  assertions) on a single monotonic clock — covers direct eviction (stale entries
+  removed, empty tenant submaps reclaimed), the inline once-a-minute sweep bounding
+  growth, and that keyword/benign scoring is unaffected. Registered in CI. tsc +
+  security-regression gate 221/221.
+
 ## [2.174.0] - 2026-07-13
 
 ### Adversarial review: offense-artifact tenant scope hardened (exQL/auth/AI/forensics clean)

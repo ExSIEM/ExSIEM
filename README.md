@@ -9,9 +9,21 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.174.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.175.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.174.0) — Adversarial review: offense-artifact tenant scope hardened (exQL/auth/AI/forensics clean):** a
+> **Latest (2.175.0) — Ingest memory leak: threat-scoring state now stays bounded:** the inline anomaly scorer
+> (`ingestThreatScoring.ts`, run on every ingested log via `storage.createSecurityLogBatch`) keeps a per-tenant map
+> of per-IP sliding-window state for novelty/burst detection. It had an `evictStaleIpState()` routine that **nothing
+> ever called** — so nothing removed stale entries: the 100k-per-tenant soft cap only drops entries on *overflow*
+> (never on staleness), and the outer per-tenant map was never trimmed at all. An idle tenant that once saw a wide
+> spread of source IPs (or a deployment that churns through tenantIds) held that state indefinitely — a slow,
+> unbounded leak on the hottest path in the system. The scorer now runs the eviction **inline, throttled to once a
+> minute** (a single timestamp compare per event; the full sweep only fires on the minute boundary), so stale per-IP
+> entries are reclaimed and emptied per-tenant submaps are deleted — memory stays bounded wherever scoring runs,
+> without a separate per-worker interval to remember. New deterministic DB-free test (`ingest-scoring-eviction`, 9
+> assertions); scoring output is unchanged. tsc + security gate 221/221 green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.174.0) — Adversarial review: offense-artifact tenant scope hardened (exQL/auth/AI/forensics clean):** a
 > four-cluster sweep (exQL query engine + saved searches, auth/session/MFA lifecycle, AI/LLM integration,
 > case/forensics/evidence chain). **Offense-artifact authz —** a user-added artifact stores only its linked
 > `offenseId` (its own `tenantId` is null), so the linked offense is the authoritative tenant scope; the by-id
