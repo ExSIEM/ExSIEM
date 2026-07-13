@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.178.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.179.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.178.0) — Round 80: alert-mutation RBAC/scope gaps + SOAR playbook contract + failover fixes:** two
+> **Latest (2.179.0) — Round 81: Go log-processor field-extraction fixes (CEF/LEEF/syslog parity):** the Go
+> log-processor is documented to match the TypeScript reference parser byte-for-byte, and two field-extraction
+> defects broke that. **Syslog RFC-3164 PID leak —** the app-name capture used `[^\s:]+`, whose class also matches
+> `[`, `]`, and digits, so `sshd[22795]` was swallowed whole (the optional `(?:\[\d+\])?` PID-strip group matched
+> empty and was dead code). Every process that logs with a PID produced a *distinct* `Source`/`Application` value per
+> PID — `sshd[22795]`, `sshd[22796]`, … — breaking any downstream grouping, aggregation, or alerting by application.
+> The class now excludes `[` so the PID group strips it (`sshd`). **`extractKV` space truncation —** the generic
+> key/value extractor matched unquoted values with `\S+`, which stops at the first space, so CEF/LEEF free-text fields
+> (notably `msg=worm stopped`) were truncated to a single token — the primary human-readable `Message` for every
+> space-containing CEF/LEEF event, plus any auditd/iptables value with spaces. It now slices each value up to the next
+> `key=` boundary (the same key-position strategy the TS `parseCEF` uses), preserving `worm stopped`. Verified against
+> the reference inputs; go vet/test/build clean, new gate invariants #168–169, tsc + smoke (13,882) +
+> security-regression (239) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.178.0) — Round 80: alert-mutation RBAC/scope gaps + SOAR playbook contract + failover fixes:** two
 > agents independently flagged the same live defect. **Alert-feedback RBAC (HIGH) —** `POST /api/siem/alerts/:id/feedback`
 > sets an alert's status to `false_positive`/`resolved` and bumps the linked rule's FP counter — the exact write
 > `/alerts/:id/resolve` makes — but carried only `isAuthenticated` (no role guard; the router applies no global

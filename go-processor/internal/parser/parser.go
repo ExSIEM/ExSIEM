@@ -58,7 +58,10 @@ var (
 	// like the TS parseSyslog5424 so group 8 (message) is clean.
 	reSys5424 = regexp.MustCompile(`^<(\d+)>1\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(-|(?:\[(?:[^\]\\]|\\.)*\])+)\s*(.*)$`)
 	// RFC 3164
-	reSys3164 = regexp.MustCompile(`^<(\d+)>(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+([^\s:]+)(?:\[\d+\])?:\s*(.*)$`)
+	// Exclude '[' from the app-name class so the optional (?:\[\d+\])? PID group can
+	// actually strip the "[pid]" — with [^\s:]+ the tag class swallowed "sshd[22795]"
+	// whole, leaking the PID into Source/Application (a distinct value per process).
+	reSys3164 = regexp.MustCompile(`^<(\d+)>(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+([^\s:\[]+)(?:\[\d+\])?:\s*(.*)$`)
 	// JSON generic
 	reJSON = regexp.MustCompile(`^\s*\{`)
 	// Apache/Nginx combined
@@ -78,7 +81,7 @@ var (
 	// Zeek
 	reZeek = regexp.MustCompile(`^\d+\.\d+\t[A-Za-z0-9]+\t\d+\.\d+\.\d+\.\d+`)
 	// KV pairs
-	reKV = regexp.MustCompile(`(\w+)=("[^"]*"|'[^']*'|\S+)`)
+	reKV = regexp.MustCompile(`\b(\w+)=`)
 	// IP
 	reIP = regexp.MustCompile(`\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b`)
 	// Severity keywords
@@ -129,13 +132,24 @@ func cefSeverityToLevel(sev int) string {
 
 func extractKV(s string) map[string]string {
 	m := make(map[string]string, 16)
-	matches := reKV.FindAllStringSubmatch(s, -1)
-	for _, match := range matches {
-		v := match[2]
-		if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') {
+	// Find all "key=" boundaries, then take each value as the text up to the start
+	// of the next key. This mirrors the TS reference parser (parseCEF), so values
+	// that contain spaces — notably CEF/LEEF "msg=worm stopped" — are preserved
+	// rather than truncated at the first space, which a bare `\S+` value pattern did.
+	idx := reKV.FindAllStringSubmatchIndex(s, -1)
+	for i, loc := range idx {
+		// loc = [matchStart, matchEnd, keyStart, keyEnd]; matchEnd is just past '='.
+		key := s[loc[2]:loc[3]]
+		valStart := loc[1]
+		valEnd := len(s)
+		if i+1 < len(idx) {
+			valEnd = idx[i+1][0] // '\b' boundary of the next "key="
+		}
+		v := strings.TrimSpace(s[valStart:valEnd])
+		if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') && v[len(v)-1] == v[0] {
 			v = v[1 : len(v)-1]
 		}
-		m[match[1]] = v
+		m[key] = v
 	}
 	return m
 }

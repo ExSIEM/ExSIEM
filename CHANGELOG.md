@@ -2,6 +2,37 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.179.0] - 2026-07-13
+
+### Round 81: Go log-processor field-extraction fixes (CEF/LEEF/syslog TS parity)
+
+The Go log-processor (`go-processor/internal/parser/parser.go`) is documented to match the
+TypeScript reference parser (`server/logParsers.ts`) byte-for-byte. Two verified field-extraction
+defects broke that parity. No test pinned the buggy values (`route_test.go` only checks
+`ParserUsed` and the Windows-event message), so both fixes are safe. Verified by running the
+actual parser over the reference inputs.
+
+- **Syslog RFC-3164 leaked the PID into the app-name → wrong `Source`/`Application`.** The
+  app-name capture in `reSys3164` used `[^\s:]+`, whose class also matches `[`, `]`, and digits, so
+  the tag `sshd[22795]` was swallowed whole and the optional `(?:\[\d+\])?` PID-strip group matched
+  empty (dead code). For input `<38>Oct 11 22:14:15 web01 sshd[22795]: Failed password …` the
+  parser set `Source = Application = "sshd[22795]"`. Every process that logs with a PID (sshd, cron,
+  systemd units) produced a distinct app value per PID, breaking downstream grouping/aggregation/
+  alerting by application; only PID-less lines (`sshd: …`) worked by accident. The class now
+  excludes `[` (`[^\s:\[]+`) so the PID group strips it, yielding `"sshd"`.
+- **`extractKV` truncated any value containing a space → CEF/LEEF message and field loss.** The
+  generic KV extractor matched unquoted values with `\S+`, which stops at the first whitespace. CEF/
+  LEEF extension values are frequently space-containing free text — notably `msg=`. For the repo's
+  own sample `… msg=worm stopped suser=admin act=blocked`, `parseCEF` set `Message = "worm"` instead
+  of `"worm stopped"`, truncating the primary human-readable message of every space-containing CEF/
+  LEEF event (and any auditd/iptables value with spaces). This diverged from the TS reference, which
+  records `key=` positions and slices each value up to the next key. `extractKV` now does the same
+  key-position walk (`reKV` is a `\b(\w+)=` key matcher; values are sliced to the next boundary and
+  trimmed, quotes stripped), preserving `"worm stopped"`.
+
+Gates: go vet/test/build clean; `tsc --noEmit` clean, smoke 13,882/0, security-regression 237 → 239
+(invariants #168 syslog PID-strip class, #169 extractKV key-position slicing).
+
 ## [2.178.0] - 2026-07-13
 
 ### Round 80: alert-mutation RBAC/scope gaps + SOAR playbook contract + failover fixes

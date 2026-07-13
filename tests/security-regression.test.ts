@@ -1762,6 +1762,28 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "offense severity writes must be constrained to the 4-value enum (no 'informational'; PATCH validates before write)");
 }
 
+// ── 168. Go syslog-3164 app-name class must exclude '[' so PID is stripped ─────────
+{
+  const gp = read("go-processor/internal/parser/parser.go");
+  // With [^\s:]+ the RFC-3164 tag class swallowed "sshd[22795]" whole (the optional
+  // (?:\[\d+\])? PID group matched empty), leaking a distinct Source/Application per
+  // PID. The class must exclude '[' so the PID group can strip it.
+  ok(/reSys3164 = regexp\.MustCompile\(`[^`]*\(\[\^\\s:\\\[\]\+\)\(\?:\\\[\\d\+\\\]\)\?/.test(gp),
+    "go-processor parser.go: reSys3164 app-name class must exclude '[' ([^\\s:\\[]+) so the PID group strips [pid]");
+}
+
+// ── 169. Go extractKV must slice values by key position, not \S+ (space truncation) ─
+{
+  const gp = read("go-processor/internal/parser/parser.go");
+  // A `\S+` value pattern truncated CEF/LEEF "msg=worm stopped" to "worm". The value
+  // must be sliced up to the next "key=" boundary (TS-reference parity), so reKV is a
+  // key-only matcher and extractKV walks match indices.
+  ok(/reKV = regexp\.MustCompile\(`\\b\(\\w\+\)=`\)/.test(gp) &&
+     /FindAllStringSubmatchIndex/.test(gp) &&
+     !/reKV = regexp\.MustCompile\(`\(\\w\+\)=\("/.test(gp),
+    "go-processor parser.go: extractKV must slice values to the next key= boundary (key-position walk), not stop at the first space via \\S+");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
