@@ -2,6 +2,34 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.204.0] - 2026-07-13
+
+### HIGH — Windows BYOVD driver load was undetectable (Stopped→Running never fired)
+
+- **The kernel-module monitor baselined Stopped drivers, blinding it to the load
+  moment (`agent/exsiem-kmod.js`).** On Windows, `driverquery /v /fo csv` lists
+  every registered kernel-mode driver regardless of run state, and `collectWindows`
+  put all of them into the baseline — the computed `running` boolean was thrown away
+  (`void running`). `diffModules` keys on driver name, so a driver that is
+  pre-registered as **Stopped** (already baselined) and later **Started** — the
+  defining BYOVD / bring-your-own-vulnerable-driver step, where `State→Running`
+  means the driver is loaded into kernel memory — produced no `loaded` event and no
+  unsigned/tainted escalation. The module's headline Windows capability was silently
+  blind to exactly the event it exists to catch.
+- **Fix: baseline only Running drivers.** `collectWindows` now skips a
+  definitively-Stopped driver (`State` present and not `Running`), normalizing
+  Windows to Linux `/proc/modules` semantics (which lists only loaded modules). A
+  Stopped→Running transition therefore appears as a new id → a `loaded` event mapped
+  to T1547.006 (with the existing unsigned/tainted escalation). A driver with an
+  absent `State` column (best-effort on some editions) is still kept rather than
+  dropped. `parseDriverqueryCsv` is unchanged (still parses all rows with their
+  State); the filter lives in the collector.
+- **CI gap closed.** `tests/agent-kmod.test.ts` (175 assertions) existed but was
+  never referenced in the workflow, so the entire kernel-module monitor was untested
+  in CI. Registered it, and added the BYOVD Stopped→Running / Running→Stopped
+  lifecycle assertions (a Stopped driver is not baselined; starting it emits exactly
+  one T1547.006 load; an unknown-State driver is kept).
+
 ## [2.203.0] - 2026-07-13
 
 ### HIGH — AI-model endpoint SSRF: the DNS guard was bypassable via modelType

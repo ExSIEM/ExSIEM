@@ -9,9 +9,21 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.203.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.204.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.203.0) — HIGH: AI-model endpoint SSRF read-oracle closed (modelType could bypass the DNS guard):** a
+> **Latest (2.204.0) — HIGH: Windows BYOVD driver-load detection was blind (Stopped→Running never fired):** a
+> full-audit finding in the endpoint agent's kernel-module monitor. `driverquery` lists **both** Running and Stopped
+> kernel drivers, and the collector baselined *all* of them (the computed running state was discarded via `void
+> running`) while the diff keys on driver name. So the classic BYOVD sequence — register a vulnerable driver's
+> service (it appears **Stopped**, and got baselined), then **start** it (State→Running = loaded into kernel memory)
+> — produced **no `loaded` event and no unsigned/BYOVD escalation**, because the name was already in the baseline.
+> The collector now baselines only **Running** drivers (normalizing Windows to Linux `/proc/modules` semantics,
+> which lists only loaded modules), so a Stopped→Running transition surfaces as a new load mapped to T1547.006; a
+> driver with an absent State column is still kept (best-effort). Also **registered `tests/agent-kmod.test.ts` in
+> CI** — the 175-assertion suite existed but was never wired into the workflow, so the module was untested in CI;
+> added the BYOVD Stopped→Running lifecycle assertions. tsc + security gate 279 green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.203.0) — HIGH: AI-model endpoint SSRF read-oracle closed (modelType could bypass the DNS guard):** a
 > full-audit finding. Creating / patching / testing an AI model ran two SSRF checks on the endpoint — a literal one
 > (`isAllowedFetchUrl`, blocks private-IP *literals*) and a DNS-resolving one (`isPublicFetchUrlSafe`, catches a
 > *hostname* that resolves to an internal/metadata IP). The resolving check was gated on
