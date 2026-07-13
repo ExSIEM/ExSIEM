@@ -9,9 +9,20 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.209.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.210.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.209.0) — Round 105: correlation in/not_in detection blackout + three client cold-load defects:** four
+> **Latest (2.210.0) — MEDIUM: data-export webhook secret + Splunk HEC token now encrypted at rest:** the
+> `data_export_webhooks.secret` (HMAC signing key) and `data_export_hec.hec_token` (a live Splunk ingest token) were
+> stored in **cleartext**, unlike every other stored credential (bucket creds are `encryptField`'d, API keys hashed).
+> The GET routes already omit them from responses — so the code knows they're sensitive — yet any DB-read exposure (a
+> backup, read replica, snapshot, or SQLi elsewhere) handed out live tokens and a forgeable `X-ExSIEM-Signature`
+> webhook secret; the "secure" backup didn't mark these columns sensitive either, so even it wrote them plaintext.
+> Both are now `encryptField`'d (AES-256-GCM) on every write (webhook INSERT + UPDATE, HEC upsert) and decrypted on
+> read via a helper that tolerates legacy plaintext rows (`isEncrypted ? decryptField : passthrough`) — closing the
+> backup exposure transitively (the column now holds ciphertext). New test (`data-export-secret-encryption`) with a
+> real AES-256-GCM round-trip + write-encrypts/read-decrypts invariants. tsc + security gate 285 green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.209.0) — Round 105: correlation in/not_in detection blackout + three client cold-load defects:** four
 > verified full-audit findings. **(1) HIGH: `in`/`not_in` threshold correlation rules never fired (silent detection
 > blackout).** `firstConditionCountClause` (`server/realtimePipeline.ts`) built `= ANY(${parts})` from a JS array, but
 > Drizzle expands an interpolated array as a parenthesized *parameter list* — `ANY(($1,$2,$3))`, a row expression, not

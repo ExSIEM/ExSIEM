@@ -2,6 +2,32 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.210.0] - 2026-07-13
+
+### MEDIUM — data-export webhook secret + Splunk HEC token stored plaintext
+
+- **`data_export_webhooks.secret` and `data_export_hec.hec_token` were cleartext
+  at rest (`dataExportRoutes.ts`).** The webhook HMAC signing `secret` and the
+  Splunk HEC ingest `hec_token` were persisted raw — unlike bucket credentials
+  (`encryptField`) and API keys (hashed). The GET routes deliberately omit both
+  from responses, proving they're known-sensitive, yet any DB-read exposure (a
+  backup file, a read replica, a snapshot, or a SQL-injection elsewhere) yielded a
+  live Splunk ingest token and a webhook signing secret an attacker could use to
+  forge valid `X-ExSIEM-Signature` headers for the tenant's export feed.
+  `secureBackupService` also did not list these tables' columns as sensitive, so
+  even the "secure" backup wrote them plaintext.
+- **Fix.** Both are `encryptField`'d (AES-256-GCM) on every write — the webhook
+  INSERT and UPDATE, and the HEC upsert — and decrypted on read (the webhook and
+  HEC test routes) through a `decSecret` helper that tolerates legacy plaintext
+  rows (`isEncrypted(v) ? decryptField(v) : v`), matching the
+  `LogStorageService.dec` pattern. The backup exposure closes transitively: the
+  columns now hold ciphertext.
+- **Test:** new `data-export-secret-encryption.test.ts` (13 assertions) — a real
+  AES-256-GCM round-trip (ciphertext ≠ plaintext, the token is not substring-present
+  in the ciphertext, exact recovery, legacy-plaintext tolerance) plus
+  source-invariants that every write encrypts and every read decrypts. Registered
+  in CI.
+
 ## [2.209.0] - 2026-07-13
 
 ### Round 105 — correlation in/not_in detection blackout + three client cold-load defects
