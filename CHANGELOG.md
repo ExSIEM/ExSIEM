@@ -2,6 +2,44 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.205.0] - 2026-07-13
+
+### Round 104 — API-key data-export scope confinement + Go firewall-verdict fidelity
+
+Two verified multi-agent-audit findings.
+
+- **HIGH — `/api/data-export` was outside the API-key write-scope map (event
+  exfiltration path).** The data-export webhook / Splunk-HEC-forwarder routes
+  (`server/dataExportRoutes.ts` — `POST/PUT/DELETE /api/data-export/webhooks`,
+  `POST /api/data-export/hec/config`) are admin-role-gated (`requireAdmin`) but
+  carry no inline `requireScope`, and `/api/data-export` was absent from
+  `WRITE_PATH_RULES` (`server/apiKeyService.ts`). So an admin-minted API key
+  scoped strictly to a single write scope (e.g. `write:logs`) passed the role
+  gate on account of its owner, then `keyAllowsWriteToPath` found no matching
+  prefix and fell through to the coarse `keyAllowsWrite` floor — which returns
+  true for *any* write-ish scope. The key could therefore register an
+  attacker-owned webhook (or Splunk-HEC forwarder) that streams every
+  `alert`/`offense`/`log`/`threat`/`ioc`/`compliance`/`audit` event out and
+  stores HEC secrets, despite holding only a push-logs scope. This is the exact
+  outbound-forwarding-with-stored-secrets class already closed for
+  notifications/connectors/storage. **Fix:** `/api/data-export` now maps to
+  `manage:config` in `WRITE_PATH_RULES`, so a coarse-floor write key is denied
+  (403 `insufficient_scope`) at these routes.
+
+- **iptables/UFW REJECT and ALLOW verdicts mis-normalized (Go parser).**
+  `parseIPTables` (`go-processor/internal/parser/parser.go`) recognized only
+  `BLOCK`/`DROP`→blocked and `ACCEPT`→allowed. An iptables `-j REJECT` verdict
+  (`… DPT=22 REJECT`) and UFW's own `[UFW ALLOW]` log prefix — both routed here
+  by `reIPTables` — fell to `action="unknown"`, and REJECT further to
+  `level="info"`, under-alerting a *blocked* firewall denial. The verdict
+  detector now covers REJECT/DENY (blocked) and ALLOW/PERMIT (allowed), mirroring
+  `actionFromKV`; and `actionFromKV` (CEF/LEEF `act=…`) now maps `reject`→blocked
+  so the iptables and CEF/LEEF paths normalize the same semantic event identically.
+
+- **Gates:** `tsc --noEmit` 0 errors; `go vet ./... && go test ./... && go build
+  ./...` clean; security-regression **280 invariants** pass (+2: #209
+  data-export scope map, #210 firewall-verdict mapping); smoke 13,882 pass.
+
 ## [2.204.0] - 2026-07-13
 
 ### HIGH — Windows BYOVD driver load was undetectable (Stopped→Running never fired)

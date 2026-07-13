@@ -242,11 +242,16 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   { prefixes: ["/api/users", "/api/roles", "/api/access-control", "/api/user-management"], scopes: ["manage:users"] },
   // Tenants.
   { prefixes: ["/api/tenants"], scopes: ["manage:tenants"] },
-  // Configuration / integrations / storage / notifications / log sources.
+  // Configuration / integrations / storage / notifications / log sources / data-export.
   // productionSiem integrations (connectors with stored secrets) + SLA configs mount only
   // under /api/siem with no inline requireScope — map them or a coarse-floor key can create/
-  // delete notification connectors (exfil/DoS) at the /api/siem spelling.
-  { prefixes: ["/api/config", "/api/settings", "/api/integrations", "/api/siem/integrations", "/api/connectors", "/api/storage", "/api/notifications", "/api/siem/log-sources", "/api/siem/sla-configs"], scopes: ["manage:config"] },
+  // delete notification connectors (exfil/DoS) at the /api/siem spelling. dataExportRoutes
+  // (/api/data-export/webhooks, /hec/config) are admin-role-gated but carry NO inline
+  // requireScope — same outbound-forwarding-with-stored-secrets class as notification
+  // connectors, so map them here or an admin-minted "push logs" (write:logs) key slips through
+  // the coarse write-floor and can register an attacker-owned webhook that streams every
+  // alert/offense/log/ioc/audit event out (full event exfiltration).
+  { prefixes: ["/api/config", "/api/settings", "/api/integrations", "/api/siem/integrations", "/api/connectors", "/api/storage", "/api/notifications", "/api/siem/log-sources", "/api/siem/sla-configs", "/api/data-export"], scopes: ["manage:config"] },
 ];
 
 // AI sub-actions can hang off many namespaces (e.g. /api/alerts/:id/investigate).

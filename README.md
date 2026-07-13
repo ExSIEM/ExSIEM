@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.204.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.205.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.204.0) — HIGH: Windows BYOVD driver-load detection was blind (Stopped→Running never fired):** a
+> **Latest (2.205.0) — Round 104: API-key data-export scope confinement + Go firewall-verdict fidelity:** two
+> verified full-audit findings. **(1) `/api/data-export` was outside the API-key write-scope map (event-exfil path).**
+> The data-export webhook / Splunk-HEC routes (`server/dataExportRoutes.ts`) are admin-role-gated but carry no inline
+> `requireScope`, and `/api/data-export` was absent from `WRITE_PATH_RULES` — so an admin-minted key scoped strictly to
+> `write:logs` fell through to the coarse "holds any write scope" floor and could `POST` an attacker-owned webhook that
+> streams every alert/offense/log/ioc/audit event out (plus stored HEC secrets), despite holding only a push-logs
+> scope. The prefix now maps to `manage:config`, matching the existing notification/connector/storage rule for the same
+> outbound-forwarding-with-stored-secrets class. **(2) iptables/UFW REJECT and ALLOW verdicts mis-normalized.** The Go
+> parser's `parseIPTables` recognized only `BLOCK`/`DROP`→blocked and `ACCEPT`→allowed, so an iptables `-j REJECT`
+> verdict and UFW's own `[UFW ALLOW]` log prefix both fell to `action="unknown"` (REJECT also to `level="info"`),
+> under-alerting a blocked firewall denial. The verdict detector now covers REJECT/DENY (blocked) and ALLOW/PERMIT
+> (allowed), and `actionFromKV` (CEF/LEEF) maps `reject`→blocked so both paths normalize identically. tsc + Go vet/test/
+> build + security gate 280 green (+2 invariants). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.204.0) — HIGH: Windows BYOVD driver-load detection was blind (Stopped→Running never fired):** a
 > full-audit finding in the endpoint agent's kernel-module monitor. `driverquery` lists **both** Running and Stopped
 > kernel drivers, and the collector baselined *all* of them (the computed running state was discarded via `void
 > running`) while the diff keys on driver name. So the classic BYOVD sequence — register a vulnerable driver's

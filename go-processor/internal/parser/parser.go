@@ -346,10 +346,20 @@ func parseIPTables(line string) *ParsedLog {
 	if src == "" {
 		src = kv["src"]
 	}
+	// netfilter/UFW verdicts: iptables -j REJECT and UFW's own "[UFW ALLOW]" /
+	// "[UFW BLOCK]" log prefixes routinely appear alongside (or instead of) the
+	// ACCEPT/DROP verbs. REJECT/DENY are denials (→ blocked); ALLOW/PERMIT are
+	// permits (→ allowed). Mirror actionFromKV's normalization so an iptables
+	// verdict maps the same way its CEF/LEEF equivalent does — otherwise a REJECT
+	// was labeled "unknown"/"info", under-alerting a blocked firewall event.
+	up := strings.ToUpper(line)
 	action := "unknown"
-	if strings.Contains(strings.ToUpper(line), "BLOCK") || strings.Contains(strings.ToUpper(line), "DROP") {
+	switch {
+	case strings.Contains(up, "BLOCK") || strings.Contains(up, "DROP") ||
+		strings.Contains(up, "REJECT") || strings.Contains(up, "DENY"):
 		action = "blocked"
-	} else if strings.Contains(strings.ToUpper(line), "ACCEPT") {
+	case strings.Contains(up, "ACCEPT") || strings.Contains(up, "ALLOW") ||
+		strings.Contains(up, "PERMIT"):
 		action = "allowed"
 	}
 	// Level tracks the decision — allowed traffic is info, not warn (over-alerting).
@@ -652,7 +662,7 @@ func actionFromKV(kv map[string]string) string {
 	if act == "" {
 		act = strings.ToLower(kv["action"])
 	}
-	if strings.Contains(act, "block") || strings.Contains(act, "deny") || strings.Contains(act, "drop") {
+	if strings.Contains(act, "block") || strings.Contains(act, "deny") || strings.Contains(act, "drop") || strings.Contains(act, "reject") {
 		return "blocked"
 	}
 	if strings.Contains(act, "allow") || strings.Contains(act, "permit") || strings.Contains(act, "accept") {

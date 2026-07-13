@@ -2259,6 +2259,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "parser.go: must route generic netfilter (IN=…DPT=), accept CEF string severities, and populate Port (atoiPort)");
 }
 
+// ── 209. API-key write-map must cover /api/data-export (webhook/HEC exfil channels) ─
+{
+  const ak = stripComments(read("server/apiKeyService.ts"));
+  // dataExportRoutes (/api/data-export/webhooks, /hec/config) are admin-role-gated but carry
+  // NO inline requireScope — same outbound-forwarding-with-stored-secrets class as notification
+  // connectors. Without a WRITE_PATH_RULES entry, an admin-minted write:logs key slips through
+  // the coarse write-floor and can register an attacker-owned webhook that streams every
+  // alert/offense/log/ioc/audit event out. The prefix must map to manage:config.
+  const rule = /\{ prefixes: \[[^\]]*"\/api\/data-export"[^\]]*\], scopes: \[[^\]]*"manage:config"[^\]]*\] \}/;
+  ok(rule.test(ak),
+    "apiKeyService.ts: WRITE_PATH_RULES must map /api/data-export to manage:config so a coarse-floor write key can't register event-exfiltration webhooks/HEC forwarders");
+}
+
+// ── 210. iptables/UFW verdict mapping must cover REJECT/DENY (blocked) and ALLOW/PERMIT ─
+{
+  const gp = read("go-processor/internal/parser/parser.go");
+  // parseIPTables only recognized BLOCK/DROP→blocked and ACCEPT→allowed, so an iptables
+  // "-j REJECT" verdict and UFW's own "[UFW ALLOW]" prefix both fell to action="unknown"
+  // (and REJECT to level="info"), under-alerting a blocked firewall event. The verdict
+  // detector must include REJECT/DENY (blocked) and ALLOW/PERMIT (allowed); actionFromKV
+  // (CEF/LEEF) must likewise map "reject" → blocked so both paths normalize identically.
+  ok(/case strings\.Contains\(up, "BLOCK"\)[\s\S]*?strings\.Contains\(up, "REJECT"\)[\s\S]*?strings\.Contains\(up, "DENY"\)/.test(gp) &&
+     /case strings\.Contains\(up, "ACCEPT"\)[\s\S]*?strings\.Contains\(up, "ALLOW"\)[\s\S]*?strings\.Contains\(up, "PERMIT"\)/.test(gp) &&
+     /strings\.Contains\(act, "reject"\)/.test(gp),
+    "parser.go: iptables/UFW verdict mapping must treat REJECT/DENY as blocked and ALLOW/PERMIT as allowed, and actionFromKV must map reject→blocked");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
