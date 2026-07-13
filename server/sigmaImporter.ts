@@ -338,6 +338,15 @@ function parseSelectionBlock(block: Record<string, unknown>): ParsedCondition[] 
 function parseDetection(detection: Record<string, unknown>): ParsedCondition[] {
   const conditionExpr = (detection.condition as string) || 'selection';
 
+  // The flat-AND correlation model has no boolean grouping or "N of" semantics, so a
+  // PARENTHESIZED condition — "( sel1 or sel2 ) and sel3", "selection and not ( f1 or f2 )" —
+  // cannot be represented. The bare or/and splitter ignored parens (selection lookups like
+  // "( sel1" never matched), silently importing a partial or dead rule. Fail loud — the throw
+  // is recorded in importSigmaRules' errors[] — rather than import a wrong/inert enabled rule.
+  if (/[()]/.test(conditionExpr)) {
+    throw new Error(`Parenthesized Sigma condition not supported by the flat-AND engine: "${conditionExpr}"`);
+  }
+
   // Collect all named selections (exclude 'condition' key)
   const selections: Record<string, ParsedCondition[]> = {};
   for (const [key, value] of Object.entries(detection)) {
@@ -357,7 +366,17 @@ function parseDetection(detection: Record<string, unknown>): ParsedCondition[] {
   }
 
   // Parse the condition expression
-  return resolveConditionExpression(conditionExpr, selections);
+  const resolved = resolveConditionExpression(conditionExpr, selections);
+
+  // A condition that references selection blocks but resolves to ZERO flat conditions
+  // compiles to () => false (realtimePipeline compileRule) — an enabled rule that can never
+  // fire. This is the dominant "1 of selection_* and not 1 of filter_*" idiom the flat model
+  // can't express (the negation stripper mangles it to nothing). Fail loud rather than import
+  // a silent detection blackout.
+  if (resolved.length === 0 && Object.keys(selections).length > 0) {
+    throw new Error(`Sigma condition "${conditionExpr}" resolved to no matchable conditions (unsupported by the flat-AND engine)`);
+  }
+  return resolved;
 }
 
 function resolveConditionExpression(

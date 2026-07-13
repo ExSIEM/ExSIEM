@@ -2,6 +2,37 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.199.0] - 2026-07-13
+
+### Round 101: Sigma import silently created wrong or permanently-dead rules (HIGH)
+
+- **The Sigma condition parser mangled parenthesized and `1 of … and not 1 of …` conditions,
+  `server/sigmaImporter.ts`.** `resolveConditionExpression` splits the condition string on bare
+  `\bor\b`/`\band\b` with zero respect for `(`/`)` grouping (a selection lookup like `"( sel1"` never
+  matches, falling through to `[]`), and the negation stripper `/\band\s+not\s+[\w*]+/` consumes only
+  `not 1` out of `and not 1 of filter_*`. Rules are then persisted `isEnabled: true` with no
+  `conditions.length === 0` guard. So several extremely common SigmaHQ idioms imported as enabled but
+  broken rules, silently:
+  - `( sel1 or sel2 ) and sel3` → imported `[sel3]` only (the whole parenthesized clause dropped) — an
+    enabled rule that fires on `sel3` alone with the EventID gating gone (false-positive storm).
+  - `selection and not ( f1 or f2 )`, `(selection)`, and the dominant `1 of selection_* and not 1 of
+    filter_*` idiom → resolved to `[]`, which `compileRule` (realtimePipeline) turns into `() => false`
+    — an enabled rule that can never fire (silent detection blackout across a large swath of modern
+    SigmaHQ content).
+  
+  This violated the module's own stated fail-loud philosophy (record unrepresentable conditions in
+  `errors[]` rather than import a wrong rule — cf. `combineOrBranches` throwing). `parseDetection` now
+  throws on any condition containing `(`/`)`, and on any condition that references selection blocks yet
+  resolves to zero flat conditions; both throws are caught per-rule by `importSigmaRules` and recorded
+  in `errors[]` instead of persisting a dead/wrong enabled rule. The `POST /api/siem/sigma/preview`
+  route was also made per-rule resilient (one unsupported rule surfaces its error rather than 500ing
+  the whole preview). Verified: parenthesized and `1 of … not …` conditions now fail loud, while plain
+  `sel_a or sel_b` (OR-collapse) and `sel and sel_a` still import. Distinct from the Round-73 value-list
+  `contains_any` OR fix. `tests/sigma-contains-any.test.ts` (13) still passes.
+
+Gates: `tsc --noEmit` clean, smoke 13,882/0, sigma-contains-any 13/0, security-regression 274 → 275
+(invariant #205 Sigma import fail-loud on unrepresentable conditions).
+
 ## [2.198.0] - 2026-07-13
 
 ### Round 100: API-key scope-confinement bypass on productionSiem's /api/siem-only mounts (HIGH)

@@ -9,9 +9,24 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.198.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.199.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.198.0) — Round 100: API-key scope bypass on productionSiem's `/api/siem-only` mounts (HIGH):**
+> **Latest (2.199.0) — Round 101: Sigma import silently created wrong or permanently-dead rules (HIGH):** the Sigma
+> condition parser (`sigmaImporter.ts`) splits the condition string on bare `or`/`and` with no respect for `(`/`)`
+> grouping, and its `not`-stripper mishandles `1 of X` clauses — so several extremely common SigmaHQ idioms imported as
+> **enabled** but wrong/inert rules, with no error surfaced. `( sel1 or sel2 ) and sel3` dropped the entire
+> parenthesized clause (importing a rule that fires on `sel3` alone — a false-positive storm with the EventID gating
+> gone); `selection and not ( f1 or f2 )` and the dominant `1 of selection_* and not 1 of filter_*` idiom resolved to
+> **zero** conditions, which `compileRule` turns into `() => false` — an enabled rule that can never fire (a silent
+> detection blackout). This violated the module's own fail-loud design (record unrepresentable conditions in `errors[]`
+> rather than import a wrong rule). `parseDetection` now throws on any parenthesized condition, and on any condition
+> that references selections yet resolves to zero flat conditions — the throw is caught per-rule by `importSigmaRules`
+> into `errors[]` (and the `/sigma/preview` route now converts per-rule so one bad rule surfaces its error instead of
+> 500ing the batch). Verified: parens / `1 of … not …` now fail loud; plain OR/AND still import. Distinct from the
+> Round-73 value-list OR fix. New gate invariant #205; tsc + smoke (13,882) + sigma-contains-any (13) +
+> security-regression (275) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.198.0) — Round 100: API-key scope bypass on productionSiem's `/api/siem-only` mounts (HIGH):**
 > continuing the write-floor confinement hardening (Rounds 84/96), the per-key `WRITE_PATH_RULES` still missed the
 > config/detection/AI resources that live **only** under the `/api/siem` mount (`productionSiem.ts`, mounted at
 > `/api/siem` alone): `integrations` (connectors with stored SMTP/Slack/webhook secrets), `sla-configs`,

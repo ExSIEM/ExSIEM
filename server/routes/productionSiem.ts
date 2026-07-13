@@ -4836,10 +4836,16 @@ router.post("/sigma/preview", isAuthenticated, enforceTenantIsolation, async (re
     } catch (err: any) {
       return res.status(400).json({ error: `YAML parse error: ${err.message}` });
     }
-    const previews = sigmaRules.map((sigma) => ({
-      sigma,
-      converted: convertSigmaToCorrelationRule(sigma, tenantId),
-    }));
+    // Convert per-rule so one unsupported condition (parenthesized / resolves-to-nothing,
+    // which sigmaImporter now throws on) surfaces as that rule's error instead of 500ing
+    // the whole preview batch.
+    const previews = sigmaRules.map((sigma) => {
+      try {
+        return { sigma, converted: convertSigmaToCorrelationRule(sigma, tenantId) };
+      } catch (err: any) {
+        return { sigma, error: err?.message ?? String(err) };
+      }
+    });
     res.json({ rules: previews });
   } catch (error: any) {
     siemLog.error(`Error previewing Sigma rules: ${error?.message ?? String(error)}`, { stack: error?.stack });

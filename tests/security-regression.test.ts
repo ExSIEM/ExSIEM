@@ -2202,6 +2202,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "apiKeyService.ts: WRITE_PATH_RULES must map productionSiem's /api/siem-only mutation mounts (integrations/sla/sigma/suppression/data-fields/ai/compliance) so scope confinement holds there");
 }
 
+// ── 205. Sigma import must FAIL LOUD on conditions the flat-AND engine can't represent ─
+{
+  const si = stripComments(read("server/sigmaImporter.ts"));
+  // Parenthesized conditions and "1 of … and not 1 of …" resolve to a partial/dead rule in
+  // the flat-AND model. The importer must throw (→ recorded in importSigmaRules' errors[])
+  // rather than persist an enabled rule that fires wrong or never fires.
+  ok(/if \(\/\[\(\)\]\/\.test\(conditionExpr\)\)/.test(si) &&
+     /throw new Error\(`Parenthesized Sigma condition not supported/.test(si) &&
+     /resolved\.length === 0 && Object\.keys\(selections\)\.length > 0/.test(si),
+    "sigmaImporter.ts: parseDetection must throw on parenthesized / resolves-to-nothing conditions (fail-loud into errors[]), not import a wrong/dead enabled rule");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
