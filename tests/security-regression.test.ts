@@ -1858,6 +1858,28 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "apiKeyService.ts: WRITE_PATH_RULES must map /api/soc|/api/v1 offense and log mounts so write:offenses/write:logs are enforceable there");
 }
 
+// ── 176. Custom webhook must apply the operator's authHeader credential ────────────
+{
+  const is = stripComments(read("server/integrationService.ts"));
+  // The custom_webhook connector stores its outbound credential in `authHeader` (an
+  // encrypted secret field), not `headers`. sendCustomWebhook must fold authHeader into
+  // the Authorization header, or every dispatch goes out unauthenticated → 401 →
+  // silently dropped security alerts.
+  ok(/config\.authHeader/.test(is) &&
+     /rawHeaders\['Authorization'\] = config\.authHeader/.test(is),
+    "integrationService.ts: sendCustomWebhook must apply config.authHeader as the Authorization header");
+}
+
+// ── 177. HIPAA likely fine must be clamped to max (min ≤ likely ≤ max) ─────────────
+{
+  const bc = stripComments(read("server/breachCalculator.ts"));
+  // The prior-violations 1.5× multiplier pushed the HIPAA likely fine above calcMax
+  // (guaranteed in Tier 4 where calcMin==calcMax); clamping only to annualCap missed it.
+  // likelyFine must be Math.min(calcMax, …) like the CCPA/SHIELD siblings.
+  ok(/const likelyFine = Math\.min\(calcMax, Math\.round\(\(calcMin \+ calcMax\) \/ 2 \* \(a\.hasPriorViolations \? 1\.5 : 1\.0\)\)\)/.test(bc),
+    "breachCalculator.ts: HIPAA likelyFine must be clamped to calcMax so likely never exceeds max");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

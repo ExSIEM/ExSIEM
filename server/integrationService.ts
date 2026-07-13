@@ -435,15 +435,21 @@ export async function sendMattermostNotification(
 export async function sendCustomWebhook(
   webhookUrl: string,
   payload: NotificationPayload,
-  config: { headers?: Record<string, string>; method?: string }
+  config: { headers?: Record<string, string>; method?: string; authHeader?: string }
 ): Promise<IntegrationResult> {
   try {
     if (!(await isAllowedWebhookUrlSafe(webhookUrl))) {
       return { success: false, provider: 'custom_webhook', error: 'Webhook URL is not allowed (private/internal addresses blocked)' };
     }
+    // The custom_webhook connector's saved config carries the operator's outbound
+    // credential in `authHeader` (an encrypted-at-rest secret field), NOT in `headers`
+    // — which the connector form never populates. Fold it into the Authorization header
+    // or every dispatch goes out unauthenticated → 401 → silently dropped alerts.
+    const rawHeaders: Record<string, string> = { ...(config.headers || {}) };
+    if (config.authHeader) rawHeaders['Authorization'] = config.authHeader;
     // Sanitize headers: prevent header injection via user-supplied header values
     const safeHeaders: Record<string, string> = {};
-    for (const [k, v] of Object.entries(config.headers || {})) {
+    for (const [k, v] of Object.entries(rawHeaders)) {
       safeHeaders[k.replace(/[\r\n]/g, '')] = String(v).replace(/[\r\n]/g, '');
     }
     const response = await safeFetchJson(webhookUrl, {

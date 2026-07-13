@@ -2,6 +2,36 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.183.0] - 2026-07-13
+
+### Round 85: custom-webhook auth header dropped + HIPAA likely-fine overflow
+
+Two verified fixes surfaced by the compliance/notifications and breach-math hunt agents.
+
+- **Custom-webhook Authorization header silently dropped — an alerting blind spot,
+  `server/integrationService.ts`.** The `custom_webhook` connector advertises an `authHeader`
+  config field (`integrationRoutes.ts:446`, placeholder `Bearer token...`) and treats it as an
+  outbound credential everywhere else — it is in `INTEGRATION_SECRET_KEYS`, so it is encrypted at
+  rest and decrypted before dispatch. But `sendCustomWebhook` only read `config.headers` (a field
+  the saved connector config never populates) and never `config.authHeader`. So a connector pointed
+  at an endpoint requiring `Authorization: Bearer <token>` dispatched every alert (and the Test
+  action) with only `Content-Type` → 401: the Test never turned the connector `active` (stuck in
+  `error`), and real security alerts routed there were silently rejected — the exact "dropped
+  security alert" class the surrounding code guards against elsewhere. `authHeader` is now folded
+  into the outbound `Authorization` header, keeping the existing CRLF-injection sanitization.
+- **HIPAA likely fine could exceed the reported maximum, `server/breachCalculator.ts`.** The
+  prior-violations 1.5× multiplier pushed `likelyFine` above `maxFine` whenever the midpoint exceeded
+  `0.667·calcMax` — guaranteed in Tier 4 (willful neglect, uncorrected; `perViolationMin ==
+  perViolationMax == 50_000`, so `calcMin == calcMax` and `likely = 1.5·calcMax` always) — because
+  the code clamped `likelyFine` only to the annual cap (1,500,000), far above `calcMax`. This
+  violated the `min ≤ likely ≤ max` invariant that the CCPA and NY-SHIELD sibling calculators
+  explicitly enforce, and the inflated figure fed `totalLikelyFineUSD`, the AI-narrative headline,
+  and the persisted `total_likely_fine`. `likelyFine` is now `Math.min(calcMax, …)` (calcMax is
+  already ≤ annualCap). `breach-window` (9) still passes.
+
+Gates: `tsc --noEmit` clean, smoke 13,882/0, breach-window 9/0, security-regression 245 → 247
+(invariants #176 webhook authHeader applied, #177 HIPAA likely clamped to max).
+
 ## [2.182.0] - 2026-07-13
 
 ### Round 84: API-key scope-confinement bypass on offense/log alternate mounts (HIGH)

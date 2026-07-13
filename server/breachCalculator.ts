@@ -258,7 +258,10 @@ function calculateHIPAA(a: BreachAssessment): RegulationExposure | null {
 
   const calcMin = Math.min(perViolationMin * records, annualCap);
   const calcMax = Math.min(perViolationMax * records, annualCap);
-  const likelyFine = Math.round((calcMin + calcMax) / 2 * (a.hasPriorViolations ? 1.5 : 1.0));
+  // Clamp the prior-violations-boosted midpoint to calcMax (already ≤ annualCap), like
+  // the CCPA/SHIELD siblings — the 1.5× multiplier otherwise pushes likely above max
+  // (guaranteed in Tier 4 where calcMin==calcMax), breaking min ≤ likely ≤ max.
+  const likelyFine = Math.min(calcMax, Math.round((calcMin + calcMax) / 2 * (a.hasPriorViolations ? 1.5 : 1.0)));
 
   const mitigations: string[] = [];
   if (a.hasEncryption) mitigations.push("PHI encrypted (may qualify for safe harbor)");

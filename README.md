@@ -9,9 +9,24 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.182.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.183.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.182.0) — Round 84: API-key scope-confinement bypass on offense/log alt-mounts (HIGH):** the
+> **Latest (2.183.0) — Round 85: custom-webhook auth header dropped + HIPAA likely-fine overflow:** two verified
+> fixes. **Custom-webhook Authorization silently dropped (alerting blind spot), `integrationService.ts`.** The
+> `custom_webhook` connector advertises an `authHeader` config field and treats it as an encrypted-at-rest outbound
+> credential everywhere, but `sendCustomWebhook` only read `config.headers` — a field the connector form never
+> populates — and never `config.authHeader`. So every dispatch to a webhook that requires
+> `Authorization: Bearer <token>` went out with only `Content-Type` → 401: the connector's Test stayed stuck in
+> `error` and real security alerts routed there were silently rejected. `authHeader` is now folded into the outbound
+> Authorization header (keeping the existing CRLF-injection sanitization). **HIPAA likely-fine exceeded the reported
+> max, `breachCalculator.ts`.** The prior-violations 1.5× multiplier pushed the HIPAA `likelyFine` above `maxFine`
+> (guaranteed in Tier 4, willful-neglect-uncorrected, where min==max so likely=1.5×max always) because it clamped only
+> to the annual cap, not to `calcMax` — violating the `min ≤ likely ≤ max` invariant the CCPA/SHIELD siblings
+> explicitly enforce. This inflated number fed `totalLikelyFineUSD`, the AI narrative headline, and the persisted
+> `total_likely_fine`. `likelyFine` is now clamped to `calcMax`. New gate invariants #176–177; tsc + smoke (13,882) +
+> security-regression (247) + breach-window (9) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.182.0) — Round 84: API-key scope-confinement bypass on offense/log alt-mounts (HIGH):** the
 > `socOperations` router is mounted at `/api`, `/api/soc`, AND `/api/v1`, but the API-key `WRITE_PATH_RULES` offense
 > and log-ingestion entries listed only the `/api` (+`/api/siem`) spellings. Its two state-changing routes that carry
 > no inline `requireScope` — `POST /offenses/bulk/update` (status/severity/assignee/close on up to 1000 offenses) and
