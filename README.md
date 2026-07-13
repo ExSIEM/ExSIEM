@@ -9,9 +9,24 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.197.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.198.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.197.0) — Round 99: dashboard & client contract fixes (dropped filter, missing tile, dead branch, stuck poll):**
+> **Latest (2.198.0) — Round 100: API-key scope bypass on productionSiem's `/api/siem-only` mounts (HIGH):**
+> continuing the write-floor confinement hardening (Rounds 84/96), the per-key `WRITE_PATH_RULES` still missed the
+> config/detection/AI resources that live **only** under the `/api/siem` mount (`productionSiem.ts`, mounted at
+> `/api/siem` alone): `integrations` (connectors with stored SMTP/Slack/webhook secrets), `sla-configs`,
+> `sigma`/`suppression-rules`/`data-fields`, `ai-task-assignments`/`ai-token-budget`/`ai-models`, and
+> `compliance-reports`. None carries an inline `requireScope`, and none matched a rule prefix (the rules listed only the
+> bare `/api/integrations`, `/api/sigma`, `/api/ai`, `/api/compliance` spellings) — so `keyAllowsWriteToPath` fell
+> through to the coarse "holds any write scope" floor. Proof of inconsistency: the *same* connector table blocks a
+> `write:ioc`-scoped key at `/api/integrations` (mapped → `manage:config`) but accepted it at `/api/siem/integrations`,
+> where such a key could create a `custom_webhook` connector that exfiltrates alert/notification traffic, or delete all
+> connectors (notification DoS). The `/api/siem` spellings are now added to the config/rules/AI/compliance rules.
+> (Every route still carries its own `requireAdmin`/`requireContentDev`, so this is a least-privilege/scope bypass for an
+> over-permissioned key, not role escalation.) New gate invariant #204; tsc + smoke (13,882) + security-regression (274)
+> green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.197.0) — Round 99: dashboard & client contract fixes (dropped filter, missing tile, dead branch, stuck poll):**
 > four verified client/server contract defects. **SOC "This Month" leaderboard silently showed all-time data
 > (`socGamificationRoutes.ts`).** The `monthly` branch of `/api/soc-metrics/leaderboard` hard-coded
 > `periodType = "all_time"` (and computed unused month boundaries), so toggling "This Month" returned the same rows as

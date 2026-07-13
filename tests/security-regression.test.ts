@@ -2188,6 +2188,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "fleet-query.tsx: batch-detail poll must stop at a terminal rollup status, not poll immutable data forever");
 }
 
+// ── 204. API-key write-map must cover productionSiem's /api/siem-only mutation mounts ─
+{
+  const ak = stripComments(read("server/apiKeyService.ts"));
+  // integrations/sla-configs/sigma/suppression-rules/data-fields/ai-*/compliance-reports
+  // mount ONLY under /api/siem (productionSiem) with no inline requireScope, so each must
+  // be mapped or a coarse-floor key mutates them (e.g. create a connector that exfiltrates
+  // notifications) at the /api/siem spelling.
+  ok(/\/api\/siem\/integrations/.test(ak) && /\/api\/siem\/sla-configs/.test(ak) &&
+     /\/api\/siem\/sigma/.test(ak) && /\/api\/siem\/suppression-rules/.test(ak) &&
+     /\/api\/siem\/data-fields/.test(ak) && /\/api\/siem\/ai-task-assignments/.test(ak) &&
+     /\/api\/siem\/ai-token-budget/.test(ak) && /\/api\/siem\/compliance-reports/.test(ak),
+    "apiKeyService.ts: WRITE_PATH_RULES must map productionSiem's /api/siem-only mutation mounts (integrations/sla/sigma/suppression/data-fields/ai/compliance) so scope confinement holds there");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -201,7 +201,7 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // slips through the coarse write-floor at those mounts.
   { prefixes: ["/api/logs", "/api/log/", "/api/ingest", "/api/siem/logs", "/api/agents/logs", "/api/otlp", "/api/hec", "/api/collector", "/api/soc/logs", "/api/v1/logs"], scopes: ["write:logs"] },
   // Detection content (rules / sigma / suppression / gate).
-  { prefixes: ["/api/correlation-rules", "/api/detection-rules", "/api/siem/correlation-rules", "/api/siem/rules", "/api/sigma", "/api/rules", "/api/suppression", "/api/log-gate", "/api/gate-rules", "/api/agent-detection-rules"], scopes: ["manage:rules"] },
+  { prefixes: ["/api/correlation-rules", "/api/detection-rules", "/api/siem/correlation-rules", "/api/siem/rules", "/api/siem/detection-rules", "/api/sigma", "/api/siem/sigma", "/api/rules", "/api/suppression", "/api/siem/suppression-rules", "/api/siem/data-fields", "/api/log-gate", "/api/gate-rules", "/api/agent-detection-rules"], scopes: ["manage:rules"] },
   // SOAR playbooks. mobileRoutes (POST /playbooks/:id/execute, no inline requireScope)
   // is mounted at /api/mobile, so include that spelling or a key lacking manage:soar/
   // respond:actions can trigger playbooks through the mobile alias.
@@ -233,15 +233,20 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // Assets & network.
   { prefixes: ["/api/assets", "/api/asset", "/api/network-segments"], scopes: ["write:assets"] },
   // AI harness / analysis.
-  { prefixes: ["/api/ai", "/api/harness", "/api/agentic"], scopes: ["use:ai", "manage:ai"] },
+  // productionSiem AI config (task-assignments / token-budget / models) mounts only under
+  // /api/siem and carries no inline requireScope — map it or a coarse-floor key reconfigures AI.
+  { prefixes: ["/api/ai", "/api/harness", "/api/agentic", "/api/siem/ai-task-assignments", "/api/siem/ai-token-budget", "/api/siem/ai-models"], scopes: ["use:ai", "manage:ai"] },
   // Compliance.
-  { prefixes: ["/api/compliance"], scopes: ["manage:compliance"] },
+  { prefixes: ["/api/compliance", "/api/siem/compliance-reports"], scopes: ["manage:compliance"] },
   // Users / roles / access.
   { prefixes: ["/api/users", "/api/roles", "/api/access-control", "/api/user-management"], scopes: ["manage:users"] },
   // Tenants.
   { prefixes: ["/api/tenants"], scopes: ["manage:tenants"] },
   // Configuration / integrations / storage / notifications / log sources.
-  { prefixes: ["/api/config", "/api/settings", "/api/integrations", "/api/connectors", "/api/storage", "/api/notifications", "/api/siem/log-sources"], scopes: ["manage:config"] },
+  // productionSiem integrations (connectors with stored secrets) + SLA configs mount only
+  // under /api/siem with no inline requireScope — map them or a coarse-floor key can create/
+  // delete notification connectors (exfil/DoS) at the /api/siem spelling.
+  { prefixes: ["/api/config", "/api/settings", "/api/integrations", "/api/siem/integrations", "/api/connectors", "/api/storage", "/api/notifications", "/api/siem/log-sources", "/api/siem/sla-configs"], scopes: ["manage:config"] },
 ];
 
 // AI sub-actions can hang off many namespaces (e.g. /api/alerts/:id/investigate).

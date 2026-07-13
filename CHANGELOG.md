@@ -2,6 +2,35 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.198.0] - 2026-07-13
+
+### Round 100: API-key scope-confinement bypass on productionSiem's /api/siem-only mounts (HIGH)
+
+- **The per-key write-floor missed the config/detection/AI resources mounted only under
+  `/api/siem`, `server/apiKeyService.ts`.** `keyAllowsWriteToPath` maps a request path to the specific
+  write scope(s) that authorize a mutation and falls back to the coarse `keyAllowsWrite` floor ("holds
+  ANY write scope") for unmapped paths. Rounds 84/96 enumerated some productionSiem resources
+  (`/api/siem/alerts`, `/api/siem/correlation-rules`, `/api/siem/rules`, `/api/siem/log-sources`), but
+  the others that live *only* under `/api/siem` (productionSiem is mounted at `/api/siem` alone) were
+  missed: `integrations` (create/modify/delete connectors carrying stored SMTP/Slack/webhook/Jira
+  secrets), `sla-configs`, `sigma`/`suppression-rules`/`data-fields`, `ai-task-assignments`/
+  `ai-token-budget`/`ai-models`, and `compliance-reports`. None carries an inline `requireScope`, and
+  none matched a `WRITE_PATH_RULES` prefix (which listed only the bare `/api/integrations`,
+  `/api/sigma`, `/api/suppression`, `/api/ai`, `/api/compliance`, `/api/config` spellings), so all fell
+  through to the coarse floor. **Proof of inconsistency:** the identical `integrationConnectors` table
+  is exposed at `/api/integrations` (integrationRoutes → mapped to `manage:config`, blocks a
+  `write:ioc`-scoped key with 403) and at `/api/siem/integrations` (productionSiem → unmapped → coarse
+  floor → the same `write:ioc` key passes the write-floor, then `requireAdmin` passes because the key
+  authenticates as its admin owner → connector created/deleted). A least-privilege `write:ioc` key
+  could thus create a `custom_webhook` connector to exfiltrate alert/notification traffic, delete all
+  connectors (notification DoS), import Sigma/suppression rules, or reconfigure AI budgets — none of
+  which its scope granted. Added the `/api/siem` spellings to the rules/config/AI/compliance rules.
+  Every route still carries its own `requireAdmin`/`requireContentDev`, so this is a scope/least-
+  privilege bypass for an over-permissioned key, not a role escalation.
+
+Gates: `tsc --noEmit` clean, smoke 13,882/0, security-regression 273 → 274 (invariant #204 /api/siem-only
+mutation-mount coverage).
+
 ## [2.197.0] - 2026-07-13
 
 ### Round 99: dashboard & client contract fixes (dropped filter, missing tile, dead branch, stuck poll)
