@@ -2,6 +2,40 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.202.0] - 2026-07-13
+
+### Round 103: Go log-processor parser fidelity — 6 field-extraction fixes
+
+The Go ingest parser (`go-processor/internal/parser/parser.go`) silently dropped or misrouted fields
+the TS reference parser (`server/logParsers.ts`) and the ClickHouse schema / `main.go` expect. All six
+verified by a table test against the actual parser; none pinned by an existing test.
+
+- **Generic netfilter/nftables firewall logs were misrouted to the raw parser (HIGH).** `reIPTables`
+  matched only the literal `UFW`/`iptables`/`IPTABLES` tokens, so a standard kernel LOG / nftables line
+  (`IN=eth0 OUT= … DPT=22 ACCEPT`) — which carries none of them — fell through to `raw`, salvaging only
+  the source IP via a generic IP scan (dst/proto/port/action lost). The gate now also matches the
+  netfilter signature (`\bIN=\S+.*\bDPT=`) and `nftables`.
+- **CEF lines with a spec-valid non-numeric severity were dumped to raw (HIGH).** `reCEF` required
+  `\d+` for the severity field, but CEF permits the strings `Unknown`/`Low`/`Medium`/`High`/`Very-High`
+  (Microsoft, Imperva, some Palo Alto). Those failed the match and lost all structured fields + the
+  correct level. Severity is now captured as `[^|]*` and mapped through `cefSeverityToLevel` (numeric)
+  or `normalizeLevel` (textual; `High`/`Very-High` → `warn`).
+- **`Port` was never populated by any Go parser (MEDIUM).** `ParsedLog.Port` had no assignment
+  anywhere, yet `main.go` writes it to the ClickHouse `port` column — so every Go-path row had `port=0`
+  and any port-based query/detection was blank. Now set via a shared `atoiPort` helper from `dpt`
+  (CEF), `dstPort`/`dpt` (LEEF), and `DPT` (iptables); the helper parses the leading token so the
+  space-delimited kv extractor's trailing word (e.g. `DPT=22 ACCEPT`) doesn't defeat it.
+- **iptables level was hardcoded `warn` even for allowed traffic (LOW-MED)** — now `info` unless the
+  decision is `blocked`, matching the TS `isBlock ? "warn" : "info"`.
+- **Web-access `-` ident/auth field was stored as a literal user (LOW)** — now normalized to empty,
+  matching the TS reference.
+- **`eventIDToLevel` had no `error` tier (LOW)** — added `1102` (audit log cleared) and `4649` (replay
+  attack detected), which the TS `WIN_EVENT_MAP` marks `error`, so those defense-evasion events are no
+  longer downgraded to `info`.
+
+Gates: go vet / go test / go build clean; `tsc --noEmit` clean, smoke 13,882/0, security-regression
+277 → 278 (invariant #208 netfilter routing + CEF string-severity + Port population).
+
 ## [2.201.0] - 2026-07-13
 
 ### HIGH — Cold→Frozen was a copy, not a move; "purged" data physically survived

@@ -48,8 +48,10 @@ type ParsedLog struct {
 // ── Compiled Regex Patterns ──────────────────────────────────────────────────
 
 var (
-	// CEF
-	reCEF = regexp.MustCompile(`^CEF:\d+\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(\d+)\|(.*)$`)
+	// CEF. Severity (group 6) is captured as [^|]* not \d+: CEF permits the string
+	// severities Unknown|Low|Medium|High|Very-High (Microsoft/Imperva/some Palo Alto),
+	// which a \d+ group failed to match, dumping the whole line to the raw parser.
+	reCEF = regexp.MustCompile(`^CEF:\d+\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)$`)
 	// LEEF
 	reLEEF = regexp.MustCompile(`^LEEF:(\d+\.\d+)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)$`)
 	// RFC 5424. SD (group 7) is either NILVALUE '-' or one-or-more bracketed elements
@@ -74,8 +76,10 @@ var (
 	reWinXML = regexp.MustCompile(`<Event[^>]*>`)
 	// Sysmon
 	reSysmon = regexp.MustCompile(`<Provider[^>]*Microsoft-Windows-Sysmon`)
-	// iptables/UFW
-	reIPTables = regexp.MustCompile(`\b(UFW|iptables|kernel:.*\[UFW|IPTABLES)\b`)
+	// iptables/UFW/nftables. Also match the generic netfilter kernel-LOG signature
+	// (IN=… OUT=… …DPT=) which carries none of the UFW/iptables literal tokens — those
+	// lines were misrouted to the raw parser, dropping dst/proto/port/action.
+	reIPTables = regexp.MustCompile(`\b(UFW|iptables|IPTABLES|nftables)\b|kernel:.*\[UFW|\bIN=\S+.*\bDPT=`)
 	// Suricata EVE
 	reSuricata = regexp.MustCompile(`"event_type"\s*:\s*"`)
 	// Zeek
@@ -161,25 +165,45 @@ func parseCEF(line string) *ParsedLog {
 	if m == nil {
 		return nil
 	}
-	sev, _ := strconv.Atoi(m[6])
 	kv := extractKV(m[7])
 	msg := kv["msg"]
 	if msg == "" {
 		msg = m[5]
 	}
+	// Severity may be numeric (0-10) or a CEF string level — map each to a log level.
+	level := normalizeLevel(m[6])
+	if sev, err := strconv.Atoi(strings.TrimSpace(m[6])); err == nil {
+		level = cefSeverityToLevel(sev)
+	}
 	return &ParsedLog{
 		Timestamp:  time.Now().UTC(),
 		Source:     m[1] + "/" + m[2],
-		Level:      cefSeverityToLevel(sev),
+		Level:      level,
 		Category:   "security",
 		Message:    msg,
 		SourceIP:   kv["src"],
 		DestIP:     kv["dst"],
+		Port:       atoiPort(kv["dpt"]),
+		Protocol:   strings.ToLower(kv["proto"]),
 		User:       kv["suser"],
 		Action:     actionFromKV(kv),
 		ParserUsed: "cef",
 		RawLine:    line,
 	}
+}
+
+// atoiPort parses a numeric port from the leading token of s (the space-delimited kv
+// extractor can trail a non-key word, e.g. "DPT=22 ACCEPT"). Returns 0 on empty/invalid.
+func atoiPort(s string) int {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexAny(s, " \t"); i >= 0 {
+		s = s[:i]
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 || n > 65535 {
+		return 0
+	}
+	return n
 }
 
 func parseLEEF(line string) *ParsedLog {
@@ -196,11 +220,22 @@ func parseLEEF(line string) *ParsedLog {
 		Message:    m[5],
 		SourceIP:   kv["src"],
 		DestIP:     kv["dst"],
+		Port:       atoiPort(firstNonEmpty(kv["dstPort"], kv["dpt"])),
+		Protocol:   strings.ToLower(kv["proto"]),
 		User:       kv["usrName"],
 		Action:     actionFromKV(kv),
 		ParserUsed: "leef",
 		RawLine:    line,
 	}
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func parseSyslog5424(line string) *ParsedLog {
@@ -264,6 +299,10 @@ func parseWebLog(line string) *ParsedLog {
 	}
 	status, _ := strconv.Atoi(m[5])
 	level := statusToLevel(status)
+	user := m[2]
+	if user == "-" { // access-log ident/auth "-" means no user, not a literal username
+		user = ""
+	}
 	return &ParsedLog{
 		Timestamp:  time.Now().UTC(),
 		Source:     "web",
@@ -271,7 +310,7 @@ func parseWebLog(line string) *ParsedLog {
 		Category:   "web",
 		Message:    m[4],
 		SourceIP:   m[1],
-		User:       m[2],
+		User:       user,
 		Action:     strings.Split(m[4], " ")[0],
 		ParserUsed: "web",
 		RawLine:    line,
@@ -313,14 +352,20 @@ func parseIPTables(line string) *ParsedLog {
 	} else if strings.Contains(strings.ToUpper(line), "ACCEPT") {
 		action = "allowed"
 	}
+	// Level tracks the decision — allowed traffic is info, not warn (over-alerting).
+	level := "info"
+	if action == "blocked" {
+		level = "warn"
+	}
 	return &ParsedLog{
 		Timestamp:  time.Now().UTC(),
 		Source:     "iptables",
-		Level:      "warn",
+		Level:      level,
 		Category:   "firewall",
 		Message:    line,
 		SourceIP:   src,
 		DestIP:     kv["DST"],
+		Port:       atoiPort(kv["DPT"]),
 		Protocol:   strings.ToLower(kv["PROTO"]),
 		Action:     action,
 		ParserUsed: "iptables",
@@ -564,6 +609,8 @@ func statusToLevel(code int) string {
 
 func eventIDToLevel(id string) string {
 	switch id {
+	case "1102", "4649": // audit log cleared / replay attack detected — error tier
+		return "error"
 	case "4625", "4648", "4771", "4776":
 		return "warn"
 	case "4688", "4720", "4728", "4732", "4756":
@@ -577,7 +624,8 @@ func normalizeLevel(s string) string {
 	switch strings.ToLower(s) {
 	case "error", "err", "critical", "crit", "fatal", "emerg":
 		return "error"
-	case "warn", "warning", "notice":
+	case "warn", "warning", "notice", "high", "very-high":
+		// CEF string severities High/Very-High map to warn (Low/Medium/Unknown → info).
 		return "warn"
 	case "debug", "trace", "verbose":
 		return "debug"

@@ -2240,6 +2240,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "offense-detail.tsx: forensic export must fetch the HTML report as a blob (not apiJson JSON, which discards it)");
 }
 
+// ── 208. Go parser must not misroute nftables / non-numeric-severity CEF, and must set port ─
+{
+  const gp = read("go-processor/internal/parser/parser.go");
+  // Fidelity vs the TS reference: (a) generic netfilter LOG lines (IN=…DPT=) reach the
+  // iptables parser, (b) CEF string severities (High/…) don't get dumped to raw (severity
+  // captured as [^|]*), (c) port is extracted for CEF/LEEF/iptables.
+  ok(/\\bIN=\\S\+\.\*\\bDPT=/.test(gp) &&
+     /\^CEF:\\d\+\\\|\(\[\^\|\]\*\)\\\|\(\[\^\|\]\*\)\\\|\(\[\^\|\]\*\)\\\|\(\[\^\|\]\*\)\\\|\(\[\^\|\]\*\)\\\|\(\[\^\|\]\*\)\\\|\(\.\*\)\$/.test(gp) &&
+     /func atoiPort\(s string\) int/.test(gp) &&
+     /Port:\s+atoiPort\(kv\["DPT"\]\)/.test(gp),
+    "parser.go: must route generic netfilter (IN=…DPT=), accept CEF string severities, and populate Port (atoiPort)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

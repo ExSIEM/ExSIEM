@@ -9,20 +9,29 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.201.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.202.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.201.0) — HIGH / compliance: Cold→Frozen MOVES now, so purged data no longer physically survives:** a
+> **Latest (2.202.0) — Round 103: Go log-processor parser fidelity (6 field-extraction fixes):** the Go ingest
+> parser (`go-processor/internal/parser/parser.go`) silently dropped or misrouted fields the TS reference and the
+> ClickHouse schema expect. **(1) Generic netfilter/nftables firewall logs → raw parser.** The detector only matched
+> the literal `UFW`/`iptables`/`IPTABLES` tokens, so a standard kernel LOG / nftables line (`IN=… OUT=… DPT=22 ACCEPT`)
+> fell through to the raw parser, salvaging only the source IP; the gate now also matches the netfilter signature
+> (`IN=…DPT=`) and `nftables`, recovering dst/proto/port/action. **(2) CEF lines with a non-numeric severity → raw.**
+> The regex required `\d+` for severity, but CEF permits the strings `Low`/`Medium`/`High`/`Very-High` (Microsoft,
+> Imperva, some Palo Alto) — those dumped the whole line to raw; severity is now captured as text and mapped via
+> `cefSeverityToLevel`/`normalizeLevel`. **(3) `Port` was never populated** by any Go parser (the ClickHouse `port`
+> column was always 0) — now set from `dpt`/`dstPort`/`DPT` for CEF/LEEF/iptables. **(4)** iptables level was hardcoded
+> `warn` even for allowed traffic → now `info` unless blocked. **(5)** web-access `-` ident stored as a literal user →
+> now empty. **(6)** `eventIDToLevel` gained an `error` tier for 1102 (audit-log-cleared) / 4649 (replay). Verified by
+> table test; go vet/test/build + tsc + smoke (13,882) + security-regression (278) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.201.0) — HIGH / compliance: Cold→Frozen MOVES now, so purged data no longer physically survives:** a
 > full-audit finding. When a tenant has a *separate* frozen bucket, `transitionColdToFrozen` copied the object from
 > the cold bucket to the frozen bucket (same key) and repointed the reference row at frozen — but **never deleted the
 > cold-bucket source**. Every purge / retention / GDPR byte-erasure path iterates `log_object_references` by the
-> row's *current* bucket (now frozen), so the cold copy had **no reference pointing at it and no code path could ever
-> reach it**: a right-to-erasure or retention attestation was false — the log bytes remained in cold object storage
-> indefinitely for any tenant using a distinct frozen bucket. The transition now deletes the cold source (new
-> `deleteFromBucket`, mirroring the audited byte-deletion path — per-backend, idempotent, path-traversal guarded)
-> **after** the reference is repointed, so a crash in between leaks the cold copy (safe: the frozen copy is
-> authoritative and referenced) rather than orphaning the reference; a `samePhysicalStore` guard prevents a
-> cold/frozen misconfiguration sharing one location from deleting the just-written frozen copy. New DB-free test
-> (`cold-frozen-purge`, 12 assertions). tsc + security gate 275 green. See [CHANGELOG.md](CHANGELOG.md).
+> row's *current* bucket (now frozen), so the cold copy had no reference and no code path could reach it — a
+> right-to-erasure or retention attestation was false. The transition now deletes the cold source (new
+> `deleteFromBucket`) after the reference is repointed, with a `samePhysicalStore` guard. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.200.0) — Round 102: IOC list server-side filters + forensic-export delivery:** two verified
 > client/server contract fixes. **`GET /api/iocs` silently ignored the `type`/`threatLevel` filters (`routes.ts`,
