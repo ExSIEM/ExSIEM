@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.199.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.200.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.199.0) — Round 101: Sigma import silently created wrong or permanently-dead rules (HIGH):** the Sigma
+> **Latest (2.200.0) — Round 102: IOC list server-side filters + forensic-export delivery:** two verified
+> client/server contract fixes. **`GET /api/iocs` silently ignored the `type`/`threatLevel` filters (`routes.ts`,
+> `storage.ts`).** The IOC Management page sends those params and re-filters client-side, but `handleGetIocs` only read
+> `search` — so for a tenant with >5000 IOCs, selecting a type/threat-level filter returned the first 5000 *unfiltered*
+> rows and the client re-filter could only narrow what it received, so matches beyond the cap were silently missing from
+> the table *and* the CSV export. `getIocEntries`/`searchIocEntries` now accept and apply the filters in SQL (before the
+> row cap), the count query filters to match "showing N of M", and filtered requests bypass the unfiltered list cache.
+> **Offense forensic-export button delivered nothing (`offense-detail.tsx`).** The server streams the report as
+> `text/html`, but the client requested it via `apiJson`, which short-circuits any non-JSON response to `null` — so
+> `data?.url` was always undefined, `window.open` never fired, and the `Content-Disposition: attachment` header is inert
+> for a `fetch()`, so no download happened either: the entire forensic-export feature was dead from this page (silently,
+> since `apiJson` doesn't throw on non-JSON). It now fetches the report as a blob and opens it. New gate invariants
+> #206–207; tsc + smoke (13,882) + security-regression (277) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.199.0) — Round 101: Sigma import silently created wrong or permanently-dead rules (HIGH):** the Sigma
 > condition parser (`sigmaImporter.ts`) splits the condition string on bare `or`/`and` with no respect for `(`/`)`
 > grouping, and its `not`-stripper mishandles `1 of X` clauses — so several extremely common SigmaHQ idioms imported as
 > **enabled** but wrong/inert rules, with no error surfaced. `( sel1 or sel2 ) and sel3` dropped the entire

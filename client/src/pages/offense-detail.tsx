@@ -1635,8 +1635,19 @@ export default function OffenseDetail() {
   });
 
   const exportForensic = useMutation({
-    mutationFn: () =>
-      apiJson<{ url?: string; html?: string }>(`/api/offenses/${id}/export-forensic?format=html`, "POST"),
+    // The server streams the report as raw text/html (not JSON), so apiJson would
+    // short-circuit any non-JSON response to null and discard the whole report. Fetch it
+    // as a blob and open it — Content-Disposition:attachment is inert for fetch().
+    mutationFn: async () => {
+      const res = await fetch(`/api/offenses/${id}/export-forensic?format=html`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "X-Requested-With": "XMLHttpRequest" },
+      });
+      if (!res.ok) throw new Error("Failed to export forensic report");
+      const blob = await res.blob();
+      return { url: URL.createObjectURL(blob) };
+    },
     onSuccess: (data) => {
       if (data?.url) {
         window.open(data.url, "_blank");

@@ -2403,17 +2403,21 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async getIocEntries(tenantId?: string, limit = 5000, offset = 0): Promise<IocEntry[]> {
+  async getIocEntries(tenantId?: string, limit = 5000, offset = 0, filters?: { type?: string; threatLevel?: string }): Promise<IocEntry[]> {
     const cap = Math.min(limit, 10000);
+    // Apply type/threatLevel filters IN SQL (before the row cap) — the list endpoint
+    // forwards them but the client's own re-filter only narrows what it received, so
+    // matches beyond the cap were silently dropped.
+    const conds: any[] = [];
+    if (tenantId) conds.push(eq(iocEntries.tenantId, tenantId));
+    if (filters?.type) conds.push(eq(iocEntries.type, filters.type as any));
+    if (filters?.threatLevel) conds.push(eq(iocEntries.threatLevel, filters.threatLevel as any));
     // `id` tiebreaker → strict total order so LIMIT/OFFSET pages don't overlap
     // or skip when rows share a lastSeen value.
-    if (tenantId) {
-      return await db.select().from(iocEntries)
-        .where(eq(iocEntries.tenantId, tenantId))
-        .orderBy(desc(iocEntries.lastSeen), desc(iocEntries.id))
-        .limit(cap).offset(offset);
-    }
-    return await db.select().from(iocEntries).orderBy(desc(iocEntries.lastSeen), desc(iocEntries.id)).limit(cap).offset(offset);
+    return await db.select().from(iocEntries)
+      .where(conds.length ? and(...conds) : undefined)
+      .orderBy(desc(iocEntries.lastSeen), desc(iocEntries.id))
+      .limit(cap).offset(offset);
   }
 
   async getIocEntry(id: string): Promise<IocEntry | undefined> {
@@ -2436,14 +2440,21 @@ export class DatabaseStorage implements IStorage {
     await db.delete(iocEntries).where(whereClause);
   }
 
-  async searchIocEntries(query: string, tenantId?: string): Promise<IocEntry[]> {
+  async searchIocEntries(query: string, tenantId?: string, filters?: { type?: string; threatLevel?: string }): Promise<IocEntry[]> {
     const q = '%' + escapeLike(query) + '%';
     let condition = sql`${iocEntries.value} ILIKE ${q} OR ${iocEntries.description} ILIKE ${q}`;
-    
+
     if (tenantId) {
       condition = sql`(${condition}) AND ${iocEntries.tenantId} = ${tenantId}`;
     }
-    
+    // Filter type/threatLevel in SQL before the 2000-row cap (see getIocEntries).
+    if (filters?.type) {
+      condition = sql`(${condition}) AND ${iocEntries.type} = ${filters.type}`;
+    }
+    if (filters?.threatLevel) {
+      condition = sql`(${condition}) AND ${iocEntries.threatLevel} = ${filters.threatLevel}`;
+    }
+
     return await db.select().from(iocEntries)
       .where(condition)
       .orderBy(desc(iocEntries.lastSeen))

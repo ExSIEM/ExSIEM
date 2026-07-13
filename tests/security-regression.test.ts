@@ -2214,6 +2214,32 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "sigmaImporter.ts: parseDetection must throw on parenthesized / resolves-to-nothing conditions (fail-loud into errors[]), not import a wrong/dead enabled rule");
 }
 
+// ── 206. IOC list must filter type/threatLevel in SQL, not just client-side ─────────
+{
+  const st = stripComments(read("server/storage.ts"));
+  const rt = stripComments(read("server/routes.ts"));
+  // The client sends ?type/?threatLevel and re-filters locally, but its re-filter can only
+  // narrow the capped rows it received — matches beyond the 5000/2000 cap were dropped.
+  // getIocEntries/searchIocEntries must accept and apply the filters in SQL, and the
+  // handler must not serve the unfiltered cache for a filtered request.
+  ok(/getIocEntries\(tenantId\?: string, limit = 5000, offset = 0, filters\?/.test(st) &&
+     /filters\?\.type\) conds\.push\(eq\(iocEntries\.type/.test(st) &&
+     /storage\.getIocEntries\(tenantId, limit, offset, iocFilters\)/.test(rt) &&
+     /const isDefaultPage = limit === 5000 && offset === 0 && !iocFilters/.test(rt),
+    "IOC list must apply type/threatLevel filters in SQL (before the row cap) and bypass the cache for filtered requests");
+}
+
+// ── 207. Offense forensic export must fetch the HTML as a blob, not parse it as JSON ─
+{
+  const od = read("client/src/pages/offense-detail.tsx");
+  // The server streams text/html; apiJson short-circuits non-JSON to null, so the report
+  // was discarded and nothing was delivered. Must fetch a blob and open it.
+  ok(/export-forensic\?format=html`, \{\s*method: "POST"/.test(od) &&
+     /const blob = await res\.blob\(\)/.test(od) &&
+     /URL\.createObjectURL\(blob\)/.test(od),
+    "offense-detail.tsx: forensic export must fetch the HTML report as a blob (not apiJson JSON, which discards it)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

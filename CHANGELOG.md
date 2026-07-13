@@ -2,6 +2,34 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.200.0] - 2026-07-13
+
+### Round 102: IOC list server-side filters + forensic-export delivery
+
+Two verified client/server contract defects from the threat/IOC and offense-detail page hunts.
+
+- **`GET /api/iocs` silently ignored the `type` and `threatLevel` query filters, `server/routes.ts` +
+  `server/storage.ts`.** `ioc-management.tsx` builds and sends `?type=`/`?threatLevel=`, but
+  `handleGetIocs` read only `search`, and neither `getIocEntries` (cap 5000) nor `searchIocEntries`
+  (cap 2000) accepted a type/threat-level filter. For a tenant with more than the cap of IOCs, applying
+  a filter returned the first N *unfiltered* rows, and the page's client-side re-filter can only narrow
+  what it received — so any matching IOC that sorts beyond the cap was silently missing from the table
+  and the CSV export. `getIocEntries`/`searchIocEntries` now take an optional `{type, threatLevel}` and
+  apply it in SQL *before* the row cap; the handler reads the params (ignoring the `all` sentinel),
+  threads them through both paths and the total-count query, and excludes filtered requests from the
+  unfiltered list cache (so a filtered request is never served the cached full page).
+- **Offense forensic-export delivered nothing, `client/src/pages/offense-detail.tsx`.** The button's
+  mutation called `apiJson('/api/offenses/:id/export-forensic?format=html', 'POST')`, but the server
+  streams the report as `Content-Type: text/html` (not JSON). `apiJson` short-circuits any non-JSON
+  response to `null`, so `onSuccess` received `null`, `data?.url` was undefined, and `window.open`
+  never ran; the `Content-Disposition: attachment` header is inert for a `fetch()`, so no download
+  happened either — the whole forensic-export feature was silently dead from this page (no error toast,
+  since `apiJson` doesn't throw on non-JSON). The mutation now `fetch`es the report, reads it as a
+  blob, and opens the object URL.
+
+Gates: `tsc --noEmit` clean, smoke 13,882/0, security-regression 275 → 277 (invariants #206 IOC SQL
+filtering + cache bypass, #207 forensic export blob delivery).
+
 ## [2.199.0] - 2026-07-13
 
 ### Round 101: Sigma import silently created wrong or permanently-dead rules (HIGH)

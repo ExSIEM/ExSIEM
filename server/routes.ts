@@ -11040,6 +11040,12 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = req.tenantId;
       const { search } = req.query;
+      // Server-side type/threatLevel filters — the client sends these and re-filters
+      // locally, but its re-filter can only narrow the (capped) rows it received, so
+      // matches beyond the cap were silently missing from the table and CSV export.
+      const type = typeof req.query.type === "string" && req.query.type !== "all" ? req.query.type : undefined;
+      const threatLevel = typeof req.query.threatLevel === "string" && req.query.threatLevel !== "all" ? req.query.threatLevel : undefined;
+      const iocFilters = (type || threatLevel) ? { type, threatLevel } : undefined;
       const cache = CacheService.getInstance();
       if (!search) {
         // Pagination: ?limit (1..10000, default 5000) + ?offset (>=0). Without
@@ -11048,8 +11054,9 @@ Be specific, actionable, and concise. Use security terminology.`;
         const limit = Math.min(Math.max(parseInt(req.query.limit as string, 10) || 5000, 1), 10000);
         const offset = Math.max(parseInt(req.query.offset as string, 10) || 0, 0);
         // Only the default full page is cached (key `ioc:list:${tenantId}`,
-        // invalidated on create/update); paginated requests bypass the cache.
-        const isDefaultPage = limit === 5000 && offset === 0;
+        // invalidated on create/update); paginated AND filtered requests bypass the
+        // cache (else a filtered request would be served the unfiltered cached page).
+        const isDefaultPage = limit === 5000 && offset === 0 && !iocFilters;
         const cacheKey = `ioc:list:${tenantId}`;
         if (isDefaultPage) {
           const cached = cache.get<{ items: any[]; total: number }>('ioc', cacheKey);
@@ -11059,20 +11066,24 @@ Be specific, actionable, and concise. Use security terminology.`;
           }
         }
         // Page + total in parallel — the count lets the UI surface "showing N of M".
+        // Count applies the SAME filters so "showing N of M" reflects the filtered set.
+        const countConds: any[] = [];
+        if (tenantId) countConds.push(eq(iocEntriesTable.tenantId, tenantId));
+        if (type) countConds.push(eq(iocEntriesTable.type as any, type));
+        if (threatLevel) countConds.push(eq(iocEntriesTable.threatLevel as any, threatLevel));
         const [items, totalRows] = await Promise.all([
-          storage.getIocEntries(tenantId, limit, offset),
+          storage.getIocEntries(tenantId, limit, offset, iocFilters),
           // Superadmin (tenantId null) counts across all tenants — matches
           // getIocEntries(null) returning all rows rather than `= NULL` → 0.
-          tenantId
-            ? db.select({ n: sql<number>`count(*)::int` }).from(iocEntriesTable).where(eq(iocEntriesTable.tenantId, tenantId))
-            : db.select({ n: sql<number>`count(*)::int` }).from(iocEntriesTable),
+          db.select({ n: sql<number>`count(*)::int` }).from(iocEntriesTable)
+            .where(countConds.length ? and(...countConds) : undefined),
         ]);
         const total = Number((totalRows as any)[0]?.n ?? items.length);
         if (isDefaultPage) cache.set('ioc', cacheKey, { items, total });
         res.setHeader("X-Total-Count", String(total));
         return res.json(items);
       }
-      const iocs = await storage.searchIocEntries(search as string, tenantId);
+      const iocs = await storage.searchIocEntries(search as string, tenantId, iocFilters);
       res.setHeader("X-Total-Count", String(iocs.length));
       res.json(iocs);
     } catch (error: any) {
