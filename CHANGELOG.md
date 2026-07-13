@@ -2,6 +2,29 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.208.0] - 2026-07-13
+
+### MEDIUM — endpoint agent lost memory-pressure spill failures silently
+
+- **`pushToQueue` ignored `spoolFailedBatch`'s return (`agent/exsiem-agent.js`).**
+  To bound memory during a burst, `pushToQueue` splices the oldest `BATCH_SIZE`
+  off the live queue and journals it to the durable disk spool. It called
+  `spoolFailedBatch(logQueue.splice(...))` fire-and-forget. `spoolFailedBatch`
+  returns `false` when the disk append throws (disk full / read-only FS) — and in
+  that case the spliced-out batch was already removed from the queue but never
+  journaled, so it vanished with no `stats.totalDropped` increment and no
+  `spool-drop` meta event. That is silent, uncounted loss on the exact path the
+  spool exists to protect, and the flush-path caller already handled the same
+  return correctly.
+- **Fix.** Capture the batch; when `spoolFailedBatch` returns `false`, add
+  `batch.length` to `stats.totalDropped` (the queue is over its memory cap, so the
+  batch can't be handed back). A disk-cap *partial* drop is still counted inside
+  `spoolFailedBatch` as before.
+- **Test:** new `agent-queue-drop-count.test.ts` (source-invariant — the agent
+  autostarts on require, so its internals can't be imported) pins that
+  `pushToQueue` honors the spool result and counts the drop, and that the
+  flush-path caller's drop+count is unchanged. Registered in CI.
+
 ## [2.207.0] - 2026-07-13
 
 ### MEDIUM — Ollama auto-discovery wrote platform-wide models from a tenant route

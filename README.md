@@ -9,9 +9,19 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.207.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.208.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.207.0) — MEDIUM: Ollama auto-discovery wrote platform-wide models from a per-tenant admin route:**
+> **Latest (2.208.0) — MEDIUM: endpoint agent lost memory-pressure spill failures silently:** the agent's
+> `pushToQueue` bounds memory during a burst by splicing the oldest batch off the live queue and journaling it to
+> the durable disk spool — but it **ignored `spoolFailedBatch`'s return value**. That helper returns `false` when the
+> disk append itself throws (disk full / read-only FS), so on a spool disk error the spliced-out batch vanished with
+> **no `totalDropped` increment and no `spool-drop` meta event** — invisible loss on the very path the spool exists
+> to protect, and inconsistent with the flush-path caller that honors the same return. It now captures the batch and,
+> when the spool append fails, counts `batch.length` into `stats.totalDropped` (the queue is over its memory cap so
+> it can't be handed back; a disk-cap partial drop is already counted inside `spoolFailedBatch`). New source-invariant
+> test (`agent-queue-drop-count`). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.207.0) — MEDIUM: Ollama auto-discovery wrote platform-wide models from a per-tenant admin route:**
 > `POST /ai/ollama-discover` is a per-tenant admin route, but its discovery (`autoDiscoverAndRegisterOllama`)
 > inserted `ai_models` rows with a **null `tenantId`** — platform-wide, visible to *every* tenant via the
 > `isNull(tenantId)` union — and set the "best" discovered model to priority 1 across **all** tenants' rows of that
