@@ -2,6 +2,43 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.174.0] - 2026-07-13
+
+### Adversarial review: offense-artifact tenant scope hardened (exQL/auth/AI/forensics clean)
+
+A four-cluster sweep (exQL query engine + saved searches, auth/session/MFA lifecycle,
+AI/LLM integration, case/forensics/evidence chain). Three clusters reviewed clean; one
+fail-open authz check hardened; the reported AI-endpoint SSRF was verified as already
+mitigated (a false positive against current code).
+
+- **Offense-artifact GET/PATCH/DELETE tenant scope was fail-open (`routes.ts`).** A
+  user-added offense artifact is created with a null `tenantId` (only its linked
+  `offenseId` is stored), so the linked offense is the authoritative tenant scope. The
+  three by-id handlers checked it as *"deny only if `offense.tenantId` is present and
+  mismatched"* — which fails **open** if an artifact ever had no `offenseId` or its
+  offense carried a null tenant, and the GET/PATCH handlers skipped the check entirely
+  when `offenseId` was falsy. No current creation path produces such a row (POST
+  requires `offenseId` and validates the offense is same-tenant; auto-extraction stamps
+  both), so this was a latent defense-in-depth gap rather than a live exploit — but it
+  diverged from the codebase's fail-closed `assertTenantAccess` norm. All three handlers
+  now require a **positive same-tenant linked-offense match** (deny if the offense is
+  missing or another tenant's), eliminating the fail-open branch.
+
+Verified/​reviewed **clean** (evidence in the reviews): the reported **AI-endpoint SSRF**
+was already mitigated (the AI-model create/patch routes DNS-resolve non-local endpoints
+via `isPublicFetchUrlSafe` since 2.93.0/2.108.0, so a static-internal-A-record hostname
+is rejected at write time — no change made); and the **exQL engine** (allowlisted
+`sql.raw`, bound values, non-overridable `conditions[0]` tenant predicate across every
+tier, capped limits/regex), **auth/session/MFA lifecycle** (pre-MFA sessions blocked,
+replay-protected TOTP + DB lockout, `session.regenerate()` on every privilege change,
+role/tenant-excluding PATCH whitelists), and **case/forensics/evidence chain**
+(`assertTenantAccess` on every by-id route, full-envelope forensic HMAC with constant-time
+verify, `nosniff` + attachment disposition, escaped HTML report) all reviewed clean.
+
+### Tests
+- New gate invariant #163 (offense-artifact GET/PATCH/DELETE must scope by a positive
+  same-tenant linked-offense match, fail-closed). tsc + smoke (13,882) green.
+
 ## [2.173.0] - 2026-07-13
 
 ### Round 78: ingest auth + detection coverage + forensics + UEBA + client contracts
@@ -148,7 +185,6 @@ Four fixes to the ingest and connector paths, each verified against source.
   collector worked. The test now reads the UI keys first (legacy as fallback).
 
 Gates: tsc clean, smoke 13,882/0, security-regression 230/0 (1 new invariant).
-
 ## [2.169.0] - 2026-07-13
 
 ### Adversarial review: Sigma-import YAML alias-expansion DoS (agent control-plane clean)

@@ -1700,6 +1700,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "forensicExporter.ts: printed verification recipe must HMAC over the full envelope digest, not evidenceHash alone");
 }
 
+// ── 163. Offense-artifact GET/PATCH/DELETE tenant scope must be fail-closed ────────
+{
+  const rt = stripComments(read("server/routes.ts"));
+  // A user-added artifact's own tenantId is null, so the linked offense is the
+  // authoritative tenant scope. The check must REQUIRE a positive same-tenant
+  // offense match (deny if offense missing/other-tenant), not merely allow access
+  // unless an explicit mismatch — the old form failed open on a null-tenant offense
+  // or an offenseId-less artifact. Require the fail-closed pattern on all three
+  // by-id handlers and forbid the old allow-unless-mismatch form.
+  const failClosed = (rt.match(/if \(!offense \|\| \(offense as any\)\.tenantId !== tenantId\)/g) || []).length;
+  ok(failClosed >= 3 &&
+     !/if \(tenantId && offense\?\.tenantId && offense\.tenantId !== tenantId\)/.test(rt),
+    "routes.ts: offense-artifact GET/PATCH/DELETE must scope by a positive same-tenant linked-offense match (fail-closed), not allow-unless-explicit-mismatch (found " + failClosed + " fail-closed checks, need >=3)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

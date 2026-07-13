@@ -9413,11 +9413,15 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!artifact) {
         return res.status(404).json({ message: "Artifact not found" });
       }
-      if (artifact.offenseId) {
-        const offense = await storage.getOffense(artifact.offenseId);
-        if (tenantId && offense?.tenantId && offense.tenantId !== tenantId) {
-          return res.status(404).json({ message: "Artifact not found" });
-        }
+      // Fail-closed tenant scope via the linked offense (the authoritative field —
+      // a user-added artifact's own tenantId is null). The prior check allowed
+      // access when the artifact had no offenseId, the offense was missing, or the
+      // offense's tenant was null; every artifact is created with a same-tenant
+      // offenseId, so requiring a positive same-tenant offense match denies only
+      // orphaned/cross-tenant rows.
+      const offense = artifact.offenseId ? await storage.getOffense(artifact.offenseId) : undefined;
+      if (!offense || (offense as any).tenantId !== tenantId) {
+        return res.status(404).json({ message: "Artifact not found" });
       }
       res.json(artifact);
     } catch (error: any) {
@@ -9436,15 +9440,16 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!artifact) {
         return res.status(404).json({ message: "Artifact not found" });
       }
-      
-      // Verify tenant isolation via the offense
-      if (artifact.offenseId) {
-        const offense = await storage.getOffense(artifact.offenseId);
-        if (tenantId && offense?.tenantId && offense.tenantId !== tenantId) {
-          return res.status(404).json({ message: "Artifact not found" });
-        }
+
+      // Fail-closed tenant scope via the linked offense (the authoritative field —
+      // a user-added artifact's own tenantId is null). Require a positive same-tenant
+      // offense match rather than allowing access unless an explicit mismatch, so an
+      // artifact with no offenseId or a null-tenant offense can't be edited cross-tenant.
+      const offense = artifact.offenseId ? await storage.getOffense(artifact.offenseId) : undefined;
+      if (!offense || (offense as any).tenantId !== tenantId) {
+        return res.status(404).json({ message: "Artifact not found" });
       }
-      
+
       const updatedArtifact = await storage.updateOffenseArtifact(id, {
         description,
         confidence,
@@ -9471,17 +9476,16 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(404).json({ message: "Artifact not found" });
       }
 
-      // Primary tenant check via artifact.tenantId (direct column)
-      if (tenantId && (artifact as any).tenantId && (artifact as any).tenantId !== tenantId) {
+      // Tenant scope: the artifact's own tenantId is null for user-added rows, so
+      // the linked offense (always same-tenant at creation) is authoritative. Require
+      // a positive same-tenant offense match (fail-closed), and reject outright if a
+      // direct artifact.tenantId is present and mismatched (defense-in-depth).
+      if ((artifact as any).tenantId && (artifact as any).tenantId !== tenantId) {
         return res.status(404).json({ message: "Artifact not found" });
       }
-
-      // Secondary check via linked offense (defense-in-depth)
-      if (artifact.offenseId) {
-        const offense = await storage.getOffense(artifact.offenseId);
-        if (tenantId && offense?.tenantId && offense.tenantId !== tenantId) {
-          return res.status(404).json({ message: "Artifact not found" });
-        }
+      const offense = artifact.offenseId ? await storage.getOffense(artifact.offenseId) : undefined;
+      if (!offense || (offense as any).tenantId !== tenantId) {
+        return res.status(404).json({ message: "Artifact not found" });
       }
 
       await storage.deleteOffenseArtifact(id, tenantId);

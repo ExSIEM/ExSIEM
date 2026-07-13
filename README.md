@@ -9,9 +9,26 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.173.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.174.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.173.0) — Round 78: seven fixes across ingest auth, detection coverage, forensics, UEBA & client
+> **Latest (2.174.0) — Adversarial review: offense-artifact tenant scope hardened (exQL/auth/AI/forensics clean):** a
+> four-cluster sweep (exQL query engine + saved searches, auth/session/MFA lifecycle, AI/LLM integration,
+> case/forensics/evidence chain). **Offense-artifact authz —** a user-added artifact stores only its linked
+> `offenseId` (its own `tenantId` is null), so the linked offense is the authoritative tenant scope; the by-id
+> GET/PATCH/DELETE handlers checked it as "deny only if the offense's tenant is present and mismatched" — fail-**open**
+> if an artifact ever lacked an `offenseId` or its offense had a null tenant. No current path produces such a row
+> (defense-in-depth, not a live exploit), but all three now require a **positive same-tenant linked-offense match**,
+> aligning with the codebase's fail-closed norm. **AI-endpoint SSRF reported but verified already-mitigated —** the
+> AI-model create/patch routes already DNS-resolve non-local endpoints via `isPublicFetchUrlSafe` before storing (since
+> 2.93.0/2.108.0), so a hostname with a static internal A record is rejected at write time; no change made (not
+> "fixed" to avoid a phantom edit). The **exQL engine** (allowlisted `sql.raw`, bound values, non-overridable
+> `conditions[0]` tenant predicate across every tier, capped limits/regex), **auth/session/MFA lifecycle** (pre-MFA
+> sessions can't reach protected routes, replay-protected TOTP + DB lockout, `session.regenerate()` on every privilege
+> change, role/tenant-excluding PATCH whitelists), and **case/forensics/evidence chain** (`assertTenantAccess` on every
+> by-id route, full-envelope forensic HMAC with constant-time verify, `nosniff` + attachment disposition, escaped HTML
+> report) all reviewed clean. New gate invariant #163; tsc + smoke (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.173.0) — Round 78: seven fixes across ingest auth, detection coverage, forensics, UEBA & client
 > contracts.** **Push-source auth (severe) —** creating a webhook/cloud/agent/beats/kafka log source returned the
 > **hashed** token instead of the raw one (only the hash is persisted), so any device configured with the shown
 > value could never authenticate — inbound ingestion for every UI-created push source was dead; the create response
@@ -75,7 +92,6 @@
 > extraConfig keys while the UI (and the pollers) use `githubOrg` / `zoneId`, so "Test Connection" always failed
 > for UI-configured collectors even though scheduled polling worked; the test now reads the UI keys first. 1 new
 > gate invariant; gate 230/230, tsc + smoke (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
-
 > **Previous (2.169.0) — Adversarial review: Sigma-import YAML alias-expansion DoS (agent control-plane clean):** a
 > two-cluster sweep (endpoint-agent control plane, file-upload/import handlers), one verified defect fixed. **Sigma
 > import DoS (HIGH, cross-tenant) —** the importer's dedup key for an id-less rule did `JSON.stringify(detection)`, but
