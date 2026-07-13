@@ -103,6 +103,8 @@ jobs:
         run: npx tsx tests/agent-sequence-correlation.test.ts
       - name: Sigma long value-list any-of (engine contains_any operator + SQL count clause, import no longer dead-rules)
         run: npx tsx tests/sigma-contains-any.test.ts
+      - name: Sigma dead-rule guard (parenthesized / resolves-to-zero conditions fail into errors[] not an enabled silent-blackout rule)
+        run: npx tsx tests/sigma-dead-rule-guard.test.ts
       - name: Honey-token flush-path scan (planted-secret detection wired into ingest, tenant-scoped, short-token guard)
         run: npx tsx tests/honey-token-scan.test.ts
       - name: Scheduled-report email delivery (recipients emailed w/ PDF, best-effort, no false success)
