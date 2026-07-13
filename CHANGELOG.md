@@ -2,6 +2,47 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.196.0] - 2026-07-13
+
+### CRITICAL — a DB outage silently destroyed logs instead of spilling them
+
+A full-codebase audit found the flagship zero-drop guarantee was defeated by the
+last-resort tier of the batch insert path.
+
+- **`createSecurityLogBatch` dead-lettered the whole batch on a DB outage instead
+  of throwing (`storage.ts`, `batchLogWriter.ts`).** The batch insert has three
+  tiers: COPY → unnest → a bisect quarantine that isolates a genuine poison row
+  (bad FK, over-length value) by halving a failing batch and dead-lettering the
+  single offender. But the bisect catch caught **every** error and, at one row,
+  logged + dead-lettered it and returned a count — it never rethrew. So when the
+  DB was unreachable (failover, pool exhaustion), every `db.insert` threw a
+  connection error, the recursion bisected the batch down to single rows and
+  dead-lettered each one, and `createSecurityLogBatch` resolved normally.
+  `batchLogWriter.flush` only spills to the durable disk spool / requeues inside
+  its `catch` (relies on a throw), so nothing spilled, `stats.totalWritten` counted
+  the batch as persisted, and the SSE/enrichment fan-out fired for rows that were
+  never written — the events were lost, precisely when the spool exists to save
+  them. The same swallow also (a) made runtime spool **replay** ack-and-delete a
+  segment after a dead-lettered write — destroying already-durable data during a
+  blip — because `replayFromSpool` only skips `ack()` if the write *throws*, and
+  (b) made graceful **shutdown** `flushAll()` into the dead-letter void before
+  `spillAllLanes()` ran, so a DB-down deploy lost everything buffered.
+- **Fix: distinguish transport failure from a per-row data error.** The
+  unnest-fallback catch and the bisect catch now rethrow when
+  `isConnectionError(err)` (the same connection-class classifier the read-replica
+  failover uses — pg connection codes + terminating/shutdown/timeout messages, and
+  explicitly *not* constraint/syntax violations). A DB-down error propagates so the
+  writer's requeue + durable spill engage and replay retains its segment; a genuine
+  per-row constraint violation is still bisected and dead-lettered. One distinction
+  restores live-ingest spill, ack-only-on-real-success replay, and shutdown-drain
+  simultaneously.
+- **Test:** new DB-free behavioral `ingest-outage-spill.test.ts` (6 assertions) —
+  points the pools at a dead port so every insert is `ECONNREFUSED` and asserts the
+  batch call **rejects** on both the live COPY/unnest path and the idempotent replay
+  path (pre-fix it resolved after dead-lettering), plus source-invariant guards that
+  the rethrow precedes the dead-letter and the poison-row bisection still exists.
+  Registered in CI. tsc + security-regression gate 269 green.
+
 ## [2.195.0] - 2026-07-13
 
 ### Round 98: Purple Team results-never-render + license-activation dead branch

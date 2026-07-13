@@ -9,9 +9,27 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.195.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.196.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.195.0) — Round 98: Purple Team results-never-render + license-activation dead branch:** two verified
+> **Latest (2.196.0) — CRITICAL zero-drop fix: a DB outage silently destroyed logs instead of spilling them:** a
+> full-codebase audit found that the flagship zero-drop guarantee was defeated by its own last-resort insert tier.
+> `createSecurityLogBatch` (every ingested log flows through it) has three tiers — COPY → unnest → **bisect** — where
+> the bisect tier isolates a genuine poison row by halving a failing batch and dead-lettering the single offending
+> row. But its catch caught **every** error and, at one row, dead-lettered it and returned a count — it never
+> rethrew. So during a transient DB outage (failover, pool exhaustion) *every* insert threw a connection error, the
+> recursion bisected the whole batch down to single rows and dead-lettered each one, and the function **resolved
+> normally**. `batchLogWriter.flush` only spills to the durable disk spool / requeues inside its `catch` (it relies
+> on a throw), so nothing spilled, the batch was counted as written, and the events were **lost** — at exactly the
+> moment the spool exists to protect. The same silent swallow made spool **replay** ack-and-delete segments after a
+> dead-lettered write (destroying already-durable data during a blip) and made graceful **shutdown** flush into the
+> void before spilling. Fix: the unnest-fallback and bisect catches now **rethrow when the error is a
+> connection/transport failure** (`isConnectionError`) — a DB-down error is not a per-row data problem, so it
+> propagates and the writer's requeue + durable spill engage; genuine per-row constraint violations are still
+> bisected and dead-lettered. One distinction restores live-ingest spill, ack-only-on-real-success replay, and
+> shutdown-drain together. New DB-free behavioral test (`ingest-outage-spill`, 6 assertions — points the pools at a
+> dead port and asserts the batch call *rejects* on both the live and idempotent-replay paths). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.195.0) — Round 98: Purple Team results-never-render + license-activation dead branch:** two verified
 > client-contract fixes. **Purple Team per-scenario results never rendered / async runs stuck on "RUNNING"
 > (`purple-team.tsx`).** The `GET /api/purple-team/runs` list endpoint intentionally returns run *summaries* without
 > per-scenario `results`, but the scenario grid read `latestRun?.results` (from `runs[0]`), so every scenario showed
