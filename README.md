@@ -9,9 +9,18 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.175.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.176.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.175.0) — Ingest memory leak: threat-scoring state now stays bounded:** the inline anomaly scorer
+> **Latest (2.176.0) — Round 79: AI incident narratives now generate for BLADE & correlation offenses:** the
+> incident-narrative engine attributes its generated note to `offense.createdBy ?? assignedTo` and early-returns
+> when that's null (because `offense_notes.author_id` is `NOT NULL`). But the two **primary** offense sources —
+> BLADE/UEBA (`createBladeOffense`) and the correlation engine (`createOffenseFromAlert`) — inserted their offenses
+> with **no author**, so their `enqueueNarrativeGeneration` calls were silent no-ops: only offenses created with an
+> explicit author (e.g. the AI-file-analysis path) ever got an AI narrative. Both inserts now attribute to the
+> `system` actor (matching the existing auto-offense path), so BLADE anomalies and correlation offenses get their
+> Phase-3 narratives. tsc + smoke (13,882) + security-regression (232) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.175.0) — Ingest memory leak: threat-scoring state now stays bounded:** the inline anomaly scorer
 > (`ingestThreatScoring.ts`, run on every ingested log via `storage.createSecurityLogBatch`) keeps a per-tenant map
 > of per-IP sliding-window state for novelty/burst detection. It had an `evictStaleIpState()` routine that **nothing
 > ever called** — so nothing removed stale entries: the 100k-per-tenant soft cap only drops entries on *overflow*

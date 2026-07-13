@@ -98,6 +98,11 @@ async function createBladeOffense(anomaly: any, triage: any | null, tenantId: st
       category,
       riskScore: anomaly.severity === "critical" ? 90 : 70,
       logCount: Array.isArray(anomaly.relatedLogIds) ? anomaly.relatedLogIds.length || 1 : 1,
+      // Attribute to the system actor so the incident-narrative engine can proceed:
+      // generateOffenseNarrative needs a non-null author (offense_notes.author_id is
+      // NOT NULL) and otherwise early-returns, so BLADE offenses got no narrative.
+      // Matches the auto-offense path in routes.ts.
+      createdBy: "system",
       lastUpdated: new Date(),
     } as any).returning();
 

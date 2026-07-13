@@ -1367,6 +1367,10 @@ export async function createOffenseFromAlert(alert: any, tenantId: string, log: 
         source: "correlation_engine",
         category: alert.category || "other",
         logCount: 1,
+        // System-attributed so the incident-narrative engine can run (it needs a
+        // non-null author for offense_notes.author_id and otherwise skips) — without
+        // this, correlation-engine offenses never got an AI narrative.
+        createdBy: "system",
         lastUpdated: new Date(),
       } as any).returning();
       if (!created) return;

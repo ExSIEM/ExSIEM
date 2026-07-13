@@ -2,6 +2,25 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.176.0] - 2026-07-13
+
+### Round 79: AI incident narratives for BLADE & correlation offenses
+
+- **BLADE and correlation offenses never got an AI narrative (`uebaEngine.ts`,
+  `realtimePipeline.ts`).** `generateOffenseNarrative` sets the narrative note's author
+  to `offense.createdBy ?? offense.assignedTo` and early-returns when that resolves to
+  null (`offense_notes.author_id` is `NOT NULL`). But `createBladeOffense` (BLADE/UEBA
+  anomalies) and `createOffenseFromAlert` (the correlation engine) — the two primary
+  offense sources — inserted their offenses with no `createdBy`/`assignedTo`, so their
+  `enqueueNarrativeGeneration` calls were silent no-ops; only offenses created with an
+  explicit author (e.g. the AI-file-analysis path, which sets `createdBy:"system"`) ever
+  produced a narrative. Both inserts now attribute to the `system` actor (same value the
+  auto-offense path already uses), so BLADE anomalies and correlation offenses get their
+  Phase-3 incident narratives. (Deferred from Round 78; resolved after confirming
+  `createdBy:"system"` is the established convention for engine-generated offenses.)
+
+Gates: tsc clean, smoke 13,882/0, security-regression 232/0.
+
 ## [2.175.0] - 2026-07-13
 
 ### Ingest memory leak — threat-scoring state now stays bounded
