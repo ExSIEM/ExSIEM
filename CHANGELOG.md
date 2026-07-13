@@ -2,6 +2,35 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.212.0] - 2026-07-13
+
+### MEDIUM — cryptominer suspicious-path detection was dead off-Linux
+
+- **Rule #2 checked `proc.exe`, which was resolved only on Linux
+  (`agent/exsiem-cryptomine.js`).** The cryptojacking detector's second rule —
+  sustained high CPU from a suspicious executable path (fileless / dropped miner,
+  T1496) — matches on `proc.exe`, but the poll loop resolved `proc.exe` only when
+  `platform === "linux"`. On macOS and Windows it stayed `null`, so
+  `isSuspiciousExePath(null)` was always false and the rule never fired. A renamed,
+  flag-stripped miner running from `/tmp` (macOS) or `%TEMP%` (Windows) — exactly
+  the case this rule exists for — was caught on Linux and missed elsewhere. (The
+  name/cmdline signature branch still worked cross-platform.)
+- **Fix: resolve the exe path on every platform, for candidates only.** As on
+  Linux (resolve only for a sustained-high-CPU candidate so a busy host isn't
+  hammered): macOS reuses the `ps command=` invocation already enumerated (new
+  `firstAbsPath` helper takes its leading absolute-path token — no extra exec);
+  Windows adds `resolveExeWindows`, a targeted `Get-Process -Id <pid>` path lookup
+  (pid is an integer from the perf CSV; the bulk enumeration skips paths for speed).
+  `isSuspiciousExePath` learned the Windows staging dirs — backslash `\Temp\`
+  (covers `C:\Windows\Temp\` and `…\AppData\Local\Temp\`) and `\Users\Public\` —
+  while Program Files / System32 stay benign (the POSIX hidden-dir scan splits on
+  `/`, so Windows paths needed explicit patterns).
+- **Test + CI gap.** Extended `agent-cryptomine.test.ts` to 161 assertions
+  (Windows temp paths suspicious / System32 benign, `firstAbsPath` extraction,
+  `classifyProcess` firing for a Windows `%TEMP%` and a macOS `/tmp` miner), and
+  registered the suite in CI — like `agent-kmod`, it existed but was never wired
+  into the workflow.
+
 ## [2.211.0] - 2026-07-13
 
 ### Round 106 — SOAR "On Success: stop" silently ignored (destructive steps ran anyway)

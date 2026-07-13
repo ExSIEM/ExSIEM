@@ -9,9 +9,20 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.211.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.212.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.211.0) — Round 106: SOAR "On Success: stop" was silently ignored (destructive steps ran anyway):**
+> **Latest (2.212.0) — MEDIUM: cryptominer "suspicious path" detection was dead on macOS + Windows:** the endpoint
+> agent's cryptojacking rule #2 — sustained high CPU from a suspicious executable path (the fileless / dropped-miner
+> case, T1496) — checks `proc.exe`, but `proc.exe` was resolved **only on Linux**, so it was always `null` (and the
+> rule always dead) on macOS and Windows. A renamed, flag-stripped miner running from `/tmp` or `%TEMP%` was caught
+> on Linux but missed on the other two platforms; the signature branch still worked everywhere. The agent now
+> resolves the exe path for a sustained-high-CPU candidate on **every** platform (only for candidates, so a busy host
+> isn't hammered): macOS reuses the `ps command=` path already in hand (no extra exec), Windows does a targeted
+> `Get-Process -Id <pid>` lookup, and `isSuspiciousExePath` learned the Windows staging dirs (`\Temp\`,
+> `\Users\Public\`) while keeping Program Files / System32 benign. Extended `agent-cryptomine.test.ts` (161
+> assertions) and — like `agent-kmod` — **registered it in CI**, where it had never been wired. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.211.0) — Round 106: SOAR "On Success: stop" was silently ignored (destructive steps ran anyway):**
 > a verified full-audit finding. The visual playbook builder's "On Success" dropdown only ever emits
 > `continue`/`stop`/`skip_next` (`soar-playbooks.tsx`), but the engine's success-path handler
 > (`server/soarEngine.ts`) checked only the schema token `"end"` for a halt. A builder-authored `"stop"` — the token an
