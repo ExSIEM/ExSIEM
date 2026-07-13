@@ -9,9 +9,21 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.181.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.182.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.181.0) — Round 83: S3/MinIO cold-tier bucket-path + SOAR disable_user failure semantics:** two
+> **Latest (2.182.0) — Round 84: API-key scope-confinement bypass on offense/log alt-mounts (HIGH):** the
+> `socOperations` router is mounted at `/api`, `/api/soc`, AND `/api/v1`, but the API-key `WRITE_PATH_RULES` offense
+> and log-ingestion entries listed only the `/api` (+`/api/siem`) spellings. Its two state-changing routes that carry
+> no inline `requireScope` — `POST /offenses/bulk/update` (status/severity/assignee/close on up to 1000 offenses) and
+> `POST /logs/ingest/batch` — were therefore reachable at `/api/soc/offenses/bulk/update` and `/api/v1/…`, where
+> `keyAllowsWriteToPath` found no matching prefix and fell through to the coarse "holds any write scope" floor. An
+> ingestion-only key scoped `write:logs` (no `write:offenses`) could bulk-close/reassign offenses simply by choosing
+> the `/api/soc` mount — the identical request to `/api/offenses/bulk/update` is correctly denied. This is the exact
+> bug class already fixed for IOCs in Round 80; the offense and log rules were missed. Both now enumerate the
+> `/api/soc` and `/api/v1` spellings. New gate invariant #175; tsc + smoke (13,882) + security-regression (245) green.
+> See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.181.0) — Round 83: S3/MinIO cold-tier bucket-path + SOAR disable_user failure semantics:** two
 > verified fixes on the storage and response paths. **Cold tiering to every S3-compatible custom endpoint was broken
 > (HIGH), `logStorageService.ts`.** `writeToS3Bucket`/`readFromS3Bucket`/`deleteFromS3Bucket` build the request URL as
 > `{endpoint}/{objectKey}` on a custom endpoint (which every MinIO bucket uses, and any S3-compatible store), omitting

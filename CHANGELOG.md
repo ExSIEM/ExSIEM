@@ -2,6 +2,30 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.182.0] - 2026-07-13
+
+### Round 84: API-key scope-confinement bypass on offense/log alternate mounts (HIGH)
+
+- **A scope-restricted API key could mutate offenses and ingest logs via the `/api/soc` and `/api/v1`
+  mounts, `server/apiKeyService.ts`.** `socOperations` is mounted three times
+  (`server/routes.ts:18494-18500`): `/api`, `/api/soc`, and `/api/v1`. Two of its state-changing
+  routes carry no inline `requireScope` and rely entirely on the API-key write-path floor for per-key
+  scope confinement: `POST /offenses/bulk/update` (`socOperations.ts:57` — bulk status/severity/
+  assignee change and close on up to 1000 offenses) and `POST /logs/ingest/batch`
+  (`socOperations.ts:264`). But `WRITE_PATH_RULES` mapped offenses by `["/api/offenses",
+  "/api/siem/offenses"]` and logs by `["/api/logs", …]` — neither listing the `/api/soc` or `/api/v1`
+  spellings. So at `POST /api/soc/offenses/bulk/update`, `keyAllowsWriteToPath` found no matching
+  prefix and fell through to the coarse `keyAllowsWrite` floor (any write-ish scope passes). An
+  ingestion-only key scoped strictly to `write:logs` could bulk-close/reassign offenses — while the
+  identical request to `/api/offenses/bulk/update` is correctly denied (requires `write:offenses`).
+  Same for a `write:offenses`-only key ingesting logs via `/api/soc/logs/ingest/batch`. This is the
+  exact bug class already fixed for IOCs in Round 80 (the comment at `apiKeyService.ts:207` even
+  enumerates `/api/soc/iocs`, `/api/v1/iocs`); the offense and log rules were missed. Both rules now
+  list the `/api/soc` and `/api/v1` spellings.
+
+Gates: `tsc --noEmit` clean, smoke 13,882/0, security-regression 244 → 245 (invariant #175 offense/log
+alt-mount write-path coverage).
+
 ## [2.181.0] - 2026-07-13
 
 ### Round 83: S3/MinIO cold-tier bucket-path + SOAR disable_user failure semantics

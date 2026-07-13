@@ -1846,6 +1846,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "soarEngine.ts: disable_user must throw on a non-2xx IdP response (mirror api_call), not record success");
 }
 
+// ── 175. API-key write-map must cover offense/log socOperations alt-mounts ─────────
+{
+  const ak = stripComments(read("server/apiKeyService.ts"));
+  // socOperations mounts at /api, /api/soc AND /api/v1; its state-changing offense
+  // bulk-update and log ingest-batch routes carry no inline requireScope, so the
+  // WRITE_PATH_RULES prefixes must list the /api/soc and /api/v1 spellings or a key
+  // lacking write:offenses / write:logs escapes confinement via the alternate mount.
+  ok(/\/api\/soc\/offenses/.test(ak) && /\/api\/v1\/offenses/.test(ak) &&
+     /\/api\/soc\/logs/.test(ak) && /\/api\/v1\/logs/.test(ak),
+    "apiKeyService.ts: WRITE_PATH_RULES must map /api/soc|/api/v1 offense and log mounts so write:offenses/write:logs are enforceable there");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -196,8 +196,10 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // key can't reach these — they require config-management. Otherwise an admin who
   // mints a "push logs" key unknowingly grants it the power to wipe/archive all logs.
   { prefixes: ["/api/logs/emergency-cleanup", "/api/logs/archive", "/api/logs/cleanup"], scopes: ["manage:config"] },
-  // Log ingestion.
-  { prefixes: ["/api/logs", "/api/log/", "/api/ingest", "/api/siem/logs", "/api/agents/logs", "/api/otlp", "/api/hec", "/api/collector"], scopes: ["write:logs"] },
+  // Log ingestion. socOperations (POST /logs/ingest/batch) is mounted at /api, /api/soc
+  // AND /api/v1, so include the /api/soc and /api/v1 spellings or a key lacking write:logs
+  // slips through the coarse write-floor at those mounts.
+  { prefixes: ["/api/logs", "/api/log/", "/api/ingest", "/api/siem/logs", "/api/agents/logs", "/api/otlp", "/api/hec", "/api/collector", "/api/soc/logs", "/api/v1/logs"], scopes: ["write:logs"] },
   // Detection content (rules / sigma / suppression / gate).
   { prefixes: ["/api/correlation-rules", "/api/detection-rules", "/api/siem/correlation-rules", "/api/siem/rules", "/api/sigma", "/api/rules", "/api/suppression", "/api/log-gate", "/api/gate-rules", "/api/agent-detection-rules"], scopes: ["manage:rules"] },
   // SOAR playbooks.
@@ -214,8 +216,11 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // alias rewritten to it. Include /api/siem/alerts or write:alerts is
   // unenforceable on the real mount.
   { prefixes: ["/api/alerts", "/api/soc/alerts", "/api/siem/alerts"], scopes: ["write:alerts", "use:ai", "manage:ai"] },
-  // Offenses (incl. AI investigate sub-action).
-  { prefixes: ["/api/offenses", "/api/siem/offenses"], scopes: ["write:offenses", "use:ai", "manage:ai"] },
+  // Offenses (incl. AI investigate sub-action). socOperations (POST /offenses/bulk/update
+  // — status/severity/assignee/close on up to 1000 offenses, no inline requireScope) is
+  // mounted at /api, /api/soc AND /api/v1, so include the /api/soc and /api/v1 spellings or
+  // a key lacking write:offenses slips through the coarse write-floor at those mounts.
+  { prefixes: ["/api/offenses", "/api/siem/offenses", "/api/soc/offenses", "/api/v1/offenses"], scopes: ["write:offenses", "use:ai", "manage:ai"] },
   // Cases.
   { prefixes: ["/api/cases"], scopes: ["write:cases"] },
   // UEBA.
