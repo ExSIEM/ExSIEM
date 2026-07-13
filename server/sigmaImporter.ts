@@ -74,6 +74,38 @@ export function parseMultipleSigmaYaml(yamlText: string): SigmaRule[] {
     });
 }
 
+/**
+ * Serialize a value to a stable-ish string for use as a dedup key, walking with a
+ * GLOBAL node budget so shared object references can't amplify the work.
+ *
+ * A Sigma rule's `detection` comes from `yaml.loadAll`, which resolves YAML
+ * anchors/aliases (`&a` / `*a`) as SHARED object references. Plain
+ * `JSON.stringify` expands every shared reference into a full copy, so a tiny
+ * "anchor bomb" (a few hundred bytes of nested aliases) explodes into an
+ * exponential-size string and blocks the single Node event loop for seconds —
+ * a cross-tenant DoS reachable from the content-developer role. This walk
+ * decrements one shared budget per node VISIT (not per unique node), so a DAG
+ * that would expand to billions of nodes is aborted after `maxNodes` visits;
+ * worst-case work is O(maxNodes), and a depth cap bounds recursion. The result
+ * only needs to be stable enough to dedup identical rules within one batch, not
+ * a canonical hash — truncation on a pathological input is acceptable (it just
+ * makes two distinct bombs share a key, which at worst skips one as a dup).
+ */
+function boundedKey(value: unknown, maxNodes = 20000, maxDepth = 24): string {
+  let budget = maxNodes;
+  const walk = (v: unknown, depth: number): string => {
+    if (budget-- <= 0 || depth > maxDepth) return "…"; // budget/depth exhausted
+    if (v === null || typeof v !== "object") {
+      const s = JSON.stringify(v);
+      return s === undefined ? "null" : s;
+    }
+    if (Array.isArray(v)) return "[" + v.map((x) => walk(x, depth + 1)).join(",") + "]";
+    const keys = Object.keys(v as Record<string, unknown>).sort();
+    return "{" + keys.map((k) => JSON.stringify(k) + ":" + walk((v as any)[k], depth + 1)).join(",") + "}";
+  };
+  return walk(value, 0);
+}
+
 // ── Field Mapping ──────────────────────────────────────────────────────────────
 
 /**
@@ -562,9 +594,12 @@ export async function importSigmaRules(
   const seenKeys = new Set<string>();
   for (const sigma of sigmaRules) {
     try {
+      // boundedKey (not JSON.stringify): detection may be a YAML anchor/alias DAG
+      // whose shared references JSON.stringify would expand exponentially, freezing
+      // the event loop (cross-tenant DoS from the content-dev role).
       const key = sigma.id
         ? `id:${sigma.id}`
-        : `c:${sigma.title ?? ""}|${JSON.stringify(sigma.detection ?? {})}`;
+        : `c:${sigma.title ?? ""}|${boundedKey(sigma.detection ?? {})}`;
       if ((sigma.id && existingSigmaIds.has(sigma.id)) || seenKeys.has(key)) {
         result.skipped++;
         continue;

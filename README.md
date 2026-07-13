@@ -9,9 +9,25 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.168.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.169.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.168.0) — AI-budget cleanup part 2: delete the orphaned in-memory budget store:** the follow-through
+> **Latest (2.169.0) — Adversarial review: Sigma-import YAML alias-expansion DoS (agent control-plane clean):** a
+> two-cluster sweep (endpoint-agent control plane, file-upload/import handlers), one verified defect fixed. **Sigma
+> import DoS (HIGH, cross-tenant) —** the importer's dedup key for an id-less rule did `JSON.stringify(detection)`, but
+> `detection` comes from `yaml.loadAll` which resolves YAML anchors/aliases as *shared object references*;
+> `JSON.stringify` expands each shared ref into a full copy, so a few-hundred-byte "anchor bomb" (nested aliases, no
+> `id`) explodes into an exponential-size string that freezes the single Node event loop for seconds — a cross-tenant
+> DoS from the `content_developer` role via `POST /api/siem/sigma/import`. Replaced with a bounded `boundedKey` walk
+> (one shared node budget per visit, depth-capped), so a DAG that would expand to billions of nodes aborts after 20k
+> visits. Empirically verified: the anchor bomb took `JSON.stringify` 5.4 s / 469 MB vs. `boundedKey` 5 ms / 76 KB.
+> The **endpoint-agent control plane reviewed clean** (charset-constrained shell interpolation with stricter agent-side
+> re-validation, tenant-asserted + agent-id-scoped command enqueue, Bearer+mTLS auth with no impersonation path,
+> secret masking, SHA-256-gated upgrades), as did the rest of the upload surface (adm-zip only on a license-keyed
+> MaxMind download never extracted to disk, memory-capped MIME-allow-listed multer uploads with sanitized filenames,
+> role-gated tenant-scoped byte-capped CSV/OCSF imports, global prototype-pollution stripping). New gate invariant
+> #159; gate 229/229, tsc + smoke (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.168.0) — AI-budget cleanup part 2: delete the orphaned in-memory budget store:** the follow-through
 > to the enterprise-route consolidation. Once the enterprise routes stopped populating it, `aiLoadBalancer`'s
 > in-memory tenant-budget map had **no writer left** — so its remaining readers were dead too: `/api/ai/stats`
 > surfaced an always-empty budget block, and the load-balancer's `executeRequest` gate could never trip. Removed the

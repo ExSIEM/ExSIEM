@@ -1654,6 +1654,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "productionSiem.ts: both conditions and ruleLogic.conditions must run the isSafeRegex refinement (refineRegexConditions), else a ReDoS pattern bypasses via ruleLogic.conditions");
 }
 
+// ── 159. Sigma-import dedup key must be a bounded walk, not JSON.stringify(DAG) ────
+{
+  const si = stripComments(read("server/sigmaImporter.ts"));
+  // detection comes from yaml.loadAll, which resolves anchors/aliases as SHARED
+  // object references; JSON.stringify expands them exponentially → a few-hundred-
+  // byte "anchor bomb" freezes the event loop for seconds (cross-tenant DoS from
+  // the content-dev role). The id-less dedup key must use the budgeted boundedKey
+  // walk, never JSON.stringify on the raw detection object.
+  ok(/function boundedKey\(/.test(si) &&
+     /boundedKey\(sigma\.detection/.test(si) &&
+     !/JSON\.stringify\(sigma\.detection/.test(si),
+    "sigmaImporter.ts: id-less dedup key must use the bounded boundedKey walk, not JSON.stringify(sigma.detection) (YAML alias-expansion DoS)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

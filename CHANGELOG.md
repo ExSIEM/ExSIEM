@@ -2,6 +2,44 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.169.0] - 2026-07-13
+
+### Adversarial review: Sigma-import YAML alias-expansion DoS (agent control-plane clean)
+
+A two-cluster sweep (endpoint-agent control plane, file-upload/import handlers). One
+real defect fixed; the agent control plane and the rest of the upload surface reviewed
+clean against the enforcement code.
+
+- **Sigma-import YAML alias-expansion DoS (HIGH, cross-tenant), `sigmaImporter.ts`.**
+  The importer's per-batch dedup key for an id-less Sigma rule was
+  `` `c:${title}|${JSON.stringify(sigma.detection ?? {})}` ``. `detection` comes from
+  `yaml.loadAll`, which resolves YAML anchors/aliases (`&a` / `*a`) as **shared object
+  references**; `JSON.stringify` expands every shared reference into a full copy, so a
+  few-hundred-byte "anchor bomb" (nested aliases, no `id` field) explodes into an
+  exponential-size string that blocks the single Node event loop for seconds before
+  throwing `Invalid string length`. Reachable from the `content_developer` role via
+  `POST /api/siem/sigma/import`, so one tenant could freeze ingestion, correlation, and
+  the API for **all** tenants. Replaced the key with a bounded `boundedKey` walk that
+  decrements one shared node budget per visit (not per unique node), so a DAG that
+  would expand to billions of nodes is aborted after 20k visits — O(budget) work,
+  depth-capped. **Empirically verified:** the reviewer's 8-level anchor bomb took
+  `JSON.stringify` 5.4 s to build a 469 MB string vs. `boundedKey` 5 ms for a 76 KB key.
+
+Reviewed **clean** (evidence in the reviews): the entire endpoint-agent control plane —
+active-response command execution is charset-constrained at the shell with stricter
+agent-side re-validation, active-response/live-query/config-push enqueue is tenant-
+asserted and agent-id-scoped, agent auth is Bearer + optional-mTLS with no
+impersonation path, secrets are masked, and auto-upgrade is SHA-256-gated; plus the
+rest of the upload surface — adm-zip is used only on a license-keyed MaxMind download
+(never extracted to disk, size-guarded), multer uploads are memory-capped with MIME
+allow-lists and sanitized filenames, CSV/OCSF imports are role-gated + tenant-scoped +
+byte-capped, prototype-pollution is stripped globally, and js-yaml v4 gives no
+`!!js/function` RCE.
+
+### Tests
+- New gate invariant #159 (Sigma dedup key must use the bounded walk, not
+  JSON.stringify on the raw detection DAG). gate 229/229, tsc + smoke (13,882) green.
+
 ## [2.168.0] - 2026-07-13
 
 ### AI-budget cleanup part 2 — delete the orphaned in-memory budget store
