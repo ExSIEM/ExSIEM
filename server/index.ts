@@ -31,7 +31,7 @@ import { optimizeDatabase, optimizeBrinIndexes, startPartitionScheduler } from "
 import { startStagingFlusher } from "./stagingFlusher";
 import { startIngestQueueDrain } from "./ingestQueueDrain";
 import { startCapacityMonitor } from "./capacityMonitor";
-import { startLeaderElection, stopLeaderElection, onBecomeLeader, onLoseLeader } from "./leaderElection";
+import { startLeaderElection, stopLeaderElection, onBecomeLeader, onLoseLeader, isClusterLeader } from "./leaderElection";
 import { startRollupRefresher } from "./rollupRefresher";
 import { startDistinctRollupRefresher } from "./distinctRollupRefresher";
 import { startRetentionEnforcement } from "./retentionEngine";
@@ -147,7 +147,16 @@ function stopAgentHealthSweep(): void {
 // optional-chained (?.()) as a safety net against name drift and wrapped so one
 // failure never blocks the rest. Idempotent: every stop* is a no-op if already
 // stopped, so a spurious loss→(re)gain flap is harmless.
+// Handles for the staggered singleton starts scheduled by onBecomeLeader (up to ~108s
+// out). If this node is demoted mid-stagger, stopSingletonEngines() must cancel the
+// still-pending starts — otherwise they fire on the demoted node AFTER its onLoseLeader
+// already ran, re-launching engines with no further stop event → persistent split-brain.
+const _staggerTimers: ReturnType<typeof setTimeout>[] = [];
+
 async function stopSingletonEngines(): Promise<void> {
+  // Cancel any staggered starts still pending from onBecomeLeader before stopping the
+  // engines already started, so a node demoted mid-stagger cannot re-launch them.
+  for (const h of _staggerTimers.splice(0)) { try { clearTimeout(h); } catch { /* noop */ } }
   const mod = async (p: string): Promise<any> => { try { return await import(p); } catch { return {}; } };
   const [
     causality, threatIntel, savedSearch, ueba, darkWeb, retention,
@@ -602,7 +611,18 @@ async function startServer(): Promise<void> {
     // later failover promotion). Staggered by 4s each to avoid pool exhaustion.
     onBecomeLeader(() => {
       let _delay = 0;
-      const _stagger = (fn: () => void) => { setTimeout(fn, _delay).unref(); _delay += 4_000; };
+      const _stagger = (fn: () => void) => {
+        const h = setTimeout(() => {
+          // A node demoted before this fires already ran stopSingletonEngines (which
+          // also clears _staggerTimers), but guard at fire time too: never launch a
+          // singleton engine unless this node is still the leader.
+          if (!isClusterLeader()) return;
+          fn();
+        }, _delay);
+        h.unref();
+        _staggerTimers.push(h);
+        _delay += 4_000;
+      };
 
       // Start causality engine (attack chain discovery, 10-min cycle)
       _stagger(() => startCausalityEngine());

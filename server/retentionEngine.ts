@@ -304,6 +304,9 @@ async function runRetentionEnforcement(): Promise<void> {
 let retentionTimer: NodeJS.Timeout | null = null;
 
 export function startRetentionEnforcement(): void {
+  // Idempotent: a re-promotion flap must not overwrite (orphan) a running interval —
+  // stopRetentionEnforcement can only clear the most-recent handle.
+  if (retentionTimer) return;
   const INTERVAL = 60 * 60 * 1000; // Every hour
 
   // First run after 5 minutes (let system stabilize)

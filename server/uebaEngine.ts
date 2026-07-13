@@ -1964,6 +1964,9 @@ let cycleTimer: NodeJS.Timeout | null = null;
 let cycleCount = 0;
 
 export function startUebaEngine(): void {
+  // Idempotent: a re-promotion flap must not overwrite (orphan) a running interval —
+  // stopUebaEngine can only clear the most-recent handle.
+  if (cycleTimer) return;
   log.info("BLADE engine starting", {
     detectors: DETECTORS.length,
     tactics: [...new Set(DETECTORS.map(d => d.tactic))].length,

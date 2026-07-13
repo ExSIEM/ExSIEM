@@ -877,6 +877,9 @@ export async function getStorageTierStats(tenantId: string): Promise<{
 let tieringTimer: NodeJS.Timeout | null = null;
 
 export function startStorageTiering(): void {
+  // Idempotent: a re-promotion flap must not overwrite (orphan) a running interval —
+  // stopStorageTiering can only clear the most-recent handle.
+  if (tieringTimer) return;
   const INTERVAL = 60 * 60 * 1000; // Every hour
 
   // First run after 10 minutes (let system stabilize, indexes build)

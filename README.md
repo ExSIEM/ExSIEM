@@ -9,9 +9,24 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.184.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.185.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.184.0) — Round 86: negative-`limit` 500s + data-export format validation + AI GPU classifier:** four
+> **Latest (2.185.0) — Round 87: leader-election mid-stagger split-brain (HIGH):** on a multi-node cluster
+> (`CLUSTER_LEADER_ELECTION=true`), a node winning leadership schedules its ~27 heavy singleton engines (UEBA
+> anomaly writes, retention *deletes*, storage tiering, alert stitching, community-sync, …) via a 4-seconds-apart
+> staggered start spanning ~108s, and the `setTimeout` handles were never stored. If that node was demoted mid-stagger
+> (DB blip / a peer wins re-election), its `onLoseLeader → stopSingletonEngines()` stopped only the engines started so
+> far — but the ~21 still-pending timers then fired on the **demoted** node, re-launching those engines with no further
+> `onLoseLeader` to stop them, so it raced the new leader on shared tenant tables **indefinitely** (retention deletes,
+> tiering moves, anomaly writes) — exactly the split-brain the leader gate exists to prevent. The staggered starts are
+> now guarded at fire time (`isClusterLeader()` re-check) **and** their handles pushed to a list that
+> `stopSingletonEngines()` cancels. Companion fix: the `start*` functions for retention/storage-tiering/UEBA are now
+> idempotent (early-return if their interval is live) so a lose→regain flap can't overwrite and orphan a running
+> `setInterval`. `isClusterLeader()` returns `workerId() ≤ 1` when election is disabled, so single-node behavior is
+> unchanged. New gate invariants #181–182; tsc + smoke (13,882) + security-regression (252) + leader-election (22)
+> green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.184.0) — Round 86: negative-`limit` 500s + data-export format validation + AI GPU classifier:** four
 > verified fixes from the client/REST and AI-pipeline sweeps. **Negative `?limit` → HTTP 500 (`mobileRoutes.ts` ×3 +
 > `productionSiem.ts`).** `parseInt("-1") || 20` keeps `-1` (negative is truthy) and a bare `Math.min` ceiling passes
 > it straight to Drizzle `.limit(-1)`, which Postgres rejects (`LIMIT must not be negative`) → 500. Four paginated

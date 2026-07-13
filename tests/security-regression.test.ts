@@ -1915,6 +1915,34 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "aiAnalysisSampler.ts: buildModelPool GPU classifier must treat any local ollama/vllm/llamafile endpoint as GPU, not the collapsed !x===false test");
 }
 
+// ── 181. Staggered singleton starts must be leadership-gated + cancellable ─────────
+{
+  const ix = stripComments(read("server/index.ts"));
+  // onBecomeLeader schedules ~27 engine starts up to ~108s out. A node demoted
+  // mid-stagger runs onLoseLeader→stopSingletonEngines, but the pending timers would
+  // still fire and re-launch engines on the demoted node (persistent split-brain, no
+  // further onLoseLeader). The stagger must guard at fire time (isClusterLeader) AND
+  // push handles that stopSingletonEngines clears.
+  ok(/if \(!isClusterLeader\(\)\) return;/.test(ix) &&
+     /_staggerTimers\.push\(h\)/.test(ix) &&
+     /for \(const h of _staggerTimers\.splice\(0\)\)/.test(ix),
+    "index.ts: staggered singleton starts must be leadership-gated at fire time and cancelled by stopSingletonEngines");
+}
+
+// ── 182. Shared-write singleton starters must be idempotent (no orphaned intervals) ─
+{
+  const re = stripComments(read("server/retentionEngine.ts"));
+  const st = stripComments(read("server/storageTieringEngine.ts"));
+  const ue = stripComments(read("server/uebaEngine.ts"));
+  // start* assigns a new setInterval without clearing the old one, and stop* clears
+  // only the most-recent handle — a re-promotion flap orphans the prior interval
+  // (duplicate cycles forever). Each starter must early-return if its timer is live.
+  ok(/startRetentionEnforcement\(\): void \{[\s\S]{0,160}if \(retentionTimer\) return;/.test(re) &&
+     /startStorageTiering\(\): void \{[\s\S]{0,160}if \(tieringTimer\) return;/.test(st) &&
+     /startUebaEngine\(\): void \{[\s\S]{0,160}if \(cycleTimer\) return;/.test(ue),
+    "retention/storageTiering/ueba start* must be idempotent (early-return if timer live) so a flap can't orphan an interval");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -2,6 +2,37 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.185.0] - 2026-07-13
+
+### Round 87: leader-election mid-stagger split-brain (HIGH) + non-idempotent engine starts
+
+- **Pending staggered-start timers re-launched singleton engines on a demoted node,
+  `server/index.ts`.** When a node wins leadership, the `onBecomeLeader` block schedules its ~27 heavy
+  cluster-singleton engines (causality, threat-intel, UEBA, dark-web, retention, alert-stitching,
+  storage-tiering, community-sync, attack-chain, fleet, breach-likelihood, enrichment, …) via a
+  `_stagger` helper that fires them 4s apart — a span of ~108s — and never stored the `setTimeout`
+  handles. On a multi-node cluster (`CLUSTER_LEADER_ELECTION=true`), if the node's pinned Postgres
+  session died mid-stagger (DB blip / failover) it was demoted, its `onLoseLeader` ran
+  `stopSingletonEngines()` (stopping only the handful started so far), and a peer acquired the lock and
+  started its full set — but the ~21 **still-pending** timers on the demoted node then fired, calling
+  `startUebaEngine()`, `startRetentionEnforcement()`, `startStorageTiering()`, etc. on a node that had
+  already lost leadership. With no further `onLoseLeader` event coming, both nodes ran retention
+  *deletes*, tiering moves, and anomaly writes against shared tenant tables **indefinitely** — the
+  exact split-brain the leader gate prevents. The stagger now (a) re-checks `isClusterLeader()` at fire
+  time and no-ops if no longer leader, and (b) pushes every handle into a module-scoped list that
+  `stopSingletonEngines()` clears up-front, so a demotion mid-stagger cancels the pending starts.
+  `isClusterLeader()` returns `workerId() <= 1` when election is disabled, so single-node/worker-gate
+  behavior is byte-for-byte unchanged. `tests/leader-election.test.ts` (22) still passes.
+- **`start*` engine functions were not idempotent, `server/retentionEngine.ts`,
+  `server/storageTieringEngine.ts`, `server/uebaEngine.ts`.** Each assigned a fresh `setInterval`
+  without clearing an existing one, while its `stop*` can only clear the most-recent handle — so a
+  lose→regain leadership flap (which re-runs the whole `onBecomeLeader` block) would overwrite and
+  **orphan** the prior interval, leaking a timer that runs duplicate cycles forever. Each starter now
+  early-returns if its timer is already live.
+
+Gates: `tsc --noEmit` clean, smoke 13,882/0, leader-election 22/0, security-regression 250 → 252
+(invariants #181 stagger leadership-gate + cancellation, #182 idempotent shared-write starters).
+
 ## [2.184.0] - 2026-07-13
 
 ### Round 86: negative-limit 500s + data-export format validation + AI GPU classifier
