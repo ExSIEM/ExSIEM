@@ -71,6 +71,8 @@ jobs:
         run: npx tsx tests/edr-collectors-mock.test.ts
       - name: Agent durable disk queue (spool append/evict/replay/ack)
         run: npx tsx tests/agent-queue.test.ts
+      - name: Agent memory-pressure spill counts drops (pushToQueue honors spoolFailedBatch, no silent uncounted loss)
+        run: npx tsx tests/agent-queue-drop-count.test.ts
       - name: Agent rootkit & anomaly checks (hidden proc/port, SUID baseline)
         run: npx tsx tests/agent-rootcheck.test.ts
       - name: Agent FIM who-data & registry FIM (auditd parse/join, reg diff)

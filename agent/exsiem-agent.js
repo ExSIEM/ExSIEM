@@ -772,7 +772,17 @@ function enqueue(logEntry) {
 function pushToQueue(event) {
   logQueue.push(event);
   if (logQueue.length > QUEUE_MAX_MEM && logSpool.enabled()) {
-    spoolFailedBatch(logQueue.splice(0, BATCH_SIZE));
+    const batch = logQueue.splice(0, BATCH_SIZE);
+    // Honor the spool result. spoolFailedBatch returns false when the disk append
+    // itself threw (disk error / read-only FS) — the batch is already spliced out
+    // of the queue and can't be journaled, and the queue is over its memory cap so
+    // it can't be handed back. Count it as a real drop instead of losing it
+    // silently and uncounted (mirrors the flush-path caller, which drops+counts
+    // when the in-memory buffer is likewise full). A disk-cap partial drop is
+    // already counted inside spoolFailedBatch.
+    if (!spoolFailedBatch(batch)) {
+      stats.totalDropped += batch.length;
+    }
   }
 }
 
