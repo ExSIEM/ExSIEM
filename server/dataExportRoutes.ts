@@ -15,6 +15,13 @@ import { workerId } from "./cluster";
 import { requireAdmin } from "./rbac";
 import { isAllowedWebhookUrl } from "./integrationService";
 import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
+import { encryptField, decryptField, isEncrypted } from "./security";
+
+// Decrypt a secret read from the DB, tolerating legacy plaintext rows written
+// before at-rest encryption (mirrors LogStorageService.dec). encryptField is
+// applied on every write below, so new rows are always ciphertext.
+const decSecret = (v: string | null | undefined): string | null =>
+  v == null ? null : (isEncrypted(v) ? decryptField(v) : v);
 
 const log = createChildLogger("data-export");
 
@@ -246,7 +253,7 @@ export function registerDataExportRoutes(
       const safeEvents = (Array.isArray(events) ? events : []).filter(e => typeof e === "string" && VALID_EVENTS.has(e));
       const result = await db.execute(sql`
         INSERT INTO data_export_webhooks (tenant_id, name, url, secret, format, events)
-        VALUES (${tenantId}, ${name}, ${url}, ${secret ?? null}, ${format}, ${sql`ARRAY[${sql.join(safeEvents.map(e => sql`${e}`), sql`, `)}]::text[]`})
+        VALUES (${tenantId}, ${name}, ${url}, ${secret ? encryptField(secret) : null}, ${format}, ${sql`ARRAY[${sql.join(safeEvents.map(e => sql`${e}`), sql`, `)}]::text[]`})
         RETURNING id, tenant_id, name, url, format, events, enabled, created_at
       `);
       res.status(201).json({ webhook: result.rows[0] });
@@ -315,7 +322,7 @@ export function registerDataExportRoutes(
         UPDATE data_export_webhooks SET
           name      = COALESCE(${name ?? null},    name),
           url       = COALESCE(${url ?? null},     url),
-          secret    = CASE WHEN ${secret !== undefined ? "true" : "false"}::boolean THEN ${secret ?? null} ELSE secret END,
+          secret    = CASE WHEN ${secret !== undefined ? "true" : "false"}::boolean THEN ${secret ? encryptField(secret) : null} ELSE secret END,
           format    = COALESCE(${format ?? null},  format),
           events    = COALESCE(${safeEventsPut != null ? sql`ARRAY[${sql.join(safeEventsPut.map(e => sql`${e}`), sql`, `)}]::text[]` : sql`NULL`}, events),
           enabled   = COALESCE(${enabled ?? null}, enabled)
@@ -361,7 +368,7 @@ export function registerDataExportRoutes(
       }
 
       const row = existing.rows[0] as { url: string; secret: string | null };
-      const result = await sendWebhookTest(row.url, row.secret, tenantId);
+      const result = await sendWebhookTest(row.url, decSecret(row.secret), tenantId);
       res.json(result);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
@@ -409,7 +416,7 @@ export function registerDataExportRoutes(
 
       const result = await db.execute(sql`
         INSERT INTO data_export_hec (tenant_id, splunk_url, hec_token, index_name, source_type)
-        VALUES (${tenantId}, ${splunkUrl}, ${token}, ${index}, ${source})
+        VALUES (${tenantId}, ${splunkUrl}, ${encryptField(token)}, ${index}, ${source})
         ON CONFLICT (tenant_id) DO UPDATE SET
           splunk_url  = EXCLUDED.splunk_url,
           hec_token   = EXCLUDED.hec_token,
@@ -446,7 +453,7 @@ export function registerDataExportRoutes(
         source_type: string;
       };
 
-      const result = await sendHecTest(row.splunk_url, row.hec_token, row.index_name, row.source_type);
+      const result = await sendHecTest(row.splunk_url, decSecret(row.hec_token) ?? "", row.index_name, row.source_type);
       res.json(result);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
