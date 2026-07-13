@@ -45,19 +45,35 @@ export const createRateLimiter = (windowMs: number, max: number, message: string
 
 // Security rate limiters — auth endpoint (5 attempts/15 min)
 // Loopback IPs (CI, tests, local dev) are exempt so test suites don't exhaust the window.
+// A request is exempt from rate limiting only when it is a GENUINELY LOCAL client
+// (CI, health check, monitoring hitting 127.0.0.1:PORT directly) — never merely
+// because its TCP peer is loopback.
+//
+// The peer is keyed on the real socket (not the spoofable req.ip / X-Forwarded-For),
+// which defeats `X-Forwarded-For: 127.0.0.1` spoofing. But a loopback peer is still
+// ambiguous: on a bare-metal install where nginx runs on the SAME host and does
+// `proxy_pass http://127.0.0.1:PORT`, EVERY proxied request also has a loopback peer
+// while forwarding an external client — so the old exemption disabled brute-force /
+// API throttling for all external traffic on that (common, documented) topology.
+// Distinguish the two: a same-host reverse proxy forwards the client's address in
+// X-Forwarded-For (or Forwarded), while a direct local client sends neither. Exempt
+// only a loopback peer with no forwarding header. (The shipped Docker deploy proxies
+// to a container IP, not loopback, so it never hit this path either way.)
+export function isLocalRateLimitExempt(req: Request): boolean {
+  const peer = (req.socket as any)?.remoteAddress || '';
+  const loopbackPeer = peer === '127.0.0.1' || peer === '::1' || peer === '::ffff:127.0.0.1';
+  if (!loopbackPeer) return false;
+  const forwarded = req.headers['x-forwarded-for'] ?? req.headers['forwarded'];
+  return !forwarded; // proxied (XFF present) → NOT a local client → still rate-limited
+}
+
 export const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 5,
   message: JSON.stringify({ error: "Too many authentication attempts, please try again later" }),
   standardHeaders: true,
   legacyHeaders: false,
-  skip: (req: Request) => {
-    // Key the loopback exemption on the real TCP peer, NOT req.ip — req.ip can
-    // be an X-Forwarded-For value, so a directly-exposed install could be sent
-    // `X-Forwarded-For: 127.0.0.1` to disable the limiter entirely.
-    const peer = (req.socket as any)?.remoteAddress || '';
-    return peer === '127.0.0.1' || peer === '::1' || peer === '::ffff:127.0.0.1';
-  },
+  skip: (req: Request) => isLocalRateLimitExempt(req),
   keyGenerator: (req: Request) => req.ip || 'unknown',
   validate: { keyGeneratorIpFallback: false }
 });
@@ -76,9 +92,9 @@ export const apiLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   skip: (req: Request) => {
-    // Loopback exemption keyed on the real TCP peer, not the spoofable req.ip.
-    const peer = (req.socket as any)?.remoteAddress || '';
-    if (peer === '127.0.0.1' || peer === '::1' || peer === '::ffff:127.0.0.1') return true;
+    // Exempt only a genuinely-local client (not merely a loopback peer, which a
+    // same-host reverse proxy also presents — see isLocalRateLimitExempt).
+    if (isLocalRateLimitExempt(req)) return true;
     // Auth-check is a passive read — skip rate limiting so heavy test runs don't cause
     // 429 that freeze the browser on Loading. Brute-force protection remains on /login.
     if (req.method === 'GET' && (req.path === '/api/auth/user' || req.path === '/api/auth/me')) return true;

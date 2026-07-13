@@ -345,6 +345,8 @@ jobs:
         run: npx tsx tests/data-export-secret-encryption.test.ts
       - name: "Security dashboard summary mapping (DB rows → client fields: critical events, suspicious logins, event breakdown no longer placeholder)"
         run: npx tsx tests/security-dashboard-mapping.test.ts
+      - name: "Rate-limit loopback exemption (genuinely-local only; same-host reverse proxy w/ XFF still throttled — no brute-force bypass)"
+        run: npx tsx tests/rate-limit-loopback-exempt.test.ts
       - name: "Per-user AI task ACL (granular feature allowlist)"
         run: npx tsx tests/ai-task-acl.test.ts
       - name: "AI tenant lock (no cross-tenant model use)"
