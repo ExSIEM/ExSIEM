@@ -9,9 +9,27 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.170.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.171.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.170.0) — Round 76: ingest poison-port data loss + Duo/GitHub/Cloudflare connector fixes:** four fixes
+> **Latest (2.171.0) — Round 77: CVSS v3.1 scoring + IPFIX variable-length flows:** two data-correctness fixes.
+> **CVSS —** `parseCvssBaseScore` accepts both `CVSS:3.0` and `CVSS:3.1` vectors but used the **v3.0** scope-changed
+> modified-impact formula (`(ISC−0.02)^15`) for both; the v3.1 spec is `(ISC×0.9731−0.02)^13`. So every
+> scope-changed (`S:C`) CVSS:3.1 advisory — the majority of modern CVEs — got a slightly wrong base score,
+> occasionally crossing a severity boundary (e.g. 6.9→7.0 = medium vs high), which then drives the finding's
+> stored severity and every downstream vuln dashboard. Now version-aware (v3.1 vectors use the v3.1 coefficients;
+> v3.0 unchanged). **IPFIX —** the NetFlow/IPFIX template parser treated a field length of `0xFFFF` (65535) as a
+> literal 65535-byte fixed field, but in IPFIX that's the RFC 7011 **variable-length** marker; the bogus width made
+> `recordLen` overflow the flowset so the data loop never ran, and **every flow record was silently dropped** for
+> any exporter whose template mixes a variable-length field (application/interface/URL/host strings — common on
+> Cisco ASA, Palo Alto, nProbe, YAF DPI templates) with its flow fields. The parser now reads per-record
+> length-prefixed variable-length fields (keeping the fast fixed-width path for templates without them).
+> **Deferred (coordination):** the ExQL base-segment `OR` parser drops the comparison operator (so
+> `severity!=high OR severity!=critical` inverts to an `IN`), AND-combines cross-field `OR`, and drops sibling
+> `field=value` filters — left for a coordinated fix since `exqlEngine.ts` is under active cross-tier-planner work
+> and a correct fix needs an OR-group in the filter model. tsc + smoke (13,882) + security-regression (230) green.
+> See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.170.0) — Round 76: ingest poison-port data loss + Duo/GitHub/Cloudflare connector fixes:** four fixes
 > to the ingest and connector paths. **Ingest durability —** the `pg`-mode ingest queue (`enqueueToIngestQueue`)
 > bound `port` straight into `unnest($8::int4[])` with no range clamp, while the in-process path
 > (`batchLogWriter.normalize`) clamps to 0–65535; a single out-of-int4-range port (e.g. Palo Alto/SonicWall's

@@ -157,9 +157,16 @@ export function parseCvssBaseScore(vector: string | null | undefined): number | 
     return int % 10000 === 0 ? int / 100000 : (Math.floor(int / 10000) + 1) / 10;
   };
 
+  // The scope-changed modified-impact term differs between spec versions: v3.0 uses
+  // (ISC-0.02)^15, v3.1 uses (ISC*0.9731-0.02)^13. Using the v3.0 form for a CVSS:3.1
+  // vector (the majority of modern CVEs) mis-scores every scope-changed advisory,
+  // occasionally crossing a severity boundary (e.g. 6.9→7.0 = medium vs high).
+  const isV31 = /^CVSS:3\.1\//.test(vector);
   const iss = 1 - (1 - c) * (1 - i) * (1 - a);
   const impact = S === "C"
-    ? 7.52 * (iss - 0.029) - 3.25 * Math.pow(iss - 0.02, 15)
+    ? (isV31
+        ? 7.52 * (iss - 0.029) - 3.25 * Math.pow(iss * 0.9731 - 0.02, 13)
+        : 7.52 * (iss - 0.029) - 3.25 * Math.pow(iss - 0.02, 15))
     : 6.42 * iss;
   const exploitability = 8.22 * av * ac * pr * ui;
 

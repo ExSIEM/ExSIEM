@@ -2,6 +2,46 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.171.0] - 2026-07-13
+
+### Round 77: CVSS v3.1 scoring + IPFIX variable-length flows
+
+Two data-correctness fixes, each verified against source (and, for CVSS, numerically
+against the first.org spec).
+
+- **CVSS v3.1 scope-changed vectors scored with the v3.0 formula (`vulnScanner.ts`).**
+  `parseCvssBaseScore` accepts `CVSS:3.0/` and `CVSS:3.1/` and its docstring claims
+  v3.0/v3.1 correctness, but the scope-changed (`S:C`) modified-impact term used the
+  v3.0 formula `7.52·(ISC−0.029) − 3.25·(ISC−0.02)^15` for both. The v3.1 spec is
+  `7.52·(ISC−0.029) − 3.25·(ISC×0.9731 − 0.02)^13` (multiplier 0.9731, exponent 13).
+  So every scope-changed CVSS:3.1 advisory (most modern CVEs) got a slightly wrong base
+  score — e.g. `CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:C/C:H/I:H/A:H` computed 9.0 vs the spec's
+  9.1 — occasionally crossing a severity boundary and driving the finding's stored
+  `severity` and downstream dashboards. Now version-aware: v3.1 vectors use the v3.1
+  coefficients, v3.0 vectors are unchanged.
+- **IPFIX variable-length fields dropped the whole flowset (`netflowCollector.ts`).**
+  Template parsing accepted a field length of `0xFFFF` (65535) as a literal fixed
+  width, but in IPFIX (RFC 7011 §7) `0xFFFF` is the **variable-length** marker (the
+  real size is length-prefixed in each record). The bogus 65535-byte width made
+  `recordLen` overflow the flowset, so the data loop `while (dPos + recordLen <= end)`
+  never ran and **every record was silently dropped** for any exporter whose template
+  mixes a variable-length field (application/interface/URL/host strings — common on
+  Cisco ASA, Palo Alto, nProbe, YAF DPI) with its flow fields. The reader now parses
+  per-record length-prefixed variable-length fields (1 octet, or `0xFF` + 2 octets),
+  with bounds guards and a forward-progress check, keeping the fast fixed-width stride
+  for templates without any variable-length field.
+
+**Deferred (multi-agent coordination):** the ExQL base-segment `OR` parser
+(`exqlEngine.ts`) throws away the captured comparison operator (so
+`severity!=high OR severity!=critical` inverts into `severity IN (high,critical)` and
+`threatScore>80 OR threatScore>50` becomes equality), AND-combines a cross-field `OR`
+(`level=error OR sourceIp=1.2.3.4` → AND), and drops sibling `field=value` filters
+whenever any `OR` pair is present. A correct fix needs an OR-group in the flat-AND
+filter model + SQL-builder support; `exqlEngine.ts` is under active cross-tier-planner
+work by a parallel effort, so this is left for a coordinated fix to avoid conflicts.
+
+Gates: tsc clean, smoke 13,882/0, security-regression 230/0.
+
 ## [2.170.0] - 2026-07-13
 
 ### Round 76: ingest poison-port data loss + Duo/GitHub/Cloudflare connector fixes

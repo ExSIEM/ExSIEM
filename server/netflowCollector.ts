@@ -500,21 +500,46 @@ function parseNetflowV9(buf: Buffer, senderIp: string): void {
         continue;
       }
 
-      const recordLen = template.reduce((sum: number, f: any) => sum + f.length, 0);
-      if (recordLen === 0) { pos += flowSetLen; continue; }
+      // An IPFIX field length of 0xFFFF (65535) is the RFC 7011 §7 variable-length
+      // marker, NOT a literal 65535-byte field. The old code summed it into recordLen,
+      // so recordLen ballooned past the flowset and the `dPos + recordLen <= end` loop
+      // never ran — every record for exporters that emit a variable-length field
+      // (Cisco ASA / Palo Alto / nProbe / YAF DPI: app/interface/URL/host strings) was
+      // silently dropped. Handle both cases: fixed-width records keep the fast stride,
+      // variable-length records are parsed with their per-record length prefixes.
+      const varFieldCount = template.filter((f: any) => f.length === 65535).length;
+      const hasVarLen  = varFieldCount > 0;
+      const fixedLen   = template.reduce((sum: number, f: any) => sum + (f.length === 65535 ? 0 : f.length), 0);
+      if (fixedLen === 0 && !hasVarLen) { pos += flowSetLen; continue; }
 
+      const flowSetEnd = pos + flowSetLen;
+      // A record needs at least the fixed portion plus one length octet per var field.
+      const minRecord = fixedLen + varFieldCount;
       let dPos = pos + 4;
-      while (dPos + recordLen <= pos + flowSetLen) {
+      while (dPos + minRecord <= flowSetEnd) {
         const record: Record<number, number | string> = {};
         let rPos = dPos;
+        let recOk = true;
         for (const field of template) {
-          const val = field.length <= 4
-            ? buf.readUIntBE(rPos, field.length)
-            : buf.slice(rPos, rPos + field.length).toString("hex");
-          record[field.type] = val as number;
-          rPos += field.length;
+          let flen = field.length;
+          if (flen === 65535) {
+            // Variable-length: 1 octet length, or 0xFF followed by a 2-octet length.
+            if (rPos + 1 > flowSetEnd) { recOk = false; break; }
+            flen = buf.readUInt8(rPos); rPos += 1;
+            if (flen === 255) {
+              if (rPos + 2 > flowSetEnd) { recOk = false; break; }
+              flen = buf.readUInt16BE(rPos); rPos += 2;
+            }
+          }
+          if (rPos + flen > flowSetEnd) { recOk = false; break; }
+          record[field.type] = flen === 0 ? 0
+            : (flen <= 4 ? buf.readUIntBE(rPos, flen)
+                         : buf.slice(rPos, rPos + flen).toString("hex"));
+          rPos += flen;
         }
-        dPos += recordLen;
+        // Stop on a truncated record; require forward progress to avoid an infinite loop.
+        if (!recOk || rPos <= dPos) break;
+        dPos = rPos;
 
         // Map IANA field types to v5-like structure
         // Type 8=SRC_ADDR, 12=DST_ADDR, 7=L4_SRC_PORT, 11=L4_DST_PORT
