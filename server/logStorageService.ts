@@ -688,7 +688,14 @@ export class LogStorageService {
       ? new URL(endpoint).host
       : `${bucketName}.s3.${region}.amazonaws.com`;
     const baseUrl = endpoint || `https://${host}`;
-    const url = `${baseUrl}/${objectKey}`;
+    // Path-style for custom endpoints (MinIO/S3-compatible): {endpoint}/{bucket}/{key}.
+    // AWS virtual-host style carries the bucket in the host, so the path is just the key.
+    // The old code omitted the bucket entirely on custom endpoints, so MinIO/S3-compat
+    // stores got {endpoint}/{key} — the first key segment ("cold"/"frozen") was read as
+    // the bucket, NoSuchBucket, and cold tiering to those stores was permanently broken.
+    // The SigV4 canonical path below MUST equal the request path or the signature breaks.
+    const canonicalPath = endpoint ? `/${bucketName}/${objectKey}` : `/${objectKey}`;
+    const url = `${baseUrl}${canonicalPath}`;
 
     const sha256 = (d: string | Buffer) => crypto.createHash("sha256").update(d).digest("hex");
     const hmac = (key: Buffer | string, data: string) => crypto.createHmac("sha256", key).update(data).digest();
@@ -700,7 +707,7 @@ export class LogStorageService {
 
     const canonicalHeaders = `host:${host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${dateStamp}\n`;
     const signedHeaders = "host;x-amz-content-sha256;x-amz-date";
-    const canonicalRequest = `DELETE\n/${objectKey}\n\n${canonicalHeaders}\n${signedHeaders}\n${payloadHash}`;
+    const canonicalRequest = `DELETE\n${canonicalPath}\n\n${canonicalHeaders}\n${signedHeaders}\n${payloadHash}`;
     const credentialScope = `${shortDate}/${region}/s3/aws4_request`;
     const stringToSign = `AWS4-HMAC-SHA256\n${dateStamp}\n${credentialScope}\n${sha256(canonicalRequest)}`;
 
@@ -820,7 +827,14 @@ export class LogStorageService {
       ? new URL(endpoint).host
       : `${bucketName}.s3.${region}.amazonaws.com`;
     const baseUrl = endpoint || `https://${host}`;
-    const url = `${baseUrl}/${objectKey}`;
+    // Path-style for custom endpoints (MinIO/S3-compatible): {endpoint}/{bucket}/{key}.
+    // AWS virtual-host style carries the bucket in the host, so the path is just the key.
+    // The old code omitted the bucket entirely on custom endpoints, so MinIO/S3-compat
+    // stores got {endpoint}/{key} — the first key segment ("cold"/"frozen") was read as
+    // the bucket, NoSuchBucket, and cold tiering to those stores was permanently broken.
+    // The SigV4 canonical path below MUST equal the request path or the signature breaks.
+    const canonicalPath = endpoint ? `/${bucketName}/${objectKey}` : `/${objectKey}`;
+    const url = `${baseUrl}${canonicalPath}`;
 
     const sha256 = (d: string | Buffer) => crypto.createHash("sha256").update(d).digest("hex");
     const hmac = (key: Buffer | string, data: string) => crypto.createHmac("sha256", key).update(data).digest();
@@ -832,7 +846,7 @@ export class LogStorageService {
 
     const canonicalHeaders = `host:${host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${dateStamp}\n`;
     const signedHeaders = "host;x-amz-content-sha256;x-amz-date";
-    const canonicalRequest = `PUT\n/${objectKey}\n\n${canonicalHeaders}\n${signedHeaders}\n${payloadHash}`;
+    const canonicalRequest = `PUT\n${canonicalPath}\n\n${canonicalHeaders}\n${signedHeaders}\n${payloadHash}`;
     const credentialScope = `${shortDate}/${region}/s3/aws4_request`;
     const stringToSign = `AWS4-HMAC-SHA256\n${dateStamp}\n${credentialScope}\n${sha256(canonicalRequest)}`;
 
@@ -951,7 +965,14 @@ export class LogStorageService {
 
     const host = endpoint ? new URL(endpoint).host : `${bucketName}.s3.${region}.amazonaws.com`;
     const baseUrl = endpoint || `https://${host}`;
-    const url = `${baseUrl}/${objectKey}`;
+    // Path-style for custom endpoints (MinIO/S3-compatible): {endpoint}/{bucket}/{key}.
+    // AWS virtual-host style carries the bucket in the host, so the path is just the key.
+    // The old code omitted the bucket entirely on custom endpoints, so MinIO/S3-compat
+    // stores got {endpoint}/{key} — the first key segment ("cold"/"frozen") was read as
+    // the bucket, NoSuchBucket, and cold tiering to those stores was permanently broken.
+    // The SigV4 canonical path below MUST equal the request path or the signature breaks.
+    const canonicalPath = endpoint ? `/${bucketName}/${objectKey}` : `/${objectKey}`;
+    const url = `${baseUrl}${canonicalPath}`;
 
     const sha256 = (d: string | Buffer) => crypto.createHash("sha256").update(d).digest("hex");
     const hmac = (key: Buffer | string, data: string) => crypto.createHmac("sha256", key).update(data).digest();
@@ -963,7 +984,7 @@ export class LogStorageService {
 
     const canonicalHeaders = `host:${host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${dateStamp}\n`;
     const signedHeaders = "host;x-amz-content-sha256;x-amz-date";
-    const canonicalRequest = `GET\n/${objectKey}\n\n${canonicalHeaders}\n${signedHeaders}\n${payloadHash}`;
+    const canonicalRequest = `GET\n${canonicalPath}\n\n${canonicalHeaders}\n${signedHeaders}\n${payloadHash}`;
     const credentialScope = `${shortDate}/${region}/s3/aws4_request`;
     const stringToSign = `AWS4-HMAC-SHA256\n${dateStamp}\n${credentialScope}\n${sha256(canonicalRequest)}`;
 

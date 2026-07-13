@@ -550,6 +550,13 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
             body: JSON.stringify({ username, action: "disable", reason: config.reason || "SOAR auto-disable" }),
             timeoutMs: 15000,
           });
+          // Fail the step on a non-2xx IdP response, like every sibling external
+          // action (send_notification / api_call / default). Without this a
+          // disable_user against a rejecting IdP (bad token, unknown user, 5xx) was
+          // recorded as a successful step — a containment action silently no-op'd.
+          if (!resp.ok) {
+            throw new Error(`disable_user API returned ${resp.status} for user ${username}`);
+          }
           output = { action: "user_disabled", username, apiStatus: resp.status, ok: resp.ok };
         } else {
           // Record as an internal alert if no external API is configured

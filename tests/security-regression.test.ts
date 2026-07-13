@@ -1820,6 +1820,32 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "iocEnrichmentService.ts: DOMAIN_RE must accept hyphen/digit in every label (multi-label form), matching threatIntelHub.ts");
 }
 
+// ── 173. S3/MinIO custom-endpoint I/O must be path-style ({endpoint}/{bucket}/{key}) ─
+{
+  const ls = stripComments(read("server/logStorageService.ts"));
+  // On a custom endpoint (every MinIO bucket, and S3-compatible stores) the request
+  // must be path-style and include the bucket; the old code emitted {endpoint}/{key},
+  // reading the first key segment as the bucket → NoSuchBucket → cold tiering broke.
+  // The SigV4 canonical path MUST equal the request path, so both use canonicalPath.
+  const cp = (ls.match(/const canonicalPath = endpoint \? `\/\$\{bucketName\}\/\$\{objectKey\}` : `\/\$\{objectKey\}`;/g) || []).length;
+  ok(cp >= 3 &&
+     !/const url = `\$\{baseUrl\}\/\$\{objectKey\}`;/.test(ls) &&
+     /`(?:PUT|GET|DELETE)\\n\$\{canonicalPath\}\\n/.test(ls),
+    "logStorageService.ts: writeToS3Bucket/readFromS3Bucket/deleteFromS3Bucket must use path-style canonicalPath (bucket in URL + SigV4 path) for custom endpoints (found " + cp + " canonicalPath, need >=3)");
+}
+
+// ── 174. SOAR disable_user must fail the step on a non-2xx IdP response ─────────────
+{
+  const se = stripComments(read("server/soarEngine.ts"));
+  // executeStep only marks a step failed when it throws. disable_user is a containment
+  // action; a non-2xx from the IdP (bad token / unknown user / 5xx) must throw like the
+  // api_call sibling, not be recorded as user_disabled:ok — else a failed disable is a
+  // silent no-op the analyst believes succeeded.
+  ok(/disable_user API returned \$\{resp\.status\}/.test(se) &&
+     /if \(!resp\.ok\) \{[\s\S]{0,120}throw new Error\(`disable_user API returned/.test(se),
+    "soarEngine.ts: disable_user must throw on a non-2xx IdP response (mirror api_call), not record success");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

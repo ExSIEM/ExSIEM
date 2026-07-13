@@ -9,9 +9,27 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.180.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.181.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.180.0) — Round 82: detection & enrichment correctness (Sigma OR / IOC subdomains / alert metric):**
+> **Latest (2.181.0) — Round 83: S3/MinIO cold-tier bucket-path + SOAR disable_user failure semantics:** two
+> verified fixes on the storage and response paths. **Cold tiering to every S3-compatible custom endpoint was broken
+> (HIGH), `logStorageService.ts`.** `writeToS3Bucket`/`readFromS3Bucket`/`deleteFromS3Bucket` build the request URL as
+> `{endpoint}/{objectKey}` on a custom endpoint (which every MinIO bucket uses, and any S3-compatible store), omitting
+> the configured `bucketName` entirely — S3-compatible stores are **path-style** (`{endpoint}/{bucket}/{key}`), so the
+> first key segment (`cold`/`frozen`) was read as the bucket name → `NoSuchBucket` → the warm→cold PUT threw before the
+> Postgres DELETE. Warm rows were correctly retained (fail-safe, no data loss), but cold tiering to MinIO/S3-compat
+> was permanently broken and warm-tier rows accumulated unbounded; the frozen-copy and GDPR-erasure paths had the
+> identical omission. All three now build a path-style `canonicalPath` (`/{bucket}/{key}` for custom endpoints, `/{key}`
+> for AWS virtual-host style) used for both the request URL and the SigV4 canonical path so the signature stays valid.
+> **SOAR `disable_user` swallowed IdP failures (MEDIUM), `soarEngine.ts`.** The external-API branch set
+> `ok: resp.ok` but never threw on a non-2xx response, while every sibling external action (`api_call`,
+> `send_notification`, default) throws — and `executeStep` marks a step failed *only* when it throws. So a
+> `disable_user` containment step against a rejecting IdP (bad token, unknown user, 5xx) was recorded as a successful
+> account-disable the analyst believes happened. It now throws on non-2xx like `api_call`. New gate invariants
+> #173–174; tsc + smoke (13,882) + security-regression (244) + storage-tiering-purge (32) green. See
+> [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.180.0) — Round 82: detection & enrichment correctness (Sigma OR / IOC subdomains / alert metric):**
 > three verified fixes across the detection and threat-intel paths. **Sigma nested-OR detection blackout (HIGH) —**
 > when a same-field value-list (e.g. a 30-entry LOLBin `CommandLine|contains` list) folds into a single engine-level
 > `contains_any` condition and then participates in a top-level OR (`sel_a or sel_b`), `orCollapseToRegex` escaped the

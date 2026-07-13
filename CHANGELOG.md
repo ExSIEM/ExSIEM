@@ -2,6 +2,40 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.181.0] - 2026-07-13
+
+### Round 83: S3/MinIO cold-tier bucket-path + SOAR disable_user failure semantics
+
+Two verified fixes on the storage and response paths, surfaced by the ingest/storage and
+incident/offense hunt agents.
+
+- **Cold tiering to every S3-compatible custom endpoint was permanently broken (HIGH),
+  `server/logStorageService.ts`.** `writeToS3Bucket`, `readFromS3Bucket`, and `deleteFromS3Bucket`
+  computed `bucketName` but, on a custom endpoint (every `minio` bucket routes here with a
+  `customEndpoint`, as does any `s3` bucket with one), built the request URL as
+  `{endpoint}/{objectKey}` and signed a SigV4 canonical path of `/{objectKey}` — the bucket was
+  omitted. S3-compatible stores use **path-style** addressing (`{endpoint}/{bucket}/{objectKey}`), so
+  the first segment of the object key (`cold` or `frozen`) was interpreted as the bucket. On the
+  hourly `transitionWarmToCold`, the PUT went to bucket `cold` (which does not exist) → `NoSuchBucket`
+  → `writeToS3Bucket` threw → the batch aborted **before** the Postgres DELETE. Warm rows were
+  correctly retained (fail-safe — no data loss), but cold tiering to MinIO/S3-compatible stores never
+  succeeded and warm-tier rows accumulated unbounded in Postgres for that tenant; the frozen-copy
+  (`transitionColdToFrozen`) and GDPR erasure (`deleteRawObject`) paths had the identical omission.
+  All three now build a path-style `canonicalPath` — `/{bucketName}/{objectKey}` for custom endpoints,
+  `/{objectKey}` for AWS virtual-host style (bucket in host) — and use it for both the request URL and
+  the SigV4 canonical path, keeping the signature valid. The AWS-only `writeToS3` (virtual-host) path
+  is unchanged. `storage-tiering-purge` (32) still passes.
+- **SOAR `disable_user` swallowed a non-2xx IdP response (MEDIUM), `server/soarEngine.ts`.** The
+  external-API branch set `output = { …, ok: resp.ok }` but never threw on failure. `executeStep`
+  marks a step failed *only* when the handler throws (as `api_call`, `send_notification`, and the
+  default action all do). So a `disable_user` containment step against a rejecting IdP — expired
+  token, unknown user, or a 5xx — was recorded as a successful account-disable, and any `onFailure`
+  handling / escalation never fired, leaving the analyst believing a compromised account was disabled
+  when it was not. It now throws on `!resp.ok`, mirroring the `api_call` sibling.
+
+Gates: `tsc --noEmit` clean, smoke 13,882/0, storage-tiering-purge 32/0, security-regression 242 → 244
+(invariants #173 path-style S3 canonicalPath, #174 disable_user throws on non-2xx).
+
 ## [2.180.0] - 2026-07-13
 
 ### Round 82: detection & enrichment correctness (Sigma OR / IOC subdomains / alert metric)
