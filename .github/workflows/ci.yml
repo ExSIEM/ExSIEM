@@ -101,6 +101,8 @@ jobs:
         run: npx tsx tests/agent-poll-predetect.test.ts
       - name: Kernel-module / driver monitor (proc-modules + driverquery, BYOVD Stopped→Running load, taint/unsigned escalation, per-platform lifecycle)
         run: npx tsx tests/agent-kmod.test.ts
+      - name: Cryptominer monitor (signature + sustained-CPU-from-suspicious-path, cross-platform exe resolution Linux/macOS/Windows, low-FP)
+        run: npx tsx tests/agent-cryptomine.test.ts
       - name: Inline prevention (detect-only by default, hard-gated, fail-safe block/quarantine/kill decision)
         run: npx tsx tests/agent-inline-prevention.test.ts
       - name: On-device sequence correlation (ordered/windowed/join-isolated multi-step detection)

@@ -226,6 +226,12 @@ function isSuspiciousExePath(exe) {
   if (/^\/tmp(\/|$)/.test(p)) return true;
   if (/(^|\/)var\/tmp(\/|$)/.test(p)) return true;
   if (/(^|\/)dev\/shm(\/|$)/.test(p)) return true;
+  // Windows staging dirs (backslash paths): %TEMP% (…\AppData\Local\Temp\,
+  // C:\Windows\Temp\) and the public profile. Legit installed software runs from
+  // Program Files / System32, which these patterns don't match. The hidden-dir
+  // scan below is POSIX-only (splits on '/'), so Windows needs these explicitly.
+  if (/\\Temp\\/i.test(p)) return true;
+  if (/\\Users\\Public\\/i.test(p)) return true;
   // A hidden directory / hidden executable anywhere in the path — BUT skip the
   // well-known interpreter/toolchain dot-dirs. nvm/cargo/pyenv/asdf/etc. install
   // busy, legitimate binaries under ~/.<tool>, and flagging any dotted segment
@@ -244,6 +250,16 @@ const TOOLCHAIN_DOTDIRS = new Set([
   ".nvm", ".cargo", ".rustup", ".pyenv", ".rbenv", ".nodenv", ".goenv",
   ".asdf", ".sdkman", ".volta", ".local", ".dotnet",
 ]);
+
+// The leading absolute-path token of a command line (the executable path). Used
+// on macOS, where `ps command=` already gives the full invocation — so the exe
+// path for the suspicious-path rule is in hand with no extra exec. Returns null
+// when the first token isn't an absolute path (avoids treating an arg as a path).
+function firstAbsPath(cmd) {
+  if (!cmd || typeof cmd !== "string") return null;
+  const first = cmd.trim().split(/\s+/)[0];
+  return first && first.startsWith("/") ? first : null;
+}
 
 /**
  * Classify one process record for cryptomining. `proc`: { name, cmd, exe,
@@ -487,6 +503,18 @@ function createCryptoMine(options = {}) {
     return line || null;
   }
 
+  // ── Best-effort exe resolution (Windows, sustained candidates only) ─────────
+  // The bulk perf enumeration deliberately skips per-process paths for speed, so
+  // resolve the ExecutablePath only for a sustained-high-CPU candidate (rare), a
+  // targeted Get-Process by pid. pid is an integer from the perf CSV, so it's safe
+  // to interpolate. Best-effort: missing/exited process → null.
+  function resolveExeWindows(pid) {
+    if (!Number.isInteger(pid)) return null;
+    const out = safeExec(`powershell -NoProfile -Command "(Get-Process -Id ${pid} -ErrorAction SilentlyContinue).Path"`, "win-exe-path");
+    const line = String(out || "").split("\n")[0].trim();
+    return line || null;
+  }
+
   // ── Per-platform enumeration ─────────────────────────────────────────────────
   function enumerateLinux() {
     const out = [];
@@ -662,11 +690,17 @@ function createCryptoMine(options = {}) {
         streaks.set(proc.pid, streak);
         proc.streak = streak;
 
-        // Resolve the exe path ONLY for sustained-high-CPU candidates (Linux) —
-        // signature detection never needs it, so a busy host is not hammered.
+        // Resolve the exe path ONLY for sustained-high-CPU candidates — signature
+        // detection never needs it, so a busy host is not hammered. Per platform:
+        // Linux reads the /proc/<pid>/exe symlink; macOS reuses the `ps command=`
+        // path already in hand (no extra exec); Windows does a targeted
+        // Get-Process lookup. Previously this ran only on Linux, so the
+        // suspicious-path rule (#2) was dead on macOS and Windows.
         proc.exe = null;
-        if (platform === "linux" && streak >= sustainedSamples && proc.cpuPercent >= cpuThreshold) {
-          proc.exe = resolveExe(proc.pid);
+        if (streak >= sustainedSamples && proc.cpuPercent >= cpuThreshold) {
+          if (platform === "linux") proc.exe = resolveExe(proc.pid);
+          else if (platform === "darwin") proc.exe = firstAbsPath(proc.cmd);
+          else if (platform === "win32") proc.exe = resolveExeWindows(proc.pid);
         }
 
         const verdict = classifyProcess(proc, { signatures: configSignatures, cpuThreshold, sustainedSamples });
@@ -736,6 +770,7 @@ module.exports = {
   parsePsCpu,
   matchMinerSignature,
   isSuspiciousExePath,
+  firstAbsPath,
   classifyProcess,
   computeCpuPercent,
   parseCsvLine,

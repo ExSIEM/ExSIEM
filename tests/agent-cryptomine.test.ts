@@ -43,6 +43,7 @@ const {
   parsePsCpu,
   matchMinerSignature,
   isSuspiciousExePath,
+  firstAbsPath,
   classifyProcess,
   computeCpuPercent,
   parseCsvLine,
@@ -227,6 +228,27 @@ section("isSuspiciousExePath");
   assertEq(isSuspiciousExePath("/tmpfoo/bin/x"), false, "path: /tmpfoo (not /tmp/) -> benign");
   assertEq(isSuspiciousExePath(null as any), false, "path: null -> false (no throw)");
   assertEq(isSuspiciousExePath(""), false, "path: empty -> false");
+
+  // Windows staging dirs (backslash paths) — the rule was dead off-Linux before.
+  assert(isSuspiciousExePath("C:\\Windows\\Temp\\xmrig.exe"), "path: C:\\Windows\\Temp -> suspicious");
+  assert(isSuspiciousExePath("C:\\Users\\bob\\AppData\\Local\\Temp\\m.exe"), "path: user %TEMP% -> suspicious");
+  assert(isSuspiciousExePath("C:\\Users\\Public\\miner.exe"), "path: C:\\Users\\Public -> suspicious");
+  assertEq(isSuspiciousExePath("C:\\Windows\\System32\\svchost.exe"), false, "path: System32 -> benign");
+  assertEq(isSuspiciousExePath("C:\\Program Files (x86)\\Vendor\\app.exe"), false, "path: Program Files (x86) -> benign");
+}
+
+// ── firstAbsPath (macOS exe path from `ps command=`) ──────────────────────────
+section("firstAbsPath");
+{
+  assertEq(firstAbsPath("/tmp/.x/xmrig --pool stratum+tcp://x -u y"), "/tmp/.x/xmrig",
+    "firstAbsPath: leading absolute path extracted from a macOS command line");
+  assertEq(firstAbsPath("/usr/bin/node server.js"), "/usr/bin/node", "firstAbsPath: benign absolute path");
+  assertEq(firstAbsPath("worker --flag"), null, "firstAbsPath: a relative/non-path first token -> null");
+  assertEq(firstAbsPath(""), null, "firstAbsPath: empty -> null");
+  assertEq(firstAbsPath(null as any), null, "firstAbsPath: null -> null (no throw)");
+  // End-to-end: a dropped macOS miner's cmd → exe → suspicious.
+  assert(isSuspiciousExePath(firstAbsPath("/tmp/.hidden/kdevtmpfsi -o pool") as any),
+    "firstAbsPath + isSuspiciousExePath: a /tmp macOS miner path is flagged");
 }
 
 // ── classifyProcess (precedence) ──────────────────────────────────────────────
@@ -244,6 +266,13 @@ section("classifyProcess precedence");
   const sus = classifyProcess({ name: "worker", cmd: "./worker", exe: "/tmp/worker", cpuPercent: 99, streak: 3 }, opts);
   assertEq(sus.reason, "sustained-cpu-suspicious-path", "classify: sustained + suspicious path -> reason");
   assertEq(sus.level, "warning", "classify: sustained -> warning");
+
+  // 2b. The same rule now fires cross-platform (was Linux-only): a Windows %TEMP%
+  // miner and a macOS /tmp miner both classify as sustained-cpu-suspicious-path.
+  const win = classifyProcess({ name: "svc", cmd: null, exe: "C:\\Users\\bob\\AppData\\Local\\Temp\\svc.exe", cpuPercent: 97, streak: 5 }, opts);
+  assertEq(win?.reason, "sustained-cpu-suspicious-path", "classify: Windows %TEMP% miner -> fires (no longer dead off-Linux)");
+  const mac = classifyProcess({ name: "kdevtmpfsi", cmd: "/tmp/.x/kdevtmpfsi -o pool", exe: "/tmp/.x/kdevtmpfsi", cpuPercent: 99, streak: 4 }, opts);
+  assertEq(mac?.reason, "sustained-cpu-suspicious-path", "classify: macOS /tmp miner -> fires");
 
   // 3. FP-avoidance: sustained high CPU on a BENIGN path -> NO EVENT.
   assertEq(classifyProcess({ name: "gcc", cmd: "gcc -O2", exe: "/usr/bin/gcc", cpuPercent: 100, streak: 10 }, opts), null,
