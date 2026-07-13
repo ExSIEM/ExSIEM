@@ -9,9 +9,29 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.213.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.214.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.213.0) — MEDIUM: Security dashboard rendered 3 panels as placeholders (field-name drift):**
+> **Latest (2.214.0) — Round 107: two UEBA baseline scale/population bugs + offense-artifact tenant + MITRE
+> coverage labels:** four verified full-audit findings. **(1) HIGH: brute-force severity bump fired
+> unconditionally.** `detectBruteForce` z-scored the current 10-min-window failure rate against a **per-day**
+> `failedAuthRate` baseline (`server/uebaEngine.ts`); a daily rate averages a burst into a full day of normal auth, so
+> the mean/stddev were tiny and z was always ≫ the 4σ threshold — every 10-failure "medium" event was bumped to
+> "high", spawning a spurious alert + BLADE offense and nullifying the count-based tiering. The baseline is now built
+> **per hour** (matching the detector's window, like the sibling `errorRate` baseline). **(2) `dns_volume_spike` false-fired.**
+> The `dnsQueriesPerHour` baseline counted only strictly-tagged DNS (`category/protocol==="dns"`), but the detector's
+> volume numerator also counts message-matched DNS — a broader population z-scored against a narrower baseline →
+> persistent z inflation → recurring false T1071.004 anomalies. The baseline now uses the same predicate as the
+> numerator. **(3) HIGH: user-added offense artifacts were created with `tenantId=NULL`** (`POST /api/offense-artifacts`
+> omitted it), so the tenant-scoped delete/list queries never matched them: the artifact was **undeletable** (DELETE
+> no-op'd but still decremented `artifact_count` → counter drift) and **invisible** in every tenant-wide artifact view,
+> entity profile, and cross-case link. The POST now stamps `tenantId` from the parent offense, `deleteOffenseArtifact`
+> also matches NULL-tenant rows, and the count decrement is gated on an actual row removal. **(4) MITRE coverage report
+> labels were `undefined`.** `/mitre/coverage` selected only `id`+`tacticIds` but mapped `uncoveredTechniques` from
+> `t.name` (never selected) and `t.tactics` (not a column), so every uncovered technique serialized as
+> `{ name: undefined, tactics: undefined }`; it now selects `name`+`tacticNames` and labels from the real columns.
+> tsc + security gate 290 green (+4 invariants). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.213.0) — MEDIUM: Security dashboard rendered 3 panels as placeholders (field-name drift):**
 > `GET /api/security/dashboard-summary` returned raw DB rows, but the page read field names the rows don't carry —
 > Recent Critical Events read `type`/`message`/`timestamp` (rows have `eventType`/`description`/`createdAt`),
 > Suspicious Logins read `username`/`reason`/`timestamp` (rows have `email`/`failureReason`/`createdAt`), and the

@@ -385,22 +385,29 @@ async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<vo
     }
     existing.baselines.eventsPerHour = buildBaseline([...hourBuckets.values()]);
 
-    // Failed-auth rate per day. The prior implementation computed a single
-    // window-wide rate and called buildBaseline on a 1-element array — the
-    // resulting Baseline had count=1, which the zScore() guard rejects
-    // (count<10 returns 0) so no anomaly ever fired. Bucket by day across
-    // the 14-day window to produce a real distribution.
-    const failedByDay = new Map<string, { failed: number; total: number }>();
+    // Failed-auth rate per HOUR. detectBruteForce z-scores the current
+    // ANALYSIS-WINDOW (10-min) failure rate against this baseline, so the baseline
+    // must be built from comparably short windows or the scales don't match. A
+    // per-DAY rate averages a brute-force burst into a full day of normal auth
+    // traffic → a tiny, low-variance mean (e.g. ~0.005 ± 0.015); the detector only
+    // reaches the bump once ≥5 failures already occurred in a 10-min window, so the
+    // cycle rate is large (0.17–0.83) and z = (cycleRate − mean)/stddev was ALWAYS
+    // ≫ HIGH_SEVERITY_ZSCORE (4). That made the "selective, only-when-extreme" tier
+    // bump unconditional, nullifying the count-based tiering (every 10-failure
+    // "medium" event became a "high" → spurious alert + BLADE offense). Bucket by
+    // hour (like errorRate/blockedRate below) so the baseline variance reflects
+    // short-window noise and the z-score is meaningful.
+    const failedByHour = new Map<number, { failed: number; total: number }>();
     for (const l of userLogs) {
       if (l.category !== "authentication") continue;
-      const day = new Date(l.timestamp).toISOString().split("T")[0];
-      if (!failedByDay.has(day)) failedByDay.set(day, { failed: 0, total: 0 });
-      const b = failedByDay.get(day)!;
+      const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
+      if (!failedByHour.has(bucket)) failedByHour.set(bucket, { failed: 0, total: 0 });
+      const b = failedByHour.get(bucket)!;
       b.total++;
       if (isAuthFailure(l.message)) b.failed++;
     }
-    const dailyRates = [...failedByDay.values()].filter(b => b.total > 0).map(b => b.failed / b.total);
-    if (dailyRates.length > 0) existing.baselines.failedAuthRate = buildBaseline(dailyRates);
+    const hourlyFailRates = [...failedByHour.values()].filter(b => b.total > 0).map(b => b.failed / b.total);
+    if (hourlyFailRates.length > 0) existing.baselines.failedAuthRate = buildBaseline(hourlyFailRates);
 
     // Distinct source IPs per day
     const ipsByDay = new Map<string, Set<string>>();
@@ -609,8 +616,14 @@ async function buildEndpointProfiles(tenantId: string, logs: BladeLog[]): Promis
     const hourlyErrorRates = [...errByHour.values()].filter(b => b.total > 0).map(b => b.errs / b.total);
     if (hourlyErrorRates.length > 0) existing.baselines.errorRate = buildBaseline(hourlyErrorRates);
 
-    // DNS query rate (if available)
-    const dnsLogs = epLogs.filter(l => l.category === "dns" || l.protocol === "dns");
+    // DNS query rate (if available). MUST use the SAME predicate as
+    // detectAbnormalDNS's numerator (category/protocol==="dns" OR a dns/nxdomain
+    // message match) — the detector z-scores its live DNS count against this
+    // baseline, so a baseline built from a NARROWER (strict-tag-only) population
+    // than the numerator meant the observed count was persistently a multiple of
+    // the baseline mean for any host that logs some DNS via message text →
+    // sustained z inflation → recurring false dns_volume_spike (T1071.004) alerts.
+    const dnsLogs = epLogs.filter(l => l.category === "dns" || l.protocol === "dns" || /\bdns\b|nxdomain/i.test(l.message || ""));
     if (dnsLogs.length > 0) {
       const dnsByHour = new Map<number, number>();
       for (const l of dnsLogs) {
@@ -963,8 +976,10 @@ function detectAbnormalDNS(tenantId: string, logs: any[]): DetectedAnomaly[] {
   const anomalies: DetectedAnomaly[] = [];
   // Drop the bare `query` alternative — it matched non-DNS logs ("query executed",
   // SQL/API query lines), inflating totalDNSBySource (the failRate denominator) and
-  // thus SUPPRESSING the DGA/C2 detector, and skewing the volume-spike numerator vs a
-  // baseline built with the strict category/protocol==="dns" test. Require dns/nxdomain.
+  // thus SUPPRESSING the DGA/C2 detector. This predicate (category/protocol==="dns"
+  // OR a dns/nxdomain message match) MUST stay in lockstep with the dnsQueriesPerHour
+  // baseline builder (buildEndpointProfiles) — the volume-spike numerator below is
+  // z-scored against that baseline, so a mismatch inflates z and false-fires.
   const dnsLogs = logs.filter(l => l.category === "dns" || l.protocol === "dns" || /\bdns\b|nxdomain/i.test(l.message || ""));
   if (dnsLogs.length === 0) return anomalies;
 
@@ -1115,9 +1130,9 @@ function detectBruteForce(tenantId: string, logs: any[]): DetectedAnomaly[] {
 
     // Baseline-aware severity bump. Prior to this the `baseline` read was
     // dead — fetched but never used, leaving brute-force severity purely
-    // count-based. With failedAuthRate now populated as a real per-day
-    // distribution (PR #186), we can z-score the current cycle's
-    // failure-rate against the user's history and bump severity one tier
+    // count-based. failedAuthRate is a real per-HOUR failure-rate distribution
+    // (built on the same short-window scale as this detector's 10-min cycle
+    // rate, so the z-score is comparable), letting us bump severity one tier
     // when the deviation is extreme (z ≥ HIGH = 4σ). Catches stealthy
     // spraying where the count alone falls under the medium threshold
     // but the rate is wildly out of line with the user's baseline.

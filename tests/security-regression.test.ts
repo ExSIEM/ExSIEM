@@ -2348,6 +2348,57 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "soarEngine.ts: onSuccess must treat the builder-emitted \"stop\" token as a halt (synonym for \"end\"), or a triage step set to stop before destructive actions is ignored");
 }
 
+// ── 216. UEBA failedAuthRate baseline must be per-HOUR (match detectBruteForce's window) ─
+{
+  // raw read: uebaEngine.ts has regex literals that stripComments mangles.
+  const ue = read("server/uebaEngine.ts");
+  // detectBruteForce z-scores the 10-min cycle failure rate against this baseline.
+  // A per-DAY baseline averages a burst into a full day → tiny low-variance mean →
+  // the "selective, only-when-extreme" tier bump fired unconditionally, turning every
+  // 10-failure "medium" into a "high" (spurious alert + BLADE offense). Must bucket
+  // per hour (like errorRate) so the baseline scale matches the observation.
+  ok(/const failedByHour = new Map<number, \{ failed: number; total: number \}>\(\)/.test(ue) &&
+     /existing\.baselines\.failedAuthRate = buildBaseline\(hourlyFailRates\)/.test(ue) &&
+     !/const failedByDay = new Map/.test(ue),
+    "uebaEngine.ts: failedAuthRate baseline must be per-HOUR (not per-day) so detectBruteForce's cycle-rate z-score is on a comparable scale and the tier bump stays selective");
+}
+
+// ── 217. UEBA dnsQueriesPerHour baseline population must match detectAbnormalDNS's numerator ─
+{
+  const ue = read("server/uebaEngine.ts");
+  // The volume-spike numerator counts category/protocol==="dns" OR a dns/nxdomain
+  // message match; the baseline must count the SAME population or the observed count
+  // is persistently a multiple of the baseline mean → sustained z inflation → false
+  // dns_volume_spike (T1071.004). The baseline builder must include the message match.
+  ok(/const dnsLogs = epLogs\.filter\(l => l\.category === "dns" \|\| l\.protocol === "dns" \|\| \/\\bdns\\b\|nxdomain\/i\.test\(l\.message \|\| ""\)\)/.test(ue),
+    "uebaEngine.ts: dnsQueriesPerHour baseline must use the same predicate (incl. dns/nxdomain message match) as detectAbnormalDNS's numerator, or the volume-spike z inflates and false-fires");
+}
+
+// ── 218. User-added offense artifacts must be stamped with tenantId at creation ─
+{
+  const rt = read("server/routes.ts");
+  const st = read("server/storage.ts");
+  // POST /api/offense-artifacts omitted tenantId → NULL-tenant rows the tenant-scoped
+  // delete/list queries never match: the artifact was undeletable (DELETE no-op'd but
+  // still decremented artifact_count → drift) and invisible in tenant views. Stamp the
+  // tenant at creation, and gate the count decrement on an actual row removal.
+  ok(/tenantId: \(offense as any\)\.tenantId \?\? callerTenantId/.test(rt) &&
+     /or\(eq\(offenseArtifacts\.tenantId, tenantId\), isNull\(offenseArtifacts\.tenantId\)\)/.test(st) &&
+     /const removed = \(del\?\.rowCount \?\? del\?\.count \?\? 0\) > 0/.test(st),
+    "offense artifacts: POST must stamp tenantId, and deleteOffenseArtifact must match NULL-tenant rows + only decrement artifact_count when a row was actually removed");
+}
+
+// ── 219. MITRE coverage uncoveredTechniques must select the columns it labels with ─
+{
+  const ps = read("server/routes/productionSiem.ts");
+  // The /mitre/coverage select fetched only id+tacticIds but the uncovered list mapped
+  // t.name (never selected) and t.tactics (not a column) → every entry serialized with
+  // name/tactics = undefined. Select name+tacticNames and map from the real columns.
+  ok(/name: mitreAttackTechniques\.name,[\s\S]*?tacticNames: mitreAttackTechniques\.tacticNames,/.test(ps) &&
+     /map\(\(t: any\) => \(\{ techniqueId: t\.id, name: t\.name, tactics: t\.tacticNames \}\)\)/.test(ps),
+    "productionSiem.ts: /mitre/coverage must select name+tacticNames and label uncoveredTechniques from those real columns (not the unselected t.name / nonexistent t.tactics)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

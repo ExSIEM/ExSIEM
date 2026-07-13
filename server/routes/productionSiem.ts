@@ -2533,9 +2533,17 @@ router.get("/mitre/coverage", isAuthenticated, enforceTenantIsolation, async (re
       return res.status(400).json({ error: "Tenant context required" });
     }
     
-    // Get all techniques (only columns needed for coverage calculation)
-    const techniques = await db.select({ id: mitreAttackTechniques.id, tacticIds: mitreAttackTechniques.tacticIds })
-      .from(mitreAttackTechniques).limit(5000);
+    // Get all techniques (only columns needed for coverage calculation).
+    // name/tacticNames are also selected so the uncoveredTechniques list below can
+    // label each entry — previously they were mapped from unselected/nonexistent
+    // fields (t.name never selected, t.tactics not a column), so every uncovered
+    // technique serialized as { name: undefined, tactics: undefined }.
+    const techniques = await db.select({
+      id: mitreAttackTechniques.id,
+      name: mitreAttackTechniques.name,
+      tacticIds: mitreAttackTechniques.tacticIds,
+      tacticNames: mitreAttackTechniques.tacticNames,
+    }).from(mitreAttackTechniques).limit(5000);
 
     // Get all correlation rules for tenant (only columns needed)
     const rules = await db.select({ mitreTechniqueIds: correlationRules.mitreTechniqueIds })
@@ -2598,7 +2606,7 @@ router.get("/mitre/coverage", isAuthenticated, enforceTenantIsolation, async (re
       coveredTechniqueIds: Array.from(coveredTechniques),
       uncoveredTechniques: techniques
         .filter((t: any) => !coveredTechniques.has(t.id))
-        .map((t: any) => ({ techniqueId: t.id, name: t.name, tactics: t.tactics }))
+        .map((t: any) => ({ techniqueId: t.id, name: t.name, tactics: t.tacticNames }))
         .slice(0, 50) // Limit to first 50 uncovered
     });
   } catch (error: any) {

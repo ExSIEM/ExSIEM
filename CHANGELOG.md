@@ -2,6 +2,66 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.214.0] - 2026-07-13
+
+### Round 107 — UEBA baseline scale/population bugs + offense-artifact tenant + MITRE coverage labels
+
+Four verified multi-agent-audit findings.
+
+- **HIGH — brute-force severity bump fired unconditionally (window-scale
+  mismatch).** `detectBruteForce` (`server/uebaEngine.ts`) z-scores the current
+  ANALYSIS-window (10-min) failure rate against the `failedAuthRate` baseline,
+  but that baseline was built from **per-day** rates. A daily rate averages a
+  brute-force burst into a full day of normal auth traffic → a tiny, low-variance
+  mean (≈0.005 ± 0.015), so the once-`data.count ≥ 5` cycle rate (0.17–0.83) gave
+  a z-score always ≫ `HIGH_SEVERITY_ZSCORE` (4). The "selective, only-when-extreme"
+  tier bump was therefore unconditional: every 10-failure "medium" event became a
+  "high" (spurious alert + BLADE offense), nullifying the count-based tiering.
+  **Fix:** build `failedAuthRate` from **per-hour** buckets (matching the sibling
+  `errorRate`/`blockedRate` baselines and the detector's short-window scale) so the
+  z-score is meaningful.
+
+- **`dns_volume_spike` false-fired (baseline vs numerator population mismatch).**
+  The `dnsQueriesPerHour` baseline counted only strictly-tagged DNS
+  (`category/protocol==="dns"`), but `detectAbnormalDNS`'s volume-spike numerator
+  also counts message-matched DNS (`/\bdns\b|nxdomain/`). Scoring the broader live
+  count against the narrower baseline meant the observed value was persistently a
+  multiple of the baseline mean for any host that logs some DNS via message text →
+  sustained z inflation → recurring false T1071.004 (DNS Tunneling) anomalies.
+  **Fix:** the baseline builder now uses the same predicate as the detector, so both
+  share one population.
+
+- **HIGH — user-added offense artifacts persisted with `tenantId=NULL`.**
+  `POST /api/offense-artifacts` (`server/routes.ts`) omitted `tenantId` (nullable
+  column), so every user-added artifact was NULL-tenant — inconsistent with the
+  auto-extraction path. The tenant-scoped `deleteOffenseArtifact` /
+  `getAllArtifacts` queries (`eq(tenantId, caller)`) never match a NULL row, so the
+  artifact was **undeletable** through the API (DELETE removed 0 rows but still
+  decremented `offenses.artifact_count` → the counter drifted below the true count)
+  and **invisible** in every tenant-wide artifact list, entity profile, and
+  cross-case correlation link. **Fix:** the POST stamps `tenantId` from the
+  validated parent offense; `deleteOffenseArtifact` now also matches NULL-tenant
+  rows (so legacy rows are cleanable) and gates the `artifact_count` decrement on an
+  actual row removal (`rowCount > 0`).
+
+- **MITRE coverage report emitted `undefined` technique labels.** The
+  `/mitre/coverage` endpoint (`server/routes/productionSiem.ts`) selected only
+  `id`+`tacticIds`, but mapped `uncoveredTechniques` from `t.name` (never selected)
+  and `t.tactics` (not a column in `mitre_attack_techniques`), so every uncovered
+  technique serialized as `{ techniqueId, name: undefined, tactics: undefined }`.
+  The numeric coverage %/byTactic values were correct; only the gap list was broken.
+  **Fix:** select `name`+`tacticNames` and label from those real columns.
+
+- **Deferred (documented, no fix — no clear intended behavior).** UEBA
+  `detectUnusualCredentialUse` z-scores a 10-min distinct-source-IP count against a
+  per-day baseline (same window class as the brute-force bug) but errs conservative
+  (false negatives, not over-firing), so it's flagged for a future per-hour
+  alignment rather than fixed reactively.
+
+- **Gates:** `tsc --noEmit` 0 errors; security-regression **290 invariants** pass
+  (+4: #216 per-hour auth baseline, #217 DNS baseline population, #218 artifact
+  tenant stamp, #219 MITRE coverage labels); smoke 13,882 pass.
+
 ## [2.213.0] - 2026-07-13
 
 ### MEDIUM — Security dashboard summary rendered 3 panels as placeholders

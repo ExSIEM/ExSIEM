@@ -2103,14 +2103,23 @@ export class DatabaseStorage implements IStorage {
     if (tenantId && artifact && (artifact as any).tenantId && (artifact as any).tenantId !== tenantId) {
       return; // refuse cross-tenant delete
     }
+    // Match on id AND (tenant matches OR the row's tenant is NULL). The cross-tenant
+    // guard above already rejects a delete when the row carries a DIFFERENT non-null
+    // tenant, so a NULL-tenant row (legacy user-added artifacts persisted before the
+    // POST route stamped tenantId) is safely reachable here — previously
+    // eq(tenantId, caller) never matched it, leaving the row undeletable while the
+    // decrement below still ran (counter drift).
     const whereClause = tenantId
-      ? and(eq(offenseArtifacts.id, id), eq(offenseArtifacts.tenantId, tenantId))
+      ? and(eq(offenseArtifacts.id, id), or(eq(offenseArtifacts.tenantId, tenantId), isNull(offenseArtifacts.tenantId)))
       : eq(offenseArtifacts.id, id);
     // Delete + decrement counter in a single transaction so the count can't
-    // drift from reality if the second statement fails.
+    // drift from reality if the second statement fails. Only decrement when the
+    // delete ACTUALLY removed a row — otherwise a no-op delete (row already gone,
+    // or filtered out) would still walk artifact_count below the true count.
     await db.transaction(async (tx: any) => {
-      await tx.delete(offenseArtifacts).where(whereClause);
-      if (artifact?.offenseId) {
+      const del = await tx.delete(offenseArtifacts).where(whereClause);
+      const removed = (del?.rowCount ?? del?.count ?? 0) > 0;
+      if (removed && artifact?.offenseId) {
         await tx.execute(sql`
           UPDATE offenses SET artifact_count = GREATEST(COALESCE(artifact_count, 0) - 1, 0) WHERE id = ${artifact.offenseId}
         `);

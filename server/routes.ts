@@ -9416,6 +9416,14 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       const artifact = await storage.createOffenseArtifact({
         offenseId,
+        // Stamp the tenant (from the validated parent offense) at creation. Without
+        // it the row persisted with tenantId=NULL, which the tenant-scoped
+        // deleteOffenseArtifact/getAllArtifacts queries (eq(tenantId, caller)) never
+        // match — so a user-added artifact was undeletable through the API (DELETE
+        // no-op'd yet still decremented artifact_count → counter drift) and was
+        // invisible in every tenant-wide artifact view, entity profile, and
+        // cross-case correlation. Mirror the auto-extraction path.
+        tenantId: (offense as any).tenantId ?? callerTenantId,
         artifactType: artifactType || "ip_address",
         value,
         description: description || "",
