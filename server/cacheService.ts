@@ -6,7 +6,6 @@
  * - AI response deduplication
  * - Frequent query results
  */
-import { createHash } from "crypto";
 
 interface CacheEntry<T> {
   data: T;
@@ -258,40 +257,6 @@ export class CacheService {
   }
   
   /**
-   * Generate cache key for IOC lookups
-   */
-  static iocKey(tenantId: string, iocType: string, value: string): string {
-    return `${tenantId}:${iocType}:${value.toLowerCase()}`;
-  }
-  
-  /**
-   * Generate cache key for MISP correlations
-   */
-  static mispKey(tenantId: string, iocValue: string): string {
-    return `${tenantId}:misp:${iocValue.toLowerCase()}`;
-  }
-  
-  /**
-   * Generate cache key for AI responses
-   */
-  static aiKey(tenantId: string, taskType: string, inputHash: string): string {
-    return `${tenantId}:${taskType}:${inputHash}`;
-  }
-  
-  /**
-   * Generate hash for AI input (for deduplication)
-   */
-  static hashInput(input: string): string {
-    // Must be collision-resistant: this hash is the ENTIRE input-discriminating
-    // part of the AI cache key (tenantId:taskType:inputHash). A 32-bit rolling
-    // hash (Java String.hashCode) collides trivially — e.g. any "Aa"/"BB" pair —
-    // so two different prompts in the same tenant+taskType would share a key and
-    // the second request would be served the first prompt's cached verdict. Use
-    // SHA-256 like the sibling aiCacheService.
-    return createHash("sha256").update(input).digest("hex");
-  }
-  
-  /**
    * Shutdown cleanup
    */
   shutdown(): void {
@@ -303,33 +268,6 @@ export class CacheService {
 
 // Export singleton instance
 export const cache = CacheService.getInstance();
-
-// Helper functions for common caching patterns
-export function getCachedIoc<T>(tenantId: string, iocType: string, value: string): T | null {
-  return cache.get<T>('ioc', CacheService.iocKey(tenantId, iocType, value));
-}
-
-export function setCachedIoc<T>(tenantId: string, iocType: string, value: string, data: T): void {
-  cache.set('ioc', CacheService.iocKey(tenantId, iocType, value), data);
-}
-
-export function getCachedMispCorrelation<T>(tenantId: string, iocValue: string): T | null {
-  return cache.get<T>('misp', CacheService.mispKey(tenantId, iocValue));
-}
-
-export function setCachedMispCorrelation<T>(tenantId: string, iocValue: string, data: T): void {
-  cache.set('misp', CacheService.mispKey(tenantId, iocValue), data);
-}
-
-export function getCachedAiResponse<T>(tenantId: string, taskType: string, input: string): T | null {
-  const inputHash = CacheService.hashInput(input);
-  return cache.get<T>('ai', CacheService.aiKey(tenantId, taskType, inputHash));
-}
-
-export function setCachedAiResponse<T>(tenantId: string, taskType: string, input: string, data: T): void {
-  const inputHash = CacheService.hashInput(input);
-  cache.set('ai', CacheService.aiKey(tenantId, taskType, inputHash), data);
-}
 
 export function invalidateTenantCache(tenantId: string): number {
   const escapedId = tenantId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

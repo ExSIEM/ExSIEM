@@ -2,6 +2,32 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.172.0] - 2026-07-13
+
+### Dead-code sweep — orphaned cache helpers + a re-export shim
+
+Behavior-neutral cleanup continuing the "one implementation, no parallel copy"
+theme from the AI-budget consolidation. Both removals were verified to have zero
+callers repo-wide (including `tests/` and `client/`) before deletion.
+
+- **Orphaned in-memory cache helpers (`cacheService.ts`).** Six exported typed
+  wrappers — `getCachedIoc`/`setCachedIoc`, `getCachedMispCorrelation`/
+  `setCachedMispCorrelation`, `getCachedAiResponse`/`setCachedAiResponse` — and the
+  four static key builders they were the sole users of (`iocKey`, `mispKey`,
+  `aiKey`, `hashInput`) had no call sites anywhere. They were a parallel in-memory
+  IOC/MISP/AI cache API that nothing ever adopted: the real AI-response cache is the
+  DB-backed `aiCacheService`, and the live IOC list route (`routes.ts`) caches on
+  the `'ioc'` namespace directly. Removed all ten plus the now-unused `createHash`
+  import. The `CacheService` class, the `cache` singleton, the `'ioc'` namespace,
+  and the live `invalidateTenantCache` (used by `enterpriseRoutes`) are unchanged.
+- **Dead re-export shim (`server/federatedRoutes.ts`).** A 10-line file that only
+  re-exported `registerFederatedRoutes`/`startFederatedPingCycle`/
+  `stopFederatedPingCycle` from `federatedSearch.ts`. No file imported it —
+  `index.ts` imports those symbols from `federatedSearch` directly — so it was
+  deleted outright. The real implementation and its live registration are untouched.
+
+No behavior change. tsc clean, security-regression gate 221/221.
+
 ## [2.171.0] - 2026-07-13
 
 ### Round 77: CVSS v3.1 scoring + IPFIX variable-length flows

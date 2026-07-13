@@ -9,9 +9,20 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.171.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.172.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.171.0) — Round 77: CVSS v3.1 scoring + IPFIX variable-length flows:** two data-correctness fixes.
+> **Latest (2.172.0) — Dead-code sweep: orphaned cache helpers + a re-export shim:** a small, behavior-neutral
+> cleanup continuing the "one implementation" theme. **Cache helpers —** `cacheService.ts` exported six typed
+> convenience wrappers (`get`/`setCachedIoc`, `get`/`setCachedMispCorrelation`, `get`/`setCachedAiResponse`) plus
+> the four static key builders (`iocKey`/`mispKey`/`aiKey`/`hashInput`) they depended on — a parallel in-memory
+> IOC/MISP/AI cache API with **zero callers anywhere** (the real AI-response cache is the DB-backed `aiCacheService`,
+> and the live IOC list route caches on the `'ioc'` namespace directly). Removed all ten (and the now-unused
+> `createHash` import); the `CacheService` class, the `cache` singleton, and the live `invalidateTenantCache` are
+> untouched. **Shim —** `server/federatedRoutes.ts` was a 10-line file that only re-exported the federated helpers
+> from `federatedSearch.ts`, imported by nothing (`index.ts` imports them from `federatedSearch` directly) — deleted.
+> No behavior change; tsc + security gate 221/221 green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.171.0) — Round 77: CVSS v3.1 scoring + IPFIX variable-length flows:** two data-correctness fixes.
 > **CVSS —** `parseCvssBaseScore` accepts both `CVSS:3.0` and `CVSS:3.1` vectors but used the **v3.0** scope-changed
 > modified-impact formula (`(ISC−0.02)^15`) for both; the v3.1 spec is `(ISC×0.9731−0.02)^13`. So every
 > scope-changed (`S:C`) CVSS:3.1 advisory — the majority of modern CVEs — got a slightly wrong base score,
