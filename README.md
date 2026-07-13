@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.194.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.195.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.194.0) — Round 97: UEBA exfil-volume detector was a connection-count clone:** BLADE's
+> **Latest (2.195.0) — Round 98: Purple Team results-never-render + license-activation dead branch:** two verified
+> client-contract fixes. **Purple Team per-scenario results never rendered / async runs stuck on "RUNNING"
+> (`purple-team.tsx`).** The `GET /api/purple-team/runs` list endpoint intentionally returns run *summaries* without
+> per-scenario `results`, but the scenario grid read `latestRun?.results` (from `runs[0]`), so every scenario showed
+> the empty "not-run" state and coverage/recommendations stayed blank — results only appeared transiently on the
+> fast-path 200. And a "Run All" returns **202 with no run object**, so `activeRun` became `null` and the poll
+> condition (`activeRun?.status === "running"`) never armed, leaving the run stuck on RUNNING until a manual refresh.
+> The grid now fetches the full run (with results) from `GET /runs/:id`, polling it while it's running; the list poll
+> now watches `runs[0].status` so an async run auto-transitions on completion. **License activation showed a generic
+> "422:" error instead of "Invalid key" (`licenseRoutes.ts`).** `apiRequest` throws on any non-2xx, so the server's
+> `422` for a rejected key made the client's `data.valid === false` "Invalid key" branch dead code. A well-formed but
+> rejected key now returns `200 {valid:false}` (a malformed request is still `400`), so the intended message renders.
+> New gate invariants #198–199; tsc + smoke (13,882) + security-regression (269) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.194.0) — Round 97: UEBA exfil-volume detector was a connection-count clone:** BLADE's
 > `detectUnusualOutboundVolume` (Exfiltration / T1048) *computed* an outbound byte volume but then scored the
 > connection **count** against the `outboundConnsPerHour` baseline — a byte-for-byte duplicate of
 > `detectConnectionSpike` (Discovery / T1135), differing only in z-threshold and label. Two consequences: (1) a chatty

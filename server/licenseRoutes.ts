@@ -43,7 +43,11 @@ export function registerLicenseRoutes(app: Express): void {
       }
       const status = await activateLicense(key.trim());
       if (!status.valid) {
-        return res.status(422).json({ message: "Invalid or expired license key", ...status });
+        // Return 200 with valid:false (not 422) for a well-formed-but-rejected key: the
+        // client renders this via data.valid===false, but apiRequest throws on any non-2xx,
+        // so a 422 made that branch dead code and surfaced a generic "422:" error toast
+        // instead of the intended "Invalid key" message. (A malformed request is still 400.)
+        return res.json({ message: "Invalid or expired license key", ...status });
       }
       res.json({ message: "License activated successfully", ...status });
     } catch (err) {

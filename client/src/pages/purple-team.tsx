@@ -140,7 +140,13 @@ function PurpleTeamInner() {
   const { data: runsData } = useQuery({
     queryKey: ["/api/purple-team/runs"],
     queryFn: () => apiJson("/api/purple-team/runs") as Promise<{ runs: SimulationRun[] }>,
-    refetchInterval: activeRun?.status === "running" ? 2000 : false,
+    // Poll while the newest run (or an explicit activeRun) is still running. A "Run All"
+    // returns 202 with no run object, so activeRun stays null; without watching runs[0]
+    // the list would never auto-transition off "running".
+    refetchInterval: (query) => {
+      const latest = (query.state.data as { runs?: SimulationRun[] } | undefined)?.runs?.[0];
+      return latest?.status === "running" || activeRun?.status === "running" ? 2000 : false;
+    },
   });
 
   const { data: coverageData } = useQuery({
@@ -170,6 +176,18 @@ function PurpleTeamInner() {
   const runs = runsData?.runs ?? [];
   const latestRun = activeRun ?? runs[0] ?? null;
 
+  // The /runs list endpoint returns run SUMMARIES without per-scenario `results`, so the
+  // per-scenario grid (getResult) had nothing to render — results only ever appeared on
+  // the transient fast-path 200. Fetch the full run (with results) for the displayed run
+  // from /runs/:id, polling while it's still running so an async run fills in on completion.
+  const { data: runDetailData } = useQuery({
+    queryKey: ["/api/purple-team/runs", latestRun?.id],
+    queryFn: () => apiJson(`/api/purple-team/runs/${latestRun!.id}`) as Promise<{ run: SimulationRun }>,
+    enabled: !!latestRun?.id,
+    refetchInterval: latestRun?.status === "running" ? 2000 : false,
+  });
+  const runDetail = runDetailData?.run ?? null;
+
   const tactics = [...new Set(scenarios.map(s => s.tacticId))];
   const filteredScenarios = filterTactic === "all" ? scenarios : scenarios.filter(s => s.tacticId === filterTactic);
 
@@ -190,7 +208,7 @@ function PurpleTeamInner() {
   const runAll = () => runMutation.mutate({ scenarioIds: "all" });
 
   const getResult = (scenarioId: string): ScenarioResult | undefined =>
-    (latestRun?.results ?? []).find(r => r.scenarioId === scenarioId);
+    (runDetail?.results ?? latestRun?.results ?? []).find(r => r.scenarioId === scenarioId);
 
   return (
     <div className="flex h-screen bg-gray-50 dark:bg-gray-900 overflow-hidden">

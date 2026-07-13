@@ -2,6 +2,35 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.195.0] - 2026-07-13
+
+### Round 98: Purple Team results-never-render + license-activation dead branch
+
+Two verified client-contract defects flagged (and deferred) by the client-React hunt, now fixed.
+
+- **Purple Team per-scenario results never rendered; async runs stuck on "RUNNING",
+  `client/src/pages/purple-team.tsx`.** Two coupled contract bugs: (1) `GET /api/purple-team/runs`
+  intentionally returns run *summaries* that omit `results` (per its own comment), but the scenario
+  grid read `latestRun?.results` where `latestRun = activeRun ?? runs[0]` — `runs[0]` is a summary, so
+  every scenario showed the empty grey "not-run" dot and coverage/alert-count/recommendation panels
+  stayed blank; results only ever appeared on the transient fast/dryRun 200 path that returns the full
+  `{ run }`. (2) A "Run All" exceeding 200ms returns **202 with no `run` object**, so `onSuccess` set
+  `activeRun = null`, and the runs query only polled while `activeRun?.status === "running"` — now
+  false — so the run never auto-transitioned to complete. The grid now fetches the full run (with
+  `results`) from `GET /api/purple-team/runs/:id` via a detail query keyed on the displayed run id,
+  polling it while it's running; the list poll now watches `runs[0].status` (functional
+  `refetchInterval`) so an async run auto-refreshes on completion.
+- **License activation surfaced a generic "422:" error instead of "Invalid key",
+  `server/licenseRoutes.ts`.** The client's `activateMutation` does
+  `apiRequest(...).then(r => r.json())`, and `apiRequest` throws on any non-2xx — so the server's `422`
+  for a well-formed-but-rejected key made the `onSuccess` `data.valid === false` branch (the intended
+  "Invalid key" toast) unreachable, and the user saw `onError` with a raw `422:` prefix. A rejected key
+  now returns `200 {valid:false}` (a malformed request — missing/non-string key — is still `400`), so
+  the client renders the intended message.
+
+Gates: `tsc --noEmit` clean, smoke 13,882/0, security-regression 267 → 269 (invariants #198 Purple Team
+run-detail results query, #199 license activate 200 {valid:false} for a rejected key).
+
 ## [2.194.0] - 2026-07-13
 
 ### Round 97: UEBA exfil-volume detector was a connection-count clone

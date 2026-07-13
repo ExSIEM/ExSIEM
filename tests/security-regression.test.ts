@@ -2127,6 +2127,29 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "uebaEngine.ts: detectUnusualOutboundVolume must z-score outbound byte VOLUME against outboundBytesPerHour, not connection count against outboundConnsPerHour");
 }
 
+// ── 198. Purple Team must fetch per-scenario results from the run-detail endpoint ───
+{
+  const pt = read("client/src/pages/purple-team.tsx");
+  // The /runs list endpoint returns summaries without `results`; the per-scenario grid
+  // must read from a /runs/:id detail query (and poll runs while the newest run is still
+  // running, since a "Run All" 202 leaves activeRun null).
+  ok(/api\/purple-team\/runs\/\$\{latestRun!\.id\}/.test(pt) &&
+     /runDetail\?\.results \?\? latestRun\?\.results/.test(pt) &&
+     /query\.state\.data as \{ runs\?: SimulationRun\[\] \}/.test(pt),
+    "purple-team.tsx: per-scenario results must come from the /runs/:id detail query, and the list poll must watch runs[0].status");
+}
+
+// ── 199. License activate must return 200 {valid:false} for a rejected key ──────────
+{
+  const lr = stripComments(read("server/licenseRoutes.ts"));
+  // apiRequest throws on any non-2xx, so a 422 made the client's data.valid===false
+  // "Invalid key" branch dead code (generic "422:" toast instead). A well-formed but
+  // rejected key must be 200 {valid:false}; a malformed request is still 400.
+  ok(/if \(!status\.valid\) \{[\s\S]{0,400}return res\.json\(\{ message: "Invalid or expired license key", \.\.\.status \}\)/.test(lr) &&
+     !/status\(422\)\.json\(\{ message: "Invalid or expired license key"/.test(lr),
+    "licenseRoutes.ts: /license/activate must return 200 {valid:false} for a rejected key (not 422), matching the client's data.valid handling");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
