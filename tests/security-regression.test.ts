@@ -2077,6 +2077,29 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     `boot seeders must use distinct advisory-lock keys (rules=${k1}, agentRules=${k2}, playbooks=${k3}); a collision serializes independent seeders at boot`);
 }
 
+// ── 194. Entity-sighting confidence is 0-100; UI must not multiply by 100 ───────────
+{
+  const ep = read("client/src/pages/entity-profiling.tsx");
+  // entity_sightings.confidence is a 0-100 integer (schema) and the server writes 0-100;
+  // the UI rendered `confidence * 100` → "5000%". It must render the value directly.
+  ok(/conf: \{\(s\.confidence \?\? 0\)\.toFixed\(0\)\}%/.test(ep) &&
+     !/\(s\.confidence \?\? 0\) \* 100\)\.toFixed/.test(ep),
+    "entity-profiling.tsx: sighting confidence is 0-100 and must be rendered directly, not ×100");
+}
+
+// ── 195. Attack-path kill-chain panel must use the MITRE tactics the server stores ──
+{
+  const ap = read("client/src/pages/attack-path.tsx");
+  // killChainPhases is persisted as title-cased MITRE tactic names (causalityEngine
+  // CATEGORY_TO_TACTIC). The old Lockheed list + lowercase/underscore transform never
+  // matched (different taxonomy + case-sensitive includes), leaving the panel always
+  // empty. Must compare includes(phase) directly against the MITRE tactic list.
+  ok(/"Command and Control"/.test(ap) && /"Lateral Movement"/.test(ap) &&
+     /killChainPhases\?\.includes\(phase\)/.test(ap) &&
+     !/phase\.toLowerCase\(\)\.replace\(\/ & \/g/.test(ap),
+    "attack-path.tsx: kill-chain panel must display+compare the MITRE tactic names the server stores (no Lockheed list / lowercase transform)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

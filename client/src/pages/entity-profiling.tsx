@@ -378,7 +378,7 @@ function EntityProfilesTab() {
                                 <Badge variant="outline" className="border-gray-700 text-gray-300 shrink-0">{s.sourceType}</Badge>
                                 <span className="text-gray-400 w-24 truncate">{s.sourceId}</span>
                                 <span className="text-gray-300 flex-1 truncate">{s.context}</span>
-                                <span className="text-gray-400 w-12">conf: {((s.confidence ?? 0) * 100).toFixed(0)}%</span>
+                                <span className="text-gray-400 w-12">conf: {(s.confidence ?? 0).toFixed(0)}%</span>
                                 <Badge className={`${getRiskColor(s.severity)} text-xs`}>{s.severity}</Badge>
                                 <span className="text-gray-500 dark:text-gray-400 w-20">{s.timestamp && !isNaN(new Date(s.timestamp).getTime()) ? new Date(s.timestamp).toLocaleDateString() : "—"}</span>
                               </div>

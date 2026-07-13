@@ -9,9 +9,21 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.191.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.192.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.191.0) — Adversarial review: boot-seeder lock-key collision (WebSocket / CORS / SOAR / UEBA / billing
+> **Latest (2.192.0) — Round 95: client render contract-drift (entity confidence, attack-path kill-chain):** two
+> verified UI defects where the client rendered/compared a field in a form the server never produces. **Entity-sighting
+> confidence shown at 100× ("5000%"), `entity-profiling.tsx`.** `entity_sightings.confidence` is a 0–100 integer
+> (schema + server both write 0–100), but the sighting row rendered `(confidence ?? 0) * 100` → `50` displayed as
+> `5000%`. Every aggregate-created sighting was affected. Now renders the value directly. **Attack-path "Kill Chain
+> Coverage" panel was permanently empty, `attack-path.tsx`.** The client hardcoded a **Lockheed** Cyber Kill Chain list
+> (Weaponization/Delivery/Installation) and matched a phase via `killChainPhases?.includes(phase.toLowerCase().replace(…))`,
+> but the server persists `killChainPhases` as title-cased **MITRE ATT&CK tactic** names (`causalityEngine`
+> `CATEGORY_TO_TACTIC`). Two independent mismatches — different taxonomy AND case-sensitive `includes` — guaranteed no
+> phase ever lit up. The panel now displays and compares the MITRE tactic names the server actually stores. New gate
+> invariants #194–195; tsc + smoke (13,882) + security-regression (265) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.191.0) — Adversarial review: boot-seeder lock-key collision (WebSocket / CORS / SOAR / UEBA / billing
 > clean):** a four-cluster sweep found **no exploitable defect** — the WebSocket real-time layer + client XSS,
 > CORS/CSRF/security-headers + SOAR `run_script`, UEBA/BLADE + distributed locks, and billing/usage-metering + client
 > secret handling all reviewed clean (WS upgrade session-auth + tenant-forced channels + Origin check; strict-allowlist

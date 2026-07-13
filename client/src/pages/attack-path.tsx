@@ -95,14 +95,25 @@ const nodeTypeIcons: Record<string, any> = {
   process: FileCode,
 };
 
+// MITRE ATT&CK tactics in kill-chain order. The server persists killChainPhases as
+// these exact title-cased MITRE tactic names (server/causalityEngine.ts CATEGORY_TO_TACTIC),
+// so the panel must display and compare against them — the old Lockheed list
+// (Weaponization/Delivery/Installation) + lowercase/underscore transform never matched,
+// leaving the coverage panel permanently empty.
 const killChainPhases = [
   "Reconnaissance",
-  "Weaponization", 
-  "Delivery",
-  "Exploitation",
-  "Installation",
-  "Command & Control",
-  "Actions on Objectives"
+  "Initial Access",
+  "Execution",
+  "Persistence",
+  "Privilege Escalation",
+  "Defense Evasion",
+  "Credential Access",
+  "Discovery",
+  "Lateral Movement",
+  "Collection",
+  "Command and Control",
+  "Exfiltration",
+  "Impact",
 ];
 
 export default function AttackPathPage() {
@@ -427,7 +438,7 @@ export default function AttackPathPage() {
                       <CardContent>
                         <div className="space-y-2">
                           {killChainPhases.map((phase, idx) => {
-                            const isActive = selectedPath.killChainPhases?.includes(phase.toLowerCase().replace(/ & /g, "_").replace(/ /g, "_"));
+                            const isActive = selectedPath.killChainPhases?.includes(phase);
                             return (
                               <div key={phase ?? idx} className="flex items-center gap-2">
                                 <div className={`w-3 h-3 rounded-full ${isActive ? "bg-red-500" : "bg-gray-300"}`} />

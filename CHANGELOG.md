@@ -2,6 +2,34 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.192.0] - 2026-07-13
+
+### Round 95: client render contract-drift (entity confidence, attack-path kill-chain)
+
+Two verified UI defects from the client-React hunt agent — the client rendered/compared a field in a
+form the server never produces. Client-only; no tests covered these flows.
+
+- **Entity-sighting confidence rendered at 100× ("5000%"), `client/src/pages/entity-profiling.tsx`.**
+  The sighting row rendered `((s.confidence ?? 0) * 100).toFixed(0)}%`, but `entity_sightings.confidence`
+  is a 0–100 integer (`shared/schema.ts`) that the server writes as 0–100 (`artifact.confidence || 50`,
+  `ioc.confidence || 50`) — and the server's own risk math treats it as 0–100. So a confidence of 50
+  displayed as `5000%`. Every aggregate-created sighting was affected. Now renders `(s.confidence ??
+  0).toFixed(0)}%`.
+- **Attack-path "Kill Chain Coverage" panel was permanently empty,
+  `client/src/pages/attack-path.tsx`.** The client hardcoded a Lockheed Cyber Kill Chain list
+  (Reconnaissance, Weaponization, Delivery, Exploitation, Installation, Command & Control, Actions on
+  Objectives) and marked a phase active via
+  `selectedPath.killChainPhases?.includes(phase.toLowerCase().replace(/ & /g,"_").replace(/ /g,"_"))`.
+  But the server persists `killChainPhases` as title-cased MITRE ATT&CK tactic names
+  (`server/causalityEngine.ts` `CATEGORY_TO_TACTIC`: "Reconnaissance", "Command and Control", "Lateral
+  Movement", …). Two independent mismatches — a different taxonomy (Weaponization/Delivery/Installation
+  aren't MITRE tactics) and case (`Array.includes` is case-sensitive, so even the transformed
+  `"reconnaissance"` ≠ stored `"Reconnaissance"`) — guaranteed no phase ever lit up, for any chain. The
+  panel now lists the MITRE tactics in kill-chain order and compares `includes(phase)` directly.
+
+Gates: `tsc --noEmit` clean, smoke 13,882/0, security-regression 263 → 265 (invariants #194 entity
+confidence 0-100 render, #195 attack-path MITRE-tactic kill-chain).
+
 ## [2.191.0] - 2026-07-13
 
 ### Adversarial review: boot-seeder lock-key collision (WebSocket / CORS / SOAR / UEBA / billing clean)
