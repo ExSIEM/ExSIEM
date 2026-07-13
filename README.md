@@ -9,9 +9,25 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.186.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.187.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.186.0) — Round 88: agent vuln-scan coverage (Windows & Linux never scanned):** two verified fixes
+> **Latest (2.187.0) — Round 89: ingest & quota double-count accounting fixes:** two verified over-counting
+> defects. **Per-source `eventsReceived` double-counted + mis-credited to siblings (`batchLogWriter.ts`).** Every
+> API/poller ingest path already increments `logIngestionSources.eventsReceived` for the exact source id at ingest
+> time (webhook/general → `productionSiem.ts`, cloud_api → `cloudApiPoller.ts`), and then the batch-writer flush
+> incremented the **same** column again — keyed only by `(tenantId, sourceType)`, so it both double-counted and fanned
+> the increment across *every* enabled source of that type in the tenant (e.g. two webhook sources A & B: 100 events to
+> A leaves A=200, B=100 instead of A=100, B=0). The count also silently depended on `SYSLOG_FAST_LANE` (skipped in fast
+> mode → counted once; normal mode → twice). The flush now bumps `eventsReceived` only for the lanes that have **no**
+> endpoint counter (syslog/agent/kafka/beats/file_watch), refreshing liveness (`lastEventAt`/`status`) only for the
+> endpoint-counted webhook/cloud_api types. **Tenant quota consumed at 2× on `/api/enterprise` & `/api/mobile`
+> (`routes.ts`).** `enforceTenantIsolation` invokes `tenantQuotaMiddleware` (`bucket.count++`), and both route groups
+> applied `enforceTenantIsolation` twice — once at the mount and again via the router's own `router.use(...)` — so
+> every request burned 2 quota tokens, silently halving the effective per-minute quota on those endpoints. Both now
+> mount with `apiLimiter` only (the routers already self-apply auth + isolation, matching `/api/security`). New gate
+> invariants #185–186; tsc + smoke (13,882) + ingest suites + security-regression (256) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.186.0) — Round 88: agent vuln-scan coverage (Windows & Linux never scanned):** two verified fixes
 > where the endpoint agent's OS string never matched the server-side vuln classifiers. **Windows missing-update scan
 > never ran for any real agent (`vulnScanner.ts`).** The agent reports Node's `os.type()` string —
 > `"Windows_NT 10.0.19045"` — but `runWindowsUpdateScan`'s guard `/\b(windows|win32|win64)\b/i` requires a word

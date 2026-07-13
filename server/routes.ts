@@ -2290,13 +2290,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // Mobile API Routes (optimized endpoints for mobile app consumption)
   // All mobile routes require authentication and tenant isolation
-  app.use('/api/mobile', apiLimiter, isAuthenticated, enforceTenantIsolation, mobileRoutes);
+  // mobileRoutes self-applies isAuthenticated + enforceTenantIsolation (mobileRoutes.ts:16-17).
+  // Applying them again at the mount ran enforceTenantIsolation twice, and it invokes
+  // tenantQuotaMiddleware (bucket.count++) — so every request burned 2 quota tokens. Mount
+  // with apiLimiter only, matching /api/security below.
+  app.use('/api/mobile', apiLimiter, mobileRoutes);
   
   // Integration Management Routes
   app.use('/api/integrations', apiLimiter, isAuthenticated, enforceTenantIsolation, integrationRoutes);
 
   // Enterprise Routes (Event Queue, AI Load Balancer, Observability)
-  app.use('/api/enterprise', apiLimiter, isAuthenticated, enforceTenantIsolation, enterpriseRoutes);
+  // enterpriseRoutes self-applies isAuthenticated + enforceTenantIsolation (enterpriseRoutes.ts:25-26);
+  // mounting them again double-ran enforceTenantIsolation → tenantQuotaMiddleware → 2× quota per request.
+  app.use('/api/enterprise', apiLimiter, enterpriseRoutes);
   app.use('/api/security', apiLimiter, securityRoutes);
   registerApiKeyRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);
   registerBackupRoutes(app, isAuthenticated, enforceTenantIsolation, apiLimiter);

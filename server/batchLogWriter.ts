@@ -451,12 +451,32 @@ class BatchLogWriter {
       // Skipped in FAST_LANE mode — avoids one DB UPDATE per flush per source type.
       if (!FAST_LANE) {
         setImmediate(() => {
+          // eventsReceived is incremented PER SOURCE ID at ingest time by the API/poller
+          // paths (webhook/general → productionSiem.ts, cloud_api → cloudApiPoller.ts).
+          // Bumping it again here (keyed only by tenant+sourceType) would double-count
+          // AND fan the count across every sibling source of the same type. So for those
+          // endpoint-counted types we refresh liveness (lastEventAt/status) only; the
+          // remaining lanes (syslog/agent/kafka/beats/file_watch) have no endpoint counter,
+          // so the flush stays their single source of truth for eventsReceived.
+          const ENDPOINT_COUNTED = new Set(["webhook", "cloud_api"]);
           Promise.all(
             Array.from(agentCounts.values()).flatMap(({ tenantId, agentType, count }) => {
               const sourceTypes = AGENT_TO_SOURCE_TYPES[agentType];
               if (!sourceTypes?.length) return [];
-              return [
-                db.update(logIngestionSources)
+              const counted = sourceTypes.filter((t) => !ENDPOINT_COUNTED.has(t));
+              const livenessOnly = sourceTypes.filter((t) => ENDPOINT_COUNTED.has(t));
+              // Never light up a DISABLED source (audit F8): a disabled source must not
+              // transition to 'active' or accrue counters just because another source of
+              // the same type ingested. Only enabled, non-paused sources get updates.
+              const whereFor = (types: string[]) => and(
+                eq(logIngestionSources.tenantId, tenantId),
+                inArray(logIngestionSources.sourceType as any, types),
+                eq(logIngestionSources.isEnabled, true),
+                sql`${logIngestionSources.status} != 'paused'`,
+              );
+              const updates: Array<Promise<unknown>> = [];
+              if (counted.length) {
+                updates.push(db.update(logIngestionSources)
                   .set({
                     lastEventAt: new Date(),
                     eventsReceived: sql`COALESCE(${logIngestionSources.eventsReceived}, 0) + ${count}`,
@@ -464,17 +484,19 @@ class BatchLogWriter {
                     errorMessage: null,
                     updatedAt: new Date(),
                   })
-                  .where(and(
-                    eq(logIngestionSources.tenantId, tenantId),
-                    inArray(logIngestionSources.sourceType as any, sourceTypes),
-                    // Never light up a DISABLED source (audit F8): a disabled
-                    // source must not transition to 'active' or accrue event
-                    // counters just because another source of the same type
-                    // ingested. Only enabled sources get health updates.
-                    eq(logIngestionSources.isEnabled, true),
-                    sql`${logIngestionSources.status} != 'paused'`,
-                  )),
-              ];
+                  .where(whereFor(counted)));
+              }
+              if (livenessOnly.length) {
+                updates.push(db.update(logIngestionSources)
+                  .set({
+                    lastEventAt: new Date(),
+                    status: "active",
+                    errorMessage: null,
+                    updatedAt: new Date(),
+                  })
+                  .where(whereFor(livenessOnly)));
+              }
+              return updates;
             })
           ).catch((healthErr: any) => {
             writerLog.warn(`Source health update failed: ${healthErr?.message ?? String(healthErr)}`, { stack: healthErr?.stack });

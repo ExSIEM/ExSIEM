@@ -1965,6 +1965,31 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "exsiem-inventory.js: collectInventory must report a Linux distro (/etc/os-release PRETTY_NAME) so mapOsToEcosystem can pick an OSV ecosystem");
 }
 
+// ── 185. Flush must not double-count eventsReceived for endpoint-counted sources ────
+{
+  const bw = stripComments(read("server/batchLogWriter.ts"));
+  // webhook/cloud_api increment eventsReceived per source id at ingest time; the flush
+  // health update (keyed by tenant+sourceType) must NOT also bump it for those types or
+  // it double-counts and fans the count across sibling sources. It must split the update
+  // so only non-endpoint-counted lanes (syslog/agent/…) accrue eventsReceived.
+  ok(/ENDPOINT_COUNTED = new Set\(\["webhook", "cloud_api"\]\)/.test(bw) &&
+     /sourceTypes\.filter\(\(t\) => !ENDPOINT_COUNTED\.has\(t\)\)/.test(bw) &&
+     /sourceTypes\.filter\(\(t\) => ENDPOINT_COUNTED\.has\(t\)\)/.test(bw),
+    "batchLogWriter.ts: flush must not bump eventsReceived for endpoint-counted (webhook/cloud_api) sources — split into counted vs liveness-only updates");
+}
+
+// ── 186. mobile/enterprise mounts must not double-apply enforceTenantIsolation ──────
+{
+  const rt = read("server/routes.ts"); // raw: match the code mount lines, not stripped
+  // Both routers self-apply isAuthenticated + enforceTenantIsolation; applying them at
+  // the mount too ran enforceTenantIsolation twice → tenantQuotaMiddleware bucket.count++
+  // twice → every request burned 2 quota tokens. Mount with apiLimiter only.
+  ok(/app\.use\('\/api\/mobile', apiLimiter, mobileRoutes\)/.test(rt) &&
+     /app\.use\('\/api\/enterprise', apiLimiter, enterpriseRoutes\)/.test(rt) &&
+     !/app\.use\('\/api\/mobile', apiLimiter, isAuthenticated, enforceTenantIsolation/.test(rt),
+    "routes.ts: /api/mobile and /api/enterprise must mount with apiLimiter only (routers self-apply auth+isolation) to avoid 2× tenant-quota consumption");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

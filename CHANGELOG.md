@@ -2,6 +2,38 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.187.0] - 2026-07-13
+
+### Round 89: ingest & quota double-count accounting fixes
+
+Two verified over-counting defects from the provisioning and rate-limit hunt agents.
+
+- **Per-source `eventsReceived` was double-counted and mis-credited to sibling sources,
+  `server/batchLogWriter.ts`.** Every API/poller ingest path increments
+  `logIngestionSources.eventsReceived` for the exact source by id at ingest time
+  (`productionSiem.ts:764,947` webhook/general; `cloudApiPoller.ts:369` cloud_api). The batch-writer
+  flush then incremented the same column **again** in its source-health update — but keyed only by
+  `(tenantId, sourceType)` via `AGENT_TO_SOURCE_TYPES`, not by source id — so the events were counted
+  twice and fanned across every enabled source of that type in the tenant. Two webhook sources A & B,
+  100 events delivered to A: A ended at 200 and B at 100 (true: A=100, B=0). The count also depended on
+  an unrelated throughput flag: `SYSLOG_FAST_LANE` skips the flush health update, so the same events
+  counted once in fast mode and twice in normal mode. The flush now increments `eventsReceived` only
+  for lanes with no endpoint counter (syslog/agent/kafka/beats/file_watch) and does a liveness-only
+  update (`lastEventAt`/`status`) for the endpoint-counted webhook/cloud_api types — preserving syslog
+  accounting (syslogServer only enqueues) while removing the double-count and sibling mis-credit.
+- **Tenant per-minute quota was consumed at 2× on `/api/enterprise` and `/api/mobile`,
+  `server/routes.ts`.** `enforceTenantIsolation` calls `tenantQuotaMiddleware` (`bucket.count++`,
+  `tenantQuotas.ts`), and both route groups applied `enforceTenantIsolation` **twice** — once at the
+  `app.use(...)` mount and again inside the router (`enterpriseRoutes.ts:26`, `mobileRoutes.ts:17`). So
+  every request to those endpoints burned 2 quota tokens, silently halving the effective quota (a tenant
+  at `apiQuotaPerMinute=100` got 429s after ~50 req/min) and emitting duplicated `X-RateLimit-Tenant-*`
+  headers. Both now mount with `apiLimiter` only — the routers already self-apply `isAuthenticated` +
+  `enforceTenantIsolation`, matching the correct `/api/security` pattern two lines away.
+
+Gates: `tsc --noEmit` clean, smoke 13,882/0, ingest suites (ingest-scoring-eviction/ingest-spool/
+otlp-ingest) passing, security-regression 254 → 256 (invariants #185 flush no-double-count of
+endpoint-counted sources, #186 no double `enforceTenantIsolation` mount).
+
 ## [2.186.0] - 2026-07-13
 
 ### Round 88: agent vuln-scan coverage — Windows & Linux hosts never scanned
