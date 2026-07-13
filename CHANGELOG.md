@@ -2,6 +2,29 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.207.0] - 2026-07-13
+
+### MEDIUM — Ollama auto-discovery wrote platform-wide models from a tenant route
+
+- **`autoDiscoverAndRegisterOllama` ignored the tenant (`ollamaDiscovery.ts`,
+  `featureRoutes.ts`).** `POST /ai/ollama-discover` is reached by a per-tenant
+  admin, but the discovery inserted `ai_models` rows with a null `tenantId`
+  (platform-wide — visible to every tenant through the `isNull(tenantId)` union in
+  `getAiModels`), and its "best model → priority 1" update matched every ollama row
+  of that name across all tenants. So a single tenant's admin mutated the AI-model
+  configuration all tenants see and could redirect the default model globally. The
+  route also lacked `enforceTenantIsolation`.
+- **Fix.** The requesting `tenantId` is threaded end-to-end (route →
+  `handleOllamaDiscovery(tenantId)` → `autoDiscoverAndRegisterOllama(tenantId)`),
+  and every DB operation is scoped to it: the already-registered existence check
+  (`eq(tenantId)`), the insert (rows now carry `tenantId`), and the best-model
+  priority update (`eq(tenantId)` + name). The route now applies
+  `enforceTenantIsolation` to set/validate `req.tenantId`. This mirrors the scoping
+  the sibling `localAiDiscovery.registerDiscoveredModels` path already enforces.
+- **Test:** new `ollama-discovery-tenant-scope.test.ts` (9 source-invariant
+  assertions) pins the tenantId threading, all three scoped DB ops, and the route
+  guard. Registered in CI.
+
 ## [2.206.0] - 2026-07-13
 
 ### MEDIUM — two platform-key AI callsites bypassed the tenant token budget

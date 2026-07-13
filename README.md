@@ -9,9 +9,20 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.206.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.207.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.206.0) — MEDIUM: two platform-key AI callsites bypassed the tenant token budget:** the DB-backed AI
+> **Latest (2.207.0) — MEDIUM: Ollama auto-discovery wrote platform-wide models from a per-tenant admin route:**
+> `POST /ai/ollama-discover` is a per-tenant admin route, but its discovery (`autoDiscoverAndRegisterOllama`)
+> inserted `ai_models` rows with a **null `tenantId`** — platform-wide, visible to *every* tenant via the
+> `isNull(tenantId)` union — and set the "best" discovered model to priority 1 across **all** tenants' rows of that
+> name. So one tenant's admin silently mutated the AI-model config every other tenant sees (the exact scoping the
+> sibling `localAiDiscovery` path already enforces). The requesting `tenantId` is now threaded end-to-end (route →
+> `handleOllamaDiscovery` → `autoDiscoverAndRegisterOllama`) and all three DB operations — the already-registered
+> existence check, the insert (rows now carry `tenantId`), and the best-model priority bump — are scoped to it; the
+> route gained `enforceTenantIsolation`. New source-invariant test (`ollama-discovery-tenant-scope`). tsc + security
+> gate 281 green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.206.0) — MEDIUM: two platform-key AI callsites bypassed the tenant token budget:** the DB-backed AI
 > budget gates spend by checking `isOverBudget` before a model call and `recordUsage` after — but the executive
 > security brief (`routes.ts`, claude-haiku) and the scheduled-report narrative (`reportGenerator.ts`, claude-opus)
 > instantiated the platform Anthropic key and called `messages.create` directly, so a tenant already past its
