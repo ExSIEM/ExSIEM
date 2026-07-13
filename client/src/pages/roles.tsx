@@ -685,8 +685,8 @@ export default function RolesPage() {
                           </TableCell>
                           <TableCell>{user.email}</TableCell>
                           <TableCell>
-                            <Badge variant={(user as any).role === 'admin' ? 'default' : 'secondary'}>
-                              {(user as any).role === 'admin' ? 'Administrator' : 'Analyst'}
+                            <Badge variant={(user as any).role === 'admin' || (user as any).role === 'superadmin' ? 'default' : (user as any).role === 'content_developer' ? 'outline' : 'secondary'}>
+                              {(user as any).role === 'superadmin' ? 'Super Admin' : (user as any).role === 'admin' ? 'Administrator' : (user as any).role === 'content_developer' ? 'Content Dev' : (user as any).role === 'viewer' ? 'Viewer' : 'Analyst'}
                             </Badge>
                           </TableCell>
                           <TableCell>

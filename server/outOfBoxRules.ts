@@ -1684,7 +1684,14 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects when multiple users click on the same suspicious URL within a short time window, indicating a phishing campaign.",
     ruleType: "threshold",
     conditions: [
-      { field: "category", operator: "equals", value: "phishing" },
+      // The category `equals "phishing"` condition was inert: no log parser emits
+      // category "phishing" (web/proxy gateways emit "web" or "proxy", email tools
+      // emit "email"), and conditions are AND-ed with no message fallback, so this
+      // rule could never fire. The message regex (web/proxy "allow" of a clicked
+      // link/URL) + groupBy:url + threshold 3 is the real detection; dropping the
+      // dead category equality lets it fire on the matching web/proxy events. A
+      // single category value can't cover both "web" and "proxy" here, so removal
+      // (not reassignment) is correct.
       { field: "message", operator: "regex", value: "(?i)(url.*clicked|link.*followed|proxy.*allow|web.*filter.*allowed)" },
     ],
     ruleLogic: { threshold: 3, groupBy: "url" },

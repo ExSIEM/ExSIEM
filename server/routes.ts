@@ -14893,7 +14893,12 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Pre-process common UI/CLI aliases before the strict schema rejects them.
       // The schema is tier-aware (hot/warm/cold/frozen) but most callers just
       // think in days. Translate a single `retentionDays` to logRetentionDays.
-      const { retentionDays, ...rest } = req.body ?? {};
+      // `tenantId` is also pulled out here (the .strict() schema would 400 on it):
+      // it names the TARGET tenant a superadmin is assigning to (e.g. from the
+      // /tenants page's per-tenant "Quick Assign"). It is honored ONLY for a
+      // superadmin; for a per-tenant admin it is ignored and their own context
+      // tenant is used, so it can't be abused for cross-tenant policy injection.
+      const { retentionDays, tenantId: bodyTenantId, ...rest } = req.body ?? {};
       const normalisedBody = retentionDays !== undefined
         ? { ...rest, logRetentionDays: rest.logRetentionDays ?? Number(retentionDays) }
         : rest;
@@ -14926,9 +14931,18 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(403).json({ message: "Only a superadmin may create a platform-wide default retention policy" });
       }
 
+      // Resolve the target tenant. Default → null (superadmin-gated above). Otherwise
+      // a superadmin may target an explicit tenant (the /tenants per-tenant assign);
+      // everyone else is pinned to their own context tenant regardless of any body
+      // tenantId, so a per-tenant admin can neither target nor overwrite another
+      // tenant's policy.
+      const targetTenantId = wantsDefault
+        ? null
+        : (bodyTenantId && (req as any).isSuperAdmin ? String(bodyTenantId) : tenantId);
+
       const policy = await storage.createRetentionPolicy({
         ...validation.data,
-        tenantId: wantsDefault ? null : tenantId,
+        tenantId: targetTenantId,
         createdBy: userId
       });
       

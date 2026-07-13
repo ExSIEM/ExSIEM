@@ -2450,6 +2450,38 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers.ts parseAWSELB: status must be elb_status_code (fields[8]) and request the quoted METHOD-url field, not response_processing_time (fields[7]) / sent_bytes (fields[11])");
 }
 
+// ── 224. The "Phishing Link Clicked" rule must not gate on the inert category "phishing" ─
+{
+  const ob = read("server/outOfBoxRules.ts");
+  // No parser emits category "phishing" (web/proxy→"web"/"proxy", email→"email"),
+  // and correlation conditions are AND-ed with no message fallback, so an
+  // `equals category "phishing"` condition made the rule un-fireable. It must be gone.
+  ok(!/operator: "equals", value: "phishing"/.test(ob),
+    "outOfBoxRules.ts: the Phishing-Link-Clicked rule must not gate on category 'phishing' (no parser emits it → rule is inert)");
+}
+
+// ── 225. roles.tsx Users tab must label the full role set, not collapse to Analyst ─
+{
+  const rl = read("client/src/pages/roles.tsx");
+  // The badge mapped anything != 'admin' to "Analyst", so viewer/content_developer/
+  // superadmin all showed as "Analyst" on the access-audit page. Mirror users.tsx.
+  ok(/\(user as any\)\.role === 'superadmin' \? 'Super Admin'/.test(rl) &&
+     /\(user as any\)\.role === 'content_developer' \? 'Content Dev'/.test(rl) &&
+     /\(user as any\)\.role === 'viewer' \? 'Viewer'/.test(rl),
+    "roles.tsx: the Users-tab role badge must label superadmin/content_developer/viewer distinctly, not collapse every non-admin role to 'Analyst'");
+}
+
+// ── 226. Retention-policy create must honor a target tenantId ONLY for a superadmin ─
+{
+  const rt = read("server/routes.ts");
+  // The per-tenant "Quick Assign" now sends the target tenantId. The server must
+  // scope the policy to it only when the caller is a superadmin; a per-tenant admin
+  // must be pinned to their own context tenant (no cross-tenant policy injection).
+  ok(/const \{ retentionDays, tenantId: bodyTenantId, \.\.\.rest \} = req\.body/.test(rt) &&
+     /bodyTenantId && \(req as any\)\.isSuperAdmin \? String\(bodyTenantId\) : tenantId/.test(rt),
+    "routes.ts POST /api/retention-policies: an explicit body tenantId must be honored only for a superadmin (else the requester's own context tenant), preventing cross-tenant policy assignment");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

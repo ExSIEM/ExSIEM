@@ -2,6 +2,58 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.220.0] - 2026-07-13
+
+### Round 111 — inert phishing rule + per-tenant retention-assign targeting + role-label fix
+
+- **An out-of-box correlation rule could never fire (inert category condition).**
+  "Phishing Link Clicked - Multiple Users" (`server/outOfBoxRules.ts`) gated on
+  `{ field: "category", operator: "equals", value: "phishing" }`, but no log parser
+  emits category `"phishing"` — web/proxy gateways emit `"web"`/`"proxy"` and email
+  tools emit `"email"` — and the correlation engine AND-s conditions with no message
+  fallback (`realtimePipeline.ts compileRule`), so the rule was dead. The inert
+  category condition is removed (a single value can't cover both `web` and `proxy`,
+  so removal, not reassignment, is correct); the web/proxy "allow of a clicked
+  link/URL" message regex + `groupBy:url` + threshold 3 now drives detection.
+
+- **HIGH — per-tenant "Quick Assign Retention Policy" targeted the wrong tenant.**
+  On the `/tenants` page, `TenantRetentionSection`'s assign mutation
+  (`client/src/pages/tenants.tsx`) stripped the card's `tenant.id`, and
+  `POST /api/retention-policies` (`server/routes.ts`) scoped the created policy to
+  the *requester's* context tenant (`req.tenantId`, resolved from the top-bar
+  selection or the caller's own tenant). So a superadmin expanding Tenant B's card
+  and clicking a preset created a policy for whatever tenant was selected in the top
+  bar (or their own) — Tenant B's badge stayed "No Policy" while a "Retention policy
+  assigned to Tenant B" toast falsely claimed success (a silent, compliance-relevant
+  misfire). **Fix:** the client now sends the target `tenantId`, and the server
+  honors an explicit body `tenantId` **only for a superadmin**; a per-tenant admin is
+  pinned to their own context tenant regardless of any body value, so this cannot be
+  abused for cross-tenant policy injection or overwrite.
+
+- **Access-Control Users tab mislabeled every non-admin role as "Analyst."**
+  `client/src/pages/roles.tsx` rendered the role badge as
+  `role === 'admin' ? 'Administrator' : 'Analyst'`, so `viewer`,
+  `content_developer`, and even `superadmin` all displayed as "Analyst" — on the
+  very page an admin uses to audit access. It now labels the full role set
+  (superadmin → Super Admin, content_developer → Content Dev, viewer → Viewer),
+  mirroring the correct `users.tsx` badge.
+
+- **Deferred (documented, no fix — need design rework, not a one-liner):**
+  (a) the "Badge Access After Logical Security Alert" rule also gated on an inert
+  category (`intrusion`, which PACS parsers never emit — they emit `security`), but
+  its message regex (`badge.*access.*same.*user` / `PACS.*correlat.*SIEM`) is itself
+  aspirational meta-text the raw Lenel/CCURE parser messages won't match, so a
+  category swap alone wouldn't make it fire — it needs real cross-source
+  physical+logical correlation the flat threshold model can't express. (b) The
+  install-wide `POST /api/system/update` / `/cluster-update` routes are gated at
+  tenant-`admin` rather than `superadmin`, inconsistent with the licenseRoutes
+  precedent — flagged for a product decision since the inline comments frame `admin`
+  as intended.
+
+- **Gates:** `tsc --noEmit` 0 errors; security-regression invariants pass (+3:
+  #224 inert phishing category, #225 role labels, #226 retention target tenant);
+  smoke 13,882 pass.
+
 ## [2.219.0] - 2026-07-13
 
 ### Round 110 — AWS ALB access-log parser read status/request from the wrong columns

@@ -9,9 +9,27 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.219.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.220.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.219.0) — Round 110: AWS ALB access-log parser read status/request from the wrong columns:** a verified
+> **Latest (2.220.0) — Round 111: inert phishing rule + per-tenant retention-assign targeting + role-label fix:**
+> three verified full-audit findings. **(1) An out-of-box correlation rule could never fire.** "Phishing Link
+> Clicked - Multiple Users" (`server/outOfBoxRules.ts`) gated on `category equals "phishing"`, but no log parser emits
+> that category (web/proxy gateways emit `web`/`proxy`, email tools `email`) and conditions are AND-ed with no message
+> fallback — so the rule was dead. The inert category condition is removed; the web/proxy "allow of a clicked link"
+> message regex + `groupBy:url` + threshold 3 now drives detection. **(2) HIGH: per-tenant "Quick Assign Retention
+> Policy" targeted the wrong tenant.** On the `/tenants` page, the assign mutation (`client/src/pages/tenants.tsx`)
+> stripped the card's `tenant.id` and the server (`POST /api/retention-policies`) scoped the policy to the
+> *requester's* context tenant — so a superadmin assigning from Tenant B's card created a policy for whatever tenant
+> was selected in the top bar (or their own) while a "assigned to Tenant B" toast falsely claimed success and Tenant B
+> stayed "No Policy." The client now sends the target `tenantId` and the server honors it **only for a superadmin**
+> (a per-tenant admin is pinned to their own tenant — no cross-tenant injection). **(3) Access-Control Users tab
+> mislabeled roles.** `roles.tsx` rendered every non-`admin` role as "Analyst," so `viewer`/`content_developer`/
+> `superadmin` all showed as "Analyst" on the very page used to audit access; it now labels the full role set (mirroring
+> `users.tsx`). Two findings deferred with documentation (inert physical/logical "Badge Access" rule whose message
+> regex is itself aspirational; install-wide `/api/system/update` gated at tenant-admin vs superadmin). tsc + security
+> gate green (+3 invariants). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.219.0) — Round 110: AWS ALB access-log parser read status/request from the wrong columns:** a verified
 > full-audit finding. `parseAWSELB` (`server/logParsers.ts`) read the HTTP status from `fields[7]` and the request from
 > `fields[11]`, but in the ALB access-log positional layout `[7]` is `response_processing_time` (a float) and `[11]` is
 > `sent_bytes` — `elb_status_code` is `[8]` and the request is the quoted `"METHOD url proto"` at `[12..]`. So

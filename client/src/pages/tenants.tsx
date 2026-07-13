@@ -49,8 +49,14 @@ function TenantRetentionSection({ tenant }: { tenant: Tenant }) {
 
   const assignMutation = useMutation({
     mutationFn: async (policyData: any) => {
-      const { tenantId, ...data } = policyData;
-      return apiJson<RetentionPolicy>('/api/retention-policies', 'POST', data);
+      // Send the target tenantId (the card's tenant). Previously it was stripped
+      // here and the server scoped the policy to the REQUESTER's context tenant, so
+      // a superadmin assigning from Tenant B's card created a policy for whatever
+      // tenant was selected in the top bar (or their own) — Tenant B stayed "No
+      // Policy" while the toast falsely claimed success. The server only honors an
+      // explicit tenantId for superadmins; for other admins it's ignored (their own
+      // tenant is used), so this can't be abused for cross-tenant assignment.
+      return apiJson<RetentionPolicy>('/api/retention-policies', 'POST', policyData);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['/api/retention-policies/tenant', tenant.id] });
@@ -165,6 +171,7 @@ function TenantRetentionSection({ tenant }: { tenant: Tenant }) {
                     onClick={(e) => {
                       e.stopPropagation();
                       assignMutation.mutate({
+                        tenantId: tenant.id,
                         name: `${tenant.name} - ${preset.name}`,
                         description: `Auto-assigned ${preset.mode || 'Standard'} policy for ${tenant.name}`,
                         isDefault: false,
