@@ -2,6 +2,32 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.215.0] - 2026-07-13
+
+### LOW — rate-limit loopback exemption disabled throttling behind a same-host proxy
+
+- **A loopback TCP peer was treated as "local" even when it was a same-host reverse
+  proxy (`security.ts`).** The `authLimiter` (5 login attempts / 15 min) and
+  `apiLimiter` skip a request whose real socket peer is loopback, so genuinely-local
+  clients (CI, health checks, monitoring hitting `127.0.0.1:PORT` directly) aren't
+  throttled. But on a bare-metal deployment where nginx runs on the same host and
+  does `proxy_pass http://127.0.0.1:PORT` (a common, documented topology), every
+  proxied external request also presents a loopback peer — so the exemption skipped
+  the limiter for all external traffic, disabling the network-level brute-force /
+  credential-stuffing guard on `/login`, `/callback`, register, and every `/api`
+  route. The per-account lockout still applied; the per-IP network guard did not.
+  The shipped Docker Compose deploy proxies to a container IP (not loopback), so it
+  never triggered this.
+- **Fix.** New `isLocalRateLimitExempt(req)` exempts a loopback peer only when the
+  request carries no forwarding header (`X-Forwarded-For` / `Forwarded`) — a
+  same-host proxy always forwards the client's address, while a direct local client
+  sends neither. Both limiters use it. The peer is still read from the real socket
+  (not `req.ip`), so a public client sending `X-Forwarded-For: 127.0.0.1` still
+  can't win the exemption.
+- **Test:** new `rate-limit-loopback-exempt.test.ts` (11 assertions) — direct local
+  is exempt; loopback + XFF is NOT (the bypass is closed); non-loopback, Docker
+  container-IP, and spoofed-XFF peers are never exempt. Registered in CI.
+
 ## [2.214.0] - 2026-07-13
 
 ### Round 107 — UEBA baseline scale/population bugs + offense-artifact tenant + MITRE coverage labels

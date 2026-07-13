@@ -9,9 +9,21 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.214.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.215.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.214.0) — Round 107: two UEBA baseline scale/population bugs + offense-artifact tenant + MITRE
+> **Latest (2.215.0) — LOW: rate-limit loopback exemption disabled brute-force throttling behind a same-host proxy:**
+> the auth/API limiters exempt a loopback TCP peer so genuinely-local clients (CI, health checks, monitoring hitting
+> `127.0.0.1:PORT` directly) aren't throttled. But on a bare-metal install where nginx runs on the **same host** and
+> does `proxy_pass http://127.0.0.1:PORT`, every proxied request also has a loopback peer — so the exemption silently
+> disabled the 5-attempt/15-min login lockout and all `/api` throttling for external traffic (the per-account lockout
+> still applied; the network-level brute-force / credential-stuffing guard did not). The shipped Docker deploy
+> proxies to a container IP, not loopback, so it was never affected. The exemption is now gated on **loopback peer
+> AND no forwarding header** (`isLocalRateLimitExempt`) — a same-host proxy forwards the client in `X-Forwarded-For`
+> while a direct local client sends neither; the peer is still read from the real socket, so `X-Forwarded-For:
+> 127.0.0.1` spoofing still can't grant exemption. New behavioral test (`rate-limit-loopback-exempt`, 11 assertions).
+> See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.214.0) — Round 107: two UEBA baseline scale/population bugs + offense-artifact tenant + MITRE
 > coverage labels:** four verified full-audit findings. **(1) HIGH: brute-force severity bump fired
 > unconditionally.** `detectBruteForce` z-scored the current 10-min-window failure rate against a **per-day**
 > `failedAuthRate` baseline (`server/uebaEngine.ts`); a daily rate averages a burst into a full day of normal auth, so
