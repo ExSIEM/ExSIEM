@@ -9,9 +9,24 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.176.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.177.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.176.0) — Round 79: AI incident narratives now generate for BLADE & correlation offenses:** the
+> **Latest (2.177.0) — Adversarial review: federated-search DNS-rebinding SSRF (report generation clean):** a
+> two-cluster sweep (federated / cross-cluster search, compliance + scheduled report generation). **Federated SSRF
+> (HIGH) —** the three sites that reach a configured federation peer (the parallel `search` fan-out, the 5-minute
+> `pingInstance` cycle, and the add-instance connection test) validated the peer `baseUrl` with a pre-flight
+> `isPublicFetchUrlSafe` (one-shot DNS resolve) then made the request with global `fetch()`, which re-resolves at
+> connect and follows 3xx by default. A tenant admin could add a peer at a short-TTL hostname that resolves public at
+> add-time then rebinds to `169.254.169.254` / loopback before a later fan-out or ping — and the JSON response is
+> returned to the caller, exfiltrating cloud-metadata/internal data from the SIEM host (a public peer that simply
+> `302`s to the metadata endpoint does the same). All three now use `safeFetchJson` (connect-time IP pin via
+> `guardedLookup`, no redirects, body cap); the pre-flight check stays as defense-in-depth. Federated **cross-tenant
+> scoping + inter-node token auth** (tenant-scoped fan-out, body-`tenantId` ignored on the inbound endpoint,
+> `timingSafeEqual` on an AES-GCM-encrypted per-instance token) and **compliance/scheduled PDF report generation** (no
+> remote-image embedding or outbound fetch, `doc.text()` not HTML, tenant-scoped report access, formula-escaped CSV)
+> reviewed clean. New gate invariant #164; tsc + smoke (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.176.0) — Round 79: AI incident narratives now generate for BLADE & correlation offenses:** the
 > incident-narrative engine attributes its generated note to `offense.createdBy ?? assignedTo` and early-returns
 > when that's null (because `offense_notes.author_id` is `NOT NULL`). But the two **primary** offense sources —
 > BLADE/UEBA (`createBladeOffense`) and the correlation engine (`createOffenseFromAlert`) — inserted their offenses

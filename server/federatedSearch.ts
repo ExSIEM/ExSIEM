@@ -14,7 +14,7 @@ import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation } from "./security";
 import { requireAdmin, requireAnalyst } from "./rbac";
 import { randomUUID, createCipheriv, createDecipheriv, randomBytes, createHash, timingSafeEqual } from "crypto";
-import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
+import { isPublicFetchUrlSafe, safeFetchJson } from "./lib/ssrfGuard";
 
 const fedLog = createChildLogger("federated");
 
@@ -246,7 +246,13 @@ export async function federatedSearch(
     const plainKey = decryptApiKey(inst.apiKey);
 
     try {
-      const res = await fetch(`${inst.baseUrl}/api/federated/search`, {
+      // safeFetchJson (not global fetch): pins the SSRF check to the socket's actual
+      // DNS resolution (guardedLookup) and refuses redirects. The pre-flight
+      // isAllowedFederatedUrl above re-resolves independently, so a peer host with a
+      // short-TTL record could rebind public→internal between the check and a global
+      // fetch's own connect-time resolution (DNS-rebinding TOCTOU), and global fetch
+      // would follow a 3xx to 169.254.169.254; safeFetchJson closes both.
+      const res = await safeFetchJson(`${inst.baseUrl}/api/federated/search`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -356,7 +362,9 @@ export async function pingInstance(
       clearTimeout(timer);
       return { ok: false, ms: 0, error: "SSRF: baseUrl resolves to a blocked address" };
     }
-    const res = await fetch(`${instance.baseUrl}/api/health`, {
+    // safeFetchJson: connect-time SSRF pin + no-redirect, closing the
+    // rebinding/redirect TOCTOU a pre-flight check + global fetch leaves open.
+    const res = await safeFetchJson(`${instance.baseUrl}/api/health`, {
       method: "GET",
       signal: controller.signal,
     });
@@ -612,7 +620,8 @@ export function registerFederatedRoutes(app: import("express").Express): void {
       let connectMs = 0;
       try {
         const start = Date.now();
-        const healthRes = await fetch(`${baseUrl}/api/health`, { signal: controller.signal });
+        // safeFetchJson: connect-time SSRF pin + no-redirect (see search fan-out).
+        const healthRes = await safeFetchJson(`${baseUrl}/api/health`, { signal: controller.signal });
         connectMs = Date.now() - start;
         connectOk = healthRes.status < 500;
         clearTimeout(timer);

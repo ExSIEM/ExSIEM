@@ -2,6 +2,46 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.177.0] - 2026-07-13
+
+### Adversarial review: federated-search DNS-rebinding SSRF (report generation clean)
+
+A two-cluster sweep (federated / cross-cluster search, compliance + scheduled report
+generation). One real defect fixed; report generation and federated tenant/auth
+reviewed clean.
+
+- **Federated-search peer fetches used the DNS-rebinding-vulnerable pattern (HIGH SSRF),
+  `federatedSearch.ts`.** The three sites that reach a configured federation peer — the
+  parallel `search` fan-out, the 5-minute `pingInstance` cycle, and the add-instance
+  connection test — validated the peer `baseUrl` with a pre-flight `isAllowedFederatedUrl`
+  (`isPublicFetchUrlSafe`, a one-shot DNS resolve) and then made the request with Node's
+  **global `fetch()`**, which re-resolves the host at socket-connect time and follows 3xx
+  redirects by default. A tenant admin could add a peer at a short-TTL hostname that
+  resolves public at add-time (passing the guard) then rebinds to `169.254.169.254` /
+  loopback / an internal service before a later fan-out or ping connects — and the JSON
+  response is parsed and returned to the caller, exfiltrating cloud-metadata / internal
+  data from the SIEM host. (A genuinely public peer that simply `302`s to the metadata
+  endpoint achieves the same, since global fetch follows redirects.) All three now go
+  through `safeFetchJson`, which pins the SSRF check to the socket's actual resolution
+  (`guardedLookup`), refuses redirects, and caps the body — matching every other
+  outbound surface. The pre-flight HTTPS/host check is kept as defense-in-depth.
+
+Reviewed **clean** (evidence in the reviews):
+- **Federated cross-tenant + inter-node auth — clean.** Fan-out selects peers by
+  `eq(tenantId, req.tenantId)`; the inbound peer endpoint derives the tenant from the
+  matched instance row (ignores any body `tenantId`) and scopes every local query by
+  tenant; the per-instance inter-node token is AES-256-GCM-encrypted at rest and compared
+  with `timingSafeEqual`.
+- **Compliance / scheduled PDF report generation — clean.** The only `pdfkit` user
+  embeds no remote images and makes no outbound fetch (no SSRF sink); all tenant-controlled
+  fields render via `doc.text()` (no HTML/markup sink); report GET/download/generate are
+  tenant-scoped (404 cross-tenant), the scheduler claims crons with a tenant-guarded CAS,
+  and CSV cells are formula-injection-escaped.
+
+### Tests
+- New gate invariant #164 (federated peer fetches must use safeFetchJson, not a pre-flight
+  check + global fetch). tsc + smoke (13,882) green.
+
 ## [2.176.0] - 2026-07-13
 
 ### Round 79: AI incident narratives for BLADE & correlation offenses

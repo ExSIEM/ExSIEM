@@ -1715,6 +1715,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes.ts: offense-artifact GET/PATCH/DELETE must scope by a positive same-tenant linked-offense match (fail-closed), not allow-unless-explicit-mismatch (found " + failClosed + " fail-closed checks, need >=3)");
 }
 
+// ── 164. Federated search peer fetches must use the connect-time SSRF guard ────────
+{
+  const fs = stripComments(read("server/federatedSearch.ts"));
+  // Federated peer baseUrls are admin-configured and fanned out to (search, ping,
+  // connection-test). A pre-flight isAllowedFederatedUrl + global fetch() re-resolves
+  // the host at connect and follows redirects — a peer host that rebinds public→internal
+  // (or 302s to 169.254.169.254) yields blind SSRF from the SIEM host. All peer requests
+  // must go through safeFetchJson (connect-time IP pin + no redirects); no global fetch.
+  ok(/safeFetchJson/.test(fs) &&
+     !/await fetch\(/.test(fs),
+    "federatedSearch.ts: peer requests (search/ping/connection-test) must use safeFetchJson (connect-time SSRF pin), not a pre-flight check + global fetch()");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
