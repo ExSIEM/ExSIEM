@@ -9,9 +9,27 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.188.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.189.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.188.0) — Round 90: ClickHouse DSN with an `@` in the password aborted startup:** the Go
+> **Latest (2.189.0) — Round 92: detection & parser coverage (inert AWS rules, dead Zeek path, CVSS test):** three
+> verified fixes. **Two AWS CloudTrail rules were permanently inert (`logParsers.ts`).** `cloud-aws-009` ("SG port 22
+> opened", high) and `cloud-aws-012` ("RDS snapshot made public", **critical**) each AND a `message contains` token —
+> `"22"` and `"restore"` — that lives in the CloudTrail record's `requestParameters`, but `parseCloudTrail` built
+> `message` only from the operation name + identity and never surfaced `requestParameters`, so the correlation engine
+> (which sees normalized fields, not `rawLine`) could never satisfy the second condition. A **critical** "RDS snapshot
+> exposed to the world" detection had zero coverage. `parseCloudTrail` now appends compact `requestParameters` markers
+> (scoped to the SG-ingress / DB-snapshot-attribute events, mirroring the GCP `allUsers` enrichment) so the tokens are
+> present. **Marker-prefixed Zeek lines never reached `parseZeek` (`logParsers.ts`).** The dispatch gate required a
+> leading `<epoch>\t`, but syslog-forwarded Zeek carries a log-type marker first (`dns\t<epoch>\t…`) — so `parseZeek`'s
+> entire marker-offset branch (dns query / ssl SNI / http host extraction) was dead code and those events fell through
+> to raw/syslog, silently dropping `destinationIp`/port/query. The gate now also accepts a leading Zeek log-type token.
+> **CVSS scope-changed test correction (`vuln-scanner.test.ts`).** A pre-existing assertion expected 9.9 for
+> `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/…` — the stale **v3.0** value; the v3.1 modified-impact formula (Round 77, matching
+> FIRST's reference implementation — validated here against the official 9.8/10.0/7.8/5.9 and the scope-changed PR:H=9.1)
+> yields **10.0**. The test now asserts the version-correct 10.0 (v3.1) and 9.9 (v3.0). New gate invariants #188–190;
+> tsc + smoke (13,882) + vuln-scanner (73) + security-regression (260) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.188.0) — Round 90: ClickHouse DSN with an `@` in the password aborted startup:** the Go
 > log-processor's DSN parser (`clickhouse.go`) split the `user:pass@host:port` authority on the **first** `@`, but a
 > host can't contain `@`, so userinfo must split on the **last** `@` — any earlier one belongs to the password. For a
 > legitimate, explicitly-supported DSN like `clickhouse://user:p@ss@host:9000/exsiem`, `parseDSNAddr` returned host

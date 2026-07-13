@@ -2,6 +2,44 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.189.0] - 2026-07-13
+
+### Round 92: detection & parser coverage — inert AWS rules, dead Zeek path, CVSS test
+
+Three verified fixes from the cloud-connector and parser hunt agents (plus resolution of the
+Round-88 deferred CVSS item).
+
+- **Two AWS CloudTrail detection rules were permanently inert, `server/logParsers.ts`.**
+  `cloud-aws-009` ("AWS EC2 Security Group Port 22 Opened", high) and `cloud-aws-012` ("AWS RDS
+  Snapshot Made Public", **critical**) are `pattern_match` rules that AND two `message contains`
+  conditions: the operation name (which `parseCloudTrail` does surface) and a second token — `"22"` /
+  `"restore"` — that lives only in the CloudTrail record's `requestParameters`. `parseCloudTrail` built
+  `message` from `eventName` + identity + FAILED/MFA markers and never surfaced `requestParameters`,
+  and the correlation engine evaluates rules against normalized fields (not `rawLine`), so the second
+  condition could never match — the critical "RDS snapshot exposed to the world" detection had zero
+  coverage, and the SG rule only fired by coincidence when an ARN/account-id contained "22".
+  `parseCloudTrail` now appends compact `requestParameters` markers via `cloudTrailReqMarkers`, scoped
+  to the SG-ingress and DB-snapshot-attribute events (mirroring the GCP `allUsers`/`auditLogConfigs`
+  enrichment) so the discriminating tokens are present in `message`.
+- **Marker-prefixed Zeek lines never reached `parseZeek`, `server/logParsers.ts`.** `parseZeek` has a
+  branch for syslog-forwarded Zeek whose first field is a log-type marker (`dns\t<epoch>\t…`,
+  `ssl\t…`, `http\t…`), but the dispatch gate required a leading `<epoch>\t`, so a marker-prefixed line
+  never matched and the entire marker-offset branch (dns query / ssl SNI / http host extraction) was
+  dead code. Those events fell through to the raw/syslog fallback, silently dropping `destinationIp`,
+  port, protocol, and the malicious-domain/SNI/URL signal. The gate now also accepts a leading Zeek
+  log-type token; `parseZeek` still self-validates field count + timestamp, so non-Zeek lines fall
+  through.
+- **CVSS scope-changed test asserted the stale v3.0 value, `tests/vuln-scanner.test.ts`.** The
+  assertion for `CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H` expected 9.9 — the v3.0 score. The v3.1
+  modified-impact formula (Round 77; `(ISC×0.9731−0.02)^13`, matching FIRST's reference implementation)
+  yields raw 9.976 → Roundup **10.0**; v3.0's `(ISC−0.02)^15` yields 9.890 → 9.9. Validated the formula
+  against the known-official 9.8 / 10.0 / 7.8 / 5.9 and the scope-changed **PR:H = 9.1**, confirming
+  10.0 is correct for v3.1. The test now asserts 10.0 (v3.1) and 9.9 (v3.0), resolving the pre-existing
+  failure flagged in Round 88.
+
+Gates: `tsc --noEmit` clean, smoke 13,882/0, vuln-scanner 73/0, security-regression 257 → 260
+(invariants #188 CloudTrail req-markers, #189 Zeek marker dispatch, #190 version-correct CVSS test).
+
 ## [2.188.0] - 2026-07-13
 
 ### Round 90: ClickHouse DSN with an '@' in the password aborted processor startup

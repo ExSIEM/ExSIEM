@@ -2003,6 +2003,41 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "clickhouse.go: DSN parsing must split userinfo/host on the LAST '@' (via dsnParts) so a password containing '@' parses correctly");
 }
 
+// ── 188. CloudTrail message must surface requestParameters markers for SG/RDS rules ─
+{
+  const lp = read("server/logParsers.ts"); // raw: file has regex literals stripComments mangles
+  // Rules cloud-aws-009 (needs "22") and cloud-aws-012 (needs "restore") match on
+  // message tokens that live in requestParameters, which parseCloudTrail did not surface
+  // — the rules were permanently inert. parseCloudTrail must append cloudTrailReqMarkers
+  // for the relevant events.
+  ok(/AuthorizeSecurityGroupIngress"?, "RevokeSecurityGroupIngress/.test(lp) &&
+     /function cloudTrailReqMarkers/.test(lp) &&
+     /\$\{cloudTrailReqMarkers\(obj\)\}/.test(lp),
+    "logParsers.ts: parseCloudTrail must surface requestParameters markers so the AuthorizeSecurityGroupIngress/ModifyDBSnapshotAttribute rules can fire");
+}
+
+// ── 189. Zeek dispatch must accept log-type-marker-prefixed lines ──────────────────
+{
+  const lp = read("server/logParsers.ts"); // raw: regex literals break stripComments
+  // parseZeek has a marker-offset branch for syslog-forwarded lines (`dns\t<epoch>\t…`),
+  // but the dispatch gate only matched a leading float, so that branch was dead and
+  // marked Zeek events fell through to raw/syslog (dst/port/query lost). The gate must
+  // also accept a leading Zeek log-type token.
+  ok(/\(\?:conn\|dns\|ssl\|http\|x509\|files\|weird\|notice\)\\t\\d\+/.test(lp) &&
+     /const parsed = parseZeek\(trimmed\)/.test(lp),
+    "logParsers.ts: Zeek dispatch must also match a leading log-type marker (dns\\t<epoch>) so parseZeek's marker branch is reachable");
+}
+
+// ── 190. CVSS scope-changed test must assert the version-correct value (v3.1=10.0) ──
+{
+  const vt = read("tests/vuln-scanner.test.ts");
+  // The scope-changed vector scores 10.0 under the v3.1 modified-impact formula (Round 77)
+  // and 9.9 under v3.0; the test previously asserted the stale v3.0 value for a v3.1 vector.
+  ok(/scope-changed vector \(v3\.1\) → 10\.0/.test(vt) &&
+     /\(v3\.0 exponent\) → 9\.9/.test(vt),
+    "vuln-scanner.test.ts: scope-changed CVSS assertion must be version-correct (v3.1 → 10.0, v3.0 → 9.9)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

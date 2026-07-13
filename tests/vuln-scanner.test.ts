@@ -151,7 +151,13 @@ async function main() {
   eq(parseCvssBaseScore("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"), 9.8, "network RCE vector → 9.8");
   eq(parseCvssBaseScore("CVSS:3.0/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"), 7.8, "local privesc vector (v3.0) → 7.8");
   eq(parseCvssBaseScore("CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:H/A:N"), 5.9, "network MITM vector → 5.9");
-  eq(parseCvssBaseScore("CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H"), 9.9, "scope-changed vector → 9.9");
+  // Scope-changed vector. Its score DIFFERS by spec version (this is the whole point of the
+  // Round-77 v3.1 modified-impact fix): v3.1 uses (ISC×0.9731−0.02)^13 → raw 9.976 → Roundup 10.0;
+  // v3.0 uses (ISC−0.02)^15 → raw 9.890 → Roundup 9.9. The formula reproduces the known-official
+  // 9.8 / 10.0 / 7.8 / 5.9 and the scope-changed PR:H = 9.1, so 10.0 is the correct v3.1 value.
+  eq(parseCvssBaseScore("CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H"), 10, "scope-changed vector (v3.1) → 10.0");
+  eq(parseCvssBaseScore("CVSS:3.0/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H"), 9.9, "same scope-changed vector (v3.0 exponent) → 9.9");
+  eq(parseCvssBaseScore("CVSS:3.1/AV:N/AC:L/PR:H/UI:N/S:C/C:H/I:H/A:H"), 9.1, "scope-changed PR:H vector → 9.1 (official)");
   eq(parseCvssBaseScore("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N"), 0, "no-impact vector → 0");
   eq(parseCvssBaseScore("CVSS:2.0/AV:N/AC:L/Au:N/C:P/I:P/A:P"), null, "CVSS v2 vector rejected");
   eq(parseCvssBaseScore("CVSS:3.1/AV:N/AC:L"), null, "incomplete vector rejected");

@@ -1762,6 +1762,31 @@ function parseZeek(line: string): NormalizedLog | null {
 // 20. AWS CloudTrail
 // ══════════════════════════════════════════════════════════════════════════════
 
+// A few CloudTrail detection rules key off values that live in requestParameters, not
+// the operation name — e.g. the opened port for AuthorizeSecurityGroupIngress (rule
+// cloud-aws-009 needs "22") or the "restore"/"all" attribute of a public RDS snapshot
+// (cloud-aws-012 needs "restore"). The correlation engine only sees normalized fields,
+// so parseCloudTrail must surface those requestParameters into `message` or the rules
+// can never fire. Scoped to the events that need it (mirrors the GCP marker enrichment)
+// to avoid bloating every CloudTrail message. Collects a bounded set of scalar leaves.
+const REQ_MARKER_EVENTS = new Set([
+  "AuthorizeSecurityGroupIngress", "RevokeSecurityGroupIngress",
+  "ModifyDBSnapshotAttribute", "ModifyDBClusterSnapshotAttribute",
+]);
+function cloudTrailReqMarkers(obj: any): string {
+  if (!obj?.requestParameters || !REQ_MARKER_EVENTS.has(obj.eventName)) return "";
+  const vals: string[] = [];
+  const walk = (v: any, depth: number): void => {
+    if (depth > 6 || vals.length > 24 || v == null) return;
+    if (Array.isArray(v)) { for (const e of v) walk(e, depth + 1); return; }
+    if (typeof v === "object") { for (const k of Object.keys(v)) walk(v[k], depth + 1); return; }
+    const s = String(v);
+    if (s && s.length <= 40) vals.push(s);
+  };
+  walk(obj.requestParameters, 0);
+  return vals.length ? ` req:[${vals.join(" ")}]`.slice(0, 240) : "";
+}
+
 function parseCloudTrail(obj: any): NormalizedLog | null {
   // Require BOTH a CloudTrail event name AND at least one CloudTrail-
   // distinctive sibling (eventSource ending in amazonaws.com, the
@@ -1802,7 +1827,7 @@ function parseCloudTrail(obj: any): NormalizedLog | null {
     category: isSecurity ? "authentication" : "cloud",
     // FAILED marker is decoupled from errorCode (a ConsoleLogin failure has none, and
     // this avoids "FAILED: undefined"); ` MFA:No` appended only on a successful no-MFA login.
-    message: `${obj.eventName} by ${obj.userIdentity?.arn || obj.userIdentity?.userName || "unknown"} ${isError ? `FAILED${obj.errorCode ? `: ${obj.errorCode}` : ""}` : ""}${noMfa && !consoleLoginFailed ? " MFA:No" : ""}`,
+    message: `${obj.eventName} by ${obj.userIdentity?.arn || obj.userIdentity?.userName || "unknown"} ${isError ? `FAILED${obj.errorCode ? `: ${obj.errorCode}` : ""}` : ""}${noMfa && !consoleLoginFailed ? " MFA:No" : ""}${cloudTrailReqMarkers(obj)}`,
     sourceIp: obj.sourceIPAddress,
     user: obj.userIdentity?.userName || obj.userIdentity?.arn,
     application: obj.eventSource,
@@ -90847,8 +90872,13 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     if (parsed) return parsed;
   }
 
-  // 13. Zeek/Bro TSV
-  if (/^\d+\.\d+\t/.test(trimmed)) {
+  // 13. Zeek/Bro TSV. Accept both the raw `<epoch>\t…` shape and the syslog-forwarded
+  // shape whose first field is a Zeek log-type marker (`dns\t<epoch>\t…`) — parseZeek's
+  // marker-offset branch handles the latter but was unreachable because the gate only
+  // matched a leading float. parseZeek self-validates field count + timestamp, so a
+  // non-Zeek line still falls through.
+  if (/^\d+\.\d+\t/.test(trimmed)
+      || /^(?:conn|dns|ssl|http|x509|files|weird|notice)\t\d+\.\d+\t/.test(trimmed)) {
     const parsed = parseZeek(trimmed);
     if (parsed) return parsed;
   }
