@@ -15,6 +15,53 @@ import { storage } from './storage';
 import { getSessionStore } from './auth';
 import { z } from 'zod';
 
+// ── Dashboard-summary row mappers ────────────────────────────────────────────
+// The /dashboard-summary panels bind to specific field names, but the storage
+// methods return raw drizzle rows whose columns differ (eventType/description/
+// createdAt/failureReason vs the client's type/message/timestamp/reason). Without
+// this mapping every "Recent Critical Events", "Suspicious Logins", and "Event
+// Breakdown" row rendered placeholder text ("Critical Event" / "No details" /
+// "N/A") even with real data. Pure + exported for unit tests.
+
+/** A login_events row → the client's suspiciousLogins shape. */
+export function mapSuspiciousLogin(l: any): {
+  id?: string; ipAddress?: string; userAgent?: string; reason?: string; timestamp?: string; username?: string;
+} {
+  const reasons = l?.suspiciousReasons;
+  return {
+    id: l?.id,
+    ipAddress: l?.ipAddress ?? undefined,
+    userAgent: l?.userAgent ?? undefined,
+    username: l?.email ?? undefined,
+    reason: l?.failureReason
+      ?? (Array.isArray(reasons) ? reasons.join(", ") : (typeof reasons === "string" ? reasons : undefined)),
+    timestamp: l?.createdAt ?? undefined,
+  };
+}
+
+/** A security_audit_events row → the client's recentCriticalEvents shape. */
+export function mapCriticalEvent(e: any): {
+  id?: string; type?: string; message?: string; severity?: string; timestamp?: string; source?: string;
+} {
+  return {
+    id: e?.id,
+    type: e?.eventType ?? undefined,
+    message: e?.description ?? undefined,
+    severity: e?.severity ?? undefined,
+    source: e?.source ?? undefined,
+    timestamp: e?.createdAt ?? undefined,
+  };
+}
+
+/** A getSecurityEventSummary row → the client's eventSummary/bar-chart shape. */
+export function mapEventSummaryRow(s: any): { type: string; count: number; severity?: string } {
+  return {
+    type: String(s?.eventType ?? ""),
+    count: Number(s?.count) || 0,
+    severity: s?.severity ?? undefined,
+  };
+}
+
 const router = Router();
 
 router.use(isAuthenticated);
@@ -359,9 +406,9 @@ router.get('/dashboard-summary', isAuthenticated, async (req: any, res) => {
         totalSecurityEvents: totalEvents24h,
         criticalEvents: criticalEvents24h,
       },
-      suspiciousLogins: suspiciousLogins.slice(0, 5),
-      recentCriticalEvents: recentCritical,
-      eventSummary: summary24h,
+      suspiciousLogins: suspiciousLogins.slice(0, 5).map(mapSuspiciousLogin),
+      recentCriticalEvents: recentCritical.map(mapCriticalEvent),
+      eventSummary: summary24h.map(mapEventSummaryRow),
     });
   } catch (error: any) {
     secLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
