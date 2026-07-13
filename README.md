@@ -9,9 +9,26 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.208.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.209.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.208.0) — MEDIUM: endpoint agent lost memory-pressure spill failures silently:** the agent's
+> **Latest (2.209.0) — Round 105: correlation in/not_in detection blackout + three client cold-load defects:** four
+> verified full-audit findings. **(1) HIGH: `in`/`not_in` threshold correlation rules never fired (silent detection
+> blackout).** `firstConditionCountClause` (`server/realtimePipeline.ts`) built `= ANY(${parts})` from a JS array, but
+> Drizzle expands an interpolated array as a parenthesized *parameter list* — `ANY(($1,$2,$3))`, a row expression, not
+> an array — so Postgres rejected the window-count UPDATE with "op ANY/ALL (array) requires array on right side". The
+> error was swallowed upstream, the count stayed 0, and any rule whose **first** condition used `in`/`not_in` on a
+> string column with `threshold > 1` never persisted an alert. Now builds `ANY(ARRAY[$1,$2,…]::text[])` (per-element
+> params, no manual PG-literal escaping) — matching the file's own `contains_any` and every other `= ANY` callsite. **(2)
+> operations-dashboard skeleton dismissed early.** `isLoading = summaryLoading && healthLoading` flipped false when the
+> faster of two independent queries resolved, flashing "System Issues Detected" with 0% CPU/uptime until health arrived;
+> now `||`. **(3) observability AI-budget bar overflowed.** The token-usage `<Progress>` used the server's *uncapped*
+> `usagePercent` (e.g. 150) unclamped while every sibling bar uses `Math.min(100, …)`; now clamped + NaN-guarded. **(4)
+> dashboard "environment is secure" flash.** The severity / threat-feed / system-overview cards computed their empty
+> state from an `undefined` first-fetch (`total=0`) and rendered "No threats detected" under a Live badge; they now take
+> a `loading` prop and show a spinner during the first fetch. tsc + security gate 285 green (+4 invariants). See
+> [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.208.0) — MEDIUM: endpoint agent lost memory-pressure spill failures silently:** the agent's
 > `pushToQueue` bounds memory during a burst by splicing the oldest batch off the live queue and journaling it to
 > the durable disk spool — but it **ignored `spoolFailedBatch`'s return value**. That helper returns `false` when the
 > disk append itself throws (disk full / read-only FS), so on a spool disk error the spliced-out batch vanished with

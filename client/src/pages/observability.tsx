@@ -616,8 +616,8 @@ export default function ObservabilityPage() {
                       {formatNumber(data.budget.tokensUsed)} / {formatNumber(data.budget.tokenLimit)}
                     </span>
                   </div>
-                  <Progress 
-                    value={parseFloat(data.budget.usagePercent)} 
+                  <Progress
+                    value={Math.min(100, parseFloat(data.budget.usagePercent) || 0)}
                     className="h-3"
                   />
                   <p className="text-xs text-muted-foreground mt-1">

@@ -2286,6 +2286,55 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "parser.go: iptables/UFW verdict mapping must treat REJECT/DENY as blocked and ALLOW/PERMIT as allowed, and actionFromKV must map reject→blocked");
 }
 
+// ── 211. Correlation in/not_in count clause must build a real PG array, not a param list ─
+{
+  // raw read: realtimePipeline.ts contains regex literals that stripComments mangles.
+  const rp = read("server/realtimePipeline.ts");
+  // Drizzle expands an interpolated JS array as `ANY(($1,$2,$3))` — a row expression,
+  // not an array — so `= ANY(${parts})` throws "requires array on right side", the
+  // count UPDATE fails, the error is swallowed, and the alert never persists: a silent
+  // detection blackout for any first-condition in/not_in rule with threshold > 1. The
+  // clause must build ARRAY[...]::text[] (parametrized per element), like contains_any.
+  ok(/lower\(\$\{col\}\) = ANY\(ARRAY\[\$\{sql\.join\(parts\.map\(p => sql`\$\{p\}`\), sql`, `\)\}\]::text\[\]\)/.test(rp) &&
+     !/= ANY\(\$\{parts\}\)/.test(rp),
+    "realtimePipeline.ts: in/not_in count clause must use ANY(ARRAY[...]::text[]), not ANY(${parts}) which Drizzle emits as an invalid row-expression → count query throws → detection blackout");
+}
+
+// ── 212. operations-dashboard skeleton must gate on OR of the parallel query loaders ─
+{
+  const od = read("client/src/pages/operations-dashboard.tsx");
+  // summary and health are independent queries feeding always-rendered cards. `&&`
+  // dismisses the skeleton when the FASTER resolves, flashing "System Issues Detected"
+  // with 0% CPU/uptime until health arrives. Must be `||`.
+  ok(/const isLoading = summaryLoading \|\| healthLoading;/.test(od) &&
+     !/const isLoading = summaryLoading && healthLoading;/.test(od),
+    "operations-dashboard.tsx: isLoading must be summaryLoading || healthLoading (not &&), else the health card false-alarms during cold load");
+}
+
+// ── 213. observability AI-budget Progress must clamp usagePercent to 100 ─
+{
+  const ob = read("client/src/pages/observability.tsx");
+  // The server returns an UNCAPPED usagePercent (e.g. "150.0" when over budget), so the
+  // bar overflows its track (and NaN if non-numeric). Every sibling Progress here clamps
+  // with Math.min(100, …); this one must too.
+  ok(/value=\{Math\.min\(100, parseFloat\(data\.budget\.usagePercent\) \|\| 0\)\}/.test(ob),
+    "observability.tsx: AI token-budget Progress must clamp with Math.min(100, parseFloat(usagePercent)||0) — server usagePercent is uncapped");
+}
+
+// ── 214. dashboard cards must not flash the "environment is secure" empty state during load ─
+{
+  const db = read("client/src/pages/dashboard.tsx");
+  // dashboard-stats query must expose isLoading; a first-fetch `undefined` computes
+  // total=0 → "No threats detected / Your environment is secure" under a Live badge.
+  // The severity / threat-feed / system-overview cards must gate on a `loading` prop.
+  ok(/isLoading: dashboardStatsLoading/.test(db) &&
+     /const dashboardStatsPending = dashboardStatsLoading && !dashboardStats/.test(db) &&
+     /<SeverityDistributionCard stats=\{dashboardStats\} loading=\{dashboardStatsPending\}/.test(db) &&
+     /<LiveThreatFeed stats=\{dashboardStats\} loading=\{dashboardStatsPending\}/.test(db) &&
+     /<NetworkStatusCard stats=\{dashboardStats\} loading=\{dashboardStatsPending\}/.test(db),
+    "dashboard.tsx: severity/threat-feed/system-overview cards must receive a loading prop (dashboardStatsPending) so the first-fetch window shows a spinner, not a false 'environment is secure' empty state");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

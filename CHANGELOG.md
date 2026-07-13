@@ -2,6 +2,59 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.209.0] - 2026-07-13
+
+### Round 105 — correlation in/not_in detection blackout + three client cold-load defects
+
+Four verified multi-agent-audit findings.
+
+- **HIGH — `in`/`not_in` threshold correlation rules never fired (silent
+  detection blackout).** `firstConditionCountClause`
+  (`server/realtimePipeline.ts`) built `AND lower(col) = ANY(${parts})` from a
+  JS array of values. Drizzle does not serialize an interpolated JS array as a
+  Postgres array — it expands it as a parenthesized parameter *list*, i.e.
+  `= ANY(($1, $2, $3))`, which is a row expression, not an array. Postgres
+  rejects it with "op ANY/ALL (array) requires array on right side of operator",
+  so the window-count `UPDATE` inside `fireIfThresholdMet` threw; the error was
+  swallowed by the upstream `.catch`, the threshold count stayed 0, and any
+  correlation rule whose **first** condition used `in`/`not_in` on a string
+  column (`source`/`user`/`category`/…) with `threshold > 1` never persisted an
+  alert — every evaluation failed identically. **Fix:** build
+  `= ANY(ARRAY[$1,$2,…]::text[])` with each element parametrized (no manual
+  PG-array-literal escaping), matching this file's own `contains_any` branch and
+  every other `= ANY(...)` callsite in the codebase (`assetRiskEngine`,
+  `sigmaImporter`, etc.). Verified empirically against the installed Drizzle
+  version: the old form emits `ANY(($1,$2,$3))`, the new form
+  `ANY(ARRAY[$1,$2,$3]::text[])`.
+
+- **operations-dashboard skeleton dismissed while a query was still loading
+  (`client/src/pages/operations-dashboard.tsx`).** `isLoading = summaryLoading &&
+  healthLoading` — but `summary` and `health` are independent parallel queries.
+  With `&&`, `isLoading` flipped false as soon as the *faster* one resolved, so
+  the System Health card flashed "System Issues Detected" with 0% CPU/Memory/Disk
+  and "0s" uptime on every cold load until health arrived. Now `||`.
+
+- **observability AI token-budget Progress bar overflowed past 100%
+  (`client/src/pages/observability.tsx`).** The server computes `usagePercent`
+  *uncapped* (`(used/limit)*100`), so an over-budget tenant returns e.g. `"150.0"`.
+  Unlike every sibling `<Progress>` in the file (all `Math.min(100, …)`), this
+  one passed `parseFloat(usagePercent)` unclamped, rendering past its track (and
+  `NaN` for a non-numeric field). Now `Math.min(100, parseFloat(...) || 0)`.
+
+- **dashboard flashed a false "environment is secure" empty state during first
+  load (`client/src/pages/dashboard.tsx`).** The `/api/dashboard-stats` query
+  never exposed `isLoading`; during the first fetch `dashboardStats` is
+  `undefined`, so `total` computed to 0 and the Severity / Live-Threat-Feed /
+  System-Overview cards rendered "No threats detected — your environment is
+  secure" (and all-zero tiles) under a "Live Data" badge. The query now exposes
+  `isLoading`; a `dashboardStatsPending` flag (loading && no data yet) is threaded
+  to the three cards, which show a spinner during the first fetch. Cached data
+  persists across later refetches, so refetches don't flash.
+
+- **Gates:** `tsc --noEmit` 0 errors; security-regression **285 invariants** pass
+  (+4: #211 in/not_in array, #212 ops-dashboard loader, #213 observability clamp,
+  #214 dashboard load-state); smoke 13,882 pass.
+
 ## [2.208.0] - 2026-07-13
 
 ### MEDIUM — endpoint agent lost memory-pressure spill failures silently

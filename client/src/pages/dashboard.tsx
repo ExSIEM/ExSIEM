@@ -108,7 +108,7 @@ interface DashboardStats {
 // Real-Time Threat Visualization Components
 
 // Severity Distribution showing real threat data
-function SeverityDistributionCard({ stats }: { stats?: DashboardStats }) {
+function SeverityDistributionCard({ stats, loading }: { stats?: DashboardStats; loading?: boolean }) {
   const getSeverityColor = (severity: string) => {
     switch (severity) {
       case "critical": return "bg-red-600";
@@ -133,7 +133,13 @@ function SeverityDistributionCard({ stats }: { stats?: DashboardStats }) {
       </CardHeader>
       <CardContent>
         <div className="h-64 bg-gray-900 dark:bg-gray-800 rounded-lg relative overflow-hidden p-4">
-          {total === 0 ? (
+          {loading ? (
+            <div className="flex items-center justify-center h-full text-gray-400">
+              <div className="flex items-center gap-2 text-sm">
+                <Loader2 className="h-4 w-4 animate-spin" /> Loading severity data…
+              </div>
+            </div>
+          ) : total === 0 ? (
             <div className="flex items-center justify-center h-full text-gray-400">
               <div className="text-center">
                 <Shield className="h-12 w-12 mx-auto mb-2 opacity-50" />
@@ -176,7 +182,7 @@ function SeverityDistributionCard({ stats }: { stats?: DashboardStats }) {
 }
 
 // Live Threat Feed showing real security events from offenses
-function LiveThreatFeed({ stats }: { stats?: DashboardStats }) {
+function LiveThreatFeed({ stats, loading }: { stats?: DashboardStats; loading?: boolean }) {
   const getSeverityColor = (severity: string) => {
     switch (severity) {
       case "critical": return "text-red-600 bg-red-50 dark:bg-red-900/20";
@@ -199,7 +205,13 @@ function LiveThreatFeed({ stats }: { stats?: DashboardStats }) {
       </CardHeader>
       <CardContent>
         <div className="space-y-3 max-h-64 overflow-y-auto">
-          {threatEvents.length === 0 ? (
+          {loading ? (
+            <div className="flex items-center justify-center h-32 text-gray-500 dark:text-gray-400">
+              <div className="flex items-center gap-2 text-sm">
+                <Loader2 className="h-4 w-4 animate-spin" /> Loading events…
+              </div>
+            </div>
+          ) : threatEvents.length === 0 ? (
             <div className="flex items-center justify-center h-32 text-gray-500 dark:text-gray-400">
               <div className="text-center">
                 <Shield className="h-10 w-10 mx-auto mb-2 opacity-50" />
@@ -316,7 +328,7 @@ function AttackPatternChart({ stats }: { stats?: DashboardStats }) {
 }
 
 // Network Status Overview - Using Real Data
-function NetworkStatusCard({ stats }: { stats?: DashboardStats }) {
+function NetworkStatusCard({ stats, loading }: { stats?: DashboardStats; loading?: boolean }) {
   return (
     <Card>
       <CardHeader>
@@ -327,6 +339,13 @@ function NetworkStatusCard({ stats }: { stats?: DashboardStats }) {
         </CardTitle>
       </CardHeader>
       <CardContent>
+        {loading ? (
+          <div className="flex items-center justify-center h-32 text-gray-500 dark:text-gray-400">
+            <div className="flex items-center gap-2 text-sm">
+              <Loader2 className="h-4 w-4 animate-spin" /> Loading system overview…
+            </div>
+          </div>
+        ) : (
         <div className="grid grid-cols-2 gap-4">
           <div className="text-center p-4 bg-gray-50 dark:bg-gray-800 rounded-lg">
             <Database className="h-8 w-8 mx-auto mb-2 text-blue-600" />
@@ -349,6 +368,7 @@ function NetworkStatusCard({ stats }: { stats?: DashboardStats }) {
             <p className="text-xs text-gray-500 dark:text-gray-400">Resolved</p>
           </div>
         </div>
+        )}
       </CardContent>
     </Card>
   );
@@ -898,10 +918,16 @@ export default function Dashboard() {
   });
 
   // Fetch real dashboard statistics
-  const { data: dashboardStats, isError: dashboardStatsError } = useQuery<DashboardStats>({
+  const { data: dashboardStats, isError: dashboardStatsError, isLoading: dashboardStatsLoading } = useQuery<DashboardStats>({
     queryKey: ["/api/dashboard-stats"],
     refetchInterval: 60000, // Refresh every 60 seconds
   });
+  // True only during the first fetch (no data yet). Used to keep the severity /
+  // threat-feed / network cards from flashing their "no threats — environment is
+  // secure" empty states (which compute from an undefined `stats` → 0) before the
+  // stats have arrived. Cached data persists across later refetches, so this is
+  // false on refetches.
+  const dashboardStatsPending = dashboardStatsLoading && !dashboardStats;
 
   // Rollup-backed Top Sources widget — sub-5ms response thanks to the
   // log_rollup_hourly pre-aggregation table.
@@ -1214,14 +1240,14 @@ export default function Dashboard() {
             
             {/* Top Row - Severity Distribution and Live Feed */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
-              <SeverityDistributionCard stats={dashboardStats} />
-              <LiveThreatFeed stats={dashboardStats} />
+              <SeverityDistributionCard stats={dashboardStats} loading={dashboardStatsPending} />
+              <LiveThreatFeed stats={dashboardStats} loading={dashboardStatsPending} />
             </div>
             
             {/* Middle Row - Attack Patterns and System Overview */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
               <AttackPatternChart stats={dashboardStats} />
-              <NetworkStatusCard stats={dashboardStats} />
+              <NetworkStatusCard stats={dashboardStats} loading={dashboardStatsPending} />
             </div>
             
             {/* Bottom Row - IOC Tracking and Threat Intelligence */}

@@ -702,12 +702,20 @@ function firstConditionCountClause(firstCond: CompiledRule["conditions"][0] | un
     case "exists":       return sql`AND ${col} IS NOT NULL AND ${col} <> ''`;
     case "not_exists":   return sql`AND (${col} IS NULL OR ${col} = '')`;
     case "in": {
+      // Build a real Postgres array operand. Drizzle expands an interpolated JS
+      // array as a parenthesized parameter LIST — `= ANY(($1,$2,$3))` — which is a
+      // row expression, not an array, so Postgres rejects the whole UPDATE with
+      // "op ANY/ALL (array) requires array on right side of operator". The count
+      // query then throws, the error is swallowed upstream, and the alert never
+      // persists: a silent detection blackout for any first-condition in/not_in
+      // rule with threshold > 1. ARRAY[$1,$2,…]::text[] parametrizes each element
+      // (no manual PG-literal escaping needed) — matching this file's contains_any.
       const parts = v.split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
-      return parts.length ? sql`AND lower(${col}) = ANY(${parts})` : sql``;
+      return parts.length ? sql`AND lower(${col}) = ANY(ARRAY[${sql.join(parts.map(p => sql`${p}`), sql`, `)}]::text[])` : sql``;
     }
     case "not_in": {
       const parts = v.split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
-      return parts.length ? sql`AND (${col} IS NULL OR NOT (lower(${col}) = ANY(${parts})))` : sql``;
+      return parts.length ? sql`AND (${col} IS NULL OR NOT (lower(${col}) = ANY(ARRAY[${sql.join(parts.map(p => sql`${p}`), sql`, `)}]::text[])))` : sql``;
     }
     case "contains_any": {
       // OR of ILIKEs — matches the in-memory `some(n => includes(n))` so the

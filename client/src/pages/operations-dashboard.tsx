@@ -104,7 +104,13 @@ export default function OperationsDashboard() {
     refetchInterval: refreshInterval,
   });
 
-  const isLoading = summaryLoading && healthLoading;
+  // summary and health are independent parallel queries feeding always-rendered
+  // cards. With `&&`, isLoading flips false as soon as the FASTER one resolves, so
+  // the skeleton is dismissed while the other's data is still undefined — the System
+  // Health card then flashes "System Issues Detected" with 0% CPU/Memory/Disk and
+  // "0s" uptime on every cold load until health arrives. Gate on `||` so the skeleton
+  // holds until both have resolved.
+  const isLoading = summaryLoading || healthLoading;
 
   const formatUptime = (seconds: number) => {
     const days = Math.floor(seconds / 86400);
