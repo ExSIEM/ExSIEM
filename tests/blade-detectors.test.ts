@@ -131,8 +131,12 @@ async function main() {
     L({ sourceIp: "10.0.0.6", destinationIp: "172.16.0." + i, port: 445 })), "T1018");
   expectFires("connection_spike", Array.from({ length: 60 }, () =>
     L({ sourceIp: "10.0.0.7", destinationIp: "10.9.9.5", port: 443 })), "T1135");
-  expectFires("unusual_outbound_volume", Array.from({ length: 200 }, () =>
-    L({ sourceIp: "10.0.0.7", destinationIp: "10.9.9.5", message: "x".repeat(50) })), "T1048");
+  // unusual_outbound_volume now z-scores DATA VOLUME (message-length bytes) against the
+  // outboundBytesPerHour baseline — not the connection count. A few large transfers
+  // (5 × 2000B = 10KB, vs the ~6B/hr baseline) is the canonical low-connection/high-volume
+  // exfil case and must fire on volume alone.
+  expectFires("unusual_outbound_volume", Array.from({ length: 5 }, () =>
+    L({ sourceIp: "10.0.0.7", destinationIp: "10.9.9.5", message: "x".repeat(2000) })), "T1048");
   expectFires("abnormal_remote_access", Array.from({ length: 8 }, (_, i) =>
     L({ user: "alice", destinationIp: "10.50.0." + i, protocol: "ssh", message: "ssh remote", category: "authentication" })), "T1021");
   expectFires("unusual_credential_use", Array.from({ length: 6 }, (_, i) =>

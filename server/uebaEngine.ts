@@ -563,6 +563,18 @@ async function buildEndpointProfiles(tenantId: string, logs: BladeLog[]): Promis
     }
     existing.baselines.outboundConnsPerHour = buildBaseline([...connsByHour.values()]);
 
+    // Outbound data VOLUME per hour (message-length proxy). Distinct from the
+    // connection COUNT above: detectUnusualOutboundVolume (Exfiltration/T1048) must
+    // z-score bytes, not connections — otherwise it's a pure clone of
+    // detectConnectionSpike and misses the low-connection/high-volume exfil case.
+    const bytesByHour = new Map<number, number>();
+    for (const l of epLogs) {
+      if (!l.destinationIp) continue;
+      const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
+      bytesByHour.set(bucket, (bytesByHour.get(bucket) || 0) + (l.message || "").length);
+    }
+    existing.baselines.outboundBytesPerHour = buildBaseline([...bytesByHour.values()]);
+
     // Distinct destination IPs per hour
     const dstByHour = new Map<number, Set<string>>();
     for (const l of epLogs) {
@@ -1045,27 +1057,31 @@ function detectUnusualOutboundVolume(tenantId: string, logs: any[]): DetectedAno
 
   for (const [srcIp, volume] of volumeBySource) {
     const profile = profileCache.get(`endpoint:${tenantId}:${srcIp}`);
-    const baseline = profile?.baselines.outboundConnsPerHour;
+    // Score the DATA VOLUME against the outbound-bytes baseline — NOT the connection
+    // count against outboundConnsPerHour (that made this a duplicate of
+    // detectConnectionSpike: it double-charged risk for one behavior and never fired on
+    // the canonical low-connection/high-volume exfil the T1048 detector exists to catch).
+    const baseline = profile?.baselines.outboundBytesPerHour;
     if (!baseline || baseline.count < 10) continue;
 
     const eventCount = eventCountBySource.get(srcIp) ?? 0;
-    // Scale the observed count up to the per-hour baseline scale (see
-    // detectConnectionSpike) so mean and stddev share one scale.
-    const scaledEventCount = eventCount * (60 / CONFIG.ANALYSIS_WINDOW_MINUTES);
-    const z = zScore(scaledEventCount, baseline);
+    // Scale the observed volume up to the per-hour baseline scale (mean AND stddev are
+    // per-hour) so they share one scale (see detectConnectionSpike).
+    const scaledVolume = volume * (60 / CONFIG.ANALYSIS_WINDOW_MINUTES);
+    const z = zScore(scaledVolume, baseline);
 
     // Exfiltration volume is a HIGH-side anomaly; the absolute z-score must be
     // paired with an above-baseline check or a quiet endpoint would be flagged
     // as unusual outbound volume (see detectConnectionSpike).
-    if (z >= CONFIG.HIGH_SEVERITY_ZSCORE && scaledEventCount > baseline.mean) {
+    if (z >= CONFIG.HIGH_SEVERITY_ZSCORE && scaledVolume > baseline.mean) {
       anomalies.push({
         entityId: srcIp, entityType: "endpoint",
         detectorName: "unusual_outbound_volume", mitreTactic: "Exfiltration",
         mitreTechniqueId: "T1048", mitreTechniqueName: "Exfiltration Over Alternative Protocol",
         severity: severityFromZScore(z),
-        description: `${srcIp} generated abnormal outbound activity (${eventCount} events in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min, baseline: ~${Math.round(baseline.mean * (CONFIG.ANALYSIS_WINDOW_MINUTES / 60))})`,
+        description: `${srcIp} sent abnormal outbound data volume (~${Math.round(volume)} bytes across ${eventCount} events in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min, baseline: ~${Math.round(baseline.mean * (CONFIG.ANALYSIS_WINDOW_MINUTES / 60))} bytes)`,
         baselineDeviation: z,
-        evidence: { eventCount, dataVolumeProxy: volume, baseline: baseline.mean * (CONFIG.ANALYSIS_WINDOW_MINUTES / 60) },
+        evidence: { dataVolume: volume, eventCount, baseline: baseline.mean * (CONFIG.ANALYSIS_WINDOW_MINUTES / 60) },
         sourceIp: srcIp, relatedLogIds: (logsBySource.get(srcIp) ?? []).slice(0, 10).map(l => l.id),
       });
     }

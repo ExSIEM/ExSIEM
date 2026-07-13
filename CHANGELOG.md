@@ -2,6 +2,32 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.194.0] - 2026-07-13
+
+### Round 97: UEBA exfil-volume detector was a connection-count clone
+
+- **`detectUnusualOutboundVolume` scored connection count, not volume, `server/uebaEngine.ts`.** The
+  BLADE exfiltration detector (Exfiltration / T1048) computed an outbound byte `volume` (sum of
+  message lengths) and even surfaced it as `dataVolumeProxy` evidence, but then z-scored the
+  connection **count** (`scaledEventCount`) against the `outboundConnsPerHour` baseline — an identical
+  computation to `detectConnectionSpike` (Discovery / T1135), differing only in the z-threshold (4.0
+  vs 2.5) and the emitted label. Two consequences: (1) an endpoint whose connection count projected to
+  z ≥ 4 tripped **both** detectors in the same cycle for one behavior; both resolve to the same
+  `ueba_user_profile`, so Phase-4e risk deltas double-charged the endpoint (**+15 twice = +30**) and
+  two separate BLADE offenses were raised (dedup keys on a title embedding the detector name). (2) The
+  canonical exfil signature — a few connections carrying a large payload — has a low connection count,
+  so it scored below the connection baseline and never fired, exactly the case a volume detector
+  exists to catch. The detector now z-scores the byte `volume` against a new dedicated
+  `outboundBytesPerHour` baseline, built symmetrically alongside `outboundConnsPerHour` in the endpoint
+  baseline builder (per-hour sum of outbound message-length bytes). `tests/blade-detectors.test.ts` is
+  updated to assert the volume path (5 × 2 KB transfers vs the ~6 B/hr baseline) instead of the old
+  200-connection count fixture. (That test requires a live `DATABASE_URL` and was not run in this
+  environment; the firing math was verified by hand — `buildBaseline` floors stddev at 0.001, so the
+  10 KB observed volume z-scores far above the HIGH threshold.)
+
+Gates: `tsc --noEmit` clean, smoke 13,882/0, security-regression 266 → 267 (invariant #197 exfil-volume
+detector scores bytes against outboundBytesPerHour, not a connection-count clone).
+
 ## [2.193.0] - 2026-07-13
 
 ### Round 96: two API-key scope-confinement bypasses (HIGH)

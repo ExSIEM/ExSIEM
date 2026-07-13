@@ -2114,6 +2114,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "apiKeyService.ts: WRITE_PATH_RULES must map /api/mobile offense/alert/playbook mounts and must not list use:ai/manage:ai in the alerts/offenses base scopes");
 }
 
+// ── 197. Exfil-volume detector must score bytes, not be a connection-count clone ────
+{
+  const ue = stripComments(read("server/uebaEngine.ts"));
+  // detectUnusualOutboundVolume (Exfiltration/T1048) scored the connection COUNT against
+  // outboundConnsPerHour — a byte-for-byte clone of detectConnectionSpike that
+  // double-charged risk and missed low-connection/high-volume exfil. It must z-score the
+  // data VOLUME against a dedicated outboundBytesPerHour baseline.
+  ok(/existing\.baselines\.outboundBytesPerHour = buildBaseline/.test(ue) &&
+     /detectUnusualOutboundVolume[\s\S]{0,900}baselines\.outboundBytesPerHour/.test(ue) &&
+     /detectUnusualOutboundVolume[\s\S]{0,1100}const scaledVolume = volume \* \(60/.test(ue),
+    "uebaEngine.ts: detectUnusualOutboundVolume must z-score outbound byte VOLUME against outboundBytesPerHour, not connection count against outboundConnsPerHour");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

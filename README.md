@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.193.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.194.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.193.0) — Round 96: two API-key scope-confinement bypasses (HIGH):** the per-key write-floor
+> **Latest (2.194.0) — Round 97: UEBA exfil-volume detector was a connection-count clone:** BLADE's
+> `detectUnusualOutboundVolume` (Exfiltration / T1048) *computed* an outbound byte volume but then scored the
+> connection **count** against the `outboundConnsPerHour` baseline — a byte-for-byte duplicate of
+> `detectConnectionSpike` (Discovery / T1135), differing only in z-threshold and label. Two consequences: (1) a chatty
+> endpoint whose connection count spiked tripped **both** detectors for one behavior, and since both key on the same
+> `entityId`, the endpoint was risk-charged **twice (+30)** and two separate BLADE offenses were raised for a single
+> event; (2) the canonical exfil case — a few connections carrying a large payload — has a *low* connection count, so
+> it scored below the connection baseline and **never fired**, exactly what a volume detector exists to catch. The
+> detector now z-scores the data volume (message-length bytes) against a new dedicated `outboundBytesPerHour` baseline
+> (built symmetrically alongside `outboundConnsPerHour` in the endpoint baseline builder), so it detects
+> high-volume/low-connection exfil and no longer double-charges connection spikes. `blade-detectors.test.ts` updated to
+> assert the volume path (5 × 2 KB transfers). New gate invariant #197; tsc + smoke (13,882) + security-regression
+> (267) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.193.0) — Round 96: two API-key scope-confinement bypasses (HIGH):** the per-key write-floor
 > (`apiKeyService.ts`) governs restricted (explicit-scope) API keys. **`/api/mobile/*` mutations were unmapped.**
 > `mobileRoutes` carries `isAuthenticated + requireAnalyst` but no inline `requireScope`, and `WRITE_PATH_RULES` had no
 > `/api/mobile` prefixes — so `keyAllowsWriteToPath` fell through to the coarse "holds any write scope" floor. A key
