@@ -144,9 +144,12 @@ export function buildModelPool(models: AiModel[]): ModelPool {
     if (!m.isEnabled) continue;
     const isGpu =
       (m as any).gpuAccelerated === true ||
+      // A self-hosted Ollama/vLLM/llamafile endpoint is assumed GPU-backed. The old
+      // `!m.endpoint.includes("localhost") === false` parsed as `(!x) === false` ⇒ plain
+      // `x`, so it only matched endpoints literally containing "localhost" — a 127.0.0.1
+      // or LAN GPU host fell into the CPU pool and task routing was inverted.
       ((m.modelType === "ollama" || m.modelType === "vllm" || m.modelType === "llamafile") &&
-        m.endpoint &&
-        !m.endpoint.includes("localhost") === false); // local endpoints assumed GPU if Ollama/vLLM
+        !!m.endpoint);
     if (isGpu) pool.gpu.push(m);
     else pool.cpu.push(m);
   }

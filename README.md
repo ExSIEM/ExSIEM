@@ -9,9 +9,24 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.183.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.184.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.183.0) — Round 85: custom-webhook auth header dropped + HIPAA likely-fine overflow:** two verified
+> **Latest (2.184.0) — Round 86: negative-`limit` 500s + data-export format validation + AI GPU classifier:** four
+> verified fixes from the client/REST and AI-pipeline sweeps. **Negative `?limit` → HTTP 500 (`mobileRoutes.ts` ×3 +
+> `productionSiem.ts`).** `parseInt("-1") || 20` keeps `-1` (negative is truthy) and a bare `Math.min` ceiling passes
+> it straight to Drizzle `.limit(-1)`, which Postgres rejects (`LIMIT must not be negative`) → 500. Four paginated
+> handlers (`GET /api/mobile/offenses`, `/alerts`, `/ueba-anomalies`, and `GET /api/siem/mitre/techniques/:id/alerts`)
+> lacked the lower-bound clamp their siblings have; all now floor at `Math.max(…, 1)`. **Data-export webhook PUT
+> skipped the `format` enum check (`dataExportRoutes.ts`).** POST validates `format ∈ {json,cef,leef}` but the PUT
+> applied it via `COALESCE` without the check, so a bad value hit the table's `CHECK` constraint and surfaced as a 500
+> instead of a clean 400; the PUT now carries the same whitelist. **AI model-pool GPU classifier was inverted
+> (`aiAnalysisSampler.ts`).** `!m.endpoint.includes("localhost") === false` parses as `(!x) === false` ⇒ plain `x`,
+> so only endpoints literally containing `"localhost"` classified as GPU — a `127.0.0.1`/LAN GPU host fell into the CPU
+> pool and task routing inverted. Any local ollama/vllm/llamafile endpoint is now GPU. (This path is currently
+> unreferenced; the fix removes a latent landmine.) New gate invariants #178–180; tsc + smoke (13,882) +
+> security-regression (250) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.183.0) — Round 85: custom-webhook auth header dropped + HIPAA likely-fine overflow:** two verified
 > fixes. **Custom-webhook Authorization silently dropped (alerting blind spot), `integrationService.ts`.** The
 > `custom_webhook` connector advertises an `authHeader` config field and treats it as an encrypted-at-rest outbound
 > credential everywhere, but `sendCustomWebhook` only read `config.headers` — a field the connector form never

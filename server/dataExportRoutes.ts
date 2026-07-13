@@ -294,6 +294,11 @@ export function registerDataExportRoutes(
       if (url !== undefined && !isAllowedExportUrl(url)) {
         return res.status(400).json({ error: "url must be a public HTTPS/HTTP endpoint" });
       }
+      // Validate format on update like POST does — otherwise a bad value reaches the
+      // DDL CHECK constraint and surfaces as a 500 instead of a clean 400.
+      if (format !== undefined && !["json", "cef", "leef"].includes(format)) {
+        return res.status(400).json({ error: "format must be json, cef, or leef" });
+      }
 
       // Verify ownership
       const existing = await db.execute(

@@ -1880,6 +1880,41 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "breachCalculator.ts: HIPAA likelyFine must be clamped to calcMax so likely never exceeds max");
 }
 
+// ── 178. Paginated limit params must clamp a lower bound (no negative LIMIT → 500) ──
+{
+  const mr = stripComments(read("server/mobileRoutes.ts"));
+  const ps = stripComments(read("server/routes/productionSiem.ts"));
+  // parseInt("-1")||N keeps -1 (negative is truthy), and a bare Math.min ceiling passes
+  // it to Drizzle .limit(-1) → Postgres "LIMIT must not be negative" → 500. Every limit
+  // must floor at >=1 (Math.max) like the hardened sibling handlers.
+  ok(!/Math\.min\(parseInt\(req\.query\.limit as string\) \|\| 20, 50\)/.test(mr) &&
+     /Math\.min\(Math\.max\(parseInt\(req\.query\.limit as string\) \|\| 20, 1\), 50\)/.test(mr) &&
+     !/Math\.min\(parseInt\(req\.query\.limit as string\) \|\| 50, 200\)/.test(ps),
+    "mobileRoutes.ts / productionSiem.ts: paginated limit must clamp a lower bound (Math.max(...,1)) so a negative ?limit can't reach a negative SQL LIMIT");
+}
+
+// ── 179. Data-export webhook PUT must validate format like POST ────────────────────
+{
+  const de = stripComments(read("server/dataExportRoutes.ts"));
+  // POST validates format ∈ {json,cef,leef}; the PUT applied format via COALESCE without
+  // the check, so a bad value hit the DDL CHECK → 500 instead of a clean 400. Both the
+  // create and update handlers must carry the whitelist (>=2 occurrences).
+  const checks = (de.match(/!\["json", "cef", "leef"\]\.includes\(format\)/g) || []).length;
+  ok(checks >= 2,
+    "dataExportRoutes.ts: both POST and PUT must validate format against the json/cef/leef whitelist (found " + checks + ", need >=2)");
+}
+
+// ── 180. AI model-pool GPU classifier must not use the collapsed !x===false test ────
+{
+  const as = stripComments(read("server/aiAnalysisSampler.ts"));
+  // `!m.endpoint.includes("localhost") === false` parses as `(!x)===false` ⇒ plain x, so
+  // only literal-"localhost" endpoints were GPU (a 127.0.0.1/LAN GPU host went to CPU and
+  // task routing inverted). A local ollama/vllm/llamafile endpoint must classify as GPU.
+  ok(!/!m\.endpoint\.includes\("localhost"\) === false/.test(as) &&
+     /\(m\.modelType === "ollama" \|\| m\.modelType === "vllm" \|\| m\.modelType === "llamafile"\) &&\s*!!m\.endpoint/.test(as),
+    "aiAnalysisSampler.ts: buildModelPool GPU classifier must treat any local ollama/vllm/llamafile endpoint as GPU, not the collapsed !x===false test");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

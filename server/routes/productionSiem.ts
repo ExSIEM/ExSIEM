@@ -2508,7 +2508,7 @@ router.get("/mitre/techniques/:techniqueId/alerts", isAuthenticated, enforceTena
       return res.status(400).json({ error: "Tenant context required" });
     }
     
-    const limit = Math.min(parseInt(req.query.limit as string) || 50, 200);
+    const limit = Math.min(Math.max(parseInt(req.query.limit as string) || 50, 1), 200);
     
     const alertList = await db.select().from(alerts)
       .where(and(

@@ -2,6 +2,38 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.184.0] - 2026-07-13
+
+### Round 86: negative-limit 500s + data-export format validation + AI GPU classifier
+
+Four verified fixes from the client/REST and AI-pipeline hunt agents.
+
+- **Negative `?limit` returned HTTP 500 on four paginated endpoints, `server/mobileRoutes.ts`
+  (×3) + `server/routes/productionSiem.ts`.** `parseInt("-1") || 20` keeps `-1` (a negative number is
+  truthy), and a ceiling-only `Math.min(-1, 50)` = `-1` flows straight into Drizzle `.limit(-1)`, which
+  Postgres rejects (`ERROR: LIMIT must not be negative`) → 500. The affected handlers — `GET
+  /api/mobile/offenses`, `/api/mobile/alerts`, `/api/mobile/ueba-anomalies`, and `GET
+  /api/siem/mitre/techniques/:techniqueId/alerts` — lacked the lower-bound clamp that every sibling
+  paginated handler applies (the adjacent `offset` is already `Math.max(…, 0)`, showing the intent). All
+  now floor at `Math.min(Math.max(parseInt(...) || N, 1), MAX)`. NaN was already safe via the `|| N`
+  fallback; only negatives were affected.
+- **Data-export webhook PUT skipped the `format` enum validation POST enforces,
+  `server/dataExportRoutes.ts`.** POST validates `format ∈ {json,cef,leef}` (line 240), but the sibling
+  PUT applied `format` via `COALESCE` without the check. A bad value therefore reached the table's DDL
+  `CHECK (format IN (...))` constraint and surfaced as a 500 instead of a clean 400 (not persisted, no
+  corruption). The PUT now carries the same whitelist check before the update.
+- **AI model-pool GPU classifier was inverted, `server/aiAnalysisSampler.ts`.** In `buildModelPool`,
+  `!m.endpoint.includes("localhost") === false` parses as `(!x) === false`, which reduces to plain `x`,
+  so the clause was true only when the endpoint literally contained `"localhost"`. A standard loopback
+  (`http://127.0.0.1:8000`) or LAN GPU host (`http://gpu01:11434`) classified as CPU, and
+  `selectModelForTask` then routed heavy GPU-preferring tasks away from the GPU model and light tasks to
+  it — the opposite of the documented intent. Any self-hosted ollama/vllm/llamafile endpoint is now
+  treated as GPU. (Note: `buildModelPool`/`selectModelForTask` are currently unreferenced in `server/`;
+  this corrects a latent bug before the code is wired up.)
+
+Gates: `tsc --noEmit` clean, smoke 13,882/0, security-regression 247 → 250 (invariants #178 paginated
+limit lower-bound clamp, #179 data-export PUT format validation, #180 AI GPU classifier).
+
 ## [2.183.0] - 2026-07-13
 
 ### Round 85: custom-webhook auth header dropped + HIPAA likely-fine overflow
