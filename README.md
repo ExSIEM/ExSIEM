@@ -9,9 +9,25 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.179.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.180.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.179.0) — Round 81: Go log-processor field-extraction fixes (CEF/LEEF/syslog parity):** the Go
+> **Latest (2.180.0) — Round 82: detection & enrichment correctness (Sigma OR / IOC subdomains / alert metric):**
+> three verified fixes across the detection and threat-intel paths. **Sigma nested-OR detection blackout (HIGH) —**
+> when a same-field value-list (e.g. a 30-entry LOLBin `CommandLine|contains` list) folds into a single engine-level
+> `contains_any` condition and then participates in a top-level OR (`sel_a or sel_b`), `orCollapseToRegex` escaped the
+> `contains_any`'s JSON-array *value* as a regex literal, so all N alternatives became dead and only the other branch
+> survived — a silent, enabled-but-blind rule. It now expands `contains_any` members (`JSON.parse` + `escapeRegex`)
+> into the alternation. **IOC subdomain enrichment silently skipped (HIGH) —** `iocEnrichmentService.detectType`'s
+> `DOMAIN_RE` allowed hyphens/digits only in the leftmost label, so `login.evil-corp.com`, `api.web-mail.com`,
+> `web.srv-01.example.com` failed detection and `enrichIndicator` bailed before caching or calling any feed, leaving a
+> whole class of hosts perpetually `{pending}` and un-enrichable; the regex now matches the multi-label sibling in
+> `threatIntelHub.ts` (which a comment already claimed parity with). **Alert-count metric (LOW) —** the correlation
+> threshold-fire path incremented `pipelineStats.alertsCreated` before calling `createAlertFromRule`, which increments
+> again on the real INSERT — double-counting genuine alerts and over-counting suppressed/deduped fires;
+> `createAlertFromRule` is now the single source of truth. New gate invariants #170–172; tsc + smoke (13,882) +
+> security-regression (242) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.179.0) — Round 81: Go log-processor field-extraction fixes (CEF/LEEF/syslog parity):** the Go
 > log-processor is documented to match the TypeScript reference parser byte-for-byte, and two field-extraction
 > defects broke that. **Syslog RFC-3164 PID leak —** the app-name capture used `[^\s:]+`, whose class also matches
 > `[`, `]`, and digits, so `sshd[22795]` was swallowed whole (the optional `(?:\[\d+\])?` PID-strip group matched

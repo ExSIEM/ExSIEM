@@ -2,6 +2,45 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.180.0] - 2026-07-13
+
+### Round 82: detection & enrichment correctness (Sigma OR / IOC subdomains / alert metric)
+
+Three verified fixes across the detection and threat-intel paths, surfaced by the SOAR/correlation
+and threat-intel hunt agents.
+
+- **Sigma nested-OR collapsed a folded value-list into a dead literal (HIGH silent detection loss),
+  `server/sigmaImporter.ts`.** A same-field value-list too long for the 500-char regex gate is folded
+  into a single engine-level `contains_any` condition whose `value` is a JSON array of substrings.
+  When that selection then participates in a top-level OR (`sel_a or sel_b`, or `1 of selection*`),
+  `combineOrBranches` calls `orCollapseToRegex`, whose default branch `escapeRegex(c.value)` treated
+  the JSON-array *text* as a single literal. The resulting alternation could only match the impossible
+  string `["tool0…","tool1…",…]`, so **all N list members were dead** and only the other OR branch
+  survived — an enabled rule that silently detects nothing. `orCollapseToRegex` now expands a
+  `contains_any` member via `JSON.parse` + `escapeRegex` before joining the alternation (and flattens
+  members likewise in the long-literal `contains_any` fallback). No test covered the nested-OR path
+  (`tests/sigma-contains-any.test.ts` exercises only single-selection collapse); it still passes.
+- **IOC subdomains with a hyphen/digit in a non-leftmost label were silently un-enrichable (HIGH),
+  `server/iocEnrichmentService.ts`.** `detectType`'s `DOMAIN_RE` applied the hyphen/digit character
+  class to the FIRST label only and matched every later label with `[a-zA-Z]{2,}`, so
+  `login.evil-corp.com`, `api.web-mail.com`, `web.srv-01.example.com` (and any CDN/cloud hostname with
+  a hyphenated or numeric mid-label) failed detection → `enrichIndicator` returned `null` at the
+  `if (!type) return null` guard **before writing the cache or calling any feed**. Every subsequent
+  lookup stayed `{pending}` and VirusTotal/AbuseIPDB were never queried for that whole class of hosts.
+  The regex now uses the multi-label form (every label may carry a hyphen/digit; TLD letters-only),
+  matching the sibling `detectIOCType` in `threatIntelHub.ts` that a comment already claimed parity
+  with (fixed in 360c7e7; this copy was missed). No test pinned the old behavior.
+- **Correlation `alertsCreated` metric double/over-counted (LOW), `server/realtimePipeline.ts`.**
+  `fireIfThresholdMet` incremented `pipelineStats.alertsCreated` the moment the DB threshold gate
+  fired, then called `createAlertFromRule`, which increments the same counter again only on a real
+  INSERT (past rule/alert suppression and the ON-CONFLICT dedup gate). Net: ~2× for genuine alerts
+  and +1 for every suppressed/deduped fire. Removed the premature increment; `createAlertFromRule` is
+  now the single source of truth. (Metrics-only; no detection impact. The separate IOC-match alert
+  path keeps its own increment.)
+
+Gates: `tsc --noEmit` clean, smoke 13,882/0, security-regression 239 → 242 (invariants #170 Sigma
+contains_any expansion, #171 no threshold-fire pre-increment, #172 IOC multi-label domain regex).
+
 ## [2.179.0] - 2026-07-13
 
 ### Round 81: Go log-processor field-extraction fixes (CEF/LEEF/syslog TS parity)

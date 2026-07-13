@@ -1784,6 +1784,42 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "go-processor parser.go: extractKV must slice values to the next key= boundary (key-position walk), not stop at the first space via \\S+");
 }
 
+// ── 170. Sigma OR-collapse must expand contains_any members, not escape the JSON ──
+{
+  const si = stripComments(read("server/sigmaImporter.ts"));
+  // A same-field value-list can fold into ONE contains_any (JSON-array value) before
+  // reaching combineOrBranches → orCollapseToRegex. That function must expand the
+  // members; escaping the JSON text as a literal made every member dead (silent
+  // detection loss). Require the contains_any expansion branch and flatMap.
+  ok(/operator === 'contains_any'\s*\?\s*\(JSON\.parse\(c\.value\)[\s\S]{0,40}\.map\(escapeRegex\)/.test(si) &&
+     /conds\.flatMap\(expand\)/.test(si),
+    "sigmaImporter.ts: orCollapseToRegex must expand contains_any members (JSON.parse+escapeRegex), not escape the JSON array as a literal");
+}
+
+// ── 171. Threshold-fire path must not pre-increment the correlation alert counter ──
+{
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  // createAlertFromRule counts only a real INSERT (past suppression + dedup). The
+  // threshold-fire block used to also increment alertsCreated the moment the DB gate
+  // fired, double-counting genuine alerts and over-counting suppressed/deduped fires.
+  // The increment must no longer sit inside the `if (fired) { … createAlertFromRule }`
+  // block (i.e. not immediately before markGroupFired / createAlertFromRule).
+  ok(!/pipelineStats\.alertsCreated\+\+;\s*(?:if \(rule\.groupByField|await createAlertFromRule)/.test(rp),
+    "realtimePipeline.ts: the threshold-fire block must not increment alertsCreated before createAlertFromRule (double-count)");
+}
+
+// ── 172. IOC detectType domain regex must accept hyphen/digit in every label ───────
+{
+  const io = stripComments(read("server/iocEnrichmentService.ts"));
+  // The old DOMAIN_RE only allowed hyphens/digits in the leftmost label and matched
+  // later labels with [a-zA-Z]{2,}, so subdomains like login.evil-corp.com failed
+  // detectType and enrichIndicator bailed before caching/calling any feed. Must use
+  // the multi-label form (every label may contain hyphen/digit; TLD letters-only),
+  // matching the sibling in threatIntelHub.ts.
+  ok(/DOMAIN_RE = \/\^\(\[a-zA-Z0-9\]\(\[a-zA-Z0-9\\-\]\{0,61\}\[a-zA-Z0-9\]\)\?\\\.\)\+\[a-zA-Z\]\{2,\}\$\//.test(io),
+    "iocEnrichmentService.ts: DOMAIN_RE must accept hyphen/digit in every label (multi-label form), matching threatIntelHub.ts");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

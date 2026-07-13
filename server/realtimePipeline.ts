@@ -841,7 +841,10 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
   }
 
   if (fired) {
-    pipelineStats.alertsCreated++;
+    // Do NOT increment alertsCreated here: createAlertFromRule is the single source
+    // of truth and only counts a real INSERT (after rule/alert suppression and the
+    // ON-CONFLICT dedup gate). Counting on the threshold-fire double-counted genuine
+    // alerts and over-counted every suppressed/deduped fire.
     if (rule.groupByField && groupVal) markGroupFired(rule.id, groupVal);
     await createAlertFromRule(rule, log, groupVal);
   }

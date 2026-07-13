@@ -109,7 +109,14 @@ const IPV4_RE = /^(\d{1,3}\.){3}\d{1,3}$/;
 // SHA1/SHA256 (all hex), so hash IOCs were classified as IPs and enriched via
 // the IP path (AbuseIPDB / VT-IP) instead of VT file lookup — a silent miss.
 const IPV6_RE = /^[0-9a-fA-F:]*:[0-9a-fA-F:]*$/;
-const DOMAIN_RE = /^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z]{2,})+$/;
+// Every label (not just the leftmost) may contain hyphens/digits; only the TLD is
+// letters-only. The old form applied the hyphen/digit class to the FIRST label only
+// and matched later labels with [a-zA-Z]{2,}, so any subdomain with a hyphen/digit in
+// a non-leftmost label (login.evil-corp.com, api.web-mail.com, web.srv-01.example.com)
+// failed detectType → enrichIndicator bailed before caching or calling any feed, so
+// that whole class of hosts was perpetually {pending} and never enriched. This now
+// matches the sibling detector in threatIntelHub.ts (which the comment there claims).
+const DOMAIN_RE = /^([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$/;
 const HASH_RE = /^[0-9a-fA-F]{32,64}$/;
 
 function detectType(indicator: string): 'ip' | 'domain' | 'hash' | 'url' | null {

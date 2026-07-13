@@ -242,11 +242,17 @@ function parseFieldModifier(
  * case-insensitively and strips the inline (?i) flag (realtimePipeline.safeRegex).
  */
 function orCollapseToRegex(field: string, conds: ParsedCondition[]): ParsedCondition {
-  const frags = conds.map((c) =>
-    c.operator === 'regex'
-      ? c.value.replace(/^\(\?[imsx]+\)/i, '') // reuse the anchored/validated pattern, drop inline flag
-      : escapeRegex(c.value)                    // contains / default equality → literal substring
-  );
+  // A single field value-list can already have been folded into ONE `contains_any`
+  // condition (the long-literal-list path below) before it reaches a top-level OR
+  // via combineOrBranches. Such a condition's `value` is a JSON array of substrings,
+  // NOT a literal — expand its members so every alternative survives the alternation.
+  // Escaping the JSON text as a literal (the old default branch) made all N members
+  // dead, matching only the impossible string `["a","b",…]` — a silent detection loss.
+  const expand = (c: ParsedCondition): string[] =>
+    c.operator === 'regex'        ? [c.value.replace(/^\(\?[imsx]+\)/i, '')] // validated pattern, drop inline flag
+    : c.operator === 'contains_any' ? (JSON.parse(c.value) as string[]).map(escapeRegex)
+    :                                 [escapeRegex(c.value)];                 // contains / default equality → literal
+  const frags = conds.flatMap(expand);
   const value = `(?i)(?:${frags.join('|')})`;
   // The runtime correlation gate (realtimePipeline.safeRegex → isSafeRegexShape)
   // rejects any pattern over 500 chars, returning undefined → `rx?.test() ?? false`
