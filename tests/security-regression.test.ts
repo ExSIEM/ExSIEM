@@ -2038,6 +2038,30 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "vuln-scanner.test.ts: scope-changed CVSS assertion must be version-correct (v3.1 → 10.0, v3.0 → 9.9)");
 }
 
+// ── 191. SOAR api_call/run_script must read the editor's config.target field ────────
+{
+  const se = stripComments(read("server/soarEngine.ts"));
+  // The visual playbook builder writes the "Endpoint URL" / "Script Path" value into
+  // config.target (block_ip/isolate_host were reconciled to read it; api_call/run_script
+  // were not, so UI-authored steps failed on arrival). Both executors must fall back to
+  // config.target.
+  ok(/const url = config\.url \|\| config\.target;/.test(se) &&
+     /config\.scriptName \|\| config\.target/.test(se),
+    "soarEngine.ts: api_call and run_script must fall back to config.target (the editor's field) so UI-authored steps run");
+}
+
+// ── 192. SmartScore recompute must not bump offense.lastUpdated ─────────────────────
+{
+  const as = stripComments(read("server/alertStitchingEngine.ts"));
+  // updateSmartScores is a background rescore; bumping lastUpdated pinned offense
+  // freshness so it never aged out of the 5-min rescore window and defeated the 24h
+  // correlation-dedup guard. The scorer's write must set riskScore only (no lastUpdated),
+  // guarded by an actual-change check.
+  ok(/if \(score !== \(offense\.riskScore \?\? -1\)\)/.test(as) &&
+     /db\.update\(offenses\)\.set\(\{ riskScore: score \}\)/.test(as),
+    "alertStitchingEngine.ts: updateSmartScores must write riskScore only (not lastUpdated) and only when changed, so offense aging/dedup isn't defeated");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

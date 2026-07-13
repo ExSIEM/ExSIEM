@@ -2,6 +2,42 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.190.0] - 2026-07-13
+
+### Round 93: SOAR editor contract + offense-aging fixes
+
+Two verified HIGH defects from the SOAR-executor and offense-lifecycle hunt agents.
+
+- **UI-authored `api_call` and `run_script` SOAR steps were dead on arrival,
+  `server/soarEngine.ts`.** The visual playbook builder (`client/src/pages/soar-playbooks.tsx`)
+  writes the operator's "Endpoint URL" (api_call) / "Script Path" (run_script) value into
+  `actionConfig.target` — the same field the block_ip/isolate_host executors were already reconciled
+  to read. But `api_call` read only `config.url` and `run_script` only `config.scriptName`, never
+  `config.target`. So a builder-authored `api_call` threw "No URL specified for API call" and a
+  `run_script` threw `Invalid script name ""` → the step was marked failed, aborting the rest of the
+  playbook where `onFailure` is `stop`, or (where `continue`) reporting the run "completed" while the
+  external containment action silently never executed — a false success on incident response. Both now
+  fall back to `config.target`; `run_script` additionally strips any directory prefix and trailing
+  extension the path-style editor value may carry (the allowlist is a bare name; the engine appends
+  `.sh` under `SOAR_SCRIPTS_DIR`) before validating.
+- **SmartScore recompute defeated offense aging and the correlation-dedup window,
+  `server/alertStitchingEngine.ts`.** `updateSmartScores` rescoring runs at the end of every
+  `stitchAlerts` cycle (~60s) over up to 50 recently-updated open offenses, and wrote
+  `lastUpdated = new Date()` unconditionally on every pass — even when the computed score was
+  unchanged. So each offense it touched was perpetually re-marked "just updated": it could never fall
+  back out of the 5-minute rescore selection window, and — worse — the 24h freshness guard in
+  `createOffenseFromAlert` (which dedups a new alert against open offenses of the same rule with
+  `last_updated >= NOW() - INTERVAL '24 hours'`) merged a days-later recurrence into the artificially
+  fresh, days-old offense instead of opening a new one, collapsing temporally distinct incidents and
+  hiding a fresh recurrence inside a stale offense. It also churned the `desc(lastUpdated)`-ordered
+  offense list on background rescore rather than real activity. The scorer now writes `riskScore` only
+  (never `lastUpdated`) and only when the score actually changed — the exact anti-pattern
+  `artifactLifecycle` already documents and avoids for `last_seen`.
+
+Gates: `tsc --noEmit` clean, smoke 13,882/0, SOAR (soar-goto 21/0) + leader-election + ingest suites
+passing, security-regression 260 → 262 (invariants #191 SOAR editor `config.target` fallback, #192
+SmartScore recompute must not bump `lastUpdated`).
+
 ## [2.189.0] - 2026-07-13
 
 ### Round 92: detection & parser coverage — inert AWS rules, dead Zeek path, CVSS test

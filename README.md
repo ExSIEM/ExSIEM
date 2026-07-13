@@ -9,9 +9,26 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.189.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.190.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.189.0) — Round 92: detection & parser coverage (inert AWS rules, dead Zeek path, CVSS test):** three
+> **Latest (2.190.0) — Round 93: SOAR editor contract + offense-aging fixes:** two verified HIGH defects. **UI-authored
+> `api_call` and `run_script` SOAR steps were dead on arrival (`soarEngine.ts`).** The visual playbook builder writes
+> the "Endpoint URL" / "Script Path" value into `actionConfig.target` (exactly like the block_ip "Target IP" field that
+> was already reconciled), but the two executors read only `config.url` / `config.scriptName` and never `config.target` —
+> so a builder-authored api_call threw "No URL specified" and a run_script threw "Invalid script name", failing the step
+> (and, with the default `onFailure:stop`, aborting the rest of the playbook, or silently reporting "success" while the
+> containment action never ran). Both now fall back to `config.target`; run_script additionally strips any directory and
+> extension the path-style editor value carries before its bare-name allowlist check. **SmartScore recompute defeated
+> offense aging and correlation-dedup (`alertStitchingEngine.ts`).** `updateSmartScores` (a background rescore that runs
+> ~every 60s) wrote `lastUpdated = now` on every pass, even when the score was unchanged — so every open offense it
+> touched was perpetually re-marked "just updated", never aged out of the 5-minute rescore window, and, worse, the 24h
+> freshness guard in `createOffenseFromAlert` then merged a days-later recurrence of a rule into the artificially-fresh
+> stale offense instead of opening a new one, collapsing temporally distinct incidents. The scorer now writes `riskScore`
+> only (never `lastUpdated`) and only when the score actually changed — the same anti-pattern `artifactLifecycle` already
+> warns against for `last_seen`. New gate invariants #191–192; tsc + smoke (13,882) + SOAR/leader/ingest suites +
+> security-regression (262) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.189.0) — Round 92: detection & parser coverage (inert AWS rules, dead Zeek path, CVSS test):** three
 > verified fixes. **Two AWS CloudTrail rules were permanently inert (`logParsers.ts`).** `cloud-aws-009` ("SG port 22
 > opened", high) and `cloud-aws-012` ("RDS snapshot made public", **critical**) each AND a `message contains` token —
 > `"22"` and `"restore"` — that lives in the CloudTrail record's `requestParameters`, but `parseCloudTrail` built

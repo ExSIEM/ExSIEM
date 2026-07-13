@@ -658,11 +658,18 @@ async function updateSmartScores(): Promise<number> {
         distinctTacticCount: allTactics.size,
       });
 
-      // Update offense with SmartScore — scope by both id and tenantId to prevent cross-tenant writes
-      await db.update(offenses).set({
-        riskScore: score,
-        lastUpdated: new Date(),
-      }).where(and(eq(offenses.id, offense.id), eq(offenses.tenantId, (offense as any).tenantId)));
+      // Update offense with SmartScore — scope by both id and tenantId to prevent
+      // cross-tenant writes. Do NOT bump lastUpdated: this is a background rescore, not
+      // genuine incident activity. Bumping it kept every touched offense perpetually
+      // "fresh" — it never aged out of the 5-min rescore window, and the 24h
+      // correlation-dedup guard (createOffenseFromAlert) then merged a days-later
+      // recurrence into the stale offense instead of opening a new one. (Same anti-pattern
+      // artifactLifecycle explicitly warns against for last_seen.) Write only when the
+      // score actually changed.
+      if (score !== (offense.riskScore ?? -1)) {
+        await db.update(offenses).set({ riskScore: score })
+          .where(and(eq(offenses.id, offense.id), eq(offenses.tenantId, (offense as any).tenantId)));
+      }
 
       scored++;
     }

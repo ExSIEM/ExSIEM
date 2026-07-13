@@ -319,7 +319,11 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
       }
 
       case "api_call": {
-        const url = config.url;
+        // The visual builder's "Endpoint URL" field writes config.target (like block_ip's
+        // "Target IP" field, already reconciled); accept it as a fallback so UI-authored
+        // api_call steps aren't dead on arrival. A template/invalid value is rejected by
+        // isAllowedSoarUrl below.
+        const url = config.url || config.target;
         if (!url) throw new Error("No URL specified for API call");
         if (!(await isAllowedSoarUrl(url))) throw new Error("API call URL is not allowed (private/loopback addresses blocked)");
         const method = (config.method || "GET").toUpperCase();
@@ -487,7 +491,13 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
       case "run_script": {
         // Executes a named, pre-approved script — prevents arbitrary code execution.
         // Only script names matching the allowlist pattern are accepted.
-        const scriptName = config.scriptName || "";
+        // The visual builder's "Script Path" field writes config.target (like block_ip,
+        // already reconciled); accept it as a fallback. The allowlist is a BARE name (the
+        // engine appends .sh under SOAR_SCRIPTS_DIR), so strip any directory and extension
+        // the editor's path-style value may carry before validating.
+        const scriptName = String(config.scriptName || config.target || "")
+          .replace(/^.*[\\/]/, "")   // drop any directory prefix
+          .replace(/\.[^.]+$/, "");  // drop a trailing extension (engine adds .sh)
         if (!/^[a-zA-Z0-9_\-]+$/.test(scriptName)) {
           throw new Error(`Invalid script name "${scriptName}" — only alphanumeric, dash, and underscore allowed`);
         }
