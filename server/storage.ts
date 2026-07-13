@@ -175,7 +175,7 @@ import {
   type EntityProfilingConfig, type InsertEntityProfilingConfig, entityProfilingConfigs,
   type VulnerabilityFinding, type InsertVulnerabilityFinding, vulnerabilityFindings
 } from "@shared/schema";
-import { db, pool, copyPool } from "./db";
+import { db, pool, copyPool, isConnectionError } from "./db";
 import { eq, desc, asc, and, or, sql, gte, lte, count, ilike, isNull, ne, inArray } from "drizzle-orm";
 import { randomUUID, createHash, randomBytes } from "crypto";
 import { from as pgCopyFrom } from 'pg-copy-streams';
@@ -1658,12 +1658,22 @@ export class DatabaseStorage implements IStorage {
       `, [ids, timestamps, sources, levels, messages, sourceIps, destIps, ports, protocols, actions, users, categories, threatScores, iocArrays, tenantIds, storageTiers, objectKeys, encKeyIds, compFmts, aiScores, isSecRel, aiModels, aiTriagedAts, agentTypes, agentIds, batchIds, rawPayloads, normPayloads, createdAts]);
       return [];
     } catch (err: any) {
+      // A connection/transport failure (DB down, pool exhausted, socket reset)
+      // is NOT a per-row data problem — every row would fail. Rethrow so the
+      // batchLogWriter's catch engages (requeue + durable spill) instead of
+      // silently dead-lettering the whole batch in the bisect tier below. This
+      // is the load-bearing distinction for the zero-drop guarantee: without it
+      // a transient PG outage makes every insert throw, the bisect recurses to
+      // single rows and "dead-letters" each one, and createSecurityLogBatch
+      // resolves normally — so nothing spills and the events are lost.
+      if (isConnectionError(err)) throw err;
       dbLog.warn(`[createSecurityLogBatch] unnest failed, falling back to chunked insert: ${err?.message ?? String(err)}`, { stack: err?.stack });
       const CHUNK = 1500;
       // Bisect-on-failure quarantine (last tier). Reaching here means BOTH the
-      // COPY and unnest paths failed — most often because ONE row is genuinely
-      // unrecoverable (e.g. a tenant_id violating the FK). A plain chunked insert
-      // would still throw the whole batch to the writer, which re-queues it every
+      // COPY and unnest paths failed for a NON-connection reason — most often
+      // because ONE row is genuinely unrecoverable (e.g. a tenant_id violating
+      // the FK, a value too long for its column). A plain chunked insert would
+      // still throw the whole batch to the writer, which re-queues it every
       // cycle and eventually sheds the legitimate co-located logs (evidence loss).
       // Instead, insert with bisection so only the offending row(s) are dropped
       // -and-counted while every good row is persisted. No transaction wrapper —
@@ -1675,6 +1685,11 @@ export class DatabaseStorage implements IStorage {
           await db.insert(securityLogs).values(rows).onConflictDoNothing();
           return 0;
         } catch (rowErr: any) {
+          // The connection can also drop mid-bisect (e.g. unnest failed on a
+          // genuine bad row, then PG fails over while we isolate it). Rethrow a
+          // transport error rather than dead-lettering good rows as poison — the
+          // writer will spill and replay the whole batch.
+          if (isConnectionError(rowErr)) throw rowErr;
           if (rows.length === 1) {
             dbLog.error(`[createSecurityLogBatch] dead-lettering uninsertable row: ${rowErr?.message ?? String(rowErr)}`);
             return 1;

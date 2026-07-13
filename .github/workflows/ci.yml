@@ -159,6 +159,8 @@ jobs:
         run: npx tsx tests/capacity-monitor.test.ts
       - name: Ingest threat-scoring state stays bounded (stale per-IP + empty per-tenant maps swept inline once/min, evictStaleIpState wired in)
         run: npx tsx tests/ingest-scoring-eviction.test.ts
+      - name: Zero-drop under DB outage (createSecurityLogBatch rethrows connection errors so the writer spills; genuine poison rows still dead-lettered)
+        run: npx tsx tests/ingest-outage-spill.test.ts
       - name: Cold/frozen remote purge + read (physical erase across s3/gcs/minio/local, idempotent, no false destruction attestation)
         run: npx tsx tests/storage-tiering-purge.test.ts
       - name: SOAR goto_step (forward/backward jump by order or name, infinite-loop cap)
