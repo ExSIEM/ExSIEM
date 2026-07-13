@@ -262,10 +262,25 @@ function collectDependencies(opts) {
   }
 }
 
+// Describe the OS for the server-side vuln scanners. On Linux, os.type() is just
+// "Linux" with no distro, so mapOsToEcosystem() can't pick an OSV ecosystem — read
+// /etc/os-release PRETTY_NAME (e.g. "Ubuntu 22.04.3 LTS") so CVE correlation works.
+// Falls back to os.type()+os.release() on any error or non-Linux platform.
+function osDescription() {
+  const fallback = `${os.type()} ${os.release()}`;
+  if (os.platform() !== "linux") return fallback;
+  try {
+    const rel = fs.readFileSync("/etc/os-release", "utf8");
+    const m = rel.match(/^PRETTY_NAME="?([^"\n]+)"?/m);
+    if (m && m[1]) return `${m[1]} ${os.release()}`;
+  } catch { /* fall through */ }
+  return fallback;
+}
+
 function collectInventory() {
   return {
     hostname: os.hostname(),
-    operatingSystem: `${os.type()} ${os.release()}`,
+    operatingSystem: osDescription(),
     packages: collectPackages(),
     ports: collectListeningPorts(),
     users: collectUsers(),

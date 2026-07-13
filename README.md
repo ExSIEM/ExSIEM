@@ -9,9 +9,22 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.185.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.186.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.185.0) — Round 87: leader-election mid-stagger split-brain (HIGH):** on a multi-node cluster
+> **Latest (2.186.0) — Round 88: agent vuln-scan coverage (Windows & Linux never scanned):** two verified fixes
+> where the endpoint agent's OS string never matched the server-side vuln classifiers. **Windows missing-update scan
+> never ran for any real agent (`vulnScanner.ts`).** The agent reports Node's `os.type()` string —
+> `"Windows_NT 10.0.19045"` — but `runWindowsUpdateScan`'s guard `/\b(windows|win32|win64)\b/i` requires a word
+> boundary after `windows`, and `_` is a word character, so the regex returned false for every real agent and the scan
+> silently produced/reconciled nothing. Dropped the trailing `\b` (`/\bwin(?:dows|32|64)/i`), which still matches
+> `Windows_NT …`. **Linux hosts never got OSV CVE correlation (`agent/exsiem-inventory.js`).** On Linux `os.type()` is
+> just `"Linux"` with no distro, so `mapOsToEcosystem("Linux 5.15.0-…")` returned null and every agent-inventoried
+> Linux host was skipped. `collectInventory` now reads `/etc/os-release` `PRETTY_NAME` (e.g. `"Ubuntu 22.04.3 LTS"`)
+> for `operatingSystem`, falling back to `os.type()`/`os.release()` on any error or non-Linux platform, so the OSV
+> ecosystem resolves. New gate invariants #183–184; tsc + smoke (13,882) + security-regression (254) + dep-scan green.
+> See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.185.0) — Round 87: leader-election mid-stagger split-brain (HIGH):** on a multi-node cluster
 > (`CLUSTER_LEADER_ELECTION=true`), a node winning leadership schedules its ~27 heavy singleton engines (UEBA
 > anomaly writes, retention *deletes*, storage tiering, alert stitching, community-sync, …) via a 4-seconds-apart
 > staggered start spanning ~108s, and the `setTimeout` handles were never stored. If that node was demoted mid-stagger

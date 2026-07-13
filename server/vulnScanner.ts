@@ -698,7 +698,10 @@ export async function runWindowsUpdateScan(
   storage: VulnFindingStore,
 ): Promise<number> {
   const os = input.operatingSystem ?? "";
-  const isWindows = /\b(windows|win32|win64)\b/i.test(os);
+  // No trailing \b: the agent emits Node's os.type() string "Windows_NT 10.0.19045"
+  // (agent/exsiem-inventory.js), and "_" is a word char, so /\bwindows\b/ failed to
+  // match — Windows missing-update scans never ran for any real agent.
+  const isWindows = /\bwin(?:dows|32|64)/i.test(os);
   const patches = input.patches ?? {};
   if (!isWindows || patches.pendingAvailable !== true) {
     // No trustworthy scan — leave existing findings untouched.

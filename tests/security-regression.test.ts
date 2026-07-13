@@ -1943,6 +1943,28 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "retention/storageTiering/ueba start* must be idempotent (early-return if timer live) so a flap can't orphan an interval");
 }
 
+// ── 183. Windows-update scan must match the agent's os.type() "Windows_NT" string ──
+{
+  const vs = stripComments(read("server/vulnScanner.ts"));
+  // The agent emits Node's os.type() ("Windows_NT 10.0.19045"); a trailing \b after
+  // "windows" never matches because "_" is a word char, so runWindowsUpdateScan
+  // skipped every real Windows agent. The classifier must not require a trailing \b.
+  ok(/\/\\bwin\(\?:dows\|32\|64\)\/i\.test\(os\)/.test(vs) &&
+     !/\/\\b\(windows\|win32\|win64\)\\b\/i\.test\(os\)/.test(vs),
+    "vulnScanner.ts: runWindowsUpdateScan must classify the agent's 'Windows_NT …' os.type() string as Windows (no trailing \\b)");
+}
+
+// ── 184. Agent inventory must describe a Linux distro so OSV ecosystem maps ─────────
+{
+  const inv = read("agent/exsiem-inventory.js");
+  // On Linux os.type() is just "Linux" (no distro) → mapOsToEcosystem returns null and
+  // agent hosts never get OSV CVE correlation. The agent must read /etc/os-release
+  // PRETTY_NAME so operatingSystem carries the distro (e.g. "Ubuntu 22.04.3 LTS").
+  ok(/\/etc\/os-release/.test(inv) && /PRETTY_NAME/.test(inv) &&
+     /operatingSystem: osDescription\(\)/.test(inv),
+    "exsiem-inventory.js: collectInventory must report a Linux distro (/etc/os-release PRETTY_NAME) so mapOsToEcosystem can pick an OSV ecosystem");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

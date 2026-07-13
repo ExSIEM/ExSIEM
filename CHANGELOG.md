@@ -2,6 +2,36 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.186.0] - 2026-07-13
+
+### Round 88: agent vuln-scan coverage — Windows & Linux hosts never scanned
+
+Two verified defects where the endpoint agent's OS string (built from Node's `os.type()`) never
+matched the server-side vulnerability classifiers, so real agents got no vuln findings.
+
+- **Windows missing-update scan never ran for any real agent, `server/vulnScanner.ts`.** The agent
+  reports `operatingSystem` as `` `${os.type()} ${os.release()}` `` (`agent/exsiem-inventory.js`), and
+  on Windows `os.type()` returns **`"Windows_NT"`** → `"Windows_NT 10.0.19045"`. But
+  `runWindowsUpdateScan`'s guard `/\b(windows|win32|win64)\b/i` requires a word boundary *after*
+  `windows`, and the next char `_` is a word character, so the test returned **false** for every real
+  Windows agent — `isWindows` was false and the scan returned 0, generating and reconciling nothing.
+  Only the hand-written test strings (`"Windows 11 Pro"`, with a space) matched, which is why CI never
+  caught it. Dropped the trailing boundary (`/\bwin(?:dows|32|64)/i`), which matches both
+  `Windows_NT …` and the spaced forms.
+- **Linux hosts never got OSV CVE correlation via the agent path, `agent/exsiem-inventory.js`.** On
+  Linux `os.type()` is just `"Linux"` (no distro), so `mapOsToEcosystem("Linux 5.15.0-91-generic")`
+  found no `ubuntu|debian|alpine|…` substring and returned null → `runAssetScan` skipped every
+  agent-inventoried Linux host (the feature only worked for assets whose OS was set manually / via CSV
+  import). `collectInventory` now derives `operatingSystem` from `/etc/os-release` `PRETTY_NAME` (e.g.
+  `"Ubuntu 22.04.3 LTS"`) on Linux, falling back to `os.type()`/`os.release()` on any read error or
+  non-Linux platform, so the OSV ecosystem resolves.
+
+Gates: `tsc --noEmit` clean, smoke 13,882/0, dep-scan (Windows-update) passing, security-regression
+252 → 254 (invariants #183 Windows_NT classifier, #184 agent Linux-distro inventory). Note:
+`tests/vuln-scanner.test.ts` has one **pre-existing** failure (`scope-changed vector → 9.9` expects
+9.9, the v3.1 formula yields 10.0) that predates and is unrelated to this change — deferred pending an
+authoritative CVSS-calculator confirmation of the correct value before touching the scoring path.
+
 ## [2.185.0] - 2026-07-13
 
 ### Round 87: leader-election mid-stagger split-brain (HIGH) + non-idempotent engine starts
