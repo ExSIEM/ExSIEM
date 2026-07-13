@@ -2,6 +2,35 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.168.0] - 2026-07-13
+
+### AI-budget cleanup part 2 — delete the orphaned in-memory budget store
+
+Follow-through on the 2.164.0 enterprise-route consolidation. That change
+repointed the enterprise `/ai/budget*` routes onto the DB-backed budget, which
+removed the only writer to `aiLoadBalancer`'s in-memory tenant-budget map —
+leaving a fully dead parallel budget implementation behind.
+
+- **The in-memory budget map had no writer, so its readers were dead
+  (`aiLoadBalancer.ts`, `routes.ts`).** With `setTenantBudget` no longer called,
+  the `tenantBudgets` map stayed permanently empty. So `/api/ai/stats` reported an
+  always-`null` budget block via `getAllBudgets()`, and `executeRequest`'s
+  `getTenantBudget()` gate (`tokensUsed >= tokenLimit`) could never trip. Removed
+  the dead machinery outright: the `tenantBudgets` map,
+  `setTenantBudget`/`getTenantBudget`/`getAllBudgets`, the private
+  `trackTokenUsage`, and the `TenantBudget`/`BudgetAlert` interfaces.
+- **The request engine now enforces the real budget.** `executeRequest`
+  (currently unused, but the load-balancer's intended execution path) now checks
+  the DB-backed `isOverBudget(tenantId)` before dispatch and calls
+  `recordUsage(tenantId, tokens)` after — the identical monthly-token ceiling
+  `aiModelProvider.chat()` enforces — instead of the phantom in-memory copy.
+- **`/api/ai/stats` reports the enforced budget.** Its budget block now comes from
+  `getBudgetStatus(tenantId)` (limit/used/remaining/over for the current period),
+  so the number an operator sees is the number that actually gates AI calls.
+- **Test:** `ai-budget-consolidation.test.ts` extended to 20 assertions — pins the
+  removal of every in-memory budget symbol and the DB-backed rewiring of both the
+  engine and the stats route. Security gate 221/221, tsc green.
+
 ## [2.167.0] - 2026-07-12
 
 ### Adversarial review: webhook SSRF + ClickHouse erasure gap + object-store SSRF + correlation-rule ReDoS bypass

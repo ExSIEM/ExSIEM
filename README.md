@@ -9,9 +9,21 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.167.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.168.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.167.0) — Adversarial review: webhook SSRF + ClickHouse erasure gap + object-store SSRF + correlation-rule ReDoS bypass:**
+> **Latest (2.168.0) — AI-budget cleanup part 2: delete the orphaned in-memory budget store:** the follow-through
+> to the enterprise-route consolidation. Once the enterprise routes stopped populating it, `aiLoadBalancer`'s
+> in-memory tenant-budget map had **no writer left** — so its remaining readers were dead too: `/api/ai/stats`
+> surfaced an always-empty budget block, and the load-balancer's `executeRequest` gate could never trip. Removed the
+> dead in-memory budget machinery outright (the `tenantBudgets` map, `setTenantBudget`/`getTenantBudget`/
+> `getAllBudgets`, `trackTokenUsage`, and the `TenantBudget`/`BudgetAlert` types), and rewired the (currently unused)
+> `executeRequest` engine to enforce the **DB-backed** monthly budget it should have used all along —
+> `isOverBudget` before the call, `recordUsage` after, the same ceiling `aiModelProvider.chat()` honors.
+> `/api/ai/stats` now sources its quota from `getBudgetStatus`, so the reported budget matches the enforced one. One
+> budget implementation remains, end to end. Extended `ai-budget-consolidation` (20 assertions); security gate
+> 221/221, tsc green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.167.0) — Adversarial review: webhook SSRF + ClickHouse erasure gap + object-store SSRF + correlation-rule ReDoS bypass:**
 > a three-cluster sweep (notification dispatch, detection/correlation, retention/storage), four verified defects fixed.
 > **Webhook SSRF (HIGH) —** the automated alert-delivery webhook path and the channel *test* endpoint used a pre-flight
 > `isPublicFetchUrlSafe` + global `fetch()` that re-resolves at connect, so a tenant-configured short-TTL host could
