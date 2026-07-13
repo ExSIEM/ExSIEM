@@ -2,6 +2,50 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.191.0] - 2026-07-13
+
+### Adversarial review: boot-seeder lock-key collision (WebSocket / CORS / SOAR / UEBA / billing clean)
+
+A four-cluster sweep (WebSocket real-time + client XSS, CORS/CSRF/headers + SOAR
+`run_script`, UEBA/BLADE + distributed locks, billing/usage-metering + client secrets).
+No exploitable defect surfaced — the security surface reviewed clean with the guards
+cited below. One genuine **non-security correctness** bug was found and fixed.
+
+- **Two boot seeders shared an advisory-lock key (`outOfBoxPlaybooks.ts`).** The SOAR
+  playbook seeder took `pg_advisory_lock(15204670)` — the *same* key as the agent-rule
+  seeder — while the agent-rule seeder's own comment asserts its key is "distinct … so
+  the two seeders don't serialize." The collision made the two independent seeders
+  serialize against each other at startup (extra boot latency), contradicting the
+  documented invariant. The playbook seeder now uses its own key `15204671`, so all
+  three boot seeders (correlation rules `15204669`, agent rules `15204670`, playbooks
+  `15204671`) run without cross-serializing. No security impact (no deadlock, no data
+  effect); purely a startup-latency / consistency fix, shipped honestly as such.
+
+Reviewed **clean** (no fix needed — evidence in the reviews):
+- **WebSocket real-time + client XSS** — WS upgrade is session-authenticated with an
+  HMAC-verified cookie; `tenantId` is forced server-side into channel keys (a client
+  can't subscribe to another tenant); broadcasts re-check `client.tenantId`; Origin is
+  validated (CSWSH blocked); payload/rate/connection/backpressure limits are present;
+  all three `dangerouslySetInnerHTML` sinks escape-first before restricted markdown.
+- **CORS / CSRF / headers + SOAR `run_script`** — CORS is a strict allowlist (never
+  reflected-origin-with-credentials); the session cookie is `httpOnly`+`sameSite:lax`+
+  `secure`; CSP `scriptSrc 'self'`, `frameAncestors 'none'`; `run_script` uses
+  `execFile` (no shell) on operator-provisioned scripts from a non-tenant-writable dir
+  with a flag-injection guard — no `eval`/`Function`/`vm`; `api_call` uses `safeFetchJson`.
+- **UEBA/BLADE + distributed locks** — tenant-prefixed profile cache, tenant-scoped
+  baseline/scoring/anomaly writes, per-tenant advisory-lock keys, bound SQL, bounded
+  state; every cron/lock claim is atomic (conditional UPDATE / advisory lock /
+  `FOR UPDATE SKIP LOCKED`) with no double-execution.
+- **Billing / usage-metering + client secrets** — no billing enforcement by design
+  (GPLv2, unlimited); AI-token/EPS meters are server-derived, atomic, tenant-scoped;
+  the Ed25519 license verify is real (verify-then-parse, expiry enforced, no hardcoded
+  bypass, superadmin-only activation); client auth is an `httpOnly` session cookie with
+  no JS-accessible bearer token or secret in `localStorage`.
+
+### Tests
+- New gate invariant #193 (the three boot seeders must hold distinct advisory-lock
+  keys). tsc + smoke (13,882) green.
+
 ## [2.190.0] - 2026-07-13
 
 ### Round 93: SOAR editor contract + offense-aging fixes

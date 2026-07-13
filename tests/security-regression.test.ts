@@ -2062,6 +2062,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "alertStitchingEngine.ts: updateSmartScores must write riskScore only (not lastUpdated) and only when changed, so offense aging/dedup isn't defeated");
 }
 
+// ── 193. Boot seeders must hold DISTINCT advisory-lock keys (no needless serialize) ─
+{
+  const rules = stripComments(read("server/outOfBoxRules.ts"));
+  const agent = stripComments(read("server/outOfBoxAgentRules.ts"));
+  const pb = stripComments(read("server/outOfBoxPlaybooks.ts"));
+  // The three independent boot seeders (correlation rules / agent rules / playbooks)
+  // must use distinct pg_advisory_lock keys so they don't serialize against each other
+  // at startup. A shared key (the playbook seeder previously reused the agent-rule key)
+  // contradicts the "distinct key" invariant and needlessly stalls boot.
+  const grab = (s: string) => (s.match(/pg_advisory_lock\((\d+)\)/) || [])[1];
+  const k1 = grab(rules), k2 = grab(agent), k3 = grab(pb);
+  ok(!!k1 && !!k2 && !!k3 && new Set([k1, k2, k3]).size === 3,
+    `boot seeders must use distinct advisory-lock keys (rules=${k1}, agentRules=${k2}, playbooks=${k3}); a collision serializes independent seeders at boot`);
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

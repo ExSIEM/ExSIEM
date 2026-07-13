@@ -9,9 +9,22 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.190.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.191.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.190.0) — Round 93: SOAR editor contract + offense-aging fixes:** two verified HIGH defects. **UI-authored
+> **Latest (2.191.0) — Adversarial review: boot-seeder lock-key collision (WebSocket / CORS / SOAR / UEBA / billing
+> clean):** a four-cluster sweep found **no exploitable defect** — the WebSocket real-time layer + client XSS,
+> CORS/CSRF/security-headers + SOAR `run_script`, UEBA/BLADE + distributed locks, and billing/usage-metering + client
+> secret handling all reviewed clean (WS upgrade session-auth + tenant-forced channels + Origin check; strict-allowlist
+> CORS + `httpOnly`/`sameSite:lax` cookie + `scriptSrc 'self'`; `run_script` via `execFile` on non-tenant-writable
+> scripts with no `eval`; tenant-scoped UEBA with atomic lock claims; server-derived tenant-scoped meters + real
+> Ed25519 license verify + `httpOnly`-cookie-only client auth). One genuine **non-security** correctness bug was fixed:
+> the SOAR playbook boot seeder took `pg_advisory_lock(15204670)` — the same key as the agent-rule seeder — while that
+> seeder's comment claims its key is "distinct so the two don't serialize," so the two independent seeders needlessly
+> serialized at startup; the playbook seeder now uses its own key `15204671` (three seeders: `…669`/`…670`/`…671`). No
+> security impact — a startup-latency/consistency fix, shipped labeled as such. New gate invariant #193; tsc + smoke
+> (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.190.0) — Round 93: SOAR editor contract + offense-aging fixes:** two verified HIGH defects. **UI-authored
 > `api_call` and `run_script` SOAR steps were dead on arrival (`soarEngine.ts`).** The visual playbook builder writes
 > the "Endpoint URL" / "Script Path" value into `actionConfig.target` (exactly like the block_ip "Target IP" field that
 > was already reconciled), but the two executors read only `config.url` / `config.scriptName` and never `config.target` —

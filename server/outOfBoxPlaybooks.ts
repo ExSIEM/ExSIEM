@@ -5358,7 +5358,12 @@ export async function seedOutOfBoxPlaybooks(): Promise<{ seeded: number; skipped
   let skipped = 0;
 
   try {
-    await db.execute(sql.raw(`SELECT pg_advisory_lock(15204670)`));
+    // Advisory lock key 15204671 — distinct from the correlation-rule seeder
+    // (15204669) and the agent-rule seeder (15204670) so the three independent
+    // seeders don't serialize against each other at boot. (Previously shared
+    // 15204670 with the agent-rule seeder, contradicting that seeder's own
+    // "distinct key" comment and needlessly serializing the two.)
+    await db.execute(sql.raw(`SELECT pg_advisory_lock(15204671)`));
 
     try {
       const allTenants = await db.select({ id: tenants.id }).from(tenants).limit(5000);
@@ -5421,7 +5426,7 @@ export async function seedOutOfBoxPlaybooks(): Promise<{ seeded: number; skipped
         pbLog.info(`[Seed] Seeded ${OUT_OF_BOX_PLAYBOOKS.length} SOAR playbooks for tenant ${tenant.id}`);
       }
     } finally {
-      await db.execute(sql.raw(`SELECT pg_advisory_unlock(15204670)`));
+      await db.execute(sql.raw(`SELECT pg_advisory_unlock(15204671)`));
     }
   } catch (err: any) {
     pbLog.error(`[Seed] Failed to seed playbooks: ${err?.message ?? String(err)}`, { stack: err?.stack });
