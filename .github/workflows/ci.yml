@@ -163,6 +163,8 @@ jobs:
         run: npx tsx tests/ingest-outage-spill.test.ts
       - name: Cold/frozen remote purge + read (physical erase across s3/gcs/minio/local, idempotent, no false destruction attestation)
         run: npx tsx tests/storage-tiering-purge.test.ts
+      - name: Cold→Frozen moves not copies (cold source reclaimed after repoint, same-store guard, no orphaned un-purgeable data)
+        run: npx tsx tests/cold-frozen-purge.test.ts
       - name: SOAR goto_step (forward/backward jump by order or name, infinite-loop cap)
         run: npx tsx tests/soar-goto-step.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)

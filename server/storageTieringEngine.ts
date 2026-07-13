@@ -488,6 +488,26 @@ async function transitionColdToFrozen(tenantId: string, config: TierConfig): Pro
         } : {}),
       }).where(eq(logObjectReferences.id, obj.id));
 
+      // Reclaim the cold-bucket SOURCE now that the frozen copy is authoritative
+      // and the reference points at it. cold→frozen with a separate bucket is a
+      // COPY (readFromBucket → writeToBucket); without this delete the cold copy is
+      // orphaned — no reference row points at it, so no purge / retention / GDPR
+      // erasure path can ever reach it, and "purged" data physically survives in
+      // cold storage forever (a false right-to-erasure / retention attestation).
+      // Ordered AFTER the reference repoint: a crash in between leaks the cold copy
+      // (safe — the frozen copy is authoritative and reachable), never orphans the
+      // reference. Best-effort — the data is already safe in frozen, so a delete
+      // failure is logged (cold copy leaked, retriable), not fatal. Skipped when the
+      // two buckets resolve to the same physical store (deleting would remove the
+      // just-written frozen copy under the identical key).
+      if (hasSeparateFrozenBucket && !samePhysicalStore(coldBucket!, frozenBucket!)) {
+        try {
+          await deleteFromBucket(coldBucket!, finalKey);
+        } catch (delErr: any) {
+          tlog.error(`Cold→Frozen: failed to delete cold-bucket source '${finalKey}' after copy (frozen copy is authoritative and referenced; the cold copy is now orphaned and needs manual reclamation): ${delErr?.message ?? String(delErr)}`);
+        }
+      }
+
       totalMoved += obj.rowCount || 0;
     } catch (err: any) {
       tlog.error(`Cold→Frozen error for ${obj.objectKey}: ${err?.message ?? String(err)}`, { stack: err?.stack });
@@ -699,6 +719,48 @@ async function readFromBucket(bucket: any, objectKey: string): Promise<Buffer> {
   const { DatabaseStorage } = await import("./storage");
   const service = new (LogStorageService as any)(new DatabaseStorage());
   return await service.getRawObject(bucket, objectKey);
+}
+
+// True when two bucket rows resolve to the SAME physical storage location. A
+// cold/frozen misconfiguration (two distinct bucket rows pointing at one local
+// dir or one remote bucket) would mean the cold source and the just-written
+// frozen copy share bytes under an identical objectKey — deleting the cold
+// source would then destroy the frozen copy too. Exported for tests.
+export function samePhysicalStore(a: any, b: any): boolean {
+  const backendOf = (x: any) => x.storageBackend || "local";
+  if (backendOf(a) !== backendOf(b)) return false;
+  if (backendOf(a) === "local") {
+    return path.resolve(a.basePath || COLD_EXPORT_DIR) === path.resolve(b.basePath || COLD_EXPORT_DIR);
+  }
+  return (a.bucketName || "") === (b.bucketName || "")
+      && (a.customEndpoint || "") === (b.customEndpoint || "")
+      && (a.region || "") === (b.region || "");
+}
+
+// Physically delete an object from a bucket (mirrors writeToBucket/readFromBucket
+// + the byte-deletion path in purgeObjectReferencesOlderThan). Idempotent: an
+// already-absent local object counts as deleted. Exported for tests.
+export async function deleteFromBucket(bucket: any, objectKey: string): Promise<void> {
+  const backend = bucket.storageBackend || "local";
+  if (backend === "local") {
+    const basePath = path.resolve(bucket.basePath || COLD_EXPORT_DIR);
+    const fullPath = path.resolve(basePath, objectKey);
+    if (!fullPath.startsWith(basePath + path.sep)) {
+      throw new Error("Path traversal detected in objectKey");
+    }
+    try {
+      await fs.unlink(fullPath);
+    } catch (e: any) {
+      if (e?.code !== "ENOENT") throw e; // already-absent = success (idempotent)
+    }
+    return;
+  }
+  // Remote (S3/GCS/MinIO): route through the storage service (holds per-backend
+  // delete impls + credentials). Idempotent per deleteRawObject.
+  const { LogStorageService } = await import("./logStorageService");
+  const { DatabaseStorage } = await import("./storage");
+  const service = new (LogStorageService as any)(new DatabaseStorage());
+  await service.deleteRawObject(bucket, objectKey);
 }
 
 // ── Get tenant tier config from retention policies ───────────────────────────
