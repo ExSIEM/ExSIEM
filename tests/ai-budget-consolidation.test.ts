@@ -61,6 +61,22 @@ ok(/export\s+async\s+function\s+getAllBudgetStatuses\(/.test(budgetMod), "getAll
 ok(/LEFT JOIN ai_token_usage/.test(budgetMod), "it left-joins usage so a limit-but-no-spend tenant still appears");
 ok(/export\s+interface\s+TenantBudgetStatus\s+extends\s+BudgetStatus/.test(budgetMod), "TenantBudgetStatus extends BudgetStatus with tenantId");
 
+console.log("\n=== the dead in-memory aiLoadBalancer budget store is removed ===");
+const lb = readFileSync(join(__dirname, "..", "server", "aiLoadBalancer.ts"), "utf8");
+ok(!/\bsetTenantBudget\b/.test(lb), "aiLoadBalancer no longer defines setTenantBudget");
+ok(!/\bgetTenantBudget\b/.test(lb), "aiLoadBalancer no longer defines getTenantBudget");
+ok(!/\bgetAllBudgets\b/.test(lb), "aiLoadBalancer no longer defines getAllBudgets");
+ok(!/\btrackTokenUsage\b/.test(lb), "aiLoadBalancer no longer defines the in-memory trackTokenUsage");
+ok(!/private\s+tenantBudgets\s*:/.test(lb), "the in-memory tenantBudgets map is gone");
+// The request engine's budget gate now consults the DB-backed budget.
+ok(/isOverAiBudget\(tenantId\)/.test(lb), "executeRequest checks the DB-backed isOverBudget");
+ok(/recordAiUsage\(/.test(lb), "token usage records against the DB-backed budget");
+
+console.log("\n=== /api/ai/stats reads the DB-backed budget ===");
+const routes = readFileSync(join(__dirname, "..", "server", "routes.ts"), "utf8");
+ok(!/aiLoadBalancer\.getAllBudgets/.test(routes), "no route reads the in-memory aiLoadBalancer budgets");
+ok(/aiGetBudgetStatus\(tenantId\)/.test(routes), "the AI-stats route sources its budget from getBudgetStatus");
+
 console.log(`\n=== ai-budget-consolidation: ${passed} passed, ${failed} failed ===`);
 if (failed > 0) { console.log("FAILURES"); process.exit(1); }
 console.log("Enterprise budget routes now govern the real, DB-backed AI spend ceiling.");

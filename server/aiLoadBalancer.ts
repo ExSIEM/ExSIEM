@@ -18,6 +18,7 @@ import type { AiModel } from '@shared/schema';
 import { aiResourceManager } from './aiResourceManager';
 import { db } from './db';
 import { inferenceJobs } from '@shared/schema';
+import { isOverBudget as isOverAiBudget, recordUsage as recordAiUsage } from './aiTokenBudget';
 
 interface ModelHealth {
   modelId: string;
@@ -31,24 +32,6 @@ interface ModelHealth {
   circuitOpenedAt?: number;
 }
 
-interface TenantBudget {
-  tenantId: string;
-  tokenLimit: number;
-  tokensUsed: number;
-  costLimit: number;
-  costUsed: number;
-  periodStart: Date;
-  periodEnd: Date;
-  warningThreshold: number;
-  alerts: BudgetAlert[];
-}
-
-interface BudgetAlert {
-  type: 'warning' | 'limit_reached' | 'overage';
-  message: string;
-  timestamp: Date;
-  acknowledged: boolean;
-}
 
 interface QueuedRequest {
   id: string;
@@ -102,7 +85,6 @@ export class AILoadBalancer {
   private modelHealth: Map<string, ModelHealth> = new Map();
   
   // Tenant budgets
-  private tenantBudgets: Map<string, TenantBudget> = new Map();
   
   // Request queue
   private requestQueue: QueuedRequest[] = [];
@@ -258,12 +240,12 @@ export class AILoadBalancer {
   ): Promise<{ content: string; modelUsed: string; tokensUsed: number }> {
     this.stats.totalRequests++;
     
-    // Check tenant budget
-    const budget = this.getTenantBudget(tenantId);
-    if (budget && budget.tokensUsed >= budget.tokenLimit) {
+    // Check the tenant's DB-backed monthly token budget (the same ceiling
+    // aiModelProvider.chat() enforces). Fails open on a budget-table error.
+    if (await isOverAiBudget(tenantId)) {
       throw new Error('Token budget exceeded for this billing period');
     }
-    
+
     if (this.requestQueue.length >= this.MAX_QUEUE_DEPTH) {
       this.stats.failedRequests++;
       throw new Error("AI request queue full — try again later");
@@ -373,9 +355,9 @@ export class AILoadBalancer {
       const latency = Date.now() - startTime;
       this.recordSuccess(model.id, latency);
       
-      // Track token usage
+      // Track token usage against the DB-backed monthly budget.
       const tokensUsed = result.tokensUsed || this.estimateTokens(request.messages);
-      this.trackTokenUsage(request.tenantId, tokensUsed, model.costPerToken || 0);
+      void recordAiUsage(request.tenantId, tokensUsed);
 
       // Persist to inference_jobs for historical reporting (fire-and-forget)
       db.insert(inferenceJobs).values({
@@ -653,63 +635,6 @@ export class AILoadBalancer {
     this.modelRateLimits.clear();
   }
   
-  /**
-   * Token budget management
-   */
-  setTenantBudget(
-    tenantId: string,
-    config: { tokenLimit: number; costLimit: number; warningThreshold?: number }
-  ): void {
-    const now = new Date();
-    const periodEnd = new Date(now);
-    periodEnd.setMonth(periodEnd.getMonth() + 1);
-    
-    this.tenantBudgets.set(tenantId, {
-      tenantId,
-      tokenLimit: config.tokenLimit,
-      tokensUsed: 0,
-      costLimit: config.costLimit,
-      costUsed: 0,
-      periodStart: now,
-      periodEnd,
-      warningThreshold: config.warningThreshold || 0.8,
-      alerts: []
-    });
-  }
-  
-  getTenantBudget(tenantId: string): TenantBudget | undefined {
-    return this.tenantBudgets.get(tenantId);
-  }
-  
-  private trackTokenUsage(tenantId: string, tokens: number, costPerToken: number): void {
-    const budget = this.tenantBudgets.get(tenantId);
-    if (!budget) return;
-    
-    budget.tokensUsed += tokens;
-    budget.costUsed += tokens * costPerToken;
-    
-    // Check warning threshold
-    const usagePercent = budget.tokensUsed / budget.tokenLimit;
-    
-    if (usagePercent >= 1 && !budget.alerts.find(a => a.type === 'limit_reached')) {
-      budget.alerts.push({
-        type: 'limit_reached',
-        message: `Token limit reached: ${budget.tokensUsed.toLocaleString()} / ${budget.tokenLimit.toLocaleString()}`,
-        timestamp: new Date(),
-        acknowledged: false
-      });
-    } else if (usagePercent >= budget.warningThreshold && !budget.alerts.find(a => a.type === 'warning')) {
-      budget.alerts.push({
-        type: 'warning',
-        message: `Token usage at ${(usagePercent * 100).toFixed(1)}% of limit`,
-        timestamp: new Date(),
-        acknowledged: false
-      });
-    }
-    
-    this.tenantBudgets.set(tenantId, budget);
-  }
-  
   private estimateTokens(messages: Array<{ role: string; content: string }>): number {
     // Rough estimate: ~4 characters per token
     return Math.ceil(messages.reduce((acc, m) => acc + m.content.length, 0) / 4);
@@ -727,13 +652,6 @@ export class AILoadBalancer {
    */
   getModelHealth(): ModelHealth[] {
     return Array.from(this.modelHealth.values());
-  }
-  
-  /**
-   * Get all tenant budgets
-   */
-  getAllBudgets(): TenantBudget[] {
-    return Array.from(this.tenantBudgets.values());
   }
   
   private updateStats(): void {

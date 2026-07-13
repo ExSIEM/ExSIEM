@@ -97,7 +97,7 @@ import socOperations from "./routes/socOperations";
 import * as OTPAuth from 'otpauth';
 import QRCode from 'qrcode';
 import { callAIForAnalysis, performRuleBasedAnalysis as aiPerformRuleBasedAnalysis, discoverOllamaModels } from './aiService';
-import { isOverBudget as aiIsOverBudget, recordUsage as aiRecordUsage, estimateTokens as aiEstimateTokens } from './aiTokenBudget';
+import { isOverBudget as aiIsOverBudget, recordUsage as aiRecordUsage, estimateTokens as aiEstimateTokens, getBudgetStatus as aiGetBudgetStatus } from './aiTokenBudget';
 import { gateLog, getGateStats, invalidateTenantRuleCache } from './logGate';
 import { discoverFromLogs } from './assetDiscovery';
 import { calcAssetRiskScore } from './assetRiskEngine';
@@ -10463,8 +10463,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       // ── 1. Live load-balancer stats (in-memory, resets on restart) ────────
       const lbStats = aiLoadBalancer.getStats();
       const modelHealth = aiLoadBalancer.getModelHealth();
-      const budgets = aiLoadBalancer.getAllBudgets();
-      const tenantBudget = budgets.find((b: any) => b.tenantId === tenantId);
+      // Budget/quota comes from the DB-backed monthly budget (the one that
+      // actually gates AI calls), not the in-memory load-balancer copy.
+      const tenantBudget = await aiGetBudgetStatus(tenantId);
 
       const errorRate = lbStats.totalRequests > 0
         ? lbStats.failedRequests / lbStats.totalRequests
@@ -10605,15 +10606,15 @@ Be specific, actionable, and concise. Use security terminology.`;
           circuitBreakersOpen: lbStats.circuitBreakersOpen,
         },
 
-        // Tenant budget / quota status
-        budget: tenantBudget ? {
-          tenantId: tenantBudget.tenantId,
-          tokenLimit: tenantBudget.tokenLimit,
-          tokensUsed: tenantBudget.tokensUsed,
-          costUsed: Number(tenantBudget.costUsed.toFixed(4)),
-          utilizationPct: tenantBudget.tokenLimit > 0
-            ? Number(((tenantBudget.tokensUsed / tenantBudget.tokenLimit) * 100).toFixed(2))
-            : 0,
+        // Tenant budget / quota status (DB-backed monthly token budget)
+        budget: tenantBudget.limit > 0 ? {
+          tenantId,
+          tokenLimit: tenantBudget.limit,
+          tokensUsed: tenantBudget.used,
+          remaining: tenantBudget.remaining,
+          over: tenantBudget.over,
+          period: tenantBudget.period,
+          utilizationPct: Number(((tenantBudget.used / tenantBudget.limit) * 100).toFixed(2)),
         } : null,
 
         // Historical aggregate (from inference_jobs DB table)
