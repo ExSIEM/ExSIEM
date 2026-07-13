@@ -9,9 +9,20 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.212.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.213.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.212.0) — MEDIUM: cryptominer "suspicious path" detection was dead on macOS + Windows:** the endpoint
+> **Latest (2.213.0) — MEDIUM: Security dashboard rendered 3 panels as placeholders (field-name drift):**
+> `GET /api/security/dashboard-summary` returned raw DB rows, but the page read field names the rows don't carry —
+> Recent Critical Events read `type`/`message`/`timestamp` (rows have `eventType`/`description`/`createdAt`),
+> Suspicious Logins read `username`/`reason`/`timestamp` (rows have `email`/`failureReason`/`createdAt`), and the
+> Event Breakdown bar chart keyed its X-axis on `type` (summary rows use `eventType`). Every field was a wrong name,
+> so the client's fallbacks fired and all three panels showed placeholder text ("Critical Event" / "No details
+> available" / "N/A") and blank chart labels even with real data. The route now maps each row to the client contract
+> via three pure, exported helpers (`mapCriticalEvent`/`mapSuspiciousLogin`/`mapEventSummaryRow`) — `eventType→type`,
+> `description→message`, `createdAt→timestamp`, `email→username`, `failureReason`/joined-`suspiciousReasons`→`reason`;
+> the client is unchanged. New behavioral test (`security-dashboard-mapping`, 14 assertions). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.212.0) — MEDIUM: cryptominer "suspicious path" detection was dead on macOS + Windows:** the endpoint
 > agent's cryptojacking rule #2 — sustained high CPU from a suspicious executable path (the fileless / dropped-miner
 > case, T1496) — checks `proc.exe`, but `proc.exe` was resolved **only on Linux**, so it was always `null` (and the
 > rule always dead) on macOS and Windows. A renamed, flag-stripped miner running from `/tmp` or `%TEMP%` was caught

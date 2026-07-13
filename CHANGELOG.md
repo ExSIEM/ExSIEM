@@ -2,6 +2,31 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.213.0] - 2026-07-13
+
+### MEDIUM — Security dashboard summary rendered 3 panels as placeholders
+
+- **`/api/security/dashboard-summary` returned raw rows the client couldn't read
+  (`securityRoutes.ts`, `security-dashboard.tsx`).** The handler passed
+  `getLoginEvents` / `getSecurityAuditEvents` / `getSecurityEventSummary` rows
+  through unchanged, but the page binds to different field names: Recent Critical
+  Events reads `type`/`message`/`timestamp` (rows carry
+  `eventType`/`description`/`createdAt`), Suspicious Logins reads
+  `username`/`reason`/`timestamp` (rows carry `email`/`failureReason` or
+  `suspiciousReasons[]`/`createdAt`), and the Event Breakdown bar chart keys its
+  X-axis on `type` (summary rows use `eventType`). Every read missed, so the
+  client's `|| "…"` / `timeAgo(undefined)` guards fired and all three panels
+  displayed placeholder text and blank chart labels even when real security data
+  was present.
+- **Fix.** The route maps each row to the client contract via three pure, exported
+  helpers — `mapCriticalEvent`, `mapSuspiciousLogin`, `mapEventSummaryRow` —
+  translating `eventType→type`, `description→message`, `createdAt→timestamp`,
+  `email→username`, `failureReason` (or joined `suspiciousReasons`) `→reason`, and
+  coercing the summary `count` to a number. The client is unchanged.
+- **Test:** new `security-dashboard-mapping.test.ts` (14 assertions) exercises the
+  three mappers directly with representative rows (including the
+  `suspiciousReasons[]`-join fallback and null/empty tolerance). Registered in CI.
+
 ## [2.212.0] - 2026-07-13
 
 ### MEDIUM — cryptominer suspicious-path detection was dead off-Linux
