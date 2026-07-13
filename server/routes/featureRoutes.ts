@@ -134,9 +134,12 @@ router.get("/artifacts/cross-case/:value", isAuthenticated, enforceTenantIsolati
 // model already requires requireAdmin (productionSiem.ts /ai-models/:id/test), so
 // registering + re-prioritizing must too — otherwise any viewer could inject or
 // redirect the AI model used for analysis system-wide.
-router.post("/ai/ollama-discover", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
+router.post("/ai/ollama-discover", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    const result = await handleOllamaDiscovery();
+    // Scope discovery to the requesting tenant — models register under this
+    // tenant, not platform-wide (which every tenant would then see + get
+    // re-prioritized by). enforceTenantIsolation sets/validates req.tenantId.
+    const result = await handleOllamaDiscovery((req as any).tenantId);
     res.json(result);
   } catch (error: any) {
     featureLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });

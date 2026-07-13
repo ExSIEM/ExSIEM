@@ -335,6 +335,8 @@ jobs:
         run: npx tsx tests/ai-model-ssrf.test.ts
       - name: "AI budget gating (executive brief + report narrative respect isOverBudget and record usage)"
         run: npx tsx tests/ai-budget-gating.test.ts
+      - name: "Ollama discovery tenant scope (discovered models + priority bump land only on the requesting tenant, not platform-wide)"
+        run: npx tsx tests/ollama-discovery-tenant-scope.test.ts
       - name: "Per-user AI task ACL (granular feature allowlist)"
         run: npx tsx tests/ai-task-acl.test.ts
       - name: "AI tenant lock (no cross-tenant model use)"

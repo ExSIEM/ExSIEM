@@ -89,12 +89,19 @@ function getModelPriority(name: string): number {
   return 50; // Unknown model gets default priority
 }
 
-export async function autoDiscoverAndRegisterOllama(): Promise<{
+export async function autoDiscoverAndRegisterOllama(tenantId: string): Promise<{
   found: boolean;
   endpoint?: string;
   modelsRegistered: number;
   defaultModel?: string;
 }> {
+  // Scope every write to the requesting tenant. This route is reached by a
+  // per-tenant admin, so discovered models — and the "best model → priority 1"
+  // re-prioritization — must land only on that tenant's rows. The prior version
+  // inserted rows with a null tenantId (platform-wide, visible to EVERY tenant via
+  // the isNull(tenantId) union) and re-prioritized every ollama model of that name
+  // across all tenants, so one tenant's admin mutated the AI model config all
+  // tenants see.
   const result = await discoverOllama();
 
   if (!result) {
@@ -111,7 +118,7 @@ export async function autoDiscoverAndRegisterOllama(): Promise<{
   const modelNames = result.models.map((m: any) => m.name);
   const existingModels = modelNames.length > 0
     ? await db.select({ name: aiModels.name }).from(aiModels)
-        .where(and(eq(aiModels.modelType, "ollama"), inArray(aiModels.name, modelNames)))
+        .where(and(eq(aiModels.modelType, "ollama"), eq(aiModels.tenantId, tenantId), inArray(aiModels.name, modelNames)))
     : [];
   const existingSet = new Set(existingModels.map((m: any) => m.name));
 
@@ -127,6 +134,7 @@ export async function autoDiscoverAndRegisterOllama(): Promise<{
     const paramSize = model.details?.parameter_size || formatModelSize(model.size);
     newRows.push({
       name: model.name,
+      tenantId,
       displayName: `Ollama: ${model.name} (${paramSize})`,
       modelType: "ollama",
       endpoint: `${result.endpoint}/api/generate`,
@@ -152,7 +160,7 @@ export async function autoDiscoverAndRegisterOllama(): Promise<{
   if (bestModel) {
     await db.update(aiModels)
       .set({ priority: 1 }) // Highest priority
-      .where(and(eq(aiModels.modelType, "ollama"), eq(aiModels.name, bestModel.name)));
+      .where(and(eq(aiModels.modelType, "ollama"), eq(aiModels.tenantId, tenantId), eq(aiModels.name, bestModel.name)));
 
     log.info(`Default AI model set to: ${bestModel.name}`);
   }
@@ -166,7 +174,7 @@ export async function autoDiscoverAndRegisterOllama(): Promise<{
 }
 
 // API endpoint for manual re-discovery
-export async function handleOllamaDiscovery(): Promise<any> {
+export async function handleOllamaDiscovery(tenantId: string): Promise<any> {
   const result = await discoverOllama();
 
   if (!result) {
@@ -177,7 +185,7 @@ export async function handleOllamaDiscovery(): Promise<any> {
     };
   }
 
-  const registered = await autoDiscoverAndRegisterOllama();
+  const registered = await autoDiscoverAndRegisterOllama(tenantId);
 
   return {
     found: true,
