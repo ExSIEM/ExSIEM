@@ -9,9 +9,19 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.215.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.216.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.215.0) — LOW: rate-limit loopback exemption disabled brute-force throttling behind a same-host proxy:**
+> **Latest (2.216.0) — Round 108: scheduled saved-search "Every 6 hours" preset never ran (cron parser gap):** a
+> verified full-audit finding. The Saved Searches UI offers a schedule preset "Every 6 hours" → `0 */6 * * *`, but
+> `parseCronMinutes` (`server/savedSearches.ts`) only recognized `*/N` in the **minute** field. An interval on the
+> **hour** field (`0 */6 * * *`) matched no branch — not the minute-interval case (minute is `0`, not `*/N`), not
+> hourly (`hour !== "*"`), not daily/weekly (`hour` isn't all-digits) — so it returned `null`, and the scheduler's
+> `if (!intervalMinutes) continue;` skipped the search on **every** cycle, forever. A user's enabled search created via
+> the platform's own preset showed its schedule badge but never executed (only a manual Run worked). `parseCronMinutes`
+> now parses a fixed-minute + `*/H` hour into `H*60` minutes, so `0 */6 * * *` → 360. New security-regression invariant
+> (#220). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.215.0) — LOW: rate-limit loopback exemption disabled brute-force throttling behind a same-host proxy:**
 > the auth/API limiters exempt a loopback TCP peer so genuinely-local clients (CI, health checks, monitoring hitting
 > `127.0.0.1:PORT` directly) aren't throttled. But on a bare-metal install where nginx runs on the **same host** and
 > does `proxy_pass http://127.0.0.1:PORT`, every proxied request also has a loopback peer — so the exemption silently

@@ -271,6 +271,14 @@ function parseCronMinutes(cron: string): number | null {
   if (everyN && hour === "*" && dom === "*" && month === "*" && dow === "*") {
     return parseInt(everyN[1], 10);
   }
+  // N */H * * * — every H hours (interval on the HOUR field, at a fixed minute).
+  // The app's own "Every 6 hours" preset emits "0 */6 * * *"; without this branch
+  // it fell through every case to null and the scheduler skipped the search forever
+  // (enabled, badge shown, but never executed — only a manual Run worked).
+  const everyH = hour.match(/^\*\/(\d+)$/);
+  if (/^\d+$/.test(minute) && everyH && dom === "*" && month === "*" && dow === "*") {
+    return parseInt(everyH[1], 10) * 60;
+  }
   // N * * * * — hourly (at a specific minute)
   if (/^\d+$/.test(minute) && hour === "*" && dom === "*" && month === "*" && dow === "*") {
     return 60;

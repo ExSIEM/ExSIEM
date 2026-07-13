@@ -2,6 +2,26 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.216.0] - 2026-07-13
+
+### Round 108 — scheduled saved-search "Every 6 hours" preset never ran (cron parser gap)
+
+- **`parseCronMinutes` couldn't parse an hour-interval cron
+  (`server/savedSearches.ts`).** The Saved Searches UI offers a schedule preset
+  "Every 6 hours" → `0 */6 * * *`, but the parser only recognized `*/N` in the
+  **minute** field. For `0 */6 * * *` (interval on the HOUR field), no branch
+  matched — the minute-interval case needs `minute` to be `*/N` (it's `0`), the
+  hourly case needs `hour === "*"` (it's `*/6`), and daily/weekly need `hour` to be
+  all-digits (`*/6` isn't) — so it returned `null`. The scheduler's
+  `if (!intervalMinutes) continue;` then skipped the search on **every** 60s cycle,
+  forever: a user's enabled search, created via the platform's own preset and
+  showing its schedule badge, never executed (only a manual Run worked). **Fix:**
+  `parseCronMinutes` now parses a fixed-minute + `*/H` hour (dom/month/dow = `*`)
+  into `H*60` minutes, so `0 */6 * * *` → 360.
+
+- **Gates:** `tsc --noEmit` 0 errors; security-regression invariants pass (+1:
+  #220 hour-interval cron); smoke 13,882 pass.
+
 ## [2.215.0] - 2026-07-13
 
 ### LOW — rate-limit loopback exemption disabled throttling behind a same-host proxy

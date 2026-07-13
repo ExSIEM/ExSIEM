@@ -2399,6 +2399,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "productionSiem.ts: /mitre/coverage must select name+tacticNames and label uncoveredTechniques from those real columns (not the unselected t.name / nonexistent t.tactics)");
 }
 
+// ── 220. Saved-search cron parser must handle the hour-interval preset (N */H * * *) ─
+{
+  const ss = read("server/savedSearches.ts");
+  // The app's own "Every 6 hours" schedule preset emits "0 */6 * * *". parseCronMinutes
+  // handled */N only in the MINUTE field, so an interval on the HOUR field fell through
+  // to null and the scheduler skipped the (enabled) search forever. It must parse a
+  // fixed-minute + */H hour into H*60 minutes.
+  ok(/const everyH = hour\.match\(\/\^\\\*\\\/\(\\d\+\)\$\/\)/.test(ss) &&
+     /\/\^\\d\+\$\/\.test\(minute\) && everyH && dom === "\*" && month === "\*" && dow === "\*"/.test(ss) &&
+     /return parseInt\(everyH\[1\], 10\) \* 60/.test(ss),
+    "savedSearches.ts: parseCronMinutes must handle an hour-interval cron (N */H * * *, e.g. the 'Every 6 hours' preset '0 */6 * * *') → H*60 min, else that enabled saved search never runs");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
