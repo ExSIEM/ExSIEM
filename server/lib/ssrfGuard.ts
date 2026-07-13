@@ -2,6 +2,7 @@ import { lookup } from "dns";
 import { promisify } from "util";
 import { request as httpsRequest } from "https";
 import { request as httpRequest } from "http";
+import { Readable } from "stream";
 import type { LookupFunction } from "net";
 
 const dnsLookup = promisify(lookup);
@@ -240,5 +241,78 @@ export async function safeFetchJson(
     req.on("error", reject);
     if (body) req.write(body);
     req.end();
+  });
+}
+
+/**
+ * A Fetch-API-compatible function that pins the connection to the
+ * guardedLookup-validated IP — closing the DNS-rebinding TOCTOU that a
+ * pre-flight resolve-then-fetch leaves open — while preserving the Host header
+ * and TLS SNI as the original hostname (so cert validation is unchanged). Unlike
+ * safeFetchJson it returns a real streaming `Response`, so it can back the
+ * OpenAI/Anthropic SDKs' `fetch` option for TENANT-CONFIGURED custom endpoints
+ * (which are the rebinding surface; the default cloud providers aren't
+ * attacker-controlled). Do NOT use it for loopback/local endpoints — guardedLookup
+ * rejects private addresses by design.
+ *
+ * Redirects are NOT followed (a 3xx Response is returned as-is): a redirect to an
+ * internal/metadata address would otherwise bypass the connect-time guard.
+ */
+export function guardedFetch(input: string | URL | { url: string }, init: RequestInit = {}): Promise<Response> {
+  let url: URL;
+  try {
+    url = new URL(typeof input === "string" ? input : (input instanceof URL ? input.href : input.url));
+  } catch {
+    return Promise.reject(new TypeError("Invalid URL"));
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    return Promise.reject(new TypeError("Only http(s) URLs are allowed"));
+  }
+  // Literal private host → block (guardedLookup only fires on DNS names, not IPs).
+  const literalHost = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (isPrivateHost(literalHost)) {
+    return Promise.reject(new Error(`SSRF blocked: ${literalHost} is a private/loopback/metadata host`));
+  }
+
+  const method = (init.method ?? "GET").toUpperCase();
+  const headers: Record<string, string> = {};
+  new Headers(init.headers as any).forEach((v, k) => { headers[k] = v; });
+  const doRequest = url.protocol === "https:" ? httpsRequest : httpRequest;
+  const signal = (init as any).signal as AbortSignal | undefined;
+
+  return new Promise<Response>((resolve, reject) => {
+    if (signal?.aborted) return reject(new DOMException("The operation was aborted", "AbortError"));
+    // The `lookup` IS the socket's resolver, so the connected IP is the checked
+    // IP. `servername`/Host default to url.hostname, so TLS validates the cert
+    // against the hostname while connecting to the guarded IP.
+    const req = doRequest(url, { method, headers, lookup: guardedLookup }, (res) => {
+      const status = res.statusCode ?? 0;
+      const resHeaders = new Headers();
+      for (const [k, v] of Object.entries(res.headers)) {
+        if (v === undefined) continue;
+        if (Array.isArray(v)) v.forEach((vv) => resHeaders.append(k, vv));
+        else resHeaders.set(k, String(v));
+      }
+      const noBody = status === 204 || status === 304 || method === "HEAD";
+      // Stream the node response as a web ReadableStream so SSE / streaming
+      // completions work; Response also buffers it for .json()/.text().
+      const body = noBody ? null : (Readable.toWeb(res) as any);
+      resolve(new Response(body, { status, statusText: res.statusMessage ?? "", headers: resHeaders }));
+    });
+    req.on("error", reject);
+    if (signal) {
+      const onAbort = () => req.destroy(new DOMException("The operation was aborted", "AbortError"));
+      signal.addEventListener("abort", onAbort, { once: true });
+      req.on("close", () => signal.removeEventListener("abort", onAbort));
+    }
+    req.setTimeout(120_000, () => req.destroy(new Error("Request timed out (120000ms)")));
+    const b = (init as any).body;
+    if (b != null && method !== "GET" && method !== "HEAD") {
+      if (typeof b === "string" || Buffer.isBuffer(b)) req.end(b);
+      else if (b instanceof Uint8Array) req.end(Buffer.from(b));
+      else req.end(String(b));
+    } else {
+      req.end();
+    }
   });
 }

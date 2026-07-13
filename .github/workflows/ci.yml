@@ -337,6 +337,8 @@ jobs:
         run: npx tsx tests/ai-model-acl.test.ts
       - name: "AI-model endpoint SSRF (DNS re-check gated on loopback literal, not attacker-supplied modelType)"
         run: npx tsx tests/ai-model-ssrf.test.ts
+      - name: "AI inference DNS-rebind pin (guardedFetch pins connect IP for custom endpoints; SDK uses the fetch option; public allowed, private blocked)"
+        run: npx tsx tests/ai-inference-ssrf-pin.test.ts
       - name: "AI budget gating (executive brief + report narrative respect isOverBudget and record usage)"
         run: npx tsx tests/ai-budget-gating.test.ts
       - name: "Ollama discovery tenant scope (discovered models + priority bump land only on the requesting tenant, not platform-wide)"

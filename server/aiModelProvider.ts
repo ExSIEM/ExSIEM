@@ -9,6 +9,7 @@ import { db } from './db';
 import { aiInferenceEvents } from '@shared/schema';
 import { getAllowedModelIds } from './aiModelAcl';
 import { isAllowedFetchUrl } from './security';
+import { guardedFetch } from './lib/ssrfGuard';
 import { isTaskAllowedForUser } from './aiTaskAcl';
 import type { AiModel, AiTaskAssignment, AiTaskType } from '@shared/schema';
 import { tierIndex } from './aiHarnessProfiler';
@@ -175,14 +176,29 @@ export class AIModelProvider {
     }
   }
 
-  private createOpenAIClient(apiKey: string, baseURL: string): OpenAI {
+  // True for a tenant-configured, non-local custom endpoint — the DNS-rebinding
+  // surface. Such an endpoint passed a store-time public-DNS check, but the SDK's
+  // native fetch re-resolves at connect, so a hostname that validated public could
+  // rebind to an internal/metadata IP before an inference call dials it. The
+  // default cloud providers aren't attacker-controlled, and local runtimes use
+  // loopback/private addresses by design, so both stay on the SDK's native fetch.
+  private shouldPinEndpoint(modelType: string, endpoint?: string | null): boolean {
+    return !!endpoint && !LOCAL_MODEL_TYPES.has(modelType) && isAllowedFetchUrl(endpoint, modelType);
+  }
+
+  private createOpenAIClient(apiKey: string, baseURL: string, pin = false): OpenAI {
     // Key the cache on a digest of the FULL key, not a prefix — OpenAI/Anthropic
     // keys share long common prefixes (sk-, sk-ant-a…), so a prefix cache key
-    // would return one tenant's authenticated client to every other tenant.
-    const cacheKey = `${createHash('sha256').update(apiKey).digest('hex')}-${baseURL}`;
+    // would return one tenant's authenticated client to every other tenant. The
+    // pin flag is part of the key so a pinned and unpinned client for the same
+    // baseURL never alias.
+    const cacheKey = `${createHash('sha256').update(apiKey).digest('hex')}-${baseURL}-${pin ? 'pin' : 'std'}`;
     const cached = openaiClientCache.get(cacheKey);
     if (cached && cached.expiry > Date.now()) return cached.client;
-    const client = new OpenAI({ apiKey, baseURL });
+    // For a pinned custom endpoint, route the SDK through guardedFetch, which pins
+    // the connect-time IP to a guardedLookup-validated public address (closing the
+    // DNS-rebinding TOCTOU) while keeping Host/SNI as the hostname.
+    const client = new OpenAI(pin ? { apiKey, baseURL, fetch: guardedFetch as any } : { apiKey, baseURL });
     openaiClientCache.set(cacheKey, { client, expiry: Date.now() + CACHE_TTL });
     return client;
   }
@@ -209,7 +225,7 @@ export class AIModelProvider {
       return { kind: 'anthropic', sdk: this.createAnthropicClient(key) };
     }
     const baseURL = this.getBaseUrl(modelType, endpoint);
-    return { kind: 'openai', sdk: this.createOpenAIClient(key, baseURL) };
+    return { kind: 'openai', sdk: this.createOpenAIClient(key, baseURL, this.shouldPinEndpoint(modelType, endpoint)) };
   }
 
   /** A model is usable if it has an API key OR is a local self-hosted runtime with an endpoint. */
@@ -392,7 +408,7 @@ export class AIModelProvider {
         });
       } else {
         const baseURL = this.getBaseUrl(model.modelType, model.endpoint);
-        const client = new OpenAI({ apiKey: effectiveKey, baseURL });
+        const client = this.createOpenAIClient(effectiveKey, baseURL, this.shouldPinEndpoint(model.modelType, model.endpoint));
         await client.chat.completions.create({
           model: modelName,
           messages: [{ role: 'user', content: 'Hello' }],
@@ -779,7 +795,7 @@ export class AIModelProvider {
 
     // OpenAI and OpenAI-compatible providers (Google, custom endpoints, local)
     const baseURL = this.getBaseUrl(model.modelType, model.endpoint);
-    const client = this.createOpenAIClient(effectiveKey, baseURL);
+    const client = this.createOpenAIClient(effectiveKey, baseURL, this.shouldPinEndpoint(model.modelType, model.endpoint));
 
     const response = await Promise.race([
       client.chat.completions.create({
