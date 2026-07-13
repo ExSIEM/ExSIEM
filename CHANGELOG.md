@@ -2,6 +2,29 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.206.0] - 2026-07-13
+
+### MEDIUM — two platform-key AI callsites bypassed the tenant token budget
+
+- **The executive brief and report narrative skipped isOverBudget/recordUsage
+  (`routes.ts`, `reportGenerator.ts`).** The DB-backed AI budget (aiTokenBudget)
+  gates spend by checking `isOverBudget(tenantId)` before a model call and
+  `recordUsage(tenantId, tokens)` after — the discipline every other AI path uses.
+  But the executive security brief (`GET /api/.../executive-brief`, claude-haiku)
+  and the scheduled/on-demand report narrative (`generateNarrative`, claude-opus)
+  each instantiated `new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })` and
+  called `messages.create` directly, with no pre-check and no usage recording. A
+  tenant already at/over its monthly cap kept incurring live API cost, and that
+  spend was never counted toward the budget.
+- **Fix.** Both callsites now check `isOverBudget(tenantId)` first and fall back to
+  their deterministic template narrative when the tenant is over budget, and record
+  the tokens consumed on success (from the Anthropic response `usage`, else an
+  `estimateTokens` fallback). `generateNarrative` now takes the `tenantId` it needs,
+  threaded from `generateReport(config.tenantId)`.
+- **Test:** new `ai-budget-gating.test.ts` (8 source-invariant assertions) pins the
+  gate-before-call ordering and the post-call `recordUsage` at both sites, and that
+  the report caller passes the tenant id through. Registered in CI.
+
 ## [2.205.0] - 2026-07-13
 
 ### Round 104 — API-key data-export scope confinement + Go firewall-verdict fidelity

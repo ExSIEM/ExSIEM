@@ -9,9 +9,19 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.205.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.206.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.205.0) — Round 104: API-key data-export scope confinement + Go firewall-verdict fidelity:** two
+> **Latest (2.206.0) — MEDIUM: two platform-key AI callsites bypassed the tenant token budget:** the DB-backed AI
+> budget gates spend by checking `isOverBudget` before a model call and `recordUsage` after — but the executive
+> security brief (`routes.ts`, claude-haiku) and the scheduled-report narrative (`reportGenerator.ts`, claude-opus)
+> instantiated the platform Anthropic key and called `messages.create` directly, so a tenant already past its
+> monthly cap kept incurring live API cost that was never counted. Both now check `isOverBudget(tenantId)` first
+> (falling back to the deterministic template narrative when over budget) and record the tokens consumed from the
+> response usage (else an estimate) — the same discipline every other AI path uses. `generateNarrative` gained the
+> `tenantId` it needed, threaded from `generateReport`. New source-invariant test (`ai-budget-gating`, 8
+> assertions). tsc + security gate 279 green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.205.0) — Round 104: API-key data-export scope confinement + Go firewall-verdict fidelity:** two
 > verified full-audit findings. **(1) `/api/data-export` was outside the API-key write-scope map (event-exfil path).**
 > The data-export webhook / Splunk-HEC routes (`server/dataExportRoutes.ts`) are admin-role-gated but carry no inline
 > `requireScope`, and `/api/data-export` was absent from `WRITE_PATH_RULES` — so an admin-minted key scoped strictly to
