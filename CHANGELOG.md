@@ -2,6 +2,39 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.201.0] - 2026-07-13
+
+### HIGH — Cold→Frozen was a copy, not a move; "purged" data physically survived
+
+- **`transitionColdToFrozen` orphaned the cold-bucket source
+  (`storageTieringEngine.ts`).** With a separate frozen bucket, the transition
+  reads the object from the cold bucket, writes it to the frozen bucket under the
+  same key, and repoints the reference row at the frozen bucket — but never deleted
+  the cold copy. Every deletion path (`purgeObjectReferencesOlderThan`,
+  `purgeFrozenData`, and the retention engine's archived-object purge) iterates
+  `log_object_references` and erases bytes via each row's *current* bucket, which is
+  now frozen. The cold copy has no reference row pointing at it, so no purge,
+  retention, or GDPR right-to-erasure path can ever reach it — the bytes remain in
+  cold object storage forever, and any erasure/retention attestation for a tenant
+  with a distinct frozen bucket is false.
+- **Fix: reclaim the cold source after the repoint.** Added `deleteFromBucket`
+  (mirrors `writeToBucket`/`readFromBucket` and the byte-deletion path in
+  `purgeObjectReferencesOlderThan` — per-backend local/S3/GCS/MinIO, idempotent on
+  an already-absent object, path-traversal guarded). `transitionColdToFrozen` now
+  deletes the cold-bucket source **after** repointing the reference to frozen:
+  a crash between the two leaks the cold copy (safe — the frozen copy is
+  authoritative and referenced) instead of orphaning the reference and losing the
+  data. Best-effort — a delete failure is logged (cold copy orphaned, needs manual
+  reclamation), never fatal. A `samePhysicalStore` guard skips the delete when the
+  cold and frozen buckets resolve to the same physical location (a misconfiguration
+  where deleting the source would remove the just-written frozen copy under the
+  identical key).
+- **Test:** new DB-free `cold-frozen-purge.test.ts` (12 assertions) — a real
+  local-backend delete (+ idempotency + traversal rejection), the
+  `samePhysicalStore` guard across local/remote/backends, and source-invariants
+  that the transition deletes the cold source after (not before) the reference
+  repoint. Registered in CI. tsc + security-regression gate 275.
+
 ## [2.200.0] - 2026-07-13
 
 ### Round 102: IOC list server-side filters + forensic-export delivery

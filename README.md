@@ -9,9 +9,22 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.200.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.201.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.200.0) — Round 102: IOC list server-side filters + forensic-export delivery:** two verified
+> **Latest (2.201.0) — HIGH / compliance: Cold→Frozen MOVES now, so purged data no longer physically survives:** a
+> full-audit finding. When a tenant has a *separate* frozen bucket, `transitionColdToFrozen` copied the object from
+> the cold bucket to the frozen bucket (same key) and repointed the reference row at frozen — but **never deleted the
+> cold-bucket source**. Every purge / retention / GDPR byte-erasure path iterates `log_object_references` by the
+> row's *current* bucket (now frozen), so the cold copy had **no reference pointing at it and no code path could ever
+> reach it**: a right-to-erasure or retention attestation was false — the log bytes remained in cold object storage
+> indefinitely for any tenant using a distinct frozen bucket. The transition now deletes the cold source (new
+> `deleteFromBucket`, mirroring the audited byte-deletion path — per-backend, idempotent, path-traversal guarded)
+> **after** the reference is repointed, so a crash in between leaks the cold copy (safe: the frozen copy is
+> authoritative and referenced) rather than orphaning the reference; a `samePhysicalStore` guard prevents a
+> cold/frozen misconfiguration sharing one location from deleting the just-written frozen copy. New DB-free test
+> (`cold-frozen-purge`, 12 assertions). tsc + security gate 275 green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.200.0) — Round 102: IOC list server-side filters + forensic-export delivery:** two verified
 > client/server contract fixes. **`GET /api/iocs` silently ignored the `type`/`threatLevel` filters (`routes.ts`,
 > `storage.ts`).** The IOC Management page sends those params and re-filters client-side, but `handleGetIocs` only read
 > `search` — so for a tenant with >5000 IOCs, selecting a type/threat-level filter returned the first 5000 *unfiltered*
