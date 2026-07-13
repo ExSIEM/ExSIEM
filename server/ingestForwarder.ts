@@ -37,6 +37,9 @@ let currentNodeId: string | null = null;
 let currentNodeSecret: string | null = null;
 let currentEpsCounter = 0;
 let epsForwardedCumulative = 0;
+// Wall-clock of the last EPS-counter reset, so the heartbeat can report a true
+// per-SECOND rate (counter / elapsed seconds) rather than the raw window sum.
+let lastEpsResetAt = Date.now();
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -294,7 +297,12 @@ export function startHeartbeatCycle(): void {
           headers: heartbeatHeaders,
           body: JSON.stringify({
             nodeId: currentNodeId,
-            epsCurrent: currentEpsCounter,
+            // epsCurrent is events per SECOND. currentEpsCounter is the raw count
+            // accumulated since the last reset (~30s heartbeat window, longer if
+            // heartbeats were failing), so it MUST be divided by the real elapsed
+            // seconds — sending the raw sum reported a 30s total as a per-second
+            // rate, inflating the fleet's "Total EPS" (SUM(eps_current)) ~30×.
+            epsCurrent: Math.round(currentEpsCounter / Math.max(1, (Date.now() - lastEpsResetAt) / 1000)),
             epsForwardedTotal: epsForwardedCumulative,
           }),
           signal: controller.signal,
@@ -307,8 +315,10 @@ export function startHeartbeatCycle(): void {
           // Force re-registration next cycle
           currentNodeId = null;
         } else {
-          // Reset per-interval EPS counter after each heartbeat
+          // Reset per-interval EPS counter after each heartbeat, and stamp the
+          // reset time so the next heartbeat's rate divides by the true window.
           currentEpsCounter = 0;
+          lastEpsResetAt = Date.now();
         }
       }
     } catch (error: any) {

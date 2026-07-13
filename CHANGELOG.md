@@ -2,6 +2,41 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.217.0] - 2026-07-13
+
+### Round 109 — Azure severity collapse + ingest-node EPS ~30× overstatement
+
+- **HIGH — every Azure Activity/Diagnostic event was stored as `warn`
+  (operator precedence).** `parseAzureLog` (`server/logParsers.ts`) built
+  `level: normalizeLevel(obj.level || obj.resultType === "Failure" ||
+  obj.properties?.result === "failure" ? "warn" : "info")`. Because `===` binds
+  tighter than `||`, and `||` tighter than `?:`, this parsed as
+  `normalizeLevel((obj.level || … || …) ? "warn" : "info")` — `obj.level` was only
+  a truthiness *gate*, so `normalizeLevel` only ever received the literal `"warn"`
+  or `"info"`. Azure Activity entries always carry a `level` string
+  ("Critical"/"Error"/"Warning"/"Informational"/"Verbose"), so any non-empty level
+  made the condition truthy and **every event collapsed to `warn`**. A Critical
+  destructive op (VM / resource-group / Key-Vault delete) was downgraded from
+  `error`→`warn`, dropping it out of the HIGH priority lane, and every benign
+  Informational event was inflated to `warn`. **Fix:** parenthesize so `obj.level`
+  flows into `normalizeLevel` (Critical→error, Informational→info), with the
+  result-based value only as a fallback when `level` is absent.
+
+- **ingest-node fleet "Total EPS" reported ~30× too high.** The ingest forwarder
+  (`server/ingestForwarder.ts`) accumulates `currentEpsCounter += logs.length` on
+  each forward and resets it only after a successful 30-second heartbeat, but the
+  heartbeat sent `epsCurrent: currentEpsCounter` — the raw ~30s window *sum* — as an
+  events-per-**second** figure, with no division by the window. The manager stored
+  it verbatim (`nodeRegistry` `eps_current`) and `SUM(eps_current)` inflated the
+  cluster overview's "Total EPS" ~30× for every ingest node. The codebase's own EPS
+  convention (`productionSiem.ts`) divides events by the window seconds. **Fix:**
+  divide the counter by the real elapsed seconds since the last reset
+  (`currentEpsCounter / max(1, (now - lastEpsResetAt)/1000)`), stamping the reset
+  time alongside the counter reset — correct even across skipped/failed heartbeats.
+
+- **Gates:** `tsc --noEmit` 0 errors; security-regression invariants pass (+2:
+  #221 EPS per-second rate, #222 Azure level precedence); smoke 13,882 pass.
+
 ## [2.216.0] - 2026-07-13
 
 ### Round 108 — scheduled saved-search "Every 6 hours" preset never ran (cron parser gap)

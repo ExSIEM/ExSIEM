@@ -1907,7 +1907,17 @@ function parseAzureLog(obj: any): NormalizedLog | null {
   return {
     timestamp: obj.time ? new Date(obj.time) : new Date(),
     source: obj.resourceId || "azure",
-    level: normalizeLevel(obj.level || obj.resultType === "Failure" || obj.properties?.result === "failure" ? "warn" : "info"),
+    // Precedence: === binds tighter than ||, and || tighter than ?:. The parens
+    // are load-bearing — without them the expression was
+    //   normalizeLevel( (obj.level || resultType==="Failure" || result==="failure") ? "warn" : "info" )
+    // so obj.level was only a truthiness GATE and normalizeLevel never saw the real
+    // Azure severity string. Azure Activity entries always carry level
+    // ("Critical"/"Error"/"Warning"/"Informational"/…), so every event collapsed to
+    // "warn" — a Critical VM/Key-Vault delete was downgraded out of the HIGH lane and
+    // benign Informational events were inflated. Pass obj.level INTO normalizeLevel,
+    // with the result-based value only as a fallback when level is absent (some
+    // diagnostic exports omit it).
+    level: normalizeLevel(obj.level || (obj.resultType === "Failure" || obj.properties?.result === "failure" ? "warn" : "info")),
     category: obj.category || "cloud",
     message: `${obj.operationName || ""} ${obj.resultDescription || obj.resultType || obj.properties?.result || ""}`,
     // SignInLogs / AuditLogs diagnostic exports carry the client address in

@@ -9,9 +9,24 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.216.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.217.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.216.0) — Round 108: scheduled saved-search "Every 6 hours" preset never ran (cron parser gap):** a
+> **Latest (2.217.0) — Round 109: ingest-node EPS overstated ~30× + Azure severity collapsed to "warn":** two
+> verified full-audit findings. **(1) HIGH: every Azure Activity/Diagnostic event was stored as `warn`.**
+> `parseAzureLog` (`server/logParsers.ts`) built `level` as
+> `normalizeLevel(obj.level || resultType==="Failure" || … ? "warn" : "info")` — but `===` binds tighter than `||`
+> and `||` tighter than `?:`, so `obj.level` was only a **truthiness gate** and `normalizeLevel` never received the
+> real Azure severity. Azure Activity entries always carry a `level` string ("Critical"/"Error"/"Informational"/…), so
+> the condition was always truthy → every event collapsed to `warn`: a Critical VM/Key-Vault **delete** was downgraded
+> out of the HIGH priority lane, and benign Informational events were inflated. The parens are now placed so `obj.level`
+> flows **into** `normalizeLevel` (Critical→error, Informational→info), with the result-based value only as a fallback.
+> **(2) ingest-node fleet EPS reported ~30× too high.** The ingest forwarder's 30-second heartbeat
+> (`server/ingestForwarder.ts`) sent `epsCurrent: currentEpsCounter` — the raw event count accumulated over the ~30s
+> window — as an events-per-**second** figure, with no division by the window. The manager stored it verbatim and
+> `SUM(eps_current)` inflated the fleet "Total EPS" ~30×. It now divides the counter by the real elapsed seconds since
+> the last reset. tsc + security gate green (+2 invariants: #221, #222). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.216.0) — Round 108: scheduled saved-search "Every 6 hours" preset never ran (cron parser gap):** a
 > verified full-audit finding. The Saved Searches UI offers a schedule preset "Every 6 hours" → `0 */6 * * *`, but
 > `parseCronMinutes` (`server/savedSearches.ts`) only recognized `*/N` in the **minute** field. An interval on the
 > **hour** field (`0 */6 * * *`) matched no branch — not the minute-interval case (minute is `0`, not `*/N`), not

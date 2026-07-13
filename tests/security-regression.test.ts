@@ -2412,6 +2412,31 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "savedSearches.ts: parseCronMinutes must handle an hour-interval cron (N */H * * *, e.g. the 'Every 6 hours' preset '0 */6 * * *') → H*60 min, else that enabled saved search never runs");
 }
 
+// ── 221. Ingest-node heartbeat epsCurrent must be a per-second RATE, not the window sum ─
+{
+  const inf = read("server/ingestForwarder.ts");
+  // currentEpsCounter accumulates the raw event count over the ~30s heartbeat window
+  // (longer if heartbeats fail). Sending it verbatim as epsCurrent reported a 30s total
+  // as a per-SECOND rate → the manager's fleet "Total EPS" (SUM(eps_current)) was ~30×
+  // inflated. It must divide by the real elapsed seconds since the last counter reset.
+  ok(/epsCurrent: Math\.round\(currentEpsCounter \/ Math\.max\(1, \(Date\.now\(\) - lastEpsResetAt\) \/ 1000\)\)/.test(inf) &&
+     /lastEpsResetAt = Date\.now\(\)/.test(inf),
+    "ingestForwarder.ts: heartbeat epsCurrent must be normalized to a per-second rate (counter / elapsed seconds), not the raw ~30s window sum, or fleet Total EPS is ~30x inflated");
+}
+
+// ── 222. parseAzureLog must pass obj.level INTO normalizeLevel, not use it as a gate ─
+{
+  // raw read: logParsers.ts has regex literals that stripComments mangles.
+  const lp = read("server/logParsers.ts");
+  // Precedence bug: `normalizeLevel(obj.level || a === b ? "warn" : "info")` parsed
+  // obj.level as a truthiness gate, so normalizeLevel only ever saw "warn"/"info" and
+  // every Azure event (which always carries a level string) collapsed to "warn" — a
+  // Critical delete downgraded out of the HIGH lane. obj.level must flow INTO
+  // normalizeLevel, with the result-based value parenthesized as the fallback.
+  ok(/normalizeLevel\(obj\.level \|\| \(obj\.resultType === "Failure" \|\| obj\.properties\?\.result === "failure" \? "warn" : "info"\)\)/.test(lp),
+    "logParsers.ts parseAzureLog: obj.level must be passed into normalizeLevel (parenthesized fallback), not used as a truthiness gate that collapses every Azure severity to warn");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
