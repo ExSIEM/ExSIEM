@@ -10006,7 +10006,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       const updateData: Record<string, any> = {};
       if (title       !== undefined) updateData.title       = title;
       if (description !== undefined) updateData.description = description;
-      if (severity    !== undefined) updateData.severity    = severity;
+      // Validate against the offenses.severity enum (critical/high/medium/low) — the
+      // status path below is whitelisted but severity was written straight through, so
+      // an off-enum value (alert-only "informational", "P1", …) landed in the enum
+      // column and fell outside every severity dashboard/filter (SmartScore weight → 0.5).
+      if (severity    !== undefined && ["critical", "high", "medium", "low"].includes(severity)) updateData.severity = severity;
       if (riskScore   !== undefined) updateData.riskScore   = Number(riskScore);
       if (impactAssessment !== undefined) updateData.impactAssessment = impactAssessment;
       if (responseActions  !== undefined) updateData.responseActions  = responseActions;

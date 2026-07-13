@@ -7,7 +7,7 @@ import { registerRoutes } from "./routes";
 import { setupVite, serveStatic, log } from "./vite";
 import { requestContext, auditMiddleware, performanceMiddleware } from "./middleware/audit";
 import { securityHeaders, requestId, sanitizeBody, preventPathTraversal, detectSQLInjection, deepRedact } from "./securityHardening";
-import { PerformanceMonitor, initializePerformanceMonitoring, initSystemMetricsPersistence } from "./middleware/performance-monitoring";
+import { PerformanceMonitor, initializePerformanceMonitoring, initSystemMetricsPersistence, stopSystemMetricsPersistence } from "./middleware/performance-monitoring";
 import logger, { errorLog } from "./logger";
 import { wsManager } from "./websocket";
 import { getSessionStore, getSession, isAuthenticated } from "./auth";
@@ -167,6 +167,10 @@ async function stopSingletonEngines(): Promise<void> {
 
   const stops: Array<[string, () => void]> = [
     ["enrichmentWorker",     () => enrichment.stopEnrichmentWorker?.()],
+    // system_metrics rows are INSERTed on a timer + on every PerformanceMonitor
+    // alert with no per-run CAS, so a demoted ex-leader must stop persisting or it
+    // and the new leader double-write metrics for the same interval (split brain).
+    ["systemMetricsPersistence", () => stopSystemMetricsPersistence()],
     // Rollup refreshers UPSERT shared aggregate tables (log_rollup_hourly + HLL
     // sketches) with no per-run CAS, so a demoted ex-leader must stop them or it
     // and the new leader double-write the same aggregates. (The report scheduler

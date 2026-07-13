@@ -2004,11 +2004,11 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
         description: "Evaluate whether the malware has spread to additional hosts and escalate if outbreak confirmed.",
         actionType: "condition",
         actionConfig: {
-          condition: "lateral_movement_hosts.count > 0",
+          condition: "lateral_movement_hosts.matchCount > 0",
           trueAction: "escalate",
           falseAction: "continue",
           escalationSeverity: "critical",
-          escalationMessage: "Malware outbreak confirmed on {{lateral_movement_hosts.count}} additional hosts: {{lateral_movement_hosts.hostnames}}",
+          escalationMessage: "Malware outbreak confirmed on {{lateral_movement_hosts.matchCount}} additional hosts: {{lateral_movement_hosts.hostnames}}",
         },
         onSuccess: "continue",
         onFailure: "continue",
@@ -2025,7 +2025,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
           priority: "critical",
           category: "Security Incident - Malware",
           assignTo: "incident_response_team",
-          body: "Malware detected on {{hostname}} (User: {{username}}). Family: {{threat_intel.malware_family}}. Hash: {{file_hash}}. Threat Score: {{threat_intel.score}}/100. Host isolated. Additional affected hosts: {{lateral_movement_hosts.count}}. C2 IPs blocked.",
+          body: "Malware detected on {{hostname}} (User: {{username}}). Family: {{threat_intel.malware_family}}. Hash: {{file_hash}}. Threat Score: {{threat_intel.score}}/100. Host isolated. Additional affected hosts: {{lateral_movement_hosts.matchCount}}. C2 IPs blocked.",
           attachments: ["threat_intel_report", "isolation_confirmation"],
         },
         onSuccess: "continue",
@@ -2041,7 +2041,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
           channel: "slack",
           target: "#incident-response",
           urgency: "critical",
-          message: "MALWARE OUTBREAK: {{threat_intel.malware_family}} detected on {{hostname}}. Host ISOLATED. {{lateral_movement_hosts.count}} additional hosts may be affected. C2 blocked. Ticket: {{ticket_id}}",
+          message: "MALWARE OUTBREAK: {{threat_intel.malware_family}} detected on {{hostname}}. Host ISOLATED. {{lateral_movement_hosts.matchCount}} additional hosts may be affected. C2 blocked. Ticket: {{ticket_id}}",
           additionalRecipients: ["ciso@company.com", "ir-team@company.com"],
         },
         onSuccess: "continue",
@@ -2362,7 +2362,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
         description: "Execute forensic artifact collection on the isolated host before remediation begins.",
         actionType: "run_script",
         actionConfig: {
-          scriptName: "forensic_collection.ps1",
+          scriptName: "forensic_collection",
           targetHost: "{{hostname}}",
           parameters: {
             collectMemory: true,
@@ -2584,7 +2584,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
         description: "Scan the web server filesystem for any uploaded web shells or backdoors.",
         actionType: "run_script",
         actionConfig: {
-          scriptName: "web_shell_scanner.sh",
+          scriptName: "web_shell_scanner",
           targetHost: "{{attack_context.web_server}}",
           parameters: {
             scanPath: "/var/www",
@@ -3110,7 +3110,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
         description: "Remotely terminate the identified mining process.",
         actionType: "run_script",
         actionConfig: {
-          scriptName: "kill_process.ps1",
+          scriptName: "kill_process",
           targetHost: "{{hostname}}",
           parameters: {
             processName: "{{mining_context.process_name}}",
@@ -3278,7 +3278,7 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
         description: "Compile the breach timeline, scope, and affected data types into a formal incident report.",
         actionType: "run_script",
         actionConfig: {
-          scriptName: "generate_breach_report.py",
+          scriptName: "generate_breach_report",
           parameters: {
             incident_id: "{{incident_id}}",
             breach_scope: "{{breach_scope}}",

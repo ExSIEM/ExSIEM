@@ -759,6 +759,22 @@ export function initializePerformanceMonitoring(workerId?: number) {
  * Persists system metrics aggregates and performance alerts to the DB.
  * Receives db/storage/schema as arguments to avoid dynamic-import issues in the bundle.
  */
+// System-metrics persistence is a cluster-wide singleton started via onBecomeLeader.
+// persistSystemMetrics APPENDS non-idempotent per-tenant rows, so on leader demotion/
+// failover the ex-leader MUST stop — otherwise it and the new leader both append
+// (split-brain double-write) and a leader→follower→leader flap stacks intervals.
+let _smpTimeout: ReturnType<typeof setTimeout> | null = null;
+let _smpInterval: ReturnType<typeof setInterval> | null = null;
+let _smpActive = false;
+let _smpHandlerRegistered = false;
+
+/** Stop the singleton system-metrics persistence (called on losing leadership). */
+export function stopSystemMetricsPersistence(): void {
+  _smpActive = false;
+  if (_smpTimeout) { clearTimeout(_smpTimeout); _smpTimeout = null; }
+  if (_smpInterval) { clearInterval(_smpInterval); _smpInterval = null; }
+}
+
 export function initSystemMetricsPersistence(deps: {
   db: any;
   storage: any;
@@ -895,31 +911,43 @@ export function initSystemMetricsPersistence(deps: {
     }
   }
 
-  // Persist critical/high performance alerts to the SIEM alerts table
-  PerformanceMonitor.onAlert(async (alert) => {
-    if (alert.severity !== 'critical' && alert.severity !== 'high') return;
-    if (!alert.tenantId) return;
-    try {
-      await db.insert(schema.alerts).values({
-        // alerts.tenantId is NOT NULL; omitting it (despite the guard above proving
-        // it's present) made every performance-alert INSERT throw a NOT-NULL violation
-        // that the catch swallowed — so this whole persist-to-SIEM feature was dead.
-        tenantId: alert.tenantId,
-        title: `System Performance: ${alert.message}`,
-        description: `Component: ${alert.component ?? 'system'}. Threshold: ${alert.threshold}, Current: ${alert.currentValue?.toFixed?.(2) ?? alert.currentValue}. Detected at ${alert.timestamp}.`,
-        severity: alert.severity,
-        category: 'other',
-        status: 'new',
-        sourceLogIds: [],
-      });
-    } catch (err: any) {
-      perfLog.warn(`Failed to persist performance alert to DB: ${err?.message ?? String(err)}`, { stack: err?.stack });
-    }
-  });
+  // Persist critical/high performance alerts to the SIEM alerts table. PerformanceMonitor
+  // has no off(), so register this exactly once and gate it on _smpActive — a demoted
+  // leader then stops persisting alerts without leaving a dangling listener (and re-init
+  // never stacks duplicate handlers).
+  if (!_smpHandlerRegistered) {
+    _smpHandlerRegistered = true;
+    PerformanceMonitor.onAlert(async (alert) => {
+      if (!_smpActive) return;
+      if (alert.severity !== 'critical' && alert.severity !== 'high') return;
+      if (!alert.tenantId) return;
+      try {
+        await db.insert(schema.alerts).values({
+          // alerts.tenantId is NOT NULL; omitting it (despite the guard above proving
+          // it's present) made every performance-alert INSERT throw a NOT-NULL violation
+          // that the catch swallowed — so this whole persist-to-SIEM feature was dead.
+          tenantId: alert.tenantId,
+          title: `System Performance: ${alert.message}`,
+          description: `Component: ${alert.component ?? 'system'}. Threshold: ${alert.threshold}, Current: ${alert.currentValue?.toFixed?.(2) ?? alert.currentValue}. Detected at ${alert.timestamp}.`,
+          severity: alert.severity,
+          category: 'other',
+          status: 'new',
+          sourceLogIds: [],
+        });
+      } catch (err: any) {
+        perfLog.warn(`Failed to persist performance alert to DB: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      }
+    });
+  }
 
-  // Run once shortly after startup, then every 5 minutes
-  setTimeout(() => { persistSystemMetrics(); persistAiModelHealth(); }, 15_000).unref();
-  setInterval(() => { persistSystemMetrics(); persistAiModelHealth(); }, 5 * 60 * 1000).unref();
+  // (Re)start the periodic persistence. Clear any prior timers first so a
+  // leader→follower→leader flap can't stack two intervals on this process.
+  stopSystemMetricsPersistence();
+  _smpActive = true;
+  _smpTimeout = setTimeout(() => { persistSystemMetrics(); persistAiModelHealth(); }, 15_000);
+  _smpTimeout.unref?.();
+  _smpInterval = setInterval(() => { persistSystemMetrics(); persistAiModelHealth(); }, 5 * 60 * 1000);
+  _smpInterval.unref?.();
 }
 
 export default PerformanceMonitor;

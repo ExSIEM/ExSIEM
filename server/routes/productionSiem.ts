@@ -4895,7 +4895,7 @@ router.delete("/sigma/rules/:id", isAuthenticated, requireContentDev, enforceTen
 // ===== TASK 1: FALSE POSITIVE FEEDBACK + CORRELATION RULE STATS =====
 
 // POST /api/siem/alerts/:id/feedback — mark alert as FP/TP
-router.post("/alerts/:id/feedback", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.post("/alerts/:id/feedback", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const userId = (req.user as any)?.id;

@@ -1728,6 +1728,40 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "federatedSearch.ts: peer requests (search/ping/connection-test) must use safeFetchJson (connect-time SSRF pin), not a pre-flight check + global fetch()");
 }
 
+// ── 165. Alert-feedback route must carry requireAnalyst like its sibling writes ───
+{
+  const ps = stripComments(read("server/routes/productionSiem.ts"));
+  // POST /alerts/:id/feedback sets alerts.status to false_positive/resolved and
+  // bumps the rule FP counter — the same state change /alerts/:id/resolve makes.
+  // The router applies no global role gate, so it must carry requireAnalyst inline
+  // or any authenticated viewer can dismiss alerts and poison FP tuning.
+  ok(/router\.post\("\/alerts\/:id\/feedback", isAuthenticated, requireAnalyst,/.test(ps),
+    "productionSiem.ts: POST /alerts/:id/feedback must require requireAnalyst (matches sibling /resolve, /acknowledge)");
+}
+
+// ── 166. API-key write-scope path map must cover the real alert/IOC mounts ────────
+{
+  const ak = stripComments(read("server/apiKeyService.ts"));
+  // The canonical alert-mutation handlers mount at /api/siem/alerts, and socOperations
+  // (IOC bulk-import) is also mounted at /api/soc and /api/v1. If the WRITE_PATH_RULES
+  // prefixes miss those spellings, a key lacking write:alerts / write:ioc slips through
+  // the coarse "holds any write scope" floor at the unmapped mount.
+  ok(/\/api\/siem\/alerts/.test(ak) && /\/api\/soc\/iocs/.test(ak) && /\/api\/v1\/iocs/.test(ak),
+    "apiKeyService.ts: WRITE_PATH_RULES must map /api/siem/alerts and /api/soc|/api/v1 IOC mounts so write:alerts/write:ioc are enforceable there");
+}
+
+// ── 167. Offense severity is a 4-value enum; writes must reject other values ──────
+{
+  const so = stripComments(read("server/routes/socOperations.ts"));
+  const rt = stripComments(read("server/routes.ts"));
+  // offenses.severity is a 4-value enum (critical/high/medium/low). "informational"
+  // is alert-only. The bulk-update whitelist must not accept it, and the single
+  // PATCH must validate severity against the enum before writing it straight through.
+  ok(!/VALID_SEVERITIES = \[[^\]]*"informational"/.test(so) &&
+     /severity\s+!== undefined && \["critical", "high", "medium", "low"\]\.includes\(severity\)/.test(rt),
+    "offense severity writes must be constrained to the 4-value enum (no 'informational'; PATCH validates before write)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

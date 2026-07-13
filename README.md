@@ -9,9 +9,29 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.177.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.178.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.177.0) — Adversarial review: federated-search DNS-rebinding SSRF (report generation clean):** a
+> **Latest (2.178.0) — Round 80: alert-mutation RBAC/scope gaps + SOAR playbook contract + failover fixes:** two
+> agents independently flagged the same live defect. **Alert-feedback RBAC (HIGH) —** `POST /api/siem/alerts/:id/feedback`
+> sets an alert's status to `false_positive`/`resolved` and bumps the linked rule's FP counter — the exact write
+> `/alerts/:id/resolve` makes — but carried only `isAuthenticated` (no role guard; the router applies no global
+> gate). Any authenticated read-only *viewer* could dismiss alerts and poison per-rule FP tuning. Sibling
+> `/resolve`, `/acknowledge`, `/escalate`, `PATCH /alerts/:id` all require `requireAnalyst`; `/feedback` now does too.
+> **API-key write-scope holes —** `WRITE_PATH_RULES` mapped alerts at `/api/alerts` and IOCs at `/api/iocs`, but the
+> canonical alert-mutation handlers mount at `/api/siem/alerts` and socOperations (IOC bulk-import) is also mounted at
+> `/api/soc` and `/api/v1`; at those unmapped spellings a key lacking `write:alerts`/`write:ioc` slipped through the
+> coarse "holds any write scope" floor. Path map now covers all real mounts (mirroring the offense rule that already
+> lists both spellings). **SOAR playbook contract —** four out-of-box playbook steps referenced
+> `lateral_movement_hosts.count` (the query-logs executor emits `matchCount`, leaving an escalate branch dead) and
+> four `run_script` steps passed dotted script names (`forensic_collection.ps1`) the engine's `^[a-zA-Z0-9_\-]+$`
+> allowlist rejects, hard-aborting `onFailure:stop` steps; both corrected. **Offense-severity enum —** the bulk-update
+> whitelist and single `PATCH /api/offenses/:id` now constrain severity to the 4-value enum (no alert-only
+> `informational`). **System-metrics split-brain —** a demoted ex-leader had no path to stop the system-metrics
+> persistence timer (added in Round 72's `onBecomeLeader` move), so it and the new leader double-wrote the same
+> interval; a `stopSystemMetricsPersistence()` is now wired into `stopSingletonEngines`. New gate invariants #165–167;
+> tsc + smoke (13,882) + security-regression (237) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.177.0) — Adversarial review: federated-search DNS-rebinding SSRF (report generation clean):** a
 > two-cluster sweep (federated / cross-cluster search, compliance + scheduled report generation). **Federated SSRF
 > (HIGH) —** the three sites that reach a configured federation peer (the parallel `search` fan-out, the 5-minute
 > `pingInstance` cycle, and the add-instance connection test) validated the peer `baseUrl` with a pre-flight

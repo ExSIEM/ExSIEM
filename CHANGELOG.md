@@ -2,6 +2,60 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.178.0] - 2026-07-13
+
+### Round 80: alert-mutation RBAC/scope gaps + SOAR playbook contract + failover fixes
+
+Two independent agents (a route-guard sweep and an auth/RBAC/API-key hunt) converged on the
+same live alert-mutation defect. Five verified fixes, all against source.
+
+- **`POST /api/siem/alerts/:id/feedback` was missing `requireAnalyst` (HIGH RBAC),
+  `server/routes/productionSiem.ts`.** The handler chain was only `isAuthenticated,
+  enforceTenantIsolation` — no role guard, no inline role check, and the router applies only
+  `router.use(apiLimiter)` globally. Yet it performs real writes: sets `alerts.status` to
+  `false_positive`/`resolved` (the same status change `/alerts/:id/resolve` makes), increments
+  the linked correlation rule's `false_positive_count`, and inserts an alert note. Every sibling
+  alert-status route requires `requireAnalyst` (`PATCH /alerts/:id`, `POST /alerts/:id/acknowledge`,
+  `/resolve`, `/escalate`). An authenticated `viewer` (explicitly blocked from all writes) could
+  mark alerts false-positive/resolved to hide activity and poison per-rule FP tuning counters.
+  The alias rewriter also rewrites `POST /api/alerts/:id/feedback` → the siem mount, so the guarded
+  app-level duplicate at `routes.ts` is shadowed and the unguarded handler was the live one. Now
+  carries `requireAnalyst`.
+- **API-key `write:alerts` / `write:ioc` scopes were unenforceable at the real mounts,
+  `server/apiKeyService.ts`.** `WRITE_PATH_RULES` mapped alerts by `["/api/alerts", "/api/soc/alerts"]`
+  and IOCs by `["/api/iocs", "/api/ioc"]`, but the canonical alert-mutation handlers live at
+  `/api/siem/alerts` (productionSiem mount), and socOperations — which owns IOC bulk-import — is
+  mounted at `/api`, `/api/soc`, **and** `/api/v1`. At the unmapped spellings (`/api/siem/alerts`,
+  `/api/soc/iocs`, `/api/v1/iocs`) `keyAllowsWriteToPath` fell through to the coarse "holds any write
+  scope" floor, so a key scoped e.g. `write:logs` could resolve/acknowledge alerts or bulk-import
+  (poison) IOCs despite lacking the specific scope. The path map now lists every real mount,
+  mirroring the offense rule that already enumerates both `/api/offenses` and `/api/siem/offenses`.
+- **Four SOAR out-of-box playbook steps referenced `lateral_movement_hosts.count`,
+  `server/outOfBoxPlaybooks.ts`.** The query-logs executor emits `matchCount`, not `count`, so the
+  threshold comparison always read `undefined` and the escalate branch was dead code. Corrected to
+  `matchCount`.
+- **Four `run_script` playbook steps used dotted script names,
+  `server/outOfBoxPlaybooks.ts`.** `forensic_collection.ps1`, `web_shell_scanner.sh`,
+  `kill_process.ps1`, `generate_breach_report.py` — but the engine's `run_script` executor validates
+  against `^[a-zA-Z0-9_\-]+$` (rejecting the `.`) and then appends its own `.sh`, so each threw
+  "Invalid script name" and hard-aborted the step (several with `onFailure: stop`). Names are now the
+  bare identifiers the allowlist accepts.
+- **Offense severity was not constrained to its enum, `server/routes/socOperations.ts` +
+  `server/routes.ts`.** `offenses.severity` is a 4-value enum (`critical/high/medium/low`);
+  `informational` is alert-only. The bulk-update whitelist and the single `PATCH /api/offenses/:id`
+  now reject any other value before writing (previously the single PATCH wrote `severity` straight
+  through), preventing an out-of-enum write that would break severity dashboards/filters.
+- **System-metrics persistence had no stop path on leader demotion, `server/middleware/
+  performance-monitoring.ts` + `server/index.ts`.** Round 72 moved metrics persistence to
+  `onBecomeLeader` but never added a stop, so a demoted ex-leader kept its INSERT timer (and the
+  `PerformanceMonitor.onAlert` write handler) running alongside the new leader — a split-brain
+  double-write of `system_metrics` for the same interval. Added `stopSystemMetricsPersistence()`
+  (captures/clears both the timeout and interval handles and gates the alert handler behind an
+  `_smpActive` flag, since `onAlert` has no `off()`), wired into `stopSingletonEngines()`.
+
+Gates: `tsc --noEmit` clean, smoke 13,882/0, security-regression grew 234 → 237 (invariants #165
+alert-feedback guard, #166 API-key path-map coverage, #167 offense-severity enum).
+
 ## [2.177.0] - 2026-07-13
 
 ### Adversarial review: federated-search DNS-rebinding SSRF (report generation clean)

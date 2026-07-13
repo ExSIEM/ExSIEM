@@ -204,10 +204,16 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   { prefixes: ["/api/soar", "/api/playbooks"], scopes: ["manage:soar", "respond:actions"] },
   // Threat intel (feeds, MISP, dark web, community, TAXII/STIX).
   { prefixes: ["/api/threat-intel", "/api/misp", "/api/dark-web", "/api/darkweb", "/api/community", "/api/taxii", "/api/stix"], scopes: ["manage:threat-intel"] },
-  // IOCs.
-  { prefixes: ["/api/iocs", "/api/ioc"], scopes: ["write:ioc", "manage:threat-intel"] },
-  // Alerts (incl. AI investigate sub-action).
-  { prefixes: ["/api/alerts", "/api/soc/alerts"], scopes: ["write:alerts", "use:ai", "manage:ai"] },
+  // IOCs. socOperations is mounted at /api, /api/soc, AND /api/v1, so the IOC
+  // bulk-import/write routes are reachable under all three spellings — list them
+  // all or a key lacking write:ioc slips through the coarse write-floor at the
+  // /api/soc and /api/v1 mounts.
+  { prefixes: ["/api/iocs", "/api/ioc", "/api/soc/iocs", "/api/soc/ioc", "/api/v1/iocs", "/api/v1/ioc"], scopes: ["write:ioc", "manage:threat-intel"] },
+  // Alerts (incl. AI investigate sub-action). The canonical alert-mutation
+  // handlers live at /api/siem/alerts (productionSiem mount); /api/alerts is an
+  // alias rewritten to it. Include /api/siem/alerts or write:alerts is
+  // unenforceable on the real mount.
+  { prefixes: ["/api/alerts", "/api/soc/alerts", "/api/siem/alerts"], scopes: ["write:alerts", "use:ai", "manage:ai"] },
   // Offenses (incl. AI investigate sub-action).
   { prefixes: ["/api/offenses", "/api/siem/offenses"], scopes: ["write:offenses", "use:ai", "manage:ai"] },
   // Cases.

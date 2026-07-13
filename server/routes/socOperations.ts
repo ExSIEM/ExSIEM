@@ -63,7 +63,11 @@ router.post("/offenses/bulk/update", isAuthenticated, requireAnalyst, enforceTen
     if (offenseIds.length > 1000) return res.status(400).json({ error: "Max 1000 offenses per request" });
 
     const VALID_STATUSES = ["open", "closed", "investigating", "escalated"];
-    const VALID_SEVERITIES = ["critical", "high", "medium", "low", "informational"];
+    // offenses.severity enum is critical/high/medium/low — NOT the alert-only
+    // "informational". Accepting it here persisted an off-enum value that no severity
+    // dashboard bucket or ?severity= filter matches, and SmartScore's severityWeights
+    // lookup returns undefined → defaults 0.5, suppressing the offense's risk score.
+    const VALID_SEVERITIES = ["critical", "high", "medium", "low"];
     if (status && !VALID_STATUSES.includes(status)) return res.status(400).json({ error: "Invalid status" });
     if (severity && !VALID_SEVERITIES.includes(severity)) return res.status(400).json({ error: "Invalid severity" });
 
