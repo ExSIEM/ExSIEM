@@ -516,14 +516,21 @@ export function registerSOCGamificationRoutes(app: Express): void {
       const validPeriods = ["daily", "weekly", "monthly", "all_time"];
       const safePeriod = validPeriods.includes(period) ? period : "all_time";
 
-      // Calculate monthly period boundaries
-      const now = new Date();
-      const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-      const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59);
+      // Query the REQUESTED period, falling back to all_time only when that period has no
+      // rows — so daily/weekly/monthly all behave consistently. The monthly branch
+      // previously hard-coded periodType="all_time" (and computed unused month boundaries),
+      // so "This Month" silently returned all-time cumulative standings.
+      let rows: any[] = await db
+        .select()
+        .from(socAnalystMetrics)
+        .where(and(
+          eq(socAnalystMetrics.tenantId, tenantId),
+          eq(socAnalystMetrics.periodType, safePeriod as any),
+        ))
+        .orderBy(desc(socAnalystMetrics.score))
+        .limit(10);
 
-      let rows: any[];
-
-      if (safePeriod === "monthly") {
+      if (rows.length === 0 && safePeriod !== "all_time") {
         rows = await db
           .select()
           .from(socAnalystMetrics)
@@ -533,29 +540,6 @@ export function registerSOCGamificationRoutes(app: Express): void {
           ))
           .orderBy(desc(socAnalystMetrics.score))
           .limit(10);
-      } else {
-        rows = await db
-          .select()
-          .from(socAnalystMetrics)
-          .where(and(
-            eq(socAnalystMetrics.tenantId, tenantId),
-            eq(socAnalystMetrics.periodType, safePeriod as any),
-          ))
-          .orderBy(desc(socAnalystMetrics.score))
-          .limit(10);
-
-        // Fallback to all_time
-        if (rows.length === 0) {
-          rows = await db
-            .select()
-            .from(socAnalystMetrics)
-            .where(and(
-              eq(socAnalystMetrics.tenantId, tenantId),
-              eq(socAnalystMetrics.periodType, "all_time"),
-            ))
-            .orderBy(desc(socAnalystMetrics.score))
-            .limit(10);
-        }
       }
 
       // Enrich with user names — look up real users, fall back to demo names

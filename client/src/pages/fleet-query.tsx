@@ -59,7 +59,13 @@ function FleetQueryInner() {
   const { data: batchDetail } = useQuery<any>({
     queryKey: [`/api/agents/queries/batches/${activeBatchId}`],
     enabled: !!activeBatchId,
-    refetchInterval: activeBatchId ? 3000 : false,
+    // Stop polling once the batch reaches a terminal rollup status — its detail is then
+    // immutable, but activeBatchId is never cleared, so a fixed interval hammered the
+    // endpoint (per-batch reads of up to 2000 child rows + all tenant agents) forever.
+    refetchInterval: (q) => {
+      const s = (q.state.data as any)?.batch?.status;
+      return s && ["completed", "failed", "expired", "partial"].includes(s) ? false : 3000;
+    },
   });
 
   const activeAgents = useMemo(() => agents.filter((a) => a.status === "active"), [agents]);

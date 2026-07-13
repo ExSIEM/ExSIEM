@@ -121,7 +121,10 @@ function BaselinePanel({ ip }: { ip: string }) {
   if (isError || !data) {
     return (
       <div className="p-6 text-slate-400">
-        {(error as any)?.message?.includes("404") || (error as any)?.status === 404
+        {/* apiJson throws Error(extractMessage(res)) with NO status prefix, so match the
+            server's actual 404 body ("No baseline data available…") — the old 404/status
+            checks never matched, so the friendly empty state was dead. */}
+        {(error as any)?.message?.includes("No baseline") || (error as any)?.message?.includes("404") || (error as any)?.status === 404
           ? `No baseline data available for ${ip} — needs at least some recent log activity.`
           : `Failed to load baseline for ${ip}.`}
       </div>

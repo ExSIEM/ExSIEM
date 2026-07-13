@@ -9,9 +9,24 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.196.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.197.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.196.0) — CRITICAL zero-drop fix: a DB outage silently destroyed logs instead of spilling them:** a
+> **Latest (2.197.0) — Round 99: dashboard & client contract fixes (dropped filter, missing tile, dead branch, stuck poll):**
+> four verified client/server contract defects. **SOC "This Month" leaderboard silently showed all-time data
+> (`socGamificationRoutes.ts`).** The `monthly` branch of `/api/soc-metrics/leaderboard` hard-coded
+> `periodType = "all_time"` (and computed unused month boundaries), so toggling "This Month" returned the same rows as
+> "All Time"; it now queries the requested period with an all-time fallback like daily/weekly. **Billing "Reports
+> Generated" tile was permanently 0 (`missingRoutes.ts`).** `/api/billing/usage` never returned a `reportsGenerated`
+> field the tile reads; it now counts reports from the last 30 days. **Network-baseline empty state was dead
+> (`network-baseline.tsx`).** The friendly "No baseline data — needs recent activity" message was gated on
+> `error.message.includes("404")`, but `apiJson` throws with no status prefix, so users saw the alarming "Failed to
+> load" instead; now matches the server's actual 404 body. **Fleet-query polled a finished batch forever
+> (`fleet-query.tsx`).** `activeBatchId` is never cleared, so a fixed 3s interval hammered the batch-detail endpoint
+> (per-batch reads of up to 2000 child rows + all tenant agents) indefinitely on immutable data once the batch was
+> terminal; the poll now stops at a terminal rollup status. New gate invariants #200–203; tsc + smoke (13,882) +
+> security-regression (273) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.196.0) — CRITICAL zero-drop fix: a DB outage silently destroyed logs instead of spilling them:** a
 > full-codebase audit found that the flagship zero-drop guarantee was defeated by its own last-resort insert tier.
 > `createSecurityLogBatch` (every ingested log flows through it) has three tiers — COPY → unnest → **bisect** — where
 > the bisect tier isolates a genuine poison row by halving a failing batch and dead-lettering the single offending

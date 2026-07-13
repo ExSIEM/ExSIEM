@@ -2,6 +2,37 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.197.0] - 2026-07-13
+
+### Round 99: dashboard & client contract fixes (dropped filter, missing tile, dead branch, stuck poll)
+
+Four verified client/server contract defects from the client-React/dashboard hunt. None were covered
+by tests.
+
+- **SOC "This Month" leaderboard silently returned all-time data, `server/socGamificationRoutes.ts`.**
+  The `monthly` branch of `GET /api/soc-metrics/leaderboard` hard-coded `periodType = "all_time"` (and
+  computed `monthStart`/`monthEnd` boundaries it never used), so clicking "This Month" returned the
+  identical rows to "All Time". Removed the special-case so `monthly` flows through the generic path
+  (query the requested `periodType`, fall back to `all_time` only when empty), matching daily/weekly.
+- **Billing "Reports Generated" tile was permanently 0, `server/routes/missingRoutes.ts`.**
+  `/api/billing/usage` returned `logsIngested`/`aiAnalyses`/`offenses`/`alertsGenerated`/… but never a
+  `reportsGenerated` field, which `billing-dashboard.tsx` reads for a prominent tile — so it always
+  rendered 0 even for tenants with generated reports. Added a 30-day count over the `reports` table.
+- **Network-baseline empty-state message was unreachable, `client/src/pages/network-baseline.tsx`.**
+  The friendly "No baseline data available… needs recent log activity" message was gated on
+  `error.message.includes("404") || error.status === 404`, but the query uses `apiJson`, which throws
+  `new Error(extractMessage(res))` with **no** status prefix and no `.status` — so for the common
+  empty-state 404 (`{ error: "No baseline data available for this IP" }`) users saw the alarming
+  "Failed to load baseline" instead. Now matches the server's actual message.
+- **Fleet-query polled a terminal batch forever, `client/src/pages/fleet-query.tsx`.** `activeBatchId`
+  is only ever set (never cleared), so `GET /api/agents/queries/batches/:id` was polled every 3s for as
+  long as the page stayed open — including after the batch reached a terminal rollup status, where the
+  response is immutable — re-reading up to 2000 child rows + all tenant agents each time. The poll now
+  stops once the batch is `completed`/`failed`/`expired`/`partial`.
+
+Gates: `tsc --noEmit` clean, smoke 13,882/0, security-regression → 273 (invariants #200 network-baseline
+message, #201 leaderboard period, #202 billing reportsGenerated, #203 fleet-query terminal-poll stop).
+
 ## [2.196.0] - 2026-07-13
 
 ### CRITICAL — a DB outage silently destroyed logs instead of spilling them

@@ -25,7 +25,7 @@ import {
   securityAuditEvents, slaConfigurations,
   entityProfiles, entitySightings, entityProfilingConfigs,
   insertEntityProfilingConfigSchema,
-  sessionAudit, logIngestionSources,
+  sessionAudit, logIngestionSources, reports,
 } from "@shared/schema";
 import { eq, and, desc, sql, count, gte, isNull } from "drizzle-orm";
 import os from "os";
@@ -238,6 +238,12 @@ router.get("/billing/usage", isAuthenticated, enforceTenantIsolation, async (req
       .from(alerts)
       .where(and(eq(alerts.tenantId, tenantId), gte(alerts.createdAt, since30d)));
 
+    // Reports generated this month (backs the billing "Reports Generated" tile, which
+    // read a field this endpoint never returned → the tile was permanently 0).
+    const [reportCount] = await db.select({ count: sql<number>`count(*)::int` })
+      .from(reports)
+      .where(and(eq(reports.tenantId, tenantId), gte(reports.generatedAt, since30d)));
+
     // Users
     const [userCount] = await db.select({ count: sql<number>`count(*)::int` })
       .from(users)
@@ -253,6 +259,7 @@ router.get("/billing/usage", isAuthenticated, enforceTenantIsolation, async (req
       aiAnalyses: aiCount?.count || 0,
       offenses: offCount?.count || 0,
       alertsGenerated: alertCount?.count || 0,
+      reportsGenerated: reportCount?.count || 0,
       activeUsers: userCount?.count || 0,
       storageUsedMB: estimatedStorageMB,
       cost: 0,

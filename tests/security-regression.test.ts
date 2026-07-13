@@ -2150,6 +2150,44 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "licenseRoutes.ts: /license/activate must return 200 {valid:false} for a rejected key (not 422), matching the client's data.valid handling");
 }
 
+// ── 200. Network-baseline empty state must match the server's 404 message ──────────
+{
+  const nb = read("client/src/pages/network-baseline.tsx");
+  // apiJson throws Error(extractMessage) with NO status prefix, so /message.includes("404")/
+  // never matched and the friendly empty-state was dead. Must match the server body.
+  ok(/message\?\.includes\("No baseline"\)/.test(nb),
+    "network-baseline.tsx: empty-state must match the server's 'No baseline' 404 message (apiJson has no status prefix)");
+}
+
+// ── 201. SOC leaderboard 'monthly' must query the requested period, not all_time ────
+{
+  const sg = stripComments(read("server/socGamificationRoutes.ts"));
+  // The monthly branch hard-coded periodType='all_time', so "This Month" silently showed
+  // all-time standings. It must query safePeriod (with an all_time fallback), like the
+  // daily/weekly path — no special-case monthly block.
+  ok(/eq\(socAnalystMetrics\.periodType, safePeriod as any\)/.test(sg) &&
+     !/if \(safePeriod === "monthly"\)/.test(sg),
+    "socGamificationRoutes.ts: leaderboard must query the requested periodType (no monthly→all_time special-case)");
+}
+
+// ── 202. Billing usage must return reportsGenerated (tile was permanently 0) ────────
+{
+  const mr = stripComments(read("server/routes/missingRoutes.ts"));
+  ok(/reportsGenerated: reportCount\?\.count \|\| 0/.test(mr) &&
+     /\.from\(reports\)/.test(mr),
+    "missingRoutes.ts: /billing/usage must return reportsGenerated so the billing tile isn't stuck at 0");
+}
+
+// ── 203. Fleet-query batch poll must stop at a terminal rollup status ───────────────
+{
+  const fq = read("client/src/pages/fleet-query.tsx");
+  // activeBatchId is never cleared, so a fixed interval hammered the batch-detail endpoint
+  // forever on immutable data. The poll must stop once the batch is terminal.
+  ok(/\["completed", "failed", "expired", "partial"\]\.includes\(s\)/.test(fq) &&
+     /refetchInterval: \(q\) =>/.test(fq),
+    "fleet-query.tsx: batch-detail poll must stop at a terminal rollup status, not poll immutable data forever");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
