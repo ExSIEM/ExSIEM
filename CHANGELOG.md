@@ -2,6 +2,40 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.211.0] - 2026-07-13
+
+### Round 106 — SOAR "On Success: stop" silently ignored (destructive steps ran anyway)
+
+- **The success-path halt token was never honored for builder-authored playbooks
+  (`server/soarEngine.ts`).** The visual playbook builder's "On Success" dropdown
+  (`client/src/pages/soar-playbooks.tsx`) only ever emits
+  `continue`/`stop`/`skip_next`, but the engine's non-condition success handler
+  checked only the schema token `"end"` for a halt (`onSuccess === "end"`). A
+  builder-authored `"stop"` — the token an analyst picks to halt a run after a
+  triage step and *before* the destructive containment steps — matched no branch
+  and fell through to the default `"continue"`, so `block_ip` / `isolate_host` /
+  `disable_user` executed unconditionally despite the operator gating them off.
+  This is precisely the scenario the existing "On Success: End" guard was written
+  for, but the guard wired the token `"end"` while the UI only emits `"stop"`, so
+  no builder-authored playbook could ever trigger it. **Fix:** the engine now
+  treats `"stop"` as a synonym for `"end"` (halt, `finalStatus = "completed"`),
+  mirroring the failure path where `onFailure === "stop"` already halts.
+
+- **Deferred (documented, no fix this round) — builder-authored
+  `send_notification` steps always fail.** The `send_notification` editor collects
+  only `recipient` + `message`, but the executor's every delivery branch requires
+  `config.webhookUrl` (and none read `recipient`), so a builder-authored step hits
+  the "No webhook URL configured" branch, throws, and — with the builder's default
+  `onFailure="stop"` — halts the whole playbook. The correct fix is a product
+  decision: the executor has no email or in-app notification delivery path at all
+  (no in-app `notifications` table/writer exists), so it requires either wiring an
+  internal notification sink or surfacing `channelType`/`webhookUrl` in the editor.
+  Flagged rather than masked (marking an undelivered notification as "sent" would
+  hide a real delivery gap).
+
+- **Gates:** `tsc --noEmit` 0 errors; security-regression invariants pass (+1:
+  #215 SOAR onSuccess "stop" halt); smoke 13,882 pass.
+
 ## [2.210.0] - 2026-07-13
 
 ### MEDIUM — data-export webhook secret + Splunk HEC token stored plaintext

@@ -2335,6 +2335,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "dashboard.tsx: severity/threat-feed/system-overview cards must receive a loading prop (dashboardStatsPending) so the first-fetch window shows a spinner, not a false 'environment is secure' empty state");
 }
 
+// ── 215. SOAR onSuccess must honor the builder's "stop" token as a halt (== "end") ─
+{
+  const se = stripComments(read("server/soarEngine.ts"));
+  // The visual builder's "On Success" dropdown only emits continue|stop|skip_next.
+  // The engine's success-path handler checked only "end", so a builder-authored
+  // "stop" (the analyst's halt token) matched no branch and fell through to
+  // "continue" — running the destructive block_ip/isolate_host steps the operator
+  // meant to gate off. onSuccess "stop" must halt (finalStatus completed), mirroring
+  // the failure path where onFailure "stop" already halts.
+  ok(/if \(onSuccess === "end" \|\| onSuccess === "stop"\)/.test(se),
+    "soarEngine.ts: onSuccess must treat the builder-emitted \"stop\" token as a halt (synonym for \"end\"), or a triage step set to stop before destructive actions is ignored");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

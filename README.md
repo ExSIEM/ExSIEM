@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.210.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.211.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.210.0) — MEDIUM: data-export webhook secret + Splunk HEC token now encrypted at rest:** the
+> **Latest (2.211.0) — Round 106: SOAR "On Success: stop" was silently ignored (destructive steps ran anyway):**
+> a verified full-audit finding. The visual playbook builder's "On Success" dropdown only ever emits
+> `continue`/`stop`/`skip_next` (`soar-playbooks.tsx`), but the engine's success-path handler
+> (`server/soarEngine.ts`) checked only the schema token `"end"` for a halt. A builder-authored `"stop"` — the token an
+> analyst picks to halt a run after a triage step, *before* the destructive containment steps — matched no branch and
+> fell through to `"continue"`, so `block_ip`/`isolate_host`/`disable_user` executed unconditionally despite the
+> operator gating them off. This is exactly the scenario the existing "On Success: End" guard was written for, but the
+> fix wired the token `"end"` while the UI only emits `"stop"`. The engine now treats `"stop"` as a synonym for `"end"`
+> (halt with `completed`), mirroring the failure path where `onFailure="stop"` already halts. New security-regression
+> invariant (#215). tsc + security gate green. (A second finding — builder-authored `send_notification` steps carry
+> only `recipient`+`message` but the executor requires a `webhookUrl`, so they always fail/halt — is documented as a
+> deferred product decision: the executor has no email/in-app delivery path, so the correct fix is to either wire an
+> internal notification sink or surface `channelType`/`webhookUrl` in the editor.) See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.210.0) — MEDIUM: data-export webhook secret + Splunk HEC token now encrypted at rest:** the
 > `data_export_webhooks.secret` (HMAC signing key) and `data_export_hec.hec_token` (a live Splunk ingest token) were
 > stored in **cleartext**, unlike every other stored credential (bucket creds are `encryptField`'d, API keys hashed).
 > The GET routes already omit them from responses — so the code knows they're sensitive — yet any DB-read exposure (a

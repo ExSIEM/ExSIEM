@@ -933,9 +933,16 @@ export async function executePlaybook(
       // steps (block_ip/isolate_host/disable_user) was ignored and every later
       // step still ran. Condition steps encode their branch via _skipNext/
       // _endPlaybook already, so they're excluded here to avoid double-handling.
+      //
+      // "stop" is a synonym for "end": the visual builder's "On Success" dropdown
+      // only ever emits continue|stop|skip_next (soar-playbooks.tsx), so a
+      // builder-authored "stop" — the token an analyst picks to halt before the
+      // destructive steps — matched NO branch here and silently fell through to
+      // "continue", running block_ip/isolate_host anyway. Accept it (mirroring the
+      // failure path, where onFailure="stop" already means halt) so the gate works.
       if (step.actionType !== "condition") {
         const onSuccess = (step.onSuccess ?? "continue") as string;
-        if (onSuccess === "end") {
+        if (onSuccess === "end" || onSuccess === "stop") {
           finalStatus = "completed";
           break;
         } else if (onSuccess === "skip_next") {
