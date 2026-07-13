@@ -329,6 +329,8 @@ jobs:
         run: npx tsx tests/ai-domain-lock.test.ts
       - name: "Per-user AI model ACL (granular allowlist enforcement)"
         run: npx tsx tests/ai-model-acl.test.ts
+      - name: "AI-model endpoint SSRF (DNS re-check gated on loopback literal, not attacker-supplied modelType)"
+        run: npx tsx tests/ai-model-ssrf.test.ts
       - name: "Per-user AI task ACL (granular feature allowlist)"
         run: npx tsx tests/ai-task-acl.test.ts
       - name: "AI tenant lock (no cross-tenant model use)"

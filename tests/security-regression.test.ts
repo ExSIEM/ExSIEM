@@ -677,11 +677,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 {
   const rt = stripComments(read("server/routes.ts"));
   // Both the create and update handlers must resolve+re-check the endpoint (not just
-  // the URL literal) for non-local model types, so a public hostname pointing at an
-  // internal/metadata IP can't be stored as an SSRF endpoint.
-  const dnsGuards = rt.match(/!LOCAL_AI_MODEL_TYPES\.has\([^)]*\)\s*&&\s*\n?\s*!\(await isPublicFetchUrlSafe\(req\.body\.endpoint\)\)/g) || [];
+  // the URL literal), so a hostname pointing at an internal/metadata IP can't be
+  // stored as an SSRF endpoint. The resolving check must be gated on a loopback
+  // LITERAL (isLoopbackEndpoint) — NOT on the request-supplied modelType, which a
+  // caller could set to a local type to skip the check (SSRF read-oracle bypass).
+  const dnsGuards = rt.match(/!isLoopbackEndpoint\(req\.body\.endpoint\)\s*&&\s*\n?\s*!\(await isPublicFetchUrlSafe\(req\.body\.endpoint\)\)/g) || [];
   ok(dnsGuards.length >= 2,
-    "routes.ts: AI-model create AND update must DNS-resolve the endpoint via isPublicFetchUrlSafe for non-local types");
+    "routes.ts: AI-model create AND update must DNS-resolve the endpoint via isPublicFetchUrlSafe, gated on a loopback literal (not the modelType)");
+  // The old attacker-controllable bypass must be gone: no isPublicFetchUrlSafe
+  // call may be gated on LOCAL_AI_MODEL_TYPES.has(modelType).
+  ok(!/LOCAL_AI_MODEL_TYPES\.has\([^)]*\)\s*&&\s*\n?\s*!\(await isPublicFetchUrlSafe\(/.test(rt),
+    "routes.ts: the AI-model DNS-resolving SSRF check is not gated on the attacker-supplied modelType");
 }
 
 // ── 71. isAllowedFetchUrl must not allow RFC-1918 for local model types ─────────

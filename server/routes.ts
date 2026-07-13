@@ -220,6 +220,23 @@ function isAllowedFetchUrl(raw: string, modelType?: string): boolean {
   return !isPrivateHost(h);
 }
 
+// A loopback endpoint literal (localhost / 127.x / ::1). Local AI runtimes
+// (Ollama, vLLM, llamafile, …) legitimately run on the same host, so the
+// DNS-resolving SSRF re-check may be skipped ONLY for a literal loopback host.
+// It must NOT be skipped based on a request-supplied modelType: a caller who
+// declares modelType:"ollama" with endpoint a HOSTNAME that resolves to an
+// internal/metadata IP would otherwise bypass the resolving check entirely
+// (the literal isAllowedFetchUrl check can't see where a hostname resolves),
+// turning the model /test into an SSRF read-oracle against the internal network.
+function isLoopbackEndpoint(raw: string): boolean {
+  try {
+    const h = new URL(raw).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    return h === 'localhost' || /^127\./.test(h) || h === '::1' || h.startsWith('::ffff:127.');
+  } catch {
+    return false;
+  }
+}
+
 // CSV Processing function
 function parseCsvLine(line: string): string[] {
   const fields: string[] = [];
@@ -444,10 +461,12 @@ async function testAiModel(model: any) {
           error: "SSRF protection: private or loopback endpoints are not permitted",
         };
       }
-      // DNS-resolving re-check for non-local types (create/patch validate at store time, but a
-      // stored endpoint can DNS-rebind, and the literal check above misses a public hostname
-      // that resolves to an internal/metadata IP). Mirrors the create/update handlers.
-      if (model.endpoint && !LOCAL_AI_MODEL_TYPES.has(model.modelType) &&
+      // DNS-resolving re-check for every non-loopback endpoint (the literal check
+      // above misses a hostname that resolves to an internal/metadata IP). Gated on
+      // the endpoint being a loopback LITERAL — not on the request-supplied
+      // modelType — so declaring modelType:"ollama" with a hostname can't skip the
+      // resolving check and turn /test into an SSRF read-oracle. Mirrors create/update.
+      if (model.endpoint && !isLoopbackEndpoint(model.endpoint) &&
           !(await isPublicFetchUrlSafe(model.endpoint))) {
         return {
           success: false,
@@ -7038,11 +7057,13 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (req.body.endpoint && !isAllowedFetchUrl(req.body.endpoint, req.body.modelType)) {
         return res.status(400).json({ message: "Endpoint URL is not allowed. Private/loopback addresses are only permitted for local model types (ollama, vllm, llamafile, etc.)." });
       }
-      // The literal guard above cannot see a public hostname whose DNS A record points
-      // at an internal/metadata IP. For non-local model types, resolve and re-check
-      // every address (matches the DNS-resolving guard used on all other outbound
-      // fetch surfaces) so a crafted hostname can't be stored as an SSRF endpoint.
-      if (req.body.endpoint && !LOCAL_AI_MODEL_TYPES.has(req.body.modelType) &&
+      // The literal guard above cannot see a hostname whose DNS A record points at
+      // an internal/metadata IP. Resolve and re-check every non-loopback endpoint
+      // (matches the DNS-resolving guard used on all other outbound fetch surfaces).
+      // Gated on a loopback LITERAL — not on the request-supplied modelType — so a
+      // caller can't declare modelType:"ollama" to store a hostname that resolves
+      // internally as an SSRF endpoint.
+      if (req.body.endpoint && !isLoopbackEndpoint(req.body.endpoint) &&
           !(await isPublicFetchUrlSafe(req.body.endpoint))) {
         return res.status(400).json({ message: "Endpoint URL is not allowed (resolves to a non-public address)." });
       }
@@ -7106,9 +7127,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (req.body.endpoint && !isAllowedFetchUrl(req.body.endpoint, effectiveModelType)) {
         return res.status(400).json({ message: "Endpoint URL is not allowed. Private/loopback addresses are only permitted for local model types (ollama, vllm, llamafile, etc.)." });
       }
-      // DNS-resolving re-check for non-local types (see create handler): blocks a public
-      // hostname that resolves to an internal/metadata address from being stored.
-      if (req.body.endpoint && !LOCAL_AI_MODEL_TYPES.has(effectiveModelType) &&
+      // DNS-resolving re-check for every non-loopback endpoint (see create handler):
+      // blocks a hostname that resolves to an internal/metadata address. Gated on a
+      // loopback LITERAL, not the modelType, so it can't be bypassed by declaring a
+      // local model type.
+      if (req.body.endpoint && !isLoopbackEndpoint(req.body.endpoint) &&
           !(await isPublicFetchUrlSafe(req.body.endpoint))) {
         return res.status(400).json({ message: "Endpoint URL is not allowed (resolves to a non-public address)." });
       }
