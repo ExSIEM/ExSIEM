@@ -7246,8 +7246,16 @@ function parseAWSELB(line: string): NormalizedLog | null {
   const ts = fields[1];
   const clientPort = fields[3] || "";
   const clientIp = clientPort.split(":")[0];
-  const status = parseInt(fields[7]) || 200;
-  const request = fields[11] || "";
+  // ALB access-log positional layout: [5] request_processing_time,
+  // [6] target_processing_time, [7] response_processing_time, [8] elb_status_code,
+  // [9] target_status_code, [10] received_bytes, [11] sent_bytes, [12..] "METHOD url proto".
+  // The status/request were read from [7] (a processing-time float → parseInt→0→200)
+  // and [11] (sent_bytes), so every ALB 4xx/5xx was mis-labeled info/allow and the
+  // method/URL were garbage. Read elb_status_code from [8] and the request from the
+  // quoted field (starts with an uppercase HTTP method, so it won't match the
+  // lowercase user-agent quote).
+  const status = parseInt(fields[8]) || 200;
+  const request = line.match(/"([A-Z]+\s+[^"]*)"/)?.[1] || "";
   const method = request.split(" ")[0] || "GET";
   const url = request.split(" ")[1] || "";
   return {

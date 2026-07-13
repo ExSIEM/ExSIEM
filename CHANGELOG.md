@@ -2,6 +2,29 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.219.0] - 2026-07-13
+
+### Round 110 — AWS ALB access-log parser read status/request from the wrong columns
+
+- **`parseAWSELB` mis-indexed the ALB positional layout (`server/logParsers.ts`).**
+  The parser read the HTTP status from `fields[7]` and the request from
+  `fields[11]`, but the ALB access-log layout is `[5]` request_processing_time,
+  `[6]` target_processing_time, `[7]` response_processing_time, `[8]`
+  elb_status_code, `[9]` target_status_code, `[10]` received_bytes, `[11]`
+  sent_bytes, `[12..]` the quoted `"METHOD url proto"`. So `parseInt(fields[7])`
+  parsed a processing-time float (e.g. `"0.000"` → `0` → `|| 200`), pinning the
+  parsed status to **200** for essentially every ALB line, and `fields[11]` gave the
+  sent-bytes count as the "request" (→ `method="512"`, empty URL). Every ALB 4xx/5xx
+  was therefore mis-severitied as `info`/`allow` — dropping it out of severity-based
+  alerting — and the message's method/URL were garbage. **Fix:** read
+  `elb_status_code` from `fields[8]` and extract the request from the quoted
+  uppercase-method field (`/"([A-Z]+\s+[^"]*)"/`, which won't match the lowercase
+  user-agent quote), so a 503 correctly maps to `error`/`deny` with the real
+  `GET /login`.
+
+- **Gates:** `tsc --noEmit` 0 errors; security-regression invariants pass (+1:
+  #223 ALB column indices); smoke 13,882 pass.
+
 ## [2.218.0] - 2026-07-13
 
 ### MEDIUM — AI inference path pins the connect IP for custom endpoints

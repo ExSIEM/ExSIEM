@@ -2437,6 +2437,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers.ts parseAzureLog: obj.level must be passed into normalizeLevel (parenthesized fallback), not used as a truthiness gate that collapses every Azure severity to warn");
 }
 
+// ── 223. parseAWSELB must read elb_status_code from [8] and the request from the quote ─
+{
+  const lp = read("server/logParsers.ts");
+  // ALB layout: [7] is response_processing_time (a float), [8] is elb_status_code,
+  // [11] is sent_bytes, [12..] is the quoted "METHOD url proto". Reading status from
+  // [7] (→parseInt 0 →200) and request from [11] mis-labeled every 4xx/5xx as
+  // info/allow and produced a garbage method/URL. Status must come from [8]; the
+  // request from the quoted uppercase-method field.
+  ok(/const status = parseInt\(fields\[8\]\) \|\| 200/.test(lp) &&
+     /const request = line\.match\(\/"\(\[A-Z\]\+\\s\+\[\^"\]\*\)"\/\)\?\.\[1\] \|\| ""/.test(lp),
+    "logParsers.ts parseAWSELB: status must be elb_status_code (fields[8]) and request the quoted METHOD-url field, not response_processing_time (fields[7]) / sent_bytes (fields[11])");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

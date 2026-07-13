@@ -9,9 +9,19 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.218.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.219.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.218.0) — MEDIUM: AI inference now pins the connect IP for custom endpoints (DNS-rebind TOCTOU):** a
+> **Latest (2.219.0) — Round 110: AWS ALB access-log parser read status/request from the wrong columns:** a verified
+> full-audit finding. `parseAWSELB` (`server/logParsers.ts`) read the HTTP status from `fields[7]` and the request from
+> `fields[11]`, but in the ALB access-log positional layout `[7]` is `response_processing_time` (a float) and `[11]` is
+> `sent_bytes` — `elb_status_code` is `[8]` and the request is the quoted `"METHOD url proto"` at `[12..]`. So
+> `parseInt("0.000") || 200` pinned the parsed status to **200** for every ALB line, and the request became the byte
+> count: every ALB 4xx/5xx was mis-severitied as `info`/`allow` (dropping it out of alerting), and the message's
+> method/URL were garbage. The parser now reads `elb_status_code` from `fields[8]` and extracts the request from the
+> quoted uppercase-method field (so a 503 → `error`/`deny` with the real `GET /login`). New security-regression
+> invariant (#223). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.218.0) — MEDIUM: AI inference now pins the connect IP for custom endpoints (DNS-rebind TOCTOU):** a
 > tenant-configured custom AI endpoint passes a store-time public-DNS check, but the OpenAI/Anthropic SDKs' native
 > fetch re-resolves the hostname at connect — so a name that validated public could rebind to an internal/metadata IP
 > before an inference call dials it (the store-time check is a one-time snapshot; the connect-time pin used on every
