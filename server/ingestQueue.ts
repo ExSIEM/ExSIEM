@@ -115,7 +115,17 @@ export async function enqueueToIngestQueue(rows: IngestQueueRow[]): Promise<{ en
   const messages     = rows.map(r => r.message ?? "");
   const sourceIps    = rows.map(r => r.sourceIp ?? null);
   const destIps      = rows.map(r => r.destinationIp ?? null);
-  const ports        = rows.map(r => (r.port == null ? null : r.port));
+  const ports        = rows.map(r => {
+    // Clamp to a valid PG int4 (0-65535), mirroring batchLogWriter.normalize(). An
+    // out-of-range port (e.g. Palo Alto's 2147483648 sentinel, which several parsers
+    // emit via raw parseInt without safePort) would make the whole `unnest($8::int4[])`
+    // INSERT throw "integer out of range". Unlike createSecurityLogBatch this queue
+    // path has NO dead-letter fallback, so one poison row permanently blocks its entire
+    // batch and stalls the source's retries — durable data loss. Drop only the bad port.
+    if (r.port == null) return null;
+    const pn = Number(r.port);
+    return (Number.isFinite(pn) && pn >= 0 && pn <= 65535) ? Math.trunc(pn) : null;
+  });
   const protocols    = rows.map(r => r.protocol ?? null);
   const actions      = rows.map(r => r.action ?? null);
   const users        = rows.map(r => r.user ?? null);

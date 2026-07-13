@@ -928,7 +928,12 @@ export async function pollDuo(c: EdrCollector): Promise<{ events: BatchLogEntry[
   // Duo uses HMAC-SHA1 signature auth
   const date = new Date().toUTCString();
   const path = "/admin/v2/logs/authentication";
-  const params = `mintime=${mintimeMs}&limit=1000`;
+  // Duo's Admin API canonicalization sorts the query params alphabetically by key
+  // before building the signed string (and re-sorts server-side to verify). The params
+  // must therefore be in sorted order — "limit" before "mintime" — in BOTH the signed
+  // canonical string and the request URL, or every poll fails signature verification
+  // (401) and the Duo auth-log collector ingests nothing.
+  const params = `limit=1000&mintime=${mintimeMs}`;
   const canon  = [date, "GET", host.replace(/^https?:\/\//, ""), path, params].join("\n");
   const sig    = crypto.createHmac("sha1", skey).update(canon).digest("hex");
   const authHeader = `Basic ${Buffer.from(`${ikey}:${sig}`).toString("base64")}`;
@@ -1450,7 +1455,10 @@ export async function testCollectorConnectivity(
         break;
       }
       case "github_audit": {
-        const org = c.extraConfig?.org ?? "";
+        // Read the UI key (githubOrg) first, matching the poller; the test previously
+        // read only the legacy `org`, so a UI-configured collector tested against an
+        // empty org → 404 → "Test failed" even though scheduled polling worked.
+        const org = c.extraConfig?.githubOrg ?? c.extraConfig?.org ?? "";
         const res = await fetch(
           `${c.baseUrl ?? "https://api.github.com"}/orgs/${encodeURIComponent(org)}`,
           {
@@ -1466,7 +1474,8 @@ export async function testCollectorConnectivity(
         break;
       }
       case "cloudflare": {
-        const zoneId = c.extraConfig?.zone_id ?? "";
+        // Read the UI key (zoneId) first, matching the poller (legacy: zone_id).
+        const zoneId = c.extraConfig?.zoneId ?? c.extraConfig?.zone_id ?? "";
         const res = await fetch(
           `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(zoneId)}`,
           {

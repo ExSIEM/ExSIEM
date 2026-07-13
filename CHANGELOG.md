@@ -2,6 +2,39 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.170.0] - 2026-07-13
+
+### Round 76: ingest poison-port data loss + Duo/GitHub/Cloudflare connector fixes
+
+Four fixes to the ingest and connector paths, each verified against source.
+
+- **`pg`-mode ingest queue dropped a whole batch on an out-of-range port
+  (`ingestQueue.ts`).** `enqueueToIngestQueue` bound `port` straight into
+  `unnest($8::int4[])` with no clamp, while the in-process path
+  (`batchLogWriter.normalize`) clamps to 0–65535. A single out-of-int4-range port
+  (e.g. Palo Alto/SonicWall's `2147483648` sentinel, which several parsers emit via
+  raw `parseInt` without `safePort`) made the bulk INSERT throw "integer out of range".
+  Unlike `createSecurityLogBatch`, this queue path has no chunked/dead-letter fallback,
+  so one poison row permanently blocked its entire batch and the source retried the
+  same batch forever — durable data loss in the mode built for horizontal-scale
+  durability. The queue path now clamps the port like `normalize()` (drops only the
+  bad value, keeps the log).
+- **Duo poll HMAC signed unsorted params → every poll 401'd (`edrCollectors.ts`).**
+  `pollDuo` built the signed canonical string with `mintime` before `limit`, but Duo's
+  Admin API canonicalization sorts query params alphabetically before signing (and
+  re-sorts server-side to verify). The signature therefore never matched, so every Duo
+  poll was rejected and the Duo MFA/authentication-log collector ingested zero events
+  (an account-takeover detection blind spot). Params are now sorted (`limit` before
+  `mintime`) in both the signed string and the request URL. New gate invariant #160.
+- **GitHub / Cloudflare Test-Connection read the wrong config keys
+  (`edrCollectors.ts`).** The connectivity test read only the legacy `org` / `zone_id`
+  `extraConfig` keys, but the UI stores (and the pollers read) `githubOrg` / `zoneId`.
+  So "Test Connection" built `/orgs/` and `/zones/` with an empty value → 404 → "Test
+  failed" for any UI-configured collector, even though scheduled polling of the same
+  collector worked. The test now reads the UI keys first (legacy as fallback).
+
+Gates: tsc clean, smoke 13,882/0, security-regression 230/0 (1 new invariant).
+
 ## [2.169.0] - 2026-07-13
 
 ### Adversarial review: Sigma-import YAML alias-expansion DoS (agent control-plane clean)

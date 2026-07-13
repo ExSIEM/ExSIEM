@@ -1668,6 +1668,16 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "sigmaImporter.ts: id-less dedup key must use the bounded boundedKey walk, not JSON.stringify(sigma.detection) (YAML alias-expansion DoS)");
 }
 
+// ── 160. Duo poll params must be sorted for the HMAC signature to verify ──────────
+{
+  const edr = stripComments(read("server/edrCollectors.ts"));
+  // Duo's Admin API canonicalization sorts query params alphabetically before signing
+  // and re-sorts to verify; the signed string must use sorted params (limit < mintime)
+  // or every Duo poll 401s and the auth-log collector ingests nothing.
+  ok(/const params\s*=\s*`limit=1000&mintime=\$\{mintimeMs\}`/.test(edr),
+    "edrCollectors.ts: Duo poll params must be sorted (limit before mintime) so the HMAC signature matches Duo's canonicalization");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

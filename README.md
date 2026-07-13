@@ -9,9 +9,25 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.169.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.170.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.169.0) — Adversarial review: Sigma-import YAML alias-expansion DoS (agent control-plane clean):** a
+> **Latest (2.170.0) — Round 76: ingest poison-port data loss + Duo/GitHub/Cloudflare connector fixes:** four fixes
+> to the ingest and connector paths. **Ingest durability —** the `pg`-mode ingest queue (`enqueueToIngestQueue`)
+> bound `port` straight into `unnest($8::int4[])` with no range clamp, while the in-process path
+> (`batchLogWriter.normalize`) clamps to 0–65535; a single out-of-int4-range port (e.g. Palo Alto/SonicWall's
+> `2147483648` sentinel, which several parsers emit via raw `parseInt`) made the whole bulk INSERT throw "integer
+> out of range" — and this queue path has **no** dead-letter fallback, so one poison row permanently blocked its
+> entire batch and stalled the source's retries (durable data loss in the mode built for horizontal-scale
+> durability); the queue path now clamps like `normalize()`. **Duo collector —** the Duo Admin API poll signed its
+> HMAC over **unsorted** query params (`mintime` before `limit`), but Duo canonicalizes by sorting alphabetically,
+> so every poll failed signature verification (401) and the Duo MFA/auth-log collector ingested nothing — a real
+> account-takeover blind spot; params are now sorted (`limit` before `mintime`) in both the signed string and the
+> URL. **GitHub / Cloudflare Test-Connection —** the connectivity test read only the legacy `org` / `zone_id`
+> extraConfig keys while the UI (and the pollers) use `githubOrg` / `zoneId`, so "Test Connection" always failed
+> for UI-configured collectors even though scheduled polling worked; the test now reads the UI keys first. 1 new
+> gate invariant; gate 230/230, tsc + smoke (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.169.0) — Adversarial review: Sigma-import YAML alias-expansion DoS (agent control-plane clean):** a
 > two-cluster sweep (endpoint-agent control plane, file-upload/import handlers), one verified defect fixed. **Sigma
 > import DoS (HIGH, cross-tenant) —** the importer's dedup key for an id-less rule did `JSON.stringify(detection)`, but
 > `detection` comes from `yaml.loadAll` which resolves YAML anchors/aliases as *shared object references*;
