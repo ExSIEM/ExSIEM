@@ -9,9 +9,22 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.217.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.218.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.217.0) — Round 109: ingest-node EPS overstated ~30× + Azure severity collapsed to "warn":** two
+> **Latest (2.218.0) — MEDIUM: AI inference now pins the connect IP for custom endpoints (DNS-rebind TOCTOU):** a
+> tenant-configured custom AI endpoint passes a store-time public-DNS check, but the OpenAI/Anthropic SDKs' native
+> fetch re-resolves the hostname at connect — so a name that validated public could rebind to an internal/metadata IP
+> before an inference call dials it (the store-time check is a one-time snapshot; the connect-time pin used on every
+> other outbound surface wasn't applied here). New `guardedFetch` (a Fetch-API-compatible function built on Node
+> http/https with `{ lookup: guardedLookup }`) makes the **connected IP the validated IP** — rejecting a
+> private/metadata resolution — while keeping Host/SNI as the hostname (cert validation unchanged); it streams (SSE
+> works) and never follows redirects. Only tenant-configured **non-local** custom endpoints route through it
+> (`shouldPinEndpoint`); the default cloud providers (not attacker-controlled) and local runtimes (loopback by
+> design) keep the SDK's native fetch, so the common paths are unchanged. New behavioral test (`ai-inference-ssrf-pin`,
+> 17 assertions) — including a deterministic proof that the OpenAI SDK v5 invokes the custom fetch and parses its
+> `Response`. This closes the last open item from the full-codebase audit. tsc + security gate 290 green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.217.0) — Round 109: ingest-node EPS overstated ~30× + Azure severity collapsed to "warn":** two
 > verified full-audit findings. **(1) HIGH: every Azure Activity/Diagnostic event was stored as `warn`.**
 > `parseAzureLog` (`server/logParsers.ts`) built `level` as
 > `normalizeLevel(obj.level || resultType==="Failure" || … ? "warn" : "info")` — but `===` binds tighter than `||`

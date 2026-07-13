@@ -2,6 +2,40 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.218.0] - 2026-07-13
+
+### MEDIUM — AI inference path pins the connect IP for custom endpoints
+
+- **A custom AI endpoint's DNS was validated at store time but re-resolved by the
+  SDK at connect (`aiModelProvider.ts`, `lib/ssrfGuard.ts`).** Creating a model
+  runs a DNS-resolving public-host check, but the OpenAI/Anthropic SDKs' native
+  fetch resolves the hostname again when it actually connects — a one-time snapshot
+  vs. the live resolution. A tenant-configured hostname that resolved public at
+  store time could rebind to an internal/metadata IP before an inference call
+  dialed it (the DNS-rebinding TOCTOU that `guardedLookup` closes everywhere else,
+  but which was not applied on the inference path).
+- **Fix: a pinning `guardedFetch`, used only for the rebinding surface.** New
+  `guardedFetch` in `ssrfGuard.ts` is a Fetch-API-compatible function built on Node
+  `http`/`https` with `{ lookup: guardedLookup }`, so the connected IP *is* the
+  validated IP (a private/metadata resolution is rejected at connect) while the Host
+  header and TLS SNI stay the hostname (cert validation unchanged). It exposes a
+  real streaming `Response` (`Readable.toWeb`, so SSE/streaming completions work)
+  and never follows redirects. `aiModelProvider.createOpenAIClient` passes it as the
+  SDK's `fetch` option **only** for tenant-configured, non-local custom endpoints
+  (`shouldPinEndpoint`) — the default cloud providers (not attacker-controlled) and
+  local runtimes (loopback by design) keep the SDK's native fetch, so the common
+  paths have no behavior change. The pin flag is part of the client cache key.
+  Anthropic is only ever the default cloud (custom endpoints route through the
+  OpenAI-compatible path), so it is untouched. No new dependency (undici isn't
+  importable; the fix uses Node's own http stack).
+- **Test:** new `ai-inference-ssrf-pin.test.ts` (17 assertions) — `guardedFetch`
+  blocks loopback/RFC1918/metadata/IPv6-loopback literals and metadata hostnames,
+  rejects non-http schemes, *attempts* a public IP (a connect/abort error, not an
+  SSRF block), and — deterministically, no network — the OpenAI SDK v5 invokes the
+  provided fetch and parses a `Response` it returns (confirming the plumbing is
+  compatible). Plus wiring invariants. Registered in CI. This closes the last open
+  finding from the full-codebase audit.
+
 ## [2.217.0] - 2026-07-13
 
 ### Round 109 — Azure severity collapse + ingest-node EPS ~30× overstatement
