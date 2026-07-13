@@ -31,9 +31,11 @@
  *       A non-empty taint containing 'E' (unsigned module) or 'O' (out-of-tree)
  *       marks the module unsigned/out-of-tree -> escalate to error (T1014).
  *   Windows (via driverquery — ships on every edition, no PowerShell needed):
- *     • `driverquery /v /fo csv` -> CSV of drivers; rows whose Driver Type is
- *       Kernel and (best-effort) State Running are kept (parseDriverqueryCsv). A
- *       newly-Running kernel driver == a new load (BYOVD / rootkit shape).
+ *     • `driverquery /v /fo csv` -> CSV of kernel-mode drivers (parseDriverqueryCsv
+ *       parses all rows with their State); the collector baselines only those that
+ *       are actually RUNNING (loaded into the kernel), so a Stopped→Running
+ *       transition == a new load (the BYOVD / rootkit shape: register the driver's
+ *       service, then start it). A definitively Stopped driver is not baselined.
  *       (Alternate: `Get-CimInstance Win32_SystemDriver` is available when
  *       driverquery is missing; driverquery is implemented as the primary.)
  *   macOS (best-effort):
@@ -442,19 +444,25 @@ function createKmod(options = {}) {
     if (!csv) return;
     for (const d of parseDriverqueryCsv(csv)) {
       if (!d || !d.name) continue;
-      // A kernel driver that is not Running is loaded-on-disk but not active; a
-      // Running kernel driver is the live BYOVD / rootkit surface. State may be
-      // absent (best-effort) — keep the row but only flag Running as active.
+      // Only a RUNNING kernel driver is actually loaded into kernel memory — the
+      // live BYOVD / rootkit surface. A Stopped (registered-but-inactive) driver is
+      // on disk but not in the kernel, so it must NOT sit in the loaded-driver
+      // baseline: otherwise the classic BYOVD sequence — register the vulnerable
+      // driver's service (it appears Stopped), then START it (State→Running = loaded
+      // into the kernel) — never produces a `loaded` event, because the name was
+      // already baselined while Stopped and the diff keys on name. Keeping only
+      // Running rows normalizes Windows to Linux /proc/modules semantics (which
+      // lists only loaded modules), so a Stopped→Running transition surfaces as a
+      // new id → a loaded event. State can be absent on some editions (best-effort):
+      // when we genuinely can't tell, keep the row rather than drop a real driver.
       const running = d.state ? /running/i.test(d.state) : null;
+      if (running === false) continue; // definitively Stopped → not loaded into the kernel
       out.push(makeRecord({
         id: d.name, name: d.name, kind: d.kind || "kernel-driver",
         size: null, usedBy: d.displayName || null, state: d.state,
         path: d.path, signed: null, tainted: null,
         techniqueId: DEFAULT_TECHNIQUE_ID,
       }));
-      // running is captured on the record's state; the diff keys on name so a
-      // newly-Running driver appears as a new id when it was absent before.
-      void running;
     }
   }
 

@@ -464,6 +464,52 @@ section("Windows driverquery: enumeration + new driver load");
   assertEq(unload[0].metadata.name, "RTCore64", "windows: unloaded names the driver");
 }
 
+// ── Windows BYOVD: pre-registered (Stopped) driver later STARTED ──────────────
+section("Windows driverquery: Stopped→Running (BYOVD load) surfaces as loaded");
+{
+  // driverquery lists BOTH Running and Stopped kernel drivers. Only a Running
+  // driver is loaded into the kernel, so a Stopped (registered-but-inactive)
+  // driver must NOT be baselined — else starting it later (the classic BYOVD
+  // move: register the vulnerable driver's service, then start it) never emits a
+  // load because the name was already in the baseline while Stopped.
+  const drv = (specs: Array<[string, string]>) => {
+    const lines = ['"Module Name","Display Name","Driver Type","Path","State"'];
+    for (const [name, state] of specs) lines.push(`"${name}","${name} driver","Kernel","C:\\\\drivers\\\\${name}.sys","${state}"`);
+    return lines.join("\n");
+  };
+  const h = makeKmod({
+    platform: "win32",
+    exec: { "driverquery": drv([["beep", "Running"], ["RTCore64", "Stopped"]]) },
+  });
+  const st = h.p.enumerate();
+  assert(st.some((r: any) => r.name === "beep"), "byovd: a Running driver is baselined");
+  assert(!st.some((r: any) => r.name === "RTCore64"), "byovd: a Stopped registered driver is NOT baselined (not loaded into the kernel)");
+
+  h.p.poll(); // baseline: beep Running; RTCore64 Stopped (untracked)
+  assertEq(byType(h, "loaded").length, 0, "byovd: seeding while the driver is Stopped emits no load");
+
+  // The attacker STARTS the pre-registered vulnerable driver → State→Running.
+  h.execMap["driverquery"] = drv([["beep", "Running"], ["RTCore64", "Running"]]);
+  h.p.poll();
+  const load = byType(h, "loaded");
+  assertEq(load.length, 1, "byovd: Stopped→Running emits exactly one loaded event (the BYOVD moment)");
+  assertEq(load[0].metadata.name, "RTCore64", "byovd: the started driver is named");
+  assertEq(load[0].metadata.techniqueId, "T1547.006", "byovd: the load carries T1547.006");
+
+  // Stopping it again (unloaded from the kernel) → one unloaded event.
+  h.events.length = 0;
+  h.execMap["driverquery"] = drv([["beep", "Running"], ["RTCore64", "Stopped"]]);
+  h.p.poll();
+  assertEq(byType(h, "unloaded").length, 1, "byovd: Running→Stopped emits one unloaded event");
+
+  // A driver with NO State column (best-effort editions) is kept, not dropped.
+  const h2 = makeKmod({
+    platform: "win32",
+    exec: { "driverquery": '"Module Name","Display Name","Driver Type","Path"\n"nostate","n","Kernel","C:\\\\drivers\\\\n.sys"' },
+  });
+  assert(h2.p.enumerate().some((r: any) => r.name === "nostate"), "byovd: a driver with unknown State is kept (best-effort, not dropped)");
+}
+
 // ── macOS kextstat lifecycle ──────────────────────────────────────────────────
 section("macOS kextstat: enumeration + new kext load");
 {
