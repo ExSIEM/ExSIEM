@@ -55,6 +55,17 @@ const MAX_IP_CACHE = 100_000; // soft cap to bound memory; LRU evict on overflow
 // Per-tenant maps so two tenants with the same IP don't interfere.
 const _ipStateByTenant = new Map<string, Map<string, IpState>>();
 
+// Throttle for the inline stale-state sweep. The per-tenant 100k soft-cap only
+// drops entries on overflow (never on staleness), and the outer per-tenant map
+// is never trimmed by the hot path at all — so without a periodic sweep an idle
+// tenant that once saw many IPs holds that state forever, and the outer map grows
+// by one submap per distinct tenantId ever observed. We run evictStaleIpState at
+// most once per minute from the scoring path itself (a single timestamp compare
+// per event; the full sweep only fires on the minute boundary) so no separate
+// per-worker interval has to be remembered to keep memory bounded.
+const EVICT_SWEEP_INTERVAL_MS = 60_000;
+let _lastEvictSweep = 0;
+
 // High-risk keywords. Lowercase, substring-matched. Order doesn't matter.
 // Curated for SIEM signal — known attack patterns + LOLbins + credentials.
 const HIGH_RISK_KEYWORDS = [
@@ -112,6 +123,13 @@ export interface ThreatScoreResult {
  * counts). Cheap — a single Map lookup + 2-3 writes per call.
  */
 export function computeThreatScore(log: ThreatScoreInput, now: number = Date.now()): ThreatScoreResult {
+  // Keep the per-IP / per-tenant state bounded without a separate interval:
+  // sweep stale entries at most once a minute, inline (see EVICT_SWEEP note).
+  if (now - _lastEvictSweep >= EVICT_SWEEP_INTERVAL_MS) {
+    _lastEvictSweep = now;
+    evictStaleIpState(now);
+  }
+
   const flags: string[] = [];
   let score = 0;
 
