@@ -2,6 +2,35 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.203.0] - 2026-07-13
+
+### HIGH — AI-model endpoint SSRF: the DNS guard was bypassable via modelType
+
+- **A request-supplied `modelType` skipped the DNS-resolving SSRF check
+  (`routes.ts`).** Creating / patching / testing an AI model validates the
+  endpoint with a literal check (`isAllowedFetchUrl` → `isPrivateHost`, blocks
+  private-IP *literals*) and a DNS-resolving check (`isPublicFetchUrlSafe`, catches
+  a *hostname* that resolves to an internal/metadata IP). The resolving check was
+  gated on `!LOCAL_AI_MODEL_TYPES.has(modelType)`, and `modelType` comes from the
+  request body — so a caller declaring `modelType:"ollama"` (or vllm/llamafile/…)
+  with an endpoint hostname whose DNS record points at `169.254.169.254` (or any
+  internal IP) skipped the only check that resolves DNS. `isAllowedFetchUrl` passed
+  (a hostname is not a private *literal*), and `POST /api/ai-models/:id/test`
+  returned the internal service's HTTP status and, on a 200, the full JSON body to
+  the caller — a server-side request-forgery read-oracle against the internal
+  network / cloud metadata, reachable by a per-tenant admin (crosses the
+  tenant→infrastructure boundary).
+- **Fix: gate the DNS re-check on a loopback literal, not the modelType.** A new
+  `isLoopbackEndpoint` helper recognizes only `localhost` / `127.x` / `::1`. At all
+  three sites (test, create, patch) the resolving check now runs for every
+  **non-loopback** endpoint regardless of `modelType`, so a hostname is always
+  resolved and re-checked. Legitimate local runtimes on loopback still pass; the
+  literal `isAllowedFetchUrl` guard still blocks RFC1918/link-local/metadata
+  literals (including for local types) as defense in depth.
+- **Test:** new `ai-model-ssrf.test.ts` (6 source-invariant assertions) and
+  security-regression invariant #70 rewritten to assert the modelType-independent
+  gating and the absence of the old bypass. tsc + security-regression gate 279.
+
 ## [2.202.0] - 2026-07-13
 
 ### Round 103: Go log-processor parser fidelity — 6 field-extraction fixes

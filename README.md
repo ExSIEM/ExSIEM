@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.202.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.203.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.202.0) — Round 103: Go log-processor parser fidelity (6 field-extraction fixes):** the Go ingest
+> **Latest (2.203.0) — HIGH: AI-model endpoint SSRF read-oracle closed (modelType could bypass the DNS guard):** a
+> full-audit finding. Creating / patching / testing an AI model ran two SSRF checks on the endpoint — a literal one
+> (`isAllowedFetchUrl`, blocks private-IP *literals*) and a DNS-resolving one (`isPublicFetchUrlSafe`, catches a
+> *hostname* that resolves to an internal/metadata IP). The resolving check was gated on
+> `!LOCAL_AI_MODEL_TYPES.has(modelType)` — but `modelType` comes from the request body, so a tenant admin declaring
+> `modelType:"ollama"` with an endpoint hostname that resolves to `169.254.169.254` skipped the only check that
+> resolves DNS; `POST /api/ai-models/:id/test` then returned the internal service's status and 200 JSON body — an
+> SSRF read-oracle crossing the tenant→infrastructure boundary. The DNS-resolving re-check is now gated on the
+> endpoint being a **loopback literal** (`isLoopbackEndpoint`) rather than the declared `modelType`, at all three
+> sites, so a hostname is always resolved and re-checked regardless of type; legitimate local runtimes on
+> `127.x`/`localhost`/`::1` still pass, and the literal guard still blocks RFC1918/metadata literals. New
+> source-invariant test (`ai-model-ssrf`) + a strengthened security-regression invariant. tsc + security gate 279
+> green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.202.0) — Round 103: Go log-processor parser fidelity (6 field-extraction fixes):** the Go ingest
 > parser (`go-processor/internal/parser/parser.go`) silently dropped or misrouted fields the TS reference and the
 > ClickHouse schema expect. **(1) Generic netfilter/nftables firewall logs → raw parser.** The detector only matched
 > the literal `UFW`/`iptables`/`IPTABLES` tokens, so a standard kernel LOG / nftables line (`IN=… OUT=… DPT=22 ACCEPT`)
