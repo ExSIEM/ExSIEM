@@ -1925,12 +1925,23 @@ function parseGCPAuditLog(obj: any): NormalizedLog | null {
     : isError ? "warn"
     : levelFromSev;
 
+  // Surface the request-body markers the GCP detection rules pivot on. message
+  // otherwise carries only methodName + status, so rules matching
+  // `message contains allUsers` (public GCS bucket / BigQuery dataset exposure) or
+  // `auditLogConfigs` (audit logging disabled) could never fire — those tokens live in
+  // protoPayload.request, which was captured only in rawLine (not evaluated by the
+  // correlation engine). Emit compact markers so the AND-ed rule condition matches.
+  const reqStr = payload.request ? JSON.stringify(payload.request) : "";
+  const reqMarkers: string[] = [];
+  if (/"(?:allUsers|allAuthenticatedUsers)"/.test(reqStr)) reqMarkers.push("allUsers");
+  if (/auditLogConfigs|auditConfigs/.test(reqStr)) reqMarkers.push("auditLogConfigs");
+
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
     source: payload.serviceName || "gcp",
     level,
     category: /iam|login|auth|policy/i.test(payload.methodName || "") ? "authentication" : "cloud",
-    message: `${payload.methodName || ""} ${isError ? `FAILED: ${payload.status?.message || ""}` : ""}`,
+    message: `${payload.methodName || ""} ${isError ? `FAILED: ${payload.status?.message || ""}` : ""}${reqMarkers.length ? " " + reqMarkers.join(" ") : ""}`.trim(),
     // VPC Flow Logs (compute.googleapis.com/vpc_flows) carry the tuple in
     // jsonPayload.connection instead of protoPayload.
     sourceIp: payload.requestMetadata?.callerIp || obj.jsonPayload?.connection?.src_ip,

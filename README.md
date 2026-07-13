@@ -9,9 +9,29 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.172.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.173.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.172.0) — Dead-code sweep: orphaned cache helpers + a re-export shim:** a small, behavior-neutral
+> **Latest (2.173.0) — Round 78: seven fixes across ingest auth, detection coverage, forensics, UEBA & client
+> contracts.** **Push-source auth (severe) —** creating a webhook/cloud/agent/beats/kafka log source returned the
+> **hashed** token instead of the raw one (only the hash is persisted), so any device configured with the shown
+> value could never authenticate — inbound ingestion for every UI-created push source was dead; the create response
+> now returns the raw token (like the rotate endpoint). **Inert GCP detections —** three GCP rules (public-GCS-bucket,
+> public-BigQuery-dataset, audit-logging-disabled) AND-ed `message contains allUsers`/`auditLogConfigs`, but the GCP
+> parser put those request-body tokens only in `rawLine` (which the correlation engine doesn't evaluate) — so all
+> three matched zero events forever; the parser now surfaces those markers into `message`. **Forensic report —** the
+> court-facing HTML bundle printed a self-verification recipe that HMAC'd the evidence hash **alone**, but the real
+> signature binds the full envelope — so a regulator following the printed steps got `TAMPERED` on **authentic**
+> evidence; the recipe now reconstructs the full envelope (and names the correct key source). **UEBA false positives —**
+> `port_scan`/`network_sweep` fired on an absolute z-score with no high-side guard, so a host *quieter* than its
+> baseline raised spurious Discovery anomalies; added the `> baseline.mean` check the sibling detectors already have.
+> **Client contracts —** Saved-Search "Run" always showed "0 results" (read `totalCount`/`rows` at the top level
+> instead of nested under `result`); the Log-Management "User ID" filter was a silent no-op (client sent `userId`,
+> server read `user`); Dark-Web breach cards rendered a blank title (read a non-existent `email`; the row has only
+> `emailHash`). 2 new gate invariants; gate 232/232, tsc + smoke (13,882) green. **Deferred:** AI incident narratives
+> don't generate for BLADE/correlation offenses (they insert with no author, which the narrative engine requires) —
+> left for a follow-up. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.172.0) — Dead-code sweep: orphaned cache helpers + a re-export shim:** a small, behavior-neutral
 > cleanup continuing the "one implementation" theme. **Cache helpers —** `cacheService.ts` exported six typed
 > convenience wrappers (`get`/`setCachedIoc`, `get`/`setCachedMispCorrelation`, `get`/`setCachedAiResponse`) plus
 > the four static key builders (`iocKey`/`mispKey`/`aiKey`/`hashInput`) they depended on — a parallel in-memory

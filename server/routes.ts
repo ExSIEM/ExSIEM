@@ -5887,7 +5887,10 @@ Be specific, actionable, and concise. Use security terminology.`;
         endDate,
         limit = 50,
         page = 1,
-        user: userFilter,
+        // The Log Management UI sends the actor filter as `userId`; accept that as an
+        // alias for `user` (destructuring default fires only when `user` is absent) so
+        // the "User ID" filter isn't a silent no-op.
+        user: userFilter = (req.query as any).userId,
         sourceIp,
         storageTier,
       } = req.query;

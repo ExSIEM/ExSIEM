@@ -186,7 +186,7 @@ export default function SavedSearchesPage() {
     onSuccess: (result) => {
       setLastRunResult(result);
       queryClient.invalidateQueries({ queryKey: ["/api/saved-searches"] });
-      toast({ title: "Search executed", description: `${(result as any)?.totalCount || 0} results` });
+      toast({ title: "Search executed", description: `${(result as any)?.result?.totalCount || 0} results` });
       setRunningId(null);
     },
     onError: (e: any) => {
@@ -455,12 +455,12 @@ export default function SavedSearchesPage() {
               </CardHeader>
               <CardContent>
                 <div className="flex items-center gap-4 mb-3 text-sm">
-                  <Badge>{lastRunResult.totalCount || 0} results</Badge>
+                  <Badge>{lastRunResult.result?.totalCount || 0} results</Badge>
                   <span className="text-muted-foreground">Query: <code className="font-mono">{lastRunResult.query}</code></span>
                 </div>
-                {Array.isArray(lastRunResult.rows) && lastRunResult.rows.length > 0 && (
+                {Array.isArray(lastRunResult.result?.rows) && lastRunResult.result.rows.length > 0 && (
                   <div className="max-h-80 overflow-y-auto">
-                    <pre className="text-xs font-mono">{JSON.stringify(lastRunResult.rows.slice(0, 20), null, 2)}</pre>
+                    <pre className="text-xs font-mono">{JSON.stringify(lastRunResult.result.rows.slice(0, 20), null, 2)}</pre>
                   </div>
                 )}
               </CardContent>

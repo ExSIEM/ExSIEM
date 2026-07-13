@@ -399,9 +399,12 @@ router.post("/log-sources", isAuthenticated, requireAdmin, enforceTenantIsolatio
       tenantId
     });
     
-    // Return webhookToken for push-type sources (user must copy it now), strip pollCredentials
+    // Return the RAW webhookToken for push-type sources (user must copy it now — only
+    // the hash is persisted, so it's unrecoverable after this response). The DB row
+    // carries the hash, so override it with the raw value here (mirrors the rotate
+    // endpoint); strip pollCredentials.
     const { pollCredentials: _pc, ...safeCreatedSource } = source as any;
-    res.status(201).json(safeCreatedSource);
+    res.status(201).json({ ...safeCreatedSource, webhookToken });
   } catch (error: any) {
     siemLog.error(`Error creating log source: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to create log source" });

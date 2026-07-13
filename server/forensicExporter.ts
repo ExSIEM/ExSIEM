@@ -533,15 +533,21 @@ function buildHtmlReport(
     <div class="sig-box">
 Evidence Hash (SHA-256):  ${esc(bundle.evidenceHash)}
 HMAC-SHA256 Signature:    ${esc(bundle.signatureB64)}
-Algorithm:                HMAC-SHA256
-Key Source:               SESSION_SECRET (server install key)
+Algorithm:                HMAC-SHA256 over SHA-256(canonical envelope)
+Key Source:               FIELD_ENCRYPTION_KEY (or SESSION_SECRET if unset)
 Genesis:                  SHA-256("EXSIEM-FORENSIC-GENESIS")
 
-To verify (Node.js):
+The signature binds the FULL evidence envelope (evidence hash + custody chain +
+attribution + scope + bundle id + host), not the evidence hash alone.
+To verify (Node.js), using the fields from the accompanying signed bundle manifest:
   const crypto = require('crypto');
-  const sig = crypto.createHmac('sha256', SESSION_SECRET)
-                    .update(evidenceHash, 'utf8')
-                    .digest('base64');
+  // SIGNING_KEY = the ExSIEM install's FIELD_ENCRYPTION_KEY (or SESSION_SECRET if unset)
+  const envelope = JSON.stringify({
+    evidenceHash, hashChain, createdBy, createdAt,
+    offenseId, tenantId, bundleId, generatedOnHost,
+  });
+  const digest = crypto.createHash('sha256').update(envelope, 'utf8').digest('hex');
+  const sig    = crypto.createHmac('sha256', SIGNING_KEY).update(digest, 'utf8').digest('base64');
   console.log(sig === bundleSignatureB64 ? 'VALID' : 'TAMPERED');
     </div>
   </div>

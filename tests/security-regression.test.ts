@@ -1678,6 +1678,28 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "edrCollectors.ts: Duo poll params must be sorted (limit before mintime) so the HMAC signature matches Duo's canonicalization");
 }
 
+// ── 161. Log-source create must return the RAW webhook token, not the hash ────────
+{
+  const ps = stripComments(read("server/routes/productionSiem.ts"));
+  // Only the token HASH is persisted; the create response is the one chance to show
+  // the raw token. Returning the DB row's hashed value means a device configured with
+  // the shown value can never authenticate — push ingestion for that source is dead.
+  ok(/res\.status\(201\)\.json\(\{ \.\.\.safeCreatedSource, webhookToken \}\)/.test(ps),
+    "productionSiem.ts: log-source create must return the RAW webhookToken (override the persisted hash), else push sources can never authenticate");
+}
+
+// ── 162. Forensic report's printed verify recipe must bind the full envelope ──────
+{
+  const fe = stripComments(read("server/forensicExporter.ts"));
+  // The court-facing HTML report prints a self-verification recipe. It must reconstruct
+  // the full signed envelope (evidence hash + chain + attribution + scope), not HMAC
+  // evidenceHash alone — the latter reports TAMPERED on authentic bundles and would
+  // "pass" a bundle with a forged custody chain.
+  ok(/const envelope = JSON\.stringify\(\{[\s\S]{0,200}hashChain,/.test(fe) &&
+     !/crypto\.createHmac\('sha256', SESSION_SECRET\)[\s\S]{0,80}\.update\(evidenceHash/.test(fe),
+    "forensicExporter.ts: printed verification recipe must HMAC over the full envelope digest, not evidenceHash alone");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

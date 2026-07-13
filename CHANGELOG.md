@@ -2,6 +2,54 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.173.0] - 2026-07-13
+
+### Round 78: ingest auth + detection coverage + forensics + UEBA + client contracts
+
+Seven defects from a four-way hunt, each verified against source.
+
+- **Push-source create returned the hashed token, not the usable one (`productionSiem.ts`).**
+  Creating a webhook/cloud_api/agent/beats/kafka log source persists only the token
+  hash but the create response returned the DB row's `webhookToken` (the `sha256:…`
+  hash), while the comment claimed it returned the raw token. A device configured with
+  the shown value fails `verifySourceToken`, so inbound ingestion for every UI-created
+  push source could never authenticate. Now returns the raw token (mirrors the rotate
+  endpoint). New gate invariant #161.
+- **Three GCP detection rules were permanently inert (`logParsers.ts`).** `cloud-gcp-002`
+  (public GCS bucket), `cloud-gcp-003` (audit logging disabled), and `cloud-gcp-010`
+  (public BigQuery dataset) AND-ed `message contains allUsers` / `auditLogConfigs`, but
+  `parseGCPAuditLog` built `message` from only methodName+status — those request-body
+  tokens lived in `rawLine`, which the correlation engine doesn't evaluate. All three
+  matched zero events forever (silent blind spot for public-exposure and audit-disable).
+  The parser now surfaces `allUsers` / `auditLogConfigs` markers into `message`.
+- **Forensic report printed the wrong self-verification recipe (`forensicExporter.ts`).**
+  The court/regulator-facing HTML bundle told recipients to HMAC `evidenceHash` alone,
+  but the real signature binds the full envelope (evidence hash + custody chain +
+  attribution + scope + bundle id + host). Following the printed recipe yields
+  `TAMPERED` on authentic evidence (and would "pass" a bundle with a forged custody
+  chain — the very thing the envelope binding prevents). Also corrected the stated key
+  source (`FIELD_ENCRYPTION_KEY`, not `SESSION_SECRET`). New gate invariant #162.
+- **UEBA port_scan/network_sweep false positives (`uebaEngine.ts`).** Both fired on the
+  absolute z-score with no high-side guard, so a host whose 10-minute count sat *below*
+  its per-hour baseline mean tripped a large z and raised a spurious `port_scan`
+  (T1046) / `network_sweep` (T1018) — BLADE alerts + auto-offenses + inflated risk for
+  quieter-than-usual hosts. Added the `> baseline.mean` guard every sibling
+  count-based detector already has.
+- **Client contract fixes.** Saved-Search "Run" always showed "0 results" and never the
+  row preview (`totalCount`/`rows` live nested under `result`, not at the top level of
+  the `RunResult`). The Log-Management "User ID" filter was a silent no-op (client sends
+  `?userId=`, the route read `?user=`); the route now accepts `userId` as an alias.
+  Dark-Web breach cards rendered a blank title (client read a non-existent `email`; the
+  `credential_breaches` row has only `emailHash`).
+
+**Deferred:** AI incident narratives never generate for BLADE (`createBladeOffense`) or
+correlation (`createOffenseFromAlert`) offenses — both insert with no `createdBy`/
+`assignedTo`, and `generateOffenseNarrative` returns early when the author is null.
+Medium confidence (the author-null early-return may be intentional); left for a
+follow-up round.
+
+Gates: tsc clean, smoke 13,882/0, security-regression 232/0 (2 new invariants).
+
 ## [2.172.0] - 2026-07-13
 
 ### Dead-code sweep — orphaned cache helpers + a re-export shim

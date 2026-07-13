@@ -48,7 +48,8 @@ interface MonitoredDomain {
 interface CredentialBreach {
   id: string;
   domainId: string;
-  email: string;
+  // The plaintext email is never stored (privacy by design) — only its SHA-256 hash.
+  emailHash?: string;
   breachSource: string;
   breachDate: string;
   discoveredAt: string;
@@ -381,7 +382,7 @@ export default function DarkWebMonitoringPage() {
                             </div>
                             <div>
                               <div className="flex items-center gap-2 mb-1">
-                                <h3 className="font-semibold">{breach.email}</h3>
+                                <h3 className="font-semibold font-mono">{breach.emailHash ? `${breach.emailHash.slice(0, 16)}…` : "Monitored account"}</h3>
                                 <Badge className={getSeverityColor(breach.severity)}>{breach.severity}</Badge>
                                 <Badge className={getStatusColor(breach.status)}>{breach.status}</Badge>
                               </div>

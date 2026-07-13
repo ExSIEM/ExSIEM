@@ -690,8 +690,11 @@ function detectPortScan(tenantId: string, logs: any[]): DetectedAnomaly[] {
     const z = hasBaseline ? zScore(ports.size, baseline!) : 0;
     // With a baseline: z-score AND the magnitude floor. Cold-start (no baseline):
     // a high absolute floor alone, so recon from a fresh host isn't skipped.
+    // zScore is absolute, so require the HIGH side (above baseline). Without it a
+    // quiet host — a 10-min port count far BELOW its per-hour mean — trips a large z
+    // and raises a false port_scan. Matches the sibling count-based detectors.
     const fires = hasBaseline
-      ? (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && ports.size > 20)
+      ? (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && ports.size > 20 && ports.size > baseline!.mean)
       : (ports.size >= CONFIG.COLD_START_PORTS_FLOOR);
     if (fires) {
       anomalies.push({
@@ -729,8 +732,10 @@ function detectNetworkSweep(tenantId: string, logs: any[]): DetectedAnomaly[] {
     const baseline = profile?.baselines.distinctDestsPerHour;
     const hasBaseline = !!baseline && baseline.count >= 10;
     const z = hasBaseline ? zScore(dests.size, baseline!) : 0;
+    // High-side guard (see detectPortScan): a quiet host below its per-hour dest mean
+    // must not raise a false network_sweep off the absolute z-score alone.
     const fires = hasBaseline
-      ? (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && dests.size > 15)
+      ? (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && dests.size > 15 && dests.size > baseline!.mean)
       : (dests.size >= CONFIG.COLD_START_DESTS_FLOOR); // cold-start: recon from a fresh host
     if (fires) {
       anomalies.push({
