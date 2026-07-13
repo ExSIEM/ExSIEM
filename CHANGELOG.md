@@ -2,6 +2,29 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.188.0] - 2026-07-13
+
+### Round 90: ClickHouse DSN with an '@' in the password aborted processor startup
+
+- **The Go log-processor's DSN parser split the authority on the first `@`,
+  `go-processor/internal/writer/clickhouse.go`.** In a `user:pass@host:port` authority the host
+  cannot contain `@`, so userinfo must be split from host on the **last** `@` — any earlier `@` belongs
+  to the password. `parseDSNAddr`/`parseDSNUser`/`parseDSNPass` all used `indexOf` (first `@`). For a
+  legitimate, explicitly-supported credential-embedding DSN like
+  `clickhouse://user:p@ss@host:9000/exsiem`, `parseDSNAddr` returned the host as `ss@host:9000` and
+  `parseDSNPass` returned `p` (both wrong), so `clickhouse.Open`/`conn.Ping` failed, `NewBatchWriter`
+  returned an error, and `main.go` called `os.Exit(1)` — the processor never started, on a DSN that
+  looks correct. The parser also never percent-decoded, so `p%40ss` didn't work either — there was no
+  way to express an `@`-containing password. All DSN helpers (`parseDSNAddr`, `parseDSNUser`,
+  `parseDSNPass`, `parseDSNDB`, `dsnHasCreds`, `dsnHasDBPath`) now route through a single `dsnParts`
+  splitter that isolates the authority (scheme stripped, `/db` path removed) and splits userinfo from
+  host on `lastIndexOf(authority, "@")`. Verified against `p@ss`, empty-password
+  (`clickhouse://default:@127.0.0.1:9000/exsiem`), the shipped default (`clickhouse://localhost:9000`),
+  and explicit db-path cases.
+
+Gates: go vet/test/build clean; `tsc --noEmit` clean, smoke 13,882/0, security-regression 256 → 257
+(invariant #187 DSN last-`@` authority split).
+
 ## [2.187.0] - 2026-07-13
 
 ### Round 89: ingest & quota double-count accounting fixes

@@ -9,9 +9,21 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.187.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.188.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.187.0) — Round 89: ingest & quota double-count accounting fixes:** two verified over-counting
+> **Latest (2.188.0) — Round 90: ClickHouse DSN with an `@` in the password aborted startup:** the Go
+> log-processor's DSN parser (`clickhouse.go`) split the `user:pass@host:port` authority on the **first** `@`, but a
+> host can't contain `@`, so userinfo must split on the **last** `@` — any earlier one belongs to the password. For a
+> legitimate, explicitly-supported DSN like `clickhouse://user:p@ss@host:9000/exsiem`, `parseDSNAddr` returned host
+> `ss@host:9000` and `parseDSNPass` returned `p` (both wrong), so `conn.Ping` failed and `NewBatchWriter` aborted with
+> `os.Exit(1)` — the processor never started, against a config that looks correct (and there was no way to express an
+> `@`-containing password, since the parser also never percent-decoded). All DSN helpers
+> (`parseDSNAddr`/`User`/`Pass`/`DB`, `dsnHasCreds`, `dsnHasDBPath`) now route through a single `dsnParts` splitter
+> that isolates the authority (scheme stripped, path removed) and splits userinfo/host on `lastIndexOf(authority, "@")`.
+> Verified against `p@ss`, empty-password, default (`clickhouse://localhost:9000`), and db-path cases; go vet/test/build
+> clean, new gate invariant #187, tsc + smoke (13,882) + security-regression (257) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.187.0) — Round 89: ingest & quota double-count accounting fixes:** two verified over-counting
 > defects. **Per-source `eventsReceived` double-counted + mis-credited to siblings (`batchLogWriter.ts`).** Every
 > API/poller ingest path already increments `logIngestionSources.eventsReceived` for the exact source id at ingest
 > time (webhook/general → `productionSiem.ts`, cloud_api → `cloudApiPoller.ts`), and then the batch-writer flush

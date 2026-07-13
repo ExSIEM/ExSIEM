@@ -242,95 +242,82 @@ func (w *BatchWriter) Close() error {
 
 // ── DSN Parsing (clickhouse://user:pass@host:port/db) ────────────────────────
 
+// dsnParts splits a DSN (clickhouse://user:pass@host:port/db?opts) into its parts.
+// The scheme is stripped and the authority ends at the first '/'. userinfo is split
+// from host:port on the LAST '@' within the authority — a host cannot contain '@',
+// so any earlier '@' belongs to the password. Splitting on the FIRST '@' (the old
+// behavior) mis-parsed every password containing '@': the host and password were
+// both wrong, conn.Ping failed, and NewBatchWriter aborted startup on a legitimate,
+// explicitly-supported DSN.
+func dsnParts(dsn string) (userinfo, hostPort, dbPath string, hasCreds bool) {
+	s := dsn
+	if idx := indexOf(s, "://"); idx >= 0 {
+		s = s[idx+3:]
+	}
+	authority := s
+	if idx := indexOf(s, "/"); idx >= 0 {
+		authority = s[:idx]
+		dbPath = s[idx+1:]
+		if q := indexOf(dbPath, "?"); q >= 0 {
+			dbPath = dbPath[:q]
+		}
+	}
+	hostPort = authority
+	if idx := lastIndexOf(authority, "@"); idx >= 0 {
+		userinfo = authority[:idx]
+		hostPort = authority[idx+1:]
+		hasCreds = true
+	}
+	return
+}
+
 func parseDSNAddr(dsn string) string {
-	// Extract host:port from clickhouse://user:pass@host:port/db
-	after := dsn
-	if idx := indexOf(dsn, "@"); idx >= 0 {
-		after = dsn[idx+1:]
-	} else if idx := indexOf(dsn, "://"); idx >= 0 {
-		after = dsn[idx+3:]
-	}
-	if idx := indexOf(after, "/"); idx >= 0 {
-		after = after[:idx]
-	}
-	if after == "" {
+	_, hostPort, _, _ := dsnParts(dsn)
+	if hostPort == "" {
 		return "localhost:9000"
 	}
-	return after
+	return hostPort
 }
 
 func parseDSNDB(dsn string) string {
-	// Strip the scheme and any user:pass@host:port authority before looking for
-	// the "/db" path. The old lastIndexOf("/") matched the SECOND slash of
-	// "clickhouse://" when the DSN had no db path — so the shipped default
-	// "clickhouse://localhost:9000" yielded Database "localhost:9000", every
-	// INSERT targeted a nonexistent database, and all batches were dropped.
-	after := dsn
-	if idx := indexOf(after, "://"); idx >= 0 {
-		after = after[idx+3:]
-	}
-	if idx := indexOf(after, "@"); idx >= 0 {
-		after = after[idx+1:]
-	}
-	if idx := indexOf(after, "/"); idx >= 0 && idx < len(after)-1 {
-		db := after[idx+1:]
-		if q := indexOf(db, "?"); q >= 0 {
-			db = db[:q]
-		}
-		if db != "" {
-			return db
-		}
+	// The old lastIndexOf("/") matched the SECOND slash of "clickhouse://" when the
+	// DSN had no db path — so the shipped default "clickhouse://localhost:9000"
+	// yielded Database "localhost:9000", every INSERT targeted a nonexistent
+	// database, and all batches were dropped. dsnParts isolates the /db path cleanly.
+	_, _, dbPath, _ := dsnParts(dsn)
+	if dbPath != "" {
+		return dbPath
 	}
 	return "exsiem"
 }
 
 // dsnHasCreds reports whether the DSN embeds a user[:pass]@ authority.
 func dsnHasCreds(dsn string) bool {
-	after := dsn
-	if idx := indexOf(after, "://"); idx >= 0 {
-		after = after[idx+3:]
-	}
-	return indexOf(after, "@") >= 0
+	_, _, _, hasCreds := dsnParts(dsn)
+	return hasCreds
 }
 
 // dsnHasDBPath reports whether the DSN specifies a non-empty /database path.
 func dsnHasDBPath(dsn string) bool {
-	after := dsn
-	if idx := indexOf(after, "://"); idx >= 0 {
-		after = after[idx+3:]
-	}
-	if idx := indexOf(after, "@"); idx >= 0 {
-		after = after[idx+1:]
-	}
-	slash := indexOf(after, "/")
-	return slash >= 0 && slash < len(after)-1
+	_, _, dbPath, _ := dsnParts(dsn)
+	return dbPath != ""
 }
 
 func parseDSNUser(dsn string) string {
-	after := dsn
-	if idx := indexOf(dsn, "://"); idx >= 0 {
-		after = dsn[idx+3:]
+	userinfo, _, _, hasCreds := dsnParts(dsn)
+	if !hasCreds {
+		return "default"
 	}
-	if idx := indexOf(after, "@"); idx >= 0 {
-		creds := after[:idx]
-		if cidx := indexOf(creds, ":"); cidx >= 0 {
-			return creds[:cidx]
-		}
-		return creds
+	if cidx := indexOf(userinfo, ":"); cidx >= 0 {
+		return userinfo[:cidx]
 	}
-	return "default"
+	return userinfo
 }
 
 func parseDSNPass(dsn string) string {
-	after := dsn
-	if idx := indexOf(dsn, "://"); idx >= 0 {
-		after = dsn[idx+3:]
-	}
-	if idx := indexOf(after, "@"); idx >= 0 {
-		creds := after[:idx]
-		if cidx := indexOf(creds, ":"); cidx >= 0 {
-			return creds[cidx+1:]
-		}
+	userinfo, _, _, _ := dsnParts(dsn)
+	if cidx := indexOf(userinfo, ":"); cidx >= 0 {
+		return userinfo[cidx+1:]
 	}
 	return ""
 }

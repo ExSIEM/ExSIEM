@@ -1990,6 +1990,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes.ts: /api/mobile and /api/enterprise must mount with apiLimiter only (routers self-apply auth+isolation) to avoid 2× tenant-quota consumption");
 }
 
+// ── 187. ClickHouse DSN must split userinfo/host on the LAST '@' (password may hold @) ─
+{
+  const ch = read("go-processor/internal/writer/clickhouse.go");
+  // A host cannot contain '@', so userinfo must split on the last '@' of the authority;
+  // splitting on the first '@' mis-parsed any password containing '@' (wrong host AND
+  // password → Ping fails → startup aborts). All DSN parsers now go through dsnParts,
+  // which uses lastIndexOf(authority, "@").
+  ok(/func dsnParts\(dsn string\)/.test(ch) &&
+     /lastIndexOf\(authority, "@"\)/.test(ch) &&
+     !/if idx := indexOf\(dsn, "@"\); idx >= 0 \{\s*after = dsn\[idx\+1:\]/.test(ch),
+    "clickhouse.go: DSN parsing must split userinfo/host on the LAST '@' (via dsnParts) so a password containing '@' parses correctly");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
