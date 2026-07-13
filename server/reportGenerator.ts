@@ -8,6 +8,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { db } from './db.js';
 import { sql } from 'drizzle-orm';
 import { createChildLogger } from './logger.js';
+import { isOverBudget as aiIsOverBudget, recordUsage as aiRecordUsage, estimateTokens as aiEstimateTokens } from './aiTokenBudget';
 
 const reportLog = createChildLogger('report-generator');
 
@@ -170,7 +171,8 @@ async function collectMetrics(tenantId: string, periodDays: number): Promise<Rep
 async function generateNarrative(
   metrics: ReportMetrics,
   periodDays: number,
-  tenantName: string
+  tenantName: string,
+  tenantId: string
 ): Promise<string> {
   const resolvedRate =
     metrics.totalAlerts > 0
@@ -204,6 +206,15 @@ Use professional language. Do not use bullet points — write in paragraph form.
     return generateTemplateNarrative(metrics, periodDays, tenantName, resolvedRate);
   }
 
+  // Respect the tenant's monthly AI token budget: when over the cap, fall back to
+  // the deterministic template narrative instead of calling the model (which would
+  // otherwise incur live cost uncounted against the budget, unlike every other AI
+  // path that gates on isOverBudget/recordUsage).
+  if (await aiIsOverBudget(tenantId)) {
+    reportLog.info('Tenant is over its AI token budget — using template narrative');
+    return generateTemplateNarrative(metrics, periodDays, tenantName, resolvedRate);
+  }
+
   try {
     const client = new Anthropic({ apiKey });
     const message = await client.messages.create({
@@ -212,10 +223,13 @@ Use professional language. Do not use bullet points — write in paragraph form.
       messages: [{ role: 'user', content: prompt }],
     });
 
+    const used = ((message as any)?.usage?.input_tokens ?? 0) + ((message as any)?.usage?.output_tokens ?? 0);
     const content = message.content[0];
     if (content.type === 'text') {
+      await aiRecordUsage(tenantId, used > 0 ? used : aiEstimateTokens(prompt + content.text));
       return content.text;
     }
+    await aiRecordUsage(tenantId, used > 0 ? used : aiEstimateTokens(prompt));
     return generateTemplateNarrative(metrics, periodDays, tenantName, resolvedRate);
   } catch (err: any) {
     reportLog.warn(`Claude API call failed, falling back to template: ${err?.message ?? String(err)}`, { stack: err?.stack });
@@ -267,7 +281,7 @@ export async function generateReport(config: ReportConfig): Promise<Buffer> {
   });
 
   const metrics = await collectMetrics(config.tenantId, config.periodDays);
-  const narrative = await generateNarrative(metrics, config.periodDays, config.tenantName);
+  const narrative = await generateNarrative(metrics, config.periodDays, config.tenantName, config.tenantId);
 
   return buildPdf(config, metrics, narrative);
 }

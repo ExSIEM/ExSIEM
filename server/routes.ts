@@ -17629,12 +17629,20 @@ Be specific, actionable, and concise. Use security terminology.`;
       let narrative = "";
       const briefCtx = `Security period: ${period}. Stats: ${criticalAlerts} critical alerts, ${highAlerts} high alerts, ${openOffenses} open offenses, ${totalLogs.toLocaleString()} total logs. Top attack categories: ${(topCategories.rows as any[]).map((r: any) => r.category).join(", ")}.`;
       const anthropicKey = process.env.ANTHROPIC_API_KEY;
-      if (anthropicKey) {
+      // Respect the tenant's monthly AI token budget: skip the model call (fall
+      // through to the deterministic template narrative below) when the tenant is
+      // over its cap, and record the tokens consumed so this endpoint counts toward
+      // the budget like every other AI path. Previously this called the model
+      // directly, bypassing isOverBudget/recordUsage — a tenant past its cap kept
+      // incurring live cost that was never counted.
+      if (anthropicKey && !(await aiIsOverBudget(tenantId))) {
         try {
           const Anthropic = (await import("@anthropic-ai/sdk")).default;
           const client = new Anthropic({ apiKey: anthropicKey });
           const msg = await client.messages.create({ model: "claude-haiku-4-5-20251001", max_tokens: 400, messages: [{ role: "user", content: `You are a SIEM security analyst. Generate a concise 3-4 sentence executive security brief. Be specific and actionable. ${briefCtx} Mention threat level (${threatLevel}) and top 1-2 SOC priorities.` }] });
           narrative = (msg.content[0] as any)?.text ?? "";
+          const used = ((msg as any)?.usage?.input_tokens ?? 0) + ((msg as any)?.usage?.output_tokens ?? 0);
+          await aiRecordUsage(tenantId, used > 0 ? used : aiEstimateTokens(briefCtx + narrative));
         } catch { /* fallback */ }
       }
       if (!narrative) {
