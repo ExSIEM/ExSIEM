@@ -659,10 +659,24 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
             VALUES (gen_random_uuid(), ${context.tenantId}, ${ioc}, ${iocType}, 80, ${"soar_playbook"}, NOW(), NOW())
             ON CONFLICT (tenant_id, type, value) DO UPDATE SET last_seen = NOW(), confidence = GREATEST(ioc_entries.confidence, 80)
           `);
-          output = { action: "added_to_watchlist", ioc, iocType };
+          output = { action: "added_to_watchlist", ioc, iocType, persisted: true };
         } catch (err: any) {
-          slog.debug(`SOAR watchlist upsert failed for IOC ${ioc}: ${err?.message ?? String(err)}`);
-          output = { action: "watchlist_update_skipped", ioc, note: "IOC watchlist upsert failed — IOC noted in context" };
+          // A failed persist is NOT a benign skip — the operator would otherwise
+          // believe the IOC is being monitored when nothing landed in ioc_entries.
+          // Surface it honestly (persisted:false + the error) and log at WARN, not
+          // debug. We deliberately DON'T throw: a transient DB blip on this
+          // non-critical enrichment step must not halt an in-flight containment
+          // playbook (default onFailure is 'stop'). The IOC is retained in run
+          // context so later steps/authors can still act on / re-persist it, and a
+          // downstream condition can branch on `persisted`.
+          slog.warn(`SOAR add_to_watchlist failed to persist IOC ${ioc}: ${err?.message ?? String(err)}`);
+          output = {
+            action: "watchlist_add_failed",
+            ioc, iocType,
+            persisted: false,
+            error: String(err?.message ?? err),
+            note: "IOC captured in run context but NOT persisted to ioc_entries",
+          };
           context.watchlist = [...(context.watchlist || []), { ioc, iocType }];
         }
         break;
