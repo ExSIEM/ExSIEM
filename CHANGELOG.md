@@ -2,6 +2,31 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.234.0] - 2026-07-14
+
+### Round 120 — two more parsers hit by the recurring severity operator-precedence bug
+
+- **HIGH ×2 — `parseF5AFMB205Json` and `parseRapid7NexposeJson` mis-leveled every
+  event carrying a severity string.** Both wrote `mapSeverity(obj.severity || <cond> ?
+  a : b)` (`server/logParsers.ts`). Because `===`/`>=` bind tighter than `||`, and
+  `||` tighter than `?:`, `obj.severity` was only a truthiness *gate* — `mapSeverity`
+  never received its value:
+  - **F5 AFM** (`mapSeverity(obj.severity || obj.action === "drop" ? "high" : "info")`):
+    any event with a `severity` field → condition truthy → `mapSeverity("high")` =
+    `warn`. A `critical`/`emergency` AFM event was **downgraded** to `warn`, and an
+    `info`/`debug` event over-escalated to `warn`.
+  - **Rapid7 Nexpose** (`mapSeverity(obj.severity || obj.risk_score >= 9 ? "error" : …)`):
+    any event with a `severity` string → first condition truthy → `mapSeverity("error")`
+    → forced into the HIGH lane regardless of its real value or a low `risk_score`.
+  This is the identical class already fixed in `parseAzureLog` and
+  `parseCrowdStrikeFalconJson`. **Fix:** parenthesize the fallback so `obj.severity`'s
+  value flows into `mapSeverity` — `mapSeverity(obj.severity || (<cond> ? a : b))` —
+  matching the correctly-written sibling parser at line 63682. A repo-wide sweep
+  confirms these were the last two remaining instances of the pattern.
+
+- **Gates:** `tsc --noEmit` 0 errors; security-regression invariants pass (+1: #239
+  F5/Nexpose severity value flow); smoke 13,882 pass.
+
 ## [2.233.0] - 2026-07-14
 
 ### Round 119 — auto-stitched offenses never got an AI incident narrative

@@ -9,9 +9,21 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.233.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.234.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.233.0) — Round 119: auto-stitched offenses never got an AI incident narrative:** a verified full-audit
+> **Latest (2.234.0) — Round 120: two more parsers hit by the recurring severity operator-precedence bug:** a verified
+> full-audit finding closing out the `Number/mapSeverity(field || cond ? a : b)` class that already bit `parseAzureLog`
+> and `parseCrowdStrikeFalconJson`. **HIGH ×2:** `parseF5AFMB205Json` and `parseRapid7NexposeJson`
+> (`server/logParsers.ts`) both wrote `mapSeverity(obj.severity || <cond> ? … : …)` — because `===`/`>=` bind tighter
+> than `||` and `||` tighter than `?:`, `obj.severity` was only a truthiness **gate** and its real value never reached
+> `mapSeverity`. Every F5 AFM event with a severity string collapsed to `high`→`warn` (a critical/emergency downgraded,
+> an info over-escalated); every Rapid7 Nexpose event with a severity string was forced to `error`/the HIGH lane
+> regardless of its true value or a low `risk_score`. Both now parenthesize the fallback so `obj.severity`'s value
+> flows into `mapSeverity` (matching the correct sibling parser). A repo-wide sweep confirms these were the last two
+> instances of this class. UEBA/AI, compliance, and client lanes still in progress. tsc + security gate green (+1
+> invariant). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.233.0) — Round 119: auto-stitched offenses never got an AI incident narrative:** a verified full-audit
 > finding. **HIGH:** the alert-stitching engine (`server/alertStitchingEngine.ts`) — the **primary automated offense
 > generator** — was the only offense-creation site that did not enqueue the AI incident narrative for new high/critical
 > offenses. Every other creator does (REST `POST /api/offenses`, the threat-detection loop, correlation + AI-batch

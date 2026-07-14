@@ -2644,6 +2644,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "alertStitchingEngine.ts: the new-offense branch must enqueueNarrativeGeneration for high/critical offenses, matching every other offense creator");
 }
 
+// ── 239. F5 AFM & Rapid7 Nexpose parsers must pass severity's VALUE into mapSeverity ─
+{
+  const lp = read("server/logParsers.ts");
+  // Same operator-precedence class as parseAzureLog/parseCrowdStrikeFalconJson:
+  // mapSeverity(obj.severity || cond ? a : b) used obj.severity only as a gate, so
+  // every F5-AFM event collapsed to "high"→warn and every Nexpose event with a
+  // severity string was forced to "error"/HIGH lane. Both must parenthesize the
+  // fallback so obj.severity's value flows into mapSeverity.
+  ok(/mapSeverity\(obj\.severity \|\| \(obj\.action === "drop" \? "high" : "info"\)\)/.test(lp) &&
+     /mapSeverity\(obj\.severity \|\| \(obj\.risk_score >= 9 \? "error" :/.test(lp) &&
+     !/mapSeverity\(obj\.severity \|\| obj\.action === "drop" \? "high" : "info"\)/.test(lp),
+    "logParsers.ts: parseF5AFMB205Json and parseRapid7NexposeJson must pass obj.severity's value into mapSeverity (parenthesized fallback), not use it as a truthiness gate");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

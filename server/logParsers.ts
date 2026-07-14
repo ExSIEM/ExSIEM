@@ -58710,7 +58710,12 @@ function parseF5AFMB205Json(line: string): NormalizedLog | null {
     return {
       timestamp: obj.date_time ?? obj.timestamp ?? new Date().toISOString(),
       source: "F5 AFM",
-      level: mapSeverity(obj.severity || obj.action === "drop" ? "high" : "info"),
+      // Precedence: === binds tighter than ||, and || tighter than ?:. Without the
+      // parens obj.severity was only a truthiness GATE and mapSeverity never saw its
+      // value — any severity string collapsed to "high"→"warn" (a critical/emergency
+      // downgraded, an info over-escalated). Same class as parseAzureLog/CrowdStrike;
+      // matches the correct sibling parser (mapSeverity(obj.severity || (…))).
+      level: mapSeverity(obj.severity || (obj.action === "drop" ? "high" : "info")),
       category: "security",
       message: obj.rule_name || obj.acl_policy_name || obj.action || "",
       sourceIp: obj.src_ip || obj.src_addr,
@@ -63762,8 +63767,12 @@ function parseRapid7NexposeJson(line: string): NormalizedLog | null {
     return {
       timestamp: obj.timestamp || obj.last_modified || new Date().toISOString(),
       source: "Rapid7 Nexpose",
-      level: mapSeverity(obj.severity || obj.risk_score >= 9 ? "error" :
-             obj.risk_score >= 7 ? "high" : obj.severity || "info"),
+      // Precedence bug (same class): obj.severity was a truthiness GATE, so any
+      // Nexpose event carrying a severity string was forced to "error"/HIGH lane
+      // regardless of its real value or a low risk_score. Use severity's value, with
+      // the risk_score bands only as the fallback when severity is absent.
+      level: mapSeverity(obj.severity || (obj.risk_score >= 9 ? "error" :
+             obj.risk_score >= 7 ? "high" : "info")),
       category: "security",
       message: obj.title || obj.vulnerability_title || obj.message || "",
       sourceIp: obj.asset_ip || obj.ip || obj.src_ip,
