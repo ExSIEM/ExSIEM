@@ -2,6 +2,31 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.251.0] - 2026-07-14
+
+### Round 131 — tenant-wide SOAR auto-response circuit breaker (opt-in, default off)
+
+- **MEDIUM (hardening) — a backstop against alert-storm-driven mass containment.**
+  The per-playbook `cooldownMinutes` / `maxConcurrentExecutions` caps bound a *single*
+  playbook, but nothing bounded a tenant's **aggregate** auto-response volume across
+  *all* playbooks — so a misconfigured detection rule, or an attacker spraying
+  distinct-entity alerts, could drive a burst of destructive containment
+  (`block_ip` / `isolate_host` / `disable_user`) across many playbooks at once. This
+  adds an optional tenant-wide breaker in `checkPlaybookTriggers` (`server/soarEngine.ts`):
+  inside the existing dedup transaction, it counts the tenant's auto-triggered
+  (`alert_based` / `offense_based`) runs in the trailing window, and when the count
+  reaches the cap it **holds** the run (returns before inserting the execution row) and
+  raises a single deduped operator alert (severity `high`, `policy_violation`, logged at
+  `warn`). Manual, scheduled, and API runs are never counted or held. The window is a
+  parameterized `make_interval` (no string interpolation into SQL) and the count is
+  per-tenant (indexed). **Behind `SOAR_AUTORESPONSE_BREAKER_ENABLED`, which defaults to a
+  strict no-op** — only the literal `"true"` enables it (any other value stays off,
+  fail-safe), and when off the code path is byte-for-byte the prior behavior. Tunable via
+  `SOAR_AUTORESPONSE_MAX_ACTIONS` (default 50) and `SOAR_AUTORESPONSE_WINDOW_MINUTES`
+  (default 10). New test `tests/soar-autoresponse-breaker.test.ts` (config parsing,
+  fail-safe enable, clamping, trip decision, engine-wiring source invariants). tsc +
+  security gate green.
+
 ## [2.250.0] - 2026-07-14
 
 ### SOAR: `approvalTimeoutMinutes` was configurable but never enforced — pending approvals lingered forever (and could fire stale containment)
@@ -220,7 +245,6 @@ eval/dynamic path, SSRF/destructive-action gating intact).
 ### Tests
 - New gate invariant #247 (the SOAR cooldown query must count `completed_with_errors`).
   gate 318/318, tsc + smoke (13,882) green.
-
 
 ## [2.244.0] - 2026-07-14
 

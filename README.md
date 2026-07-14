@@ -9,9 +9,20 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.245.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.251.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.250.0) — SOAR: `approvalTimeoutMinutes` was configurable but never enforced.** Second safe dead-knob fix.
+> **Latest (2.251.0) — Round 131: tenant-wide SOAR auto-response circuit breaker (opt-in, default off):** a hardening
+> backstop in the SOAR execution engine (`server/soarEngine.ts`). The per-playbook cooldown/concurrency caps bound a
+> *single* playbook, but nothing bounded a tenant's **aggregate** auto-response volume across *all* playbooks — so a
+> misconfigured detection rule or an attacker spraying distinct-entity alerts could drive a burst of destructive
+> containment (`block_ip`/`isolate_host`/`disable_user`) at once. `checkPlaybookTriggers` now optionally counts a
+> tenant's auto-triggered (`alert_based`/`offense_based`) runs in a trailing window and, at the cap, **holds** further
+> auto-responses and raises one deduped operator alert (manual/scheduled/API runs unaffected). Behind
+> `SOAR_AUTORESPONSE_BREAKER_ENABLED` which **defaults to a strict no-op** (only the literal `"true"` enables it);
+> tunable via `SOAR_AUTORESPONSE_MAX_ACTIONS` (50) and `SOAR_AUTORESPONSE_WINDOW_MINUTES` (10). New test
+> `tests/soar-autoresponse-breaker.test.ts`; tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.250.0) — SOAR: `approvalTimeoutMinutes` was configurable but never enforced.** Second safe dead-knob fix.
 > A `requiresApproval` playbook queues in `waiting_approval` until an analyst acts; the playbook's `approvalTimeoutMinutes`
 > (default 60, shown in the UI) is meant to bound that wait — but nothing read it, so approvals lingered forever and a
 > late approval could still fire stale containment (block_ip / isolate_host) long after the alert went cold. **Fix —**
