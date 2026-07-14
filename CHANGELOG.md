@@ -2,6 +2,36 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.237.0] - 2026-07-14
+
+### Round 123 — Go processor: web-log/iptables dispatch shadowing + dropped top-severity levels
+
+- **HIGH — web/proxy access logs were misrouted to the firewall parser.** In the Go
+  processor's `Parse()` dispatch (`go-processor/internal/parser/parser.go`),
+  `reIPTables` (`\b(UFW|iptables|IPTABLES|nftables)\b|…`) matches the bare words
+  `iptables`/`nftables` **anywhere** in a line, and it was checked before `reWebLog`.
+  So an Apache/Nginx access-log line whose request path contains that word — e.g.
+  `203.0.113.9 - alice [10/Oct/2000:13:55:36 -0700] "GET /docs/iptables HTTP/1.1" 500 …`
+  (common on docs/wiki servers) — matched `reIPTables` first and decoded as
+  `parser=iptables`: client IP, user, HTTP method, and status all dropped, the whole
+  line stored as the message, and a `500` request mislabeled `info` instead of `error`.
+  **Fix:** dispatch `reWebLog` (strongly anchored: `^IP ident user [date] "request" NNN
+  bytes`) before `reIPTables`. No genuine firewall log matches the anchored web pattern,
+  so the reorder is safe and removes the shadowing.
+
+- **HIGH — `normalizeLevel` under-leveled the most critical structured events.** Its
+  error case was `"error", "err", "critical", "crit", "fatal", "emerg"` — it omitted the
+  full-word `emergency` and the `alert` / `panic` levels, so `{"level":"alert",…}`,
+  `panic`, and `emergency` (on the generic-JSON and CEF-string-severity hot paths) fell
+  through to the `default` and were stored as `info`. This diverged from the two sibling
+  level mappers, which both treat these as top severity (`inferLevel`'s `reError` maps
+  `alert`; `priToLevel` maps syslog `alert(1)`/`emerg(0)` → `error`). **Fix:** add
+  `emergency`, `alert`, and `panic` to the error case.
+
+- **Gates:** `go vet ./... && go test ./... && go build ./...` pass; `tsc --noEmit` 0
+  errors; security-regression invariants pass (+1: #245 web-log dispatch order + level
+  coverage); smoke 13,882 pass.
+
 ## [2.236.0] - 2026-07-14
 
 ### Round 122 — credential-abuse baseline ~144× too coarse + Anthropic inference ran hot

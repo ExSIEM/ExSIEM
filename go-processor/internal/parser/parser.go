@@ -507,6 +507,17 @@ func Parse(line string) *ParsedLog {
 			return p
 		}
 	}
+	// Web/proxy access logs are checked BEFORE iptables: reIPTables matches the bare
+	// words "iptables"/"nftables" ANYWHERE in a line, so an Apache/Nginx access-log
+	// line whose request path contains e.g. /docs/iptables was misrouted to the
+	// firewall parser (client IP/user/status dropped, a 500 mislabeled info). reWebLog
+	// is strongly anchored (^IP ident user [date] "request" NNN bytes), so no genuine
+	// firewall log matches it — checking it first is safe and removes the shadowing.
+	if reWebLog.MatchString(line) {
+		if p := parseWebLog(line); p != nil {
+			return p
+		}
+	}
 	if reIPTables.MatchString(line) {
 		if p := parseIPTables(line); p != nil {
 			return p
@@ -514,11 +525,6 @@ func Parse(line string) *ParsedLog {
 	}
 	if reZeek.MatchString(line) {
 		return parseZeek(line)
-	}
-	if reWebLog.MatchString(line) {
-		if p := parseWebLog(line); p != nil {
-			return p
-		}
 	}
 	// Text-form Windows Event (EventID:N) — loose pattern, so checked only after all
 	// structured formats have had a chance to claim the line. Previously compiled but
@@ -644,7 +650,11 @@ func eventIDToLevel(id string) string {
 
 func normalizeLevel(s string) string {
 	switch strings.ToLower(s) {
-	case "error", "err", "critical", "crit", "fatal", "emerg":
+	// Include the full-word / vendor spellings (emergency/alert/panic) alongside the
+	// abbrevs — otherwise a top-severity structured level ("level":"alert"/"panic",
+	// or a CEF "emergency") fell through to the default and was under-leveled to info.
+	// Matches inferLevel's reError (which maps alert) and priToLevel (alert/emerg→error).
+	case "error", "err", "critical", "crit", "fatal", "emerg", "emergency", "alert", "panic":
 		return "error"
 	case "warn", "warning", "notice", "high", "very-high":
 		// CEF string severities High/Very-High map to warn (Low/Medium/Unknown → info).

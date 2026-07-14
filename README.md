@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.236.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.237.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.236.0) — Round 122: credential-abuse detector's baseline was ~144× too coarse + Anthropic inference ran
+> **Latest (2.237.0) — Round 123: Go processor misrouted web logs to the firewall parser + dropped top-severity
+> levels:** two verified full-audit findings in the Go log-processor
+> (`go-processor/internal/parser/parser.go`). **(1) HIGH: web/proxy access logs whose request path contained the word
+> `iptables` or `nftables` were parsed as firewall logs.** `reIPTables` matches those bare words *anywhere* in a line
+> and was dispatched before the web-log parser, so a line like `203.0.113.9 - alice [...] "GET /docs/iptables
+> HTTP/1.1" 500 ...` decoded as `parser=iptables` with the client IP, user, HTTP method, and status all dropped and a
+> 500 mislabeled `info`. `reWebLog` is strongly anchored (`^IP ident user [date] "request" NNN bytes`), so it's now
+> dispatched first — no genuine firewall log matches it, and the shadowing is gone. **(2) HIGH: `normalizeLevel`
+> under-leveled the most critical structured events.** Its error case listed `emerg` but omitted the full-word
+> `emergency` plus `alert` and `panic`, so `{"level":"alert",…}` / `panic` / `emergency` fell through to the default
+> and were stored as `info` — inconsistent with the sibling `inferLevel` (maps `alert`) and `priToLevel` (maps
+> syslog `alert`/`emerg` → error). Those textual levels now map to `error`. go vet/test/build + tsc + security gate
+> green (+1 invariant). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.236.0) — Round 122: credential-abuse detector's baseline was ~144× too coarse + Anthropic inference ran
 > hot:** two verified full-audit findings. **(1) HIGH: `detectUnusualCredentialUse` (T1078) silently missed moderate
 > credential-abuse bursts.** The detector (`server/uebaEngine.ts`) counts distinct auth source IPs for a user within the
 > 10-minute analysis window, but scored that against a **per-DAY** baseline (`distinctIpsPerHour`… was actually

@@ -2720,6 +2720,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "aiModelProvider.ts: both Anthropic messages.create branches (invokeOnce + chatWithModel) must pass temperature, or the caller's determinism is dropped and Anthropic defaults to 1.0");
 }
 
+// ── 245. Go dispatch: web-log before iptables; normalizeLevel covers alert/panic/emergency ─
+{
+  const gp = read("go-processor/internal/parser/parser.go");
+  // reIPTables matches the bare words "iptables"/"nftables" anywhere, so a web access
+  // log whose request path contains them was misrouted to the firewall parser (client
+  // IP/user/status dropped). reWebLog is strongly anchored, so it must be dispatched
+  // FIRST. And normalizeLevel dropped alert/panic/emergency to info; they must map to error.
+  ok(/reWebLog\.MatchString\(line\)[\s\S]{0,120}?parseWebLog\(line\)[\s\S]{0,120}?reIPTables\.MatchString\(line\)/.test(gp) &&
+     /case "error", "err", "critical", "crit", "fatal", "emerg", "emergency", "alert", "panic":/.test(gp),
+    "parser.go: reWebLog must be dispatched before reIPTables (bare-word over-match shadows web logs), and normalizeLevel must map alert/panic/emergency → error");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
