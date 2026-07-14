@@ -9,9 +9,19 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.241.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.242.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.241.0) — Round 127: SOAR `wait` steps died at 30s, truncated silently, and ignored cancellation:**
+> **Latest (2.242.0) — Round 128: a SOAR condition with an interpolated left-hand side always took the false branch:**
+> a verified finding in the SOAR execution engine (`server/soarEngine.ts`). A condition step's `config.condition` is
+> `{{}}`-resolved by `resolveConfig` *before* `evaluateConditionExpr` parses it, so `"{{alert.count}} > 0"` arrives as
+> `"5 > 0"`. The evaluator treated the LHS strictly as a context path — `"5"` resolves to `undefined`, `bothNum` is
+> false, and the whole expression evaluated **false**, silently killing the `trueAction`/`escalate` branch for every
+> interpolated-literal condition. The evaluator now falls back to the LHS token as a literal when the path resolves to
+> nothing (mirroring the RHS), while a genuinely-missing field stays a non-matching literal (`NaN` / name≠value) so
+> "field absent" never becomes a false match, and `??` preserves real `0`/`false`/`""` path values. New test
+> `tests/soar-condition-expr.test.ts`; tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.241.0) — Round 127: SOAR `wait` steps died at 30s, truncated silently, and ignored cancellation:**
 > a verified finding in the SOAR execution engine (`server/soarEngine.ts`). The generic per-step timeout races *every*
 > action, including `wait`, so the shipped "Wait 15 min for the IR team" step (`durationSeconds: 900`, no explicit
 > `timeoutSeconds`) timed out at the 30s default and was recorded failed — the intentional pause never happened (and

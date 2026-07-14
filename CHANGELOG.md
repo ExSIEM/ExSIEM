@@ -2,6 +2,27 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.242.0] - 2026-07-14
+
+### Round 128 — SOAR condition DSL silently failed every interpolated-literal comparison
+
+- **LOW — a condition authored with a `{{...}}` left-hand side always took the
+  false branch.** A condition step's `config.condition` is `{{}}`-resolved by
+  `resolveConfig` *before* `evaluateConditionExpr` (`server/soarEngine.ts`) parses it,
+  so an author writing `"{{alert.count}} > 0"` arrives as `"5 > 0"`. The evaluator
+  treated the LHS strictly as a context path — `"5"` resolves to `undefined`, `bothNum`
+  is false, and the whole expression evaluated **false**, silently killing the
+  `trueAction` / `escalate` branch for every interpolated-literal condition (an
+  escalation that should have fired never did). **Fix:** when the LHS path resolves to
+  nothing, fall back to the token as a literal, mirroring how the RHS is already
+  handled. A genuinely-missing field stays a non-matching literal (`NaN` for numerics,
+  name ≠ value for strings), so "field absent" never becomes a false match; and because
+  the resolve uses `??` (not `||`), a real `0` / `false` / `""` path value is preserved
+  and still compares as itself. New test `tests/soar-condition-expr.test.ts` exercises
+  the exported pure function end-to-end (path LHS unchanged, literal LHS fixed,
+  missing-field never false-matching, falsy real values preserved, defensive inputs).
+  tsc + security gate green.
+
 ## [2.241.0] - 2026-07-14
 
 ### Round 127 — SOAR `wait` steps died at 30s, truncated silently, and ignored cancellation
