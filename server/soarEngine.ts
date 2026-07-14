@@ -100,6 +100,12 @@ function resolveConfig(config: Record<string, any>, context: Record<string, any>
 // the context object's prototype, and engine-managed keys can't be clobbered.
 const PROTECTED_CONTEXT_KEYS = new Set(["tenantId", "playbookName", "executionId", "triggerData", "__proto__", "constructor", "prototype"]);
 
+// A `wait` step is an INTENTIONAL pause (e.g. "hold 15 min for the IR team to
+// take over"), not a hung action. It is capped so it can't hold an execution
+// slot / advisory lock indefinitely, but a truncation must be surfaced loudly
+// (never silent) and the wait must not be cut short by the generic step-timeout.
+const MAX_WAIT_MS = 300_000; // 5 minutes
+
 // Resolve a dotted/indexed path (a.b.c, a[0].b) from an object, without touching
 // prototype keys.
 function resolvePath(obj: any, path: string): any {
@@ -423,10 +429,23 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
       case "wait": {
         // `seconds` is the alias the out-of-box pack authors (e.g. { seconds: 15 });
         // accept it so a step doesn't silently fall back to the 30s default.
-        const waitMs = (config.durationSeconds || config.seconds || 30) * 1000;
-        const maxWait = Math.min(waitMs, 300000); // Cap at 5 minutes
-        await new Promise(resolve => setTimeout(resolve, maxWait));
-        output = { waited: maxWait / 1000 + " seconds" };
+        const requestedSeconds = config.durationSeconds || config.seconds || 30;
+        const waitMs = Math.min(requestedSeconds * 1000, MAX_WAIT_MS);
+        // Honor the step's abort signal: if the step is cancelled/times out while
+        // waiting, clear the timer immediately instead of leaving a dangling
+        // setTimeout (up to 5 min) alive on an already-abandoned step.
+        await new Promise<void>((resolve) => {
+          if (signal?.aborted) return resolve();
+          const t = setTimeout(resolve, waitMs);
+          signal?.addEventListener("abort", () => { clearTimeout(t); resolve(); }, { once: true });
+        });
+        const truncated = waitMs < requestedSeconds * 1000;
+        output = {
+          waited: waitMs / 1000 + " seconds",
+          // Surface the cap LOUDLY so an operator who authored a longer pause sees
+          // it was shortened, rather than the shortening being silent.
+          ...(truncated ? { requestedSeconds, cappedToSeconds: waitMs / 1000, truncated: true } : {}),
+        };
         break;
       }
 
@@ -905,7 +924,18 @@ export async function executePlaybook(
     const maxRetries = step.retryCount || 0;
 
     // Per-step timeout: default 30 seconds, max 10 minutes
-    const stepTimeoutMs = Math.min((step.timeoutSeconds || 30) * 1000, 600_000);
+    let stepTimeoutMs = Math.min((step.timeoutSeconds || 30) * 1000, 600_000);
+
+    // A `wait` step's duration is an INTENTIONAL pause, not a hang, so the generic
+    // 30s default action-timeout must not cut it short — otherwise a shipped
+    // "Wait 15 min for the IR team" step (no explicit timeoutSeconds) times out at
+    // 30s and is marked failed. When the author set NO explicit timeout, floor the
+    // step timeout at the wait's (capped) duration plus a small margin so the wait
+    // can actually elapse. An explicit timeoutSeconds is always respected as-is.
+    if (step.actionType === "wait" && !step.timeoutSeconds) {
+      const waitMs = Math.min(((step.actionConfig?.durationSeconds || step.actionConfig?.seconds || 30) * 1000), MAX_WAIT_MS);
+      stepTimeoutMs = Math.max(stepTimeoutMs, waitMs + 5_000);
+    }
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       // Per-attempt abort controller: when the step timeout fires, abort the
