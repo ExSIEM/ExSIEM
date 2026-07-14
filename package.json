@@ -1,6 +1,6 @@
 {
   "name": "exsiem",
-  "version": "2.230.0",
+  "version": "2.231.0",
   "type": "module",
   "license": "GPL-2.0-only",
   "scripts": {

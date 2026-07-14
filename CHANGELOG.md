@@ -2,6 +2,36 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.231.0] - 2026-07-14
+
+### Round 117 — CrowdStrike Falcon EDR detections all mislabeled "error" (operator precedence)
+
+- **HIGH — every CrowdStrike Falcon detection was normalized to `level="error"`
+  (routed into the HIGH priority lane), regardless of true severity.**
+  `parseCrowdStrikeFalconJson` (`server/logParsers.ts`) computed
+  `const sev = Number(ev.Severity || ev.SeverityName === "Critical" ? 4 : ev.SeverityName === "High" ? 3 : ev.SeverityName === "Medium" ? 2 : 1)`.
+  Because `===` binds tighter than `||`, and `||` tighter than `?:`, this parsed as
+  `Number((ev.Severity || (ev.SeverityName==="Critical")) ? 4 : …)` — `ev.Severity`
+  was used only as a truthiness *gate*, never as a value, and the SeverityName mapping
+  branches were dead whenever a numeric `Severity` was present. CrowdStrike
+  `DetectionSummaryEvent` records always carry a numeric `Severity` (1–5), so the
+  ternary always resolved to `4`, and `level: sev >= 3 ? "error"` (line 48447) made
+  every detection — including Low/Informational/Medium — `error`. The message field
+  still printed the true `severity=${ev.SeverityName}` (e.g. `severity=Low`), a visible
+  inconsistency confirming the misroute. This is the identical operator-precedence
+  class fixed earlier in `parseAzureLog`. **Fix:** apply `Number()` to the numeric
+  field so its value is used, with the SeverityName mapping parenthesized as the
+  fallback: `Number(ev.Severity) || (ev.SeverityName === "Critical" ? 4 : …)`.
+
+- **Swept clean this round:** cloud connector cursor/watermark handling, SSRF
+  pinning, and the CloudTrail/GuardDuty/AzureAD/GCP/K8s/SentinelOne/Defender parsers —
+  no new high-confidence defect. (Noted-not-reported: a couple of GCP rule
+  `methodName` tokens depend on external GCP API knowledge not verifiable from the
+  repo.)
+
+- **Gates:** `tsc --noEmit` 0 errors; security-regression invariants pass (+1: #236
+  CrowdStrike severity value flow); smoke 13,882 pass.
+
 ## [2.230.0] - 2026-07-14
 
 ### Round 116 — 27 inert cloud detection rules + firewall-over-syslog field loss

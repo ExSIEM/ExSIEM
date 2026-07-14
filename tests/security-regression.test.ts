@@ -2603,6 +2603,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "outOfBoxRules.ts: cloud rule source guards must use parser-emitted tokens (amazonaws.com/azure-ad/googleapis.com; k8s guard dropped), not the dead CloudTrail/AzureAD/GCP/Kubernetes values that make the rules inert");
 }
 
+// ── 236. CrowdStrike Falcon severity must use the numeric value, not a truthiness gate ─
+{
+  const lp = read("server/logParsers.ts");
+  // Same operator-precedence class as the Azure fix: Number(ev.Severity || name==="…" ? 4 : …)
+  // used ev.Severity only as a gate, pinning sev=4 → level "error" for every detection that
+  // carries a numeric Severity (i.e. all of them), routing Low/Informational into the HIGH
+  // lane. Number(ev.Severity) must be the value, with the name-mapping parenthesized as fallback.
+  ok(/const sev = Number\(ev\.Severity\) \|\| \(ev\.SeverityName === "Critical" \? 4 :/.test(lp),
+    "logParsers.ts parseCrowdStrikeFalconJson: sev must be Number(ev.Severity) with the SeverityName mapping as a parenthesized fallback — not a truthiness gate that pins every detection to sev=4/error");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -9,9 +9,21 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.230.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.231.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.230.0) — Round 116: 27 inert cloud detection rules + firewall-over-syslog dropped all firewall fields:**
+> **Latest (2.231.0) — Round 117: CrowdStrike Falcon detections all mislabeled `error` (operator precedence):** a
+> verified full-audit finding — the same operator-precedence class fixed earlier in the Azure parser, now in the
+> CrowdStrike Falcon EDR parser. **HIGH:** `parseCrowdStrikeFalconJson` (`server/logParsers.ts`) computed
+> `sev = Number(ev.Severity || ev.SeverityName === "Critical" ? 4 : … : 1)`, but `===` binds tighter than `||` and
+> `||` tighter than `?:`, so `ev.Severity` was only a **truthiness gate** — any numeric `Severity` (which every
+> `DetectionSummaryEvent` carries, scale 1–5) forced the ternary to `4`, and the `SeverityName` branches were dead.
+> So `sev` was pinned to `4` → `level = "error"` for **every** Falcon detection, routing Low/Informational/Medium
+> detections into the HIGH priority lane (with the message still printing the true `severity=Low` — a visible
+> misroute). The numeric `Severity` value now flows into `sev` (`Number(ev.Severity) || (…SeverityName fallback…)`),
+> so a Low detection maps to `warn`/`info` as intended. Cloud/EDR cursor, SSRF-pinning, and the other cloud parsers
+> swept clean. tsc + security gate green (+1 invariant). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.230.0) — Round 116: 27 inert cloud detection rules + firewall-over-syslog dropped all firewall fields:**
 > two verified full-audit findings. **(1) HIGH: 27 out-of-box correlation rules could never fire.** Each ANDed a
 > `source contains "<VendorToken>"` guard (`server/outOfBoxRules.ts`) whose value no parser emits — 12 used
 > `"CloudTrail"` (the CloudTrail parser emits `source = eventSource`, e.g. `signin.amazonaws.com`), 3 `"AzureAD"`

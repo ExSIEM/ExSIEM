@@ -48435,7 +48435,14 @@ function parseCrowdStrikeFalconJson(obj: any): NormalizedLog | null {
   if (!obj?.metadata?.eventType || !obj?.event) return null;
   if (!/DetectionSummaryEvent|AuthActivityAuditEvent|UserActivityAuditEvent|IncidentSummaryEvent|NetworkContainEvent|ProcessRollup2/i.test(obj.metadata.eventType)) return null;
   const ev = obj.event;
-  const sev = Number(ev.Severity || ev.SeverityName === "Critical" ? 4 : ev.SeverityName === "High" ? 3 : ev.SeverityName === "Medium" ? 2 : 1);
+  // Precedence: === binds tighter than ||, and || tighter than ?:. Without the
+  // parens this was Number((ev.Severity || SeverityName==="Critical") ? 4 : …) — so
+  // ev.Severity was only a truthiness GATE and any numeric Severity (which normal
+  // DetectionSummaryEvents always carry, 1–5) pinned sev=4 → level "error", routing
+  // even Low/Informational detections into the HIGH lane (the same operator-precedence
+  // class fixed in parseAzureLog). Use the numeric Severity's VALUE, with the
+  // SeverityName mapping only as a fallback when it's absent/zero.
+  const sev = Number(ev.Severity) || (ev.SeverityName === "Critical" ? 4 : ev.SeverityName === "High" ? 3 : ev.SeverityName === "Medium" ? 2 : 1);
   const isBlocked = /Blocked|Prevented|Killed/i.test(ev.PatternDispositionDescription || ev.Tactic || "");
   const iocs: string[] = [];
   if (typeof ev.SHA256String === "string" && /^[0-9a-f]{64}$/i.test(ev.SHA256String)) iocs.push(`sha256:${ev.SHA256String.toLowerCase()}`);
