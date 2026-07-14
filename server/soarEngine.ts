@@ -106,6 +106,21 @@ const PROTECTED_CONTEXT_KEYS = new Set(["tenantId", "playbookName", "executionId
 // (never silent) and the wait must not be cut short by the generic step-timeout.
 const MAX_WAIT_MS = 300_000; // 5 minutes
 
+// ── Auto-response circuit breaker (default OFF = strict no-op) ────────────────
+// A tenant-wide backstop against an alert storm — a misconfigured detection rule
+// or an attacker spraying distinct-entity alerts — driving MASS destructive
+// containment across ALL playbooks at once. This is deliberately independent of
+// the existing PER-playbook cooldown / maxConcurrentExecutions caps: those bound a
+// single playbook, this bounds the tenant's aggregate auto-response volume. When
+// the number of auto-triggered (alert_based/offense_based) runs for a tenant in
+// the trailing window reaches the cap, further auto-triggers are held (skipped)
+// and a single deduped operator alert is raised, until the window drains. Manual /
+// scheduled / API runs are never affected. Defaults keep it entirely inert unless
+// SOAR_AUTORESPONSE_BREAKER_ENABLED is explicitly turned on.
+const AUTORESPONSE_BREAKER_ENABLED = process.env.SOAR_AUTORESPONSE_BREAKER_ENABLED === "true";
+const AUTORESPONSE_BREAKER_MAX = Math.max(1, parseInt(process.env.SOAR_AUTORESPONSE_MAX_ACTIONS || "50", 10) || 50);
+const AUTORESPONSE_BREAKER_WINDOW_MIN = Math.max(1, parseInt(process.env.SOAR_AUTORESPONSE_WINDOW_MINUTES || "10", 10) || 10);
+
 // Resolve a dotted/indexed path (a.b.c, a[0].b) from an object, without touching
 // prototype keys.
 function resolvePath(obj: any, path: string): any {
@@ -1336,6 +1351,47 @@ export async function checkPlaybookTriggers(
             `);
             const running = Number((runRes as any).rows?.[0]?.n ?? 0);
             if (running >= maxConc) return; // at capacity — don't start another
+          }
+
+          // Tenant-wide auto-response circuit breaker (default OFF = no-op).
+          // Independent of the per-playbook caps above: it bounds the tenant's
+          // AGGREGATE auto-response volume so an alert storm (misconfigured rule or
+          // an attacker spraying distinct-entity alerts) can't drive mass
+          // containment across ALL playbooks at once. Runs inside this transaction
+          // so the count is consistent under the lock; only alert_based/offense_based
+          // runs are counted (manual/scheduled/API are never held). When the trailing
+          // window reaches the cap, hold this run and raise ONE deduped operator alert.
+          if (AUTORESPONSE_BREAKER_ENABLED) {
+            const autoRes = await tx.execute(sql`
+              SELECT COUNT(*)::int AS n FROM soar_playbook_executions
+              WHERE tenant_id = ${tenantId}
+                AND trigger_source IN ('alert_based', 'offense_based')
+                AND created_at >= NOW() - make_interval(mins => ${AUTORESPONSE_BREAKER_WINDOW_MIN})
+            `);
+            const recentAuto = Number((autoRes as any).rows?.[0]?.n ?? 0);
+            if (recentAuto >= AUTORESPONSE_BREAKER_MAX) {
+              // One operator alert per window, deduped by title so N held playbooks
+              // don't each raise their own.
+              const existing = await tx.execute(sql`
+                SELECT 1 FROM alerts
+                WHERE tenant_id = ${tenantId}
+                  AND title = ${"SOAR auto-response circuit breaker tripped"}
+                  AND created_at >= NOW() - make_interval(mins => ${AUTORESPONSE_BREAKER_WINDOW_MIN})
+                LIMIT 1
+              `);
+              if (((existing as any).rows ?? []).length === 0) {
+                await tx.insert(alerts).values({
+                  tenantId,
+                  title: "SOAR auto-response circuit breaker tripped",
+                  description: `Auto-triggered SOAR runs for this tenant reached ${recentAuto} in the last ${AUTORESPONSE_BREAKER_WINDOW_MIN}m (cap ${AUTORESPONSE_BREAKER_MAX}). Further alert/offense auto-responses are held until the window drains; manual, scheduled, and API runs are unaffected. Review the alert source for a possible storm or misconfiguration.`,
+                  severity: "high" as any,
+                  category: "policy_violation",
+                  status: "new",
+                } as any);
+              }
+              slog.warn(`SOAR auto-response circuit breaker tripped for tenant ${tenantId}: ${recentAuto} auto-runs in ${AUTORESPONSE_BREAKER_WINDOW_MIN}m (cap ${AUTORESPONSE_BREAKER_MAX}) — holding "${playbook.name}"`);
+              return; // hold — do not insert an execution row
+            }
           }
 
           // Per-ENTITY recent-duplicate check — only meaningful when we have an

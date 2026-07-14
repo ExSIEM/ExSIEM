@@ -89,7 +89,7 @@ console.log("\n=== source invariants: the real engine matches ===");
 {
   const eng = read("server/soarEngine.ts");
   const guardStart = eng.indexOf("let dedupExecutionId: string | null = null;");
-  const guard = eng.slice(guardStart, guardStart + 5200);
+  const guard = eng.slice(guardStart, guardStart + 7600);
   ok(guardStart > 0, "found the dedup guard");
   ok(!/let dedupExecutionId: string \| null = null;\s*if \(entity\.id\)/.test(eng),
     "the guard is NO LONGER gated on `if (entity.id)`");
