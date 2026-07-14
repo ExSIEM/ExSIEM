@@ -441,6 +441,122 @@ export async function refreshCustomParsers(): Promise<number> {
   }
 }
 
+// ── Timestamp-format parsing ─────────────────────────────────────────────────
+
+const MONTHS: Record<string, number> = {
+  jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
+  jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11,
+};
+
+// Ordered longest-first so multi-char tokens win over their single-char prefixes.
+// Each token maps to a regex fragment and a component key the match feeds.
+const TS_TOKENS: Array<{ tok: string; re: string; key: string }> = [
+  { tok: "YYYY", re: "(\\d{4})", key: "year" },
+  { tok: "MMMM", re: "([A-Za-z]+)", key: "monthName" },
+  { tok: "MMM",  re: "([A-Za-z]{3,})", key: "monthName" },
+  { tok: "SSS",  re: "(\\d{1,3})", key: "ms" },
+  { tok: "YY",   re: "(\\d{2})", key: "year2" },
+  { tok: "MM",   re: "(\\d{2})", key: "month" },
+  { tok: "DD",   re: "(\\d{2})", key: "day" },
+  { tok: "HH",   re: "(\\d{2})", key: "hour24" },
+  { tok: "hh",   re: "(\\d{2})", key: "hour12" },
+  { tok: "mm",   re: "(\\d{2})", key: "minute" },
+  { tok: "ss",   re: "(\\d{2})", key: "second" },
+  { tok: "ZZ",   re: "([+-]\\d{2}:?\\d{2}|Z)", key: "offset" },
+  { tok: "M",    re: "(\\d{1,2})", key: "month" },
+  { tok: "D",    re: "(\\d{1,2})", key: "day" },
+  { tok: "H",    re: "(\\d{1,2})", key: "hour24" },
+  { tok: "h",    re: "(\\d{1,2})", key: "hour12" },
+  { tok: "m",    re: "(\\d{1,2})", key: "minute" },
+  { tok: "s",    re: "(\\d{1,2})", key: "second" },
+  { tok: "A",    re: "(AM|PM|am|pm)", key: "ampm" },
+  { tok: "Z",    re: "([+-]\\d{2}:?\\d{2}|Z)", key: "offset" },
+];
+
+// Parse a timestamp string using a moment-style format (YYYY-MM-DD HH:mm:ss, DD/MM/YYYY,
+// MMM D HH:mm:ss, etc.). Returns a Date or null when the value doesn't match the format —
+// callers MUST fall back to native Date parsing so this can only improve, never regress.
+// Components with no explicit timezone are interpreted as UTC (deterministic, server-tz
+// independent); an explicit offset token (Z / ±HH:mm) is honored.
+export function parseTimestampWithFormat(value: string, format: string): Date | null {
+  if (!value || !format) return null;
+  // epoch shortcuts
+  if (format === "X" || format === "x") {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return null;
+    const d = new Date(format === "X" ? n * 1000 : n);
+    return isNaN(d.getTime()) ? null : d;
+  }
+
+  const keys: string[] = [];
+  let regexStr = "^";
+  for (let i = 0; i < format.length; ) {
+    const match = TS_TOKENS.find(t => format.startsWith(t.tok, i));
+    if (match) {
+      regexStr += match.re;
+      keys.push(match.key);
+      i += match.tok.length;
+    } else {
+      // literal char — regex-escape it
+      regexStr += format[i].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      i += 1;
+    }
+  }
+  regexStr += "$";
+
+  let m: RegExpMatchArray | null;
+  try {
+    m = value.trim().match(new RegExp(regexStr));
+  } catch {
+    return null;
+  }
+  if (!m) return null;
+
+  const c: Record<string, string> = {};
+  keys.forEach((k, idx) => { c[k] = m![idx + 1]; });
+
+  let year: number;
+  if (c.year != null) year = Number(c.year);
+  else if (c.year2 != null) { const y = Number(c.year2); year = y < 70 ? 2000 + y : 1900 + y; }
+  // Year-less formats (RFC3164 syslog "MMM D HH:mm:ss") mean the current year — the
+  // standard convention. Default to the current UTC year rather than rejecting.
+  else year = new Date().getUTCFullYear();
+
+  let month: number;
+  if (c.month != null) month = Number(c.month) - 1;
+  else if (c.monthName != null) {
+    const mm = MONTHS[c.monthName.slice(0, 3).toLowerCase()];
+    if (mm == null) return null;
+    month = mm;
+  } else return null; // month required
+
+  if (c.day == null) return null; // day required
+  const day = Number(c.day);
+
+  let hour = c.hour24 != null ? Number(c.hour24) : (c.hour12 != null ? Number(c.hour12) : 0);
+  if (c.hour12 != null && c.ampm) {
+    const pm = c.ampm.toLowerCase() === "pm";
+    if (pm && hour < 12) hour += 12;
+    if (!pm && hour === 12) hour = 0;
+  }
+  const minute = c.minute != null ? Number(c.minute) : 0;
+  const second = c.second != null ? Number(c.second) : 0;
+  const ms = c.ms != null ? Number(c.ms.padEnd(3, "0").slice(0, 3)) : 0;
+
+  // Range sanity — reject impossible components rather than letting Date roll them over.
+  if (month < 0 || month > 11 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return null;
+
+  let epochMs = Date.UTC(year, month, day, hour, minute, second, ms);
+  if (c.offset && c.offset !== "Z") {
+    const sign = c.offset[0] === "-" ? -1 : 1;
+    const digits = c.offset.slice(1).replace(":", "");
+    const offMin = sign * (Number(digits.slice(0, 2)) * 60 + Number(digits.slice(2, 4)));
+    epochMs -= offMin * 60_000; // convert local-with-offset to UTC
+  }
+  const d = new Date(epochMs);
+  return isNaN(d.getTime()) ? null : d;
+}
+
 // ── Runtime Parser Execution ─────────────────────────────────────────────────
 
 function executeParser(parser: CompiledParser, line: string): NormalizedLog | null {
@@ -487,14 +603,21 @@ function executeParser(parser: CompiledParser, line: string): NormalizedLog | nu
       }
     }
 
-    // Build timestamp
+    // Build timestamp. When the parser declares a timestampFormat, use it first so
+    // non-ISO event times (DD/MM/YYYY, MMM D HH:mm:ss, epoch, …) parse to the REAL
+    // event time instead of collapsing to ingest-time now() — the configured format
+    // was previously compiled but never consulted. Fail-safe: on any format mismatch
+    // fall through to native Date parsing, so this can only improve accuracy.
     let timestamp = new Date();
-    if (parser.timestampField && extracted[parser.timestampField]) {
-      const ts = new Date(extracted[parser.timestampField]);
-      if (!isNaN(ts.getTime())) timestamp = ts;
-    } else if (extracted.timestamp) {
-      const ts = new Date(extracted.timestamp);
-      if (!isNaN(ts.getTime())) timestamp = ts;
+    const rawTs = (parser.timestampField && extracted[parser.timestampField]) || extracted.timestamp;
+    if (rawTs) {
+      let ts: Date | null = null;
+      if (parser.timestampFormat) ts = parseTimestampWithFormat(String(rawTs), parser.timestampFormat);
+      if (!ts || isNaN(ts.getTime())) {
+        const native = new Date(rawTs);
+        ts = isNaN(native.getTime()) ? null : native;
+      }
+      if (ts) timestamp = ts;
     }
 
     // Validate level

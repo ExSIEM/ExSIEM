@@ -2,6 +2,41 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.249.0] - 2026-07-14
+
+### Custom parsers: the configured `timestampFormat` was compiled but never used — non-ISO event times collapsed to ingest time
+
+A sweep for "dead configuration knobs" (settings the API/UI accept but no code enforces)
+surfaced a data-correctness bug in the custom log-parser engine. A custom parser can declare
+a `timestampFormat` (e.g. `DD/MM/YYYY HH:mm:ss`), and `compileParser` dutifully carried it
+onto the compiled parser — but `executeParser` built the event time with a bare
+`new Date(extracted[field])` and **never consulted the format.** For any non-ISO layout —
+EU day/month order, `MMM D HH:mm:ss` syslog, epoch seconds, 12-hour AM/PM — JavaScript's
+`Date` either misparsed the value (silently wrong time, e.g. reading `06/03/2026` as June 3
+instead of March 6) or rejected it, in which case the event fell back to **ingest-time
+`now()`**. Every downstream feature keyed on event time — chronological ordering, retention
+cutoffs, correlation windows, timeline reconstruction — was therefore corrupted for custom
+sources with non-ISO timestamps.
+
+- **Fix — parse with the configured format (`server/customParserEngine.ts`).** New
+  `parseTimestampWithFormat(value, format)` supports the common moment-style tokens
+  (`YYYY`/`YY`, `MMMM`/`MMM`/`MM`/`M`, `DD`/`D`, 24h `HH`/`H` and 12h `hh`/`h`+`A`,
+  `mm`/`m`, `ss`/`s`, `SSS`, `Z`/`ZZ` offset, and `X`/`x` epoch). Components without an
+  explicit timezone are interpreted as UTC (deterministic, server-tz independent); an
+  explicit offset is honored; year-less syslog formats default to the current year (the
+  standard convention); impossible components (month 13, day 32) are rejected.
+  `executeParser` now applies the format first and, crucially, **falls back to native
+  `Date` parsing on any mismatch** — so the change can only improve accuracy, never regress
+  a currently-working parser. Covered by `tests/custom-parser-timestamp-format.test.ts`
+  (14 assertions across EU order, syslog, 12h AM/PM, millis, offsets, epoch, two-digit
+  year, and mismatch→fallback) and gate invariant #251.
+
+This is the safely-scoped, security/compliance-neutral member of a larger set of dead-knob
+findings from the same sweep (several others — IP allow/block enforcement, UEBA risk-rule
+evaluation, storage-tiering toggles, lockdown emergency-code validation — are
+security-sensitive behavioral changes with lockout/detection blast radius and are left for
+explicit product direction rather than an autonomous flip).
+
 ## [2.248.0] - 2026-07-14
 
 ### Retention: offense / IOC / report retention windows were configurable but never enforced (PII kept indefinitely)

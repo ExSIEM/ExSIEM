@@ -11,7 +11,20 @@
 
 **Version 2.245.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.248.0) — Retention: offense/IOC/report retention windows were configurable but never enforced.** A review
+> **Latest (2.249.0) — Custom parsers: the configured `timestampFormat` was compiled but never used, so non-ISO event
+> times collapsed to ingest time.** A dead-config-knob sweep found that a custom parser's `timestampFormat` (e.g.
+> `DD/MM/YYYY HH:mm:ss`) was carried onto the compiled parser but `executeParser` built the event time with a bare
+> `new Date(...)` and never consulted it — so EU day/month order, `MMM D HH:mm:ss` syslog, epoch, and 12-hour formats
+> were misparsed (wrong time) or rejected and fell back to ingest-time `now()`, corrupting ordering, retention cutoffs,
+> and correlation windows for those sources. **Fix —** new `parseTimestampWithFormat` (moment-style tokens: YYYY/YY,
+> MMMM/MMM/MM/M, DD/D, 24h+12h/AM-PM, mm, ss, SSS, Z offset, X/x epoch; UTC-by-default, year-less→current year,
+> impossible dates rejected) is applied first, with a **fail-safe fallback to native Date on any mismatch** so it can
+> only improve accuracy. Covered by a new 14-assertion test + gate invariant #251; gate 326, tsc + smoke (13,882) green.
+> (This is the safe, compliance-neutral member of a larger dead-knob finding set; the security-sensitive ones — IP
+> allow/block enforcement, UEBA risk-rule evaluation, lockdown emergency-code — are left for explicit product direction.)
+> See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.248.0) — Retention: offense/IOC/report retention windows were configurable but never enforced.** A review
 > of the retention/erasure subsystem (tenant scoping, cutoff math, authz all clean). `retention_policies` defines and
 > the API stores `offenseRetentionDays`/`iocRetentionDays`/`reportRetentionDays`, but **no engine read them** — the
 > retention engine purged only 6 tables, so a tenant that lowered offense retention for GDPR still kept offense/IOC/report

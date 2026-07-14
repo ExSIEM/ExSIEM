@@ -2816,6 +2816,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "retentionEngine.ts: offense retention must detach alerts/ueba_anomalies/cases (non-cascade FKs) before deleting the offense, else the purge FK-violates");
 }
 
+// ── 251. Custom-parser timestampFormat must actually be used to parse event times ─
+{
+  const cpe = stripComments(read("server/customParserEngine.ts"));
+  // timestampFormat was compiled into the parser but executeParser built the event
+  // time with a bare new Date(...) and never consulted it — so a non-ISO format
+  // (DD/MM/YYYY, MMM D HH:mm:ss, epoch) collapsed to ingest-time now(), corrupting
+  // event ordering/retention/correlation. executeParser must apply the format (with
+  // a fail-safe native-Date fallback so it can only improve accuracy).
+  ok(/export function parseTimestampWithFormat\(/.test(cpe),
+    "customParserEngine.ts: must define parseTimestampWithFormat to parse configured timestamp formats");
+  ok(/if \(parser\.timestampFormat\) ts = parseTimestampWithFormat\(/.test(cpe),
+    "customParserEngine.ts: executeParser must use parser.timestampFormat via parseTimestampWithFormat (it was compiled but never consulted, so non-ISO event times collapsed to now())");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
