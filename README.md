@@ -9,9 +9,24 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.226.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.227.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.226.0) — Round 113: agent telemetry silently dropped + ingest EPS/eventsReceived double-count:** two
+> **Latest (2.227.0) — LOW-tier audit cleanups (batch 2): Sigma OR re-collapse + agent shutdown in-flight batch:**
+> the final two low-severity audit findings. **Sigma OR re-collapse —** when a top-level OR of same-field branches
+> folds into a regex too long for the correlation engine's 500-char safe-regex cap, `orCollapseToRegex` falls back to
+> an engine-level `contains_any`; its needle list was built with `conds.map(c => c.value)`, but a branch already
+> collapsed to a `contains_any` carries a **JSON array of substrings** in `value` — so that whole array became one
+> literal needle `["a","b",…]` that never matches, silently killing its members. It now flattens a nested
+> `contains_any` back to its raw substrings. **Agent shutdown —** on SIGTERM the agent awaited `flushQueue()` (a
+> no-op when a flush is already in progress) then spooled only the *remaining* `logQueue` — missing the in-flight
+> batch a concurrent flush had spliced out and was holding in send-retry backoff during a delivery outage — then
+> wrote the clean-exit marker and exited, killing the flush before it could spool. Now `sendWithRetry` fails fast
+> when `shuttingDown` (no backoff), so a failed in-flight flush spools its own batch quickly, and shutdown waits a
+> bounded 4s for the flush to clear before spooling the remainder and marking a clean exit. New tests
+> (`sigma-contains-any-recollapse`, `agent-shutdown-inflight`). **This closes every actionable finding from the
+> full-codebase audit.** See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.226.0) — Round 113: agent telemetry silently dropped + ingest EPS/eventsReceived double-count:** two
 > verified full-audit findings on the ingest accounting path. **(1) HIGH: agent telemetry logs were silently dropped
 > but reported accepted.** `POST /api/agents/logs` (`server/routes.ts`) enqueued telemetry-category events
 > (file-integrity, compliance-SCA, asset-inventory, performance, endpoint-security) via `batchLogWriter.enqueue(...)`

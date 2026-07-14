@@ -2,6 +2,49 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.227.0] - 2026-07-14
+
+### LOW-tier audit cleanups (batch 2)
+
+The final two low-severity audit findings; this closes every actionable item from
+the full-codebase audit.
+
+- **Sigma OR re-collapse dropped a nested contains_any's members
+  (`sigmaImporter.ts`).** When a top-level OR of same-field branches folds into an
+  alternation regex that exceeds the correlation engine's 500-char safe-regex cap,
+  `orCollapseToRegex` falls back to an engine-level `contains_any` (an uncapped OR
+  of ILIKE substrings). It built the needle list with `conds.map(c => c.value)` —
+  but a branch that was already collapsed to a `contains_any` carries a JSON array
+  of substrings in `value`, so that whole array became a single literal needle
+  (`["a","b",…]`) that never matches a log, silently killing all its members. It now
+  flattens a nested `contains_any` back to its raw substrings (mirroring the
+  `expand` flattening on the regex path). `orCollapseToRegex` is exported for the
+  test.
+- **Agent shutdown could lose an in-flight batch and still mark a clean exit
+  (`agent/exsiem-agent.js`).** On SIGTERM, `shutdown()` awaited `flushQueue()` —
+  which no-ops when a flush is already in progress — then spooled only the remaining
+  `logQueue`, missing the in-flight batch a concurrent flush had spliced out and was
+  holding in send-retry backoff (a delivery outage at shutdown); it then wrote the
+  clean-exit marker and exited, killing the flush before its catch could spool.
+  `sendWithRetry` now fails fast when `shuttingDown` (no exponential backoff), so a
+  failed in-flight flush spools its own batch quickly, and `shutdown` waits a
+  bounded 4s for `flushInProgress` to clear before spooling the remainder and
+  writing the clean-exit marker.
+- **Tests:** new `sigma-contains-any-recollapse.test.ts` (7, behavioral — asserts
+  the nested members become individual needles, not a JSON literal) and
+  `agent-shutdown-inflight.test.ts` (5, source-invariant — the agent autostarts on
+  require). Registered in CI.
+
+### Not fixed (documented) — cold-tier `customEndpoint` SSRF vetting
+
+The remaining audit item (LOW) — routing cold-storage S3/MinIO `customEndpoint`
+requests through the platform's public-only SSRF guard — is intentionally **not**
+applied: the endpoint is admin-configured and a **private/internal address is a
+legitimate on-prem MinIO deployment**, so a public-only guard would break
+self-hosted object storage, and a `redirect: "error"` guard risks S3 region
+redirects. The audit itself rated it LOW "for consistency, not an exploitable
+hole" (admin-only, requests carry the bucket's own signed credentials).
+
 ## [2.226.0] - 2026-07-14
 
 ### Round 113 — ingest accounting: silent agent-telemetry drop + eventsReceived double-count
