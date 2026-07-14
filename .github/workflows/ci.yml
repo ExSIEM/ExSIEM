@@ -185,6 +185,8 @@ jobs:
         run: npx tsx tests/soar-completed-with-errors.test.ts
       - name: SOAR wait step elapses fully (not killed at 30s default), reports truncation loudly, cancels on abort
         run: npx tsx tests/soar-wait.test.ts
+      - name: SOAR condition DSL handles interpolated literal LHS + real falsy values (no dead trueAction branch)
+        run: npx tsx tests/soar-condition-expr.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)

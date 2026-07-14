@@ -151,7 +151,20 @@ export function evaluateConditionExpr(condition: string, context: Record<string,
   const m = String(condition).trim().match(/^(.+?)\s*(>=|<=|===|!==|==|!=|>|<|\bcontains\b)\s*(.+)$/);
   if (!m) return false;
   const [, lhsPath, op, rhsRaw] = m;
-  const lhs = resolvePath(context, lhsPath.trim()) ?? resolvePath(context?.triggerData, lhsPath.trim());
+  const lhsTrim = lhsPath.trim();
+  let lhs = resolvePath(context, lhsTrim) ?? resolvePath(context?.triggerData, lhsTrim);
+  // After resolveConfig interpolates {{...}} into the condition string, the LHS
+  // may be a LITERAL value rather than a path — e.g. "{{alert.count}} > 0"
+  // becomes "5 > 0". As a bare path, "5" resolves to undefined and the whole
+  // condition wrongly evaluates false (the trueAction/escalate branch dies). When
+  // the path resolves to nothing, fall back to the token as a literal — mirroring
+  // how the RHS is already treated. A genuinely-missing field stays a
+  // non-matching literal (NaN for numerics, name≠value for strings), so this never
+  // turns "field absent" into a false match. (?? already preserves a real 0/false/""
+  // — only undefined/null trigger the fallback.)
+  if (lhs === undefined || lhs === null) {
+    lhs = lhsTrim.replace(/^['"]|['"]$/g, "");
+  }
   const rhs = rhsRaw.trim().replace(/^['"]|['"]$/g, "");
   const lhsNum = Number(lhs), rhsNum = Number(rhs);
   const bothNum = !isNaN(lhsNum) && !isNaN(rhsNum) && rhs !== "" && lhs != null && lhs !== "";
