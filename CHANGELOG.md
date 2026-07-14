@@ -2,6 +2,30 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.241.0] - 2026-07-14
+
+### Round 127 — SOAR `wait` steps died at 30s, truncated silently, and ignored cancellation
+
+- **MED-LOW — a `wait` step could never pause longer than the 30s default
+  step-timeout.** The generic per-step timeout in `server/soarEngine.ts` races
+  *every* action, including `wait`. The shipped "Wait 15 min for the IR team to take
+  over" step (`server/outOfBoxPlaybooks.ts`, `durationSeconds: 900`, no explicit
+  `timeoutSeconds`) therefore timed out at 30 seconds and was recorded failed — the
+  intentional pause never happened, and after the Round-125 timeout fix made a
+  step-timeout terminal, the latent bug became visible (the run finished
+  `completed_with_errors`). Two further defects in the same action: the 5-minute cap
+  (`Math.min(waitMs, 300000)`) truncated a longer wait **silently** (the output
+  reported only the capped value), and the wait used a bare `setTimeout` that ignored
+  the step's `AbortSignal`, leaving a dangling timer alive for up to five minutes on
+  an already-cancelled step. **Fix:** a new `MAX_WAIT_MS` constant (5 min); when a
+  `wait` step sets no explicit `timeoutSeconds`, the step timeout is floored at the
+  wait's capped duration + a 5s margin so it can actually elapse (an explicit
+  `timeoutSeconds` is respected verbatim, and non-`wait` steps plus the 10-minute hard
+  cap are unchanged); truncation is now surfaced loudly in the step output
+  (`requestedSeconds` / `cappedToSeconds` / `truncated: true`); and the wait honors the
+  abort signal, clearing its timer on cancellation. New test `tests/soar-wait.test.ts`
+  (timeout floor, loud truncation, abort-honoring). tsc + security gate green (317).
+
 ## [2.240.0] - 2026-07-14
 
 ### Round 126 — a SOAR run that continued past a failed step reported clean success

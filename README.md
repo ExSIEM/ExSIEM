@@ -9,9 +9,21 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.240.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.241.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.240.0) — Round 126: a SOAR run that continued past a failed step reported clean success:**
+> **Latest (2.241.0) — Round 127: SOAR `wait` steps died at 30s, truncated silently, and ignored cancellation:**
+> a verified finding in the SOAR execution engine (`server/soarEngine.ts`). The generic per-step timeout races *every*
+> action, including `wait`, so the shipped "Wait 15 min for the IR team" step (`durationSeconds: 900`, no explicit
+> `timeoutSeconds`) timed out at the 30s default and was recorded failed — the intentional pause never happened (and
+> after Round 125 made a step-timeout terminal, the latent bug surfaced as `completed_with_errors`). Two more defects
+> in the same action: the 5-minute cap truncated a longer wait **silently**, and the bare `setTimeout` ignored the
+> step's `AbortSignal`, leaving a dangling timer alive for up to 5 minutes. **Fix:** a `wait` step with no explicit
+> `timeoutSeconds` now floors the step timeout at its capped duration + margin so it can elapse (explicit timeouts and
+> non-`wait` steps unchanged); truncation is surfaced loudly (`requestedSeconds`/`cappedToSeconds`/`truncated`); and the
+> wait honors the abort signal. New test `tests/soar-wait.test.ts`; tsc + security gate green (317). See
+> [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.240.0) — Round 126: a SOAR run that continued past a failed step reported clean success:**
 > a verified finding in the SOAR execution engine (`server/soarEngine.ts`). `finalStatus` starts `"completed"` and the
 > `onFailure:'continue'` branch increments `stepsFailed` but never touches it — so a playbook whose `block_ip` /
 > `isolate_host` / enrichment step **failed** (but was set to continue) finished `"completed"`, bumped the playbook's
