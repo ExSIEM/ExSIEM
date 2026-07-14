@@ -2562,6 +2562,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "netflowCollector.ts: IPFIX enterprise fields must keep the high bit (type pushed verbatim), not be masked into the IANA id space where they overwrite standard flow fields (e.g. dstIp)");
 }
 
+// ── 233. Fleet node ping must require superadmin, not a tenant-scoped admin ─
+{
+  const fr = read("server/fleetRoutes.ts");
+  // cluster_nodes is cross-tenant provider infrastructure (no per-tenant column) and
+  // every sibling fleet route uses requireSuperAdmin, as the file header mandates. The
+  // ping route used an inline ["admin","superadmin"].includes check, letting a
+  // tenant-scoped admin poll/act on arbitrary nodes and read their metrics. It must
+  // use the requireSuperAdmin middleware, and the inline admin bypass must be gone.
+  ok(/app\.post\("\/api\/fleet\/nodes\/:nodeId\/ping", isAuthenticated, requireSuperAdmin,/.test(fr) &&
+     !/\["admin", "superadmin"\]\.includes\(userRole\)/.test(fr),
+    "fleetRoutes.ts: POST /nodes/:nodeId/ping must gate on requireSuperAdmin (cross-tenant fleet infra), not an inline admin check that admits a tenant-scoped admin");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

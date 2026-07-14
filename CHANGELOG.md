@@ -2,6 +2,41 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.229.0] - 2026-07-14
+
+### Round 115 — fleet node ping reachable by a tenant-scoped admin (cross-tenant infra)
+
+- **HIGH — `POST /api/fleet/nodes/:nodeId/ping` admitted a tenant-scoped admin to
+  cross-tenant fleet infrastructure.** The route (`server/fleetRoutes.ts`) used only
+  `isAuthenticated` plus an inline `["admin","superadmin"].includes(req.user.role)`
+  check, so a tenant-scoped `admin` (not superadmin) passed. But `cluster_nodes` /
+  `node_metrics` are provider-operated ingest infrastructure spanning all tenants
+  with no per-tenant column, and every sibling route in the file (`/overview`,
+  `/nodes/:id/history`, `/eps-trend`, `/alerts`, `/storage`) is gated on
+  `requireSuperAdmin`, exactly as the file's own header invariant states ("a
+  tenant-scoped `admin` must not see or fan out to other tenants' nodes"). A tenant
+  admin could therefore look up any `cluster_nodes` row by id, trigger an outbound
+  `pollNode()` against it, and read its freshly-sampled disk/EPS/logs metrics —
+  acting on and leaking other tenants' fleet infrastructure. **Fix:** gate the ping
+  route on the same `requireSuperAdmin` middleware as its siblings and drop the inline
+  role check.
+
+- **Deferred (documented):** `POST /api/system/cluster-update`
+  (`server/updateService.ts`) is gated at tenant-`admin` and fans the RCE-class
+  self-update (`git pull && npm run build` + `process.exit`) to every node — an
+  install-wide operation that arguably warrants superadmin. It is the deliberate
+  cluster twin of the already-noted `/api/system/update`, whose code comments frame
+  `admin` as the intended gate; left as the same product decision rather than changed
+  unilaterally.
+
+- **Swept clean this round:** SOAR playbook execution / notification / integration
+  delivery — no new high-confidence defect (the seeded `send_notification` named-
+  channel steps not delivering without a per-step `webhookUrl` is the previously-noted
+  unwired-feature cluster, a product decision, not a regression).
+
+- **Gates:** `tsc --noEmit` 0 errors; security-regression invariants pass (+1: #233
+  fleet ping superadmin gate); smoke 13,882 pass.
+
 ## [2.228.0] - 2026-07-14
 
 ### Round 114 — federated alert search dead column + IPFIX enterprise-field corruption

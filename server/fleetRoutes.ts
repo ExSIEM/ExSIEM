@@ -224,12 +224,14 @@ export function registerFleetRoutes(app: Express): void {
   });
 
   // POST /api/fleet/nodes/:nodeId/ping
-  app.post("/api/fleet/nodes/:nodeId/ping", isAuthenticated, async (req: any, res) => {
+  // Gate on superadmin like every sibling route (and per this file's header
+  // invariant): cluster_nodes is cross-tenant provider infrastructure with no
+  // per-tenant column, so a tenant-scoped `admin` must not poll/act on an arbitrary
+  // node. The inline ["admin","superadmin"] check let a tenant admin through — it
+  // fanned an outbound pollNode() at any node and returned its sampled metrics
+  // (disk/EPS/logs), leaking and acting on other tenants' fleet infra.
+  app.post("/api/fleet/nodes/:nodeId/ping", isAuthenticated, requireSuperAdmin, async (req: any, res) => {
     try {
-      const userRole = req.user?.role;
-      if (!["admin", "superadmin"].includes(userRole)) {
-        return res.status(403).json({ error: "Admin access required" });
-      }
       const { nodeId } = req.params as { nodeId: string };
 
       // Look up the node in cluster_nodes

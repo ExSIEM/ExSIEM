@@ -9,9 +9,21 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.228.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.229.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.228.0) — Round 114: federated alert search returned nothing + IPFIX enterprise fields corrupted flow
+> **Latest (2.229.0) — Round 115: tenant admin could reach cross-tenant fleet infrastructure:** a verified full-audit
+> finding. **HIGH:** `POST /api/fleet/nodes/:nodeId/ping` (`server/fleetRoutes.ts`) gated on an inline
+> `["admin","superadmin"].includes(role)` check, so a **tenant-scoped `admin`** passed — but `cluster_nodes`/
+> `node_metrics` are provider-operated ingest infrastructure spanning all tenants with no per-tenant column, and every
+> sibling fleet route (`/overview`, `/history`, `/eps-trend`, `/alerts`, `/storage`) is gated on `requireSuperAdmin`
+> exactly as the file's own header invariant mandates. A tenant admin could therefore `pollNode()` any node by id (an
+> outbound poll) and read its freshly-sampled disk/EPS/logs metrics — acting on and leaking other tenants' fleet infra.
+> The ping route now uses the same `requireSuperAdmin` middleware as its siblings. Deferred with documentation:
+> `POST /api/system/cluster-update` gated at tenant-`admin` (the cluster twin of the already-noted `/api/system/update`
+> — same product decision, its code comments frame `admin` as intended). SOAR/notification lane swept clean. tsc +
+> security gate green (+1 invariant). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.228.0) — Round 114: federated alert search returned nothing + IPFIX enterprise fields corrupted flow
 > records:** two verified full-audit findings. **(1) HIGH: federated ALERT search silently returned zero results for
 > every query.** `queryLocalData`'s alerts branch (`server/federatedSearch.ts`) filtered `sql\`name ILIKE …\``, but the
 > `alerts` table has `title`/`description` and **no `name` column** — so every alert query raised Postgres 42703
