@@ -9,9 +9,19 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.221.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.222.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.221.0) — Dynamic runtime regression coverage for the connect-time SSRF guard:** no product-code change —
+> **Latest (2.222.0) — Dynamic runtime regression for the polynomial ReDoS family:** no product-code change —
+> complements `tests/custom-parser-redos.test.ts` (exponential nested-quantifier patterns like `(a+)+$`) with the
+> *polynomial* class `.*a.*a.*b` — the exact family the correlation-rule ReDoS fix (2.167.0) closed by applying
+> `isSafeRegex` to both `conditions` and `ruleLogic.conditions`. The new `tests/redos-polynomial-dynamic.test.ts`
+> (11 assertions) asserts `isSafeRegex` **rejects** the polynomial family (`.*a.*a.*b`, `.*a.*a.*a.*b`, `.+a.+a.+b`)
+> before it can compile onto the ingest hot path while still **allowing** legitimate low-degree/bounded patterns, and
+> **empirically demonstrates** the DoS — an unguarded degree-3 regex backtracks ~×16 when the input doubles (n=80→160)
+> vs ×2 for linear, confirming the super-linear O(n^k) hang the guard prevents (minutes at the 4096-char ingest cap).
+> Self-contained (no live DB). New test passes 11/11; gate + smoke (13,882) + tsc unchanged/green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.221.0) — Dynamic runtime regression coverage for the connect-time SSRF guard:** no product-code change —
 > this promotes the ad-hoc end-to-end validation of the SSRF fixes (federated search, webhook/notification delivery,
 > MISP, cloud pollers, object store, SOAR `api_call`, AI endpoints) into a permanent, self-contained runtime test.
 > The prior `safeFetchJson` coverage was source-invariant only; the new `tests/ssrf-guard-dynamic.test.ts` (9 assertions)

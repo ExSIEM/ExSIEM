@@ -2,6 +2,31 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.222.0] - 2026-07-13
+
+### Dynamic (runtime) regression for the POLYNOMIAL ReDoS family
+
+No product-code change — complements the existing `tests/custom-parser-redos.test.ts`
+(which covers *exponential* nested-quantifier patterns like `(a+)+$`) with the
+*polynomial* backtracking class `.*a.*a.*b`. That is the exact family the correlation-rule
+ReDoS fix (2.167.0) closed when it applied `isSafeRegex` to **both** `conditions` and
+`ruleLogic.conditions` — a degree-k pattern with k unbounded `.*`/.+ segments backtracks
+in ~O(n^k) on a non-matching input, so at the 4096-char ingest slice cap a degree-3
+pattern stalls the single-threaded correlation loop for minutes (cross-tenant DoS a
+content-developer could otherwise store via rule import/create).
+
+- **New `tests/redos-polynomial-dynamic.test.ts` (11 assertions).** Asserts `isSafeRegex`
+  **rejects** the polynomial family (`.*a.*a.*b`, `.*a.*a.*a.*b`, `.+a.+a.+b`,
+  `\S*x\S*x\S*y`) before it can compile onto the hot path, while still **allowing**
+  legitimate low-degree/bounded patterns (`.*a.*b`, `error=(\w+)`, `^[0-9]{1,5}$`, …).
+  It also **empirically demonstrates** the real DoS: an unguarded degree-3 regex
+  backtracks super-linearly (measured ~×16 growth when the input doubles from n=80→160,
+  vs ×2 for linear), and confirms the guard itself stays cheap (1000 checks < 100 ms).
+  Self-contained (dummy DB/secret env + `isSafeRegex`; no live DB).
+
+Verified: new test passes 11/11; security-regression gate + smoke (13,882) + tsc
+unchanged and green.
+
 ## [2.221.0] - 2026-07-13
 
 ### Dynamic (runtime) regression coverage for the connect-time SSRF guard
