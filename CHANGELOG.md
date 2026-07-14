@@ -2,6 +2,49 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.247.0] - 2026-07-14
+
+### Root cause: the "system" actor that every engine offense attributes to was never seeded — engine offense creation FK-failed at runtime
+
+Live-database verification of the 2.246.0 offense→narrative fix surfaced a much deeper,
+pre-existing defect. `offenses.created_by` **and** `offense_notes.author_id` are both
+FK-constrained to `users(id)` (confirmed in migration `0000_cheerful_black_tom.sql` and
+enforced by `db:push`). Every engine offense creator attributes itself with
+`createdBy: "system"` — the correlation engine (since Round 79), BLADE/UEBA, the AI-batch
+path, the REST auto-offense path, and (as of 2.246.0) the alert-stitching engine — and the
+incident-narrative engine sets its note's `author_id` to that same value. **But no code
+anywhere ever created a `users` row with `id = 'system'`.**
+
+Proven against a live Postgres running the real schema:
+
+- Inserting an offense with `created_by = 'system'` when no `system` user exists →
+  `ERROR: insert or update on table "offenses" violates foreign key constraint
+  "offenses_created_by_users_id_fk"`. The insert throws inside the engine's transaction and
+  is swallowed by the surrounding `catch … continue`, so the offense is **silently never
+  created**.
+- The full server was booted against a fresh DB: it seeded roles, AI policies, gate rules,
+  84 agent rules, 50 cloud rules, 52 playbooks, and 3,422 correlation rules — and left the
+  `users` table completely empty. No `system` user is created at startup or anywhere else.
+
+Impact: this made 2.246.0's `createdBy: "system"` addition to the alert-stitching engine a
+**regression** — it would have converted the primary automated offense generator (which
+worked with a null author) into one whose insert FK-fails, producing zero auto-stitched
+offenses — and it revealed that correlation/BLADE/AI-batch/REST-auto offense creation has
+been FK-failing at runtime since the `"system"` convention was introduced (Round 79). Those
+source-only checks (tsc/smoke/gate) never exercised the FK, so it went unnoticed.
+
+- **Fix — seed the canonical `"system"` actor at startup (`server/index.ts`).** Right after
+  the default tenant is ensured, startup now idempotently inserts a `users` row
+  `id = 'system'` (`is_active = false`, no tenant, no role — an attribution target only,
+  never a login principal). With it present, all five engine offense inserts and the
+  narrative note insert succeed. Verified end-to-end: fresh boot auto-creates the row, then
+  a real `created_by = 'system'` offense insert and an `author_id = 'system'` narrative-note
+  insert both succeed against the live schema.
+
+Gate: invariant #249 pins that startup seeds the `id = 'system'` users row. This is the
+foundation that makes the 2.246.0 narrative fixes (and the long-standing correlation/BLADE
+attribution) actually function at runtime.
+
 ## [2.246.0] - 2026-07-14
 
 ### Adversarial review of the offense→AI-narrative wiring: two automated creators produced offenses no narrative could attach to

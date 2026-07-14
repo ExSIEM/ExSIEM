@@ -11,7 +11,21 @@
 
 **Version 2.245.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.246.0) — Two automated offense creators produced offenses no AI narrative could attach to:** a review of
+> **Latest (2.247.0) — Root cause found via live-DB testing: the `"system"` actor every engine offense attributes to
+> was never seeded, so engine offense creation FK-failed at runtime.** `offenses.created_by` and
+> `offense_notes.author_id` are both FK-constrained to `users(id)`, and every engine offense creator (correlation since
+> R79, BLADE/UEBA, AI-batch, REST auto-offense, and 2.246.0's alert-stitching) sets `createdBy: "system"` — but **no
+> code ever created a `users` row with `id = "system"`.** Proven against a live Postgres on the real schema: a
+> `created_by = "system"` offense insert raises `offenses_created_by_users_id_fk` and is swallowed by the engine's
+> `catch … continue`, so the offense is silently never created; a full fresh server boot (roles, 3,422 correlation
+> rules, 52 playbooks, …) left the `users` table empty. This made 2.246.0's stitching change a **regression** (it would
+> have zeroed the primary auto-offense generator) and exposed that correlation/BLADE/AI-batch offense creation has been
+> FK-failing since R79. **Fix —** startup (`server/index.ts`) now idempotently seeds the canonical `id = "system"` user
+> (`is_active = false`, no tenant/role — attribution target only). Verified end-to-end: fresh boot auto-creates it, then
+> real `created_by`/`author_id = "system"` inserts both succeed. New gate invariant #249; gate 321/321, tsc + smoke
+> (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.246.0) — Two automated offense creators produced offenses no AI narrative could attach to:** a review of
 > the offense→`enqueueNarrativeGeneration` wiring. The incident-narrative engine early-returns when the offense's
 > author (`createdBy ?? assignedTo`) is null — `offense_notes.author_id` is `NOT NULL` — so any creator that enqueues a
 > narrative without setting `createdBy` produces a **silent no-op**. **Auto-stitched offenses (HIGH) —** the

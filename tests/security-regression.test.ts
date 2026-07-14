@@ -2778,6 +2778,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "realtimePipeline.ts: the AI-batch offense rows (saveAIInsights) must set createdBy so their enqueueNarrativeGeneration is not inert (narrative engine skips null-author offenses)");
 }
 
+// ── 249. Startup must seed the "system" actor that engine offenses attribute to ─
+{
+  const idx = stripComments(read("server/index.ts"));
+  // offenses.created_by and offense_notes.author_id are BOTH FK-constrained to
+  // users(id). Every engine offense creator (correlation, alert-stitching,
+  // BLADE/UEBA, AI-batch, REST auto-offense) sets createdBy: "system", and the
+  // narrative engine sets the note author to that same value. If no users row
+  // with id='system' exists, every one of those inserts FK-violates at runtime
+  // and is swallowed — silently killing engine offense creation AND its
+  // narrative. Startup must seed the "system" user so the convention is valid.
+  ok(/INSERT INTO users[\s\S]{0,120}VALUES \('system'/.test(idx),
+    "index.ts: startup must idempotently seed a users row id='system' — engine offenses (created_by) and narrative notes (author_id) are FK-constrained to users(id), so without it those inserts FK-violate and engine offense creation silently fails");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

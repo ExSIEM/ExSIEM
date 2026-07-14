@@ -266,6 +266,23 @@ async function startServer(): Promise<void> {
     .then(() => seedDefaultRoles(schema.DEFAULT_TENANT_ID))
     .catch((e: any) => startLog.warn(`default tenant seed skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
 
+  // Ensure the canonical "system" actor exists. Engine-generated offenses
+  // (correlation, alert-stitching, BLADE/UEBA, AI-batch, the REST auto-offense
+  // path) attribute themselves with `createdBy: "system"`, and the incident-
+  // narrative engine attributes its offense_note author to that same value.
+  // BOTH offenses.created_by and offense_notes.author_id are FK-constrained to
+  // users(id), so without a real "system" user row every one of those inserts
+  // FK-violates at runtime — silently killing engine offense creation (the
+  // insert throws inside its transaction and is swallowed). This row is an
+  // attribution target only: no tenant, no role, is_active=false so it can
+  // never be a login principal. Idempotent / safe to re-run.
+  db.execute(sql`
+    INSERT INTO users (id, email, first_name, last_name, is_active)
+    VALUES ('system', 'system@exsiem.local', 'ExSIEM', 'System', false)
+    ON CONFLICT (id) DO NOTHING
+  `)
+    .catch((e: any) => startLog.warn(`system user seed skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+
   // Create node_metrics eagerly so the Fleet dashboard endpoints don't 500
   // during the ~60s before the (staggered) fleet monitor first runs.
   // Migrate existing bootstrap superadmins (old per-user pattern: tenant_id ==
