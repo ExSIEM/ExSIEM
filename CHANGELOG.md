@@ -2,6 +2,41 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.238.0] - 2026-07-14
+
+### Round 124 — webhook integrations couldn't activate + config PATCH wiped credentials
+
+- **HIGH — Slack/Teams/ServiceNow/Splunk/Elastic connectors could never receive an
+  alert.** The connector "Test" endpoint (`POST /api/siem/integrations/:id/test`,
+  `server/routes/productionSiem.ts`) resolved its reachability URL from
+  `config.baseUrl || config.url || config.endpoint || config.host`, but the provider
+  catalog in the same file stores each provider's URL under a key that lookup never
+  checked: slack/teams → `webhookUrl`, servicenow → `instanceUrl`, splunk → `hecUrl`,
+  elastic → `elasticsearchUrl`. So `testUrl` resolved `undefined`, the route returned
+  HTTP 422 with "No endpoint URL configured" and set `status: 'error'` — despite a fully
+  valid config. Because Test is the *only* path that promotes a UI-created connector from
+  `configuring` → `active`, and the notification dispatcher only sends to `status =
+  'active'` connectors (`integrationService.ts`), a valid Slack/Teams/ServiceNow/Splunk/
+  Elastic connector could never activate and thus **never received any alert**. **Fix:**
+  resolve `testUrl` from the real per-provider keys (`webhookUrl`/`instanceUrl`/`hecUrl`/
+  `elasticsearchUrl`) plus the row's `apiEndpoint`; and treat URL-less transports
+  (PagerDuty routingKey, Telegram botToken, Opsgenie apiKey) that carry validated config
+  as a non-fatal pass (activate) rather than an error, while a genuinely empty config
+  still fails.
+
+- **HIGH — editing a connector destroyed its stored secrets.** The connector PATCH
+  (`PATCH /api/siem/integrations/:id`) did `.set({ ...validation.data, updatedAt })`,
+  full-replacing the `config` jsonb column. The edit form (`integrations.tsx`)
+  initializes `config: {}` and sends only the fields the admin actually typed (empty
+  values filtered out), so changing just the name or toggling Enable sent `config: {}` —
+  which overwrote the entire column and silently wiped the stored `webhookUrl` / `apiKey`
+  / `routingKey` / `botToken` / `password`. The connector then failed all delivery.
+  **Fix:** fetch the existing row and MERGE the incoming config keys onto its stored
+  config (`{ ...existing.config, ...incoming.config }`) instead of replacing.
+
+- **Gates:** `tsc --noEmit` 0 errors; security-regression invariants pass (+1: #246
+  integration Test URL keys + PATCH config-merge); smoke 13,882 pass.
+
 ## [2.237.0] - 2026-07-14
 
 ### Round 123 — Go processor: web-log/iptables dispatch shadowing + dropped top-severity levels

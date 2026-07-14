@@ -9,9 +9,25 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.237.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.238.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.237.0) — Round 123: Go processor misrouted web logs to the firewall parser + dropped top-severity
+> **Latest (2.238.0) — Round 124: webhook integrations could never activate, and editing one wiped its credentials:**
+> two verified full-audit findings on the live integration surface (`server/routes/productionSiem.ts`, which
+> `integrations.tsx` actually calls). **(1) HIGH: Slack/Teams/ServiceNow/Splunk/Elastic connectors could never receive
+> an alert.** The connector "Test" endpoint resolved its reachability URL from `config.baseUrl || url || endpoint ||
+> host`, but the provider catalog stores those providers' URLs under different keys (`webhookUrl`, `instanceUrl`,
+> `hecUrl`, `elasticsearchUrl`). So the URL resolved `undefined`, the test failed with "No endpoint URL configured",
+> the connector was flagged `error`, and — since Test is the *only* `configuring → active` promotion and the dispatcher
+> sends only to `active` connectors — a fully-valid Slack connector was permanently silent. The lookup now includes the
+> real per-provider keys plus the row's `apiEndpoint`, and URL-less transports (PagerDuty routingKey, Telegram
+> botToken) that carry valid config are treated as a non-fatal pass instead of an error. **(2) HIGH: editing a
+> connector destroyed its stored secrets.** The connector PATCH did `.set({ ...validation.data })`, full-replacing the
+> `config` jsonb, and the edit form sends `config: {}` when only the name or enabled-toggle changed — so a name-only
+> edit silently wiped the stored `webhookUrl`/`apiKey`/`routingKey`/`botToken`/`password`, after which the connector
+> failed all delivery. PATCH now **merges** the incoming config onto the existing row instead of replacing it. tsc +
+> security gate green (+1 invariant). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.237.0) — Round 123: Go processor misrouted web logs to the firewall parser + dropped top-severity
 > levels:** two verified full-audit findings in the Go log-processor
 > (`go-processor/internal/parser/parser.go`). **(1) HIGH: web/proxy access logs whose request path contained the word
 > `iptables` or `nftables` were parsed as firewall logs.** `reIPTables` matches those bare words *anywhere* in a line

@@ -3412,9 +3412,16 @@ router.post("/integrations/:id/test", isAuthenticated, requireAdmin, enforceTena
       return res.status(404).json({ error: "Integration not found" });
     }
 
-    // Try to actually reach the configured URL
+    // Try to actually reach the configured URL. Include the per-provider URL keys the
+    // catalog actually stores (slack/teams→webhookUrl, servicenow→instanceUrl,
+    // splunk→hecUrl, elastic→elasticsearchUrl) plus the row's apiEndpoint — the old
+    // lookup only checked baseUrl/url/endpoint/host, so every webhook-based provider
+    // resolved undefined, failed the test, was flagged 'error', and — since Test is the
+    // ONLY configuring→active promotion and the dispatcher sends only to 'active'
+    // connectors — could never receive a single alert.
     const config = (connector.config as Record<string, string>) ?? {};
-    const testUrl = config.baseUrl || config.url || config.endpoint || config.host;
+    const testUrl = config.webhookUrl || config.instanceUrl || config.hecUrl || config.elasticsearchUrl
+      || (connector.apiEndpoint as string | undefined) || config.baseUrl || config.url || config.endpoint || config.host;
     let reachable = false;
     let reachError = "";
 
@@ -3439,9 +3446,15 @@ router.post("/integrations/:id/test", isAuthenticated, requireAdmin, enforceTena
         reachable = false;
       }
     } else {
-      // No URL configured — can't test; treat as failed
-      reachable = false;
-      reachError = "No endpoint URL configured for this integration";
+      // No HTTP endpoint to reachability-test — some transports are URL-less
+      // (PagerDuty routingKey, Telegram botToken, Opsgenie apiKey). Their required
+      // fields were already validated at creation (from-provider), so a configured
+      // connector must NOT be flagged 'error' and blocked from activation just because
+      // there's nothing to HEAD. Treat a connector that carries some config as a
+      // non-fatal pass; only a genuinely empty config fails.
+      const hasConfig = Object.values(config).some((v) => typeof v === "string" && v.trim() !== "");
+      reachable = hasConfig;
+      if (!hasConfig) reachError = "No endpoint URL or credentials configured for this integration";
     }
 
     if (!reachable) {
@@ -3480,9 +3493,25 @@ router.patch("/integrations/:id", isAuthenticated, requireAdmin, enforceTenantIs
     if (!validation.success) {
       return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
     }
-    
+
+    // MERGE the config jsonb, never full-replace it. The edit form sends
+    // config: {} when only name/enabled changed (and otherwise only the fields the
+    // admin actually typed, empty values filtered out), so a blind `.set({ config })`
+    // overwrote the whole column and silently wiped stored webhookUrl/apiKey/
+    // routingKey/botToken/password — the connector then failed all delivery. Fetch the
+    // existing row and layer the incoming keys on top of its config.
+    const [existing] = await db.select().from(integrationConnectors)
+      .where(and(eq(integrationConnectors.id, req.params.id), eq(integrationConnectors.tenantId, tenantId)));
+    if (!existing) {
+      return res.status(404).json({ error: "Integration not found" });
+    }
+    const patchData: any = { ...validation.data };
+    if (validation.data.config !== undefined) {
+      patchData.config = { ...(existing.config as Record<string, unknown> ?? {}), ...(validation.data.config as Record<string, unknown>) };
+    }
+
     const [connector] = await db.update(integrationConnectors)
-      .set({ ...validation.data, updatedAt: new Date() })
+      .set({ ...patchData, updatedAt: new Date() })
       .where(and(eq(integrationConnectors.id, req.params.id), eq(integrationConnectors.tenantId, tenantId)))
       .returning();
     

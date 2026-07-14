@@ -2732,6 +2732,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "parser.go: reWebLog must be dispatched before reIPTables (bare-word over-match shadows web logs), and normalizeLevel must map alert/panic/emergency → error");
 }
 
+// ── 246. Integration test must find per-provider URL keys; PATCH must merge config ─
+{
+  const ps = read("server/routes/productionSiem.ts");
+  // (a) The connector Test read only baseUrl/url/endpoint/host, so webhook-based
+  // providers (slack/teams→webhookUrl, servicenow→instanceUrl, splunk→hecUrl,
+  // elastic→elasticsearchUrl) failed the test, were flagged 'error', and — Test being
+  // the only configuring→active promotion — never received an alert. (b) The connector
+  // PATCH full-replaced the config jsonb, and the edit form sends config:{} on a
+  // name-only change, wiping stored webhookUrl/apiKey/etc. Test must check the provider
+  // URL keys; PATCH must MERGE config onto the existing row.
+  ok(/const testUrl = config\.webhookUrl \|\| config\.instanceUrl \|\| config\.hecUrl \|\| config\.elasticsearchUrl/.test(ps) &&
+     /patchData\.config = \{ \.\.\.\(existing\.config as Record<string, unknown> \?\? \{\}\), \.\.\.\(validation\.data\.config as Record<string, unknown>\) \}/.test(ps),
+    "productionSiem.ts: integration Test must resolve the per-provider URL keys (webhookUrl/instanceUrl/hecUrl/elasticsearchUrl) so webhook connectors can activate, and PATCH must MERGE the config jsonb (not full-replace, which wipes credentials on a name-only edit)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
