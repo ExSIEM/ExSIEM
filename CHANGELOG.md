@@ -2,6 +2,38 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.250.0] - 2026-07-14
+
+### SOAR: `approvalTimeoutMinutes` was configurable but never enforced — pending approvals lingered forever (and could fire stale containment)
+
+Second safely-scoped item from the dead-config-knob sweep. A SOAR playbook with
+`requiresApproval` queues its execution in `waiting_approval` until an analyst approves it
+(`soarEngine.ts:802`). The playbook carries an `approvalTimeoutMinutes` (schema default 60,
+settable via the API and shown in the SOAR UI) that is supposed to bound that wait — but
+**no code ever read it.** A queued approval therefore sat in `waiting_approval`
+indefinitely, and a late approval could still resume the playbook and fire its containment
+actions (`block_ip` / `isolate_host`) long after the triggering alert had gone stale — the
+exact risk the timeout exists to prevent.
+
+- **Fix — enforce the timeout with a leader-gated sweep (`server/soarEngine.ts`,
+  `server/index.ts`).** New `expireStalePendingApprovals()` cancels any `waiting_approval`
+  execution whose `started_at` is older than its playbook's `approvalTimeoutMinutes`
+  (`COALESCE(…, 60)`), recording `error_message = "Approval timed out …"`. Setting
+  `approval_timeout_minutes = 0` opts a playbook out. It runs at startup and every 5
+  minutes (minute-granular timeouts, leader-gated like the other SOAR maintenance), and
+  only ever touches `waiting_approval` rows — never a `running`/`approved`/terminal one.
+
+Verified end-to-end against a live Postgres: with playbooks at 30-min / 0-min(opt-out) /
+default-60-min timeouts and six seeded executions, one sweep cancelled exactly the two past
+their window (100-min-old under 30-min, 100-min-old under the 60-min default), while keeping
+the recent ones, the opt-out (500-min-old, timeout 0), and an unrelated `running` execution
+untouched. Gate invariant #252.
+
+The remaining, higher-blast-radius dead-knob findings (IP allow/block enforcement, UEBA
+risk-rule evaluation, storage-tiering toggles, lockdown emergency-code validation) change
+security/detection behavior and can lock users out if mis-scoped, so they are deferred for
+explicit product direction rather than flipped autonomously.
+
 ## [2.249.0] - 2026-07-14
 
 ### Custom parsers: the configured `timestampFormat` was compiled but never used — non-ISO event times collapsed to ingest time

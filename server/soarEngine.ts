@@ -1409,3 +1409,30 @@ export async function cleanupOrphanedExecutions(): Promise<void> {
     slog.warn(`Orphaned SOAR execution cleanup failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 }
+
+// Expire waiting_approval executions that no analyst acted on within the playbook's
+// approvalTimeoutMinutes window. The column was configurable (schema default 60) and
+// surfaced in the UI, but NOTHING read it — so a queued requiresApproval playbook sat
+// in waiting_approval forever, and a much later approval could still fire containment
+// actions (block_ip / isolate_host) long after the triggering alert was stale. Cancel
+// them once the window lapses; setting approval_timeout_minutes = 0 opts a playbook out.
+// Runs periodically (leader-gated). Tenant-agnostic UPDATE keyed only on the timeout.
+export async function expireStalePendingApprovals(): Promise<void> {
+  try {
+    const result = await db.execute(sql`
+      UPDATE soar_playbook_executions e
+         SET status        = 'cancelled',
+             error_message = 'Approval timed out — no approver within the playbook''s approvalTimeoutMinutes window',
+             completed_at  = NOW()
+        FROM soar_playbooks p
+       WHERE e.playbook_id = p.id
+         AND e.status      = 'waiting_approval'
+         AND COALESCE(p.approval_timeout_minutes, 60) > 0
+         AND e.started_at <= NOW() - (COALESCE(p.approval_timeout_minutes, 60) * INTERVAL '1 minute')
+    `);
+    const expired = (result as any).rowCount ?? 0;
+    if (expired > 0) slog.warn(`Expired ${expired} SOAR approval(s) past their approvalTimeoutMinutes window`);
+  } catch (err: any) {
+    slog.warn(`SOAR approval-timeout sweep failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+  }
+}

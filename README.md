@@ -11,7 +11,18 @@
 
 **Version 2.245.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.249.0) — Custom parsers: the configured `timestampFormat` was compiled but never used, so non-ISO event
+> **Latest (2.250.0) — SOAR: `approvalTimeoutMinutes` was configurable but never enforced.** Second safe dead-knob fix.
+> A `requiresApproval` playbook queues in `waiting_approval` until an analyst acts; the playbook's `approvalTimeoutMinutes`
+> (default 60, shown in the UI) is meant to bound that wait — but nothing read it, so approvals lingered forever and a
+> late approval could still fire stale containment (block_ip / isolate_host) long after the alert went cold. **Fix —**
+> new leader-gated `expireStalePendingApprovals()` cancels `waiting_approval` executions past their window
+> (`COALESCE(approval_timeout_minutes, 60)`; set 0 to opt out), at startup + every 5 min, touching only
+> `waiting_approval` rows. Verified end-to-end on a live Postgres (30/0/60-min playbooks, 6 executions → exactly the 2
+> past-window ones cancelled, recent + opt-out + running untouched). Gate invariant #252; gate 328, tsc + smoke (13,882)
+> green. (Higher-blast-radius dead knobs — IP allow/block, UEBA rules, lockdown emergency-code — remain deferred for
+> product direction.) See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.249.0) — Custom parsers: the configured `timestampFormat` was compiled but never used, so non-ISO event
 > times collapsed to ingest time.** A dead-config-knob sweep found that a custom parser's `timestampFormat` (e.g.
 > `DD/MM/YYYY HH:mm:ss`) was carried onto the compiled parser but `executeParser` built the event time with a bare
 > `new Date(...)` and never consulted it — so EU day/month order, `MMM D HH:mm:ss` syslog, epoch, and 12-hour formats

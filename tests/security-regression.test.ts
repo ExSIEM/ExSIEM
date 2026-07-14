@@ -2830,6 +2830,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "customParserEngine.ts: executeParser must use parser.timestampFormat via parseTimestampWithFormat (it was compiled but never consulted, so non-ISO event times collapsed to now())");
 }
 
+// ── 252. SOAR approvalTimeoutMinutes must actually expire stale pending approvals ─
+{
+  const se = stripComments(read("server/soarEngine.ts"));
+  const idx = stripComments(read("server/index.ts"));
+  // approval_timeout_minutes was configurable + shown in the UI but nothing read it —
+  // a queued requiresApproval playbook sat in waiting_approval forever, and a late
+  // approval could still fire stale containment actions. A leader-gated sweep must
+  // cancel executions whose approval window lapsed (opt-out at 0), and startup must
+  // schedule it.
+  ok(/export async function expireStalePendingApprovals\(/.test(se) &&
+     /status\s*=\s*'waiting_approval'/.test(se) &&
+     /COALESCE\(p\.approval_timeout_minutes, 60\)[\s\S]{0,60}INTERVAL '1 minute'/.test(se),
+    "soarEngine.ts: expireStalePendingApprovals must cancel waiting_approval executions past their playbook's approval_timeout_minutes window (the knob was configurable but never enforced)");
+  ok(/expireStalePendingApprovals\(\)/.test(idx),
+    "index.ts: startup must schedule expireStalePendingApprovals so the approval-timeout knob is actually enforced");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

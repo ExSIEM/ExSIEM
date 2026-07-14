@@ -35,7 +35,7 @@ import { startLeaderElection, stopLeaderElection, onBecomeLeader, onLoseLeader, 
 import { startRollupRefresher } from "./rollupRefresher";
 import { startDistinctRollupRefresher } from "./distinctRollupRefresher";
 import { startRetentionEnforcement } from "./retentionEngine";
-import { cleanupOrphanedExecutions } from "./soarEngine";
+import { cleanupOrphanedExecutions, expireStalePendingApprovals } from "./soarEngine";
 import { startAlertStitching } from "./alertStitchingEngine";
 import { startStorageTiering } from "./storageTieringEngine";
 import { startArtifactLifecycle } from "./artifactLifecycle";
@@ -667,6 +667,17 @@ async function startServer(): Promise<void> {
 
       // Clean up any SOAR executions orphaned by a previous crash (leader worker only)
       _stagger(() => cleanupOrphanedExecutions().catch(() => {}));
+
+      // Expire waiting_approval SOAR executions past their playbook's
+      // approvalTimeoutMinutes window (the knob was configurable + shown in the UI
+      // but nothing enforced it — approvals lingered forever, and a late approval
+      // could still fire stale containment actions). Minute-granular timeouts, so a
+      // 5-minute sweep is ample; leader-gated like the other SOAR maintenance.
+      _stagger(() => {
+        expireStalePendingApprovals().catch(() => {});
+        const t = setInterval(() => expireStalePendingApprovals().catch(() => {}), 5 * 60_000);
+        t.unref?.();
+      });
 
       // Start retention enforcement (hourly — deletes expired data per policy)
       _stagger(() => startRetentionEnforcement());
