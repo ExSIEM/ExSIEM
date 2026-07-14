@@ -11,7 +11,18 @@
 
 **Version 2.245.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.245.0) — Adversarial review of the recent SOAR rounds: cooldown-throttle bypass after a partial-failure
+> **Latest (2.246.0) — Two automated offense creators produced offenses no AI narrative could attach to:** a review of
+> the offense→`enqueueNarrativeGeneration` wiring. The incident-narrative engine early-returns when the offense's
+> author (`createdBy ?? assignedTo`) is null — `offense_notes.author_id` is `NOT NULL` — so any creator that enqueues a
+> narrative without setting `createdBy` produces a **silent no-op**. **Auto-stitched offenses (HIGH) —** the
+> alert-stitching engine, the *primary* automated offense generator, omitted `createdBy`; Round 119 had wired an
+> `enqueueNarrativeGeneration` into that branch to fix the empty-narrative symptom, but the null author made the engine
+> skip every one — the enqueue was inert. **AI-batch offenses (MEDIUM) —** the `saveAIInsights` batch inserts had the
+> identical gap. Both now attribute the offense to `"system"` (matching the correlation engine + BLADE), so their
+> narratives actually generate. New gate invariant #248 pins `createdBy` on both inline inserts; gate 320/320, tsc +
+> smoke (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.245.0) — Adversarial review of the recent SOAR rounds: cooldown-throttle bypass after a partial-failure
 > run:** a targeted review of main's freshest SOAR code (Rounds 125–129) found two real defects. **Cooldown bypass
 > (MEDIUM, action-storm) —** the auto-trigger anti-storm cooldown re-check (`MAX(created_at) … WHERE status IN
 > ('running','completed')`) predated Round 126's new `completed_with_errors` status (set when a step fails but

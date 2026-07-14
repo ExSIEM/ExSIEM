@@ -434,6 +434,13 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
               logCount: 1,
               artifactCount: 0,
               tenantId: alert.tenantId,
+              // System-attributed so the incident-narrative engine can run: it skips
+              // any offense whose createdBy/assignedTo is null (offense_notes.author_id
+              // is NOT NULL). Without this the R119 enqueueNarrativeGeneration call
+              // below is INERT — auto-stitched offenses never get an AI narrative,
+              // the exact symptom R119 set out to fix (mirrors realtimePipeline's
+              // correlation-engine offense creation).
+              createdBy: "system",
               firstSeen: alert.createdAt,
               lastUpdated: new Date(),
             } as any).returning();

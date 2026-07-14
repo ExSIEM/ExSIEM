@@ -2,6 +2,38 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.246.0] - 2026-07-14
+
+### Adversarial review of the offense→AI-narrative wiring: two automated creators produced offenses no narrative could attach to
+
+A review of the offense-creation paths that call `enqueueNarrativeGeneration`. The
+incident-narrative engine (`incidentNarrativeEngine.ts:167`) early-returns when the
+offense's `authorId` (`createdBy ?? assignedTo`) is null — `offense_notes.author_id`
+is `NOT NULL`, so a narrative can't be persisted without an author. Every hand-written
+offense creator that enqueues a narrative must therefore also set `createdBy`, or the
+enqueue is a silent no-op. Two automated creators built their insert row inline and
+omitted it — so their narratives never generated. Both fixed; the other creators (REST
+`POST /api/offenses`, threat-detection loop, correlation engine, BLADE/UEBA) already set
+`createdBy: "system"` (or the authenticated user) and reviewed clean.
+
+- **Auto-stitched offenses never got an AI narrative (HIGH, functional) —
+  `alertStitchingEngine.ts`.** The alert-stitching engine is the *primary* automated
+  offense generator, and its new-offense insert omitted `createdBy`. Round 119 wired an
+  `enqueueNarrativeGeneration` call into this branch to fix exactly the "empty AI
+  Incident Narrative" symptom — but because the freshly-inserted offense had a null
+  author, the narrative engine skipped every one of them. The enqueue was inert. The
+  insert now sets `createdBy: "system"` (matching the correlation engine), so
+  auto-stitched high/critical offenses actually receive their narrative.
+- **AI-batch offenses had the same latent gap (MEDIUM, functional) —
+  `realtimePipeline.ts` (`saveAIInsights`).** The AI-batch offense rows built for
+  `storage.createOffenses(...)` likewise omitted `createdBy`, and the loop right after
+  enqueues a narrative for each critical/high offense — same inert-enqueue bug. Now
+  attributed to `"system"`.
+
+Gate: invariant #248 pins that both inline offense inserts (`source: "alert_stitching"`
+and `source: ai/${modelName}`) carry `createdBy: "system"`, so a future edit can't
+silently re-introduce a null-author offense whose narrative enqueue is dead.
+
 ## [2.245.0] - 2026-07-13
 
 ### Adversarial review of the recent SOAR rounds: cooldown-throttle bypass after a partial-failure run

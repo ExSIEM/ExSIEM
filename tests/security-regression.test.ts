@@ -2761,6 +2761,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "soarEngine.ts: the cooldown MAX(created_at) query must include 'completed_with_errors' (and failed/cancelled) in its status filter, else a partial-failure run defeats the anti-storm cooldown throttle");
 }
 
+// ── 248. Auto-created offenses that enqueue a narrative must set a non-null author ─
+{
+  const as = stripComments(read("server/alertStitchingEngine.ts"));
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  // The incident-narrative engine early-returns when authorId (createdBy ?? assignedTo)
+  // is null — offense_notes.author_id is NOT NULL. So any offense creator that calls
+  // enqueueNarrativeGeneration is INERT unless it also sets createdBy. Two automated
+  // creators build their insert row inline and previously omitted it: the alert-
+  // stitching engine (the PRIMARY auto-offense generator) and the realtimePipeline
+  // AI-batch path (saveAIInsights). Both must attribute the offense to "system" so the
+  // enqueued narrative actually generates, matching the correlation-engine + BLADE paths.
+  ok(/source: "alert_stitching"[\s\S]{0,400}createdBy: "system"/.test(as),
+    "alertStitchingEngine.ts: the auto-stitched offense insert must set createdBy so its enqueueNarrativeGeneration is not inert (narrative engine skips null-author offenses)");
+  ok(/source: `ai\/\$\{modelName\}`[\s\S]{0,220}createdBy: "system"/.test(rp),
+    "realtimePipeline.ts: the AI-batch offense rows (saveAIInsights) must set createdBy so their enqueueNarrativeGeneration is not inert (narrative engine skips null-author offenses)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

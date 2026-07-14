@@ -1633,6 +1633,11 @@ async function saveAIInsights(threats: any[], modelName: string, log: BatchLogEn
         status: "open",
         source: `ai/${modelName}`,
         category: t.category,
+        // System-attributed so the incident-narrative engine can run: it skips
+        // any offense whose createdBy/assignedTo is null. Without this the
+        // enqueueNarrativeGeneration call below is INERT for AI-batch offenses
+        // (mirrors the correlation-engine path above).
+        createdBy: "system",
         lastUpdated: new Date(),
       });
     }
