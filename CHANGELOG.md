@@ -2,6 +2,33 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.240.0] - 2026-07-14
+
+### Round 126 — a SOAR run that continued past a failed step reported clean success
+
+- **MEDIUM — a playbook that carried on after a failed containment step was
+  recorded as `completed` (green check, `success_count++`).** In
+  `server/soarEngine.ts`, `finalStatus` is initialized `"completed"` and the
+  `onFailure: 'continue'` branch (also `'retry'` once retries are exhausted, and any
+  unknown directive, which is treated as continue) increments `stepsFailed` but
+  never touches `finalStatus`. So a run whose `block_ip` / `isolate_host` /
+  enrichment step **failed** — but was configured to continue — finished with status
+  `"completed"`, incremented the playbook's `success_count`, and rendered a green
+  checkmark in the executions list. An operator reviewing SOAR history saw "the
+  playbook worked" when a containment action had actually failed and the run merely
+  proceeded. **Fix:** after the step loop, if `finalStatus` is still `"completed"`
+  but `stepsFailed > 0`, downgrade it to a new terminal status
+  `"completed_with_errors"`. The stats write already keys `success_count` strictly on
+  `finalStatus === "completed"`, so a partial run now counts toward `failure_count`
+  instead. Runs that *stopped* on failure are already `"failed"`; *cancelled* runs
+  are already `"cancelled"` — both untouched. The change is additive: no consumer
+  branches on the returned status in a way this breaks. `shared/schema.ts` documents
+  the new status; the SOAR UI (`client/src/pages/soar-playbooks.tsx`) gives it an
+  amber badge and a distinct warning icon so a partial run reads as partial. New test
+  `tests/soar-completed-with-errors.test.ts` (finalize rule + success/failure count
+  routing + step-loop simulations + source invariants). tsc + security gate green
+  (317 invariants).
+
 ## [2.239.0] - 2026-07-14
 
 ### Round 125 — SOAR step timeout leaked a running action and double-fired containment

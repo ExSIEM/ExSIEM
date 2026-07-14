@@ -9,9 +9,21 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.239.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.240.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.239.0) — Round 125: a SOAR step timeout leaked its running action and double-fired containment:**
+> **Latest (2.240.0) — Round 126: a SOAR run that continued past a failed step reported clean success:**
+> a verified finding in the SOAR execution engine (`server/soarEngine.ts`). `finalStatus` starts `"completed"` and the
+> `onFailure:'continue'` branch increments `stepsFailed` but never touches it — so a playbook whose `block_ip` /
+> `isolate_host` / enrichment step **failed** (but was set to continue) finished `"completed"`, bumped the playbook's
+> `success_count`, and drew a green checkmark. An operator reviewing SOAR history saw "the playbook worked" when a
+> containment action had actually failed and the run merely carried on. The engine now downgrades such a run to a new
+> terminal status `"completed_with_errors"` (when `finalStatus` is still `"completed"` but `stepsFailed > 0`); since the
+> stats write keys `success_count` strictly on `=== "completed"`, a partial run now counts toward `failure_count`.
+> Stopped-on-failure runs are already `"failed"` and cancelled runs already `"cancelled"` — both untouched; the change
+> is additive. `shared/schema.ts` documents the status and the SOAR UI gives it an amber badge + warning icon. New test
+> `tests/soar-completed-with-errors.test.ts`; tsc + security gate green (317 invariants). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.239.0) — Round 125: a SOAR step timeout leaked its running action and double-fired containment:**
 > a verified finding in the SOAR execution engine (`server/soarEngine.ts`). The per-step retry loop wrapped
 > `executeStep` in `Promise.race([stepPromise, timeoutPromise])`; when the timeout won, the step was recorded
 > `failed` but the losing `stepPromise` kept running — the fetch was **never aborted**. For the non-idempotent
