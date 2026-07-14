@@ -2,6 +2,24 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.244.0] - 2026-07-14
+
+### Round 130 — SOAR add_to_watchlist swallowed a persistence failure as a benign skip
+
+- **LOW — a failed IOC persist reported success and logged only at debug.** The
+  `add_to_watchlist` executor (`server/soarEngine.ts`) upserts an IOC into
+  `ioc_entries`. On a DB error the catch logged at `debug` and set
+  `output.action = "watchlist_update_skipped"`, so a genuine persistence failure was
+  effectively invisible and the step still reported success — the operator would
+  believe the IOC is being monitored when nothing landed. **Fix:** log at `warn`, and
+  make the output honest — `action: "watchlist_add_failed"`, `persisted: false`, and
+  the error message; the success path now carries `persisted: true` so a downstream
+  condition can branch on it. It deliberately still does **not** throw: a transient DB
+  blip on this non-critical enrichment step must not halt an in-flight containment
+  playbook (the default `onFailure` is `stop`), and the IOC is retained in run context
+  so later steps can re-persist or act on it. New test
+  `tests/soar-watchlist-honest.test.ts`. tsc + security gate green.
+
 ## [2.243.0] - 2026-07-14
 
 ### Round 129 — SOAR auto-trigger cooldown was bypassed when an alert had no entity id

@@ -9,9 +9,19 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.243.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.244.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.243.0) — Round 129: SOAR auto-trigger cooldown was bypassed when an alert had no entity id:**
+> **Latest (2.244.0) — Round 130: SOAR `add_to_watchlist` swallowed a persistence failure as a benign skip:**
+> a verified finding in the SOAR execution engine (`server/soarEngine.ts`). The `add_to_watchlist` executor upserts an
+> IOC into `ioc_entries`; on a DB error the catch logged at `debug` and set `action: "watchlist_update_skipped"`, so a
+> genuine persist failure was invisible and the step still reported success — the operator would believe the IOC is
+> being monitored when nothing landed. It now logs at `warn` and reports honestly (`action: "watchlist_add_failed"`,
+> `persisted: false`, the error), while the success path carries `persisted: true` for downstream branching. It
+> deliberately still doesn't throw — a transient DB blip on this non-critical enrichment step must not halt an
+> in-flight containment playbook (default `onFailure` is `stop`), and the IOC stays in run context for re-persist. New
+> test `tests/soar-watchlist-honest.test.ts`; tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.243.0) — Round 129: SOAR auto-trigger cooldown was bypassed when an alert had no entity id:**
 > a verified finding in the SOAR execution engine (`server/soarEngine.ts`). `checkPlaybookTriggers` wrapped its entire
 > dedup guard in `if (entity.id) { ... }` — but that block also holds the playbook-level `cooldownMinutes` +
 > `maxConcurrentExecutions` checks, so an alert that resolved to no entity id skipped **cooldown** entirely and the
