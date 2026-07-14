@@ -467,8 +467,7 @@ function parseNetflowV9(buf: Buffer, senderIp: string): void {
           // consumed or `tPos` advances 4 bytes short and every subsequent field —
           // plus recordLen — desyncs, corrupting all data records for exporters that
           // emit enterprise fields (Cisco ASA, Palo Alto, nProbe, YAF). v9 (flowSetId
-          // 0) has no enterprise concept. Mask the bit so the type isn't confused with
-          // a standard IANA field in the data-record mapping.
+          // 0) has no enterprise concept.
           const isEnterprise = flowSetId === 2 && (fType & 0x8000) !== 0;
           if (isEnterprise) {
             if (tPos + 4 > pos + flowSetLen) break;
@@ -476,7 +475,15 @@ function parseNetflowV9(buf: Buffer, senderIp: string): void {
           }
           // Skip zero-length or excessively large fields to prevent readUIntBE(rPos, 0) crash
           if (fLen > 0 && fLen <= 65535) {
-            fields.push({ type: isEnterprise ? (fType & 0x7fff) : fType, length: fLen });
+            // Store the type VERBATIM — do NOT mask the enterprise bit. Masking
+            // 0x8000|id → id folded a vendor-private element into the IANA key space,
+            // so an enterprise element whose 15-bit id overlaps a standard IANA id the
+            // data-record mapper reads (e.g. 0x800C → 12 = destinationIPv4Address)
+            // overwrote that field with vendor data (dstIp became the enterprise value).
+            // The mapper only reads standard IANA ids (all < 256), so keeping the high
+            // bit (>= 0x8000) leaves enterprise fields correctly UNread while still
+            // reserving their byte width in the record stride.
+            fields.push({ type: fType, length: fLen });
           }
         }
         // Bound the per-exporter template map. templateId is attacker-controlled

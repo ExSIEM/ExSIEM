@@ -2538,6 +2538,30 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "batchLogWriter.ts: flush must treat concrete /ingest sourceType KEYS (webhook/cloud_api/agent/kafka/beats/file_watch) as self-counted (liveness-only) to avoid double-counting eventsReceived, while keeping the per-sourceType split for direct_api/syslog");
 }
 
+// ── 231. Federated alert search must query the real `title` column, not `name` ─
+{
+  const fs = read("server/federatedSearch.ts");
+  // The alerts table has title/description, NOT name. `name ILIKE` raised Postgres
+  // 42703, swallowed by the function-level try/catch → federated ALERT search
+  // silently returned zero results for every query. Must filter on `title`.
+  ok(/from\(alerts\)[\s\S]{0,700}?sql`title ILIKE/.test(fs) &&
+     !/sql`name ILIKE/.test(fs),
+    "federatedSearch.ts: the alerts branch must filter on the real `title` column (not the non-existent `name`, which 42703s and silently returns zero results)");
+}
+
+// ── 232. IPFIX enterprise element id must NOT be masked into the IANA key space ─
+{
+  const nc = read("server/netflowCollector.ts");
+  // Masking 0x8000|id → id folded a vendor-private enterprise element into the IANA
+  // namespace, so one whose 15-bit id overlaps a standard id the record mapper reads
+  // (0x800C → 12 = destinationIPv4Address) overwrote that field with vendor data. The
+  // enterprise high bit must be preserved (type pushed verbatim) so those fields stay
+  // out of the mapper's read set while still reserving their stride width.
+  ok(/fields\.push\(\{ type: fType, length: fLen \}\)/.test(nc) &&
+     !/type: isEnterprise \? \(fType & 0x7fff\) : fType/.test(nc),
+    "netflowCollector.ts: IPFIX enterprise fields must keep the high bit (type pushed verbatim), not be masked into the IANA id space where they overwrite standard flow fields (e.g. dstIp)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

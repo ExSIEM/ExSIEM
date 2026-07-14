@@ -517,7 +517,12 @@ async function queryLocalData(
         .where(
           and(
             eq(alerts.tenantId, tenantId),
-            sql`name ILIKE ${"%" + q + "%"}`,
+            // The alerts table has `title`/`description`, NOT `name`. `name ILIKE`
+            // raised Postgres 42703 (column does not exist), which the function-level
+            // try/catch swallowed → federated ALERT search silently returned zero
+            // results for every query. Search the real searchable column (title),
+            // matching the offenses branch (`description ILIKE`) and iocs (`value ILIKE`).
+            sql`title ILIKE ${"%" + q + "%"}`,
           ),
         )
         .orderBy(desc(alerts.createdAt))

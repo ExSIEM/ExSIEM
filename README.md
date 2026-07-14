@@ -9,9 +9,25 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.227.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.228.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.227.0) — LOW-tier audit cleanups (batch 2): Sigma OR re-collapse + agent shutdown in-flight batch:**
+> **Latest (2.228.0) — Round 114: federated alert search returned nothing + IPFIX enterprise fields corrupted flow
+> records:** two verified full-audit findings. **(1) HIGH: federated ALERT search silently returned zero results for
+> every query.** `queryLocalData`'s alerts branch (`server/federatedSearch.ts`) filtered `sql\`name ILIKE …\``, but the
+> `alerts` table has `title`/`description` and **no `name` column** — so every alert query raised Postgres 42703
+> ("column does not exist"), which the function-level `try/catch` swallowed and returned `[]`. Cross-instance alert
+> search was completely dead. Now filters the real `title` column (matching the offenses branch's `description ILIKE`
+> and the ioc branch's `value ILIKE`). **(2) HIGH: an IPFIX enterprise element could overwrite a standard flow field
+> (e.g. the destination IP).** The NetFlow/IPFIX collector (`server/netflowCollector.ts`) masked the enterprise high
+> bit off the element id (`0x8000|id → id`) before storing it in the record map, folding a vendor-private element into
+> the IANA key space. An enterprise element whose 15-bit id overlaps a standard id the mapper reads (e.g. `0x800C → 12`
+> = `destinationIPv4Address`) then overwrote that field — a demonstrated datagram decoded `dstIp = "1.2.3.4"` from
+> vendor data instead of the true `0.0.0.0`; the same could corrupt srcIp/ports/bytes/protocol. The type is now stored
+> verbatim (high bit preserved), so enterprise fields stay out of the mapper's read set while still reserving their
+> stride width. Threat-intel and client-React lanes swept clean. tsc + security gate green (+2 invariants). See
+> [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.227.0) — LOW-tier audit cleanups (batch 2): Sigma OR re-collapse + agent shutdown in-flight batch:**
 > the final two low-severity audit findings. **Sigma OR re-collapse —** when a top-level OR of same-field branches
 > folds into a regex too long for the correlation engine's 500-char safe-regex cap, `orCollapseToRegex` falls back to
 > an engine-level `contains_any`; its needle list was built with `conds.map(c => c.value)`, but a branch already

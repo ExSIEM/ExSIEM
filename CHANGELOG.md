@@ -2,6 +2,43 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.228.0] - 2026-07-14
+
+### Round 114 — federated alert search dead column + IPFIX enterprise-field corruption
+
+- **HIGH — federated ALERT search silently returned zero results for every query.**
+  `queryLocalData`'s alerts branch (`server/federatedSearch.ts`) filtered
+  `sql\`name ILIKE …\``, but the `alerts` table has `title`/`description` and no
+  `name` column. Every alert query therefore raised Postgres 42703 ("column
+  \"name\" does not exist"), which the function-level `try/catch` caught, logged as a
+  warning, and returned `[]` — so cross-instance/federated alert search was
+  completely dead (the sibling offenses branch uses `description ILIKE` and iocs uses
+  `value ILIKE`, both correct). **Fix:** filter the real searchable column, `title`.
+
+- **HIGH — an IPFIX enterprise element could overwrite a standard flow field.** The
+  NetFlow/IPFIX collector (`server/netflowCollector.ts`) masked the enterprise high
+  bit off the element id (`fType & 0x7fff`, i.e. `0x8000|id → id`) before storing the
+  field in the template/record map. This folded a vendor-private enterprise element
+  into the IANA key space, so an enterprise element whose 15-bit id overlaps a
+  standard id the data-record mapper reads (e.g. `0x800C → 12` =
+  `destinationIPv4Address`) overwrote that field with vendor data. A demonstrated
+  IPFIX datagram (enterprise element 12, PEN 9, value `01 02 03 04`, no standard IANA
+  dstIP) decoded `dstIp = "1.2.3.4"` instead of the correct `0.0.0.0`; the same
+  mechanism can corrupt srcIp / ports / bytes / packets / protocol for any exporter
+  whose enterprise elements use low ids overlapping the read set. **Fix:** store the
+  element type verbatim (preserve the `≥ 0x8000` high bit). The mapper only reads
+  standard IANA ids (all `< 256`), so enterprise fields stay correctly UNread while
+  still reserving their byte width in the record stride (the var-length/stride
+  handling is unchanged).
+
+- **Swept clean this round:** threat-intel / IOC / enrichment / feed ingestion and
+  client React — no new high-confidence defect (the federated-search bug above was
+  surfaced by the threat-intel agent as an out-of-lane lead and verified here).
+
+- **Gates:** `tsc --noEmit` 0 errors; security-regression invariants pass (+2:
+  #231 federated alert `title` column, #232 IPFIX enterprise-id namespace); smoke
+  13,882 pass.
+
 ## [2.227.0] - 2026-07-14
 
 ### LOW-tier audit cleanups (batch 2)
