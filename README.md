@@ -9,9 +9,25 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.231.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.232.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.231.0) — Round 117: CrowdStrike Falcon detections all mislabeled `error` (operator precedence):** a
+> **Latest (2.232.0) — Round 118: two cluster singletons kept running after leader demotion (persistent split-brain):**
+> two verified full-audit findings, both the same missing-stop-flag pattern. **HIGH ×2:** the attack-chain analyzer
+> (`server/attackChainPredictor.ts`) and the breach-likelihood scheduler (`server/breachLikelihoodEngine.ts`) are
+> cluster-singletons started under `onBecomeLeader` and stopped on demotion, and each `cycle()` self-reschedules with
+> `setTimeout(cycle, …)` at the *end* of a multi-second, all-tenants-paginating async body. If a node lost leadership
+> **while a cycle was in flight**, `stop*()` ran `clearTimeout` on an already-fired timer (a no-op) and the still-running
+> cycle then re-armed a **fresh** timer *after* stop — so the demoted ex-leader kept analyzing attack chains (writing
+> shared `attack_chains`) and recomputing breach scores + pushing `BREACH_LIKELIHOOD_UPDATE` WS broadcasts to every
+> tenant every 5 min forever, racing the new leader with no self-heal (no further demotion event fires). Both now carry
+> the module-scoped stop-flag guard (`if (analyzerStopped) return;` / `if (schedulerStopped) return;`) before the
+> re-arm, exactly as `fleetMonitor`/`ingestQueueDrain`/`stagingFlusher` already do — they were the only two
+> self-rescheduling singletons missing it. Deferred with documentation: a hot-tier ExQL `tail N` correctness bug (it
+> behaves like `head N` and collapses the DB fetch for `accum`/streaming pipes) whose fix touches the `exqlEngine.ts`
+> query-planner pool-routing owned by a parallel work-stream. WS/SSE, leader-election, and the other schedulers swept
+> clean. tsc + security gate green (+1 invariant). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.231.0) — Round 117: CrowdStrike Falcon detections all mislabeled `error` (operator precedence):** a
 > verified full-audit finding — the same operator-precedence class fixed earlier in the Azure parser, now in the
 > CrowdStrike Falcon EDR parser. **HIGH:** `parseCrowdStrikeFalconJson` (`server/logParsers.ts`) computed
 > `sev = Number(ev.Severity || ev.SeverityName === "Critical" ? 4 : … : 1)`, but `===` binds tighter than `||` and

@@ -2,6 +2,45 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.232.0] - 2026-07-14
+
+### Round 118 — two cluster singletons survived leader demotion (persistent split-brain)
+
+- **HIGH ×2 — the attack-chain analyzer and breach-likelihood scheduler kept running
+  on a demoted ex-leader forever.** Both are cluster-singletons started in the
+  `onBecomeLeader` stagger block and stopped on demotion via `stopSingletonEngines`
+  (`attackChainPredictor.stopAttackChainAnalyzer` / `breachLikelihoodEngine.stopBreachLikelihoodScheduler`).
+  Each `cycle()` paginates ALL tenants (awaiting per-tenant analysis — a multi-second
+  to multi-minute window) and re-arms `setTimeout(cycle, INTERVAL)` at the END of the
+  async body. If the node lost leadership while a cycle was in flight, `stop*()` ran
+  `clearTimeout` on the already-fired timer (a no-op) and set the handle to null, then
+  the still-executing cycle re-armed a fresh timer AFTER stop. The demoted ex-leader
+  therefore kept writing shared `attack_chains` and recomputing breach scores +
+  broadcasting `BREACH_LIKELIHOOD_UPDATE` to every tenant every 5 min indefinitely,
+  racing the newly-elected leader with no self-heal (no further `onLoseLeader` fires).
+  The codebase already guards this exact self-rescheduling pattern with a stop-flag
+  everywhere else (`fleetMonitor.ts`, `ingestQueueDrain.ts`, `stagingFlusher.ts`);
+  these two were the only setTimeout-self-rescheduling singletons missing it.
+  **Fix:** add a module-scoped `analyzerStopped` / `schedulerStopped` flag — cleared
+  in `start*()`, checked (`if (…Stopped) return;`) before the re-arm, and set in
+  `stop*()` — so a stop that lands mid-cycle prevents the re-arm.
+
+- **Deferred (documented):** a hot-tier ExQL `tail N` bug — on the non-pool path
+  `fetchLimit` is capped at the `tail` count and the DB is queried newest-first, so
+  `tail N` returns the same rows as `head N` and a streaming pipe before it
+  (`accum`/`delta`/`streamstats`, e.g. the shipped "cumulative risk" example) sees only
+  N rows. The fix routes a `tail` through the pool path, but that edits the
+  `exqlEngine.ts` query-planner pool-routing (`needsPool`/`fetchLimit`) region owned by
+  a parallel work-stream (the unified hot+cold query planner), so it is left for a
+  coordinated change rather than risk colliding with the cold-tier fan-out logic.
+
+- **Swept clean this round:** WebSocket/SSE caps & teardown, `leaderElection` latch,
+  `reportScheduler`/`savedSearches` CAS, and all `setInterval`-based engines — no new
+  high-confidence defect.
+
+- **Gates:** `tsc --noEmit` 0 errors; security-regression invariants pass (+1: #237
+  singleton stop-flag re-arm guard); smoke 13,882 pass.
+
 ## [2.231.0] - 2026-07-14
 
 ### Round 117 — CrowdStrike Falcon EDR detections all mislabeled "error" (operator precedence)

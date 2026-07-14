@@ -2614,6 +2614,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers.ts parseCrowdStrikeFalconJson: sev must be Number(ev.Severity) with the SeverityName mapping as a parenthesized fallback — not a truthiness gate that pins every detection to sev=4/error");
 }
 
+// ── 237. Self-rescheduling leader singletons must not re-arm after stop (split-brain) ─
+{
+  const ac = read("server/attackChainPredictor.ts");
+  const bl = read("server/breachLikelihoodEngine.ts");
+  // These two setTimeout-self-rescheduling cluster singletons re-armed a fresh timer
+  // at the END of their async cycle. A leader demotion landing mid-cycle ran stop()
+  // (a no-op clearTimeout on the already-fired timer), then the running cycle re-armed
+  // AFTER stop — a demoted ex-leader kept writing shared attack_chains / pushing breach
+  // WS broadcasts forever, racing the real leader with no self-heal. Both must carry the
+  // stop-flag guard before re-arm (as fleetMonitor/ingestQueueDrain/stagingFlusher do).
+  ok(/let analyzerStopped = false/.test(ac) && /if \(analyzerStopped\) return;/.test(ac) &&
+     /analyzerStopped = true/.test(ac) &&
+     /let schedulerStopped = false/.test(bl) && /if \(schedulerStopped\) return;/.test(bl) &&
+     /schedulerStopped = true/.test(bl),
+    "attackChainPredictor.ts / breachLikelihoodEngine.ts: the self-rescheduling cycle must guard the re-arm with a stop-flag so a demoted ex-leader doesn't keep running (split-brain)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

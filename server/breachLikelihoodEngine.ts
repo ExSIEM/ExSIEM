@@ -67,6 +67,12 @@ setInterval(() => {
 
 let schedulerTimer: NodeJS.Timeout | null = null;
 const SCHEDULER_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+// Guards the self-reschedule against a leader demotion landing mid-cycle (timer
+// already fired → stop's clearTimeout is a no-op → the running cycle re-arms AFTER
+// stop). Without it a demoted ex-leader keeps recomputing breach scores and pushing
+// BREACH_LIKELIHOOD_UPDATE WS broadcasts to every tenant forever, racing the real
+// leader with no self-heal. Mirrors fleetMonitor/ingestQueueDrain/stagingFlusher.
+let schedulerStopped = false;
 
 // ── Math helpers ──────────────────────────────────────────────────────────────
 
@@ -722,6 +728,7 @@ export async function getLatestScore(
 
 export function startBreachLikelihoodScheduler(): void {
   if (schedulerTimer) return; // already running
+  schedulerStopped = false;
 
   async function cycle(): Promise<void> {
     try {
@@ -760,6 +767,9 @@ export function startBreachLikelihoodScheduler(): void {
       log.error(`[breach-likelihood] Scheduler cycle error: ${_e?.message ?? String(err)}${_c ? ` | cause: ${_c}` : ''}`, { stack: _e?.stack });
     }
 
+    // Don't re-arm if stop() ran mid-cycle (timer already fired → clearTimeout was a
+    // no-op) — else a demoted ex-leader keeps scoring + broadcasting forever.
+    if (schedulerStopped) return;
     schedulerTimer = setTimeout(cycle, SCHEDULER_INTERVAL_MS).unref();
   }
 
@@ -769,6 +779,7 @@ export function startBreachLikelihoodScheduler(): void {
 }
 
 export function stopBreachLikelihoodScheduler(): void {
+  schedulerStopped = true;
   if (schedulerTimer) {
     clearTimeout(schedulerTimer);
     schedulerTimer = null;

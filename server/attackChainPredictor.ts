@@ -644,6 +644,12 @@ export async function getAllChainsForTenant(tenantId: string): Promise<AttackCha
 
 const ANALYSIS_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 let analyzerTimer: NodeJS.Timeout | null = null;
+// Guards the self-reschedule against a leader demotion landing mid-cycle: the timer
+// has already fired (so stop()'s clearTimeout is a no-op) and the running cycle would
+// otherwise re-arm a fresh timer AFTER stop ran, leaving a demoted ex-leader writing
+// shared attack_chains forever alongside the real leader (persistent split-brain, no
+// self-heal). Mirrors fleetMonitor/ingestQueueDrain/stagingFlusher.
+let analyzerStopped = false;
 
 // Creates the attack_chains table if it doesn't exist. Exported so it can be
 // run eagerly at boot (so the attack-chain endpoints/seeder never hit a missing
@@ -676,6 +682,7 @@ export async function ensureAttackChainsTable(): Promise<void> {
 
 export function startAttackChainAnalyzer(): void {
   if (analyzerTimer) return;
+  analyzerStopped = false;
 
   async function cycle() {
     try {
@@ -700,6 +707,10 @@ export function startAttackChainAnalyzer(): void {
       log.error(`[attack-chain] Cycle error: ${_e?.message ?? String(err)}${_c ? ` | cause: ${_c}` : ''}`, { stack: _e?.stack });
     }
 
+    // Don't re-arm if stop() ran while this cycle was in flight (the timer had
+    // already fired, so stop's clearTimeout was a no-op) — otherwise a demoted
+    // ex-leader keeps analyzing forever, racing the new leader with no self-heal.
+    if (analyzerStopped) return;
     analyzerTimer = setTimeout(cycle, ANALYSIS_INTERVAL_MS).unref();
   }
 
@@ -708,6 +719,7 @@ export function startAttackChainAnalyzer(): void {
 }
 
 export function stopAttackChainAnalyzer(): void {
+  analyzerStopped = true;
   if (analyzerTimer) {
     clearTimeout(analyzerTimer);
     analyzerTimer = null;
