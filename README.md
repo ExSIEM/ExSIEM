@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.238.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.239.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.238.0) — Round 124: webhook integrations could never activate, and editing one wiped its credentials:**
+> **Latest (2.239.0) — Round 125: a SOAR step timeout leaked its running action and double-fired containment:**
+> a verified finding in the SOAR execution engine (`server/soarEngine.ts`). The per-step retry loop wrapped
+> `executeStep` in `Promise.race([stepPromise, timeoutPromise])`; when the timeout won, the step was recorded
+> `failed` but the losing `stepPromise` kept running — the fetch was **never aborted**. For the non-idempotent
+> containment actions (`block_ip`, `isolate_host`, `api_call`, `disable_user`), all reachable from the shipped seed
+> playbooks (`retryCount: 2`, `timeoutSeconds: 60`), that meant **(1)** a slow-but-succeeding action still landed
+> *after* the step was declared failed — a status inversion that flips the `onFailure` branch the engine then takes;
+> and **(2)** the timed-out step was **retried**, firing the same firewall block / host isolation a second and third
+> time. `executeStep` now takes an `AbortSignal` threaded into every `safeFetchJson` action; each attempt gets its own
+> `AbortController` and the timeout calls `ac.abort()`, so the in-flight action is *cancelled*, not abandoned. A
+> step-level timeout is now **terminal** (`if (timedOut) break;`) since the action's true outcome is unknown and
+> re-running risks double-execution — while a genuine *fast* failure still retries. New behavioral test
+> `tests/soar-timeout-retry.test.ts`; tsc + security gate green (315 invariants). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.238.0) — Round 124: webhook integrations could never activate, and editing one wiped its credentials:**
 > two verified full-audit findings on the live integration surface (`server/routes/productionSiem.ts`, which
 > `integrations.tsx` actually calls). **(1) HIGH: Slack/Teams/ServiceNow/Splunk/Elastic connectors could never receive
 > an alert.** The connector "Test" endpoint resolved its reachability URL from `config.baseUrl || url || endpoint ||

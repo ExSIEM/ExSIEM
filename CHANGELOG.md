@@ -2,6 +2,37 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.239.0] - 2026-07-14
+
+### Round 125 — SOAR step timeout leaked a running action and double-fired containment
+
+- **HIGH — a timed-out playbook step never cancelled its in-flight action, and then
+  re-ran it.** The per-step retry loop in `server/soarEngine.ts` wrapped `executeStep`
+  in `Promise.race([stepPromise, timeoutPromise])`. When the timeout won, the race
+  resolved the step to `"failed"` but the losing `stepPromise` kept running to
+  completion — the fetch was never aborted. For the non-idempotent containment actions
+  (`block_ip`, `isolate_host`, `api_call`, `disable_user`), all reachable from the
+  shipped seed playbooks (`retryCount: 2`, `timeoutSeconds: 60`) and from `api_call`'s
+  config-settable `timeoutMs`, this produced two distinct faults: **(1)** a
+  slow-but-succeeding action still landed *after* the step was recorded `failed` — a
+  status inversion that flips the `onFailure` branch the engine then takes (e.g. running
+  a "rollback"/notify path against an action that actually succeeded); and **(2)** the
+  timed-out step was retried (`retryCount > 0`), so the same firewall block / host
+  isolation / disable-user / outbound API call fired a second (and third) time.
+  **Fix:** `executeStep` now accepts an `AbortSignal`, threaded into all three
+  fetch-based actions via `safeFetchJson` (which honors `opts.signal`). Each retry
+  attempt gets its own `AbortController`; when the step timeout fires it calls
+  `ac.abort()`, so the in-flight action is *cancelled*, not merely abandoned. A
+  step-level timeout is now **terminal** — `if (timedOut) break;` — because the action's
+  true outcome is unknown and re-running would risk double-execution; a genuine *fast*
+  failure (the action returned/threw `"failed"` well within the timeout) definitively
+  did not take effect and is still retried as before. New behavioral test
+  `tests/soar-timeout-retry.test.ts` simulates the exact retry loop and proves a
+  timed-out step is invoked exactly once despite `retryCount = 2` (and receives the
+  abort signal), fast failures still retry across all attempts, and a recovered failure
+  stops early; source invariants pin the engine to the tested semantics. tsc + security
+  gate green (315 invariants).
+
 ## [2.238.0] - 2026-07-14
 
 ### Round 124 — webhook integrations couldn't activate + config PATCH wiped credentials
