@@ -3336,7 +3336,7 @@ export const soarPlaybookExecutions = pgTable("soar_playbook_executions", {
   triggerSource: text("trigger_source").notNull(), // manual, alert, offense, schedule, api
   triggerEntityId: varchar("trigger_entity_id"), // ID of alert/offense that triggered
   triggerEntityType: text("trigger_entity_type"), // alert, offense, log
-  status: text("status").notNull().default("pending"), // pending, waiting_approval, running, completed, failed, cancelled
+  status: text("status").notNull().default("pending"), // pending, waiting_approval, running, completed, completed_with_errors, failed, cancelled
   startedAt: timestamp("started_at"),
   completedAt: timestamp("completed_at"),
   duration: integer("duration"), // Duration in milliseconds

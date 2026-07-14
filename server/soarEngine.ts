@@ -1037,6 +1037,20 @@ export async function executePlaybook(
     }
   }
 
+  // A run that continued PAST one or more failed steps (onFailure:'continue', or
+  // 'retry' with all retries exhausted, or an unknown directive treated as
+  // continue) is NOT a clean success. finalStatus is still "completed" here only
+  // because the "continue" branch above never touches it — but stepsFailed > 0
+  // means a containment/enrichment/notify step actually failed. Recording that
+  // as a plain "completed" (green check in the UI, success_count++) tells an
+  // operator "the playbook worked" when e.g. the block_ip step failed and the
+  // run merely carried on. Mark it distinctly so it reads as partial and counts
+  // toward failure_count, not success_count. (A run that STOPPED on failure is
+  // already "failed"; a CANCELLED run is already "cancelled" — leave those.)
+  if (finalStatus === "completed" && stepsFailed > 0) {
+    finalStatus = "completed_with_errors";
+  }
+
   // Update execution record. Truncate the JSONB columns before persist —
   // an enrichment step returning a 100MB blob would otherwise crash the DB
   // write or OOM the worker. Each step output is capped, then the whole log

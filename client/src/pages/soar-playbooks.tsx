@@ -1004,6 +1004,7 @@ export default function SoarPlaybooksPage() {
   const getStatusColor = (status: string) => {
     switch (status) {
       case "completed": return "bg-green-100 text-green-800 dark:bg-green-900/20 dark:text-green-300";
+      case "completed_with_errors": return "bg-amber-100 text-amber-800 dark:bg-amber-900/20 dark:text-amber-300";
       case "running": return "bg-blue-100 text-blue-800 dark:bg-blue-900/20 dark:text-blue-300";
       case "failed": return "bg-red-100 text-red-800 dark:bg-red-900/20 dark:text-red-300";
       case "waiting_approval": return "bg-yellow-100 text-yellow-800 dark:bg-yellow-900/20 dark:text-yellow-300";
@@ -1517,6 +1518,7 @@ export default function SoarPlaybooksPage() {
                           <div className="flex items-center gap-4">
                             <div>
                               {execution.status === "completed" && <CheckCircle className="h-6 w-6 text-green-600" />}
+                              {execution.status === "completed_with_errors" && <AlertTriangle className="h-6 w-6 text-amber-600" />}
                               {execution.status === "running" && <Loader2 className="h-6 w-6 text-blue-600 animate-spin" />}
                               {execution.status === "failed" && <XCircle className="h-6 w-6 text-red-600" />}
                               {execution.status === "waiting_approval" && <AlertTriangle className="h-6 w-6 text-yellow-600" />}
