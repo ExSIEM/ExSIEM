@@ -2482,6 +2482,36 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes.ts POST /api/retention-policies: an explicit body tenantId must be honored only for a superadmin (else the requester's own context tenant), preventing cross-tenant policy assignment");
 }
 
+// ── 227. SOAR create_ticket must honor the authored priority/body aliases ─
+{
+  const se = read("server/soarEngine.ts");
+  // All 46 out-of-box create_ticket steps author `priority` + `body` (0 use
+  // severity/description). The executor read only severity/description, so a P1
+  // step (priority:"critical") persisted at the clamped default "high" with a
+  // generic description — under-ranking critical offenses and dropping forensic
+  // body. Accept the aliases (same drift class as target / subject/template).
+  ok(/const sevSource = config\.severity \?\? config\.priority/.test(se) &&
+     /config\.description \|\| config\.body \|\|/.test(se) &&
+     /config\.durationSeconds \|\| config\.seconds \|\| 30/.test(se) &&
+     /config\.channelType \|\| config\.channel \|\| "webhook"/.test(se),
+    "soarEngine.ts: create_ticket must honor priority/body (and wait `seconds`, send_notification `channel`) authoring aliases, or seeded P1 tickets persist at 'high' with a generic description");
+}
+
+// ── 228. Ori GPU cost cap must be live, and only running instances billed ─
+{
+  const or = read("server/oriService.ts");
+  // currentMonthlySpend is a dead column (set to 0, never incremented), so the
+  // deploy guard was always 0>=limit → cap never fired. It must compute live spend.
+  // calculateUptimeHours billed anything != "stopped", so paused/pending instances
+  // accrued unbounded wall-clock cost; it must bill running-only and clamp to the
+  // current calendar month.
+  ok(/const \{ currentMonth \} = await this\.getCostSummary\(tenantId\)/.test(or) &&
+     /if \(currentMonth >= config\.monthlyCostLimit\)/.test(or) &&
+     /if \(status !== "running"\) return 0/.test(or) &&
+     /Date\.UTC\(now\.getUTCFullYear\(\), now\.getUTCMonth\(\), 1\)/.test(or),
+    "oriService.ts: the GPU monthly cost cap must gate on live current-month spend (not the dead currentMonthlySpend column), and calculateUptimeHours must bill running-only within the current calendar month");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -2,6 +2,50 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.223.0] - 2026-07-14
+
+### Round 112 — SOAR create_ticket severity/body drift + Ori GPU cost-cap/billing
+
+- **HIGH — every SOAR-created offense was persisted at severity `"high"`, even
+  declared-critical incidents.** The `create_ticket` executor (`server/soarEngine.ts`)
+  read only `config.severity` and `config.description`, but all 46 out-of-box
+  `create_ticket` steps author `priority` (e.g. `priority: "critical"`) and, in 30
+  cases, a rich forensic `body` — never `severity`/`description`. So at runtime
+  `config.severity` was `undefined` → clamped to the default `"high"`, and the
+  authored `body` (hashes, C2 IPs, affected-host counts) was replaced by the generic
+  "Auto-created by playbook…" text. Downstream, the offense under-ranked in every
+  severity-bucketed dashboard and `?severity=` filter, and `updateSmartScores` scored
+  it with `severityWeight` 0.75 instead of 1.0. **Fix:** accept the authoring aliases
+  (`sevSource = config.severity ?? config.priority`; `description || body`), the same
+  authoring-vs-read drift already reconciled for `block_ip`/`api_call`/`run_script`
+  (`target`) and `send_notification` (`subject`/`template`). Also reconciled two more
+  same-class aliases: `wait` step `seconds` (was ignored → 30s default) and
+  `send_notification` `channel` (→ `channelType`, so Slack/Discord/Teams routing can
+  select the right transport once a URL is set).
+
+- **HIGH — the Ori GPU monthly cost cap never fired; paused instances billed
+  forever.** `deployInstance` (`server/oriService.ts`) gated on
+  `config.currentMonthlySpend >= config.monthlyCostLimit`, but `currentMonthlySpend`
+  is a dead column: set to `0` at configure time and never incremented anywhere, so
+  the guard was always `0 >= 100` (false) and instances deployed with no cost bound.
+  Separately, `calculateUptimeHours` returned `0` only for `status === "stopped"`, so
+  a `"paused"` instance kept accruing cost with wall-clock (directly contradicting
+  `pauseInstance`'s "save costs" purpose), a `"pending"` instance that had run nothing
+  was billed, and — because `startedAt` defaults to deployment time and is never reset
+  — the `currentMonth` figure was actually lifetime-since-deployment spend spanning
+  prior calendar months. **Fix:** the cap now gates on live current-month spend
+  (`getCostSummary(tenantId).currentMonth`, not the dead column); `calculateUptimeHours`
+  bills `running`-only and clamps the window to the start of the current calendar
+  month.
+
+- **Swept clean this round:** storage tiering / retention / backup / forensics /
+  Parquet cold-write, and UEBA/BLADE + the AI/ML pipeline — traced end-to-end, no
+  new high-confidence defect (the one storage discrepancy found lives in the
+  excluded cold-tier query planner and was left for that lane).
+
+- **Gates:** `tsc --noEmit` 0 errors; security-regression invariants pass (+2:
+  #227 SOAR create_ticket aliases, #228 Ori cost cap/billing); smoke 13,882 pass.
+
 ## [2.222.0] - 2026-07-13
 
 ### Dynamic (runtime) regression for the POLYNOMIAL ReDoS family

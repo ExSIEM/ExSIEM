@@ -9,9 +9,28 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.222.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.223.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.222.0) — Dynamic runtime regression for the polynomial ReDoS family:** no product-code change —
+> **Latest (2.223.0) — Round 112: SOAR create_ticket persisted every P1 at "high" + Ori GPU cost cap was dead:**
+> two verified full-audit findings. **(1) HIGH: every SOAR-created offense was persisted at severity `"high"`,
+> even declared-critical incidents.** The `create_ticket` executor (`server/soarEngine.ts`) read only
+> `config.severity`/`config.description`, but all 46 out-of-box `create_ticket` steps author `priority` (e.g.
+> `priority: "critical"`) and a forensic `body` — never `severity`/`description`. So `config.severity` was `undefined`,
+> clamped to the default `"high"`, and the authored `body` (hashes, C2 IPs, host counts) was dropped for the generic
+> "Auto-created…" text. A critical malware ticket therefore under-ranked in every `?severity=` filter and scored its
+> SmartScore with the 0.75 weight instead of 1.0. The executor now accepts the authored aliases
+> (`severity ?? priority`, `description || body`) — the same authoring-vs-read drift already reconciled for
+> `block_ip`/`api_call`/`run_script` (`target`) and `send_notification` (`subject`/`template`) — plus the `wait`
+> (`seconds`) and `send_notification` (`channel`) aliases. **(2) HIGH: the Ori GPU monthly cost cap never fired and
+> paused instances billed forever.** `deployInstance` gated on `config.currentMonthlySpend` — a column set to `0` at
+> configure time and never incremented, so the guard was always `0 >= limit` (false) and instances deployed without
+> bound. And `calculateUptimeHours` returned 0 only for `"stopped"`, so a **paused** instance kept accruing wall-clock
+> cost (contradicting pause's "save costs" purpose) and `currentMonth` was really lifetime-since-deployment spend. The
+> cap now gates on live current-month spend; billing counts running-only, clamped to the current calendar month.
+> Storage and UEBA/BLADE/AI lanes swept clean this round. tsc + security gate green (+2 invariants). See
+> [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.222.0) — Dynamic runtime regression for the polynomial ReDoS family:** no product-code change —
 > complements `tests/custom-parser-redos.test.ts` (exponential nested-quantifier patterns like `(a+)+$`) with the
 > *polynomial* class `.*a.*a.*b` — the exact family the correlation-rule ReDoS fix (2.167.0) closed by applying
 > `isSafeRegex` to both `conditions` and `ruleLogic.conditions`. The new `tests/redos-polynomial-dynamic.test.ts`

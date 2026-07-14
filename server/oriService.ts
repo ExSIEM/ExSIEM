@@ -255,10 +255,17 @@ export class OriService {
     specs: OriInstanceSpec
   ): Promise<string> {
     try {
-      // Check cost limits
+      // Check cost limits. `config.currentMonthlySpend` is a dead column — it is set
+      // to 0 at configure time and never incremented anywhere, so the guard was always
+      // `0 >= limit` (false) and the monthly cap never fired. Compute the LIVE
+      // current-month spend from the running instances instead (getCostSummary now
+      // returns a real, calendar-month-clamped figure).
       const config = await (this.storage as any).getOriConfiguration(tenantId);
-      if (config && config.currentMonthlySpend >= config.monthlyCostLimit) {
-        throw new Error("Monthly cost limit exceeded. Increase limit or wait for next billing cycle.");
+      if (config) {
+        const { currentMonth } = await this.getCostSummary(tenantId);
+        if (currentMonth >= config.monthlyCostLimit) {
+          throw new Error("Monthly cost limit exceeded. Increase limit or wait for next billing cycle.");
+        }
       }
 
       // Create instance via Ori.co API
@@ -455,10 +462,20 @@ export class OriService {
    * Calculate uptime hours for cost estimation
    */
   private calculateUptimeHours(startedAt: Date, status: string): number {
-    if (status === "stopped") return 0;
-    
+    // Only a RUNNING instance consumes GPU compute. Previously this billed anything
+    // except "stopped", so a "paused" instance kept accruing cost with wall-clock
+    // forever (contradicting pauseInstance's "save costs" purpose) and a "pending"
+    // instance that has run nothing was billed too. Bill running only.
+    if (status !== "running") return 0;
+
     const now = new Date();
-    const diffMs = now.getTime() - startedAt.getTime();
+    // Clamp the window to the start of the current calendar MONTH. The caller labels
+    // this figure `currentMonth`, but startedAt defaults to deployment time and is
+    // never reset, so an instance alive 45 days otherwise reported 45 days of spend
+    // (spanning prior months) under a "current month" field. Count only this month.
+    const startOfMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const windowStart = startedAt.getTime() > startOfMonth.getTime() ? startedAt : startOfMonth;
+    const diffMs = now.getTime() - windowStart.getTime();
     return Math.max(0, diffMs / (1000 * 60 * 60)); // Convert to hours
   }
 

@@ -226,7 +226,11 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
       }
 
       case "send_notification": {
-        const channel = config.channelType || "webhook";
+        // The builder / out-of-box pack author the transport as `channel` (e.g.
+        // channel: "slack"); accept it as an alias for `channelType` so the intended
+        // Slack/Discord/Teams routing below can select the right helper once a URL is
+        // configured (same authoring-alias-vs-read drift as the other executors).
+        const channel = config.channelType || config.channel || "webhook";
         // SSRF guard applies to ALL channel types — Slack/Discord/Teams also accept user-supplied URLs
         if (config.webhookUrl && !(await isAllowedSoarUrl(config.webhookUrl))) {
           output = { sent: false, message: "Webhook URL is not allowed (private/loopback addresses blocked)" };
@@ -296,13 +300,22 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
           // Strip any unresolved {{placeholder}} tokens left after variable resolution
           const stripUnresolved = (s: string) => s.replace(/\{\{[^}]+\}\}/g, '').trim().replace(/\s+/g, ' ');
           const rawTitle = config.title || `SOAR: ${context.playbookName}`;
-          const rawDesc = config.description || `Auto-created by playbook "${context.playbookName}"`;
+          // The visual builder / out-of-box pack author the ticket body as `body` and
+          // the urgency as `priority` (all 46 seeded create_ticket steps use those; 0
+          // use `description`/`severity`). The executor read only `description`/`severity`,
+          // so a P1 step with `priority: "critical"` + a forensic `body` persisted at the
+          // clamped default "high" with the generic "Auto-created…" description — the same
+          // authoring-alias-vs-read drift already reconciled for block_ip/api_call/
+          // run_script (`target`) and send_notification (`subject`/`template`). Accept the
+          // authored aliases as fallbacks.
+          const rawDesc = config.description || config.body || `Auto-created by playbook "${context.playbookName}"`;
           // offenses.severity is a fixed enum; a playbook config reusing an off-enum
           // value (e.g. the alert-only "informational") would persist a severity no
           // dashboard bucket or ?severity= filter matches. Clamp to the valid set.
           const OFFENSE_SEVERITIES = ["critical", "high", "medium", "low"];
-          const ticketSeverity = OFFENSE_SEVERITIES.includes(String(config.severity))
-            ? String(config.severity) : "high";
+          const sevSource = config.severity ?? config.priority;
+          const ticketSeverity = OFFENSE_SEVERITIES.includes(String(sevSource))
+            ? String(sevSource) : "high";
           const [offense] = await db.insert(offenses).values({
             tenantId: context.tenantId,
             title: stripUnresolved(rawTitle),
@@ -406,7 +419,9 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
       }
 
       case "wait": {
-        const waitMs = (config.durationSeconds || 30) * 1000;
+        // `seconds` is the alias the out-of-box pack authors (e.g. { seconds: 15 });
+        // accept it so a step doesn't silently fall back to the 30s default.
+        const waitMs = (config.durationSeconds || config.seconds || 30) * 1000;
         const maxWait = Math.min(waitMs, 300000); // Cap at 5 minutes
         await new Promise(resolve => setTimeout(resolve, maxWait));
         output = { waited: maxWait / 1000 + " seconds" };
