@@ -2,6 +2,32 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.221.0] - 2026-07-13
+
+### Dynamic (runtime) regression coverage for the connect-time SSRF guard
+
+No product-code change — this promotes the ad-hoc end-to-end validation of the SSRF
+fixes (federated search 2.176.0, webhook/notification delivery 2.167.0, MISP, cloud
+pollers, object store, SOAR `api_call`, AI endpoints) into a permanent, self-contained
+runtime test. Prior coverage for `safeFetchJson` was source-invariant only
+(security-regression); this exercises the guard's actual behaviour against **real**
+loopback HTTP servers.
+
+- **New `tests/ssrf-guard-dynamic.test.ts` (9 assertions).** Stands up real loopback
+  "internal service" / redirector / large-body servers and drives real `safeFetchJson`
+  requests, asserting: literal `127.0.0.1` / `169.254.169.254` / RFC1918 targets are
+  blocked before any connect (and never reach the internal service); a **public hostname
+  that resolves to loopback** (`localtest.me` → `127.0.0.1`) is rejected **at connect**
+  by `guardedLookup` — the actual DNS-rebinding defence, not a pre-flight check; a `302`
+  to an internal target is returned **un-followed** (no redirect-based SSRF); the
+  `maxBytes` body cap is enforced; and, with the operator bypass on, the same loopback
+  target succeeds — proving the guard (not the network) is what blocked the earlier
+  cases. Self-contained (node builtins + `safeFetchJson`, no DB); the rebinding assertion
+  skips gracefully if the runner's DNS can't resolve `localtest.me` to loopback.
+
+Verified: the new test passes 9/9; existing security-regression gate (297) + smoke
+(13,882) + tsc unchanged and green.
+
 ## [2.220.0] - 2026-07-13
 
 ### Round 111 — inert phishing rule + per-tenant retention-assign targeting + role-label fix

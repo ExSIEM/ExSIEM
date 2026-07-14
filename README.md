@@ -9,9 +9,21 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.220.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.221.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.220.0) — Round 111: inert phishing rule + per-tenant retention-assign targeting + role-label fix:**
+> **Latest (2.221.0) — Dynamic runtime regression coverage for the connect-time SSRF guard:** no product-code change —
+> this promotes the ad-hoc end-to-end validation of the SSRF fixes (federated search, webhook/notification delivery,
+> MISP, cloud pollers, object store, SOAR `api_call`, AI endpoints) into a permanent, self-contained runtime test.
+> The prior `safeFetchJson` coverage was source-invariant only; the new `tests/ssrf-guard-dynamic.test.ts` (9 assertions)
+> stands up **real** loopback servers and drives real requests: literal `127.0.0.1`/`169.254.169.254`/RFC1918 targets are
+> blocked before any connect (and never reach the internal service); a **public hostname that resolves to loopback**
+> (`localtest.me`→`127.0.0.1`) is rejected **at connect** by `guardedLookup` — the real DNS-rebinding defence, not a
+> pre-flight check; a `302` to an internal target is returned **un-followed**; the body cap is enforced; and with the
+> operator bypass on the same target succeeds (proving the guard, not the network, blocked the rest). Self-contained
+> (no DB); the rebinding assertion skips gracefully if the runner can't resolve `localtest.me` to loopback. New test
+> passes 9/9; security-regression (297) + smoke (13,882) + tsc unchanged/green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.220.0) — Round 111: inert phishing rule + per-tenant retention-assign targeting + role-label fix:**
 > three verified full-audit findings. **(1) An out-of-box correlation rule could never fire.** "Phishing Link
 > Clicked - Multiple Users" (`server/outOfBoxRules.ts`) gated on `category equals "phishing"`, but no log parser emits
 > that category (web/proxy gateways emit `web`/`proxy`, email tools `email`) and conditions are AND-ed with no message
