@@ -464,9 +464,17 @@ export async function sendScheduledReportEmail(
           ${linkHtml}
         </div>
       </div>`;
+    const from = process.env.EMAIL_FROM || "reports@exsiem.io";
+    // Recipients are a configured distribution list. Passing the array as `to`
+    // makes SendGrid build one personalization whose visible To header exposes
+    // every recipient's address to all the others (and one tenant's report
+    // recipients to another). For >1 recipient, hide them in bcc behind a neutral
+    // visible To — mirroring the maintenance-alert path. A single recipient can
+    // stay in To (nothing to disclose).
+    const envelope = to.length > 1 ? { to: from, bcc: to } : { to };
     await mailService.send({
-      to,
-      from: process.env.EMAIL_FROM || "reports@exsiem.io",
+      ...envelope,
+      from,
       subject: `ExSIEM Scheduled Report: ${opts.reportName}`,
       text: `Your scheduled report "${opts.reportName}" is ready.${opts.downloadUrl ? ` Download: ${opts.downloadUrl}` : ""}`,
       html,

@@ -51,6 +51,23 @@ interface AIClientConfig {
 const openaiClientCache = new Map<string, { client: OpenAI; expiry: number }>();
 const anthropicClientCache = new Map<string, { client: Anthropic; expiry: number }>();
 const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
+const MAX_CLIENT_CACHE = 500;    // hard cap so the cache can't grow without bound
+
+// Reap expired entries and bound the cache. Entries were previously only ever
+// overwritten when the SAME (key,baseURL) recurred, never deleted on expiry — so
+// in a multi-tenant deployment with many models or rotating API keys the maps grew
+// without bound (stale SDK client objects). Called before each insert: O(size) but
+// size is capped, and it runs only on the (cold) cache-miss path.
+export function pruneClientCache<T>(cache: Map<string, { client: T; expiry: number }>, now = Date.now()): void {
+  for (const [k, v] of cache) if (v.expiry <= now) cache.delete(k);
+  // Still over the cap (many concurrently-live keys) → evict oldest first
+  // (Map iteration is insertion order).
+  while (cache.size > MAX_CLIENT_CACHE) {
+    const oldest = cache.keys().next();
+    if (oldest.done) break;
+    cache.delete(oldest.value);
+  }
+}
 
 // Local/self-hosted runtimes — the operator's own endpoint IS the target, so the
 // loopback/private-range SSRF guard must NOT rewrite them. API keys are also
@@ -199,6 +216,7 @@ export class AIModelProvider {
     // the connect-time IP to a guardedLookup-validated public address (closing the
     // DNS-rebinding TOCTOU) while keeping Host/SNI as the hostname.
     const client = new OpenAI(pin ? { apiKey, baseURL, fetch: guardedFetch as any } : { apiKey, baseURL });
+    pruneClientCache(openaiClientCache);
     openaiClientCache.set(cacheKey, { client, expiry: Date.now() + CACHE_TTL });
     return client;
   }
@@ -210,6 +228,7 @@ export class AIModelProvider {
     const cached = anthropicClientCache.get(cacheKey);
     if (cached && cached.expiry > Date.now()) return cached.client;
     const client = new Anthropic({ apiKey });
+    pruneClientCache(anthropicClientCache);
     anthropicClientCache.set(cacheKey, { client, expiry: Date.now() + CACHE_TTL });
     return client;
   }

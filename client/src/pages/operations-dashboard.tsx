@@ -17,8 +17,6 @@ import {
   Server,
   Plug,
   Clock,
-  TrendingUp,
-  TrendingDown,
   CheckCircle,
   XCircle,
   Cpu,
@@ -35,7 +33,6 @@ interface DashboardSummary {
     id: string;
     title: string;
     value: number;
-    trend: string;
     icon: string;
     color: string;
   }>;
@@ -310,16 +307,6 @@ export default function OperationsDashboard() {
                         </div>
                         <Icon className={`h-6 w-6 ${getCardColor(card.color)}`} />
                       </div>
-                      {card.trend === 'up' && (
-                        <div className="flex items-center gap-1 mt-2 text-xs text-green-500">
-                          <TrendingUp className="h-3 w-3" /> Increasing
-                        </div>
-                      )}
-                      {card.trend === 'down' && (
-                        <div className="flex items-center gap-1 mt-2 text-xs text-red-500">
-                          <TrendingDown className="h-3 w-3" /> Decreasing
-                        </div>
-                      )}
                     </CardContent>
                   </Card>
                 );

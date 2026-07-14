@@ -4782,13 +4782,16 @@ router.get("/dashboard/summary", isAuthenticated, enforceTenantIsolation, async 
 
     res.json({
       timestamp: now.toISOString(),
+      // No trend field: a period-over-period delta was never computed (every card
+      // hard-coded "+0%"), and the client only rendered up/down — so the indicator
+      // was permanently dead. Dropped on both sides rather than shipping a fake 0%.
       cards: [
-        { id: "total-alerts",    title: "Total Alerts",     value: alertTotal,             trend: "+0%", icon: "alert-triangle", color: "red"    },
-        { id: "open-alerts",     title: "Open Alerts",      value: alertOpen,              trend: "+0%", icon: "bell",           color: "orange" },
-        { id: "alerts-today",    title: "Alerts Today",     value: alertToday,             trend: "+0%", icon: "activity",       color: "blue"   },
-        { id: "log-sources",     title: "Log Sources",      value: Number(srcCount?.n  || 0), trend: "+0%", icon: "plug",        color: "purple" },
-        { id: "rules-active",    title: "Active Rules",     value: Number(ruleCount?.n || 0), trend: "+0%", icon: "git-branch",  color: "indigo" },
-        { id: "eps",             title: "Events/Sec",       value: bwStats.eventsPerSecond,   trend: "+0%", icon: "server",      color: "green"  },
+        { id: "total-alerts",    title: "Total Alerts",     value: alertTotal,                icon: "alert-triangle", color: "red"    },
+        { id: "open-alerts",     title: "Open Alerts",      value: alertOpen,                 icon: "bell",           color: "orange" },
+        { id: "alerts-today",    title: "Alerts Today",     value: alertToday,                icon: "activity",       color: "blue"   },
+        { id: "log-sources",     title: "Log Sources",      value: Number(srcCount?.n  || 0), icon: "plug",           color: "purple" },
+        { id: "rules-active",    title: "Active Rules",     value: Number(ruleCount?.n || 0), icon: "git-branch",     color: "indigo" },
+        { id: "eps",             title: "Events/Sec",       value: bwStats.eventsPerSecond,   icon: "server",         color: "green"  },
       ],
       alerts: {
         total:    alertTotal,
