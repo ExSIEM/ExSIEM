@@ -409,15 +409,21 @@ async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<vo
     const hourlyFailRates = [...failedByHour.values()].filter(b => b.total > 0).map(b => b.failed / b.total);
     if (hourlyFailRates.length > 0) existing.baselines.failedAuthRate = buildBaseline(hourlyFailRates);
 
-    // Distinct source IPs per day
-    const ipsByDay = new Map<string, Set<string>>();
+    // Distinct source IPs per HOUR. detectUnusualCredentialUse observes distinct auth
+    // source IPs over the 10-min analysis window, so a per-DAY baseline (mean ~5) was on
+    // a time base ~144× longer than the observation — the detector needed 8-15+ distinct
+    // IPs in a single window before it could fire, silently missing the moderate
+    // credential-abuse bursts (T1078) it exists to catch. A per-hour distinct-IP baseline
+    // is comparable to the window; distinct counts don't rescale linearly, so the detector
+    // compares it UNSCALED (like detectAbnormalRemoteAccess against distinctDestsPerHour).
+    const ipsByHour = new Map<number, Set<string>>();
     for (const l of userLogs) {
       if (!l.sourceIp) continue;
-      const day = new Date(l.timestamp).toISOString().split("T")[0];
-      if (!ipsByDay.has(day)) ipsByDay.set(day, new Set());
-      ipsByDay.get(day)!.add(l.sourceIp);
+      const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
+      if (!ipsByHour.has(bucket)) ipsByHour.set(bucket, new Set());
+      ipsByHour.get(bucket)!.add(l.sourceIp);
     }
-    existing.baselines.distinctIpsPerDay = buildBaseline([...ipsByDay.values()].map(s => s.size));
+    existing.baselines.distinctIpsPerHour = buildBaseline([...ipsByHour.values()].map(s => s.size));
 
     // Distinct destinations per hour
     const dstsByHour = new Map<number, Set<string>>();
@@ -893,7 +899,7 @@ function detectUnusualCredentialUse(tenantId: string, logs: any[]): DetectedAnom
 
   for (const [user, ips] of byUser) {
     const profile = profileCache.get(`user:${tenantId}:${user}`);
-    const baseline = profile?.baselines.distinctIpsPerDay;
+    const baseline = profile?.baselines.distinctIpsPerHour;
     if (!baseline || baseline.count < 10) continue;
 
     const z = zScore(ips.size, baseline);

@@ -2,6 +2,43 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.236.0] - 2026-07-14
+
+### Round 122 — credential-abuse baseline ~144× too coarse + Anthropic inference ran hot
+
+- **HIGH — `detectUnusualCredentialUse` (T1078 Valid Accounts) silently missed
+  moderate credential-abuse bursts.** The detector (`server/uebaEngine.ts`) counts
+  distinct auth source IPs for a user within the 10-minute `ANALYSIS_WINDOW`, then
+  scored that count against `baselines.distinctIpsPerDay` — a **per-day** distribution
+  (built by bucketing on the calendar day). The observation (per-10-min) and the
+  baseline (per-day) have time bases ~144× apart, and the fire guard requires
+  `ips.size > baseline.mean` (mean ~5), so an attacker abusing a credential from 5 fresh
+  distinct source IPs inside one 10-min window (distributed credential stuffing / lateral
+  use) gave `5 > 5` = false → no anomaly; it took ~8–15+ distinct IPs in a single window
+  to fire. Every sibling user/endpoint detector uses a per-hour baseline; this one alone
+  used per-day. **Fix:** build a per-hour distinct-source-IP baseline
+  (`distinctIpsPerHour`, bucketing by `Math.floor(ts/3600000)` like
+  `distinctDestsPerHour`) and score against it unscaled (distinct counts don't rescale
+  linearly, matching `detectAbnormalRemoteAccess`), putting observation and baseline on
+  comparable time bases.
+
+- **HIGH — the Anthropic inference path silently dropped the caller's `temperature`.**
+  Both `invokeOnce` and `chatWithModel` (`server/aiModelProvider.ts`) constructed the
+  Anthropic `messages.create({ model, messages, max_tokens, system })` call with **no**
+  `temperature` field, so the Anthropic API applied its default (1.0). The OpenAI/
+  compatible branch passes `temperature` correctly, so the same call was deterministic
+  on OpenAI models but ran hot on Anthropic models. Callers that need determinism —
+  `bladeAI.triageAnomaly` (0.1), `suggestDetectorTuning` (0), `incidentNarrativeEngine`
+  (0.2) — therefore got higher-variance `threatLikelihood`/`falsePositiveLikelihood`/
+  verdict for identical input, and a materially higher malformed-JSON rate; when JSON
+  parsing fails the triage returns null and the offense loses its `aiBlock` enrichment.
+  **Fix:** pass `temperature: options?.temperature ?? config.temperature` (invokeOnce)
+  and `?? model.temperature ?? 0.3` (chatWithModel) to the Anthropic calls, matching the
+  OpenAI branches.
+
+- **Gates:** `tsc --noEmit` 0 errors; security-regression invariants pass (+2: #243
+  per-hour credential-use baseline, #244 Anthropic temperature); smoke 13,882 pass.
+
 ## [2.235.0] - 2026-07-14
 
 ### Round 121 — SLA dashboard permanently red + two client contract-drift bugs

@@ -501,6 +501,12 @@ export class AIModelProvider {
           model: config.model,
           messages: nonSystemMessages as Array<{ role: 'user' | 'assistant'; content: string }>,
           max_tokens: options?.maxTokens || config.maxTokens,
+          // Pass temperature like the OpenAI branch below — without it the Anthropic API
+          // defaults to 1.0, so a caller's explicit low temperature (BLADE triage 0.1,
+          // tuning 0, narratives 0.2) was silently dropped for tenants on Anthropic
+          // models, running those deterministic JSON tasks hot (higher-variance verdicts
+          // and a materially higher malformed-JSON → null-verdict rate).
+          temperature: options?.temperature ?? config.temperature,
           ...(systemContent ? { system: systemContent } : {}),
         }),
         timeout,
@@ -798,6 +804,9 @@ export class AIModelProvider {
           model: model.name,
           messages: nonSystemMessages as Array<{ role: 'user' | 'assistant'; content: string }>,
           max_tokens: options?.maxTokens ?? model.maxTokens ?? 2048,
+          // Pass temperature like the OpenAI branch — else the caller's explicit value is
+          // dropped and Anthropic defaults to 1.0 (see invokeOnce above).
+          temperature: options?.temperature ?? model.temperature ?? 0.3,
           ...(systemContent ? { system: systemContent } : {}),
         }),
         timeout,

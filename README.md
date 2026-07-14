@@ -9,9 +9,26 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.235.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.236.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.235.0) — Round 121: SLA dashboard permanently red + two client contract-drift bugs:** three verified
+> **Latest (2.236.0) — Round 122: credential-abuse detector's baseline was ~144× too coarse + Anthropic inference ran
+> hot:** two verified full-audit findings. **(1) HIGH: `detectUnusualCredentialUse` (T1078) silently missed moderate
+> credential-abuse bursts.** The detector (`server/uebaEngine.ts`) counts distinct auth source IPs for a user within the
+> 10-minute analysis window, but scored that against a **per-DAY** baseline (`distinctIpsPerHour`… was actually
+> `distinctIpsPerDay`, mean ~5) — a time base ~144× longer than the observation. Its fire guard
+> `ips.size > baseline.mean` therefore needed ~8–15+ distinct IPs *in a single 10-min window* before it could ever
+> trip, so distributed credential stuffing from 5 fresh IPs in ten minutes read as normal. It now builds and scores
+> against a per-**hour** distinct-IP baseline (compared unscaled, since distinct counts don't rescale linearly — the
+> same approach the sibling remote-access detector uses), putting observation and baseline on comparable time bases.
+> **(2) HIGH: the Anthropic inference path silently dropped the caller's `temperature`.** `invokeOnce` and
+> `chatWithModel` (`server/aiModelProvider.ts`) built the Anthropic `messages.create` call with no `temperature`
+> field, so callers requesting deterministic output (BLADE triage at 0.1, detector tuning at 0, incident narratives at
+> 0.2) got the Anthropic API default of **1.0** whenever the tenant's assigned model was Anthropic — higher-variance
+> verdicts and a materially higher malformed-JSON rate that drops a triage to a null verdict (losing the offense's
+> `aiBlock` enrichment). The OpenAI branch passed it correctly; both Anthropic branches now do too. tsc + security gate
+> green (+2 invariants). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.235.0) — Round 121: SLA dashboard permanently red + two client contract-drift bugs:** three verified
 > full-audit findings. **(1) HIGH: the SLA compliance dashboard read 0% compliant / 100% breached for every tenant.**
 > `GET /siem/sla-metrics` (`server/routes/productionSiem.ts`, feeding `sla-config.tsx`) derived all compliance from the
 > `alerts.slaResponseMet` / `slaResolutionMet` boolean columns — but a repo-wide grep confirms those columns are

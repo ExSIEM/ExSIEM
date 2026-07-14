@@ -2694,6 +2694,32 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "DashboardWidget.tsx: the data query key must include configuration.limit/severity/timeRange (the fields the request URL uses), or an edited widget shows stale data");
 }
 
+// ── 243. detectUnusualCredentialUse must score against a per-HOUR distinct-IP baseline ─
+{
+  const ue = read("server/uebaEngine.ts");
+  // The detector observes distinct auth source IPs over the 10-min analysis window but
+  // scored them against a per-DAY baseline (~144× the observation's time base), so it
+  // needed 8-15+ distinct IPs in one window before firing — a systematic false negative
+  // on credential-abuse bursts (T1078). It must build and read distinctIpsPerHour.
+  ok(/existing\.baselines\.distinctIpsPerHour = buildBaseline/.test(ue) &&
+     /const baseline = profile\?\.baselines\.distinctIpsPerHour/.test(ue) &&
+     !/const baseline = profile\?\.baselines\.distinctIpsPerDay/.test(ue),
+    "uebaEngine.ts detectUnusualCredentialUse: must score the per-window distinct-IP observation against a per-HOUR baseline (distinctIpsPerHour), not the per-DAY one that requires ~144x the count to fire");
+}
+
+// ── 244. Anthropic inference branches must pass temperature (not silently drop it) ─
+{
+  const mp = read("server/aiModelProvider.ts");
+  // The Anthropic messages.create calls omitted temperature, so a caller's explicit low
+  // value (BLADE triage 0.1, tuning 0, narratives 0.2) was dropped and the API defaulted
+  // to 1.0 — running deterministic JSON tasks hot on Anthropic-model tenants (the OpenAI
+  // branch passes it). Both Anthropic branches must pass temperature.
+  const anthropicTempCount = (mp.match(/temperature: options\?\.temperature \?\? config\.temperature,\s*\n\s*\.\.\.\(systemContent/g) || []).length
+    + (mp.match(/temperature: options\?\.temperature \?\? model\.temperature \?\? 0\.3,\s*\n\s*\.\.\.\(systemContent/g) || []).length;
+  ok(anthropicTempCount >= 2,
+    "aiModelProvider.ts: both Anthropic messages.create branches (invokeOnce + chatWithModel) must pass temperature, or the caller's determinism is dropped and Anthropic defaults to 1.0");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
