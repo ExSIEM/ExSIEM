@@ -241,7 +241,7 @@ function parseFieldModifier(
  * turn each into a regex fragment and join with `|`. The engine compiles this
  * case-insensitively and strips the inline (?i) flag (realtimePipeline.safeRegex).
  */
-function orCollapseToRegex(field: string, conds: ParsedCondition[]): ParsedCondition {
+export function orCollapseToRegex(field: string, conds: ParsedCondition[]): ParsedCondition {
   // A single field value-list can already have been folded into ONE `contains_any`
   // condition (the long-literal-list path below) before it reaches a top-level OR
   // via combineOrBranches. Such a condition's `value` is a JSON array of substrings,
@@ -273,7 +273,15 @@ function orCollapseToRegex(field: string, conds: ParsedCondition[]): ParsedCondi
     // includes real regex fragments still can't be folded — surface it to errors[].
     const allLiteral = conds.every((c) => c.operator !== 'regex');
     if (allLiteral) {
-      return { field, operator: 'contains_any', value: JSON.stringify(conds.map((c) => c.value)) };
+      // Flatten members. A branch that is ALREADY a contains_any carries a JSON
+      // array of substrings in its `value`; conds.map(c => c.value) would make that
+      // whole array one literal needle (`["a","b"]`) that never matches — the
+      // members would be silently dead. Expand it back to its raw substrings so
+      // every alternative survives (mirrors the `expand` flattening on the regex
+      // path above, but keeps the substrings RAW for the ILIKE-based operator).
+      const rawMembers = (c: ParsedCondition): string[] =>
+        c.operator === 'contains_any' ? (JSON.parse(c.value) as string[]) : [c.value];
+      return { field, operator: 'contains_any', value: JSON.stringify(conds.flatMap(rawMembers)) };
     }
     throw new Error(`OR value-list for field '${field}' collapses to a regex the correlation engine rejects (likely >500 chars) and mixes regex modifiers — split the value-list into smaller rules`);
   }

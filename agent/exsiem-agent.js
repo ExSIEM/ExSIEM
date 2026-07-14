@@ -693,7 +693,13 @@ async function sendWithRetry(url, method, body, attempt = 1) {
   try {
     return await doRequest(url, method, body);
   } catch (err) {
-    if (attempt >= MAX_RETRY) throw err;
+    // During shutdown, don't sit in exponential backoff (up to ~7s of retries):
+    // throw immediately so the caller's catch can spool this in-flight batch to
+    // disk before the process exits. Otherwise a flush caught mid-retry at SIGTERM
+    // (a delivery outage at shutdown) would be killed before it could spool, and
+    // its batch — already spliced out of logQueue — would be lost while a
+    // clean-exit marker was still written.
+    if (attempt >= MAX_RETRY || shuttingDown) throw err;
     const delay = RETRY_BASE_MS * Math.pow(2, attempt - 1);
     await sleep(delay);
     return sendWithRetry(url, method, body, attempt + 1);
@@ -3507,6 +3513,18 @@ async function shutdown(signal) {
   // Close syslog server
   if (syslogServer) {
     try { syslogServer.close(); } catch {}
+  }
+
+  // If a flush is already in progress it holds a batch it spliced out of logQueue
+  // and may be sitting in a send attempt (a delivery outage at shutdown). Wait a
+  // bounded window for it to finish — with shuttingDown set, sendWithRetry now
+  // fails fast rather than backing off, so a failed in-flight flush spools its own
+  // batch via its catch quickly. Without this, flushQueue() below would no-op and
+  // we'd spool only what's LEFT in logQueue, losing the in-flight batch while still
+  // writing a clean-exit marker.
+  const flushDeadline = Date.now() + 4000;
+  while (flushInProgress && Date.now() < flushDeadline) {
+    await sleep(50);
   }
 
   // Flush remaining logs

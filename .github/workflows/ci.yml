@@ -73,6 +73,8 @@ jobs:
         run: npx tsx tests/agent-queue.test.ts
       - name: Agent memory-pressure spill counts drops (pushToQueue honors spoolFailedBatch, no silent uncounted loss)
         run: npx tsx tests/agent-queue-drop-count.test.ts
+      - name: Agent shutdown in-flight batch (fast-fail retry on shutdown + bounded flush wait before clean-exit marker)
+        run: npx tsx tests/agent-shutdown-inflight.test.ts
       - name: Agent rootkit & anomaly checks (hidden proc/port, SUID baseline)
         run: npx tsx tests/agent-rootcheck.test.ts
       - name: Agent FIM who-data & registry FIM (auditd parse/join, reg diff)
@@ -111,6 +113,8 @@ jobs:
         run: npx tsx tests/sigma-contains-any.test.ts
       - name: Sigma dead-rule guard (parenthesized / resolves-to-zero conditions fail into errors[] not an enabled silent-blackout rule)
         run: npx tsx tests/sigma-dead-rule-guard.test.ts
+      - name: Sigma OR re-collapse (a nested contains_any is flattened to raw needles, not JSON-needled into a dead rule)
+        run: npx tsx tests/sigma-contains-any-recollapse.test.ts
       - name: Honey-token flush-path scan (planted-secret detection wired into ingest, tenant-scoped, short-token guard)
         run: npx tsx tests/honey-token-scan.test.ts
       - name: Scheduled-report email delivery (recipients emailed w/ PDF, best-effort, no false success)
