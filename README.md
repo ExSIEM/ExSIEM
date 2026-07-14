@@ -9,9 +9,20 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.242.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.243.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.242.0) — Round 128: a SOAR condition with an interpolated left-hand side always took the false branch:**
+> **Latest (2.243.0) — Round 129: SOAR auto-trigger cooldown was bypassed when an alert had no entity id:**
+> a verified finding in the SOAR execution engine (`server/soarEngine.ts`). `checkPlaybookTriggers` wrapped its entire
+> dedup guard in `if (entity.id) { ... }` — but that block also holds the playbook-level `cooldownMinutes` +
+> `maxConcurrentExecutions` checks, so an alert that resolved to no entity id skipped **cooldown** entirely and the
+> playbook could re-fire ignoring it. (Concurrency was still caught by `executePlaybook`'s non-resume branch;
+> per-entity dedup is moot without an id — cooldown was the unguarded protection.) Latent today (both shipped callers
+> spread a persisted alert that always has an id). The guard now runs unconditionally — cooldown + concurrency always
+> apply, only the per-*entity* recent-dup check is gated on `hasEntity`, and the advisory lock falls back to a
+> `soar:<playbook>:noentity:<bucket>` key. New test `tests/soar-trigger-cooldown.test.ts`; tsc + security gate green.
+> See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.242.0) — Round 128: a SOAR condition with an interpolated left-hand side always took the false branch:**
 > a verified finding in the SOAR execution engine (`server/soarEngine.ts`). A condition step's `config.condition` is
 > `{{}}`-resolved by `resolveConfig` *before* `evaluateConditionExpr` parses it, so `"{{alert.count}} > 0"` arrives as
 > `"5 > 0"`. The evaluator treated the LHS strictly as a context path — `"5"` resolves to `undefined`, `bothNum` is

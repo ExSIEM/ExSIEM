@@ -2,6 +2,28 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.243.0] - 2026-07-14
+
+### Round 129 — SOAR auto-trigger cooldown was bypassed when an alert had no entity id
+
+- **LOW — a playbook's cooldown was silently skipped for entity-less triggers.**
+  `checkPlaybookTriggers` (`server/soarEngine.ts`) wrapped its entire dedup guard in
+  `if (entity.id) { ... }`. That block carries three protections — the advisory-lock
+  dedup, a per-entity recent-duplicate check, *and* the playbook-level
+  `cooldownMinutes` + `maxConcurrentExecutions` checks. When an alert resolved to no
+  entity id, the whole block was skipped, so `cooldownMinutes` was bypassed and the
+  playbook could re-fire ignoring its own cooldown. (Concurrency was still enforced by
+  `executePlaybook`'s non-resume branch, and per-entity dedup is legitimately moot with
+  no id — but cooldown had no other enforcement point.) Not reachable from the two
+  shipped callers, which both spread a persisted alert row that always has an id, so a
+  latent defensive gap. **Fix:** the guard now runs unconditionally — cooldown +
+  concurrency always apply; only the per-*entity* recent-duplicate check is gated on
+  `hasEntity`, and the advisory lock falls back to a `soar:<playbook>:noentity:<bucket>`
+  key when there's no entity id. Every trigger now flows through the same
+  pre-insert/resume path (concurrency is enforced by the guard's transaction in the
+  no-entity case too). New test `tests/soar-trigger-cooldown.test.ts` models the guard's
+  skip/run decision and pins the engine shape. tsc + security gate green.
+
 ## [2.242.0] - 2026-07-14
 
 ### Round 128 — SOAR condition DSL silently failed every interpolated-literal comparison
