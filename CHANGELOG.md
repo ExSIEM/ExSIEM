@@ -2,6 +2,41 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.245.0] - 2026-07-13
+
+### Adversarial review of the recent SOAR rounds: cooldown-throttle bypass after a partial-failure run
+
+A targeted review of main's freshest SOAR code (Rounds 125–129: step-timeout cancel,
+`completed_with_errors` status, wait-step timeout, condition-DSL literal-LHS, entity-less
+cooldown). Two real defects found and fixed; the rest of the recent SOAR changes
+reviewed clean (state-machine terminality, tenant isolation, condition-DSL has no
+eval/dynamic path, SSRF/destructive-action gating intact).
+
+- **Cooldown throttle silently bypassed after a `completed_with_errors` run (MEDIUM,
+  action-storm) — `soarEngine.ts`.** The auto-trigger anti-storm cooldown re-check
+  (`SELECT MAX(created_at) … WHERE status IN ('running','completed')`) predated Round
+  126's new `completed_with_errors` terminal status (set when a step fails but
+  `onFailure:'continue'` carries the run on — e.g. an enrichment lookup fails yet the
+  `block_ip` step still fires). A partial-failure run therefore finishes in a status the
+  cooldown query doesn't count, so for the rest of the window the throttle sees no prior
+  run and the playbook re-fires on **every** qualifying alert — re-running its
+  containment actions, defeating exactly the anti-storm protection Round 129 hardened
+  (cooldown is the *sole* enforcement point for entity-less triggers). The cooldown query
+  now counts every run that occurred — `running`, `completed`, `completed_with_errors`,
+  `failed`, `cancelled` — since a failed/cancelled/partial run still consumed the slot and
+  may have fired partial actions.
+- **Templated `wait` duration skipped the pause (LOW) — `soarEngine.ts`.** The
+  step-timeout floor for a `wait` step read the *unresolved* config, so a `{{…}}`-templated
+  `durationSeconds` (a non-numeric string) made the floor `NaN` → `setTimeout(NaN)` → 0 →
+  the wait timed out immediately and was skipped. The floor now coerces the value and,
+  when it isn't a finite positive number, floors at the hard `MAX_WAIT_MS` cap so any
+  resolved duration up to the cap can elapse. Fails safe (never a hang).
+
+### Tests
+- New gate invariant #247 (the SOAR cooldown query must count `completed_with_errors`).
+  gate 318/318, tsc + smoke (13,882) green.
+
+
 ## [2.244.0] - 2026-07-14
 
 ### Round 130 — SOAR add_to_watchlist swallowed a persistence failure as a benign skip

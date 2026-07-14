@@ -2747,6 +2747,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "productionSiem.ts: integration Test must resolve the per-provider URL keys (webhookUrl/instanceUrl/hecUrl/elasticsearchUrl) so webhook connectors can activate, and PATCH must MERGE the config jsonb (not full-replace, which wipes credentials on a name-only edit)");
 }
 
+// ── 247. SOAR cooldown throttle must count completed_with_errors (+ failed/cancelled) ─
+{
+  const se = stripComments(read("server/soarEngine.ts"));
+  // The auto-trigger cooldown re-check (MAX(created_at) … WHERE status IN (…)) is the
+  // anti-storm throttle. Round 126 added the `completed_with_errors` terminal status
+  // for partial-failure runs; if the cooldown IN-list omits it, a partial run (a
+  // step failed but onFailure:continue still fired block_ip/isolate_host) becomes
+  // invisible to the throttle and the playbook re-fires on every alert for the rest
+  // of the window (action storm). Require the cooldown query to count it.
+  ok(/last_exec[\s\S]{0,220}status IN \([^)]*'completed_with_errors'[^)]*\)/.test(se) &&
+     !/status IN \('running', 'completed'\)\s*\n?\s*`\s*\)?;?\s*\n\s*const lastExec/.test(se),
+    "soarEngine.ts: the cooldown MAX(created_at) query must include 'completed_with_errors' (and failed/cancelled) in its status filter, else a partial-failure run defeats the anti-storm cooldown throttle");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

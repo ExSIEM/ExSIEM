@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.244.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.245.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.244.0) — Round 130: SOAR `add_to_watchlist` swallowed a persistence failure as a benign skip:**
+> **Latest (2.245.0) — Adversarial review of the recent SOAR rounds: cooldown-throttle bypass after a partial-failure
+> run:** a targeted review of main's freshest SOAR code (Rounds 125–129) found two real defects. **Cooldown bypass
+> (MEDIUM, action-storm) —** the auto-trigger anti-storm cooldown re-check (`MAX(created_at) … WHERE status IN
+> ('running','completed')`) predated Round 126's new `completed_with_errors` status (set when a step fails but
+> `onFailure:'continue'` carries the run on — e.g. enrichment fails yet `block_ip` still fires). A partial-failure run
+> ends in a status the cooldown query doesn't count, so for the rest of the window the throttle sees no prior run and the
+> playbook re-fires its containment actions on **every** qualifying alert — defeating exactly the protection Round 129
+> hardened (cooldown is the *sole* enforcement point for entity-less triggers). The query now counts every run that
+> occurred (`running`/`completed`/`completed_with_errors`/`failed`/`cancelled`). **Templated wait skipped (LOW) —** a
+> `{{…}}`-templated `wait` `durationSeconds` made the step-timeout floor `NaN` → `setTimeout(0)` → the pause was skipped;
+> the floor now coerces and falls back to the hard cap (fails safe, never a hang). The rest of Rounds 125–129 reviewed
+> clean (state-machine terminality, tenant isolation, no eval in the condition DSL, SSRF/destructive-action gating
+> intact). New gate invariant #247; gate 318/318, tsc + smoke (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.244.0) — Round 130: SOAR `add_to_watchlist` swallowed a persistence failure as a benign skip:**
 > a verified finding in the SOAR execution engine (`server/soarEngine.ts`). The `add_to_watchlist` executor upserts an
 > IOC into `ioc_entries`; on a DB error the catch logged at `debug` and set `action: "watchlist_update_skipped"`, so a
 > genuine persist failure was invisible and the step still reported success — the operator would believe the IOC is

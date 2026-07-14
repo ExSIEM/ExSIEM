@@ -960,7 +960,14 @@ export async function executePlaybook(
     // step timeout at the wait's (capped) duration plus a small margin so the wait
     // can actually elapse. An explicit timeoutSeconds is always respected as-is.
     if (step.actionType === "wait" && !step.timeoutSeconds) {
-      const waitMs = Math.min(((step.actionConfig?.durationSeconds || step.actionConfig?.seconds || 30) * 1000), MAX_WAIT_MS);
+      // The duration may be a {{...}} template (resolved at execute time), so the
+      // raw config value here can be a non-numeric string → NaN → NaN timeout →
+      // setTimeout coerces to 0 → the wait is skipped entirely. Coerce, and when
+      // it isn't a finite number floor at the hard MAX_WAIT_MS cap so any
+      // resolved duration up to the cap can still elapse.
+      const rawSecs = Number(step.actionConfig?.durationSeconds || step.actionConfig?.seconds || 30);
+      const waitSecs = Number.isFinite(rawSecs) && rawSecs > 0 ? rawSecs : MAX_WAIT_MS / 1000;
+      const waitMs = Math.min(waitSecs * 1000, MAX_WAIT_MS);
       stepTimeoutMs = Math.max(stepTimeoutMs, waitMs + 5_000);
     }
 
@@ -1283,9 +1290,20 @@ export async function checkPlaybookTriggers(
 
           // Re-check cooldown from DB to handle burst triggers within same tick
           if (playbook.cooldownMinutes) {
+            // Count EVERY run that occurred within the window, not just
+            // running/completed. The cooldown is an anti-storm throttle keyed on
+            // "when did this playbook last run" — a run that finished
+            // completed_with_errors (a step failed but onFailure:continue carried
+            // on, e.g. block_ip still fired), failed, or was cancelled STILL
+            // consumed the slot and may have fired partial containment actions.
+            // Omitting completed_with_errors (added in Round 126) silently made
+            // every partial-failure run invisible to the throttle, re-opening the
+            // action-storm gap for the rest of the window; failed/cancelled are
+            // included for the same reason.
             const coolRes = await tx.execute(sql`
               SELECT MAX(created_at) AS last_exec FROM soar_playbook_executions
-              WHERE playbook_id = ${playbook.id} AND status IN ('running', 'completed')
+              WHERE playbook_id = ${playbook.id}
+                AND status IN ('running', 'completed', 'completed_with_errors', 'failed', 'cancelled')
             `);
             const lastExec = coolRes.rows?.[0]?.last_exec;
             if (lastExec && (Date.now() - new Date(lastExec as string).getTime()) < playbook.cooldownMinutes * 60_000) {
