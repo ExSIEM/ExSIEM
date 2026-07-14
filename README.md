@@ -9,9 +9,21 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.224.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.225.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.224.0) — Integration test (DB-optional) for reference-set tenant isolation:** no product-code change —
+> **Latest (2.225.0) — LOW-tier audit cleanups (batch 1): bounded AI client cache · bcc'd report recipients · dead
+> trend UI removed:** three low-severity findings from the full-codebase audit. **AI SDK-client cache —** the
+> OpenAI/Anthropic client caches (`aiModelProvider.ts`) only ever overwrote a recurring key and never deleted expired
+> entries, so they grew without bound under many models / rotating API keys; a new `pruneClientCache` reaps expired
+> entries and enforces a hard 500-entry cap (oldest-first) on each insert. **Scheduled-report email —**
+> `sendScheduledReportEmail` passed the whole recipient array as `to`, exposing the entire distribution list to every
+> recipient (and one tenant's recipients to another); a >1-recipient list is now hidden in `bcc` behind a neutral
+> visible To, mirroring the maintenance-alert path. **Ops-dashboard trend —** the summary-card `trend` was a
+> hard-coded `"+0%"` the client only rendered for up/down, so the indicator was permanently dead; the field is
+> removed on both sides (no fake 0% shipped). New test (`audit-low-batch1`, 10 assertions). tsc + security gate 299
+> green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.224.0) — Integration test (DB-optional) for reference-set tenant isolation:** no product-code change —
 > adds runtime coverage that drives the **real** storage methods against a live database, confirming the reference-set
 > tenant-scoping fix (2.155.0) end-to-end. The new `tests/reference-set-tenant-isolation.test.ts` (8 assertions) seeds
 > two tenants' reference sets and drives `getReferenceSet`/`updateReferenceSet`/`deleteReferenceSet` with a tenant-B

@@ -2,6 +2,35 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.225.0] - 2026-07-13
+
+### LOW-tier audit cleanups (batch 1)
+
+Three low-severity findings from the full-codebase audit.
+
+- **Unbounded AI SDK-client caches (`aiModelProvider.ts`).** `openaiClientCache`
+  and `anthropicClientCache` (keyed by key-digest + baseURL + pin flag) only ever
+  overwrote a recurring key; expired entries were never deleted, so with many
+  models or rotating API keys the maps grew without bound (stale SDK client
+  objects). New `pruneClientCache` reaps expired entries and enforces a hard
+  500-entry cap (oldest-first eviction), run before each insert on the cold
+  cache-miss path.
+- **Scheduled-report email leaked the recipient list (`emailService.ts`).**
+  `sendScheduledReportEmail` passed the full recipient array as `to`, so SendGrid
+  built one personalization whose visible To header exposed every recipient to all
+  the others (and one tenant's report recipients to another). A list of >1 is now
+  placed in `bcc` behind a neutral visible To (a single recipient stays in To),
+  mirroring the maintenance-alert path.
+- **Dead operations-dashboard trend indicator (`productionSiem.ts`,
+  `operations-dashboard.tsx`).** Every summary card hard-coded `trend: "+0%"` (no
+  period-over-period delta was ever computed), and the client only rendered `up` /
+  `down` — so the indicator never appeared. Removed the field on the server and the
+  interface field + dead render branches + now-unused `TrendingUp`/`TrendingDown`
+  imports on the client, rather than shipping a fake 0%.
+- **Test:** new `audit-low-batch1.test.ts` (10 assertions) — `pruneClientCache`
+  eviction + cap behaviorally, plus source invariants for the email bcc and the
+  trend removal. Registered in CI.
+
 ## [2.224.0] - 2026-07-13
 
 ### Integration test (DB-optional) for reference-set tenant isolation
