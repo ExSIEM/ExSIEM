@@ -2,6 +2,53 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.230.0] - 2026-07-14
+
+### Round 116 — 27 inert cloud detection rules + firewall-over-syslog field loss
+
+- **HIGH — 27 out-of-box correlation rules could never fire (dead source guards).**
+  Each ANDed a `{ field: "source", operator: "contains", value: "<VendorToken>" }`
+  condition (`server/outOfBoxRules.ts`) whose value no log parser emits into the
+  `source` field: 12 used `"CloudTrail"` (the CloudTrail parser emits
+  `source = obj.eventSource`, e.g. `signin.amazonaws.com`/`iam.amazonaws.com`), 3
+  `"AzureAD"` (parser emits `"azure-ad"`), 4 `"GCP"` (parser emits
+  `payload.serviceName`, e.g. `iam.googleapis.com`), and 8 `"Kubernetes"` (parsers
+  emit `"kube-apiserver"`/`"k8s-audit"`). The compiled matcher ANDs conditions
+  (`realtimePipeline.ts`) and `contains` is a case-insensitive substring, so the
+  unsatisfiable source guard made each rule permanently inert even when its message
+  regex matched perfectly — e.g. "AWS Root Account Login Detected" never fired on a
+  real root `ConsoleLogin`. Same class already fixed in the parallel
+  `cloudDetectionRules.ts`, but its DB self-heal is scoped to
+  `rule_logic->>'type' = 'cloud'` and these copies carry no `type`, so they were never
+  repaired. **Fix:** correct the tokens to the parser-emitted values
+  (`CloudTrail`→`amazonaws.com`, `AzureAD`→`azure-ad`, `GCP`→`googleapis.com`); drop
+  the Kubernetes source guard entirely (no single substring covers both
+  `kube-apiserver` and `k8s-audit`) and rely on the already-specific message regex.
+
+- **HIGH — kernel firewall logs forwarded over syslog lost every firewall field.**
+  UFW/iptables/nftables kernel logs are commonly forwarded with an RFC3164
+  `<PRI>`+header envelope; in the Go processor's `Parse()` dispatch
+  (`go-processor/internal/parser/parser.go`) `reSys3164` is checked before
+  `reIPTables`, so a line like `<4>Oct 11 22:14:15 host kernel: [UFW BLOCK] IN=eth0
+  SRC=1.2.3.4 DST=5.6.7.8 PROTO=TCP SPT=40000 DPT=22` matched syslog3164 first and was
+  stored as opaque syslog — ParserUsed `syslog3164`, `action=""`, `srcIp`/`dstIp`/
+  `port`/`protocol` empty, `category=syslog`, and level derived from the PRI (a blocked
+  event mislabeled `info` instead of `warn`). The round-104 `reIPTables` hardening
+  fixed misrouting to the *raw* parser but not the dispatch order. **Fix:**
+  `parseSyslog3164` now delegates to `parseIPTables` when the payload (`m[5]`) carries
+  the netfilter signature; `parseIPTables` KV-scans the whole line and recovers all
+  fields and the verdict-based level even with the envelope present (verified
+  empirically: the example line now decodes parser=iptables, action=blocked,
+  src=1.2.3.4, dst=5.6.7.8, port=22, level=warn, category=firewall).
+
+- **Swept clean this round:** SOAR playbook/notification delivery, and correlation/
+  Sigma rule-evaluation semantics (operator handling, in/not_in, negation, Sigma
+  OR/paren/`1 of`/fail-loud, regex safety) — no new high-confidence defect.
+
+- **Gates:** `tsc --noEmit` 0 errors; `go vet ./... && go test ./... && go build ./...`
+  pass; security-regression invariants pass (+2: #234 firewall-over-syslog delegation,
+  #235 cloud rule source tokens); smoke 13,882 pass.
+
 ## [2.229.0] - 2026-07-14
 
 ### Round 115 — fleet node ping reachable by a tenant-scoped admin (cross-tenant infra)

@@ -1522,7 +1522,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects sign-in events using the AWS root account, which should never be used for routine operations.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
       { field: "message", operator: "regex", value: "(?i)(ConsoleLogin.*root|userIdentity.*type.*Root)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -1538,7 +1538,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects IAM policy modifications that could grant excessive permissions, including attaching admin policies or creating new admin users.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
       { field: "message", operator: "regex", value: "(?i)(AttachUserPolicy|AttachRolePolicy|PutUserPolicy|PutRolePolicy|CreatePolicyVersion|SetDefaultPolicyVersion).*AdministratorAccess" },
     ],
     ruleLogic: { threshold: 1 },
@@ -1554,7 +1554,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects when AWS security groups are modified to allow unrestricted inbound access (0.0.0.0/0 or ::/0).",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
       { field: "message", operator: "regex", value: "(?i)(AuthorizeSecurityGroupIngress|AuthorizeSecurityGroupEgress).*(0\\.0\\.0\\.0/0|::/0)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -1570,7 +1570,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects when an S3 bucket's ACL or policy is changed to allow public access, which could expose sensitive data.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
       { field: "message", operator: "regex", value: "(?i)(PutBucketAcl|PutBucketPolicy).*(AllUsers|AuthenticatedUsers|Principal.*\\*)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -1586,7 +1586,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects when CloudTrail logging is stopped or a trail is deleted, which would blind security monitoring.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
       { field: "message", operator: "regex", value: "(?i)(StopLogging|DeleteTrail|UpdateTrail.*IsLogging.*false)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -1602,7 +1602,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects assignment of the Global Administrator role in Azure AD, the highest privilege role in Microsoft 365 / Entra ID.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "AzureAD" },
+      { field: "source", operator: "contains", value: "azure-ad" },
       { field: "message", operator: "regex", value: "(?i)(Add member to role|RoleAssignment).*(Global Administrator|Company Administrator|62e90394-69f5-4237-9190-012177145e10)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -1618,7 +1618,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects when users consent to OAuth applications requesting high-risk permissions such as Mail.Read, Files.ReadWrite, or full_access.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "AzureAD" },
+      { field: "source", operator: "contains", value: "azure-ad" },
       { field: "message", operator: "regex", value: "(?i)(Consent to application|Add OAuth2PermissionGrant).*(Mail\\.Read|Files\\.ReadWrite\\.All|full_access_as_user|Directory\\.ReadWrite\\.All)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -1634,7 +1634,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects modification or disabling of Azure AD Conditional Access policies, which could weaken MFA and access controls.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "AzureAD" },
+      { field: "source", operator: "contains", value: "azure-ad" },
       { field: "message", operator: "regex", value: "(?i)(Update conditional access policy|Delete conditional access policy).*(disabled|deleted)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -1650,7 +1650,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects assignment of primitive IAM roles (roles/owner, roles/editor) in GCP, which grant broad access and violate least-privilege.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "GCP" },
+      { field: "source", operator: "contains", value: "googleapis.com" },
       { field: "message", operator: "regex", value: "(?i)(SetIamPolicy|projects\\.setIamPolicy).*(roles/owner|roles/editor)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -1666,7 +1666,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects creation or modification of GCP firewall rules that allow all ingress traffic from any source.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "GCP" },
+      { field: "source", operator: "contains", value: "googleapis.com" },
       { field: "message", operator: "regex", value: "(?i)(firewalls\\.insert|firewalls\\.patch).*(0\\.0\\.0\\.0/0|::/0).*(allowed|direction.*INGRESS)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -1786,7 +1786,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects kubectl exec commands into running containers, which may indicate an attacker exploring the environment.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "Kubernetes" },
       { field: "message", operator: "regex", value: "(?i)(pods/exec|kubectl.*exec|exec.*container|create.*pods.*exec)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -1802,7 +1801,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects creation of ClusterRoleBindings that assign the cluster-admin role, granting full cluster control.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "Kubernetes" },
       { field: "message", operator: "regex", value: "(?i)(ClusterRoleBinding.*cluster-admin|clusterrolebindings.*create.*cluster-admin)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -1833,7 +1831,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects unauthenticated requests to the Kubernetes API server, which may indicate misconfiguration or active probing.",
     ruleType: "threshold",
     conditions: [
-      { field: "source", operator: "contains", value: "Kubernetes" },
       { field: "message", operator: "regex", value: "(?i)(system:anonymous|anonymous.*unauthorized|401.*anonymous)" },
     ],
     ruleLogic: { threshold: 5 },
@@ -3072,7 +3069,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects modifications to Lambda function resource policies or execution roles that grant external account access.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
       { field: "message", operator: "regex", value: "(?i)(AddPermission.*lambda|UpdateFunctionConfiguration.*Role.*external|lambda.*policy.*Principal.*\\*|lambda.*trust.*policy.*changed)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -3088,7 +3085,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects access to sensitive Kubernetes API endpoints (secrets, configmaps, service accounts) without proper authentication.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "Kubernetes" },
       { field: "message", operator: "regex", value: "(?i)((get|list|watch).*(secrets|serviceaccounts|configmaps|pods).*(anonymous|unauthenticated|system:unauthenticated))" },
     ],
     ruleLogic: { threshold: 1 },
@@ -3631,7 +3627,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects when GCP Cloud Storage buckets are made publicly accessible via allUsers or allAuthenticatedUsers bindings.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "GCP" },
+      { field: "source", operator: "contains", value: "googleapis.com" },
       { field: "message", operator: "regex", value: "(?i)(storage\\.buckets\\.setIamPolicy.*(allUsers|allAuthenticatedUsers)|bucket.*public.*iam|gsutil.*acl.*public-read)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -4879,7 +4875,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects bulk listing or reading of Kubernetes secrets which may expose credentials, API keys, and certificates.",
     ruleType: "threshold",
     conditions: [
-      { field: "source", operator: "contains", value: "Kubernetes" },
       { field: "message", operator: "regex", value: "(?i)((get|list|watch).*secrets|kubectl.*get.*secret|secrets.*enumerat)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
@@ -4895,7 +4890,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects unauthenticated or anomalous access to the Kubelet API which can allow node-level command execution.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "Kubernetes" },
       { field: "message", operator: "regex", value: "(?i)(kubelet.*api.*unauthenticated|10250.*anonymous|kubelet.*exec.*unauthorized|curl.*10250.*run|kubeletctl)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -4926,7 +4920,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects container workloads configured to run as root (UID 0), violating least-privilege principles.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "Kubernetes" },
       { field: "message", operator: "regex", value: "(?i)(runAsUser.*0|runAsRoot.*true|container.*running.*root|securityContext.*runAsUser: 0|uid.*0.*container)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -4942,7 +4935,6 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects attempts to bypass Kubernetes admission controllers (OPA, Kyverno, Pod Security Policies) to deploy non-compliant workloads.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "Kubernetes" },
       { field: "message", operator: "regex", value: "(?i)(admission.*controller.*bypass|OPA.*bypass|kyverno.*bypass|pod.*security.*policy.*bypass|validating.*webhook.*disabled|mutating.*webhook.*tampered)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -5449,7 +5441,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects AWS API calls using access keys from a new country or region not previously associated with the key.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
       { field: "message", operator: "regex", value: "(?i)(access.*key.*new.*country|API.*key.*new.*region|aws.*credential.*new.*location|access.*key.*geo.*anomaly)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -5920,7 +5912,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects attacker-controlled snapshot sharing or cross-account copying of EC2 EBS snapshots for data exfiltration.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
       { field: "message", operator: "regex", value: "(?i)(ModifySnapshotAttribute.*add.*userId|CopySnapshot.*different.*account|snapshot.*shared.*external|EBS.*snapshot.*exfil)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -5936,7 +5928,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects reassignment of Elastic IPs to new or unknown EC2 instances, potentially redirecting traffic to attacker-controlled infrastructure.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
       { field: "message", operator: "regex", value: "(?i)(AssociateAddress.*new.*instance|elastic.*ip.*reassign.*unknown|eip.*associated.*unexpected.*instance)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -7465,7 +7457,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects excessive AssumeRole calls chaining through multiple roles, a technique for privilege escalation in AWS.",
     ruleType: "threshold",
     conditions: [
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
       { field: "message", operator: "regex", value: "(?i)(AssumeRole|sts:AssumeRole)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "user" },
@@ -7481,7 +7473,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects scheduling of AWS KMS key deletion which would render encrypted data permanently inaccessible.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
       { field: "message", operator: "regex", value: "(?i)(ScheduleKeyDeletion|kms.*key.*deletion.*scheduled|KMS.*PendingDeletion|DeleteAlias.*kms)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -7497,7 +7489,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects removal of Service Control Policies (SCPs) from AWS Organizations which removes guardrails across all accounts.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "CloudTrail" },
+      { field: "source", operator: "contains", value: "amazonaws.com" },
       { field: "message", operator: "regex", value: "(?i)(DetachPolicy.*SCP|DeletePolicy.*organizations|organizations.*policy.*detach|SCP.*removed.*account)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -7513,7 +7505,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects GCP service account impersonation via iamcredentials.generateAccessToken used to escalate privileges.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "GCP" },
+      { field: "source", operator: "contains", value: "googleapis.com" },
       { field: "message", operator: "regex", value: "(?i)(generateAccessToken.*service.*account|iamcredentials.*impersonat|service.*account.*key.*impersonate|gcloud.*impersonate.*service-account)" },
     ],
     ruleLogic: { threshold: 1 },

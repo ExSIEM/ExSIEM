@@ -2575,6 +2575,34 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "fleetRoutes.ts: POST /nodes/:nodeId/ping must gate on requireSuperAdmin (cross-tenant fleet infra), not an inline admin check that admits a tenant-scoped admin");
 }
 
+// ── 234. Firewall-over-syslog must delegate to parseIPTables, not be shadowed by syslog3164 ─
+{
+  const gp = read("go-processor/internal/parser/parser.go");
+  // Kernel UFW/iptables logs forwarded over syslog carry an RFC3164 <PRI>+header
+  // envelope, so they match reSys3164 BEFORE reIPTables in Parse()'s dispatch and were
+  // parsed as opaque syslog — dropping SRC/DST/DPT/PROTO/action and deriving level from
+  // the PRI (a blocked event mislabeled info). parseSyslog3164 must delegate to
+  // parseIPTables when the payload carries the netfilter signature.
+  ok(/if len\(m\) > 5 && reIPTables\.MatchString\(m\[5\]\) \{[\s\S]{0,120}?parseIPTables\(line\)/.test(gp),
+    "parser.go: parseSyslog3164 must delegate a netfilter-signature payload to parseIPTables, or firewall-over-syslog lines lose all firewall fields and are mis-leveled");
+}
+
+// ── 235. Out-of-box cloud/k8s rules must gate on parser-emitted source tokens, not dead ones ─
+{
+  const ob = read("server/outOfBoxRules.ts");
+  // 27 rules AND-ed a `source contains "<VendorToken>"` guard whose value no parser
+  // emits (CloudTrail/AzureAD/GCP/Kubernetes), so the whole rule was inert (e.g. AWS
+  // root-console-login never alerted). Parsers emit source = eventSource
+  // (…amazonaws.com) / "azure-ad" / serviceName (…googleapis.com) / kube-apiserver|
+  // k8s-audit. The dead tokens must be gone; the real ones present.
+  const dead = /operator: "contains", value: "(CloudTrail|AzureAD|GCP|Kubernetes)"/.test(ob);
+  ok(!dead &&
+     /operator: "contains", value: "amazonaws\.com"/.test(ob) &&
+     /operator: "contains", value: "azure-ad"/.test(ob) &&
+     /operator: "contains", value: "googleapis\.com"/.test(ob),
+    "outOfBoxRules.ts: cloud rule source guards must use parser-emitted tokens (amazonaws.com/azure-ad/googleapis.com; k8s guard dropped), not the dead CloudTrail/AzureAD/GCP/Kubernetes values that make the rules inert");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

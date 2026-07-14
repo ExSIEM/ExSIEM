@@ -267,6 +267,18 @@ func parseSyslog3164(line string) *ParsedLog {
 	if m == nil {
 		return nil
 	}
+	// Kernel firewall logs (UFW/iptables/nftables) are commonly forwarded over syslog,
+	// so they arrive wrapped in an RFC3164 <PRI>+header envelope and match reSys3164
+	// FIRST in Parse()'s dispatch — shadowing parseIPTables and dropping every firewall
+	// field (SRC/DST/DPT/PROTO/action) while deriving level from the syslog PRI instead
+	// of the verdict (a blocked event mislabeled info). If the payload carries the
+	// netfilter signature, delegate to parseIPTables, which KV-scans the whole line and
+	// recovers the fields (and sets level from the verdict) even with the envelope present.
+	if len(m) > 5 && reIPTables.MatchString(m[5]) {
+		if p := parseIPTables(line); p != nil {
+			return p
+		}
+	}
 	pri, _ := strconv.Atoi(m[1])
 	ts, _ := time.Parse("Jan  2 15:04:05", m[2])
 	if ts.IsZero() {

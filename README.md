@@ -9,9 +9,29 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.229.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.230.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.229.0) — Round 115: tenant admin could reach cross-tenant fleet infrastructure:** a verified full-audit
+> **Latest (2.230.0) — Round 116: 27 inert cloud detection rules + firewall-over-syslog dropped all firewall fields:**
+> two verified full-audit findings. **(1) HIGH: 27 out-of-box correlation rules could never fire.** Each ANDed a
+> `source contains "<VendorToken>"` guard (`server/outOfBoxRules.ts`) whose value no parser emits — 12 used
+> `"CloudTrail"` (the CloudTrail parser emits `source = eventSource`, e.g. `signin.amazonaws.com`), 3 `"AzureAD"`
+> (parser emits `azure-ad`), 4 `"GCP"` (parser emits the `serviceName`, e.g. `iam.googleapis.com`), 8 `"Kubernetes"`
+> (parsers emit `kube-apiserver`/`k8s-audit`). Since conditions are AND-ed, the dead source guard made the whole rule
+> permanently inert even when its message regex matched — e.g. **AWS root-account console login never raised its
+> critical alert**. This is the same class already fixed in the parallel `cloudDetectionRules.ts`, but the DB self-heal
+> is scoped to `rule_logic->>'type' = 'cloud'` and these copies carry no `type`, so they were never repaired. Tokens
+> corrected to the parser-emitted values (`amazonaws.com`/`azure-ad`/`googleapis.com`); the Kubernetes guard is dropped
+> (no single substring covers both k8s sources) so the specific message regex drives detection. **(2) HIGH: kernel
+> firewall logs forwarded over syslog lost every firewall field.** UFW/iptables/nftables logs forwarded with an RFC3164
+> `<PRI>`+header envelope matched the syslog3164 parser *before* the iptables parser in the Go processor's dispatch
+> (`go-processor/internal/parser/parser.go`), so `[UFW BLOCK] IN=… SRC=… DPT=…` was stored as opaque syslog — SRC/DST/
+> port/proto/action all dropped, and level derived from the syslog PRI (a blocked event mislabeled `info`).
+> `parseSyslog3164` now delegates a netfilter-signature payload to `parseIPTables`, which recovers all fields and the
+> verdict-based level even with the envelope present (empirically verified). Auth (fleet), SOAR, and rule-engine
+> semantics otherwise swept clean. tsc + Go vet/test/build + security gate green (+2 invariants). See
+> [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.229.0) — Round 115: tenant admin could reach cross-tenant fleet infrastructure:** a verified full-audit
 > finding. **HIGH:** `POST /api/fleet/nodes/:nodeId/ping` (`server/fleetRoutes.ts`) gated on an inline
 > `["admin","superadmin"].includes(role)` check, so a **tenant-scoped `admin`** passed — but `cluster_nodes`/
 > `node_metrics` are provider-operated ingest infrastructure spanning all tenants with no per-tenant column, and every
