@@ -33,6 +33,9 @@ interface ResolvedRetention {
   logDays: number;
   alertDays: number;
   aiInsightDays: number;
+  offenseDays: number;
+  iocDays: number;
+  reportDays: number;
   warmDays: number;
   autoDelete: boolean;
 }
@@ -51,6 +54,13 @@ function resolveRetention(policy: any): ResolvedRetention {
     logDays: posDays(policy?.logRetentionDays, 90),
     alertDays: posDays(policy?.alertRetentionDays, 180),
     aiInsightDays: posDays(policy?.aiInsightRetentionDays, 365),
+    // offense/ioc/report retention are configurable in the schema + settable via the
+    // retention-policy API, but no engine read them — so a tenant that lowered
+    // offenseRetentionDays for GDPR still kept offense/IOC/report PII forever. Read
+    // them here (defaults match the schema column defaults) and enforce below.
+    offenseDays: posDays(policy?.offenseRetentionDays, 365),
+    iocDays: posDays(policy?.iocRetentionDays, 90),
+    reportDays: posDays(policy?.reportRetentionDays, 730),
     // The warm→cold archival boundary (storageTieringEngine). Used to CLAMP the
     // security_logs delete so retention never hard-deletes a row younger than this
     // (it hasn't been archived to cold yet → deleting it would be permanent loss
@@ -179,6 +189,63 @@ async function enforceRetentionForTenant(tenantId: string, ret: ResolvedRetentio
   `);
   const soarCount = (soarResult as any).rowCount || 0;
   if (soarCount > 0) results.push({ table: "soar_playbook_executions", deletedCount: soarCount });
+
+  // offenses — only CLOSED-out offenses (resolved/closed/false_positive), never an
+  // open/investigating one (that would destroy an active investigation). Three tables
+  // reference offenses WITHOUT onDelete cascade — alerts, ueba_anomalies (via
+  // linked_offense_id) and cases — so a bare DELETE FK-violates when a correlated
+  // alert/anomaly/case still points at the offense. Detach those first (preserving the
+  // independent records) via a subquery on the same predicate, then delete in batches;
+  // the cascade children (notes, activities, artifacts, log mappings) clean themselves.
+  const offenseCutoff = new Date(Date.now() - ret.offenseDays * DAY_MS);
+  const doomedOffenses = sql`
+    SELECT id FROM offenses
+    WHERE tenant_id = ${tenantId} AND created_at < ${offenseCutoff}
+      AND status IN ('resolved', 'closed', 'false_positive')`;
+  // Detach the non-cascade references first (bounded: only rows pointing at a doomed
+  // offense). Preserves the alert/anomaly/case as independent records.
+  await db.execute(sql`UPDATE alerts SET offense_id = NULL WHERE offense_id IN (${doomedOffenses})`);
+  await db.execute(sql`UPDATE ueba_anomalies SET linked_offense_id = NULL WHERE linked_offense_id IN (${doomedOffenses})`);
+  await db.execute(sql`UPDATE cases SET offense_id = NULL WHERE offense_id IN (${doomedOffenses})`);
+  // Batched delete (same self-subquery-with-LIMIT shape as security_logs above).
+  let offenseTotal = 0;
+  let offenseBatch = BATCH_SIZE;
+  while (offenseBatch >= BATCH_SIZE) {
+    const del = await db.execute(sql`
+      DELETE FROM offenses WHERE id IN (
+        SELECT id FROM offenses
+        WHERE tenant_id = ${tenantId} AND created_at < ${offenseCutoff}
+          AND status IN ('resolved', 'closed', 'false_positive')
+        LIMIT ${BATCH_SIZE}
+      )
+    `);
+    offenseBatch = Number((del as any).rowCount ?? 0);
+    offenseTotal += offenseBatch;
+  }
+  if (offenseTotal > 0) results.push({ table: "offenses", deletedCount: offenseTotal });
+
+  // ioc_entries — only INACTIVE indicators past retention. An is_active IOC is live
+  // threat intel; deleting it would silently drop detection coverage, so retention
+  // never touches active indicators (mirrors "only resolved alerts"). Age by last_seen
+  // (most recent observation), not created_at, so a long-lived indicator that's still
+  // being seen is kept. The one cascade child (ioc_referenceset_mapping) auto-cleans.
+  const iocCutoff = new Date(Date.now() - ret.iocDays * DAY_MS);
+  const iocResult = await db.execute(sql`
+    DELETE FROM ioc_entries
+    WHERE tenant_id = ${tenantId} AND is_active = false AND last_seen < ${iocCutoff}
+  `);
+  const iocCount = (iocResult as any).rowCount || 0;
+  if (iocCount > 0) results.push({ table: "ioc_entries", deletedCount: iocCount });
+
+  // reports — generated report artifacts past retention (no FK children). Keyed on
+  // generated_at (the reports table has no created_at column).
+  const reportCutoff = new Date(Date.now() - ret.reportDays * DAY_MS);
+  const reportResult = await db.execute(sql`
+    DELETE FROM reports
+    WHERE tenant_id = ${tenantId} AND generated_at < ${reportCutoff}
+  `);
+  const reportCount = (reportResult as any).rowCount || 0;
+  if (reportCount > 0) results.push({ table: "reports", deletedCount: reportCount });
 
   return results;
 }

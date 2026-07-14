@@ -11,7 +11,21 @@
 
 **Version 2.245.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.247.0) — Root cause found via live-DB testing: the `"system"` actor every engine offense attributes to
+> **Latest (2.248.0) — Retention: offense/IOC/report retention windows were configurable but never enforced.** A review
+> of the retention/erasure subsystem (tenant scoping, cutoff math, authz all clean). `retention_policies` defines and
+> the API stores `offenseRetentionDays`/`iocRetentionDays`/`reportRetentionDays`, but **no engine read them** — the
+> retention engine purged only 6 tables, so a tenant that lowered offense retention for GDPR still kept offense/IOC/report
+> PII (source IPs, emails, user accounts) **forever** (the R121 dead-column class, worse because the UI presents the
+> knobs as working). **Fix —** the engine now enforces all three: **offenses** (only closed-out ones, never an open
+> investigation; detaches the 3 non-cascade FK refs — alerts/anomalies/cases — before a batched delete), **ioc_entries**
+> (only inactive indicators past retention, aged by last_seen — active threat intel is never dropped), and **reports**
+> (by generated_at); all behind the existing auto-delete opt-in, tenant-scoped. Verified end-to-end on a live Postgres
+> (30/10/30-day policy, 100-day-old fixtures): old resolved offense deleted with its alert/case/anomaly detached-not-
+> deleted, open offense kept, old inactive IOC deleted while active + recent IOCs survived, old report deleted — exactly
+> the intended semantics (the live run also caught an array-binding bug before it shipped). New gate invariant #250; gate
+> 322/322, tsc + smoke (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.247.0) — Root cause found via live-DB testing: the `"system"` actor every engine offense attributes to
 > was never seeded, so engine offense creation FK-failed at runtime.** `offenses.created_by` and
 > `offense_notes.author_id` are both FK-constrained to `users(id)`, and every engine offense creator (correlation since
 > R79, BLADE/UEBA, AI-batch, REST auto-offense, and 2.246.0's alert-stitching) sets `createdBy: "system"` — but **no

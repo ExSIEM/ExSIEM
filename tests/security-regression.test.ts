@@ -2792,6 +2792,30 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "index.ts: startup must idempotently seed a users row id='system' — engine offenses (created_by) and narrative notes (author_id) are FK-constrained to users(id), so without it those inserts FK-violate and engine offense creation silently fails");
 }
 
+// ── 250. Retention engine must enforce offense/ioc/report retention (not just read it) ─
+{
+  const re = stripComments(read("server/retentionEngine.ts"));
+  // retention_policies exposes offense_retention_days / ioc_retention_days /
+  // report_retention_days (settable via the retention-policy API), but for a long
+  // time NO engine read them — a tenant that lowered offenseRetentionDays for GDPR
+  // still kept offense/IOC/report PII forever (dead-knob class, like the SLA
+  // dead-column). The engine must both READ the columns and issue the purges.
+  ok(/offenseDays: posDays\(policy\?\.offenseRetentionDays/.test(re) &&
+     /iocDays: posDays\(policy\?\.iocRetentionDays/.test(re) &&
+     /reportDays: posDays\(policy\?\.reportRetentionDays/.test(re),
+    "retentionEngine.ts: resolveRetention must read offense/ioc/report retention days from the policy (they were configurable but never read)");
+  ok(/DELETE FROM offenses[\s\S]{0,200}status IN \('resolved', 'closed', 'false_positive'\)/.test(re) &&
+     /DELETE FROM ioc_entries[\s\S]{0,120}is_active = false/.test(re) &&
+     /DELETE FROM reports[\s\S]{0,120}generated_at < /.test(re),
+    "retentionEngine.ts: must purge offenses (closed-out only), inactive ioc_entries, and expired reports per the configured retention — else the offense/ioc/report retention knobs are inert");
+  // Offense purge must detach the 3 non-cascade FK references (alerts, ueba_anomalies
+  // via linked_offense_id, cases) before deleting, or the DELETE FK-violates.
+  ok(/UPDATE alerts SET offense_id = NULL WHERE offense_id IN/.test(re) &&
+     /UPDATE ueba_anomalies SET linked_offense_id = NULL/.test(re) &&
+     /UPDATE cases SET offense_id = NULL WHERE offense_id IN/.test(re),
+    "retentionEngine.ts: offense retention must detach alerts/ueba_anomalies/cases (non-cascade FKs) before deleting the offense, else the purge FK-violates");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

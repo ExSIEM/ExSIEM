@@ -2,6 +2,49 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.248.0] - 2026-07-14
+
+### Retention: offense / IOC / report retention windows were configurable but never enforced (PII kept indefinitely)
+
+Adversarial review of the retention/erasure subsystem (tenant scoping, cutoff math, and
+authorization all reviewed clean and well-hardened). One real defect: `retention_policies`
+defines `offenseRetentionDays` (365), `iocRetentionDays` (90), and `reportRetentionDays`
+(730), and the retention-policy API accepts and stores them — but **no engine ever read
+those columns.** `retentionEngine.enforceRetentionForTenant` purged only six tables
+(security_logs, alerts, ai_insights, login_events, ueba_anomalies, soar executions). So a
+tenant that lowered `offenseRetentionDays` for a GDPR/data-minimization requirement still
+retained offense/IOC/report PII (offense summaries carry `sourceIp`/`assignedTo`; offense
+artifacts and IOCs carry IPs, emails, user accounts) **forever** — a dead-configuration
+class identical to the R121 SLA dead-column bug, made worse because the UI presents the
+knobs as working retention controls.
+
+- **Fix — enforce the three retention windows (`server/retentionEngine.ts`).**
+  `resolveRetention` now reads `offenseRetentionDays`/`iocRetentionDays`/`reportRetentionDays`
+  (defaults match the schema), and `enforceRetentionForTenant` now purges:
+  - **offenses** — only closed-out ones (`resolved`/`closed`/`false_positive`), never an
+    open/investigating offense (that would destroy an active investigation). Three tables
+    reference offenses without `ON DELETE CASCADE` — `alerts`, `ueba_anomalies` (via
+    `linked_offense_id`) and `cases` — so the purge detaches those references first
+    (preserving the independent records), then deletes in batches; cascade children (notes,
+    activities, artifacts, log mappings) clean themselves.
+  - **ioc_entries** — only **inactive** indicators (`is_active = false`) past retention,
+    aged by `last_seen`; an active IOC is live threat intel and is never deleted (dropping
+    it would silently cut detection coverage).
+  - **reports** — generated report artifacts past retention (keyed on `generated_at`).
+  All three stay behind the existing `auto_delete_enabled` opt-in gate and are tenant-scoped.
+
+Verified end-to-end against a live Postgres: with a policy of 30/10/30 days and fixtures
+aged 100 days, one `runRetentionEnforcement()` cycle deleted the old resolved offense (its
+linked alert, case, and anomaly were **detached, not deleted**), left the open offense
+intact, deleted the old inactive IOC while keeping the active-but-old and recent-inactive
+IOCs, and deleted the old report while keeping the recent one — exactly the intended
+semantics. (The live run also caught and fixed an array-binding bug in the first draft of
+the offense purge before it shipped.)
+
+Gate: invariant #250 pins that the engine reads all three retention days, issues the three
+purges with the correct status/active/timestamp filters, and detaches the non-cascade FK
+references before deleting offenses.
+
 ## [2.247.0] - 2026-07-14
 
 ### Root cause: the "system" actor that every engine offense attributes to was never seeded — engine offense creation FK-failed at runtime
