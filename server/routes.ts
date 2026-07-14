@@ -4649,13 +4649,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (isNaN(timestamp.getTime())) timestamp = new Date();
 
         if (AGENT_TELEMETRY_CATEGORIES.has(category)) {
-          batchLogWriter.enqueue({
+          // enqueue() returns false when the lane is saturated AND the durable
+          // spool is off (default) — the event is dropped and stats.totalDropped++
+          // is bumped. Honor the return (as the HTTP/gated/OTLP paths do): counting
+          // it accepted unconditionally made the agent report dropped compliance/FIM/
+          // SCA evidence as persisted, so it never retried — silent loss of exactly
+          // the telemetry that is gate-bypassed as "always persisted".
+          if (batchLogWriter.enqueue({
             tenantId: agent.tenantId,
             source, level, category, message,
             timestamp,
             rawPayload: entry?.metadata || {},
-          } as any);
-          accepted++;
+          } as any)) {
+            accepted++;
+          } else {
+            dropped++;
+          }
         } else {
           gatedEntries.push({ timestamp, source, level, category, message, rawPayload: entry?.metadata || {} });
         }

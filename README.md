@@ -9,9 +9,26 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.225.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.226.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.225.0) — LOW-tier audit cleanups (batch 1): bounded AI client cache · bcc'd report recipients · dead
+> **Latest (2.226.0) — Round 113: agent telemetry silently dropped + ingest EPS/eventsReceived double-count:** two
+> verified full-audit findings on the ingest accounting path. **(1) HIGH: agent telemetry logs were silently dropped
+> but reported accepted.** `POST /api/agents/logs` (`server/routes.ts`) enqueued telemetry-category events
+> (file-integrity, compliance-SCA, asset-inventory, performance, endpoint-security) via `batchLogWriter.enqueue(...)`
+> but ignored its return value and did `accepted++` unconditionally. `enqueue()` returns `false` when the lane is
+> saturated and the durable spool is off (the default) — the event is dropped and `totalDropped` bumped. So the agent
+> received a `201` marking dropped compliance/FIM/SCA evidence as persisted and never retried — silent loss of exactly
+> the telemetry that is gate-bypassed as "always persisted." Every sibling path (HTTP `/ingest`, gated agent, OTLP)
+> already honors the boolean; this one now does too (`if (enqueue(...)) accepted++; else dropped++`). **(2) per-source
+> `eventsReceived`/EPS inflated ~2× for beats/kafka/file_watch/agent sources.** The `/api/siem/log-sources/:id/ingest`
+> endpoint counts `eventsReceived` per-source at ingest for any type, but the batch-writer flush *also* re-counted
+> every source type except `webhook`/`cloud_api` — so beats/kafka/file_watch/agent were counted twice and fanned across
+> sibling sources of the type. The flush now treats the concrete `/ingest` source-type keys as self-counted
+> (liveness-only), while preserving the per-source-type split for the fan-out keys (`direct_api`/`syslog`) so their
+> legitimate counts survive (a blanket exclude would have zeroed `direct_api`'s agent count). Client-React and (last
+> round) storage/UEBA lanes swept clean. tsc + security gate green (+2 invariants). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.225.0) — LOW-tier audit cleanups (batch 1): bounded AI client cache · bcc'd report recipients · dead
 > trend UI removed:** three low-severity findings from the full-codebase audit. **AI SDK-client cache —** the
 > OpenAI/Anthropic client caches (`aiModelProvider.ts`) only ever overwrote a recurring key and never deleted expired
 > entries, so they grew without bound under many models / rotating API keys; a new `pruneClientCache` reaps expired

@@ -452,19 +452,28 @@ class BatchLogWriter {
       if (!FAST_LANE) {
         setImmediate(() => {
           // eventsReceived is incremented PER SOURCE ID at ingest time by the API/poller
-          // paths (webhook/general → productionSiem.ts, cloud_api → cloudApiPoller.ts).
-          // Bumping it again here (keyed only by tenant+sourceType) would double-count
-          // AND fan the count across every sibling source of the same type. So for those
-          // endpoint-counted types we refresh liveness (lastEventAt/status) only; the
-          // remaining lanes (syslog/agent/kafka/beats/file_watch) have no endpoint counter,
-          // so the flush stays their single source of truth for eventsReceived.
+          // paths. The /api/siem/log-sources/:id/ingest endpoint counts eventsReceived for
+          // the exact sourceId for ANY source type and tags the entries with
+          // sourceAgentType = the source's exact sourceType (webhook/cloud_api/agent/kafka/
+          // beats/file_watch). For those "self-counted" aggregation KEYS the flush must be
+          // liveness-only — otherwise eventsReceived is double-counted AND fanned across
+          // every sibling source of the type (previously only webhook/cloud_api were
+          // excluded, so beats/kafka/file_watch/agent ingesting via /ingest were counted
+          // twice). The generic push keys (direct_api → /api/logs/ingest, syslog) do NOT
+          // count at ingest, so their fanned types ARE flush-counted here — except the
+          // members that self-count via their own /ingest (webhook/cloud_api), which stay
+          // liveness-only within those buckets (this is why the split is by sourceType for
+          // the non-self-counted keys, not a blanket exclude — a blanket exclude of "agent"
+          // would zero direct_api's legitimate agent count).
+          const SELF_COUNTED_KEYS = new Set(["webhook", "cloud_api", "agent", "kafka", "beats", "file_watch"]);
           const ENDPOINT_COUNTED = new Set(["webhook", "cloud_api"]);
           Promise.all(
             Array.from(agentCounts.values()).flatMap(({ tenantId, agentType, count }) => {
               const sourceTypes = AGENT_TO_SOURCE_TYPES[agentType];
               if (!sourceTypes?.length) return [];
-              const counted = sourceTypes.filter((t) => !ENDPOINT_COUNTED.has(t));
-              const livenessOnly = sourceTypes.filter((t) => ENDPOINT_COUNTED.has(t));
+              const selfCounted = SELF_COUNTED_KEYS.has(agentType);
+              const counted = selfCounted ? [] : sourceTypes.filter((t) => !ENDPOINT_COUNTED.has(t));
+              const livenessOnly = selfCounted ? sourceTypes : sourceTypes.filter((t) => ENDPOINT_COUNTED.has(t));
               // Never light up a DISABLED source (audit F8): a disabled source must not
               // transition to 'active' or accrue counters just because another source of
               // the same type ingested. Only enabled, non-paused sources get updates.

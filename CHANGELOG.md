@@ -2,6 +2,46 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.226.0] - 2026-07-14
+
+### Round 113 — ingest accounting: silent agent-telemetry drop + eventsReceived double-count
+
+- **HIGH — agent telemetry logs were silently dropped but reported accepted.**
+  `POST /api/agents/logs` (`server/routes.ts`) enqueues telemetry-category events
+  (file-integrity, compliance-sca, asset-inventory, performance, endpoint-security)
+  via `batchLogWriter.enqueue(...)` but ignored the boolean return and did
+  `accepted++` unconditionally. `enqueue()` returns `false` when the lane is
+  saturated and the durable spool is disabled (the default) — the event is dropped
+  and `stats.totalDropped++` is bumped. So the agent's `201` reported dropped
+  compliance/FIM/SCA evidence as persisted, and it never retried — silent loss of
+  exactly the telemetry deliberately gate-bypassed as "always persisted." Every
+  other ingest surface (HTTP `/ingest`, gated agent `processIngestedLogs`, OTLP)
+  already decrements on a `false` return. **Fix:** branch on the return
+  (`if (enqueue(...)) accepted++; else dropped++`).
+
+- **per-source `eventsReceived`/EPS inflated (~2×) for beats/kafka/file_watch/agent
+  sources.** `POST /api/siem/log-sources/:id/ingest` (`server/routes/productionSiem.ts`)
+  increments `eventsReceived` for the exact sourceId at ingest for ANY source type
+  and tags the batch entries with `sourceAgentType = source.sourceType`. On flush
+  the batch-writer (`server/batchLogWriter.ts`) re-incremented `eventsReceived`
+  (keyed by tenant+sourceType, fanned across all sibling sources of the type) for
+  every type NOT in `ENDPOINT_COUNTED` — but that set held only `{webhook, cloud_api}`,
+  so `beats`/`kafka`/`file_watch`/`agent` were counted a second time. **Fix:** the
+  flush now treats the concrete `/ingest` aggregation KEYS
+  (`webhook/cloud_api/agent/kafka/beats/file_watch`) as self-counted → liveness-only,
+  while the generic fan-out keys (`direct_api` → `/api/logs/ingest`, `syslog`) keep
+  the per-sourceType `ENDPOINT_COUNTED` split. (A blanket exclude of `agent` — the
+  naive fix — would have zeroed `direct_api`'s legitimate agent count, since
+  `direct_api` maps to `[webhook, cloud_api, agent]` and `/api/logs/ingest` relies on
+  the flush as its counter; the key-vs-sourceType distinction avoids that.)
+
+- **Swept clean this round:** client React (settings/integrations/threat-intel/
+  hunt/reports/compliance/netflow/vuln pages) — no new high-confidence defect.
+
+- **Gates:** `tsc --noEmit` 0 errors; security-regression invariants pass (+2:
+  #229 agent-telemetry drop honored, #230 eventsReceived self-counted keys); smoke
+  13,882 pass.
+
 ## [2.225.0] - 2026-07-13
 
 ### LOW-tier audit cleanups (batch 1)

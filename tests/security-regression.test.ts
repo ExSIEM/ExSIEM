@@ -2512,6 +2512,32 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "oriService.ts: the GPU monthly cost cap must gate on live current-month spend (not the dead currentMonthlySpend column), and calculateUptimeHours must bill running-only within the current calendar month");
 }
 
+// ── 229. Agent telemetry ingest must honor enqueue()'s drop return, not report accepted ─
+{
+  const rt = read("server/routes.ts");
+  // enqueue() returns false when the lane is saturated and the spool is off (default) —
+  // the event is DROPPED. The agent-telemetry path counted `accepted++` unconditionally,
+  // so dropped compliance/FIM/SCA evidence was reported as persisted (201) and the agent
+  // never retried — silent loss. It must branch on the boolean like the HTTP/gated paths.
+  ok(/if \(batchLogWriter\.enqueue\(\{[\s\S]{0,220}?\} as any\)\) \{\s*accepted\+\+;\s*\} else \{\s*dropped\+\+;/.test(rt),
+    "routes.ts POST /api/agents/logs: telemetry enqueue must honor the false (dropped) return — count dropped, not accepted — or silently-dropped compliance/FIM evidence is reported persisted and never retried");
+}
+
+// ── 230. batchLogWriter flush must not double-count eventsReceived for /ingest source types ─
+{
+  const bw = read("server/batchLogWriter.ts");
+  // The /api/siem/log-sources/:id/ingest endpoint counts eventsReceived per-source at
+  // ingest and tags entries with sourceAgentType = the exact sourceType. The flush only
+  // excluded webhook/cloud_api, so beats/kafka/file_watch/agent ingesting via that
+  // endpoint were counted a SECOND time (and fanned across siblings). Self-counted KEYS
+  // must be liveness-only at flush, while the fan-out keys (direct_api/syslog) keep the
+  // per-sourceType ENDPOINT_COUNTED split (so direct_api's legitimate agent count survives).
+  ok(/const SELF_COUNTED_KEYS = new Set\(\["webhook", "cloud_api", "agent", "kafka", "beats", "file_watch"\]\)/.test(bw) &&
+     /const selfCounted = SELF_COUNTED_KEYS\.has\(agentType\)/.test(bw) &&
+     /const counted = selfCounted \? \[\] : sourceTypes\.filter\(\(t\) => !ENDPOINT_COUNTED\.has\(t\)\)/.test(bw),
+    "batchLogWriter.ts: flush must treat concrete /ingest sourceType KEYS (webhook/cloud_api/agent/kafka/beats/file_watch) as self-counted (liveness-only) to avoid double-counting eventsReceived, while keeping the per-sourceType split for direct_api/syslog");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
