@@ -1246,9 +1246,19 @@ export async function checkPlaybookTriggers(
       // so a burst of alerts processed in the same scheduler tick can't all pass
       // a stale "last run" check.
       let dedupExecutionId: string | null = null;
-      if (entity.id) {
+      {
+        // Run this guard for EVERY trigger, not only when there's an entity id.
+        // Previously the whole block was gated on `if (entity.id)`, so an alert
+        // that resolved to no entity id skipped the COOLDOWN check entirely (the
+        // per-entity dedup is legitimately moot without an id, and concurrency was
+        // still caught by executePlaybook's non-resume branch — but cooldown was
+        // silently bypassed). Cooldown + concurrency are playbook-level and must
+        // apply regardless; only the per-ENTITY recent-duplicate check needs an id.
+        const hasEntity = !!entity.id;
         const bucket = Math.floor(Date.now() / (5 * 60_000));
-        const dedupKey = `soar:${playbook.id}:${entity.id}:${bucket}`;
+        const dedupKey = hasEntity
+          ? `soar:${playbook.id}:${entity.id}:${bucket}`
+          : `soar:${playbook.id}:noentity:${bucket}`;
         const lockInt = parseInt(
           createHash("sha256").update(dedupKey).digest("hex").slice(0, 15), 16
         ) % 9007199254740991;
@@ -1296,15 +1306,19 @@ export async function checkPlaybookTriggers(
             if (running >= maxConc) return; // at capacity — don't start another
           }
 
-          const recent = await tx.execute(sql`
-            SELECT id FROM soar_playbook_executions
-            WHERE playbook_id         = ${playbook.id}
-              AND trigger_entity_id   = ${entity.id}
-              AND trigger_entity_type = ${entityType}
-              AND created_at          >= NOW() - INTERVAL '5 minutes'
-            LIMIT 1
-          `);
-          if (((recent as any).rows ?? []).length > 0) return; // duplicate in window
+          // Per-ENTITY recent-duplicate check — only meaningful when we have an
+          // entity id to key on. (Cooldown + concurrency above already ran.)
+          if (hasEntity) {
+            const recent = await tx.execute(sql`
+              SELECT id FROM soar_playbook_executions
+              WHERE playbook_id         = ${playbook.id}
+                AND trigger_entity_id   = ${entity.id}
+                AND trigger_entity_type = ${entityType}
+                AND created_at          >= NOW() - INTERVAL '5 minutes'
+              LIMIT 1
+            `);
+            if (((recent as any).rows ?? []).length > 0) return; // duplicate in window
+          }
 
           // Insert the execution row inside the transaction so it's visible to other
           // workers the moment this transaction commits (before the lock releases).
