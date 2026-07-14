@@ -165,7 +165,7 @@ export function evaluateConditionExpr(condition: string, context: Record<string,
 
 // ── Step Executors ───────────────────────────────────────────────────────────
 
-async function executeStep(step: any, context: Record<string, any>): Promise<StepResult> {
+async function executeStep(step: any, context: Record<string, any>, signal?: AbortSignal): Promise<StepResult> {
   const t0 = Date.now();
   const config = resolveConfig((step.actionConfig || {}) as Record<string, any>, context);
 
@@ -277,6 +277,7 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload),
             timeoutMs: 10000,
+            signal,
           });
           output = { sent: resp.ok, status: resp.status };
         } else {
@@ -357,6 +358,7 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
           headers: safeHeaders,
           body: method !== "GET" ? JSON.stringify(config.body || context.triggerData || {}) : undefined,
           timeoutMs: config.timeoutMs || 30000,
+          signal,
         });
         const body = resp.text();
         output = { status: resp.status, ok: resp.ok, body: body.substring(0, 2000) };
@@ -574,6 +576,7 @@ async function executeStep(step: any, context: Record<string, any>): Promise<Ste
             },
             body: JSON.stringify({ username, action: "disable", reason: config.reason || "SOAR auto-disable" }),
             timeoutMs: 15000,
+            signal,
           });
           // Fail the step on a non-2xx IdP response, like every sibling external
           // action (send_notification / api_call / default). Without this a
@@ -905,20 +908,42 @@ export async function executePlaybook(
     const stepTimeoutMs = Math.min((step.timeoutSeconds || 30) * 1000, 600_000);
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
-      const stepPromise = executeStep(step, context);
+      // Per-attempt abort controller: when the step timeout fires, abort the
+      // in-flight action (its fetch actions honor the signal) so a slow-but-
+      // succeeding block_ip / api_call / isolate_host / disable_user cannot complete
+      // AFTER we've declared the step failed. Previously Promise.race abandoned the
+      // step promise without cancelling it — so the side effect still landed while
+      // the step recorded "failed" (status inversion that flips onFailure branch
+      // decisions), and the timed-out step was then RE-RUN, double-firing a
+      // non-idempotent containment action.
+      const ac = new AbortController();
+      let timedOut = false;
       let timeoutHandle: NodeJS.Timeout;
       const timeoutPromise = new Promise<StepResult>((_, reject) => {
-        timeoutHandle = setTimeout(() => reject(new Error(`Step "${step.name}" timed out after ${stepTimeoutMs / 1000}s`)), stepTimeoutMs);
+        timeoutHandle = setTimeout(() => {
+          timedOut = true;
+          ac.abort();
+          reject(new Error(`Step "${step.name}" timed out after ${stepTimeoutMs / 1000}s`));
+        }, stepTimeoutMs);
       });
+      const stepPromise = executeStep(step, context, ac.signal);
       try {
         result = await Promise.race([stepPromise, timeoutPromise]).catch((err: any) => ({
           stepId: step.id, stepName: step.name, status: "failed" as const,
-          output: { error: err?.message || "Step timeout" }, durationMs: stepTimeoutMs,
+          output: { error: err?.message || "Step timeout", ...(timedOut ? { timedOut: true } : {}) }, durationMs: stepTimeoutMs,
         }));
       } finally {
         clearTimeout(timeoutHandle!);
       }
       if (result.status === "success") break;
+
+      // A step-level TIMEOUT is terminal — do NOT retry. The action's true outcome
+      // is unknown (a non-abortable side effect may already have landed, or an
+      // aborted fetch may have been received server-side before the reset), so
+      // re-running would risk double-executing a non-idempotent action. A genuine
+      // FAST failure (the action returned/threw "failed" well within the timeout)
+      // definitively did not take effect and is still retried below.
+      if (timedOut) break;
 
       if (attempt < maxRetries) {
         // Cap retry delay to 5 minutes to prevent runaway playbooks

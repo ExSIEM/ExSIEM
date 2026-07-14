@@ -179,6 +179,8 @@ jobs:
         run: npx tsx tests/cold-frozen-purge.test.ts
       - name: SOAR goto_step (forward/backward jump by order or name, infinite-loop cap)
         run: npx tsx tests/soar-goto-step.test.ts
+      - name: SOAR step timeout cancels in-flight action + is terminal (no double-fire of non-idempotent containment)
+        run: npx tsx tests/soar-timeout-retry.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)
