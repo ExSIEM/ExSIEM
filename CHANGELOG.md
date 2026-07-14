@@ -2,6 +2,25 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.224.0] - 2026-07-13
+
+### Integration test (DB-optional) for reference-set tenant isolation
+
+No product-code change — adds runtime coverage that drives the REAL storage methods
+against a live database, confirming the reference-set tenant-scoping fix (2.155.0)
+behaves correctly end-to-end (not just as a source invariant).
+
+- **New `tests/reference-set-tenant-isolation.test.ts` (8 assertions).** Seeds two
+  tenants' reference sets and drives `storage.getReferenceSet` / `updateReferenceSet` /
+  `deleteReferenceSet` with a tenant-B scope against tenant-A's id, asserting: tenant B
+  cannot **read**, **update**, or **delete** tenant A's reference set; a same-tenant
+  caller and a privileged (no-tenant) caller work as before; and tenant B's own set is
+  untouched throughout. DB-optional — if `DATABASE_URL` is unset, the DB is unreachable,
+  or the `referencesets` table is absent, the test **skips** (exit 0), so it is safe in a
+  DB-less runner and runs fully in an integration environment with the schema provisioned.
+
+Verified against a freshly-provisioned Postgres (full schema push): 8/8 pass; tsc green.
+
 ## [2.223.0] - 2026-07-14
 
 ### Round 112 — SOAR create_ticket severity/body drift + Ori GPU cost-cap/billing

@@ -9,9 +9,18 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.223.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.224.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.223.0) — Round 112: SOAR create_ticket persisted every P1 at "high" + Ori GPU cost cap was dead:**
+> **Latest (2.224.0) — Integration test (DB-optional) for reference-set tenant isolation:** no product-code change —
+> adds runtime coverage that drives the **real** storage methods against a live database, confirming the reference-set
+> tenant-scoping fix (2.155.0) end-to-end. The new `tests/reference-set-tenant-isolation.test.ts` (8 assertions) seeds
+> two tenants' reference sets and drives `getReferenceSet`/`updateReferenceSet`/`deleteReferenceSet` with a tenant-B
+> scope against tenant-A's id, asserting tenant B cannot read, update, or delete tenant A's set (while same-tenant and
+> privileged no-tenant callers still work, and tenant B's own set is untouched). DB-optional — **skips** cleanly if
+> `DATABASE_URL`/schema is absent, so it is safe in a DB-less runner and runs fully in an integration environment.
+> Verified against a freshly-provisioned Postgres: 8/8 pass; tsc green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.223.0) — Round 112: SOAR create_ticket persisted every P1 at "high" + Ori GPU cost cap was dead:**
 > two verified full-audit findings. **(1) HIGH: every SOAR-created offense was persisted at severity `"high"`,
 > even declared-critical incidents.** The `create_ticket` executor (`server/soarEngine.ts`) read only
 > `config.severity`/`config.description`, but all 46 out-of-box `create_ticket` steps author `priority` (e.g.
