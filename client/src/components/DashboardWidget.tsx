@@ -918,7 +918,12 @@ export function DashboardWidget({
     error,
     refetch,
   } = useQuery({
-    queryKey: [`/api/dashboard-data/${widget.dataSource}`, widget.id, refreshKey],
+    // The queryFn builds the request URL from configuration.limit/severity/timeRange,
+    // so those MUST be in the key — otherwise editing a widget's config (which
+    // refetches the widgets list and re-renders with the new configuration but the
+    // same widget.id) leaves the data query key unchanged and React Query serves the
+    // previous filter's cached data for up to the 5-min default staleTime.
+    queryKey: [`/api/dashboard-data/${widget.dataSource}`, widget.id, widget.configuration.limit, Array.isArray(widget.configuration.severity) ? widget.configuration.severity.join(",") : widget.configuration.severity, widget.configuration.timeRange, refreshKey],
     queryFn: () => {
       const params = new URLSearchParams();
       if (widget.configuration.limit) params.append("limit", widget.configuration.limit.toString());

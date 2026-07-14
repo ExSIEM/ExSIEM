@@ -1145,7 +1145,11 @@ function NetworkAssetForm({
     assetType: asset?.assetType || "",
     operatingSystem: asset?.operatingSystem || "",
     segmentId: asset?.segmentId || selectedSegmentId || "",
-    status: asset?.status || "unknown"
+    // Default to the schema vocabulary (active/inactive/maintenance/decommissioned),
+    // NOT "unknown"/online/offline — the whole page (getStatusColor, the "Online
+    // Assets" count/filter which key on status === "active") reads the schema set, so
+    // a form-written online/offline/unknown asset was never counted or colored.
+    status: asset?.status || "active"
   });
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -1229,9 +1233,10 @@ function NetworkAssetForm({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="online">Online</SelectItem>
-                    <SelectItem value="offline">Offline</SelectItem>
-                    <SelectItem value="unknown">Unknown</SelectItem>
+                    <SelectItem value="active">Active</SelectItem>
+                    <SelectItem value="inactive">Inactive</SelectItem>
+                    <SelectItem value="maintenance">Maintenance</SelectItem>
+                    <SelectItem value="decommissioned">Decommissioned</SelectItem>
                   </SelectContent>
                 </Select>
               </div>

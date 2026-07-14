@@ -9,9 +9,28 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.234.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.235.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.234.0) — Round 120: two more parsers hit by the recurring severity operator-precedence bug:** a verified
+> **Latest (2.235.0) — Round 121: SLA dashboard permanently red + two client contract-drift bugs:** three verified
+> full-audit findings. **(1) HIGH: the SLA compliance dashboard read 0% compliant / 100% breached for every tenant.**
+> `GET /siem/sla-metrics` (`server/routes/productionSiem.ts`, feeding `sla-config.tsx`) derived all compliance from the
+> `alerts.slaResponseMet` / `slaResolutionMet` boolean columns — but a repo-wide grep confirms those columns are
+> *declared in the schema and read here, and never written by any code path*, so they're always NULL/false. Result:
+> every severity showed 0% ack/resolve compliance and `breached = total − 0` → 100% breached, even for alerts
+> acknowledged and resolved well within SLA. Compliance is now computed from the `acknowledgedAt`/`resolvedAt`
+> timestamps vs `createdAt` against per-severity thresholds (mirroring the working sibling `/alerts/sla/metrics`), and
+> "breached" now counts genuinely-overdue alerts (resolved late OR still open past deadline), not in-window open ones.
+> **(2) HIGH: the network-hierarchy asset form wrote a status vocabulary the page can't read.** The form defaulted to
+> `"unknown"` and offered `online`/`offline`/`unknown`, but `getStatusColor` and the "Online Assets" count/filter key
+> on the schema set `active`/`inactive`/`maintenance`/`decommissioned` — so a saved asset was never counted as active or
+> colored. The form now writes the schema vocabulary. **(3) HIGH: dashboard widgets showed stale data after a config
+> edit.** `DashboardWidget`'s data query key omitted `configuration.limit/severity/timeRange` (the fields its request
+> URL is built from), so editing a widget's filter re-rendered with the same key and React Query served the previous
+> filter's cached data for up to 5 min — now those fields are in the key. Two UEBA/AI findings from this hunt
+> (credential-use per-day-vs-window baseline, Anthropic temperature dropped) are queued for the next round. tsc +
+> security gate green (+3 invariants). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.234.0) — Round 120: two more parsers hit by the recurring severity operator-precedence bug:** a verified
 > full-audit finding closing out the `Number/mapSeverity(field || cond ? a : b)` class that already bit `parseAzureLog`
 > and `parseCrowdStrikeFalconJson`. **HIGH ×2:** `parseF5AFMB205Json` and `parseRapid7NexposeJson`
 > (`server/logParsers.ts`) both wrote `mapSeverity(obj.severity || <cond> ? … : …)` — because `===`/`>=` bind tighter

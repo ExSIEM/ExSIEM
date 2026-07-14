@@ -2,6 +2,56 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.235.0] - 2026-07-14
+
+### Round 121 — SLA dashboard permanently red + two client contract-drift bugs
+
+- **HIGH — the SLA compliance dashboard reported 0% compliant / 100% breached for
+  every tenant.** `GET /siem/sla-metrics` (`server/routes/productionSiem.ts`, the
+  alias feeding `sla-config.tsx`) derived `ackMet`/`resolveMet` from the
+  `alerts.slaResponseMet` / `alerts.slaResolutionMet` boolean columns. A repo-wide grep
+  (server source + built `dist`) confirms those columns are only declared in the schema
+  and read here — **no migration, trigger, storage helper, or acknowledge/resolve
+  handler ever writes them** — so they are always NULL/false. Every `bySeverity`
+  compliance was 0%, `overall.slaCompliance.{acknowledge,resolve}` were 0, and
+  `breached = totalWithSla − 0` reported 100% of SLA-tracked alerts as breached, even
+  ones acknowledged and resolved well within SLA — a permanently false-RED dashboard.
+  **Fix:** compute compliance from the `acknowledgedAt`/`resolvedAt` timestamps vs
+  `createdAt` against per-severity thresholds (from the default config row's
+  `*ResponseMinutes`/`*ResolutionMinutes` columns, same defaults as the working sibling
+  `/alerts/sla/metrics`), and count a breach as a resolution completed late OR an alert
+  still open past its deadline (an open alert within its window is neither met nor
+  breached).
+
+- **HIGH — the network-hierarchy asset form wrote a status vocabulary the page can't
+  read.** The add/edit form (`client/src/pages/network-hierarchy.tsx`) defaulted status
+  to `"unknown"` and offered `online`/`offline`/`unknown`, but every consumer in the
+  same file — `getStatusColor`, the "Online Assets" count
+  (`status === "active"`), and the Online-list filter — uses the schema vocabulary
+  `active`/`inactive`/`maintenance`/`decommissioned`. A saved asset's status could
+  therefore never equal `"active"`, so it was never counted in the Online card/filter
+  and its status dot fell through to gray. The display layer was fixed in a prior round
+  but the form was left on the stale vocabulary. **Fix:** the form now defaults to
+  `active` and offers the schema set.
+
+- **HIGH — dashboard widgets showed stale data after a config edit.**
+  `DashboardWidget`'s data `useQuery` key (`client/src/components/DashboardWidget.tsx`)
+  was `[dataSource, widget.id, refreshKey]`, but its `queryFn` builds the request URL
+  from `configuration.limit`, `configuration.severity`, and `configuration.timeRange`.
+  Editing a widget's config refetches the widgets list and re-renders with the new
+  configuration but the same `widget.id`, so the key is unchanged and React Query serves
+  the previous filter's cached data for up to the 5-minute default `staleTime` (until
+  the manual Refresh bumps `refreshKey`). **Fix:** include the config fields in the key.
+
+- **Queued for next round:** two UEBA/AI findings from this hunt —
+  `detectUnusualCredentialUse` scores a 10-min observation against a per-DAY baseline
+  (systematic false negative), and the Anthropic inference branch silently drops the
+  caller's `temperature` (BLADE/narrative determinism).
+
+- **Gates:** `tsc --noEmit` 0 errors; security-regression invariants pass (+3: #240 SLA
+  timestamp compliance, #241 asset status vocabulary, #242 widget query key); smoke
+  13,882 pass.
+
 ## [2.234.0] - 2026-07-14
 
 ### Round 120 — two more parsers hit by the recurring severity operator-precedence bug

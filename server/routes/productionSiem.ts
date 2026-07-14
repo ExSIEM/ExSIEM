@@ -3663,34 +3663,60 @@ router.get("/sla-metrics", isAuthenticated, enforceTenantIsolation, async (req: 
     
     // Existence gate for an SLA policy. sla_configurations has NO `severity`
     // column — targets are per-severity COLUMNS (critical/high/…ResponseMinutes)
-    // on one row keyed by isDefault, not one row per severity. The old
-    // `find(s => s.severity === severity)` therefore matched NOTHING, so every
-    // iteration `continue`d and the whole dashboard reported 0% / 0% / 0 breaches
-    // regardless of real data. Gate on the default (or any) policy's presence; the
-    // compliance math runs off the precomputed slaResponseMet/slaResolutionMet.
+    // on one row keyed by isDefault, not one row per severity. Gate on the default
+    // (or any) policy's presence.
     const slaConfig = slaConfigs.find((s: any) => s.isDefault) ?? slaConfigs[0];
-    let totalAckMet = 0, totalResolveMet = 0, totalWithSla = 0;
+    // Per-severity ack/resolve thresholds (minutes) from the default config row's
+    // columns, with the same defaults as the sibling /alerts/sla/metrics handler.
+    const thresholdsFor = (sev: string) => {
+      const c: any = slaConfig ?? {};
+      const ackT = sev === 'critical' ? (c.criticalResponseMinutes ?? 15)
+                 : sev === 'high'     ? (c.highResponseMinutes ?? 60)
+                 : sev === 'medium'   ? (c.mediumResponseMinutes ?? 240)
+                 :                      (c.lowResponseMinutes ?? 1440);
+      const resT = sev === 'critical' ? (c.criticalResolutionMinutes ?? 60)
+                 : sev === 'high'     ? (c.highResolutionMinutes ?? 240)
+                 : sev === 'medium'   ? (c.mediumResolutionMinutes ?? 1440)
+                 :                      (c.lowResolutionMinutes ?? 4320);
+      return { ackMs: ackT * 60_000, resMs: resT * 60_000 };
+    };
+    // Compute compliance from the ack/resolve TIMESTAMPS, not the precomputed
+    // slaResponseMet/slaResolutionMet booleans — those columns are declared in the
+    // schema but never written by ANY code path, so they were always NULL/false and
+    // the dashboard read 0% compliant / 100% breached for every tenant regardless of
+    // real performance. An alert counts as ack-met/resolve-met only if the respective
+    // timestamp exists and the elapsed time is within the per-severity threshold; a
+    // breach is a resolution completed late OR still open past its deadline (an open
+    // alert still inside its window is neither met nor breached).
+    const nowMs = Date.now();
+    let totalAckMet = 0, totalResolveMet = 0, totalWithSla = 0, totalBreached = 0;
     for (const severity of ['critical', 'high', 'medium', 'low', 'informational']) {
       const sevAlerts = windowAlerts.filter((a: any) => a.severity === severity);
       if (!slaConfig || sevAlerts.length === 0) continue;
-      
-      let ackMet = 0, resolveMet = 0;
+      const { ackMs, resMs } = thresholdsFor(severity);
+
+      let ackMet = 0, resolveMet = 0, breached = 0;
       for (const alert of sevAlerts) {
-        if (alert.slaResponseMet) ackMet++;
-        if (alert.slaResolutionMet) resolveMet++;
+        const created = new Date(alert.createdAt).getTime();
+        if (alert.acknowledgedAt && (new Date(alert.acknowledgedAt).getTime() - created) <= ackMs) ackMet++;
+        if (alert.resolvedAt && (new Date(alert.resolvedAt).getTime() - created) <= resMs) {
+          resolveMet++;
+        } else if ((alert.resolvedAt ? new Date(alert.resolvedAt).getTime() - created : nowMs - created) > resMs) {
+          breached++;
+        }
       }
-      totalAckMet += ackMet; totalResolveMet += resolveMet; totalWithSla += sevAlerts.length;
+      totalAckMet += ackMet; totalResolveMet += resolveMet; totalWithSla += sevAlerts.length; totalBreached += breached;
       metrics.bySeverity[severity] = {
         total: sevAlerts.length, ackCompliance: Math.round((ackMet / sevAlerts.length) * 100),
         resolveCompliance: Math.round((resolveMet / sevAlerts.length) * 100),
       };
     }
-    
+
     if (totalWithSla > 0) {
       metrics.overall.slaCompliance.acknowledge = Math.round((totalAckMet / totalWithSla) * 100);
       metrics.overall.slaCompliance.resolve = Math.round((totalResolveMet / totalWithSla) * 100);
     }
-    metrics.breached = totalWithSla - totalResolveMet;
+    metrics.breached = totalBreached;
     
     res.json(metrics);
   } catch (error: any) {

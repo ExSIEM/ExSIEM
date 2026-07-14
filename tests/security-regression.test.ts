@@ -2658,6 +2658,42 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers.ts: parseF5AFMB205Json and parseRapid7NexposeJson must pass obj.severity's value into mapSeverity (parenthesized fallback), not use it as a truthiness gate");
 }
 
+// ── 240. /siem/sla-metrics must compute compliance from timestamps, not dead columns ─
+{
+  const ps = read("server/routes/productionSiem.ts");
+  // slaResponseMet/slaResolutionMet are declared in the schema but NEVER written by any
+  // code path, so reading them made the SLA dashboard report 0% compliant / 100%
+  // breached for every tenant. Compliance must be derived from acknowledgedAt/resolvedAt
+  // vs createdAt against per-severity thresholds, and breached must be genuinely-overdue.
+  ok(/alert\.acknowledgedAt && \(new Date\(alert\.acknowledgedAt\)\.getTime\(\) - created\) <= ackMs/.test(ps) &&
+     /alert\.resolvedAt && \(new Date\(alert\.resolvedAt\)\.getTime\(\) - created\) <= resMs/.test(ps) &&
+     /metrics\.breached = totalBreached/.test(ps) &&
+     !/if \(alert\.slaResponseMet\) ackMet\+\+/.test(ps),
+    "productionSiem.ts /siem/sla-metrics: SLA compliance must be computed from ack/resolve timestamps (not the never-written slaResponseMet/slaResolutionMet columns, which always yielded 0% compliant / 100% breached)");
+}
+
+// ── 241. network-hierarchy asset form must write the schema status vocabulary ─
+{
+  const nh = read("client/src/pages/network-hierarchy.tsx");
+  // The page's getStatusColor + "Online Assets" count/filter key on the schema set
+  // (active/inactive/maintenance/decommissioned). The form wrote online/offline/unknown,
+  // so a saved asset was never counted as active or colored. Form must emit the schema set.
+  ok(/<SelectItem value="active">/.test(nh) && /<SelectItem value="decommissioned">/.test(nh) &&
+     /status: asset\?\.status \|\| "active"/.test(nh) &&
+     !/<SelectItem value="online">/.test(nh),
+    "network-hierarchy.tsx: the asset status form must write the schema vocabulary (active/inactive/maintenance/decommissioned), not online/offline/unknown that the page can't read");
+}
+
+// ── 242. DashboardWidget data query key must include the config fields the URL uses ─
+{
+  const dw = read("client/src/components/DashboardWidget.tsx");
+  // The queryFn builds the URL from configuration.limit/severity/timeRange, so those
+  // must be in the key — else editing a widget's config serves the previous filter's
+  // cached data (same widget.id key) for up to the 5-min default staleTime.
+  ok(/queryKey: \[`\/api\/dashboard-data\/\$\{widget\.dataSource\}`, widget\.id, widget\.configuration\.limit,[\s\S]{0,160}?widget\.configuration\.timeRange, refreshKey\]/.test(dw),
+    "DashboardWidget.tsx: the data query key must include configuration.limit/severity/timeRange (the fields the request URL uses), or an edited widget shows stale data");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
