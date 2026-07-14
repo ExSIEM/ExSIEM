@@ -2631,6 +2631,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "attackChainPredictor.ts / breachLikelihoodEngine.ts: the self-rescheduling cycle must guard the re-arm with a stop-flag so a demoted ex-leader doesn't keep running (split-brain)");
 }
 
+// ── 238. Alert-stitching offense creation must enqueue the AI incident narrative ─
+{
+  const as = read("server/alertStitchingEngine.ts");
+  // Every other offense creator (REST, threat-loop, correlation, AI-batch, BLADE)
+  // enqueues the AI narrative for high/critical offenses, but the stitching engine —
+  // the PRIMARY automated offense generator — omitted it, so auto-stitched high/
+  // critical offenses had a permanently empty "AI Incident Narrative". Its new-offense
+  // branch must enqueue the narrative under the same severity guard as causality.
+  ok(/const \{ enqueueNarrativeGeneration \} = await import\("\.\/incidentNarrativeEngine"\)/.test(as) &&
+     /enqueueNarrativeGeneration\(offense\.id, alert\.tenantId \|\| ""\)/.test(as),
+    "alertStitchingEngine.ts: the new-offense branch must enqueueNarrativeGeneration for high/critical offenses, matching every other offense creator");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

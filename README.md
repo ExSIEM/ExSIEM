@@ -9,9 +9,22 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.232.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.233.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.232.0) — Round 118: two cluster singletons kept running after leader demotion (persistent split-brain):**
+> **Latest (2.233.0) — Round 119: auto-stitched offenses never got an AI incident narrative:** a verified full-audit
+> finding. **HIGH:** the alert-stitching engine (`server/alertStitchingEngine.ts`) — the **primary automated offense
+> generator** — was the only offense-creation site that did not enqueue the AI incident narrative for new high/critical
+> offenses. Every other creator does (REST `POST /api/offenses`, the threat-detection loop, correlation + AI-batch
+> offenses in `realtimePipeline`, and BLADE in `uebaEngine`), but the stitching engine's new-offense branch triggered
+> only causality analysis and skipped `enqueueNarrativeGeneration`, so the majority of real high/critical offenses (the
+> auto-stitched ones) had a permanently empty "AI Incident Narrative" — missing on exactly the incidents that most need
+> it. The narrative queue is bounded with drop-on-full, confirming this was a missed wiring, not a cost exclusion. The
+> new-offense branch now enqueues the narrative under the same severity guard as causality. Deferred with documentation:
+> a MEDIUM asymmetry where a single-alert offense's founding IOCs aren't enriched into `offense_artifacts` (they still
+> surface in the narrative). Offense/case lifecycle, bulk paths, and state machines otherwise swept clean. tsc +
+> security gate green (+1 invariant). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.232.0) — Round 118: two cluster singletons kept running after leader demotion (persistent split-brain):**
 > two verified full-audit findings, both the same missing-stop-flag pattern. **HIGH ×2:** the attack-chain analyzer
 > (`server/attackChainPredictor.ts`) and the breach-likelihood scheduler (`server/breachLikelihoodEngine.ts`) are
 > cluster-singletons started under `onBecomeLeader` and stopped on demotion, and each `cycle()` self-reschedules with

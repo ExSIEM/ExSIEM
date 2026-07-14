@@ -492,6 +492,20 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
               .finally(() => { causalityInFlight--; });
           } catch (e) { log.warn(`Failed to load causalityEngine: ${(e as any)?.message ?? String(e)}`, { stack: (e as any)?.stack }); }
         }
+
+        // Enqueue the AI incident narrative for high/critical offenses. Every OTHER
+        // offense creator does this — REST POST /api/offenses (routes.ts), the
+        // threat-detection loop, correlation + AI-batch offenses (realtimePipeline),
+        // and BLADE (uebaEngine) — but the stitching engine, the PRIMARY automated
+        // offense generator, omitted it, so most real high/critical offenses had a
+        // permanently empty "AI Incident Narrative". The queue is bounded with
+        // drop-on-full, so this is a missed wiring, not a deliberate cost exclusion.
+        if (severity === "critical" || severity === "high") {
+          try {
+            const { enqueueNarrativeGeneration } = await import("./incidentNarrativeEngine");
+            enqueueNarrativeGeneration(offense.id, alert.tenantId || "");
+          } catch (e) { log.warn(`Failed to enqueue incident narrative for offense ${offense.id}: ${(e as any)?.message ?? String(e)}`, { stack: (e as any)?.stack }); }
+        }
       }
     }
 

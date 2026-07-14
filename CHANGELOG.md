@@ -2,6 +2,42 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.233.0] - 2026-07-14
+
+### Round 119 — auto-stitched offenses never got an AI incident narrative
+
+- **HIGH — the alert-stitching engine, the primary automated offense generator,
+  never enqueued the AI incident narrative for the offenses it creates.** In
+  `stitchAlerts()`'s new-offense branch (`server/alertStitchingEngine.ts`), a
+  high/critical alert with no matching stitch key creates a new offense and triggers
+  causality analysis — but, unlike every other offense-creation site, it did not call
+  `enqueueNarrativeGeneration(offense.id, tenantId)`. Every other creator does:
+  `routes.ts` (REST `POST /api/offenses`, threat-detection loop), `realtimePipeline.ts`
+  (correlation + AI-batch offenses), and `uebaEngine.ts` (BLADE). Because stitching
+  produces the majority of real high/critical offenses, most of them had a permanently
+  empty `ai-narrative` `offense_notes` row — the offense detail's "AI Incident
+  Narrative" was blank for exactly the incidents that most need it. The narrative queue
+  is bounded (`MAX_NARRATIVE_QUEUE = 200`, drop-on-full), so this was a missed wiring,
+  not a deliberate cost exclusion. **Fix:** the new-offense branch now enqueues the
+  narrative for high/critical severity, under the same guard as the existing causality
+  trigger.
+
+- **Deferred (documented, MEDIUM):** the same new-offense branch inserts the offense
+  with `iocCount: 0 / artifactCount: 0` and does not run `extractIOCs` +
+  `offense_artifacts` enrichment on the founding alert (the matched/stitch-onto-existing
+  branch does). So a single-alert offense's `GET /api/offenses/:id/artifacts` returns
+  `[]` and its SmartScore `iocDensity` is 0 until a later alert stitches in. The IOCs
+  still surface in the offense narrative, so this is a fidelity gap rather than data
+  loss; left for a focused follow-up that mirrors the matched branch's enrichment.
+
+- **Swept clean this round:** offense PATCH forward-only state machine +
+  resolvedAt/closedAt reopen clearing, the three bulk-update paths with terminal
+  guards and changed-row accounting, mobile status PATCH, case lifecycle enum/FK/tenant
+  scoping, SmartScore severity roll-up, and stitch-window bucketing/eligibility.
+
+- **Gates:** `tsc --noEmit` 0 errors; security-regression invariants pass (+1: #238
+  stitching-engine narrative enqueue); smoke 13,882 pass.
+
 ## [2.232.0] - 2026-07-14
 
 ### Round 118 — two cluster singletons survived leader demotion (persistent split-brain)
