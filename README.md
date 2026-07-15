@@ -11,7 +11,20 @@
 
 **Version 2.262.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.262.0) — Round 139: the dark-web "credentials exposed" metric counted breaches, not accounts.** A verified
+> **Latest (2.263.0) — UEBA risk rules were configurable but never evaluated.** Completes the four greenlit dead-knob
+> features. `ueba_risk_rules` ships admin CRUD + a "Risk Rules" UI tab (conditions, a `riskScoreImpact`, a cooldown), but
+> `uebaEngine` never referenced the table — authoring/tuning a rule did nothing, and `triggerCount`/`lastTriggeredAt`
+> never moved. **Fix —** a new Phase-3b step in the BLADE cycle loads the tenant's rules, builds per-entity aggregates
+> from the recent-log window (`failedAuthCount`, `fileAccessCount`, `distinctSourceIps`, …), evaluates each rule's
+> `{field,operator,value}[]` conditions, and merges the resulting anomalies into the **same** Phase-4 pipeline (dedup →
+> risk → alert/offense), so a rule sharing an `anomalyType` with a built-in detector is deduped, never double-counted.
+> The authored `riskScoreImpact` is honored (drives the per-profile risk delta), a per-rule cooldown throttles storms,
+> and firing updates `triggerCount`/`lastTriggeredAt`. Verified on a live Postgres: 12 evaluator-unit assertions **plus a
+> full `runUebaAnalysis` cycle** (seeded rule fired → `privilege_escalation` anomaly with `origin=risk_rule` +
+> `risk_contribution=75`, profile risk bumped, `triggerCount=1`). Gate invariant #260; gate 347, tsc + smoke (13,882)
+> green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.262.0) — Round 139: the dark-web "credentials exposed" metric counted breaches, not accounts.** A verified
 > full-audit finding. **MEDIUM (correctness):** `scanDomain` (`server/darkWebMonitor.ts`) incremented both
 > `totalBreachesFound` **and** `totalCredentialsExposed` by the same `newBreachCount`, so the two distinct counters were
 > always identical — a domain with one HIBP breach exposing 5,000,000 accounts reported `totalCredentialsExposed = 1`.

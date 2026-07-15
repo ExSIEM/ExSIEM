@@ -2,6 +2,45 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.263.0] - 2026-07-15
+
+### UEBA risk rules were configurable but never evaluated — authoring a detection did nothing
+
+Completes the four dead-config-knob features the user greenlit. `ueba_risk_rules` ships an
+admin CRUD API and a "Risk Rules" UI tab so operators can author their own behavioral
+detections (conditions, a `riskScoreImpact`, a cooldown), but `uebaEngine.ts` **never
+referenced the table** — creating or tuning a rule changed nothing, and `triggerCount` /
+`lastTriggeredAt` never moved.
+
+- **Fix — evaluate the rules inside the BLADE analysis cycle (`server/uebaEngine.ts`).** A
+  new Phase-3b step loads the tenant's rules, builds per-entity aggregates from the same
+  recent-log window the built-in detectors use (`eventCount`, `failedAuthCount`,
+  `distinctSourceIps`, `distinctDestinations`, `distinctPorts`, `fileAccessCount`,
+  `loginHour`), evaluates each enabled rule's conditions, and emits `DetectedAnomaly` rows
+  that are merged into `allAnomalies` — so they flow through the **same** Phase-4 machinery
+  (the `(userProfileId, anomalyType)` dedup window, the per-cycle cap, risk-score update,
+  and the high/critical → alert/offense escalation). Because rule anomalies share that
+  dedup path, a rule whose `anomalyType` matches a built-in detector is **deduped, never
+  double-counted**.
+  - Conditions use the platform-standard `{ field, operator, value }[]` contract
+    (AND-combined; operators `gt/gte/lt/lte/eq/ne/contains`). The five demo-seed rules were
+    migrated from ad-hoc objects to this shape so they actually fire.
+  - The authored **`riskScoreImpact` is honored**: rule anomalies carry it as a
+    `riskContributionOverride` that drives the atomic per-profile risk delta, instead of the
+    coarse severity-derived contribution.
+  - **Anti-storm:** a per-rule `cooldownMinutes` / `lastTriggeredAt` throttle skips a rule
+    that fired recently (per-entity suppression still comes from the dedup window), and
+    firing a rule updates `triggerCount` + `lastTriggeredAt`. Evaluation is fully isolated
+    (a bad rule can never abort the cycle).
+
+Verified against a live Postgres: 12 evaluator-unit assertions (aggregation, match,
+disabled-skip, cooldown-skip, riskScoreImpact override, no-match), **plus a full
+`runUebaAnalysis` cycle end-to-end** — a seeded rule (`failedAuthCount >= 3`) fired for the
+matching user, produced a `privilege_escalation` anomaly with `evidence.origin = "risk_rule"`
+and `risk_contribution = 75` (the authored impact, not the severity default), bumped the
+user profile's `risk_score` past 75, and set the rule's `triggerCount = 1` /
+`lastTriggeredAt`. Gate invariant #260.
+
 ## [2.262.0] - 2026-07-15
 
 ### Fixed (Round 139 — full-audit verified defect)

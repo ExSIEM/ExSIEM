@@ -40,7 +40,7 @@
 import { createHash } from "crypto";
 import { db } from "./db";
 import {
-  uebaUserProfiles, uebaAnomalies, securityLogs, tenants, alerts, offenses, logOffenseMapping,
+  uebaUserProfiles, uebaAnomalies, uebaRiskRules, securityLogs, tenants, alerts, offenses, logOffenseMapping,
 } from "@shared/schema";
 import { eq, and, desc, sql, gte, count, inArray } from "drizzle-orm";
 import { triageAnomaly } from "./bladeAI";
@@ -181,6 +181,9 @@ interface DetectedAnomaly {
   sourceIp?: string;
   destinationIp?: string;
   relatedLogIds: string[];
+  // When set (by a configured ueba_risk_rule), overrides the severity-derived
+  // riskContribution so the rule's authored riskScoreImpact drives the risk delta.
+  riskContributionOverride?: number;
 }
 
 // ── Statistical Helpers ──────────────────────────────────────────────────────
@@ -284,6 +287,143 @@ function riskContribution(severity: string): number {
     default: return 0;
   }
 }
+
+// ── Configurable UEBA risk rules ──────────────────────────────────────────────
+// ueba_risk_rules (admin CRUD + a "Risk Rules" UI tab) let an operator author their
+// own behavioral detections — conditions, a point impact, a cooldown — but the engine
+// never read the table, so authoring/tuning a rule did nothing (triggerCount /
+// lastTriggeredAt never moved). This evaluator wires them in: it builds per-entity
+// aggregates from the same recent-log window the built-in detectors use, evaluates each
+// enabled rule's conditions, and emits DetectedAnomaly rows that flow through the SAME
+// Phase-4 dedup → risk-update → alert/offense machinery (so a rule anomaly that shares
+// an anomalyType with a built-in detector is DEDUPED, never double-counted).
+
+type RuleEntityContext = {
+  user: string;
+  eventCount: number;
+  failedAuthCount: number;
+  distinctSourceIps: number;
+  distinctDestinations: number;
+  distinctPorts: number;
+  fileAccessCount: number;
+  loginHour: number;          // UTC hour of the most recent event
+  sourceIp: string | null;
+  relatedLogIds: string[];
+};
+
+function buildRuleEntityContexts(recentLogs: BladeLog[]): Map<string, RuleEntityContext> {
+  const byUser = new Map<string, {
+    ctx: RuleEntityContext; ips: Set<string>; dests: Set<string>; ports: Set<number>; lastTs: number;
+  }>();
+  for (const lg of recentLogs) {
+    const user = lg.user;
+    if (!user) continue;
+    let e = byUser.get(user);
+    if (!e) {
+      e = { ctx: { user, eventCount: 0, failedAuthCount: 0, distinctSourceIps: 0, distinctDestinations: 0, distinctPorts: 0, fileAccessCount: 0, loginHour: 0, sourceIp: null, relatedLogIds: [] }, ips: new Set(), dests: new Set(), ports: new Set(), lastTs: 0 };
+      byUser.set(user, e);
+    }
+    e.ctx.eventCount++;
+    const cat = (lg.category || "").toLowerCase();
+    const blob = `${lg.action || ""} ${lg.message || ""} ${lg.level || ""}`.toLowerCase();
+    if (cat.includes("auth") && /fail|denied|invalid|error|lockout/.test(blob)) e.ctx.failedAuthCount++;
+    if (cat === "file" || cat.includes("file")) e.ctx.fileAccessCount++;
+    if (lg.sourceIp) { e.ips.add(lg.sourceIp); if (!e.ctx.sourceIp) e.ctx.sourceIp = lg.sourceIp; }
+    if (lg.destinationIp) e.dests.add(lg.destinationIp);
+    if (typeof lg.port === "number") e.ports.add(lg.port);
+    const ts = lg.timestamp instanceof Date ? lg.timestamp.getTime() : new Date(lg.timestamp).getTime();
+    if (ts >= e.lastTs) { e.lastTs = ts; e.ctx.loginHour = new Date(ts).getUTCHours(); }
+    if (e.ctx.relatedLogIds.length < 200 && lg.id) e.ctx.relatedLogIds.push(lg.id);
+  }
+  for (const e of byUser.values()) {
+    e.ctx.distinctSourceIps = e.ips.size;
+    e.ctx.distinctDestinations = e.dests.size;
+    e.ctx.distinctPorts = e.ports.size;
+  }
+  return new Map(Array.from(byUser.entries()).map(([k, v]) => [k, v.ctx]));
+}
+
+function evalRuleCondition(ctx: RuleEntityContext, cond: any): boolean {
+  if (!cond || typeof cond !== "object") return false;
+  const field = cond.field;
+  const op = cond.operator;
+  const raw = (ctx as any)[field];
+  if (raw === undefined) return false;
+  const numV = Number(cond.value);
+  const numRaw = Number(raw);
+  switch (op) {
+    case "gt": return numRaw > numV;
+    case "gte": return numRaw >= numV;
+    case "lt": return numRaw < numV;
+    case "lte": return numRaw <= numV;
+    case "eq": case "equals": return String(raw) === String(cond.value);
+    case "ne": case "not_equals": return String(raw) !== String(cond.value);
+    case "contains": return String(raw).toLowerCase().includes(String(cond.value).toLowerCase());
+    default: return false;
+  }
+}
+
+function normalizeRuleSeverity(s: any): DetectedAnomaly["severity"] {
+  return s === "critical" || s === "high" || s === "medium" || s === "low" ? s : "medium";
+}
+
+// Evaluate the tenant's enabled risk rules against the recent-log window. Returns
+// DetectedAnomaly rows plus the ids of rules that fired (for trigger bookkeeping).
+function evaluateRiskRules(
+  rules: Array<any>, recentLogs: BladeLog[], now: number,
+): { anomalies: DetectedAnomaly[]; firedRuleIds: string[] } {
+  const anomalies: DetectedAnomaly[] = [];
+  const firedRuleIds = new Set<string>();
+  const active = rules.filter(r => r.isEnabled !== false && Array.isArray(r.conditions) && r.conditions.length > 0);
+  if (active.length === 0) return { anomalies, firedRuleIds: [] };
+  const contexts = buildRuleEntityContexts(recentLogs);
+  if (contexts.size === 0) return { anomalies, firedRuleIds: [] };
+
+  for (const rule of active) {
+    // Cooldown: a single per-rule lastTriggeredAt (coarse anti-storm throttle). Per-entity
+    // suppression is handled downstream by the (userProfileId, anomalyType) dedup window.
+    const cooldownMs = Math.max(0, Number(rule.cooldownMinutes ?? 60)) * 60_000;
+    if (rule.lastTriggeredAt && cooldownMs > 0) {
+      const last = new Date(rule.lastTriggeredAt).getTime();
+      if (Number.isFinite(last) && now - last < cooldownMs) continue;
+    }
+    for (const ctx of contexts.values()) {
+      const matched = (rule.conditions as any[]).every(c => evalRuleCondition(ctx, c));
+      if (!matched) continue;
+      firedRuleIds.add(rule.id);
+      const impact = Math.max(0, Math.min(100, Number(rule.riskScoreImpact) || 0));
+      anomalies.push({
+        entityId: ctx.user,
+        entityType: "user",
+        detectorName: String(rule.anomalyType || "risk_rule"),
+        mitreTactic: String(rule.ruleCategory || "behavior"),
+        mitreTechniqueId: "",
+        mitreTechniqueName: String(rule.name || "Risk rule"),
+        severity: normalizeRuleSeverity(rule.anomalySeverity),
+        description: String(rule.description || `Risk rule "${rule.name}" matched for ${ctx.user}`),
+        baselineDeviation: 0,
+        evidence: {
+          origin: "risk_rule",
+          ruleId: rule.id,
+          ruleName: rule.name,
+          riskScoreImpact: impact,
+          context: {
+            eventCount: ctx.eventCount, failedAuthCount: ctx.failedAuthCount,
+            distinctSourceIps: ctx.distinctSourceIps, distinctDestinations: ctx.distinctDestinations,
+            distinctPorts: ctx.distinctPorts, fileAccessCount: ctx.fileAccessCount, loginHour: ctx.loginHour,
+          },
+        },
+        sourceIp: ctx.sourceIp ?? undefined,
+        relatedLogIds: ctx.relatedLogIds,
+        riskContributionOverride: impact,
+      });
+    }
+  }
+  return { anomalies, firedRuleIds: Array.from(firedRuleIds) };
+}
+
+// Exported for tests.
+export const __uebaRiskRuleTest = { evaluateRiskRules, buildRuleEntityContexts, evalRuleCondition };
 
 // ── In-Memory Profile Cache ──────────────────────────────────────────────────
 // Bounded at 100k entries with LRU-style eviction to prevent unbounded memory growth
@@ -1748,6 +1888,25 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
         }
       }
 
+      // Phase 3b: configurable ueba_risk_rules — evaluate the tenant's authored rules
+      // and merge their anomalies into the same pipeline (dedup/risk/alert/offense).
+      try {
+        const rules = await db.select().from(uebaRiskRules).where(eq(uebaRiskRules.tenantId, tenantId)).limit(500);
+        if (rules.length > 0) {
+          const { anomalies: ruleAnomalies, firedRuleIds } = evaluateRiskRules(rules, recentLogs as any, Date.now());
+          allAnomalies.push(...ruleAnomalies);
+          if (firedRuleIds.length > 0) {
+            // Trigger bookkeeping (best-effort — never fails the cycle).
+            await db.update(uebaRiskRules)
+              .set({ triggerCount: sql`COALESCE(${uebaRiskRules.triggerCount}, 0) + 1`, lastTriggeredAt: new Date() })
+              .where(and(eq(uebaRiskRules.tenantId, tenantId), inArray(uebaRiskRules.id, firedRuleIds)))
+              .catch((e: any) => log.warn(`ueba_risk_rules trigger bookkeeping failed: ${e?.message ?? String(e)}`));
+          }
+        }
+      } catch (err: any) {
+        log.error(`Risk-rule evaluation failed: ${err?.message ?? String(err)}`, { stack: err?.stack, tenantId });
+      }
+
       // Phase 4: Write anomalies to DB (capped per cycle) — batched to minimize round-trips
       const toWrite = allAnomalies.slice(0, CONFIG.MAX_ANOMALIES_PER_CYCLE);
 
@@ -1833,7 +1992,7 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
               anomalyType: anomaly.detectorName,
               anomalyCategory: anomaly.mitreTactic,
               severity: anomaly.severity,
-              riskContribution: riskContribution(anomaly.severity),
+              riskContribution: anomaly.riskContributionOverride ?? riskContribution(anomaly.severity),
               description: anomaly.description,
               baselineDeviation: anomaly.baselineDeviation,
               evidenceData: {

@@ -2949,6 +2949,22 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "index.ts: the compliance report scheduler must be started leader-gated (cluster singleton) and stopped on demotion");
 }
 
+// ── 260. Configurable ueba_risk_rules must actually be evaluated by the engine ─
+{
+  const ue = stripComments(read("server/uebaEngine.ts"));
+  // ueba_risk_rules (admin CRUD + UI) let operators author behavioral detections, but
+  // uebaEngine never read the table — authoring/tuning a rule did nothing. The engine
+  // must load the tenant's rules, evaluate them, merge anomalies into the pipeline, and
+  // update trigger bookkeeping. Rule anomalies must honor the authored riskScoreImpact.
+  ok(/from\(uebaRiskRules\)\.where\(eq\(uebaRiskRules\.tenantId, tenantId\)\)/.test(ue) &&
+     /evaluateRiskRules\(rules, recentLogs/.test(ue),
+    "uebaEngine.ts: the analysis cycle must load + evaluate the tenant's ueba_risk_rules (they were never read)");
+  ok(/anomaly\.riskContributionOverride \?\? riskContribution\(anomaly\.severity\)/.test(ue),
+    "uebaEngine.ts: a rule anomaly must apply the authored riskScoreImpact (riskContributionOverride), not just the severity-derived contribution");
+  ok(/set\(\{ triggerCount: sql`COALESCE\(\$\{uebaRiskRules\.triggerCount\}, 0\) \+ 1`, lastTriggeredAt: new Date\(\) \}\)/.test(ue),
+    "uebaEngine.ts: firing a risk rule must update its triggerCount + lastTriggeredAt (were never written)");
+}
+
 // ── 261. SmartScore must not clobber the risk of an alert-less offense ─
 {
   const se = read("server/alertStitchingEngine.ts");

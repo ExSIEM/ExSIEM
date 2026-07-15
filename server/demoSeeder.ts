@@ -1736,12 +1736,16 @@ async function seedUebaRiskRules(tenantId: string): Promise<void> {
     .limit(1);
   if (existing.length > 0) return;
 
+  // conditions use the engine's {field, operator, value}[] contract (AND-combined),
+  // evaluated by uebaEngine.evaluateRiskRules against per-entity aggregates over the
+  // recent-log window (eventCount, failedAuthCount, distinctSourceIps,
+  // distinctDestinations, distinctPorts, fileAccessCount, loginHour).
   const rules = [
-    { name: "After-hours Login", description: "Login outside normal business hours (9PM-6AM)", ruleCategory: "authentication" as const, isEnabled: true, conditions: { timeRange: "21:00-06:00" }, riskScoreImpact: 40, anomalyType: "after_hours_login", anomalySeverity: "medium" as const, tenantId, isSystemRule: true },
-    { name: "Mass File Access", description: "Accessing more than 100 files in 10 minutes", ruleCategory: "data_access" as const, isEnabled: true, conditions: { threshold: 100, timeWindowMinutes: 10 }, riskScoreImpact: 60, anomalyType: "mass_file_access", anomalySeverity: "high" as const, tenantId, isSystemRule: true },
-    { name: "Privilege Escalation Attempt", description: "Repeated failed privilege escalation", ruleCategory: "privilege" as const, isEnabled: true, conditions: { failCount: 3, timeWindowMinutes: 5 }, riskScoreImpact: 75, anomalyType: "privilege_escalation", anomalySeverity: "high" as const, tenantId, isSystemRule: true },
-    { name: "Unusual Location Login", description: "Login from an unusual geographic location", ruleCategory: "location" as const, isEnabled: true, conditions: {}, riskScoreImpact: 55, anomalyType: "unusual_location", anomalySeverity: "medium" as const, tenantId, isSystemRule: true },
-    { name: "Lateral Movement Indicator", description: "Access to multiple systems in a short time", ruleCategory: "behavior" as const, isEnabled: true, conditions: { systemCount: 5, timeWindowMinutes: 30 }, riskScoreImpact: 80, anomalyType: "lateral_movement", anomalySeverity: "critical" as const, tenantId, isSystemRule: true },
+    { name: "After-hours Login", description: "Activity outside normal business hours (late evening)", ruleCategory: "authentication" as const, isEnabled: true, conditions: [{ field: "loginHour", operator: "gte", value: 20 }], riskScoreImpact: 40, anomalyType: "after_hours_login", anomalySeverity: "medium" as const, tenantId, isSystemRule: true },
+    { name: "Mass File Access", description: "Accessing an unusually large number of files", ruleCategory: "data_access" as const, isEnabled: true, conditions: [{ field: "fileAccessCount", operator: "gte", value: 100 }], riskScoreImpact: 60, anomalyType: "mass_file_access", anomalySeverity: "high" as const, tenantId, isSystemRule: true },
+    { name: "Repeated Auth Failures", description: "Repeated failed authentication (possible privilege escalation)", ruleCategory: "privilege" as const, isEnabled: true, conditions: [{ field: "failedAuthCount", operator: "gte", value: 3 }], riskScoreImpact: 75, anomalyType: "privilege_escalation", anomalySeverity: "high" as const, tenantId, isSystemRule: true },
+    { name: "Fan-out Source IPs", description: "One account active from many distinct source IPs", ruleCategory: "location" as const, isEnabled: true, conditions: [{ field: "distinctSourceIps", operator: "gte", value: 5 }], riskScoreImpact: 55, anomalyType: "unusual_location", anomalySeverity: "medium" as const, tenantId, isSystemRule: true },
+    { name: "Lateral Movement Indicator", description: "Access to multiple systems in a short time", ruleCategory: "behavior" as const, isEnabled: true, conditions: [{ field: "distinctDestinations", operator: "gte", value: 5 }], riskScoreImpact: 80, anomalyType: "lateral_movement", anomalySeverity: "critical" as const, tenantId, isSystemRule: true },
   ];
   await db.insert(uebaRiskRules).values(rules).onConflictDoNothing();
   log.info("Seeded UEBA risk rules", { count: rules.length });
