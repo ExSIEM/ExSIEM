@@ -2,6 +2,36 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.289.0] - 2026-07-15
+
+### Fixed (Round 165 — retention cross-tenant deletion, offense AI-summary false negative, tenant quota)
+- **Tenant admin could edit the platform-wide default retention policy → cross-tenant deletion** — HIGH.
+  `server/storage.ts` `updateRetentionPolicyWithTenantCheck` matched `id = X AND (tenantId = me OR tenantId IS NULL)`
+  unconditionally. The `IS NULL` branch exists so a superadmin can edit the global default, but it also matched for a
+  tenant-scoped admin — and the PATCH route (`routes.ts`) only blocked *flipping* `isDefault`, not *editing the values*
+  of the already-default (null-tenant) row. A tenant admin could therefore `PATCH` the default to
+  `logRetentionDays:1, autoDeleteEnabled:true`; `runRetentionEnforcement` falls every tenant without its own policy back
+  to that default, hard-deleting their logs/offenses/IOCs/reports to a 1-day window — cross-tenant data destruction from
+  a single tenant admin. **Fix:** gate the null-tenant branch on `isSuperAdmin` (threaded from the route); a tenant admin
+  is confined to their own tenant's policies (mirrors the delete path's default-policy protection).
+- **Offense AI-summary presented a failed AI call as "no threats"** — MEDIUM. `server/routes.ts`
+  `POST /api/offenses/:offenseId/ai-summary` called `callAIForAnalysis` but never checked `result.success`.
+  `callAIForAnalysis` returns `{ success:false, threats:[] }` **without throwing** for an unsupported `modelType` (e.g.
+  `azure`, which has no branch → "Unsupported model type") or an SSRF-blocked custom endpoint. The route turned the empty
+  `threats` into a reassuring "Analysis completed — no specific threats identified in this context." summary on a real
+  offense, cached it for 24h, and debited the tenant's token budget — a safety-relevant false negative while the AI never
+  ran. **Fix:** mirror the upload-analysis path — `if (!result.success || result.isRuleBased)` fall back to
+  `generateOffenseTemplate(offense, summaryType)` instead of fabricating a clean result.
+- **Tenant create didn't range-validate `apiQuotaPerMinute`** — LOW. The PATCH path validated it as a non-negative
+  integer, but create only ran `insertTenantSchema.safeParse`, which accepts a negative for the nullable column. A
+  tenant created with `apiQuotaPerMinute:-1` makes `count > -1` true on every request → the tenant is 429-locked out of
+  the whole API from birth. **Fix:** validate `apiQuotaPerMinute` (null or integer ≥ 0) in the create handler.
+- Lanes verified clean this round: compliance/reporting (control thresholds, score aggregation, breach/fine math,
+  scheduled-report timing), deception/zero-trust/supply-chain (trap dispatch/emission, ZT tier ladders, supply-chain
+  dedup/severity). Deferred (LOW): the offense AI-summary cache key uses the client-supplied `aiModel` rather than the
+  model actually invoked (`activeModel`), so a summary can be served stale for 24h after an admin swaps the tenant's model.
+- Security-regression gate: **+3 invariants (#310–#312)**, 418 total, all green. tsc clean; smoke 13,882 passing.
+
 ## [2.288.0] - 2026-07-15
 
 ### Fixed (Round 164 — client/server contract fixes, verified both sides)

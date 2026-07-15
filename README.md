@@ -11,7 +11,21 @@
 
 **Version 2.284.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.288.0) — Round 164: client/server contract fixes.** Five verified client-React defects, each traced on
+> **Latest (2.289.0) — Round 165: retention cross-tenant deletion + offense AI-summary false-negative.** A multi-agent
+> sweep of AI/ML, compliance/reporting, deception/zero-trust/supply-chain, and provisioning; the compliance and
+> deception lanes came back clean. **(a)** HIGH multi-tenant break: a **tenant admin could edit the platform-wide default
+> retention policy** (its `tenantId` is NULL). `updateRetentionPolicyWithTenantCheck` matched `tenantId = me OR tenantId
+> IS NULL` unconditionally — the NULL branch was meant for superadmins editing the global default, but any tenant admin
+> could `PATCH` it (e.g. `logRetentionDays:1, autoDeleteEnabled:true`); every tenant *without* its own policy falls back
+> to that default, so one tenant admin could trigger **cross-tenant hard-deletion** of logs/offenses/IOCs to a 1-day
+> window. The NULL branch is now gated on `isSuperAdmin`. **(b)** MEDIUM: the offense **AI-summary** route treated a
+> *failed* AI call as a clean result — `callAIForAnalysis` returns `success:false` without throwing (unsupported model
+> type, SSRF-blocked endpoint), and the route turned the empty threats into a reassuring "no specific threats identified"
+> summary on a real offense, 24h-cached, budget debited; it now falls back to the deterministic template. **(c)** LOW:
+> tenant create now range-validates `apiQuotaPerMinute` (a negative value 429-locked the tenant out of the whole API).
+> tsc + security gate green (+3 invariants: #310–#312). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.288.0) — Round 164: client/server contract fixes.** Five verified client-React defects, each traced on
 > both sides. **(a)** Data-export **webhooks saved with zero events** — the UI emits granular event ids
 > (`alert.created`, `log.critical`, …) that the server whitelist rejected, so the user's entire event selection was
 > silently discarded and the webhook never fired. **(b)** Log Search's **Category and Source filters were ignored** — the

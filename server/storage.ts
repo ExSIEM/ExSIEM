@@ -2271,11 +2271,18 @@ export class DatabaseStorage implements IStorage {
   }
 
   // Atomic update with tenant check - prevents TOCTOU race conditions
-  async updateRetentionPolicyWithTenantCheck(id: string, tenantId: string, policy: Partial<RetentionPolicy>): Promise<RetentionPolicy | undefined> {
-    // Atomic update with tenant predicate in WHERE clause
+  async updateRetentionPolicyWithTenantCheck(id: string, tenantId: string, policy: Partial<RetentionPolicy>, isSuperAdmin = false): Promise<RetentionPolicy | undefined> {
+    // Atomic update with tenant predicate in WHERE clause. The platform-wide
+    // default (tenantId IS NULL) is the fallback for EVERY tenant without its own
+    // policy, so editing it (e.g. logRetentionDays=1, autoDeleteEnabled=true) would
+    // cause cross-tenant premature deletion. Only a superadmin may reach the NULL
+    // row; a tenant admin is confined to their own tenant's policies.
+    const tenantPredicate = isSuperAdmin
+      ? sql`(${retentionPolicies.tenantId} = ${tenantId} OR ${retentionPolicies.tenantId} IS NULL)`
+      : sql`${retentionPolicies.tenantId} = ${tenantId}`;
     const [result] = await db.update(retentionPolicies)
       .set({ ...policy, updatedAt: new Date() })
-      .where(sql`${retentionPolicies.id} = ${id} AND (${retentionPolicies.tenantId} = ${tenantId} OR ${retentionPolicies.tenantId} IS NULL)`)
+      .where(sql`${retentionPolicies.id} = ${id} AND ${tenantPredicate}`)
       .returning();
     return result;
   }

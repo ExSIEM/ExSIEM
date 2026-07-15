@@ -3501,6 +3501,39 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "ReportGenerator.tsx: export format buttons must be csv/json (server produces those), not pdf/excel which silently became csv");
 }
 
+// ── 310. Offense AI-summary must not present a failed AI call as a "no threats" result ─
+{
+  const rt = read("server/routes.ts");
+  // callAIForAnalysis returns success:false WITHOUT throwing (unsupported modelType,
+  // SSRF-blocked endpoint); the route turned its empty threats into a reassuring
+  // "no threats identified" summary on a real offense. Must fall back to the template.
+  ok(/if \(!result\.success \|\| result\.isRuleBased\) \{[\s\S]{0,700}aiResponse = generateOffenseTemplate\(offense, summaryType\);/.test(rt),
+    "routes.ts offense ai-summary: a failed/rule-based AI result must fall back to generateOffenseTemplate, not a false 'no threats' summary");
+}
+
+// ── 311. Only a superadmin may edit the platform-wide (null-tenant) default retention policy ─
+{
+  const st = read("server/storage.ts");
+  // The old unconditional `OR tenantId IS NULL` let a tenant admin edit the global
+  // default → cross-tenant premature deletion (every tenant without its own policy
+  // falls back to it). Gate the NULL branch on isSuperAdmin.
+  ok(/updateRetentionPolicyWithTenantCheck\(id: string, tenantId: string, policy: Partial<RetentionPolicy>, isSuperAdmin = false\)/.test(st) &&
+     /isSuperAdmin\s*\?\s*sql`\(\$\{retentionPolicies\.tenantId\} = \$\{tenantId\} OR \$\{retentionPolicies\.tenantId\} IS NULL\)`/.test(st),
+    "storage.ts updateRetentionPolicyWithTenantCheck: the null-tenant (platform default) branch must be gated on isSuperAdmin");
+  const rt = read("server/routes.ts");
+  ok(/updateRetentionPolicyWithTenantCheck\(req\.params\.id, tenantId, validation\.data, !!\(req as any\)\.isSuperAdmin\)/.test(rt),
+    "routes.ts PATCH /api/retention-policies/:id must pass isSuperAdmin to the tenant-checked update");
+}
+
+// ── 312. Tenant create must range-validate apiQuotaPerMinute (no negative lockout) ─
+{
+  const rt = read("server/routes.ts");
+  // A negative apiQuotaPerMinute makes `count > -1` true every request → the tenant
+  // is 429-locked out of the whole API from creation. Mirror the PATCH validation.
+  ok(/tenantData\.apiQuotaPerMinute != null && \(!Number\.isInteger\(tenantData\.apiQuotaPerMinute\) \|\| tenantData\.apiQuotaPerMinute < 0\)/.test(rt),
+    "routes.ts POST /api/tenants: apiQuotaPerMinute must be validated as a non-negative integer on create");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

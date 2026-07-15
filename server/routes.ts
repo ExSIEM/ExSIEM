@@ -3277,6 +3277,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "Invalid tenant data", details: parsed.error.errors });
       }
       const tenantData = parsed.data;
+      // Range-check apiQuotaPerMinute on create, mirroring the PATCH path. The
+      // nullable integer column otherwise accepts a negative, which then makes
+      // `count > -1` true on every request → the tenant is 429-locked out of the
+      // entire API from birth.
+      if (tenantData.apiQuotaPerMinute != null && (!Number.isInteger(tenantData.apiQuotaPerMinute) || tenantData.apiQuotaPerMinute < 0)) {
+        return res.status(400).json({ message: "apiQuotaPerMinute must be a non-negative integer" });
+      }
       const tenant = await storage.createTenant(tenantData);
       // Seed the built-in Administrator/Analyst/Viewer roles so a brand-new
       // tenant has working RBAC immediately (previously roles existed only for
@@ -10363,16 +10370,25 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
           }, aiPrompt);
           aiRecordUsage(tenantId, aiEstimateTokens(aiPrompt) + 256).catch(() => {});
 
-          const content = result.threats?.length > 0
-            ? result.threats.map((t: any) => `### ${t.title}\n${t.description}`).join("\n\n")
-            : "Analysis completed — no specific threats identified in this context.";
+          if (!result.success || result.isRuleBased) {
+            // callAIForAnalysis returns success:false WITHOUT throwing for an
+            // unsupported modelType or SSRF-blocked endpoint. Presenting its empty
+            // threats as a reassuring "no threats identified" summary on a real
+            // offense is a safety-relevant false negative — fall back to the
+            // deterministic template instead (mirrors the upload-analysis path).
+            aiResponse = generateOffenseTemplate(offense, summaryType);
+          } else {
+            const content = result.threats?.length > 0
+              ? result.threats.map((t: any) => `### ${t.title}\n${t.description}`).join("\n\n")
+              : "Analysis completed — no specific threats identified in this context.";
 
-          aiResponse = {
-            summary: content,
-            confidence: 0.9,
-            tokensUsed: content.length,
-            estimatedCost: 0.002,
-          };
+            aiResponse = {
+              summary: content,
+              confidence: 0.9,
+              tokensUsed: content.length,
+              estimatedCost: 0.002,
+            };
+          }
         } catch (aiErr) {
           // Fall through to template
           aiResponse = generateOffenseTemplate(offense, summaryType);
@@ -15071,7 +15087,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
 
       // Atomic update with tenant check - prevents TOCTOU race conditions
-      const updated = await storage.updateRetentionPolicyWithTenantCheck(req.params.id, tenantId, validation.data);
+      const updated = await storage.updateRetentionPolicyWithTenantCheck(req.params.id, tenantId, validation.data, !!(req as any).isSuperAdmin);
       if (!updated) {
         return res.status(404).json({ message: "Retention policy not found or access denied" });
       }
