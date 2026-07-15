@@ -3060,6 +3060,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "apiKeyService.ts: AI config prefixes must be split out of the use:ai-accepting invocation rule");
 }
 
+// ── 268. CEF/RDS parsers must not put a hostname in the IP-typed sourceIp field ─
+{
+  const lp = read("server/logParsers.ts");
+  // CEF shost/dhost are Source/Dest Host Name; they fed sourceIp/destinationIp AHEAD of
+  // the real sourceAddress/destinationAddress, so a hostname overwrote the IP. They must
+  // only feed `hostname`.
+  ok(/sourceIp: extensions\.src \|\| extensions\.srcip \|\| extensions\.sourceAddress,/.test(lp) &&
+     !/sourceIp: extensions\.src \|\| extensions\.srcip \|\| extensions\.shost/.test(lp),
+    "logParsers.ts CEF: sourceIp must not fall back to shost (a hostname) — corrupts the IP-typed field");
+  ok(/destinationIp: extensions\.dst \|\| extensions\.dstip \|\| extensions\.destinationAddress,/.test(lp) &&
+     !/destinationIp: extensions\.dst \|\| extensions\.dstip \|\| extensions\.dhost/.test(lp),
+    "logParsers.ts CEF: destinationIp must not fall back to dhost (a hostname)");
+  // Windows RDS ClientName is a NetBIOS host name; it must not fall back into sourceIp.
+  ok(!/sourceIp: ipAddr \?\? clientName/.test(lp),
+    "logParsers.ts Windows RDS: sourceIp must be IP-only (ipAddr), not fall back to clientName (a NetBIOS hostname)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

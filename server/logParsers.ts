@@ -463,8 +463,13 @@ function parseCEF(line: string): NormalizedLog | null {
     message: extensions.msg
       ? `${m[6] || "cef"}: ${extensions.msg}`
       : (m[6] || line),
-    sourceIp: extensions.src || extensions.srcip || extensions.shost || extensions.sourceAddress,
-    destinationIp: extensions.dst || extensions.dstip || extensions.dhost || extensions.destinationAddress,
+    // CEF shost/dhost are Source/Destination *Host Name* (hostnames), NOT IPs — they
+    // feed `hostname` below. They must NOT sit in the IP chain: they were ordered ahead
+    // of sourceAddress/destinationAddress (the long-form IP fields), so a CEF event using
+    // shost + sourceAddress wrote the hostname into the IP-typed sourceIp and discarded the
+    // real IP, breaking IP correlation / GeoIP / IOC-blocklist matching.
+    sourceIp: extensions.src || extensions.srcip || extensions.sourceAddress,
+    destinationIp: extensions.dst || extensions.dstip || extensions.destinationAddress,
     port: safePort(extensions.dpt || extensions.dstport),
     protocol: extensions.proto,
     // act is the canonical CEF action field ("blocked", "allowed", "alerted").
@@ -40356,10 +40361,14 @@ function parseWindowsRDS(line: string): NormalizedLog | null {
     source: computer ?? "windows-rds",
     level: evt?.level ?? "info",
     category: "authentication",
-    message: `RDS session${eidStr ? ` [EventID ${eidStr}]` : ""}${account ? ` user=${account}` : ""}${sessionName ? ` session=${sessionName}` : ""}${ipAddr ? ` src=${ipAddr}` : ""}`,
-    sourceIp: ipAddr ?? clientName,
+    message: `RDS session${eidStr ? ` [EventID ${eidStr}]` : ""}${account ? ` user=${account}` : ""}${sessionName ? ` session=${sessionName}` : ""}${ipAddr ? ` src=${ipAddr}` : ""}${clientName ? ` client=${clientName}` : ""}`,
+    // ClientName is the client machine's NetBIOS *host name*, not an IP — it must not
+    // fall back into the IP-typed sourceIp (EventID 4778 reconnects routinely carry
+    // ClientName with no IpAddress). Keep sourceIp IP-only; the client hostname is
+    // preserved in the message above.
+    sourceIp: ipAddr,
     user: account,
-    hostname: computer,
+    hostname: computer ?? clientName,
     rawLine: line,
     parserUsed: "win-rds",
   };

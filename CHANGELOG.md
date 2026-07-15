@@ -2,9 +2,27 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.269.0] - 2026-07-15
+
+### Fixed (Round 144 — full-audit verified defects, IP-field-corruption class)
+- **CEF parser wrote a hostname into the IP-typed `sourceIp`/`destinationIp`** — HIGH. The CEF parser
+  (`server/logParsers.ts`) built its `sourceIp` chain as `src || srcip || shost || sourceAddress` (and the mirror for
+  `destinationIp` with `dhost`). But `shost`/`dhost` are the CEF *Source/Destination Host Name* fields (hostnames) —
+  already mapped to `hostname` — and they were placed **ahead** of `sourceAddress`/`destinationAddress`, the long-form
+  IP fields. A CEF event such as `shost=web01.corp.local sourceAddress=203.0.113.9` therefore resolved
+  `sourceIp = "web01.corp.local"` and discarded the real IP. CEF is one of the most common ingest formats, so this
+  corrupted IP-based correlation, GeoIP/IOC enrichment, and blocklist matching across a broad class of events. **Fix:**
+  `shost`/`dhost` removed from the IP chains (they still feed `hostname`); `sourceIp = src || srcip || sourceAddress`,
+  `destinationIp = dst || dstip || destinationAddress`.
+- **Windows RDS parser fell back to `ClientName` (a NetBIOS hostname) for `sourceIp`** — MEDIUM. `parseWindowsRDS`
+  resolved `sourceIp: ipAddr ?? clientName`; `ClientName` is the client machine's NetBIOS host name, and EventID 4778
+  (session reconnect) routinely carries `ClientName` with no `IpAddress`, so a hostname landed in the IP-typed field.
+  **Fix:** `sourceIp` is now IP-only (`ipAddr`); the client hostname is preserved in the message (`client=…`) and
+  `hostname` falls back to it. Regression invariant #268.
+
 ## [2.268.0] - 2026-07-15
 
-### Round 144 — UEBA/BLADE audit: detect password spraying + kill two critical-severity false positives
+### Round 144 (parallel) — UEBA/BLADE audit: detect password spraying + kill two critical-severity false positives
 
 A two-facet adversarial audit of the BLADE / UEBA behavioral-anomaly engine
 (`server/uebaEngine.ts`). **Tenant isolation verified clean** (per-tenant baseline

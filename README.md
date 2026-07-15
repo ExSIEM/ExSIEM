@@ -9,19 +9,30 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.268.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.269.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.268.0) — Round 144: UEBA/BLADE audit — detect password spraying + kill two critical false positives:**
-> a two-facet adversarial audit of the behavioral-anomaly engine (`server/uebaEngine.ts`). Tenant isolation came back
-> **clean** (per-tenant baselines + tenant-qualified profile cache) and the statistical core (z-score, circular-hour
-> baseline, severity banding) verified **mathematically correct**. Three detector fixes: **(HIGH, silent miss)**
-> password spraying (T1110.003) was structurally undetectable — `detectBruteForce` groups by target user and needs ≥5
-> failures/user, but a spray is ~1 attempt across many accounts; added a source-keyed distinct-account aggregation.
-> **(MEDIUM, FP)** credential-dumping fired CRITICAL on the name "sam" (bare `sam\b`) — SAM now needs a dumping context,
-> and the missing tools (procdump/comsvcs/secretsdump/dcsync/nanodump) were added. **(MEDIUM, FP)** log-clearing fired
-> CRITICAL on "confi**rm**ed …app.log" and any "1102" substring — `rm` is now command-bounded and 1102 needs a
-> log/audit/security context. New test `tests/ueba-detectors.test.ts` drives the real detectors; tsc + security gate
-> green. See [CHANGELOG.md](CHANGELOG.md).
+> **Latest (2.269.0) — Round 144: two log parsers wrote a hostname into the IP-typed `sourceIp`/`destinationIp` field.**
+> Verified full-audit findings (the IP-field-corruption class). **HIGH — CEF (`server/logParsers.ts`):** the CEF parser's
+> `sourceIp`/`destinationIp` fallback chains included `shost`/`dhost` — which are CEF *Source/Destination Host Name*
+> (hostnames), already correctly mapped to `hostname` — and ordered them **ahead** of `sourceAddress`/`destinationAddress`
+> (the long-form IP fields). So a CEF event using `shost=web01.corp.local sourceAddress=203.0.113.9` wrote the hostname
+> into `sourceIp` and discarded the real IP. CEF is one of the most common ingest formats, so this broke IP correlation,
+> GeoIP/IOC enrichment, and blocklist matching for a broad class of events. **MEDIUM — Windows RDS:** `parseWindowsRDS`
+> resolved `sourceIp: ipAddr ?? clientName`, but `ClientName` is the client machine's NetBIOS *host name*; EventID 4778
+> (session reconnect) routinely carries `ClientName` with no `IpAddress`, so the hostname landed in `sourceIp`.
+> **Fix —** `shost`/`dhost` and `clientName` are removed from the IP chains (they feed `hostname` / the message);
+> `sourceIp`/`destinationIp` are now IP-only. tsc + security gate green (+1 invariant: #268). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.268.0) — Round 144 (parallel): UEBA/BLADE audit — detect password spraying + kill two critical false
+> positives:** a two-facet adversarial audit of the behavioral-anomaly engine (`server/uebaEngine.ts`). Tenant isolation
+> came back **clean** (per-tenant baselines + tenant-qualified profile cache) and the statistical core (z-score,
+> circular-hour baseline, severity banding) verified **mathematically correct**. Three detector fixes: **(HIGH, silent
+> miss)** password spraying (T1110.003) was structurally undetectable — `detectBruteForce` groups by target user and
+> needs ≥5 failures/user, but a spray is ~1 attempt across many accounts; added a source-keyed distinct-account
+> aggregation. **(MEDIUM, FP)** credential-dumping fired CRITICAL on the name "sam" (bare `sam\b`) — SAM now needs a
+> dumping context, and the missing tools (procdump/comsvcs/secretsdump/dcsync/nanodump) were added. **(MEDIUM, FP)**
+> log-clearing fired CRITICAL on "confi**rm**ed …app.log" and any "1102" substring — `rm` is now command-bounded and
+> 1102 needs a log/audit/security context. New test `tests/ueba-detectors.test.ts`. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.267.0) — Round 143: a `use:ai` API key could reconfigure AI (the `manage:ai` boundary).** A verified
 > full-audit finding. **MEDIUM (scope confinement):** the API-key write-floor (`server/apiKeyService.ts`) mapped the AI
