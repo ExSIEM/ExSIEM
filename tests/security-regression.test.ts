@@ -3077,6 +3077,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers.ts Windows RDS: sourceIp must be IP-only (ipAddr), not fall back to clientName (a NetBIOS hostname)");
 }
 
+// ── 269. IPv6 ULA (fc00::/7) must be classified private in asset risk + discovery ─
+{
+  const are = read("server/assetRiskEngine.ts");
+  const ad = read("server/assetDiscovery.ts");
+  // Both PRIVATE_IP_PATTERNS omitted IPv6 ULA, so an internal fd../fc.. host was scored
+  // internet-exposed (2x exposure multiplier) and auto-discovered as a "public" asset.
+  ok(/\/\^f\[cd\]\[0-9a-f\]\{2\}:\/i/.test(are),
+    "assetRiskEngine.ts: PRIVATE_IP_PATTERNS must include IPv6 ULA fc00::/7 (fc/fd) so internal IPv6 hosts aren't scored internet-exposed");
+  ok(/\/\^f\[cd\]\[0-9a-f\]\{2\}:\/i/.test(ad),
+    "assetDiscovery.ts: PRIVATE_IP_PATTERNS must include IPv6 ULA fc00::/7 so internal IPv6 hosts aren't auto-discovered as public assets");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -2,6 +2,20 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.270.0] - 2026-07-15
+
+### Fixed (Round 145 — full-audit verified defect)
+- **Internal IPv6 (ULA `fc00::/7`) hosts were scored internet-exposed and auto-discovered as "public" assets** — MEDIUM.
+  The `PRIVATE_IP_PATTERNS` lists in `server/assetRiskEngine.ts` and `server/assetDiscovery.ts` covered IPv4
+  RFC-1918/loopback/link-local/CGNAT and IPv6 `::1` + `fe80:`, but omitted IPv6 Unique Local Addresses `fc00::/7`
+  (`fc`/`fd` prefixes). A normal internal IPv6 host such as `fd12:3456:789a::1` was therefore classified public:
+  `assetRiskEngine.isPublicIp` returned true → `exposureMultiplier = 2.0`, doubling every ULA host's risk score (pushing
+  some across the medium→high boundary at 60), and `assetDiscovery.isRoutablePublicIP` returned true → the ULA was
+  upserted into `networkAssets` as a discovered "public" asset. Both paths are live-reachable (the 15-minute asset-risk
+  scheduler and the discovery interval / on-demand pass). **Fix:** both pattern lists now include ULA
+  (`/^f[cd][0-9a-f]{2}:/i`) and the full IPv6 link-local `/10` (`/^fe[89ab][0-9a-f]:/i`, covering `fe80`–`febf` rather
+  than only `fe80:`). Regression invariant #269.
+
 ## [2.269.0] - 2026-07-15
 
 ### Fixed (Round 144 — full-audit verified defects, IP-field-corruption class)

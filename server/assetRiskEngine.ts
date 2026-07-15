@@ -46,7 +46,8 @@ const PRIVATE_IP_PATTERNS = [
   /^169\.254\./,
   /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./, // CGNAT 100.64.0.0/10 (RFC 6598) — not internet-routable
   /^::1$/,
-  /^fe80:/i,
+  /^f[cd][0-9a-f]{2}:/i, // IPv6 Unique Local Addresses fc00::/7 (fc/fd) — internal, never internet-routable
+  /^fe[89ab][0-9a-f]:/i, // IPv6 link-local fe80::/10 (fe80–febf), not just fe80:
 ];
 
 function isPublicIp(ip: string | null | undefined): boolean {

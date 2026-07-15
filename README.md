@@ -9,9 +9,19 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.269.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.270.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.269.0) — Round 144: two log parsers wrote a hostname into the IP-typed `sourceIp`/`destinationIp` field.**
+> **Latest (2.270.0) — Round 145: internal IPv6 (ULA `fc00::/7`) hosts were scored internet-exposed and auto-discovered
+> as "public" assets.** A verified full-audit finding. **MEDIUM:** the `PRIVATE_IP_PATTERNS` lists in
+> `server/assetRiskEngine.ts` and `server/assetDiscovery.ts` covered IPv4 RFC-1918/loopback/link-local/CGNAT and IPv6
+> `::1`/`fe80:`, but **omitted IPv6 Unique Local Addresses `fc00::/7`** (`fc`/`fd`). So a normal internal IPv6 host like
+> `fd12:3456:789a::1` was classified public: the asset-risk engine applied the `exposureMultiplier = 2.0`
+> (systematically doubling every ULA host's risk score and pushing some across the medium→high band), and asset
+> discovery upserted the ULA into `networkAssets` as a discovered "public" asset. Both are live-reachable (the 15-min
+> risk scheduler + the discovery interval). **Fix —** both pattern lists now include ULA (`/^f[cd][0-9a-f]{2}:/i`) and
+> the full link-local `/10` (`fe80–febf`). tsc + security gate green (+1 invariant: #269). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.269.0) — Round 144: two log parsers wrote a hostname into the IP-typed `sourceIp`/`destinationIp` field.**
 > Verified full-audit findings (the IP-field-corruption class). **HIGH — CEF (`server/logParsers.ts`):** the CEF parser's
 > `sourceIp`/`destinationIp` fallback chains included `shost`/`dhost` — which are CEF *Source/Destination Host Name*
 > (hostnames), already correctly mapped to `hostname` — and ordered them **ahead** of `sourceAddress`/`destinationAddress`
