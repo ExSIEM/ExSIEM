@@ -2,9 +2,28 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.272.0] - 2026-07-15
+
+### Fixed (Round 146 — full-audit verified defect)
+- **UI-created Email and Jira alert connectors showed "active" but delivered zero alerts** — HIGH (silent alerting blind
+  spot). The integration UI renders each provider's `requiredFields` from the catalog (`server/routes/productionSiem.ts`)
+  as the config keys, and the create endpoint stores that config verbatim — but the notification senders
+  (`server/integrationService.ts`) read different key names. A connector could pass the "Test" button (which probes a
+  different field, e.g. the reachability HEAD on `baseUrl`) and show `active` while `sendNotificationToAllIntegrations`
+  dispatched with the wrong field and delivered nothing.
+  - **Email:** catalog collects `fromEmail`/`toEmails`; `sendEmailNotification` read only `config.from`/`config.to`, so
+    `config.to` was `undefined` and every alert email dropped (and `config.to.split(',')` could throw).
+  - **Jira:** catalog collects `baseUrl`; `sendJiraNotification` read only `config.instanceUrl`, so `new URL(undefined)`
+    failed the SSRF allow-list check and no issue was created. (ServiceNow uses `instanceUrl` in both catalog and sender,
+    which is why it worked — Jira's `baseUrl` was the odd one out.)
+  **Fix:** both senders accept either spelling — `config.to ?? config.toEmails`, `config.from ?? config.fromEmail`, and
+  `config.instanceUrl ?? config.baseUrl` — so UI-created connectors deliver while connectors already stored with the
+  canonical names keep working. The email sender also now returns a loud failure when no recipient is configured instead
+  of throwing. Regression invariant #270.
+
 ## [2.271.0] - 2026-07-15
 
-### Round 147 — UEBA: privilege-escalation now fires on a single decisive group-membership change
+### Round 147 (parallel) — UEBA: privilege-escalation now fires on a single decisive group-membership change
 
 - **MEDIUM (silent false negative) — a lone, unambiguous escalation was missed.**
   `detectPrivilegeEscalation` (`server/uebaEngine.ts`) required ≥2 privilege events

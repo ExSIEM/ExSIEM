@@ -9,16 +9,27 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.270.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.272.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.271.0) — Round 147: UEBA privilege-escalation now catches a lone decisive group-membership change:** a
-> follow-up from the UEBA audit (`server/uebaEngine.ts`). `detectPrivilegeEscalation` required ≥2 events in the window,
-> so a single unambiguous escalation — one Windows event `4728`/`4732`/`4756` (account added to a privileged group) or a
-> `net localgroup administrators <user> /add` — silently never fired, though attackers usually escalate once. The event
-> IDs are now word-bounded (a stray "4672" substring can't match), the group-add commands are captured, and a decisive
-> group-membership change fires on a single event at high severity; low-fidelity keyword hits (sudo/su/runas) still need
-> ≥2 for noise control. Test extended in `tests/ueba-detectors.test.ts`; tsc + security gate green.
-> See [CHANGELOG.md](CHANGELOG.md).
+> **Latest (2.272.0) — Round 146: UI-created Email and Jira alert connectors showed "active" but never delivered.** A
+> verified full-audit finding (silent alerting blind spot). **HIGH:** the integration UI collects each provider's config
+> under the catalog's field names, and the create endpoint stores that config verbatim — but the notification senders
+> (`server/integrationService.ts`) read *different* key names, so a connector that passed the "Test" button (which probes
+> a different field) delivered **zero** alerts. **Email:** the catalog collects `fromEmail`/`toEmails`, but
+> `sendEmailNotification` read only `config.from`/`config.to` → `to` was `undefined` → every alert email silently
+> dropped. **Jira:** the catalog collects `baseUrl`, but `sendJiraNotification` read only `config.instanceUrl` → every
+> alert issue-creation failed on an undefined URL (ServiceNow, which uses `instanceUrl` in both places, was the tell).
+> **Fix —** both senders now accept either spelling (`to ?? toEmails`, `from ?? fromEmail`, `instanceUrl ?? baseUrl`),
+> so UI-created connectors deliver without breaking any config already stored the canonical way; email now also fails
+> loudly when no recipient is configured. tsc + security gate green (+1 invariant: #270). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.271.0) — Round 147 (parallel): UEBA privilege-escalation now catches a lone decisive group-membership
+> change:** a follow-up from the UEBA audit (`server/uebaEngine.ts`). `detectPrivilegeEscalation` required ≥2 events in
+> the window, so a single unambiguous escalation — one Windows event `4728`/`4732`/`4756` (account added to a privileged
+> group) or a `net localgroup administrators <user> /add` — silently never fired, though attackers usually escalate once.
+> The event IDs are now word-bounded (a stray "4672" substring can't match), the group-add commands are captured, and a
+> decisive group-membership change fires on a single event at high severity; low-fidelity keyword hits (sudo/su/runas)
+> still need ≥2 for noise control. Test extended in `tests/ueba-detectors.test.ts`. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.270.0) — Round 145: internal IPv6 (ULA `fc00::/7`) hosts were scored internet-exposed and auto-discovered
 > as "public" assets.** A verified full-audit finding. **MEDIUM:** the `PRIVATE_IP_PATTERNS` lists in

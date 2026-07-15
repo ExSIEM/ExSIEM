@@ -3089,6 +3089,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "assetDiscovery.ts: PRIVATE_IP_PATTERNS must include IPv6 ULA fc00::/7 so internal IPv6 hosts aren't auto-discovered as public assets");
 }
 
+// ── 270. Email/Jira senders must accept the UI catalog field names (else zero delivery) ─
+{
+  const is = read("server/integrationService.ts");
+  // UI-created email connectors carry fromEmail/toEmails; Jira connectors carry baseUrl.
+  // The senders read only from/to and instanceUrl, so those connectors showed "active"
+  // (Test probes a different field) but delivered zero alerts. Senders must accept both.
+  ok(/const toValue = config\.to \?\? config\.toEmails;/.test(is) &&
+     /const fromValue = config\.from \?\? config\.fromEmail;/.test(is),
+    "integrationService.ts sendEmailNotification: must accept toEmails/fromEmail (UI catalog field names), not only to/from — else UI email connectors deliver nothing");
+  ok(/const instanceUrl = config\.instanceUrl \?\? config\.baseUrl;/.test(is) &&
+     /safeFetchJson\(`\$\{instanceUrl\}\/rest\/api\/3\/issue`/.test(is),
+    "integrationService.ts sendJiraNotification: must accept baseUrl (UI catalog field) as instanceUrl — else UI Jira connectors create zero issues");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

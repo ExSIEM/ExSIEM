@@ -620,11 +620,16 @@ export async function sendServiceNowNotification(
 }
 
 export async function sendJiraNotification(
-  config: { instanceUrl: string; email: string; apiToken: string; projectKey: string },
+  config: { instanceUrl?: string; baseUrl?: string; email: string; apiToken: string; projectKey: string },
   payload: NotificationPayload
 ): Promise<IntegrationResult> {
   try {
-    if (!(await isAllowedWebhookUrlSafe(config.instanceUrl))) {
+    // The integration UI catalog collects the Jira base URL as `baseUrl`, but this
+    // sender read only `instanceUrl` — so a UI-created Jira connector passed the "Test"
+    // (which probes baseUrl) yet dispatched with instanceUrl=undefined and created zero
+    // issues. Accept both (ServiceNow already uses instanceUrl in catalog + sender).
+    const instanceUrl = config.instanceUrl ?? config.baseUrl;
+    if (!instanceUrl || !(await isAllowedWebhookUrlSafe(instanceUrl))) {
       return { success: false, provider: 'jira', error: 'Instance URL is not allowed (must be a public HTTPS URL)' };
     }
     const priorityMap: Record<string, string> = {
@@ -669,7 +674,7 @@ export async function sendJiraNotification(
 
     const auth = Buffer.from(`${config.email}:${config.apiToken}`).toString('base64');
     
-    const response = await safeFetchJson(`${config.instanceUrl}/rest/api/3/issue`, {
+    const response = await safeFetchJson(`${instanceUrl}/rest/api/3/issue`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -845,21 +850,32 @@ export async function sendSplunkHECNotification(
 }
 
 export async function sendEmailNotification(
-  config: { from: string; to: string | string[]; },
+  config: { from?: string; to?: string | string[]; fromEmail?: string; toEmails?: string | string[]; },
   payload: NotificationPayload
 ): Promise<IntegrationResult> {
   try {
+    // Accept both the sender's canonical field names (from/to) AND the names the
+    // integration UI catalog collects for the Email provider (fromEmail/toEmails).
+    // The create endpoint stores the config verbatim, so a UI-created email connector
+    // only carries fromEmail/toEmails — reading config.to alone left it undefined and
+    // every alert email silently dropped while the connector still showed "active".
+    const toValue = config.to ?? config.toEmails;
+    const fromValue = config.from ?? config.fromEmail;
+    if (toValue === undefined || toValue === null || (typeof toValue === "string" && toValue.trim() === "")) {
+      intLog.warn(`Email notification NOT sent — no recipient configured (expected 'to' or 'toEmails')`);
+      return { success: false, provider: 'email_smtp', error: 'No recipient configured (to/toEmails)' };
+    }
     if (!process.env.SENDGRID_API_KEY) {
       // Report FAILURE, not success, when email can't actually be delivered.
       // Returning success here made the delivery counters treat dropped security
       // alerts as sent and flipped the connector's "Test" to active — a silent
       // alerting blind spot. Mirrors emailService.ts's no-key behavior.
-      intLog.warn(`Email notification NOT sent — SENDGRID_API_KEY unset (to ${Array.isArray(config.to) ? config.to.join(', ') : config.to})`);
+      intLog.warn(`Email notification NOT sent — SENDGRID_API_KEY unset (to ${Array.isArray(toValue) ? toValue.join(', ') : toValue})`);
       return { success: false, provider: 'email_smtp', error: 'SENDGRID_API_KEY not configured' };
     }
 
     const emoji = severityEmoji[payload.severity] || '';
-    const toAddresses = Array.isArray(config.to) ? config.to : config.to.split(',').map(e => e.trim());
+    const toAddresses = Array.isArray(toValue) ? toValue : toValue.split(',').map(e => e.trim()).filter(Boolean);
     
     const htmlBody = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
@@ -886,7 +902,7 @@ export async function sendEmailNotification(
     await Promise.race([
       mailService.send({
         to: toAddresses,
-        from: config.from || 'alerts@exsiem.io',
+        from: (typeof fromValue === "string" && fromValue) ? fromValue : 'alerts@exsiem.io',
         subject: `[${payload.severity.toUpperCase()}] ${payload.title.replace(/[\r\n]/g, ' ').substring(0, 200)}`,
         html: htmlBody,
       }),
