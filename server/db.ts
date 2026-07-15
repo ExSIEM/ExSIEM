@@ -32,7 +32,14 @@ const isNeon = process.env.DATABASE_URL.includes("neon.tech") ||
  *   Single server, 8 workers:          DB_POOL_MAX=80  (10 per worker)
  *   Multi-server, 8 nodes × 8 workers: DB_POOL_MAX=800 (10 per worker, set on PostgreSQL: max_connections=1000)
  */
-const POOL_TOTAL_MAX  = parseInt(process.env.DB_POOL_MAX     ?? "100",   10);
+// Default 50 (matches the documented scaling guidance above and cluster.ts's
+// startup log). The previous default of 100 equalled Postgres's own default
+// max_connections, leaving zero headroom for the copy pool, the replica pool,
+// the session store, and admin/backup sessions — a multi-worker boot could then
+// exceed the server ceiling. Operators who provisioned a higher max_connections
+// set DB_POOL_MAX explicitly.
+const POOL_TOTAL_MAX  = parseInt(process.env.DB_POOL_MAX     ?? "50",    10);
+const DB_MAX_CONNECTIONS = parseInt(process.env.DB_MAX_CONNECTIONS ?? "100", 10); // server ceiling, for the budget check
 const POOL_MIN        = parseInt(process.env.DB_POOL_MIN     ?? "2",     10);
 const IDLE_TIMEOUT    = parseInt(process.env.DB_IDLE_TIMEOUT ?? "30000", 10);
 
@@ -53,6 +60,7 @@ if (isNeon) {
     min: POOL_MIN,
     idleTimeoutMillis: IDLE_TIMEOUT,
     connectionTimeoutMillis: 5_000,
+    statement_timeout: 30_000, // bound runaway analytics queries on Neon too (parity with the pg branch)
   });
   db = drizzle({ client: pool, schema });
   dbConnLog.info(`[DB] Neon driver (pool ${POOL_PER_WORKER}/worker, ${RESOLVED_WORKER_COUNT} workers)`);
@@ -78,11 +86,16 @@ if (isNeon) {
 // In cluster mode, divide across workers so total = COPY_POOL_SIZE:
 //   COPY_POOL_SIZE=16, 4 workers → 4 per worker = 16 total
 // Default 16 total / 1 worker = 16 per single-process (dev); set explicitly for cluster.
-// Minimum 8 per worker: 4 batchLogWriter lanes + up to 4 overlapping COPYs
-// (medium lane at 500k EPS can have 2 in flight + headroom for other lanes).
+// Size as a TRUE share of the configured total (floor 4 = the 4 batchLogWriter
+// priority lanes; overlapping COPYs briefly queue rather than opening more
+// connections). The previous floor of 8 broke the "divide across workers"
+// invariant — for >4 workers every worker still grabbed 8, so total copy
+// connections grew as 8×workers and, together with the main pool, could exceed
+// the server's max_connections. A heavy-ingest single-worker deployment can
+// still raise COPY_POOL_SIZE.
 const COPY_POOL_SIZE = Math.max(
-  8,
-  Math.floor(parseInt(process.env.COPY_POOL_SIZE ?? "32", 10) / Math.max(1, RESOLVED_WORKER_COUNT))
+  4,
+  Math.floor(parseInt(process.env.COPY_POOL_SIZE ?? "16", 10) / Math.max(1, RESOLVED_WORKER_COUNT))
 );
 let copyPool: any;
 if (isNeon) {
@@ -92,6 +105,7 @@ if (isNeon) {
     max: COPY_POOL_SIZE,
     min: 1,
     connectionTimeoutMillis: 5_000,
+    statement_timeout: 60_000, // parity with the pg copy branch — bound a stuck COPY
   });
 } else {
   const { Pool: PgPool } = await import('pg');
@@ -116,6 +130,21 @@ pool.on?.("error", (err: any) => {
 copyPool.on?.("error", (err: any) => {
   dbConnLog.error(`[DB] idle COPY client error (recovered): ${err?.message ?? String(err)}`);
 });
+
+// Surface the combined connection budget so exhaustion is visible at boot, not
+// discovered under load. main + copy are per-worker × worker count; the replica
+// pool (if configured) adds another main-sized share. Warn loudly if the cluster
+// total could exceed the server's max_connections.
+{
+  const replicaConfigured = !!(process.env.DATABASE_REPLICA_URL?.trim());
+  const perWorker = POOL_PER_WORKER + COPY_POOL_SIZE;
+  const clusterTotal = perWorker * RESOLVED_WORKER_COUNT
+    + (replicaConfigured ? POOL_PER_WORKER * RESOLVED_WORKER_COUNT : 0);
+  dbConnLog.info(`[DB] connection budget: ${perWorker}/worker (main ${POOL_PER_WORKER} + copy ${COPY_POOL_SIZE}) × ${RESOLVED_WORKER_COUNT} workers${replicaConfigured ? " + replica" : ""} = ${clusterTotal} max`);
+  if (clusterTotal > DB_MAX_CONNECTIONS) {
+    dbConnLog.error(`[DB] connection budget ${clusterTotal} EXCEEDS DB_MAX_CONNECTIONS=${DB_MAX_CONNECTIONS} — raise Postgres max_connections or lower DB_POOL_MAX / COPY_POOL_SIZE to avoid "remaining connection slots reserved" errors under load.`);
+  }
+}
 
 // ── Read-replica routing + failover (Tier 2 HA) ──────────────────────────────
 //
@@ -155,7 +184,7 @@ if (REPLICA_URL) {
   if (replicaIsNeon) {
     const { Pool: NeonPool } = await import('@neondatabase/serverless');
     const { drizzle: neonDrizzle } = await import('drizzle-orm/neon-serverless');
-    replicaPool = new NeonPool({ connectionString: REPLICA_URL, max: REPLICA_POOL_MAX, min: POOL_MIN, idleTimeoutMillis: IDLE_TIMEOUT, connectionTimeoutMillis: 5_000 });
+    replicaPool = new NeonPool({ connectionString: REPLICA_URL, max: REPLICA_POOL_MAX, min: POOL_MIN, idleTimeoutMillis: IDLE_TIMEOUT, connectionTimeoutMillis: 5_000, statement_timeout: 30_000 });
     replicaDb = neonDrizzle({ client: replicaPool, schema });
   } else {
     const { Pool: PgPool } = await import('pg');

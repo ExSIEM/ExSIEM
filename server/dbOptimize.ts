@@ -69,7 +69,10 @@ const CRITICAL_INDEXES = [
 
   // Alerts
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_alerts_created_at ON alerts (created_at DESC)`,
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_alerts_dashboard ON alerts (tenant_id, status, severity, created_at DESC)`,
+  // NOTE: the (tenant_id, status, severity, created_at DESC) dashboard index is
+  // defined ONCE, below, as idx_alerts_tenant_status_sev. A byte-identical
+  // idx_alerts_dashboard used to sit here — a pure duplicate that added an index
+  // write per alert insert for no query benefit. Dropped in DROP_HEAVY_INDEXES.
   // Deduplication: unique partial index on fingerprint (non-NULL only) prevents duplicate
   // alert rows when multiple cluster workers fire for the same rule+IP in the same 5-min window
   `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_alerts_fingerprint_uniq ON alerts (fingerprint) WHERE fingerprint IS NOT NULL`,
@@ -118,9 +121,11 @@ const CRITICAL_INDEXES = [
   // Offenses: status for dashboard COUNT queries
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_offenses_tenant_status ON offenses (tenant_id, status, created_at DESC)`,
 
-  // log_offense_mapping — queried by offense_id and log_id (no index previously)
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_log_offense_map_offense ON log_offense_mapping (offense_id)`,
-  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_log_offense_map_log ON log_offense_mapping (log_id)`,
+  // log_offense_mapping — (offense_id) and (log_id) are already created by the
+  // schema (idx_log_offense_mapping_offense / _log via drizzle-kit push). The
+  // idx_log_offense_map_offense / _log pair here was a byte-identical duplicate
+  // set on a different name, doubling the index writes on this join table for no
+  // query benefit. Dropped in DROP_HEAVY_INDEXES.
 
   // ai_models — queried by tenant_id + is_enabled (no index previously)
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ai_models_tenant_enabled ON ai_models (tenant_id, is_enabled)`,
@@ -161,6 +166,20 @@ const CRITICAL_INDEXES = [
 
   // ai_model_status — unique per model_id so health upserts are O(1)
   `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_ai_model_status_model_id ON ai_model_status (model_id)`,
+
+  // offenses — the main list (getOffenses) is WHERE tenant_id=? ORDER BY
+  // last_updated DESC, id DESC LIMIT/OFFSET. Existing offense indexes cover
+  // (tenant_id, status) and (created_at) but none match this sort, so the list
+  // did a per-page sort of the tenant's offenses. This composite serves it directly.
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_offenses_tenant_updated ON offenses (tenant_id, last_updated DESC, id DESC)`,
+
+  // attack_paths — getAttackPaths(offenseId) is WHERE offense_id=? ORDER BY
+  // created_at DESC (no index on offense_id previously → seq scan of the table).
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_attack_paths_offense ON attack_paths (offense_id, created_at DESC) WHERE offense_id IS NOT NULL`,
+
+  // webhook_logs — delivery history is WHERE webhook_id=? ORDER BY created_at
+  // DESC (no index on webhook_id previously → seq scan of a high-write log table).
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_webhook_logs_webhook_created ON webhook_logs (webhook_id, created_at DESC)`,
 ];
 
 // GIN trigram indexes for text search (ILIKE / ExQL free-text).
@@ -245,6 +264,13 @@ const DROP_HEAVY_INDEXES = [
   // newest-first, so DESC wins. Postgres can still scan DESC backwards
   // efficiently if a query ever needs ASC.
   `DROP INDEX CONCURRENTLY IF EXISTS idx_security_logs_tenant_category_ts`,
+  // Byte-identical duplicate indexes removed from CRITICAL_INDEXES above. Drop
+  // any that were created by a previous install so the redundant write cost goes
+  // away. idx_alerts_dashboard === idx_alerts_tenant_status_sev; the
+  // idx_log_offense_map_* pair === the schema's idx_log_offense_mapping_* pair.
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_alerts_dashboard`,
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_log_offense_map_offense`,
+  `DROP INDEX CONCURRENTLY IF EXISTS idx_log_offense_map_log`,
 ];
 
 export async function optimizeDatabase(): Promise<{ applied: number; errors: number }> {

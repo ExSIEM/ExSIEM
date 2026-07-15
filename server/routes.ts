@@ -4084,10 +4084,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const limit = Math.min(parseInt(String(req.query.limit ?? "50"), 10) || 50, 200);
       const batches = await storage.getAgentQueryBatches(tenantId, { limit });
 
+      // Batched status rollup: one projected query for all batches' children
+      // instead of one getAgentQueries per batch (was up to `limit` round-trips).
+      const statusRows = await storage.getAgentQueryStatusesByBatch(tenantId, batches.map(b => b.id));
+      const statusesByBatch = new Map<string, string[]>();
+      const matchedByBatch = new Map<string, number>();
+      for (const r of statusRows) {
+        if (!r.queryBatchId) continue;
+        const arr = statusesByBatch.get(r.queryBatchId) ?? [];
+        arr.push(r.status);
+        statusesByBatch.set(r.queryBatchId, arr);
+        if ((r.rowCount ?? 0) > 0) matchedByBatch.set(r.queryBatchId, (matchedByBatch.get(r.queryBatchId) ?? 0) + 1);
+      }
+
       const out = [] as any[];
       for (const b of batches) {
-        const children = await storage.getAgentQueries(tenantId, { queryBatchId: b.id, limit: 2000 });
-        const statuses = children.map((c: any) => c.status);
+        const statuses = statusesByBatch.get(b.id) ?? [];
         const rollup = computeBatchRollupStatus(statuses);
         out.push({
           id: b.id,
@@ -4101,7 +4113,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           answered: statuses.filter((s: string) => s === "completed").length,
           failed: statuses.filter((s: string) => s === "failed").length,
           expired: statuses.filter((s: string) => s === "expired").length,
-          matched: children.filter((c: any) => (c.rowCount ?? 0) > 0).length,
+          matched: matchedByBatch.get(b.id) ?? 0,
         });
       }
       res.json(out);

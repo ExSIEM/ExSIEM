@@ -492,6 +492,7 @@ export interface IStorage {
   getAgentQueryById(id: string): Promise<AgentQuery | undefined>;
   getPendingAgentQueries(agentId: string): Promise<AgentQuery[]>;
   getAgentQueries(tenantId: string, filters?: { agentId?: string; status?: string; queryBatchId?: string; limit?: number }): Promise<AgentQuery[]>;
+  getAgentQueryStatusesByBatch(tenantId: string, batchIds: string[]): Promise<Array<{ queryBatchId: string | null; status: string; rowCount: number | null }>>;
   updateAgentQueryStatus(id: string, status: string, result?: any, rowCount?: number): Promise<AgentQuery>;
   expireStaleAgentQueries(): Promise<number>;
 
@@ -3243,6 +3244,16 @@ export class DatabaseStorage implements IStorage {
       .limit(Math.min(filters.limit ?? 200, 2000));
   }
 
+  // Batched status rollup for many query batches at once — one projected query
+  // (query_batch_id, status) instead of one getAgentQueries per batch (the N+1 in
+  // the /api/agents/queries/batches list). Returns rows the caller groups per batch.
+  async getAgentQueryStatusesByBatch(tenantId: string, batchIds: string[]): Promise<Array<{ queryBatchId: string | null; status: string; rowCount: number | null }>> {
+    if (batchIds.length === 0) return [];
+    return await db.select({ queryBatchId: agentQueries.queryBatchId, status: agentQueries.status, rowCount: agentQueries.rowCount })
+      .from(agentQueries)
+      .where(and(eq(agentQueries.tenantId, tenantId), inArray(agentQueries.queryBatchId, batchIds)));
+  }
+
   async createAgentQueryBatch(batch: InsertAgentQueryBatch): Promise<AgentQueryBatch> {
     const [result] = await db.insert(agentQueryBatches).values(batch as any).returning();
     return result;
@@ -5636,6 +5647,14 @@ export class MemStorage implements IStorage {
         && (!filters.queryBatchId || (q as any).queryBatchId === filters.queryBatchId))
       .sort((a, b) => new Date(b.createdAt as any).getTime() - new Date(a.createdAt as any).getTime())
       .slice(0, Math.min(filters.limit ?? 200, 2000));
+  }
+
+  async getAgentQueryStatusesByBatch(tenantId: string, batchIds: string[]): Promise<Array<{ queryBatchId: string | null; status: string; rowCount: number | null }>> {
+    this.agentQueriesMap = this.agentQueriesMap || new Map();
+    const ids = new Set(batchIds);
+    return Array.from(this.agentQueriesMap.values())
+      .filter((q: any) => q.tenantId === tenantId && ids.has(q.queryBatchId))
+      .map((q: any) => ({ queryBatchId: q.queryBatchId ?? null, status: q.status, rowCount: q.rowCount ?? null }));
   }
 
   // ── Fleet-wide live query broadcast (batch of per-agent queries) ─────────

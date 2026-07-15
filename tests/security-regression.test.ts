@@ -3563,6 +3563,44 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     `VERSION (${versionFile}) must match package.json version (${pkg.version}) — updateService reports currentVersion from VERSION`);
 }
 
+// ── 316. Postgres quick wins: connection budget, N+1 rollup, index dedup ─
+{
+  const dbts = read("server/db.ts");
+  // DB_POOL_MAX default lowered to 50 (was 100 = server max_connections, no headroom).
+  ok(/DB_POOL_MAX\s*\?\?\s*"50"/.test(dbts),
+    "db.ts POOL_TOTAL_MAX must default to 50, not the server's own max_connections");
+  // Copy-pool floor is a true share (4), not the old 8 that broke divide-across-workers.
+  ok(/const COPY_POOL_SIZE = Math\.max\(\s*4,/.test(dbts) && !/const COPY_POOL_SIZE = Math\.max\(\s*8,/.test(dbts),
+    "db.ts COPY_POOL_SIZE floor must be 4 (a true per-worker share), not 8");
+  // Boot-time combined-budget check errors when the cluster total exceeds the ceiling.
+  ok(/clusterTotal > DB_MAX_CONNECTIONS/.test(dbts) && /connection budget/.test(dbts),
+    "db.ts must log the combined connection budget and error if it exceeds DB_MAX_CONNECTIONS");
+
+  const st = read("server/storage.ts");
+  // Batched status rollup exists (kills the per-batch N+1).
+  ok(/getAgentQueryStatusesByBatch\(tenantId: string, batchIds: string\[\]\)/.test(st) &&
+     /inArray\(agentQueries\.queryBatchId, batchIds\)/.test(st),
+    "storage.ts must expose getAgentQueryStatusesByBatch using a single inArray query");
+  const rt = read("server/routes.ts");
+  ok(/getAgentQueryStatusesByBatch\(tenantId, batches\.map/.test(rt) &&
+     !/for \(const b of batches\)[\s\S]{0,400}getAgentQueries\(tenantId, \{ queryBatchId: b\.id/.test(rt),
+    "routes.ts /api/agents/queries/batches must batch the status rollup, not call getAgentQueries per batch");
+
+  const opt = read("server/dbOptimize.ts");
+  // Duplicate index CREATEs removed; their DROPs added so existing installs shed them.
+  ok(!/CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_alerts_dashboard /.test(opt) &&
+     /DROP INDEX CONCURRENTLY IF EXISTS idx_alerts_dashboard/.test(opt),
+    "dbOptimize.ts must not re-create idx_alerts_dashboard (dup of idx_alerts_tenant_status_sev) and must drop it");
+  ok(!/CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_log_offense_map_offense /.test(opt) &&
+     /DROP INDEX CONCURRENTLY IF EXISTS idx_log_offense_map_offense/.test(opt),
+    "dbOptimize.ts must not re-create idx_log_offense_map_offense (dup of schema idx_log_offense_mapping_offense) and must drop it");
+  // The three verified missing indexes are present.
+  ok(/idx_offenses_tenant_updated ON offenses \(tenant_id, last_updated DESC, id DESC\)/.test(opt) &&
+     /idx_attack_paths_offense ON attack_paths \(offense_id, created_at DESC\)/.test(opt) &&
+     /idx_webhook_logs_webhook_created ON webhook_logs \(webhook_id, created_at DESC\)/.test(opt),
+    "dbOptimize.ts must create the three query-verified indexes (offenses list sort, attack_paths by offense, webhook_logs history)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

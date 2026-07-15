@@ -2,6 +2,38 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.291.0] - 2026-07-15
+
+### Fixed (Round 167 — Postgres performance audit: zero-risk quick wins)
+Audited the live Postgres schema against the three (fragmented) index sources — `shared/schema.ts` (applied via
+`drizzle-kit push`), `server/dbOptimize.ts` (runtime `CREATE INDEX CONCURRENTLY` at boot), and the unrun `migrations/*.sql`
+— plus the actual query call sites, and landed only fixes verified against real queries and applied cleanly against a
+live PG 16 instance.
+- **Connection budget could exceed the server ceiling on multi-worker boot.** `server/db.ts` defaulted `DB_POOL_MAX` to
+  100 (equal to Postgres's own default `max_connections`), leaving zero headroom for the copy pool, replica pool, session
+  store, and admin sessions — a clustered boot could then exhaust connection slots. Default lowered to 50 (matches the
+  documented scaling guidance and the cluster.ts startup log). The copy pool's per-worker floor was 8, which broke the
+  "divide `COPY_POOL_SIZE` across workers" invariant (>4 workers each still grabbed 8, so copy connections grew as
+  `8×workers`); floor is now 4 and the env default is a true total of 16. A boot-time budget line now logs the combined
+  `(main + copy) × workers + replica` total and errors loudly if it exceeds `DB_MAX_CONNECTIONS`. `statement_timeout` is
+  now also set on the Neon main/copy/replica pools (parity with the pg branch) so runaway analytics can't pin a client.
+- **N+1 on the fleet live-query batch list.** `GET /api/agents/queries/batches` ran one `getAgentQueries` per batch (up
+  to `limit` round-trips) just to roll up child statuses. Replaced with a single projected
+  `getAgentQueryStatusesByBatch(tenantId, batchIds)` query (`query_batch_id, status, row_count`) grouped in memory —
+  one query for the whole page.
+- **Duplicate indexes removed.** `idx_alerts_dashboard` was byte-identical to `idx_alerts_tenant_status_sev`, and the
+  `idx_log_offense_map_offense`/`_log` pair duplicated the schema's `idx_log_offense_mapping_offense`/`_log` — each
+  duplicate cost an extra index write per insert on a high-write table for no query benefit. Their `CREATE`s were removed
+  from `dbOptimize.ts` and `DROP INDEX CONCURRENTLY IF EXISTS` added so existing installs shed them at next boot.
+- **Missing indexes for real query patterns added** (each verified against its call site, not speculative):
+  `idx_offenses_tenant_updated` on `offenses (tenant_id, last_updated DESC, id DESC)` for the main offense list's
+  `ORDER BY last_updated DESC, id DESC` sort; `idx_attack_paths_offense` on `attack_paths (offense_id, created_at DESC)`
+  for `getAttackPaths(offenseId)`; `idx_webhook_logs_webhook_created` on `webhook_logs (webhook_id, created_at DESC)` for
+  webhook delivery history. Candidates on `ueba_anomalies (linked_offense_id)` and a non-existent `cases` table were
+  investigated and dropped as unbacked by any query.
+
+tsc + security-regression gate (429) + smoke (13,882) green; all index statements applied cleanly against a live PG 16.
+
 ## [2.290.0] - 2026-07-15
 
 ### Fixed (Round 166 — external v10 code-analysis triage)

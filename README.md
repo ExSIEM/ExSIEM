@@ -9,9 +9,20 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.284.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.291.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.290.0) — Round 166: external code-analysis triage (v10 report).** Verified and fixed the actionable
+> **Latest (2.291.0) — Round 167: Postgres performance audit (zero-risk quick wins).** Audited the live schema against
+> the three fragmented index sources and the real query call sites. **Connection budget:** `DB_POOL_MAX` defaulted to 100
+> (= Postgres's own `max_connections`), leaving no headroom for the copy/replica/session pools — lowered to 50; the copy
+> pool's per-worker floor of 8 broke the "divide across workers" invariant (fixed to a true share), and a boot-time budget
+> line now logs `(main + copy) × workers + replica` and errors if it exceeds `DB_MAX_CONNECTIONS`; `statement_timeout` set
+> on the Neon pools for parity. **N+1:** `GET /api/agents/queries/batches` ran one query per batch to roll up child
+> statuses — replaced with a single projected batched query. **Duplicate indexes** (`idx_alerts_dashboard`,
+> `idx_log_offense_map_offense`/`_log`) that byte-for-byte duplicated existing indexes were removed and dropped at boot;
+> three **missing indexes** verified against real queries (offense list sort, `getAttackPaths`, webhook history) added.
+> tsc + gate (429) + smoke green; all index DDL applied cleanly against a live PG 16.
+
+> **Round 166: external code-analysis triage (v10 report).** Verified and fixed the actionable
 > findings from an external static-analysis report (which independently confirmed **0 critical / 0 high** and that prior
 > release-blockers stay fixed). **M-01 (Medium):** direct HTTP ingest (`/api/logs/ingest`) built `new Date(item.timestamp)`
 > for JSON and RFC3164 text without an `isNaN` guard, so a malformed timestamp became an Invalid Date that RangeErrors at
