@@ -2,6 +2,32 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.253.0] - 2026-07-14
+
+### Round 132 — Cortex XDR parser stuffed a username into the source-IP field
+
+- **HIGH — `parseCortexXDR` wrote a username into the IP-typed `sourceIp` field.**
+  The parser (`server/logParsers.ts`) set `sourceIp: obj.action_remote_ip ||
+  obj.actor_primary_username`. Cortex XDR events come in two shapes the parser accepts:
+  telemetry (`endpoint_id` + `event_type` + `actor_process_image_name`) and alert-export
+  (`alert_id` + `actor_process_image_name` + `host_name`). The alert-export shape carries
+  no `action_remote_ip`, so the `|| obj.actor_primary_username` fallback populated the
+  IP-typed `sourceIp` with a username string like `CORP\jdoe` — corrupting IP-based
+  correlation, GeoIP lookups, and threat-intel enrichment (which all treat `sourceIp` as
+  a network address). The user identity is already captured correctly and separately on
+  the `user` field (`actor_effective_username || user_name`), so the username was never
+  meant to be the source IP. **Fix:** drop the mistyped fallback (`sourceIp:
+  obj.action_remote_ip`), leaving `sourceIp` undefined when the event has no IP.
+
+- **Swept clean this round:** the recurring `mapSeverity/normalizeLevel(field || cond ?
+  a : b)` operator-precedence gate class was re-audited file-wide across the
+  3,800-parser library and confirmed fully closed (all four prior fixes hold, no new
+  variant), and the realtime/scheduler leader-singleton stop surface + WS/SSE transport
+  layers verified fully guarded.
+
+- **Gates:** `tsc --noEmit` 0 errors; security-regression invariants pass (+1: #254
+  Cortex XDR sourceIp type); smoke 13,882 pass.
+
 ## [2.252.0] - 2026-07-15
 
 ### System lockdown: the emergency unlock code was never generated or verified — the break-glass control was theater

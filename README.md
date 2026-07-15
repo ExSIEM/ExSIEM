@@ -9,9 +9,20 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.251.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.253.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.252.0) — System lockdown: the emergency unlock code was never generated or verified.** Third of four
+> **Latest (2.253.0) — Round 132: Cortex XDR parser stuffed a username into the source-IP field:** a verified
+> full-audit finding. **HIGH:** `parseCortexXDR` (`server/logParsers.ts`) set `sourceIp: obj.action_remote_ip ||
+> obj.actor_primary_username`. On the alert-export event shape the parser explicitly accepts (`alert_id` +
+> `actor_process_image_name` + `host_name`, which carries no `action_remote_ip`), that fallback wrote a **username**
+> like `CORP\jdoe` into the IP-typed `sourceIp` field — corrupting IP-based correlation, GeoIP, and threat-intel
+> enrichment for every alert-shape Cortex event. The user identity is already captured correctly and separately on the
+> `user` field, so the username fallback was never intended; it's removed, leaving `sourceIp` undefined when no IP is
+> present. A repo-wide sweep this round also re-confirmed the recurring `mapSeverity(field || cond ? a : b)`
+> operator-precedence class is fully clean across the 3,800-parser library. tsc + security gate green (+1 invariant).
+> See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.252.0) — System lockdown: the emergency unlock code was never generated or verified.** Third of four
 > greenlit dead-knob fixes (security-sensitive, built with a recovery path). `system_security` has an
 > `emergencyUnlockCode` (+ `failedUnlockAttempts`/`maxFailedUnlockAttempts`/`lockdownUntil`), but `enableSystemLockdown`
 > never generated/stored a code and `disableSystemLockdown` accepted an `emergencyCode` and ignored it — any admin could

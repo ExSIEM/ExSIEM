@@ -51665,7 +51665,12 @@ function parseCortexXDR(obj: any): NormalizedLog | null {
     level: /alert|malware|exploit|ransomware|critical|high/i.test(obj.alert_category || obj.category || obj.severity || obj.event_type || "") ? "error" : "warn",
     category: "edr",
     message: `[${obj.event_type || obj.category || "alert"}] ${obj.actor_process_image_name} ${obj.actor_process_command_line || ""}`.substring(0, 400),
-    sourceIp: obj.action_remote_ip || obj.actor_primary_username,
+    // sourceIp is IP-typed; do NOT fall back to actor_primary_username (a USERNAME).
+    // On the alert-export shape (alert_id + actor_process_image_name + host_name, no
+    // action_remote_ip) that fallback stuffed a username like "CORP\\jdoe" into
+    // sourceIp, corrupting IP-based correlation / GeoIP / threat-intel enrichment. The
+    // identity is already captured on `user` below; leave sourceIp undefined when no IP.
+    sourceIp: obj.action_remote_ip,
     hostname: obj.endpoint_name || obj.host_name,
     user: obj.actor_effective_username || obj.user_name,
     action: /alert|block|prevent/i.test(obj.alert_category || obj.action || "") ? "blocked" : undefined,

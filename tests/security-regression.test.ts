@@ -2864,6 +2864,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "storage.ts: disableSystemLockdown must support a superadmin bypass as the recovery path");
 }
 
+// ── 254. parseCortexXDR sourceIp must not fall back to a username ─
+{
+  const lp = read("server/logParsers.ts");
+  // sourceIp is IP-typed; the `|| obj.actor_primary_username` fallback stuffed a
+  // USERNAME into it on the alert-export shape (no action_remote_ip), corrupting
+  // IP-based correlation/GeoIP/threat-intel. The identity is captured on `user`.
+  ok(/sourceIp: obj\.action_remote_ip,\s*\n\s*hostname: obj\.endpoint_name/.test(lp) &&
+     !/sourceIp: obj\.action_remote_ip \|\| obj\.actor_primary_username/.test(lp),
+    "logParsers.ts parseCortexXDR: sourceIp must not fall back to actor_primary_username (a username in an IP-typed field corrupts correlation/GeoIP)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
