@@ -2,6 +2,38 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.252.0] - 2026-07-15
+
+### System lockdown: the emergency unlock code was never generated or verified — the break-glass control was theater
+
+Third of four dead-config-knob fixes the user greenlit (this one security-sensitive, implemented
+with a recovery path so it can't brick a tenant). The `system_security` lockdown feature has an
+`emergencyUnlockCode` column (plus `failedUnlockAttempts` / `maxFailedUnlockAttempts` /
+`lockdownUntil`), but `enableSystemLockdown` **never generated or stored a code**, and
+`disableSystemLockdown` **accepted an `emergencyCode` argument and ignored it entirely** — so any
+admin could unlock with no second factor, and the whole break-glass mechanism was inert.
+
+- **Fix — real generate-on-enable, verify-on-disable with lockout (`server/storage.ts`,
+  `server/routes.ts`).**
+  - `enableSystemLockdown` now generates a 144-bit code, stores **only its bcrypt hash**, and
+    returns the plaintext to the caller exactly once; the lockdown route surfaces it to the
+    operator with a "save this now, shown once" warning and strips the hash from every response.
+  - `disableSystemLockdown` verifies the supplied code **constant-time** (`bcrypt.compare`, run
+    even when the code is blank to keep timing flat). A wrong code increments
+    `failedUnlockAttempts`; on reaching `maxFailedUnlockAttempts` (default 5) it starts a 15-minute
+    cooldown (`lockdownUntil`) and resets the counter — a **temporary** lock, never a permanent
+    brick. During cooldown even a correct code is refused (rate-limits brute force).
+  - **Recovery path:** a superadmin may force-unlock without the code (the unlock route passes
+    `bypass` for superadmin role), so a lost code can never permanently lock out a tenant. Legacy
+    lockdowns with no stored code remain unlockable (backward-compatible). The unlock route maps
+    the typed errors to `401` (bad code) / `429` (cooldown) and audits every outcome.
+
+Verified end-to-end against a live Postgres (14 assertions): enable returns a plaintext code while
+storing a bcrypt hash; a wrong code is rejected and increments the counter; five wrong codes trip
+the cooldown and reset the counter; a correct code is refused during cooldown and accepted after it
+(clearing the stored code); superadmin bypass unlocks without a code; and a legacy no-code lockdown
+still unlocks. Gate invariant #253.
+
 ## [2.251.0] - 2026-07-14
 
 ### Round 131 — tenant-wide SOAR auto-response circuit breaker (opt-in, default off)
@@ -26,7 +58,6 @@ All notable changes to ExSIEM will be documented in this file.
   (default 10). New test `tests/soar-autoresponse-breaker.test.ts` (config parsing,
   fail-safe enable, clamping, trip decision, engine-wiring source invariants). tsc +
   security gate green.
-
 ## [2.250.0] - 2026-07-14
 
 ### SOAR: `approvalTimeoutMinutes` was configurable but never enforced — pending approvals lingered forever (and could fire stale containment)

@@ -11,7 +11,18 @@
 
 **Version 2.251.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.251.0) — Round 131: tenant-wide SOAR auto-response circuit breaker (opt-in, default off):** a hardening
+> **Latest (2.252.0) — System lockdown: the emergency unlock code was never generated or verified.** Third of four
+> greenlit dead-knob fixes (security-sensitive, built with a recovery path). `system_security` has an
+> `emergencyUnlockCode` (+ `failedUnlockAttempts`/`maxFailedUnlockAttempts`/`lockdownUntil`), but `enableSystemLockdown`
+> never generated/stored a code and `disableSystemLockdown` accepted an `emergencyCode` and ignored it — any admin could
+> unlock with no second factor. **Fix —** enable now generates a 144-bit code, stores only its **bcrypt hash**, and
+> returns the plaintext once (route shows it with a "save now" warning, strips the hash everywhere); disable verifies it
+> **constant-time**, increments `failedUnlockAttempts`, trips a 15-min cooldown (`lockdownUntil`) at the max (never a
+> permanent brick, correct code refused during cooldown), and lets a **superadmin force-unlock** as recovery. Verified
+> end-to-end on a live Postgres (14 assertions across the full state machine). Gate invariant #253; gate 332, tsc +
+> smoke (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.251.0) — Round 131: tenant-wide SOAR auto-response circuit breaker (opt-in, default off):** a hardening
 > backstop in the SOAR execution engine (`server/soarEngine.ts`). The per-playbook cooldown/concurrency caps bound a
 > *single* playbook, but nothing bounded a tenant's **aggregate** auto-response volume across *all* playbooks — so a
 > misconfigured detection rule or an attacker spraying distinct-entity alerts could drive a burst of destructive

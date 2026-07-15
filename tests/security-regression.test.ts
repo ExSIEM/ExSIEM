@@ -2847,6 +2847,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "index.ts: startup must schedule expireStalePendingApprovals so the approval-timeout knob is actually enforced");
 }
 
+// ── 253. System-lockdown must generate + verify a break-glass emergency code ─
+{
+  const st = stripComments(read("server/storage.ts"));
+  // enable stored NO code and disable IGNORED the supplied one — the "emergency unlock
+  // code" was pure theater (any admin could unlock). enable must now hash+store a
+  // generated code; disable must verify it constant-time with a failed-attempt cooldown,
+  // and allow a superadmin bypass so a lost code can't permanently brick a tenant.
+  ok(/emergencyUnlockCode = await bcrypt\.hash\(/.test(st),
+    "storage.ts: enableSystemLockdown must generate + bcrypt-hash an emergency unlock code");
+  ok(/bcrypt\.compare\(candidate, existing\.emergencyUnlockCode\)/.test(st),
+    "storage.ts: disableSystemLockdown must verify the emergency code constant-time (bcrypt.compare)");
+  ok(/LOCKDOWN_MAX_ATTEMPTS/.test(st) && /lockdownUntil: new Date\(now \+ COOLDOWN_MS\)/.test(st),
+    "storage.ts: disableSystemLockdown must enforce a failed-attempt cooldown (lockdownUntil) rather than permanently bricking");
+  ok(/if \(bypass\) \{[\s\S]{0,120}updateSystemSecurity/.test(st),
+    "storage.ts: disableSystemLockdown must support a superadmin bypass as the recovery path");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -178,6 +178,7 @@ import {
 import { db, pool, copyPool, isConnectionError } from "./db";
 import { eq, desc, asc, and, or, sql, gte, lte, count, ilike, isNull, ne, inArray } from "drizzle-orm";
 import { randomUUID, createHash, randomBytes } from "crypto";
+import bcrypt from "bcrypt";
 import { from as pgCopyFrom } from 'pg-copy-streams';
 import { pipeline } from 'stream/promises';
 import { computeThreatScore } from "./ingestThreatScoring";
@@ -287,8 +288,8 @@ export interface IStorage {
   getSystemSecurity(tenantId?: string): Promise<SystemSecurity | undefined>;
   createSystemSecurity(security: InsertSystemSecurity): Promise<SystemSecurity>;
   updateSystemSecurity(id: string, security: Partial<SystemSecurity>): Promise<SystemSecurity>;
-  enableSystemLockdown(tenantId: string, userId: string, allowSelfDeletion?: boolean): Promise<SystemSecurity>;
-  disableSystemLockdown(tenantId: string, emergencyCode?: string): Promise<SystemSecurity>;
+  enableSystemLockdown(tenantId: string, userId: string, allowSelfDeletion?: boolean): Promise<SystemSecurity & { emergencyUnlockCodePlaintext: string }>;
+  disableSystemLockdown(tenantId: string, opts?: { emergencyCode?: string; bypass?: boolean }): Promise<SystemSecurity>;
 
   // Role management operations
   createRole(role: InsertRole): Promise<Role>;
@@ -1261,28 +1262,40 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async enableSystemLockdown(tenantId: string, userId: string, allowSelfDeletion = false): Promise<SystemSecurity> {
+  async enableSystemLockdown(tenantId: string, userId: string, allowSelfDeletion = false): Promise<SystemSecurity & { emergencyUnlockCodePlaintext: string }> {
     // Check if system security record exists for tenant
     const existing = await this.getSystemSecurity(tenantId);
-    
+
+    // Generate a high-entropy break-glass unlock code and store ONLY its bcrypt hash.
+    // The plaintext is returned to the caller exactly once (the enable route surfaces
+    // it to the operator); it is never persisted or retrievable again. Previously
+    // enable stored no code at all and disable ignored the supplied one, so the
+    // "emergency unlock code" was pure theater — anyone with admin could unlock.
+    const emergencyUnlockCodePlaintext = randomBytes(18).toString("base64url"); // 144-bit
+    const emergencyUnlockCode = await bcrypt.hash(emergencyUnlockCodePlaintext, 12);
+
     const lockdownData = {
       isLocked: true,
       lockdownEnabledAt: new Date(),
       lockdownEnabledBy: userId,
       allowSelfDeletion,
       maintenanceMode: false,
+      emergencyUnlockCode,
+      failedUnlockAttempts: 0,
+      lockdownUntil: null,
       tenantId,
       updatedAt: new Date(),
     };
 
-    if (existing) {
-      return await this.updateSystemSecurity(existing.id, lockdownData);
-    } else {
-      return await this.createSystemSecurity(lockdownData);
-    }
+    const record = existing
+      ? await this.updateSystemSecurity(existing.id, lockdownData)
+      : await this.createSystemSecurity(lockdownData);
+    return { ...record, emergencyUnlockCodePlaintext };
   }
 
-  async disableSystemLockdown(tenantId: string, emergencyCode?: string): Promise<SystemSecurity> {
+  async disableSystemLockdown(tenantId: string, opts?: { emergencyCode?: string; bypass?: boolean }): Promise<SystemSecurity> {
+    const emergencyCode = opts?.emergencyCode;
+    const bypass = opts?.bypass === true; // superadmin recovery authority — see route
     const existing = await this.getSystemSecurity(tenantId);
     if (!existing) {
       throw new Error("No system security configuration found");
@@ -1294,11 +1307,58 @@ export class DatabaseStorage implements IStorage {
       lockdownEnabledBy: null,
       allowSelfDeletion: false,
       maintenanceMode: false,
+      emergencyUnlockCode: null,     // clear the break-glass code on unlock
       failedUnlockAttempts: 0,
+      lockdownUntil: null,
       updatedAt: new Date(),
     };
 
-    return await this.updateSystemSecurity(existing.id, unlockData);
+    // Superadmin bypass: the recovery path so a lost code can never permanently brick
+    // a tenant. (A compromised superadmin session can already do anything, so this
+    // does not weaken the second-factor's threat model, which is a compromised *admin*
+    // session.) Audited as a forced unlock by the route.
+    if (bypass) {
+      return await this.updateSystemSecurity(existing.id, unlockData);
+    }
+
+    // Cooldown: after too many bad attempts we set lockdownUntil; reject until it lapses
+    // (rate-limits brute force of the code). Superadmin bypass above skips this.
+    const now = Date.now();
+    if (existing.lockdownUntil && new Date(existing.lockdownUntil).getTime() > now) {
+      const secs = Math.ceil((new Date(existing.lockdownUntil).getTime() - now) / 1000);
+      throw new Error(`LOCKDOWN_COOLDOWN:${secs}`);
+    }
+
+    // Backward-compat: a lockdown enabled before this fix (or by the legacy path) has
+    // no stored code. Nothing to verify — allow the unlock so those tenants aren't
+    // bricked. (New lockdowns always store a code, so this only affects legacy rows.)
+    if (!existing.emergencyUnlockCode) {
+      return await this.updateSystemSecurity(existing.id, unlockData);
+    }
+
+    // Verify the supplied code (constant-time via bcrypt.compare). Always run a compare
+    // even when the code is absent/blank, against the real hash, to keep timing uniform.
+    const candidate = typeof emergencyCode === "string" ? emergencyCode : "";
+    const ok = await bcrypt.compare(candidate, existing.emergencyUnlockCode);
+    if (ok) {
+      return await this.updateSystemSecurity(existing.id, unlockData);
+    }
+
+    // Wrong code — increment the failed-attempt counter; on reaching the ceiling, start
+    // a cooldown window and reset the counter (temporary lock, never a permanent brick).
+    const failed = (existing.failedUnlockAttempts ?? 0) + 1;
+    const maxAttempts = existing.maxFailedUnlockAttempts ?? 5;
+    if (failed >= maxAttempts) {
+      const COOLDOWN_MS = 15 * 60 * 1000;
+      await this.updateSystemSecurity(existing.id, {
+        failedUnlockAttempts: 0,
+        lockdownUntil: new Date(now + COOLDOWN_MS),
+        updatedAt: new Date(),
+      });
+      throw new Error("LOCKDOWN_MAX_ATTEMPTS");
+    }
+    await this.updateSystemSecurity(existing.id, { failedUnlockAttempts: failed, updatedAt: new Date() });
+    throw new Error("LOCKDOWN_BAD_CODE");
   }
 
   // Notification Channels operations
@@ -7037,8 +7097,8 @@ export class MemStorage implements IStorage {
   async createSystemSecurity(_s: any): Promise<any> { throw new Error("Not implemented"); }
   async getSystemSecurity(_tenantId?: string): Promise<any> { return undefined; }
   async updateSystemSecurity(_tenantId: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
-  async enableSystemLockdown(_tenantId: string, _reason: string): Promise<any> { throw new Error("Not implemented"); }
-  async disableSystemLockdown(_tenantId: string): Promise<any> { throw new Error("Not implemented"); }
+  async enableSystemLockdown(_tenantId: string, _userId: string, _allowSelfDeletion?: boolean): Promise<any> { throw new Error("Not implemented"); }
+  async disableSystemLockdown(_tenantId: string, _opts?: { emergencyCode?: string; bypass?: boolean }): Promise<any> { throw new Error("Not implemented"); }
   async createRole(_r: any): Promise<any> { throw new Error("Not implemented"); }
   async getRoles(_tenantId?: string): Promise<any[]> { return []; }
   async getRole(_id: string): Promise<any> { return undefined; }

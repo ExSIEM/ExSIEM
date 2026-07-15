@@ -13812,21 +13812,26 @@ Be specific, actionable, and concise. Use security terminology.`;
       const userId = req.user?.claims?.sub || req.user?.id;
 
       const systemSec = await storage.enableSystemLockdown(tenantId, userId, allowSelfDeletion);
-      
+
       // Update maintenance message if provided
       if (maintenanceMessage) {
         await storage.updateSystemSecurity(systemSec.id, { maintenanceMessage });
       }
 
-      auditLog(SecurityEvents.SYSTEM_LOCKDOWN, { 
-        action: "lockdown_enabled", 
+      auditLog(SecurityEvents.SYSTEM_LOCKDOWN, {
+        action: "lockdown_enabled",
         allowSelfDeletion,
         maintenanceMessage: !!maintenanceMessage
       }, req);
 
-      const { emergencyUnlockCode, ...securityInfo } = systemSec;
-      res.json({ 
+      // Strip the stored HASH from the response; surface the PLAINTEXT emergency unlock
+      // code exactly once. It is required to unlock (a break-glass second factor beyond
+      // admin auth) and is never retrievable again — the operator must save it now.
+      const { emergencyUnlockCode, emergencyUnlockCodePlaintext, ...securityInfo } = systemSec;
+      res.json({
         message: "System lockdown enabled successfully",
+        emergencyUnlockCode: emergencyUnlockCodePlaintext,
+        warning: "Save this emergency unlock code now — it is shown only once and is required to disable lockdown. A superadmin can force-unlock if it is lost.",
         security: securityInfo
       });
     } catch (error: any) {
@@ -13844,16 +13849,40 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       const { emergencyCode } = req.body;
       const tenantId = req.tenantId;
+      // Superadmin is the recovery authority: it may force-unlock without the code so a
+      // lost code can never permanently brick a tenant. A tenant admin MUST supply the
+      // correct break-glass code (verified constant-time, with a failed-attempt cooldown).
+      const bypass = currentUser?.role === 'superadmin';
 
-      const systemSec = await storage.disableSystemLockdown(tenantId, emergencyCode);
+      let systemSec;
+      try {
+        systemSec = await storage.disableSystemLockdown(tenantId, { emergencyCode, bypass });
+      } catch (e: any) {
+        const msg = String(e?.message ?? e);
+        if (msg.startsWith("LOCKDOWN_COOLDOWN:")) {
+          const secs = Number(msg.split(":")[1]) || 900;
+          auditLog(SecurityEvents.SYSTEM_LOCKDOWN, { action: "lockdown_unlock_cooldown" }, req);
+          return res.status(429).json({ message: `Too many failed unlock attempts. Try again in ${secs} seconds.`, retryAfterSeconds: secs });
+        }
+        if (msg === "LOCKDOWN_MAX_ATTEMPTS") {
+          auditLog(SecurityEvents.SYSTEM_LOCKDOWN, { action: "lockdown_unlock_max_attempts" }, req);
+          return res.status(429).json({ message: "Too many failed unlock attempts — unlock is temporarily cooled down." });
+        }
+        if (msg === "LOCKDOWN_BAD_CODE") {
+          auditLog(SecurityEvents.SYSTEM_LOCKDOWN, { action: "lockdown_unlock_bad_code" }, req);
+          return res.status(401).json({ message: "Invalid emergency unlock code." });
+        }
+        throw e;
+      }
 
-      auditLog(SecurityEvents.SYSTEM_LOCKDOWN, { 
+      auditLog(SecurityEvents.SYSTEM_LOCKDOWN, {
         action: "lockdown_disabled",
-        usedEmergencyCode: !!emergencyCode
+        usedEmergencyCode: !!emergencyCode,
+        forcedBySuperadmin: bypass,
       }, req);
 
       const { emergencyUnlockCode, ...securityInfo } = systemSec;
-      res.json({ 
+      res.json({
         message: "System lockdown disabled successfully",
         security: securityInfo
       });
