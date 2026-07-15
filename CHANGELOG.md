@@ -2,6 +2,23 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.281.0] - 2026-07-15
+
+### Fixed (Round 156 — full-audit verified defect)
+- **A manually-run threat hunt never raised its `alertOnResults` alert** — LOW–MEDIUM. `POST /api/hunts/:id/run`
+  (`server/huntWorkbenchRoutes.ts`, the "Run now" path) re-implemented the hunt run inline — execute the ExQL query,
+  compute `triggered = hunt.alertOnResults && resultCount >= (hunt.alertThreshold ?? 1)`, persist `triggered` into
+  `hunt_results`, update `lastRunAt`/`lastRunCount` — but then consumed `triggered` nowhere. So a hunt that crossed its
+  alert threshold produced **no `alerts` row and no `hunt_alert` WebSocket broadcast** on a manual run. The scheduler
+  path (`runHunt`) raises both (fixed in Round 68), so `alertOnResults` fired when the scheduler ran a hunt but silently
+  did nothing when an analyst ran it by hand — a behavioral inconsistency, and divergent from the sibling
+  `savedSearches` design where one shared function alerts on both manual and scheduled runs. **Fix:** the manual handler
+  now inserts the same tenant-scoped alert and emits the same `hunt_alert` broadcast on a threshold crossing (best-effort,
+  wrapped so it never fails the run), while still returning the full result set inline for the analyst. Regression
+  invariant #281.
+  - (This round also audited compliance evaluation/scoring/evidence, the endpoint-agent server lifecycle, and the hunt
+    scheduler CAS — all verified correct and tenant-scoped, no defect.)
+
 ## [2.280.0] - 2026-07-15
 
 ### Fixed (Round 155 — full-audit verified defects)

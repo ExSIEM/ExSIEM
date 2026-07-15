@@ -3223,6 +3223,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "killChain.ts tacticForTechnique: technique id must be uppercased before TECHNIQUE_TO_TACTIC lookup");
 }
 
+// ── 281. Manual hunt run must raise the alert on threshold like the scheduler ─
+{
+  const hw = read("server/huntWorkbenchRoutes.ts");
+  // POST /api/hunts/:id/run persisted `triggered` but never inserted the alert /
+  // broadcast that runHunt() does, so alertOnResults fired on scheduled runs but not on
+  // a manual "Run now". The manual handler must mirror runHunt's alert block.
+  ok(/Hunt alert created \(manual run\)/.test(hw) &&
+     /wsManager\.broadcastToTenant\(hunt\.tenantId, "hunt_alert"/.test(hw),
+    "huntWorkbenchRoutes.ts POST /:id/run: a threshold-crossing manual hunt run must raise the alert + WS broadcast, matching the scheduler's runHunt");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -9,9 +9,20 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.280.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.281.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.280.0) — Round 155: four verified full-audit defects (Sigma import, MSSP tenant health, alert SLA, MITRE
+> **Latest (2.281.0) — Round 156: a manually-run threat hunt never raised its `alertOnResults` alert.** A verified
+> full-audit finding. **LOW–MEDIUM:** the "Run now" endpoint `POST /api/hunts/:id/run` (`server/huntWorkbenchRoutes.ts`)
+> re-implemented the run inline — execute query, compute `triggered = alertOnResults && count >= threshold`, persist it to
+> `hunt_results` — but then did nothing with `triggered`, so a hunt that crossed its threshold produced **no `alerts` row
+> and no `hunt_alert` WebSocket broadcast**. The scheduled path (`runHunt`) was fixed for exactly this in Round 68; the
+> manual path was missed, so `alertOnResults` fired when the scheduler ran a hunt but silently not when an analyst ran it
+> by hand. **Fix —** the manual handler now raises the same tenant-scoped alert + broadcast on a threshold crossing
+> (best-effort, never fails the run), while still returning the full result set inline. (This round's other three lanes —
+> compliance evaluation/scoring, endpoint-agent server lifecycle, and the hunt scheduler CAS — were audited and came back
+> clean.) tsc + security gate green (+1 invariant: #281). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.280.0) — Round 155: four verified full-audit defects (Sigma import, MSSP tenant health, alert SLA, MITRE
 > tactic labels).** **MEDIUM — Sigma import (`server/sigmaImporter.ts`):** an unsupported field modifier (`|cidr`,
 > `|base64`, `|gt`, …) fell through to a literal `contains` on the raw value, so importing a standard SigmaHQ
 > network/firewall pack (which uses `|cidr`) yielded rules imported `isEnabled:true` that can never match — with no error.
