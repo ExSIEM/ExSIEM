@@ -11,7 +11,16 @@
 
 **Version 2.270.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.270.0) — Round 145: internal IPv6 (ULA `fc00::/7`) hosts were scored internet-exposed and auto-discovered
+> **Latest (2.271.0) — Round 147: UEBA privilege-escalation now catches a lone decisive group-membership change:** a
+> follow-up from the UEBA audit (`server/uebaEngine.ts`). `detectPrivilegeEscalation` required ≥2 events in the window,
+> so a single unambiguous escalation — one Windows event `4728`/`4732`/`4756` (account added to a privileged group) or a
+> `net localgroup administrators <user> /add` — silently never fired, though attackers usually escalate once. The event
+> IDs are now word-bounded (a stray "4672" substring can't match), the group-add commands are captured, and a decisive
+> group-membership change fires on a single event at high severity; low-fidelity keyword hits (sudo/su/runas) still need
+> ≥2 for noise control. Test extended in `tests/ueba-detectors.test.ts`; tsc + security gate green.
+> See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.270.0) — Round 145: internal IPv6 (ULA `fc00::/7`) hosts were scored internet-exposed and auto-discovered
 > as "public" assets.** A verified full-audit finding. **MEDIUM:** the `PRIVATE_IP_PATTERNS` lists in
 > `server/assetRiskEngine.ts` and `server/assetDiscovery.ts` covered IPv4 RFC-1918/loopback/link-local/CGNAT and IPv6
 > `::1`/`fe80:`, but **omitted IPv6 Unique Local Addresses `fc00::/7`** (`fc`/`fd`). So a normal internal IPv6 host like

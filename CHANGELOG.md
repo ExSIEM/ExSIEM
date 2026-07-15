@@ -2,6 +2,25 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.271.0] - 2026-07-15
+
+### Round 147 — UEBA: privilege-escalation now fires on a single decisive group-membership change
+
+- **MEDIUM (silent false negative) — a lone, unambiguous escalation was missed.**
+  `detectPrivilegeEscalation` (`server/uebaEngine.ts`) required ≥2 privilege events
+  per user in the 10-minute window, so a single decisive act — one Windows event
+  `4728`/`4732`/`4756` (account added to a privileged group) or a
+  `net localgroup administrators <user> /add` — never fired, even though attackers
+  typically escalate once. **Fix:** the filter now word-bounds the event IDs
+  (`\b(4672|4728|4732|4756)\b`, so a stray "4672" substring can't match) and adds the
+  group-membership-add commands (`net localgroup …/add`, `Add-LocalGroupMember …admin`)
+  so a command-shape escalation with no Windows event id is captured; a **decisive**
+  indicator (adding an account to a privileged group) now fires on a single event at
+  high severity, while low-fidelity keyword hits (sudo/su/runas/text) still require ≥2
+  for noise control. Test extended in `tests/ueba-detectors.test.ts`. tsc + security
+  gate green. (Continues the UEBA audit follow-ups; slow-beacon window, remote-access
+  baseline population, and the zero-variance stddev severity floor remain tracked.)
+
 ## [2.270.0] - 2026-07-15
 
 ### Fixed (Round 145 — full-audit verified defect)
