@@ -11,7 +11,20 @@
 
 **Version 2.282.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.282.0) — Round 157: seed-data cleanup (backlog).** Two verified LOW demo-data findings from the Round 156
+> **Latest (2.283.0) — Round 158: tenant alert-threshold, OneLogin/JumpCloud parser fixes.** Four verified defects from a
+> multi-agent sweep of client-admin pages, under-sampled identity parsers, and report generation (a fifth — a report
+> alert-download querying a non-existent `alerts.source_ip` column → HTTP 500 — was fixed in the same batch). **(a)**
+> Editing a tenant's Alert Threshold on the admin page could **never** save: the column is a TEXT severity
+> (`critical|high|medium|low`) but the PATCH handler ran `Number(alertThreshold)` and rejected anything outside 0–100, so
+> every severity string became `NaN` → HTTP 400. It now validates against the severity vocabulary and stores the string.
+> **(b)** `parseOneLogin` scored severity by testing a **non-existent** string field (`obj.event_type`); OneLogin only
+> emits a numeric `event_type_id`, so every failed authentication (id 6) was logged as `info`. It now flags id 6 as
+> `warn`. **(c)** `parseOneLoginJson` had an **inverted** failure map (`typeId === 5 || 8`); 5 is success, 6 is failure,
+> 8 is logout — so successful logins were `warn` and failures `info`. Corrected to key off id 6. **(d)**
+> `parseJumpCloudB234Json` fell an OS string (`useragent.os`) back into the IP-typed `sourceIp` field; that fallback is
+> removed. tsc + security gate green (+4 invariants: #283–#286). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.282.0) — Round 157: seed-data cleanup (backlog).** Two verified LOW demo-data findings from the Round 156
 > schema/seed audit. **(a)** `demoSeeder` set a top-level `sourceIp` on `alerts` inserts, but the `alerts` table has no
 > such column, so Drizzle silently dropped it — the seeder's intent (an attacker IP on the alert) was lost. Real alerts
 > carry the source IP in the description/metadata; the seeder now does too (the one random-alert path that lacked it in

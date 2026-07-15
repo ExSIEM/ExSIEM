@@ -3995,7 +3995,7 @@ function parseOneLogin(obj: any): NormalizedLog | null {
   if (!obj.event_type_id && !obj.actor_user_name) return null;
   return {
     timestamp: obj.created_at ? new Date(obj.created_at) : new Date(),
-    source: "onelogin", level: /fail|denied|locked|mfa_denied/i.test(obj.event_type || "") ? "warn" : "info",
+    source: "onelogin", level: (Number(obj.event_type_id) === 6 || /fail|denied|locked|mfa_denied/i.test(obj.event_type || "")) ? "warn" : "info",
     category: "authentication",
     message: `${obj.event_type || ""} by ${obj.actor_user_name || "unknown"}`,
     sourceIp: obj.ipaddr, user: obj.actor_user_name || obj.user_name,
@@ -47083,8 +47083,8 @@ function parseOneLoginJson(obj: any): NormalizedLog | null {
   const ipAddr = String(obj.ipaddr ?? obj.ip_addr ?? "");
   const appName = String(obj.app_name ?? obj.service_directory_id ?? "");
   const policyName = String(obj.policy_name ?? "");
-  // type IDs 5=login_fail, 6=login, 8=mfa_denied
-  const isFail = typeId === 5 || typeId === 8 || /fail|denied|error/i.test(typeName);
+  // OneLogin event_type_id: 5=login_success, 6=login_failed, 8=logout
+  const isFail = typeId === 6 || /fail|denied|error/i.test(typeName);
   return {
     timestamp: new Date(obj.created_at ?? obj.timestamp ?? Date.now()),
     source: "onelogin",
@@ -64686,7 +64686,7 @@ function parseJumpCloudB234Json(line: string): NormalizedLog | null {
       level: mapSeverity(obj.severity || obj.level || "info"),
       category: "security",
       message: obj.message || obj.event_type || obj.description || "",
-      sourceIp: obj.src_ip || obj.source_ip || obj.useragent?.os,
+      sourceIp: obj.src_ip || obj.source_ip,
       destinationIp: obj.dst_ip || obj.dest_ip,
       user: obj.user || obj.initiated_by?.email || obj.username,
       hostname: obj.hostname || obj.system?.hostname || obj.host,

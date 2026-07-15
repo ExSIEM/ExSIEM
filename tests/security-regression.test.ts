@@ -3248,6 +3248,51 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "fullIntegrationSeeder.ts runEnhancementPass: off_hours/dns_tunnel offenses must be seeded with their real logs, not empty arrays");
 }
 
+// ── 283. Alert-report download must not query a nonexistent alerts.source_ip column ─
+{
+  const rt = read("server/routes.ts");
+  // The /reports/:id/download alert branch selected `source_ip` from alerts, which has no
+  // such column → Postgres error → HTTP 500 for every "alert"-type report. Source it from
+  // metadata->>'sourceIp' (where alerts actually keep it).
+  ok(/SELECT id, title, severity, category, status, metadata->>'sourceIp' AS "sourceIp", created_at AS "createdAt"\s+FROM alerts/.test(rt) &&
+     !/source_ip AS "sourceIp"\s+FROM alerts/.test(rt),
+    "routes.ts /reports/:id/download alert branch: must not SELECT alerts.source_ip (no such column → 500); read metadata->>'sourceIp'");
+}
+
+// ── 284. Tenant PATCH alertThreshold must validate the severity vocabulary, not coerce to a number ─
+{
+  const rt = read("server/routes.ts");
+  // alertThreshold is a TEXT column (critical|high|medium|low). The old handler did
+  // Number(alertThreshold) and rejected anything outside 0-100, so every severity string
+  // (e.g. "high") became NaN → HTTP 400 and the setting could never be saved.
+  ok(/alertThreshold !== undefined\)\s*\{[\s\S]{0,220}\["critical", ?"high", ?"medium", ?"low"\]\.includes\(alertThreshold\)/.test(rt) &&
+     !/alertThreshold !== undefined\)\s*\{\s*const at = Number\(alertThreshold\)/.test(rt),
+    "routes.ts tenant PATCH: alertThreshold must be validated against critical|high|medium|low, not Number()-coerced");
+}
+
+// ── 285. OneLogin parsers must flag failed authentication (event_type_id 6) as warn ─
+{
+  const lp = read("server/logParsers.ts");
+  // parseOneLogin previously tested a non-existent string field (obj.event_type); OneLogin
+  // only emits numeric event_type_id, so every failed login (id 6) was scored "info".
+  ok(/Number\(obj\.event_type_id\) === 6 \|\| \/fail\|denied\|locked\|mfa_denied\/i\.test\(obj\.event_type \|\| ""\)\) \? "warn" : "info"/.test(lp),
+    "logParsers.ts parseOneLogin: failed auth (event_type_id 6) must map to level warn");
+  // parseOneLoginJson had an inverted map (5 & 8 as fail); 5=success, 6=fail, 8=logout.
+  ok(/const isFail = typeId === 6 \|\| \/fail\|denied\|error\/i\.test\(typeName\)/.test(lp) &&
+     !/const isFail = typeId === 5 \|\| typeId === 8/.test(lp),
+    "logParsers.ts parseOneLoginJson: isFail must key off event_type_id 6, not the inverted 5/8");
+}
+
+// ── 286. JumpCloud parser must not fall back an OS string into the sourceIp field ─
+{
+  const lp = read("server/logParsers.ts");
+  // parseJumpCloudB234Json used `obj.src_ip || obj.source_ip || obj.useragent?.os`, so a
+  // useragent OS string ("Windows") corrupted the IP-typed sourceIp field.
+  ok(/sourceIp: obj\.src_ip \|\| obj\.source_ip,/.test(lp) &&
+     !/sourceIp: obj\.src_ip \|\| obj\.source_ip \|\| obj\.useragent\?\.os/.test(lp),
+    "logParsers.ts parseJumpCloudB234Json: sourceIp must not fall back to useragent.os (an OS string, not an IP)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

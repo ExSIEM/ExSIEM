@@ -2,6 +2,29 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.283.0] - 2026-07-15
+
+### Fixed (Round 158 — tenant admin + identity parser defects, multi-agent sweep)
+- **Tenant Alert Threshold could never be saved** — HIGH. `server/routes.ts` `PATCH /api/tenants/:id` validated
+  `alertThreshold` with `Number(alertThreshold)` and required `0 ≤ n ≤ 100`, but the column is a TEXT severity
+  (`shared/schema.ts`: `text("alert_threshold")`, values `critical|high|medium|low`) and the admin dropdown emits those
+  strings. `Number("high")` is `NaN`, so every save returned HTTP 400 and the setting silently never updated. **Fix:**
+  validate `alertThreshold` against `["critical","high","medium","low"]` and store the string.
+- **OneLogin `parseOneLogin` mis-scored failed authentication as `info`** — HIGH. Severity was derived from
+  `/fail|denied|locked|mfa_denied/.test(obj.event_type)`, but OneLogin events carry only a numeric `event_type_id`
+  (the same parser maps `6 → login_failed` a few lines below); `obj.event_type` is always `undefined`, so every failed
+  login was `info` and never surfaced. **Fix:** flag `event_type_id === 6` (plus the existing string test) as `warn`.
+- **OneLogin `parseOneLoginJson` had an inverted failure map** — MEDIUM (latent; dispatched after `parseOneLogin`).
+  `isFail = typeId === 5 || typeId === 8` marked successes (5) and logouts (8) as failures while missing real failures
+  (6). **Fix:** `isFail = typeId === 6 || /fail|denied|error/.test(typeName)`, matching OneLogin's documented codes.
+- **JumpCloud `parseJumpCloudB234Json` corrupted `sourceIp` with an OS string** — MEDIUM. The fallback chain
+  `obj.src_ip || obj.source_ip || obj.useragent?.os` let a user-agent OS string (e.g. "Windows") populate the IP-typed
+  `sourceIp` field. **Fix:** drop the `useragent.os` fallback.
+- **Alert-type report download queried a non-existent `alerts.source_ip` column** — HIGH (fixed earlier in this batch).
+  The `/reports/:id/download` alert branch did `SELECT ... source_ip AS "sourceIp" FROM alerts`, but `alerts` has no such
+  column → Postgres error → HTTP 500 for every alert-type report. **Fix:** source it from `metadata->>'sourceIp'`.
+- Security-regression gate: **+4 invariants (#283–#286)**, 389 total, all green. tsc clean; smoke 13,882 passing.
+
 ## [2.282.0] - 2026-07-15
 
 ### Fixed (Round 157 — seed-data cleanup, verified backlog items)

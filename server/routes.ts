@@ -3305,9 +3305,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         updateData.contactEmail = contactEmail;
       }
       if (alertThreshold !== undefined) {
-        const at = Number(alertThreshold);
-        if (!Number.isFinite(at) || at < 0 || at > 100) return res.status(400).json({ message: "alertThreshold must be a number between 0 and 100" });
-        updateData.alertThreshold = at;
+        if (!["critical", "high", "medium", "low"].includes(alertThreshold))
+          return res.status(400).json({ message: "alertThreshold must be one of critical|high|medium|low" });
+        updateData.alertThreshold = alertThreshold;
       }
       if (emailEnabled !== undefined) {
         if (typeof emailEnabled !== "boolean") return res.status(400).json({ message: "emailEnabled must be a boolean" });
@@ -7716,7 +7716,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         // that also bounds rows so a giant alert backlog can't blow up the
         // CSV download.
         const alertResult = await db.execute(sql`
-          SELECT id, title, severity, category, status, source_ip AS "sourceIp", created_at AS "createdAt"
+          SELECT id, title, severity, category, status, metadata->>'sourceIp' AS "sourceIp", created_at AS "createdAt"
           FROM alerts
           WHERE tenant_id = ${tenantId}
           ${validRange ? sql`AND created_at >= ${fromDt} AND created_at <= ${toDt}` : sql``}
