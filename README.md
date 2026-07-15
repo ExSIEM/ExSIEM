@@ -9,9 +9,22 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.282.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.284.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.283.0) — Round 158: tenant alert-threshold, OneLogin/JumpCloud parser fixes.** Four verified defects from a
+> **Latest (2.284.0) — Round 159: threat-intel/IOC audit — simulated-intel labeling, feed-poison filter, IOC-rep
+> verdict, attribution ambiguity:** a three-facet adversarial audit. Tenant isolation, SSRF (MISP fully guarded), TLS,
+> and SQL-injection all came back **clean**; `threatIntelHub`'s remote fetch is inert dead code. Four fixes: **(HIGH,
+> honesty)** the community network's built-in demo IOCs (random "seen-by-N" counts + malware families) were served
+> **unlabeled** via `/enrichment` and `/trending` (`is_simulated` only reached `/feed`) — now propagated everywhere.
+> **(MEDIUM, feed poisoning)** the MISP ingest path stored IOC values verbatim, so a hostile MISP could inject
+> `127.0.0.1`/`google.com` as high-confidence IOCs → alert flooding; a new `isUnsafeIocValue` filter rejects
+> private/reserved IPs, common-benign domains, and over-long values. **(MEDIUM, IP-rep)** an active known-bad IOC with
+> `threatLevel:'low'` was classified `clean` (now floored at `suspicious`), and the IP lookup gained a `type='IP'`
+> guard. **(MEDIUM, attribution)** near-identical RaaS actors all scored "high" (misdirection) — now only a clearly
+> dominant leader keeps "high", else the cluster is demoted + flagged `ambiguous`. New test
+> `tests/threat-intel-audit.test.ts` (38 assertions); tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.283.0) — Round 158: tenant alert-threshold, OneLogin/JumpCloud parser fixes.** Four verified defects from a
 > multi-agent sweep of client-admin pages, under-sampled identity parsers, and report generation (a fifth — a report
 > alert-download querying a non-existent `alerts.source_ip` column → HTTP 500 — was fixed in the same batch). **(a)**
 > Editing a tenant's Alert Threshold on the admin page could **never** save: the column is a TEXT severity

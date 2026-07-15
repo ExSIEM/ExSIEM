@@ -2,6 +2,49 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.284.0] - 2026-07-15
+
+### Round 159 — threat-intel/IOC audit: simulated-intel labeling, feed-poison filter, IOC-rep verdict, attribution ambiguity
+
+A three-facet adversarial audit of the threat-intel / IOC subsystem. Tenant
+isolation, SSRF (MISP fully guarded via DNS-pinning `safeFetchJson` + redirect
+refusal), TLS, and SQL-injection all verified **clean**; `threatIntelHub`'s
+remote-feed fetch is inert dead code (no live SSRF). Four findings fixed:
+
+- **HIGH (honesty) — fabricated community intel surfaced unlabeled.** The community
+  threat network's built-in demo IOCs (random "seen by N installations" counts +
+  random malware families) were served **unlabeled** via `GET /api/community/enrichment`
+  and `/trending` — the `is_simulated` flag was only propagated by `/feed`, so an
+  analyst saw invented corroboration as real and could escalate on it.
+  `enrichWithCommunityData` now selects `BOOL_OR(is_simulated)` and returns
+  `simulated`; `/trending` `topIocs` + `threatOfTheDay` surface `isSimulated`.
+
+- **MEDIUM (feed poisoning) — no filter on ingested IOC values.** The MISP ingest
+  path stored `attribute.value` verbatim, so a hostile/spoofed/compromised MISP could
+  push private/reserved IPs (`127.0.0.1`, RFC1918, `169.254.169.254`), `0.0.0.0`, or
+  ubiquitous domains (`google.com`, `amazonaws.com`) as high-confidence (`to_ids`=90)
+  IOCs → a flood of "Threat Intel Match" alerts against normal traffic. New
+  `isUnsafeIocValue()` rejects private/reserved IPs, a bundled common-benign-domain
+  denylist (apex + subdomains), and over-long/empty values; `mispAttributeToIoc`
+  skips (returns null) for unsafe values.
+
+- **MEDIUM (IP reputation).** (a) An **active** entry in the tenant's own IOC DB with
+  `threatLevel: 'low'` scored 35 and fell through to classification `'clean'`,
+  contradicting the match — an IOC hit now floors the verdict at `'suspicious'`. (b)
+  The IOC IP lookup matched `value` for any IOC type; added a `type='IP'` guard.
+
+- **MEDIUM (attribution) — multiple simultaneous "high-confidence" actors.** Several
+  RaaS actors share ~19/20 techniques, so a generic ransomware TTP set scored many of
+  them "high" and presented an arbitrary #1 (misdirection). `attributeThreatActors`
+  now keeps "high" only for a single clearly-dominant leader (score exceeds the
+  runner-up by ≥ 10); otherwise the whole high cluster is demoted to "medium" and
+  flagged `ambiguous`.
+
+New test `tests/threat-intel-audit.test.ts` (38 assertions, behavioral over the
+exported surfaces + source invariants). tsc + security gate green. (Tracked
+follow-ups: IPv6 IOC canonicalization, MISP key encryption at rest, private-IP
+exclusion before community share, attribution sub-technique match gap.)
+
 ## [2.283.0] - 2026-07-15
 
 ### Fixed (Round 158 — tenant admin + identity parser defects, multi-agent sweep)
