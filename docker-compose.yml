@@ -91,7 +91,12 @@ services:
     container_name: exsiem-app
     restart: unless-stopped
     ports:
-      - "${PORT:-5000}:5000"
+      # Quick-start publishes the app port on ALL interfaces by default. For
+      # anything beyond a local lab use deploy/docker-compose.yml (binds
+      # 127.0.0.1 behind nginx/TLS with rate-limit zones), or set
+      # APP_BIND=127.0.0.1 in .env to keep the raw Node HTTP port off public
+      # interfaces here. Syslog/NetFlow stay public so collectors can reach them.
+      - "${APP_BIND:-0.0.0.0}:${PORT:-5000}:5000"
       - "5514:5514/udp"   # Syslog UDP
       - "5514:5514/tcp"   # Syslog TCP
       - "2055:2055/udp"   # NetFlow v5/v9

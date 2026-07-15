@@ -11,7 +11,20 @@
 
 **Version 2.284.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.289.0) — Round 165: retention cross-tenant deletion + offense AI-summary false-negative.** A multi-agent
+> **Latest (2.290.0) — Round 166: external code-analysis triage (v10 report).** Verified and fixed the actionable
+> findings from an external static-analysis report (which independently confirmed **0 critical / 0 high** and that prior
+> release-blockers stay fixed). **M-01 (Medium):** direct HTTP ingest (`/api/logs/ingest`) built `new Date(item.timestamp)`
+> for JSON and RFC3164 text without an `isNaN` guard, so a malformed timestamp became an Invalid Date that RangeErrors at
+> the DB insert → 500 + poisoned batch flush; both branches now route through a shared `safeDate` helper (the agent path
+> already had this guard). **M-04 (Medium):** cluster update delivery was fail-open when `CLUSTER_NODE_ALLOWLIST` is
+> unset — it now fails **closed** in production (delivering `CLUSTER_KEY`, which grants RCE on delivery, only to pinned
+> node IPs) unless `EXSIEM_ALLOW_UNPINNED_CLUSTER_NODES=true`. **M-02 (Medium):** the `VERSION` file had drifted to
+> 2.245.0 while `package.json` was 2.289.0 (and `updateService` reports `currentVersion` from `VERSION`) — synced, plus a
+> gate invariant that now fails on any future drift. **M-03/L-01:** root `docker-compose.yml` gained an `APP_BIND` knob
+> (default unchanged) + a pointer to the production compose, and `installer_test.sh` is now path-relative. tsc + security
+> gate green (+3 invariants: #313–#315). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.289.0) — Round 165: retention cross-tenant deletion + offense AI-summary false-negative.** A multi-agent
 > sweep of AI/ML, compliance/reporting, deception/zero-trust/supply-chain, and provisioning; the compliance and
 > deception lanes came back clean. **(a)** HIGH multi-tenant break: a **tenant admin could edit the platform-wide default
 > retention policy** (its `tenantId` is NULL). `updateRetentionPolicyWithTenantCheck` matched `tenantId = me OR tenantId

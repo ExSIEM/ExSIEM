@@ -2,6 +2,32 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.290.0] - 2026-07-15
+
+### Fixed (Round 166 — external v10 code-analysis triage)
+Verified and fixed the actionable findings from an external static-analysis report (which independently found 0 critical /
+0 high and confirmed prior release-blockers remain fixed).
+- **M-01 (Medium) — direct HTTP ingest could create Invalid Date from malformed timestamps.** `server/routes.ts`
+  `/api/logs/ingest` built `new Date(item.timestamp)` / `new Date(item["@timestamp"])` (JSON) and
+  `new Date("<rfc3164> <year>")` (text) with no `isNaN` check; a bad value became an Invalid Date that RangeError-throws
+  at the DB insert → 500 and poisons the batch flush for other senders. **Fix:** a shared `safeDate` helper (isNaN → now)
+  now normalizes both branches, matching the agent path's existing guard.
+- **M-04 (Medium) — cluster update delivery was fail-open without an allowlist.** `server/updateService.ts` warned but
+  still delivered `CLUSTER_KEY` (which triggers `git pull && npm run build` = RCE on the node) to any DB-listed node IP
+  when `CLUSTER_NODE_ALLOWLIST` was unset. **Fix:** fail **closed** in `NODE_ENV=production` unless
+  `EXSIEM_ALLOW_UNPINNED_CLUSTER_NODES=true`; non-production keeps the legacy warn-and-allow behavior.
+- **M-02 (Medium) — VERSION file drifted from package.json.** `VERSION` was `2.245.0` while `package.json` was `2.289.0`,
+  and `updateService.readCurrentVersion` reports from `VERSION` → wrong reported version. **Fix:** synced `VERSION` to the
+  release version and added a security-regression invariant that fails whenever `VERSION` ≠ `package.json` version.
+- **M-03 (Medium) — root docker-compose published the app port on all interfaces.** Added an `${APP_BIND:-0.0.0.0}` bind
+  knob (default behavior unchanged) and a comment pointing to `deploy/docker-compose.yml` (127.0.0.1 behind nginx/TLS) for
+  production; operators can now set `APP_BIND=127.0.0.1` to keep the raw Node port off public interfaces.
+- **L-01 (Low) — installer_test.sh was hardcoded to /home/user/ExSIEM-fixed.** Now resolves `install.sh`/`uninstall.sh`
+  relative to the script via `BASH_SOURCE`/`dirname`, so the suite runs from any extracted directory.
+- Not changed (documented): L-02 (tsc sandbox timeout — our tsc runs clean), L-03 (ldapjs decommissioned — supply-chain
+  maintenance, tracked for a future isolated connector), I-01 (historical activation-key references — no active code).
+- Security-regression gate: **+3 invariants (#313–#315)**, 421 total, all green. tsc clean; smoke 13,882 passing.
+
 ## [2.289.0] - 2026-07-15
 
 ### Fixed (Round 165 — retention cross-tenant deletion, offense AI-summary false negative, tenant quota)

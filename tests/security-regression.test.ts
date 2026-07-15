@@ -3534,6 +3534,35 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes.ts POST /api/tenants: apiQuotaPerMinute must be validated as a non-negative integer on create");
 }
 
+// ── 313. Direct HTTP ingest must normalize malformed timestamps (no Invalid Date) ─
+{
+  const rt = read("server/routes.ts");
+  // new Date("bad") → Invalid Date → RangeError at the DB insert → 500 + poisoned
+  // batch flush. Both the JSON and RFC3164 branches must route through safeDate.
+  ok(/const safeDate = \(v\?: any\): Date =>/.test(rt) &&
+     /timestamp: safeDate\(item\.timestamp \?\? item\["@timestamp"\]\)/.test(rt) &&
+     /timestamp: safeDate\(`\$\{rfc3164\[2\]\} \$\{new Date\(\)\.getFullYear\(\)\}`\)/.test(rt),
+    "routes.ts /api/logs/ingest: JSON and RFC3164 timestamps must go through safeDate (isNaN → now), not raw new Date()");
+}
+
+// ── 314. Cluster update delivery must fail closed in production without an allowlist ─
+{
+  const us = read("server/updateService.ts");
+  // An unset CLUSTER_NODE_ALLOWLIST let CLUSTER_KEY (RCE-on-delivery) go to any
+  // DB-listed node IP. In production, refuse unless an explicit override is set.
+  ok(/process\.env\.NODE_ENV === "production" && process\.env\.EXSIEM_ALLOW_UNPINNED_CLUSTER_NODES !== "true"/.test(us) &&
+     /return false;/.test(us),
+    "updateService.ts: cluster key delivery must fail closed in production when CLUSTER_NODE_ALLOWLIST is unset");
+}
+
+// ── 315. VERSION file must match package.json (no release-version drift) ─
+{
+  const pkg = JSON.parse(read("package.json"));
+  const versionFile = read("VERSION").trim();
+  ok(pkg.version === versionFile,
+    `VERSION (${versionFile}) must match package.json version (${pkg.version}) — updateService reports currentVersion from VERSION`);
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

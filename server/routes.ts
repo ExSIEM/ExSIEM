@@ -17008,6 +17008,15 @@ Be specific, actionable, and concise. Use security terminology.`;
         category: string; message: string; rawPayload: any; sourceIp?: string;
       };
       let logs: LogEntry[] = [];
+      // Normalize an untrusted timestamp to a valid Date — a malformed value
+      // (timestamp:"bad", @timestamp:"bad", or a bogus RFC3164 month) otherwise
+      // yields an Invalid Date that RangeError-throws at the DB insert, 500-ing the
+      // request and poisoning the batch flush for other senders' logs. Mirrors the
+      // agent path's guard (isNaN → now).
+      const safeDate = (v?: any): Date => {
+        const d = v != null && v !== "" ? new Date(v) : new Date();
+        return isNaN(d.getTime()) ? new Date() : d;
+      };
 
       if (contentType.includes("application/json") || contentType.includes("application/x-ndjson") || contentType.includes("application/nd-json")) {
         const body = req.body;
@@ -17032,7 +17041,7 @@ Be specific, actionable, and concise. Use security terminology.`;
                 ? JSON.stringify(item)
                 : (() => { try { return typeof rawMsg === "object" ? JSON.stringify(rawMsg) : String(rawMsg); } catch { return String(rawMsg); } })());
           return {
-            timestamp: item.timestamp ? new Date(item.timestamp) : (item["@timestamp"] ? new Date(item["@timestamp"]) : new Date()),
+            timestamp: safeDate(item.timestamp ?? item["@timestamp"]),
             source: item.host?.name ?? item.hostname ?? item.source ?? item.host ?? "http-ingest",
             level: normalizeLevel(item.level ?? item.severity ?? item.log?.level ?? ""),
             category: item.log?.logger ?? item.type ?? item.category ?? "ingested",
@@ -17056,7 +17065,7 @@ Be specific, actionable, and concise. Use security terminology.`;
           if (rfc3164) {
             const pri = parseInt(rfc3164[1], 10);
             logs.push({
-              timestamp: new Date(`${rfc3164[2]} ${new Date().getFullYear()}`),
+              timestamp: safeDate(`${rfc3164[2]} ${new Date().getFullYear()}`),
               source: rfc3164[3],
               level: syslogLevel(pri),
               category: "syslog",

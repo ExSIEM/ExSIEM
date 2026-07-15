@@ -314,8 +314,15 @@ export async function triggerClusterUpdate(opts: {
   );
   const nodeAllowed = (ip: string): boolean => {
     if (allowlist.size === 0) {
+      // Fail CLOSED in production: with no allowlist, a compromised or wrongly
+      // registered cluster_nodes row could harvest CLUSTER_KEY (which grants RCE on
+      // delivery). Require an explicit opt-in to keep the legacy fail-open behavior.
+      if (process.env.NODE_ENV === "production" && process.env.EXSIEM_ALLOW_UNPINNED_CLUSTER_NODES !== "true") {
+        onProgress(`BLOCKED: CLUSTER_NODE_ALLOWLIST is not set — refusing to deliver CLUSTER_KEY to DB-listed node ${ip} in production. Set CLUSTER_NODE_ALLOWLIST to pin trusted node IPs (or EXSIEM_ALLOW_UNPINNED_CLUSTER_NODES=true to override for a trusted lab).`);
+        return false;
+      }
       onProgress(`WARNING: CLUSTER_NODE_ALLOWLIST is not set — delivering CLUSTER_KEY to DB-listed node ${ip} without an allowlist. Set CLUSTER_NODE_ALLOWLIST to pin trusted node IPs.`);
-      return true; // preserve existing behavior for un-configured deployments
+      return true; // preserve existing behavior for un-configured non-production deployments
     }
     return allowlist.has(ip.trim().toLowerCase());
   };

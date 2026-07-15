@@ -8,8 +8,11 @@
 # Exit:  0 = all pass, non-zero = failures found
 set -euo pipefail
 
-INSTALL_SH="/home/user/ExSIEM-fixed/install.sh"
-UNINSTALL_SH="/home/user/ExSIEM-fixed/uninstall.sh"
+# Resolve paths relative to this script so the suite runs from any extracted
+# directory (was hardcoded to /home/user/ExSIEM-fixed, which broke CI/portability).
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+INSTALL_SH="${SCRIPT_DIR}/install.sh"
+UNINSTALL_SH="${SCRIPT_DIR}/uninstall.sh"
 PASS=0
 FAIL=0
 
