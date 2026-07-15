@@ -9,9 +9,18 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.265.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.266.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.265.0) — Round 141: the entity-profiling API mount double-charged the per-tenant quota and triple-counted
+> **Latest (2.266.0) — Round 142: the SOAR `add_to_watchlist` action ignored the authored IOC confidence.** A verified
+> full-audit finding. **MEDIUM (correctness):** the executor (`server/soarEngine.ts`) hardcoded `confidence = 80` in both
+> the `ioc_entries` INSERT and the `ON CONFLICT … GREATEST(...)` — `config.confidence` was never read. Playbooks that
+> watchlist an IOC with an explicit confidence (e.g. an active-campaign IOC at 90, an exposed-credential at 95, a
+> network-anomaly destination at 75) all persisted as 80: the two higher were understated and the lower was
+> **over**stated. Because IOC enrichment orders candidates by `confidence DESC`, this silently mis-ranked which IOC an
+> analyst sees first. **Fix —** the executor now reads `config.confidence` (clamped 0–100, default 80) and binds it in
+> both the INSERT and the conflict-update. tsc + security gate green (+1 invariant: #266). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.265.0) — Round 141: the entity-profiling API mount double-charged the per-tenant quota and triple-counted
 > API-key usage.** A verified full-audit finding. **HIGH:** `entityProfilingRoutes` applies `isAuthenticated` and
 > `enforceTenantIsolation` itself (via `router.use`), but the `/api` mount (`server/routes.ts`) re-applied **both** —
 > and each route additionally re-listed `isAuthenticated`. `enforceTenantIsolation` runs the per-tenant quota meter

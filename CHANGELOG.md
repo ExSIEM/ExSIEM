@@ -2,6 +2,20 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.266.0] - 2026-07-15
+
+### Fixed (Round 142 — full-audit verified defect)
+- **SOAR `add_to_watchlist` ignored the authored IOC confidence (hardcoded 80)** — MEDIUM (correctness). The executor
+  (`server/soarEngine.ts`) inserted `ioc_entries` with a literal `confidence = 80` in both the `VALUES` and the
+  `ON CONFLICT (tenant_id, type, value) DO UPDATE SET … confidence = GREATEST(ioc_entries.confidence, 80)`, and never
+  read `config.confidence`. Out-of-box playbooks that watchlist an IOC with an explicit confidence (active-campaign IOC
+  90, exposed-credential 95, network-anomaly destination 75) all persisted as 80 — understating the two higher values
+  and overstating the lower one. Since IOC enrichment orders candidates by `confidence DESC`, the mis-ranking changes
+  which IOC an analyst is shown first. **Fix:** the executor reads `config.confidence` (clamped to 0–100, default 80)
+  and binds it in both the INSERT and the conflict-update; the success output now surfaces the persisted confidence.
+  (`ttlDays`, also authored but unread, has no `ioc_entries` column to persist to — left as backlog.) Regression
+  invariant #266.
+
 ## [2.265.0] - 2026-07-15
 
 ### Fixed (Round 141 — full-audit verified defect)

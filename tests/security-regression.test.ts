@@ -3033,6 +3033,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "entityProfilingRoutes.ts: auth/isolation applied once via router.use; individual routes must not re-list isAuthenticated (redundant per-request API-key usage counting)");
 }
 
+// ── 266. SOAR add_to_watchlist must honor authored IOC confidence, not hardcode 80 ─
+{
+  const se = read("server/soarEngine.ts");
+  // The executor hardcoded confidence 80 in the INSERT and the ON CONFLICT GREATEST,
+  // so playbooks authoring confidence 90/95/75 all persisted as 80 — mis-ranking
+  // watchlisted IOCs (IOC enrichment orders by confidence DESC). Must read
+  // config.confidence (clamped) and bind it.
+  ok(/const iocConfidence = Math\.min\(100, Math\.max\(0, Math\.round\(Number\(config\.confidence\)\) \|\| 80\)\)/.test(se) &&
+     /VALUES \(gen_random_uuid\(\), \$\{context\.tenantId\}, \$\{ioc\}, \$\{iocType\}, \$\{iocConfidence\}/.test(se) &&
+     /confidence = GREATEST\(ioc_entries\.confidence, \$\{iocConfidence\}\)/.test(se),
+    "soarEngine.ts add_to_watchlist: IOC confidence must come from config.confidence (clamped), not a hardcoded 80, in both the INSERT and the ON CONFLICT GREATEST");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
