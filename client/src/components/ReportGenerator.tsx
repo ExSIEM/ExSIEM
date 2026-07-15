@@ -12,7 +12,10 @@ import type { Report } from "@shared/schema";
 export default function ReportGenerator() {
   const [reportType, setReportType] = useState("cost_analysis");
   const [dateRange, setDateRange] = useState("30days");
-  const [format, setFormat] = useState("pdf");
+  // Server /api/reports/generate supports csv and json only (no bundled PDF/Excel
+  // renderer — it silently coerced pdf/excel to csv, so the user got a .csv after
+  // picking "PDF"). Advertise only the formats the server actually produces.
+  const [format, setFormat] = useState("csv");
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -104,22 +107,22 @@ export default function ReportGenerator() {
             <Label className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Export Format</Label>
             <div className="grid grid-cols-2 gap-2">
               <Button
-                variant={format === "pdf" ? "default" : "outline"}
+                variant={format === "csv" ? "default" : "outline"}
                 size="sm"
-                onClick={() => setFormat("pdf")}
-                className="flex items-center justify-center"
-              >
-                <FileText className="w-4 h-4 mr-2 text-red-500" />
-                PDF
-              </Button>
-              <Button
-                variant={format === "excel" ? "default" : "outline"}
-                size="sm"
-                onClick={() => setFormat("excel")}
+                onClick={() => setFormat("csv")}
                 className="flex items-center justify-center"
               >
                 <FileSpreadsheet className="w-4 h-4 mr-2 text-green-500" />
-                Excel
+                CSV
+              </Button>
+              <Button
+                variant={format === "json" ? "default" : "outline"}
+                size="sm"
+                onClick={() => setFormat("json")}
+                className="flex items-center justify-center"
+              >
+                <FileText className="w-4 h-4 mr-2 text-blue-500" />
+                JSON
               </Button>
             </div>
           </div>

@@ -11,7 +11,19 @@
 
 **Version 2.284.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.287.0) — Round 163: Sigma dead-rule, plus agent/role/integration/log-source contract drift.** Ten verified
+> **Latest (2.288.0) — Round 164: client/server contract fixes.** Five verified client-React defects, each traced on
+> both sides. **(a)** Data-export **webhooks saved with zero events** — the UI emits granular event ids
+> (`alert.created`, `log.critical`, …) that the server whitelist rejected, so the user's entire event selection was
+> silently discarded and the webhook never fired. **(b)** Log Search's **Category and Source filters were ignored** — the
+> route never read them; they now apply as ExQL base filters across all query paths. **(c)** Sigma rule **Preview
+> white-screened** on any non-convertible rule (the server returns `{sigma, error}` with no `converted`, which the UI
+> dereferenced unconditionally) — now guarded, showing the per-rule error. **(d)** **"Investigate with AI" on an alert
+> never ran** — the `/api/alerts/*`→`/api/siem/alerts/*` prefix rewrite shadowed the handler → 404 → the client showed a
+> **fabricated canned** investigation as if real; investigate/enrich are now exempt from the rewrite. **(e)** The Report
+> Generator advertised **PDF/Excel** but the server only produces CSV/JSON (it silently coerced to CSV) — the options now
+> match. tsc + security gate green (+5 invariants: #305–#309). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.287.0) — Round 163: Sigma dead-rule, plus agent/role/integration/log-source contract drift.** Ten verified
 > defects from a multi-agent sweep of the correlation/Sigma engine, incident lifecycle, cloud/EDR pollers, and a broad
 > client-page contract audit. **(a)** A Sigma selection whose value is a **list of maps** (a mainstream SigmaHQ
 > alternation idiom, e.g. `- Image|endswith: \net.exe` / `- \net1.exe`) was flattened and **AND'd** — requiring both

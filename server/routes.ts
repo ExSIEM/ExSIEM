@@ -654,6 +654,8 @@ async function performAiLogSearch(query: string, filters: {
   startDate?: string;
   endDate?: string;
   logLevel?: string;
+  category?: string;
+  source?: string;
   tenantId?: string | null;
   userId?: string | null;
 }) {
@@ -682,6 +684,17 @@ async function performAiLogSearch(query: string, filters: {
   } else {
     exqlQuery = translateNaturalLanguageToExQL(query, filters);
   }
+
+  // Apply the Category/Source dropdown filters uniformly across all three query
+  // paths as ExQL base filters (e.g. `category:malware source:firewall`) — a
+  // documented ExQL construct. Only when not already present in the query, and
+  // skipping the "all"/"any" sentinels. Base filters precede any `| pipe`.
+  const _prefix: string[] = [];
+  const _cat = filters.category?.trim();
+  const _src = filters.source?.trim();
+  if (_cat && _cat !== "all" && _cat !== "any" && !/\bcategory:/i.test(exqlQuery)) _prefix.push(`category:${_cat}`);
+  if (_src && _src !== "all" && _src !== "any" && !/\bsource:/i.test(exqlQuery)) _prefix.push(`source:${_src}`);
+  if (_prefix.length) exqlQuery = `${_prefix.join(" ")} ${exqlQuery}`.trim();
 
   // Step 2: Execute via ExQL engine (parameterized, limited, safe)
   const result = await executeExQL(exqlQuery, tenantId ?? null);
@@ -2067,6 +2080,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // swallowed by '/alerts/:id/...' (id="bulk" → "Alert not found") or
         // 404s — so bulk acknowledge/close/escalate silently never run.
         if (from === "/api/alerts" && path.startsWith("/api/alerts/bulk/")) {
+          break;
+        }
+        // /api/alerts/:id/investigate and /:id/enrich are registered on the
+        // canonical /api/alerts handlers in this file, NOT mirrored in the
+        // /api/siem/alerts router. Without this the rewrite sent them to
+        // /api/siem/alerts/:id/{investigate,enrich} → 404, and the alerts UI
+        // silently fell back to a fabricated canned "AI investigation".
+        if (from === "/api/alerts" && /^\/api\/alerts\/[^/]+\/(investigate|enrich)$/.test(path)) {
           break;
         }
         req.url = to + req.url.substring(from.length);
@@ -7884,7 +7905,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   // AI Log Search endpoint (rate limited and tenant isolated)
   app.post("/api/logs/ai-search", aiSearchLimiter, isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, async (req, res) => {
     try {
-      const { query, timeRange, startDate, endDate, logLevel, tenantId } = req.body;
+      const { query, timeRange, startDate, endDate, logLevel, category, source, tenantId } = req.body;
 
       if (!query || typeof query !== "string") {
         return res.status(400).json({ message: "Search query is required" });
@@ -7909,6 +7930,11 @@ Be specific, actionable, and concise. Use security terminology.`;
         startDate: validatedStartDate,
         endDate:   validatedEndDate,
         logLevel,
+        // The Category/Source dropdowns were destructured nowhere and never reached
+        // the search — selecting "Malware" or "Firewall" had no effect. Pass them
+        // through so they constrain the query (applied as ExQL base filters).
+        category: typeof category === "string" ? category : undefined,
+        source:   typeof source   === "string" ? source   : undefined,
         tenantId: (req as any).tenantId, // Use enforced tenant ID
         userId: (req as any).user?.id ?? (req as any).user?.claims?.sub, // per-user model ACL
       });

@@ -31,7 +31,9 @@ interface PreviewRule {
     tags?: string[];
     logsource?: { category?: string; product?: string };
   };
-  converted: {
+  // Optional: the server omits `converted` and returns `error` for rules it
+  // can't convert (e.g. an unsupported condition). The UI must guard on this.
+  converted?: {
     name: string;
     description?: string;
     outputSeverity: string;
@@ -39,6 +41,7 @@ interface PreviewRule {
     mitreTechniqueIds?: string[];
     conditions: any[];
   };
+  error?: string;
 }
 
 interface CorrelationRule {
@@ -296,6 +299,18 @@ export default function SigmaRulesPage() {
               </CardHeader>
               <CardContent className="space-y-4">
                 {previewRules.map((preview) => (
+                  !preview.converted ? (
+                    // The server returns { sigma, error } (no `converted`) for a rule
+                    // it can't convert; accessing preview.converted.* here previously
+                    // threw a TypeError and blanked the whole preview panel.
+                    <div
+                      key={preview.sigma?.id ?? preview.sigma?.title}
+                      className="border border-red-500/30 rounded-lg p-4 space-y-1 bg-[#060e1a]"
+                    >
+                      <div className="font-semibold text-white">{preview.sigma?.title ?? "Unparseable Sigma rule"}</div>
+                      <div className="text-sm text-red-400">{(preview as any).error ?? "This rule could not be converted to a correlation rule."}</div>
+                    </div>
+                  ) : (
                   <div
                     key={preview.sigma?.id ?? preview.sigma?.title}
                     className="border border-white/10 rounded-lg p-4 space-y-3 bg-[#060e1a]"
@@ -367,6 +382,7 @@ export default function SigmaRulesPage() {
                       </div>
                     )}
                   </div>
+                  )
                 ))}
               </CardContent>
             </Card>

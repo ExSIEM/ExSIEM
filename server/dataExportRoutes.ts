@@ -248,8 +248,12 @@ export function registerDataExportRoutes(
         return res.status(400).json({ error: "format must be json, cef, or leef" });
       }
 
-      // Whitelist-validate event types before building postgres array literal
-      const VALID_EVENTS = new Set(["alert", "offense", "log", "threat", "ioc", "compliance", "audit", "all"]);
+      // Whitelist-validate event types before building postgres array literal.
+      // Includes the granular ids the UI actually emits (alert.created, log.critical,
+      // …) — without them every client selection was filtered out to [] and the
+      // webhook saved with no events, silently discarding the user's choice.
+      const VALID_EVENTS = new Set(["alert", "offense", "log", "threat", "ioc", "compliance", "audit", "all",
+        "alert.created", "offense.created", "log.critical", "log.warning"]);
       const safeEvents = (Array.isArray(events) ? events : []).filter(e => typeof e === "string" && VALID_EVENTS.has(e));
       const result = await db.execute(sql`
         INSERT INTO data_export_webhooks (tenant_id, name, url, secret, format, events)
@@ -315,7 +319,8 @@ export function registerDataExportRoutes(
         return res.status(404).json({ error: "Webhook not found" });
       }
 
-      const VALID_EVENTS_PUT = new Set(["alert", "offense", "log", "threat", "ioc", "compliance", "audit", "all"]);
+      const VALID_EVENTS_PUT = new Set(["alert", "offense", "log", "threat", "ioc", "compliance", "audit", "all",
+        "alert.created", "offense.created", "log.critical", "log.warning"]);
       const safeEventsPut = events != null ? (Array.isArray(events) ? events : []).filter(e => typeof e === "string" && VALID_EVENTS_PUT.has(e)) : null;
 
       const result = await db.execute(sql`

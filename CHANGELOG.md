@@ -2,6 +2,29 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.288.0] - 2026-07-15
+
+### Fixed (Round 164 — client/server contract fixes, verified both sides)
+- **Data-export webhooks saved with zero events** — HIGH. `client/src/pages/data-export.tsx` emits granular event ids
+  (`alert.created`, `offense.created`, `log.critical`, `log.warning`), but `server/dataExportRoutes.ts` whitelisted only
+  base categories, so `safeEvents` was always `[]` — the webhook was created with no events and never fired, silently
+  discarding the user's selection. **Fix:** add the granular ids to `VALID_EVENTS`/`VALID_EVENTS_PUT`.
+- **Log Search Category/Source filters silently ignored** — MEDIUM. `POST /api/logs/ai-search` never read `category`/
+  `source` from the body, so selecting "Malware" or "Firewall" had no effect. **Fix:** read them and apply as ExQL base
+  filters (`category:… source:…`) uniformly across the ExQL / AI-generated / NL query paths.
+- **Sigma rule Preview white-screened on unconvertible rules** — MEDIUM. The server returns `{ sigma, error }` (no
+  `converted`) when a rule can't be converted, but `client/src/pages/sigma-rules.tsx` dereferenced `preview.converted.*`
+  unconditionally → `TypeError` blanked the whole preview panel. **Fix:** guard on `!preview.converted` and render the
+  per-rule error; `converted` is now optional (with `error?`) in the `PreviewRule` type.
+- **"Investigate with AI" on an alert never ran** — MEDIUM. The `/api/alerts/*`→`/api/siem/alerts/*` prefix rewrite
+  redirected `/api/alerts/:id/investigate` (and `/enrich`) into the siem router, which has no such route → 404; the
+  client silently substituted a **fabricated canned** investigation. **Fix:** exempt `/investigate` and `/enrich` from
+  the rewrite (like `/bulk/`) so they reach their real handlers.
+- **Report Generator advertised PDF/Excel but produced CSV** — LOW. `client/src/components/ReportGenerator.tsx` offered
+  PDF/Excel buttons; the server supports only csv/json and silently coerced to csv, so "PDF" yielded a `.csv`. **Fix:**
+  offer csv/json (the formats the server actually produces).
+- Security-regression gate: **+5 invariants (#305–#309)**, 414 total, all green. tsc clean; smoke 13,882 passing.
+
 ## [2.287.0] - 2026-07-15
 
 ### Fixed (Round 163 — Sigma dead-rule + agent/role/integration/log-source contract drift, multi-agent sweep)

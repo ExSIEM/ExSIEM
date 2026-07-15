@@ -3461,6 +3461,46 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes.ts dashboard offense stats: false_positive must count as resolved (matches the sibling metrics query) so total = open + resolved");
 }
 
+// ── 305. Data-export webhook whitelist must accept the granular event ids the UI emits ─
+{
+  const de = read("server/dataExportRoutes.ts");
+  // The UI emits alert.created/offense.created/log.critical/log.warning; the old
+  // whitelist held only base categories → every selection filtered to [] and the
+  // webhook saved with no events (user's choice silently discarded).
+  ok(/"alert\.created", "offense\.created", "log\.critical", "log\.warning"/.test(de),
+    "dataExportRoutes.ts: VALID_EVENTS must include the granular ids the UI sends, or webhooks save with zero events");
+}
+
+// ── 306. AI log search must honor the Category/Source dropdown filters ─
+{
+  const rt = read("server/routes.ts");
+  ok(/const \{ query, timeRange, startDate, endDate, logLevel, category, source, tenantId \} = req\.body;/.test(rt) &&
+     /_prefix\.push\(`category:\$\{_cat\}`\)/.test(rt),
+    "routes.ts /api/logs/ai-search: category/source must be read from the body and applied to the query (were silently ignored)");
+}
+
+// ── 307. Sigma preview UI must guard on a missing `converted` (error rules) ─
+{
+  const sr = read("client/src/pages/sigma-rules.tsx");
+  ok(/!preview\.converted \? \(/.test(sr),
+    "sigma-rules.tsx: preview map must guard on !preview.converted (server returns {sigma,error} for unconvertible rules → white-screen crash)");
+}
+
+// ── 308. Alert investigate/enrich must be exempt from the /api/alerts→/api/siem/alerts rewrite ─
+{
+  const rt = read("server/routes.ts");
+  ok(/from === "\/api\/alerts" && \/\^\\\/api\\\/alerts\\\/\[\^\/\]\+\\\/\(investigate\|enrich\)\$\/\.test\(path\)/.test(rt),
+    "routes.ts prefix rewriter: /api/alerts/:id/{investigate,enrich} must be exempted so they reach their handlers, not 404 in the siem router");
+}
+
+// ── 309. Report Generator must offer only server-supported formats (csv/json) ─
+{
+  const rg = read("client/src/components/ReportGenerator.tsx");
+  // The server supports csv/json only and silently coerced pdf/excel → csv.
+  ok(/useState\("csv"\)/.test(rg) && !/onClick=\{\(\) => setFormat\("pdf"\)\}/.test(rg),
+    "ReportGenerator.tsx: export format buttons must be csv/json (server produces those), not pdf/excel which silently became csv");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
