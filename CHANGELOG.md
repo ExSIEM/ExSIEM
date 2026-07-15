@@ -2,6 +2,27 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.279.0] - 2026-07-15
+
+### Fixed (Round 154 — full-audit verified defect)
+- **Every honeypot HTTP trap was dead — decoy paths served the SPA instead of detecting the attacker** — HIGH. Deception
+  traps were served by a per-path `app.all(honeypot.path, …)` layer registered inside `registerHoneypotRoute`
+  (`server/deceptionEngine.ts`). Express matches layers in registration order, and the terminal SPA catch-all
+  (`app.use("*")` in `serveStatic`/`setupVite`) was registered **first**: the built-in traps because `initDeceptionEngine`
+  runs async and unawaited (so its `app.all` calls land after the catch-all), and admin-created traps because they
+  register at runtime long after boot. A request to `/.env`, `/admin`, `/backup.sql`, `/wp-admin/…`, or any custom canary
+  therefore matched the catch-all, returned `index.html` (HTTP 200), and the honeypot handler never ran — **no
+  `deception_events` row, no alert, no `triggerCount` increment, no WebSocket broadcast** — while the admin UI showed the
+  trap `isActive`. The invariant the code comment already asserted ("register deception traps before main routes so
+  honeypot paths fire first") was violated by the wiring. **Fix:** the per-path layers are removed; a single
+  `mountHoneypotDispatcher()` middleware is mounted at boot **before** `registerRoutes` and the catch-all and consults
+  the mutable `activeRoutes` map at request time, so runtime-created and reactivated honeypots fire regardless of Express
+  layer order. It only intercepts paths already present in `activeRoutes` — which `registerHoneypotRoute` never populates
+  with a reserved/application root (`RESERVED_HONEYPOT_ROOTS`) — so it can never shadow a real API/asset route, and it is
+  mounted after the body parsers so trap evidence still captures the request body. Verified end-to-end (an
+  `activeRoutes`-registered decoy is intercepted with its parsed body ahead of the catch-all; `/api/*` and SPA routes are
+  unaffected). Regression invariant #277.
+
 ## [2.278.0] - 2026-07-15
 
 ### Fixed (Round 153 — full-audit verified defects)

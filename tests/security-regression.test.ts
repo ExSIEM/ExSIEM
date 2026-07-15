@@ -3171,6 +3171,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "index.ts: the leader-gated approval-expiry sweep must use a module-scoped timer and be registered in stopSingletonEngines so it stops on demotion");
 }
 
+// ── 277. Honeypot HTTP traps must dispatch via an early map middleware, not per-path app.all ─
+{
+  const de = read("server/deceptionEngine.ts");
+  const idx = stripComments(read("server/index.ts"));
+  // The per-path app.all() layers were appended after the SPA catch-all and never fired.
+  // A single dispatcher consulting activeRoutes must be mounted BEFORE registerRoutes +
+  // the catch-all, and registerHoneypotRoute must no longer register app.all.
+  ok(/export function mountHoneypotDispatcher\(app: Express\)/.test(de) &&
+     /if \(!activeRoutes\.has\(req\.path\)\)/.test(de),
+    "deceptionEngine.ts: must export mountHoneypotDispatcher that intercepts activeRoutes paths via a single app.use middleware");
+  ok(!/app\.all\(honeypot\.path,/.test(de),
+    "deceptionEngine.ts: registerHoneypotRoute must NOT register a per-path app.all layer (those append after the SPA catch-all and never fire)");
+  ok(/mountHoneypotDispatcher\(app\);/.test(idx) &&
+     idx.indexOf("mountHoneypotDispatcher(app)") < idx.indexOf("await registerRoutes(app)"),
+    "index.ts: mountHoneypotDispatcher(app) must be called before registerRoutes so decoy paths are intercepted ahead of the SPA catch-all");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

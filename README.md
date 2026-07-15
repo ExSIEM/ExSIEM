@@ -9,9 +9,24 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.278.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.279.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.278.0) — Round 153: two verified full-audit defects — a forensic-bundle completeness gap and a leaked
+> **Latest (2.279.0) — Round 154: every honeypot HTTP trap was DEAD — decoy paths served the SPA instead of detecting
+> the attacker.** A verified full-audit finding. **HIGH:** deception traps were served by a per-path
+> `app.all(honeypot.path, …)` layer registered inside `registerHoneypotRoute`, but Express matches layers in
+> registration order and the terminal SPA catch-all (`app.use("*")`, `serveStatic`/`setupVite`) was registered first —
+> built-in traps because `initDeceptionEngine` runs async and unawaited, and admin-created traps because they register at
+> runtime long after boot. So a request to `/.env`, `/admin`, `/backup.sql`, or any custom canary hit the catch-all,
+> returned `index.html` (200), and the honeypot handler never ran: **no `deception_events` row, no alert, no
+> `triggerCount`, no WebSocket broadcast** — the entire detection purpose silently defeated while the admin UI showed the
+> trap `isActive`. **Fix —** the per-path layers are replaced by a single `mountHoneypotDispatcher()` middleware mounted
+> at boot **before** `registerRoutes` and the catch-all; it consults the mutable `activeRoutes` map at request time, so
+> runtime-created and reactivated honeypots fire regardless of Express layer order, and it can never shadow a real
+> API/asset route (it only intercepts vetted, non-reserved decoy paths already in the map). Verified end-to-end (a
+> runtime-created trap is intercepted with its parsed body ahead of the catch-all; real + SPA routes unaffected). tsc +
+> security gate green (+1 invariant: #277). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.278.0) — Round 153: two verified full-audit defects — a forensic-bundle completeness gap and a leaked
 > leader-only timer.** **LOW (evidence integrity) — forensic AI-insights (`server/forensicExporter.ts`):** the signed
 > forensic bundle fetched AI insights with `.limit(500)` **unordered** then hard-capped at 50 with no completeness flag,
 > so (a) the surviving set varied run-to-run (a signed artifact must re-derive deterministically for HMAC verification)

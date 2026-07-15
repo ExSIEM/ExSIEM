@@ -57,7 +57,7 @@ import { scheduleAssetRiskScoring } from "./assetRiskEngine";
 import { registerCaseRoutes } from "./caseRoutes";
 import { registerNetflowRoutes } from "./netflowRoutes";
 import { startNetflowCollector } from "./netflowCollector";
-import { initDeceptionEngine } from "./deceptionEngine";
+import { initDeceptionEngine, mountHoneypotDispatcher } from "./deceptionEngine";
 import { registerDeceptionRoutes } from "./deceptionRoutes";
 import { registerFederatedRoutes, startFederatedPingCycle } from "./federatedSearch";
 import { startAttackChainAnalyzer } from "./attackChainPredictor";
@@ -418,7 +418,15 @@ async function startServer(): Promise<void> {
   // Registration / support routes
   registerSupportRoutes(app);
 
-  // Register deception traps before main routes so honeypot paths fire first
+  // Mount the single honeypot dispatcher BEFORE registerRoutes(app) and the SPA
+  // catch-all (serveStatic/setupVite below). It consults the mutable activeRoutes map
+  // at request time, so honeypot traps fire regardless of Express layer order — the
+  // old per-path app.all() layers were appended AFTER the terminal "*" catch-all
+  // (initDeceptionEngine is async+unawaited; custom traps are created at runtime), so
+  // Express matched the catch-all first and every HTTP trap was dead.
+  mountHoneypotDispatcher(app);
+  // Load built-in + persisted honeypots into activeRoutes (async; the dispatcher above
+  // picks them up as soon as they land in the map).
   initDeceptionEngine(app);
 
   // Cluster node registry routes must be registered BEFORE registerRoutes so the

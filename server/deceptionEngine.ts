@@ -13,7 +13,7 @@
  *   /wp-admin/admin-ajax.php, /api/v1/admin/export
  */
 
-import type { Express, Request, Response } from "express";
+import type { Express, Request, Response, NextFunction } from "express";
 import { db } from "./db";
 import { wsManager } from "./websocket";
 import { createChildLogger } from "./logger";
@@ -463,62 +463,78 @@ function registerHoneypotRoute(app: Express, honeypot: Honeypot): void {
     activeRoutes.set(honeypot.path, [meta]);
   }
 
-  // Register the Express handler at most ONCE per path, ever — even if
-  // activeRoutes previously dropped the path (deactivation) and it's being
-  // re-added. Registering app.all twice would attach two handlers that both fire.
-  if (registeredExpressPaths.has(honeypot.path)) {
-    log.info(`Added tenant trap for existing path: ${honeypot.path} (${honeypot.name})`);
+  // Handling is done by the single mountHoneypotDispatcher() middleware, which
+  // consults activeRoutes at request time — no per-path Express layer is registered
+  // here anymore (see the dispatcher below for why the old app.all approach was dead).
+  registeredExpressPaths.add(honeypot.path);
+  log.info(`Registered trap: ${honeypot.path} (${honeypot.name})`);
+}
+
+// Single request-time dispatcher for ALL honeypot paths. It consults the mutable
+// `activeRoutes` map instead of a per-path Express layer, so it is INDEPENDENT of
+// Express's registration-order matching. The previous design registered a per-path
+// `app.all(path, …)` layer inside registerHoneypotRoute, but those layers were
+// appended AFTER the terminal SPA catch-all (`app.use("*")`): built-in traps because
+// initDeceptionEngine runs async and unawaited, custom traps because they are created
+// at runtime long after boot. Express matches layers in registration order and the
+// catch-all matched first, so every honeypot HTTP trap was DEAD — no event, no alert,
+// no triggerCount. Mounting one dispatcher early (before the catch-all) fixes both.
+async function honeypotDispatch(req: Request, res: Response): Promise<void> {
+  const metas = activeRoutes.get(req.path);
+  if (!metas || metas.length === 0) {
+    res.status(404).json({ message: "Not found" });
     return;
   }
-  registeredExpressPaths.add(honeypot.path);
 
-  // Register once for ALL HTTP methods; each hit fires events for every tenant's honeypot at this path
-  app.all(honeypot.path, async (req: Request, res: Response) => {
-    const metas = activeRoutes.get(req.path);
-    if (!metas || metas.length === 0) {
-      res.status(404).json({ message: "Not found" });
-      return;
-    }
+  // Re-fetch all active honeypots for this path (isActive may have changed)
+  const honeypotIds = metas.map(m => m.honeypotId);
+  let activeHps: Honeypot[] = [];
+  try {
+    const rows = await db
+      .select()
+      .from(honeypots)
+      .where(and(
+        honeypotIds.length === 1
+          ? eq(honeypots.id, honeypotIds[0])
+          : sql`${honeypots.id} = ANY(ARRAY[${sql.join(honeypotIds.map(id => sql`${id}`), sql`, `)}]::text[])`,
+        eq(honeypots.isActive, true),
+      ));
+    activeHps = rows;
+  } catch {
+    // Silently fall through
+  }
 
-    // Re-fetch all active honeypots for this path (isActive may have changed)
-    const honeypotIds = metas.map(m => m.honeypotId);
-    let activeHps: Honeypot[] = [];
-    try {
-      const rows = await db
-        .select()
-        .from(honeypots)
-        .where(and(
-          honeypotIds.length === 1
-            ? eq(honeypots.id, honeypotIds[0])
-            : sql`${honeypots.id} = ANY(ARRAY[${sql.join(honeypotIds.map(id => sql`${id}`), sql`, `)}]::text[])`,
-          eq(honeypots.isActive, true),
-        ));
-      activeHps = rows;
-    } catch {
-      // Silently fall through
-    }
+  if (activeHps.length === 0) {
+    res.status(404).json({ message: "Not found" });
+    return;
+  }
 
-    if (activeHps.length === 0) {
-      res.status(404).json({ message: "Not found" });
-      return;
-    }
+  // Cross-tenant fan-out fix: built-in traps are seeded on the SAME standard
+  // paths (/.env, /admin, …) for EVERY tenant, so `activeHps` at a shared path
+  // holds one honeypot per tenant. Firing all of them turned a single external
+  // scanner hit into a `critical` alert in EVERY customer's SOC. Record the hit
+  // against only ONE honeypot (the request has no tenant attribution — for a
+  // tenant-unique custom path there is exactly one honeypot anyway). Plus a
+  // per-(sourceIp,path) dedup so a flood can't amplify writes.
+  const sourceIp = req.ip || req.socket?.remoteAddress || "unknown";
+  if (!decoyHitSeen(sourceIp, req.path)) {
+    handleTrapTriggered(req, res, activeHps[0], false, true).catch(() => {});
+  }
+  // Always send a decoy response (looks live to the attacker even when deduped).
+  sendTrapResponse(res, activeHps[0]);
+}
 
-    // Cross-tenant fan-out fix: built-in traps are seeded on the SAME standard
-    // paths (/.env, /admin, …) for EVERY tenant, so `activeHps` at a shared path
-    // holds one honeypot per tenant. Firing all of them turned a single external
-    // scanner hit into a `critical` alert in EVERY customer's SOC. Record the hit
-    // against only ONE honeypot (the request has no tenant attribution — for a
-    // tenant-unique custom path there is exactly one honeypot anyway). Plus a
-    // per-(sourceIp,path) dedup so a flood can't amplify writes.
-    const sourceIp = req.ip || req.socket?.remoteAddress || "unknown";
-    if (!decoyHitSeen(sourceIp, req.path)) {
-      handleTrapTriggered(req, res, activeHps[0], false, true).catch(() => {});
-    }
-    // Always send a decoy response (looks live to the attacker even when deduped).
-    sendTrapResponse(res, activeHps[0]);
+// Mount the honeypot dispatcher. MUST be called at boot BEFORE registerRoutes(app)
+// and the SPA catch-all so decoy paths are intercepted first. It only intercepts
+// paths present in `activeRoutes` — which registerHoneypotRoute never populates with a
+// reserved/application path (see RESERVED_HONEYPOT_ROOTS + isReservedHoneypotPath) — so
+// it can never shadow a real API/asset route. Cheap: one Map.has() per request.
+export function mountHoneypotDispatcher(app: Express): void {
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (!activeRoutes.has(req.path)) { next(); return; }
+    honeypotDispatch(req, res).catch(() => { if (!res.headersSent) next(); });
   });
-
-  log.info(`Registered trap: ${honeypot.path} (${honeypot.name})`);
+  log.info("Honeypot dispatcher mounted (pre-catch-all)");
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────
