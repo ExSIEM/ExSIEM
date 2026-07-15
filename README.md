@@ -9,9 +9,20 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.256.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.258.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.257.0) — IP allow/block access rules were never enforced (the whole feature was security theater).**
+> **Latest (2.258.0) — Round 136: the enriched Cortex XDR parser wrote a process MD5 into the source-IP field:** a
+> verified full-audit finding — a sibling of the earlier Cortex XDR `sourceIp=username` bug, in a *different* parser
+> function. **HIGH:** `parseCortexXDREnrichedJson` (`server/logParsers.ts`) resolved its source IP as
+> `obj.local_ip ?? obj.actor_process_image_md5`. Cortex XDR file/process detections (malware, suspicious-binary) carry
+> the process image MD5 but no `local_ip`, and this parser only requires `alert_id` + `name` (not `local_ip`), so the
+> fallback fired routinely — writing a 32-character MD5 hex string into the IP-typed `sourceIp` field (and the message
+> `ip=` token), corrupting every IP-keyed operation for the event (GeoIP, IOC/threat-intel enrichment, IP-based
+> correlation, the `source_ip` column). The MD5 fallback is removed; `sourceIp` now falls back only to another
+> IP-typed Cortex field (`action_local_ip`) and is left undefined when the event carries no IP. tsc + security gate
+> green (+1 invariant). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.257.0) — IP allow/block access rules were never enforced (the whole feature was security theater).**
 > Fourth of four greenlit dead-knob fixes (highest blast radius, built with layered anti-lockout guardrails). The
 > `ip_access_rules` feature ships admin CRUD + a UI + `storage.checkIpAccess()`, but that function had **zero callers** —
 > a "block" rule never blocked, an "allow" list never restricted — and it matched by exact string equality (ignoring

@@ -2920,6 +2920,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "apiKeyRoutes.ts: IP-access-rule creation must validate ipAddress is a real IP/CIDR (enforcement now acts on these rows)");
 }
 
+// ── 258. parseCortexXDREnrichedJson sourceIp must not fall back to a process MD5 ─
+{
+  const lp = read("server/logParsers.ts");
+  // The enriched Cortex parser's localIp (→ sourceIp) fell back to
+  // actor_process_image_md5 (a process HASH) when a file/process detection had no
+  // local_ip, stuffing a 32-char MD5 into the IP-typed field. Fall back only to
+  // IP-typed Cortex fields (sibling to the parseCortexXDRJson username fix).
+  ok(/const localIp = obj\?\.local_ip \?\? obj\?\.action_local_ip;/.test(lp) &&
+     !/const localIp = obj\?\.local_ip \?\? obj\?\.actor_process_image_md5/.test(lp),
+    "logParsers.ts parseCortexXDREnrichedJson: sourceIp (localIp) must not fall back to actor_process_image_md5 (a hash in an IP-typed field corrupts correlation/GeoIP)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

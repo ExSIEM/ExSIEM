@@ -2,6 +2,33 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.258.0] - 2026-07-14
+
+### Round 136 — enriched Cortex XDR parser wrote a process MD5 into the source-IP field
+
+- **HIGH — `parseCortexXDREnrichedJson` populated the IP-typed `sourceIp` with a process
+  hash.** The parser (`server/logParsers.ts`) resolved
+  `const localIp = obj.local_ip ?? obj.actor_process_image_md5` and set
+  `sourceIp: localIp`. Cortex XDR file/process detections (malware, suspicious-binary)
+  populate `actor_process_image_md5` but have no network/IP context, and this parser only
+  requires `alert_id` + `name` (plus `severity`/`category`) — not `local_ip` — so the
+  fallback fired routinely, writing a 32-character MD5 hex string into `sourceIp` (and
+  the message `ip=` token). Downstream this corrupted every IP-keyed operation for the
+  event: GeoIP, IOC/threat-intel enrichment, IP-based correlation rules, and the
+  `source_ip` column. This is a sibling of the earlier `parseCortexXDRJson`
+  `sourceIp=username` fix — a different parser function, a different wrong value (MD5),
+  and separately dispatched (`parseCortexXDREnrichedJson` claims the record first).
+  **Fix:** drop the MD5 fallback; `sourceIp` falls back only to another IP-typed Cortex
+  field (`action_local_ip`) and is left undefined when the event has no IP.
+
+- **Swept clean this round:** `cloudApiPoller` (cursor derivation, SSRF pin, severity
+  mapping) and `edrCollectors` (all 17 pollers' watermark handling, IP guards, secret
+  redaction) — no new high-confidence defect.
+
+- **Gates:** `tsc --noEmit` 0 errors; security-regression invariants pass (+1: #258
+  Cortex enriched sourceIp type); smoke 13,882 pass.
+
+
 ## [2.257.0] - 2026-07-15
 
 ### IP allow/block access rules were never enforced — the whole feature was security theater

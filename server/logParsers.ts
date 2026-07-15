@@ -45156,7 +45156,12 @@ function parseCortexXDREnrichedJson(obj: any): NormalizedLog | null {
   const category = obj?.category;
   const actor = obj?.actor_process_image_name ?? obj?.actor_process_image_path?.split("/")?.pop()?.split("\\")?.pop();
   const user = obj?.actor_primary_username ?? obj?.actor_effective_username;
-  const localIp = obj?.local_ip ?? obj?.actor_process_image_md5;
+  // sourceIp is IP-typed — do NOT fall back to actor_process_image_md5 (a process HASH).
+  // Cortex XDR file/process detections carry the image MD5 but no local_ip, and this
+  // parser doesn't require local_ip, so that fallback routinely wrote a 32-char MD5 into
+  // sourceIp (and message `ip=`), corrupting IP correlation/GeoIP/threat-intel. Fall back
+  // only to other IP-typed Cortex fields; leave it undefined when the event has no IP.
+  const localIp = obj?.local_ip ?? obj?.action_local_ip;
   const mitre = obj?.mitre_tactic_id_and_name ?? obj?.mitre_technique_id_and_name;
   if (!alertId || !name) return null;
   if (!severity && !category) return null;
