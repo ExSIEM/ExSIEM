@@ -437,6 +437,17 @@ export async function setupAuth(app: Express) {
   });
 
   app.get("/api/logout", (req, res) => {
+    // This logout is a redirect-based (browser-navigation / OIDC) GET, so unlike
+    // the JSON POST /api/auth/logout it can be reached by a cross-site top-level
+    // navigation — a CSRF-logout nuisance (SameSite=Lax still sends the cookie on
+    // a cross-site navigation). Refuse when the browser tells us the request came
+    // from a CROSS-SITE context; genuine same-site links and direct navigations
+    // (Sec-Fetch-Site: same-origin / same-site / none) still log out. The header is
+    // absent only on very old / non-browser clients, where we fail open (this is a
+    // nuisance-only vector, and those clients can't mount the cross-site attack).
+    if (req.get("sec-fetch-site") === "cross-site") {
+      return res.redirect("/");
+    }
     // Handle native session logout
     const nativeUserId = (req.session as any)?.nativeUserId;
     if (nativeUserId) {

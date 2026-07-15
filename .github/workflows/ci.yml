@@ -193,6 +193,10 @@ jobs:
         run: npx tsx tests/soar-watchlist-honest.test.ts
       - name: SOAR tenant-wide auto-response circuit breaker (default-off no-op, auto-only volume cap, deduped alert)
         run: npx tsx tests/soar-autoresponse-breaker.test.ts
+      - name: Auth session cookie Secure-by-default in prod + .env.example ships no insecure active COOKIE_SECURE
+        run: npx tsx tests/auth-cookie-secure.test.ts
+      - name: Auth login hardening (locked/deactivated revealed only to password holder; change-password lockout)
+        run: npx tsx tests/auth-login-hardening.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)

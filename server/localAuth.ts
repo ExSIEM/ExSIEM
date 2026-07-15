@@ -224,21 +224,6 @@ export function setupLocalAuth(app: Express) {
         return res.status(401).json({ message: 'Invalid email or password' });
       }
 
-      if (user.lockedUntil && new Date() < user.lockedUntil) {
-        const mins = Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60000);
-        storage.createSecurityAuditEvent({ eventType: 'login_failure', severity: 'high', source: 'authentication', description: `Login attempt for locked account: ${email}`, details: { userId: user.id, email, ip }, userId: user.id, tenantId: (user as any).tenantId || "", ipAddress: ip, userAgent, outcome: 'failure' }).catch((err: any) => authLog.error(`Failed to record login_failure audit event: ${err?.message ?? String(err)}`));
-        return res.status(401).json({ message: `Account locked. Try again in ${mins} minutes.` });
-      }
-
-      // Deactivated accounts cannot log in (admin "deactivate user"). Fail closed
-      // on an explicit `false` only — a null/undefined (pre-migration row) stays
-      // enabled so a partially-migrated DB can't lock everyone out. Distinct
-      // message + audit, matching the locked-account precedent above.
-      if ((user as any).isActive === false) {
-        storage.createSecurityAuditEvent({ eventType: 'login_failure', severity: 'high', source: 'authentication', description: `Login attempt for deactivated account: ${email}`, details: { userId: user.id, email, ip }, userId: user.id, tenantId: (user as any).tenantId || "", ipAddress: ip, userAgent, outcome: 'failure' }).catch((err: any) => authLog.error(`Failed to record login_failure audit event: ${err?.message ?? String(err)}`));
-        return res.status(403).json({ message: 'Account is deactivated. Contact your administrator.' });
-      }
-
       const passwordHash = (user as any).passwordHash;
       if (!passwordHash) {
         // Return the same generic error as unknown-email / wrong-password so a
@@ -255,6 +240,29 @@ export function setupLocalAuth(app: Express) {
         const { loginAttempts: attempts } = await storage.registerAuthFailure(user.id);
         storage.createSecurityAuditEvent({ eventType: 'login_failure', severity: 'high', source: 'authentication', description: `Failed login attempt for ${email}: invalid password (attempt ${attempts})`, details: { userId: user.id, email, ip, attempts }, userId: user.id, tenantId: (user as any).tenantId || "", ipAddress: ip, userAgent, outcome: 'failure' }).catch((err: any) => authLog.error(`Failed to record login_failure audit event: ${err?.message ?? String(err)}`));
         return res.status(401).json({ message: 'Invalid email or password' });
+      }
+
+      // Locked / deactivated gates run AFTER the password is confirmed valid, so
+      // these DISTINCT responses only ever reach a caller who has already proved
+      // they know the password — closing the account-enumeration + timing oracle a
+      // pre-verify check exposed (a locked account returned "Account locked" and a
+      // deactivated one returned 403 "deactivated", both skipping the dummy bcrypt,
+      // so an attacker with NO password could confirm which addresses exist / are
+      // deactivated and distinguish them by ~100ms). An attacker who lacks the
+      // password now gets the same generic 401 as any wrong-password attempt above.
+      // A correct password never logs a locked or deactivated account in.
+      if (user.lockedUntil && new Date() < user.lockedUntil) {
+        const mins = Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60000);
+        storage.createSecurityAuditEvent({ eventType: 'login_failure', severity: 'high', source: 'authentication', description: `Login attempt for locked account: ${email}`, details: { userId: user.id, email, ip }, userId: user.id, tenantId: (user as any).tenantId || "", ipAddress: ip, userAgent, outcome: 'failure' }).catch((err: any) => authLog.error(`Failed to record login_failure audit event: ${err?.message ?? String(err)}`));
+        return res.status(401).json({ message: `Account locked. Try again in ${mins} minutes.` });
+      }
+
+      // Deactivated accounts cannot log in (admin "deactivate user"). Fail closed
+      // on an explicit `false` only — a null/undefined (pre-migration row) stays
+      // enabled so a partially-migrated DB can't lock everyone out.
+      if ((user as any).isActive === false) {
+        storage.createSecurityAuditEvent({ eventType: 'login_failure', severity: 'high', source: 'authentication', description: `Login attempt for deactivated account: ${email}`, details: { userId: user.id, email, ip }, userId: user.id, tenantId: (user as any).tenantId || "", ipAddress: ip, userAgent, outcome: 'failure' }).catch((err: any) => authLog.error(`Failed to record login_failure audit event: ${err?.message ?? String(err)}`));
+        return res.status(403).json({ message: 'Account is deactivated. Contact your administrator.' });
       }
 
       // Do NOT reset loginAttempts here: when MFA is still owed, authentication
@@ -456,13 +464,30 @@ export function setupLocalAuth(app: Express) {
         return res.status(400).json({ message: 'Account uses SSO — password change not applicable' });
       }
 
+      // Honor the account lockout here too. Without it, change-password is an
+      // UNTHROTTLED current-password oracle: a session hijacker who holds a live
+      // session but not the password could brute-force `currentPassword` — rotating
+      // source IPs to defeat the per-IP limiter — and never trip the account lockout
+      // that /api/auth/login and the MFA step enforce.
+      if (user.lockedUntil && new Date() < user.lockedUntil) {
+        const mins = Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60000);
+        return res.status(423).json({ message: `Account locked. Try again in ${mins} minutes.` });
+      }
+
       const valid = await verifyPassword(currentPassword, passwordHash);
       if (!valid) {
+        // Count this toward the SAME atomic lockout counter the login/MFA steps use,
+        // so repeated wrong current-password guesses lock the account.
+        const { loginAttempts: attempts } = await storage.registerAuthFailure(userId);
+        authLog.warn(`Change-password: invalid current password for user ${userId} (attempt ${attempts})`);
         return res.status(401).json({ message: 'Current password is incorrect' });
       }
 
       const newHash = await hashPassword(newPassword);
-      await storage.updateUser(userId, { passwordHash: newHash } as any);
+      // A verified current password proves identity — clear any failed-attempt
+      // counter/lock (parity with a successful login) so a couple of typos before
+      // the correct entry don't linger toward a later login lockout.
+      await storage.updateUser(userId, { passwordHash: newHash, loginAttempts: 0, lockedUntil: null } as any);
 
       // Revoke the user's OTHER sessions so "change your password" actually
       // evicts an attacker who has a hijacked/old session. Keep the caller's
