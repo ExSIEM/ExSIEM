@@ -2,6 +2,35 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.298.0] - 2026-07-15
+
+### Fixed (Round 174 — four-lane audit: ExQL/search, auth/RBAC, ingest/quota, compliance/reporting)
+- **ExQL multi-value port filters matched every cold/ClickHouse-tier row** — HIGH. `server/exqlEngine.ts`
+  `applyInMemoryFilter` (the residual filter re-applied to historical-tier rows) had no `in_numeric`/`not_in_numeric`
+  case, so a port-list filter (`port:22,3389`) or a range+single mix on a long-range query fell through to
+  `default: return true` and returned ALL historical rows regardless of port (and inflated `totalCount`); the negated
+  `NOT port:22,3389` (`not_in_numeric`) passed every row too — a detection-evasion gap of the same class the surrounding
+  `not_regex`/`not_between`/`not_or_contains` cases close. The PG hot-tier SQL path was already correct. **Fix:** add both
+  cases, mirroring the SQL semantics (NULL-inclusive negation).
+- **PUT /api/scheduled-reports/:id silently dropped recipient updates** — MEDIUM. `server/routes.ts` read `recipients`
+  from the body but the `UPDATE ... SET` never wrote it, so a recipient-list change returned 200 while the report kept
+  emailing the old list forever (the POST persisted recipients — create/update were inconsistent). **Fix:** add
+  `recipients` to the SET clause, building the PG array the same way the POST does, COALESCE-guarded so an omitted field
+  leaves the column untouched.
+- **Scheduled "compliance" report downloads returned table metadata instead of data** — MEDIUM. `server/routes.ts` the
+  download-materialization dispatch regex (`incident|summary|offense|executive|weekly|monthly|threat`) omitted
+  `compliance` — the scheduled-reports UI's DEFAULT type — so those artifacts fell to the metadata fallback and the
+  CSV/JSON contained a single row of the report's own table metadata instead of the tenant's incident data. **Fix:** add
+  `compliance` to the dispatch regex (maps to the offenses evidence set like `executive`/`threat`).
+- **tenantQuotas doc line contradicted the code** — LOW (documentation). The header said `apiQuotaPerMinute` "NULL/0 →
+  unlimited", but the code treats NULL → the default quota (1000/min) and only 0 → unlimited. **Fix:** corrected the
+  comment so an operator doesn't leave the column NULL expecting an unlimited bypass.
+
+_Audit coverage: the auth/RBAC lane (auth paths, API-key write-floor, RBAC rank guards, tenant isolation, IDOR,
+session/WS) and the ingest/quota lane (batch writer, EPS accounting, capacity/spool, fixed-window quota, rate limiters)
+were both traced end-to-end and verified clean — no functional defects. One candidate auth finding (`/lockouts` routes
+missing guards) was a false positive: `securityRoutes.ts` applies `router.use(isAuthenticated)` + `router.use(enforceTenantIsolation)` to all subsequent routes._
+
 ## [2.297.0] - 2026-07-15
 
 ### Fixed (Round 173 — creation-blocking client/schema enum drift; deferred-backlog closure)

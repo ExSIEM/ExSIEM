@@ -7733,11 +7733,12 @@ Be specific, actionable, and concise. Use security terminology.`;
       let columns: string[] = [];
 
       // `weekly`/`monthly` are period report types (the scheduler keys its window
-      // on them) and `threat` is the UI's "Threat Summary" type; none matched the
-      // dispatch below, so they fell through to the metadata fallback and the
-      // download delivered a single row of report-table metadata instead of the
-      // tenant's incident data. Map these period/summary types to offenses.
-      if (/incident|summary|offense|executive|weekly|monthly|threat/.test(type)) {
+      // on them), `threat` is the UI's "Threat Summary" type, and `compliance` is
+      // the scheduled-reports UI DEFAULT type; none matched the dispatch below, so
+      // they fell through to the metadata fallback and the download delivered a
+      // single row of report-table metadata instead of the tenant's incident data.
+      // Map these period/summary/compliance types to offenses (the evidence set).
+      if (/incident|summary|offense|executive|weekly|monthly|threat|compliance/.test(type)) {
         const offenses = await storage.getOffenses(tenantId);
         if (validRange) {
           // Compare numeric timestamps once instead of building two Date
@@ -18158,6 +18159,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (schedule !== undefined && !validateCronExpression(schedule)) {
         return res.status(400).json({ error: "Invalid cron expression" });
       }
+      // Build the PG array literal the same way the POST handler does, but only
+      // when recipients was supplied — a null leaves the column untouched via
+      // COALESCE. Previously the PUT read `recipients` but never wrote it, so a
+      // recipient-list update returned 200 yet the report kept emailing the old
+      // list forever (create persisted recipients, update silently didn't).
+      const recipientPg = Array.isArray(recipients)
+        ? `{${recipients.map(String).map(r => `"${r.replace(/"/g, '\\"')}"`).join(',')}}`
+        : null;
       const result = await db.execute(
         sql`UPDATE scheduled_reports
             SET name        = COALESCE(${name ?? null}, name),
@@ -18165,6 +18174,7 @@ Be specific, actionable, and concise. Use security terminology.`;
                 framework   = COALESCE(${framework ?? null}, framework),
                 schedule    = COALESCE(${schedule ?? null}, schedule),
                 format      = COALESCE(${format ?? null}, format),
+                recipients  = COALESCE(${recipientPg}::text[], recipients),
                 is_active   = COALESCE(${is_active !== undefined ? is_active : null}, is_active)
             WHERE id = ${id} AND tenant_id = ${tenantId}
             RETURNING *`

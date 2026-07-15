@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.297.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.298.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.297.0) — Round 173: creation-blocking client/schema enum drift (deferred-backlog closure).**
+> **Latest (2.298.0) — Round 174: four-lane audit (ExQL/search, auth/RBAC, ingest/quota, compliance/reporting).**
+> One HIGH + two MEDIUM defects, and two lanes verified clean end-to-end. **(a) HIGH:** ExQL multi-value port filters
+> (`port:22,3389`) matched EVERY cold/ClickHouse-tier row — the in-memory residual filter had no `in_numeric`/
+> `not_in_numeric` case so it fell to `default: return true`, returning all historical rows and inflating totals (the
+> negated form was a detection-evasion gap); added both cases with NULL-inclusive negation matching the SQL path.
+> **(b) MEDIUM:** `PUT /api/scheduled-reports/:id` read `recipients` but never wrote it, so a recipient change returned 200
+> while the report kept emailing the old list — added it to the SET clause. **(c) MEDIUM:** scheduled "compliance" reports
+> (the UI default type) downloaded table metadata instead of data because `compliance` was missing from the download
+> dispatch regex — added it. **(d) LOW:** corrected a tenantQuotas doc line that wrongly said NULL `apiQuotaPerMinute` →
+> unlimited (it's → the default 1000/min). The **auth/RBAC** lane (auth paths, API-key write-floor, RBAC rank guards,
+> tenant isolation/IDOR, session/WS) and the **ingest/quota** lane (batch writer, EPS accounting, spool/capacity, quota +
+> rate limiters) were both traced end-to-end and verified clean. tsc + security gate green (+3 invariants: #340–#342),
+> smoke 13,882. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.297.0) — Round 173: creation-blocking client/schema enum drift (deferred-backlog closure).**
 > Three verified HIGH defects where a form or advertised list could never be persisted. **(a)** Network segment creation
 > was completely broken: the form never sent the required `segmentType` (schema `NOT NULL`, no default) so every create
 > 400'd, and the `securityZone` options (`dmz/internal/secure/public`) didn't match the schema enum

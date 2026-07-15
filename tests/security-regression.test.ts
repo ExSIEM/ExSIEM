@@ -3840,6 +3840,37 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "schema.ts aiTaskAssignments.taskType: enum must include correlation_rule_generation/compliance_checking/vulnerability_assessment/forensic_analysis (advertised by AI_TASK_TYPES)");
 }
 
+// ── 340. ExQL residual filter must handle in_numeric/not_in_numeric (cold-tier port lists) ─
+{
+  const ex = read("server/exqlEngine.ts");
+  // Multi-value port filters (port:22,3389) emit in_numeric/not_in_numeric. The
+  // in-memory residual applyInMemoryFilter had no case → default:true → every
+  // cold/CH-tier row matched (over-inclusive; NOT-form was a detection-evasion gap).
+  ok(/case "in_numeric":[\s\S]{0,600}case "not_in_numeric":/.test(ex),
+    "exqlEngine.ts applyInMemoryFilter: must handle in_numeric and not_in_numeric (else multi-port filters match every cold-tier row)");
+  ok(/case "not_in_numeric":[\s\S]{0,500}rawVal === null \|\| rawVal === undefined\) return true/.test(ex),
+    "exqlEngine.ts applyInMemoryFilter: not_in_numeric must be NULL-inclusive (matches the SQL path)");
+}
+
+// ── 341. PUT /api/scheduled-reports/:id must persist recipient updates ─
+{
+  const rt = read("server/routes.ts");
+  // The PUT read `recipients` but the SET clause omitted it, so a recipient-list
+  // update returned 200 yet the report kept emailing the old list forever.
+  ok(/recipients  = COALESCE\(\$\{recipientPg\}::text\[\], recipients\)/.test(rt),
+    "routes.ts PUT /scheduled-reports/:id: SET clause must update recipients (COALESCE so an omitted field is untouched)");
+}
+
+// ── 342. Report download dispatch must materialize the 'compliance' type (UI default) ─
+{
+  const rt = read("server/routes.ts");
+  // 'compliance' is the scheduled-reports UI default type; omitting it from the
+  // download dispatch regex dropped those reports to the metadata fallback (a
+  // single row of report-table metadata instead of the tenant's data).
+  ok(/\/incident\|summary\|offense\|executive\|weekly\|monthly\|threat\|compliance\/\.test\(type\)/.test(rt),
+    "routes.ts report download: dispatch regex must include 'compliance' so the default report type materializes real data");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

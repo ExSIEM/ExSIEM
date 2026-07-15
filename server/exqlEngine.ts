@@ -6418,6 +6418,27 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
       const notInVals = raw4.split(",").map(s => s.trim().replace(/^["']|["']$/g, "").toLowerCase());
       return !notInVals.includes(rowStr.toLowerCase());
     }
+    case "in_numeric": {
+      // Multi-value numeric filter (e.g. `port:22,3389`, `port:443 port:80-100`).
+      // Without this case it fell to `default: return true`, so a multi-port
+      // filter on cold/CH-tier rows matched EVERY historical row and inflated
+      // totalCount (the SQL hot-tier path handles in_numeric correctly).
+      const n = Number(rawVal);
+      if (isNaN(n)) return false;
+      const nums = cmpStr.split(",").map(s => Number(s.trim())).filter(v => !isNaN(v));
+      return nums.includes(n);
+    }
+    case "not_in_numeric": {
+      // NULL-inclusive complement (matches the SQL path and the other not_*
+      // operators): a null/non-numeric value is NOT one of the excluded ports,
+      // so it belongs in the result. Without this, `NOT port:22,3389` passed
+      // every historical row — a detection-evasion gap.
+      if (rawVal === null || rawVal === undefined) return true;
+      const n = Number(rawVal);
+      if (isNaN(n)) return true;
+      const nums = cmpStr.split(",").map(s => Number(s.trim())).filter(v => !isNaN(v));
+      return !nums.includes(n);
+    }
     case "regex": {
       if (f._userRegex === undefined) f._userRegex = safeRegex(f.value, "i");
       return f._userRegex ? f._userRegex.test(rowStr) : false;

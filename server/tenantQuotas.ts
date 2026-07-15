@@ -25,7 +25,9 @@
  *     configured limit is harmless when limits are set conservatively.
  *
  * Operator controls:
- *   - Tenant has apiQuotaPerMinute column. NULL/0 → unlimited.
+ *   - Tenant has apiQuotaPerMinute column. NULL (unconfigured) → the default
+ *     quota below; 0 → unlimited (see the "trusted internal" line). NULL is NOT
+ *     unlimited — leaving it unset applies TENANT_DEFAULT_QUOTA, not a bypass.
  *   - Default per-tenant limit via TENANT_DEFAULT_QUOTA env (default 1000/min).
  *   - Set tenant to 0 to mark "trusted internal" — bypasses quota.
  */
