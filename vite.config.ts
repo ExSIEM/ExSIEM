@@ -6,9 +6,20 @@ import { compression } from "vite-plugin-compression2";
 
 // Single source of truth for the displayed app version — package.json. The UI
 // header previously hardcoded "v2.0.0", which drifted far from the real version.
-const appVersion = JSON.parse(
-  readFileSync(path.resolve(import.meta.dirname, "package.json"), "utf-8"),
-).version as string;
+// NB: this module is also imported by server/index.ts (for setupVite) and thus
+// bundled into dist/index.js. In the bundled production server import.meta.dirname
+// is dist/ (which has no package.json), so this top-level read MUST NOT throw or
+// it crashes the server at boot. The value is only consumed when Vite builds the
+// client (from the project root, where the read succeeds); fall back otherwise.
+let appVersion = "0.0.0";
+try {
+  appVersion = JSON.parse(
+    readFileSync(path.resolve(import.meta.dirname, "package.json"), "utf-8"),
+  ).version as string;
+} catch {
+  // no package.json next to the bundled server — client is already built, so a
+  // placeholder here is harmless (the server never consumes __APP_VERSION__).
+}
 
 export default defineConfig({
   define: {

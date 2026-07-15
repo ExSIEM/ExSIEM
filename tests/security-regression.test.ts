@@ -3620,6 +3620,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "vite.config.ts must define __APP_VERSION__ from package.json so the UI version stays in sync");
 }
 
+// ── 319. vite.config version read must not throw at bundled-server boot ─
+{
+  const vc = read("vite.config.ts");
+  // server/index.ts imports vite.config (for setupVite), so it is bundled into
+  // dist/index.js. The top-level readFileSync(import.meta.dirname/package.json)
+  // resolves to dist/ (no package.json) in production → threw ENOENT and crashed
+  // the server at boot. The read MUST be wrapped so it falls back instead of throwing.
+  ok(/let appVersion = "0\.0\.0";\s*\n\s*try \{[\s\S]{0,240}readFileSync\(\s*path\.resolve\(import\.meta\.dirname, "package\.json"\)/.test(vc) &&
+     /\} catch \{/.test(vc),
+    "vite.config.ts: the package.json version read must be wrapped in try/catch (bundled into dist/index.js; dist has no package.json → boot crash)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

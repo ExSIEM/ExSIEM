@@ -2,6 +2,22 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.293.0] - 2026-07-15
+
+### Fixed (Round 169 — production boot-crash regression, caught by a stability test)
+- **Server crashed at boot in production (`npm start`)** — CRITICAL regression introduced in Round 168. `vite.config.ts`
+  reads `package.json` at top-level module scope to expose `__APP_VERSION__`. Because `server/index.ts` imports
+  `vite.config` (for `setupVite`), the config is bundled into `dist/index.js`; at runtime `import.meta.dirname` resolves
+  to `dist/` (which has no `package.json`), so `node dist/index.js` threw `ENOENT: dist/package.json` and exited before
+  serving a single request. It was invisible to `tsc`, `vite build`, and dev mode (`tsx`), which all resolve from the
+  project root where `package.json` exists — only a real production boot surfaced it. **Fix:** wrap the read in
+  try/catch with a `"0.0.0"` fallback; the value is only consumed when Vite builds the client (from the project root),
+  and the bundled server never references `__APP_VERSION__`.
+- Verified end-to-end via a stability test: full production build (client + server esbuild) passes; the built server
+  boots against a live Postgres 16, `/api/health` → 200, `/` → 200, `/api/auth/setup-status` → 200; a 60-request soak
+  returned 60/60 200s with ~300 MB RSS and zero unhandled rejections / uncaught exceptions / crashes.
+- Security-regression gate: **+1 invariant (#319)**, 432 total, all green. tsc clean; smoke 13,882 passing.
+
 ## [2.292.0] - 2026-07-15
 
 ### Fixed (Round 168 — UI version display, from the external v10 audit report)

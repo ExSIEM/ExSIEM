@@ -11,7 +11,17 @@
 
 **Version 2.291.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.292.0) — Round 168: UI version-display fix (v10 audit report).** Triaged a second external audit (Manus AI,
+> **Latest (2.293.0) — Round 169: production boot-crash fix (found by a stability test).** A full stability test —
+> production build, real Postgres-backed boot, health probes, and a request soak — caught a **release-blocking regression
+> I introduced in Round 168**: the `vite.config.ts` version read runs at top-level module scope, and because
+> `server/index.ts` imports `vite.config` (for `setupVite`) it gets bundled into `dist/index.js`. In the bundled
+> production server `import.meta.dirname` is `dist/` (no `package.json`), so `node dist/index.js` (`npm start`) threw
+> `ENOENT: dist/package.json` and **crashed at boot** — invisible to `tsc`/`vite build`/dev mode, which all read from the
+> project root. **Fix:** the read is now wrapped in try/catch with a fallback (the value is only consumed at client-build
+> time; the server never uses it). Re-verified end-to-end: server boots, `/api/health` → 200, **60/60 soak requests 200**,
+> ~300 MB RSS, 0 unhandled rejections. tsc + security gate green (+1 invariant: #319). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.292.0) — Round 168: UI version-display fix (v10 audit report).** Triaged a second external audit (Manus AI,
 > "PASS", 8/10 production-readiness). Its one clear user-facing bug: the **UI header hardcoded `v2.0.0`**
 > (`AppShell.tsx`, `branding.tsx`) while the app was actually 2.288.0. Fixed by injecting the real version at build time
 > via a Vite `define` (`__APP_VERSION__`) read from `package.json` — a single source of truth — verified in the built
