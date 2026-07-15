@@ -11,7 +11,24 @@
 
 **Version 2.284.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.285.0) — Round 160: SOAR/ExQL/integration-delivery defects.** Six verified findings from a multi-agent
+> **Latest (2.286.0) — Round 162: UEBA baseline, BLADE categorization, ingest & cold-tier counting.** Four verified
+> findings from a multi-agent sweep of auth/RBAC, UEBA/BLADE, ingest/quota, and cold-tier/retention. **(a)** The
+> `unusual_credential_use` detector observes distinct **authentication** source IPs, but its `distinctIpsPerHour`
+> baseline was built over **every** category — so network/API chatter inflated the mean and stddev and the detector's
+> gate could never fire for exactly the chatty/service accounts most likely to be compromised (T1078 silently missed).
+> The baseline now filters to `category === "authentication"`, mirroring the detector (and the existing remote-access
+> baseline fix). **(b)** BLADE alert/offense categorization keyed off `["reconnaissance","data_exfil"].includes(mitreTactic)`,
+> but `mitreTactic` is always a tactic **name** ("Discovery", "Exfiltration", …) so the check was always false — every
+> BLADE alert was labeled `intrusion` and every offense `anomalous_behavior`. A `BLADE_TACTIC_TO_CATEGORY` map now
+> derives the category from the tactic. **(c)** The cloud-API poller credited `events_received`/`events_last_hour` with
+> the full fetched page size, so shed events were counted and — because a shed page holds the cursor and is re-fetched —
+> the accepted ones were re-counted every cycle; it now credits only the accepted count (matching the HTTP ingest path).
+> **(d)** ExQL's ClickHouse long-range `totalCount` used `max(pgTotal, chTotal)`, but `chTotal` only applied the
+> pushed-down predicates — so a residual-filtered query (e.g. `action:denied last 60d`) reported the entire window's row
+> count; it now uses `pgTotal + residual-filtered CH count` when residual filters exist. tsc + security gate green
+> (+4 invariants: #292–#295). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.285.0) — Round 160: SOAR/ExQL/integration-delivery defects.** Six verified findings from a multi-agent
 > sweep of SOAR executors, the ExQL read path, and outbound notification delivery. **(a)** SOAR `block_ip` never read
 > `config.ipList`, the field the DDoS / DNS-hijacking / API-abuse out-of-box playbooks use to block the top-N attack
 > sources — so those steps blocked a single fallback IP (or failed) while reporting success; it now blocks the whole

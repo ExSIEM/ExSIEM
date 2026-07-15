@@ -2,6 +2,37 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.286.0] - 2026-07-15
+
+### Fixed (Round 162 — UEBA baseline / BLADE categorization / ingest & cold-tier counting, multi-agent sweep)
+- **UEBA `unusual_credential_use` baseline polluted by non-auth traffic** — HIGH. `server/uebaEngine.ts` built the
+  `distinctIpsPerHour` baseline over logs of **all** categories, but `detectUnusualCredentialUse` observes distinct
+  **authentication** source IPs. Network/API chatter inflated the baseline mean+stddev, so the detector's
+  `ips.size > baseline.mean` + z-score gate could never fire for chatty/service accounts — T1078 credential abuse
+  silently missed for exactly the accounts most likely to be compromised. **Fix:** filter the baseline loop to
+  `category === "authentication"` (same predicate as the detector; mirrors the remote-access baseline fix).
+- **BLADE alert/offense categorization was dead** — LOW. Both sites tested
+  `["reconnaissance","data_exfil"].includes(anomaly.mitreTactic)`, but `mitreTactic` is always a MITRE tactic **name**
+  ("Discovery", "Exfiltration", …), never those category tokens — so the check was always false. Every BLADE alert was
+  categorized `intrusion` and every offense `anomalous_behavior` regardless of tactic. **Fix:** a `BLADE_TACTIC_TO_CATEGORY`
+  map derives the category from the tactic name (Discovery→reconnaissance, Exfiltration→data_exfil, else the fallback).
+- **Cloud-API poller over-counted ingested events** — MEDIUM. `server/cloudApiPoller.ts` credited
+  `events_received`/`events_last_hour` with `entries.length` (the whole fetched page). Events shed by ingest backpressure
+  were counted even though not ingested, and — because a shed page **holds** the poll cursor and is re-fetched next
+  cycle — the accepted events were re-counted every cycle. **Fix:** credit `accepted = entries.length - dropped`,
+  matching the HTTP `/log-sources/:id/ingest` path.
+- **ExQL ClickHouse long-range `totalCount` over-counted under residual filters** — MEDIUM. `server/exqlEngine.ts` used
+  `Math.max(pgTotal, chTotal)`, but ClickHouse's `count()` only applied the pushed-down predicates (level/source/
+  sourceIp/search). A query with residual filters (`action`/`port`/`user`/`protocol`/`| where`) — e.g. `action:denied
+  last 60d` — reported the count of the **entire** time window instead of the matching subset. **Fix:** when residual
+  filters are present, `totalCount = pgTotal + residual-filtered CH count` (the cold-tier branch already did this).
+- Security-regression gate: **+4 invariants (#292–#295)**, 399 total, all green. tsc clean; smoke 13,882 passing.
+
+Deferred (documented, need design input): cold-tier data in the (90d, coldRetentionDays] window is unreadable when
+ClickHouse is enabled (CH TTL 90d vs cold retention 180d; the long-range fan-out is exclusive CH-or-cold) — a real
+coverage gap requiring an additive CH+cold fan-out with dedup, or linking the CH TTL to `coldRetentionDays`. API-key
+`use:` scope authorizes writes on routes not enumerated in `WRITE_PATH_RULES` (documented back-compat tradeoff).
+
 ## [2.285.0] - 2026-07-15
 
 ### Fixed (Round 160 — SOAR / ExQL / integration-delivery defects, multi-agent sweep)

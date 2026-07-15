@@ -3345,6 +3345,45 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "exqlEngine.ts offenses where_or: IP fields must route through buildOffenseFieldCond, not emit a non-existent column");
 }
 
+// ── 292. UEBA credential-use baseline must be built over authentication logs only ─
+{
+  const ue = read("server/uebaEngine.ts");
+  // distinctIpsPerHour was built over ALL categories but the detector observes
+  // auth-only IPs → the network-chatter-inflated mean/stddev suppressed T1078.
+  ok(/if \(l\.category !== "authentication" \|\| !l\.sourceIp\) continue;/.test(ue),
+    "uebaEngine.ts: distinctIpsPerHour baseline must filter to category==authentication (same predicate as detectUnusualCredentialUse)");
+}
+
+// ── 293. BLADE alert/offense category must map from the MITRE tactic name, not compare tokens ─
+{
+  const ue = read("server/uebaEngine.ts");
+  // `["reconnaissance","data_exfil"].includes(anomaly.mitreTactic)` was always false
+  // (mitreTactic is a tactic NAME like "Discovery"/"Exfiltration") → every alert was
+  // "intrusion", every offense "anomalous_behavior". Use an explicit tactic→category map.
+  ok(/const BLADE_TACTIC_TO_CATEGORY: Record<string, string> = \{[\s\S]{0,120}"Discovery": "reconnaissance"/.test(ue) &&
+     !/\["reconnaissance", "data_exfil"\]\.includes\(anomaly\.mitreTactic\)/.test(ue),
+    "uebaEngine.ts: BLADE category must map from MITRE tactic name (BLADE_TACTIC_TO_CATEGORY), not the always-false token includes");
+}
+
+// ── 294. Cloud-API poller must credit accepted events, not the raw (re-fetched) page size ─
+{
+  const cp = read("server/cloudApiPoller.ts");
+  // Crediting entries.length counted shed events and re-counted accepted ones on every
+  // held-cursor re-fetch, inflating events_received/events_last_hour.
+  ok(/const accepted = entries\.length - enqueueDropped;/.test(cp) &&
+     /eventsReceived: sql`COALESCE\(events_received, 0\) \+ \$\{accepted\}`/.test(cp),
+    "cloudApiPoller.ts: eventsReceived/eventsLastHour must credit accepted (entries.length - dropped), not the re-fetched page size");
+}
+
+// ── 295. ExQL ClickHouse long-range totalCount must not over-count under residual filters ─
+{
+  const eq = read("server/exqlEngine.ts");
+  // chTotal counts only the pushed-down predicates; with residual filters (action/port/…)
+  // Math.max(pgTotal, chTotal) reported the entire window. Use pgTotal + filtered CH rows.
+  ok(/tierResidualFilters\.length > 0\s*\?\s*pgTotal \+ chFiltered\.length\s*:\s*Math\.max\(pgTotal, chTotal\)/.test(eq),
+    "exqlEngine.ts CH long-range: totalCount must use pgTotal + residual-filtered CH count when residual filters exist, not Math.max(pgTotal, chTotal)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

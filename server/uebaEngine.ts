@@ -50,6 +50,17 @@ import { createChildLogger } from "./logger";
 
 const log = createChildLogger("blade");
 
+// BLADE anomalies carry a MITRE tactic NAME ("Discovery", "Exfiltration", …),
+// never the alert-category enum tokens. The old `["reconnaissance","data_exfil"]
+// .includes(anomaly.mitreTactic)` check was therefore ALWAYS false, so every
+// BLADE alert was categorized "intrusion" and every offense "anomalous_behavior"
+// regardless of tactic. Map the two tactics that have a dedicated alert category
+// (shared/schema.ts alerts.category enum); other tactics use the caller fallback.
+const BLADE_TACTIC_TO_CATEGORY: Record<string, string> = {
+  "Discovery": "reconnaissance",
+  "Exfiltration": "data_exfil",
+};
+
 /**
  * Create an offense from a high/critical BLADE anomaly so the UEBA engine — like
  * the correlation rules — produces offenses, not just alerts. Deduped against an
@@ -84,9 +95,7 @@ async function createBladeOffense(anomaly: any, triage: any | null, tenantId: st
       `Deviation: ${anomaly.baselineDeviation != null ? anomaly.baselineDeviation.toFixed(1) + "σ" : "N/A"}\n\n` +
       `${anomaly.description}${aiBlock}`;
 
-    const category = ["reconnaissance", "data_exfil"].includes(anomaly.mitreTactic ?? "")
-      ? (anomaly.mitreTactic as string)
-      : "anomalous_behavior";
+    const category = BLADE_TACTIC_TO_CATEGORY[anomaly.mitreTactic ?? ""] ?? "anomalous_behavior";
 
     const [offense] = await db.insert(offenses).values({
       tenantId,
@@ -571,9 +580,15 @@ async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<vo
     // credential-abuse bursts (T1078) it exists to catch. A per-hour distinct-IP baseline
     // is comparable to the window; distinct counts don't rescale linearly, so the detector
     // compares it UNSCALED (like detectAbnormalRemoteAccess against distinctDestsPerHour).
+    // Same-predicate as detectUnusualCredentialUse, which counts distinct
+    // AUTHENTICATION source IPs. Building this over ALL categories inflated the
+    // mean/stddev with network/api chatter, so the detector's `ips.size >
+    // baseline.mean` + z-score gate could never fire for exactly the chatty
+    // accounts most likely to be compromised (T1078 silently missed). Filter to
+    // auth so the baseline compares like with like (mirrors remoteDestsPerHour).
     const ipsByHour = new Map<number, Set<string>>();
     for (const l of userLogs) {
-      if (!l.sourceIp) continue;
+      if (l.category !== "authentication" || !l.sourceIp) continue;
       const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
       if (!ipsByHour.has(bucket)) ipsByHour.set(bucket, new Set());
       ipsByHour.get(bucket)!.add(l.sourceIp);
@@ -2158,7 +2173,7 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
                   description: `Behavioral anomaly detected by BLADE engine.\n\nEntity: ${anomaly.entityId}\nTactic: ${anomaly.mitreTactic}\nTechnique: ${anomaly.mitreTechniqueName || anomaly.mitreTechniqueId || "N/A"}\nDeviation: ${anomaly.baselineDeviation?.toFixed(1)}σ from baseline\n\n${anomaly.description}`,
                   severity: anomaly.severity,
                   status: "new",
-                  category: (["reconnaissance", "data_exfil"].includes(anomaly.mitreTactic) ? anomaly.mitreTactic : "intrusion"),
+                  category: (BLADE_TACTIC_TO_CATEGORY[anomaly.mitreTactic] ?? "intrusion"),
                   sourceLogIds: anomaly.relatedLogIds || [],
                   mitreTechniqueIds: anomaly.mitreTechniqueId ? [anomaly.mitreTechniqueId] : [],
                 },

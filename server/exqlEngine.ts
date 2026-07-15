@@ -3893,9 +3893,16 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // a long-range `action:denied` returned every historical row unfiltered.
             const chFiltered = filterTierRows(chFresh, tierResidualFilters);
             rows = rows.concat(chFiltered).slice(0, queryLimit);
-            // CH holds the complete retained range (⊇ PG's recent window), so its
-            // count is the best total; max() degrades to pgTotal if CH errored.
-            totalCount = Math.max(pgTotal, chTotal);
+            // CH's count() only applied the pushed-down predicates (level/source/
+            // sourceIp/search), so when residual filters are present (action/port/
+            // user/protocol/`| where`) chTotal counts the UNFILTERED window — grossly
+            // over-reporting (e.g. `action:denied last 60d` → every log in 60d).
+            // Mirror the cold branch: when residuals exist, use pgTotal + the
+            // residual-filtered CH contribution (chFresh already excludes PG ids, so
+            // no double count). With no residuals, chTotal is exact — keep max().
+            totalCount = tierResidualFilters.length > 0
+              ? pgTotal + chFiltered.length
+              : Math.max(pgTotal, chTotal);
             fanoutMeta = { enabled: true, pgRows: pgRowCount, chRows: chFiltered.length };
             queryPlan = {
               tiers: ["hot_warm", "clickhouse"],

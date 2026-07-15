@@ -350,6 +350,8 @@ async function pollSource(source: any): Promise<void> {
     }
   }
 
+  const accepted = entries.length - enqueueDropped;
+
   // Update source state
   const now = new Date();
   const windowAge = source.hourlyWindowStart
@@ -366,14 +368,19 @@ async function pollSource(source: any): Promise<void> {
       // Only advance the cursor when nothing was shed; otherwise keep the
       // current cursor so the shed events are re-fetched (zero loss).
       pollCursor: nextPollCursor(enqueueDropped, newCursor, source.pollCursor),
-      eventsReceived: sql`COALESCE(events_received, 0) + ${entries.length}`,
-      eventsLastHour: resetHourly ? entries.length : sql`COALESCE(events_last_hour, 0) + ${entries.length}`,
+      // Credit only the ACCEPTED events. Crediting entries.length counted the
+      // shed events too, and — because the cursor is HELD on a shed page and the
+      // whole page is re-fetched next cycle — re-counted the accepted ones again
+      // every cycle, inflating events_received/events_last_hour (and the delta
+      // surfaced as `ingested`). Mirrors the HTTP ingest path, which counts accepted.
+      eventsReceived: sql`COALESCE(events_received, 0) + ${accepted}`,
+      eventsLastHour: resetHourly ? accepted : sql`COALESCE(events_last_hour, 0) + ${accepted}`,
       hourlyWindowStart: resetHourly ? now : source.hourlyWindowStart,
       updatedAt: now,
     })
     .where(eq(logIngestionSources.id, source.id));
 
-  log.info("Poll complete", { sourceId: source.id, name: source.name, ingested: entries.length });
+  log.info("Poll complete", { sourceId: source.id, name: source.name, ingested: accepted });
 }
 
 async function runPollCycle(): Promise<void> {
