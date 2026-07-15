@@ -2,6 +2,54 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.255.0] - 2026-07-15
+
+### Round 134 — auth subsystem audit: session-cookie + login-flow hardening
+
+A focused three-facet adversarial audit of the authentication subsystem (authN
+flows, authZ/RBAC/tenant isolation, session/token/cookie). The **authZ/RBAC/tenant
+layer was CLEAN** — no IDOR, privilege escalation, or mass-assignment across ~800
+handlers (role/tenant are server-controlled from the DB, never IdP-claim-trusted;
+`assertTenantAccess` is applied per-row; sensitive updates use whitelists) — and
+no CRITICAL/HIGH anywhere. Four actionable items, all fixed:
+
+- **MEDIUM — `.env.example` shipped `COOKIE_SECURE=false` uncommented.** The
+  documented flow copies `.env.example → .env`, so an operator who fronts the app
+  with HTTPS but forgets to flip it transmits the `connect.sid` session cookie with
+  `Secure=false` — a MITM on any plain-HTTP hop can then hijack the authenticated
+  session. The runtime logic (`server/auth.ts` `getSession`) is already
+  correct-by-default (unset → `Secure` in production); only the shipped example was
+  unsafe. The override now ships commented, so a copied `.env` defaults to Secure.
+
+- **LOW — account enumeration + timing oracle on `/api/auth/login`.** The locked
+  and deactivated gates ran *before* the password check and, unlike every other
+  branch, skipped the dummy-bcrypt compare — so an attacker with no password got a
+  distinct `Account locked` / `403 deactivated` response ~100 ms faster and could
+  confirm which addresses exist / are deactivated. Those gates now run *after*
+  `verifyPassword`, so the distinct responses only reach a caller who already proved
+  they know the password; everyone else gets the generic 401. A correct password
+  still never logs a locked/deactivated account in.
+
+- **LOW — `/api/auth/change-password` had no lockout on a wrong current password**
+  — an unthrottled current-password oracle for a session hijacker (rotate IPs to
+  beat the per-IP limiter, never trip the account lock). It now honors `lockedUntil`
+  and counts failures via the same atomic `registerAuthFailure` the login/MFA steps
+  use, and clears the counter on success (parity with login).
+
+- **LOW — `GET /api/logout` is a redirect-based state-changing GET** reachable by a
+  cross-site top-level navigation (SameSite=Lax still sends the cookie there) — a
+  CSRF-logout nuisance. It now refuses a request whose `Sec-Fetch-Site` is
+  `cross-site` (genuine same-site links / direct navigations still log out). The
+  client already uses the CSRF-safe `POST /api/auth/logout`.
+
+Reviewed and **deferred** (informational): OIDC sessions lack the absolute lifetime
+cap native (12 h) sessions have — strongly mitigated because `isAuthenticated`
+re-stamps role/tenant from the DB every request, re-checks `isActive`, and enforces
+OIDC token expiry/refresh, so deprovisioning is immediate regardless of session age;
+adding a cap touches the hottest auth path, so it's deferred rather than risked for a
+defense-in-depth parity item. New tests `tests/auth-cookie-secure.test.ts` and
+`tests/auth-login-hardening.test.ts`. tsc + security gate green.
+
 ## [2.254.0] - 2026-07-14
 
 ### Round 133 — storage-tiers dashboard reported Cold & Frozen as always 0

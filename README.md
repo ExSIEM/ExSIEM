@@ -9,9 +9,22 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.254.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.255.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.254.0) — Round 133: the storage-tiers dashboard always showed Cold & Frozen as 0:** a verified
+> **Latest (2.255.0) — Round 134: auth subsystem audit — session-cookie + login-flow hardening:** a three-facet
+> adversarial audit of authentication. The **authZ/RBAC/tenant-isolation layer came back clean** (no IDOR, privilege
+> escalation, or mass-assignment across ~800 handlers; role/tenant are server-controlled, never IdP-claim-trusted), and
+> there was no CRITICAL/HIGH anywhere. Four items fixed: **(MEDIUM)** `.env.example` shipped `COOKIE_SECURE=false`
+> uncommented — a copied `.env` fronted by HTTPS would send the session cookie with `Secure=false` (MITM-hijackable);
+> the runtime is already secure-by-default, so the override now ships commented. **(LOW)** login account-enumeration +
+> timing oracle — the locked/deactivated gates ran before the password check and skipped the dummy-bcrypt, so they now
+> run *after* `verifyPassword` (distinct responses reach only a caller who knows the password). **(LOW)**
+> `change-password` had no lockout on a wrong current password (an unthrottled oracle) — it now honors `lockedUntil` +
+> `registerAuthFailure`. **(LOW)** `GET /api/logout` (redirect/OIDC) now refuses a `Sec-Fetch-Site: cross-site`
+> request, closing a CSRF-logout nuisance. New tests `tests/auth-cookie-secure.test.ts` + `tests/auth-login-hardening.test.ts`;
+> tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.254.0) — Round 133: the storage-tiers dashboard always showed Cold & Frozen as 0:** a verified
 > full-audit finding. **HIGH:** `GET /api/siem/storage/tiers` (`server/routes/missingRoutes.ts`) derived all four tier
 > counts from `security_logs` bucketed purely by `timestamp` age (cold = 7–30d, frozen = 30d+). But
 > `transitionWarmToCold` **hard-DELETEs** rows from `security_logs` once they pass warm retention (~7d) — the archived
