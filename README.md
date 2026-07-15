@@ -9,9 +9,22 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.260.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.261.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.260.0) — Round 137: SmartScore silently downgraded every alert-less critical offense (BLADE 90 → 30), and
+> **Latest (2.261.0) — Round 138: detection-engine audit — threshold-window event-time anchor + two silent-miss fixes:**
+> a two-facet adversarial audit of the real-time correlation engine (`server/realtimePipeline.ts`). Tenant isolation,
+> the ReDoS gate, negation inversion, and AND-combination all came back **clean**, and the shipped 1,839-rule library
+> has no reachable miss. Three fixes: **(MEDIUM, silent miss)** the threshold window counted rows by *event* time but
+> anchored the window to *wall* clock, so a multi-event rule (brute-force / password-spray) silently dropped under
+> ingestion lag / clock skew — the window is now anchored to the triggering log's own event time (wall-clock retained
+> for the `last_triggered` cooldown). **(MEDIUM, false positive)** a rule grouped by a field a log doesn't populate
+> counted tenant-wide across all sources — it now skips a log with no group value. **(MEDIUM, silent dead rule)** an
+> unrecognized operator (a typo like `regexp`) aliased to a field-blind `contains` that never matched and never logged —
+> it now warns at compile time and fails closed. (`equals` being case-sensitive was confirmed intentional — the DB
+> count-clause mirrors it, so no divergence.) New tests `tests/detection-threshold-window.test.ts` +
+> `tests/detection-unknown-operator.test.ts`; tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.260.0) — Round 137: SmartScore silently downgraded every alert-less critical offense (BLADE 90 → 30), and
 > the Live Log category filter dropped 100% of events.** Two verified full-audit findings.
 > **HIGH — SmartScore clobber (`server/alertStitchingEngine.ts`):** `updateSmartScores` recomputes offense risk from the
 > alerts correlated into the offense, but selects *all* recently-updated open offenses regardless of source. BLADE/UEBA

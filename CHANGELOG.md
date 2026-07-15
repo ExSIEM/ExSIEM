@@ -2,6 +2,49 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.261.0] - 2026-07-15
+
+### Round 138 — detection-engine audit: threshold-window event-time anchor, grouped-empty skip, loud unknown-operator
+
+A two-facet adversarial audit of the real-time detection/correlation engine
+(`server/realtimePipeline.ts`). **Tenant isolation, the ReDoS shape gate, negation
+inversion, and AND-combination all verified clean**, and the shipped rule library
+(1,839 regex / 111 contains / 4 equals) has **no reachable miss**. Three real defects
+fixed (a fourth candidate — `equals` being case-sensitive while `contains` is
+case-insensitive — was confirmed **intentional and internally consistent**: the DB
+count-clause deliberately mirrors the matcher's case-sensitivity, so there is no
+divergence bug; left as-is):
+
+- **MEDIUM (silent missed detection) — the threshold window counted by wall clock
+  but rows are event-timed.** `fireIfThresholdMet` anchored its window `COUNT` to
+  `Date.now() - timeWindowMs`, but `security_logs.timestamp` is *source event time*.
+  A batch that arrives late (ingestion lag / backpressure, spool replay, backfill) or
+  a source that clocks its own events lands rows *older* than `now-window`; the
+  wall-clock window excluded them, the count returned 0, and a genuine multi-event
+  detection (SSH brute-force, password spray) was **silently dropped** even though the
+  in-memory match fired. The COUNT window is now anchored to the triggering log's own
+  event time (with a `now()` fallback for missing/NaN timestamps); the wall-clock
+  window is retained for the rule's `last_triggered` cooldown (a wall-clock concept).
+  Reachable by shipped multi-event rules under production ingestion lag.
+
+- **MEDIUM (false positive + lost grouping) — a grouped rule on a log missing the
+  group field counted tenant-wide.** When the group field was empty (`groupVal === ""`),
+  the group restriction was skipped, so the window `COUNT` ran across ALL sources and
+  fired as though unrelated group-less events shared one group (per-group cooldown also
+  lost). A log with no group value can't satisfy the "same `<group>`" premise, so it is
+  now skipped.
+
+- **MEDIUM (silent dead rule) — an unrecognized operator aliased to a field-blind
+  `contains`.** `compileRule`'s `default` case turned any typo'd/unknown operator
+  (`regexp`, `not-contains`, …) into `(lc[field] ?? "").includes(value)` — reading only
+  the 9 cached fields, so for any other field it was `("").includes(x)` === false for
+  every log, silently killing the whole rule with **no log line**. It now warns once at
+  compile time (rule id + operator) and fails **closed** (`() => false`) so the broken
+  rule is visible.
+
+New tests `tests/detection-threshold-window.test.ts` and
+`tests/detection-unknown-operator.test.ts`. tsc + security gate green.
+
 ## [2.260.0] - 2026-07-15
 
 ### Fixed (Round 137 — full-audit verified defects)
