@@ -9,9 +9,21 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.255.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.256.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.255.0) — Round 134: auth subsystem audit — session-cookie + login-flow hardening:** a three-facet
+> **Latest (2.256.0) — Round 135: the "AWS GuardDuty High-Severity" detection rule could never fire:** a verified
+> full-audit finding. **HIGH:** the seeded out-of-box rule (`server/outOfBoxRules.ts`) ANDed `source contains
+> "GuardDuty"` with a message regex requiring the literal word `severity` followed by `7.x–10` (or `finding HIGH`). But
+> all three GuardDuty parsers emit the numeric severity as `sev=8.0` and encode high/critical into the normalized
+> **`level`** field (`sev >= 7 → "error"`) — none ever writes the word "severity" or "finding HIGH" into the message.
+> So the message condition was unsatisfiable and the rule was permanently inert: real high/critical GuardDuty findings
+> never raised the SIEM alert. The rule now gates on `level = "error"`, which precisely captures the `sev ≥ 7`
+> findings across all three parser variants. Five sibling inert cloud rules found the same round (3 Azure AD audit, 2
+> AWS CloudTrail) are **deferred with documentation** — their message regexes require target-resource / request-param
+> detail the normalized parser message doesn't yet carry, so they need a focused parser-enrichment follow-up rather
+> than a rule tweak (relaxing them would over-fire). tsc + security gate green (+1 invariant). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.255.0) — Round 134: auth subsystem audit — session-cookie + login-flow hardening:** a three-facet
 > adversarial audit of authentication. The **authZ/RBAC/tenant-isolation layer came back clean** (no IDOR, privilege
 > escalation, or mass-assignment across ~800 handlers; role/tenant are server-controlled, never IdP-claim-trusted), and
 > there was no CRITICAL/HIGH anywhere. Four items fixed: **(MEDIUM)** `.env.example` shipped `COOKIE_SECURE=false`

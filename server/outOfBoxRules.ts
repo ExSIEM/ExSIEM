@@ -3674,7 +3674,12 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     ruleType: "pattern_match",
     conditions: [
       { field: "source", operator: "contains", value: "GuardDuty" },
-      { field: "message", operator: "regex", value: "(?i)(severity.*(7\\.[0-9]|8\\.[0-9]|9\\.[0-9]|10)|finding.*HIGH|finding.*CRITICAL)" },
+      // The message regex required the literal word "severity" (or "finding HIGH"), but
+      // all three GuardDuty parsers emit the numeric severity as `sev=8.0` and encode
+      // high/critical into the LEVEL field (sev>=7 → "error"), never the word "severity"
+      // — so the rule was permanently inert. Gate on level="error" instead: it captures
+      // exactly the high/critical (sev>=7) findings across all parser variants.
+      { field: "level", operator: "equals", value: "error" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

@@ -2,6 +2,38 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.256.0] - 2026-07-14
+
+### Round 135 — the "AWS GuardDuty High-Severity" rule could never fire
+
+- **HIGH — the out-of-box "AWS GuardDuty Finding - High Severity" correlation rule was
+  permanently inert.** The rule (`server/outOfBoxRules.ts`) ANDed `source contains
+  "GuardDuty"` with a message regex requiring the literal word `severity` followed by
+  `7.x`–`10` (or `finding HIGH`/`finding CRITICAL`). But all three GuardDuty parsers
+  (`parseGuardDuty`, `parseGuardDutyJson`, `parseGuardDutySyslog`) emit the numeric
+  severity as `sev=8.0` and encode high/critical into the normalized **`level`** field
+  (`sev >= 7 → "error"`) — none writes the word "severity" or "finding HIGH" into the
+  message. So the message condition was unsatisfiable and real high/critical GuardDuty
+  findings never raised the SIEM alert (the source condition was fine — `contains` is
+  case-insensitive, so `"guardduty".includes("guardduty")` matched). **Fix:** gate the
+  second condition on `level = "error"`, which captures exactly the `sev >= 7`
+  high/critical findings across all three parser variants.
+
+- **Deferred (documented) — five sibling inert cloud rules from the same audit.** Three
+  Azure AD audit rules (Global Administrator role assigned, suspicious OAuth consent,
+  conditional-access-policy disabled) and two AWS CloudTrail rules (EC2 snapshot
+  exfiltration, elastic-IP reassignment) AND a message regex that requires
+  target-resource / request-parameter detail (e.g. "Global Administrator", "Mail.Read",
+  `ModifySnapshotAttribute…add…userId`) that the normalized `parseAzureLog` /
+  `parseCloudTrail` message does not carry (it emits operationName/eventName + result
+  only). Fixing them properly needs a focused parser-enrichment follow-up to surface the
+  target/request detail into the message; relaxing the rules to fire on the bare
+  operation would over-fire (every role assignment / snapshot-attr change), so they are
+  left enabled-but-documented rather than tweaked reactively.
+
+- **Gates:** `tsc --noEmit` 0 errors; security-regression invariants pass (+1: #256
+  GuardDuty level gate); smoke 13,882 pass.
+
 ## [2.255.0] - 2026-07-15
 
 ### Round 134 — auth subsystem audit: session-cookie + login-flow hardening

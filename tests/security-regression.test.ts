@@ -2887,6 +2887,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "missingRoutes.ts /storage/tiers: cold/frozen tiers must be sourced from log_object_references (rows are deleted from security_logs after warm retention, so the age-bucketed query reported 0)");
 }
 
+// ── 256. GuardDuty high-severity rule must gate on level, not a "severity" message regex ─
+{
+  const ob = read("server/outOfBoxRules.ts");
+  // All three GuardDuty parsers emit `sev=8.0` and encode high/critical into the level
+  // field (sev>=7 → "error"), never the word "severity", so the rule's
+  // `message ~ severity.*7-10` was permanently inert. It must gate on level="error".
+  ok(/\{ field: "source", operator: "contains", value: "GuardDuty" \},[\s\S]{0,500}?\{ field: "level", operator: "equals", value: "error" \},[\s\S]{0,240}?alertTitle: "AWS GuardDuty High\/Critical Finding"/.test(ob) &&
+     !/severity\.\*\(7\\\\\.\[0-9\]/.test(ob),
+    "outOfBoxRules.ts: the GuardDuty High-Severity rule must gate on level='error' (all 3 GuardDuty parsers set that for sev>=7), not the never-emitted 'severity' message token");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
