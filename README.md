@@ -9,9 +9,20 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.253.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.254.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.253.0) — Round 132: Cortex XDR parser stuffed a username into the source-IP field:** a verified
+> **Latest (2.254.0) — Round 133: the storage-tiers dashboard always showed Cold & Frozen as 0:** a verified
+> full-audit finding. **HIGH:** `GET /api/siem/storage/tiers` (`server/routes/missingRoutes.ts`) derived all four tier
+> counts from `security_logs` bucketed purely by `timestamp` age (cold = 7–30d, frozen = 30d+). But
+> `transitionWarmToCold` **hard-DELETEs** rows from `security_logs` once they pass warm retention (~7d) — the archived
+> data then lives only in `log_object_references`. So for any tiering-enabled tenant there were no `security_logs` rows
+> older than ~7d, and the Cold and Frozen tiles deterministically reported **0 logs / 0 GB** even with terabytes of real
+> archived objects (`sizeGB` was hard-coded 0 too). The route now reads Hot/Warm from `security_logs` by the engine's
+> `storage_tier` column and sources Cold/Frozen row counts + byte sizes from `log_object_references` (the same source of
+> truth the tiering engine's own `getStorageTierStats` uses). tsc + security gate green (+1 invariant). See
+> [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.253.0) — Round 132: Cortex XDR parser stuffed a username into the source-IP field:** a verified
 > full-audit finding. **HIGH:** `parseCortexXDR` (`server/logParsers.ts`) set `sourceIp: obj.action_remote_ip ||
 > obj.actor_primary_username`. On the alert-export event shape the parser explicitly accepts (`alert_id` +
 > `actor_process_image_name` + `host_name`, which carries no `action_remote_ip`), that fallback wrote a **username**

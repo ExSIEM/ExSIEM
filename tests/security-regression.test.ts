@@ -2875,6 +2875,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers.ts parseCortexXDR: sourceIp must not fall back to actor_primary_username (a username in an IP-typed field corrupts correlation/GeoIP)");
 }
 
+// ── 255. /storage/tiers must source cold/frozen from object refs, not deleted logs ─
+{
+  const mr = read("server/routes/missingRoutes.ts");
+  // transitionWarmToCold hard-DELETEs rows from security_logs past warm retention, so
+  // an age-bucketed COUNT over security_logs returned 0 for the cold (7-30d) and frozen
+  // (30d+) tiers for every tiering-enabled tenant regardless of real archived volume.
+  // Cold/frozen must come from log_object_references (row_count/file_size_bytes).
+  ok(/FROM log_object_references WHERE \$\{tenantWhere\} AND storage_tier IN \('cold','frozen'\)/.test(mr) &&
+     !/COUNT\(\*\) FILTER \(WHERE timestamp <  NOW\(\) - INTERVAL '30 days'\) AS frozen/.test(mr),
+    "missingRoutes.ts /storage/tiers: cold/frozen tiers must be sourced from log_object_references (rows are deleted from security_logs after warm retention, so the age-bucketed query reported 0)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

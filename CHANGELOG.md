@@ -2,6 +2,30 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.254.0] - 2026-07-14
+
+### Round 133 — storage-tiers dashboard reported Cold & Frozen as always 0
+
+- **HIGH — `/api/siem/storage/tiers` reported the Cold and Frozen tiers as 0 for every
+  tiering-enabled tenant.** The endpoint (`server/routes/missingRoutes.ts`) derived all
+  four tier counts from `security_logs` bucketed purely by `timestamp` age (`hot` 0–1d,
+  `warm` 1–7d, `cold` 7–30d, `frozen` 30d+). But `transitionWarmToCold`
+  (`storageTieringEngine.ts`) **hard-DELETEs** rows from `security_logs` once they pass
+  `warmRetentionDays` (default 7d); the archived data then lives only in
+  `log_object_references`. So for any tenant with tiering enabled there are no
+  `security_logs` rows older than ~7d, and the `cold`/`frozen` filters deterministically
+  returned **0** — even with terabytes of real cold/frozen objects. `sizeGB` was also
+  hard-coded 0, and the 1d/7d/30d bucket boundaries didn't match the engine's real
+  config. **Fix:** read Hot/Warm from `security_logs` by the engine's `storage_tier`
+  column (its source of truth), and source Cold/Frozen row counts + byte sizes from
+  `log_object_references` (`SUM(row_count)` / `SUM(file_size_bytes)` grouped by tier) —
+  the same data the tiering engine's own `getStorageTierStats` reports — so the tiles
+  reflect real archived volume and size.
+
+- **Gates:** `tsc --noEmit` 0 errors; security-regression invariants pass (+1: #255
+  storage-tiers object-reference source); smoke 13,882 pass.
+
+
 ## [2.253.0] - 2026-07-14
 
 ### Round 132 — Cortex XDR parser stuffed a username into the source-IP field

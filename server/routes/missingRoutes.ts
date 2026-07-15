@@ -529,23 +529,35 @@ router.get("/storage/tiers", isAuthenticated, enforceTenantIsolation, async (req
     const tenantId = (req as any).tenantId as string | null;
     const tenantWhere = tenantId ? sql`tenant_id = ${tenantId}` : sql`1=1`;
 
-    const [tiers] = await db.execute(sql`
-      SELECT
-        COUNT(*) FILTER (WHERE timestamp >= NOW() - INTERVAL '1 day')   AS hot,
-        COUNT(*) FILTER (WHERE timestamp >= NOW() - INTERVAL '7 days'
-                          AND  timestamp <  NOW() - INTERVAL '1 day')   AS warm,
-        COUNT(*) FILTER (WHERE timestamp >= NOW() - INTERVAL '30 days'
-                          AND  timestamp <  NOW() - INTERVAL '7 days')  AS cold,
-        COUNT(*) FILTER (WHERE timestamp <  NOW() - INTERVAL '30 days') AS frozen
-      FROM security_logs
-      WHERE ${tenantWhere}
+    // Read tiers from the ENGINE's source of truth, not a timestamp-age histogram.
+    // Hot/Warm are still resident in security_logs (read by the storage_tier column).
+    // Cold/Frozen rows have been hard-DELETEd from security_logs by transitionWarmToCold
+    // and now live ONLY in log_object_references — the old age-bucketed query over
+    // security_logs therefore returned 0 for cold/frozen for every tiering-enabled tenant
+    // regardless of the real archived volume (and sizeGB was hard-coded 0). Source those
+    // tiers' row counts + byte sizes from the object references (as getStorageTierStats does).
+    const hwRes = await db.execute(sql`
+      SELECT storage_tier AS tier, COUNT(*)::bigint AS logs
+      FROM security_logs WHERE ${tenantWhere} AND storage_tier IN ('hot','warm')
+      GROUP BY storage_tier
     `);
-    const r = (tiers as any) ?? {};
+    const cfRes = await db.execute(sql`
+      SELECT storage_tier AS tier,
+             COALESCE(SUM(row_count),0)::bigint     AS logs,
+             COALESCE(SUM(file_size_bytes),0)::bigint AS bytes
+      FROM log_object_references WHERE ${tenantWhere} AND storage_tier IN ('cold','frozen')
+      GROUP BY storage_tier
+    `);
+    const rowsOf = (x: any): any[] => (x?.rows ?? x ?? []) as any[];
+    const byTier: Record<string, { logs: number; bytes: number }> = {};
+    for (const row of rowsOf(hwRes)) byTier[String(row.tier)] = { logs: Number(row.logs ?? 0), bytes: 0 };
+    for (const row of rowsOf(cfRes)) byTier[String(row.tier)] = { logs: Number(row.logs ?? 0), bytes: Number(row.bytes ?? 0) };
+    const gb = (b: number) => Math.round((b / (1024 ** 3)) * 100) / 100;
     res.json({
-      hot:    { label: "Hot (0-24h)",   logs: Number(r.hot ?? 0),    sizeGB: 0, retentionDays: 1   },
-      warm:   { label: "Warm (1-7d)",   logs: Number(r.warm ?? 0),   sizeGB: 0, retentionDays: 7   },
-      cold:   { label: "Cold (7-30d)",  logs: Number(r.cold ?? 0),   sizeGB: 0, retentionDays: 30  },
-      frozen: { label: "Frozen (30d+)", logs: Number(r.frozen ?? 0), sizeGB: 0, retentionDays: 365 },
+      hot:    { label: "Hot (resident)",    logs: byTier.hot?.logs ?? 0,    sizeGB: 0,                            retentionDays: 1   },
+      warm:   { label: "Warm (resident)",   logs: byTier.warm?.logs ?? 0,   sizeGB: 0,                            retentionDays: 7   },
+      cold:   { label: "Cold (archived)",   logs: byTier.cold?.logs ?? 0,   sizeGB: gb(byTier.cold?.bytes ?? 0),   retentionDays: 180 },
+      frozen: { label: "Frozen (archived)", logs: byTier.frozen?.logs ?? 0, sizeGB: gb(byTier.frozen?.bytes ?? 0), retentionDays: 365 },
     });
   } catch {
     res.json({ hot: {}, warm: {}, cold: {}, frozen: {} });
