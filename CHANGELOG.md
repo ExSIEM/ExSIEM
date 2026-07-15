@@ -2,6 +2,26 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.297.0] - 2026-07-15
+
+### Fixed (Round 173 — creation-blocking client/schema enum drift; deferred-backlog closure)
+- **Network segment creation was completely non-functional** — HIGH. `client/src/pages/network-hierarchy.tsx` never sent
+  `segmentType`, but the `network_segments.segmentType` column is `NOT NULL` with no default, so every create 400'd
+  ("Validation failed"). Additionally the `securityZone` Select offered `dmz/internal/secure/public` while the schema
+  enum is `trusted/untrusted/restricted/public/guest` (only `public` overlapped), so zone edits 400'd and imported
+  segments rendered a gray badge (the client's `getSecurityZoneColor` used the wrong vocabulary). **Fix:** add a
+  `segmentType` Select (schema enum), align the `securityZone` Select/type/color helper to the schema enum.
+- **"Azure OpenAI" AI models were uncreatable** — HIGH. `client/src/pages/ai-models.tsx` mapped the Azure provider to
+  `modelType: "azure"`, which is not in the `aiModels.modelType` enum, so creation 400'd. Azure OpenAI is OpenAI-
+  compatible and the inference path already detects Azure from the endpoint (`routes.ts` `isAzure`). **Fix:** map the
+  Azure provider to `custom_api` (both the create and edit forms).
+- **Four advertised AI task types could not be assigned a model** — HIGH. `server/aiModelProvider.ts` `AI_TASK_TYPES`
+  advertises `correlation_rule_generation`, `compliance_checking`, `vulnerability_assessment`, `forensic_analysis` (the
+  client renders and submits them), but the `aiTaskAssignments.taskType` schema enum lacked all four, so
+  `insertAiTaskAssignmentSchema.parse` rejected the create (while the Test path, validating against `AI_TASK_TYPES`,
+  accepted them — Test and Create disagreed). **Fix:** add the four values to the schema enum so it matches the
+  advertised task list. (Plain `text(...,{enum})` column — no DB migration.)
+
 ## [2.296.0] - 2026-07-15
 
 ### Fixed (Round 172 — SOAR/notification, correlation content, Go parser, client contract drift; multi-agent hunt)

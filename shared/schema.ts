@@ -393,11 +393,15 @@ export const aiTaskAssignments = pgTable("ai_task_assignments", {
       "threat_analysis_critical",// Threat analysis for critical severity (score 9-10)
       "ioc_extraction",          // Extract indicators of compromise
       "rule_generation",         // Generate correlation rules from descriptions
+      "correlation_rule_generation", // Advertised by AI_TASK_TYPES; was absent here
       "report_generation",       // Generate security reports
       "anomaly_detection",       // Detect anomalies in patterns
       "misp_correlation",        // Correlate with MISP threat intel
       "triage",                  // Initial alert triage and categorization
       "incident_response",        // Incident response recommendations
+      "compliance_checking",      // Advertised by AI_TASK_TYPES; was absent here
+      "vulnerability_assessment", // Advertised by AI_TASK_TYPES; was absent here
+      "forensic_analysis",        // Advertised by AI_TASK_TYPES; was absent here
       "entity_profiling"          // ML entity profiling and artifact stitching
     ]
   }).notNull(),

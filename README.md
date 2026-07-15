@@ -9,9 +9,21 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.296.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.297.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.296.0) — Round 172: SOAR/notification activation, correlation false-positives, Go RFC5424 parser, client contract drift (multi-agent hunt).**
+> **Latest (2.297.0) — Round 173: creation-blocking client/schema enum drift (deferred-backlog closure).**
+> Three verified HIGH defects where a form or advertised list could never be persisted. **(a)** Network segment creation
+> was completely broken: the form never sent the required `segmentType` (schema `NOT NULL`, no default) so every create
+> 400'd, and the `securityZone` options (`dmz/internal/secure/public`) didn't match the schema enum
+> (`trusted/untrusted/restricted/public/guest`) — zone edits 400'd and badges rendered gray. Added a `segmentType` Select
+> and aligned the zone Select/type/color helper. **(b)** "Azure OpenAI" AI models were uncreatable — the client emitted
+> `modelType:"azure"`, absent from the enum; now mapped to `custom_api` (Azure is OpenAI-compatible and the inference
+> path detects it from the endpoint). **(c)** Four AI task types advertised by `AI_TASK_TYPES`
+> (correlation_rule_generation, compliance_checking, vulnerability_assessment, forensic_analysis) couldn't be assigned a
+> model because the `aiTaskAssignments.taskType` schema enum lacked them (Test accepted them, Create rejected them) —
+> added to the enum. tsc + security gate green (+3 invariants: #337–#339), smoke 13,882. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.296.0) — Round 172: SOAR/notification activation, correlation false-positives, Go RFC5424 parser, client contract drift (multi-agent hunt).**
 > Eight verified defects across four lanes. **(a) HIGH:** Twilio SMS connectors (and google_chat/victorops/splunk) could
 > never be activated — `testIntegrationConnection` (the only path to `status:'active'`) lacked their cases, so testing set
 > `error` and `sendNotificationToAllIntegrations` never dispatched them; SMS alerts were silently dropped. **(b) HIGH:** two

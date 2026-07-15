@@ -3803,6 +3803,43 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "soar-playbooks.tsx: execution status badge must use replace(/_/g, ' ') so multi-underscore statuses render fully");
 }
 
+// ── 337. network-hierarchy create form must send the required segmentType + schema securityZone enum ─
+{
+  const nh = read("client/src/pages/network-hierarchy.tsx");
+  // segment_type is NOT NULL with no default → the form must include it or the
+  // insert 400s; securityZone must use the schema enum (the old dmz/internal/secure
+  // vocab never validated and made every badge gray).
+  ok(/segmentType: segment\?\.segmentType \|\| "internal"/.test(nh),
+    "network-hierarchy.tsx: create form must include segmentType (schema column is NOT NULL, no default)");
+  ok(/case "trusted":[\s\S]{0,400}case "restricted":/.test(nh),
+    "network-hierarchy.tsx: getSecurityZoneColor must switch on the schema securityZone enum (trusted/untrusted/restricted/public/guest)");
+  ok(!/value="secure"/.test(nh),
+    "network-hierarchy.tsx: securityZone Select must not offer the non-schema value 'secure'");
+}
+
+// ── 338. ai-models must not emit the non-enum modelType "azure" ─
+{
+  const am = read("client/src/pages/ai-models.tsx");
+  // "azure" is not in the aiModels.modelType enum, so every Azure model creation
+  // 400'd. Azure OpenAI is OpenAI-compatible and the inference path detects it from
+  // the endpoint, so map to custom_api.
+  ok(!/azure: "azure"/.test(am),
+    "ai-models.tsx: providerToModelType must not map azure→'azure' (not in the modelType enum)");
+  ok(/azure: "custom_api"/.test(am),
+    "ai-models.tsx: Azure provider must map to custom_api (OpenAI-compatible; endpoint-detected)");
+}
+
+// ── 339. AI task-assignment schema enum must cover every advertised AI_TASK_TYPE ─
+{
+  const sc = read("shared/schema.ts");
+  // AI_TASK_TYPES advertises these four, but the aiTaskAssignments.taskType enum
+  // lacked them → assigning a model to those tasks 400'd (Test path accepted them,
+  // so Test and Create disagreed).
+  ok(/"correlation_rule_generation"/.test(sc) && /"compliance_checking"/.test(sc) &&
+     /"vulnerability_assessment"/.test(sc) && /"forensic_analysis"/.test(sc),
+    "schema.ts aiTaskAssignments.taskType: enum must include correlation_rule_generation/compliance_checking/vulnerability_assessment/forensic_analysis (advertised by AI_TASK_TYPES)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

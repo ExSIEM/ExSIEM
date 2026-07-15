@@ -42,7 +42,10 @@ interface NetworkSegment {
   description: string;
   cidr: string;
   vlanId?: number;
-  securityZone: "dmz" | "internal" | "secure" | "public";
+  // Must match the network_segments schema enums (shared/schema.ts). segmentType
+  // is NOT NULL with no default — the create form must send it or the insert 400s.
+  segmentType: "dmz" | "internal" | "guest" | "management" | "production" | "development" | "iot";
+  securityZone: "trusted" | "untrusted" | "restricted" | "public" | "guest";
   parentId?: string;
   createdAt: string;
   updatedAt: string;
@@ -279,11 +282,15 @@ export default function NetworkHierarchy() {
   };
 
   const getSecurityZoneColor = (zone: string) => {
+    // Matches the network_segments.securityZone schema enum
+    // (trusted/untrusted/restricted/public/guest). The old vocab
+    // (dmz/internal/secure) never matched real rows → every badge went gray.
     switch (zone) {
-      case "dmz": return "bg-orange-100 text-orange-600 dark:bg-orange-900/20";
-      case "internal": return "bg-blue-100 text-blue-600 dark:bg-blue-900/20";
-      case "secure": return "bg-green-100 text-green-600 dark:bg-green-900/20";
-      case "public": return "bg-red-100 text-red-600 dark:bg-red-900/20";
+      case "trusted": return "bg-green-100 text-green-600 dark:bg-green-900/20";
+      case "restricted": return "bg-orange-100 text-orange-600 dark:bg-orange-900/20";
+      case "untrusted": return "bg-red-100 text-red-600 dark:bg-red-900/20";
+      case "public": return "bg-blue-100 text-blue-600 dark:bg-blue-900/20";
+      case "guest": return "bg-purple-100 text-purple-600 dark:bg-purple-900/20";
       default: return "bg-gray-100 text-gray-600 dark:bg-gray-900/20";
     }
   };
@@ -1004,7 +1011,10 @@ function NetworkSegmentForm({
     description: segment?.description || "",
     cidr: segment?.cidr || "",
     vlanId: segment?.vlanId?.toString() || "",
-    securityZone: segment?.securityZone || "internal",
+    // segmentType is required by the schema (NOT NULL, no default); securityZone
+    // must use the schema enum (trusted/untrusted/restricted/public/guest).
+    segmentType: segment?.segmentType || "internal",
+    securityZone: segment?.securityZone || "trusted",
     parentId: segment?.parentId || ""
   });
 
@@ -1051,10 +1061,10 @@ function NetworkSegmentForm({
             </div>
 
             <div>
-              <Label htmlFor="securityZone">Security Zone</Label>
-              <Select 
-                value={formData.securityZone} 
-                onValueChange={(value) => setFormData({ ...formData, securityZone: value as any })}
+              <Label htmlFor="segmentType">Segment Type</Label>
+              <Select
+                value={formData.segmentType}
+                onValueChange={(value) => setFormData({ ...formData, segmentType: value as any })}
               >
                 <SelectTrigger>
                   <SelectValue />
@@ -1062,8 +1072,30 @@ function NetworkSegmentForm({
                 <SelectContent>
                   <SelectItem value="dmz">DMZ</SelectItem>
                   <SelectItem value="internal">Internal</SelectItem>
-                  <SelectItem value="secure">Secure</SelectItem>
+                  <SelectItem value="guest">Guest</SelectItem>
+                  <SelectItem value="management">Management</SelectItem>
+                  <SelectItem value="production">Production</SelectItem>
+                  <SelectItem value="development">Development</SelectItem>
+                  <SelectItem value="iot">IoT</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div>
+              <Label htmlFor="securityZone">Security Zone</Label>
+              <Select
+                value={formData.securityZone}
+                onValueChange={(value) => setFormData({ ...formData, securityZone: value as any })}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="trusted">Trusted</SelectItem>
+                  <SelectItem value="untrusted">Untrusted</SelectItem>
+                  <SelectItem value="restricted">Restricted</SelectItem>
                   <SelectItem value="public">Public</SelectItem>
+                  <SelectItem value="guest">Guest</SelectItem>
                 </SelectContent>
               </Select>
             </div>

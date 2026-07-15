@@ -327,7 +327,7 @@ export default function AiModelsPage() {
     const provider = AI_PROVIDERS.find(p => p.id === editProvider);
     const providerToModelType: Record<string, string> = {
       openai: "openai", anthropic: "anthropic", google: "google",
-      azure: "azure", local: "local", custom: "custom_api",
+      azure: "custom_api", local: "local", custom: "custom_api", // Azure OpenAI is OpenAI-compatible; inference detects Azure from the endpoint (routes.ts isAzure). Emitting "azure" (not in the modelType enum) made creation 400.
     };
     const processedData = {
       ...data,
@@ -378,7 +378,7 @@ export default function AiModelsPage() {
     // Map provider ID to backend modelType enum value
     const providerToModelType: Record<string, string> = {
       openai: "openai", anthropic: "anthropic", google: "google",
-      azure: "azure", local: "local", custom: "custom_api",
+      azure: "custom_api", local: "local", custom: "custom_api", // Azure OpenAI is OpenAI-compatible; inference detects Azure from the endpoint (routes.ts isAzure). Emitting "azure" (not in the modelType enum) made creation 400.
     };
     const processedData = {
       ...data,
