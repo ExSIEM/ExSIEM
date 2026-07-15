@@ -240,7 +240,10 @@ export default function AgentsPage() {
       agentVersion: "",
       logSources: [],
       tags: [],
-      status: "active",
+      // NB: no `status` here. The server's POST /api/agents schema is .strict()
+      // and does not accept `status` (the DB defaults it to "active"), so a
+      // defaultValues.status carried into the submit payload made every
+      // Register-Agent request 400 ("Unrecognized key 'status'").
     },
   });
 

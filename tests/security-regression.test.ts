@@ -3384,6 +3384,83 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "exqlEngine.ts CH long-range: totalCount must use pgTotal + residual-filtered CH count when residual filters exist, not Math.max(pgTotal, chTotal)");
 }
 
+// ── 296. Sigma list-of-maps selection must OR its sub-maps, not AND (silent dead rule) ─
+{
+  const si = read("server/sigmaImporter.ts");
+  // Flattening a list-of-maps selection AND'd the alternatives, so a rule like
+  // `- Image|endswith: \net.exe` / `- Image|endswith: \net1.exe` required BOTH
+  // strings in one event and never fired. Route through the OR combinator.
+  ok(/\.map\(\(item\) => parseSelectionBlock\(item as Record<string, unknown>\)\);\s*\n\s*selections\[key\] = combineOrBranches\(branches\);/.test(si),
+    "sigmaImporter.ts: list-of-maps selection must route through combineOrBranches (OR), not flatten into an AND");
+}
+
+// ── 297. Agent register form must not send a `status` the strict server schema rejects ─
+{
+  const ag = read("client/src/pages/agents.tsx");
+  // POST /api/agents uses a .strict() schema without `status`; a defaultValues.status
+  // made every Register-Agent request 400. It must not be in the create defaults.
+  ok(!/defaultValues:\s*\{[\s\S]{0,400}status:\s*"active"/.test(ag),
+    "agents.tsx: Register form defaultValues must not include `status` (server POST schema is .strict() and rejects it → 400)");
+}
+
+// ── 298. Role create must accept and persist the user-entered displayName ─
+{
+  const mr = read("server/routes/missingRoutes.ts");
+  ok(/displayName: z\.string\(\)\.max\(100\)\.optional\(\)/.test(mr) &&
+     /displayName: parsed\.data\.displayName \?\? parsed\.data\.name/.test(mr),
+    "missingRoutes.ts: roleCreateSchema must accept displayName and store it (fall back to name only when absent)");
+}
+
+// ── 299. Integration Connector Type dropdown must use the server enum, not source/destination/bidirectional ─
+{
+  const it = read("client/src/pages/integrations.tsx");
+  ok(!/<SelectItem value="destination">/.test(it) && !/<SelectItem value="bidirectional">/.test(it) &&
+     /<SelectItem value="threat_intel">/.test(it),
+    "integrations.tsx: connectorType options must match the server enum (ticketing/notification/…), not source/destination/bidirectional");
+}
+
+// ── 300. Log-source schema must accept a blank apiEndpoint and persist sourceIp ─
+{
+  const ps = read("server/routes/productionSiem.ts");
+  // A bare .url() rejected the client's "" for non-cloud sources → create/edit 400'd.
+  ok(/apiEndpoint: z\.preprocess\(\(v\) => \(v === "" \? undefined : v\), z\.string\(\)\.url\(\)/.test(ps),
+    "productionSiem.ts logSourceCreateSchema: blank apiEndpoint ('') must be treated as unset, not fail .url()");
+  // sourceIp was stripped (absent from schema) so the device IP silently vanished.
+  ok(/sourceIp: z\.string\(\)\.max\(255\)\.optional\(\)\.nullable\(\),/.test(ps),
+    "productionSiem.ts logSourceCreateSchema: must include sourceIp so the device IP/CIDR is persisted");
+}
+
+// ── 301. Cloud-API source Test must read parse fields from pollCredentials, not phantom columns ─
+{
+  const ps = read("server/routes/productionSiem.ts");
+  // eventsPath/timestampField/messageField live in pollCredentials (JSONB); reading
+  // source.eventsPath (undefined) made Test always report 0 events for a healthy source.
+  ok(/eventsPath: _creds\?\.eventsPath,/.test(ps) &&
+     !/eventsPath: source\.eventsPath as any,/.test(ps),
+    "productionSiem.ts log-source Test: cloud_api probe must read eventsPath/timestampField/messageField from pollCredentials, not non-existent top-level columns");
+}
+
+// ── 302. Cloudflare EDR collector must read the real HTTP-method field ─
+{
+  const ec = read("server/edrCollectors.ts");
+  ok(/event\.ClientRequestMethod as string \| undefined/.test(ec),
+    "edrCollectors.ts Cloudflare: HTTP method must read ClientRequestMethod (the phantom ClientRequestHTTPMethodName left method blank)");
+}
+
+// ── 303. GitHub audit EDR collector must extract the actor source IP ─
+{
+  const ec = read("server/edrCollectors.ts");
+  ok(/sourceIp: \(event\.actor_ip as string \| undefined\) \?\? undefined,/.test(ec),
+    "edrCollectors.ts GitHub audit: must extract actor_ip into sourceIp (was dropped, breaking IP correlation)");
+}
+
+// ── 304. Dashboard offense stats must bucket false_positive as resolved (total = open + resolved) ─
+{
+  const rt = read("server/routes.ts");
+  ok(/r\.status === 'resolved' \|\| r\.status === 'closed' \|\| r\.status === 'false_positive'/.test(rt),
+    "routes.ts dashboard offense stats: false_positive must count as resolved (matches the sibling metrics query) so total = open + resolved");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

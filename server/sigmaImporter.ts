@@ -378,14 +378,19 @@ function parseDetection(detection: Record<string, unknown>): ParsedCondition[] {
     if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
       selections[key] = parseSelectionBlock(value as Record<string, unknown>);
     } else if (Array.isArray(value)) {
-      // Array of maps means OR between them
-      const combined: ParsedCondition[] = [];
-      for (const item of value) {
-        if (typeof item === 'object' && item !== null) {
-          combined.push(...parseSelectionBlock(item as Record<string, unknown>));
-        }
-      }
-      selections[key] = combined;
+      // A selection whose value is a LIST OF MAPS is an OR of those maps (a
+      // mainstream SigmaHQ idiom, e.g. LOLBin `Image|endswith` alternation).
+      // Flattening the sub-maps into one list AND'd them (compileRule ANDs a
+      // selection's conditions), so a rule like `- Image|endswith: \net.exe` /
+      // `- Image|endswith: \net1.exe` required BOTH strings in one event and
+      // never fired — a silent detection blackout. Route through the same OR
+      // combinator the value-list / `sel_a or sel_b` paths use: same-field
+      // alternatives collapse to one regex; cross-field alternatives fail loud
+      // into errors[] (this file's philosophy) rather than import a wrong rule.
+      const branches = value
+        .filter((item) => typeof item === 'object' && item !== null)
+        .map((item) => parseSelectionBlock(item as Record<string, unknown>));
+      selections[key] = combineOrBranches(branches);
     }
   }
 

@@ -87,7 +87,13 @@ const logSourceCreateSchema = z.object({
   listenPort: z.number().int().min(1).max(65535).optional(),
   parserType: z.enum(PARSER_TYPES).optional().default('auto'),
   isEnabled: z.boolean().optional().default(true),
-  apiEndpoint: z.string().url().max(2048).optional().nullable(),
+  // The client always sends apiEndpoint, blanking it to "" for non-cloud_api
+  // source types. A bare .url() rejected "", so creating/editing any syslog/
+  // webhook/agent source 400'd. Treat "" as unset (→ undefined) before .url().
+  apiEndpoint: z.preprocess((v) => (v === "" ? undefined : v), z.string().url().max(2048).optional().nullable()),
+  // Device IP / CIDR — a real logIngestionSources column (source_ip). Without it
+  // here zod stripped the client's value, so the IP silently vanished on write.
+  sourceIp: z.string().max(255).optional().nullable(),
   pollIntervalMinutes: z.number().int().min(1).max(1440).optional().default(5),
   pollCredentials: z.object({
     authType: z.enum(["none", "bearer", "api_key", "basic", "custom"]).default("none"),
@@ -585,12 +591,18 @@ router.post("/log-sources/:id/test", isAuthenticated, requireAdmin, enforceTenan
         });
       }
       const t0 = Date.now();
+      // eventsPath/timestampField/messageField live inside pollCredentials (JSONB),
+      // not as top-level columns — reading source.eventsPath (undefined) made the
+      // probe default eventsPath="" → getNestedValue returned the whole object,
+      // not the events array → Test always reported 0 events for a healthy source.
+      // The real poll path reads them from creds; mirror it here.
+      const _creds = source.pollCredentials as any;
       const result = await validateCloudApiEndpoint({
         apiEndpoint: source.apiEndpoint,
-        pollCredentials: source.pollCredentials as any,
-        eventsPath: source.eventsPath as any,
-        timestampField: source.timestampField as any,
-        messageField: source.messageField as any,
+        pollCredentials: _creds,
+        eventsPath: _creds?.eventsPath,
+        timestampField: _creds?.timestampField,
+        messageField: _creds?.messageField,
       });
       const latencyMs = Date.now() - t0;
       return res.json({

@@ -54,6 +54,11 @@ router.get("/roles", isAuthenticated, enforceTenantIsolation, async (req: Reques
 
 const roleCreateSchema = z.object({
   name: z.string().min(1).max(100),
+  // The create form has a distinct "Display Name" input; without it here zod
+  // stripped it and the handler stored the machine `name` as displayName, so a
+  // role created as ("incident_responder", "Incident Responder") showed
+  // "incident_responder" on its card until an unrelated edit fixed it.
+  displayName: z.string().max(100).optional(),
   description: z.string().max(500).optional(),
   permissions: z.any().optional(),
 });
@@ -82,7 +87,7 @@ router.post("/roles", isAuthenticated, enforceTenantIsolation, async (req: Reque
     if (RESERVED_ROLE_NAMES.has(parsed.data.name.trim().toLowerCase())) {
       return res.status(400).json({ message: `Role name '${parsed.data.name}' is reserved` });
     }
-    const role = await storage.createRole({ permissions: [], ...parsed.data, displayName: parsed.data.name, tenantId });
+    const role = await storage.createRole({ permissions: [], ...parsed.data, displayName: parsed.data.displayName ?? parsed.data.name, tenantId });
     res.status(201).json(role);
   } catch (error: any) {
     missingLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });

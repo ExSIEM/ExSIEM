@@ -2,6 +2,40 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.287.0] - 2026-07-15
+
+### Fixed (Round 163 — Sigma dead-rule + agent/role/integration/log-source contract drift, multi-agent sweep)
+- **Sigma list-of-maps selection AND'd instead of OR'd** — HIGH. `server/sigmaImporter.ts` flattened a selection whose
+  value is a list of maps into one condition list, which the correlation engine ANDs. A rule like
+  `selection: [ {Image|endswith: \net.exe}, {Image|endswith: \net1.exe} ]` (a mainstream SigmaHQ LOLBin-alternation idiom)
+  then required BOTH strings in a single event and never matched — an enabled but permanently dead detection, invisible
+  (2 conditions, so the dead-rule guard didn't catch it). **Fix:** route the array branch through `combineOrBranches`
+  (same OR path the value-list / `sel_a or sel_b` cases use); cross-field alternatives fail loud into errors[].
+- **Register-Agent dialog always 400'd** — HIGH. `client/src/pages/agents.tsx` carried `status: "active"` in the create
+  form's `defaultValues`; react-hook-form ships unregistered defaults in the payload, and the server `POST /api/agents`
+  schema is `.strict()` without `status` → "Unrecognized key". **Fix:** remove `status` from the defaults (the DB defaults it).
+- **Create Role discarded the Display Name** — MEDIUM. `server/routes/missingRoutes.ts` `roleCreateSchema` omitted
+  `displayName`, and the handler hard-coded `displayName: name`, so a role created as ("incident_responder",
+  "Incident Responder") showed the machine name. **Fix:** accept `displayName` and store `displayName ?? name`.
+- **Integration Connector Type dropdown used invalid values** — MEDIUM. `client/src/pages/integrations.tsx` offered
+  source/destination/bidirectional, none in the server `connectorType` enum → editing an integration 400'd and the
+  Select rendered blank. **Fix:** align the options (and defaults) to the server enum (notification/ticketing/…).
+- **Log source create/edit 400'd for non-cloud types** — HIGH. The client always sends `apiEndpoint`, blanked to `""`
+  for syslog/webhook/agent sources; the schema's bare `.url()` rejected `""`. **Fix:** treat `""` as unset before `.url()`.
+- **Log source `sourceIp` silently dropped** — MEDIUM. The device IP/CIDR was absent from `logSourceCreateSchema`, so zod
+  stripped it and it never reached the (existing) `source_ip` column. **Fix:** add `sourceIp` to the schema.
+- **Cloud-API source "Test" always reported 0 events** — MEDIUM. `server/routes/productionSiem.ts` read
+  `eventsPath`/`timestampField`/`messageField` as top-level columns, but they live in `pollCredentials` (JSONB) → the
+  probe defaulted `eventsPath=""` → whole-object-not-array → 0 events for a healthy source. **Fix:** read from `pollCredentials`.
+- **Cloudflare EDR collector method field wrong** — LOW. Read `ClientRequestHTTPMethodName` (non-existent); the real
+  field is `ClientRequestMethod` (the sibling parser uses it), so the method was always blank. **Fix:** read the real field.
+- **GitHub-audit EDR collector dropped the source IP** — LOW. `actor_ip` was never extracted into `sourceIp`, breaking
+  IP correlation for the source. **Fix:** extract `actor_ip`.
+- **Dashboard offense stats mis-bucketed `false_positive`** — LOW. It was counted in neither open nor resolved, so
+  `total ≠ open + resolved` and dispositioned offenses vanished (inconsistent with the sibling metrics query). **Fix:**
+  count `false_positive` as resolved.
+- Security-regression gate: **+10 invariants (#296–#304)**, 409 total, all green. tsc clean; smoke 13,882 passing.
+
 ## [2.286.0] - 2026-07-15
 
 ### Fixed (Round 162 — UEBA baseline / BLADE categorization / ingest & cold-tier counting, multi-agent sweep)

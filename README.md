@@ -11,7 +11,24 @@
 
 **Version 2.284.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.286.0) — Round 162: UEBA baseline, BLADE categorization, ingest & cold-tier counting.** Four verified
+> **Latest (2.287.0) — Round 163: Sigma dead-rule, plus agent/role/integration/log-source contract drift.** Ten verified
+> defects from a multi-agent sweep of the correlation/Sigma engine, incident lifecycle, cloud/EDR pollers, and a broad
+> client-page contract audit. **(a)** A Sigma selection whose value is a **list of maps** (a mainstream SigmaHQ
+> alternation idiom, e.g. `- Image|endswith: \net.exe` / `- \net1.exe`) was flattened and **AND'd** — requiring both
+> strings in one event, so the rule never fired: a silent detection blackout for any imported rule using that construct.
+> It now routes through the OR combinator. **(b)** The Register-Agent dialog always 400'd — the form carried a `status`
+> default the server's `.strict()` schema rejects. **(c)** Creating a role discarded the entered Display Name (the server
+> hard-coded it to the machine name). **(d)** The Integration "Connector Type" dropdown offered source/destination/
+> bidirectional — none in the server enum — so editing an integration 400'd and rendered blank; it now uses the real
+> enum. **(e)** Creating/editing any non-cloud **log source** 400'd because the client's blank `apiEndpoint` (`""`)
+> failed `.url()`; blank is now treated as unset. **(f)** A log source's device IP (`sourceIp`) was stripped by the
+> schema and never persisted. **(g)** The cloud-API source "Test" read parse fields from non-existent columns → always
+> reported 0 events for a healthy source. **(h)** The Cloudflare EDR collector read a non-existent HTTP-method field
+> (method always blank); **(i)** the GitHub-audit collector dropped the actor source IP. **(j)** Dashboard offense stats
+> omitted `false_positive` from the resolved bucket (total ≠ open + resolved). tsc + security gate green (+10 invariants:
+> #296–#304). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.286.0) — Round 162: UEBA baseline, BLADE categorization, ingest & cold-tier counting.** Four verified
 > findings from a multi-agent sweep of auth/RBAC, UEBA/BLADE, ingest/quota, and cold-tier/retention. **(a)** The
 > `unusual_credential_use` detector observes distinct **authentication** source IPs, but its `distinctIpsPerHour`
 > baseline was built over **every** category — so network/API chatter inflated the mean and stddev and the detector's

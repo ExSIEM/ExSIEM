@@ -5493,7 +5493,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
           if (r.severity in severityDistribution) severityDistribution[r.severity as keyof typeof severityDistribution] += n;
           totalOffenses += n;
           if (r.status === 'open' || r.status === 'investigating') openOffenses += n;
-          else if (r.status === 'resolved' || r.status === 'closed') resolvedOffenses += n;
+          // false_positive is a resolved state (matches the sibling metrics query);
+          // omitting it made total ≠ open+resolved and hid dispositioned offenses.
+          else if (r.status === 'resolved' || r.status === 'closed' || r.status === 'false_positive') resolvedOffenses += n;
         }
       } catch {
         // Fallback to the in-memory page if the aggregate query fails.

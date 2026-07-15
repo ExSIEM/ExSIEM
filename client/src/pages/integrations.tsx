@@ -87,13 +87,13 @@ export default function Integrations() {
   const [formData, setFormData] = useState({
     name: "",
     provider: "",
-    connectorType: "destination",
+    connectorType: "notification",
     config: {} as Record<string, string>,
     isEnabled: true
   });
   const [editFormData, setEditFormData] = useState({
     name: "",
-    connectorType: "destination",
+    connectorType: "notification",
     config: {} as Record<string, string>,
     isEnabled: true
   });
@@ -180,7 +180,7 @@ export default function Integrations() {
     setFormData({
       name: "",
       provider: "",
-      connectorType: "destination",
+      connectorType: "notification",
       config: {},
       isEnabled: true
     });
@@ -191,7 +191,7 @@ export default function Integrations() {
     setFormData({
       name: provider.name,
       provider: provider.id,
-      connectorType: "destination",
+      connectorType: "notification",
       config: {},
       isEnabled: true
     });
@@ -482,9 +482,17 @@ export default function Integrations() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="source">Source (Receive Data)</SelectItem>
-                  <SelectItem value="destination">Destination (Send Data)</SelectItem>
-                  <SelectItem value="bidirectional">Bidirectional</SelectItem>
+                  {/* Must match the server connectorType enum (productionSiem.ts) —
+                      source/destination/bidirectional were never valid, so editing
+                      Connector Type 400'd and the stored value rendered blank. */}
+                  <SelectItem value="notification">Notification</SelectItem>
+                  <SelectItem value="ticketing">Ticketing</SelectItem>
+                  <SelectItem value="threat_intel">Threat Intelligence</SelectItem>
+                  <SelectItem value="siem_export">SIEM Export</SelectItem>
+                  <SelectItem value="soar">SOAR</SelectItem>
+                  <SelectItem value="email">Email</SelectItem>
+                  <SelectItem value="sms">SMS</SelectItem>
+                  <SelectItem value="chat">Chat</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -565,9 +573,17 @@ export default function Integrations() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="source">Source (Receive Data)</SelectItem>
-                  <SelectItem value="destination">Destination (Send Data)</SelectItem>
-                  <SelectItem value="bidirectional">Bidirectional</SelectItem>
+                  {/* Must match the server connectorType enum (productionSiem.ts) —
+                      source/destination/bidirectional were never valid, so editing
+                      Connector Type 400'd and the stored value rendered blank. */}
+                  <SelectItem value="notification">Notification</SelectItem>
+                  <SelectItem value="ticketing">Ticketing</SelectItem>
+                  <SelectItem value="threat_intel">Threat Intelligence</SelectItem>
+                  <SelectItem value="siem_export">SIEM Export</SelectItem>
+                  <SelectItem value="soar">SOAR</SelectItem>
+                  <SelectItem value="email">Email</SelectItem>
+                  <SelectItem value="sms">SMS</SelectItem>
+                  <SelectItem value="chat">Chat</SelectItem>
                 </SelectContent>
               </Select>
             </div>

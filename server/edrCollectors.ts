@@ -850,6 +850,9 @@ export async function pollGithubAudit(c: EdrCollector): Promise<{ events: BatchL
       level:    "info",
       message:  (event.action as string | undefined) ?? "GitHub audit event",
       user:     (event.actor as string | undefined) ?? undefined,
+      // GitHub audit entries carry the actor's IP; every other poller extracts a
+      // source IP, so dropping it here broke IP correlation/geo for this source.
+      sourceIp: (event.actor_ip as string | undefined) ?? undefined,
     } as Partial<BatchLogEntry> & { source: string; message: string });
   });
 
@@ -902,7 +905,10 @@ export async function pollCloudflare(c: EdrCollector): Promise<{ events: BatchLo
     const ts = (event.EdgeStartTimestamp as string | undefined) ?? (event.Datetime as string | undefined) ?? new Date().toISOString();
     if (ts > newCursor) newCursor = ts;
     const action = ((event.FirewallMatchesActions as string[] | undefined)?.[0] ?? (event.Action as string | undefined) ?? "allow").toLowerCase();
-    const method  = (event.ClientRequestHTTPMethodName as string | undefined) ?? "";
+    // Cloudflare's HTTP-method field is ClientRequestMethod (the sibling parser
+    // in logParsers.ts reads that name); ClientRequestHTTPMethodName doesn't
+    // exist, so the method was always blank in the message. Prefer the real name.
+    const method  = (event.ClientRequestMethod as string | undefined) ?? (event.ClientRequestHTTPMethodName as string | undefined) ?? "";
     const path    = (event.ClientRequestPath as string | undefined) ?? "";
     return toNormalizedLog(c.tenantId, {
       source:   "cloudflare",
