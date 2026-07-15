@@ -2,6 +2,21 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.264.0] - 2026-07-15
+
+### Fixed (Round 140 — full-audit verified defect)
+- **ExQL multi-value `NOT` exclusions were silently inverted** — HIGH. The `severity:`, `category:`, and `level:` search
+  shortcuts (`server/exqlEngine.ts`) support a documented `NOT` negation, honored in their single-value branch — but the
+  **multi-value** branch ignored `NOT` and emitted a positive inclusion filter. A pure-exclusion hunt like
+  `NOT severity:low NOT severity:informational` compiled to `severity IN ('low','informational')`, returning exactly the
+  rows the analyst tried to suppress (`category:` and `level:` had the same shape via `or_contains` / `in`). Reachable
+  from the search box (`ai-search`), saved searches (`runSavedSearch`), and the hunt workbench. **Fix:** each multi-value
+  branch now computes the negation flag the way the single-value branch and the already-correct `proto:` shortcut do,
+  emitting `not_in` (severity/level, exact match) or a new NULL-inclusive `not_or_contains` operator (category, partial
+  match). `not_or_contains` is implemented in both the SQL `buildCondition` path and the in-memory cold/ClickHouse-tier
+  `evalCondition` path; the same change adds the previously-missing `or_contains` in-memory case, closing a latent gap
+  where a positive multi-value `category:` filter passed every cold-tier row. Regression invariant #264.
+
 ## [2.263.0] - 2026-07-15
 
 ### UEBA risk rules were configurable but never evaluated — authoring a detection did nothing

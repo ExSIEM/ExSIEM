@@ -9,9 +9,21 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.262.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.264.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.263.0) — UEBA risk rules were configurable but never evaluated.** Completes the four greenlit dead-knob
+> **Latest (2.264.0) — Round 140: ExQL multi-value `NOT` exclusions were silently inverted.** A verified full-audit
+> finding. **HIGH:** the `severity:`, `category:`, and `level:` search shortcuts (`server/exqlEngine.ts`) documented and
+> honored `NOT` negation in their single-value branch, but the **multi-value** branch dropped `NOT` entirely and emitted
+> a *positive* inclusion filter. So a pure-exclusion hunt like `NOT severity:low NOT severity:informational` compiled to
+> `severity IN ('low','informational')` — returning **exactly the noise the analyst tried to suppress** (the opposite of
+> intent). Reachable from the search box, saved searches, and the hunt workbench. **Fix —** each multi-value branch now
+> computes the negation flag (as the single-value branch and the correct `proto:` shortcut already did) and emits
+> `not_in` (severity/level) or the new NULL-inclusive `not_or_contains` (category). The new operator is handled in both
+> the SQL and the in-memory cold/ClickHouse-tier paths (the latter also closing a pre-existing gap where multi-value
+> `category:` fell through to a pass-all default on cold-tier rows). tsc + security gate green (+1 invariant: #264).
+> See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.263.0) — UEBA risk rules were configurable but never evaluated.** Completes the four greenlit dead-knob
 > features. `ueba_risk_rules` ships admin CRUD + a "Risk Rules" UI tab (conditions, a `riskScoreImpact`, a cooldown), but
 > `uebaEngine` never referenced the table — authoring/tuning a rule did nothing, and `triggerCount`/`lastTriggeredAt`
 > never moved. **Fix —** a new Phase-3b step in the BLADE cycle loads the tenant's rules, builds per-entity aggregates

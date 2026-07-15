@@ -3001,6 +3001,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "darkWebMonitor.ts scanDomain: totalCredentialsExposed must accumulate summed PwnCount (newCredentialsExposed), not the breach count (newBreachCount)");
 }
 
+// ── 264. ExQL multi-value enum shortcuts must honor NOT negation ─
+{
+  const eq = read("server/exqlEngine.ts");
+  // The multi-match branches of severity:/category:/level: shortcuts ignored NOT and
+  // emitted a positive filter, so `NOT severity:low NOT severity:info` returned ONLY the
+  // excluded values (inverted). Each multi branch must compute the negation flag and emit
+  // the exclusion operator, and not_or_contains must exist as a NULL-inclusive complement.
+  ok(/sevNegated \? "not_in" : "in"/.test(eq),
+    "exqlEngine.ts: multi-value severity: shortcut must emit not_in when negated");
+  ok(/catNegated \? "not_or_contains" : "or_contains"/.test(eq),
+    "exqlEngine.ts: multi-value category: shortcut must emit not_or_contains when negated");
+  ok(/levelNegated \? "not_in" : "in"/.test(eq),
+    "exqlEngine.ts: multi-value level: shortcut must emit not_in when negated");
+  ok(/case "not_or_contains":/.test(eq),
+    "exqlEngine.ts: not_or_contains operator must be handled (NULL-inclusive exclude-any) in both SQL and in-memory paths");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

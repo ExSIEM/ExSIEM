@@ -159,7 +159,7 @@ interface Filter {
   rawField?: string; // Pre-normalization field name — used to detect user-defined rex/extract field names
   operator: "=" | "!=" | ">" | "<" | ">=" | "<=" | "contains" | "not_contains" | "in" | "not_in" | "in_numeric" | "not_in_numeric" | "regex"
           | "not_regex" | "between" | "not_between" | "is_null" | "is_not_null" | "starts_with" | "ends_with"
-          | "startswith" | "endswith" | "not_startswith" | "not_endswith" | "or_contains" | "ilike" | "not_ilike" | "like" | "not_like";
+          | "startswith" | "endswith" | "not_startswith" | "not_endswith" | "or_contains" | "not_or_contains" | "ilike" | "not_ilike" | "like" | "not_like";
   value: string;
   value2?: string; // used by "between"
   // Lazily compiled at first use, cached on the Filter so subsequent rows
@@ -854,8 +854,12 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     const sevNegated = /\bNOT\s+sev(?:erity)?:/i.test(baseSegment);
     filters.push({ field: "severity", operator: sevNegated ? "!=" : "=", value: sevShortcutAll[0][1] });
   } else if (sevShortcutAll.length > 1) {
+    // Honor negation the same way the single-match branch and the proto: shortcut do.
+    // Without this, `NOT severity:low NOT severity:info` emitted a positive `in` filter —
+    // returning ONLY the severities the analyst tried to exclude (inverted result).
+    const sevNegated = /\bNOT\s+sev(?:erity)?:/i.test(baseSegment);
     const sevVals = [...new Set(sevShortcutAll.map(m => m[1].toLowerCase()))];
-    filters.push({ field: "severity", operator: "in", value: sevVals.join(",") });
+    filters.push({ field: "severity", operator: sevNegated ? "not_in" : "in", value: sevVals.join(",") });
   } else {
     // Fallback: sev:X with unrecognized value still adds a filter (returns 0 rows rather than wildcard)
     const unknownSev = baseSegment.match(/\bsev(?:erity)?:(\S+)/i);
@@ -872,9 +876,13 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     // Use contains for partial match (e.g. cat:auth matches "authentication", cat:cmd matches "command_execution")
     filters.push({ field: "category", operator: catNegated ? "not_contains" : "contains", value: catVal });
   } else if (catShortcutAll.length > 1) {
+    const catNegated = /\bNOT\s+cat(?:egory)?:/i.test(baseSegment);
     const catVals = [...new Set(catShortcutAll.map(m => m[1].toLowerCase()))];
-    // Multi-value: each val is ORed as ILIKE contains (partial match like single-cat case)
-    filters.push({ field: "category", operator: "or_contains", value: catVals.join(",") });
+    // Multi-value: each val is ORed as ILIKE contains (partial match like single-cat case).
+    // When negated (`NOT category:a NOT category:b`) it must exclude rows matching ANY value
+    // (NULL-inclusive) — not_or_contains — instead of the previous positive or_contains,
+    // which inverted the result to return only the excluded categories.
+    filters.push({ field: "category", operator: catNegated ? "not_or_contains" : "or_contains", value: catVals.join(",") });
   }
 
   // action:value — broad set of action values used in real security logs
@@ -1080,9 +1088,12 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     const isNegated = /\bNOT\s+level:/i.test(baseSegment);
     filters.push({ field: "level", operator: isNegated ? "!=" : "=", value: normalized });
   } else if (levelShortcutAll.length > 1) {
-    // Multiple level: shortcuts → build an IN list for OR semantics
+    // Multiple level: shortcuts → IN list for OR semantics, or NOT IN when negated
+    // (`NOT level:info NOT level:debug`). The previous unconditional `in` inverted a
+    // pure-exclusion query into an inclusion of exactly the excluded levels.
+    const levelNegated = /\bNOT\s+level:/i.test(baseSegment);
     const levels = [...new Set(levelShortcutAll.map(m => normalizeLevel(m[1].toLowerCase())))];
-    filters.push({ field: "level", operator: "in", value: levels.join(",") });
+    filters.push({ field: "level", operator: levelNegated ? "not_in" : "in", value: levels.join(",") });
   } else {
     // Fallback: level:X with an unrecognized value — still add an equality filter so unknown
     // level values return 0 rows instead of silently becoming a wildcard "*" query.
@@ -6375,6 +6386,20 @@ function applyInMemoryFilter(row: any, f: Filter): boolean {
       if (f._userRegex === undefined) f._userRegex = safeRegex(f.value, "i");
       return f._userRegex ? !f._userRegex.test(rowStr) : false;
     }
+    case "or_contains": {
+      // Residual (cold/CH-tier) evaluation of the multi-value `category:` shortcut:
+      // match if the row contains ANY term. Previously fell through to default:true,
+      // silently passing every cold-tier row for a multi-category filter.
+      const ocLc = rowStr.toLowerCase();
+      return f.value.split(",").map(t => t.trim().toLowerCase()).filter(Boolean).some(t => ocLc.includes(t));
+    }
+    case "not_or_contains": {
+      // NULL-inclusive complement: exclude the row if it contains ANY term. Without this
+      // case a negated multi-category exclusion silently passed every cold-tier row
+      // (detection-evasion class, same as not_regex/not_between).
+      const nocLc = rowStr.toLowerCase();
+      return !f.value.split(",").map(t => t.trim().toLowerCase()).filter(Boolean).some(t => nocLc.includes(t));
+    }
     default:             return true; // unknown operator — pass through
   }
 }
@@ -6641,6 +6666,13 @@ function buildCondition(table: any, filter: Filter): any {
       const ocTerms = filter.value.split(",").map(t => t.trim()).filter(Boolean);
       if (ocTerms.length === 0) return sql`1=1`;
       return ocTerms.length === 1 ? ilike(col, `%${escapeLike(ocTerms[0])}%`) : or(...ocTerms.map(t => ilike(col, `%${escapeLike(t)}%`)));
+    }
+    case "not_or_contains": {
+      // NULL-inclusive complement of or_contains: exclude rows matching ANY term.
+      // A NULL/absent value matches no term, so it belongs in the exclusion result.
+      const nocTerms = filter.value.split(",").map(t => t.trim()).filter(Boolean);
+      if (nocTerms.length === 0) return sql`1=1`;
+      return sql`(${col} IS NULL OR NOT (${sql.join(nocTerms.map(t => sql`${col} ILIKE ${"%" + escapeLike(t) + "%"}`), sql` OR `)}))`;
     }
     case "starts_with":
     case "startswith":  return ilike(col, `${escapeLike(filter.value)}%`);
