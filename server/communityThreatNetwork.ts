@@ -764,6 +764,7 @@ export async function enrichWithCommunityData(iocValue: string, tenantId: string
   malwareFamily: string | null;
   threatLevel: string | null;
   tags: string[];
+  simulated: boolean;
 }> {
   const defaultResult = {
     seenByOthers: 0,
@@ -772,6 +773,13 @@ export async function enrichWithCommunityData(iocValue: string, tenantId: string
     malwareFamily: null,
     threatLevel: null,
     tags: [] as string[],
+    // Honesty flag — TRUE when the matched community rows are built-in demo/sample
+    // data (synthetic seenByOthers / malwareFamily), so callers never present the
+    // fabricated corroboration as real intelligence. Only /feed propagated this
+    // before; enrichment and trending (this function + the trending route) stripped
+    // it, so an analyst saw invented "seen by N installations" / malware families
+    // unlabeled and could escalate on them.
+    simulated: false,
   };
 
   try {
@@ -803,7 +811,8 @@ export async function enrichWithCommunityData(iocValue: string, tenantId: string
           SELECT tags FROM community_shares
           WHERE ioc_value_hash = ${hash} AND tenant_id = ${tenantId} AND is_received = TRUE
           LIMIT 1
-        ) AS tags
+        ) AS tags,
+        BOOL_OR(is_simulated) AS simulated
       FROM community_shares
       WHERE ioc_value_hash = ${hash}
         AND tenant_id = ${tenantId}
@@ -820,6 +829,7 @@ export async function enrichWithCommunityData(iocValue: string, tenantId: string
       malwareFamily: row.malware_family ?? null,
       threatLevel: row.threat_level ?? null,
       tags: (row.tags as string[]) ?? [],
+      simulated: row.simulated === true,
     };
   } catch (err: any) {
     log.warn(`enrichWithCommunityData error: ${err?.message ?? String(err)}`, { stack: err?.stack });

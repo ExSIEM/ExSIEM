@@ -3,6 +3,34 @@ import { createChildLogger } from "./logger";
 import { isPublicFetchUrlSafe, safeFetchJson } from "./lib/ssrfGuard";
 const mispLog = createChildLogger("misp");
 
+// Feed-poisoning guard for ingested IOC values. A hostile/spoofed/compromised MISP
+// instance can push private/reserved IPs, the SIEM's own ranges, or ubiquitous
+// domains as high-confidence (to_ids) IOCs — which then auto-generate a flood of
+// "Threat Intel Match" alerts against normal traffic (alert-queue self-DoS / mass
+// false positives). Reject clearly-unsafe values at import instead of storing them.
+const PRIVATE_OR_RESERVED_IP = /^(0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|255\.255\.255\.255$|::1$|::$|fe[89ab][0-9a-f]:|f[cd][0-9a-f]{2}:)/i;
+// Ubiquitous provider/CDN apexes that would match a huge share of benign traffic.
+const COMMON_BENIGN_DOMAINS = new Set([
+  "google.com", "googleapis.com", "gstatic.com", "googleusercontent.com", "youtube.com", "gmail.com",
+  "microsoft.com", "windows.com", "windowsupdate.com", "office.com", "office365.com", "live.com", "outlook.com",
+  "azure.com", "azureedge.net", "apple.com", "icloud.com", "amazon.com", "amazonaws.com", "cloudfront.net",
+  "cloudflare.com", "akamai.net", "akamaihd.net", "fastly.net", "github.com", "facebook.com", "fbcdn.net",
+]);
+export function isUnsafeIocValue(type: string, value: string | null | undefined): boolean {
+  const v = (value ?? "").trim();
+  if (!v || v.length > 2048) return true;
+  if (type === "IP") return PRIVATE_OR_RESERVED_IP.test(v) || v === "0.0.0.0";
+  if (type === "Domain" || type === "URL") {
+    let host = v.toLowerCase();
+    try { if (host.includes("://")) host = new URL(v).hostname.toLowerCase(); } catch { /* not a parseable URL — treat the raw value as the host */ }
+    host = host.replace(/^\*\./, "").replace(/\.$/, "").replace(/:\d+$/, "");
+    for (const apex of COMMON_BENIGN_DOMAINS) {
+      if (host === apex || host.endsWith("." + apex)) return true;
+    }
+  }
+  return false;
+}
+
 interface MispAttribute {
   id: string;
   event_id: string;
@@ -330,9 +358,17 @@ export class MispService {
     };
 
     const iocType = typeMapping[attribute.type];
-    
+
     // Skip unsupported attribute types
     if (!iocType) {
+      return null;
+    }
+    // Feed-poisoning guard: never store a private/reserved IP, the SIEM's own
+    // ranges, an over-long value, or a ubiquitous benign domain as an IOC — those
+    // would flood the alert queue against normal traffic. Skip like an unsupported
+    // type (the callers already handle a null return).
+    if (isUnsafeIocValue(iocType, attribute.value)) {
+      mispLog.warn(`MISP import: skipped unsafe IOC value (type=${iocType}) — private/reserved/common-domain poison filter`);
       return null;
     }
     const eventInfo = attribute.Event?.info || 'MISP Event';

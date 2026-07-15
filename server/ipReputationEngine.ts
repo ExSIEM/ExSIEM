@@ -173,6 +173,11 @@ export async function getIpReputation(ip: string, tenantId: string): Promise<IpR
       .where(and(
         eq(iocEntries.tenantId, tenantId),
         eq(iocEntries.value, ip),
+        // Guard the lookup to IP-typed IOCs: without it a Domain/Hash/Email IOC
+        // whose value string coincidentally equals the IP would match. IP IOCs are
+        // stored with type "IP" everywhere (socOperations block-ip, agenticAI,
+        // the watchlist type-normaliser).
+        eq(iocEntries.type, "IP" as any),
         eq(iocEntries.isActive, true),
       ))
       .limit(5);
@@ -301,7 +306,12 @@ export async function getIpReputation(ip: string, tenantId: string): Promise<IpR
     isPrivateIp(ip) ? 'clean' :
     overallScore >= 70 ? 'malicious' :
     overallScore >= 40 ? 'suspicious' :
-    iocMatches.length === 0 && sources.length === 0 ? 'unknown' : 'clean';
+    // An ACTIVE entry in the tenant's OWN IOC database must never be reported
+    // 'clean' — the headline verdict would contradict the match in iocMatches[].
+    // A low-severity IOC scored 35 (< 40) and fell straight through to 'clean'
+    // before; floor it (and any IOC hit) at 'suspicious'.
+    iocMatches.length > 0 ? 'suspicious' :
+    sources.length === 0 ? 'unknown' : 'clean';
 
   return {
     ip,

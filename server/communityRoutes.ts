@@ -337,7 +337,7 @@ export function registerCommunityRoutes(app: Express): void {
           id, ioc_type, ioc_value, threat_level,
           tags, malware_family,
           community_seen_count,
-          community_first_seen, community_latest_seen
+          community_first_seen, community_latest_seen, is_simulated
         FROM community_shares
         WHERE tenant_id = ${tenantId}
           AND is_received = TRUE
@@ -379,7 +379,7 @@ export function registerCommunityRoutes(app: Express): void {
       const totdResult = await db.execute(sql`
         SELECT
           ioc_type, ioc_value, threat_level, malware_family,
-          tags, community_seen_count, community_first_seen
+          tags, community_seen_count, community_first_seen, is_simulated
         FROM community_shares
         WHERE tenant_id = ${tenantId}
           AND is_received = TRUE
@@ -400,6 +400,10 @@ export function registerCommunityRoutes(app: Express): void {
           communitySeenCount: r.community_seen_count,
           communityFirstSeen: r.community_first_seen,
           communityLatestSeen: r.community_latest_seen,
+          // Honesty flag (mirrors /feed): TRUE = built-in demo IOC with synthetic
+          // seen-count/family, so the UI badges it rather than presenting the
+          // fabricated corroboration as real trending intelligence.
+          isSimulated: r.is_simulated === true,
         })),
         familyBreakdown: familyBreakdown.rows.map((r: any) => ({
           family: r.family,
@@ -416,6 +420,7 @@ export function registerCommunityRoutes(app: Express): void {
               tags: totd.tags ?? [],
               communitySeenCount: totd.community_seen_count,
               firstSeen: totd.community_first_seen,
+              isSimulated: totd.is_simulated === true,
             }
           : null,
       });

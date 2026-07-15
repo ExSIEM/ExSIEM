@@ -26,6 +26,10 @@ export interface ThreatActorMatch {
   score: number;           // 0-100
   matchingTechniques: string[];
   confidence: "high" | "medium" | "low";
+  // True when this match is one of several near-tied candidates (e.g. multiple
+  // RaaS actors sharing the same TTPs), so the confidence was capped and the
+  // analyst should treat the set as candidates, not a single attribution.
+  ambiguous?: boolean;
 }
 
 export const THREAT_ACTOR_DATABASE: ThreatActor[] = [
@@ -457,6 +461,26 @@ export function attributeThreatActors(
 
   // Sort by score descending
   results.sort((a, b) => b.score - a.score);
+
+  // Ambiguity guard: several RaaS actors (DarkSide/REvil/Conti/LockBit/Cl0p/BlackCat/…)
+  // share ~19 of 20 techniques, so a generic ransomware TTP set scores many of them
+  // into the "high" band and the top pick is an essentially arbitrary leader of a
+  // crowded field — presenting N simultaneous "high-confidence" attributions to
+  // DIFFERENT actors misdirects the investigation. Keep "high" ONLY for a single
+  // clearly-dominant leader (its score exceeds the runner-up by >= SEPARATION_MARGIN);
+  // otherwise demote the whole high cluster to "medium" and mark it ambiguous so the
+  // analyst treats the set as candidates. A distinctive TTP set that truly points at
+  // one actor still yields a lone dominant "high".
+  const SEPARATION_MARGIN = 10;
+  const highs = results.filter(r => r.confidence === "high");
+  if (highs.length >= 2) {
+    const clearLeader = (highs[0].score - highs[1].score) >= SEPARATION_MARGIN;
+    for (let i = 0; i < highs.length; i++) {
+      if (i === 0 && clearLeader) continue; // sole dominant leader keeps "high"
+      highs[i].confidence = "medium";
+      highs[i].ambiguous = true;
+    }
+  }
 
   return results.slice(0, topN);
 }
