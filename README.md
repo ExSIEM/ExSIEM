@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.291.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.295.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.294.0) — Round 170: boot/shutdown hardening + forensic-verify + Go DSN (multi-agent hunt).** Five verified
+> **Latest (2.295.0) — Round 171: IOC-enrichment revival, ROI/dashboard accuracy, vuln dep-scan evasion (multi-agent hunt).**
+> Four verified defects across four lanes. **(a) HIGH:** `runDependencyScan` resolved still-open app-dependency findings for
+> any ecosystem it never actually scanned — a dep list of only unsupported/version-less entries left `incompleteEcos` empty,
+> so the open findings fell through to `resolved`; a compromised agent could clear all its own vuln findings from the SOC view
+> by submitting a junk-ecosystem inventory. Now only findings whose ecosystem was actually assessed this run are resolved.
+> **(b) MEDIUM:** the background IOC-enrichment worker was **permanently inert** — its recent-source-IP query used
+> `SELECT DISTINCT ... ORDER BY timestamp`, which Postgres rejects (`42P10`); it threw every 10s tick and the `.catch`
+> swallowed it. Rewritten with `DISTINCT ON (source_ip)` (proven against live Postgres). **(c) MEDIUM:** the ROI
+> "Threats Blocked" card counted false_positive offenses as blocked threats (`resolvedOffenses.length + falsePositiveOffenses.length`)
+> even though FPs are surfaced separately and every dollar figure excludes them — now counts resolved only. **(d) LOW:** the
+> dashboard-stats DB-error fallback dropped false_positive from the resolved tally (so `total != open + resolved`) — now mirrors
+> the primary aggregate path. tsc + security gate green (+4 invariants: #325–#328), smoke 13,882 + dep-scan/vuln-scanner green.
+> See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.294.0) — Round 170: boot/shutdown hardening + forensic-verify + Go DSN (multi-agent hunt).** Five verified
 > defects; the runtime lane was seeded by the Round-169 stability finding and confirmed at runtime (server boots, health
 > reports the real version, 0 deadlocks). **(a) HIGH:** boot-time DB index optimization ran `optimizeDatabase()` and
 > `optimizeBrinIndexes()` as two un-awaited promises — both issue `CREATE`/`DROP INDEX CONCURRENTLY` on `security_logs`

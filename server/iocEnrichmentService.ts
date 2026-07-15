@@ -507,13 +507,18 @@ export function startEnrichmentWorker(): void {
       // security_logs every 10 s (which on a busy install translates
       // to multi-second worker latency and serialisable lock pressure).
       const recentCutoff = new Date(Date.now() - 60 * 60 * 1000);
+      // DISTINCT ON (source_ip) — a plain `SELECT DISTINCT source_ip ... ORDER BY
+      // timestamp` is invalid in Postgres (42P10: "for SELECT DISTINCT, ORDER BY
+      // expressions must appear in select list"), so this threw on EVERY 10s tick
+      // and the .catch swallowed it → the background enrichment worker was
+      // permanently inert. DISTINCT ON keeps the newest row per source_ip.
       const rows = await db.execute(sql`
-        SELECT DISTINCT source_ip
+        SELECT DISTINCT ON (source_ip) source_ip, timestamp
         FROM security_logs
         WHERE source_ip IS NOT NULL
           AND source_ip != ''
           AND timestamp >= ${recentCutoff}
-        ORDER BY timestamp DESC
+        ORDER BY source_ip, timestamp DESC
         LIMIT 40
       `).then((r: any) => r.rows ?? r).catch(() => [] as any[]);
 

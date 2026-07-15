@@ -5550,7 +5550,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
             case 'low':      low++;      break;
           }
           if (o.status === 'open' || o.status === 'investigating') open++;
-          else if (o.status === 'resolved' || o.status === 'closed') resolved++;
+          // false_positive is a resolved (dispositioned) state — mirror the
+          // primary aggregate path above so the DB-error fallback keeps
+          // total == open + resolved instead of silently dropping FPs.
+          else if (o.status === 'resolved' || o.status === 'closed' || o.status === 'false_positive') resolved++;
         }
         severityDistribution.critical = critical;
         severityDistribution.high = high;
@@ -16266,7 +16269,12 @@ Be specific, actionable, and concise. Use security terminology.`;
         periodType,
         periodStart: periodStart.toISOString(),
         periodEnd: now.toISOString(),
-        threatsBlocked: resolvedOffenses.length + falsePositiveOffenses.length,
+        // "Threats Blocked" must count only genuine, dispositioned threats.
+        // false_positive offenses were determined NOT to be threats — folding
+        // them in inflated this security-value card (they are already surfaced
+        // separately as `falsePositivesReduced`). Every dollar figure in this
+        // handler already excludes FPs; this now matches.
+        threatsBlocked: resolvedOffenses.length,
         estimatedDamagePreventedUsd,
         malwareIncidentsBlocked,
         phishingAttacksBlocked,

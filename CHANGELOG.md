@@ -2,6 +2,32 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.295.0] - 2026-07-15
+
+### Fixed (Round 171 — IOC enrichment, ROI/dashboard metrics, vuln dep-scan; multi-agent hunt)
+- **Background IOC-enrichment worker was permanently inert (invalid Postgres query)** — MEDIUM. `server/iocEnrichmentService.ts`
+  scanned recent source IPs with `SELECT DISTINCT source_ip ... ORDER BY timestamp DESC`, which Postgres rejects with
+  `42P10` ("for SELECT DISTINCT, ORDER BY expressions must appear in select list"). The query threw on every 10s tick and
+  the trailing `.catch(() => [])` swallowed it, so the worker never enriched a single IOC. **Fix:** `SELECT DISTINCT ON
+  (source_ip) source_ip, timestamp ... ORDER BY source_ip, timestamp DESC` — valid, and keeps the newest row per IP.
+  Proven against live Postgres: the old form errors, the new form runs clean.
+- **ROI "Threats Blocked" counted false positives as blocked threats** — MEDIUM. `server/routes.ts` computed
+  `threatsBlocked: resolvedOffenses.length + falsePositiveOffenses.length`. false_positive offenses were determined NOT
+  to be threats and are already surfaced separately as `falsePositivesReduced`; every dollar figure in the same handler
+  excludes them. **Fix:** `threatsBlocked: resolvedOffenses.length` only.
+- **Dashboard-stats DB-error fallback dropped false_positive offenses** — LOW. When the aggregate query failed, the
+  in-memory tally in `server/routes.ts` counted only `resolved`/`closed` as resolved, so false_positive offenses were
+  neither open nor resolved and `total != open + resolved`. **Fix:** count `false_positive` as resolved, matching the
+  primary aggregate path.
+- **Dependency scan resolved still-open findings on an unassessed ecosystem** — HIGH. `server/vulnScanner.ts`
+  `runDependencyScan` only skipped resolving findings whose OSV scan *ran and failed* (`incompleteEcos`). An ecosystem
+  that was never scanned — because every dep was filtered out as unsupported or version-less, so it never entered
+  `byEcosystem` — fell through and its open findings were flipped to `resolved`. A compromised agent could clear all of
+  its own app-dependency vuln findings from the SOC view by submitting a junk-ecosystem (or version-less) dependency
+  list — a vuln-visibility evasion. **Fix:** resolve only findings whose ecosystem was actually assessed this run
+  (`scannedEcos = new Set(byEcosystem.keys())`), mirroring the OS path's "a non-scan is not a clean bill of health"
+  contract.
+
 ## [2.294.0] - 2026-07-15
 
 ### Fixed (Round 170 — boot/shutdown, forensic verify, Go DSN; multi-agent hunt)

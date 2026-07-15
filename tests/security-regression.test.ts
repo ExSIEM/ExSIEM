@@ -3676,6 +3676,51 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "clickhouse.go dsnParts: must strip a trailing ?query from the authority even without a /db path (else hostPort keeps the query and Open fails)");
 }
 
+// ── 325. IOC enrichment worker query must be valid Postgres (DISTINCT ON, not DISTINCT+ORDER BY) ─
+{
+  const ie = read("server/iocEnrichmentService.ts");
+  // `SELECT DISTINCT source_ip ... ORDER BY timestamp` throws 42P10 on every tick
+  // (ORDER BY expr not in the select list) and the .catch swallowed it → the
+  // background enrichment worker was permanently inert. DISTINCT ON is valid and
+  // keeps the newest row per source_ip.
+  ok(/SELECT DISTINCT ON \(source_ip\) source_ip, timestamp[\s\S]{0,400}ORDER BY source_ip, timestamp DESC/.test(ie),
+    "iocEnrichmentService.ts: recent-source-ip scan must use DISTINCT ON (source_ip) with a matching ORDER BY prefix (a plain SELECT DISTINCT + ORDER BY timestamp is invalid Postgres 42P10)");
+}
+
+// ── 326. ROI "Threats Blocked" must count only resolved offenses, never false positives ─
+{
+  const rt = read("server/routes.ts");
+  // false_positive offenses were determined NOT to be threats; folding them into
+  // threatsBlocked inflated the security-value card (they are already surfaced as
+  // falsePositivesReduced). Every dollar figure in the handler excludes FPs.
+  ok(/threatsBlocked: resolvedOffenses\.length,/.test(rt),
+    "routes.ts ROI metrics: threatsBlocked must be resolvedOffenses.length only (must NOT add falsePositiveOffenses.length)");
+  ok(!/threatsBlocked: resolvedOffenses\.length \+ falsePositiveOffenses\.length/.test(rt),
+    "routes.ts ROI metrics: threatsBlocked must not fold in falsePositiveOffenses.length");
+}
+
+// ── 327. dashboard-stats DB-error fallback must count false_positive as resolved (parity with primary path) ─
+{
+  const rt = read("server/routes.ts");
+  // The primary aggregate path counts false_positive as resolved; the catch
+  // fallback dropped it, so total != open+resolved when the aggregate query failed.
+  ok(/if \(o\.status === 'open' \|\| o\.status === 'investigating'\) open\+\+;[\s\S]{0,400}else if \(o\.status === 'resolved' \|\| o\.status === 'closed' \|\| o\.status === 'false_positive'\) resolved\+\+;/.test(rt),
+    "routes.ts dashboard-stats fallback: the in-memory tally must count false_positive as resolved, mirroring the primary aggregate path");
+}
+
+// ── 328. Dependency scan must only resolve findings for ecosystems actually assessed this run ─
+{
+  const vs = read("server/vulnScanner.ts");
+  // An ecosystem never scanned (all deps filtered out as unsupported/version-less)
+  // is absent from incompleteEcos, so its open findings would fall through to
+  // resolved. A malicious agent submitting a junk-ecosystem dep list could clear
+  // all its own app-dep vuln findings — a visibility evasion. Guard on scannedEcos.
+  ok(/const scannedEcos = new Set\(byEcosystem\.keys\(\)\);/.test(vs),
+    "vulnScanner.ts runDependencyScan: must compute scannedEcos from byEcosystem.keys() (ecosystems actually assessed)");
+  ok(/if \(!scannedEcos\.has\(feco\) \|\| incompleteEcos\.has\(feco\)\) continue;/.test(vs),
+    "vulnScanner.ts runDependencyScan: resolve loop must skip ecosystems not assessed this run (a non-scan is not a clean bill of health)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

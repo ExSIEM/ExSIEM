@@ -633,10 +633,20 @@ export async function runDependencyScan(
     }
   }
 
+  // Ecosystems actually assessed this run (had valid, supported deps submitted).
+  // An ecosystem that was never scanned — because every dep was filtered out as
+  // unsupported (line 568) or version-less (line 566), so it never entered
+  // `byEcosystem` — must NOT have its findings resolved: a non-scan is not a
+  // clean bill of health (mirrors the OS path, which returns null/0 on an empty
+  // inventory rather than resolving). Otherwise a compromised agent could clear
+  // all of its own open app-dependency findings by submitting a junk-ecosystem
+  // (or version-less) dependency list — a vuln-visibility evasion.
+  const scannedEcos = new Set(byEcosystem.keys());
   for (const f of existing) {
     const feco = (f as any).packageEcosystem ?? "";
-    // Skip resolving findings for an ecosystem whose scan didn't complete.
-    if (incompleteEcos.has(feco)) continue;
+    // Skip resolving findings for an ecosystem that wasn't assessed, or whose
+    // scan didn't complete.
+    if (!scannedEcos.has(feco) || incompleteEcos.has(feco)) continue;
     const key = keyOf(f.vulnId, f.packageName, feco);
     if (!matchedKeys.has(key)) {
       await storage.updateVulnerabilityFinding(f.id, { status: "resolved", lastSeen: now });
