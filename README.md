@@ -9,9 +9,19 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.261.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.262.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.261.0) — Round 138: detection-engine audit — threshold-window event-time anchor + two silent-miss fixes:**
+> **Latest (2.262.0) — Round 139: the dark-web "credentials exposed" metric counted breaches, not accounts.** A verified
+> full-audit finding. **MEDIUM (correctness):** `scanDomain` (`server/darkWebMonitor.ts`) incremented both
+> `totalBreachesFound` **and** `totalCredentialsExposed` by the same `newBreachCount`, so the two distinct counters were
+> always identical — a domain with one HIBP breach exposing 5,000,000 accounts reported `totalCredentialsExposed = 1`.
+> The per-breach account count (HIBP `PwnCount`) was present in the raw API response but discarded before reaching the
+> aggregate. **Fix —** `PwnCount` is carried through `BreachResult`, and `totalCredentialsExposed` now accumulates the
+> summed `PwnCount` of the breaches *actually inserted this cycle* (attributed by natural key so `onConflictDoNothing`
+> duplicates don't inflate it); sources that don't report a count contribute 0 rather than a bogus 1. tsc + security
+> gate green (+1 invariant: #263). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.261.0) — Round 138: detection-engine audit — threshold-window event-time anchor + two silent-miss fixes:**
 > a two-facet adversarial audit of the real-time correlation engine (`server/realtimePipeline.ts`). Tenant isolation,
 > the ReDoS gate, negation inversion, and AND-combination all came back **clean**, and the shipped 1,839-rule library
 > has no reachable miss. Three fixes: **(MEDIUM, silent miss)** the threshold window counted rows by *event* time but

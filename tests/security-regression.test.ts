@@ -2973,6 +2973,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "live-logs.tsx: category filter SelectItem values must be lowercase (authentication/firewall/…) to match liveLogBus's case-sensitive category compare");
 }
 
+// ── 263. Dark-web credentials-exposed metric must count accounts, not breaches ─
+{
+  const dw = read("server/darkWebMonitor.ts");
+  // totalCredentialsExposed was incremented by newBreachCount (identical to
+  // totalBreachesFound), so a breach exposing millions of accounts reported 1
+  // credential. It must be incremented by summed HIBP PwnCount of the newly-inserted
+  // breaches, never by the breach count.
+  ok(/totalCredentialsExposed: sql`COALESCE\(total_credentials_exposed, 0\) \+ \$\{newCredentialsExposed\}`/.test(dw) &&
+     !/totalCredentialsExposed: sql`COALESCE\(total_credentials_exposed, 0\) \+ \$\{newBreachCount\}`/.test(dw),
+    "darkWebMonitor.ts scanDomain: totalCredentialsExposed must accumulate summed PwnCount (newCredentialsExposed), not the breach count (newBreachCount)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

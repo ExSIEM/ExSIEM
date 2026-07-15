@@ -2,6 +2,19 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.262.0] - 2026-07-15
+
+### Fixed (Round 139 — full-audit verified defect)
+- **Dark-web "credentials exposed" metric counted breaches, not accounts** — MEDIUM (correctness). `scanDomain`
+  (`server/darkWebMonitor.ts`) incremented `totalBreachesFound` and `totalCredentialsExposed` by the identical
+  `newBreachCount` expression, so the two conceptually-distinct counters could never differ — a domain whose single HIBP
+  breach exposed 5,000,000 accounts reported `totalCredentialsExposed = 1`. The per-breach account count is available as
+  HIBP's `PwnCount` in the raw API response but was dropped before it reached `BreachResult`. **Fix:** `PwnCount` is
+  carried through `BreachResult` (`checkHIBP`), and `totalCredentialsExposed` now accumulates the summed `PwnCount` of
+  only the breaches actually inserted this cycle — attributed back by natural key (`breachSource:emailHash`) so
+  `onConflictDoNothing` duplicates never inflate it, and sources that omit a count contribute 0 instead of a bogus 1.
+  Regression invariant #263.
+
 ## [2.261.0] - 2026-07-15
 
 ### Round 138 — detection-engine audit: threshold-window event-time anchor, grouped-empty skip, loud unknown-operator

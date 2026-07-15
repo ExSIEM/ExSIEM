@@ -31,6 +31,10 @@ interface BreachResult {
   dataTypesExposed: string[];
   passwordIncluded: boolean;
   severity: "critical" | "high" | "medium" | "low";
+  // Number of accounts/credentials exposed by this breach (HIBP `PwnCount`). Distinct
+  // from the breach *count*: one breach can expose millions of credentials. Undefined
+  // when the source does not report it (contributes 0 to totalCredentialsExposed).
+  pwnCount?: number;
 }
 
 /**
@@ -96,6 +100,9 @@ async function checkHIBP(domain: string): Promise<BreachResult[]> {
         dataTypesExposed: dataTypes.map((d: string) => d.toLowerCase().replace(/\s+/g, "_")),
         passwordIncluded: hasPassword,
         severity: hasPassword ? "critical" : dataTypes.length > 3 ? "high" : "medium",
+        // HIBP reports the account count in `PwnCount`; carry it so totalCredentialsExposed
+        // reflects accounts exposed, not merely the number of breaches.
+        pwnCount: typeof breach.PwnCount === "number" ? breach.PwnCount : undefined,
       });
     }
   } catch (err: any) {
@@ -153,6 +160,7 @@ async function checkPublicBreachDatabases(domain: string): Promise<BreachResult[
 async function scanDomain(domainRecord: any): Promise<number> {
   const domain = domainRecord.domain;
   let newBreachCount = 0;
+  let newCredentialsExposed = 0;
 
   // Gather breaches from all sources
   const allBreaches = [
@@ -184,8 +192,22 @@ async function scanDomain(domainRecord: any): Promise<number> {
       severity: breach.severity,
       status: "new",
     } as any));
-    const result = await db.insert(credentialBreaches).values(rows).onConflictDoNothing().returning({ id: credentialBreaches.id });
+    // Return the natural key too so exposed-credential counts can be attributed to
+    // exactly the rows actually inserted this cycle (onConflictDoNothing drops
+    // already-known breaches, so result.length ≤ deduped.length).
+    const result = await db.insert(credentialBreaches).values(rows).onConflictDoNothing()
+      .returning({ id: credentialBreaches.id, emailHash: credentialBreaches.emailHash, breachSource: credentialBreaches.breachSource });
     newBreachCount = result.length;
+    // Sum PwnCount over only the newly-inserted breaches. Previously
+    // totalCredentialsExposed was incremented by newBreachCount (the breach *count*),
+    // making it identical to totalBreachesFound — a single breach exposing 5M accounts
+    // reported 1 credential. Attribute each inserted row's HIBP PwnCount instead;
+    // sources that don't report it contribute 0 rather than a bogus 1.
+    const pwnByKey = new Map<string, number>(
+      deduped.map((b: any) => [`${b.breachSource}:${b.emailHash}`, typeof b.pwnCount === "number" ? b.pwnCount : 0]),
+    );
+    newCredentialsExposed = result.reduce(
+      (sum: number, r: any) => sum + (pwnByKey.get(`${r.breachSource}:${r.emailHash}`) ?? 0), 0);
   }
 
   // Update domain record
@@ -193,7 +215,7 @@ async function scanDomain(domainRecord: any): Promise<number> {
     lastCheckAt: new Date(),
     nextCheckAt: new Date(Date.now() + (domainRecord.checkFrequencyHours || 24) * 60 * 60 * 1000),
     totalBreachesFound: sql`COALESCE(total_breaches_found, 0) + ${newBreachCount}`,
-    totalCredentialsExposed: sql`COALESCE(total_credentials_exposed, 0) + ${newBreachCount}`,
+    totalCredentialsExposed: sql`COALESCE(total_credentials_exposed, 0) + ${newCredentialsExposed}`,
     updatedAt: new Date(),
   }).where(and(eq(credentialMonitoringDomains.id, domainRecord.id), eq(credentialMonitoringDomains.tenantId, domainRecord.tenantId)));
 
