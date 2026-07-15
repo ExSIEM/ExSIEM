@@ -1507,9 +1507,21 @@ function detectPrivilegeEscalation(tenantId: string, logs: any[]): DetectedAnoma
 
   const privLogs = logs.filter(l => {
     const msg = (l.message || "").slice(0, 4096).toLowerCase();
-    return /sudo.*root|su\s+-\s|4672|4728|4732|4756|admin.*group.*add|privilege.*escalat|token.*manipul|runas/i.test(msg) ||
+    // Event IDs are word-bounded so a stray "4672" substring (byte counts, ids)
+    // can't match. Added the group-membership-add commands (net localgroup … /add,
+    // Add-LocalGroupMember) so a Linux/command-shape escalation with no Windows
+    // event id is still captured — these are the decisive single-event indicators.
+    return /sudo\s+[^\n]*\broot\b|\bsu\s+-|\b(4672|4728|4732|4756)\b|net\s+(local)?group[^\n]{0,60}\/\s*add|add-localgroupmember[^\n]{0,40}admin|admin[^\n]{0,40}group[^\n]{0,20}add|privilege[^\n]{0,20}escalat|token[^\n]{0,20}manipul|runas/i.test(msg) ||
            l.category === "privilege" || l.category === "privilege_escalation";
   });
+
+  // A DECISIVE single event — adding an account to a privileged group (4728/4732/
+  // 4756, net localgroup …/add, Add-LocalGroupMember …admin) — is unambiguous
+  // escalation on its own. The old `< 2` gate silently missed a lone such event
+  // (attackers usually escalate once). Low-fidelity keyword hits (sudo/su/runas/
+  // "privilege escalation" text) still need ≥2 to fire, for noise control.
+  const isDecisive = (m: string) =>
+    /\b(4728|4732|4756)\b|net\s+(local)?group[^\n]{0,60}\/\s*add|add-localgroupmember[^\n]{0,40}admin/i.test(m);
 
   const byUser = new Map<string, any[]>();
   for (const l of privLogs) {
@@ -1519,15 +1531,16 @@ function detectPrivilegeEscalation(tenantId: string, logs: any[]): DetectedAnoma
   }
 
   for (const [user, userLogs] of byUser) {
-    if (userLogs.length < 2) continue;
+    const decisive = userLogs.some(l => isDecisive((l.message || "").toLowerCase()));
+    if (userLogs.length < 2 && !decisive) continue;
     anomalies.push({
       entityId: user, entityType: "user",
       detectorName: "privilege_escalation", mitreTactic: "Privilege Escalation",
       mitreTechniqueId: "T1548", mitreTechniqueName: "Abuse Elevation Control Mechanism",
-      severity: userLogs.length >= 5 ? "high" : "medium",
-      description: `${user} triggered ${userLogs.length} privilege escalation events in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min`,
+      severity: userLogs.length >= 5 ? "high" : decisive ? "high" : "medium",
+      description: `${user} triggered ${userLogs.length} privilege escalation event(s)${decisive ? " incl. a privileged-group membership change" : ""} in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min`,
       baselineDeviation: userLogs.length,
-      evidence: { eventCount: userLogs.length, events: userLogs.map(l => l.message?.substring(0, 100)) },
+      evidence: { eventCount: userLogs.length, decisive, events: userLogs.map(l => l.message?.substring(0, 100)) },
       sourceIp: userLogs[0]?.sourceIp, relatedLogIds: userLogs.slice(0, 10).map(l => l.id),
     });
   }

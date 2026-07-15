@@ -94,6 +94,28 @@ console.log("\n=== #6 log clearing: benign .log writes and stray 1102 no longer 
     "an actual 'rm …auth.log' command fires");
 }
 
+console.log("\n=== privilege escalation: a single decisive group-add fires; lone weak keyword does not ===");
+{
+  const pe = detector("privilege_escalation");
+  // One decisive event: adding an account to local administrators.
+  ok(pe("t1", [{ id: "1", message: "net localgroup administrators attacker /add", user: "svc", sourceIp: "10.0.0.3" }]).length > 0,
+    "a single 'net localgroup administrators … /add' fires (was silently missed at the ≥2 gate)");
+  ok(pe("t1", [{ id: "1", message: "Windows event 4728: member added to a security-enabled global group", user: "svc" }]).length > 0,
+    "a single event 4728 (added to privileged group) fires");
+  // A lone LOW-fidelity keyword still needs a second event (noise control).
+  ok(pe("t1", [{ id: "1", message: "user ran sudo for root shell", user: "dev" }]).length === 0,
+    "a single low-fidelity 'sudo' event does NOT fire on its own");
+  ok(pe("t1", [
+    { id: "1", message: "user ran sudo root", user: "dev" },
+    { id: "2", message: "runas administrator", user: "dev" },
+  ]).length > 0, "two low-fidelity events still fire (≥2 gate intact)");
+  // A stray '4672' substring in an unrelated log no longer trips it alone.
+  ok(pe("t1", [{ id: "1", message: "transfer of 4672 bytes complete", user: "dev" }]).length === 0,
+    "a stray '4672 bytes' does NOT fire (event ids are word-bounded, single low-fidelity)");
+  const out = pe("t1", [{ id: "1", message: "net localgroup administrators attacker /add", user: "svc" }]);
+  ok(out[0]?.severity === "high" && out[0]?.evidence?.decisive === true, "a decisive single event is labeled high + decisive:true");
+}
+
 console.log(`\n=== ueba-detectors: ${passed} passed, ${failed} failed ===`);
 if (failed > 0) { console.log("❌ FAILURES"); process.exit(1); }
 console.log("✅ password spraying is detected; credential-dumping/log-clearing no longer raise critical FPs and cover more tools.");
