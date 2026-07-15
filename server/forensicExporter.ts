@@ -12,7 +12,7 @@ import crypto from "crypto";
 import os from "os";
 import { db } from "./db";
 import { createChildLogger } from "./logger";
-import { eq, and, inArray, or } from "drizzle-orm";
+import { eq, and, inArray, or, desc } from "drizzle-orm";
 import {
   offenses,
   offenseArtifacts,
@@ -75,6 +75,10 @@ interface EvidencePayload {
   notes: Record<string, unknown>[];
   alerts: Record<string, unknown>[];
   aiInsights: Record<string, unknown>[];
+  // True when more than the 50-insight cap of RELEVANT AI insights existed and were
+  // omitted from the bundle. Part of the signed evidence so a legal/IR artifact never
+  // silently presents a partial AI-analysis set as complete.
+  aiInsightsTruncated: boolean;
   iocMatches: Record<string, unknown>[];
 }
 
@@ -254,17 +258,28 @@ async function collectEvidence(
   // custody hash chain with non-evidence. Only include insights that actually
   // reference THIS offense (by id) or one of its artifact/IOC values.
   let insights: Record<string, unknown>[] = [];
+  let aiInsightsTruncated = false;
   if (opts.includeAiInsights) {
+    // Order the candidate window deterministically (most-recent first) so the same
+    // offense exports the same insight set — required for a signed artifact whose HMAC
+    // must re-derive identically on verify. Without orderBy the 500-row window was
+    // arbitrary, so which insights survived the relevance filter varied run-to-run.
     const candidates = await db
       .select()
       .from(aiInsights)
       .where(eq(aiInsights.tenantId, tenantId))
+      .orderBy(desc(aiInsights.createdAt))
       .limit(500) as Record<string, unknown>[];
     const needles = [offenseId, ...artifactValues].map((s) => String(s).toLowerCase()).filter(Boolean);
-    insights = candidates.filter((ins) => {
+    const relevant = candidates.filter((ins) => {
       const hay = `${ins.title ?? ""} ${ins.description ?? ""}`.toLowerCase();
       return needles.some((n) => hay.includes(n));
-    }).slice(0, 50);
+    });
+    insights = relevant.slice(0, 50);
+    // Honesty flag (mirrors the backup path's truncatedTables): >50 relevant insights
+    // were omitted, or the 500-candidate scan itself was saturated so relevant insights
+    // could exist beyond the window. Either way the AI-analysis set is not complete.
+    aiInsightsTruncated = relevant.length > 50 || candidates.length >= 500;
   }
 
   // 7. IOC entries whose values match any artifact value collected above
@@ -290,6 +305,7 @@ async function collectEvidence(
     notes: notes as unknown as Record<string, unknown>[],
     alerts: relatedAlerts,
     aiInsights: insights,
+    aiInsightsTruncated,
     iocMatches,
   };
 }
@@ -480,7 +496,8 @@ function buildHtmlReport(
   </table>` : '<p style="color:#888;padding:8px;">No artifacts collected.</p>'}
 
   ${evidence.aiInsights.length > 0 ? `
-  ${sectionHeader(`AI Analysis (${evidence.aiInsights.length} insights)`)}
+  ${sectionHeader(`AI Analysis (${evidence.aiInsights.length} insights${evidence.aiInsightsTruncated ? ", TRUNCATED — additional relevant insights were omitted (capped at 50)" : ""})`)}
+  ${evidence.aiInsightsTruncated ? `<p style="color:#b45309;padding:8px;font-weight:bold;">⚠ This AI-analysis set is incomplete: more than 50 relevant insights existed and were capped. The primary evidence (offense, artifacts, activities, notes, alerts, IOC matches) is complete.</p>` : ""}
   <div>
     ${evidence.aiInsights.map((ins) => `
     <div class="card">

@@ -2,9 +2,31 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.278.0] - 2026-07-15
+
+### Fixed (Round 153 — full-audit verified defects)
+- **Forensic bundle silently capped AI insights and ordered them non-deterministically** — LOW (evidence integrity).
+  `collectEvidence` (`server/forensicExporter.ts`) fetched candidate AI insights with `.limit(500)` and **no `orderBy`**,
+  relevance-filtered them, then hard-capped at `.slice(0, 50)` with no completeness indicator. Two problems for a signed
+  legal/IR artifact: (1) the unordered window meant which insights survived varied run-to-run, yet the bundle's HMAC must
+  re-derive identically on verification; (2) if more than 50 relevant insights existed they were silently omitted while
+  the bundle and HTML report showed "AI Analysis (N insights)" as though complete. **Fix:** the candidate window is now
+  ordered `createdAt desc` (deterministic), and an `aiInsightsTruncated` boolean — part of the signed evidence payload
+  (the `evidenceHash` covers the full bundle JSON) — is computed (`relevant.length > 50 || candidates.length >= 500`)
+  and surfaced in the HTML report with an explicit incompleteness warning. The primary evidence (offense, artifacts,
+  activities, notes, alerts, IOC matches) was already uncapped and complete. Regression invariant #275.
+- **Leader-only SOAR approval-expiry sweep was never stopped on demotion (leaked timer)** — LOW (cluster wiring). The
+  5-minute `expireStalePendingApprovals` `setInterval` (`server/index.ts`, `onBecomeLeader` block) was stored in a local
+  `const`, so `stopSingletonEngines()` — fired by `onLoseLeader` — had no handle to clear it. A node that lost leadership
+  kept running the sweep every 5 minutes alongside the new leader. Impact is bounded (the sweep is an idempotent DB
+  update), but it violates the singleton-stop contract and leaks a timer. **Fix:** the timer is hoisted to a
+  module-scoped `_approvalSweepTimer` with a `stopApprovalExpirySweep()` and registered in the `stopSingletonEngines`
+  stop list, mirroring the existing agent-health sweep pattern; re-arming on re-promotion clears any prior handle first.
+  Regression invariant #276.
+
 ## [2.277.0] - 2026-07-15
 
-### Round 153 — UEBA follow-ups: remote-access baseline, zero-variance severity floor, slow beacons, geo-less impossible-travel
+### Round 153 (parallel) — UEBA follow-ups: remote-access baseline, zero-variance severity floor, slow beacons, geo-less impossible-travel
 
 The remaining four detector findings from the UEBA/BLADE audit (`server/uebaEngine.ts`):
 

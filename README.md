@@ -9,20 +9,33 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.277.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.278.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.277.0) — Round 153: UEBA follow-ups — remote-access baseline, zero-variance severity floor, slow
-> beacons, geo-less impossible-travel:** the remaining four detector findings from the UEBA/BLADE audit
+> **Latest (2.278.0) — Round 153: two verified full-audit defects — a forensic-bundle completeness gap and a leaked
+> leader-only timer.** **LOW (evidence integrity) — forensic AI-insights (`server/forensicExporter.ts`):** the signed
+> forensic bundle fetched AI insights with `.limit(500)` **unordered** then hard-capped at 50 with no completeness flag,
+> so (a) the surviving set varied run-to-run (a signed artifact must re-derive deterministically for HMAC verification)
+> and (b) if >50 relevant insights existed they were silently omitted while the bundle/HTML showed "AI Analysis (N
+> insights)" as if complete — a partial AI-analysis set in a legal/IR artifact. **Fix —** the window is ordered
+> `createdAt desc` and an `aiInsightsTruncated` flag (part of the signed evidence) is set and surfaced in the HTML with a
+> warning; the primary evidence was already uncapped and complete. **LOW (wiring) — leader-only approval sweep
+> (`server/index.ts`):** the 5-minute SOAR approval-expiry `setInterval` was a local `const` with no module-scoped
+> handle, so `stopSingletonEngines()` couldn't clear it on leader loss and it kept firing on the demoted node (idempotent,
+> but a leaked timer / singleton-stop-contract violation). **Fix —** hoisted to a module-scoped `_approvalSweepTimer` and
+> registered in the stop list, mirroring the agent-health sweep. tsc + security gate green (+2 invariants: #275, #276).
+> See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.277.0) — Round 153 (parallel): UEBA follow-ups — remote-access baseline, zero-variance severity floor,
+> slow beacons, geo-less impossible-travel:** the remaining four detector findings from the UEBA/BLADE audit
 > (`server/uebaEngine.ts`). **(MED-HIGH, silent miss)** `detectAbnormalRemoteAccess` scored ssh/rdp/smb destinations
 > against an all-destinations baseline, so lateral movement was suppressed for network-chatty accounts — now scores
 > against a dedicated same-predicate `remoteDestsPerHour` baseline. **(MEDIUM, alert fatigue)** a zero-variance baseline
 > (e.g. always 1 source IP) inflated a 1-unit deviation to a z in the thousands → forced CRITICAL; `zScore` now takes a
-> count-scale `minStddev` floor (the fail-rate and byte-volume detectors left unfloored). **(HIGH, structural miss)**
-> beacons slower than ~2 min were invisible (10-min window / ≥5 samples) — beaconing now runs over a 4h window sliced
-> from the in-memory baseline logs (no new query) with the interval bound raised to 60 min. **(LOW-MED, FP)**
-> impossible-travel flagged any distinct-IP login pair as critical — now requires both IPs public, skips same-/24 egress
-> pools, and is downgraded to reflect the geo-less inference. `tests/ueba-detectors.test.ts` extended (41 assertions);
-> tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+> count-scale `minStddev` floor. **(HIGH, structural miss)** beacons slower than ~2 min were invisible (10-min window /
+> ≥5 samples) — beaconing now runs over a 4h window sliced from the in-memory baseline logs with the interval bound
+> raised to 60 min. **(LOW-MED, FP)** impossible-travel flagged any distinct-IP login pair as critical — now requires
+> both IPs public, skips same-/24 egress pools, and is downgraded to reflect the geo-less inference.
+> See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.276.0) — Round 152: the suppression-rule cache was invalidated on every hit, defeating it on the hot
 > path.** A verified full-audit finding (backlog cleanup). **LOW (perf):** `recordSuppressionHit`

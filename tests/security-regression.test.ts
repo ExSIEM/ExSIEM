@@ -3147,6 +3147,30 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "suppressionEngine.ts recordSuppressionHit: must not invalidate ruleCache (hit_count/last_hit_at don't affect matching; per-alert invalidation defeats the hot-path cache)");
 }
 
+// ── 275. Forensic bundle must flag truncated AI insights + order deterministically ─
+{
+  const fe = read("server/forensicExporter.ts");
+  // The AI-insight window was unordered (non-reproducible signed artifact) and the 50-cap
+  // was silent (partial set presented as complete). Must order by createdAt desc and carry
+  // an aiInsightsTruncated flag inside the signed evidence.
+  ok(/\.orderBy\(desc\(aiInsights\.createdAt\)\)/.test(fe),
+    "forensicExporter.ts: AI-insight candidate window must be ordered (desc createdAt) so a signed bundle re-derives deterministically");
+  ok(/aiInsightsTruncated = relevant\.length > 50 \|\| candidates\.length >= 500/.test(fe) &&
+     /aiInsightsTruncated,/.test(fe),
+    "forensicExporter.ts: must compute + include aiInsightsTruncated in the (signed) bundle so a capped AI-analysis set isn't presented as complete");
+}
+
+// ── 276. Leader-gated SOAR approval-expiry sweep must be stopped on demotion ─
+{
+  const idx = stripComments(read("server/index.ts"));
+  // The 5-min approval-expiry setInterval was a local const with no module-scoped handle,
+  // so stopSingletonEngines couldn't clear it on leader loss — it kept firing on the
+  // demoted node. Must be hoisted + registered in the stop list like the agent sweep.
+  ok(/_approvalSweepTimer = setInterval/.test(idx) &&
+     /\["approvalExpirySweep",\s*\(\) => stopApprovalExpirySweep\(\)\]/.test(idx),
+    "index.ts: the leader-gated approval-expiry sweep must use a module-scoped timer and be registered in stopSingletonEngines so it stops on demotion");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

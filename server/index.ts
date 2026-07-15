@@ -139,6 +139,16 @@ function stopAgentHealthSweep(): void {
   if (_agentSweepTimer) { clearInterval(_agentSweepTimer); _agentSweepTimer = null; }
 }
 
+// Timer for the leader-only SOAR approval-expiry sweep (onBecomeLeader block).
+// Module-scoped for the same reason as the agent-health sweep: it is a bare
+// setInterval, so stopSingletonEngines() needs a handle to clear it on demotion —
+// otherwise it keeps firing on a node that has lost leadership (leaked timer +
+// singleton-stop-contract violation).
+let _approvalSweepTimer: NodeJS.Timeout | null = null;
+function stopApprovalExpirySweep(): void {
+  if (_approvalSweepTimer) { clearInterval(_approvalSweepTimer); _approvalSweepTimer = null; }
+}
+
 // Stop every cluster-singleton engine started in the onBecomeLeader block.
 // Fired when this node LOSES leadership (see the onLoseLeader registration) so a
 // demoted ex-leader stops writing to shared tenant tables — otherwise it and the
@@ -200,6 +210,7 @@ async function stopSingletonEngines(): Promise<void> {
     ["assetRisk",            () => assetRisk.stopAssetRiskScoring?.()],
     ["assetDiscovery",       () => assetDisc.stopAssetDiscovery?.()],
     ["agentHealthSweep",     () => stopAgentHealthSweep()],
+    ["approvalExpirySweep",  () => stopApprovalExpirySweep()],
     ["maintenanceMonitor",   () => maintenance.stopMaintenanceMonitor?.()],
     ["artifactLifecycle",    () => artifact.stopArtifactLifecycle?.()],
     ["storageTiering",       () => tiering.stopStorageTiering?.()],
@@ -681,8 +692,9 @@ async function startServer(): Promise<void> {
       // 5-minute sweep is ample; leader-gated like the other SOAR maintenance.
       _stagger(() => {
         expireStalePendingApprovals().catch(() => {});
-        const t = setInterval(() => expireStalePendingApprovals().catch(() => {}), 5 * 60_000);
-        t.unref?.();
+        stopApprovalExpirySweep(); // clear any prior handle before re-arming (re-promotion)
+        _approvalSweepTimer = setInterval(() => expireStalePendingApprovals().catch(() => {}), 5 * 60_000);
+        _approvalSweepTimer.unref?.();
       });
 
       // Start retention enforcement (hourly — deletes expired data per policy)
