@@ -9,9 +9,24 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.279.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.280.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.279.0) — Round 154: every honeypot HTTP trap was DEAD — decoy paths served the SPA instead of detecting
+> **Latest (2.280.0) — Round 155: four verified full-audit defects (Sigma import, MSSP tenant health, alert SLA, MITRE
+> tactic labels).** **MEDIUM — Sigma import (`server/sigmaImporter.ts`):** an unsupported field modifier (`|cidr`,
+> `|base64`, `|gt`, …) fell through to a literal `contains` on the raw value, so importing a standard SigmaHQ
+> network/firewall pack (which uses `|cidr`) yielded rules imported `isEnabled:true` that can never match — with no error.
+> Now throws (recorded in `errors[]`), matching the file's fail-loud handling of other unsupported constructs.
+> **MEDIUM — MSSP tenant health (`server/routes.ts`):** `/api/tenants/health` counted only `status='open'` offenses, so a
+> tenant with a critical offense under active `investigating` showed as fully "healthy" (score 100) — now counts
+> `IN ('open','investigating')` like every other counter. **MEDIUM — alert SLA (`bulkUpdateAlerts`):** bulk
+> acknowledge/escalate never cleared `resolvedAt`, so a re-opened alert kept counting as resolved-within-SLA; now cleared
+> on any non-resolve/close status (mirroring the offense path). **MEDIUM — MITRE tactic labels
+> (`server/attackChainPredictor.ts`, `server/lib/killChain.ts`):** technique→tactic lookups were case-sensitive against an
+> uppercase catalog, so a user/AI-supplied lowercase id (`t1190`) dropped its tactic or was mislabeled (Execution instead
+> of Initial Access) in the attack-chain UI — now uppercased before lookup, mirroring the coverage modules. tsc + security
+> gate green (+3 invariants: #278–#280). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.279.0) — Round 154: every honeypot HTTP trap was DEAD — decoy paths served the SPA instead of detecting
 > the attacker.** A verified full-audit finding. **HIGH:** deception traps were served by a per-path
 > `app.all(honeypot.path, …)` layer registered inside `registerHoneypotRoute`, but Express matches layers in
 > registration order and the terminal SPA catch-all (`app.use("*")`, `serveStatic`/`setupVite`) was registered first —

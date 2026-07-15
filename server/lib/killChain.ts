@@ -97,7 +97,9 @@ const CATEGORY_TO_TACTIC_ID: Record<string, string> = {
 /** Tactic ID for a technique ID ("T1110" or "T1566.001"), or null. */
 export function tacticForTechnique(techniqueId: string | null | undefined): string | null {
   if (!techniqueId) return null;
-  const id = String(techniqueId);
+  // Uppercase: TECHNIQUE_TO_TACTIC keys come from the uppercase library, but callers may
+  // pass a user/AI-supplied lowercase id. Mirror the coverage modules' normalization.
+  const id = String(techniqueId).toUpperCase();
   return TECHNIQUE_TO_TACTIC[id] ?? TECHNIQUE_TO_TACTIC[id.split(".")[0]] ?? null;
 }
 

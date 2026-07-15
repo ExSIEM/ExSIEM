@@ -3188,6 +3188,41 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "index.ts: mountHoneypotDispatcher(app) must be called before registerRoutes so decoy paths are intercepted ahead of the SPA catch-all");
 }
 
+// ── 278. Sigma import must fail loud on unsupported field modifiers (not silent contains) ─
+{
+  const si = read("server/sigmaImporter.ts");
+  // |cidr, |base64, |gt, … fell through to a literal `contains` on the raw value → an
+  // enabled rule that never matches. Must throw so importSigmaRules records it in errors[].
+  ok(/const KNOWN_MODIFIERS = new Set\(\['all', 'any', 'contains', 'startswith', 'endswith', 're'\]\)/.test(si) &&
+     /if \(unsupported\.length > 0\) \{[\s\S]{0,120}throw new Error/.test(si),
+    "sigmaImporter.ts parseFieldModifier: must throw on any modifier outside {all,any,contains,startswith,endswith,re} rather than silently emitting a dead `contains`");
+}
+
+// ── 279. tenant-health + bulk-alert lifecycle must use the full active status vocab ─
+{
+  const rt = read("server/routes.ts");
+  // /api/tenants/health counted only status='open', hiding a critical offense under
+  // active `investigating` (tenant shows "healthy"). And bulkUpdateAlerts never cleared
+  // resolvedAt on ack/escalate, so a re-opened alert stayed "resolved-within-SLA".
+  ok(/FILTER \(WHERE o\.status IN \('open','investigating'\)\)\s+AS open_offenses/.test(rt),
+    "routes.ts /tenants/health: open/critical offense counts must include 'investigating', not only 'open'");
+  ok(/resolvedAt: \(status === "resolved" \|\| status === "closed"\) \? new Date\(\) : null/.test(rt),
+    "routes.ts bulkUpdateAlerts: resolvedAt must be cleared (null) on non-resolve/close statuses so MTTR/SLA doesn't count a re-opened alert as resolved");
+}
+
+// ── 280. MITRE technique→tactic lookups must normalize case ─
+{
+  const acp = read("server/attackChainPredictor.ts");
+  const kc = read("server/lib/killChain.ts");
+  // Case-sensitive lookups dropped/mislabeled a lowercase technique id (t1190 →
+  // TA0002 Execution instead of TA0001 Initial Access). Uppercase before lookup.
+  ok(/const baseId = tech\.split\("\."\)\[0\]\.toUpperCase\(\)/.test(acp) &&
+     /const baseId = techId\.split\("\."\)\[0\]\.toUpperCase\(\)/.test(acp),
+    "attackChainPredictor.ts: MITRE technique base id must be uppercased before TECHNIQUE_TACTIC_MAP lookup");
+  ok(/const id = String\(techniqueId\)\.toUpperCase\(\)/.test(kc),
+    "killChain.ts tacticForTechnique: technique id must be uppercased before TECHNIQUE_TO_TACTIC lookup");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

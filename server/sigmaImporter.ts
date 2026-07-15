@@ -174,6 +174,22 @@ function parseFieldModifier(
   const isEndsWith = modifiers.includes('endswith');
   const isRe = modifiers.includes('re');
 
+  // Fail LOUD on any modifier the engine can't represent. Only these six are
+  // implemented; a value-transform / comparison modifier the parser doesn't handle
+  // (|cidr, |base64, |base64offset, |gt/|gte/|lt/|lte, |windash, |fieldref, …) used to
+  // fall through to the default branch below and silently emit a literal `contains`
+  // against the RAW value — e.g. `src_ip|cidr: '10.0.0.0/8'` compiled to
+  // `sourceIp contains "10.0.0.0/8"`, which matches no real IP, so importing a standard
+  // SigmaHQ network/firewall pack (which routinely uses |cidr) produced enabled rules
+  // that could never fire, with no error surfaced. Throw so the per-rule catch in
+  // importSigmaRules records it in errors[] (matching this file's fail-loud handling of
+  // other unsupported constructs), rather than shipping a dead detection.
+  const KNOWN_MODIFIERS = new Set(['all', 'any', 'contains', 'startswith', 'endswith', 're']);
+  const unsupported = modifiers.filter((m) => !KNOWN_MODIFIERS.has(m));
+  if (unsupported.length > 0) {
+    throw new Error(`Unsupported Sigma field modifier(s) [${unsupported.join(', ')}] on field '${fieldName}': the correlation engine cannot represent these, and silently treating the value as a substring would yield a rule that never matches. Rewrite the rule without them (or implement the modifier) before importing.`);
+  }
+
   const conditions: ParsedCondition[] = [];
 
   for (const v of values) {

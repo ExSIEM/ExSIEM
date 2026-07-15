@@ -165,7 +165,12 @@ export function mapAlertToTactics(alert: any): string[] {
   // From MITRE technique IDs
   if (alert.mitreTechniqueIds && Array.isArray(alert.mitreTechniqueIds)) {
     for (const tech of alert.mitreTechniqueIds) {
-      const baseId = tech.split(".")[0];
+      // Normalize case: TECHNIQUE_TACTIC_MAP keys are uppercase (T1190), but a user/AI-
+      // supplied rule can store a lowercase id (correlation-rule create keeps them
+      // verbatim). Without this, "t1190" missed the map and contributed no tactic — and
+      // at the observed-technique path below fell through to the TA0002 default, MIS-
+      // LABELING an Initial-Access technique as Execution. Mirror the coverage modules.
+      const baseId = tech.split(".")[0].toUpperCase();
       if (TECHNIQUE_TACTIC_MAP[baseId]) {
         tactics.add(TECHNIQUE_TACTIC_MAP[baseId]);
       }
@@ -375,7 +380,9 @@ function groupAlertsBySourceIpAndTime(alertList: any[]): AlertGroup[] {
     // Map techniques
     if (alert.mitreTechniqueIds && Array.isArray(alert.mitreTechniqueIds)) {
       for (const techId of alert.mitreTechniqueIds) {
-        const baseId = techId.split(".")[0];
+        // Uppercase so the group key + the TECHNIQUE_TACTIC_MAP lookup below match the
+        // uppercase catalog (a lowercase id would otherwise be mislabeled TA0002).
+        const baseId = techId.split(".")[0].toUpperCase();
         const createdAt = new Date(alert.createdAt);
         if (!group.techniques.has(baseId)) {
           group.techniques.set(baseId, {

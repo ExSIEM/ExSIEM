@@ -3418,8 +3418,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         SELECT
           t.id,
           t.name,
-          COUNT(o.id) FILTER (WHERE o.status = 'open')                               AS open_offenses,
-          COUNT(o.id) FILTER (WHERE o.status = 'open' AND o.severity = 'critical')   AS crit_offenses,
+          COUNT(o.id) FILTER (WHERE o.status IN ('open','investigating'))                             AS open_offenses,
+          COUNT(o.id) FILTER (WHERE o.status IN ('open','investigating') AND o.severity = 'critical') AS crit_offenses,
           (SELECT COUNT(*) FROM users u WHERE u.tenant_id = t.id)                    AS active_users,
           (SELECT COUNT(*) FROM security_logs sl WHERE sl.tenant_id = t.id)          AS logs_total
         FROM tenants t
@@ -17494,7 +17494,12 @@ Be specific, actionable, and concise. Use security terminology.`;
     if (!alertIds?.length) return 0;
     if (!ALLOWED_BULK_STATUSES.has(status)) throw new Error(`Invalid status: ${status}`);
     const result = await db.update(alertsTable)
-      .set({ status: status as any, ...(status === "acknowledged" ? { acknowledgedAt: new Date() } : {}), ...(status === "resolved" || status === "closed" ? { resolvedAt: new Date() } : {}) })
+      // Set resolvedAt on resolve/close and CLEAR it otherwise. Bulk-acknowledging or
+      // -escalating a previously-resolved alert must drop resolvedAt (mirrors the single
+      // PATCH and bulkUpdateOffenses) — the MTTR / SLA-compliance aggregation keys purely
+      // on `resolvedAt IS NOT NULL`, so leaving it set counted a re-opened alert as still
+      // resolved-within-SLA.
+      .set({ status: status as any, ...(status === "acknowledged" ? { acknowledgedAt: new Date() } : {}), resolvedAt: (status === "resolved" || status === "closed") ? new Date() : null })
       .where(and(inArray(alertsTable.id, alertIds), eq(alertsTable.tenantId, tenantId)));
     return (result as any)?.rowCount ?? alertIds.length;
   }

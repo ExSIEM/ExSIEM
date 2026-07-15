@@ -2,6 +2,42 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.280.0] - 2026-07-15
+
+### Fixed (Round 155 — full-audit verified defects)
+- **Sigma import silently produced dead rules for unsupported field modifiers** — MEDIUM. `parseFieldModifier`
+  (`server/sigmaImporter.ts`) implements only `all/any/contains/startswith/endswith/re`; any other modifier (`|cidr`,
+  `|base64`, `|base64offset`, `|gt`/`|gte`/`|lt`/`|lte`, `|windash`, `|fieldref`, …) fell through to the default branch
+  and emitted a literal `contains` against the raw value — e.g. `src_ip|cidr: '10.0.0.0/8'` compiled to
+  `sourceIp contains "10.0.0.0/8"`, which matches no real IP. So importing a standard SigmaHQ network/firewall pack (which
+  routinely uses `|cidr`) produced rules imported `isEnabled:true` that could never fire, with no error surfaced — despite
+  the file throwing for other unsupported constructs. **Fix:** any modifier outside the supported set now throws (recorded
+  per-rule in `errors[]`) instead of shipping a dead detection. Regression invariant #278.
+- **MSSP tenant-health counter omitted `investigating` offenses** — MEDIUM. `GET /api/tenants/health` (`server/routes.ts`)
+  counted active/critical offenses with `status = 'open'` only, but `investigating` is a valid non-terminal status that
+  every other "open offenses" counter includes. A tenant whose one critical offense was moved open→investigating (the
+  normal analyst transition) then reported `open_offenses=0`, `healthScore=100`, `status='healthy'` — masking exactly the
+  incidents under active work. **Fix:** both filters now use `status IN ('open','investigating')`. Regression invariant #279.
+- **Bulk alert acknowledge/escalate never cleared `resolvedAt`** — MEDIUM. `bulkUpdateAlerts` (`server/routes.ts`) set
+  `resolvedAt` on resolve/close but never cleared it otherwise, so a previously-resolved alert that was bulk-acknowledged
+  kept its `resolvedAt`; the MTTR / SLA-compliance aggregation (which keys on `resolvedAt IS NOT NULL`) kept counting it as
+  resolved-within-SLA. **Fix:** `resolvedAt` is now set on resolve/close and cleared (`null`) on any other status,
+  mirroring the single-item PATCH and `bulkUpdateOffenses`. Regression invariant #279.
+- **MITRE technique→tactic lookups were case-sensitive (mislabeled tactics)** — MEDIUM. The attack-chain analyzer
+  (`server/attackChainPredictor.ts`) and `tacticForTechnique` (`server/lib/killChain.ts`) compared raw technique IDs
+  against uppercase catalog maps, while the sibling coverage modules normalize case. A user/AI-supplied lowercase ID
+  (`t1190`, stored verbatim by the correlation-rule create route) missed the map → contributed no tactic, and in the
+  observed-technique path fell through to the `TA0002` default, labeling an Initial-Access technique (TA0001) as Execution
+  in the attack-chain UI. **Fix:** technique base IDs are uppercased before every lookup, matching the coverage modules.
+  Regression invariant #280.
+
+### Deferred (documented backlog)
+- Cisco Umbrella / Cloudflare EDR pollers request a single capped page with **no explicit ascending sort** while ~15
+  sibling pollers all request ascending order for the "single page + advance cursor to max-ts" pattern; if the provider
+  defaults to newest-first the cursor could leap past un-returned older events. Deferred: the fix (adding a sort param)
+  depends on each provider API's exact sort semantics, which can't be verified from source, and these integrations'
+  request shapes are themselves uncertain — a speculative external-API change is riskier than the latent gap.
+
 ## [2.279.0] - 2026-07-15
 
 ### Fixed (Round 154 — full-audit verified defect)
