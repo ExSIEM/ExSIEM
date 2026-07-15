@@ -3103,6 +3103,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "integrationService.ts sendJiraNotification: must accept baseUrl (UI catalog field) as instanceUrl — else UI Jira connectors create zero issues");
 }
 
+// ── 271. IPFIX header synthesis must not throw on a malformed length field ─
+{
+  const nc = read("server/netflowCollector.ts");
+  // A length field < 16 made `readUInt16BE(2) - 16` negative → writeUInt16BE RangeError →
+  // the whole (otherwise-parseable) IPFIX datagram was dropped. Clamp to >= 0.
+  ok(/writeUInt16BE\(Math\.max\(0, buf\.readUInt16BE\(2\) - 16\), 2\)/.test(nc),
+    "netflowCollector.ts parseIpfix: synthesised v9 count must be clamped to >=0 (Math.max) so a malformed IPFIX length can't throw and drop the datagram");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

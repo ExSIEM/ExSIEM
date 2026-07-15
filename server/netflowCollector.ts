@@ -612,7 +612,11 @@ function parseIpfix(buf: Buffer, senderIp: string): void {
   //   0-1: version(9)  2-3: count  4-7: sysUptime  8-11: unix_secs  12-15: seq#  16-19: sourceId
   const v9Hdr = Buffer.alloc(20);
   v9Hdr.writeUInt16BE(9, 0);                            // fake v9 version
-  v9Hdr.writeUInt16BE(buf.readUInt16BE(2) - 16, 2);    // message length → count (approx)
+  // Clamp to >=0: a malformed IPFIX length field (< 16, while the datagram itself is
+  // >= 16 bytes per the guard above) would make this negative and throw RangeError in
+  // writeUInt16BE, dropping an otherwise-parseable datagram. parseNetflowV9 never reads
+  // this synthesised "count" (it iterates on buffer length), so a floor of 0 is harmless.
+  v9Hdr.writeUInt16BE(Math.max(0, buf.readUInt16BE(2) - 16), 2);  // message length → count (approx)
   v9Hdr.writeUInt32BE(0, 4);                            // sysUptime (unknown)
   v9Hdr.writeUInt32BE(buf.readUInt32BE(4), 8);          // IPFIX export_time → v9 unix_secs
   v9Hdr.writeUInt32BE(buf.readUInt32BE(8), 12);         // IPFIX sequence_number → v9 seq#

@@ -9,9 +9,18 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.272.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.273.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.272.0) — Round 146: UI-created Email and Jira alert connectors showed "active" but never delivered.** A
+> **Latest (2.273.0) — Round 148: a malformed IPFIX length field dropped an otherwise-parseable NetFlow datagram.** A
+> verified full-audit finding. **LOW (robustness):** `parseIpfix` (`server/netflowCollector.ts`) synthesises a NetFlow-v9
+> header from the IPFIX header and computed the v9 "count" as `readUInt16BE(2) - 16`. If a sender's IPFIX `length` field
+> is `< 16` (while the datagram itself is ≥ 16 bytes, already guarded), that value is negative and `writeUInt16BE` throws
+> `RangeError` — caught by the socket handler, so no crash, but the whole datagram is discarded as a "parse error". Since
+> `parseNetflowV9` never reads this synthesised count (it iterates on buffer length), the throw was pure downside.
+> **Fix —** the value is clamped with `Math.max(0, …)`. tsc + security gate green (+1 invariant: #271).
+> See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.272.0) — Round 146: UI-created Email and Jira alert connectors showed "active" but never delivered.** A
 > verified full-audit finding (silent alerting blind spot). **HIGH:** the integration UI collects each provider's config
 > under the catalog's field names, and the create endpoint stores that config verbatim — but the notification senders
 > (`server/integrationService.ts`) read *different* key names, so a connector that passed the "Test" button (which probes

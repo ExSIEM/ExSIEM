@@ -2,6 +2,23 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.273.0] - 2026-07-15
+
+### Fixed (Round 148 — full-audit verified defect)
+- **A malformed IPFIX length field dropped an otherwise-parseable NetFlow datagram** — LOW (robustness). `parseIpfix`
+  (`server/netflowCollector.ts`) synthesises a NetFlow-v9 header from the IPFIX header, computing the v9 "count" as
+  `buf.readUInt16BE(2) - 16` (the IPFIX message length minus the header). If a sender's IPFIX `length` field is `< 16`
+  (while the datagram is ≥ 16 bytes, already guarded), the result is negative and `writeUInt16BE` throws a `RangeError`;
+  the socket handler's try/catch swallows it, so there is no crash, but the entire datagram is discarded as a parse
+  error. `parseNetflowV9` never reads this synthesised count (it iterates on the buffer length), so the throw was pure
+  downside. **Fix:** the value is clamped with `Math.max(0, …)`. Regression invariant #271.
+
+### Deferred (documented backlog)
+- `/api/billing/usage` and `/api/billing/tenant-usage` undercount the 30-day log volume once tiering has run (they count
+  only PostgreSQL-resident `security_logs`, ~7 days, not the cold tier). Verified but deferred: `cost` is hardcoded 0 so
+  there is no billing impact (display/capacity figure only), and a correct fix must account for the exact
+  ClickHouse-vs-cold-tier retention overlap to avoid substituting a different miscount. Tracked for a dedicated change.
+
 ## [2.272.0] - 2026-07-15
 
 ### Fixed (Round 146 — full-audit verified defect)
