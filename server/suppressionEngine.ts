@@ -275,7 +275,14 @@ export function recordSuppressionHit(id: string, tenantId: string): void {
        SET hit_count = hit_count + 1, last_hit_at = NOW()
      WHERE id = ${id} AND tenant_id = ${tenantId}
   `).catch((err: unknown) => log.warn(`Failed to record suppression hit: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
-  ruleCache.delete(tenantId);
+  // Deliberately do NOT invalidate ruleCache here. This fires for every suppressed
+  // alert (realtimePipeline dispatch), but it only bumps hit_count / last_hit_at —
+  // neither participates in matching (conditions/expiresAt/isActive do). Invalidating
+  // forced getSuppressionRules to re-query all rules from the DB on the very next alert,
+  // so during a suppression storm — exactly when the 60s cache matters most — the cache
+  // was blown away per-alert on the ingest hot path. The rule set only changes via
+  // create/update/delete, which already invalidate; hit_count staleness in a cached
+  // read is bounded by CACHE_TTL_MS and the DB remains the source of truth.
 }
 
 /**

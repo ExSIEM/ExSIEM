@@ -3135,6 +3135,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes.ts PATCH /tenants/:id: apiQuotaPerMinute must be in the whitelist and written to updateData (was silently dropped → false 200, quota uneditable)");
 }
 
+// ── 274. recordSuppressionHit must not invalidate the rule cache (hot-path perf) ─
+{
+  const se = stripComments(read("server/suppressionEngine.ts"));
+  // recordSuppressionHit fires per suppressed alert and only bumps hit_count/last_hit_at
+  // (not used in matching). It must NOT ruleCache.delete — that forced a per-alert DB
+  // re-query during suppression storms. Cache invalidation stays on create/update/delete.
+  const fnBody = se.slice(se.indexOf("export function recordSuppressionHit"),
+                         se.indexOf("export function recordSuppressionHit") + 500);
+  ok(!/ruleCache\.delete/.test(fnBody),
+    "suppressionEngine.ts recordSuppressionHit: must not invalidate ruleCache (hit_count/last_hit_at don't affect matching; per-alert invalidation defeats the hot-path cache)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

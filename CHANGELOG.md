@@ -2,6 +2,19 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.276.0] - 2026-07-15
+
+### Fixed (Round 152 — full-audit verified defect, backlog cleanup)
+- **The suppression-rule cache was invalidated on every hit, defeating it on the ingest hot path** — LOW (performance).
+  `recordSuppressionHit` (`server/suppressionEngine.ts`) is called for every suppressed alert on the realtime dispatch
+  path and only increments `hit_count` / sets `last_hit_at` — neither of which participates in matching (which reads
+  `conditions`, `expiresAt`, `isActive`) — yet it called `ruleCache.delete(tenantId)`. During an active suppression storm
+  (precisely when the 60-second rule cache is most valuable) the cache was therefore blown away on essentially every
+  alert, so `getSuppressionRules` re-queried all of the tenant's rules from Postgres per-alert on the ingest hot path.
+  **Fix:** the `ruleCache.delete` is removed from `recordSuppressionHit`; invalidation remains on create/update/delete
+  (where the rule set actually changes). A cached `hit_count` served to a read path is now at most `CACHE_TTL_MS` stale,
+  with the database remaining the source of truth. Regression invariant #274.
+
 ## [2.275.0] - 2026-07-15
 
 ### Fixed (Round 151 — full-audit verified defect)

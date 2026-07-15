@@ -9,9 +9,19 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.275.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.276.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.275.0) — Round 151: a tenant's per-minute API quota was settable at create but silently un-editable (PATCH
+> **Latest (2.276.0) — Round 152: the suppression-rule cache was invalidated on every hit, defeating it on the hot
+> path.** A verified full-audit finding (backlog cleanup). **LOW (perf):** `recordSuppressionHit`
+> (`server/suppressionEngine.ts`) fires for every suppressed alert on the realtime dispatch path and only bumps
+> `hit_count`/`last_hit_at` — neither of which participates in matching (which reads `conditions`/`expiresAt`/`isActive`)
+> — yet it called `ruleCache.delete(tenantId)`. So during an active suppression storm (exactly when the 60s rule cache
+> matters most) the cache was blown away per-alert, forcing `getSuppressionRules` to re-query every rule from Postgres on
+> the ingest hot path. **Fix —** the invalidation is removed from `recordSuppressionHit`; cache invalidation stays on
+> create/update/delete (where the rule set actually changes), and a cached `hit_count` read is at most `CACHE_TTL_MS`
+> stale with the DB as source of truth. tsc + security gate green (+1 invariant: #274). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.275.0) — Round 151: a tenant's per-minute API quota was settable at create but silently un-editable (PATCH
 > returned a false 200).** A verified full-audit finding (create-vs-update inconsistency). **MEDIUM:** `apiQuotaPerMinute`
 > is accepted when a tenant is created (`insertTenantSchema`) and exposed in the create UI, but the
 > `PATCH /api/tenants/:id` handler (`server/routes.ts`) whitelisted only `name`/`contactEmail`/`alertThreshold`/
