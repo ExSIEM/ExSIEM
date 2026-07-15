@@ -1307,16 +1307,61 @@ function detectBruteForce(tenantId: string, logs: any[]): DetectedAnomaly[] {
       sourceIp: [...data.ips][0], relatedLogIds: data.logs.slice(0, 10).map(l => l.id),
     });
   }
+
+  // Password spraying (T1110.003): ONE source tries a small number of passwords
+  // against MANY distinct accounts. The per-user grouping above (≥5 failures/user)
+  // structurally cannot see it — a spray is ~1 failure per account, so every
+  // per-user group is skipped and the attack is silently missed. Aggregate the
+  // same auth FAILURES by SOURCE and count DISTINCT targeted accounts; fire when
+  // one source failed against many accounts even though no single account crossed
+  // the per-user threshold. (Distinct from the per-user detector's ips.size>3
+  // branch above, which is one account guessed from many IPs — the opposite axis.)
+  const bySprayScr = new Map<string, { users: Set<string>; count: number; logs: any[]; ip?: string }>();
+  for (const l of logs) {
+    if (l.category !== "authentication" || !isAuthFailure(l.message)) continue;
+    const src = l.sourceIp || l.source || "unknown";
+    if (src === "unknown") continue;
+    let e = bySprayScr.get(src);
+    if (!e) { e = { users: new Set(), count: 0, logs: [], ip: l.sourceIp || undefined }; bySprayScr.set(src, e); }
+    e.count++;
+    e.users.add(l.user || "unknown");
+    if (e.logs.length < 10) e.logs.push(l);
+  }
+  const SPRAY_MIN_USERS = 10; // distinct accounts hit from one source in the window
+  for (const [src, data] of bySprayScr) {
+    if (data.users.size < SPRAY_MIN_USERS) continue;
+    const severity: "critical" | "high" | "medium" =
+      data.users.size >= 30 ? "critical" : data.users.size >= 18 ? "high" : "medium";
+    anomalies.push({
+      entityId: src, entityType: "endpoint",
+      detectorName: "password_spray", mitreTactic: "Credential Access",
+      mitreTechniqueId: "T1110.003", mitreTechniqueName: "Password Spraying",
+      severity,
+      description: `Password spraying: ${data.count} failed auth attempts against ${data.users.size} distinct accounts from ${src} in ${CONFIG.ANALYSIS_WINDOW_MINUTES}min`,
+      baselineDeviation: data.users.size / SPRAY_MIN_USERS,
+      evidence: { distinctUsers: data.users.size, failedAttempts: data.count, targetedUsers: [...data.users].slice(0, 50) },
+      sourceIp: data.ip, relatedLogIds: data.logs.map(l => l.id),
+    });
+  }
   return anomalies;
 }
 
 function detectCredentialDumping(tenantId: string, logs: any[]): DetectedAnomaly[] {
   const anomalies: DetectedAnomaly[] = [];
 
-  // Detect LSASS access, SAM/NTDS.dit access, shadow file reads
+  // Detect LSASS access, SAM/NTDS.dit dumping, shadow file reads, and the common
+  // dumping tools. Two fixes vs. the prior pattern:
+  //  - the bare `sam\b` matched the NAME "sam" (a user "sam", host "SAM01",
+  //    "user sam logged in") → a spurious CRITICAL credential_dumping offense. SAM
+  //    now requires a dumping context (reg save / hive / hklm\sam / \sam path), and
+  //    bare `shadow` (which matched "shadow copy" and usernames) is anchored to the
+  //    Linux `/etc/shadow` read.
+  //  - added the tool/technique keywords a real dump often shows instead of the
+  //    literal "lsass" (procdump, comsvcs.dll, secretsdump, dcsync, nanodump, esentutl,
+  //    vssadmin shadow) — their absence was a silent miss.
   const suspiciousLogs = logs.filter(l => {
     const msg = (l.message || "").slice(0, 4096).toLowerCase();
-    return /lsass|sam\b|ntds\.dit|shadow|mimikatz|sekurlsa|hashdump|credential.*dump/i.test(msg) ||
+    return /lsass|ntds\.dit|mimikatz|sekurlsa|hashdump|secretsdump|dcsync|procdump|comsvcs\.dll|nanodump|esentutl.*ntds|reg(\.exe)?\s+save[^\n]{0,40}\b(sam|system|security)\b|\bsam\b[^\n]{0,20}(hive|hklm)|hklm\\+sam|[\\/]etc[\\/]shadow|vssadmin[^\n]{0,40}shadow|credential[^\n]{0,20}dump/i.test(msg) ||
            (l.category === "credential_access");
   });
 
@@ -1353,8 +1398,16 @@ function detectLogClearing(tenantId: string, logs: any[]): DetectedAnomaly[] {
     // Cap the input and use a bounded span for the multi-segment branch — an uncapped
     // attacker message against `event.*log.*delete` (two greedy stars) is O(n²).
     const msg = (l.message || "").slice(0, 4096).toLowerCase();
-    return /log.*clear|clear.*log|event[^\n]{0,80}log[^\n]{0,80}delete|audit.*clear|1102|wevtutil\s+cl|rm.*\.log/i.test(msg) ||
-           l.category === "defense_evasion";
+    // Strong, unambiguous clear-log indicators.
+    const clearKeyword = /log[^\n]{0,40}clear|clear[^\n]{0,40}log|event[^\n]{0,80}log[^\n]{0,80}delete|audit[^\n]{0,40}clear|wevtutil\s+cl\b|clear-eventlog/i.test(msg);
+    // `rm.*\.log` previously matched "confiRMed …app.log" (rm inside a word) — require
+    // `rm` as a COMMAND (word-bounded) followed by a .log path.
+    const rmLog = /\brm\b\s+[^\n]*\.log/i.test(msg);
+    // Windows Security event 1102 (audit log cleared) — bare `1102` matched any
+    // substring (byte counts, ids like abc1102). Require the number word-bounded AND
+    // a log/audit/security context token so a random 1102 can't raise a CRITICAL.
+    const evt1102 = /\b1102\b/.test(msg) && /(event|audit|security|windows)/i.test(msg);
+    return clearKeyword || rmLog || evt1102 || l.category === "defense_evasion";
   });
 
   for (const l of clearingLogs) {
