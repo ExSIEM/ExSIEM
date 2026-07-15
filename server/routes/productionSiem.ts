@@ -4585,7 +4585,11 @@ router.post("/data-fields", isAuthenticated, requireContentDev, enforceTenantIso
       .values({
         ...validatedData,
         tenantId,
-        sampleValues: validatedData.sampleValues ? JSON.stringify(validatedData.sampleValues) : null
+        // Pass the array straight through: `sampleValues` is a jsonb column and
+        // Drizzle serializes it. Pre-stringifying double-encoded it into a JSON
+        // *string* ("[\"a\"]"), so the client's `Array.isArray` check failed on
+        // edit and silently blanked the field. Matches the seed path.
+        sampleValues: validatedData.sampleValues ?? null
       } as any)
       .returning();
     
@@ -4609,7 +4613,9 @@ router.patch("/data-fields/:id", isAuthenticated, requireContentDev, enforceTena
     const [updated] = await db.update(dataFields)
       .set({
         ...validatedData,
-        sampleValues: validatedData.sampleValues ? JSON.stringify(validatedData.sampleValues) : undefined,
+        // jsonb column — hand Drizzle the raw array (see create handler above);
+        // pre-stringifying double-encoded it and broke edit re-population.
+        sampleValues: validatedData.sampleValues ?? undefined,
         updatedAt: new Date()
       } as any)
       .where(and(eq(dataFields.id, id), eq(dataFields.tenantId, tenantId)))

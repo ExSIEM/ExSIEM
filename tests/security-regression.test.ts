@@ -3721,6 +3721,88 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "vulnScanner.ts runDependencyScan: resolve loop must skip ecosystems not assessed this run (a non-scan is not a clean bill of health)");
 }
 
+// ── 329. Go RFC5424 syslog must delegate firewall payloads to parseIPTables ─
+{
+  const pg = read("go-processor/internal/parser/parser.go");
+  // reSys5424 is dispatched before reSys3164, so without this a UFW/iptables log
+  // forwarded over RFC5424 was parsed as plain syslog and every netfilter field
+  // (SRC/DST/DPT/PROTO/action) dropped — the same class Round 123 fixed for 3164.
+  ok(/if len\(m\) > 8 && reIPTables\.MatchString\(m\[8\]\) \{[\s\S]{0,80}parseIPTables\(line\)/.test(pg),
+    "parser.go parseSyslog5424: must delegate netfilter payloads (m[8]) to parseIPTables, mirroring the RFC3164 path");
+}
+
+// ── 330. Integration test switch must cover every dispatched provider (twilio etc.) ─
+{
+  const is = read("server/integrationService.ts");
+  // testIntegrationConnection is the ONLY path that flips a connector to 'active';
+  // a provider missing here hit the default → status 'error' → never dispatched.
+  // twilio is in the create-schema enum, so SMS alerting was fully unusable.
+  ok(/case 'twilio':\s*\n\s*return sendTwilioNotification/.test(is),
+    "integrationService.ts testIntegrationConnection: must have a twilio case (else the connector can never reach 'active')");
+  ok(/case 'google_chat':[\s\S]{0,400}case 'splunk_hec':/.test(is),
+    "integrationService.ts testIntegrationConnection: must also cover google_chat/victorops/splunk_on_call/splunk_hec (dispatched providers)");
+}
+
+// ── 331. Off-hours/geo correlation rules must ship disabled (unimplemented ruleLogic keys) ─
+{
+  const ob = read("server/outOfBoxRules.ts");
+  // These rules' real selectivity lives in ruleLogic.timeCondition/geoFilter, which
+  // have no reader; with threshold:1 they fired on every benign login/RDP session.
+  ok(/isEnabled: rule\.isEnabled \?\? true/.test(ob),
+    "outOfBoxRules.ts: the seed insert must honor a per-rule isEnabled flag (default true)");
+  ok(/geoFilter: "unusual_country" \}[\s\S]{0,700}isEnabled: false/.test(ob),
+    "outOfBoxRules.ts: the RDP-unusual-country rule (geoFilter, no engine reader) must ship isEnabled:false");
+  ok(/timeCondition: "outside_business_hours" \}[\s\S]{0,700}isEnabled: false/.test(ob),
+    "outOfBoxRules.ts: the off-hours rule (timeCondition, no engine reader) must ship isEnabled:false");
+}
+
+// ── 332. entity-profiling sightings must read seenAt (the real column), not timestamp ─
+{
+  const ep = read("client/src/pages/entity-profiling.tsx");
+  // entity_sightings has no `timestamp` column (seenAt/createdAt); the route returns
+  // raw rows, so `s.timestamp` was always undefined → the date always rendered "—".
+  ok(/new Date\(s\.seenAt\)/.test(ep) && !/s\.timestamp/.test(ep),
+    "entity-profiling.tsx: sighting date must read s.seenAt (there is no timestamp column)");
+}
+
+// ── 333. Update-center history must unwrap the JSON { log } response, not read res.text() ─
+{
+  const uc = read("client/src/pages/update-center.tsx");
+  // The endpoint returns application/json { log: "..." }; res.text() rendered the
+  // JSON-escaped blob on one line and defeated the empty-state check.
+  ok(/const json = await res\.json\(\)[\s\S]{0,120}json\?\.log/.test(uc),
+    "update-center.tsx: history queryFn must parse JSON and unwrap json.log (not res.text())");
+}
+
+// ── 334. data-fields sampleValues must not be double-encoded before the jsonb column ─
+{
+  const ps = read("server/routes/productionSiem.ts");
+  // Drizzle serializes jsonb; pre-stringifying stored a JSON string and broke the
+  // client's Array.isArray re-population on edit. Pass the array through raw.
+  ok(!/sampleValues: validatedData\.sampleValues \? JSON\.stringify/.test(ps),
+    "productionSiem.ts data-fields: must NOT JSON.stringify sampleValues before the jsonb column (double-encode)");
+}
+
+// ── 335. observability budget card must read the fields the server emits (remaining/over) ─
+{
+  const ob = read("client/src/pages/observability.tsx");
+  // Server budget object emits token accounting only; costUsed/costLimit/alerts were
+  // never returned, so the cost card rendered a bare "$" and alerts were always empty.
+  ok(!/data\.budget\.costUsed|data\.budget\.costLimit|data\.budget\.alerts/.test(ob),
+    "observability.tsx: budget card must not read costUsed/costLimit/alerts (server never emits them)");
+  ok(/data\.budget\.remaining/.test(ob) && /data\.budget\.over/.test(ob),
+    "observability.tsx: budget card must render the server's remaining/over token fields");
+}
+
+// ── 336. SOAR execution status badge must replace ALL underscores ─
+{
+  const sp = read("client/src/pages/soar-playbooks.tsx");
+  // .replace("_", " ") only hit the first underscore, so completed_with_errors
+  // rendered as "completed with_errors".
+  ok(/execution\.status\.replace\(\/_\/g, " "\)/.test(sp),
+    "soar-playbooks.tsx: execution status badge must use replace(/_/g, ' ') so multi-underscore statuses render fully");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

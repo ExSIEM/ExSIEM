@@ -385,8 +385,12 @@ export default function UpdateCenter() {
     queryFn: async () => {
       const res = await fetch("/api/system/update/history", { credentials: "include" });
       if (!res.ok) return "";
-      const text = await res.text();
-      return text;
+      // The endpoint returns JSON `{ log: "line1\nline2\n..." }`, not text/plain.
+      // Reading it with res.text() yielded the JSON-escaped blob (newlines as the
+      // literal two chars `\n`), so the panel showed `{"log":"...\n..."}` on one
+      // line and the empty-state check never triggered. Unwrap the log field.
+      const json = await res.json().catch(() => ({ log: "" }));
+      return typeof json?.log === "string" ? json.log : "";
     },
     enabled: historyOpen,
   });

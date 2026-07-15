@@ -1106,6 +1106,21 @@ export async function testIntegrationConnection(
       return sendNtfyNotification(connector.config as any, testPayload);
     case 'email_smtp':
       return sendEmailNotification(connector.config as any, testPayload);
+    // These providers ARE dispatched by sendNotificationToAllIntegrations but were
+    // missing here, so testing them hit the default → the /:id/test route flipped
+    // status to 'error' and the connector could never reach 'active' (twilio is in
+    // the create-schema enum, so it was fully unusable via the API; the others are
+    // seed-reachable and a re-test would break an already-active connector). Keep
+    // this switch in lockstep with the dispatch switch.
+    case 'google_chat':
+      return sendGoogleChatNotification(connector.apiEndpoint || connector.config.webhookUrl, testPayload);
+    case 'victorops':
+    case 'splunk_on_call':
+      return sendVictorOpsNotification(connector.config as any, testPayload);
+    case 'splunk_hec':
+      return sendSplunkHECNotification(connector.config as any, testPayload);
+    case 'twilio':
+      return sendTwilioNotification(connector.config as any, testPayload);
     default:
       return { success: false, provider: connector.provider, error: 'Unsupported provider for testing' };
   }

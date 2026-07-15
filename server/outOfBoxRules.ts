@@ -32,6 +32,11 @@ interface SeedRule {
   alertTitle: string;
   mitreTactics: string[];
   mitreTechniqueIds: string[];
+  // Defaults to enabled. Set false for rules whose real selectivity lives in a
+  // ruleLogic key the flat-AND correlator does not implement (e.g. geoFilter,
+  // timeCondition) — shipping those enabled fires on benign traffic because only
+  // conditions + threshold/groupBy are compiled.
+  isEnabled?: boolean;
 }
 
 const OUT_OF_BOX_RULES: SeedRule[] = [
@@ -749,6 +754,12 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "Off-Hours System Access",
     mitreTactics: ["TA0003"],
     mitreTechniqueIds: ["T1078"],
+    // DISABLED: `timeCondition: outside_business_hours` has no reader in the
+    // correlation engine, so with threshold:1 this fired on EVERY info-level
+    // login regardless of the hour — a false-positive storm during business
+    // hours, the exact opposite of the rule's intent. Ship disabled until a
+    // per-tenant business-hours/timezone gate exists.
+    isEnabled: false,
   },
   {
     name: "Bulk File Download / Data Staging",
@@ -796,6 +807,12 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     alertTitle: "RDP Login from Unusual Country",
     mitreTactics: ["TA0008"],
     mitreTechniqueIds: ["T1021.001"],
+    // DISABLED: `geoFilter: unusual_country` has no reader in the correlation
+    // engine, so with threshold:1 this fired a HIGH alert on EVERY successful
+    // RDP session (normal in-office logons included). Geo scoping needs GeoIP +
+    // per-org baseline the flat-AND correlator doesn't have; ship disabled until
+    // the geo subsystem wires it in.
+    isEnabled: false,
   },
 
   // ── Malware / Ransomware Additional ────────────────────────────────────
@@ -28124,7 +28141,7 @@ export async function seedOutOfBoxRules(): Promise<{ seeded: number; skipped: nu
             tenantId: tenant.id,
             name: rule.name,
             description: rule.description,
-            isEnabled: true,
+            isEnabled: rule.isEnabled ?? true,
             ruleType: rule.ruleType,
             conditions: rule.conditions,
             ruleLogic: rule.ruleLogic,

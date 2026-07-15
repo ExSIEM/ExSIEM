@@ -2,6 +2,44 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.296.0] - 2026-07-15
+
+### Fixed (Round 172 — SOAR/notification, correlation content, Go parser, client contract drift; multi-agent hunt)
+- **Twilio SMS (and 4 other) integration connectors could never be activated** — HIGH. `server/integrationService.ts`
+  `testIntegrationConnection` — the ONLY path that flips a connector to `status: 'active'` — had no `twilio` case (nor
+  `google_chat`/`victorops`/`splunk_on_call`/`splunk_hec`), so testing hit the `default` → status set to `error`. Since
+  `sendNotificationToAllIntegrations` only dispatches `active` connectors, every SMS/those-provider alert was silently
+  dropped while the UI showed the connector configured. **Fix:** add the missing cases so the test switch matches the
+  dispatch switch. (twilio is in the create-schema enum, so it was fully unusable via the API.)
+- **Two seeded correlation rules fired on benign traffic** — HIGH. `server/outOfBoxRules.ts` "RDP from Unusual Country"
+  (`geoFilter: unusual_country`) and "Off-Hours Access to Sensitive Systems" (`timeCondition: outside_business_hours`)
+  both use `threshold: 1`, but the correlation engine has NO reader for `geoFilter`/`timeCondition` — so they degraded
+  to their flat-AND conditions and fired a HIGH/MEDIUM alert on every successful RDP session / every info-level login at
+  any hour (a false-positive storm — the opposite of each rule's stated intent). **Fix:** the seed insert now honors a
+  per-rule `isEnabled` flag and both rules ship `isEnabled: false` until the geo/business-hours gates exist.
+- **RFC5424-wrapped firewall logs lost every netfilter field** — MEDIUM. `go-processor/.../parser.go` `parseSyslog5424`
+  had no delegation to `parseIPTables` (unlike the RFC3164 path fixed in Round 123), and RFC5424 is dispatched first — so
+  a UFW/iptables event forwarded as `RSYSLOG_SyslogProtocol23Format` was parsed as plain syslog, dropping SRC/DST/DPT/
+  PROTO/action and taking level from the PRI instead of the verdict. **Fix:** delegate the RFC5424 message field (m[8]) to
+  `parseIPTables` when it carries the netfilter signature.
+- **Update Center history rendered a raw JSON blob** — MEDIUM. `client/src/pages/update-center.tsx` read the history
+  endpoint with `res.text()`, but the server returns `application/json { log: "...\n..." }`; `JSON.stringify` escaped the
+  newlines, so the panel showed `{"log":"...\n..."}` on one line and the empty-state check never fired. **Fix:** parse
+  JSON and unwrap `json.log`.
+- **Observability Token-Budget card showed a bare "$"** — MEDIUM. `client/src/pages/observability.tsx` read
+  `budget.costUsed`/`costLimit`/`alerts`, but the server budget object emits token accounting only
+  (`remaining`/`over`/`period`). **Fix:** render the fields the server actually returns (remaining tokens + over-budget
+  state).
+- **Data-field sample values were double-encoded** — LOW. `server/routes/productionSiem.ts` `JSON.stringify`'d
+  `sampleValues` before the `jsonb` column (which Drizzle already serializes), storing a JSON string; the client's
+  `Array.isArray` re-population check then failed and blanked the field on every edit. **Fix:** pass the array through raw
+  (matches the seed path).
+- **entity-profiling sighting dates always rendered "—"** — LOW. `client/src/pages/entity-profiling.tsx` read
+  `s.timestamp`, but `entity_sightings` has no such column (`seenAt`/`createdAt`) and the route returns raw rows. **Fix:**
+  read `s.seenAt`.
+- **SOAR execution status badge dropped text after the first underscore** — LOW. `.replace("_", " ")` turned
+  `completed_with_errors` into "completed with_errors". **Fix:** `replace(/_/g, " ")`.
+
 ## [2.295.0] - 2026-07-15
 
 ### Fixed (Round 171 — IOC enrichment, ROI/dashboard metrics, vuln dep-scan; multi-agent hunt)

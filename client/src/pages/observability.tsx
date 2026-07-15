@@ -115,9 +115,12 @@ interface ObservabilityData {
     tokensUsed: number;
     tokenLimit: number;
     usagePercent: string;
-    costUsed: string;
-    costLimit: number;
-    alerts: Array<{ type: string; message: string; timestamp: string }>;
+    // Server emits token accounting only (enterpriseRoutes.ts /observability):
+    // remaining/over/period. It never returned costUsed/costLimit/alerts, so the
+    // old cost card rendered a bare "$" and the alert panel was always empty.
+    remaining: number;
+    over: boolean;
+    period: string;
   };
   system: {
     uptime: number;
@@ -625,26 +628,21 @@ export default function ObservabilityPage() {
                   </p>
                 </div>
                 <div className="text-center">
-                  <div className="text-3xl font-bold">${data.budget.costUsed}</div>
+                  <div className="text-3xl font-bold">{formatNumber(data.budget.remaining)}</div>
                   <p className="text-sm text-muted-foreground">
-                    of ${data.budget.costLimit} budget
+                    tokens remaining this {data.budget.period}
                   </p>
                 </div>
                 <div>
-                  {data.budget.alerts && data.budget.alerts.length > 0 ? (
-                    <div className="space-y-2">
-                      <h4 className="text-sm font-medium">Alerts</h4>
-                      {data.budget.alerts.map((alert, i) => (
-                        <div key={`${alert.message?.slice(0, 20) ?? i}-${i}`} className="flex items-center gap-2 text-sm text-yellow-600">
-                          <AlertTriangle className="h-4 w-4" />
-                          {alert.message}
-                        </div>
-                      ))}
+                  {data.budget.over ? (
+                    <div className="flex items-center gap-2 text-sm text-yellow-600">
+                      <AlertTriangle className="h-4 w-4" />
+                      Token budget exceeded for this {data.budget.period}
                     </div>
                   ) : (
                     <div className="flex items-center gap-2 text-sm text-green-600">
                       <CheckCircle className="h-4 w-4" />
-                      No budget alerts
+                      Within token budget
                     </div>
                   )}
                 </div>

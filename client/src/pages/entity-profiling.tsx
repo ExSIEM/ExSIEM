@@ -45,7 +45,9 @@ interface EntitySighting {
   context: string;
   confidence: number;
   severity: string;
-  timestamp: string;
+  // Server returns raw entity_sightings rows; the timestamp column is `seenAt`
+  // (there is no `timestamp` column), so read seenAt or the date always rendered "—".
+  seenAt: string;
 }
 
 interface EntityStats {
@@ -380,7 +382,7 @@ function EntityProfilesTab() {
                                 <span className="text-gray-300 flex-1 truncate">{s.context}</span>
                                 <span className="text-gray-400 w-12">conf: {(s.confidence ?? 0).toFixed(0)}%</span>
                                 <Badge className={`${getRiskColor(s.severity)} text-xs`}>{s.severity}</Badge>
-                                <span className="text-gray-500 dark:text-gray-400 w-20">{s.timestamp && !isNaN(new Date(s.timestamp).getTime()) ? new Date(s.timestamp).toLocaleDateString() : "—"}</span>
+                                <span className="text-gray-500 dark:text-gray-400 w-20">{s.seenAt && !isNaN(new Date(s.seenAt).getTime()) ? new Date(s.seenAt).toLocaleDateString() : "—"}</span>
                               </div>
                             ))}
                           </div>

@@ -9,9 +9,24 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.295.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.296.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.295.0) — Round 171: IOC-enrichment revival, ROI/dashboard accuracy, vuln dep-scan evasion (multi-agent hunt).**
+> **Latest (2.296.0) — Round 172: SOAR/notification activation, correlation false-positives, Go RFC5424 parser, client contract drift (multi-agent hunt).**
+> Eight verified defects across four lanes. **(a) HIGH:** Twilio SMS connectors (and google_chat/victorops/splunk) could
+> never be activated — `testIntegrationConnection` (the only path to `status:'active'`) lacked their cases, so testing set
+> `error` and `sendNotificationToAllIntegrations` never dispatched them; SMS alerts were silently dropped. **(b) HIGH:** two
+> seeded correlation rules ("RDP from Unusual Country" / "Off-Hours Access") scope their detection via `geoFilter`/
+> `timeCondition` ruleLogic keys the engine never reads, so with `threshold:1` they fired on every normal RDP session /
+> business-hours login — now ship `isEnabled:false` (the seed insert honors a per-rule flag). **(c) MEDIUM:** RFC5424-wrapped
+> UFW/iptables logs lost all netfilter fields (the RFC3164 delegation from Round 123 had no RFC5424 twin, and 5424 dispatches
+> first) — now delegates to `parseIPTables`. **(d) MEDIUM:** Update Center history rendered a raw `{"log":"...\n..."}` blob
+> (client used `res.text()` on a JSON endpoint) — now unwraps `json.log`. **(e) MEDIUM:** the Observability token-budget card
+> read cost fields the server never emits (bare "$") — now renders the real `remaining`/`over` token fields. **(f–h) LOW:**
+> data-field sample values double-encoded into a jsonb column (broke edit re-population); entity-profiling sighting dates
+> always "—" (read `s.timestamp`, column is `seenAt`); SOAR status badge `replace("_"," ")` only hit the first underscore.
+> tsc + go build/test + security gate green (+8 invariants: #329–#336), smoke 13,882. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.295.0) — Round 171: IOC-enrichment revival, ROI/dashboard accuracy, vuln dep-scan evasion (multi-agent hunt).**
 > Four verified defects across four lanes. **(a) HIGH:** `runDependencyScan` resolved still-open app-dependency findings for
 > any ecosystem it never actually scanned — a dep list of only unsupported/version-less entries left `incompleteEcos` empty,
 > so the open findings fell through to `resolved`; a compromised agent could clear all its own vuln findings from the SOC view

@@ -1533,7 +1533,7 @@ export default function SoarPlaybooksPage() {
                           <div className="flex items-center gap-4">
                             <div className="text-right">
                               <Badge className={getStatusColor(execution.status)}>
-                                {execution.status.replace("_", " ")}
+                                {execution.status.replace(/_/g, " ")}
                               </Badge>
                               <p className="text-sm text-muted-foreground mt-1">
                                 {execution.stepsCompleted}/{execution.totalSteps} steps

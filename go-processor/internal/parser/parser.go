@@ -243,6 +243,18 @@ func parseSyslog5424(line string) *ParsedLog {
 	if m == nil {
 		return nil
 	}
+	// Kernel firewall logs (UFW/iptables/nftables) are also forwarded over
+	// RFC5424 (rsyslog's RSYSLOG_SyslogProtocol23Format), and reSys5424 is
+	// checked BEFORE reSys3164 in Parse()'s dispatch — so without this the
+	// netfilter payload is parsed as plain syslog and every firewall field
+	// (SRC/DST/DPT/PROTO/action) is dropped with the level taken from the PRI
+	// instead of the verdict. This mirrors the RFC3164 delegation below; m[8]
+	// is the RFC5424 message field.
+	if len(m) > 8 && reIPTables.MatchString(m[8]) {
+		if p := parseIPTables(line); p != nil {
+			return p
+		}
+	}
 	pri, _ := strconv.Atoi(m[1])
 	ts, _ := time.Parse(time.RFC3339, m[2])
 	if ts.IsZero() {
