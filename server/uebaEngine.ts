@@ -135,6 +135,11 @@ const CONFIG = {
   HIGH_SEVERITY_ZSCORE: 4.0,                // Z-score for high severity
   CRITICAL_SEVERITY_ZSCORE: 6.0,            // Z-score for critical severity
   ANALYSIS_WINDOW_MINUTES: 10,              // Look at last 10 minutes of logs per cycle
+  BEACON_WINDOW_MINUTES: 240,               // Beaconing needs a wider window than 10min: a
+                                            // 5-60min-jittered C2 beacon can't reach the ≥5
+                                            // samples a periodicity test needs inside 10min, so
+                                            // slow beacons were structurally invisible. Runs over
+                                            // the last 4h of the already-in-memory baseline logs.
   MAX_ANOMALIES_PER_CYCLE: 50,              // Cap per cycle to prevent alert storms
   RISK_SCORE_DECAY_RATE: 0.95,              // Risk decays 5% per cycle if no new anomalies
   // Cold-start absolute floors: recon from a fresh/rarely-seen host has NO
@@ -265,9 +270,19 @@ function circularHourDistance(a: number, b: number): number {
   return Math.min(raw, 24 - raw);
 }
 
-function zScore(value: number, baseline: Baseline): number {
-  if (baseline.count < 10 || baseline.stddev <= 0 || !isFinite(baseline.stddev)) return 0;
-  const z = Math.abs(value - baseline.mean) / baseline.stddev;
+// `minStddev` floors the divisor so a (near-)zero-variance baseline can't explode
+// the z-score. buildBaseline clamps stddev to 0.001 only to avoid Infinity/NaN, but
+// 0.001 is orders of magnitude below the scale of the metrics fed here (per-hour
+// distinct COUNTS), so a perfectly-stable baseline (e.g. a user always seen from
+// exactly 1 IP → mean 1, stddev 0) turned a 1-unit deviation into z in the thousands
+// → forced `critical` on a mild signal (alert fatigue + spurious offenses/risk). A
+// count-scale floor (~1.0) makes a single-unit deviation score ~1σ, matching the
+// login-hour detector's existing `Math.max(stddev, 0.5)` guard. Default 0 preserves
+// behavior for callers that don't pass one.
+function zScore(value: number, baseline: Baseline, minStddev = 0): number {
+  const stddev = Math.max(baseline.stddev, minStddev);
+  if (baseline.count < 10 || stddev <= 0 || !isFinite(stddev)) return 0;
+  const z = Math.abs(value - baseline.mean) / stddev;
   return isFinite(z) ? z : 0;
 }
 
@@ -575,6 +590,24 @@ async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<vo
     }
     existing.baselines.distinctDestsPerHour = buildBaseline([...dstsByHour.values()].map(s => s.size));
 
+    // Distinct REMOTE-SERVICE destinations per hour — the dedicated baseline for
+    // detectAbnormalRemoteAccess (T1021). That detector counts distinct
+    // ssh/rdp/smb/winrm destinations, but previously scored them against
+    // distinctDestsPerHour (ALL destinations of any kind). A user with broad normal
+    // network activity (high all-dest mean) could then never satisfy
+    // remoteHosts > allDestsMean, so lateral movement was suppressed for exactly the
+    // chatty accounts most likely to be compromised. Build a SAME-PREDICATE baseline
+    // (identical remote-service matcher) so the detector compares like with like.
+    const remoteDstByHour = new Map<number, Set<string>>();
+    for (const l of userLogs) {
+      if (!l.destinationIp) continue;
+      if (!/ssh|rdp|smb|winrm|wmi|psexec|remote/i.test(`${l.protocol ?? ""} ${l.message ?? ""} ${l.category ?? ""}`)) continue;
+      const bucket = Math.floor(new Date(l.timestamp).getTime() / 3600000);
+      if (!remoteDstByHour.has(bucket)) remoteDstByHour.set(bucket, new Set());
+      remoteDstByHour.get(bucket)!.add(l.destinationIp);
+    }
+    existing.baselines.remoteDestsPerHour = buildBaseline([...remoteDstByHour.values()].map(s => s.size));
+
     // File-access rate per hour — baseline for detectMassFileAccess (T1005).
     // Mirrors that detector's file-access matcher so the two agree on what
     // counts as a file event; without this baseline the detector was dead code.
@@ -863,7 +896,7 @@ function detectPortScan(tenantId: string, logs: any[]): DetectedAnomaly[] {
     const profile = profileCache.get(`endpoint:${tenantId}:${srcIp}`);
     const baseline = profile?.baselines.distinctPortsPerHour;
     const hasBaseline = !!baseline && baseline.count >= 10;
-    const z = hasBaseline ? zScore(ports.size, baseline!) : 0;
+    const z = hasBaseline ? zScore(ports.size, baseline!, 1.0) : 0;
     // With a baseline: z-score AND the magnitude floor. Cold-start (no baseline):
     // a high absolute floor alone, so recon from a fresh host isn't skipped.
     // zScore is absolute, so require the HIGH side (above baseline). Without it a
@@ -907,7 +940,7 @@ function detectNetworkSweep(tenantId: string, logs: any[]): DetectedAnomaly[] {
     const profile = profileCache.get(`endpoint:${tenantId}:${srcIp}`);
     const baseline = profile?.baselines.distinctDestsPerHour;
     const hasBaseline = !!baseline && baseline.count >= 10;
-    const z = hasBaseline ? zScore(dests.size, baseline!) : 0;
+    const z = hasBaseline ? zScore(dests.size, baseline!, 1.0) : 0;
     // High-side guard (see detectPortScan): a quiet host below its per-hour dest mean
     // must not raise a false network_sweep off the absolute z-score alone.
     const fires = hasBaseline
@@ -958,7 +991,7 @@ function detectConnectionSpike(tenantId: string, logs: any[]): DetectedAnomaly[]
     // stddev per-hour inflated the z denominator and silently understated the
     // score, missing real spikes.
     const scaledConnCount = connCount * (60 / CONFIG.ANALYSIS_WINDOW_MINUTES);
-    const z = zScore(scaledConnCount, baseline);
+    const z = zScore(scaledConnCount, baseline, 1.0);
     // zScore is absolute, so require the HIGH side: a "spike" must be above
     // baseline. Without this a quiet endpoint (far below its baseline) trips a
     // large z and raises a false HIGH connection_spike (and inflates entity
@@ -998,10 +1031,13 @@ function detectAbnormalRemoteAccess(tenantId: string, logs: any[]): DetectedAnom
 
   for (const [user, data] of byUser) {
     const profile = profileCache.get(`user:${tenantId}:${user}`);
-    const baseline = profile?.baselines.distinctDestsPerHour;
+    // Score the distinct REMOTE-SERVICE destinations against the same-predicate
+    // remoteDestsPerHour baseline (not the all-destinations distinctDestsPerHour,
+    // which blunted lateral-movement detection for network-chatty accounts).
+    const baseline = profile?.baselines.remoteDestsPerHour;
     if (!baseline || baseline.count < 10) continue;
 
-    const z = zScore(data.ips.size, baseline);
+    const z = zScore(data.ips.size, baseline, 1.0);
     // zScore is absolute, so also require the HIGH side (above baseline) — same
     // guard the sibling detectors (detectConnectionSpike/OutboundVolume/DNS/
     // MassFileAccess) carry. Without it a user far BELOW their normal remote-host
@@ -1042,7 +1078,7 @@ function detectUnusualCredentialUse(tenantId: string, logs: any[]): DetectedAnom
     const baseline = profile?.baselines.distinctIpsPerHour;
     if (!baseline || baseline.count < 10) continue;
 
-    const z = zScore(ips.size, baseline);
+    const z = zScore(ips.size, baseline, 1.0);
     // Absolute z needs a high-side guard (see detectAbnormalRemoteAccess): a user
     // authenticating from FEWER distinct IPs than their baseline must not trip a
     // false unusual_credential_use anomaly on the below-baseline deviation.
@@ -1099,8 +1135,10 @@ function detectBeaconing(tenantId: string, logs: any[]): DetectedAnomaly[] {
     // CoV < 0.3 with 5+ connections = likely beaconing. Require a realistic period
     // floor (≥1s): bulk/batch-imported logs that share (or near-share) a timestamp
     // give intervals ≈ 0 → mean ≈ 0, CoV = 0 — a degenerate "beaconing every ~0s"
-    // false positive. Real C2 beacons have a non-trivial interval.
-    if (coeffOfVariation < 0.3 && timestamps.length >= 5 && intervalBaseline.mean >= 1000 && intervalBaseline.mean < 600000) {
+    // false positive. Real C2 beacons have a non-trivial interval. Upper bound is
+    // 60min (was 10min): the detector now runs over the wider BEACON_WINDOW, so a
+    // slow 5-60min-jittered beacon can accumulate ≥5 samples and be caught.
+    if (coeffOfVariation < 0.3 && timestamps.length >= 5 && intervalBaseline.mean >= 1000 && intervalBaseline.mean <= 3600000) {
       const [src, dst] = pair.split("->");
       anomalies.push({
         entityId: src, entityType: "endpoint",
@@ -1174,7 +1212,7 @@ function detectAbnormalDNS(tenantId: string, logs: any[]): DetectedAnomaly[] {
     const baseline = profile?.baselines.dnsQueriesPerHour;
     if (!baseline || baseline.count < 10) continue;
     const scaledTotal = total * (60 / CONFIG.ANALYSIS_WINDOW_MINUTES);
-    const z = zScore(scaledTotal, baseline);
+    const z = zScore(scaledTotal, baseline, 1.0);
     // High side only — a volume "spike" must exceed baseline (see detectConnectionSpike).
     if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && scaledTotal > baseline.mean) {
       anomalies.push({
@@ -1628,10 +1666,30 @@ function detectDataStaging(tenantId: string, logs: any[]): DetectedAnomaly[] {
   return anomalies;
 }
 
+// Internal / non-routable addresses are never "travel" — a VPN pool, NAT, or DHCP
+// lease change swaps the private source IP without the user moving. Mirrors the
+// asset engine's private ranges (IPv4 RFC-1918/loopback/link-local/CGNAT + IPv6
+// loopback/link-local/ULA).
+function isPrivateOrLocalIp(ip: string): boolean {
+  return /^10\.|^127\.|^169\.254\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\.|^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|^::1$|^fe[89ab][0-9a-f]:|^f[cd][0-9a-f]{2}:/i.test(ip);
+}
+// Two public IPs in the same /24 (IPv4) or /48 (IPv6) are almost certainly the same
+// egress pool (proxy/VPN concentrator, carrier NAT), not two locations.
+function sameEgressBlock(a: string, b: string): boolean {
+  if (a.includes(":") && b.includes(":")) {
+    const ah = a.split(":"), bh = b.split(":");
+    return ah[0] === bh[0] && ah[1] === bh[1] && ah[2] === bh[2];
+  }
+  const am = a.match(/^(\d+)\.(\d+)\.(\d+)\./), bm = b.match(/^(\d+)\.(\d+)\.(\d+)\./);
+  return !!am && !!bm && am[1] === bm[1] && am[2] === bm[2] && am[3] === bm[3];
+}
+
 function detectImpossibleTravel(tenantId: string, logs: any[]): DetectedAnomaly[] {
   const anomalies: DetectedAnomaly[] = [];
+  // Require a PUBLIC source IP: an internal IP change (VPN/NAT/DHCP) is not travel,
+  // and was the dominant false-positive source for this geo-less heuristic.
   const authLogs = logs.filter(l =>
-    /\b(login|logon|auth|signed.in|session.start)\b/i.test(l.message || "") && l.user && l.sourceIp
+    /\b(login|logon|auth|signed.in|session.start)\b/i.test(l.message || "") && l.user && l.sourceIp && !isPrivateOrLocalIp(l.sourceIp)
   );
 
   // Group by user, find successive logins from different IPs within a short window
@@ -1650,17 +1708,22 @@ function detectImpossibleTravel(tenantId: string, logs: any[]): DetectedAnomaly[
       const prev = events[i - 1];
       const curr = events[i];
       if (prev.ip === curr.ip) continue;
+      // Same egress block (proxy/VPN/carrier-NAT pool) is not travel.
+      if (sameEgressBlock(prev.ip, curr.ip)) continue;
       const gapMinutes = (curr.ts.getTime() - prev.ts.getTime()) / 60000;
-      // Flag if same user logged in from 2 different IPs within 30 minutes
+      // Flag if same user logged in from 2 different public IPs within 30 minutes.
       if (gapMinutes <= 30 && gapMinutes >= 0) {
         anomalies.push({
           entityId: user, entityType: "user",
           detectorName: "impossible_travel", mitreTactic: "Initial Access",
           mitreTechniqueId: "T1078", mitreTechniqueName: "Valid Accounts",
-          severity: gapMinutes <= 5 ? "critical" : "high",
-          description: `Impossible travel detected for "${user}": login from ${prev.ip} then ${curr.ip} only ${Math.round(gapMinutes)} minutes apart`,
+          // Geo-inferred without a geolocation DB (distinct public IPs, short gap):
+          // downgraded from critical/high to high/medium to reflect that a mobile
+          // handoff (cellular↔Wi-Fi) can still produce two distinct public IPs.
+          severity: gapMinutes <= 5 ? "high" : "medium",
+          description: `Possible impossible travel for "${user}": login from ${prev.ip} then ${curr.ip} only ${Math.round(gapMinutes)} minutes apart (distinct public networks; not geo-verified)`,
           baselineDeviation: 10,
-          evidence: { fromIp: prev.ip, toIp: curr.ip, gapMinutes: Math.round(gapMinutes) },
+          evidence: { fromIp: prev.ip, toIp: curr.ip, gapMinutes: Math.round(gapMinutes), geoVerified: false },
           relatedLogIds: [prev.logId, curr.logId].filter(Boolean),
         });
         break; // one anomaly per user per cycle
@@ -1746,7 +1809,7 @@ function detectMassFileAccess(tenantId: string, logs: any[]): DetectedAnomaly[] 
     // user trips a large z and is falsely flagged critical (spawning an alert +
     // BLADE offense and inflating entity risk).
     const scaledCount = fileCount * (60 / CONFIG.ANALYSIS_WINDOW_MINUTES);
-    const z = zScore(scaledCount, baseline);
+    const z = zScore(scaledCount, baseline, 1.0);
     if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD && scaledCount > baseline.mean && fileCount > 50) {
       anomalies.push({
         entityId: user, entityType: "user",
@@ -1944,9 +2007,20 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
       // Phase 3: Run all detectors
       const allAnomalies: DetectedAnomaly[] = [];
 
+      // Beaconing needs a wider window than the 10-min analysis window — a
+      // 5-60-min-jittered C2 beacon can't accumulate the ≥5 samples the periodicity
+      // test requires inside 10 min, so slow beacons were structurally invisible.
+      // Reuse the already-in-memory baseline logs (no extra query): last BEACON_WINDOW.
+      const beaconWindowStart = Date.now() - CONFIG.BEACON_WINDOW_MINUTES * 60 * 1000;
+      const beaconLogs: BladeLog[] = baselineLogs.length > 0
+        ? baselineLogs.filter(l => new Date(l.timestamp).getTime() >= beaconWindowStart).slice(-20000)
+        : recentLogs;
+
       for (const detector of DETECTORS) {
         try {
-          const anomalies = detector.fn(tenantId, recentLogs);
+          const anomalies = detector.name === "beaconing"
+            ? detector.fn(tenantId, beaconLogs)
+            : detector.fn(tenantId, recentLogs);
           allAnomalies.push(...anomalies);
           detectorsRun++;
         } catch (err: any) {

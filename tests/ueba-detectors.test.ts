@@ -116,6 +116,64 @@ console.log("\n=== privilege escalation: a single decisive group-add fires; lone
   ok(out[0]?.severity === "high" && out[0]?.evidence?.decisive === true, "a decisive single event is labeled high + decisive:true");
 }
 
+console.log("\n=== beaconing: a slow (20-min) regular beacon now fires; bulk-import does not ===");
+{
+  const beacon = detector("beaconing");
+  const base = 1_700_000_000_000;
+  const iv = 20 * 60_000; // 20-min interval — was rejected by the old <10min upper bound
+  const logs = Array.from({ length: 6 }, (_, i) => ({
+    id: "b" + i, sourceIp: "10.0.0.5", destinationIp: "203.0.113.9",
+    timestamp: new Date(base + i * iv),
+  }));
+  const out = beacon("t1", logs);
+  ok(out.some((a: any) => a.detectorName === "beaconing"), "a regular 20-min beacon fires (was silently missed: interval > old 10-min bound)");
+  // Bulk import: all identical timestamps → interval ~0 → must NOT fire.
+  const bulk = Array.from({ length: 6 }, (_, i) => ({ id: "z" + i, sourceIp: "10.0.0.5", destinationIp: "203.0.113.9", timestamp: new Date(base) }));
+  ok(beacon("t1", bulk).length === 0, "a bulk import (identical timestamps) does NOT fire (degenerate-interval guard intact)");
+  // Too few samples still doesn't fire.
+  const few = Array.from({ length: 3 }, (_, i) => ({ id: "f" + i, sourceIp: "10.0.0.5", destinationIp: "203.0.113.9", timestamp: new Date(base + i * iv) }));
+  ok(beacon("t1", few).length === 0, "fewer than 5 samples does not fire");
+}
+
+console.log("\n=== impossible travel: internal/same-egress no longer FP; distinct public fires (downgraded) ===");
+{
+  const it = detector("impossible_travel");
+  const base = 1_700_000_000_000;
+  const login = (ip: string, min: number, id: string) =>
+    ({ id, user: "alice", sourceIp: ip, message: "user login succeeded", timestamp: new Date(base + min * 60_000) });
+  // Two DISTINCT public networks 3 min apart → fires, but at high (not critical).
+  const pub = it("t1", [login("203.0.113.5", 0, "1"), login("198.51.100.7", 3, "2")]);
+  ok(pub.length > 0, "distinct public IPs minutes apart still fires");
+  ok(pub[0]?.severity === "high", "≤5-min gap is downgraded critical→high (geo-inferred)");
+  ok(pub[0]?.evidence?.geoVerified === false, "the anomaly is flagged geoVerified:false");
+  // Internal IP change (VPN/NAT/DHCP) → not travel.
+  ok(it("t1", [login("10.0.0.4", 0, "1"), login("10.0.0.9", 2, "2")]).length === 0, "private↔private IP change does NOT fire");
+  ok(it("t1", [login("10.0.0.4", 0, "1"), login("203.0.113.5", 2, "2")]).length === 0, "a private endpoint in the pair does NOT fire (requires both public)");
+  // Same public /24 (egress pool) → not travel.
+  ok(it("t1", [login("203.0.113.5", 0, "1"), login("203.0.113.60", 2, "2")]).length === 0, "same /24 egress pool does NOT fire");
+}
+
+console.log("\n=== source invariants: stddev floor, remote-access baseline, beacon window ===");
+{
+  const { readFileSync } = await import("fs");
+  const { fileURLToPath } = await import("url");
+  const { dirname, join } = await import("path");
+  const __d = dirname(fileURLToPath(import.meta.url));
+  const src = readFileSync(join(__d, "..", "server/uebaEngine.ts"), "utf8");
+  // stddev floor: zScore takes minStddev and floors the divisor; count detectors pass 1.0.
+  ok(/function zScore\(value: number, baseline: Baseline, minStddev = 0\)/.test(src), "zScore accepts a minStddev floor");
+  ok(/const stddev = Math\.max\(baseline\.stddev, minStddev\)/.test(src), "zScore floors the divisor at minStddev");
+  ok((src.match(/zScore\([^)]*, 1\.0\)/g) || []).length >= 5, "the count-based z-detectors pass the 1.0 floor");
+  ok(/zScore\(cycleRate, baseline\)/.test(src), "the brute-force fail-RATE zScore is left unfloored (a 1.0 floor would zero it)");
+  // Remote-access dedicated baseline.
+  ok(/existing\.baselines\.remoteDestsPerHour = buildBaseline/.test(src), "a same-predicate remoteDestsPerHour baseline is built");
+  ok(/const baseline = profile\?\.baselines\.remoteDestsPerHour;/.test(src), "detectAbnormalRemoteAccess scores against remoteDestsPerHour (not all-dests)");
+  // Beacon wider window.
+  ok(/BEACON_WINDOW_MINUTES: 240/.test(src), "a 4h beacon window is configured");
+  ok(/detector\.name === "beaconing"\s*\?\s*detector\.fn\(tenantId, beaconLogs\)/.test(src), "beaconing runs over the wider beaconLogs window");
+  ok(/intervalBaseline\.mean <= 3600000/.test(src), "the beacon interval upper bound is raised to 60min");
+}
+
 console.log(`\n=== ueba-detectors: ${passed} passed, ${failed} failed ===`);
 if (failed > 0) { console.log("❌ FAILURES"); process.exit(1); }
 console.log("✅ password spraying is detected; credential-dumping/log-clearing no longer raise critical FPs and cover more tools.");
