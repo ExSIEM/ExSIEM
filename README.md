@@ -11,7 +11,18 @@
 
 **Version 2.256.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.256.0) — Round 135: the "AWS GuardDuty High-Severity" detection rule could never fire:** a verified
+> **Latest (2.257.0) — IP allow/block access rules were never enforced (the whole feature was security theater).**
+> Fourth of four greenlit dead-knob fixes (highest blast radius, built with layered anti-lockout guardrails). The
+> `ip_access_rules` feature ships admin CRUD + a UI + `storage.checkIpAccess()`, but that function had **zero callers** —
+> a "block" rule never blocked, an "allow" list never restricted — and it matched by exact string equality (ignoring
+> CIDR, IPv4-mapped IPv6, and `expiresAt`). **Fix —** `checkIpAccess` now matches via CIDR/IPv6-aware
+> `evaluateIpAccessRules()` (reusing `ipAllowed`) and drops expired rules; enforcement is wired into
+> `enforceTenantIsolation` (post-auth, tenant-scoped, rules cached 30 s). **Anti-lockout guardrails:** the management
+> routes are never gated (locked-out admin can always undo), loopback/private IPs + superadmins are exempt,
+> `IP_ACCESS_RULES_ENFORCE=0` kills it, and the gate **fails open** on error. CRUD now validates IP/CIDR at create.
+> Verified on a live Postgres (12 evaluator assertions + a boot proving the now-async middleware serves). Gate invariant
+> #257; gate 339, tsc + smoke (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
+> **Previous (2.256.0) — Round 135: the "AWS GuardDuty High-Severity" detection rule could never fire:** a verified
 > full-audit finding. **HIGH:** the seeded out-of-box rule (`server/outOfBoxRules.ts`) ANDed `source contains
 > "GuardDuty"` with a message regex requiring the literal word `severity` followed by `7.x–10` (or `finding HIGH`). But
 > all three GuardDuty parsers emit the numeric severity as `sev=8.0` and encode high/critical into the normalized
@@ -35,7 +46,6 @@
 > `registerAuthFailure`. **(LOW)** `GET /api/logout` (redirect/OIDC) now refuses a `Sec-Fetch-Site: cross-site`
 > request, closing a CSRF-logout nuisance. New tests `tests/auth-cookie-secure.test.ts` + `tests/auth-login-hardening.test.ts`;
 > tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
-
 > **Previous (2.254.0) — Round 133: the storage-tiers dashboard always showed Cold & Frozen as 0:** a verified
 > full-audit finding. **HIGH:** `GET /api/siem/storage/tiers` (`server/routes/missingRoutes.ts`) derived all four tier
 > counts from `security_logs` bucketed purely by `timestamp` age (cold = 7–30d, frozen = 30d+). But
@@ -57,7 +67,6 @@
 > present. A repo-wide sweep this round also re-confirmed the recurring `mapSeverity(field || cond ? a : b)`
 > operator-precedence class is fully clean across the 3,800-parser library. tsc + security gate green (+1 invariant).
 > See [CHANGELOG.md](CHANGELOG.md).
-
 > **Previous (2.252.0) — System lockdown: the emergency unlock code was never generated or verified.** Third of four
 > greenlit dead-knob fixes (security-sensitive, built with a recovery path). `system_security` has an
 > `emergencyUnlockCode` (+ `failedUnlockAttempts`/`maxFailedUnlockAttempts`/`lockdownUntil`), but `enableSystemLockdown`

@@ -2898,6 +2898,28 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "outOfBoxRules.ts: the GuardDuty High-Severity rule must gate on level='error' (all 3 GuardDuty parsers set that for sev>=7), not the never-emitted 'severity' message token");
 }
 
+// ── 257. IP allow/block rules must actually be enforced (checkIpAccess was dead) ─
+{
+  const st = stripComments(read("server/storage.ts"));
+  const se = stripComments(read("server/security.ts"));
+  const ak = stripComments(read("server/apiKeyRoutes.ts"));
+  // storage.checkIpAccess had zero callers — allow/block rules never enforced. It must
+  // now use CIDR/IPv6-aware matching (ipAllowed) + honor expiresAt, and enforceTenantIsolation
+  // must call the gate (post-auth, tenant-scoped) with lockout guardrails.
+  ok(/export function evaluateIpAccessRules\(/.test(st) && /ipAllowed\(patterns, clientIp\)/.test(st),
+    "storage.ts: evaluateIpAccessRules must do CIDR/IPv6-aware matching via ipAllowed (not exact string equality)");
+  ok(/!r\.expiresAt \|\| new Date\(r\.expiresAt\)\.getTime\(\) > now/.test(st),
+    "storage.ts: getActiveIpAccessRules must drop expired rules (expiresAt was ignored)");
+  ok(/passesIpAccessGate\(req, userTenantId\)/.test(se) &&
+     /req\.path\.startsWith\("\/api\/ip-access-rules"\)/.test(se) &&
+     /IP_ACCESS_RULES_ENFORCE/.test(se),
+    "security.ts: enforceTenantIsolation must enforce IP access rules with self-recovery + kill-switch guardrails");
+  ok(/isLoopbackOrPrivateIp\(ip\)\) return true/.test(se),
+    "security.ts: the IP gate must exempt loopback/private client IPs (console/tunnel recovery)");
+  ok(/isValidIpOrCidr\(ipAddress\)/.test(ak),
+    "apiKeyRoutes.ts: IP-access-rule creation must validate ipAddress is a real IP/CIDR (enforcement now acts on these rows)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

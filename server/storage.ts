@@ -179,9 +179,38 @@ import { db, pool, copyPool, isConnectionError } from "./db";
 import { eq, desc, asc, and, or, sql, gte, lte, count, ilike, isNull, ne, inArray } from "drizzle-orm";
 import { randomUUID, createHash, randomBytes } from "crypto";
 import bcrypt from "bcrypt";
+import { ipAllowed } from "./apiKeyService";
 import { from as pgCopyFrom } from 'pg-copy-streams';
 import { pipeline } from 'stream/promises';
 import { computeThreatScore } from "./ingestThreatScoring";
+
+// Evaluate a client IP against a tenant's IP access rules. Pure/synchronous so both the
+// storage method and the request-time gate (server/security.ts, which caches the rules)
+// share one implementation. Matching upgraded from exact string equality to proper
+// CIDR/IPv4-mapped-IPv6 matching (reuses apiKeyService.ipAllowed). Semantics preserved:
+// an active allowlist with no match denies (implicit deny-all); an explicit block denies;
+// otherwise allow. Callers pass only ACTIVE, non-expired rules.
+export function evaluateIpAccessRules(
+  rules: Array<{ ruleType: string; ipAddress?: string | null; cidrRange?: string | null }>,
+  clientIp: string,
+): { allowed: boolean; rule?: any } {
+  let hasAllow = false;
+  let matchedAllow: any;
+  let matchedBlock: any;
+  for (const r of rules) {
+    const patterns = [r.ipAddress, r.cidrRange].filter(Boolean) as string[];
+    const matches = patterns.length > 0 && ipAllowed(patterns, clientIp);
+    if (r.ruleType === "allow") {
+      hasAllow = true;
+      if (!matchedAllow && matches) matchedAllow = r;
+    } else if (r.ruleType === "block") {
+      if (!matchedBlock && matches) matchedBlock = r;
+    }
+  }
+  if (hasAllow && !matchedAllow) return { allowed: false };            // allowlist → implicit deny
+  if (matchedBlock) return { allowed: false, rule: matchedBlock };     // explicit block
+  return { allowed: true };
+}
 import { Readable } from 'stream';
 import { encryptField, decryptField, isEncrypted } from "./security";
 
@@ -757,6 +786,7 @@ export interface IStorage {
   // IP Access Rules
   createIpAccessRule(rule: InsertIpAccessRule): Promise<IpAccessRule>;
   getIpAccessRules(tenantId: string): Promise<IpAccessRule[]>;
+  getActiveIpAccessRules(tenantId: string): Promise<IpAccessRule[]>;
   updateIpAccessRule(id: string, rule: Partial<IpAccessRule>): Promise<IpAccessRule | undefined>;
   deleteIpAccessRule(id: string): Promise<void>;
   checkIpAccess(tenantId: string, ipAddress: string): Promise<{ allowed: boolean; rule?: IpAccessRule }>;
@@ -3607,31 +3637,20 @@ export class DatabaseStorage implements IStorage {
     await db.delete(ipAccessRules).where(eq(ipAccessRules.id, id));
   }
 
+  // Active, non-expired IP access rules for a tenant. Split out so the request-time
+  // gate (server/security.ts) can cache these per tenant instead of querying on every
+  // request across all routes.
+  async getActiveIpAccessRules(tenantId: string): Promise<IpAccessRule[]> {
+    const rules = await db.select().from(ipAccessRules)
+      .where(and(eq(ipAccessRules.tenantId, tenantId), eq(ipAccessRules.isActive, true)))
+      .limit(1000);
+    const now = Date.now();
+    // Honor expiresAt — an expired rule must not keep enforcing (was ignored before).
+    return (rules as IpAccessRule[]).filter(r => !r.expiresAt || new Date(r.expiresAt).getTime() > now);
+  }
+
   async checkIpAccess(tenantId: string, ipAddress: string): Promise<{ allowed: boolean; rule?: IpAccessRule }> {
-    const rules = await db.select().from(ipAccessRules).where(and(eq(ipAccessRules.tenantId, tenantId), eq(ipAccessRules.isActive, true))).limit(1000);
-
-    // Single pass over rules — was two `rules.filter()` then two `find()`
-    // calls (up to 4 traversals). Walk once and track all four bits of
-    // state needed for the allow/block decision below.
-    let hasAllowRules = false;
-    let matchedAllow: any = undefined;
-    let matchedBlock: any = undefined;
-    for (const r of rules as any[]) {
-      if (r.ruleType === 'allow') {
-        hasAllowRules = true;
-        if (!matchedAllow && r.ipAddress === ipAddress) matchedAllow = r;
-      } else if (r.ruleType === 'block') {
-        if (!matchedBlock && r.ipAddress === ipAddress) matchedBlock = r;
-      }
-    }
-
-    if (hasAllowRules && !matchedAllow) {
-      return { allowed: false };
-    }
-    if (matchedBlock) {
-      return { allowed: false, rule: matchedBlock };
-    }
-    return { allowed: true };
+    return evaluateIpAccessRules(await this.getActiveIpAccessRules(tenantId), ipAddress);
   }
 
   // Compliance Frameworks
@@ -7016,6 +7035,7 @@ export class MemStorage implements IStorage {
   // IP Access Rules stubs
   async createIpAccessRule(_rule: InsertIpAccessRule): Promise<IpAccessRule> { throw new Error("Not implemented"); }
   async getIpAccessRules(_tenantId: string): Promise<IpAccessRule[]> { return []; }
+  async getActiveIpAccessRules(_tenantId: string): Promise<IpAccessRule[]> { return []; }
   async updateIpAccessRule(_id: string, _rule: Partial<IpAccessRule>): Promise<IpAccessRule | undefined> { return undefined; }
   async deleteIpAccessRule(_id: string): Promise<void> { throw new Error("Not implemented"); }
   async checkIpAccess(_tenantId: string, _ipAddress: string): Promise<{ allowed: boolean; rule?: IpAccessRule }> { return { allowed: true }; }

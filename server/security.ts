@@ -198,7 +198,55 @@ export function configTenantId(req: any): string | null {
     ?? DEFAULT_TENANT_ID;
 }
 
-export const enforceTenantIsolation = (req: Request, res: Response, next: NextFunction) => {
+// ── Per-tenant IP allow/block enforcement ─────────────────────────────────────
+// The ip_access_rules feature (admin CRUD + UI) existed but storage.checkIpAccess()
+// had zero callers — allow/block rules never enforced. This gate wires it in, run from
+// enforceTenantIsolation (post-auth, tenant resolved). Guardrails against lockout:
+//   • self-recovery: the /api/ip-access-rules management routes are never gated, so a
+//     locked-out admin can always delete the offending rule;
+//   • loopback/private client IPs are exempt (console / SSH-tunnel recovery);
+//   • superadmin is exempt (recovery authority, matching the lockdown bypass);
+//   • kill-switch env IP_ACCESS_RULES_ENFORCE=0 disables enforcement entirely;
+//   • fail-OPEN on any error — an IP-rules/DB hiccup must never lock out a tenant.
+// Rules are cached per tenant (30s) so the common case (no rules) costs a Map lookup,
+// not a DB query on every one of the ~1000 tenant-scoped routes.
+const ipRulesCache = new Map<string, { rules: any[]; exp: number }>();
+const IP_RULES_TTL_MS = 30_000;
+
+async function getCachedActiveIpRules(tenantId: string): Promise<any[]> {
+  const c = ipRulesCache.get(tenantId);
+  if (c && c.exp > Date.now()) return c.rules;
+  const { storage } = await import("./storage"); // lazy — storage imports this module
+  const rules = await storage.getActiveIpAccessRules(tenantId);
+  ipRulesCache.set(tenantId, { rules, exp: Date.now() + IP_RULES_TTL_MS });
+  return rules;
+}
+
+function isLoopbackOrPrivateIp(ip: string): boolean {
+  const a = ip.replace(/^::ffff:/i, "");
+  if (a === "127.0.0.1" || a === "::1" || a === "0.0.0.0" || a === "localhost") return true;
+  if (/^10\./.test(a) || /^192\.168\./.test(a) || /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(a) || /^169\.254\./.test(a)) return true;
+  if (/^f[cd][0-9a-f]{2}:/i.test(a) || /^fe[89ab][0-9a-f]:/i.test(a)) return true;
+  return false;
+}
+
+async function passesIpAccessGate(req: Request, tenantId: string | null | undefined): Promise<boolean> {
+  try {
+    if (process.env.IP_ACCESS_RULES_ENFORCE === "0") return true; // kill switch
+    if (!tenantId) return true;
+    if (typeof req.path === "string" && req.path.startsWith("/api/ip-access-rules")) return true; // self-recovery
+    const ip = String(req.ip || (req.socket as any)?.remoteAddress || "").replace(/^::ffff:/i, "");
+    if (!ip || isLoopbackOrPrivateIp(ip)) return true; // local/console recovery
+    const rules = await getCachedActiveIpRules(tenantId);
+    if (rules.length === 0) return true; // no policy → allow (common case)
+    const { evaluateIpAccessRules } = await import("./storage");
+    return evaluateIpAccessRules(rules, ip).allowed;
+  } catch {
+    return true; // fail OPEN — never let an IP-rules error lock out a tenant
+  }
+}
+
+export const enforceTenantIsolation = async (req: Request, res: Response, next: NextFunction) => {
   const user = (req as any).user;
 
   if (!user) {
@@ -268,6 +316,12 @@ export const enforceTenantIsolation = (req: Request, res: Response, next: NextFu
   }
   (req as any).tenantId = userTenantId;
   (req as any).isSuperAdmin = false;
+
+  // Per-tenant IP allow/block enforcement (superadmins exempt above as recovery
+  // authority). Blocks the request when the tenant's active rules deny this client IP.
+  if (!(await passesIpAccessGate(req, userTenantId))) {
+    return res.status(403).json({ error: "Access denied: your IP address is not permitted by your organization's access policy." });
+  }
 
   // Per-tenant API quota — fair-share rate limit so one noisy tenant
   // can't degrade other tenants' workloads. Runs after tenantId is set

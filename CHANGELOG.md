@@ -2,6 +2,38 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.257.0] - 2026-07-15
+
+### IP allow/block access rules were never enforced — the whole feature was security theater
+
+Fourth of the four dead-config-knob fixes the user greenlit (the highest-blast-radius one,
+built with layered anti-lockout guardrails). The `ip_access_rules` feature ships an admin CRUD
+API, a dedicated UI page, and `storage.checkIpAccess()` — but that function had **zero callers**,
+so a "block" rule never blocked a hostile IP and an "allow" allowlist never restricted anyone.
+It also matched by **exact string equality** — ignoring CIDR ranges, IPv4-mapped IPv6, and
+`expiresAt` — so even if it had been wired in, real rules wouldn't have matched.
+
+- **Fix — correct matching + real enforcement (`server/storage.ts`, `server/security.ts`,
+  `server/apiKeyRoutes.ts`).**
+  - `checkIpAccess` now evaluates via a shared `evaluateIpAccessRules()` that does proper
+    CIDR / IPv4-mapped-IPv6 matching (reusing `apiKeyService.ipAllowed`) against `ipAddress`
+    **and** `cidrRange`, and `getActiveIpAccessRules()` drops expired rules. Semantics preserved:
+    an active allowlist with no match denies (implicit deny-all); an explicit block denies.
+  - **Enforcement** is wired into `enforceTenantIsolation` (post-auth, tenant resolved), so the
+    tenant's rules gate every tenant-scoped route. Rules are cached per tenant (30 s), so the
+    common case (no rules) is a `Map` lookup, not a DB query on every request.
+  - **Anti-lockout guardrails** (this is why it was deferred for sign-off): the
+    `/api/ip-access-rules` management routes are never gated (a locked-out admin can always delete
+    the offending rule); loopback/private client IPs are exempt (console / SSH-tunnel recovery);
+    superadmins are exempt (recovery authority); `IP_ACCESS_RULES_ENFORCE=0` is a kill switch; and
+    the gate **fails open** on any error so an IP-rules/DB hiccup can never lock out a tenant.
+  - **CRUD validation** now rejects a malformed `ipAddress`/`cidrRange` or bad `ruleType` at
+    create time (a bad IP would otherwise silently never match, or poison an allowlist).
+
+Verified against a live Postgres: 12 evaluator assertions (no-rules→allow, exact + CIDR block,
+allowlist implicit-deny, allow-CIDR, expired-rule-ignored, IPv4-mapped-IPv6 match,
+block-wins-when-both), plus a live server boot confirming the now-`async` `enforceTenantIsolation`
+still serves cleanly (`/api/health`→200, an authed route→401 not 500). Gate invariant #257.
 ## [2.256.0] - 2026-07-14
 
 ### Round 135 — the "AWS GuardDuty High-Severity" rule could never fire
@@ -81,7 +113,6 @@ OIDC token expiry/refresh, so deprovisioning is immediate regardless of session 
 adding a cap touches the hottest auth path, so it's deferred rather than risked for a
 defense-in-depth parity item. New tests `tests/auth-cookie-secure.test.ts` and
 `tests/auth-login-hardening.test.ts`. tsc + security gate green.
-
 ## [2.254.0] - 2026-07-14
 
 ### Round 133 — storage-tiers dashboard reported Cold & Frozen as always 0
@@ -131,7 +162,6 @@ defense-in-depth parity item. New tests `tests/auth-cookie-secure.test.ts` and
 
 - **Gates:** `tsc --noEmit` 0 errors; security-regression invariants pass (+1: #254
   Cortex XDR sourceIp type); smoke 13,882 pass.
-
 ## [2.252.0] - 2026-07-15
 
 ### System lockdown: the emergency unlock code was never generated or verified — the break-glass control was theater

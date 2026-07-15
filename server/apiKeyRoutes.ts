@@ -280,6 +280,18 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
       const userId = req.user?.claims?.sub;
       const { ruleType, ipAddress, cidrRange, description, expiresAt } = req.body;
       if (!ruleType || !ipAddress) return res.status(400).json({ error: "Rule type and IP address are required" });
+      // Validate the rule so a malformed entry can't be stored — enforcement now acts on
+      // these rows, so a bad IP would silently never match (block that never blocks) or,
+      // for an allow rule, contribute to an allowlist that locks everyone out.
+      if (ruleType !== "allow" && ruleType !== "block") {
+        return res.status(400).json({ error: "Rule type must be 'allow' or 'block'" });
+      }
+      if (!isValidIpOrCidr(ipAddress)) {
+        return res.status(400).json({ error: "ipAddress must be a valid IP or CIDR" });
+      }
+      if (cidrRange && !isValidIpOrCidr(cidrRange)) {
+        return res.status(400).json({ error: "cidrRange must be a valid IP or CIDR" });
+      }
 
       const rule = await storage.createIpAccessRule({
         tenantId,
