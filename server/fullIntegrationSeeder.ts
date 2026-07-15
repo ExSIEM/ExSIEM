@@ -1147,12 +1147,17 @@ export async function runFullIntegrationSeed(tenantId: string, userId?: string):
 async function runEnhancementPass(tenantId: string, userId: string) {
   const results: Record<string, number> = {};
 
-  // Add attack logs
+  // Add attack logs. off_hours/dns_tunnel must be generated here too — previously they
+  // were mapped to [] below, so the "Off-Hours Privileged Access" and "DNS Tunneling
+  // Detected" offenses this pass creates showed logCount 0 with an empty Logs tab and no
+  // logOffenseMapping (evidence-less offenses on any re-seed of an established tenant).
   const epAttack = makeWindowsEndpointAttack(tenantId);
   const bfAttack = makeBruteForceAttack(tenantId);
   const psAttack = makePortScanAttack(tenantId);
   const latAttack = makeLateralMovement(tenantId);
-  const allNew = [...epAttack.logs, ...bfAttack.logs, ...psAttack.logs, ...latAttack.logs];
+  const ohAttack = makeOffHoursAttack(tenantId);
+  const dnsTunnel = makeDNSTunneling(tenantId);
+  const allNew = [...epAttack.logs, ...bfAttack.logs, ...psAttack.logs, ...latAttack.logs, ...ohAttack.logs, ...dnsTunnel.logs];
   for (let i = 0; i < allNew.length; i += 100) {
     await db.insert(securityLogs).values(allNew.slice(i, i + 100)).onConflictDoNothing();
   }
@@ -1162,7 +1167,7 @@ async function runEnhancementPass(tenantId: string, userId: string) {
   const attackLogMap = new Map<string, any[]>([
     ["brute_force", bfAttack.logs], ["port_scan", psAttack.logs],
     ["lateral", latAttack.logs], ["endpoint", epAttack.logs],
-    ["off_hours", []], ["dns_tunnel", []],
+    ["off_hours", ohAttack.logs], ["dns_tunnel", dnsTunnel.logs],
   ]);
 
   // Ensure IOCs exist

@@ -9,9 +9,20 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.281.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.282.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.281.0) — Round 156: a manually-run threat hunt never raised its `alertOnResults` alert.** A verified
+> **Latest (2.282.0) — Round 157: seed-data cleanup (backlog).** Two verified LOW demo-data findings from the Round 156
+> schema/seed audit. **(a)** `demoSeeder` set a top-level `sourceIp` on `alerts` inserts, but the `alerts` table has no
+> such column, so Drizzle silently dropped it — the seeder's intent (an attacker IP on the alert) was lost. Real alerts
+> carry the source IP in the description/metadata; the seeder now does too (the one random-alert path that lacked it in
+> its description now includes it, and the two dead writes where the IP was already in the description are removed).
+> **(b)** `fullIntegrationSeeder`'s enhancement/top-up pass mapped `off_hours`/`dns_tunnel` to **empty log arrays**, so on
+> any re-seed of an established tenant the "Off-Hours Privileged Access" and "DNS Tunneling Detected" offenses appeared
+> with `logCount 0`, an empty Logs tab, and no `logOffenseMapping` — a misleading demo. The pass now generates those two
+> attacks (via `makeOffHoursAttack`/`makeDNSTunneling`) and links their logs, matching the primary seed path. No runtime
+> behavior changes for real data. tsc + security gate green (+1 invariant: #282). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.281.0) — Round 156: a manually-run threat hunt never raised its `alertOnResults` alert.** A verified
 > full-audit finding. **LOW–MEDIUM:** the "Run now" endpoint `POST /api/hunts/:id/run` (`server/huntWorkbenchRoutes.ts`)
 > re-implemented the run inline — execute query, compute `triggered = alertOnResults && count >= threshold`, persist it to
 > `hunt_results` — but then did nothing with `triggered`, so a hunt that crossed its threshold produced **no `alerts` row

@@ -2,6 +2,22 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.282.0] - 2026-07-15
+
+### Fixed (Round 157 — seed-data cleanup, verified backlog items)
+- **`demoSeeder` wrote a non-existent `alerts.sourceIp` field (silently dropped)** — LOW. Three alert inserts in
+  `server/demoSeeder.ts` set a top-level `sourceIp`, but the `alerts` table has no such column (source IP lives in the
+  description / `metadata` for real alerts — see `alertStitchingEngine`/`realtimePipeline`), so Drizzle discarded it —
+  the seeder's intent was lost, no error. **Fix:** the two inserts whose description already contained the IP simply drop
+  the dead field; the random-alert generator (whose description lacked it) now includes the source IP in the description
+  text, so demo alerts actually carry it the way real alerts do.
+- **`fullIntegrationSeeder` enhancement pass seeded two evidence-less offenses** — LOW. `runEnhancementPass` (the top-up
+  path taken when a tenant already has ≥50 log sources) mapped `off_hours` and `dns_tunnel` to **empty log arrays**, so
+  the "Off-Hours Privileged Access" and "DNS Tunneling Detected" offenses it creates showed `logCount 0`, an empty Logs
+  tab, and no `logOffenseMapping` rows — a misleading demo on any re-seed of an established tenant (the primary seed path
+  populates these correctly). **Fix:** the enhancement pass now generates those two attacks via `makeOffHoursAttack` /
+  `makeDNSTunneling`, inserts their logs, and maps them, mirroring the primary path. Regression invariant #282.
+
 ## [2.281.0] - 2026-07-15
 
 ### Fixed (Round 156 — full-audit verified defect)

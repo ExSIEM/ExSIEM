@@ -3234,6 +3234,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "huntWorkbenchRoutes.ts POST /:id/run: a threshold-crossing manual hunt run must raise the alert + WS broadcast, matching the scheduler's runHunt");
 }
 
+// ── 282. Seeders must not write a non-existent alerts.sourceIp / seed evidence-less offenses ─
+{
+  const ds = read("server/demoSeeder.ts");
+  const fis = read("server/fullIntegrationSeeder.ts");
+  // demoSeeder wrote alerts.sourceIp (no such column — Drizzle silently drops it); the IP
+  // now lives in the description like real alerts. fullIntegrationSeeder's enhancement pass
+  // mapped off_hours/dns_tunnel to [] → offenses with zero linked evidence; now populated.
+  ok(!/status: "new",\n\s*category: "(intrusion|malware)",\n\s*sourceIp:/.test(ds),
+    "demoSeeder.ts: alert inserts must not set a top-level sourceIp (no such column; the IP belongs in the description)");
+  ok(!/\["off_hours", \[\]\], \["dns_tunnel", \[\]\]/.test(fis) &&
+     /\["off_hours", ohAttack\.logs\], \["dns_tunnel", dnsTunnel\.logs\]/.test(fis),
+    "fullIntegrationSeeder.ts runEnhancementPass: off_hours/dns_tunnel offenses must be seeded with their real logs, not empty arrays");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

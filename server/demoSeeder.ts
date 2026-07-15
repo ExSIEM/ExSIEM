@@ -245,7 +245,7 @@ async function seedSshBruteForce(tenantId: string): Promise<{ logs: number; aler
     severity: "critical",
     status: "new",
     category: "intrusion",
-    sourceIp: attackerIp,
+    // (attackerIp is already in the description above; alerts have no sourceIp column.)
     mitreTechniqueIds: ["T1110.001", "T1078", "T1059.004"],
   } as any).returning();
       rec("alerts", alert ? [alert] : []);
@@ -362,7 +362,7 @@ async function seedRansomware(tenantId: string): Promise<{ logs: number; alerts:
     severity: "critical",
     status: "new",
     category: "malware",
-    sourceIp: "10.0.2.45",
+    // (10.0.2.45 is already in the description above; alerts have no sourceIp column.)
     mitreTechniqueIds: ["T1059.001", "T1071.001", "T1486"],
   } as any).returning();
       rec("alerts", alert ? [alert] : []);
@@ -642,14 +642,18 @@ async function seedRandomActivity(tenantId: string): Promise<{ logs: number; ale
   for (let i = 0; i < numAlerts; i++) {
     const cat = pick(alertCats as unknown as string[]);
     const sev = pick(alertSevs as unknown as string[]);
+    // The alerts table has no top-level sourceIp column (source IP lives in the
+    // description / metadata for real alerts — see realtimePipeline). Put it in the
+    // description so the demo alert actually carries the IP, instead of a `sourceIp`
+    // field Drizzle silently drops.
+    const srcIp = chance(0.5) ? pick(badIps) : randExternalIp();
     alertRows.push({
       tenantId,
       title: `${cat.replace("_", " ").toUpperCase()}: ${pick(["anomalous activity", "policy breach", "suspicious behavior", "threat detected", "correlation match"]) }`,
-      description: `Demo alert (${cat}, ${sev}). Observed on ${pick(hosts)} involving ${pick(users)}.`,
+      description: `Demo alert (${cat}, ${sev}). Observed on ${pick(hosts)} involving ${pick(users)} from ${srcIp}.`,
       severity: sev,
       status: pick(["new", "acknowledged", "investigating", "resolved"]),
       category: cat,
-      sourceIp: chance(0.5) ? pick(badIps) : randExternalIp(),
       mitreTechniqueIds: Array.from({ length: randInt(1, 3) }, () => pick(mitrePool)),
       threatScore: randInt(2, 10),
       confidenceScore: randInt(40, 99),
