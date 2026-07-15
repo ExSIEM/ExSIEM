@@ -590,6 +590,18 @@ async function updateSmartScores(): Promise<number> {
     for (const offense of recentOffenses) {
       const relatedAlerts = (alertsByOffense.get(offense.id) ?? []).slice(0, MAX_ALERTS_PER_OFFENSE);
 
+      // SmartScore is a stitched-offense metric: it recomputes risk from the alerts
+      // that were correlated into the offense. When an offense has NO linked alerts,
+      // every data-driven factor collapses to zero and only the base severity term
+      // survives (critical → 0.30*100 ≈ 30, high → ≈ 23). Source engines that create
+      // offenses directly and link evidence via other tables — BLADE/UEBA
+      // (createBladeOffense links logs through logOffenseMapping, never alerts.offenseId,
+      // and self-assigns riskScore 90/70) and the AI-batch path — would then have their
+      // engine-assigned score permanently clobbered downward on the very next 5-min
+      // rescore cycle, mis-prioritizing genuine critical behavioral incidents as
+      // low/medium. Skip alert-less offenses: SmartScore has no data to recompute them.
+      if (relatedAlerts.length === 0) { scored++; continue; }
+
       // Gather scoring factors
       const severityWeights: Record<string, number> = {
         critical: 1.0, high: 0.75, medium: 0.5, low: 0.25,

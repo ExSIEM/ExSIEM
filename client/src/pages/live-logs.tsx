@@ -268,13 +268,20 @@ export default function LiveLogs() {
                   <SelectValue placeholder="Category" />
                 </SelectTrigger>
                 <SelectContent>
+                  {/* Values MUST be lowercase to match the server-side category
+                      vocabulary. liveLogBus filters with an exact case-sensitive
+                      compare (entry.category !== opts.categoryFilter), and every
+                      category emitted by the parsers/batchLogWriter is lowercase
+                      (authentication, network, endpoint, application, database,
+                      firewall). Title-case values here matched nothing, so picking
+                      any category silently dropped 100% of the live stream. */}
                   <SelectItem value="all">All Categories</SelectItem>
-                  <SelectItem value="Authentication">Authentication</SelectItem>
-                  <SelectItem value="Network">Network</SelectItem>
-                  <SelectItem value="Endpoint">Endpoint</SelectItem>
-                  <SelectItem value="Application">Application</SelectItem>
-                  <SelectItem value="Database">Database</SelectItem>
-                  <SelectItem value="Firewall">Firewall</SelectItem>
+                  <SelectItem value="authentication">Authentication</SelectItem>
+                  <SelectItem value="network">Network</SelectItem>
+                  <SelectItem value="endpoint">Endpoint</SelectItem>
+                  <SelectItem value="application">Application</SelectItem>
+                  <SelectItem value="database">Database</SelectItem>
+                  <SelectItem value="firewall">Firewall</SelectItem>
                 </SelectContent>
               </Select>
               <Input

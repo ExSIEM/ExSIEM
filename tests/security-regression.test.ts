@@ -2949,6 +2949,30 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "index.ts: the compliance report scheduler must be started leader-gated (cluster singleton) and stopped on demotion");
 }
 
+// ── 261. SmartScore must not clobber the risk of an alert-less offense ─
+{
+  const se = read("server/alertStitchingEngine.ts");
+  // BLADE/UEBA (createBladeOffense) and the AI-batch path create offenses directly
+  // with an engine-assigned riskScore (90/70) and link evidence via logOffenseMapping,
+  // never alerts.offenseId. updateSmartScores selects open+recent offenses regardless
+  // of source; with zero linked alerts every data factor collapses and only base
+  // severity survives (~30), permanently overwriting the engine score downward. The
+  // loop MUST skip offenses with no linked alerts before recomputing/writing.
+  ok(/relatedAlerts\.length === 0\)\s*\{\s*scored\+\+;\s*continue;/.test(se),
+    "alertStitchingEngine.ts updateSmartScores: must `continue` on relatedAlerts.length === 0 so SmartScore never clobbers a source-engine risk score (e.g. BLADE critical 90 → 30) it has no alerts to recompute");
+}
+
+// ── 262. live-logs category filter values must be lowercase (match server vocab) ─
+{
+  const ll = read("client/src/pages/live-logs.tsx");
+  // liveLogBus filters with an exact case-sensitive compare and every emitted
+  // category is lowercase. Title-case SelectItem values matched nothing → any
+  // category selection silently dropped 100% of the live stream.
+  ok(/value="authentication"/.test(ll) && /value="firewall"/.test(ll) &&
+     !/value="Authentication"/.test(ll) && !/value="Firewall"/.test(ll),
+    "live-logs.tsx: category filter SelectItem values must be lowercase (authentication/firewall/…) to match liveLogBus's case-sensitive category compare");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -9,9 +9,25 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.258.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.260.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.259.0) — Scheduled compliance reports were configured but never dispatched.** Last of the four greenlit
+> **Latest (2.260.0) — Round 137: SmartScore silently downgraded every alert-less critical offense (BLADE 90 → 30), and
+> the Live Log category filter dropped 100% of events.** Two verified full-audit findings.
+> **HIGH — SmartScore clobber (`server/alertStitchingEngine.ts`):** `updateSmartScores` recomputes offense risk from the
+> alerts correlated into the offense, but selects *all* recently-updated open offenses regardless of source. BLADE/UEBA
+> (`createBladeOffense`) and the AI-batch path create offenses directly with an engine-assigned `riskScore` (90 critical
+> / 70 high) and link evidence via `logOffenseMapping` — they **never** set `alerts.offenseId`. So the rescore ran with
+> zero related alerts: every data-driven factor collapsed and only the base-severity term survived (critical → ~30, high
+> → ~23), permanently overwriting the engine score downward on the next 5-min cycle. Genuine critical behavioral
+> incidents were persistently displayed and queue-sorted as low/medium. **Fix —** `updateSmartScores` now skips offenses
+> with no linked alerts (SmartScore has no alert data to recompute them).
+> **HIGH — Live Log category filter (`client/src/pages/live-logs.tsx`):** the category dropdown emitted title-case values
+> (`Authentication`, `Firewall`, …) but `liveLogBus` filters with an exact case-sensitive compare and every parser emits
+> **lowercase** categories — so selecting any category matched nothing and the live stream showed "Waiting for log
+> events…" forever. **Fix —** the six `SelectItem` values are lowercased to match the server vocabulary. tsc + security
+> gate green (+2 invariants: #261, #262). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.259.0) — Scheduled compliance reports were configured but never dispatched.** Last of the four greenlit
 > dead-knob features. `compliance_reports` persists `isScheduled`/`scheduleFrequency`/`nextScheduledRun` (the UI shows a
 > report as "scheduled"), but nothing read them — `nextScheduledRun`/`lastGeneratedAt`/`generationCount` had zero
 > readers/writers, so a "monthly" report never auto-generated or emailed (the existing `reportScheduler` drives a
@@ -22,6 +38,7 @@
 > drift) + the safe `sendScheduledReportEmail`. Cluster singleton. Verified on a live Postgres (10 assertions:
 > claim/advance/one-completed-run, future-skip, NULL-backfill, idempotent re-sweep, calendar math incl. leap year). Gate
 > invariant #259; gate 343, tsc + smoke (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
+
 > **Previous (2.258.0) — Round 136: the enriched Cortex XDR parser wrote a process MD5 into the source-IP field:** a
 > verified full-audit finding — a sibling of the earlier Cortex XDR `sourceIp=username` bug, in a *different* parser
 > function. **HIGH:** `parseCortexXDREnrichedJson` (`server/logParsers.ts`) resolved its source IP as

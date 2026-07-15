@@ -2,6 +2,30 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.260.0] - 2026-07-15
+
+### Fixed (Round 137 — full-audit verified defects)
+- **SmartScore permanently downgraded every alert-less critical offense (BLADE 90 → 30)** — HIGH.
+  `updateSmartScores` (`server/alertStitchingEngine.ts`) recomputes an offense's risk from the alerts correlated into
+  it, but its selection query pulls *all* recently-updated `open`/`investigating` offenses regardless of `source`.
+  BLADE/UEBA offenses (`createBladeOffense`, `server/uebaEngine.ts`) and the AI-batch path create offenses directly
+  with an engine-assigned `riskScore` (90 critical / 70 high) and link their evidence through `logOffenseMapping` —
+  they never populate `alerts.offenseId`. The rescore therefore ran with an empty `relatedAlerts` set, collapsing
+  every data-driven scoring factor (alert volume, MITRE progression, multi-source, blast radius, IOC density, time
+  compression, technique bonuses) to zero so only the base-severity term survived (`severityWeight * 30` → ~30 for
+  critical, ~23 for high). Since `updateSmartScores` writes when `score !== offense.riskScore`, the engine-assigned
+  score was overwritten downward on the very next 5-minute cycle and never restored — genuine critical behavioral
+  incidents were persistently displayed and queue-sorted as low/medium. **Fix:** `updateSmartScores` now skips
+  offenses with zero linked alerts (`if (relatedAlerts.length === 0) { scored++; continue; }`) — SmartScore only
+  recomputes stitched offenses that actually carry the alert evidence it scores from. Regression invariant #261.
+- **Live Log Stream category filter silently dropped 100% of events** — HIGH. The category dropdown in
+  `client/src/pages/live-logs.tsx` emitted title-case `SelectItem` values (`Authentication`, `Network`, `Endpoint`,
+  `Application`, `Database`, `Firewall`), but `server/liveLogBus.ts` filters the stream with an exact case-sensitive
+  compare (`entry.category !== opts.categoryFilter`) and every category emitted by the parsers/`batchLogWriter` is
+  lowercase. Selecting any category therefore matched nothing, and the pane sat on "Waiting for log events…"
+  indefinitely. **Fix:** the six category values are lowercased to match the server vocabulary (the title-case labels
+  are preserved). Regression invariant #262.
+
 ## [2.259.0] - 2026-07-15
 
 ### Scheduled compliance reports were configured but never dispatched — "scheduled monthly" did nothing
