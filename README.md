@@ -9,9 +9,20 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.274.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.275.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.274.0) — Round 150: Anthropic threat-analysis ran at temperature 1.0 while every other provider ran at
+> **Latest (2.275.0) — Round 151: a tenant's per-minute API quota was settable at create but silently un-editable (PATCH
+> returned a false 200).** A verified full-audit finding (create-vs-update inconsistency). **MEDIUM:** `apiQuotaPerMinute`
+> is accepted when a tenant is created (`insertTenantSchema`) and exposed in the create UI, but the
+> `PATCH /api/tenants/:id` handler (`server/routes.ts`) whitelisted only `name`/`contactEmail`/`alertThreshold`/
+> `emailEnabled`/`autoOffenseThreshold` — so a superadmin editing a tenant's quota (e.g. setting `0` = unlimited for a
+> trusted tenant, or lowering a noisy tenant that's starving others) had the field dropped while the endpoint returned
+> `200 {updated:true}`. `tenantQuotaMiddleware` reads `api_quota_per_minute`, so the stale limit kept enforcing and the
+> feature was only changeable by editing the DB directly. **Fix —** `apiQuotaPerMinute` is added to the PATCH whitelist
+> with validation (non-negative integer, or `null` to inherit the default). tsc + security gate green (+1 invariant:
+> #273). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.274.0) — Round 150: Anthropic threat-analysis ran at temperature 1.0 while every other provider ran at
 > 0.2.** A verified full-audit finding (sibling of the earlier Anthropic-temperature bug, in a *different* function).
 > **HIGH:** in `callAIForAnalysis` (`server/aiService.ts`) every provider branch pins a low temperature — OpenAI/local
 > via `buildOpenAICompatibleRequest` (0.2) and Google via `generationConfig` (0.2) — **except Anthropic**, whose request

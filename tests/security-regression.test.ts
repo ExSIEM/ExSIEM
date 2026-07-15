@@ -3124,6 +3124,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "aiService.ts callAIForAnalysis: the Anthropic request body must include temperature: 0.2 (Messages API defaults to 1.0 when omitted)");
 }
 
+// ── 273. PATCH /api/tenants/:id must accept apiQuotaPerMinute (settable at create) ─
+{
+  const rt = read("server/routes.ts");
+  // apiQuotaPerMinute was accepted at create + shown in the UI but dropped from the PATCH
+  // whitelist, so editing a tenant's quota silently no-op'd behind a false 200. It must be
+  // whitelisted + validated (non-negative int or null) and written to updateData.
+  ok(/const \{ name, contactEmail, alertThreshold, emailEnabled, autoOffenseThreshold, apiQuotaPerMinute \} = req\.body;/.test(rt) &&
+     /updateData\.apiQuotaPerMinute = q;/.test(rt),
+    "routes.ts PATCH /tenants/:id: apiQuotaPerMinute must be in the whitelist and written to updateData (was silently dropped → false 200, quota uneditable)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

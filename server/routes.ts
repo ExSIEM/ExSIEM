@@ -3292,7 +3292,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ message: "Access denied" });
       }
       // Whitelist mutable fields — prevent id/createdAt injection
-      const { name, contactEmail, alertThreshold, emailEnabled, autoOffenseThreshold } = req.body;
+      const { name, contactEmail, alertThreshold, emailEnabled, autoOffenseThreshold, apiQuotaPerMinute } = req.body;
       const updateData: Record<string, any> = {};
       if (name !== undefined) {
         if (typeof name !== "string" || name.length > 200) return res.status(400).json({ message: "name must be a string ≤200 chars" });
@@ -3317,6 +3317,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
         const thresh = parseFloat(autoOffenseThreshold);
         if (isNaN(thresh) || thresh < 0 || thresh > 10) return res.status(400).json({ message: "autoOffenseThreshold must be a number between 0 and 10" });
         updateData.autoOffenseThreshold = thresh;
+      }
+      // apiQuotaPerMinute was accepted at create (insertTenantSchema) and exposed in the
+      // create UI, but was omitted from this PATCH whitelist — so editing a tenant's
+      // per-minute API quota (e.g. 0 = unlimited for a trusted tenant, or lowering a noisy
+      // tenant that's starving others) was silently dropped and PATCH returned a false 200.
+      // tenantQuotaMiddleware reads api_quota_per_minute, so the stale limit kept enforcing.
+      if (apiQuotaPerMinute !== undefined) {
+        if (apiQuotaPerMinute === null) {
+          updateData.apiQuotaPerMinute = null; // inherit the system default
+        } else {
+          const q = Number(apiQuotaPerMinute);
+          if (!Number.isInteger(q) || q < 0) return res.status(400).json({ message: "apiQuotaPerMinute must be a non-negative integer or null (0 = unlimited)" });
+          updateData.apiQuotaPerMinute = q;
+        }
       }
 
       // Convenience: a single `retentionDays` field on the request body

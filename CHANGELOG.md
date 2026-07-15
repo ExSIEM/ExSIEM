@@ -2,6 +2,20 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.275.0] - 2026-07-15
+
+### Fixed (Round 151 — full-audit verified defect)
+- **A tenant's per-minute API quota was settable at create but silently un-editable (PATCH returned a false 200)** —
+  MEDIUM (create-vs-update inconsistency). `apiQuotaPerMinute` is included in `insertTenantSchema` (so `POST /api/tenants`
+  accepts it) and the create UI collects it, but the `PATCH /api/tenants/:id` handler (`server/routes.ts`) whitelisted
+  only `name`, `contactEmail`, `alertThreshold`, `emailEnabled`, and `autoOffenseThreshold`. A superadmin editing a
+  tenant's quota — setting `0` (= unlimited, the documented semantics) for a trusted tenant, or lowering a noisy tenant
+  that is starving others (the entire purpose of the per-tenant fair-share quota) — had the value silently dropped while
+  the endpoint returned `200 {updated:true}`. `tenantQuotaMiddleware` reads `api_quota_per_minute`, so the old/default
+  limit kept enforcing and the field was only changeable by editing the database directly. **Fix:** `apiQuotaPerMinute`
+  is added to the PATCH whitelist with validation — a non-negative integer, or `null` to inherit the system default —
+  and written to `updateData` (which `storage.updateTenant` persists). Regression invariant #273.
+
 ## [2.274.0] - 2026-07-15
 
 ### Fixed (Round 150 — full-audit verified defect)
