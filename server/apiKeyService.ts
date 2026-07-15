@@ -232,10 +232,19 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   { prefixes: ["/api/reports", "/api/report-templates"], scopes: ["manage:reports"] },
   // Assets & network.
   { prefixes: ["/api/assets", "/api/asset", "/api/network-segments"], scopes: ["write:assets"] },
-  // AI harness / analysis.
-  // productionSiem AI config (task-assignments / token-budget / models) mounts only under
-  // /api/siem and carries no inline requireScope — map it or a coarse-floor key reconfigures AI.
-  { prefixes: ["/api/ai", "/api/harness", "/api/agentic", "/api/siem/ai-task-assignments", "/api/siem/ai-token-budget", "/api/siem/ai-models"], scopes: ["use:ai", "manage:ai"] },
+  // AI *configuration* (management) — writing these RECONFIGURES AI: model registry,
+  // task-routing assignments, and the token budget. Per the scope catalog that is the
+  // `manage:ai` boundary ("Configure AI models, task assignments, budgets, and policies"),
+  // NOT `use:ai` ("Invoke AI analyst … and AI-assisted search"). These endpoints mount only
+  // under /api/siem with no inline requireScope, so a `use:ai`-only key must be rejected here
+  // (previously the combined rule below accepted use:ai, letting an invoke-only key zero out
+  // the token budget or re-route AI tasks). Listed before the broader AI rule; the paths
+  // don't overlap (`/api/siem/ai-*` ≠ `/api/ai`), but specific-first keeps intent clear.
+  { prefixes: ["/api/siem/ai-task-assignments", "/api/siem/ai-token-budget", "/api/siem/ai-models"], scopes: ["manage:ai"] },
+  // AI harness / analysis invocation namespaces. These mix invoke + config, and legitimate
+  // use:ai invocation POSTs here (not all of which match AI_ACTION_RE), so use:ai remains
+  // accepted; manage:ai also covers them.
+  { prefixes: ["/api/ai", "/api/harness", "/api/agentic"], scopes: ["use:ai", "manage:ai"] },
   // Compliance.
   { prefixes: ["/api/compliance", "/api/siem/compliance-reports"], scopes: ["manage:compliance"] },
   // Users / roles / access.

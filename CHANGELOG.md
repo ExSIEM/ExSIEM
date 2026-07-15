@@ -2,6 +2,22 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.267.0] - 2026-07-15
+
+### Fixed (Round 143 — full-audit verified defect)
+- **A `use:ai` API key could reconfigure AI (the `manage:ai` boundary)** — MEDIUM (scope confinement). The API-key
+  resource-aware write-floor (`server/apiKeyService.ts`) mapped the AI *configuration* endpoints
+  (`/api/siem/ai-task-assignments`, `/api/siem/ai-token-budget`, `/api/siem/ai-models`) in the same rule as the AI
+  *invocation* namespaces, with a scope set of `["use:ai", "manage:ai"]`. But the scope catalog defines `use:ai` as
+  "Invoke AI analyst, investigations, and AI-assisted search" and `manage:ai` as "Configure AI models, task assignments,
+  budgets, and policies". These config routes mount only under `/api/siem` with no inline `requireScope`, so a key
+  minted with only `use:ai` (intending invoke-only) could `PUT /api/siem/ai-token-budget` (set 0 → deny all AI, or huge
+  → cost blow-out) and re-route AI task assignments — the `manage:ai` boundary. (Requires an admin-owned key, so it is a
+  scope-confinement violation within an admin key, not a non-admin escalation.) **Fix:** the three AI-config prefixes are
+  split into a dedicated rule requiring `manage:ai` only; the invocation namespaces (`/api/ai`, `/api/harness`,
+  `/api/agentic`) keep `use:ai` so legitimate invocation POSTs that don't match `AI_ACTION_RE` still work. Regression
+  invariant #267.
+
 ## [2.266.0] - 2026-07-15
 
 ### Fixed (Round 142 — full-audit verified defect)

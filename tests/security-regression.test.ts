@@ -3046,6 +3046,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "soarEngine.ts add_to_watchlist: IOC confidence must come from config.confidence (clamped), not a hardcoded 80, in both the INSERT and the ON CONFLICT GREATEST");
 }
 
+// ── 267. AI config endpoints must require manage:ai, not use:ai ─
+{
+  const ak = read("server/apiKeyService.ts");
+  // The scope catalog separates use:ai (invoke) from manage:ai (configure). AI config
+  // endpoints (task-assignments/token-budget/models) were mapped with a scope set that
+  // accepted use:ai, so an invoke-only key could zero the token budget / re-route AI
+  // tasks. They must map to manage:ai only.
+  ok(/\{ prefixes: \["\/api\/siem\/ai-task-assignments", "\/api\/siem\/ai-token-budget", "\/api\/siem\/ai-models"\], scopes: \["manage:ai"\] \}/.test(ak),
+    "apiKeyService.ts: /api/siem/ai-task-assignments|ai-token-budget|ai-models (AI config) must require manage:ai, not use:ai");
+  // And the broader AI-invocation namespaces must no longer carry those config prefixes.
+  ok(!/prefixes: \["\/api\/ai", "\/api\/harness", "\/api\/agentic", "\/api\/siem\/ai-task-assignments"/.test(ak),
+    "apiKeyService.ts: AI config prefixes must be split out of the use:ai-accepting invocation rule");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

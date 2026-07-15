@@ -9,9 +9,20 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.266.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.267.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.266.0) — Round 142: the SOAR `add_to_watchlist` action ignored the authored IOC confidence.** A verified
+> **Latest (2.267.0) — Round 143: a `use:ai` API key could reconfigure AI (the `manage:ai` boundary).** A verified
+> full-audit finding. **MEDIUM (scope confinement):** the API-key write-floor (`server/apiKeyService.ts`) mapped the AI
+> *configuration* endpoints (`/api/siem/ai-task-assignments`, `/api/siem/ai-token-budget`, `/api/siem/ai-models`) with a
+> scope set that accepted **`use:ai`** — even though the scope catalog cleanly separates `use:ai` ("Invoke AI analyst …
+> and AI-assisted search") from `manage:ai` ("Configure AI models, task assignments, budgets, and policies"). An
+> admin-owned key minted with only `use:ai` (intending invoke-only) could therefore `PUT /api/siem/ai-token-budget` to
+> zero (deny all AI) or huge (cost blow-out) and re-route AI task assignments. **Fix —** the three AI-config prefixes
+> are split into their own rule requiring `manage:ai` only; the broader AI-invocation namespaces (`/api/ai`,
+> `/api/harness`, `/api/agentic`) keep `use:ai` (invocation POSTs that don't match the AI-action regex still work). tsc +
+> security gate green (+1 invariant: #267). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.266.0) — Round 142: the SOAR `add_to_watchlist` action ignored the authored IOC confidence.** A verified
 > full-audit finding. **MEDIUM (correctness):** the executor (`server/soarEngine.ts`) hardcoded `confidence = 80` in both
 > the `ioc_entries` INSERT and the `ON CONFLICT … GREATEST(...)` — `config.confidence` was never read. Playbooks that
 > watchlist an IOC with an explicit confidence (e.g. an active-campaign IOC at 90, an exposed-credential at 95, a
