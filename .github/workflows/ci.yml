@@ -197,6 +197,10 @@ jobs:
         run: npx tsx tests/auth-cookie-secure.test.ts
       - name: Auth login hardening (locked/deactivated revealed only to password holder; change-password lockout)
         run: npx tsx tests/auth-login-hardening.test.ts
+      - name: Detection threshold window counts by event time (no ingestion-lag miss) + grouped-rule empty-group skip
+        run: npx tsx tests/detection-threshold-window.test.ts
+      - name: Detection unknown rule operator fails loud + closed (no silent field-blind contains)
+        run: npx tsx tests/detection-unknown-operator.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)

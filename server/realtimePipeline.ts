@@ -307,7 +307,16 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
         checks.push((log) => { const v = (log as any)[field]; return v === undefined || v === null || v === ""; });
         break;
       default:
-        checks.push((_log, lc) => (lc[field] ?? "").includes(cLower));
+        // An UNRECOGNIZED operator (author typo like "not-contains"/"regexp", or a
+        // future operator not wired here) previously aliased to a field-BLIND
+        // contains — `(lc[field] ?? "").includes(cLower)` reads only the 9 cached
+        // fields, so for any other field it was `("").includes(x)` === false for
+        // every log, silently killing the whole rule with NO log line. Fail LOUD
+        // and CLOSED instead: warn once at compile time so the operator sees the
+        // broken rule, and never match (an AND-rule with an unknown op is malformed;
+        // silently matching-or-missing is worse than a logged, inert condition).
+        plog.warn(`Correlation rule ${r.id}: unknown condition operator "${c.operator}" on field "${field}" — condition can never match, rule effectively disabled until fixed`, { ruleId: r.id, operator: c.operator, field });
+        checks.push(() => false);
     }
   }
   // A rule with zero conditions must never match: the generic loop below
@@ -742,6 +751,18 @@ function firstConditionCountClause(firstCond: CompiledRule["conditions"][0] | un
 export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry): Promise<void> {
   const tenantId = log.tenantId || "";
   const windowStart = new Date(Date.now() - rule.timeWindowMs);
+  // The COUNT window is anchored to the triggering log's own EVENT time, not wall
+  // clock. security_logs.timestamp is SOURCE event time, so a batch that arrives
+  // late (ingestion lag / backpressure, spool replay, backfill) or a source that
+  // clocks its own events lands rows whose timestamp is OLDER than now-window; a
+  // wall-clock window would exclude those real matching events and the count would
+  // return 0 → a genuine multi-event detection is silently dropped even though the
+  // in-memory match already fired. Anchoring to the log's own event time makes the
+  // window cover the events that actually surround this match. (The wall-clock
+  // `windowStart` above still gates the rule's last_triggered cooldown, which is a
+  // wall-clock concept.)
+  const evtMs = new Date((log as any).timestamp ?? Date.now()).getTime();
+  const countWindowStart = new Date((Number.isNaN(evtMs) ? Date.now() : evtMs) - rule.timeWindowMs);
 
   // Build the window-count filter from the first condition, HONORING its operator.
   // The old code always emitted `ILIKE '%value%'` regardless of operator, so a
@@ -765,19 +786,27 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
   let groupVal = "";
   if (rule.groupByField) {
     groupVal = String((log as any)[rule.groupByField] ?? "");
-    if (groupVal) {
-      // Short-circuit per-group cooldown before hitting the DB.
-      // The rule's DB-level last_triggered is global to the rule; grouped rules
-      // would suppress all groups once any group fired. The in-memory per-group
-      // map lets each group have its own cooldown window.
-      if (isGroupOnCooldown(rule.id, groupVal, rule.timeWindowMs)) return;
+    if (!groupVal) {
+      // A grouped rule counts events that SHARE this group value (e.g. "5 failed
+      // logins from the SAME sourceIp"). A log with no value for the group field
+      // can't participate in that grouping — and without a groupVal the block below
+      // is skipped, so NO groupByClause is applied and the window COUNT(*) runs
+      // tenant-wide across ALL sources, firing as though unrelated group-less events
+      // shared one group (a false positive; per-group cooldown is also lost). The
+      // "same <group>" premise is unsatisfiable for this log, so skip it.
+      return;
+    }
+    // Short-circuit per-group cooldown before hitting the DB.
+    // The rule's DB-level last_triggered is global to the rule; grouped rules
+    // would suppress all groups once any group fired. The in-memory per-group
+    // map lets each group have its own cooldown window.
+    if (isGroupOnCooldown(rule.id, groupVal, rule.timeWindowMs)) return;
 
-      // Map field names to DB columns via the shared whitelist (the security_logs
-      // column is literally named `user`, a reserved word, so it is emitted QUOTED).
-      const col = SECURITY_LOG_COLUMN_MAP[rule.groupByField];
-      if (col) {
-        groupByClause = sql`AND ${sql.raw(col)} = ${groupVal}`;
-      }
+    // Map field names to DB columns via the shared whitelist (the security_logs
+    // column is literally named `user`, a reserved word, so it is emitted QUOTED).
+    const col = SECURITY_LOG_COLUMN_MAP[rule.groupByField];
+    if (col) {
+      groupByClause = sql`AND ${sql.raw(col)} = ${groupVal}`;
     }
   }
 
@@ -793,7 +822,7 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
   const countSubquery = sql`(
     SELECT ${countExpr} FROM security_logs
      WHERE tenant_id = ${tenantId}
-       AND timestamp >= ${windowStart}
+       AND timestamp >= ${countWindowStart}
        ${patternClause}
        ${groupByClause}
   )`;
