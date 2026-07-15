@@ -2,6 +2,45 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.268.0] - 2026-07-15
+
+### Round 144 — UEBA/BLADE audit: detect password spraying + kill two critical-severity false positives
+
+A two-facet adversarial audit of the BLADE / UEBA behavioral-anomaly engine
+(`server/uebaEngine.ts`). **Tenant isolation verified clean** (per-tenant baseline
+queries + tenant-qualified profile cache across user/endpoint/network entities), and
+the **statistical core verified mathematically correct** (z-score guards,
+circular-hour baseline via vector averaging, monotonic severity banding — all pass
+adversarial hand-checks). Three detector defects fixed:
+
+- **HIGH (silent false negative) — password spraying (T1110.003) was structurally
+  undetectable.** `detectBruteForce` groups auth failures by *target user* and
+  requires ≥5 failures per user, but a spray is ~1 attempt against *many* accounts
+  from one source — so every per-user group is skipped and nothing fires. (The
+  detector's existing `ips.size > 3` "spray" branch is the opposite axis: one account
+  guessed from many IPs.) Added a source-keyed aggregation that counts DISTINCT
+  targeted accounts and fires `password_spray` when one source failed against ≥10
+  distinct accounts in the window, severity scaling with breadth.
+
+- **MEDIUM (false positive + coverage) — credential-dumping fired CRITICAL on the
+  name "sam".** `detectCredentialDumping` matched a bare `sam\b`, so "user sam logged
+  in" or a host `SAM01` raised a critical `credential_dumping` offense. SAM now
+  requires a dumping context (`reg save` / hive / `hklm\sam`), bare `shadow` is
+  anchored to `/etc/shadow`, and the common tools the prior pattern missed (procdump,
+  comsvcs.dll, secretsdump, dcsync, nanodump, esentutl ntds, vssadmin shadow) were
+  added — their absence was itself a silent miss.
+
+- **MEDIUM (false positive) — log-clearing fired CRITICAL on benign logs.**
+  `detectLogClearing` matched `rm.*\.log` (tripping on "Confirmed backup written to
+  /var/log/app.log" — "rm" *inside* "confirmed") and bare `1102` (any substring, e.g.
+  "1102 bytes"). `rm` is now command-bounded and event 1102 requires a
+  log/audit/security context token; genuine clears still fire.
+
+New test `tests/ueba-detectors.test.ts` drives the real exported detector functions.
+tsc + security gate green. (Additional lower-severity UEBA findings — slow-beacon
+window, remote-access baseline population, single-event privilege escalation,
+stddev severity floor, geo-less impossible-travel — are tracked for follow-up.)
+
 ## [2.267.0] - 2026-07-15
 
 ### Fixed (Round 143 — full-audit verified defect)
