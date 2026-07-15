@@ -9,9 +9,22 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.276.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.277.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.276.0) — Round 152: the suppression-rule cache was invalidated on every hit, defeating it on the hot
+> **Latest (2.277.0) — Round 153: UEBA follow-ups — remote-access baseline, zero-variance severity floor, slow
+> beacons, geo-less impossible-travel:** the remaining four detector findings from the UEBA/BLADE audit
+> (`server/uebaEngine.ts`). **(MED-HIGH, silent miss)** `detectAbnormalRemoteAccess` scored ssh/rdp/smb destinations
+> against an all-destinations baseline, so lateral movement was suppressed for network-chatty accounts — now scores
+> against a dedicated same-predicate `remoteDestsPerHour` baseline. **(MEDIUM, alert fatigue)** a zero-variance baseline
+> (e.g. always 1 source IP) inflated a 1-unit deviation to a z in the thousands → forced CRITICAL; `zScore` now takes a
+> count-scale `minStddev` floor (the fail-rate and byte-volume detectors left unfloored). **(HIGH, structural miss)**
+> beacons slower than ~2 min were invisible (10-min window / ≥5 samples) — beaconing now runs over a 4h window sliced
+> from the in-memory baseline logs (no new query) with the interval bound raised to 60 min. **(LOW-MED, FP)**
+> impossible-travel flagged any distinct-IP login pair as critical — now requires both IPs public, skips same-/24 egress
+> pools, and is downgraded to reflect the geo-less inference. `tests/ueba-detectors.test.ts` extended (41 assertions);
+> tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.276.0) — Round 152: the suppression-rule cache was invalidated on every hit, defeating it on the hot
 > path.** A verified full-audit finding (backlog cleanup). **LOW (perf):** `recordSuppressionHit`
 > (`server/suppressionEngine.ts`) fires for every suppressed alert on the realtime dispatch path and only bumps
 > `hit_count`/`last_hit_at` — neither of which participates in matching (which reads `conditions`/`expiresAt`/`isActive`)

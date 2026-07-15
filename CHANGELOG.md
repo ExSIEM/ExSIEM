@@ -2,6 +2,45 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.277.0] - 2026-07-15
+
+### Round 153 — UEBA follow-ups: remote-access baseline, zero-variance severity floor, slow beacons, geo-less impossible-travel
+
+The remaining four detector findings from the UEBA/BLADE audit (`server/uebaEngine.ts`):
+
+- **MED-HIGH (silent false negative) — lateral movement was suppressed for chatty
+  accounts.** `detectAbnormalRemoteAccess` counts distinct ssh/rdp/smb/winrm
+  destinations but scored them against `distinctDestsPerHour` (ALL destinations), so a
+  user with broad normal traffic (high all-dest mean) could never satisfy
+  `remoteHosts > allDestsMean`. Added a dedicated **same-predicate**
+  `remoteDestsPerHour` baseline and the detector now scores against it.
+
+- **MEDIUM (severity inflation / alert fatigue) — a zero-variance baseline forced
+  CRITICAL.** `buildBaseline` floors `stddev` at `0.001` only to avoid Infinity/NaN,
+  but that is orders of magnitude below the count metrics fed to `zScore`, so a
+  perfectly-stable baseline (e.g. a user always seen from exactly 1 IP) turned a
+  1-unit deviation into a z in the thousands → `critical` on a mild signal. `zScore`
+  now takes an optional `minStddev`; the count-based detectors pass a `1.0`
+  count-scale floor (matching the login-hour detector's existing `Math.max(stddev,
+  0.5)`). The brute-force fail-**rate** z-score (a value in `[0,1]`) and the
+  byte-volume detector are deliberately left unfloored.
+
+- **HIGH (structural silent false negative) — beacons slower than ~2 min were
+  invisible.** `detectBeaconing` only saw the 10-minute analysis window and required
+  ≥5 samples, so a 5-60-min-jittered C2 beacon never reached 5 samples. It now runs
+  over a wider `BEACON_WINDOW` (4 h) sliced from the **already-in-memory baseline
+  logs** (no extra query), and the interval upper bound is raised 10 min → 60 min.
+
+- **LOW-MED (false positive) — impossible-travel had no geolocation.**
+  `detectImpossibleTravel` flagged any two distinct-IP logins within 30 min as
+  critical — VPN reconnects, cellular↔Wi-Fi, and NAT egress all tripped it. It now
+  requires **both IPs public** (an internal VPN/NAT/DHCP change is not travel), skips
+  same-/24 (/48 for IPv6) egress pools, is downgraded critical/high → high/medium to
+  reflect the geo-less inference, and flags `geoVerified: false`.
+
+`tests/ueba-detectors.test.ts` extended (41 assertions, real detectors). tsc +
+security gate green.
+
 ## [2.276.0] - 2026-07-15
 
 ### Fixed (Round 152 — full-audit verified defect, backlog cleanup)
