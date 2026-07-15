@@ -11,7 +11,18 @@
 
 **Version 2.258.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.258.0) — Round 136: the enriched Cortex XDR parser wrote a process MD5 into the source-IP field:** a
+> **Latest (2.259.0) — Scheduled compliance reports were configured but never dispatched.** Last of the four greenlit
+> dead-knob features. `compliance_reports` persists `isScheduled`/`scheduleFrequency`/`nextScheduledRun` (the UI shows a
+> report as "scheduled"), but nothing read them — `nextScheduledRun`/`lastGeneratedAt`/`generationCount` had zero
+> readers/writers, so a "monthly" report never auto-generated or emailed (the existing `reportScheduler` drives a
+> different cron-string table). **Fix —** a leader-gated 60 s dispatcher (`complianceReportScheduler.ts`) that **claims
+> each due report atomically** (advances `next_scheduled_run` in the same guarded UPDATE → double-send-safe), backfills a
+> NULL next-run, advances via **calendar arithmetic** (month-end clamped, loops past missed slots), and generates +
+> emails via shared `createComplianceRun`/`evaluateComplianceRun` helpers extracted from the HTTP route (no attestation
+> drift) + the safe `sendScheduledReportEmail`. Cluster singleton. Verified on a live Postgres (10 assertions:
+> claim/advance/one-completed-run, future-skip, NULL-backfill, idempotent re-sweep, calendar math incl. leap year). Gate
+> invariant #259; gate 343, tsc + smoke (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
+> **Previous (2.258.0) — Round 136: the enriched Cortex XDR parser wrote a process MD5 into the source-IP field:** a
 > verified full-audit finding — a sibling of the earlier Cortex XDR `sourceIp=username` bug, in a *different* parser
 > function. **HIGH:** `parseCortexXDREnrichedJson` (`server/logParsers.ts`) resolved its source IP as
 > `obj.local_ip ?? obj.actor_process_image_md5`. Cortex XDR file/process detections (malware, suspicious-binary) carry

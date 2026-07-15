@@ -2,6 +2,45 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.259.0] - 2026-07-15
+
+### Scheduled compliance reports were configured but never dispatched — "scheduled monthly" did nothing
+
+Last of the four dead-config-knob features the user greenlit. `compliance_reports` persists
+`isScheduled` / `scheduleFrequency` / `nextScheduledRun` (and the UI shows a report as
+"scheduled"), but **no code ever read them** — `nextScheduledRun`, `lastGeneratedAt`, and
+`generationCount` had zero readers/writers anywhere, so a report marked "monthly" never
+auto-generated or emailed. (The existing `reportScheduler.ts` drives a *different*,
+cron-string table, `scheduled_reports`, and never touches `compliance_reports`.)
+
+- **Fix — a leader-gated dispatcher (`server/complianceReportScheduler.ts`, wired in
+  `server/index.ts`).** A 60-second sweep:
+  - **claims each due report atomically** — `UPDATE … SET next_scheduled_run = <next>,
+    last_generated_at = NOW(), generation_count += 1 WHERE id = … AND is_scheduled AND
+    next_scheduled_run <= NOW()`. Because the advance happens in the same statement guarded
+    by `next_scheduled_run <= NOW()`, a second leader/tick can't re-claim an already-advanced
+    row — the double-send guard (mirrors `reportScheduler`'s proven CAS pattern).
+  - **backfills** `nextScheduledRun` on first sight for scheduled reports that never had one
+    (every template-created report), so a NULL is neither treated as due-now (firing
+    everything at once) nor never-fires.
+  - advances via **calendar arithmetic** (`daily/weekly/monthly/quarterly/annually`) that
+    clamps month/quarter/year to the target month's last day (Jan 31 + 1mo → Feb 28/29, not
+    Mar 3) and **loops past slots missed during downtime** so a long outage fires once, not N
+    times.
+  - **generates + emails**: the compliance-attestation evaluation was extracted from the
+    `/compliance-reports/:id/generate` route into shared exported helpers
+    (`createComplianceRun` + `evaluateComplianceRun`) so the HTTP path and the scheduler share
+    one implementation (no drift on a compliance score), then emails recipients via the
+    existing `sendScheduledReportEmail` (which already no-ops safely on empty recipients /
+    `SENDGRID_API_KEY` unset and never throws). Per-report failures are isolated so one bad
+    report never aborts the sweep. Runs as a cluster singleton (`onBecomeLeader` /
+    `onLoseLeader`), never per node.
+
+Verified end-to-end against a live Postgres (10 assertions): calendar arithmetic incl.
+month-end clamp + leap year; a due report is claimed, its `next_scheduled_run` advanced to a
+future slot, `generation_count` incremented, and exactly one **completed** run produced; a
+future-dated report is not claimed; a NULL-next report is backfilled; and a second immediate
+sweep does **not** re-generate the already-advanced report (idempotent). Gate invariant #259.
 ## [2.258.0] - 2026-07-14
 
 ### Round 136 — enriched Cortex XDR parser wrote a process MD5 into the source-IP field

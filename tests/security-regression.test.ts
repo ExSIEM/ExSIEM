@@ -2932,6 +2932,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers.ts parseCortexXDREnrichedJson: sourceIp (localIp) must not fall back to actor_process_image_md5 (a hash in an IP-typed field corrupts correlation/GeoIP)");
 }
 
+// ── 259. Scheduled compliance reports must actually be dispatched ─
+{
+  const cs = stripComments(read("server/complianceReportScheduler.ts"));
+  const idx = stripComments(read("server/index.ts"));
+  // compliance_reports.isScheduled/scheduleFrequency/nextScheduledRun were persisted +
+  // shown in the UI but nothing read them — a "scheduled monthly" report never generated
+  // or emailed. A leader-gated sweep must claim due rows atomically (advancing
+  // next_scheduled_run so a second node can't double-send), generate + email, and startup
+  // must wire it as a cluster singleton.
+  ok(/UPDATE compliance_reports[\s\S]{0,200}next_scheduled_run = \$\{next\}[\s\S]{0,200}WHERE id = \$\{r\.id\} AND is_scheduled = true AND next_scheduled_run <= NOW\(\)/.test(cs),
+    "complianceReportScheduler.ts: the sweep must atomically claim due reports by advancing next_scheduled_run only while still due (double-send guard)");
+  ok(/addMonthsUTC/.test(cs) && /Math\.min\(day, lastDay\)/.test(cs),
+    "complianceReportScheduler.ts: month/quarter/year advance must clamp to month-end (calendar arithmetic), not overflow");
+  ok(/initComplianceReportScheduler\(\)/.test(idx) && /onLoseLeader\(\(\) => stopComplianceReportScheduler\(\)\)/.test(idx),
+    "index.ts: the compliance report scheduler must be started leader-gated (cluster singleton) and stopped on demotion");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

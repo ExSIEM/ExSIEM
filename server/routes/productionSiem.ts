@@ -2934,6 +2934,68 @@ router.post("/compliance-reports", isAuthenticated, requireContentDev, enforceTe
   }
 });
 
+// Create a 'generating' compliance-report run row. Shared by the HTTP generate route
+// and the scheduled-report dispatcher so both create runs identically.
+export async function createComplianceRun(
+  reportId: string, tenantId: string, generatedBy: string | null, periodStart: Date, periodEnd: Date,
+): Promise<{ id: string }> {
+  const [run] = await db.insert(complianceReportRuns).values({
+    reportId, tenantId, periodStart, periodEnd, generatedBy: generatedBy ?? null, status: 'generating',
+  }).returning();
+  return run as { id: string };
+}
+
+// Evaluate the REAL, evidence-based security-posture controls for a tenant over the
+// report period and finalize the run (completed with a score, or failed honestly —
+// never a fabricated passing result). Awaitable so the scheduler can email on completion.
+// Extracted from the /generate route so the HTTP path and the scheduled dispatcher share
+// one attestation implementation (no drift on a compliance score).
+export async function evaluateComplianceRun(
+  runId: string, tenantId: string, periodStart: Date, periodEnd: Date,
+): Promise<{ overallScore: number; passed: number; failed: number; partial: number } | null> {
+  try {
+    const cnt = async (from: any, where: any): Promise<number> => {
+      const r: any = await db.select({ n: count() }).from(from).where(where);
+      return Number(r?.[0]?.n ?? 0);
+    };
+    const checks: Array<{ pass: boolean; partial?: boolean }> = [];
+    // 1. Log visibility — at least one active ingestion source.
+    checks.push({ pass: await cnt(logIngestionSources, and(eq(logIngestionSources.tenantId, tenantId), eq(logIngestionSources.status, "active"))) > 0 });
+    // 2. Detection coverage — at least one enabled correlation rule.
+    checks.push({ pass: await cnt(correlationRules, and(eq(correlationRules.tenantId, tenantId), eq(correlationRules.isEnabled, true))) > 0 });
+    // 3. Continuous monitoring — logs actually ingested in the period (both ends bounded).
+    checks.push({ pass: await cnt(securityLogs, and(eq(securityLogs.tenantId, tenantId), gte(securityLogs.timestamp, periodStart), lte(securityLogs.timestamp, periodEnd))) > 0 });
+    // 4. Incident response — offenses in the period are being triaged.
+    const totalOff = await cnt(offenses, and(eq(offenses.tenantId, tenantId), gte(offenses.createdAt, periodStart), lte(offenses.createdAt, periodEnd)));
+    if (totalOff === 0) {
+      checks.push({ pass: true });
+    } else {
+      const resolvedOff = await cnt(offenses, and(eq(offenses.tenantId, tenantId), gte(offenses.createdAt, periodStart), lte(offenses.createdAt, periodEnd), inArray(offenses.status, ["resolved", "closed", "false_positive"] as any)));
+      const ratio = resolvedOff / totalOff;
+      checks.push({ pass: ratio >= 0.7, partial: ratio > 0 && ratio < 0.7 });
+    }
+    // 5. Alerting / response integration — at least one enabled connector.
+    checks.push({ pass: await cnt(integrationConnectors, and(eq(integrationConnectors.tenantId, tenantId), eq(integrationConnectors.isEnabled, true))) > 0 });
+
+    const passed = checks.filter(c => c.pass).length;
+    const partial = checks.filter(c => !c.pass && c.partial).length;
+    const failed = checks.length - passed - partial;
+    const overallScore = Math.round((100 * (passed + 0.5 * partial)) / checks.length);
+
+    await db.update(complianceReportRuns)
+      .set({ status: 'completed', completedAt: new Date(), overallScore, passedControls: passed, failedControls: failed, partialControls: partial, notApplicableControls: 0 })
+      .where(and(eq(complianceReportRuns.id, runId), eq(complianceReportRuns.tenantId, tenantId)));
+    return { overallScore, passed, failed, partial };
+  } catch (e) {
+    siemLog.error(`Error evaluating compliance report run: ${(e as any)?.message ?? String((e as any))}`, { stack: (e as any)?.stack });
+    await db.update(complianceReportRuns)
+      .set({ status: 'failed', completedAt: new Date() })
+      .where(and(eq(complianceReportRuns.id, runId), eq(complianceReportRuns.tenantId, tenantId)))
+      .catch(() => {});
+    return null;
+  }
+}
+
 router.post("/compliance-reports/:id/generate", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
@@ -2941,99 +3003,38 @@ router.post("/compliance-reports/:id/generate", isAuthenticated, requireAnalyst,
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
     }
-    
+
     const validation = complianceGenerateSchema.safeParse(req.body);
     if (!validation.success) {
       return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
     }
-    
+
     const [report] = await db.select().from(complianceReports)
       .where(and(eq(complianceReports.id, req.params.id), eq(complianceReports.tenantId, tenantId)));
-    
+
     if (!report) {
       return res.status(404).json({ error: "Report not found" });
     }
-    
-    const periodStart = validation.data.periodStart 
-      ? new Date(validation.data.periodStart) 
+
+    const periodStart = validation.data.periodStart
+      ? new Date(validation.data.periodStart)
       : new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-    const periodEnd = validation.data.periodEnd 
-      ? new Date(validation.data.periodEnd) 
+    const periodEnd = validation.data.periodEnd
+      ? new Date(validation.data.periodEnd)
       : new Date();
-    
-    const [run] = await db.insert(complianceReportRuns).values({
-      reportId: req.params.id,
-      tenantId,
-      periodStart,
-      periodEnd,
-      generatedBy: userId,
-      status: 'generating'
-    }).returning();
-    
+
+    const run = await createComplianceRun(req.params.id, tenantId, userId, periodStart, periodEnd);
+
     auditLog(SecurityEvents.DATA_EXPORT, { userId,
       action: 'compliance_report_generation_started',
       reportId: req.params.id,
       runId: run.id,
       tenantId
     });
-    
-    // Evaluate REAL, evidence-based security-posture controls for this tenant
-    // over the report period (this previously fabricated a fixed 80% / 45-passed
-    // "completed" result for every tenant and framework — a false attestation).
-    // These generic controls map to common requirements across PCI/HIPAA/ISO/
-    // NIST (logging visibility, detection coverage, continuous monitoring,
-    // incident response, alerting). On evaluation failure we mark the run
-    // `failed` rather than invent a passing score.
-    setImmediate(async () => {
-      try {
-        const cnt = async (from: any, where: any): Promise<number> => {
-          const r: any = await db.select({ n: count() }).from(from).where(where);
-          return Number(r?.[0]?.n ?? 0);
-        };
-        const checks: Array<{ pass: boolean; partial?: boolean }> = [];
 
-        // 1. Log visibility — at least one active ingestion source.
-        checks.push({ pass: await cnt(logIngestionSources, and(eq(logIngestionSources.tenantId, tenantId), eq(logIngestionSources.status, "active"))) > 0 });
-        // 2. Detection coverage — at least one enabled correlation rule.
-        checks.push({ pass: await cnt(correlationRules, and(eq(correlationRules.tenantId, tenantId), eq(correlationRules.isEnabled, true))) > 0 });
-        // 3. Continuous monitoring — logs actually ingested in the period.
-        // Bound BOTH ends: a historical/closed-period report (periodEnd in the
-        // past) must attest only to evidence WITHIN the window. With only the
-        // periodStart lower bound, all post-period logs/offenses were counted, so
-        // a tenant that logged nothing during the attested quarter but started
-        // later still "passed" — a false attestation on exactly the audit reports
-        // that matter.
-        checks.push({ pass: await cnt(securityLogs, and(eq(securityLogs.tenantId, tenantId), gte(securityLogs.timestamp, periodStart), lte(securityLogs.timestamp, periodEnd))) > 0 });
-        // 4. Incident response — offenses in the period are being triaged.
-        const totalOff = await cnt(offenses, and(eq(offenses.tenantId, tenantId), gte(offenses.createdAt, periodStart), lte(offenses.createdAt, periodEnd)));
-        if (totalOff === 0) {
-          checks.push({ pass: true }); // nothing outstanding to respond to
-        } else {
-          const resolvedOff = await cnt(offenses, and(eq(offenses.tenantId, tenantId), gte(offenses.createdAt, periodStart), lte(offenses.createdAt, periodEnd), inArray(offenses.status, ["resolved", "closed", "false_positive"] as any)));
-          const ratio = resolvedOff / totalOff;
-          checks.push({ pass: ratio >= 0.7, partial: ratio > 0 && ratio < 0.7 });
-        }
-        // 5. Alerting / response integration — at least one enabled connector.
-        checks.push({ pass: await cnt(integrationConnectors, and(eq(integrationConnectors.tenantId, tenantId), eq(integrationConnectors.isEnabled, true))) > 0 });
+    // Evaluate in the background so the request returns 202 immediately.
+    setImmediate(() => { evaluateComplianceRun(run.id, tenantId, periodStart, periodEnd).catch(() => {}); });
 
-        const passed = checks.filter(c => c.pass).length;
-        const partial = checks.filter(c => !c.pass && c.partial).length;
-        const failed = checks.length - passed - partial;
-        const overallScore = Math.round((100 * (passed + 0.5 * partial)) / checks.length);
-
-        await db.update(complianceReportRuns)
-          .set({ status: 'completed', completedAt: new Date(), overallScore, passedControls: passed, failedControls: failed, partialControls: partial, notApplicableControls: 0 })
-          .where(and(eq(complianceReportRuns.id, run.id), eq(complianceReportRuns.tenantId, tenantId)));
-      } catch (e) {
-        siemLog.error(`Error evaluating compliance report run: ${(e as any)?.message ?? String((e as any))}`, { stack: (e as any)?.stack });
-        // Fail honestly — never leave a fabricated passing result.
-        await db.update(complianceReportRuns)
-          .set({ status: 'failed', completedAt: new Date() })
-          .where(and(eq(complianceReportRuns.id, run.id), eq(complianceReportRuns.tenantId, tenantId)))
-          .catch(() => {});
-      }
-    });
-    
     res.status(202).json({ message: "Report generation started", runId: run.id });
   } catch (error: any) {
     siemLog.error(`Error generating compliance report: ${error?.message ?? String(error)}`, { stack: error?.stack });

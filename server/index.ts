@@ -90,6 +90,7 @@ import { seedDefaultPolicies } from "./aiTaskPolicies";
 import { getHardwareProfile } from "./aiHarnessProfiler";
 import { startBreachLikelihoodScheduler } from "./breachLikelihoodEngine";
 import { initReportScheduler } from "./reportScheduler";
+import { initComplianceReportScheduler, stopComplianceReportScheduler } from "./complianceReportScheduler";
 import { startEnrichmentWorker } from "./iocEnrichmentService";
 import { setupTimescaleDB } from "./timescaledbSetup";
 import { clickhouse } from "./clickhouseClient";
@@ -572,6 +573,11 @@ async function startServer(): Promise<void> {
       onBecomeLeader(() => startPartitionScheduler());
       onBecomeLeader(() => startRollupRefresher());
       onBecomeLeader(() => startDistinctRollupRefresher());
+      // Scheduled compliance-report dispatch (isScheduled/scheduleFrequency were
+      // persisted + shown in the UI but nothing generated/emailed them). Cluster
+      // singleton — one node advances nextScheduledRun + emails, never per-node.
+      onBecomeLeader(() => { initComplianceReportScheduler().catch((err: any) => startLog.warn(`[Compliance Scheduler] Init skipped: ${err?.message ?? String(err)}`)); });
+      onLoseLeader(() => stopComplianceReportScheduler());
       // Same singleton requirement: persistSystemMetrics appends per-tenant
       // system_metrics / system_health_metrics rows (no upsert), so it must run on
       // exactly one node, not every node's worker-1.
