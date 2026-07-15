@@ -11,7 +11,23 @@
 
 **Version 2.284.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.284.0) — Round 159: threat-intel/IOC audit — simulated-intel labeling, feed-poison filter, IOC-rep
+> **Latest (2.285.0) — Round 160: SOAR/ExQL/integration-delivery defects.** Six verified findings from a multi-agent
+> sweep of SOAR executors, the ExQL read path, and outbound notification delivery. **(a)** SOAR `block_ip` never read
+> `config.ipList`, the field the DDoS / DNS-hijacking / API-abuse out-of-box playbooks use to block the top-N attack
+> sources — so those steps blocked a single fallback IP (or failed) while reporting success; it now blocks the whole
+> list. **(b)** ExQL `alerts ip:X` returned **every** alert in the tenant: `buildAlertCondition` had no `sourceIp`/
+> `destinationIp` case and fell through to `1=1`. Both now map to the `metadata->>'sourceIp'`/`'destinationIp'` JSONB
+> path (the alerts table has no IP column) and the `ip:` pair is OR'd, matching the federated IP-pivot. **(c)** ExQL
+> `offenses | where sourceIp = … OR …` crashed with a Postgres "column does not exist" 500 (offenses have no inline IP
+> column); a field-aware mapper now routes IP fields to a description/title text match. **(d)** The `twilio` connector
+> had **no delivery adapter** — it was creatable, passed "Test", and then silently dropped 100% of alerts via the
+> dispatcher's `Unsupported provider` default; a real `sendTwilioNotification` adapter is wired in. **(e)** The dead
+> `stix_taxii` provider (no adapter) is removed from the create schemas. **(f)** Integration "Test" promoted a connector
+> to `active` on any HTTP < 500 — including 401/403/404 — so a revoked-token/wrong-URL endpoint was flagged healthy while
+> dropping every dispatch; auth-failure/not-found now fail the test. tsc + security gate green (+5 invariants: #287–#291).
+> See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.284.0) — Round 159: threat-intel/IOC audit — simulated-intel labeling, feed-poison filter, IOC-rep
 > verdict, attribution ambiguity:** a three-facet adversarial audit. Tenant isolation, SSRF (MISP fully guarded), TLS,
 > and SQL-injection all came back **clean**; `threatIntelHub`'s remote fetch is inert dead code. Four fixes: **(HIGH,
 > honesty)** the community network's built-in demo IOCs (random "seen-by-N" counts + malware families) were served

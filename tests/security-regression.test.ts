@@ -3293,6 +3293,58 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers.ts parseJumpCloudB234Json: sourceIp must not fall back to useragent.os (an OS string, not an IP)");
 }
 
+// ── 287. SOAR block_ip must honor config.ipList (multi-source blocks) ─
+{
+  const se = read("server/soarEngine.ts");
+  // DDoS / DNS-hijack / API-abuse playbooks author `ipList` (top-N sources). The
+  // executor never read it, so it blocked at most one fallback IP while reporting
+  // success — the real attack sources went unblocked.
+  ok(/const listRaw = config\.ipList/.test(se),
+    "soarEngine.ts block_ip: must read config.ipList so multi-source blocks are not silently no-op'd");
+}
+
+// ── 288. Twilio must have a real delivery adapter; dead stix_taxii provider removed ─
+{
+  const svc = read("server/integrationService.ts");
+  ok(/export async function sendTwilioNotification/.test(svc) && /case 'twilio':/.test(svc),
+    "integrationService.ts: twilio connector must have a real adapter + dispatcher case (was falling to 'Unsupported provider')");
+  const ir = read("server/integrationRoutes.ts");
+  const ps = read("server/routes/productionSiem.ts");
+  // stix_taxii had no adapter — a connector you could create + 'Test' green while it
+  // dropped 100% of alerts. Removed from both provider enums until implemented.
+  ok(!/'stix_taxii'/.test(ir) && !/'stix_taxii'/.test(ps),
+    "stix_taxii (no delivery adapter) must not be an accepted provider in the integration create schemas");
+}
+
+// ── 289. Integration Test must not promote a connector to active on 401/403/404 ─
+{
+  const ps = read("server/routes/productionSiem.ts");
+  // Only 'active' connectors receive alerts; a revoked token (401/403) or wrong URL
+  // (404) flagged healthy would silently drop every dispatch.
+  ok(/resp\.status < 500 && resp\.status !== 401 && resp\.status !== 403 && resp\.status !== 404/.test(ps),
+    "productionSiem.ts integration Test: auth-failure/not-found responses must fail the reachability test, not activate the connector");
+}
+
+// ── 290. ExQL alerts source must filter sourceIp/destinationIp via metadata JSONB, not 1=1 ─
+{
+  const eq = read("server/exqlEngine.ts");
+  // buildAlertCondition had no IP case → fell to `1=1`, so `alerts ip:X` returned
+  // EVERY alert. alerts keep IPs in metadata->>'sourceIp'/'destinationIp'.
+  ok(/\$\{alerts\.metadata\}->>\$\{key\}/.test(eq),
+    "exqlEngine.ts buildAlertCondition: sourceIp/destinationIp must map to alerts.metadata JSONB, not fall through to 1=1");
+}
+
+// ── 291. ExQL offenses where_or must not emit a non-existent IP column (500) ─
+{
+  const eq = read("server/exqlEngine.ts");
+  // `offenses | where sourceIp = .. OR ..` routed through generic buildCondition,
+  // emitting `"sourceIp" = ..` → column-does-not-exist → 500. A field-aware mapper
+  // now routes IP fields to the description/title text match instead.
+  ok(/const buildOffenseFieldCond = /.test(eq) &&
+     /group\.map\(f => buildOffenseFieldCond\(f\)\)/.test(eq),
+    "exqlEngine.ts offenses where_or: IP fields must route through buildOffenseFieldCond, not emit a non-existent column");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

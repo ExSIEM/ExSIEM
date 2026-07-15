@@ -849,6 +849,40 @@ export async function sendSplunkHECNotification(
   }
 }
 
+export async function sendTwilioNotification(
+  config: { accountSid?: string; authToken?: string; fromNumber?: string; from?: string; toNumber?: string; to?: string },
+  payload: NotificationPayload
+): Promise<IntegrationResult> {
+  try {
+    const accountSid = config.accountSid;
+    const authToken = config.authToken;
+    const from = config.fromNumber || config.from;
+    const to = config.toNumber || config.to;
+    if (!accountSid || !authToken || !from || !to) {
+      return { success: false, provider: 'twilio', error: 'Twilio requires accountSid, authToken, fromNumber and toNumber' };
+    }
+    // Twilio SMS body cap is 1600 chars; keep it terse and within the limit.
+    const smsBody = `[${payload.severity.toUpperCase()}] ${payload.title}\n${payload.message}` +
+      `${payload.sourceIp ? `\nSource IP: ${payload.sourceIp}` : ''}`;
+    const url = `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(accountSid)}/Messages.json`;
+    const auth = Buffer.from(`${accountSid}:${authToken}`).toString('base64');
+    const form = new URLSearchParams({ From: from, To: to, Body: smsBody.slice(0, 1600) }).toString();
+    const response = await safeFetchJson(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Authorization': `Basic ${auth}`,
+      },
+      body: form,
+      timeoutMs: 10000,
+    });
+    if (!response.ok) throw new Error(`Twilio API error: ${response.status}`);
+    return { success: true, provider: 'twilio' };
+  } catch (error) {
+    return { success: false, provider: 'twilio', error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 export async function sendEmailNotification(
   config: { from?: string; to?: string | string[]; fromEmail?: string; toEmails?: string | string[]; },
   payload: NotificationPayload
@@ -992,6 +1026,9 @@ export async function sendNotificationToAllIntegrations(
             break;
           case 'splunk_hec':
             result = await sendSplunkHECNotification(config as any, payload);
+            break;
+          case 'twilio':
+            result = await sendTwilioNotification(config as any, payload);
             break;
           default:
             result = { success: false, provider: connector.provider, error: 'Unsupported provider' };

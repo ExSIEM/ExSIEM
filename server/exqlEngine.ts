@@ -4008,7 +4008,20 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         const conditions: any[] = tenantId ? [eq(alerts.tenantId, tenantId)] : [];
         if (parsed.timeRange?.start) conditions.push(gte(alerts.createdAt, parsed.timeRange.start));
         if (parsed.timeRange?.end)   conditions.push(lte(alerts.createdAt, parsed.timeRange.end));
-        for (const f of parsed.filters) conditions.push(buildAlertCondition(f));
+        // The `ip:X` shortcut pushes sourceIp=X AND destinationIp=X with the SAME
+        // value, meaning "X is source OR destination". Mirror the securityLogs
+        // handling: OR the pair. AND'ing them would require an alert whose source
+        // AND destination both equal X — essentially never true.
+        {
+          const ipF = parsed.filters.filter(f => f.field === "sourceIp" || f.field === "destinationIp");
+          const rest = parsed.filters.filter(f => f.field !== "sourceIp" && f.field !== "destinationIp");
+          if (ipF.length >= 2 && ipF[0].value === ipF[1].value) {
+            conditions.push(or(buildAlertCondition(ipF[0]), buildAlertCondition(ipF[1])));
+          } else {
+            for (const f of ipF) conditions.push(buildAlertCondition(f));
+          }
+          for (const f of rest) conditions.push(buildAlertCondition(f));
+        }
         for (const p of parsed.pipes) {
           if (p.type === "where") conditions.push(buildAlertCondition(p.args as Filter));
           else if (p.type === "where_or") {
@@ -4054,11 +4067,27 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         if (parsed.timeRange?.start) conditions.push(gte(offenses.createdAt, parsed.timeRange.start));
         if (parsed.timeRange?.end)   conditions.push(lte(offenses.createdAt, parsed.timeRange.end));
 
+        // The offenses table has NO inline source_ip/destination_ip column (its
+        // IPs live in the joined offense_artifacts). The generic buildCondition()
+        // would emit `"sourceIp" = …` → Postgres "column does not exist" → 500 for
+        // the OR form, while the manual loop below simply dropped them (silently
+        // unfiltered → every offense returned). Best-effort: match the IP against
+        // the offense description/title text (where detectors record it) rather
+        // than crashing or ignoring the filter.
+        const buildOffenseFieldCond = (f: Filter): any => {
+          if (f.field === "sourceIp" || f.field === "destinationIp") {
+            return isNegLike(f.operator)
+              ? and(sourceLike(offenses.title, f.value, f.operator), sourceLike(offenses.description, f.value, f.operator))
+              : or(sourceLike(offenses.title, f.value, "contains"), sourceLike(offenses.description, f.value, "contains"));
+          }
+          return buildCondition(offenses, f);
+        };
+
         for (const p of parsed.pipes) {
           if (p.type === "where_or") {
             const orGroups = (p.args.orGroups as Filter[][]);
             const ors = orGroups.map(group => {
-              const andConds = group.map(f => buildCondition(offenses, f));
+              const andConds = group.map(f => buildOffenseFieldCond(f));
               return andConds.length === 1 ? andConds[0] : and(...andConds);
             });
             if (ors.length > 0) conditions.push(ors.length === 1 ? ors[0] : or(...ors));
@@ -4069,7 +4098,16 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           ...parsed.filters,
           ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as Filter),
         ];
-        for (const f of allFilters) {
+        // `ip:X` pushes sourceIp=X AND destinationIp=X (same value → "source OR
+        // dest"); OR the pair rather than AND (mirrors the alerts/securityLogs path).
+        const offIpF = allFilters.filter(f => f.field === "sourceIp" || f.field === "destinationIp");
+        const offRest = allFilters.filter(f => f.field !== "sourceIp" && f.field !== "destinationIp");
+        if (offIpF.length >= 2 && offIpF[0].value === offIpF[1].value) {
+          conditions.push(or(buildOffenseFieldCond(offIpF[0]), buildOffenseFieldCond(offIpF[1])));
+        } else {
+          for (const f of offIpF) conditions.push(buildOffenseFieldCond(f));
+        }
+        for (const f of offRest) {
           const op = f.operator;
           if (f.field === "severity") {
             // Ordered severity comparison ranks within the offense severity domain;
@@ -6851,6 +6889,17 @@ function buildAlertCondition(filter: Filter): any {
   if (filter.field === "title")      return sourceLike(alerts.title, filter.value, op);
   if (filter.field === "assignedTo") return sourceLike(alerts.assignedTo, filter.value, op);
   if (filter.field === "source")     return sourceLike(alerts.title, filter.value, op);
+  if (filter.field === "sourceIp" || filter.field === "destinationIp") {
+    // The alerts table has NO source_ip/destination_ip column — the IPs live in
+    // metadata JSONB (same predicate the federated IP-pivot in routes.ts uses:
+    // `metadata->>'sourceIp'` / `metadata->>'destinationIp'`). Without this case
+    // both fields fell through to `1=1`, so `alerts ip:X` silently matched
+    // EVERY alert in the tenant instead of the ones tied to that IP.
+    const key = filter.field === "sourceIp" ? "sourceIp" : "destinationIp";
+    const col = sql`(${alerts.metadata}->>${key})`;
+    if (op === "in" || op === "not_in") return sourceInList(col, filter.value.split(","), op);
+    return sourceEq(col, filter.value, op);
+  }
   return sql`1=1`;
 }
 

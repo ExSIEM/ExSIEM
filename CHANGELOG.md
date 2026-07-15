@@ -2,6 +2,35 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.285.0] - 2026-07-15
+
+### Fixed (Round 160 — SOAR / ExQL / integration-delivery defects, multi-agent sweep)
+- **SOAR `block_ip` ignored `config.ipList`** — HIGH. `server/soarEngine.ts` only read a single `ip`/`target`/`field`/
+  `source`, never `ipList` — the field the DDoS, DNS-hijacking and API-abuse out-of-box playbooks author to block the
+  top-N attack sources. Those steps blocked one fallback IP (or threw "No IP address specified") while reporting success,
+  so containment silently didn't happen. **Fix:** normalize `ipList` (array or comma/space-separated string) and block
+  every entry, falling back to the single IP only when no list is authored.
+- **ExQL `alerts ip:X` returned every alert in the tenant** — HIGH. `buildAlertCondition` (`server/exqlEngine.ts`) had no
+  `sourceIp`/`destinationIp` case, so the `ip:` shortcut's filters fell through to `1=1` (no-op) → an analyst pivoting on
+  an attacker IP got the tenant's entire alert list, unfiltered and unwarned. **Fix:** map both fields to the
+  `metadata->>'sourceIp'`/`'destinationIp'` JSONB path (the alerts table has no IP column — matches the federated
+  IP-pivot in `routes.ts`) and OR the `ip:` pair instead of AND'ing it.
+- **ExQL `offenses | where sourceIp = … OR …` threw a 500** — MEDIUM. The `where_or` path routed offense IP filters
+  through the generic `buildCondition`, emitting `"sourceIp" = …` for a column that doesn't exist → Postgres error →
+  HTTP 500 (the single-`where` form silently dropped it instead). **Fix:** a field-aware `buildOffenseFieldCond` routes
+  IP fields to a description/title text match (offenses store IPs in the joined artifacts, not inline) and OR's the pair.
+- **`twilio` connector had no delivery adapter** — HIGH. `twilio` was an accepted provider (auto-typed `sms`) and passed
+  "Test", but the dispatcher switch had no case → it fell to the `Unsupported provider` default, dropping 100% of alerts
+  while the connector showed healthy. **Fix:** real `sendTwilioNotification` adapter (Twilio Messages API, Basic auth,
+  form-encoded) + dispatcher case.
+- **Dead `stix_taxii` provider removed** — HIGH. Same silent-drop class as twilio but with no protocol implementation;
+  removed from both create-schema provider enums and the connector-type derivation until a real adapter exists.
+- **Integration "Test" activated auth-broken endpoints** — MEDIUM. `server/routes/productionSiem.ts` promoted a
+  connector to `active` on any HTTP `< 500`, including 401/403 (revoked token) and 404 (wrong URL). Only `active`
+  connectors receive alerts, so an auth-broken endpoint was flagged healthy and dropped every dispatch. **Fix:** treat
+  401/403/404 as a failed test (400/405/429 still count as reachable — webhooks often reject a bare HEAD/GET).
+- Security-regression gate: **+5 invariants (#287–#291)**, 395 total, all green. tsc clean; smoke 13,882 passing.
+
 ## [2.284.0] - 2026-07-15
 
 ### Round 159 — threat-intel/IOC audit: simulated-intel labeling, feed-poison filter, IOC-rep verdict, attribution ambiguity

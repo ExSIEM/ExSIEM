@@ -224,21 +224,31 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
           : (config.field && context.triggerData?.[config.field]) ? context.triggerData[config.field]
           : (config.source === "enrichment_result") ? enrichIp
           : null;
-        const ip = rawIp || context.sourceIp || context.triggerData?.sourceIp;
-        if (!ip || String(ip).startsWith("{{")) throw new Error("No IP address specified for block");
+        // `config.ipList` names the top-N attack sources to block — the shape the
+        // DDoS / DNS-hijacking / API-abuse out-of-box playbooks author. The executor
+        // never read it, so those steps blocked at most a single fallback IP (or
+        // failed) while the real source list went unblocked yet reported success.
+        // Accept an array or a comma/space-separated (possibly interpolated) string.
+        const listRaw = config.ipList;
+        let ipList: string[] = Array.isArray(listRaw)
+          ? listRaw.map(v => String(v))
+          : (typeof listRaw === "string" ? listRaw.split(/[\s,]+/) : []);
+        ipList = ipList.map(v => v.trim()).filter(v => v && !v.startsWith("{{"));
+        const singleIp = rawIp || context.sourceIp || context.triggerData?.sourceIp;
+        const ips = ipList.length ? ipList : (singleIp && !String(singleIp).startsWith("{{") ? [singleIp] : []);
+        if (ips.length === 0) throw new Error("No IP address specified for block");
+        const ip = ips[0];
         // Record the block action — in production this would call firewall API
-        output = {
-          action: "ip_blocked",
-          ip,
-          method: config.method || "internal_blocklist",
-          message: `IP ${ip} added to blocklist`,
-        };
+        output = ips.length === 1
+          ? { action: "ip_blocked", ip, method: config.method || "internal_blocklist", message: `IP ${ip} added to blocklist` }
+          : { action: "ip_blocked", ips, count: ips.length, method: config.method || "internal_blocklist", message: `${ips.length} IPs added to blocklist: ${ips.join(", ")}` };
         // Create an alert for visibility
         if (context.tenantId) {
+          const who = ips.length === 1 ? `IP ${ip}` : `${ips.length} IPs: ${ips.join(", ")}`;
           await db.insert(alerts).values({
             tenantId: context.tenantId,
-            title: `SOAR: IP ${ip} blocked`,
-            description: `Playbook "${context.playbookName}" automatically blocked IP ${ip}`,
+            title: ips.length === 1 ? `SOAR: IP ${ip} blocked` : `SOAR: ${ips.length} IPs blocked`,
+            description: `Playbook "${context.playbookName}" automatically blocked ${who}`,
             severity: "high",
             category: "policy_violation",
             status: "new",

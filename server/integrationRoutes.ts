@@ -94,7 +94,7 @@ const createIntegrationSchema = z.object({
   name: z.string().min(1).max(100),
   description: z.string().optional(),
   connectorType: z.enum(['ticketing', 'notification', 'threat_intel', 'siem_export', 'soar', 'email', 'sms', 'chat']),
-  provider: z.enum(['slack', 'discord', 'teams', 'telegram', 'mattermost', 'email_smtp', 'custom_webhook', 'jira', 'servicenow', 'pagerduty', 'opsgenie', 'ntfy', 'twilio', 'stix_taxii']),
+  provider: z.enum(['slack', 'discord', 'teams', 'telegram', 'mattermost', 'email_smtp', 'custom_webhook', 'jira', 'servicenow', 'pagerduty', 'opsgenie', 'ntfy', 'twilio']),
   isEnabled: z.boolean().default(true),
   apiEndpoint: z.string().url().optional(),
   config: z.record(z.any()),
@@ -116,7 +116,6 @@ router.post('/', isAuthenticated, requireAdmin, async (req: Request, res: Respon
       jira: "ticketing", servicenow: "ticketing",
       pagerduty: "notification", opsgenie: "notification", ntfy: "notification", custom_webhook: "notification",
       twilio: "sms",
-      stix_taxii: "threat_intel",
     };
     const inferredProvider = req.body.provider ?? req.body.type;
     const normalisedBody = {
