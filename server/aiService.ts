@@ -164,6 +164,13 @@ export async function callAIForAnalysis(
         body: JSON.stringify({
           model: model.name || process.env.CLAUDE_MODEL || "claude-sonnet-4-6",
           max_tokens: 2000,
+          // Pin the same low temperature as the OpenAI (buildOpenAICompatibleRequest,
+          // 0.2) and Google (generationConfig, 0.2) branches. The Anthropic Messages
+          // API defaults temperature to 1.0 when omitted, so Anthropic tenants ran
+          // structured threat-analysis hot — high-variance severity/threatScore and a
+          // materially higher malformed-JSON rate (which degrades to the weak keyword
+          // heuristic or []), while OpenAI/Google tenants ran the identical task at 0.2.
+          temperature: 0.2,
           messages: [{ role: "user", content: prompt }],
         }),
         signal: AbortSignal.timeout(timeoutMs),

@@ -2,6 +2,22 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.274.0] - 2026-07-15
+
+### Fixed (Round 150 — full-audit verified defect)
+- **Anthropic threat-analysis ran at temperature 1.0 while every other provider ran at 0.2** — HIGH. In
+  `callAIForAnalysis` (`server/aiService.ts`), every provider branch pins a low sampling temperature — OpenAI and
+  local/OpenAI-compatible via `buildOpenAICompatibleRequest` (0.2), Google via `generationConfig` (0.2) — but the
+  Anthropic branch's request body was `{ model, max_tokens, messages }` with **no `temperature`**. The Anthropic Messages
+  API defaults `temperature` to 1.0 when omitted, so a tenant whose configured model is `anthropic` (or a custom endpoint
+  whose URL contains `anthropic.com`) ran the identical structured threat-analysis task hot at 1.0: higher-variance
+  `severity`/`threatScore`, non-deterministic verdicts, and a materially higher malformed-JSON rate — on which
+  `parseThreatsFromContent` degrades to the weak keyword-text heuristic or returns `[]` (missed/inconsistent insights).
+  Reachable via the auto AI-insight→auto-offense path (`realtimePipeline.ts`) and the analysis routes. **Fix:** the
+  Anthropic body now sets `temperature: 0.2`, matching the sibling branches. The same omission in the currently-dead
+  `aiLoadBalancer.callModelAPI` Anthropic branch was also fixed for consistency (matching its OpenAI branch's
+  `options?.temperature ?? model.temperature ?? 0.7`). Regression invariant #272.
+
 ## [2.273.0] - 2026-07-15
 
 ### Fixed (Round 148 — full-audit verified defect)

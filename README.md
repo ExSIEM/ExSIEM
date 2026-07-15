@@ -9,9 +9,21 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.273.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.274.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.273.0) — Round 148: a malformed IPFIX length field dropped an otherwise-parseable NetFlow datagram.** A
+> **Latest (2.274.0) — Round 150: Anthropic threat-analysis ran at temperature 1.0 while every other provider ran at
+> 0.2.** A verified full-audit finding (sibling of the earlier Anthropic-temperature bug, in a *different* function).
+> **HIGH:** in `callAIForAnalysis` (`server/aiService.ts`) every provider branch pins a low temperature — OpenAI/local
+> via `buildOpenAICompatibleRequest` (0.2) and Google via `generationConfig` (0.2) — **except Anthropic**, whose request
+> body omitted `temperature`. The Anthropic Messages API defaults `temperature` to **1.0** when omitted, so a tenant on
+> an Anthropic model ran structured threat analysis hot: high-variance `severity`/`threatScore`, non-deterministic
+> verdicts, and a materially higher malformed-JSON rate (which degrades to the weak keyword heuristic or an empty result
+> — i.e. missed/inconsistent threat insights). Reachable from the auto AI-insight→offense path and the analysis routes.
+> **Fix —** `temperature: 0.2` added to the Anthropic body to match the siblings; the same omission in the (dead-path)
+> `aiLoadBalancer.callModelAPI` Anthropic branch was fixed for consistency. tsc + security gate green (+1 invariant:
+> #272). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.273.0) — Round 148: a malformed IPFIX length field dropped an otherwise-parseable NetFlow datagram.** A
 > verified full-audit finding. **LOW (robustness):** `parseIpfix` (`server/netflowCollector.ts`) synthesises a NetFlow-v9
 > header from the IPFIX header and computed the v9 "count" as `readUInt16BE(2) - 16`. If a sender's IPFIX `length` field
 > is `< 16` (while the datagram itself is ≥ 16 bytes, already guarded), that value is negative and `writeUInt16BE` throws

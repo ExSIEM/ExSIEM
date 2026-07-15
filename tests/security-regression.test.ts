@@ -3112,6 +3112,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "netflowCollector.ts parseIpfix: synthesised v9 count must be clamped to >=0 (Math.max) so a malformed IPFIX length can't throw and drop the datagram");
 }
 
+// ── 272. Anthropic threat-analysis request must pin temperature (not default to 1.0) ─
+{
+  const ai = read("server/aiService.ts");
+  // The Anthropic branch of callAIForAnalysis omitted temperature, so it ran at the API
+  // default 1.0 while OpenAI/Google branches pinned 0.2 — high-variance/malformed
+  // structured threat output. Must set a low temperature like the siblings.
+  // Anthropic branch: from the api.anthropic.com POST to the user message, a
+  // temperature: 0.2 must appear (the request body between them).
+  ok(/api\.anthropic\.com\/v1\/messages[\s\S]{0,1500}temperature: 0\.2,[\s\S]{0,120}messages: \[\{ role: "user", content: prompt \}\]/.test(ai),
+    "aiService.ts callAIForAnalysis: the Anthropic request body must include temperature: 0.2 (Messages API defaults to 1.0 when omitted)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

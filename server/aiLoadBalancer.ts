@@ -430,6 +430,11 @@ export class AILoadBalancer {
           model: model.name,
           messages: nonSystemMessages as Array<{ role: 'user' | 'assistant'; content: string }>,
           max_tokens: options?.maxTokens || model.maxTokens || 4096,
+          // Match the OpenAI branch's explicit temperature (default 0.7). The Anthropic
+          // Messages API defaults to 1.0 when omitted, so this path would otherwise run
+          // hotter than the sibling providers. (This executeRequest engine is currently a
+          // dead path — fixed for consistency so it's correct if ever wired up.)
+          temperature: options?.temperature ?? model.temperature ?? 0.7,
           ...(systemContent ? { system: systemContent } : {}),
         }),
         timeout,
