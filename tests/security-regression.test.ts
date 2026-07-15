@@ -3018,6 +3018,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "exqlEngine.ts: not_or_contains operator must be handled (NULL-inclusive exclude-any) in both SQL and in-memory paths");
 }
 
+// ── 265. entityProfilingRoutes must not double-apply auth/isolation middleware ─
+{
+  const rt = read("server/routes.ts");
+  const ep = read("server/entityProfilingRoutes.ts");
+  // The router applies isAuthenticated + enforceTenantIsolation via router.use. The /api
+  // mount must NOT re-apply them, or enforceTenantIsolation runs twice per request
+  // (double-incrementing the per-tenant quota bucket → 429 at half rate) and isAuthenticated
+  // an extra time (inflating API-key usage_count + tripping the per-key rate limit early).
+  ok(/app\.use\('\/api', apiLimiter, entityProfilingRoutes\);/.test(rt),
+    "routes.ts: entityProfilingRoutes must be mounted with only apiLimiter (router owns isAuthenticated + enforceTenantIsolation) — re-applying them double-counts the tenant quota");
+  ok(/router\.use\(isAuthenticated\);/.test(ep) && /router\.use\(enforceTenantIsolation\);/.test(ep) &&
+     !/router\.(get|post|patch|delete)\([^\n]*isAuthenticated/.test(ep),
+    "entityProfilingRoutes.ts: auth/isolation applied once via router.use; individual routes must not re-list isAuthenticated (redundant per-request API-key usage counting)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

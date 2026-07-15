@@ -2,6 +2,21 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.265.0] - 2026-07-15
+
+### Fixed (Round 141 — full-audit verified defect)
+- **Entity-profiling API mount double-charged the per-tenant quota and triple-counted API-key usage** — HIGH.
+  `entityProfilingRoutes` applies `isAuthenticated` + `enforceTenantIsolation` via `router.use`, but the `/api` mount
+  (`server/routes.ts`) re-applied both, and each individual route additionally re-listed `isAuthenticated`. Because
+  `enforceTenantIsolation` runs the per-tenant quota meter (`tenantQuotaMiddleware` → `bucket.count++`,
+  `server/tenantQuotas.ts`), it fired **twice per request**: a tenant with `apiQuotaPerMinute = 1000` was shed with HTTP
+  429 at ~500 real requests/min, and `X-RateLimit-Tenant-Remaining` decremented by 2. `isAuthenticated` ran **three
+  times** (mount + `router.use` + per-route); for API-key auth each pass calls `recordApiKeyUsage` and the per-key rate
+  check (`server/auth.ts`), so `api_keys.usage_count` was inflated 3× and the key's own rate limit tripped at ~⅓ of its
+  configured value. **Fix:** the mount now applies only the shared `apiLimiter`; the router owns auth + isolation
+  (applied exactly once), and the redundant per-route `isAuthenticated` are removed (the `requireAnalyst` /
+  `requireAdmin` role guards are retained). Regression invariant #265.
+
 ## [2.264.0] - 2026-07-15
 
 ### Fixed (Round 140 — full-audit verified defect)

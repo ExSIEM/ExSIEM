@@ -9,9 +9,21 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.264.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.265.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.264.0) — Round 140: ExQL multi-value `NOT` exclusions were silently inverted.** A verified full-audit
+> **Latest (2.265.0) — Round 141: the entity-profiling API mount double-charged the per-tenant quota and triple-counted
+> API-key usage.** A verified full-audit finding. **HIGH:** `entityProfilingRoutes` applies `isAuthenticated` and
+> `enforceTenantIsolation` itself (via `router.use`), but the `/api` mount (`server/routes.ts`) re-applied **both** —
+> and each route additionally re-listed `isAuthenticated`. `enforceTenantIsolation` runs the per-tenant quota meter
+> (`bucket.count++`), so it fired **twice per request**: a tenant with a 1,000 req/min quota was shed with HTTP 429 at
+> ~500 real requests (and `X-RateLimit-Tenant-Remaining` decremented by 2). `isAuthenticated` ran **three times**, and
+> for API-key auth each pass calls `recordApiKeyUsage` + the per-key rate check — inflating `api_keys.usage_count` 3×
+> and tripping the key's rate limit at ~⅓ of its configured value. **Fix —** the mount now applies only the shared
+> `apiLimiter`; the router owns auth + isolation (once), and the redundant per-route `isAuthenticated` are removed
+> (role guards `requireAnalyst`/`requireAdmin` retained). tsc + security gate green (+1 invariant: #265).
+> See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.264.0) — Round 140: ExQL multi-value `NOT` exclusions were silently inverted.** A verified full-audit
 > finding. **HIGH:** the `severity:`, `category:`, and `level:` search shortcuts (`server/exqlEngine.ts`) documented and
 > honored `NOT` negation in their single-value branch, but the **multi-value** branch dropped `NOT` entirely and emitted
 > a *positive* inclusion filter. So a pure-exclusion hunt like `NOT severity:low NOT severity:informational` compiled to

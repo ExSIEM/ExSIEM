@@ -18596,7 +18596,13 @@ Be specific, actionable, and concise. Use security terminology.`;
 
   // Sub-router mounts (moved here from earlier in registerRoutes so direct
   // app.get/post registrations above take precedence on overlapping paths).
-  app.use('/api', apiLimiter, isAuthenticated, enforceTenantIsolation, entityProfilingRoutes);
+  // entityProfilingRoutes applies isAuthenticated + enforceTenantIsolation itself
+  // (router.use, see entityProfilingRoutes.ts). Re-applying them here ran
+  // enforceTenantIsolation twice per request — double-incrementing the per-tenant
+  // quota bucket (429 at half the configured rate) — and isAuthenticated an extra
+  // time, inflating API-key usage_count and tripping the per-key rate limit early.
+  // Mount with only the shared limiter; the router owns auth + isolation.
+  app.use('/api', apiLimiter, entityProfilingRoutes);
   app.use('/api', apiLimiter, featureRoutes);
   app.use('/api', apiLimiter, missingRoutes);
   app.use('/api/v1', apiLimiter, socOperations);   // SOC automation API (also at /api and /api/soc for convenience)

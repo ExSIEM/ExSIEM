@@ -42,7 +42,7 @@ const createConfigSchema = z.object({
 
 const updateConfigSchema = createConfigSchema.partial().strict();
 
-router.get("/entity-profiles", isAuthenticated, async (req: Request, res: Response) => {
+router.get("/entity-profiles", async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
@@ -59,7 +59,7 @@ router.get("/entity-profiles", isAuthenticated, async (req: Request, res: Respon
   }
 });
 
-router.get("/entity-profiles/:id", isAuthenticated, async (req: Request, res: Response) => {
+router.get("/entity-profiles/:id", async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
@@ -74,7 +74,7 @@ router.get("/entity-profiles/:id", isAuthenticated, async (req: Request, res: Re
   }
 });
 
-router.get("/entity-profiles/:id/sightings", isAuthenticated, async (req: Request, res: Response) => {
+router.get("/entity-profiles/:id/sightings", async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
@@ -90,7 +90,7 @@ router.get("/entity-profiles/:id/sightings", isAuthenticated, async (req: Reques
   }
 });
 
-router.delete("/entity-profiles/:id", isAuthenticated, requireAnalyst, async (req: Request, res: Response) => {
+router.delete("/entity-profiles/:id", requireAnalyst, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
@@ -106,7 +106,7 @@ router.delete("/entity-profiles/:id", isAuthenticated, requireAnalyst, async (re
   }
 });
 
-router.patch("/entity-profiles/:id", isAuthenticated, requireAnalyst, async (req: Request, res: Response) => {
+router.patch("/entity-profiles/:id", requireAnalyst, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
@@ -126,7 +126,7 @@ router.patch("/entity-profiles/:id", isAuthenticated, requireAnalyst, async (req
   }
 });
 
-router.get("/entity-profiling-configs", isAuthenticated, async (req: Request, res: Response) => {
+router.get("/entity-profiling-configs", async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
@@ -138,7 +138,7 @@ router.get("/entity-profiling-configs", isAuthenticated, async (req: Request, re
   }
 });
 
-router.post("/entity-profiling-configs", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
+router.post("/entity-profiling-configs", requireAdmin, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
@@ -154,7 +154,7 @@ router.post("/entity-profiling-configs", isAuthenticated, requireAdmin, async (r
   }
 });
 
-router.patch("/entity-profiling-configs/:id", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
+router.patch("/entity-profiling-configs/:id", requireAdmin, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
@@ -175,7 +175,7 @@ router.patch("/entity-profiling-configs/:id", isAuthenticated, requireAdmin, asy
   }
 });
 
-router.delete("/entity-profiling-configs/:id", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
+router.delete("/entity-profiling-configs/:id", requireAdmin, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
@@ -191,7 +191,7 @@ router.delete("/entity-profiling-configs/:id", isAuthenticated, requireAdmin, as
   }
 });
 
-router.post("/entity-profiling/aggregate", isAuthenticated, requireAnalyst, async (req: Request, res: Response) => {
+router.post("/entity-profiling/aggregate", requireAnalyst, async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
@@ -359,7 +359,7 @@ router.post("/entity-profiling/aggregate", isAuthenticated, requireAnalyst, asyn
   }
 });
 
-router.get("/entity-profiling/stats", isAuthenticated, async (req: Request, res: Response) => {
+router.get("/entity-profiling/stats", async (req: Request, res: Response) => {
   try {
     const tenantId = getTenantId(req);
     if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
