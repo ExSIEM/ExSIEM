@@ -2,6 +2,35 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.294.0] - 2026-07-15
+
+### Fixed (Round 170 — boot/shutdown, forensic verify, Go DSN; multi-agent hunt)
+- **Boot-time index optimization deadlocked at the PG level** — HIGH. `server/index.ts` launched `optimizeDatabase()`
+  and `optimizeBrinIndexes()` as two un-awaited promises; both issue `CREATE`/`DROP INDEX CONCURRENTLY` on
+  `security_logs` (each takes SHARE UPDATE EXCLUSIVE), so they deadlocked on a single node (silently aborting an index
+  build via `.catch`, leaving the planner on seq scans + PG deadlock-log spam). The block was under `workerId() <= 1`
+  but NOT `onBecomeLeader`, so in a multi-node cluster every node's worker-1 raced the same DDL. **Fix:** chain them
+  (`optimizeDatabase().then(optimizeBrinIndexes)`) and leader-gate, matching the singleton-scheduler pattern below it.
+  Verified at runtime: fresh production boot logs 0 deadlocks.
+- **Graceful shutdown didn't drain HTTP** — MEDIUM. `gracefulShutdown` stopped engines and `process.exit(0)`'d but never
+  called `server.close()`, so the listener kept accepting new connections through the ≤30s teardown and in-flight
+  requests were severed at exit. **Fix:** `server.close()` at the top of shutdown to stop accepting and drain.
+- **/api/health reported a stale version (2.0.0)** — LOW. `server/routes/health.ts` read `VERSION` via
+  `join(__dirname, '../..', 'VERSION')`; bundled into `dist/index.js`, `__dirname` is `dist/` so the path resolved to
+  `<root>/../VERSION` → ENOENT → the `'2.0.0'` fallback (same dev-vs-prod class as the Round-169 vite bug). **Fix:** read
+  from `process.cwd()/VERSION` (INSTALL_DIR first), mirroring `updateService`. Verified: health now reports the real version.
+- **Forensic bundle self-verification always failed on real data** — MEDIUM. `server/forensicExporter.ts` rendered the
+  HTML report from evidence carrying Drizzle `Date` objects (offense firstSeen/lastUpdated, artifact firstSeen), so
+  `esc(Date)` produced `"Wed Jul 15 2026 …"` on export while `verifyBundleIntegrity` regenerated from the re-parsed JSON
+  bundle (ISO strings) → `regenerated !== reportHtml` → every authentic bundle reported **TAMPERED**. **Fix:** render the
+  HTML from a JSON-normalized copy (`JSON.parse(JSON.stringify(evidence))`) so export and verify are byte-identical.
+- **Go ClickHouse DSN parser mishandled a query string without a db path** — LOW. `go-processor/.../clickhouse.go`
+  `dsnParts` only stripped `?query` on the `/db` branch, so `clickhouse://host:9000?secure=true` left
+  `host:9000?secure=true` in the address → `clickhouse.Open` couldn't resolve it → `NewBatchWriter` aborted startup
+  (while the same DSN *with* a db path parsed fine). **Fix:** strip a trailing `?query` from the authority regardless.
+  Verified: `go build ./...` + `go test ./internal/writer` pass.
+- Security-regression gate: **+5 invariants (#320–#324)**, 437 total, all green. tsc clean; go build/test clean; smoke 13,882.
+
 ## [2.293.0] - 2026-07-15
 
 ### Fixed (Round 169 — production boot-crash regression, caught by a stability test)

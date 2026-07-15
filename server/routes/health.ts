@@ -5,13 +5,22 @@ import { db, isReplicaConfigured, isReplicaHealthy } from '../db';
 import { sql } from 'drizzle-orm';
 import { getIngestMetrics, isIngestReady, getCapacityState } from '../capacityMonitor';
 import { readFileSync } from 'fs';
-import { join, dirname } from 'path';
-import { fileURLToPath } from 'url';
+import { join } from 'path';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
+// Resolve VERSION from the working directory (the install/run root), NOT relative
+// to this module: this file is bundled into dist/index.js, so an __dirname-relative
+// path (`dist/../../VERSION` = <root>/../VERSION) misses in production and returned
+// the stale '2.0.0' fallback. process.cwd()/VERSION is correct in both dev and prod
+// (mirrors updateService.readCurrentVersion). INSTALL_DIR wins when set.
 const _appVersion = (() => {
-  try { return readFileSync(join(__dirname, '../..', 'VERSION'), 'utf8').trim(); } catch { return '2.0.0'; }
+  const candidates = [
+    ...(process.env.INSTALL_DIR ? [join(process.env.INSTALL_DIR, 'VERSION')] : []),
+    join(process.cwd(), 'VERSION'),
+  ];
+  for (const c of candidates) {
+    try { const v = readFileSync(c, 'utf8').trim(); if (v) return v; } catch { /* try next */ }
+  }
+  return '2.0.0';
 })();
 
 // Module-readiness cache. Tables either exist (drizzle-kit push applied the

@@ -3632,6 +3632,50 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "vite.config.ts: the package.json version read must be wrapped in try/catch (bundled into dist/index.js; dist has no package.json → boot crash)");
 }
 
+// ── 320. Boot-time index optimization must be leader-gated AND serialized (no PG deadlock) ─
+{
+  const ix = read("server/index.ts");
+  // optimizeDatabase() + optimizeBrinIndexes() both issue CREATE/DROP INDEX
+  // CONCURRENTLY on security_logs; running them as parallel un-awaited promises
+  // (and on every node, not leader-gated) deadlocked at the PG level.
+  ok(/onBecomeLeader\(\(\) => \{\s*optimizeDatabase\(\)\s*\.then\(\(\) => optimizeBrinIndexes\(\)\)/.test(ix) &&
+     !/optimizeDatabase\(\)\.catch\([\s\S]{0,80}optimizeBrinIndexes\(\)\.catch\(/.test(ix),
+    "index.ts: DB index optimization must be leader-gated and chained (serialized), not two concurrent un-awaited promises");
+}
+
+// ── 321. Graceful shutdown must stop accepting new connections (server.close) ─
+{
+  const ix = read("server/index.ts");
+  ok(/const gracefulShutdown = async[\s\S]{0,900}server\.close\(\)/.test(ix),
+    "index.ts gracefulShutdown: must call server.close() to drain, not sever in-flight requests at process.exit");
+}
+
+// ── 322. health VERSION read must resolve from cwd, not the bundled module dir ─
+{
+  const h = read("server/routes/health.ts");
+  // __dirname-relative read resolved to dist/../../VERSION in the bundled prod
+  // server → ENOENT → stale '2.0.0'. Read from process.cwd()/VERSION (+ INSTALL_DIR).
+  ok(/join\(process\.cwd\(\), 'VERSION'\)/.test(h) &&
+     !/join\(__dirname, '\.\.\/\.\.', 'VERSION'\)/.test(h),
+    "health.ts: _appVersion must read VERSION from process.cwd(), not __dirname (bundled into dist/ → wrong path)");
+}
+
+// ── 323. Forensic HTML report must render from JSON-normalized evidence (verify parity) ─
+{
+  const fe = read("server/forensicExporter.ts");
+  // Date columns rendered differently on export (Date) vs verify (ISO string from
+  // re-parsed JSON) → verifyBundleIntegrity falsely reported real bundles TAMPERED.
+  ok(/const reportHtml = buildHtmlReport\(JSON\.parse\(JSON\.stringify\(evidenceForExport\)\), bundle\)/.test(fe),
+    "forensicExporter.ts: reportHtml must render from a JSON-normalized evidence copy so export matches the verify regeneration");
+}
+
+// ── 324. Go ClickHouse DSN parser must strip ?query from the authority (no /db needed) ─
+{
+  const cg = read("go-processor/internal/writer/clickhouse.go");
+  ok(/if q := indexOf\(authority, "\?"\); q >= 0 \{\s*authority = authority\[:q\]\s*\}/.test(cg),
+    "clickhouse.go dsnParts: must strip a trailing ?query from the authority even without a /db path (else hostPort keeps the query and Open fails)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

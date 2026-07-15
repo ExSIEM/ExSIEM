@@ -262,6 +262,13 @@ func dsnParts(dsn string) (userinfo, hostPort, dbPath string, hasCreds bool) {
 			dbPath = dbPath[:q]
 		}
 	}
+	// Strip a trailing ?query from the authority even when there is no /db path.
+	// Without this, "clickhouse://host:9000?secure=true" left "host:9000?secure=true"
+	// in hostPort → clickhouse.Open couldn't resolve the host and startup aborted,
+	// while the same DSN WITH a /db segment parsed fine (inconsistent hard-fail).
+	if q := indexOf(authority, "?"); q >= 0 {
+		authority = authority[:q]
+	}
 	hostPort = authority
 	if idx := lastIndexOf(authority, "@"); idx >= 0 {
 		userinfo = authority[:idx]

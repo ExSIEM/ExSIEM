@@ -11,7 +11,22 @@
 
 **Version 2.291.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.293.0) — Round 169: production boot-crash fix (found by a stability test).** A full stability test —
+> **Latest (2.294.0) — Round 170: boot/shutdown hardening + forensic-verify + Go DSN (multi-agent hunt).** Five verified
+> defects; the runtime lane was seeded by the Round-169 stability finding and confirmed at runtime (server boots, health
+> reports the real version, 0 deadlocks). **(a) HIGH:** boot-time DB index optimization ran `optimizeDatabase()` and
+> `optimizeBrinIndexes()` as two un-awaited promises — both issue `CREATE`/`DROP INDEX CONCURRENTLY` on `security_logs`
+> (SHARE UPDATE EXCLUSIVE), so they **deadlocked at the PG level** (silently aborting an index build), and the block
+> wasn't leader-gated so every node raced the same DDL. Now serialized (`.then`) and leader-gated like the schedulers.
+> **(b) MEDIUM:** `gracefulShutdown` never called `server.close()`, so SIGTERM kept accepting connections and severed
+> in-flight requests at `process.exit` — now drains first. **(c) LOW:** `/api/health` reported a stale `2.0.0` because it
+> read `VERSION` `__dirname`-relative (→ `dist/../../VERSION` in the bundled server); now reads from `process.cwd()`
+> (verified: health now reports `2.294.0`). **(d) MEDIUM:** `verifyBundleIntegrity` falsely reported every real forensic
+> bundle **TAMPERED** — Date columns rendered differently on export vs the JSON-reparsed verify path; the HTML now renders
+> from a JSON-normalized copy. **(e) LOW:** the Go ClickHouse DSN parser left `?query` in the host when no `/db` path was
+> present (`clickhouse://host:9000?secure=true` → unresolvable host → startup abort); now stripped. tsc + go build/test +
+> security gate green (+5 invariants: #320–#324). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.293.0) — Round 169: production boot-crash fix (found by a stability test).** A full stability test —
 > production build, real Postgres-backed boot, health probes, and a request soak — caught a **release-blocking regression
 > I introduced in Round 168**: the `vite.config.ts` version read runs at top-level module scope, and because
 > `server/index.ts` imports `vite.config` (for `setupVite`) it gets bundled into `dist/index.js`. In the bundled

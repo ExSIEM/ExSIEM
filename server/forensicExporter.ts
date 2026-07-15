@@ -696,7 +696,12 @@ export function assembleForensicBundle(
   };
 
   // Generate HTML
-  const reportHtml = buildHtmlReport(evidenceForExport, bundle);
+  // Render from a JSON-normalized copy so timestamp columns (Drizzle Date objects:
+  // offense firstSeen/lastUpdated, artifact firstSeen) render byte-identically to
+  // the verify path, which regenerates from the re-parsed JSON bundle (ISO strings).
+  // Without this, esc(Date) → "Wed Jul 15 2026 …" on export vs esc("2026-07-15T…")
+  // on verify, so verifyBundleIntegrity falsely reported every real bundle TAMPERED.
+  const reportHtml = buildHtmlReport(JSON.parse(JSON.stringify(evidenceForExport)), bundle);
 
   // Add HTML to manifest
   manifest.push({

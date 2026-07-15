@@ -580,9 +580,19 @@ async function startServer(): Promise<void> {
         if (skipped > 0) log(`Skipped ${skipped} agent rules (already exist)`);
       }).catch((err: any) => startLog.error(`[Seed] Agent-rule seeding error: ${err?.message ?? String(err)}`, { stack: err?.stack }));
 
-      // Apply database performance optimizations once on startup
-      optimizeDatabase().catch((err: any) => startLog.error(`[DB-Optimize] Error: ${err?.message ?? String(err)}`, { stack: err?.stack }));
-      optimizeBrinIndexes().catch((err: any) => startLog.error(`[DB-Optimize] BRIN error: ${err?.message ?? String(err)}`, { stack: err?.stack }));
+      // Apply DB performance optimizations once, SERIALIZED and LEADER-GATED.
+      // optimizeDatabase() and optimizeBrinIndexes() both issue CREATE/DROP INDEX
+      // CONCURRENTLY on security_logs (each takes SHARE UPDATE EXCLUSIVE). Running
+      // them as two un-awaited promises deadlocked at the PG level on ONE node, and
+      // firing on every node's worker-1 (this block was NOT leader-gated, unlike the
+      // schedulers below) deadlocked ACROSS nodes. Chain them (removes the same-node
+      // race) and gate on leadership (removes the cross-node race) — matching the
+      // singleton-scheduler pattern that follows.
+      onBecomeLeader(() => {
+        optimizeDatabase()
+          .then(() => optimizeBrinIndexes())
+          .catch((err: any) => startLog.error(`[DB-Optimize] Error: ${err?.message ?? String(err)}`, { stack: err?.stack }));
+      });
 
       // Cluster-wide singleton schedulers — exactly one across the whole cluster,
       // not one per node. Gated on leadership (onBecomeLeader fires now on the
@@ -832,6 +842,12 @@ async function startServer(): Promise<void> {
     // explicit floor lets the operator see the abnormal shutdown in logs).
     const gracefulShutdown = async (signal: string) => {
       log(`${signal} received — stopping all engines...`);
+
+      // Stop accepting NEW connections immediately so a rolling restart / systemd
+      // stop drains cleanly. Without this the listener kept accepting throughout
+      // the up-to-30s teardown and in-flight requests were severed by the final
+      // process.exit. Existing connections keep working until the engines finish.
+      try { server.close(); } catch (e: any) { log(`server.close failed: ${e?.message ?? String(e)}`); }
 
       // Force-exit if shutdown takes more than 30 seconds
       const shutdownTimer = setTimeout(() => {
