@@ -260,7 +260,7 @@ function Sidebar({ collapsed, criticalCount, branding }: SidebarProps) {
                 <span className="text-sm font-bold text-sky-400 tracking-wider">
                   {branding?.companyName ? branding.companyName.toUpperCase() : "EXSIEM"}
                 </span>
-                <span className="ml-1 text-[10px] font-mono text-slate-500 dark:text-slate-400">v2.0.0</span>
+                <span className="ml-1 text-[10px] font-mono text-slate-500 dark:text-slate-400">v{__APP_VERSION__}</span>
               </div>
             )}
           </>

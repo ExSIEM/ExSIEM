@@ -1,9 +1,19 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import path from "path";
+import { readFileSync } from "fs";
 import { compression } from "vite-plugin-compression2";
 
+// Single source of truth for the displayed app version — package.json. The UI
+// header previously hardcoded "v2.0.0", which drifted far from the real version.
+const appVersion = JSON.parse(
+  readFileSync(path.resolve(import.meta.dirname, "package.json"), "utf-8"),
+).version as string;
+
 export default defineConfig({
+  define: {
+    __APP_VERSION__: JSON.stringify(appVersion),
+  },
   plugins: [
     react(),
     compression({ algorithms: ["gzip"], exclude: [/\.(br)$/, /\.(gz)$/] }),

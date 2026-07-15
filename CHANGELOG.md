@@ -2,6 +2,20 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.292.0] - 2026-07-15
+
+### Fixed (Round 168 — UI version display, from the external v10 audit report)
+- **UI header hardcoded `v2.0.0`** — the app displayed `v2.0.0` in the sidebar (`client/src/components/AppShell.tsx`)
+  and branding preview (`client/src/pages/branding.tsx`) while the real version was 2.288.0+. **Fix:** inject the version
+  at build time — `vite.config.ts` now reads `package.json` and `define`s a `__APP_VERSION__` global, and both headers
+  render `v{__APP_VERSION__}`. Verified end-to-end: the built bundle contains the real version and no `v2.0.0`. A
+  `client/src/app-version.d.ts` declares the global for tsc.
+- Triaged and dismissed (not code bugs) from the same report: `/api/audit-logs` already resolves via the existing prefix
+  rewrite to `/api/audit-events`; `/api/watchlist` and `/api/threat-intel/hub` have no client callers (auditor-probed
+  paths — the Threat-Intel UI passed the walkthrough); AI-Analyst "0 models ready" is expected without a user-provided
+  key; `/api/license/status: valid:false, type:none` is the intended GPLv2 non-blocking licensing posture.
+- Security-regression gate: **+2 invariants (#317–#318)**, 431 total, all green. tsc clean; smoke 13,882 passing.
+
 ## [2.291.0] - 2026-07-15
 
 ### Fixed (Round 167 — Postgres performance audit: zero-risk quick wins)

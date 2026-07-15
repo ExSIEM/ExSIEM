@@ -11,7 +11,17 @@
 
 **Version 2.291.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.291.0) — Round 167: Postgres performance audit (zero-risk quick wins).** Audited the live schema against
+> **Latest (2.292.0) — Round 168: UI version-display fix (v10 audit report).** Triaged a second external audit (Manus AI,
+> "PASS", 8/10 production-readiness). Its one clear user-facing bug: the **UI header hardcoded `v2.0.0`**
+> (`AppShell.tsx`, `branding.tsx`) while the app was actually 2.288.0. Fixed by injecting the real version at build time
+> via a Vite `define` (`__APP_VERSION__`) read from `package.json` — a single source of truth — verified in the built
+> bundle (renders the real version, no `v2.0.0`). The report's other items were **not** code bugs: `/api/audit-logs` already
+> works via an existing rewrite alias (→ `/api/audit-events`), `/api/watchlist` & `/api/threat-intel/hub` have no client
+> callers (paths the auditor probed; the Threat-Intel UI itself passed), AI-models-unconfigured is expected (BYO key),
+> and `/api/license/status: valid:false` is by design (GPLv2, non-blocking licensing). tsc + security gate green
+> (+2 invariants: #317–#318). See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.291.0) — Round 167: Postgres performance audit (zero-risk quick wins).** Audited the live schema against
 > the three fragmented index sources and the real query call sites. **Connection budget:** `DB_POOL_MAX` defaulted to 100
 > (= Postgres's own `max_connections`), leaving no headroom for the copy/replica/session pools — lowered to 50; the copy
 > pool's per-worker floor of 8 broke the "divide across workers" invariant (fixed to a true share), and a boot-time budget
@@ -20,9 +30,9 @@
 > statuses — replaced with a single projected batched query. **Duplicate indexes** (`idx_alerts_dashboard`,
 > `idx_log_offense_map_offense`/`_log`) that byte-for-byte duplicated existing indexes were removed and dropped at boot;
 > three **missing indexes** verified against real queries (offense list sort, `getAttackPaths`, webhook history) added.
-> tsc + gate (429) + smoke green; all index DDL applied cleanly against a live PG 16.
+> tsc + gate + smoke green; all index DDL applied cleanly against a live PG 16.
 
-> **Round 166: external code-analysis triage (v10 report).** Verified and fixed the actionable
+> **Previous (2.290.0) — Round 166: external code-analysis triage (v10 report).** Verified and fixed the actionable
 > findings from an external static-analysis report (which independently confirmed **0 critical / 0 high** and that prior
 > release-blockers stay fixed). **M-01 (Medium):** direct HTTP ingest (`/api/logs/ingest`) built `new Date(item.timestamp)`
 > for JSON and RFC3164 text without an `isNaN` guard, so a malformed timestamp became an Invalid Date that RangeErrors at

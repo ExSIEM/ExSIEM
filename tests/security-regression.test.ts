@@ -3601,6 +3601,25 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "dbOptimize.ts must create the three query-verified indexes (offenses list sort, attack_paths by offense, webhook_logs history)");
 }
 
+// ── 317. UI must not hardcode the app version (display drift v2.0.0 vs 2.29x) ─
+{
+  const shell = read("client/src/components/AppShell.tsx");
+  const brand = read("client/src/pages/branding.tsx");
+  // The header showed a stale hardcoded "v2.0.0"; it must render the injected
+  // build-time __APP_VERSION__ (single source of truth = package.json).
+  ok(/v\{__APP_VERSION__\}/.test(shell) && !/>v2\.0\.0</.test(shell) &&
+     /v\{__APP_VERSION__\}/.test(brand) && !/>v2\.0\.0</.test(brand),
+    "client version header must render __APP_VERSION__, not a hardcoded v2.0.0");
+}
+
+// ── 318. Vite must inject __APP_VERSION__ from package.json at build time ─
+{
+  const vc = read("vite.config.ts");
+  ok(/__APP_VERSION__: JSON\.stringify\(appVersion\)/.test(vc) &&
+     /readFileSync\(path\.resolve\(import\.meta\.dirname, "package\.json"\)/.test(vc),
+    "vite.config.ts must define __APP_VERSION__ from package.json so the UI version stays in sync");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
