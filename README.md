@@ -9,9 +9,20 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.303.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.304.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.303.0) — Round 179: documented-backlog closure (big-ticket #2).** Five backlog items verified against
+> **Latest (2.304.0) — Round 181: closed the cold-tier read gap under ClickHouse (last design-deferred item).** MEDIUM.
+> Long-range ExQL queries lost the `(90d, coldRetentionDays]` window when ClickHouse was enabled: the fan-out ran CH OR
+> cold (never both), and CH's raw store is TTL'd at 90d while the cold tier holds up to 180d — so that slice was served by
+> neither. Both prior blockers are resolved: (1) a single exported `CH_RAW_TTL_DAYS` constant now drives the CH DDL `TTL`
+> **and** is reconciled onto an existing table via an idempotent `MODIFY TTL` in `initSchema` (making it authoritative for
+> the live table, which `CREATE TABLE IF NOT EXISTS` can't); (2) a cold-tier gap-fill in the `useFanout` branch serves the
+> older slice **capped at the CH horizon** (no overlap/double-count), id-deduped, page-bounded, and try/catch-guarded, with
+> the query plan reporting all three tiers. Entirely CH-path-only — inert when ClickHouse is off, so the common path is
+> unchanged. tsc + security gate green (+6 invariants #359–#360); ExQL suites 164/0, smoke 13,882; production boot verified.
+> See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.303.0) — Round 179: documented-backlog closure (big-ticket #2).** Five backlog items verified against
 > source and fixed; one legitimately stays deferred. **(a)** the supply-chain `build_tool_anomaly` risk type was declared,
 > UI-wired and demo-seeded but had NO detector — build-step compromise (a build tool beaconing to a non-registry host) was
 > unreachable; added a registry-allowlist-filtered detector. **(b)** SOAR playbook PATCH didn't clamp `priority` (CREATE

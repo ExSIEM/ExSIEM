@@ -4039,6 +4039,31 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "index.ts: boot migration must backfill soar_playbook_steps position_x/position_y for existing DBs");
 }
 
+// ── 359. CH raw TTL must be a single authoritative constant (DDL + MODIFY TTL reconcile) ─
+{
+  const cc = read("server/clickhouseClient.ts");
+  ok(/export const CH_RAW_TTL_DAYS = parseInt\(process\.env\.CH_RAW_TTL_DAYS \?\? "90", 10\);/.test(cc),
+    "clickhouseClient: CH_RAW_TTL_DAYS must be a single exported constant (the CH horizon source of truth)");
+  ok(/TTL toDateTime\(timestamp\) \+ INTERVAL \$\{CH_RAW_TTL_DAYS\} DAY/.test(cc),
+    "clickhouseClient: the security_logs DDL TTL must be driven by CH_RAW_TTL_DAYS, not a bare literal");
+  ok(/ALTER TABLE security_logs MODIFY TTL toDateTime\(timestamp\) \+ INTERVAL \$\{CH_RAW_TTL_DAYS\} DAY SETTINGS materialize_ttl_after_modify = 0/.test(cc),
+    "clickhouseClient: initSchema must reconcile an existing table's TTL to CH_RAW_TTL_DAYS (CREATE TABLE IF NOT EXISTS won't)");
+}
+
+// ── 360. ExQL fan-out must gap-fill the (CH_RAW_TTL_DAYS, retention] window from cold tier ─
+{
+  const ee = read("server/exqlEngine.ts");
+  ok(/import \{ clickhouse, CH_RAW_TTL_DAYS \} from "\.\/clickhouseClient";/.test(ee),
+    "exqlEngine: must import CH_RAW_TTL_DAYS (the authoritative CH horizon)");
+  ok(/const chHorizon = new Date\(Date\.now\(\) - CH_RAW_TTL_DAYS \* 86_400_000\);/.test(ee),
+    "exqlEngine useFanout: must compute the CH horizon from CH_RAW_TTL_DAYS");
+  // Cold read must be capped at the CH horizon so CH and cold never overlap (no double count).
+  ok(/const coldEnd = qEnd && qEnd < chHorizon \? qEnd : chHorizon;/.test(ee),
+    "exqlEngine gap-fill: the cold read window must be capped at the CH horizon (no overlap with the CH window)");
+  ok(/queryPlan\.tiers = \["hot_warm", "clickhouse", "cold_parquet"\];/.test(ee),
+    "exqlEngine gap-fill: when cold serves the older slice the query plan must report all three tiers");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

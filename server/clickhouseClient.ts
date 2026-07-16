@@ -16,6 +16,16 @@ import { createChildLogger } from "./logger";
 
 const chLog = createChildLogger("clickhouse");
 
+// Raw-log retention horizon for the ClickHouse `security_logs` table, as a DAY
+// count. This is the SINGLE source of truth: it drives the table's `TTL` in the
+// DDL below AND is exported so the ExQL fan-out knows exactly how far back CH can
+// serve — past this horizon a long-range query must fall through to the cold tier
+// (see exqlEngine's useFanout gap-fill). initSchema also issues an idempotent
+// `MODIFY TTL` so an ALREADY-created table is reconciled to this value (the DDL is
+// CREATE TABLE IF NOT EXISTS and never re-applies the TTL on its own), keeping the
+// constant genuinely authoritative for the live table.
+export const CH_RAW_TTL_DAYS = parseInt(process.env.CH_RAW_TTL_DAYS ?? "90", 10);
+
 export interface CHSecurityLog {
   id?: string;
   tenant_id: string;
@@ -484,10 +494,25 @@ class ClickHouseService {
           ) ENGINE = MergeTree()
           PARTITION BY toYYYYMM(timestamp)
           ORDER BY (tenant_id, timestamp, source)
-          TTL toDateTime(timestamp) + INTERVAL 90 DAY
+          TTL toDateTime(timestamp) + INTERVAL ${CH_RAW_TTL_DAYS} DAY
           SETTINGS index_granularity = 8192
         `,
       });
+
+      // Reconcile an ALREADY-existing table's TTL to CH_RAW_TTL_DAYS. CREATE TABLE
+      // IF NOT EXISTS above is a no-op when the table exists, so a changed constant
+      // would otherwise leave the physical TTL diverged from the code's notion of
+      // the CH horizon (which the ExQL cold-tier gap-fill relies on). MODIFY TTL is
+      // a cheap metadata update; `materialize_ttl_after_modify = 0` avoids a costly
+      // full-table rewrite — existing parts pick up the new TTL lazily on their next
+      // merge, new parts immediately. Best-effort: never block init on it.
+      try {
+        await this.client.command({
+          query: `ALTER TABLE security_logs MODIFY TTL toDateTime(timestamp) + INTERVAL ${CH_RAW_TTL_DAYS} DAY SETTINGS materialize_ttl_after_modify = 0`,
+        });
+      } catch (ttlErr) {
+        chLog.warn(`security_logs MODIFY TTL reconcile skipped: ${(ttlErr as any)?.message ?? String(ttlErr)}`);
+      }
 
       // Per-minute EPS counters materialized view
       await this.client.command({

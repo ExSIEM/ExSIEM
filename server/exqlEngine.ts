@@ -84,7 +84,7 @@ import { eq, and, or, desc, asc, sql, gte, lte, ne, ilike, not, inArray } from "
 import { createChildLogger } from "./logger";
 import { escapeLike } from "./storage";
 import { isSafeRegex } from "./customParserEngine";
-import { clickhouse } from "./clickhouseClient";
+import { clickhouse, CH_RAW_TTL_DAYS } from "./clickhouseClient";
 
 const CH_FANOUT_DAYS = parseInt(process.env.CH_FANOUT_DAYS ?? "30", 10);
 
@@ -3912,6 +3912,81 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 { tier: "clickhouse", rows: chFiltered.length },
               ],
             };
+
+            // Cold-tier gap-fill: CH's raw store is TTL'd at CH_RAW_TTL_DAYS, but the
+            // cold tier (Parquet/NDJSON) holds up to coldRetentionDays (default 180d).
+            // A query reaching past the CH horizon would otherwise lose the
+            // (CH_RAW_TTL_DAYS, coldRetentionDays] window — served by NEITHER tier.
+            // Only fires when `since` actually reaches past the CH horizon and the
+            // page isn't already full. The cold window is CAPPED at the CH horizon so
+            // CH (≤ horizon) and cold (> horizon) never overlap — no double count —
+            // and id-dedup against the already-merged rows is belt-and-suspenders.
+            const chHorizon = new Date(Date.now() - CH_RAW_TTL_DAYS * 86_400_000);
+            if (tenantId && since != null && since < chHorizon && requestedLimit - rows.length > 0) {
+              try {
+                const { searchColdTier } = await import("./coldTierQuery");
+                const qEnd = parsed.timeRange?.end ?? null;
+                // Cap the cold read at the CH horizon (never query the window CH covers).
+                const coldEnd = qEnd && qEnd < chHorizon ? qEnd : chHorizon;
+                const gLevel = parsed.filters.find(f => f.field === "level" && f.operator === "=")?.value;
+                const gSource = parsed.filters.find(f => f.field === "source" && f.operator === "=")?.value;
+                const gSourceIp = parsed.filters.find(f => f.field === "sourceIp" && f.operator === "=")?.value;
+                const gCategory = parsed.filters.find(f => f.field === "category" && f.operator === "=")?.value;
+                const gSearch = parsed.filters.find(f => f.field === "message" && f.operator === "contains")?.value
+                  ?? parsed.pipes.find(p => p.type === "search")?.args?.term as string | undefined;
+                const gapCold = await searchColdTier({
+                  tenantId,
+                  startTime: since,
+                  endTime: coldEnd,
+                  limit: Math.max(0, requestedLimit - rows.length),
+                  textContains: gSearch as string | undefined,
+                  filters: {
+                    level: gLevel as string | undefined,
+                    source: gSource as string | undefined,
+                    source_ip: gSourceIp as string | undefined,
+                    category: gCategory as string | undefined,
+                  },
+                });
+                const mergedIds = new Set(rows.map((r: any) => r.id).filter((v: any) => v != null));
+                const gapNorm = gapCold.rows
+                  .filter((r: any) => r.id == null || !mergedIds.has(r.id))
+                  .map((r: any) => ({
+                    id: r.id,
+                    timestamp: r.timestamp,
+                    tenantId: r.tenant_id ?? r.tenantId,
+                    source: r.source,
+                    level: r.level,
+                    category: r.category,
+                    sourceIp: r.source_ip ?? r.sourceIp,
+                    destinationIp: r.destination_ip ?? r.destinationIp,
+                    user: r.user,
+                    action: r.action,
+                    protocol: r.protocol,
+                    port: r.port,
+                    threatScore: r.threat_score ?? r.threatScore,
+                    message: r.message,
+                    iocs: r.iocs,
+                    storageTier: r.storage_tier ?? r.storageTier ?? "cold",
+                  }));
+                const gapFiltered = filterTierRows(gapNorm, tierResidualFilters);
+                if (gapFiltered.length > 0) {
+                  rows = rows.concat(gapFiltered).slice(0, requestedLimit);
+                  totalCount += gapFiltered.length;
+                  (fanoutMeta as any) = {
+                    ...(fanoutMeta as any),
+                    coldRows: gapFiltered.length,
+                    coldFilesScanned: gapCold.filesScanned,
+                    coldBytesRead: gapCold.bytesRead,
+                    coldMs: gapCold.ms,
+                  };
+                  queryPlan.tiers = ["hot_warm", "clickhouse", "cold_parquet"];
+                  queryPlan.perTier.push({ tier: "cold_parquet", rows: gapFiltered.length });
+                  queryPlan.reason += `; +cold tier for the (${CH_RAW_TTL_DAYS}d, retention] window CH's TTL no longer covers`;
+                }
+              } catch (gapErr) {
+                log.warn(`cold-tier gap-fill after CH fan-out failed: ${String(gapErr)}`);
+              }
+            }
           } else if (isLongRange && tenantId && requestedLimit - rows.length > 0) {
             // Cold-tier (Parquet / gzip-NDJSON) fan-out for long-range queries
             // when ClickHouse isn't available. Skipped when PG already filled the

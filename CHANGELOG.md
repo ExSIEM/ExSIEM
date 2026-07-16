@@ -2,6 +2,25 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.304.0] - 2026-07-16
+
+### Fixed (Round 181 — cold-tier read gap under ClickHouse; closes the last design-deferred item)
+- **Long-range ExQL queries lost the `(CH_RAW_TTL_DAYS, coldRetentionDays]` window when ClickHouse was enabled** — MEDIUM.
+  The fan-out gated on `useFanout = isLongRange && clickhouse.isEnabled`; when CH was on, the cold-tier branch (an
+  `else if`) never ran. But CH's raw store is TTL'd at 90 days while the cold tier (Parquet/NDJSON) holds up to
+  `coldRetentionDays` (default 180d), so a query reaching past 90d was served by NEITHER tier — that window silently
+  vanished. This was previously deferred because (a) the 90-day horizon lived only as a bare literal in the CH DDL with no
+  authoritative constant, and (b) the two fan-out branches were mutually exclusive. **Both blockers resolved:**
+  - `server/clickhouseClient.ts` now defines a single exported `CH_RAW_TTL_DAYS` constant that drives the `security_logs`
+    DDL `TTL` AND is reconciled onto an already-created table via an idempotent `ALTER TABLE … MODIFY TTL …
+    SETTINGS materialize_ttl_after_modify = 0` in `initSchema` (the DDL is `CREATE TABLE IF NOT EXISTS` and never
+    re-applies the TTL on its own) — so the constant is genuinely authoritative for the live table.
+  - `server/exqlEngine.ts` adds a cold-tier gap-fill inside the `useFanout` branch: when a query's `since` reaches past
+    the CH horizon, it additionally reads the cold tier for the older slice, **capped at the CH horizon** so CH (≤ 90d)
+    and cold (> 90d) never overlap (no double-count), with id-dedup as belt-and-suspenders, bounded by the remaining page
+    budget, and wrapped in try/catch (never fails the query). The query plan now reports all three tiers when cold
+    contributes. Entirely CH-path-only — inert when ClickHouse is off, so the common path is unchanged.
+
 ## [2.303.0] - 2026-07-16
 
 ### Fixed (Round 179 — documented-backlog closure)
