@@ -4282,6 +4282,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers parseNginxIngress: must normalize the CLF bracket date before new Date");
 }
 
+// ── 378. Threshold window-count must handle reference-set ops (not ILIKE the set name) ─
+{
+  const rp = read("server/realtimePipeline.ts");
+  // firstConditionCountClause had no case for in_referenceset/not_in_referenceset,
+  // so a first-condition reference-set threshold rule fell through to
+  // `default: ILIKE '%<set-name>%'` — matching ~0 real rows → the window count
+  // never reached threshold → the rule SILENTLY NEVER FIRED. It must resolve the
+  // set's members from the cache and emit a real membership count.
+  ok(/case "in_referenceset":\s*\n\s*case "not_in_referenceset":/.test(rp),
+    "realtimePipeline firstConditionCountClause must handle in_referenceset/not_in_referenceset (not fall through to an ILIKE on the set name)");
+  ok(/referenceSetCache\.get\(tenantId\)\?\.get\(setNameLower\)/.test(rp) &&
+     /members\.size > REFSET_COUNT_INLINE_CAP\) return sql``/.test(rp),
+    "realtimePipeline reference-set count must resolve members from the per-tenant cache with a size-capped count-all fallback (never-miss)");
+  ok(/const patternClause = firstConditionCountClause\(firstCond, tenantId\)/.test(rp),
+    "realtimePipeline fireIfThresholdMet must pass tenantId so reference-set membership can be resolved");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -9,9 +9,19 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.310.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.311.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.310.0) — Round 187: multi-agent deep hunt (realtime/scheduler, export/forensics, cloud/EDR, parsers) — 5 correctness fixes.**
+> **Latest (2.311.0) — Round 188: v11 audit triage FIND-2 — reference-set threshold rules silently never fired.**
+> A correlation rule whose first condition tested a reference set (e.g. "3+ connections to an IP in `threat_intel_ips` within
+> 10 min") never persisted an alert: the window-count builder (`firstConditionCountClause`) had no case for
+> `in_referenceset`/`not_in_referenceset`, so it fell through to `ILIKE '%<set-name>%'` — matching the set NAME, which real
+> rows never contain → count stayed under threshold → **the rule never fired** even as the in-memory matcher fired on every
+> event. Now it resolves the set's members from the per-tenant cache and emits a real membership count
+> (`lower(col) = ANY(ARRAY[members])`, NULL-inclusive NOT form), with a size-capped count-all fallback (never-miss). New
+> `detection-referenceset-count.test.ts` asserts the generated SQL counts membership with no set-name ILIKE (8 checks); live
+> `detection-e2e` 4/4; gate invariant #378. tsc + gate (538) + smoke (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Round 187: multi-agent deep hunt (realtime/scheduler, export/forensics, cloud/EDR, parsers) — 5 correctness fixes.**
 > Four verification subagents swept realtime WS/SSE + schedulers/boot, data-export/forensics + reference-sets/suppression/hunt, cloud/EDR + deception/supply-chain, and the parser corpus + detection-rule content + Sigma import; every finding was re-verified against source. **Five fixes:** **(1)** two log parsers — `parseS3AccessLog` and `parseNginxIngress` — fed the CLF bracket date (`06/Feb/2019:00:00:38 +0000`) straight to `new Date`, which returns Invalid Date, so the downstream clamp stamped **every** S3-access and nginx-ingress event with **ingest time** (these logs are always batch-delivered hours late) — breaking time-series, retention windows, and any correlation over them; both now apply the same slash/colon normalization `parseWebAccessLog` uses (**runtime-proven**: `06/Feb/2019…` now parses to `2019-02-06T00:00:38Z`). **(2)** the supply-chain batch dedup keyed destination-oriented risks (`ci_cd_compromise`/`build_tool_anomaly`/`compromised_dependency`) on the shared process/tool name, so two distinct malicious destinations from one process collapsed into a single risk — the second C2/exfil host was silently dropped **and** suppressed for 24h; identity now folds in the destination. **(3)** the `/api/stream/threat-map` SSE endpoint had no per-tenant connection cap or rate limit, so N scripted EventSource connections amplified a 3s GROUP-BY-plus-100-reputation-lookups loop unbounded — now capped (mirroring `/api/logs/live`) + `apiLimiter`. **(4)** CSV export omitted `\r` from the RFC-4180 quoting rule, so a bare mid-field carriage return in a log field split one export row into two (forged-row injection into forensic/compliance CSVs) — now quotes on `\r`. The forensic-HMAC, export-SSRF, cloud/EDR-SSRF, cursor-zero-loss, honey-token, suppression-TTL, and WS-broadcast-scoping paths were verified clean. _Deferred (LOW): a report-scheduler cron that a follower node registered is lost if that follower restarts under opt-in `CLUSTER_LEADER_ELECTION` — tracked._ tsc + security gate green (+9 invariants #374–#377, gate now 535); parser-corpus/smoke suites green (smoke 13,882). See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.309.0) — Round 186: multi-agent deep hunt (auth/RBAC, UEBA/AI, storage/IOPS, threat-intel) — 1 HIGH API-key over-grant + 2 AI-pipeline fixes.**

@@ -2,6 +2,30 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.311.0] - 2026-07-16
+
+### Fixed (Round 188 — v11 audit triage FIND-2: reference-set threshold rules never fired)
+- **Reference-set threshold rules silently never fired.** `server/realtimePipeline.ts` `firstConditionCountClause` (the
+  window-count WHERE builder for a rule's first condition) had **no case** for `in_referenceset` / `not_in_referenceset`, so
+  when the first condition referenced a reference set on a mapped column (`sourceIp`, `destinationIp`, `user`, `category`, …)
+  it fell through to `default: AND <col> ILIKE '%<value>%'` — where `<value>` is the reference-set **NAME**, not a member
+  value. Real rows never contain the set name, so the window count matched ~0 rows, the count stayed below `threshold`, and a
+  multi-event reference-set rule (e.g. "3+ connections to an IP in reference set `threat_intel_ips` within 10 min") **never
+  persisted an alert** despite the in-memory matcher firing on each event. (`not_in_referenceset` took the opposite bad
+  direction — under-matching the ILIKE could spuriously satisfy a NOT count and fire early.) Only single-event rules
+  (`threshold ≤ 1`, which skip the count gate) were unaffected.
+- **Fix:** added explicit `in_referenceset` / `not_in_referenceset` cases that resolve the set's members from the per-tenant
+  reference-set cache (the same source the in-memory `referenceSetHas` matcher reads) and emit a precise membership count —
+  `AND lower(<col>) = ANY(ARRAY[members]::text[])` (and the NULL-inclusive NOT form) — mirroring the existing `in` / `not_in`
+  handling. A missing/empty set or one larger than `REFSET_COUNT_INLINE_CAP` (5000) falls back to a count-all clause
+  (never-miss), and for `not_in` an empty/absent set correctly means "everything qualifies." `fireIfThresholdMet` now passes
+  `tenantId` so membership can be resolved.
+
+Verified: new `tests/detection-referenceset-count.test.ts` renders the generated SQL and asserts membership counting with the
+set's real member values and **no `ILIKE` on the set name** (8 assertions); the live-Postgres `detection-e2e` suite passes 4/4
+(the `firstConditionCountClause` signature change is exercised on the real `fireIfThresholdMet` path). New gate invariant #378
+pins the reference-set cases + cache resolution + `tenantId` threading. tsc + gate (538) + smoke (13,882) green.
+
 ## [2.310.0] - 2026-07-16
 
 ### Fixed (Round 187 — multi-agent deep hunt: realtime/scheduler, export/forensics, cloud/EDR, parsers)

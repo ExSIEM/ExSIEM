@@ -661,10 +661,16 @@ const COUNT_CLAUSE_COL: Record<string, { col: string; numeric?: boolean }> = {
   port: { col: "port", numeric: true }, threatScore: { col: "threat_score", numeric: true },
 };
 
+// Max reference-set members to inline into the window-count SQL. Above this we
+// fall back to count-all (never-miss) rather than build a giant ARRAY[...] bind
+// list for a large threat-intel set.
+const REFSET_COUNT_INLINE_CAP = 5000;
+
 // Build the window-count WHERE fragment for a rule's first condition, honoring the
 // operator (NOT always ILIKE). Negations are NULL-inclusive; numeric ops compare
 // numerically; unmappable fields/ops yield an empty clause (count-all, safe).
-function firstConditionCountClause(firstCond: CompiledRule["conditions"][0] | undefined): any {
+// tenantId is needed to resolve reference-set membership from the per-tenant cache.
+export function firstConditionCountClause(firstCond: CompiledRule["conditions"][0] | undefined, tenantId?: string): any {
   if (!firstCond) return sql``;
   const meta = COUNT_CLAUSE_COL[firstCond.field];
   if (!meta) return sql``; // field not a column — don't mis-filter; count all
@@ -747,6 +753,25 @@ function firstConditionCountClause(firstCond: CompiledRule["conditions"][0] | un
       const nlikes = parts.map((p) => sql`${col} NOT ILIKE ${"%" + p.replace(/[\\%_]/g, (c) => "\\" + c) + "%"}`);
       return sql`AND (${col} IS NULL OR (${sql.join(nlikes, sql` AND `)}))`;
     }
+    case "in_referenceset":
+    case "not_in_referenceset": {
+      // `value` is the reference-set NAME. The in-memory matcher tests membership
+      // via referenceSetHas(tenant, nameLower, valueLower); resolve the same set's
+      // members from the per-tenant cache and emit a precise membership count (like
+      // in/not_in). The old fall-through hit `default: ILIKE '%<set-name>%'`, which
+      // matched ~0 real rows → the window count stayed under threshold → a
+      // multi-event reference-set rule silently NEVER fired. Fall back to count-all
+      // (never-miss) when the set is missing/empty or too large to inline; for
+      // not_in an empty/absent set correctly means "everything qualifies" anyway.
+      const setNameLower = String(v).toLowerCase().trim();
+      const members = tenantId ? referenceSetCache.get(tenantId)?.get(setNameLower) : undefined;
+      if (!members || members.size === 0 || members.size > REFSET_COUNT_INLINE_CAP) return sql``;
+      const arr = sql.join([...members].map((p) => sql`${p}`), sql`, `);
+      if (op === "in_referenceset") {
+        return sql`AND lower(${col}) = ANY(ARRAY[${arr}]::text[])`;
+      }
+      return sql`AND (${col} IS NULL OR NOT (lower(${col}) = ANY(ARRAY[${arr}]::text[])))`;
+    }
     default: return sql`AND ${col} ILIKE ${like}`;
   }
 }
@@ -781,7 +806,7 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
   // and returns an empty clause (count-all → fire early, never miss) for fields
   // it can't express in SQL.
   const firstCond = rule.conditions[0];
-  const patternClause = firstConditionCountClause(firstCond);
+  const patternClause = firstConditionCountClause(firstCond, tenantId);
   // Single-event rules (threshold <= 1) don't need a window count at all — the
   // in-memory evaluator already confirmed THIS event matches the full rule, so
   // count>=1 is trivially true. Skipping the gate makes single-event numeric /
