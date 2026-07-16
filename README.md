@@ -3863,14 +3863,21 @@ ExSIEM is a **free and open-source** (GPLv2) Security Information and Event Mana
 
 ## Install on Ubuntu
 
+**Prerequisites — you do NOT need to install PostgreSQL (or Node.js) yourself.** The only things required up front are:
+- **Ubuntu 24.04 LTS (or newer)**, with `sudo`/root.
+- **Internet access** so the installer can `apt-get` its dependencies (or a configured local APT mirror on air-gapped hosts).
+
+The installer fetches and configures **PostgreSQL** for you — it is **not** bundled in the release zip and you should **not** install it beforehand. Just extract the archive and run `install.sh`; there is no separate "download SQL" step. (The one exception is the from-source **[Development Setup](#development-setup)** path below, which runs the app directly against a database you provide — that path *does* require PostgreSQL 16 installed and running first.)
+
 **Ubuntu 24.04 LTS — one command, fully automated:**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash
 ```
 
-Or from a downloaded copy:
+Or from a downloaded copy (extract the release zip first, then run the script with `sudo` — no `chmod +x` needed when you invoke it via `bash`):
 ```bash
+unzip ExSIEM-fixed-main.zip     # or: tar -xzf ExSIEM-fixed-main.tar.gz
 cd ExSIEM-fixed-main
 sudo bash install.sh
 ```
@@ -4296,12 +4303,24 @@ ExSIEM runs the same AI control plane on-premise, in the cloud, or against **sep
 
 ## Development Setup
 
+> **Unlike the `install.sh` path, running from source does NOT install PostgreSQL for you.** PostgreSQL is not part of the
+> repo/zip, so install and start it **before** `npm run db:push` (which connects to the DB to create the tables), then point
+> `DATABASE_URL` at it. On Ubuntu:
+> ```bash
+> sudo apt-get update && sudo apt-get install -y postgresql postgresql-contrib   # PostgreSQL 16 on 24.04
+> sudo systemctl enable --now postgresql
+> sudo -u postgres psql -c "CREATE USER exsiem WITH PASSWORD 'exsiem';"
+> sudo -u postgres psql -c "CREATE DATABASE exsiem OWNER exsiem;"
+> # → DATABASE_URL=postgresql://exsiem:exsiem@localhost:5432/exsiem
+> ```
+> You also need **Node.js 22+**. (macOS: `brew install postgresql@16 && brew services start postgresql@16`.)
+
 ```bash
 git clone https://github.com/Arkus626/ExSIEM-fixed.git
 cd ExSIEM-fixed
-cp .env.example .env   # fill in DATABASE_URL + SESSION_SECRET
+cp .env.example .env   # fill in DATABASE_URL (points at the Postgres above) + SESSION_SECRET
 npm install
-npm run db:push        # creates all tables
+npm run db:push        # connects to DATABASE_URL and creates all tables
 npm run dev            # hot-reload dev server on http://localhost:5000
 ```
 
