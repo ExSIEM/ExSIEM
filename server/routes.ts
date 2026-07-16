@@ -3,6 +3,7 @@ import express from "express";
 import { createServer, type Server } from "http";
 import passport from "passport";
 import { storage, computeBatchRollupStatus } from "./storage";
+import { safeDate } from "./lib/dates";
 import { createChildLogger } from "./logger";
 import { promoteAgentDetectionsToAlerts, AGENT_DETECTION_CATEGORIES } from "./agentDetectionAlerts";
 import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast } from "./rbac";
@@ -11,15 +12,8 @@ import { setupAuth, isAuthenticated } from "./auth";
 const routeLog = createChildLogger("routes");
 
 // Coerce an untrusted date-ish value (e.g. a MISP feed's first_seen/last_seen)
-// to a valid Date or null. A malformed string yields an Invalid Date, which is
-// truthy but throws RangeError at Drizzle's toISOString() during insert — on the
-// batch-wrapped MISP sync path that aborts the whole chunk loop and silently
-// drops the rest of the feed (a detection gap from one crafted attribute).
-function safeDate(v: any): Date | null {
-  if (!v) return null;
-  const d = new Date(v);
-  return isNaN(d.getTime()) ? null : d;
-}
+// (safeDate is shared in ./lib/dates — imported above — so the same "malformed
+// date → null, never a RangeError 5xx" coercion is used across every route file.)
 
 // Throttled reporter for the fire-and-forget Kafka raw-log publish (feeds the
 // ClickHouse path). It used to be `.catch(() => {})` — a sustained broker outage
@@ -9621,6 +9615,15 @@ Be specific, actionable, and concise. Use security terminology.`;
       const { description, confidence, isMalicious, retentionDays, expiresAt } = req.body;
       const tenantId = req.tenantId;
 
+      // retentionDays is an integer column: a non-numeric value throws a Postgres
+      // parse error (500) and a negative/absurd value persists unclamped. Validate.
+      if (retentionDays !== undefined && retentionDays !== null) {
+        const rd = Number(retentionDays);
+        if (!Number.isInteger(rd) || rd < 1 || rd > 3650) {
+          return res.status(400).json({ message: "retentionDays must be an integer between 1 and 3650" });
+        }
+      }
+
       const artifact = await storage.getOffenseArtifact(id);
       if (!artifact) {
         return res.status(404).json({ message: "Artifact not found" });
@@ -9640,9 +9643,9 @@ Be specific, actionable, and concise. Use security terminology.`;
         confidence,
         isMalicious,
         retentionDays,
-        expiresAt: expiresAt ? new Date(expiresAt) : undefined,
+        expiresAt: expiresAt === undefined ? undefined : safeDate(expiresAt),
       });
-      
+
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: artifact.offenseId, action: "artifact_updated", artifactId: id }, req);
       res.json(updatedArtifact);
     } catch (error: any) {
@@ -10280,10 +10283,12 @@ Be specific, actionable, and concise. Use security terminology.`;
         updateData.assignedTo  = resolved;
       }
       if (offenseData !== undefined) updateData.offenseData = offenseData;
-      // Convert date strings to Date objects for Drizzle ORM
-      if (resolvedAt  !== undefined) updateData.resolvedAt  = resolvedAt  ? new Date(resolvedAt)  : null;
-      if (firstSeen   !== undefined) updateData.firstSeen   = firstSeen   ? new Date(firstSeen)   : null;
-      if (lastUpdated !== undefined) updateData.lastUpdated = lastUpdated ? new Date(lastUpdated) : null;
+      // Convert date strings to Date objects for Drizzle ORM. safeDate coerces a
+      // malformed value to null instead of an Invalid Date that RangeErrors at
+      // insert time (a misleading 500 on a bad resolvedAt/firstSeen/lastUpdated).
+      if (resolvedAt  !== undefined) updateData.resolvedAt  = safeDate(resolvedAt);
+      if (firstSeen   !== undefined) updateData.firstSeen   = safeDate(firstSeen);
+      if (lastUpdated !== undefined) updateData.lastUpdated = safeDate(lastUpdated);
 
       const offense = await storage.updateOffense(id, updateData);
       // Auto-create a linked case if severity was escalated to critical or high
@@ -11426,7 +11431,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (tags        !== undefined) updateData.tags        = tags;
       if (tlp         !== undefined) updateData.tlp         = tlp;
       if (isActive    !== undefined) updateData.isActive    = isActive;
-      if (expiresAt   !== undefined) updateData.expiresAt   = expiresAt ? new Date(expiresAt) : null;
+      if (expiresAt   !== undefined) updateData.expiresAt   = safeDate(expiresAt);
 
       const ioc = await storage.updateIocEntry(id, updateData);
       CacheService.getInstance().delete('ioc', `ioc:list:${(req as any).tenantId}`);

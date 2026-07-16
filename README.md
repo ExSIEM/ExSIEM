@@ -9,9 +9,18 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.313.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.314.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.313.0) — Round 190: v11 audit triage FIND-14 — silent error-swallowing hid backend failures.**
+> **Latest (2.314.0) — Round 191: v11 audit triage FIND-6..11 — unguarded date parsing on mutation endpoints.**
+> Seven create/update handlers built `new Date(userValue)` from a request field with no `isNaN` guard, so a malformed date
+> became an Invalid Date that RangeErrors at Drizzle's `.toISOString()` → a misleading 500 (case `slaDeadline`, IP-access-rule
+> `expiresAt`, offense `resolvedAt`/`firstSeen`/`lastUpdated`, offense-artifact + IOC `expiresAt`). The module-local `safeDate`
+> (malformed → null) was promoted to a shared `server/lib/dates.ts` and all seven now route through it; the offense-artifact
+> PATCH also range-validates `retentionDays` (400 unless an integer in `[1, 3650]`, instead of a Postgres parse-error 500 or an
+> unclamped value). New `safe-date` contract test (10 checks) + gate invariant #381. tsc + gate (549) + smoke (13,882) green.
+> See [CHANGELOG.md](CHANGELOG.md).
+
+> **Round 190: v11 audit triage FIND-14 — silent error-swallowing hid backend failures.**
 > 13 GET handlers in `missingRoutes.ts` swallowed every error with a bare `} catch {` and returned a success body with
 > empty/zero data — real DB faults were invisible to ops, and two fabricated a **false all-clear on a security dashboard**:
 > `/soc/overview` returned "0 open / 0 critical offenses" and `/audit-events` an empty audit trail during an outage. Every

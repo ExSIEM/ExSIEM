@@ -2,6 +2,27 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.314.0] - 2026-07-16
+
+### Fixed (Round 191 — v11 audit triage FIND-6..11: unguarded date parsing on mutation endpoints)
+- **Seven create/update handlers built `new Date(userValue)` from a request field with no `isNaN` guard**, so a malformed
+  string (e.g. `"not-a-date"`) became an `Invalid Date` — truthy, but it throws `RangeError: Invalid time value` at
+  Drizzle/node-postgres `.toISOString()` during the insert/update, surfacing as a **misleading generic 5xx** instead of a
+  clean rejection. Sites fixed: `caseRoutes.ts` `slaDeadline` (POST + PATCH `/api/cases`), `apiKeyRoutes.ts` `expiresAt`
+  (POST + PATCH `/api/ip-access-rules` — the API-key path in the same file already guarded this), `routes.ts`
+  `resolvedAt`/`firstSeen`/`lastUpdated` (PATCH `/api/offenses/:id`), and `expiresAt` on both the offense-artifact PATCH and
+  the IOC PATCH (`/api/iocs/:id`).
+- **Fix:** the module-local `safeDate` (malformed → null, never an Invalid Date) was promoted to a shared `server/lib/dates.ts`
+  and every one of the seven sites now routes through it, so a bad date coerces to null instead of RangeError-ing the request.
+  The offense-artifact PATCH additionally **range-validates `retentionDays`** (an integer column): a non-numeric value threw a
+  Postgres parse error (500) and a negative/absurd value persisted unclamped — it now returns a clean 400 unless the value is
+  an integer in `[1, 3650]`.
+
+Verified: `tests/safe-date.test.ts` pins the `safeDate` contract (10 assertions — malformed/impossible/empty → null, valid
+round-trips, output is always `.toISOString()`-safe); gate invariant #381 pins that each of the seven sites uses `safeDate`
+(no unguarded `new Date`) and that `retentionDays` is range-validated. The server boots cleanly with the shared import. tsc +
+gate (549) + smoke (13,882) green.
+
 ## [2.313.0] - 2026-07-16
 
 ### Fixed (Round 190 — v11 audit triage FIND-14: silent error-swallowing hid backend failures)

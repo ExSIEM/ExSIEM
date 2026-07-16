@@ -380,7 +380,9 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 36. MISP import must coerce malformed feed dates (no import-tail drop) ─────
 {
   const rt = stripComments(read("server/routes.ts"));
-  ok(/function safeDate\(/.test(rt) && !/new Date\(iocData\.lastSeen\)/.test(rt),
+  // safeDate now lives in ./lib/dates (shared across route files); routes.ts imports it.
+  ok(/import \{ safeDate \} from "\.\/lib\/dates"/.test(rt) &&
+     /safeDate\(iocData\.lastSeen\)/.test(rt) && !/new Date\(iocData\.lastSeen\)/.test(rt),
     "routes.ts: MISP import must use safeDate() for feed first/last-seen (Invalid Date must not abort the batch)");
 }
 
@@ -4327,6 +4329,36 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "missingRoutes /soc/overview must log + return 500 on failure, not a fabricated {openOffenses:0}");
   ok(/GET \/audit-events failed:[\s\S]{0,120}res\.status\(500\)/.test(mr),
     "missingRoutes /audit-events must log + return 500 on failure, not a fabricated empty audit trail");
+}
+
+// ── 381. Mutation date fields must route through safeDate (no unguarded new Date) ─
+{
+  // Building `new Date(userValue)` from a request field yields an Invalid Date on
+  // a malformed string, which RangeErrors at Drizzle's .toISOString() → a
+  // misleading 500. Every user-supplied date on these mutation endpoints must go
+  // through the shared safeDate (malformed → null), and offense-artifact
+  // retentionDays (an integer column) must be range-validated.
+  const dates = read("server/lib/dates.ts");
+  ok(/export function safeDate\(v: any\): Date \| null/.test(dates) && /isNaN\(d\.getTime\(\)\) \? null : d/.test(dates),
+    "lib/dates safeDate must coerce a malformed value to null");
+  const cr = read("server/caseRoutes.ts");
+  ok(/slaDeadline: safeDate\(slaDeadline\)/.test(cr) && /updates\.slaDeadline = safeDate\(slaDeadline\)/.test(cr) &&
+     !/slaDeadline.*\? new Date\(slaDeadline\)/.test(cr),
+    "caseRoutes slaDeadline (create+update) must use safeDate, not an unguarded new Date");
+  const ak = read("server/apiKeyRoutes.ts");
+  ok(/expiresAt: safeDate\(expiresAt\)/.test(ak) && /expiresAt: safeDate\(expiresAt\) \}/.test(ak) &&
+     !/expiresAt ? \? new Date\(expiresAt\)/.test(ak) && !/expiresAt \? new Date\(expiresAt\)/.test(ak),
+    "apiKeyRoutes ip-access-rule expiresAt (create+update) must use safeDate, not an unguarded new Date");
+  const rt = read("server/routes.ts");
+  ok(/updateData\.resolvedAt  = safeDate\(resolvedAt\)/.test(rt) &&
+     /updateData\.firstSeen   = safeDate\(firstSeen\)/.test(rt) &&
+     /updateData\.lastUpdated = safeDate\(lastUpdated\)/.test(rt),
+    "routes.ts offense PATCH resolvedAt/firstSeen/lastUpdated must use safeDate");
+  ok(/updateData\.expiresAt   = safeDate\(expiresAt\)/.test(rt) &&
+     /expiresAt: expiresAt === undefined \? undefined : safeDate\(expiresAt\)/.test(rt),
+    "routes.ts IOC PATCH + offense-artifact PATCH expiresAt must use safeDate");
+  ok(/retentionDays must be an integer between 1 and 3650/.test(rt),
+    "routes.ts offense-artifact PATCH must range-validate retentionDays (integer column)");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

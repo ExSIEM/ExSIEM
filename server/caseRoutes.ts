@@ -6,6 +6,7 @@ import { randomUUID } from "crypto";
 import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation, assertTenantAccess, getEffectiveTenantId } from "./security";
 import { db } from "./db";
+import { safeDate } from "./lib/dates";
 import { tenants, users, offenses } from "@shared/schema";
 import { createChildLogger } from "./logger";
 import { workerId } from "./cluster";
@@ -392,7 +393,7 @@ export function registerCaseRoutes(app: any) {
         assignedTo: assignedTo ?? null,
         offenseId: offenseId ?? null,
         tags: Array.isArray(tags) ? tags.filter((t: any) => typeof t === "string") : [],
-        slaDeadline: slaDeadline ? new Date(slaDeadline) : null,
+        slaDeadline: safeDate(slaDeadline),
         slaBreached: false,
         evidenceCount: 0,
         activityCount: 0,
@@ -487,7 +488,7 @@ export function registerCaseRoutes(app: any) {
       if (severity !== undefined) updates.severity = severity;
       if (category !== undefined) updates.category = category;
       if (tags !== undefined) updates.tags = tags;
-      if (slaDeadline !== undefined) updates.slaDeadline = slaDeadline ? new Date(slaDeadline) : null;
+      if (slaDeadline !== undefined) updates.slaDeadline = safeDate(slaDeadline);
       if (resolutionNotes !== undefined) updates.resolutionNotes = resolutionNotes;
       if (offenseId !== undefined) updates.offenseId = offenseId;
 

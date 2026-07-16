@@ -5,6 +5,7 @@ import { storage } from "./storage";
 import { createHash, randomBytes } from "crypto";
 import { requireAdmin } from "./rbac";
 import { db } from "./db";
+import { safeDate } from "./lib/dates";
 import { apiKeys } from "@shared/schema";
 import { eq, and, desc } from "drizzle-orm";
 import { auditLog, SecurityEvents } from "./security";
@@ -301,7 +302,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
         description: description || null,
         isActive: true,
         createdBy: userId,
-        expiresAt: expiresAt ? new Date(expiresAt) : null,
+        expiresAt: safeDate(expiresAt),
       });
       res.json({ ...rule, status: 'active' });
     } catch (error: any) {
@@ -342,7 +343,7 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
         ...(cidrRange !== undefined && { cidrRange }),
         ...(description !== undefined && { description }),
         ...(resolvedIsActive !== undefined && { isActive: resolvedIsActive }),
-        ...(expiresAt !== undefined && { expiresAt: expiresAt ? new Date(expiresAt) : null }),
+        ...(expiresAt !== undefined && { expiresAt: safeDate(expiresAt) }),
       });
       if (!rule) return res.status(404).json({ error: "Rule not found" });
       res.json({ ...rule, status: rule.isActive ? 'active' : 'inactive' });
