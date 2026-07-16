@@ -4279,7 +4279,14 @@ export class DatabaseStorage implements IStorage {
 
   async getAttackPaths(offenseId?: string, tenantId?: string): Promise<AttackPath[]> {
     if (offenseId) {
-      return await db.select().from(attackPaths).where(eq(attackPaths.offenseId, offenseId)).orderBy(desc(attackPaths.createdAt)).limit(200);
+      // Tenant-scope the offenseId lookup too. Without the tenantId predicate a caller
+      // authenticated to tenant A could pass tenant B's offense UUID and read B's
+      // attack-path rows (name/description/affectedAssets/killChainPhases) — a
+      // cross-tenant IDOR. The route runs enforceTenantIsolation and passes tenantId;
+      // honor it here (the /:id sibling already guards with assertTenantAccess).
+      return await db.select().from(attackPaths)
+        .where(tenantId ? and(eq(attackPaths.offenseId, offenseId), eq(attackPaths.tenantId, tenantId)) : eq(attackPaths.offenseId, offenseId))
+        .orderBy(desc(attackPaths.createdAt)).limit(200);
     }
     if (tenantId) {
       return await db.select().from(attackPaths).where(eq(attackPaths.tenantId, tenantId)).orderBy(desc(attackPaths.createdAt)).limit(500);
@@ -6598,7 +6605,14 @@ export class MemStorage implements IStorage {
 
   async getAttackPaths(offenseId?: string, tenantId?: string): Promise<AttackPath[]> {
     if (offenseId) {
-      return await db.select().from(attackPaths).where(eq(attackPaths.offenseId, offenseId)).orderBy(desc(attackPaths.createdAt)).limit(200);
+      // Tenant-scope the offenseId lookup too. Without the tenantId predicate a caller
+      // authenticated to tenant A could pass tenant B's offense UUID and read B's
+      // attack-path rows (name/description/affectedAssets/killChainPhases) — a
+      // cross-tenant IDOR. The route runs enforceTenantIsolation and passes tenantId;
+      // honor it here (the /:id sibling already guards with assertTenantAccess).
+      return await db.select().from(attackPaths)
+        .where(tenantId ? and(eq(attackPaths.offenseId, offenseId), eq(attackPaths.tenantId, tenantId)) : eq(attackPaths.offenseId, offenseId))
+        .orderBy(desc(attackPaths.createdAt)).limit(200);
     }
     if (tenantId) {
       return await db.select().from(attackPaths).where(eq(attackPaths.tenantId, tenantId)).orderBy(desc(attackPaths.createdAt)).limit(500);

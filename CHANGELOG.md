@@ -2,6 +2,65 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.315.0] - 2026-07-16
+
+### Fixed (Round 192 — multi-agent deep hunt: incident/case, ingest/metrics, netflow/asset, client contract)
+Four verification subagents swept distinct subsystems (the client lane fanning out across ~60 pages);
+every finding was re-verified against current source before any change. Eight fixes landed; a cluster
+of client-side RBAC-UI-gating mismatches is deferred to a focused sweep.
+
+- **SECURITY (MEDIUM) — cross-tenant IDOR in attack-paths.** `DatabaseStorage.getAttackPaths(offenseId,
+  tenantId)` (`server/storage.ts`, two identical copies) returned `where(eq(offenseId))` with NO tenant
+  predicate when `offenseId` was supplied — the `tenantId` argument was silently ignored. A user in
+  tenant A who passes tenant B's offense UUID to `GET /api/attack-paths?offenseId=…` received B's
+  attack-path rows (name/description/affectedAssets/killChainPhases/severity/confidence). Both copies now
+  AND the tenant scope. **Runtime-proven** against live Postgres: attacker-tenant read → 0 rows; owner → its row.
+- **Offense PATCH: client resolvedAt overrode the status-derived value.** `PATCH /api/offenses/:id`
+  (`server/routes.ts`) applied a body `resolvedAt` AFTER the status block that authoritatively sets it on
+  resolve/close and clears it on reopen (the MTTR-consistency fix). A full-object PATCH (GET → flip status
+  → PUT whole object back) carried the stale `resolvedAt`, undoing that — clobbering a just-set resolve
+  stamp to null, or restoring a stale stamp onto a reopened offense (phantom MTTR sample). The direct
+  assignment now only applies when `status` is not being changed.
+- **Per-source ingest EPS ~30× undercount.** The primary `POST /log-sources/:id/ingest` handler
+  (`server/routes/productionSiem.ts`) used a projected SELECT that omitted `hourlyWindowStart`; at runtime
+  (esbuild strips types) `source.hourlyWindowStart` was `undefined` → `windowAge` Infinity → `resetHourly`
+  always true → `eventsLastHour` pinned to the last batch and the window reset every request, so the
+  dashboard EPS read ~lastBatch/60. Added `hourlyWindowStart` to the projection (the sibling webhook/cloud
+  handlers full-select the row, so only this path undercounted).
+- **NetFlow timeline bars read 0 on half-hour-offset timezones.** The `/timeline` JS bucket-fill
+  (`server/netflowRoutes.ts`) rounded with local `setMinutes` while the SQL buckets with UTC `date_trunc`
+  + `EXTRACT(minute)`. On a host whose TZ offset isn't a whole hour (+5:30/+5:45) the keys never matched,
+  so every bar rendered 0. Now rounds in UTC (`setUTCMinutes`) to match the SQL grid.
+- **IOC edit silently dropped `source`.** `PATCH /api/iocs/:id` (`server/routes.ts`) whitelisted every
+  editable field except `source` (which the create path honors), so changing an IOC's Source dropped it
+  while still showing a success toast. Added `source` to the whitelist.
+- **Deception "Honey Token" trap 400'd.** The Add-Trap form always sends `path` from state (`""`); for
+  honey_token the path input is hidden, so `path:""` reached the leading-`/` regex and failed validation
+  BEFORE the handler's friendlier per-type "path is required" check. `honeypotPath` (`server/deceptionRoutes.ts`)
+  now `z.preprocess`-coerces empty/whitespace to `undefined` so the handler decides per honeypotType (the
+  literal-path regex still applies to real paths).
+- **Branding "Company Name" never persisted.** The client reads/writes `companyName`, but the
+  `branding_configurations` table column is `platformName` — the non-strict zod `.parse()` silently
+  stripped the unknown key (200 + "saved" toast, nothing persisted; field blank on reload). `POST/GET
+  /api/branding` (`server/routes.ts`) now map `companyName` ↔ `platformName` both ways.
+- **Credential-breach PATCH had no body validation.** `PATCH /api/credential-breaches/:id`
+  (`server/routes.ts`) spread `req.body` (minus tenantId) straight into the DB update (its sibling
+  dark-web-mentions PATCH validates). Now partial-validates with `insertCredentialBreachSchema`.
+
+### Deferred (client role-guard + contract sweep)
+A cluster of client-side UI-gating/field mismatches surfaced by the ~60-page contract audit is grouped
+for a dedicated, visually-verified client pass rather than piecemeal edits: the community-intel, IOC-MISP,
+and dark-web pages render admin-only action controls to analysts (guaranteed 403 + generic toast);
+`roles.tsx` shows Edit on system roles the server always rejects; the billing dashboard usage charts read
+`/api/system-status` fields that endpoint doesn't return (flat-zero) and should derive from `/api/billing/usage`;
+and reference-set `iocCount`/`subscriberCount` are never returned by the server (always render 0). All are
+client-only (or display-only) and lower-severity than the eight fixes above.
+
+### Tests
+- Security-regression invariants #382–#389 (+11 assertions, gate now 559). tsc clean; smoke 13,882/0.
+  Bumped to 2.315.0.
+
+
 ## [2.314.0] - 2026-07-16
 
 ### Fixed (Round 191 — v11 audit triage FIND-6..11: unguarded date parsing on mutation endpoints)
@@ -89,7 +148,6 @@ Verified: new `tests/detection-referenceset-count.test.ts` renders the generated
 set's real member values and **no `ILIKE` on the set name** (8 assertions); the live-Postgres `detection-e2e` suite passes 4/4
 (the `firstConditionCountClause` signature change is exercised on the real `fireIfThresholdMet` path). New gate invariant #378
 pins the reference-set cases + cache resolution + `tenantId` threading. tsc + gate (538) + smoke (13,882) green.
-
 ## [2.310.0] - 2026-07-16
 
 ### Fixed (Round 187 — multi-agent deep hunt: realtime/scheduler, export/forensics, cloud/EDR, parsers)

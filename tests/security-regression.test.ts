@@ -552,7 +552,9 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 55. Deception honeypot path must be a literal (no global catch-all route) ──
 {
   const dr = stripComments(read("server/deceptionRoutes.ts"));
-  ok(/honeypotPath = z\.string\(\)[\s\S]*regex\(\/\^\\\/\[A-Za-z0-9/.test(dr) && /path: honeypotPath/.test(dr),
+  // honeypotPath is now z.preprocess("" → undefined, z.string().max().regex(...).refine().optional())
+  // — the literal-path regex must still be present inside the wrapper.
+  ok(/honeypotPath = z\.preprocess\([\s\S]*z\.string\(\)[\s\S]*regex\(\/\^\\\/\[A-Za-z0-9/.test(dr) && /path: honeypotPath/.test(dr),
     "deceptionRoutes.ts: honeypot path must be validated as a literal absolute path (reject wildcard/param/regex)");
   const de = stripComments(read("server/deceptionEngine.ts"));
   ok(/LITERAL_PATH_RE\.test\(honeypot\.path\)/.test(de),
@@ -4350,7 +4352,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
      !/expiresAt ? \? new Date\(expiresAt\)/.test(ak) && !/expiresAt \? new Date\(expiresAt\)/.test(ak),
     "apiKeyRoutes ip-access-rule expiresAt (create+update) must use safeDate, not an unguarded new Date");
   const rt = read("server/routes.ts");
-  ok(/updateData\.resolvedAt  = safeDate\(resolvedAt\)/.test(rt) &&
+  ok(/updateData\.resolvedAt\s+= safeDate\(resolvedAt\)/.test(rt) &&
      /updateData\.firstSeen   = safeDate\(firstSeen\)/.test(rt) &&
      /updateData\.lastUpdated = safeDate\(lastUpdated\)/.test(rt),
     "routes.ts offense PATCH resolvedAt/firstSeen/lastUpdated must use safeDate");
@@ -4359,6 +4361,84 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes.ts IOC PATCH + offense-artifact PATCH expiresAt must use safeDate");
   ok(/retentionDays must be an integer between 1 and 3650/.test(rt),
     "routes.ts offense-artifact PATCH must range-validate retentionDays (integer column)");
+}
+
+// ── 382. Attack-paths offenseId lookup must be tenant-scoped (no cross-tenant IDOR) ─
+{
+  const st = read("server/storage.ts");
+  // getAttackPaths(offenseId, tenantId): the offenseId branch previously ignored
+  // tenantId, so a caller could read another tenant's attack paths with a known
+  // offense UUID. Both DatabaseStorage copies must AND the tenant predicate.
+  const scoped = (st.match(/tenantId \? and\(eq\(attackPaths\.offenseId, offenseId\), eq\(attackPaths\.tenantId, tenantId\)\) : eq\(attackPaths\.offenseId, offenseId\)/g) || []).length;
+  ok(scoped >= 2,
+    "storage.getAttackPaths: BOTH copies must tenant-scope the offenseId lookup (cross-tenant IDOR)");
+}
+
+// ── 383. Offense PATCH must not let a body resolvedAt override the status-derived value ─
+{
+  const rt = read("server/routes.ts");
+  // The status block sets/clears resolvedAt authoritatively (resolve stamps, reopen
+  // clears — MTTR consistency). A full-object PATCH carries a stale resolvedAt; honoring
+  // it unconditionally undid that. Gate the direct assignment on status being absent.
+  ok(/if \(resolvedAt !== undefined && status === undefined\) updateData\.resolvedAt = safeDate\(resolvedAt\);/.test(rt),
+    "routes PATCH /api/offenses/:id: a client resolvedAt must only apply when status is not being changed");
+}
+
+// ── 384. Per-source ingest must select hourlyWindowStart (rolling-hour EPS accounting) ─
+{
+  const ps = read("server/routes/productionSiem.ts");
+  // Without hourlyWindowStart in the projected select it is undefined at runtime →
+  // windowAge Infinity → resetHourly always true → eventsLastHour pinned to the last
+  // batch and the window reset every request → dashboard EPS ~lastBatch/60.
+  ok(/hourlyWindowStart: logIngestionSources\.hourlyWindowStart,\s*\n\s*\}\)\.from\(logIngestionSources\)/.test(ps),
+    "productionSiem /ingest: the source projection must include hourlyWindowStart for the rolling-hour EPS window");
+}
+
+// ── 385. IOC PATCH must persist the source field (honored on create, was dropped on edit) ─
+{
+  const rt = read("server/routes.ts");
+  ok(/const \{ type, value, description, severity, threatLevel, confidence, tags, tlp, expiresAt, isActive, source \} = req\.body;/.test(rt),
+    "routes PATCH /api/iocs/:id: source must be destructured from the body");
+  ok(/if \(source\s+!== undefined\) updateData\.source\s+= source;/.test(rt),
+    "routes PATCH /api/iocs/:id: source must be applied to updateData (silent single-field data loss otherwise)");
+}
+
+// ── 386. NetFlow timeline fill must bucket in UTC to match the SQL date_trunc grid ─
+{
+  const nf = read("server/netflowRoutes.ts");
+  // SQL buckets in UTC (date_trunc + EXTRACT minute); local setMinutes made the JS key
+  // diverge on non-whole-hour TZ offsets (+5:30/+5:45) → every timeline bar read 0.
+  ok(/t\.setUTCMinutes\(Math\.floor\(t\.getUTCMinutes\(\) \/ 5\) \* 5, 0, 0\);/.test(nf),
+    "netflowRoutes timeline: the fill bucket must round in UTC (setUTCMinutes) to match the SQL grid");
+}
+
+// ── 387. Deception honeypot path schema must coerce empty string to undefined ─
+{
+  const dr = read("server/deceptionRoutes.ts");
+  // The Add-Trap form always sends path from state (""). For honey_token the path is
+  // hidden, so "" reached the leading-"/" regex → 400 before the handler's per-type
+  // "path is required" check could run. Coerce "" → undefined so the handler decides.
+  ok(/const honeypotPath = z\.preprocess\(\s*\n\s*\(v\) => \(typeof v === "string" && v\.trim\(\) === "" \? undefined : v\)/.test(dr),
+    "deceptionRoutes honeypotPath: must preprocess empty/whitespace path to undefined (honey_token 400)");
+}
+
+// ── 388. Branding must alias companyName ↔ platformName (client field has no column) ─
+{
+  const rt = read("server/routes.ts");
+  // The branding table column is platformName; the client reads/writes companyName.
+  // POST must map companyName → platformName before the non-strict zod parse (else the
+  // unknown key is silently stripped and nothing persists), and GET must echo it back.
+  ok(/_bodyIn\.platformName = _bodyIn\.companyName;/.test(rt),
+    "routes POST /api/branding: must map companyName onto platformName before validation");
+  ok(/companyName: \(branding as any\)\.platformName/.test(rt),
+    "routes /api/branding: read responses must expose platformName under companyName for the client");
+}
+
+// ── 389. Credential-breach PATCH must validate/whitelist the body (no raw spread) ─
+{
+  const rt = read("server/routes.ts");
+  ok(/insertCredentialBreachSchema\.partial\(\)\.omit\(\{ tenantId: true \}\)\.safeParse\(req\.body\)/.test(rt),
+    "routes PATCH /api/credential-breaches/:id: must partial-validate the body, not spread req.body into the DB update");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

@@ -829,6 +829,14 @@ router.post("/log-sources/:id/ingest", apiLimiter, async (req: Request, res: Res
       sourceType: logIngestionSources.sourceType,
       isEnabled: logIngestionSources.isEnabled,
       webhookToken: logIngestionSources.webhookToken,
+      // Needed by the rolling-hour EPS accounting below: without it in the
+      // projection, `source.hourlyWindowStart` is undefined at runtime (esbuild
+      // strips types, so it compiles), making windowAge Infinity → resetHourly
+      // always true → eventsLastHour pinned to the last batch and the window reset
+      // every request. The dashboard EPS (eventsLastHour / windowSec) then reads
+      // ~lastBatch/60 instead of the true rate. The sibling webhook/cloud handlers
+      // full-select the row, so only this projected path undercounted.
+      hourlyWindowStart: logIngestionSources.hourlyWindowStart,
     }).from(logIngestionSources)
       .where(eq(logIngestionSources.id, sourceId));
 

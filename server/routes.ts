@@ -10284,9 +10284,12 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
       if (offenseData !== undefined) updateData.offenseData = offenseData;
       // Convert date strings to Date objects for Drizzle ORM. safeDate coerces a
-      // malformed value to null instead of an Invalid Date that RangeErrors at
-      // insert time (a misleading 500 on a bad resolvedAt/firstSeen/lastUpdated).
-      if (resolvedAt  !== undefined) updateData.resolvedAt  = safeDate(resolvedAt);
+      // malformed value to null instead of an Invalid Date that RangeErrors at insert
+      // time (a misleading 500). AND: only honor a client-supplied resolvedAt when the
+      // request is NOT also changing status — the status block above derives resolvedAt
+      // authoritatively (resolve stamps, reopen clears — MTTR consistency); a full-object
+      // PATCH carries the stale resolvedAt and letting it run last would undo that.
+      if (resolvedAt !== undefined && status === undefined) updateData.resolvedAt = safeDate(resolvedAt);
       if (firstSeen   !== undefined) updateData.firstSeen   = safeDate(firstSeen);
       if (lastUpdated !== undefined) updateData.lastUpdated = safeDate(lastUpdated);
 
@@ -11420,7 +11423,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!assertTenantAccess(req, res, (existingIoc as any).tenantId, "IOC")) return;
       // Whitelist mutable fields — prevent tenantId/id injection.
       // `severity` and `threatLevel` are aliases (schema only has threatLevel).
-      const { type, value, description, severity, threatLevel, confidence, tags, tlp, expiresAt, isActive } = req.body;
+      const { type, value, description, severity, threatLevel, confidence, tags, tlp, expiresAt, isActive, source } = req.body;
       const updateData: Record<string, any> = {};
       if (type        !== undefined) updateData.type        = type;
       if (value       !== undefined) updateData.value       = value;
@@ -11431,6 +11434,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (tags        !== undefined) updateData.tags        = tags;
       if (tlp         !== undefined) updateData.tlp         = tlp;
       if (isActive    !== undefined) updateData.isActive    = isActive;
+      // `source` is an editable field in the UI and is honored on create (POST spreads
+      // the body), but was missing from the PATCH whitelist — so editing an IOC's
+      // Source silently dropped it while still showing a success toast. Persist it.
+      if (source      !== undefined) updateData.source      = source;
       if (expiresAt   !== undefined) updateData.expiresAt   = safeDate(expiresAt);
 
       const ioc = await storage.updateIocEntry(id, updateData);
@@ -14320,7 +14327,11 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const branding = await storage.getBrandingConfiguration(tenantId);
-      res.json(branding || {});
+      // The branding table column is `platformName`; the client reads/writes
+      // `companyName` (white-label sidebar name). Expose platformName under BOTH
+      // names on read so the client's companyName field is populated (it was always
+      // undefined → the sidebar fell back to "EXSIEM" and the field blanked on reload).
+      res.json(branding ? { ...branding, companyName: (branding as any).platformName } : {});
     } catch (error: any) {
       routeLog.error(`Error fetching branding: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch branding configuration" });
@@ -14336,17 +14347,25 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       const tenantId = (req as any).tenantId;
       const existing = await storage.getBrandingConfiguration(tenantId);
-      
-      const brandingFields = insertBrandingConfigurationSchema.partial().omit({ tenantId: true }).parse(req.body);
+
+      // Map the client's `companyName` onto the real `platformName` column before
+      // validation. Without this the non-strict zod .parse() silently STRIPPED the
+      // unknown companyName key, so saving a Company Name returned 200 but persisted
+      // nothing. (Only alias when platformName isn't explicitly supplied.)
+      const _bodyIn: any = { ...req.body };
+      if (_bodyIn.companyName !== undefined && _bodyIn.platformName === undefined) {
+        _bodyIn.platformName = _bodyIn.companyName;
+      }
+      const brandingFields = insertBrandingConfigurationSchema.partial().omit({ tenantId: true }).parse(_bodyIn);
       let branding;
       if (existing) {
         branding = await storage.updateBrandingConfiguration(tenantId, brandingFields);
       } else {
         branding = await storage.createBrandingConfiguration({ ...brandingFields, tenantId });
       }
-      
+
       auditLog(SecurityEvents.SYSTEM_CONFIG_UPDATED, { operation: 'update_branding' }, req);
-      res.json(branding);
+      res.json(branding ? { ...branding, companyName: (branding as any).platformName } : branding);
     } catch (error: any) {
       routeLog.error(`Error saving branding: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to save branding configuration" });
@@ -16568,7 +16587,12 @@ Be specific, actionable, and concise. Use security terminology.`;
         .from(credentialBreaches).where(eq(credentialBreaches.id, req.params.id)).limit(1);
       if (!existing) return res.status(404).json({ message: "Breach not found" });
       if (!assertTenantAccess(req, res, (existing as any).tenantId, "Breach")) return;
-      const { tenantId: _, ...updateData } = req.body;
+      // Validate + whitelist the body (the sibling dark-web-mentions PATCH does the
+      // same). The handler previously spread req.body straight into the DB update, so a
+      // bad-typed or unexpected field would reach the write instead of a clean 400.
+      const _parsed = insertCredentialBreachSchema.partial().omit({ tenantId: true }).safeParse(req.body);
+      if (!_parsed.success) return res.status(400).json({ message: "Validation failed", details: _parsed.error.errors });
+      const updateData = _parsed.data;
       const breach = await storage.updateCredentialBreach(req.params.id, updateData);
       res.json(breach);
     } catch (error: any) {

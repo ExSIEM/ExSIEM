@@ -46,17 +46,26 @@ const log = createChildLogger("deception-routes");
 // or "/{*splat}" from a tenant-scoped admin would install a GLOBAL catch-all route
 // affecting EVERY tenant's requests (returning that tenant's decoy for all 404s,
 // flooding their SOC). Reject anything but plain URL path characters.
-const honeypotPath = z.string()
-  .max(512)
-  .regex(/^\/[A-Za-z0-9._~%\-\/]*$/, "path must be a literal absolute path (no wildcards, params, or regex)")
-  // A honeypot path becomes an app.all() route registered BEFORE the real routes,
-  // so a path under a real application namespace (/api/*, /downloads/*, /assets/*,
-  // the root, …) would SHADOW the genuine handler for every tenant. Reject those
-  // here with a clear 400 (defense-in-depth: registerHoneypotRoute also refuses).
-  .refine((p) => !isReservedHoneypotPath(p), {
-    message: "path collides with a reserved application namespace (e.g. /api, /downloads, /assets, or /) and would shadow real routes",
-  })
-  .optional();
+// Coerce an empty/whitespace-only string to undefined FIRST. The Add-Trap form always
+// sends `path` from its state (initialized ""); for honey_token (and any blank-path
+// submit) the path field is hidden, so `path:""` reached the validator and failed the
+// leading-"/" regex — a 400 BEFORE the handler's friendlier per-type "path is required"
+// check could run, making the "Honey Token" option a dead selection. Treat "" as absent
+// so the handler decides per honeypotType.
+const honeypotPath = z.preprocess(
+  (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+  z.string()
+    .max(512)
+    .regex(/^\/[A-Za-z0-9._~%\-\/]*$/, "path must be a literal absolute path (no wildcards, params, or regex)")
+    // A honeypot path becomes an app.all() route registered BEFORE the real routes,
+    // so a path under a real application namespace (/api/*, /downloads/*, /assets/*,
+    // the root, …) would SHADOW the genuine handler for every tenant. Reject those
+    // here with a clear 400 (defense-in-depth: registerHoneypotRoute also refuses).
+    .refine((p) => !isReservedHoneypotPath(p), {
+      message: "path collides with a reserved application namespace (e.g. /api, /downloads, /assets, or /) and would shadow real routes",
+    })
+    .optional()
+);
 
 const createHoneypotSchema = z.object({
   name: z.string().min(1).max(200),

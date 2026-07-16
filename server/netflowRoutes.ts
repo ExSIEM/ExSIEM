@@ -229,8 +229,11 @@ router.get("/timeline", async (req: Request, res: Response) => {
     const filled = [];
     for (let i = 11; i >= 0; i--) {
       const t = new Date(now.getTime() - i * 5 * 60_000);
-      // Round down to nearest 5-min bucket
-      t.setMinutes(Math.floor(t.getMinutes() / 5) * 5, 0, 0);
+      // Round down to nearest 5-min bucket in UTC. The SQL buckets with date_trunc +
+      // EXTRACT(minute ...), which operate in UTC; using local setMinutes here made the
+      // key diverge from the SQL bucket on any host whose TZ offset isn't a whole hour
+      // (e.g. +5:30 / +5:45) — every timeline bar then read 0. Match the SQL grid.
+      t.setUTCMinutes(Math.floor(t.getUTCMinutes() / 5) * 5, 0, 0);
       const key = t.toISOString();
       filled.push({
         time:      t.toISOString(),
