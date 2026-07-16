@@ -4299,6 +4299,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "realtimePipeline fireIfThresholdMet must pass tenantId so reference-set membership can be resolved");
 }
 
+// ── 379. Warm→cold cutover must be atomic (ref insert + source delete in one tx) ─
+{
+  const st = read("server/storageTieringEngine.ts");
+  // Previously the log_object_references INSERT and the security_logs DELETE
+  // auto-committed separately, so a DELETE failure left an orphan reference →
+  // the next cycle re-exported the same rows to a SECOND cold object → duplicate
+  // cold rows / double-counted rollups. They must run in ONE db.transaction, and
+  // a rollback must best-effort delete the orphaned cold blob.
+  ok(/await db\.transaction\(async \(tx: any\) => \{[\s\S]*?tx\.insert\(logObjectReferences\)[\s\S]*?DELETE FROM security_logs[\s\S]*?\}\);/.test(st),
+    "storageTieringEngine transitionWarmToCold: the log_object_references insert and security_logs DELETE must be in ONE db.transaction (atomic cutover)");
+  ok(/deleteFromBucket\(coldBucket, objectKey\)[\s\S]{0,160}fs\.unlink\(coldLocalPath\(objectKey\)\)[\s\S]{0,160}throw err;/.test(st),
+    "storageTieringEngine transitionWarmToCold: a cutover-transaction failure must best-effort delete the orphaned cold blob and rethrow");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

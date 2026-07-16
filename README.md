@@ -9,9 +9,19 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.311.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.312.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.311.0) — Round 188: v11 audit triage FIND-2 — reference-set threshold rules silently never fired.**
+> **Latest (2.312.0) — Round 189: v11 audit triage FIND-3 — non-atomic warm→cold cutover duplicated cold rows.**
+> `transitionWarmToCold` wrote the cold object, inserted the `log_object_references` row, then deleted the source
+> `security_logs` rows as three separately-committed statements. If the DELETE threw (deadlock / statement timeout on the
+> ~5000-id `IN` list), the cold object + reference persisted while the source rows stayed `warm` → the next cycle re-exported
+> them to a **second** cold object with the same ids → `searchColdTier` returned those ids **twice** and double-counted cold
+> rollups. The reference insert and source delete now run in **one `db.transaction`**, so a failure rolls both back and the
+> next cycle re-exports cleanly; the orphaned blob is best-effort deleted. New live-Postgres `cold-tier-cutover-atomicity`
+> test (5 checks) proves a forced mid-transaction failure leaves no orphan reference and the source rows intact; gate
+> invariant #379. tsc + gate (540) + smoke (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Round 188: v11 audit triage FIND-2 — reference-set threshold rules silently never fired.**
 > A correlation rule whose first condition tested a reference set (e.g. "3+ connections to an IP in `threat_intel_ips` within
 > 10 min") never persisted an alert: the window-count builder (`firstConditionCountClause`) had no case for
 > `in_referenceset`/`not_in_referenceset`, so it fell through to `ILIKE '%<set-name>%'` — matching the set NAME, which real

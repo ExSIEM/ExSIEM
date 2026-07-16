@@ -2,6 +2,30 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.312.0] - 2026-07-16
+
+### Fixed (Round 189 — v11 audit triage FIND-3: non-atomic warm→cold cutover duplicated cold rows)
+- **A failed warm→cold DELETE left an orphan reference → duplicate cold rows.** `server/storageTieringEngine.ts`
+  `transitionWarmToCold` wrote the cold object, `INSERT`ed the `log_object_references` row, then `DELETE`d the source
+  `security_logs` rows — as **three separately auto-committed statements**. If the `DELETE` threw (a deadlock or statement
+  timeout on the ~5000-id `IN` list during a busy cycle), the cold object + reference were already persisted while the source
+  rows stayed `tier='warm'`. The next hourly cycle re-selected those same rows, exported them to a **second** cold object with
+  the same log ids, and inserted a **second** reference — so `coldTierQuery.searchColdTier` (which has no intra-cold id dedup)
+  returned those ids **twice** in long-range search and double-counted every cold rollup. (The encrypted path already threw
+  before the DELETE on a metadata-stamp failure, but that still left an orphan reference, and the plaintext DELETE had no
+  compensation at all.)
+- **Fix:** the reference `INSERT` and the source `DELETE` now run in **one `db.transaction`**. A `DELETE` failure (or the
+  critical encryption-metadata stamp failure, which throws inside the transaction) rolls **both** back, so the next cycle
+  re-exports cleanly instead of duplicating. On rollback the already-written cold blob is orphaned but invisible (no
+  reference) and is best-effort deleted (`deleteFromBucket` / `fs.unlink(coldLocalPath())`) before rethrowing. The best-effort
+  UI stamps (`uncompressed_bytes`, `column_stats`) moved to **after** commit so a missing column on an un-migrated install
+  can't abort the cutover transaction.
+
+Verified with a new live-Postgres test `tests/cold-tier-cutover-atomicity.test.ts` (5 assertions) that drives the real
+`db.transaction` against the real `log_object_references` / `security_logs` tables: a forced mid-transaction failure leaves
+**no orphan reference and the source rows intact**, and the happy path commits both. New gate invariant #379 pins the
+single-transaction cutover + orphan-blob cleanup. tsc + gate (540) + smoke (13,882) green.
+
 ## [2.311.0] - 2026-07-16
 
 ### Fixed (Round 188 — v11 audit triage FIND-2: reference-set threshold rules never fired)

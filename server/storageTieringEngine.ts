@@ -329,62 +329,99 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
     // per-bucket compression ratio (writes are no-op if the column
     // doesn't exist on older installs — handled by ensureTable below).
     await ensureLogObjectReferencesUncompressedColumn();
-    await db.insert(logObjectReferences).values({
-      tenantId,
-      objectKey,
-      storageTier: "cold",
-      storageBackend: coldBucket?.storageBackend || "local",
-      bucketName: coldBucket?.bucketName || "local",
-      bucketId: coldBucket?.id,
-      rowCount: warmLogs.length,
-      minTimestamp: warmLogs[0].timestamp || new Date(),
-      maxTimestamp: warmLogs[warmLogs.length - 1].timestamp || new Date(),
-      partitionDate: warmLogs[0].timestamp || new Date(),
-      fileFormat,
-      compressionFormat,
-      fileSizeBytes,
-      isEncrypted: encryptionAlgorithm !== null,
-    } as any);
-    // Stamp encryption metadata if we encrypted this batch. Unlike the
-    // best-effort uncompressed_bytes / column_stats stamps below, this one is
-    // CRITICAL and must NOT be swallowed: the on-disk blob is already encrypted,
-    // and the source PG rows are hard-deleted a few lines down. If this UPDATE
-    // fails (transient deadlock/connection blip, or the encryption_* columns are
-    // missing on an un-migrated install), the ref would say "plaintext" (reader
-    // treats null encryption_algorithm as plaintext) while the bytes are
-    // ciphertext — the object becomes permanently unreadable AND its source is
-    // gone. So on failure we THROW to abort this batch BEFORE the DELETE, leaving
-    // the source rows intact for a retry. Operators on an old schema see a clear
-    // "run drizzle-kit push" signal instead of silent, unrecoverable data loss.
-    if (encryptionAlgorithm) {
-      try {
-        await db.execute(sql`
-          UPDATE log_object_references
-          SET encryption_algorithm = ${encryptionAlgorithm},
-              encryption_iv        = ${encryptionIv},
-              encryption_auth_tag  = ${encryptionAuthTag}
-          WHERE tenant_id = ${tenantId}
-            AND object_key = ${objectKey}
+
+    // Atomic cutover: insert the cold reference AND hard-delete the warm source
+    // rows in ONE transaction. These previously auto-committed separately, so if
+    // the DELETE failed (deadlock / statement timeout on the ~5000-id IN list) the
+    // cold object + reference were already persisted while the source rows stayed
+    // 'warm' — the next cycle re-selected those same rows, wrote a SECOND cold
+    // object with the same log ids, and inserted a duplicate reference, so
+    // coldTierQuery returned those ids twice (double-counted long-range search and
+    // cold rollups). In one transaction, a DELETE (or the critical encryption stamp)
+    // failure rolls the reference back so the next cycle re-exports cleanly. The
+    // already-written cold blob is then orphaned but invisible (no reference); we
+    // best-effort delete it in the catch below.
+    const ids = warmLogs.map((l: any) => l.id);
+    try {
+      await db.transaction(async (tx: any) => {
+        await tx.insert(logObjectReferences).values({
+          tenantId,
+          objectKey,
+          storageTier: "cold",
+          storageBackend: coldBucket?.storageBackend || "local",
+          bucketName: coldBucket?.bucketName || "local",
+          bucketId: coldBucket?.id,
+          rowCount: warmLogs.length,
+          minTimestamp: warmLogs[0].timestamp || new Date(),
+          maxTimestamp: warmLogs[warmLogs.length - 1].timestamp || new Date(),
+          partitionDate: warmLogs[0].timestamp || new Date(),
+          fileFormat,
+          compressionFormat,
+          fileSizeBytes,
+          isEncrypted: encryptionAlgorithm !== null,
+        } as any);
+        // Encryption metadata is CRITICAL: the blob is already ciphertext and the
+        // source rows are deleted in this same transaction. If this UPDATE fails
+        // (transient blip, or the encryption_* columns are missing on an
+        // un-migrated install), throwing rolls the WHOLE transaction back — no
+        // reference, no delete — so the source rows survive for a retry and the
+        // reader never sees a "plaintext"-looking ref over ciphertext bytes.
+        // Operators on an old schema get a clear "run drizzle-kit push" signal.
+        if (encryptionAlgorithm) {
+          try {
+            await tx.execute(sql`
+              UPDATE log_object_references
+              SET encryption_algorithm = ${encryptionAlgorithm},
+                  encryption_iv        = ${encryptionIv},
+                  encryption_auth_tag  = ${encryptionAuthTag}
+              WHERE tenant_id = ${tenantId}
+                AND object_key = ${objectKey}
+            `);
+          } catch (err: any) {
+            throw new Error(
+              `Refusing to delete warm source rows: could not persist encryption metadata for ${objectKey} ` +
+              `(the blob is encrypted-at-rest but the reference would look like plaintext). ` +
+              `Ensure the log_object_references encryption_* columns exist (run drizzle-kit push). ` +
+              `Underlying error: ${err?.message ?? String(err)}`
+            );
+          }
+        }
+
+        // NOTE: do NOT re-insert these rows into ClickHouse here. When ClickHouse is
+        // enabled, the batch writer already persists every log to the CH security_logs
+        // table at INGEST (batchLogWriter.ts, with the same `id` plus raw_line/user/
+        // hostname — CH is the raw store). The CH table is a plain MergeTree, which
+        // does NOT deduplicate by key, so a second insert of the same id on the
+        // warm→cold transition produced a DUPLICATE row — doubling long-range
+        // fan-out results and double-counting every materialized view (EPS, source,
+        // threat rollups) for all tiered data. The ingest write is authoritative;
+        // this transition only needs to move the row out of Postgres.
+        await tx.execute(sql`
+          DELETE FROM security_logs
+          WHERE id IN (${sql.join(ids.map((id: string) => sql`${id}`), sql`, `)})
         `);
-      } catch (err: any) {
-        throw new Error(
-          `Refusing to delete warm source rows: could not persist encryption metadata for ${objectKey} ` +
-          `(the blob is encrypted-at-rest but the reference would look like plaintext). ` +
-          `Ensure the log_object_references encryption_* columns exist (run drizzle-kit push). ` +
-          `Underlying error: ${err?.message ?? String(err)}`
-        );
-      }
+      });
+    } catch (err: any) {
+      // The cutover failed and rolled back (reference gone, source rows intact).
+      // Best-effort delete the orphaned cold blob so it doesn't accumulate; the
+      // next cycle re-exports these rows cleanly. Rethrow so the caller records it.
+      try {
+        if (coldBucket) await deleteFromBucket(coldBucket, objectKey);
+        else await fs.unlink(coldLocalPath(objectKey)).catch(() => {});
+      } catch { /* best-effort orphan cleanup */ }
+      throw err;
     }
-    // Best-effort: stamp the uncompressed-bytes column on the row we
-    // just inserted, so the UI can compute the ratio. Silently no-op
-    // if the column doesn't exist (covers very old installs).
+
+    // Best-effort UI stamps on the now-committed reference (uncompressed size +
+    // column-stats sidecar for coldTierQuery file-pruning). Done AFTER commit and
+    // guarded with .catch so a missing column on an old install can't abort the
+    // cutover transaction above.
     await db.execute(sql`
       UPDATE log_object_references
       SET uncompressed_bytes = ${uncompressedBytes}
       WHERE tenant_id = ${tenantId}
         AND object_key = ${objectKey}
     `).catch(() => {});
-    // Column stats sidecar — enables SQL file-pruning in coldTierQuery.
     if (columnStats && Object.keys(columnStats).length > 0) {
       await db.execute(sql`
         UPDATE log_object_references
@@ -393,23 +430,6 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
           AND object_key = ${objectKey}
       `).catch(() => {});
     }
-
-    // NOTE: do NOT re-insert these rows into ClickHouse here. When ClickHouse is
-    // enabled, the batch writer already persists every log to the CH security_logs
-    // table at INGEST (batchLogWriter.ts, with the same `id` plus raw_line/user/
-    // hostname — CH is the raw store). The CH table is a plain MergeTree, which
-    // does NOT deduplicate by key, so a second insert of the same id on the
-    // warm→cold transition produced a DUPLICATE row — doubling long-range
-    // fan-out results and double-counting every materialized view (EPS, source,
-    // threat rollups) for all tiered data. The ingest write is authoritative;
-    // this transition only needs to move the row out of Postgres (below).
-
-    // Delete exported logs from PostgreSQL using a parameterized IN list
-    const ids = warmLogs.map((l: any) => l.id);
-    await db.execute(sql`
-      DELETE FROM security_logs
-      WHERE id IN (${sql.join(ids.map((id: string) => sql`${id}`), sql`, `)})
-    `);
 
     totalExported += warmLogs.length;
     hasMore = warmLogs.length >= BATCH_SIZE;
