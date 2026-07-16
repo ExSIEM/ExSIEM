@@ -5612,6 +5612,17 @@ router.post("/suppression-rules", isAuthenticated, requireContentDev, enforceTen
     if (!name || !Array.isArray(conditions) || conditions.length === 0) {
       return res.status(400).json({ error: "name and conditions[] are required" });
     }
+    // Reject a degenerate empty-value match condition. `contains`/`startsWith`/
+    // `regex` with an empty value matches EVERY alert, so a rule whose conditions
+    // are all such would silently suppress the whole tenant's alerting. The engine
+    // now fails such conditions closed, but reject at the door so the operator gets
+    // a clear error instead of an inert rule.
+    const emptyMatch = conditions.find((c: any) =>
+      (c?.operator === "contains" || c?.operator === "startsWith" || c?.operator === "regex") &&
+      (c?.value === undefined || c?.value === null || String(c.value).trim() === ""));
+    if (emptyMatch) {
+      return res.status(400).json({ error: `condition operator "${emptyMatch.operator}" requires a non-empty value (an empty value matches every alert)` });
+    }
 
     const rule = await createSuppressionRule({
       name,

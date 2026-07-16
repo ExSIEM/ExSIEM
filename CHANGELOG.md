@@ -2,6 +2,40 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.302.0] - 2026-07-16
+
+### Fixed (Round 178 — data plane & parsers: parser engine, schema, suppression; provisioning/licensing verified clean)
+- **Custom-parser `timestampFormat` was a ReDoS vector (cross-tenant ingest DoS)** — HIGH. `server/customParserEngine.ts`
+  ran every user-supplied detect/field regex through `isSafeRegex`, but the `timestampFormat`-derived regex in
+  `parseTimestampWithFormat` was compiled with no guard and no input-length cap. A degenerate format (e.g. `"MMMMMMMM"`)
+  expands to adjacent unbounded `([A-Za-z]+)` groups (polynomial backtracking); fed a ~2 KB extracted timestamp value it
+  hung the shared ingest event loop (measured ≈cubic; n≥2000 → worker timeout). **Fix:** cap the input at 100 chars (real
+  timestamps are short) AND run the assembled regex through `isSafeRegex` before compiling.
+- **SOAR `tag_entity` wrote to a non-existent `tags` column** — HIGH. `server/soarEngine.ts` `tag_entity` (shipped in
+  out-of-box playbooks) runs `UPDATE alerts/offenses SET tags = COALESCE(tags,'[]'::jsonb) || …`, but neither table had a
+  `tags` column, so every run threw `column "tags" does not exist` and the tag was never applied. **Fix:** declare a jsonb
+  `tags` column on both tables in `shared/schema.ts` (fresh installs) plus an idempotent `ADD COLUMN IF NOT EXISTS` boot
+  migration in `server/index.ts` (existing DBs). Proven against live Postgres: the `tag_entity` UPDATE now succeeds.
+- **Custom-parser field `map` lookup walked the prototype chain** — MEDIUM. `server/customParserEngine.ts` did
+  `rule.map[value]` on a plain object, so an extracted value equal to a builtin (`constructor`, `toString`, `__proto__`)
+  returned an inherited function/object (truthy) and corrupted the output field. **Fix:** `hasOwnProperty`-guarded lookup
+  (own keys only).
+- **Suppression rule with an empty match value silently suppressed ALL alerts** — MEDIUM. `server/suppressionEngine.ts`
+  guarded the zero-condition case but not an empty `value`: `contains`/`startsWith` `""` matches every alert and an empty
+  regex compiles to `/(?:)/` (matches all), so a rule of only such conditions blinded the tenant's alerting. **Fix:** the
+  engine now fails such conditions closed (empty needle → never match; empty regex → null), and the create route rejects
+  an empty value for those operators with a 400.
+- **Custom-parser capture-group `group:0` was unusable; out-of-bounds returned the whole match** — LOW.
+  `server/customParserEngine.ts` used `rule.group || 1` (coercing `group:0`→1) and substituted `match[0]` for a missing
+  group. **Fix:** `rule.group ?? 1`; an out-of-bounds index yields no value (lets `default` apply).
+- **tenantQuotas comment said "sliding-window"** — doc. It's a fixed-window counter (resets on the minute boundary);
+  corrected to prevent operator confusion.
+
+_Audit coverage: the tenant-provisioning / licensing / quota lane (licensing is informational-only — no paywall gate, no
+402 anywhere; superadmin-guarded provisioning with tenant-scoped idempotent seeding) and reference-sets / saved-searches
+(tenant-scoped membership + semantics) were traced end-to-end and verified clean. tsc + security gate green (+9
+invariants #350–#353); parser/ReDoS/reference-set/suppression suites green; smoke 13,882._
+
 ## [2.301.0] - 2026-07-16
 
 ### Fixed (Round 177 — detection-core finish: cloud connector pollers; offense/SmartScore/case/EDR verified clean)

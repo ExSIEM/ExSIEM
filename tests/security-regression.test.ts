@@ -3948,6 +3948,51 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "cloudApiPoller: a cursor stall must set source status to 'error' (not silently stay 'active')");
 }
 
+// ── 350. Suppression must not over-suppress on an empty match value ─
+{
+  const se = read("server/suppressionEngine.ts");
+  // contains/startsWith "" match every alert; empty regex compiles to /(?:)/ (matches all).
+  // A rule of only such conditions would silence the tenant's alerting — fail closed.
+  ok(/case "contains": \{[\s\S]{0,500}if \(needle === ""\) return false;/.test(se),
+    "suppressionEngine: `contains` with an empty needle must never match (over-suppression guard)");
+  ok(/case "startsWith": \{[\s\S]{0,200}if \(needle === ""\) return false;/.test(se),
+    "suppressionEngine: `startsWith` with an empty needle must never match");
+  ok(/if \(!cond\.value \|\| String\(cond\.value\)\.trim\(\) === ""\) \{[\s\S]{0,400}cond\._regex = null;/.test(se),
+    "suppressionEngine: an empty/whitespace regex must compile to null (never matches), not /(?:)/ that matches all");
+  const ps = read("server/routes/productionSiem.ts");
+  ok(/operator "\$\{emptyMatch\.operator\}" requires a non-empty value/.test(ps),
+    "productionSiem: create-suppression-rule must reject an empty value for contains/startsWith/regex");
+}
+
+// ── 351. SOAR tag_entity `tags` column must exist on alerts & offenses (schema + boot migration) ─
+{
+  const sc = read("shared/schema.ts");
+  ok((sc.match(/tags: jsonb\("tags"\)\.default\(\[\]\)/g) || []).length >= 2,
+    "schema.ts: both alerts and offenses must declare a jsonb `tags` column for the SOAR tag_entity action");
+  const idx = read("server/index.ts");
+  ok(/ALTER TABLE alerts ADD COLUMN IF NOT EXISTS tags JSONB DEFAULT '\[\]'::jsonb/.test(idx) &&
+     /ALTER TABLE offenses ADD COLUMN IF NOT EXISTS tags JSONB DEFAULT '\[\]'::jsonb/.test(idx),
+    "index.ts: boot migration must backfill the `tags` column on alerts & offenses for existing DBs");
+}
+
+// ── 352. Custom-parser timestampFormat must be length-capped AND isSafeRegex-guarded (ReDoS) ─
+{
+  const pe = read("server/customParserEngine.ts");
+  ok(/parseTimestampWithFormat[\s\S]{0,700}if \(value\.length > 100\) return null;/.test(pe),
+    "customParserEngine: parseTimestampWithFormat must cap input length (timestampFormat regex bypasses isSafeRegex)");
+  ok(/if \(!isSafeRegex\(regexStr\)\) return null;/.test(pe),
+    "customParserEngine: the assembled timestampFormat regex must pass isSafeRegex before compilation");
+}
+
+// ── 353. Custom-parser map lookup must be own-keys only (no prototype-chain corruption) ─
+{
+  const pe = read("server/customParserEngine.ts");
+  ok(/hasOwn\.call\(rule\.map, value\) \? rule\.map\[value\][\s\S]{0,80}hasOwn\.call\(rule\.map, lower\) \? rule\.map\[lower\]/.test(pe),
+    "customParserEngine: rule.map lookup must guard with hasOwnProperty so 'constructor'/'__proto__' can't corrupt a field");
+  ok(/const groupIdx = rule\.group \?\? 1;/.test(pe),
+    "customParserEngine: capture-group index must use `?? 1` (not `|| 1`) so group:0 is honored");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -256,6 +256,16 @@ async function startServer(): Promise<void> {
   db.execute(sql.raw("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT true"))
     .catch((e: any) => startLog.warn(`users is_active column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
 
+  // Generic categorization tags for the SOAR `tag_entity` action. The action's
+  // UPDATE (soarEngine.ts) appends to a jsonb `tags` column on alerts/offenses,
+  // but the column was never declared — so every tag_entity step (shipped in
+  // out-of-box playbooks) threw "column tags does not exist". Backfill existing
+  // DBs; fresh installs get it from shared/schema.ts.
+  db.execute(sql.raw("ALTER TABLE alerts ADD COLUMN IF NOT EXISTS tags JSONB DEFAULT '[]'::jsonb"))
+    .catch((e: any) => startLog.warn(`alerts tags column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+  db.execute(sql.raw("ALTER TABLE offenses ADD COLUMN IF NOT EXISTS tags JSONB DEFAULT '[]'::jsonb"))
+    .catch((e: any) => startLog.warn(`offenses tags column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+
   // Purge any plaintext agent API keys left over from before hash-only storage.
   // Agents now authenticate via api_key_hash (see storage.getAgentByApiKey), so
   // scrubbing the plaintext column removes a directly-usable credential from the

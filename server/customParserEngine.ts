@@ -480,6 +480,12 @@ const TS_TOKENS: Array<{ tok: string; re: string; key: string }> = [
 // independent); an explicit offset token (Z / ±HH:mm) is honored.
 export function parseTimestampWithFormat(value: string, format: string): Date | null {
   if (!value || !format) return null;
+  // Length cap: a real timestamp is short. The value here is an extracted field
+  // (up to the 16 KB line cap), and the format-derived regex below is NOT run
+  // through isSafeRegex — a degenerate format like "MMMMMMMM" expands to adjacent
+  // unbounded ([A-Za-z]+) groups (polynomial backtracking). Without this cap a
+  // ~2 KB letter value hangs the shared ingest event loop (cross-tenant DoS).
+  if (value.length > 100) return null;
   // epoch shortcuts
   if (format === "X" || format === "x") {
     const n = Number(value);
@@ -504,6 +510,10 @@ export function parseTimestampWithFormat(value: string, format: string): Date | 
   }
   regexStr += "$";
 
+  // Defence in depth beyond the length cap: reject a format that assembled into a
+  // ReDoS-prone regex (adjacent unbounded same-class groups), mirroring the
+  // isSafeRegex gate applied to every other user-supplied parser pattern.
+  if (!isSafeRegex(regexStr)) return null;
   let m: RegExpMatchArray | null;
   try {
     m = value.trim().match(new RegExp(regexStr));
@@ -578,14 +588,25 @@ function executeParser(parser: CompiledParser, line: string): NormalizedLog | nu
         // Regex extraction — guard group index against null match and out-of-bounds
         const match = line.match(rule.compiledRegex);
         if (match) {
-          const groupIdx = rule.group || 1;
-          value = (groupIdx < match.length ? match[groupIdx] : match[0]) ?? undefined;
+          // `?? 1` (not `|| 1`) so an explicit group:0 (whole match) is honored
+          // rather than coerced to group 1. An out-of-bounds group index yields
+          // no value (let `default` apply) instead of silently substituting the
+          // entire match — which would map a too-broad value into the field.
+          const groupIdx = rule.group ?? 1;
+          value = (groupIdx >= 0 && groupIdx < match.length ? match[groupIdx] : undefined) ?? undefined;
         }
       }
 
-      // Apply mapping
+      // Apply mapping. Guard the lookup with hasOwnProperty: rule.map is a plain
+      // JSON object, so a bare rule.map[value] resolves inherited Object.prototype
+      // members — an extracted value of "constructor"/"toString"/"__proto__" would
+      // return a function/object (truthy) and corrupt the field. Own-keys only.
       if (value && rule.map) {
-        value = rule.map[value] || rule.map[value.toLowerCase()] || value;
+        const hasOwn = Object.prototype.hasOwnProperty;
+        const lower = value.toLowerCase();
+        value = hasOwn.call(rule.map, value) ? rule.map[value]
+              : hasOwn.call(rule.map, lower) ? rule.map[lower]
+              : value;
       }
 
       // Apply default

@@ -102,7 +102,12 @@ function compileCondition(cond: SuppressionCondition): SuppressionCondition {
     // Reject ReDoS-prone patterns before compiling — this regex runs against
     // every alert's fields on the ingest path, so catastrophic backtracking
     // (e.g. "(a+)+$") would stall suppression for the whole tenant.
-    if (!isSafeRegex(cond.value)) {
+    if (!cond.value || String(cond.value).trim() === "") {
+      // An empty/whitespace pattern compiles to /(?:)/ which matches EVERY alert —
+      // the same blind-all over-suppression footgun as an empty `contains`. Disable
+      // it (null = never matches) so a degenerate rule can't silence alerting.
+      cond._regex = null;
+    } else if (!isSafeRegex(cond.value)) {
       log.warn(`Suppression rule regex "${cond.value}" rejected (unsafe/ReDoS-prone) — rule disabled`);
       cond._regex = null;
     } else {
@@ -130,11 +135,16 @@ function matchCondition(
     // the ingest hot path never re-lowercases / re-builds a RegExp / re-runs the
     // ReDoS check per alert (which the previous matcher did, ignoring _regex).
     case "contains": {
-      const needle = cond._lowerValue ?? (cond._lowerValue = cond.value.toLowerCase());
+      const needle = cond._lowerValue ?? (cond._lowerValue = String(cond.value ?? "").toLowerCase());
+      // An empty needle makes includes("") true for EVERY alert — a blind-all
+      // over-suppression footgun that silences the tenant's alerting. Treat a
+      // degenerate empty match as "never match" (fail toward alerting).
+      if (needle === "") return false;
       return val.toLowerCase().includes(needle);
     }
     case "startsWith": {
-      const needle = cond._lowerValue ?? (cond._lowerValue = cond.value.toLowerCase());
+      const needle = cond._lowerValue ?? (cond._lowerValue = String(cond.value ?? "").toLowerCase());
+      if (needle === "") return false; // empty prefix matches all → never match (see contains)
       return val.toLowerCase().startsWith(needle);
     }
     case "regex": {

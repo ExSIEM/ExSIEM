@@ -1443,6 +1443,10 @@ export const offenses = pgTable("offenses", {
   artifactCount: integer("artifact_count").default(0), // Number of digital artifacts
   relatedOffenses: text("related_offenses").array(), // IDs of related offenses
   mispTags: text("misp_tags").array(), // MISP threat intelligence tags
+  // Generic categorization tags applied by the SOAR `tag_entity` action (jsonb
+  // array). A boot ADD COLUMN IF NOT EXISTS in server/index.ts backfills existing
+  // DBs — without the column the SOAR action's UPDATE threw on every run.
+  tags: jsonb("tags").default([]),
   tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }),
   createdBy: varchar("created_by").references(() => users.id),
   firstSeen: timestamp("first_seen").defaultNow(),
@@ -2869,6 +2873,10 @@ export const alerts = pgTable("alerts", {
   // Runtime ensure-column guard in routes.ts adds this for installs that
   // upgraded before the column was declared.
   metadata: jsonb("metadata"),
+  // Generic categorization tags applied by the SOAR `tag_entity` action (jsonb
+  // array). A boot ADD COLUMN IF NOT EXISTS in server/index.ts backfills existing
+  // DBs — without the column the SOAR action's UPDATE threw on every run.
+  tags: jsonb("tags").default([]),
 
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),

@@ -9,9 +9,24 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.301.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.302.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.301.0) — Round 177: detection-core finish (cloud pollers; offense/SmartScore/case/EDR verified clean).**
+> **Latest (2.302.0) — Round 178: data plane & parsers (parser engine, schema, suppression; provisioning/licensing clean).**
+> First of the three big-ticket sweeps. Two HIGH + two MEDIUM + a LOW. **(a) HIGH:** the custom-parser `timestampFormat`
+> was a ReDoS hole — every other user regex passes `isSafeRegex`, but the format-derived regex was compiled unguarded with
+> no length cap, so a degenerate format (`"MMMMMMMM"` → adjacent unbounded groups) fed a ~2 KB value hung the shared ingest
+> loop (cross-tenant DoS); now length-capped + `isSafeRegex`-gated. **(b) HIGH:** SOAR `tag_entity` (in out-of-box
+> playbooks) wrote to a `tags` column that didn't exist on `alerts`/`offenses`, throwing on every run; added the jsonb
+> column (schema + idempotent boot migration, proven against live Postgres). **(c) MEDIUM:** the parser field `map` lookup
+> walked the prototype chain (`value="constructor"` → a function stored in the field) — now `hasOwnProperty`-guarded.
+> **(d) MEDIUM:** a suppression rule with an empty match value (`contains ""` / empty regex) silently suppressed EVERY
+> alert — now fails closed in the engine and is rejected at the create route. **(e) LOW:** parser capture `group:0` was
+> coerced to 1 and out-of-bounds groups returned the whole match — fixed with `?? 1` + no-match fallback. The
+> **provisioning/licensing/quota** lane (informational-only licensing, no paywall) and **reference-sets/saved-searches**
+> were verified clean. tsc + security gate green (+9 invariants #350–#353); parser/ReDoS/reference-set/suppression suites
+> green; smoke 13,882. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.301.0) — Round 177: detection-core finish (cloud pollers; offense/SmartScore/case/EDR verified clean).**
 > **(a) MEDIUM:** a cloud connector poller silently stalled forever when its provider's events used field names other than
 > the default `id`/`timestamp` (e.g. CloudTrail `eventID`/`eventTime`) — the cursor never advanced, the source stayed
 > `active`, and every cycle re-fetched and re-ingested the identical page-1 events while newer events were never reached,

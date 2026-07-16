@@ -12,7 +12,8 @@
  * gets a guaranteed slice (`apiQuotaPerMinute`) and is shed with a 429
  * past that.
  *
- * Storage: in-memory sliding-window counter per tenant. State doesn't
+ * Storage: in-memory fixed-window counter per tenant (resets on the minute
+ * boundary — not a rolling/sliding window). State doesn't
  * survive restart but that's fine — quotas reset at most once a minute
  * anyway, and a restart trivially clears the window.
  *
@@ -40,7 +41,7 @@ import { createChildLogger } from "./logger";
 const qlog = createChildLogger("tenant-quota");
 
 const DEFAULT_QUOTA = parseInt(process.env.TENANT_DEFAULT_QUOTA || "1000", 10);
-const WINDOW_MS = 60_000; // 1-minute sliding window
+const WINDOW_MS = 60_000; // 1-minute fixed window (resets on the boundary)
 
 interface TenantBucket {
   /** Window start (ms). When `now - windowStart >= WINDOW_MS` we reset. */
