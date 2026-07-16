@@ -3431,7 +3431,12 @@ function parseS3AccessLog(line: string): NormalizedLog | null {
   const httpAction = operation?.split(".")[1]?.toLowerCase(); // PUT, GET, DELETE etc.
 
   return {
-    timestamp: new Date(m[3]), source: "s3-access",
+    // CLF bracket date "06/Feb/2019:00:00:38 +0000" is NOT parseable by `new Date`
+    // as-is (→ Invalid Date → clamped to ingest time downstream). S3 access logs are
+    // always batch-delivered hours late, so that stamped every event at ingest time,
+    // breaking time-series/retention/correlation windows. Normalize like
+    // parseWebAccessLog: slashes → spaces and the first colon → space.
+    timestamp: new Date(m[3].replace(/\//g, " ").replace(":", " ")), source: "s3-access",
     level: parseInt(m[10]) >= 400 ? "warn" : "info", category: "cloud",
     message: `${operation} ${m[8]} on s3://${m[2]} by ${user || "anon"} → HTTP ${m[10]}`,
     sourceIp: m[4], user,
@@ -5953,7 +5958,9 @@ function parseNginxIngress(line: string): NormalizedLog | null {
   if (!m) return null;
   const status = parseInt(m[6]);
   return {
-    timestamp: new Date(m[3]),
+    // CLF bracket date "10/Oct/2000:13:55:36 -0700" isn't parseable by `new Date`
+    // as-is (→ Invalid Date → ingest-time clamp). Normalize like parseWebAccessLog.
+    timestamp: new Date(m[3].replace(/\//g, " ").replace(":", " ")),
     source: "nginx-ingress",
     level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
     category: "webserver",

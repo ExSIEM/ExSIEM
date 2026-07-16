@@ -4231,6 +4231,57 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "aiModelProvider: every provider dispatch (invokeOnce ×2 + chatWithModel ×2) must clamp temperature before send");
 }
 
+// ── 374. CSV export must quote fields containing CR (RFC 4180) to prevent row-splitting ─
+{
+  const bs = read("server/backupService.ts");
+  // A bare mid-field \r was emitted unquoted; Excel/many parsers treat a lone \r as a
+  // record terminator, so a crafted log field split one row into two (forged-row
+  // injection into forensic/compliance CSVs). The quoting condition must test \r too.
+  ok(/safe\.includes\(','\) \|\| safe\.includes\('"'\) \|\| safe\.includes\('\\n'\) \|\| safe\.includes\('\\r'\)/.test(bs),
+    "backupService CSV export: the quoting decision must include \\r, not only \\n (RFC 4180 row-split injection)");
+}
+
+// ── 375. Threat-map SSE stream must enforce a per-tenant connection cap + rate limit ─
+{
+  const rt = read("server/routes.ts");
+  // Each accepted stream runs a 3s interval doing a GROUP BY + up to 100 reputation
+  // lookups; without a cap, N scripted EventSource connections amplify DB/CPU load.
+  ok(/const threatMapSseByTenant = new Map<string, number>\(\);/.test(rt),
+    "routes threat-map SSE: must track per-tenant stream count");
+  ok(/app\.get\("\/api\/stream\/threat-map", apiLimiter, isAuthenticated/.test(rt),
+    "routes threat-map SSE: must be rate-limited (apiLimiter)");
+  ok(/if \(_curStreams >= THREAT_MAP_MAX_SSE\)[\s\S]{0,120}status\(429\)/.test(rt),
+    "routes threat-map SSE: must reject past the per-tenant cap with 429");
+}
+
+// ── 376. Supply-chain destination-oriented risks must key identity on the destination ─
+{
+  const sc = read("server/supplyChainMonitor.ts");
+  // ci_cd_compromise / build_tool_anomaly / compromised_dependency emit one risk per
+  // destination but were keyed on the shared process/tool name, so the (riskType,
+  // affectedComponent) batch+24h dedup collapsed distinct C2 hosts into one (secondary
+  // endpoints silently dropped). affectedComponent must fold in the destination.
+  ok(/affectedComponent: `\$\{events\[0\]\.process\} → \$\{dest\}`/.test(sc),
+    "supplyChain ci_cd_compromise: affectedComponent must include the destination");
+  ok(/affectedComponent: `\$\{events\[0\]\.tool\} → \$\{dest\}`/.test(sc),
+    "supplyChain build_tool_anomaly: affectedComponent must include the destination");
+  ok(/affectedComponent: `\$\{data\.process\} → \$\{hostname\}`/.test(sc),
+    "supplyChain compromised_dependency: affectedComponent must include the destination host");
+}
+
+// ── 377. CLF-bracket-date parsers must normalize before new Date (no ingest-time stamping) ─
+{
+  const lp = read("server/logParsers.ts");
+  // "06/Feb/2019:00:00:38 +0000" is Invalid Date for `new Date` as-is → downstream
+  // clamps to ingest time. S3 access + nginx-ingress (batch-delivered late) stamped
+  // every event at ingest time, breaking time-series/retention/correlation. Both must
+  // apply the parseWebAccessLog transform (slashes → spaces, first colon → space).
+  ok(/timestamp: new Date\(m\[3\]\.replace\(\/\\\/\/g, " "\)\.replace\(":", " "\)\), source: "s3-access"/.test(lp),
+    "logParsers parseS3AccessLog: must normalize the CLF bracket date before new Date");
+  ok(/timestamp: new Date\(m\[3\]\.replace\(\/\\\/\/g, " "\)\.replace\(":", " "\)\),\s*\n\s*source: "nginx-ingress"/.test(lp),
+    "logParsers parseNginxIngress: must normalize the CLF bracket date before new Date");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

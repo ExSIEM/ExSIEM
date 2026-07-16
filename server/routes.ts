@@ -2533,8 +2533,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // ─── SSE: Live threat world map ─────────────────────────────────────────────
-  app.get("/api/stream/threat-map", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
+  // Per-tenant connection cap. Each accepted stream runs a 3s interval that executes
+  // a GROUP BY aggregate over security_logs plus up to 100 geo/reputation lookups, so
+  // N scripted EventSource connections amplify DB/CPU load on the shared process
+  // unbounded in N. The /api/logs/live SSE path caps at MAX_SSE_PER_TENANT; this
+  // stream had no equivalent — mirror it here.
+  const THREAT_MAP_MAX_SSE = parseInt(process.env.MAX_SSE_PER_TENANT ?? "50", 10);
+  const threatMapSseByTenant = new Map<string, number>();
+  app.get("/api/stream/threat-map", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     const tenantId: string = req.tenantId;
+
+    const _curStreams = threatMapSseByTenant.get(tenantId) ?? 0;
+    if (_curStreams >= THREAT_MAP_MAX_SSE) {
+      return res.status(429).json({ error: "too_many_streams", message: `Max ${THREAT_MAP_MAX_SSE} concurrent threat-map streams per tenant.` });
+    }
+    threatMapSseByTenant.set(tenantId, _curStreams + 1);
 
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache");
@@ -2694,6 +2707,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (cleaned) return;
       cleaned = true;
       clearInterval(interval);
+      // Release the per-tenant stream slot (once, guarded by `cleaned`).
+      const _n = (threatMapSseByTenant.get(tenantId) ?? 1) - 1;
+      if (_n <= 0) threatMapSseByTenant.delete(tenantId); else threatMapSseByTenant.set(tenantId, _n);
     };
     req.on("close", cleanup);
     req.on("end", cleanup);

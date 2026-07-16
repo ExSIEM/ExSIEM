@@ -2,6 +2,62 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.310.0] - 2026-07-16
+
+### Fixed (Round 187 — multi-agent deep hunt: realtime/scheduler, export/forensics, cloud/EDR, parsers)
+Four verification subagents swept distinct subsystems; every finding was re-verified against
+current source before any change. Five fixes landed; one lane came back clean and one item is deferred.
+
+- **Two log parsers stamped every event at ingest time (CLF bracket date).** `parseS3AccessLog`
+  and `parseNginxIngress` (`server/logParsers.ts`) passed the Common-Log-Format bracket date
+  (`06/Feb/2019:00:00:38 +0000`) directly to `new Date`, which returns **Invalid Date** for that
+  form. In `parseLogLine` the drift-backfill is skipped (`NaN` comparisons are false) and the
+  downstream clamp replaces Invalid Date with `new Date()` (ingest time); `extractTimestamp` can't
+  rescue it (no ISO/epoch in the line). Since S3-access and nginx-ingress logs are always
+  batch-delivered hours late, **every** such event landed at ingest time — breaking time-series,
+  retention windows, and correlation windows over them. Both now apply the same normalization
+  `parseWebAccessLog` uses: `m[3].replace(/\//g, " ").replace(":", " ")` (slashes → spaces, first
+  colon → space). Runtime-proven: `06/Feb/2019:00:00:38 +0000` → `2019-02-06T00:00:38Z`;
+  `10/Oct/2000:13:55:36 -0700` → `2000-10-10T20:55:36Z`.
+- **Supply-chain batch dedup collapsed distinct malicious destinations.** For the
+  destination-oriented detectors (`ci_cd_compromise`, `build_tool_anomaly`, `compromised_dependency`)
+  `server/supplyChainMonitor.ts` set `affectedComponent` to the shared process/tool name, but the
+  batch + 24h DB dedup keys on `(riskType, affectedComponent)`. So one process connecting to two
+  distinct C2/exfil hosts in a scan window emitted two risks with the same key — the second was
+  filtered out **and** the key then suppressed any new risk to any destination for that process for
+  24h (a real missed-detection in the multi-endpoint exfil scenario the engine targets). Identity now
+  folds the destination into `affectedComponent` (`process → dest`), so each host is a distinct,
+  alertable risk; the package-keyed detectors (typosquat/dependency-confusion/shell-spawn) are
+  unchanged.
+- **Threat-map SSE had no connection cap or rate limit (amplification DoS).**
+  `GET /api/stream/threat-map` (`server/routes.ts`) was gated only by auth + tenant isolation; each
+  accepted connection ran a 3s interval executing a `GROUP BY` over `security_logs` plus up to 100
+  geo/reputation lookups, so N scripted EventSource connections amplified DB/CPU load unbounded in N.
+  Added a per-tenant connection cap (mirroring the `/api/logs/live` `MAX_SSE_PER_TENANT` cap; reject
+  past it with 429, slot released once on cleanup) and `apiLimiter`.
+- **CSV export row-splitting via unquoted CR.** `exportTableData` (`server/backupService.ts`) quoted
+  fields containing `,`, `"`, or `\n` but not `\r`. A bare mid-field carriage return (0x0D not
+  followed by 0x0A) in an attacker-influenced log field was emitted unquoted; Excel and many CSV
+  parsers treat a lone `\r` as a record terminator, so one logical row split into two — misaligning
+  columns and injecting a forged row into forensic/compliance exports. The quoting condition now
+  includes `\r` (RFC 4180).
+
+### Verified already-safe / deferred (no code change this round)
+- Forensic-bundle HMAC (binds the full canonical envelope, `timingSafeEqual`), export-webhook/HEC
+  SSRF (config-time + DNS-resolving re-check + `redirect:"error"`), cloud/EDR poller SSRF + cursor
+  zero-loss, honey-token live wiring, suppression TTL/expiry + reference-set match, WS backpressure +
+  tenant-scoped broadcast, leader-election split-brain — all verified sound.
+- **Deferred (LOW):** under opt-in `CLUSTER_LEADER_ELECTION`, a report-schedule created via a follower
+  node registers its cron only on that follower; if it restarts, boot re-registration is leader-gated
+  so the schedule silently stops firing until the leader restarts. The per-firing CAS prevents
+  duplicates but can't recover a schedule no live node has a task for. Fix (run `rescheduleAll` on
+  every node on boot, relying on the CAS for dedup) is a cluster-lifecycle change tracked for a
+  dedicated pass.
+
+### Tests
+- Security-regression invariants #374–#377 (+9 assertions, gate now 535).
+- tsc clean; parser-corpus + parser-completeness green; smoke 13,882/0. Bumped to 2.310.0.
+
 ## [2.309.0] - 2026-07-16
 
 ### Fixed (Round 186 — multi-agent deep hunt: auth/RBAC, UEBA/AI, storage/IOPS, threat-intel)

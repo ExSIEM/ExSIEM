@@ -407,7 +407,12 @@ async function detectRisksInLogs(
         severity: "high",
         title: `CI/CD process connecting to unexpected host: ${dest}`,
         description: `${events[0].process} made ${events.length} connection(s) to "${dest}" which is not a known package registry or Git host. This pattern matches CI/CD supply chain compromise indicators.`,
-        affectedComponent: events[0].process,
+        // Include the destination in the identity. The batch + 24h DB dedup keys on
+        // (riskType, affectedComponent); keying on the process alone collapsed two
+        // distinct malicious destinations from the SAME CI/CD process into one risk —
+        // the second C2/exfil host was silently dropped AND suppressed for 24h. The
+        // destination makes each host a distinct, alertable risk.
+        affectedComponent: `${events[0].process} → ${dest}`,
         evidence: {
           logIds: events.map(e => e.logId),
           destination: dest,
@@ -459,7 +464,10 @@ async function detectRisksInLogs(
         severity: events.length >= 3 ? "high" : "medium",
         title: `Build tool connecting to unexpected host: ${dest}`,
         description: `${events[0].tool} made ${events.length} connection(s) to "${dest}" during a build, which is not a known package registry or Git host. Unexpected egress from a build step is a supply-chain compromise indicator (poisoned build tool / malicious build script).`,
-        affectedComponent: events[0].tool,
+        // Destination-scoped identity (see ci_cd_compromise above): one build tool
+        // hitting multiple unexpected hosts must yield one risk per host, not collapse
+        // to the first under the (riskType, affectedComponent) dedup.
+        affectedComponent: `${events[0].tool} → ${dest}`,
         evidence: {
           logIds: events.map(e => e.logId),
           destination: dest,
@@ -609,7 +617,10 @@ async function detectRisksInLogs(
         severity: data.count >= 20 ? "critical" : "high",
         title: `Suspicious beaconing pattern to CDN-like host: ${hostname}`,
         description: `Process "${data.process}" made ${data.count} requests to "${hostname}" which matches SolarWinds-style beaconing patterns (CDN-like hostname, regular interval calls from what appears to be a legitimate process). This is characteristic of compromised software using update channels for C2.`,
-        affectedComponent: data.process,
+        // Destination-scoped identity (see ci_cd_compromise above): one process
+        // beaconing to multiple CDN-like hosts must yield one risk per host, not
+        // collapse to the first under the (riskType, affectedComponent) dedup.
+        affectedComponent: `${data.process} → ${hostname}`,
         evidence: {
           logIds: data.logIds.slice(0, 20),
           hostname,

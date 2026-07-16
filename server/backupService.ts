@@ -335,7 +335,13 @@ export async function exportTableData(tableName: string, format: 'json' | 'csv' 
           // leading tab/CR) is run as a formula by Excel/Sheets. Log/alert
           // fields are attacker-controlled, so prefix a tab before quoting.
           const safe = /^[=+\-@\t\r]/.test(str) ? `\t${str}` : str;
-          return safe.includes(',') || safe.includes('"') || safe.includes('\n')
+          // RFC 4180: any field containing a comma, quote, LF *or CR* must be
+          // quoted. A bare mid-field \r (0x0D not followed by \n) was emitted
+          // unquoted, and Excel/many CSV parsers treat a lone \r as a record
+          // terminator — so an attacker-controlled log field like "abc\rdef"
+          // split one logical row into two, misaligning columns and injecting a
+          // forged row into the forensic/compliance export. Quote on \r too.
+          return safe.includes(',') || safe.includes('"') || safe.includes('\n') || safe.includes('\r')
             ? `"${safe.replace(/"/g, '""')}"` : safe;
         });
         csvRows.push(values.join(','));
