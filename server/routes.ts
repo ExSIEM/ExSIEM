@@ -5860,7 +5860,11 @@ Be specific, actionable, and concise. Use security terminology.`;
         // ANTHROPIC_API_KEY (the default).
         const aiResponse = await aiModelProvider.chat(
           [{ role: "user", content: prompt }],
-          { tenantId, taskType: "threat_analysis_high", maxTokens: 1024 }
+          // Thread userId so getClientForTask enforces the per-user model ACL
+          // (ai_model_user_access). Omitting it makes getAllowedModelIds(undefined)
+          // return null → the modelUserOk gate passes unconditionally, serving a
+          // restricted analyst the tenant's assigned model outside their grant.
+          { tenantId, userId: (req as any).user?.id ?? (req as any).user?.claims?.sub, taskType: "threat_analysis_high", maxTokens: 1024 }
         );
         if (!aiResponse?.content) {
           throw new Error("AI returned no content");
@@ -7171,7 +7175,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/ai-models", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/ai-models", isAuthenticated, apiLimiter, requireAdmin, requireScope("manage:ai"), enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       // SSRF guard: reject private/loopback endpoints before storing.
@@ -7233,7 +7237,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.patch("/api/ai-models/:id", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
+  app.patch("/api/ai-models/:id", isAuthenticated, apiLimiter, requireAdmin, requireScope("manage:ai"), enforceTenantIsolation, async (req, res) => {
     try {
       const { id } = req.params;
       const tenantId = (req as any).tenantId;
@@ -7289,7 +7293,7 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  app.post("/api/ai-models/:id/test", isAuthenticated, apiLimiter, requireAdmin, enforceTenantIsolation, async (req, res) => {
+  app.post("/api/ai-models/:id/test", isAuthenticated, apiLimiter, requireAdmin, requireScope("manage:ai"), enforceTenantIsolation, async (req, res) => {
     try {
       const { id } = req.params;
       const tenantId = (req as any).tenantId;
@@ -10606,7 +10610,11 @@ Be specific, actionable, and concise. Use security terminology.`;
         // default. The orchestrator handles fallback.
         const aiResponse = await aiModelProvider.chat(
           [{ role: "user", content: prompt }],
-          { tenantId, taskType: "threat_analysis_high", maxTokens: 1024 }
+          // Thread userId so getClientForTask enforces the per-user model ACL
+          // (ai_model_user_access). Omitting it makes getAllowedModelIds(undefined)
+          // return null → the modelUserOk gate passes unconditionally, serving a
+          // restricted analyst the tenant's assigned model outside their grant.
+          { tenantId, userId: (req as any).user?.id ?? (req as any).user?.claims?.sub, taskType: "threat_analysis_high", maxTokens: 1024 }
         );
         if (!aiResponse?.content) {
           throw new Error("AI returned no content");

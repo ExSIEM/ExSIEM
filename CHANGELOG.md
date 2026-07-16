@@ -2,6 +2,61 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.309.0] - 2026-07-16
+
+### Fixed (Round 186 — multi-agent deep hunt: auth/RBAC, UEBA/AI, storage/IOPS, threat-intel)
+Four verification subagents swept distinct subsystems; every finding was re-verified against
+current source before any change. One HIGH API-key over-grant and two AI-pipeline fixes landed;
+two lanes (storage/IOPS/ExQL, threat-intel/vuln/compliance) came back clean.
+
+- **HIGH — API-key scope over-grant on the canonical AI model registry.** A key scoped strictly
+  `["use:ai"]` (invoke-only) could perform `manage:ai` operations — `POST`/`PATCH /api/ai-models`
+  and `POST /api/ai-models/:id/test` — because the `manage:ai` write-floor rule
+  (`server/apiKeyService.ts`) listed only the `/api/siem/ai-*` spellings (added in Round 143). The
+  canonical top-level `/api/ai-models` then fell THROUGH to the broad `/api/ai` rule, which accepts
+  `use:ai`, so an invoke-only key could repoint a model's endpoint URL + stored credentials at an
+  attacker-controlled host (prompt/log/alert exfiltration) or disable the model (AI DoS). Fixed with
+  defense-in-depth: (a) the canonical `/api/ai-models`, `/api/ai-task-assignments`,
+  `/api/ai-token-budget` prefixes are added to the `manage:ai` write-floor rule, placed before the
+  broad `/api/ai` rule (first-match-wins); (b) each of the three model-registry routes
+  (`server/routes.ts`) now carries an inline `requireScope("manage:ai")` that survives path/alias
+  rewriting. Note `/api/ai-models` does not prefix-match `/api/ai` invocation paths (dash vs slash),
+  so legitimate `use:ai` invocation is unaffected. **Runtime-proven** against `keyAllowsWriteToPath`:
+  `use:ai` denied on all three `/api/ai-models` writes; `manage:ai` allowed; `use:ai` still permitted
+  on `/api/ai/*` invocation.
+- **Per-user AI model ACL silently bypassed on the analyst investigate routes.**
+  `POST /api/alerts/:id/investigate` and `POST /api/offenses/:id/investigate` (`server/routes.ts`)
+  called `aiModelProvider.chat()` without `userId`. The ACL chokepoint computes
+  `allowed = getAllowedModelIds(options?.userId)` and gates on `modelUserOk = !allowed || allowed.has(model.id)`;
+  `getAllowedModelIds(undefined)` returns `null`, so a missing `userId` made `modelUserOk` pass
+  unconditionally — a model-restricted analyst (`ai_model_user_access`) was served the tenant's
+  assigned model outside their grant. Both routes now thread
+  `userId: req.user?.id ?? req.user?.claims?.sub` (sibling routes already did).
+- **Provider temperature not range-clamped before dispatch.** An AI task assignment configured with a
+  temperature valid for one provider (e.g. 1.5 for OpenAI) whose top-priority model resolved to the
+  OTHER provider forwarded it verbatim; Anthropic rejects `>1` with a 400 on every call for that task.
+  Added `clampTemperature(value, modelType)` in `server/aiModelProvider.ts` (Anthropic → [0,1], OpenAI
+  and compatible → [0,2], NaN/undefined → 0.7) and routed all four provider-dispatch sites (invokeOnce
+  ×2, chatWithModel ×2) through it.
+
+### Verified already-safe / deferred (no code change this round)
+- **Storage / IOPS disk-tier / ExQL** — the new `server/storageDiskTiers.ts` is well-guarded:
+  tablespace/partition-name injection blocked (identifier + absolute-path validation), IOPS probe
+  closes fd + unlinks in `finally`, ExQL cold-tier gap-fill + orderBy/limit bounds intact, cold-tier
+  tenant scoping + decrypt-on-read fail closed.
+- **Threat-intel / vuln / compliance** — CVSS v3.0/v3.1 base scoring numerically correct against 11
+  first.org vectors; IOC enrichment/matching type-safe and tenant-scoped; compliance/asset scoring
+  math sound.
+- **Deferred (LOW):** MFA backup-code regeneration (`POST /api/auth/mfa-backup-codes`) has no TOTP
+  step-up like `mfa-disable` does — a documented hardening that needs a coordinated client change
+  (the client currently sends no token), so it is tracked rather than partially patched this round.
+
+### Tests
+- Security-regression invariants #371–#373 (gate now 526); updated the pre-existing
+  temperature (#244) and AI-config (#267) invariants to the new clamped / multi-prefix forms.
+- tsc clean; auth suites (login-hardening 16, cookie-secure 9, no-license-wall 6) 31/0; smoke
+  13,882/0. Bumped to 2.308.0 (VERSION + package.json).
+
 ## [2.308.0] - 2026-07-16
 
 ### Fixed (Round 185 — v11 audit triage: both HIGH findings)

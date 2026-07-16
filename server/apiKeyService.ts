@@ -240,7 +240,16 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   // (previously the combined rule below accepted use:ai, letting an invoke-only key zero out
   // the token budget or re-route AI tasks). Listed before the broader AI rule; the paths
   // don't overlap (`/api/siem/ai-*` ≠ `/api/ai`), but specific-first keeps intent clear.
-  { prefixes: ["/api/siem/ai-task-assignments", "/api/siem/ai-token-budget", "/api/siem/ai-models"], scopes: ["manage:ai"] },
+  // Both the /api/siem AND the canonical top-level /api/ai-models,
+  // /api/ai-task-assignments, /api/ai-token-budget. Round 143 added only the /api/siem
+  // spellings; the canonical /api/ai-models (POST/PATCH model registry — endpoint URL +
+  // credentials) then fell THROUGH to the broad /api/ai rule below, which accepts use:ai,
+  // so an invoke-only key could repoint a model endpoint at an attacker host. These MUST
+  // precede the /api/ai rule (first-match-wins) so they resolve as manage:ai. Note
+  // "/api/ai-models" does NOT prefix-match "/api/ai" invocation paths (the 8th char is a
+  // dash vs a slash), so this does not over-restrict legitimate use:ai POSTs to /api/ai.
+  { prefixes: ["/api/siem/ai-task-assignments", "/api/siem/ai-token-budget", "/api/siem/ai-models",
+               "/api/ai-models", "/api/ai-task-assignments", "/api/ai-token-budget"], scopes: ["manage:ai"] },
   // AI harness / analysis invocation namespaces. These mix invoke + config, and legitimate
   // use:ai invocation POSTs here (not all of which match AI_ACTION_RE), so use:ai remains
   // accepted; manage:ai also covers them.

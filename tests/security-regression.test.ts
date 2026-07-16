@@ -2714,8 +2714,11 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // value (BLADE triage 0.1, tuning 0, narratives 0.2) was dropped and the API defaulted
   // to 1.0 — running deterministic JSON tasks hot on Anthropic-model tenants (the OpenAI
   // branch passes it). Both Anthropic branches must pass temperature.
-  const anthropicTempCount = (mp.match(/temperature: options\?\.temperature \?\? config\.temperature,\s*\n\s*\.\.\.\(systemContent/g) || []).length
-    + (mp.match(/temperature: options\?\.temperature \?\? model\.temperature \?\? 0\.3,\s*\n\s*\.\.\.\(systemContent/g) || []).length;
+  // Now routed through clampTemperature(..., "anthropic") (Round 185) — still passes the
+  // caller's temperature, additionally clamped to Anthropic's [0,1] so an OpenAI-range
+  // value (e.g. 1.5) doesn't 400. Both Anthropic branches must pass a (clamped) temperature.
+  const anthropicTempCount = (mp.match(/temperature: clampTemperature\(options\?\.temperature \?\? config\.temperature, "anthropic"\)/g) || []).length
+    + (mp.match(/temperature: clampTemperature\(options\?\.temperature \?\? model\.temperature \?\? 0\.3, "anthropic"\)/g) || []).length;
   ok(anthropicTempCount >= 2,
     "aiModelProvider.ts: both Anthropic messages.create branches (invokeOnce + chatWithModel) must pass temperature, or the caller's determinism is dropped and Anthropic defaults to 1.0");
 }
@@ -3053,7 +3056,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // endpoints (task-assignments/token-budget/models) were mapped with a scope set that
   // accepted use:ai, so an invoke-only key could zero the token budget / re-route AI
   // tasks. They must map to manage:ai only.
-  ok(/\{ prefixes: \["\/api\/siem\/ai-task-assignments", "\/api\/siem\/ai-token-budget", "\/api\/siem\/ai-models"\], scopes: \["manage:ai"\] \}/.test(ak),
+  ok(/prefixes:\s*\[[\s\S]*?"\/api\/siem\/ai-task-assignments"[\s\S]*?"\/api\/siem\/ai-token-budget"[\s\S]*?"\/api\/siem\/ai-models"[\s\S]*?\],\s*scopes:\s*\["manage:ai"\]/.test(ak),
     "apiKeyService.ts: /api/siem/ai-task-assignments|ai-token-budget|ai-models (AI config) must require manage:ai, not use:ai");
   // And the broader AI-invocation namespaces must no longer carry those config prefixes.
   ok(!/prefixes: \["\/api\/ai", "\/api\/harness", "\/api\/agentic", "\/api\/siem\/ai-task-assignments"/.test(ak),
@@ -4185,6 +4188,47 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // and leaving the capability uncontrollable. Every agent-pushable key must be defined.
   ok(missing.length === 0,
     `updateAgentConfigSchema (.strict()) must define every agent REMOTE_CONFIG_KEYS entry — missing: ${missing.join(", ") || "none"}`);
+}
+
+// ── 371. AI model-registry writes must require manage:ai, not use:ai (canonical /api/ai-models) ─
+{
+  const ak = read("server/apiKeyService.ts");
+  const rt = read("server/routes.ts");
+  // The manage:ai write-floor rule must list the canonical top-level /api/ai-models
+  // (and the sibling config paths), not only the /api/siem/* spellings — else
+  // /api/ai-models falls through to the broad /api/ai rule that accepts use:ai, so an
+  // invoke-only key could repoint a model's endpoint/credentials at an attacker host.
+  ok(/prefixes:\s*\[[^\]]*"\/api\/ai-models"[^\]]*\],\s*scopes:\s*\["manage:ai"\]/.test(ak),
+    "apiKeyService: the manage:ai write-floor rule must include the canonical /api/ai-models prefix");
+  // Defense-in-depth: the three model-registry mutation routes must also carry an
+  // inline requireScope("manage:ai") (survives path/alias rewriting).
+  const inlineGuards = (rt.match(/"\/api\/ai-models[^"]*", isAuthenticated, apiLimiter, requireAdmin, requireScope\("manage:ai"\)/g) || []).length;
+  ok(inlineGuards >= 3,
+    "routes: POST/PATCH /api/ai-models and /api/ai-models/:id/test must each carry inline requireScope(\"manage:ai\")");
+}
+
+// ── 372. Analyst investigate routes must thread userId so the per-user model ACL is enforced ─
+{
+  const rt = read("server/routes.ts");
+  // getAllowedModelIds(undefined) returns null → the modelUserOk gate passes
+  // unconditionally. Both investigate routes must pass userId in the chat() options,
+  // or a model-restricted analyst is served a model outside their grant.
+  const threaded = (rt.match(/userId: \(req as any\)\.user\?\.id \?\? \(req as any\)\.user\?\.claims\?\.sub, taskType: "threat_analysis_high"/g) || []).length;
+  ok(threaded >= 2,
+    "routes: both /api/alerts/:id/investigate and /api/offenses/:id/investigate must thread userId into aiModelProvider.chat()");
+}
+
+// ── 373. Provider temperature must be clamped to the target provider's accepted range ─
+{
+  const mp = read("server/aiModelProvider.ts");
+  ok(/export function clampTemperature\(t: number \| null \| undefined, modelType\?: string \| null\): number/.test(mp),
+    "aiModelProvider: clampTemperature() must exist (Anthropic [0,1], OpenAI [0,2])");
+  ok(/const max = modelType === "anthropic" \? 1 : 2;/.test(mp),
+    "aiModelProvider clampTemperature: Anthropic must cap at 1, others at 2");
+  // All four dispatch sites must route temperature through the clamp.
+  const clamped = (mp.match(/temperature: clampTemperature\(/g) || []).length;
+  ok(clamped >= 4,
+    "aiModelProvider: every provider dispatch (invokeOnce ×2 + chatWithModel ×2) must clamp temperature before send");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

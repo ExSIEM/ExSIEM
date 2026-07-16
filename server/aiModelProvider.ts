@@ -96,6 +96,17 @@ function _domainLockEnabled(): boolean {
   return process.env.EXSIEM_AI_DOMAIN_LOCK !== "false";
 }
 
+// Clamp temperature to the target provider's accepted range before dispatch.
+// Anthropic accepts [0,1]; OpenAI/compatible accept [0,2]. An assignment authored
+// for one provider (e.g. temperature 1.5, valid for OpenAI) whose top-priority
+// model resolves to the OTHER provider would otherwise 400 on every call for that
+// task (Anthropic rejects >1). NaN/undefined fall back to a safe 0.7.
+export function clampTemperature(t: number | null | undefined, modelType?: string | null): number {
+  const v = typeof t === "number" && !Number.isNaN(t) ? t : 0.7;
+  const max = modelType === "anthropic" ? 1 : 2;
+  return Math.min(max, Math.max(0, v));
+}
+
 /**
  * Fire-and-forget telemetry for direct chat() calls.
  *
@@ -523,7 +534,7 @@ export class AIModelProvider {
           // tuning 0, narratives 0.2) was silently dropped for tenants on Anthropic
           // models, running those deterministic JSON tasks hot (higher-variance verdicts
           // and a materially higher malformed-JSON → null-verdict rate).
-          temperature: options?.temperature ?? config.temperature,
+          temperature: clampTemperature(options?.temperature ?? config.temperature, "anthropic"),
           ...(systemContent ? { system: systemContent } : {}),
         }),
         timeout,
@@ -549,7 +560,7 @@ export class AIModelProvider {
         model: config.model,
         messages: finalMessages,
         max_tokens: options?.maxTokens || config.maxTokens,
-        temperature: options?.temperature ?? config.temperature,
+        temperature: clampTemperature(options?.temperature ?? config.temperature, config.modelType),
       }),
       timeout,
     ]);
@@ -822,8 +833,9 @@ export class AIModelProvider {
           messages: nonSystemMessages as Array<{ role: 'user' | 'assistant'; content: string }>,
           max_tokens: options?.maxTokens ?? model.maxTokens ?? 2048,
           // Pass temperature like the OpenAI branch — else the caller's explicit value is
-          // dropped and Anthropic defaults to 1.0 (see invokeOnce above).
-          temperature: options?.temperature ?? model.temperature ?? 0.3,
+          // dropped and Anthropic defaults to 1.0 (see invokeOnce above). Clamped to
+          // Anthropic's [0,1] so an OpenAI-range assignment (e.g. 1.5) doesn't 400.
+          temperature: clampTemperature(options?.temperature ?? model.temperature ?? 0.3, "anthropic"),
           ...(systemContent ? { system: systemContent } : {}),
         }),
         timeout,
@@ -847,7 +859,7 @@ export class AIModelProvider {
         model: model.name,
         messages: lockedMessages,
         max_tokens: options?.maxTokens ?? model.maxTokens ?? 2048,
-        temperature: options?.temperature ?? model.temperature ?? 0.3,
+        temperature: clampTemperature(options?.temperature ?? model.temperature ?? 0.3, model.modelType),
         stream: false,
       }),
       timeout,
