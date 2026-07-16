@@ -1785,6 +1785,12 @@ async function processIngestedLogs(
     if (gate.action === 'drop') { dropped++; return; }
     accepted++;
     const rp = { ...(log.rawPayload as any), parserUsed: gate.parserUsed, gateReason: gate.reason,
+      // Carry the parser's hostname/application into rawPayload (there is no
+      // first-class column for either). The syslog path already stashes these; this
+      // HTTP/OTLP/agent path dropped them, so the SAME log line yielded a row with
+      // hostname/application over syslog but a row missing them via /api/agents/logs.
+      hostname: gate.parsedFields.hostname ?? (log.rawPayload as any)?.hostname,
+      application: gate.parsedFields.application ?? (log.rawPayload as any)?.application,
       originalMessage: (gate.message && log.message && gate.message !== log.message) ? log.message : undefined };
     // One stable UUID per log, shared by the row we insert (PG + ClickHouse) AND
     // the AI classifier, so the classifier's ClickHouse enrichment update targets
@@ -9805,10 +9811,21 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Ensure tenant isolation
       if (!assertTenantAccess(req, res, (existingNote as any).tenantId, "Note")) return;
       
-      const { content, isPrivate } = req.body;
-      const updateData: Record<string, any> = { editedBy: userId };
-      if (content    !== undefined) updateData.content    = content;
-      if (isPrivate  !== undefined) updateData.isPrivate  = isPrivate;
+      // Validate + apply the FULL editable field set, not just content/isPrivate.
+      // The edit dialog (client offenses.tsx) submits the whole note form — title,
+      // noteType, priority, tags, aiAccessible — so persisting only content/isPrivate
+      // silently discarded every other changed field while still returning 200 and a
+      // "Note updated" toast (masked data loss; the aiAccessible toggle was a no-op).
+      // Partial-validate so types/enums are enforced without requiring all fields.
+      const _noteUpdSchema = insertOffenseNoteSchema.pick({
+        content: true, title: true, noteType: true, priority: true, tags: true,
+        isPrivate: true, aiAccessible: true,
+      }).partial();
+      const _noteUpdParsed = _noteUpdSchema.safeParse(req.body ?? {});
+      if (!_noteUpdParsed.success) {
+        return res.status(400).json({ message: "Validation failed", details: _noteUpdParsed.error.errors });
+      }
+      const updateData: Record<string, any> = { ..._noteUpdParsed.data, editedBy: userId };
       const note = await storage.updateOffenseNote(id, updateData);
 
       auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: existingNote.offenseId, action: "note_updated", noteId: id }, req);
@@ -15790,6 +15807,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       for (const e of executions as any[]) {
         switch (e.status) {
           case "completed": successfulExecutions++; break;
+          // A run that continued past a failed step (onFailure:"continue") lands
+          // in "completed_with_errors". The engine deliberately counts THAT toward
+          // playbook.failure_count (soarEngine.ts:1207 else-branch) and the cooldown
+          // throttle (soarEngine.ts:1336), so the metrics endpoint must agree — else
+          // a tenant whose containment steps are silently failing sees
+          // failedExecutions:0 while successRate is depressed by the same runs, a
+          // self-contradiction that hides real automation failures.
+          case "completed_with_errors":
           case "failed":    failedExecutions++;    break;
           case "running":   runningExecutions++;   break;
         }

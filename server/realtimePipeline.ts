@@ -503,6 +503,13 @@ async function refreshIocCache(): Promise<void> {
 const GROUPBY_FIELD_ALIASES: Record<string, string> = {
   src_ip: "sourceIp", source_ip: "sourceIp", srcip: "sourceIp", src: "sourceIp",
   dst_ip: "destinationIp", destination_ip: "destinationIp", dstip: "destinationIp",
+  // Username synonyms all resolve to the real `user` column, so rules authored to
+  // group by userId/account_name/admin_user get PRECISE per-user counting (the
+  // in-memory log populates `user`, and the SQL restriction targets the `user`
+  // column — both sides agree). Without these the rules fell to the tenant-wide
+  // fallback below instead of grouping per principal.
+  userid: "user", user_id: "user", username: "user", user_name: "user",
+  account_name: "user", admin_user: "user", account: "user",
 };
 export function normalizeGroupByField(gb: string | null | undefined): string | null {
   if (!gb) return null;
@@ -781,33 +788,45 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
   // negation / exists rules (data-exfil, allowlist-violation) fire reliably.
   const skipCountGate = (rule.threshold ?? 1) <= 1;
 
-  // If groupBy is set, restrict the count to events from the same source/host value
+  // If groupBy is set, restrict the count to events sharing the group value.
+  // `rule.groupByField` is already alias-normalized at compile time (see the
+  // CompiledRule build: normalizeGroupByField(ruleLogic.groupBy)).
   let groupByClause = sql``;
   let groupVal = "";
+  let usePerGroup = false;
   if (rule.groupByField) {
-    groupVal = String((log as any)[rule.groupByField] ?? "");
-    if (!groupVal) {
-      // A grouped rule counts events that SHARE this group value (e.g. "5 failed
-      // logins from the SAME sourceIp"). A log with no value for the group field
-      // can't participate in that grouping — and without a groupVal the block below
-      // is skipped, so NO groupByClause is applied and the window COUNT(*) runs
-      // tenant-wide across ALL sources, firing as though unrelated group-less events
-      // shared one group (a false positive; per-group cooldown is also lost). The
-      // "same <group>" premise is unsatisfiable for this log, so skip it.
-      return;
-    }
-    // Short-circuit per-group cooldown before hitting the DB.
-    // The rule's DB-level last_triggered is global to the rule; grouped rules
-    // would suppress all groups once any group fired. The in-memory per-group
-    // map lets each group have its own cooldown window.
-    if (isGroupOnCooldown(rule.id, groupVal, rule.timeWindowMs)) return;
-
     // Map field names to DB columns via the shared whitelist (the security_logs
     // column is literally named `user`, a reserved word, so it is emitted QUOTED).
     const col = SECURITY_LOG_COLUMN_MAP[rule.groupByField];
     if (col) {
+      // The group field maps to a real column → precise per-group counting.
+      groupVal = String((log as any)[rule.groupByField] ?? "");
+      if (!groupVal) {
+        // A grouped rule counts events that SHARE this group value (e.g. "5 failed
+        // logins from the SAME sourceIp"). A log with no value for a *column*-backed
+        // group field genuinely can't participate in that grouping, and without a
+        // groupVal the window count would run tenant-wide and false-fire. Skip it.
+        return;
+      }
+      // Short-circuit per-group cooldown before hitting the DB. The rule's DB-level
+      // last_triggered is global to the rule; grouped rules would otherwise suppress
+      // all groups once any group fired. The in-memory per-group map gives each
+      // group its own cooldown window.
+      if (isGroupOnCooldown(rule.id, groupVal, rule.timeWindowMs)) return;
       groupByClause = sql`AND ${sql.raw(col)} = ${groupVal}`;
+      usePerGroup = true;
     }
+    // else: the group field is a payload-only attribute (host, process_name, url,
+    // namespace, src_mac, admin_user→user is aliased above, …) that lives in the
+    // raw/normalized_payload JSONB, not a top-level security_logs column. The old
+    // code `return`ed here, which meant ~43 built-in threshold rules — including the
+    // CRITICAL "Ransomware File Extension Mass Rename" (groupBy: host, threshold 20)
+    // — could NEVER fire for any log on any tenant. A reliable per-group SQL
+    // restriction isn't expressible for these (normalized_payload is a nested ECS
+    // tree, not a flat key), so fall back to an UNGROUPED tenant-wide count-all
+    // threshold: reachable detection beats permanent silent non-firing, matching
+    // this file's "unmappable ⇒ count-all → never miss" philosophy. The non-grouped
+    // firing branch's global last_triggered cooldown prevents alert storms.
   }
 
   // uniqueField (distinct-count) support: a rule like Password Spray
@@ -819,10 +838,18 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
   const uniqueCol = rule.uniqueField ? SECURITY_LOG_COLUMN_MAP[rule.uniqueField] : undefined;
   const countExpr = uniqueCol ? sql`COUNT(DISTINCT ${sql.raw(uniqueCol)})` : sql`COUNT(*)`;
 
+  // Cap the count window at the trigger event's own time. Without an upper bound,
+  // replaying/backfilling a log with an OLD timestamp made a rule like "100 events
+  // in 1h" count everything from evtMs-1h all the way to NOW (potentially days of
+  // live traffic), crossing the threshold on unrelated recent events and firing a
+  // false alert for the historical window. For live traffic evtMs ≈ now, so this is
+  // a no-op; it only fences off backfill/replay/clock-skew over-counts.
+  const evtEnd = new Date(Number.isNaN(evtMs) ? Date.now() : evtMs);
   const countSubquery = sql`(
     SELECT ${countExpr} FROM security_logs
      WHERE tenant_id = ${tenantId}
        AND timestamp >= ${countWindowStart}
+       AND timestamp <= ${evtEnd}
        ${patternClause}
        ${groupByClause}
   )`;
@@ -831,7 +858,7 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
   const countGate = skipCountGate ? sql`TRUE` : sql`${countSubquery} >= ${rule.threshold}`;
 
   let fired = false;
-  if (rule.groupByField) {
+  if (usePerGroup) {
     // Grouped rules: last_triggered is a single global column and cannot express
     // per-group cooldown. Gating the shared rule row here (via the global
     // last_triggered guard AND the shared-row FOR UPDATE SKIP LOCKED) suppressed
@@ -882,7 +909,7 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
     // of truth and only counts a real INSERT (after rule/alert suppression and the
     // ON-CONFLICT dedup gate). Counting on the threshold-fire double-counted genuine
     // alerts and over-counted every suppressed/deduped fire.
-    if (rule.groupByField && groupVal) markGroupFired(rule.id, groupVal);
+    if (usePerGroup && groupVal) markGroupFired(rule.id, groupVal);
     await createAlertFromRule(rule, log, groupVal);
   }
 }

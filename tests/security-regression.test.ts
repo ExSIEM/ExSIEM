@@ -4094,6 +4094,68 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "uebaEngine runAnalysisCycle: both the baselineLogs and the fallback recentLogs load paths must canonicalize l.user in place");
 }
 
+// ── 363. SOAR metrics must count completed_with_errors as a failure (match engine accounting) ─
+{
+  const rt = read("server/routes.ts");
+  // The engine routes a completed_with_errors run through failure_count++ (soarEngine
+  // ~1207) and the cooldown throttle; the /api/soar/metrics tally must agree or a
+  // tenant with silently-failing containment steps sees failedExecutions:0.
+  ok(/case "completed_with_errors":\s*\n\s*case "failed":\s*failedExecutions\+\+;/.test(rt),
+    "routes /api/soar/metrics: completed_with_errors must fall through to the failed bucket");
+}
+
+// ── 364. Integration delivery counters must use atomic SQL increment (no lost-update race) ─
+{
+  const is = read("server/integrationService.ts");
+  ok(/successCount: sql`COALESCE\(\$\{integrationConnectors\.successCount\}, 0\) \+ 1`/.test(is),
+    "integrationService: successCount must be an atomic COALESCE(...)+1, not read-modify-write on the loop snapshot");
+  ok(/errorCount: sql`COALESCE\(\$\{integrationConnectors\.errorCount\}, 0\) \+ 1`/.test(is),
+    "integrationService: errorCount must be an atomic COALESCE(...)+1");
+}
+
+// ── 365. Payload-only groupBy correlation rules must be reachable (no silent permanent non-firing) ─
+{
+  const rp = read("server/realtimePipeline.ts");
+  // A groupBy field that maps to no security_logs column (host/process_name/url/…)
+  // used to `return` before any count/alert — ~43 built-in threshold rules (incl. the
+  // critical ransomware rename) could NEVER fire. It must now fall back to the
+  // ungrouped count-all firing path (usePerGroup=false) instead of returning.
+  ok(/let usePerGroup = false;/.test(rp),
+    "realtimePipeline: fireIfThresholdMet must gate the grouped firing branch on usePerGroup, not on rule.groupByField");
+  ok(/if \(usePerGroup\) \{[\s\S]{0,900}UPDATE correlation_rules/.test(rp),
+    "realtimePipeline: the per-group firing branch must be entered only when the group field maps to a real column");
+  // The early return must be scoped to the column-backed (col) path only.
+  ok(/const col = SECURITY_LOG_COLUMN_MAP\[rule\.groupByField\];\s*\n\s*if \(col\) \{/.test(rp),
+    "realtimePipeline: only a column-backed groupBy may early-return on an empty group value; payload-only fields fall through");
+  // Username synonyms must alias to the real user column for precise per-user grouping.
+  ok(/account_name: "user", admin_user: "user"/.test(rp),
+    "realtimePipeline: username synonyms (account_name/admin_user/…) must alias to the user column");
+  // Count window must be upper-bounded at the trigger event's own time.
+  ok(/AND timestamp <= \$\{evtEnd\}/.test(rp),
+    "realtimePipeline: the threshold count window must be capped at the trigger event time (no backfill over-count)");
+}
+
+// ── 366. Offense-note PATCH must persist the full editable field set, not just content/isPrivate ─
+{
+  const rt = read("server/routes.ts");
+  ok(/insertOffenseNoteSchema\.pick\(\{[\s\S]{0,160}noteType: true, priority: true, tags: true,[\s\S]{0,60}aiAccessible: true,[\s\S]{0,20}\}\)\.partial\(\)/.test(rt),
+    "routes PATCH /api/offense-notes/:id: must partial-validate+apply title/noteType/priority/tags/aiAccessible, not silently drop them");
+}
+
+// ── 367. Offense-note priority enum must include 'critical' (client offers it) ─
+{
+  const sc = read("shared/schema.ts");
+  ok(/priority: text\("priority", \{ enum: \["critical", "high", "medium", "low"\] \}\)/.test(sc),
+    "schema offenseNotes.priority: must include 'critical' so the client's Critical option isn't rejected with a 400");
+}
+
+// ── 368. Agent/HTTP ingest must carry parsed hostname/application into rawPayload (syslog parity) ─
+{
+  const rt = read("server/routes.ts");
+  ok(/hostname: gate\.parsedFields\.hostname \?\?[\s\S]{0,80}application: gate\.parsedFields\.application \?\?/.test(rt),
+    "routes processIngestedLogs: parsed hostname/application must be stashed in rawPayload (no dedicated column), matching the syslog path");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

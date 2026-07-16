@@ -1535,7 +1535,7 @@ export const offenseNotes = pgTable("offense_notes", {
   noteType: text("note_type", {
     enum: ["investigation", "analysis", "evidence", "action_taken", "decision", "communication", "technical", "general"]
   }).default("general"),
-  priority: text("priority", { enum: ["high", "medium", "low"] }).default("medium"),
+  priority: text("priority", { enum: ["critical", "high", "medium", "low"] }).default("medium"),
   tags: text("tags").array(),
   isPrivate: boolean("is_private").default(false),
   authorId: varchar("author_id").references(() => users.id).notNull(),

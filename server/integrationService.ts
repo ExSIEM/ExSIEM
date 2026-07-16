@@ -102,7 +102,7 @@ export function isAllowedWebhookUrl(raw: string): boolean {
   return true;
 }
 import { integrationConnectors } from '@shared/schema';
-import { eq, and } from 'drizzle-orm';
+import { eq, and, sql } from 'drizzle-orm';
 import { MailService } from '@sendgrid/mail';
 import { isEncrypted, decryptField } from './security';
 
@@ -1037,7 +1037,13 @@ export async function sendNotificationToAllIntegrations(
         if (result.success) {
           await db.update(integrationConnectors)
             .set({
-              successCount: (connector.successCount || 0) + 1,
+              // Atomic SQL increment, not read-modify-write on the loop's stale
+              // `connector` snapshot: sendNotificationToAllIntegrations runs
+              // fire-and-forget per alert, so two alerts delivering to the same
+              // connector concurrently would each read the same successCount and
+              // both write n+1, losing an increment. COALESCE(...)+1 in the DB is
+              // race-free (mirrors soar_playbooks.execution_count accounting).
+              successCount: sql`COALESCE(${integrationConnectors.successCount}, 0) + 1`,
               lastSyncAt: new Date(),
               lastError: null,
             })
@@ -1045,7 +1051,7 @@ export async function sendNotificationToAllIntegrations(
         } else {
           await db.update(integrationConnectors)
             .set({
-              errorCount: (connector.errorCount || 0) + 1,
+              errorCount: sql`COALESCE(${integrationConnectors.errorCount}, 0) + 1`,
               lastError: result.error,
             })
             .where(and(eq(integrationConnectors.id, connector.id), eq(integrationConnectors.tenantId, tenantId)));

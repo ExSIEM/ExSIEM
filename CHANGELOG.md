@@ -2,6 +2,78 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.307.0] - 2026-07-16
+
+### Fixed (Round 184 — multi-agent deep hunt: SOAR, correlation, ingest, client contract)
+Four verification subagents swept distinct subsystems; every finding was re-verified against
+current source before any change. One HIGH detection gap and six correctness fixes landed;
+lower-severity/false-positive items are noted at the end.
+
+- **HIGH — ~43 built-in threshold rules could never fire (payload-only `groupBy`).**
+  `fireIfThresholdMet` (`server/realtimePipeline.ts`) resolved the group value from the
+  top-level log object and `return`ed early whenever it was empty. But ~43 out-of-box rules —
+  including the CRITICAL **"Ransomware File Extension Mass Rename"** (`groupBy: host`,
+  threshold 20) — group by a field that isn't a `security_logs` column at all
+  (host/process_name/url/namespace/src_mac/…; these live in the JSONB payload). For every such
+  rule the group value was always empty, so the function exited before the window count/alert
+  insert — the rule was permanently dead for all logs on all tenants. Fixed with a clean
+  column-vs-payload split: (a) a group field that maps to a real column still counts precisely
+  per-group and still skips a log genuinely lacking that column value (unchanged); (b) username
+  synonyms (`userId`/`user_id`/`username`/`account_name`/`admin_user`/…) now alias to the real
+  `user` column for precise per-user grouping; (c) a payload-only group field falls back to an
+  ungrouped tenant-wide count-all threshold — reachable detection over silent non-firing,
+  matching this file's "unmappable ⇒ count-all → never miss" philosophy, with the non-grouped
+  branch's global `last_triggered` cooldown preventing alert storms. **Runtime-proven** against
+  live Postgres: a `groupBy: host` rule with 20 matching logs fires (trigger_count 0→1,
+  last_triggered set, 1 alert created) where it previously never fired.
+- **SOAR metrics hid partial failures.** `/api/soar/metrics` (`server/routes.ts`) tallied only
+  `completed`/`failed`/`running`, so a `completed_with_errors` run (a step failed but
+  `onFailure:"continue"` carried on) counted toward neither `successfulExecutions` nor
+  `failedExecutions` — even though the engine routes it through `failure_count++` and the cooldown
+  throttle. A tenant with silently-failing containment steps saw `failedExecutions: 0` while
+  `successRate` was depressed by the same runs (a self-contradiction). Now `completed_with_errors`
+  falls through to the failed bucket, matching the engine's own accounting.
+- **Integration delivery counters lost increments under concurrency.**
+  `sendNotificationToAllIntegrations` (`server/integrationService.ts`) did read-modify-write
+  (`(connector.successCount||0)+1`) against a stale loop snapshot; two alerts delivering to the
+  same connector concurrently each wrote `n+1`, losing one. Now an atomic
+  `COALESCE(success_count,0)+1` / `COALESCE(error_count,0)+1` in SQL (same pattern as
+  `soar_playbooks.execution_count`).
+- **Threshold count window had no upper bound.** The window count filtered only
+  `timestamp >= countWindowStart`; replaying/backfilling a log with an OLD timestamp made a
+  "100 events in 1h" rule count everything from `evtMs-1h` all the way to NOW (days of live
+  traffic), crossing threshold on unrelated recent events. Added `AND timestamp <= evtEnd`
+  (the trigger event's own time) — a no-op for live traffic, a fence against backfill/replay.
+- **Offense-note edit silently discarded fields.** `PATCH /api/offense-notes/:id`
+  (`server/routes.ts`) destructured only `{ content, isPrivate }`; the edit dialog submits the
+  whole note form, so changing a note's title/type/priority/tags/aiAccessible was silently
+  dropped while a 200 + "Note updated" toast implied success. Now partial-validates and applies
+  the full editable set (`title`, `noteType`, `priority`, `tags`, `isPrivate`, `aiAccessible`).
+- **Note "Critical" priority was rejected with a 400.** The `offenseNotes.priority` enum
+  (`shared/schema.ts`) was `["high","medium","low"]` but the client offers Critical, so creating
+  a Critical note failed `insertOffenseNoteSchema` validation. Added `"critical"` to the enum
+  (a `text` enum — no DB migration needed).
+- **Agent/HTTP ingest dropped parsed hostname/application.** `processIngestedLogs`
+  (`server/routes.ts`) built rawPayload without the parser's `hostname`/`application`, so the same
+  log line yielded a row with those fields over syslog but missing them via `/api/agents/logs`
+  or `/api/logs/ingest`. Now carried into rawPayload (there is no dedicated column), matching the
+  syslog path.
+
+### Verified already-safe / lower-severity (no change this round)
+- SOAR SSRF (api_call/webhook/run_script), run_script command-injection guards, approval
+  separation-of-duties + CAS replay protection, and tenant isolation — all confirmed closed.
+- `authenticateAgent` rejects non-`active` agents; Go DSN `@`-in-password parsing, level
+  normalization parity, and port overflow clamps — confirmed safe.
+- Offense-artifact type vocabulary drift (client select offers hash_md5/file_name/… outside the
+  schema `artifactType` enum) — a real consistency gap, deferred (client taxonomy realignment).
+
+### Tests
+- Security-regression invariants #363–#368 (+13 assertions, gate now 516). Widened the
+  detection-threshold-window source-slice (the fix's added comments pushed the cooldown assertion
+  past the old 7000-char window; the checked behavior is unchanged).
+- tsc clean; detection-threshold-window 17/0; SOAR breaker 23/0; agent-sequence 24/0; UEBA 41/0;
+  auth suites 31/0; smoke 13,882/0. VERSION reconciled to package.json (2.307.0).
+
 ## [2.306.0] - 2026-07-16
 
 ### Round 183 — IOPS-based hot/warm/cold disk-tier designation for data nodes (opt-in)
