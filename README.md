@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.298.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.299.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.298.0) — Round 174: four-lane audit (ExQL/search, auth/RBAC, ingest/quota, compliance/reporting).**
+> **Latest (2.299.0) — Round 175: UEBA/BLADE deep audit (detectors, baseline/scoring, engine, anomaly→alert wiring).**
+> Two MEDIUM detection-quality defects fixed; two lanes verified clean. **(a) MEDIUM:** the UEBA per-cycle anomaly cap
+> (`MAX_ANOMALIES_PER_CYCLE=50`) was applied BEFORE the `(entityId, detectorName)` dedup — several detectors emit one
+> anomaly per matching log, so a single noisy entity (e.g. ≥50 off-hours logins) filled the cap with soon-deduped copies
+> and silently dropped DISTINCT detections (and their risk deltas) from later detectors, precisely during an attack
+> window. Now collapses duplicates (strongest per key) before the cap. **(b) MEDIUM:** `detectPersistenceMechanisms`
+> matched a bare `7045` substring (Windows Service-Install event ID) with no word boundary, so `"Backup completed: 17045
+> files"` raised a false persistence anomaly — fixed to `\b7045\b` + a service/event context gate, mirroring the existing
+> `\b1102\b` treatment. The **anomaly→alert/offense wiring** lane (dedup under advisory lock, tenant scoping, route auth,
+> client contracts) and the **BLADE engine** lane (detector chains, clamped scoring, and the AI path — which fails CLOSED
+> and validates/clamps model output) were traced end-to-end and verified clean. tsc + security gate green (+2 invariants:
+> #343–#344); blade-detectors 44/0, blade-engine 15/0, ueba-detectors 41/0 against live Postgres; smoke 13,882. See
+> [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.298.0) — Round 174: four-lane audit (ExQL/search, auth/RBAC, ingest/quota, compliance/reporting).**
 > One HIGH + two MEDIUM defects, and two lanes verified clean end-to-end. **(a) HIGH:** ExQL multi-value port filters
 > (`port:22,3389`) matched EVERY cold/ClickHouse-tier row — the in-memory residual filter had no `in_numeric`/
 > `not_in_numeric` case so it fell to `default: return true`, returning all historical rows and inflating totals (the

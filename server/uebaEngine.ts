@@ -1534,7 +1534,14 @@ function detectPersistenceMechanisms(tenantId: string, logs: any[]): DetectedAno
 
   const persistLogs = logs.filter(l => {
     const msg = (l.message || "").slice(0, 4096).toLowerCase();
-    return /scheduled.*task.*create|schtasks.*\/create|service.*install|7045|new-service|registry.*run|autostart|crontab.*-e|systemctl.*enable/i.test(msg) ||
+    // Windows Service-Install event 7045 — bare `7045` matched ANY substring
+    // (byte counts, ids like "17045", "a7045b"), firing a false persistence
+    // anomaly and inflating the entity's risk with noise. Require it word-bounded
+    // AND a service/event context token, mirroring the evt1102 gate in
+    // detectLogClearing and the word-bounded event IDs in detectPrivilegeEscalation.
+    const evt7045 = /\b7045\b/.test(msg) && /(service|event|scm|install)/i.test(msg);
+    return /scheduled.*task.*create|schtasks.*\/create|service.*install|new-service|registry.*run|autostart|crontab.*-e|systemctl.*enable/i.test(msg) ||
+           evt7045 ||
            l.category === "persistence";
   });
 
@@ -2062,8 +2069,31 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
         log.error(`Risk-rule evaluation failed: ${err?.message ?? String(err)}`, { stack: err?.stack, tenantId });
       }
 
-      // Phase 4: Write anomalies to DB (capped per cycle) — batched to minimize round-trips
-      const toWrite = allAnomalies.slice(0, CONFIG.MAX_ANOMALIES_PER_CYCLE);
+      // Phase 4: Write anomalies to DB (capped per cycle) — batched to minimize round-trips.
+      //
+      // Collapse in-memory duplicates on (entityId, detectorName) BEFORE applying the
+      // per-cycle cap. Several detectors emit ONE anomaly per matching log — e.g.
+      // detectUnusualLoginHours (one per off-hours auth log), detectLogClearing,
+      // detectSuspiciousExecution, detectPersistenceMechanisms, detectSecurityToolDisabled
+      // — all sharing the same (entityId, detectorName), which is exactly the key the
+      // authoritative under-lock dedup (step 4d/4e below) collapses to a single row.
+      // Slicing the pre-dedup list let one noisy entity's duplicates consume the whole
+      // MAX_ANOMALIES_PER_CYCLE budget and silently drop DISTINCT detections (and their
+      // risk-score deltas) from detectors positioned later in the registry — precisely
+      // during a high-activity / attack window. Keep the strongest representative per key
+      // (highest severity, tie-broken by baseline deviation) so the cap governs distinct
+      // detections, not duplicates.
+      const SEV_RANK: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1 };
+      const collapsedAnomalies = new Map<string, DetectedAnomaly>();
+      for (const a of allAnomalies) {
+        const key = `${a.entityId}|${a.detectorName}`;
+        const prev = collapsedAnomalies.get(key);
+        if (!prev) { collapsedAnomalies.set(key, a); continue; }
+        const aScore = (SEV_RANK[a.severity] ?? 0) * 1e6 + (a.baselineDeviation ?? 0);
+        const pScore = (SEV_RANK[prev.severity] ?? 0) * 1e6 + (prev.baselineDeviation ?? 0);
+        if (aScore > pScore) collapsedAnomalies.set(key, a);
+      }
+      const toWrite = [...collapsedAnomalies.values()].slice(0, CONFIG.MAX_ANOMALIES_PER_CYCLE);
 
       if (toWrite.length > 0) {
         try {

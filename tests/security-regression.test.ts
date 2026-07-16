@@ -3871,6 +3871,28 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes.ts report download: dispatch regex must include 'compliance' so the default report type materializes real data");
 }
 
+// ── 343. UEBA per-cycle anomaly cap must collapse duplicates BEFORE slicing ─
+{
+  const ue = read("server/uebaEngine.ts");
+  // Several detectors emit one anomaly per matching log (same entityId+detectorName).
+  // Slicing the pre-dedup list let one noisy entity's duplicates consume the whole
+  // MAX_ANOMALIES_PER_CYCLE budget and drop DISTINCT detections. Collapse first.
+  ok(/const collapsedAnomalies = new Map<string, DetectedAnomaly>\(\);[\s\S]{0,700}const toWrite = \[\.\.\.collapsedAnomalies\.values\(\)\]\.slice\(0, CONFIG\.MAX_ANOMALIES_PER_CYCLE\)/.test(ue),
+    "uebaEngine.ts: the per-cycle anomaly cap must be applied to duplicates collapsed on (entityId, detectorName), not to the raw pre-dedup list");
+}
+
+// ── 344. UEBA persistence detector must word-bound event 7045 with a context gate ─
+{
+  const ue = read("server/uebaEngine.ts");
+  // Bare `7045` matched any substring (e.g. "17045 files") → false persistence
+  // anomaly. Require it word-bounded AND a service/event context token, mirroring
+  // the evt1102 gate in detectLogClearing.
+  ok(/const evt7045 = \/\\b7045\\b\/\.test\(msg\) && \/\(service\|event\|scm\|install\)\/i\.test\(msg\)/.test(ue),
+    "uebaEngine.ts detectPersistenceMechanisms: event 7045 must be word-bounded (\\b7045\\b) and gated on a service/event context token");
+  ok(!/scheduled\.\*task\.\*create\|schtasks\.\*\\\/create\|service\.\*install\|7045\|new-service/.test(ue),
+    "uebaEngine.ts detectPersistenceMechanisms: the raw unbounded `7045` alternation must be removed");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

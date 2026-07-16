@@ -2,6 +2,29 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.299.0] - 2026-07-16
+
+### Fixed (Round 175 — UEBA/BLADE deep audit: detectors, baseline/scoring, engine, anomaly→alert wiring)
+- **UEBA per-cycle anomaly cap dropped distinct detections during attack windows** — MEDIUM. `server/uebaEngine.ts`
+  applied `MAX_ANOMALIES_PER_CYCLE` (50) to `allAnomalies` BEFORE the authoritative `(entityId, detectorName)` dedup.
+  Several detectors emit one anomaly per matching log (`detectUnusualLoginHours`, `detectLogClearing`,
+  `detectSuspiciousExecution`, `detectPersistenceMechanisms`, `detectSecurityToolDisabled`), so a single noisy entity
+  (e.g. ≥50 off-hours auth logs) filled the cap with soon-to-be-deduped copies and silently discarded DISTINCT
+  detections — and their risk-score increments — from detectors later in the registry, precisely during a high-activity
+  window. **Fix:** collapse duplicates on `(entityId, detectorName)` (keeping the strongest representative by severity
+  then baseline deviation) BEFORE applying the cap, so it governs distinct detections rather than duplicates.
+- **UEBA persistence detector false-fired on any log containing the substring "7045"** — MEDIUM. `server/uebaEngine.ts`
+  `detectPersistenceMechanisms` matched a bare `7045` (Windows Service-Install event ID) with no word boundary or context
+  token, so a message like `"Backup completed: 17045 files"` raised a false `persistence_mechanism` anomaly and inflated
+  the entity's risk with noise — the exact bug already fixed for the sibling `\b1102\b`+context (`detectLogClearing`) and
+  `\b(4672|4728…)\b` (`detectPrivilegeEscalation`) detectors. **Fix:** require `\b7045\b` word-bounded AND a
+  service/event context token, mirroring the `evt1102` gate.
+
+_Audit coverage: the anomaly→alert/offense wiring lane (`networkBaseline.ts`, dedup under `pg_advisory_xact_lock`,
+tenant scoping, route auth, client contracts) and the BLADE engine lane (detector chains, scoring/aggregation clamping,
+and the AI-assisted path — which fails CLOSED and validates/clamps model output) were both traced end-to-end and
+verified clean; blade-detectors 44/0, blade-engine 15/0, blade-ai 12/0, ueba-detectors 41/0 all pass against live PG._
+
 ## [2.298.0] - 2026-07-15
 
 ### Fixed (Round 174 — four-lane audit: ExQL/search, auth/RBAC, ingest/quota, compliance/reporting)
