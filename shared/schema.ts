@@ -593,6 +593,12 @@ export const insertAiTaskAssignmentSchema = createInsertSchema(aiTaskAssignments
   id: true,
   createdAt: true,
   updatedAt: true,
+}).extend({
+  // The DB notNull blocks a null systemPrompt, but "" / whitespace would persist
+  // and then be silently dropped at runtime (the falsy guard in aiModelProvider
+  // omits an empty system prompt). Require real content so the UI's blank-prompt
+  // path and a raw API client both get a clear 400 instead of an inert assignment.
+  systemPrompt: z.string().trim().min(1, "systemPrompt must not be empty"),
 });
 
 export const insertTenantSchema = createInsertSchema(tenants).omit({
@@ -3338,6 +3344,12 @@ export const soarPlaybookSteps = pgTable("soar_playbook_steps", {
   timeoutSeconds: integer("timeout_seconds").default(300),
   isParallel: boolean("is_parallel").default(false), // Can run in parallel with next step
   conditionLogic: jsonb("condition_logic"), // Conditional execution logic
+  // Visual-builder canvas coordinates. The editor let users drag step nodes but
+  // never persisted the layout, so a custom arrangement snapped back to the default
+  // vertical column on every reload. Nullable → falls back to the computed layout.
+  // A boot ADD COLUMN IF NOT EXISTS in server/index.ts backfills existing DBs.
+  positionX: integer("position_x"),
+  positionY: integer("position_y"),
   createdAt: timestamp("created_at").defaultNow(),
 });
 

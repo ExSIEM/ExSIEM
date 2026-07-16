@@ -188,6 +188,18 @@ const PKG_MANAGER_REGEXES: Array<{ name: string; re: RegExp }> = PKG_MANAGERS.ma
   re: new RegExp(`\\b${p}\\b`, "i"),
 }));
 
+/** Build tools whose unexpected outbound connections indicate a compromised
+ * build step (the `build_tool_anomaly` risk type). Precompiled word-boundary
+ * regexes, mirroring PKG_MANAGER_REGEXES, so the detection loop allocates none. */
+const BUILD_TOOLS = [
+  "webpack", "rollup", "vite", "esbuild", "babel", "gradle", "maven", "mvn",
+  "make", "cmake", "bazel", "gulp", "grunt", "tsc", "setuptools", "poetry",
+];
+const BUILD_TOOL_REGEXES: Array<{ name: string; re: RegExp }> = BUILD_TOOLS.map(t => ({
+  name: t,
+  re: new RegExp(`\\b${t}\\b`, "i"),
+}));
+
 /** Shell indicators that package managers should NOT spawn in production */
 const SHELL_INDICATORS = ["/bin/bash", "/bin/sh", "/bin/zsh", "cmd.exe", "powershell.exe", "pwsh.exe"];
 
@@ -401,6 +413,58 @@ async function detectRisksInLogs(
           destination: dest,
           count: events.length,
           process: events[0].process,
+        },
+        iocMatches: [{ type: "hostname", value: dest }],
+        logIds: events.map(e => e.logId),
+      });
+    }
+  }
+
+  // ── Detection 3b: Build tool making unexpected outbound connections ───────────
+  // The `build_tool_anomaly` risk type was declared, UI-wired and demo-seeded but
+  // had NO detector — build-step compromise (a webpack/gradle/etc. step beaconing to
+  // a non-registry host, as in the tj-actions / event-stream class of attack) was
+  // unreachable from real logs. Mirrors Detection 3 but scoped to build tools, and
+  // filters through SAFE_REGISTRIES + the tenant allowlist so a legitimate registry
+  // fetch during a build (webpack pulling from registry.npmjs.org, gradle from
+  // repo.maven.apache.org) does NOT trip.
+  const buildToolAnomalies: Array<{ logId: string; tool: string; destination: string }> = [];
+  for (const logEntry of recentLogs) {
+    const msg = logEntry.message;
+    const srcLower = logEntry.source.toLowerCase();
+    // Capture the matched tool at detection time (do NOT re-`.find` on msg later —
+    // the match may have come from `source`, which would re-find undefined).
+    const tool = BUILD_TOOL_REGEXES.find(t => t.re.test(msg) || srcLower.includes(t.name))?.name;
+    if (!tool) continue;
+    const connMatch = msg.match(/connect(?:ion|ing|ed)?\s+(?:to\s+)?([\w.-]+(?:\.\w+)+)(?::(\d+))?/i)
+      || msg.match(/(?:GET|POST|PUT|HEAD)\s+https?:\/\/([\w.-]+)/i);
+    if (!connMatch) continue;
+    const destHostname = connMatch[1].toLowerCase();
+    if (!SAFE_REGISTRIES.has(destHostname) && !customAllowlist.has(destHostname)) {
+      buildToolAnomalies.push({ logId: logEntry.id, tool, destination: destHostname });
+    }
+  }
+
+  if (buildToolAnomalies.length > 0) {
+    const byDest = new Map<string, typeof buildToolAnomalies>();
+    for (const a of buildToolAnomalies) {
+      const existing = byDest.get(a.destination) ?? [];
+      existing.push(a);
+      byDest.set(a.destination, existing);
+    }
+    for (const [dest, events] of byDest.entries()) {
+      detected.push({
+        riskType: "build_tool_anomaly",
+        // Repeated connections read as beaconing (higher confidence) than a one-off.
+        severity: events.length >= 3 ? "high" : "medium",
+        title: `Build tool connecting to unexpected host: ${dest}`,
+        description: `${events[0].tool} made ${events.length} connection(s) to "${dest}" during a build, which is not a known package registry or Git host. Unexpected egress from a build step is a supply-chain compromise indicator (poisoned build tool / malicious build script).`,
+        affectedComponent: events[0].tool,
+        evidence: {
+          logIds: events.map(e => e.logId),
+          destination: dest,
+          count: events.length,
+          tool: events[0].tool,
         },
         iocMatches: [{ type: "hostname", value: dest }],
         logIds: events.map(e => e.logId),

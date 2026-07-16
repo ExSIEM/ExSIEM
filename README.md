@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.302.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.303.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.302.0) — Round 178: data plane & parsers (parser engine, schema, suppression; provisioning/licensing clean).**
+> **Latest (2.303.0) — Round 179: documented-backlog closure (big-ticket #2).** Five backlog items verified against
+> source and fixed; one legitimately stays deferred. **(a)** the supply-chain `build_tool_anomaly` risk type was declared,
+> UI-wired and demo-seeded but had NO detector — build-step compromise (a build tool beaconing to a non-registry host) was
+> unreachable; added a registry-allowlist-filtered detector. **(b)** SOAR playbook PATCH didn't clamp `priority` (CREATE
+> did), so a raw client could store 9999/-5 and skew the priority-ordered trigger sweep — now clamped 1–10. **(c)** the
+> offense AI-summary cache key used the ignored client `aiModel` instead of the real `activeModel`, serving a stale
+> prior-model summary for 24h after a model switch — now keyed on the active model. **(d)** SOAR visual-builder node
+> positions were never persisted (custom layout snapped back every reload) — added `position_x/y` columns + boot migration
+> (verified against live Postgres) and wired the client save/restore. **(e)** hardened AI task-assignment `systemPrompt`
+> to reject blank/whitespace. The two AI-model-ACL/prompt items were confirmed already-safe. _Deferred: the cold-tier
+> `(90d, coldRetentionDays]` window under ClickHouse — needs an authoritative shared TTL constant (CH DDL is
+> `CREATE TABLE IF NOT EXISTS`, so a constant change won't re-TTL an existing table) + composable fan-out branches._
+> tsc + security gate green (+9 invariants #354–#358); SOAR/parser/smoke suites green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.302.0) — Round 178: data plane & parsers (parser engine, schema, suppression; provisioning/licensing clean).**
 > First of the three big-ticket sweeps. Two HIGH + two MEDIUM + a LOW. **(a) HIGH:** the custom-parser `timestampFormat`
 > was a ReDoS hole — every other user regex passes `isSafeRegex`, but the format-derived regex was compiled unguarded with
 > no length cap, so a degenerate format (`"MMMMMMMM"` → adjacent unbounded groups) fed a ~2 KB value hung the shared ingest

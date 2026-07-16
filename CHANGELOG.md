@@ -2,6 +2,38 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.303.0] - 2026-07-16
+
+### Fixed (Round 179 — documented-backlog closure)
+- **Supply-chain `build_tool_anomaly` was a dead detection category** — the risk type was declared, UI-wired and
+  demo-seeded, but NO detector ever emitted it, so build-step compromise (a webpack/gradle/etc. build tool beaconing to a
+  non-registry host — the tj-actions / event-stream attack class) was unreachable from real logs. **Fix:** added a
+  detector in `server/supplyChainMonitor.ts` (mirroring the CI/CD detector) that flags a build tool making an unexpected
+  outbound connection, filtered through `SAFE_REGISTRIES` + the tenant allowlist so a legitimate registry fetch during a
+  build does not trip.
+- **SOAR playbook PATCH didn't clamp `priority`** — the CREATE route validated 1–10, but `PATCH /api/soar/playbooks/:id`
+  copied `priority` through unchecked, so a raw API client could store 9999 / -5 and skew `soarEngine`'s priority-ordered
+  trigger sweep (that playbook runs ahead of every correctly-ranged one). **Fix:** clamp to 1–10 in the PATCH route
+  (NaN dropped, mirroring the step-route clamps).
+- **Offense AI-summary cache key omitted the real model** — the key used the client-supplied `aiModel` (default
+  `"gpt-5"`, not used for selection) while the answer came from the tenant's enabled `activeModel` (absent from the key),
+  so switching the active model served a stale prior-model summary for the 24h TTL. **Fix:** resolve `activeModel` before
+  the cache lookup and key on `activeModel?.name ?? "template"` for both read and write.
+- **SOAR visual-builder node positions were never persisted** — the editor let users drag step nodes but the save path
+  stripped the coordinates and no column stored them, so a custom layout snapped back to the default vertical column on
+  every reload. **Fix:** added `position_x`/`position_y` columns (`shared/schema.ts` + idempotent boot migration in
+  `server/index.ts`, verified against live Postgres), persisted them in the step POST/PATCH routes (clamped), and wired
+  the client to send + restore them.
+- **AI task-assignment `systemPrompt` could be saved blank** — `null` was already blocked (Zod required + DB notNull) and
+  an empty string was neutralized at runtime by a falsy guard, so this was harmless but let an inert assignment persist.
+  **Fix (hardening):** `insertAiTaskAssignmentSchema` now requires `z.string().trim().min(1)`, so a blank prompt returns a
+  clear 400 instead of a silently-inert assignment.
+
+_Deferred (documented): the cold-tier `(90d, coldRetentionDays]` read gap under ClickHouse stays deferred — the fix needs
+a shared TTL constant that is genuinely authoritative for the live CH table (the DDL is `CREATE TABLE IF NOT EXISTS`, so a
+constant change won't re-TTL an existing table without an explicit `ALTER … MODIFY TTL` migration) AND the two
+mutually-exclusive fan-out branches made composable; neither is low-risk enough this round._
+
 ## [2.302.0] - 2026-07-16
 
 ### Fixed (Round 178 — data plane & parsers: parser engine, schema, suppression; provisioning/licensing verified clean)

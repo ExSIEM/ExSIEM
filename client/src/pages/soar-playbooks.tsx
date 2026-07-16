@@ -847,7 +847,14 @@ export default function SoarPlaybooksPage() {
 
   useEffect(() => {
     if (stepsData.length > 0 || builderPlaybook) {
-      setBuilderSteps(Array.isArray(stepsData) ? stepsData : []);
+      // Map the server's flat position_x/position_y columns into the nested
+      // `position` shape the canvas reads (buildPlaybookGraph), so a saved layout
+      // is restored on reload instead of snapping back to the default column.
+      const mapped = (Array.isArray(stepsData) ? stepsData : []).map((s: any) =>
+        (s.positionX != null && s.positionY != null)
+          ? { ...s, position: { x: s.positionX, y: s.positionY } }
+          : s);
+      setBuilderSteps(mapped);
     }
   }, [stepsData, builderPlaybook]);
 
@@ -968,6 +975,9 @@ export default function SoarPlaybooksPage() {
             onSuccess: step.onSuccess,
             onFailure: step.onFailure,
             timeoutSeconds: step.timeoutSeconds,
+            // Persist the dragged canvas coordinates so the layout survives reload.
+            positionX: step.position?.x,
+            positionY: step.position?.y,
           });
         } else {
           await apiJson(
@@ -982,6 +992,8 @@ export default function SoarPlaybooksPage() {
               onSuccess: step.onSuccess,
               onFailure: step.onFailure,
               timeoutSeconds: step.timeoutSeconds,
+              positionX: step.position?.x,
+              positionY: step.position?.y,
             },
           );
         }

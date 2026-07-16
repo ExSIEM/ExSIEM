@@ -10321,13 +10321,25 @@ Impact Assessment: ${offense.impactAssessment || "Not provided"}
 
 Please provide a comprehensive ${summaryType} summary with specific actionable recommendations.`;
 
+      // Resolve the REAL model identity BEFORE the cache lookup. The client-supplied
+      // `aiModel` (default "gpt-5") is NOT used to select the model — the answer is
+      // produced by the tenant's enabled `activeModel` — so keying the cache on the
+      // client string served a STALE prior-model answer for the 24h TTL after a tenant
+      // switched its active model. Key on the active model's name instead ("template"
+      // when there's no enabled model, which also distinguishes the fallback path).
+      // (Scope models to this tenant — see other getAiModels(tenantId) call sites for
+      // the cross-tenant API-key bleed this prevents.)
+      const aiModels = await storage.getAiModels(tenantId);
+      const activeModel = aiModels.find((m: any) => m.isEnabled);
+      const cacheModelKey = activeModel?.name ?? "template";
+
       // Check cache first
       const startTime = Date.now();
       let cachedResponse = await aiCacheService.getCachedResponse(
         contextQuery,
         "offense",
         offenseId,
-        aiModel,
+        cacheModelKey,
         tenantId
       );
 
@@ -10352,10 +10364,7 @@ Please provide a comprehensive ${summaryType} summary with specific actionable r
       // Generate AI analysis for this offense
       let aiResponse: { summary: string; confidence: number; tokensUsed: number; estimatedCost: number };
 
-      // Scope models to this tenant — see other getAiModels(tenantId) call
-      // sites for the cross-tenant API-key bleed this prevents.
-      const aiModels = await storage.getAiModels(tenantId);
-      const activeModel = aiModels.find((m: any) => m.isEnabled);
+      // activeModel resolved above (before the cache lookup).
       // Enforce the tenant's monthly AI-token budget; over cap, fall back to the
       // template path (same as no-model) instead of a live, uncounted model call.
       const aiOverBudget = activeModel ? await aiIsOverBudget(tenantId) : false;
@@ -10426,7 +10435,7 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
         aiResponse.summary,
         "offense",
         offenseId,
-        aiModel,
+        cacheModelKey,
         tenantId,
         userId,
         responseTime,
@@ -15278,6 +15287,17 @@ Be specific, actionable, and concise. Use security terminology.`;
       for (const [k, v] of Object.entries(safe)) {
         if (v !== undefined) updateData[k] = v;
       }
+      // Clamp priority to its declared 1-10 range. The CREATE route already
+      // validates it (z.number().min(1).max(10)), but this PATCH copied it through
+      // unchecked — an out-of-range value (e.g. 9999 or -5 via a raw API client,
+      // bypassing the UI's min/max hints) sorts the playbook ahead of every
+      // correctly-ranged one in soarEngine's priority-ordered trigger sweep. A
+      // NaN (parseInt("")) is dropped so it doesn't null out a valid stored value.
+      if (updateData.priority !== undefined) {
+        const p = Number(updateData.priority);
+        if (Number.isFinite(p)) updateData.priority = Math.max(1, Math.min(10, Math.round(p)));
+        else delete updateData.priority;
+      }
 
       const playbook = await storage.updateSoarPlaybook(req.params.id, updateData);
       res.json(playbook);
@@ -15322,7 +15342,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const playbook = await storage.getSoarPlaybook(req.params.id);
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
       if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
-      const { name, description, actionType, actionConfig, stepOrder, onSuccess, onFailure, retryCount, retryDelaySeconds, timeoutSeconds, isParallel, conditionLogic } = req.body ?? {};
+      const { name, description, actionType, actionConfig, stepOrder, onSuccess, onFailure, retryCount, retryDelaySeconds, timeoutSeconds, isParallel, conditionLogic, positionX, positionY } = req.body ?? {};
       if (!name || !actionType) return res.status(400).json({ message: "name and actionType are required" });
       // run_script executes host scripts — same admin gate as the create-playbook
       // route. Without this, a content_dev could add a run_script step via this
@@ -15344,6 +15364,8 @@ Be specific, actionable, and concise. Use security terminology.`;
         timeoutSeconds: Number.isFinite(timeoutSeconds) ? Math.max(1, Math.min(86400, Number(timeoutSeconds))) : 300,
         isParallel: !!isParallel,
         conditionLogic: conditionLogic ?? null,
+        positionX: Number.isFinite(positionX) ? Math.max(-100000, Math.min(100000, Math.round(Number(positionX)))) : null,
+        positionY: Number.isFinite(positionY) ? Math.max(-100000, Math.min(100000, Math.round(Number(positionY)))) : null,
       });
       res.status(201).json(step);
     } catch (error: any) {
@@ -15363,7 +15385,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!existingStep) {
         return res.status(404).json({ message: "Step not found" });
       }
-      const { name, description, actionType, actionConfig, stepOrder, onSuccess, onFailure, retryCount, retryDelaySeconds, timeoutSeconds, isParallel, conditionLogic } = req.body ?? {};
+      const { name, description, actionType, actionConfig, stepOrder, onSuccess, onFailure, retryCount, retryDelaySeconds, timeoutSeconds, isParallel, conditionLogic, positionX, positionY } = req.body ?? {};
       // Editing a step INTO run_script (or editing an existing run_script step's
       // config/args) is as sensitive as creating one — same admin gate, so the
       // PATCH sub-route can't be used to sidestep the creation gate.
@@ -15384,6 +15406,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (timeoutSeconds !== undefined && Number.isFinite(timeoutSeconds))     allowed.timeoutSeconds = Math.max(1, Math.min(86400, Number(timeoutSeconds)));
       if (isParallel !== undefined)         allowed.isParallel = !!isParallel;
       if (conditionLogic !== undefined)     allowed.conditionLogic = conditionLogic;
+      // Visual-builder canvas coordinates (clamped to a sane range). Persisted so a
+      // dragged layout survives reload instead of snapping to the default column.
+      if (positionX !== undefined && Number.isFinite(positionX)) allowed.positionX = Math.max(-100000, Math.min(100000, Math.round(Number(positionX))));
+      if (positionY !== undefined && Number.isFinite(positionY)) allowed.positionY = Math.max(-100000, Math.min(100000, Math.round(Number(positionY))));
       const updated = await storage.updateSoarPlaybookStep(req.params.stepId, allowed);
       res.json(updated);
     } catch (error: any) {

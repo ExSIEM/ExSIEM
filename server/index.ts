@@ -266,6 +266,15 @@ async function startServer(): Promise<void> {
   db.execute(sql.raw("ALTER TABLE offenses ADD COLUMN IF NOT EXISTS tags JSONB DEFAULT '[]'::jsonb"))
     .catch((e: any) => startLog.warn(`offenses tags column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
 
+  // SOAR visual-builder node coordinates. The editor let users drag step nodes but
+  // never persisted x/y, so a custom canvas layout snapped back to the default
+  // vertical column on every reload. Backfill existing DBs; fresh installs get it
+  // from shared/schema.ts.
+  db.execute(sql.raw("ALTER TABLE soar_playbook_steps ADD COLUMN IF NOT EXISTS position_x INTEGER"))
+    .catch((e: any) => startLog.warn(`soar_playbook_steps position_x column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+  db.execute(sql.raw("ALTER TABLE soar_playbook_steps ADD COLUMN IF NOT EXISTS position_y INTEGER"))
+    .catch((e: any) => startLog.warn(`soar_playbook_steps position_y column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+
   // Purge any plaintext agent API keys left over from before hash-only storage.
   // Agents now authenticate via api_key_hash (see storage.getAgentByApiKey), so
   // scrubbing the plaintext column removes a directly-usable credential from the

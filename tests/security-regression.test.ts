@@ -3993,6 +3993,52 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "customParserEngine: capture-group index must use `?? 1` (not `|| 1`) so group:0 is honored");
 }
 
+// ── 354. Supply-chain build_tool_anomaly must have a live detector (was dead) ─
+{
+  const sc = read("server/supplyChainMonitor.ts");
+  // The riskType was declared/UI-wired/demo-seeded but no detector emitted it.
+  ok(/const BUILD_TOOL_REGEXES/.test(sc) && /riskType: "build_tool_anomaly"/.test(sc),
+    "supplyChainMonitor: build_tool_anomaly must be emitted by a real detector (BUILD_TOOL_REGEXES loop), not just declared");
+  ok(/if \(!SAFE_REGISTRIES\.has\(destHostname\) && !customAllowlist\.has\(destHostname\)\)[\s\S]{0,120}buildToolAnomalies\.push/.test(sc),
+    "supplyChainMonitor: the build-tool detector must filter through SAFE_REGISTRIES + customAllowlist (no registry-fetch false positives)");
+}
+
+// ── 355. SOAR playbook PATCH must clamp priority to 1-10 ─
+{
+  const rt = read("server/routes.ts");
+  // CREATE already validates min(1)/max(10); the PATCH copied priority through
+  // unchecked, so an out-of-range value skewed the priority-ordered trigger sweep.
+  ok(/if \(updateData\.priority !== undefined\) \{[\s\S]{0,200}Math\.max\(1, Math\.min\(10, Math\.round\(p\)\)\)/.test(rt),
+    "routes.ts SOAR playbook PATCH: priority must be clamped to 1-10 (matching the CREATE validation)");
+}
+
+// ── 356. Offense AI-summary cache key must use the real active model, not the client string ─
+{
+  const rt = read("server/routes.ts");
+  // Keying on the ignored client aiModel served a stale prior-model answer for 24h
+  // after a tenant switched its active model. Key on activeModel?.name instead.
+  ok(/const cacheModelKey = activeModel\?\.name \?\? "template";/.test(rt),
+    "routes.ts offense ai-summary: cache key must derive from the resolved activeModel, not the client-supplied aiModel");
+}
+
+// ── 357. AI task-assignment systemPrompt must be non-empty ─
+{
+  const sc = read("shared/schema.ts");
+  ok(/systemPrompt: z\.string\(\)\.trim\(\)\.min\(1/.test(sc),
+    "schema.ts insertAiTaskAssignmentSchema: systemPrompt must reject empty/whitespace (z.string().trim().min(1))");
+}
+
+// ── 358. SOAR step canvas positions must be persisted (schema + boot migration) ─
+{
+  const sc = read("shared/schema.ts");
+  ok(/positionX: integer\("position_x"\)/.test(sc) && /positionY: integer\("position_y"\)/.test(sc),
+    "schema.ts soarPlaybookSteps: must declare position_x/position_y so the visual-builder layout persists");
+  const idx = read("server/index.ts");
+  ok(/ALTER TABLE soar_playbook_steps ADD COLUMN IF NOT EXISTS position_x INTEGER/.test(idx) &&
+     /ALTER TABLE soar_playbook_steps ADD COLUMN IF NOT EXISTS position_y INTEGER/.test(idx),
+    "index.ts: boot migration must backfill soar_playbook_steps position_x/position_y for existing DBs");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
