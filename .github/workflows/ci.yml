@@ -205,6 +205,8 @@ jobs:
         run: npx tsx tests/ueba-detectors.test.ts
       - name: Threat-intel audit — feed-poison filter, simulated-intel labeling, IOC-rep verdict, attribution ambiguity
         run: npx tsx tests/threat-intel-audit.test.ts
+      - name: Storage disk tiers — IOPS-ranked hot/warm/cold tablespace designation (default-off no-op, validated DDL)
+        run: npx tsx tests/storage-disk-tiers.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)

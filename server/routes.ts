@@ -7067,6 +7067,54 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // ── IOPS-based disk tiering (opt-in via STORAGE_DISK_TIERS_ENABLED) ──────────
+  // Designate the physical disks a data node uses for hot/warm/cold tiers, ranked
+  // by IOPS. Infrastructure-level (node-wide, affects all tenants) → admin-gated.
+  app.get("/api/storage/disk-tiers", isAuthenticated, apiLimiter, requireAdmin, async (req: any, res) => {
+    try {
+      const { DISK_TIERS_ENABLED, listDiskTiers } = await import("./storageDiskTiers");
+      res.json({ enabled: DISK_TIERS_ENABLED, disks: await listDiskTiers(typeof req.query.nodeId === "string" ? req.query.nodeId : undefined) });
+    } catch (error: any) {
+      routeLog.error(`GET /api/storage/disk-tiers failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to list disk tiers" });
+    }
+  });
+
+  // Measure a mount's approximate random-read IOPS (declare the value for accuracy).
+  app.post("/api/storage/disk-tiers/measure", isAuthenticated, apiLimiter, requireAdmin, async (req: any, res) => {
+    try {
+      const { DISK_TIERS_ENABLED, measureDiskIops, classifyIopsClass } = await import("./storageDiskTiers");
+      if (!DISK_TIERS_ENABLED) return res.status(409).json({ message: "Disk tiering is disabled (set STORAGE_DISK_TIERS_ENABLED=true)" });
+      const mountPath = typeof req.body?.mountPath === "string" ? req.body.mountPath : "";
+      if (!mountPath || !mountPath.startsWith("/") || mountPath.includes("..")) return res.status(400).json({ message: "mountPath must be an absolute, normalized path" });
+      const iops = await measureDiskIops(mountPath);
+      res.json({ mountPath, iops, iopsClass: classifyIopsClass(iops) });
+    } catch (error: any) {
+      routeLog.error(`POST /api/storage/disk-tiers/measure failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "IOPS measurement failed" });
+    }
+  });
+
+  // Register a node's disks (mountPath + declared/measured IOPS), rank them into
+  // hot/warm/cold/frozen tiers, and provision the hot/warm tablespaces.
+  app.post("/api/storage/disk-tiers/designate", isAuthenticated, apiLimiter, requireAdmin, async (req: any, res) => {
+    try {
+      const { DISK_TIERS_ENABLED, applyDiskDesignation } = await import("./storageDiskTiers");
+      if (!DISK_TIERS_ENABLED) return res.status(409).json({ message: "Disk tiering is disabled (set STORAGE_DISK_TIERS_ENABLED=true)" });
+      const nodeId = typeof req.body?.nodeId === "string" && req.body.nodeId.trim() ? req.body.nodeId.trim() : "default";
+      const rawDisks = Array.isArray(req.body?.disks) ? req.body.disks : [];
+      const disks = rawDisks
+        .filter((d: any) => d && typeof d.mountPath === "string" && d.mountPath.startsWith("/") && !d.mountPath.includes(".."))
+        .map((d: any) => ({ mountPath: d.mountPath, iops: Number(d.iops) || 0 }));
+      if (disks.length === 0) return res.status(400).json({ message: "Provide at least one disk { mountPath, iops }" });
+      const result = await applyDiskDesignation(nodeId, disks);
+      res.json({ nodeId, ...result });
+    } catch (error: any) {
+      routeLog.error(`POST /api/storage/disk-tiers/designate failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Disk designation failed" });
+    }
+  });
+
   // AI Model management routes
   // A model's custom `headers` is an operator-supplied bag spread into the
   // outbound request, so it routinely holds credentials (Authorization, X-Api-Key,

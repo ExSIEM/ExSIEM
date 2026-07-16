@@ -430,6 +430,15 @@ export async function ensureDailyPartitions(daysAhead = 7): Promise<void> {
     `)) as any;
     if (!isPartitioned) return; // not partitioned — nothing to do
 
+    // When IOPS-based disk tiering is enabled and a hot tablespace is provisioned,
+    // place NEW daily partitions on the hot (fastest-disk) tablespace. Resolved once
+    // (not per-day). Empty string when the feature is off → DDL unchanged.
+    let hotClause = "";
+    try {
+      const { hotPartitionTablespaceClause } = await import("./storageDiskTiers");
+      hotClause = await hotPartitionTablespaceClause();
+    } catch { hotClause = ""; }
+
     const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
     for (let i = 0; i <= daysAhead; i++) {
       const d = new Date();
@@ -441,9 +450,16 @@ export async function ensureDailyPartitions(daysAhead = 7): Promise<void> {
       const safeName = `security_logs_${start.replace(/-/g, '_')}`;
       if (!/^security_logs_\d{4}_\d{2}_\d{2}$/.test(safeName)) continue;
       await db.execute(sql.raw(
-        `CREATE TABLE IF NOT EXISTS ${safeName} PARTITION OF security_logs FOR VALUES FROM ('${start}') TO ('${end}')`
+        `CREATE TABLE IF NOT EXISTS ${safeName} PARTITION OF security_logs FOR VALUES FROM ('${start}') TO ('${end}')${hotClause}`
       )).catch(() => {}); // already exists = fine
     }
+
+    // When disk tiering is on, age partitions that fell out of the hot window down
+    // to the warm disk. Self-guards (no-op when the feature is off / no warm disk).
+    try {
+      const { ageOutHotPartitions } = await import("./storageDiskTiers");
+      await ageOutHotPartitions();
+    } catch { /* best-effort */ }
   } catch { /* non-partitioned or pg error — silently skip */ }
 }
 
