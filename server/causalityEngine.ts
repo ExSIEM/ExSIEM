@@ -278,10 +278,15 @@ function buildChains(events: ChainEvent[]): CausalityChain[] {
       // Filter placeholder/non-entity values (0.0.0.0, 127.0.0.1, ::, …) the same
       // way chain LINKING does — otherwise they leak into the displayed attackZone /
       // affectedAssets and get persisted as attack_path_nodes (forensic noise).
+      // Use isNonEntityIp (NOT the raw NON_ENTITY_IPS set) so this filters the
+      // SAME way chain linking does in extractEntities — isNonEntityIp normalizes
+      // IPv4-mapped/expanded IPv6 loopbacks (::ffff:127.0.0.1, 0:0:0:0:0:0:0:1),
+      // which the compact-literal set misses. Otherwise a loopback slipped into
+      // attackZone and was persisted as a "compromised" attack_path_nodes row.
       const sip = usableEntity(e.sourceIp);
-      if (sip && !NON_ENTITY_IPS.has(sip.toLowerCase())) ips.add(sip);
+      if (sip && !isNonEntityIp(sip)) ips.add(sip);
       const dip = usableEntity(e.destinationIp);
-      if (dip && !NON_ENTITY_IPS.has(dip.toLowerCase())) ips.add(dip);
+      if (dip && !isNonEntityIp(dip)) ips.add(dip);
       const usr = usableEntity(e.user);
       if (usr) users.add(usr);
       const hst = usableEntity(e.hostname);

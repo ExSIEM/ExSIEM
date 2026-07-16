@@ -193,14 +193,31 @@ export class AIModelProvider {
     }
   }
 
-  // True for a tenant-configured, non-local custom endpoint — the DNS-rebinding
+  // A loopback endpoint literal (localhost / 127.x / ::1 / ::ffff:127.x). Mirrors
+  // isLoopbackEndpoint in routes.ts — the pin may be skipped ONLY for a literal
+  // loopback host, never based on modelType.
+  private isLoopbackLiteralEndpoint(raw: string): boolean {
+    try {
+      const h = new URL(raw).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+      return h === 'localhost' || /^127\./.test(h) || h === '::1' || h.startsWith('::ffff:127.');
+    } catch {
+      return false;
+    }
+  }
+
+  // True for any endpoint that must route through guardedFetch — the DNS-rebinding
   // surface. Such an endpoint passed a store-time public-DNS check, but the SDK's
   // native fetch re-resolves at connect, so a hostname that validated public could
-  // rebind to an internal/metadata IP before an inference call dials it. The
-  // default cloud providers aren't attacker-controlled, and local runtimes use
-  // loopback/private addresses by design, so both stay on the SDK's native fetch.
+  // rebind to an internal/metadata IP before an inference call dials it. The pin is
+  // gated on the endpoint being a LOOPBACK LITERAL, NOT on modelType: a local-typed
+  // model (ollama/vllm/…, per the documented LOCAL_AI_ENDPOINTS=http://gpu-box:port
+  // config or an admin-probed remote runtime) can hold a public HOSTNAME endpoint,
+  // and keying the skip on modelType left that hostname on the SDK's native fetch —
+  // an inference-time rebind SSRF. Loopback literals can't meaningfully rebind, so
+  // they stay unpinned (native fetch); everything else that passes the store-time
+  // public check is pinned so the connect-time IP is re-validated.
   private shouldPinEndpoint(modelType: string, endpoint?: string | null): boolean {
-    return !!endpoint && !LOCAL_MODEL_TYPES.has(modelType) && isAllowedFetchUrl(endpoint, modelType);
+    return !!endpoint && !this.isLoopbackLiteralEndpoint(endpoint) && isAllowedFetchUrl(endpoint, modelType);
   }
 
   private createOpenAIClient(apiKey: string, baseURL: string, pin = false): OpenAI {

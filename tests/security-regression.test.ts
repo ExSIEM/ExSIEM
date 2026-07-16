@@ -3893,6 +3893,50 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "uebaEngine.ts detectPersistenceMechanisms: the raw unbounded `7045` alternation must be removed");
 }
 
+// ── 345. AI inference endpoint pin must gate on loopback-literal, not modelType ─
+{
+  const amp = read("server/aiModelProvider.ts");
+  // A local-typed model (ollama/vllm) can hold a public HOSTNAME endpoint
+  // (LOCAL_AI_ENDPOINTS=http://gpu-box:port); keying the guardedFetch pin skip on
+  // modelType left that hostname on the SDK's native fetch — an inference-time
+  // DNS-rebind SSRF. Gate on the endpoint being a loopback literal instead.
+  ok(/return !!endpoint && !this\.isLoopbackLiteralEndpoint\(endpoint\) && isAllowedFetchUrl\(endpoint, modelType\)/.test(amp),
+    "aiModelProvider.shouldPinEndpoint: must pin any non-loopback custom endpoint (gate on isLoopbackLiteralEndpoint, not LOCAL_MODEL_TYPES)");
+  ok(!/return !!endpoint && !LOCAL_MODEL_TYPES\.has\(modelType\) && isAllowedFetchUrl/.test(amp),
+    "aiModelProvider.shouldPinEndpoint: the old modelType-keyed pin skip must be gone (it left local-typed remote endpoints unpinned)");
+}
+
+// ── 346. AI stream classifier must clamp category/recommendedAction to declared enums ─
+{
+  const sc = read("server/aiStreamClassifier.ts");
+  // Hallucinated/injected model output (category:"whatever") otherwise persisted
+  // verbatim to Kafka/ClickHouse; clamp to the prompt's enums like threatScore.
+  ok(/ALLOWED_CATEGORIES\.has\(cat\) \? cat : "informational"/.test(sc),
+    "aiStreamClassifier: category must be clamped to ALLOWED_CATEGORIES (fallback informational)");
+  ok(/ALLOWED_ACTIONS\.has\(act\) \? act : "ignore"/.test(sc),
+    "aiStreamClassifier: recommendedAction must be clamped to ALLOWED_ACTIONS (fallback ignore)");
+}
+
+// ── 347. Offense AI-summary must record token usage only on the real-model path ─
+{
+  const rt = read("server/routes.ts");
+  // Recording usage before the `!result.success || result.isRuleBased` branch
+  // charged the tenant's budget for a rule-based/SSRF-blocked fallback that never
+  // reached a model. The aiRecordUsage call must sit inside the else (real-AI) path.
+  ok(/Only a real model call spends tokens — record usage on this path only\.\s*\n\s*aiRecordUsage\(tenantId, aiEstimateTokens\(aiPrompt\) \+ 256\)/.test(rt),
+    "routes.ts offense ai-summary: aiRecordUsage must be inside the real-model success branch, not before the rule-based fallback check");
+}
+
+// ── 348. Causality attackZone must filter placeholder IPs the same way chain linking does ─
+{
+  const ce = read("server/causalityEngine.ts");
+  // The attackZone collection used NON_ENTITY_IPS.has (compact literals only) while
+  // linking uses isNonEntityIp (normalizes ::ffff:127.0.0.1 / expanded IPv6), so a
+  // loopback slipped in and was persisted as a "compromised" attack_path_nodes row.
+  ok(/if \(sip && !isNonEntityIp\(sip\)\) ips\.add\(sip\);/.test(ce) && /if \(dip && !isNonEntityIp\(dip\)\) ips\.add\(dip\);/.test(ce),
+    "causalityEngine attackZone: must use isNonEntityIp(sip/dip), matching extractEntities, so IPv6 loopbacks aren't persisted as compromised nodes");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

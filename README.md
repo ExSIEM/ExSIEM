@@ -9,9 +9,24 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.299.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.300.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.299.0) — Round 175: UEBA/BLADE deep audit (detectors, baseline/scoring, engine, anomaly→alert wiring).**
+> **Latest (2.300.0) — Round 176: AI/ML pipeline audit (model provider/ACL/SSRF, budget/cache/output, agentic AI/tools, AI analytics).**
+> One MEDIUM SSRF + three LOW fixes; the agentic-AI/tools lane verified clean. **(a) MEDIUM:** inference-time DNS-rebind
+> SSRF — `aiModelProvider.shouldPinEndpoint` skipped the `guardedFetch` IP pin for any local-typed model, but a local type
+> (ollama/vllm) can hold a public HOSTNAME endpoint (`LOCAL_AI_ENDPOINTS=http://gpu-box:port`), leaving it on native fetch
+> to rebind toward metadata/internal; now gated on the endpoint being a loopback literal, not modelType. **(b) LOW:** the
+> offense AI-summary charged the tenant's token budget before the rule-based/SSRF-blocked fallback check (billing for work
+> no model did); usage now recorded only on the real-model path. **(c) LOW:** the AI stream classifier clamped
+> threatScore/confidence but not `category`/`recommendedAction`, so a hallucinated enum persisted to Kafka/ClickHouse —
+> now clamped to the declared sets. **(d) LOW:** causality attackZone used the compact-literal IP filter instead of
+> linking's `isNonEntityIp`, persisting IPv6 loopbacks as "compromised" nodes. The **agentic-AI/tools** lane (single-pass
+> loop, destructive tools gated behind `allowResponseActions && admin`, per-tool tenant scoping, planner prompt isolated
+> from untrusted evidence) was traced clean; budget gating (fail-closed), ACL, cache keying, and output validation verified
+> correct otherwise. tsc + security gate green (+6 invariants: #345–#348); AI test suites (ssrf-pin 18/0, model/task-ACL,
+> budget, output-clamp, blade-ai) green against live Postgres; smoke 13,882. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.299.0) — Round 175: UEBA/BLADE deep audit (detectors, baseline/scoring, engine, anomaly→alert wiring).**
 > Two MEDIUM detection-quality defects fixed; two lanes verified clean. **(a) MEDIUM:** the UEBA per-cycle anomaly cap
 > (`MAX_ANOMALIES_PER_CYCLE=50`) was applied BEFORE the `(entityId, detectorName)` dedup — several detectors emit one
 > anomaly per matching log, so a single noisy entity (e.g. ≥50 off-hours logins) filled the cap with soon-deduped copies

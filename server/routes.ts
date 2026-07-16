@@ -10384,7 +10384,6 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
             endpoint: activeModel.endpoint || undefined,
             apiKey: activeModel.apiKey || undefined,
           }, aiPrompt);
-          aiRecordUsage(tenantId, aiEstimateTokens(aiPrompt) + 256).catch(() => {});
 
           if (!result.success || result.isRuleBased) {
             // callAIForAnalysis returns success:false WITHOUT throwing for an
@@ -10392,8 +10391,13 @@ Provide: risk assessment, key findings, recommended immediate/investigation/cont
             // threats as a reassuring "no threats identified" summary on a real
             // offense is a safety-relevant false negative — fall back to the
             // deterministic template instead (mirrors the upload-analysis path).
+            // No token usage is recorded here: the rule-based/blocked path never
+            // reached a model, so charging the tenant's budget would corrupt the
+            // cost figures and push them to their cap for work no model did.
             aiResponse = generateOffenseTemplate(offense, summaryType);
           } else {
+            // Only a real model call spends tokens — record usage on this path only.
+            aiRecordUsage(tenantId, aiEstimateTokens(aiPrompt) + 256).catch(() => {});
             const content = result.threats?.length > 0
               ? result.threats.map((t: any) => `### ${t.title}\n${t.description}`).join("\n\n")
               : "Analysis completed — no specific threats identified in this context.";

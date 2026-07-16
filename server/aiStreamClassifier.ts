@@ -57,6 +57,16 @@ const HEURISTIC_RULES: Array<{
   { pattern: /\b(dns.?tunnel|iodine|dnscat|base32.encode)\b/i,         score: 0.70, category: "c2",                  mitre: "T1071.004", action: "investigate" },
 ];
 
+// Allowed enum values the AI (Ollama) classifier is instructed to emit (see the
+// prompt's "category: one of …" / "recommendedAction: one of …" lines). Model
+// output is clamped to these so a hallucinated/injected value can't persist.
+const ALLOWED_CATEGORIES = new Set([
+  "brute_force", "credential_dump", "lateral_movement", "exfiltration", "c2",
+  "malware", "reconnaissance", "web_attack", "privilege_escalation", "exploit",
+  "obfuscation", "ransomware", "informational",
+]);
+const ALLOWED_ACTIONS = new Set(["ignore", "monitor", "investigate", "block", "escalate"]);
+
 function heuristicClassify(message: string, level: string): HeuristicResult {
   // Start from level-based baseline
   let score = level === "error" ? 0.15 : level === "warn" ? 0.08 : 0.02;
@@ -160,12 +170,18 @@ Return ONLY a JSON array with one object per log, in the same order as input.`;
 
   return logs.map((_, i) => {
     const r = parsed[i] || {};
+    // Clamp category/recommendedAction to the enums declared in the prompt — a
+    // hallucinated or injected value (e.g. category:"whatever",
+    // recommendedAction:"quarantine_host") would otherwise persist verbatim to
+    // Kafka/ClickHouse, mirroring the threatScore/confidence numeric clamps.
+    const cat = String(r.category || "informational");
+    const act = String(r.recommendedAction || "ignore");
     return {
       threatScore:       Math.min(1, Math.max(0, Number(r.threatScore) || 0)),
-      category:          String(r.category || "informational"),
+      category:          ALLOWED_CATEGORIES.has(cat) ? cat : "informational",
       mitreTechnique:    String(r.mitreTechnique || ""),
       confidence:        Math.min(1, Math.max(0, Number(r.confidence) || 0)),
-      recommendedAction: String(r.recommendedAction || "ignore"),
+      recommendedAction: ALLOWED_ACTIONS.has(act) ? act : "ignore",
     };
   });
 }

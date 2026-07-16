@@ -2,6 +2,35 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.300.0] - 2026-07-16
+
+### Fixed (Round 176 — AI/ML pipeline audit: model provider/ACL/SSRF, budget/cache/output, agentic AI/tools, AI analytics)
+- **Inference-time DNS-rebind SSRF for local-typed models with a non-loopback endpoint** — MEDIUM. `server/aiModelProvider.ts`
+  `shouldPinEndpoint` skipped the `guardedFetch` connect-time IP pin for any `LOCAL_MODEL_TYPES` model (ollama/vllm/…),
+  keyed on modelType. But a local-typed model can hold a public HOSTNAME endpoint (the documented
+  `LOCAL_AI_ENDPOINTS=http://gpu-box:port` config or an admin-probed remote runtime), so that hostname stayed on the
+  SDK's native fetch — a store-time-public name that rebinds to `169.254.169.254`/RFC-1918 before an inference call
+  reaches an internal/metadata target. **Fix:** gate the pin on the endpoint being a **loopback literal**, not on
+  modelType, so genuine 127.x/localhost runtimes stay unpinned while every hostname/remote endpoint is IP-pinned.
+- **Offense AI-summary overcharged tokens on a call that never hit a model** — LOW. `server/routes.ts` recorded
+  `aiRecordUsage(...)` unconditionally BEFORE the `!result.success || result.isRuleBased` branch, so a rule-based /
+  SSRF-blocked fallback (zero model tokens spent) still charged the tenant's monthly budget — corrupting cost figures
+  and pushing tenants to their cap early. **Fix:** record usage only inside the real-model success branch.
+- **AI stream classifier didn't clamp category/recommendedAction to their enums** — LOW. `server/aiStreamClassifier.ts`
+  clamped `threatScore`/`confidence` numerically but passed the model's `category` and `recommendedAction` through
+  verbatim, so a hallucinated/injected value (e.g. `category:"whatever"`) persisted to Kafka/ClickHouse. **Fix:** clamp
+  both to the prompt's declared enum sets (fallback `informational`/`ignore`).
+- **Causality attackZone persisted IPv6 loopbacks as compromised nodes** — LOW. `server/causalityEngine.ts` collected
+  attackZone IPs with `NON_ENTITY_IPS.has()` (compact literals only) while chain LINKING uses `isNonEntityIp()` (which
+  normalizes `::ffff:127.0.0.1` / expanded IPv6), so a loopback slipped into `affectedEntities` and was written as a
+  `isCompromised:true` attack_path_nodes row (forensic noise). **Fix:** use `isNonEntityIp(sip/dip)`, matching linking.
+
+_Audit coverage: the agentic-AI/tools lane (single-pass loop, destructive-tool gate behind `allowResponseActions && admin`,
+per-tool tenant scoping, planner prompt isolated from untrusted evidence) was traced end-to-end and verified clean.
+Model provider ACL/SSRF, budget gating (fail-closed), cache keying (tenant+model+input), and JSON output validation were
+all verified correct except the four items above. ai-inference-ssrf-pin 18/0, ssrf-rebind-guard 13/0, ai-model-ssrf 6/0,
+ai-model-acl 9/0, ai-task-acl 10/0, ai-budget-gating 8/0, ai-output-clamp 32/0, blade-ai 12/0 (live PG)._
+
 ## [2.299.0] - 2026-07-16
 
 ### Fixed (Round 175 — UEBA/BLADE deep audit: detectors, baseline/scoring, engine, anomaly→alert wiring)

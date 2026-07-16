@@ -69,12 +69,20 @@ async function main() {
   ok(spyCalled === true, "the OpenAI SDK invokes the provided fetch option (pinned clients connect via guardedFetch)");
   ok(r?.choices?.[0]?.message?.content === "ok", "the SDK parses a Response returned by the custom fetch (streaming/Response plumbing is compatible)");
 
-  console.log("\n=== aiModelProvider pins ONLY tenant-configured non-local endpoints ===");
+  console.log("\n=== aiModelProvider pins every non-loopback custom endpoint ===");
   const amp = readFileSync(join(__dirname, "..", "server", "aiModelProvider.ts"), "utf8");
   ok(/import\s*\{\s*guardedFetch\s*\}\s*from\s*['"]\.\/lib\/ssrfGuard['"]/.test(amp), "imports guardedFetch");
+  // The pin decision must gate on the endpoint being a LOOPBACK LITERAL, NOT on
+  // modelType: a local-typed model (ollama/vllm) can hold a public HOSTNAME
+  // endpoint (LOCAL_AI_ENDPOINTS=http://gpu-box:port / admin-probed remote), and
+  // keying the skip on modelType left that hostname on the SDK's native fetch — an
+  // inference-time DNS-rebind SSRF. Only genuine loopback literals stay unpinned.
   ok(/private shouldPinEndpoint\(/.test(amp) &&
-     /return !!endpoint && !LOCAL_MODEL_TYPES\.has\(modelType\) && isAllowedFetchUrl\(endpoint, modelType\)/.test(amp),
-    "shouldPinEndpoint: only a non-local custom endpoint pins (default cloud + local runtimes are not pinned)");
+     /return !!endpoint && !this\.isLoopbackLiteralEndpoint\(endpoint\) && isAllowedFetchUrl\(endpoint, modelType\)/.test(amp),
+    "shouldPinEndpoint: pins any non-loopback custom endpoint (gated on loopback-literal, not modelType, so local-typed remote runtimes are pinned)");
+  ok(/private isLoopbackLiteralEndpoint\(/.test(amp) &&
+     /h === 'localhost' \|\| \/\^127\\\.\/\.test\(h\) \|\| h === '::1' \|\| h\.startsWith\('::ffff:127\.'\)/.test(amp),
+    "isLoopbackLiteralEndpoint recognizes localhost / 127.x / ::1 / ::ffff:127.x");
   ok(/new OpenAI\(pin \? \{ apiKey, baseURL, fetch: guardedFetch as any \} : \{ apiKey, baseURL \}\)/.test(amp),
     "the OpenAI client uses guardedFetch only when pinned");
   ok(/-\$\{pin \? 'pin' : 'std'\}/.test(amp), "the client cache key includes the pin flag (no pinned/unpinned aliasing)");
