@@ -62,6 +62,19 @@ export const AGENT_DETECTION_CATEGORIES = new Set([
   "detection",
 ]);
 
+// Dedup window for the ON CONFLICT fingerprint. The fingerprint folds in an
+// event-time bucket of this width so an ONGOING attack re-alerts once per
+// window (mirrors alertFingerprint in realtimePipeline.ts, which buckets by the
+// rule window). Without a bucket the fingerprint is stable for all time and a
+// recurrence — attacker re-runs the same credential-access/persistence/rootcheck
+// action days later — collides with the original, is deduped (duplicate_count>1),
+// and fires no alert/SOAR/offense/notification ever again. 30 min matches the
+// desired endpoint re-fire cadence; override with AGENT_DETECTION_DEDUP_WINDOW_MS.
+const AGENT_DETECTION_DEDUP_WINDOW_MS = Math.max(
+  60_000,
+  parseInt(process.env.AGENT_DETECTION_DEDUP_WINDOW_MS ?? "1800000", 10) || 1_800_000,
+);
+
 // ── Alert enum types (mirror shared/schema.ts alerts table) ──────────────────
 type AlertSeverity = "critical" | "high" | "medium" | "low" | "informational";
 type AlertCategory =
@@ -280,12 +293,24 @@ export function classifyAgentDetection(
     md.id != null
       ? `${md.changeType ?? ""}:${String(md.id)}`
       : `${md.changeType ?? ""}:${String(entry.message ?? "").slice(0, 120)}`;
+  // Event-time bucket so a recurring detection re-alerts once per window instead
+  // of being deduped forever. Use the EVENT timestamp (stable across cluster
+  // workers) with a safe fallback to now when it's missing/unparseable.
+  const rawMs =
+    entry.timestamp instanceof Date
+      ? entry.timestamp.getTime()
+      : entry.timestamp != null
+      ? new Date(entry.timestamp).getTime()
+      : NaN;
+  const eventMs = Number.isFinite(rawMs) ? rawMs : Date.now();
+  const bucket = Math.floor(eventMs / AGENT_DETECTION_DEDUP_WINDOW_MS);
   const fingerprintKey = [
     ctx?.tenantId ?? "",
     ctx?.agentId ?? "",
     category,
     techniqueId ?? "",
     discriminator,
+    bucket,
   ].join("|");
 
   return {

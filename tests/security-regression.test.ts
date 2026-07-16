@@ -4156,6 +4156,37 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes processIngestedLogs: parsed hostname/application must be stashed in rawPayload (no dedicated column), matching the syslog path");
 }
 
+// ── 369. Agent-detection alert fingerprint must fold in an event-time window ─
+{
+  const ad = read("server/agentDetectionAlerts.ts");
+  // Without a time bucket in the fingerprint, a recurring endpoint detection
+  // (attacker re-runs the same credential-access/persistence/rootcheck action)
+  // collides with the original all-time fingerprint and is deduped forever — no
+  // alert/SOAR/offense/notification on the recurrence. The bucket must be in the key.
+  ok(/const bucket = Math\.floor\(eventMs \/ AGENT_DETECTION_DEDUP_WINDOW_MS\)/.test(ad) &&
+     /const eventMs = Number\.isFinite\(rawMs\) \? rawMs : Date\.now\(\)/.test(ad),
+    "agentDetectionAlerts: fingerprint must derive an event-time bucket (safe fallback to now)");
+  ok(/fingerprintKey = \[[\s\S]{0,160}discriminator,\s*\n\s*bucket,\s*\n\s*\]\.join\("\|"\)/.test(ad),
+    "agentDetectionAlerts: the time bucket must be part of fingerprintKey (else recurrences dedup forever)");
+}
+
+// ── 370. Every agent REMOTE_CONFIG_KEYS entry must exist in updateAgentConfigSchema ─
+{
+  const agent = read("agent/exsiem-agent.js");
+  const schema = read("shared/schema.ts");
+  const m = agent.match(/REMOTE_CONFIG_KEYS\s*=\s*\[([\s\S]*?)\]/);
+  ok(!!m, "agent must define REMOTE_CONFIG_KEYS");
+  const keys = m ? [...m[1].matchAll(/"([a-zA-Z0-9_]+)"/g)].map(x => x[1]) : [];
+  const body = (schema.match(/updateAgentConfigSchema = z\.object\(\{([\s\S]*?)\}\)\.strict\(\);/) || [])[1] || "";
+  const schemaKeys = new Set([...body.matchAll(/^\s*([a-zA-Z0-9_]+):/gm)].map(x => x[1]));
+  const missing = keys.filter(k => !schemaKeys.has(k));
+  // updateAgentConfigSchema is .strict(), so a push containing a key the schema
+  // doesn't define is rejected wholesale (400) — dropping the other valid keys
+  // and leaving the capability uncontrollable. Every agent-pushable key must be defined.
+  ok(missing.length === 0,
+    `updateAgentConfigSchema (.strict()) must define every agent REMOTE_CONFIG_KEYS entry — missing: ${missing.join(", ") || "none"}`);
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

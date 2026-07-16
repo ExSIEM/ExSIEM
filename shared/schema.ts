@@ -2118,6 +2118,27 @@ export const updateAgentConfigSchema = z.object({
   cryptoMonPollSecs: z.number().int().min(30).max(604800).optional(),
   cryptoCpuThreshold: z.number().int().min(1).max(100).optional(),
   minerSignatures: z.array(z.string().max(200)).max(1000).optional(),
+  // Credential-theft / memory-access guard (MITRE T1003 — LSASS access, /proc
+  // credential reads, cmdline dumpers). OFF BY DEFAULT — opt-in per agent.
+  // credGuardPollSecs drives the Linux/macOS cmdline poll and floors at 10s.
+  // credSignatures ADD to the built-in cmdline signatures; credLsassWhitelist
+  // ADDS benign LSASS accessors that should not alert.
+  enableCredentialGuard: z.boolean().optional(),
+  credGuardPollSecs: z.number().int().min(10).max(604800).optional(),
+  credSignatures: z.array(z.string().max(200)).max(1000).optional(),
+  credLsassWhitelist: z.array(z.string().max(256)).max(1000).optional(),
+  // Network-connection monitoring + C2 detection (new/anomalous outbound
+  // connections; beaconing). OFF BY DEFAULT — opt-in per agent.
+  // netMonitorIntervalSecs floors at 15s. netMonitorIncludeInternal also reports
+  // new connections to RFC1918 / internal ranges (noisier; off by default).
+  enableNetworkMonitor: z.boolean().optional(),
+  netMonitorIntervalSecs: z.number().int().min(15).max(604800).optional(),
+  netMonitorIncludeInternal: z.boolean().optional(),
+  // Container / Docker runtime monitoring (new/anomalous containers, risky
+  // mounts/caps). OFF BY DEFAULT — opt-in per agent. containerMonitorIntervalSecs
+  // floors at 30s.
+  enableContainerMonitor: z.boolean().optional(),
+  containerMonitorIntervalSecs: z.number().int().min(30).max(604800).optional(),
   // Kernel-level telemetry (Wave K-0 — GATED, OFF BY DEFAULT). Consumes an OPTIONAL
   // native kernel-telemetry sidecar (eBPF/ETW) that streams NDJSON kernel events
   // into the agent; no-op without a sidecar. kernelTelemetrySidecarPath points at
@@ -2171,6 +2192,11 @@ export const updateAgentConfigSchema = z.object({
   // push carry a small extra rule set the agent merges with the pull + defaults.
   enableLocalDetection: z.boolean().optional(),
   localDetectionRules: z.array(z.any()).max(2000).optional(),
+  // Pre-detection enforcement mode: "detect" (record + alert only) or "enforce"
+  // (also act on a matched rule's opt-in response). Mirrors the agent's
+  // VALID_PREVENTION_MODES; centrally pushable so an operator can flip a fleet
+  // from detect to enforce.
+  preventionMode: z.enum(["detect", "enforce"]).optional(),
   // Edge log pipeline (drop/sample/redact/enrich BEFORE ship). OFF BY DEFAULT —
   // disabled is pure passthrough. Rules are primarily managed centrally in the
   // log_pipeline_rules table and pulled via GET /api/agents/log-pipeline; this

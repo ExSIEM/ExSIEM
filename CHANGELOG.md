@@ -2,6 +2,35 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.308.0] - 2026-07-16
+
+### Fixed (Round 185 — v11 audit triage: both HIGH findings)
+Fixed the two HIGH items from the v11 audit triage (`V11_AUDIT_TRIAGE.md`), each re-verified against source and behaviourally tested.
+- **HIGH — Agent-detection alert fingerprint had no time window → recurring endpoint detections were deduped forever.**
+  `server/agentDetectionAlerts.ts` built the ON-CONFLICT fingerprint from `[tenantId, agentId, category, techniqueId, discriminator]`
+  with **no time component**, against an all-time partial-unique index on `alerts.fingerprint`. The reference implementation
+  (`alertFingerprint` in `realtimePipeline.ts`) deliberately folds in an event-time bucket; the promoter omitted it, so once an
+  endpoint detection (credential-access/T1003, persistence re-add, rootcheck hidden-process, …) alerted, every later recurrence
+  collided with the original fingerprint, hit `duplicate_count > 1 → continue`, and fired **no alert, SOAR playbook, offense, or
+  notification — permanently**. The fingerprint now folds in `Math.floor(eventMs / AGENT_DETECTION_DEDUP_WINDOW_MS)` (30 min
+  default, `AGENT_DETECTION_DEDUP_WINDOW_MS`-overridable, floor 60s) keyed on the **event** timestamp (stable across cluster
+  workers, safe fallback to now) so an ongoing attack re-alerts once per window while same-window duplicates still dedup.
+- **HIGH — Agent advertised 10 remote-config keys the server's strict schema rejected → 4 capabilities uncontrollable + mixed pushes failed wholesale.**
+  `agent/exsiem-agent.js` `REMOTE_CONFIG_KEYS` listed `enableCredentialGuard, credGuardPollSecs, credSignatures,
+  credLsassWhitelist, preventionMode, enableNetworkMonitor, netMonitorIntervalSecs, netMonitorIncludeInternal,
+  enableContainerMonitor, containerMonitorIntervalSecs` as centrally-pushable, but `updateAgentConfigSchema`
+  (`shared/schema.ts`, `.strict()`) defined none of them. Because the schema is strict, a config push containing any one key was
+  rejected **in its entirety** (400), silently dropping the other valid keys — and credential guard (LSASS/memory-access),
+  network monitor (C2), container monitor, and the detect/enforce prevention mode could never be enabled or tuned from the SIEM.
+  Added all 10 keys with correct types/bounds (booleans; interval seconds as bounded ints; `preventionMode` as
+  `z.enum(["detect","enforce"])` mirroring the agent's `VALID_PREVENTION_MODES`; `credSignatures`/`credLsassWhitelist` string
+  arrays). All 73 agent `REMOTE_CONFIG_KEYS` now resolve in the server schema.
+
+Behaviourally verified: a mixed config push with all 10 keys now validates; strict still rejects genuinely-unknown keys; the
+enum rejects an invalid mode; same-window detections dedup while a later-window recurrence gets a distinct fingerprint. New gate
+invariants #369–#370 pin both (the latter cross-checks the full agent↔schema key set so the contract can't drift again).
+tsc + security gate (520) + smoke (13,882) green.
+
 ## [2.307.0] - 2026-07-16
 
 ### Fixed (Round 184 — multi-agent deep hunt: SOAR, correlation, ingest, client contract)

@@ -9,9 +9,21 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.307.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.308.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.307.0) — Round 184: multi-agent deep hunt (SOAR, correlation, ingest, client contract) — 1 HIGH detection gap + 6 correctness fixes.**
+> **Latest (2.308.0) — Round 185: v11 audit triage — both HIGH findings fixed.**
+> **HIGH #1 — recurring endpoint detections were deduped forever:** the agent-detection alert fingerprint
+> (`agentDetectionAlerts.ts`) had **no time window**, so once a credential-access/persistence/rootcheck detection alerted, every
+> later recurrence collided with the original all-time fingerprint and fired **no alert/SOAR/offense/notification** — ever. The
+> fingerprint now folds in an event-time bucket (30 min default) like the correlation pipeline's `alertFingerprint`, so an ongoing
+> attack re-alerts once per window. **HIGH #2 — 4 endpoint capabilities were centrally uncontrollable:** the agent advertised 10
+> remote-config keys (credential guard, network monitor, container monitor, detect/enforce prevention mode) that the server's
+> `.strict()` `updateAgentConfigSchema` rejected — and because it's strict, a push containing any of them failed **wholesale**,
+> silently dropping the other valid keys. All 10 keys added with correct types/bounds; all 73 agent config keys now resolve
+> server-side. Gate invariants #369–#370 pin both (the latter cross-checks the full agent↔schema key set). tsc + gate (520) +
+> smoke (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Round 184: multi-agent deep hunt (SOAR, correlation, ingest, client contract) — 1 HIGH detection gap + 6 correctness fixes.**
 > Four verification subagents swept SOAR/notifications, correlation/offense-case, the Go processor/ingest path, and client↔server contract; every finding was re-verified against source before fixing. **HIGH:** ~43 built-in threshold rules — including the CRITICAL "Ransomware File Extension Mass Rename" (`groupBy: host`) — could **never fire**: `fireIfThresholdMet` early-`return`ed whenever the `groupBy` field wasn't a real `security_logs` column (host/process_name/url/namespace/… live in the JSONB payload), so the count/alert path was unreachable. Now a column-backed group field still counts precisely per-group, username synonyms (userId/account_name/admin_user) alias to the real `user` column, and a payload-only group field falls back to an ungrouped tenant-wide count-all threshold (reachable detection over silent non-firing; global cooldown prevents storms). **Runtime-proven** against live Postgres: a `groupBy: host` rule with 20 matching logs now fires (trigger_count 0→1, alert created) where it was permanently dead. **Plus six correctness fixes:** SOAR metrics now count `completed_with_errors` as failures (matching the engine's own `failure_count`, so silently-failing containment steps stop reading as 0 failures); integration delivery counters use race-free atomic SQL increments; the threshold count window is upper-bounded at the trigger event time (no backfill/replay over-count); the offense-note PATCH persists the full editable field set (title/noteType/priority/tags/aiAccessible) instead of silently dropping all but content/isPrivate behind a success toast; the note `priority` enum includes `critical` (the client offered it → was a hard 400); and the agent/HTTP ingest path carries parsed hostname/application into rawPayload (syslog parity). tsc + security gate green (+13 invariants #363–#368, gate now 516); UEBA/auth/threshold-window/SOAR/smoke suites green (smoke 13,882). See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.306.0) — Round 183: IOPS-based hot/warm/cold disk-tier designation for data nodes (opt-in).** Closes the
