@@ -9,9 +9,25 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.304.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.305.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.304.0) — Round 181: closed the cold-tier read gap under ClickHouse (last design-deferred item).** MEDIUM.
+> **Latest (2.305.0) — Round 182: triaged the external v11 audit; fixed the 2 real UI defects, verified the other 19 findings as false positives.**
+> An external auditor (Manus AI) reported 16 "vulnerabilities" (SSRF/XSS/IDOR/priv-esc) + 5 UI bugs against a live v11 deploy. Verified
+> every claim against current source: **all 16 security findings are already-hardened false positives** — webhook + cloud-poller SSRF are
+> gated by the `ssrfGuard` chain (`isPublicFetchUrlSafe`/`guardedFetch`) and `isAllowedCloudApiUrl`; case `title`/`description` are stored
+> as data and React auto-escapes on render (no `dangerouslySetInnerHTML`); `DELETE /api/cases/:id` and `DELETE /api/threat-hunting/:id`
+> enforce ownership/role guards; `authenticateAgent()` rejects `status='disabled'`; `PATCH /api/users/:id` strips `roleId` from
+> self-service edits; ExQL `orderBy`/`limit` are enum/integer-validated, agent ingest is rate-limited, and security headers (HSTS/CSP/
+> X-Frame-Options) are set. Of the 5 UI bugs, 3 rested on false premises (ExQL UI already posts `/api/exql/execute`; AI search surfaces a
+> toast when no model is configured; SOAR success-rate counts `status='success'` correctly). **Two were genuinely open and are now fixed:**
+> **(a)** `isFirstInstall()` counted the boot-seeded `system` user, so a fresh install reported `firstInstall=false` and `/api/auth/register`
+> was permanently "closed" — both count sites now exclude `id='system'` (runtime-proven: system-only DB → register OPEN, admin present →
+> CLOSED). **(b)** UEBA keyed `jsmith`, `jsmith@CORP.LOCAL` and `CORP\jsmith` as three entities, fragmenting the risk score — a
+> `canonicalUser()` fold (strip NetBIOS prefix / UPN realm, lowercase) is applied at both analysis-cycle log-load boundaries so every
+> downstream detector sees one principal. tsc + security gate green (+5 invariants #361–#362); UEBA 41/0, auth suites 31/0, smoke 13,882.
+> See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.304.0) — Round 181: closed the cold-tier read gap under ClickHouse (last design-deferred item).** MEDIUM.
 > Long-range ExQL queries lost the `(90d, coldRetentionDays]` window when ClickHouse was enabled: the fan-out ran CH OR
 > cold (never both), and CH's raw store is TTL'd at 90d while the cold tier holds up to 180d — so that slice was served by
 > neither. Both prior blockers are resolved: (1) a single exported `CH_RAW_TTL_DAYS` constant now drives the CH DDL `TTL`

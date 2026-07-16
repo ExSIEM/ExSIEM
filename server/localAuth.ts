@@ -7,7 +7,7 @@ import { createHash, timingSafeEqual } from 'crypto';
 import { storage } from './storage';
 import { db } from './db';
 import { users, tenants, DEFAULT_TENANT_ID } from '../shared/schema';
-import { eq, count, sql } from 'drizzle-orm';
+import { eq, ne, count, sql } from 'drizzle-orm';
 import { authLimiter as authRateLimiter, decryptMfaSecret, encryptField, isEncrypted } from './security';
 import { seedOutOfBoxRules } from './outOfBoxRules';
 import { seedOutOfBoxPlaybooks } from './outOfBoxPlaybooks';
@@ -79,7 +79,13 @@ export async function verifyPassword(password: string, hash: string): Promise<bo
 
 export async function isFirstInstall(): Promise<boolean> {
   try {
-    const [result] = await db.select({ total: count() }).from(users);
+    // Exclude the seeded internal "system" actor (server/index.ts seeds a
+    // users row id='system' on every boot so engine-generated offenses have a
+    // valid createdBy FK). Counting it made a FRESH install report 1 user, so
+    // isFirstInstall()→false and /api/auth/register was permanently "closed" —
+    // the admin could never self-register. The register tx below applies the
+    // same exclusion (both sites must match or the tx re-closes).
+    const [result] = await db.select({ total: count() }).from(users).where(ne(users.id, 'system'));
     return Number(result?.total || 0) === 0;
   } catch {
     return false;
@@ -142,7 +148,9 @@ export function setupLocalAuth(app: Express) {
       let user: any;
       await db.transaction(async (tx: typeof db) => {
         await tx.execute(sql`SELECT pg_advisory_xact_lock(7389274910)`);
-        const [result] = await tx.select({ total: count() }).from(users);
+        // Same exclusion as isFirstInstall() — the seeded 'system' actor must not
+        // count as a real user, or a fresh install can never register its admin.
+        const [result] = await tx.select({ total: count() }).from(users).where(ne(users.id, 'system'));
         if (Number(result?.total || 0) !== 0) {
           throw Object.assign(new Error('Registration is closed'), { code: 'CLOSED' });
         }

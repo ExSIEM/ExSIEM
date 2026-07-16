@@ -505,6 +505,20 @@ type BladeLog = {
   message: string;
 };
 
+// Canonicalize a principal so the SAME user appearing in different log formats
+// (jsmith / jsmith@CORP.LOCAL / CORP\jsmith) maps to ONE UEBA entity instead of
+// three with independently-accumulated — and thus fragmented, under-counted —
+// risk. Strip a NetBIOS domain prefix and a UPN domain suffix, then lowercase.
+// Applied once at the analysis-cycle log-load boundary (runAnalysisCycle) so
+// every detector, profile key, and stored username sees the canonical form.
+// Merging same-principal variants is also the security-safe default: see the
+// full risk picture for a principal rather than split it across name forms.
+export function canonicalUser(u: string | null | undefined): string | null | undefined {
+  if (u == null || u === "") return u;
+  const c = String(u).replace(/^[^\\/]*[\\/]/, "").replace(/@.*$/, "").trim().toLowerCase();
+  return c || String(u).trim().toLowerCase();
+}
+
 async function buildUserProfiles(tenantId: string, logs: BladeLog[]): Promise<void> {
   // Group by user
   const byUser = new Map<string, BladeLog[]>();
@@ -1994,6 +2008,11 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
         .orderBy(desc(securityLogs.timestamp))
         .limit(50000)) as unknown as BladeLog[]).reverse();
 
+      // Canonicalize usernames ONCE here, at the log-load boundary, so every
+      // downstream profile/detector keys on one entity per principal (recentLogs
+      // below is derived from this same array, so it inherits the normalization).
+      for (const l of baselineLogs) { if (l.user) (l as any).user = canonicalUser(l.user); }
+
       await buildUserProfiles(tenantId, baselineLogs);
       await buildEndpointProfiles(tenantId, baselineLogs);
       await buildNetworkProfiles(tenantId, baselineLogs);
@@ -2016,6 +2035,9 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
           ))
           .orderBy(securityLogs.timestamp)
           .limit(10000) as unknown as BladeLog[];
+        // Cold-tenant fallback path (baseline was empty) — normalize this
+        // separately loaded array too, matching the baseline path above.
+        for (const l of recentLogs) { if (l.user) (l as any).user = canonicalUser(l.user); }
       }
 
       if (recentLogs.length === 0) {

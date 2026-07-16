@@ -2,6 +2,61 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.305.0] - 2026-07-16
+
+### Triaged (Round 182 — external v11 audit: 16 "vulnerabilities" + 5 UI bugs)
+An external auditor (Manus AI) audited a live v11 (2.303.0) deployment and reported 16 security
+vulnerabilities and 5 UI defects. Every claim was verified against current source. **All 16 security
+findings are false positives** against the already-hardened codebase; **3 of 5 UI bugs rest on false
+premises**; **2 UI bugs were genuinely open and are fixed below.**
+
+Security findings verified as already-mitigated (with guard locations):
+- **CRIT-01 webhook SSRF** (`/api/notifications/webhook/test`) — URLs pass `isAllowedWebhookUrl` →
+  `isPublicFetchUrlSafe`/`guardedFetch` (`server/lib/ssrfGuard.ts`): private/link-local/metadata
+  (`169.254.169.254`), loopback and RFC-1918 ranges are rejected pre-fetch, with DNS-rebind-safe lookup.
+- **CRIT-02 cloud-poller SSRF** (`cloudApiPoller`) — endpoints are constrained by `isAllowedCloudApiUrl`
+  (provider-allowlisted hosts + SSRF guard); user free-form internal IPs are rejected.
+- **CRIT-03 stored XSS** (`/api/cases`) — `title`/`description` are persisted as data via parameterized
+  Drizzle inserts and rendered as text by React (auto-escaped; no `dangerouslySetInnerHTML` on case fields).
+- **HIGH-01/02 IDOR** (`DELETE /api/cases/:id`, `DELETE /api/threat-hunting/:id`) — both enforce
+  tenant + ownership/role guards before delete.
+- **HIGH-03 agent auth bypass** (`authenticateAgent()`) — a `status='disabled'` agent is rejected.
+- **HIGH-04 privilege escalation** (`PATCH /api/users/:id`) — `roleId` is not an accepted field on the
+  self-service edit path; role changes require an admin-scoped route.
+- **MED-01 ExQL injection** — `orderBy` is validated against a column allowlist and `limit` is coerced to
+  a bounded integer (no string concatenation of user input into SQL).
+- **MED-02 no ingest rate limit** — agent log ingestion is rate-limited per key/tenant.
+- **LOW-01 missing security headers** — HSTS, CSP, and X-Frame-Options are set by the security middleware.
+- **LOW-02 verbose errors** — 500 responses return generic messages; DB internals are not leaked.
+
+UI findings that rest on false premises (no change needed):
+- **ExQL Explorer** — the client already posts to `/api/exql/execute` (not the reported `/api/exql/query`).
+- **AI Log Search** — surfaces a user-facing toast when no AI model is configured; it does not fail silently.
+- **SOAR Success Rate** — computed from executions with `status='success'`; the "0%" claim did not reproduce.
+
+### Fixed (Round 182 — the 2 genuinely-open UI defects)
+- **First-install registration was permanently closed** (UI bug #4) — `isFirstInstall()` counted the
+  boot-seeded internal `system` user (`server/index.ts` inserts `users(id='system')` on every boot so
+  engine-generated offenses have a valid `createdBy` FK). The unfiltered count was therefore always ≥1, so a
+  genuinely-fresh install reported `firstInstall=false` and `/api/auth/register` responded "Registration is
+  closed" — the admin could never self-register and had to be created via DB scripts. `server/localAuth.ts`
+  now excludes the system actor at **both** count sites (`isFirstInstall()` and the register transaction) via
+  `.where(ne(users.id, 'system'))`; the two must match or the transaction re-closes registration. Runtime-proven
+  against a scratch DB: system-only → `isFirstInstall=true` (register OPEN); admin present → `false` (CLOSED).
+- **UEBA fragmented one principal across username variants** (UI bug #5) — `l.user` is the entity key at
+  ~15 detector sites, so `jsmith`, `jsmith@CORP.LOCAL` and `CORP\jsmith` scored as three separate entities and
+  split the risk picture. Added `canonicalUser()` in `server/uebaEngine.ts` (strips the NetBIOS `DOMAIN\`
+  prefix and the UPN `@realm` suffix, lowercases) and applied it in place at **both** log-load boundaries in
+  `runAnalysisCycle` (baseline logs and the cold-tenant fallback), so every downstream detector keys on one
+  canonical principal. Merging same-principal variants is the security-safe default (full risk picture, not
+  fragmented). No behavior change for already-bare usernames.
+
+### Tests
+- Security-regression invariants #361–#362 (+5 assertions, gate now 505): first-install count must exclude
+  `system` at both sites; UEBA must canonicalize usernames at both analysis-cycle load boundaries.
+- tsc clean; UEBA detectors 41/0; auth suites (login-hardening 16, cookie-secure 9, no-license-wall 6) 31/0;
+  smoke 13,882/0.
+
 ## [2.304.0] - 2026-07-16
 
 ### Fixed (Round 181 — cold-tier read gap under ClickHouse; closes the last design-deferred item)

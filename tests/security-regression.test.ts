@@ -4064,6 +4064,36 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "exqlEngine gap-fill: when cold serves the older slice the query plan must report all three tiers");
 }
 
+// ── 361. First-install user count must exclude the seeded 'system' user (both count sites) ─
+{
+  const la = read("server/localAuth.ts");
+  // The boot path seeds a hidden 'system' user (server/index.ts), so an unfiltered
+  // count is always ≥1 and a genuinely-fresh install would report firstInstall=false,
+  // permanently closing /api/auth/register. Both count sites must exclude it.
+  ok(/import \{[^}]*\bne\b[^}]*\} from ['"]drizzle-orm['"];/.test(la),
+    "localAuth: must import `ne` to exclude the seeded system user from the install-state count");
+  const systemExclusions = (la.match(/\.from\(users\)\.where\(ne\(users\.id,\s*['"]system['"]\)\)/g) || []).length;
+  ok(systemExclusions >= 2,
+    "localAuth: BOTH isFirstInstall() and the register transaction must count users with .where(ne(users.id,'system')) — a divergent count reopens the first-install bug");
+}
+
+// ── 362. UEBA must canonicalize usernames at the analysis-cycle load boundary (merge principal variants) ─
+{
+  const ue = read("server/uebaEngine.ts");
+  // jsmith / jsmith@CORP.LOCAL / CORP\jsmith are one principal; if they key as three
+  // entities the risk score fragments. Normalize once at each log-load site so every
+  // downstream detector (l.user is the entity key) sees the canonical form.
+  ok(/export function canonicalUser\(/.test(ue),
+    "uebaEngine: canonicalUser() must exist to fold NetBIOS/UPN/case username variants into one principal");
+  // Strip DOMAIN\ prefix and @realm suffix, lowercase.
+  ok(/replace\(\/\^\[\^\\\\\/\]\*\[\\\\\/\]\/,\s*""\)[\s\S]{0,40}replace\(\/@\.\*\$\/,\s*""\)/.test(ue),
+    "uebaEngine canonicalUser: must strip the DOMAIN\\ prefix and the @realm suffix before lowercasing");
+  // Both load sites in runAnalysisCycle must apply it in place on l.user.
+  const normSites = (ue.match(/if \(l\.user\) \(l as any\)\.user = canonicalUser\(l\.user\);/g) || []).length;
+  ok(normSites >= 2,
+    "uebaEngine runAnalysisCycle: both the baselineLogs and the fallback recentLogs load paths must canonicalize l.user in place");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
