@@ -3937,6 +3937,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "causalityEngine attackZone: must use isNonEntityIp(sip/dip), matching extractEntities, so IPv6 loopbacks aren't persisted as compromised nodes");
 }
 
+// ── 349. Cloud poller must surface a non-advancing cursor as an error, not silently stall ─
+{
+  const cp = read("server/cloudApiPoller.ts");
+  // A page of events with no derivable cursor left status "active" and re-fetched
+  // the same page forever (silent stall + unbounded re-ingestion). Must flag it.
+  ok(/const cursorStalled = ingestedEvents\.length > 0 && newCursor === null && enqueueDropped === 0;/.test(cp),
+    "cloudApiPoller: must detect the non-advancing-cursor stall (events returned but newCursor null, nothing shed)");
+  ok(/status: cursorStalled \? "error" : "active"/.test(cp),
+    "cloudApiPoller: a cursor stall must set source status to 'error' (not silently stay 'active')");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

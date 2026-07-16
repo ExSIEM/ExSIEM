@@ -2,6 +2,29 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.301.0] - 2026-07-16
+
+### Fixed (Round 177 — detection-core finish: cloud connector pollers; offense/SmartScore/case/EDR verified clean)
+- **Cloud poller silently stalled forever on events with no derivable cursor** — MEDIUM. `server/cloudApiPoller.ts`
+  derived the next cursor from the configured `cursorField` (default `id`) then `timestampField` (default `timestamp`);
+  a provider whose events use other names (e.g. CloudTrail `eventID`/`eventTime`) left `newCursor` null, so the cursor
+  never advanced, the source stayed `status: "active"`, and every cycle re-fetched the identical page 1 — re-ingesting
+  the same events indefinitely while newer events were never reached, indistinguishable from healthy operation.
+  **Fix:** detect the stall (events returned, `newCursor` null, nothing shed) and set `status: "error"` with an
+  operator-actionable message (set cursorField/timestampField) plus an error log, so the wedged ingest is visible.
+- **Corrected a false "deduped downstream by id" claim on the backpressure re-fetch path** — LOW (documentation
+  correctness). `server/cloudPollerCursor.ts` and `server/cloudApiPoller.ts` claimed a backpressure re-fetch was
+  "deduped downstream by id", but cloud events carry no natural idempotency key — `batchLogWriter` stamps a fresh random
+  UUID per enqueue and steady-state ingest uses the non-idempotent COPY path, so a re-delivered event is persisted as a
+  duplicate row (at-least-once). Comments now state the real behavior (duplicate rows are the accepted cost of never
+  losing a log) so no future change relies on a dedup guarantee that doesn't exist.
+
+_Audit coverage: the offense lifecycle (dedup under advisory lock, terminal-state guards, tenant scoping/IDOR, counter
+math), SmartScore + case management (clamped/monotonic score, alert-less-offense skip, tenant-scoped case↔offense
+linkage, guarded routes), and the EDR collectors (17 pollers — cursor/pagination, token refresh, severity/field
+normalization, SSRF-pinned fetch, encrypted secrets) were all traced end-to-end and verified clean. cloud-poller-cursor
+12/0._
+
 ## [2.300.0] - 2026-07-16
 
 ### Fixed (Round 176 — AI/ML pipeline audit: model provider/ACL/SSRF, budget/cache/output, agentic AI/tools, AI analytics)

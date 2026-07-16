@@ -8,8 +8,12 @@
  * security log that couldn't be enqueued right now), advancing to `newCursor`
  * would skip those events permanently. So: only advance when `dropped === 0`;
  * otherwise keep the current cursor and re-fetch the whole page next cycle.
- * Re-fetching may re-deliver already-accepted events (deduped downstream by id)
- * — always preferable to losing a real log.
+ * Re-fetching re-delivers already-accepted events. NOTE: cloud events carry no
+ * natural idempotency key — batchLogWriter stamps a fresh random UUID per enqueue
+ * and the steady-state security_logs write uses the non-idempotent COPY path — so
+ * a re-fetched event IS persisted as a duplicate row (at-least-once, NOT dedup).
+ * This is a deliberate tradeoff: duplicate rows on a backpressure re-fetch are
+ * always preferable to permanently losing a real security log.
  */
 export function nextPollCursor(
   dropped: number,

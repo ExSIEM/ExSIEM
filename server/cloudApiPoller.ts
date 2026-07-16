@@ -338,7 +338,11 @@ async function pollSource(source: any): Promise<void> {
   // saturated), we must NOT advance the poll cursor past them, or they are lost
   // forever. Instead hold the cursor and re-fetch the whole page next cycle
   // (cloud APIs are cursor-based; at worst this re-delivers already-accepted
-  // events, deduped downstream by id — never silent loss of a real log).
+  // events). NOTE: cloud events have no natural idempotency key — a re-delivered
+  // event is persisted as a DUPLICATE row (batchLogWriter stamps a fresh UUID and
+  // steady-state ingest uses the non-idempotent COPY path), not silently deduped.
+  // Duplicate rows on a rare backpressure re-fetch are the accepted cost of never
+  // losing a real security log.
   let enqueueDropped = 0;
   if (entries.length > 0) {
     const enq = batchLogWriter.enqueueMany(entries);
@@ -352,6 +356,16 @@ async function pollSource(source: any): Promise<void> {
 
   const accepted = entries.length - enqueueDropped;
 
+  // Cursor-stall guard. A page of events was returned but NEITHER the configured
+  // cursorField NOR timestampField was present on the last event, so `newCursor`
+  // is null and the cursor cannot advance (nextPollCursor holds the prior value).
+  // Left as status "active" this was a SILENT permanent stall: every cycle
+  // re-fetches the identical page 1 and re-ingests the same events forever, while
+  // newer events are never reached — indistinguishable from healthy operation.
+  // Surface it as an error so an operator can set cursorField/timestampField.
+  // (Only when nothing was shed — a backpressure hold is a distinct, healthy case.)
+  const cursorStalled = ingestedEvents.length > 0 && newCursor === null && enqueueDropped === 0;
+
   // Update source state
   const now = new Date();
   const windowAge = source.hourlyWindowStart
@@ -359,12 +373,22 @@ async function pollSource(source: any): Promise<void> {
     : Infinity;
   const resetHourly = windowAge > 3_600_000;
 
+  if (cursorStalled) {
+    log.error(
+      `Cloud source "${source.name}": returned ${ingestedEvents.length} event(s) but could not derive a poll cursor ` +
+      `(events carry neither "${cursorField}" nor "${timestampField}") — the poller will re-fetch the same page every ` +
+      `cycle until cursorField/timestampField is configured for this source.`,
+    );
+  }
+
   await db.update(logIngestionSources)
     .set({
       lastPolledAt: now,
       lastEventAt: now,
-      status: "active",
-      errorMessage: null,
+      status: cursorStalled ? "error" : "active",
+      errorMessage: cursorStalled
+        ? `Could not derive a poll cursor: events carry neither "${cursorField}" nor "${timestampField}". Set cursorField/timestampField for this source — until then the same page is re-fetched every cycle and newer events are not ingested.`
+        : null,
       // Only advance the cursor when nothing was shed; otherwise keep the
       // current cursor so the shed events are re-fetched (zero loss).
       pollCursor: nextPollCursor(enqueueDropped, newCursor, source.pollCursor),

@@ -9,9 +9,24 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.300.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.301.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.300.0) — Round 176: AI/ML pipeline audit (model provider/ACL/SSRF, budget/cache/output, agentic AI/tools, AI analytics).**
+> **Latest (2.301.0) — Round 177: detection-core finish (cloud pollers; offense/SmartScore/case/EDR verified clean).**
+> **(a) MEDIUM:** a cloud connector poller silently stalled forever when its provider's events used field names other than
+> the default `id`/`timestamp` (e.g. CloudTrail `eventID`/`eventTime`) — the cursor never advanced, the source stayed
+> `active`, and every cycle re-fetched and re-ingested the identical page-1 events while newer events were never reached,
+> indistinguishable from healthy operation. Now detected and surfaced as a `status:"error"` with an operator-actionable
+> message. **(b) LOW:** corrected a false "deduped downstream by id" comment on the backpressure re-fetch path — cloud
+> events have no idempotency key (fresh UUID per enqueue + non-idempotent COPY write), so a re-fetch persists duplicate
+> rows (at-least-once); the comment now states the real tradeoff so nothing relies on a phantom dedup guarantee. The
+> **offense lifecycle** (advisory-locked dedup, terminal-state guards, tenant scoping/IDOR, counter math), **SmartScore +
+> case management** (clamped/monotonic score, alert-less-offense skip, tenant-scoped linkage), and the **EDR collectors**
+> (17 pollers — cursor/pagination, token refresh, severity/field normalization, SSRF-pinned fetch, encrypted secrets) were
+> all traced end-to-end and verified clean. This completes the detection-intelligence-core sweep (UEBA/BLADE → AI/ML →
+> offense/SmartScore/cloud/EDR). tsc + security gate green (+2 invariants: #349); cloud-poller-cursor 12/0, smoke 13,882.
+> See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.300.0) — Round 176: AI/ML pipeline audit (model provider/ACL/SSRF, budget/cache/output, agentic AI/tools, AI analytics).**
 > One MEDIUM SSRF + three LOW fixes; the agentic-AI/tools lane verified clean. **(a) MEDIUM:** inference-time DNS-rebind
 > SSRF — `aiModelProvider.shouldPinEndpoint` skipped the `guardedFetch` IP pin for any local-typed model, but a local type
 > (ollama/vllm) can hold a public HOSTNAME endpoint (`LOCAL_AI_ENDPOINTS=http://gpu-box:port`), leaving it on native fetch
