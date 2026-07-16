@@ -482,8 +482,12 @@ router.get("/audit-events", isAuthenticated, requireAdmin, enforceTenantIsolatio
       .orderBy(desc(securityAuditEvents.createdAt))
       .limit(limit);
     res.json(events);
-  } catch {
-    res.json([]);
+  } catch (err: any) {
+    // Do NOT swallow to an empty array: an empty audit trail during a DB fault
+    // reads as "no security-audit activity" and hides the failure of the audit
+    // log itself. Log it and fail visibly so the admin sees an error, not a lie.
+    missingLog.error(`GET /audit-events failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+    res.status(500).json({ message: "Failed to load audit events" });
   }
 });
 
@@ -520,7 +524,8 @@ router.get("/notifications", isAuthenticated, enforceTenantIsolation, async (req
       createdAt: a.createdAt,
     }));
     res.json(notifications);
-  } catch {
+  } catch (err: any) {
+    missingLog.error(`GET /notifications failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.json([]);
   }
 });
@@ -564,7 +569,8 @@ router.get("/storage/tiers", isAuthenticated, enforceTenantIsolation, async (req
       cold:   { label: "Cold (archived)",   logs: byTier.cold?.logs ?? 0,   sizeGB: gb(byTier.cold?.bytes ?? 0),   retentionDays: 180 },
       frozen: { label: "Frozen (archived)", logs: byTier.frozen?.logs ?? 0, sizeGB: gb(byTier.frozen?.bytes ?? 0), retentionDays: 365 },
     });
-  } catch {
+  } catch (err: any) {
+    missingLog.error(`GET /storage/tiers failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.json({ hot: {}, warm: {}, cold: {}, frozen: {} });
   }
 });
@@ -596,7 +602,8 @@ router.get("/storage/stats", isAuthenticated, enforceTenantIsolation, async (req
       eps: stats.eventsPerSecond,
       peakEps: stats.peakEps,
     });
-  } catch {
+  } catch (err: any) {
+    missingLog.error(`GET /storage/stats failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.json({ logsStored: 0, used: 0, total: 0 });
   }
 });
@@ -613,7 +620,8 @@ router.get("/sla-configs", isAuthenticated, enforceTenantIsolation, async (req: 
       .orderBy(desc(slaConfigurations.createdAt))
       .limit(50);
     res.json(configs);
-  } catch {
+  } catch (err: any) {
+    missingLog.error(`GET /sla-configs failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.json([]);
   }
 });
@@ -649,8 +657,12 @@ router.get("/soc/overview", isAuthenticated, enforceTenantIsolation, async (req:
       criticalOffenses: critical,
       unassignedOffenses: unassigned,
     });
-  } catch {
-    res.json({ openOffenses: 0, totalOffenses: 0 });
+  } catch (err: any) {
+    // Do NOT swallow to {openOffenses:0, totalOffenses:0}: a DB fault would then
+    // render the SOC command center as "0 open / 0 critical offenses" — a false
+    // all-clear an analyst reads as "nothing to do." Log it and fail visibly.
+    missingLog.error(`GET /soc/overview failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+    res.status(500).json({ message: "Failed to load SOC overview" });
   }
 });
 
@@ -672,7 +684,8 @@ router.get("/metrics/eps", isAuthenticated, async (_req: Request, res: Response)
       totalDropped: stats.totalDropped,
       pipeline,
     });
-  } catch {
+  } catch (err: any) {
+    missingLog.error(`GET /metrics/eps failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.json({ current: 0, eps: 0 });
   }
 });
@@ -687,7 +700,8 @@ router.get("/metrics/sources", isAuthenticated, async (_req: Request, res: Respo
       totalLogs: stats.totalWritten,
       dropped: stats.totalDropped,
     }]);
-  } catch {
+  } catch (err: any) {
+    missingLog.error(`GET /metrics/sources failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.json([]);
   }
 });
@@ -714,7 +728,8 @@ router.get("/source-health", isAuthenticated, enforceTenantIsolation, async (req
       return { id: s.id, name: s.name, type: s.sourceType, status, lastEventAt: s.lastEventAt, silentForMs };
     });
     res.json(enriched);
-  } catch {
+  } catch (err: any) {
+    missingLog.error(`GET /source-health failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.json([]);
   }
 });
@@ -767,7 +782,8 @@ router.get("/compliance/assessments", isAuthenticated, enforceTenantIsolation, a
       { id: "nist-800", framework: "NIST SP 800-53",    status: open > 15 ? "at_risk" : "compliant", score: Math.max(70, 100 - open * 2), lastAssessed: new Date().toISOString() },
       { id: "iso27001", framework: "ISO/IEC 27001:2022", status: "compliant", score: 92, lastAssessed: new Date().toISOString() },
     ]);
-  } catch {
+  } catch (err: any) {
+    missingLog.error(`GET /compliance-frameworks failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.json([]);
   }
 });
@@ -779,7 +795,8 @@ router.get("/compliance/assessments", isAuthenticated, enforceTenantIsolation, a
 router.get("/entity-profiling/aggregate", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     res.json({ data: [], results: [], entities: [], total: 0 });
-  } catch {
+  } catch (err: any) {
+    missingLog.error(`GET /entity-profiling/aggregate failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.json({ data: [] });
   }
 });
@@ -803,7 +820,8 @@ router.get("/system/performance", isAuthenticated, async (_req: Request, res: Re
       ingestion: { eps: writer.eventsPerSecond, peak: writer.peakEps, written: writer.totalWritten, dropped: writer.totalDropped },
       pipeline,
     });
-  } catch {
+  } catch (err: any) {
+    missingLog.error(`GET /system/performance failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.json({ uptime: process.uptime(), cpu: {}, memory: {} });
   }
 });
@@ -835,7 +853,8 @@ router.get("/agents/recent-logs", isAuthenticated, enforceTenantIsolation, async
       .orderBy(desc(securityLogs.timestamp))
       .limit(50);
     res.json(recent);
-  } catch {
+  } catch (err: any) {
+    missingLog.error(`GET /agents/recent-logs failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
     res.json([]);
   }
 });

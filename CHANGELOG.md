@@ -2,6 +2,25 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.313.0] - 2026-07-16
+
+### Fixed (Round 190 — v11 audit triage FIND-14: silent error-swallowing hid backend failures)
+- **13 GET handlers in `server/routes/missingRoutes.ts` swallowed every error with a bare `} catch {`** — no logging — and
+  returned a success body with empty/zero fallback data. Real backend failures (DB outage, query fault) were therefore
+  **invisible to both the analyst and ops**, and two of them fabricated a dangerous **false all-clear on a security
+  dashboard**: `GET /soc/overview` returned `{ openOffenses: 0, totalOffenses: 0 }` (the SOC command center reads "0 open /
+  0 critical offenses" during a DB fault), and `GET /audit-events` returned `[]` (an empty security-audit trail that hides
+  the failure of the audit log itself).
+- **Fix:** every one of the 13 catches now logs the error via `missingLog.error(...)` (with stack), so no backend failure is
+  silent. The two security-critical readouts — `/soc/overview` and `/audit-events` — now **fail visibly with HTTP 500**
+  instead of a fabricated clean state, so the UI shows an error rather than a lie. The remaining dashboard/widget endpoints
+  (storage tiers/stats, EPS/source metrics, source-health, compliance-frameworks, system performance, notifications,
+  sla-configs, recent-logs) keep their graceful degraded fallback — a transient blip still renders the page — but the
+  underlying error is now logged and visible to ops.
+
+Verified: no bare `} catch {` remains in the module; gate invariant #380 pins that (and that `/soc/overview` + `/audit-events`
+log and return 500). The server mounts the module cleanly at boot. tsc + gate (543) + smoke (13,882) green.
+
 ## [2.312.0] - 2026-07-16
 
 ### Fixed (Round 189 — v11 audit triage FIND-3: non-atomic warm→cold cutover duplicated cold rows)

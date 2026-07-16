@@ -4313,6 +4313,22 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "storageTieringEngine transitionWarmToCold: a cutover-transaction failure must best-effort delete the orphaned cold blob and rethrow");
 }
 
+// ── 380. missingRoutes handlers must not silently swallow errors (no bare catch{}) ─
+{
+  const mr = read("server/routes/missingRoutes.ts");
+  // A bare `} catch {` here returned a success body (empty/zero fallback) on a DB
+  // fault with NO logging — real backend failures were invisible to ops, and
+  // /soc/overview reported "0 offenses" / /audit-events an empty audit trail (a
+  // false all-clear on a security dashboard). Every catch must log; the two
+  // security-critical readouts must fail visibly (5xx), not fabricate a clean state.
+  ok(!/}\s*catch\s*\{/.test(mr),
+    "missingRoutes.ts must have no bare `} catch {` (every handler must log its error, not silently swallow it)");
+  ok(/GET \/soc\/overview failed:[\s\S]{0,120}res\.status\(500\)/.test(mr),
+    "missingRoutes /soc/overview must log + return 500 on failure, not a fabricated {openOffenses:0}");
+  ok(/GET \/audit-events failed:[\s\S]{0,120}res\.status\(500\)/.test(mr),
+    "missingRoutes /audit-events must log + return 500 on failure, not a fabricated empty audit trail");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

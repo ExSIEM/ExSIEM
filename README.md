@@ -9,9 +9,17 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.312.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.313.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.312.0) — Round 189: v11 audit triage FIND-3 — non-atomic warm→cold cutover duplicated cold rows.**
+> **Latest (2.313.0) — Round 190: v11 audit triage FIND-14 — silent error-swallowing hid backend failures.**
+> 13 GET handlers in `missingRoutes.ts` swallowed every error with a bare `} catch {` and returned a success body with
+> empty/zero data — real DB faults were invisible to ops, and two fabricated a **false all-clear on a security dashboard**:
+> `/soc/overview` returned "0 open / 0 critical offenses" and `/audit-events` an empty audit trail during an outage. Every
+> catch now logs the error; the two security-critical readouts **fail visibly with HTTP 500** instead of a fabricated clean
+> state; the remaining dashboard widgets keep a graceful degraded fallback but now log the failure. Gate invariant #380 pins
+> no-bare-catch + the two 500s. tsc + gate (543) + smoke (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Round 189: v11 audit triage FIND-3 — non-atomic warm→cold cutover duplicated cold rows.**
 > `transitionWarmToCold` wrote the cold object, inserted the `log_object_references` row, then deleted the source
 > `security_logs` rows as three separately-committed statements. If the DELETE threw (deadlock / statement timeout on the
 > ~5000-id `IN` list), the cold object + reference persisted while the source rows stayed `warm` → the next cycle re-exported
