@@ -2,6 +2,39 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.306.0] - 2026-07-16
+
+### Round 183 — IOPS-based hot/warm/cold disk-tier designation for data nodes (opt-in)
+
+Closes the hot/warm **physical**-tiering gap (previously hot and warm shared one
+Postgres table; only cold/frozen could designate a disk/backend). Operators can now
+designate the disks a data node uses per tier, **ranked by IOPS** — fastest (NVMe) →
+HOT, mid (SSD) → WARM, slowest → COLD/FROZEN.
+
+- **Mechanism.** `security_logs` is daily range-partitioned, so this is implemented
+  with **PostgreSQL tablespaces**: each tier maps to a tablespace at that disk's
+  mount, new daily partitions are created on the HOT (fastest-disk) tablespace, and
+  partitions **age down to the WARM disk** as they leave the hot window
+  (`STORAGE_DISK_TIERS_HOT_DAYS`, default 2). Cold/frozen keep their existing
+  `log_storage_buckets` / `COLD_STORAGE_PATH` designation — now unified under one
+  IOPS model.
+- **New `server/storageDiskTiers.ts`:** pure IOPS ranking → tier assignment
+  (`classifyIopsClass`, `designateTiersByIops`), a bounded self-cleaning random-read
+  probe (`measureDiskIops`), idempotent `ensureTablespace` (strict identifier +
+  absolute-path validation; permission failures reported, never thrown), and
+  partition placement/aging (`hotPartitionTablespaceClause`,
+  `relocatePartitionToTier`, `ageOutHotPartitions` — partition names validated, no
+  injection). The registry table is created on demand (no migration to stay off).
+- **Wiring:** `dbOptimize.ts` places/ages partitions on the nightly run;
+  `server/routes.ts` adds admin-gated `GET/measure/designate` APIs under
+  `/api/storage/disk-tiers` (409 when disabled).
+- **Entirely opt-in** via `STORAGE_DISK_TIERS_ENABLED` (default off = strict no-op):
+  the partition DDL is byte-for-byte unchanged and every export no-ops before
+  touching the DB, so existing / non-partitioned installs are unaffected.
+
+New test `tests/storage-disk-tiers.test.ts` (40 assertions). Also syncs the `VERSION`
+file to `package.json` (they had drifted). tsc + security gate green.
+
 ## [2.305.0] - 2026-07-16
 
 ### Triaged (Round 182 — external v11 audit: 16 "vulnerabilities" + 5 UI bugs)

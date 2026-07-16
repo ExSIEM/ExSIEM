@@ -9,9 +9,20 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.305.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.306.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.305.0) — Round 182: triaged the external v11 audit; fixed the 2 real UI defects, verified the other 19 findings as false positives.**
+> **Latest (2.306.0) — Round 183: IOPS-based hot/warm/cold disk-tier designation for data nodes (opt-in).** Closes the
+> hot/warm *physical*-tiering gap — previously hot and warm shared one Postgres table and only cold/frozen could target a
+> designated disk/backend. Operators can now designate the disks a data node uses per tier **ranked by IOPS** (fastest
+> NVMe → HOT, SSD → WARM, slowest → COLD). Since `security_logs` is daily range-partitioned, it's implemented with
+> **PostgreSQL tablespaces**: new daily partitions land on the HOT (fastest-disk) tablespace and **age down to the WARM
+> disk** as they leave the hot window. New `server/storageDiskTiers.ts` (IOPS ranking, a bounded self-cleaning IOPS
+> probe, idempotent validated `CREATE TABLESPACE`, partition placement/aging) + admin APIs under `/api/storage/disk-tiers`.
+> **Entirely opt-in** via `STORAGE_DISK_TIERS_ENABLED` (default off = strict no-op; the partition DDL is byte-for-byte
+> unchanged when off). New test `tests/storage-disk-tiers.test.ts` (40 assertions); tsc + security gate green.
+> See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.305.0) — Round 182: triaged the external v11 audit; fixed the 2 real UI defects, verified the other 19 findings as false positives.**
 > An external auditor (Manus AI) reported 16 "vulnerabilities" (SSRF/XSS/IDOR/priv-esc) + 5 UI bugs against a live v11 deploy. Verified
 > every claim against current source: **all 16 security findings are already-hardened false positives** — webhook + cloud-poller SSRF are
 > gated by the `ssrfGuard` chain (`isPublicFetchUrlSafe`/`guardedFetch`) and `isAllowedCloudApiUrl`; case `title`/`description` are stored
