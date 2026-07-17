@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.339.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.340.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.339.0) — Round 219: threat-intel follow-ups — MISP key encrypted at rest + community-share privacy.**
+> **Latest (2.340.0) — Round 220: threat-intel follow-ups closed — IPv6 IOC canonicalization + attribution matching.**
+> **IPv6 IOC canonicalization:** IOC↔log IP correlation was an exact string compare, so the same IPv6 address written a different way (compressed vs expanded vs fixed-length, any case) failed to match and produced no alert. A new `canonicalIpVariants` (ipaddr.js) expands each IP IOC to all canonical forms for the match batch and reverse lookup; IPv4/invalid pass through unchanged. **MITRE parent/sub-technique attribution:** `attributeThreatActors` matched observed techniques by exact id, so an actor's parent `T1059` was not satisfied by an observed sub `T1059.001` (or vice versa), undercounting overlap. It now matches across the parent/sub boundary (but not distinct sibling subs like `T1059.001` vs `T1059.003`). New `tests/threat-intel-matching.test.ts` (18 checks). **The threat-intel follow-up backlog is now complete.** tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+>
+> **Previous (2.339.0) — Round 219: threat-intel follow-ups — MISP key encrypted at rest + community-share privacy.**
 > **MISP API key encryption at rest:** the MISP server API key was stored **plaintext** in `misp_configurations.api_key` (masked in responses, but exposed to any DB read/replica/backup). It is now encrypted on write and decrypted on read with dual-read for legacy plaintext, reusing the AI-model-key crypto helpers. **Private/internal IOCs are never community-shared:** `shareIOC()` shared IP IOCs with no public-IP check — an internal `10.x`/`192.168.x`/`169.254.x` address (or an `*.internal` host, or a URL/email at one) could be contributed, leaking internal topology. A new `isNonShareableIndicator` gate (RFC1918/loopback/link-local/ULA + internal name suffixes) makes `shareIOC` return before the INSERT/POST; public indicators and hash/CVE types stay shareable. New `tests/threat-intel-privacy.test.ts` (29 checks). Remaining threat-intel follow-ups (IPv6 IOC canonicalization, MITRE parent/sub-technique attribution) stay tracked. tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
 >
 > **Previous (2.338.0) — Round 218: SOC audit 2.323.0 closed — F-03 syslog parity + F-12 parser-count docs + F-08 world-map build.**

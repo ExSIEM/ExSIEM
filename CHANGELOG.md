@@ -2,6 +2,28 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.340.0] - 2026-07-17
+
+### Fixed (Round 220 — threat-intel follow-ups closed: IPv6 IOC canonicalization + attribution matching)
+The remaining two tracked threat-intel follow-ups. With this round the threat-intel follow-up backlog is
+**complete**.
+
+- **IPv6 IOC canonicalization.** IOC↔log IP correlation (`correlateIOCsWithLogs`) matched with an exact
+  string compare (`inArray(securityLogs.sourceIp, batch)`), so the **same** IPv6 address written a different
+  way — compressed `2001:db8::1` vs expanded `2001:db8:0:0:0:0:0:1` vs fixed-length `2001:0db8:…:0001`, in
+  any case — failed to match and produced **no alert**. A new `canonicalIpVariants` (backed by `ipaddr.js`)
+  expands each IP IOC to all canonical textual forms for both the match batch and the reverse-lookup map, so
+  a log stored in any form matches. IPv4 and invalid input pass through unchanged (never throws).
+- **MITRE parent/sub-technique attribution matching.** `attributeThreatActors` matched an actor's TTP against
+  the observed techniques by **exact** id, so an actor's parent `T1059` was not satisfied by an observed sub
+  `T1059.001` (or vice versa) — undercounting the technique overlap and weakening attribution scores/
+  confidence. It now matches **across** the parent/sub boundary (exact, OR the observed parent of the actor's
+  sub, OR an observed sub of the actor's parent) while still **not** cross-matching distinct sibling
+  sub-techniques (`T1059.001` vs `T1059.003`), which are separate behaviors.
+
+New `tests/threat-intel-matching.test.ts` (18 checks, driving the real functions with the real actor
+database). tsc + security gate green.
+
 ## [2.339.0] - 2026-07-17
 
 ### Fixed (Round 219 — threat-intel follow-ups: MISP key at rest + community-share privacy)
