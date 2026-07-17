@@ -4792,6 +4792,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "correlation-rules page must render the rules' mitreTechniques stat, not the reference-library length");
 }
 
+// ── 412. ExQL top/rare must not be corrupted by the ClickHouse count fan-out ─
+{
+  const eq = stripComments(read("server/exqlEngine.ts"));
+  // top/rare carry no args.fn, so the count-only fan-out guard let them through. The
+  // fan-out's mergeGroupCounts always sorts DESC and applies no N cap, so `rare N` over a
+  // long range (ClickHouse enabled) came back inverted (most-frequent first) and unbounded
+  // (up to CH's 5000-row slice) instead of the rarest N. The fan-out must bail for top/rare,
+  // returning the correct PG-side partial (right order + N, coverage warning intact).
+  ok(/if \(ctx\.aggPipe\.type === "top" \|\| ctx\.aggPipe\.type === "rare"\) return result;/.test(eq),
+    "exqlEngine fanoutCountAggregation: must bail for top/rare so the DESC/no-limit merge cannot invert order or drop the N cap");
+  // The bail must sit inside fanoutCountAggregation (before the grouped countBy merge).
+  ok(/fanoutCountAggregation[\s\S]{0,900}ctx\.aggPipe\.type === "top" \|\| ctx\.aggPipe\.type === "rare"/.test(eq),
+    "exqlEngine: the top/rare fan-out bail must live in fanoutCountAggregation, ahead of the CH countBy merge");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

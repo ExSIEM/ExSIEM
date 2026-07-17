@@ -2,6 +2,27 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.331.0] - 2026-07-17
+
+### Fixed (Round 209 — multi-agent hunt: ExQL top/rare cross-tier fan-out)
+A four-lane parallel hunt (Go processor + endpoint agents, ExQL/search/hunt, incident/offense/case + SmartScore,
+auth/RBAC/session/API-key/quota). Three lanes audited **clean**; the ExQL lane surfaced one actionable **MEDIUM
+functional** defect, fixed and runtime-verified.
+
+- **MEDIUM — ExQL `top N` / `rare N` returned wrong rows when the ClickHouse count fan-out engaged.** `top`/`rare`
+  pipes carry no `args.fn`, so the count-only fan-out guard (`(args.fn || "count") !== "count"`) let them through.
+  The grouped fan-out's `mergeGroupCounts` always re-sorts **DESC by count** and applies **no `N` cap**, while
+  ClickHouse `countBy` returns only the most-frequent groups (DESC, top 5000). Over a long range (range crossing
+  the warm-retention boundary + ClickHouse enabled), `rare 5 source` therefore came back **most-frequent-first**
+  (the exact inverse of "rare") and **unbounded** (up to ~5000 rows instead of 5); `top 10 source` likewise lost
+  its 10-row cap. The fan-out now **bails for `top`/`rare`**, returning the correct PG-side partial (correct order
+  and `N`, honest coverage warning intact) rather than a corrupted cross-tier merge. Plain `count by X` (no
+  explicit `N`, intentionally returns all merged groups) is unaffected. Runtime-verified via the exported
+  `mergeGroupCounts`: the pre-fix merge of a `rare 3` PG result with CH rows yields `most-frequent-first, 6 rows`.
+
+Adds invariant **#412** (top/rare fan-out bail) → security-regression gate 631 → 633 checks, all green.
+`tsc --noEmit` clean.
+
 ## [2.330.0] - 2026-07-17
 
 ### Fixed (Round 210 — external v12 audit triage: the 3 confirmed display/observability defects)

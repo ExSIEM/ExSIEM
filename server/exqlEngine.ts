@@ -7117,6 +7117,14 @@ async function fanoutCountAggregation(
 ): Promise<ExQLResult> {
   try {
     if ((ctx.aggPipe.args.fn || "count").toLowerCase() !== "count") return result;
+    // top/rare carry an explicit N and a direction (rare = ascending by count). They
+    // have no args.fn, so the count guard above lets them through — but ClickHouse
+    // countBy only returns the most-frequent groups (DESC, top 5000), which cannot
+    // complete a rare query, and mergeGroupCounts re-sorts DESC with no N cap. That
+    // inverted rare ordering and dropped the N limit (returning up to CH's 5000-row
+    // slice). Keep the honest hot/warm partial (correct order + N, coverage warning
+    // intact) instead of a wrong cross-tier merge. Plain count-by is unaffected.
+    if (ctx.aggPipe.type === "top" || ctx.aggPipe.type === "rare") return result;
     const byFields: string[] = Array.isArray(ctx.aggPipe.args.byFields) && ctx.aggPipe.args.byFields.length > 0
       ? ctx.aggPipe.args.byFields : (ctx.aggPipe.args.field ? [ctx.aggPipe.args.field] : []);
     const totalOnly = !!ctx.aggPipe.args.totalOnly || byFields.length === 0;

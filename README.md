@@ -11,7 +11,13 @@
 
 **Version 2.330.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.330.0) — Round 210: external v12 audit triage — 3 confirmed display/observability fixes.**
+> **Latest (2.331.0) — Round 209: multi-agent hunt (Go processor/agents, ExQL/search, incident/offense, auth/RBAC/quota) — 1 functional fix; 3 lanes clean.**
+> ExQL `top`/`rare` over a long range with ClickHouse enabled slipped through the count-only fan-out guard: the
+> cross-tier merge always re-sorts DESC and applies no `N` cap, so `rare N` came back most-frequent-first and
+> unbounded (up to CH's 5000-row slice). The fan-out now bails for `top`/`rare`, keeping the correct PG-side
+> partial (right order + `N`, honest coverage warning). Runtime-verified via the exported `mergeGroupCounts`.
+
+> **Previous (2.330.0) — Round 210: external v12 audit triage — 3 confirmed display/observability fixes.**
 > Triaged the external "v12" report (against 2.320.0). Most findings were false-positive, harness artifacts, or already fixed
 > on current main (Hunt-PATCH-crash endpoint doesn't exist; ExQL UI already calls `/execute`; `isFirstInstall` already excludes
 > the system user; XSS/SSRF/rate-limit correct-by-design). **Three real defects fixed:** the **IOC "Detections" counter** never
