@@ -2,6 +2,30 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.327.0] - 2026-07-17
+
+### Fixed (Round 207 — reporting/export audit: JSON download over-disclosure)
+Completes the cases/reporting/cold-tier audit. The reporting/export subsystem audited **well-hardened**
+overall — tenant scoping is session-derived and IDOR-safe, CSV formula-injection is defanged, exports are
+resource-bounded, and there is no secret/PII leak or path traversal — with **one actionable LOW** finding,
+now fixed.
+
+- **LOW — report `:id/download` JSON branch over-disclosed fields beyond the report's column set.** The CSV
+  branch projects each row to the report's explicit `columns` list, but the JSON branch sent `data: rows`
+  (the full DB rows). For a `/log/`-type report the rows come from `getSecurityLogs`, which returns **all**
+  columns including the full `rawData` payload — so the JSON export handed back raw fields the documented
+  column list deliberately omits (within-tenant, analyst-gated, hence LOW rather than a cross-tenant leak).
+  The JSON branch now projects each row to the **same** `columns` the CSV branch uses
+  (`Object.fromEntries(columns.map((c) => [c, r[c]]))`), so both export shapes disclose exactly the intended
+  column set. A missing column projects to `undefined`, matching the CSV cell behavior — stable shape, no throw.
+- **Reviewed and declined (with rationale):** bulk-export role-gating (LOW-1) — not a privilege escalation
+  (the data is already tenant-scoped and the caller is authenticated); gating it behind a higher role would
+  break legitimate viewer-role, API-key-driven export pipelines. No change made.
+
+New test `tests/report-download-projection.test.ts` (7 checks: projection drops `rawData`/unlisted fields,
+preserves intended columns, missing-column→undefined parity with CSV, plus source invariants that the JSON
+branch builds `projected` and sends it rather than raw `rows`). Registered in CI.
+
 ## [2.326.0] - 2026-07-17
 
 ### Fixed (Round 206 — SOC audit FIND-07/12/13/14: installer offline mode + test-tooling hygiene)
