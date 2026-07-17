@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.335.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.336.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.335.0) — Round 215: SOC audit 2.323.0 F-04 — bare-indicator search is deterministic.**
+> **Latest (2.336.0) — Round 216: SOC audit 2.323.0 F-09 — ExQL where-field validation aligned with the engine.**
+> **F-09 (MEDIUM) — an unknown raw-payload field filter looked ignored while it actually ran, and its fail mode was mislabeled.** `where rp.raw contains …` warned "unknown field — filter ignored (returns unfiltered results)", but `rp.*`/`np.*` are computed JSONB paths the engine applies as real SQL filters. `validateExQL` now recognizes well-formed `rp.`/`np.` paths as known (no false "ignored" warning for a filter that runs), and tells the truth for a genuinely unknown field: it maps to no column, so a positive filter matches nothing (**fails closed**) rather than "returns unfiltered results". Known fields and aliases (`src`→`sourceIp`) unaffected. New `tests/exql-unknown-field-validation.test.ts` (12 checks). On current `main` the engine already fails closed for positive unknown-field filters and applies `rp.`/`np.` paths; this closes the validator/engine misalignment. tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+>
+> **Previous (2.335.0) — Round 215: SOC audit 2.323.0 F-04 — bare-indicator search is deterministic.**
 > **F-04 (MEDIUM) — a bare IP/indicator search returned unrelated events with no warning.** `203.0.113.241 last 1h` returned 53 unrelated rows (system metrics) while `source_ip:203.0.113.241 last 1h` returned the exact 5 SSH events. `looksLikeExQL` treated a bare indicator + time window as structured ExQL, so it ran verbatim through the keyword engine (the IP degrading to a substring match) instead of the `ip:` pivot. It now recognizes a bare IPv4/IPv6/hash/CVE indicator before the `last N` signal and routes it to the translator's `ip:`/`hash:`/`cve:` pivot (source **and** destination); the IPv6 matcher requires 3+ hextets or `::` so clock times aren't mistaken for addresses, and explicit `source_ip`/`dest_ip`/hash aliases still run verbatim (regression-guarded). New `tests/search-bare-indicator-routing.test.ts` (16 checks). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
 >
 > **Previous (2.334.0) — Round 214: external SOC acceptance audit of 2.323.0 — both release blockers fixed (1 CRITICAL + 1 HIGH).**

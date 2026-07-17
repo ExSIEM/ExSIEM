@@ -2,6 +2,26 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.336.0] - 2026-07-17
+
+### Fixed (Round 216 — SOC audit 2.323.0 F-09: ExQL where-field validation alignment)
+- **F-09 (MEDIUM) — an unknown raw-payload field filter was reported as ignored while the engine actually
+  applied it, and the fail mode was mis-described.** A `where rp.raw contains …` query returned a warning that
+  the field was "unknown" and the "filter was ignored (returns unfiltered results)" — but `rp.*` / `np.*` are
+  computed JSONB paths (rawPayload / normalizedPayload) that the engine **applies as real SQL JSONB filters**
+  (via `safeField`/`normalizeField`). The validator's field list, the DB mapping, and the computed-path syntax
+  were not aligned, so an analyst was told a filter that ran had been dropped. The warning also mislabeled the
+  fail mode: a genuinely-unknown field maps to no column, so the engine's in-memory filter **fails closed** for
+  positive comparisons (`=`, `contains`, `starts_with`, …) — it matches nothing rather than returning
+  unfiltered results. `validateExQL` now (1) recognizes a well-formed `rp.`/`np.` JSONB path as a known
+  computed path (no false unknown/ignored warning for a filter that runs), and (2) states the truth for a
+  genuinely unknown field: it maps to no column, so a positive filter matches nothing (fails closed). Known
+  fields and normalizable aliases (`src` → `sourceIp`) are unaffected. New
+  `tests/exql-unknown-field-validation.test.ts` (12 checks), registered in CI. tsc + security gate green.
+  _(On current `main` — 13 releases past the audited 2.323.0 — the engine's execution path already fails closed
+  for positive unknown-field filters and applies `rp.`/`np.` paths; this round closes the remaining validator/
+  engine misalignment that made a correct query look dropped and a dropped one look broadly successful.)_
+
 ## [2.335.0] - 2026-07-17
 
 ### Fixed (Round 215 — SOC audit 2.323.0 F-04: bare-indicator search determinism)
