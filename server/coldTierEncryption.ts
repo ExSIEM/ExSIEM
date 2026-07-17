@@ -160,6 +160,12 @@ export function decryptColdBlob(
   if (algorithm !== ALGO && algorithm !== ALGO_AAD) {
     throw new Error(`unsupported cold-tier algorithm: ${algorithm}`);
   }
+  // Reject a wrong-length GCM tag before use: Node accepts 12–16-byte tags, and a
+  // short tag weakens forgery resistance. Our writer always emits a full 16-byte
+  // tag, so anything else means a truncated/tampered metadata row — fail closed.
+  if (!Buffer.isBuffer(authTag) || authTag.length !== 16) {
+    throw new Error(`invalid cold-tier GCM auth tag length: ${authTag?.length ?? "none"} (expected 16)`);
+  }
   const decipher = crypto.createDecipheriv(ALGO, key, iv);
   decipher.setAuthTag(authTag);
   // AAD-marked blobs (new) must be decrypted with the same tenant/object AAD;

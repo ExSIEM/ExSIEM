@@ -248,7 +248,12 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
         await fs.unlink(tmpPath).catch(() => {});
       }
     } else {
-      objectKey = `cold/${tenantId}/${dateStr}/${Date.now()}.ndjson.gz`;
+      // Random suffix (like the parquet tmp path) so two nodes flushing the same
+      // tenant/date in the same millisecond during a leader flap can't collide on
+      // the key — a collision would let one node's bytes overwrite the other's file
+      // while its reference keeps the original IV/authTag, making that encrypted
+      // object fail the GCM tag check (unreadable) on read.
+      objectKey = `cold/${tenantId}/${dateStr}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.ndjson.gz`;
       fileFormat = "ndjson";
       compressionFormat = "gzip";
 

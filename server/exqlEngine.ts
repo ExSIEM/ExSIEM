@@ -4043,14 +4043,22 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               // search, so without this a long-range `action:denied` merged in every
               // cold row regardless of the filter and inflated totalCount.
               const coldFiltered = filterTierRows(normalized, tierResidualFilters);
+              // Dedup cold rows against the PG (hot/warm) rows already in `rows`.
+              // searchColdTier scans ALL tiers in log_object_references, so during/
+              // after a warm→cold transition a row can exist in BOTH Postgres (still
+              // hot/warm) and a cold object whose [min,max] window overlaps the PG
+              // window — concatenating without dedup returned the same event twice
+              // and inflated totalCount. Mirror the ClickHouse branch's mergedIds guard.
+              const pgIds = new Set(rows.map((r: any) => r.id).filter((v: any) => v != null));
+              const coldDeduped = coldFiltered.filter((r: any) => r.id == null || !pgIds.has(r.id));
               // concat instead of spread — see fanout merge above for rationale.
-              rows = rows.concat(coldFiltered).slice(0, requestedLimit);
-              totalCount += coldFiltered.length;
+              rows = rows.concat(coldDeduped).slice(0, requestedLimit);
+              totalCount += coldDeduped.length;
               fanoutMeta = {
                 enabled: true,
-                pgRows: rows.length - coldFiltered.length,
-                chRows: coldFiltered.length, // surfaces under the same UI counter
-                coldRows: coldFiltered.length,
+                pgRows: rows.length - coldDeduped.length,
+                chRows: coldDeduped.length, // surfaces under the same UI counter
+                coldRows: coldDeduped.length,
                 coldFilesScanned: cold.filesScanned,
                 coldBytesRead: cold.bytesRead,
                 coldMs: cold.ms,
@@ -4060,8 +4068,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 tiers: ["hot_warm", "cold_parquet"],
                 reason: `time range crosses the ${fanoutBoundaryDays}d warm-retention boundary; ClickHouse off — using Parquet cold tier${filesPruned ? ` (${filesPruned} files pruned via column_stats/bloom)` : ""}`,
                 perTier: [
-                  { tier: "hot_warm", rows: rows.length - coldFiltered.length },
-                  { tier: "cold_parquet", rows: coldFiltered.length, ms: cold.ms, filesScanned: cold.filesScanned, filesPruned, bytesRead: cold.bytesRead },
+                  { tier: "hot_warm", rows: rows.length - coldDeduped.length },
+                  { tier: "cold_parquet", rows: coldDeduped.length, ms: cold.ms, filesScanned: cold.filesScanned, filesPruned, bytesRead: cold.bytesRead },
                 ],
               };
             } catch (err: any) {

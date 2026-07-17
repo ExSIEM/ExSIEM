@@ -497,7 +497,10 @@ export function registerCaseRoutes(app: any) {
         updates.status = status;
         if (status === "closed" || status === "resolved") {
           updates.closedAt = new Date();
-          updates.closedBy = closedBy ?? userId;
+          // Attribution must be the AUTHENTICATED user, never a client-supplied
+          // `closedBy` (cases.closed_by is a bare varchar with no FK, so an analyst
+          // could stamp any string / another user's id and spoof the close record).
+          updates.closedBy = userId;
         } else {
           // Reopening a closed/resolved case must clear the terminal stamps —
           // otherwise the active case keeps a stale "Closed" date/actor that the

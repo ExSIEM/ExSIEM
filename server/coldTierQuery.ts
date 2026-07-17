@@ -241,8 +241,22 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
         const raw = await fs.readFile(ref._localPath);
         bytesRead += raw.length;
         let txt: string;
-        try { txt = gunzipSync(raw).toString("utf-8"); }
-        catch { txt = raw.toString("utf-8"); } // some refs may be plain NDJSON
+        // Distinguish a genuinely-plain NDJSON object from a CORRUPT/truncated gzip:
+        // the old blanket catch fell back to raw.toString() on any gunzip failure,
+        // so a bit-rotted .ndjson.gz became binary garbage → every JSON.parse failed
+        // → 0 rows returned with NO error (silent partial data loss on an investigation
+        // read). Gate on the gzip magic bytes: magic present but decompress fails =
+        // corrupt → surface loudly and skip, not silently empty.
+        const isGz = raw.length >= 2 && raw[0] === 0x1f && raw[1] === 0x8b;
+        if (isGz) {
+          try { txt = gunzipSync(raw).toString("utf-8"); }
+          catch (gzErr: any) {
+            clog.error(`cold object ${ref.objectKey ?? ref._localPath} has gzip magic but failed to decompress (corrupt/truncated) — SKIPPING, results may be incomplete: ${gzErr?.message ?? String(gzErr)}`);
+            continue;
+          }
+        } else {
+          txt = raw.toString("utf-8"); // legitimately plain (un-gzipped) NDJSON
+        }
         const linesToTake = limit - rows.length;
         const matched = scanNdjson(txt, input, linesToTake);
         rows.push(...matched);
