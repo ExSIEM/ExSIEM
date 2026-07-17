@@ -1269,6 +1269,43 @@ function detectLogLevel(line) {
   return "info";
 }
 
+// Canonical syslog PRI → level/category mapping, kept in PARITY with the server's
+// syslogWorker.ts (SEVERITY_LEVEL / FACILITY_CATEGORY). The direct syslog listener
+// derives the level from the PRI severity and the category from the PRI facility. The
+// agent forwarder used to strip the PRI and guess the level from keywords while
+// forcing category="syslog", so the SAME raw line reached the security gate with a
+// different level/category and could be RETAINED via direct syslog but DROPPED via the
+// agent relay (SOC audit F-03 — telemetry completeness depended on transport). Deriving
+// level/category the same way here restores parity; the original raw line (PRI intact)
+// is still forwarded in metadata.raw.
+const SYSLOG_SEVERITY_LEVEL = { 0: "error", 1: "error", 2: "error", 3: "error", 4: "warn", 5: "warn", 6: "info", 7: "debug" };
+const SYSLOG_FACILITY_CATEGORY = {
+  0: "kernel", 1: "user", 2: "mail", 3: "system", 4: "security", 5: "syslog", 6: "printer", 7: "news",
+  8: "uucp", 9: "clock", 10: "security", 11: "ftp",
+  16: "local0", 17: "local1", 18: "local2", 19: "local3", 20: "local4", 21: "local5", 22: "local6", 23: "local7",
+};
+
+// Parse the RFC 3164/5424 priority <N> into { facility, severity }. Returns null when
+// there is no valid PRI (the direct listener then falls back to pri=14 → user/info).
+function parseSyslogPri(raw) {
+  const m = /^<(\d{1,3})>/.exec(raw);
+  if (!m) return null;
+  const pri = parseInt(m[1], 10);
+  if (!Number.isFinite(pri) || pri < 0 || pri > 191) return null;
+  return { facility: Math.floor(pri / 8), severity: pri % 8 };
+}
+
+// Derive { level, category } for a raw syslog line exactly as the direct listener does:
+// from the PRI when present, else the syslogWorker default (pri 14 → facility 1 "user",
+// severity 6 "info"). This is the shared normalization the audit asked for.
+function normalizeSyslogLevelCategory(raw) {
+  const pri = parseSyslogPri(raw) || { facility: 1, severity: 6 };
+  return {
+    level: SYSLOG_SEVERITY_LEVEL[pri.severity] || "info",
+    category: SYSLOG_FACILITY_CATEGORY[pri.facility] || "syslog",
+  };
+}
+
 // ── Syslog UDP listener ───────────────────────────────────────────────────────
 let syslogServer = null;
 
@@ -1286,11 +1323,14 @@ function startSyslogForwarder() {
   syslogServer.on("message", (msg, rinfo) => {
     const raw = msg.toString("utf8");
     const parsed = parseSyslogMessage(raw);
+    // PRI-derived level/category (parity with the direct syslog listener), NOT a
+    // keyword guess with a forced category — see normalizeSyslogLevelCategory / F-03.
+    const { level, category } = normalizeSyslogLevelCategory(raw);
     enqueue({
       message: parsed,
       source: `syslog:${rinfo.address}`,
-      level: detectLogLevel(raw),
-      category: "syslog",
+      level,
+      category,
       metadata: { raw: raw.slice(0, 1024), remote: rinfo.address, port: rinfo.port },
     });
     feedDetectionLog(parsed, `syslog:${rinfo.address}`);

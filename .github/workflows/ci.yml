@@ -227,6 +227,8 @@ jobs:
         run: npx tsx tests/exql-unknown-field-validation.test.ts
       - name: Sigma YAML DoS bounds (F-13: untrusted YAML byte + anchor/alias caps before js-yaml parse)
         run: npx tsx tests/sigma-yaml-dos-bounds.test.ts
+      - name: Syslog agent parity (F-03: agent derives PRI-based level/category identical to direct listener)
+        run: npx tsx tests/syslog-agent-parity.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)
