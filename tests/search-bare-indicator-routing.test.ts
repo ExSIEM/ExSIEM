@@ -1,0 +1,63 @@
+/**
+ * SOC acceptance audit (2.323.0) F-04 (Medium) — bare-indicator search routing.
+ *
+ * `203.0.113.241 last 1h` returned 53 unrelated rows (dominated by system metrics)
+ * with no warning, while the explicit `source_ip:203.0.113.241 last 1h` returned the
+ * exact 5 SSH events. Root cause: `looksLikeExQL` returned true for a bare IP plus a
+ * time window (the `last N` weak signal), so the query ran VERBATIM through the ExQL
+ * keyword engine — where `203.0.113.241` degrades to a substring keyword match across
+ * every field — instead of being rewritten to the documented `ip:` pivot (source AND
+ * destination). During rapid triage this looks like a successful broad result rather
+ * than an ambiguous/failed one.
+ *
+ * Fix: a bare IP / file-hash / CVE indicator (with nothing but maybe a time window)
+ * is recognized BEFORE the `last N` weak signal and routed to the translator, which
+ * rewrites it to the `ip:`/`hash:`/`cve:` pivot. All strong ExQL forms
+ * (field:value, pipe, source prefix) still short-circuit to true above this point.
+ */
+if (!process.env.DATABASE_URL) process.env.DATABASE_URL = "postgres://ci:ci@127.0.0.1:5432/ci_novalue";
+if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "test-secret-novalue";
+
+// Dynamic import AFTER the env assignment above (ESM hoists static imports, which
+// would evaluate the db module before DATABASE_URL is set).
+const { looksLikeExQL } = await import("../server/exqlGenerator.ts");
+
+let passed = 0, failed = 0;
+function ok(cond: boolean, msg: string) {
+  if (cond) { passed++; console.log(`  ✓ ${msg}`); }
+  else { failed++; console.log(`  ✗ FAIL: ${msg}`); }
+}
+
+console.log("\n=== bare indicators route to the translator (looksLikeExQL === false → rewrite) ===");
+{
+  ok(looksLikeExQL("203.0.113.241 last 1h") === false, "bare IPv4 + time → NL (rewritten to ip: pivot), not verbatim keyword");
+  ok(looksLikeExQL("203.0.113.241") === false, "bare IPv4 alone → NL");
+  ok(looksLikeExQL("1.2.3.4 failed login last 24h") === false, "IPv4 mixed with NL words → NL");
+  ok(looksLikeExQL("fe80::1 last 1h") === false, "compressed IPv6 (::) → NL");
+  ok(looksLikeExQL("2001:db8:1:2:3:4:5:6 last 1h") === false, "full IPv6 → NL");
+  ok(looksLikeExQL("deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef last 1h") === false, "bare sha256 + time → NL (→ hash: pivot)");
+  ok(looksLikeExQL("d41d8cd98f00b204e9800998ecf8427e") === false, "bare md5 → NL");
+  ok(looksLikeExQL("CVE-2021-44228 last 1h") === false, "bare CVE + time → NL (→ cve: pivot)");
+}
+
+console.log("\n=== genuine ExQL is still run verbatim (no regression) ===");
+{
+  ok(looksLikeExQL("src:10.0.0.1 last 1h") === true, "field:value with an IP value stays ExQL");
+  ok(looksLikeExQL("ip:203.0.113.241 last 1h") === true, "ip: shortcut stays ExQL");
+  ok(looksLikeExQL("source_ip:203.0.113.241 last 1h") === true, "explicit source_ip: field stays ExQL");
+  ok(looksLikeExQL("hash:d41d8cd98f00b204e9800998ecf8427e") === true, "hash: shortcut stays ExQL");
+  ok(looksLikeExQL("firewall last 24h") === true, "a source prefix stays ExQL");
+  ok(looksLikeExQL("failed logins | stats count") === true, "a pipe stays ExQL");
+  ok(looksLikeExQL("severity>3 last 1h") === true, "a field op value stays ExQL");
+}
+
+console.log("\n=== a clock time (HH:MM:SS) must not be mistaken for a bare IPv6 ===");
+{
+  // 12:30:45 has only two colons — the IPv6 branch requires 3+ hextet groups or a `::`.
+  ok(looksLikeExQL("events at 12:30:45 last 1h") === true, "HH:MM:SS + `last N` is still ExQL (not tripped as IPv6)");
+}
+
+console.log(`\n=== search-bare-indicator-routing: ${passed} passed, ${failed} failed ===`);
+if (failed > 0) { console.log("❌ FAILURES"); process.exit(1); }
+console.log("✅ Bare IP/hash/CVE indicators are rewritten to their field pivots; structured ExQL still runs verbatim.");
+process.exit(0);

@@ -306,7 +306,7 @@ export function looksLikeExQL(query: string): boolean {
   if (q.includes("|")) return true;                             // has a pipe
   if (/\bstats\s+\w+\s*\(/i.test(q)) return true;               // stats avg(field)
   if (/\b\w+\s*(=|!=|>=|<=|>|<)\s*\S/.test(q)) return true;     // field op value
-  if (/\b(port|net|cidr|cve|hash|asn|process|hostname|user|ip|src|dst|severity|category|action|domain|proto|host|file|cmd|url|status|method|mitre|technique|tactic):\S/i.test(q)) return true; // field:value shortcut
+  if (/\b(port|net|cidr|cve|hash|md5|sha1|sha256|asn|process|hostname|user|ip|src|dst|source_ip|src_ip|dest_ip|dst_ip|destination_ip|sourceip|destinationip|severity|category|action|domain|proto|host|file|filename|cmd|url|status|method|mitre|technique|tactic):\S/i.test(q)) return true; // field:value shortcut (incl. explicit source_ip/dest_ip/hash-type aliases)
   if (/^blade:(anomalies|profiles|\w+)\b/i.test(q)) return true; // BLADE/UEBA + vendor shortcuts
   if (/^(logs?|alerts?|offenses?|iocs?|assets?|users?|agents?|rules?|playbooks?|tenants?|anomalies|profiles|firewall|ssh|dns|auth|web|proxy|endpoint|edr|cloud|vpn|database|waf|dlp|vuln|container|windows|sysmon|linux|netflow|iam|audit|api|osquery)\b/i.test(q)) return true; // starts with a source
 
@@ -320,6 +320,21 @@ export function looksLikeExQL(query: string): boolean {
   // A bare ATT&CK technique id (not already the mitre:/technique:/ttp: shortcut)
   // is an NL hunt request — let the translator map it to the mitre: shortcut.
   if (/\bT\d{4}(?:\.\d{3})?\b/i.test(q) && !/(mitre|technique|ttp)\s*:\s*T\d/i.test(q)) return false;
+  // A bare IP / file-hash / CVE indicator — with nothing but maybe a time window —
+  // is an NL indicator search, NOT structured ExQL. All the strong ExQL forms
+  // (pipe, field op value, field:value shortcut, source prefix) returned true
+  // above, so any indicator still here is unqualified. Hand it to the translator,
+  // which rewrites it to the documented ip:/hash:/cve: pivot (ip: covers source AND
+  // destination). Running it verbatim degrades the indicator to a substring keyword
+  // match that returns unrelated rows with no warning (SOC audit F-04). Guard on the
+  // absence of any field:value so a real query like `src:10.0.0.1 last 1h` (already
+  // true above) is never reached here.
+  const hasBareIndicator =
+    /\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/.test(q) ||                     // IPv4
+    (/(?:[a-f0-9]{1,4}:){3,}[a-f0-9]{0,4}/i.test(q) || /[a-f0-9]{0,4}::[a-f0-9]{0,4}/i.test(q)) || // IPv6 (3+ hextets or :: compressed; avoids HH:MM:SS)
+    /\b([a-f0-9]{64}|[a-f0-9]{40}|[a-f0-9]{32})\b/i.test(q) ||             // md5/sha1/sha256
+    /\bCVE-\d{4}-\d{4,7}\b/i.test(q);                                       // CVE id
+  if (hasBareIndicator) return false;
   if (/\blast\s+\d+\s*(s|m|h|d|w|min|hour|day|week)/i.test(q)) return true;
   if (/\b(where|count by|stats|sort|dedup|top \d|rare \d|timechart|timeline)\b/i.test(q)) return true;
   return false;

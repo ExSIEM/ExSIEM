@@ -221,6 +221,8 @@ jobs:
         run: npx tsx tests/integration-secret-and-export-ssrf.test.ts
       - name: SOC audit 2.323.0 blockers (F-01 prod-startup TDZ fixed; F-02 shadow-delete not credential-dumping)
         run: npx tsx tests/soc-audit-2323-blockers.test.ts
+      - name: Search bare-indicator routing (F-04: bare IP/hash/CVE → field pivot, not verbatim keyword)
+        run: npx tsx tests/search-bare-indicator-routing.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)
