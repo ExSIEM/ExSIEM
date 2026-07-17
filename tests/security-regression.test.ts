@@ -4441,6 +4441,59 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes PATCH /api/credential-breaches/:id: must partial-validate the body, not spread req.body into the DB update");
 }
 
+// ── 390. API-key respond:actions scope must NOT be able to author SOAR playbooks ─
+{
+  const ak = stripComments(read("server/apiKeyService.ts"));
+  // The SOAR write-path rule base scope is manage:soar ONLY. respond:actions ("active
+  // response") authorizes FIRING a playbook, not authoring one — a prefix-only rule that
+  // accepted respond:actions for the whole /api/soar namespace let a "block IPs only" key
+  // POST /api/soar/playbooks (or /import) an attacker-controlled playbook and execute it.
+  ok(/prefixes: \["\/api\/soar",[^\]]*\], scopes: \["manage:soar"\]/.test(ak),
+    "apiKeyService SOAR rule: base scope must be manage:soar only (no respond:actions for playbook authoring)");
+  // respond:actions is re-added ONLY for the execute/trigger sub-action paths.
+  ok(/const SOAR_TRIGGER_RE = /.test(ak),
+    "apiKeyService: SOAR_TRIGGER_RE must exist to scope respond:actions to execute/trigger paths");
+  ok(/SOAR_TRIGGER_RE\.test\(p\)\) accepted\.add\("respond:actions"\)/.test(ak),
+    "apiKeyService keyAllowsWriteToPath: respond:actions must be granted only when the path is a SOAR execute/trigger action");
+}
+
+// ── 391. Dark Web Monitoring admin-only domain controls must be role-gated in the UI ─
+{
+  const dw = read("client/src/pages/dark-web-monitoring.tsx");
+  // POST/DELETE /api/credential-monitoring/domains require admin server-side; showing the
+  // Add/Delete controls to the analyst role the page admits produces guaranteed-403 dead UI.
+  ok(/AdminOnly/.test(dw) && /<AdminOnly><Dialog open=\{isAddDomainOpen\}/.test(dw),
+    "dark-web page: Add Domain dialog must be wrapped in AdminOnly (server requires admin)");
+  ok(/<AdminOnly>[\s\S]{0,300}deleteDomainMutation\.mutate/.test(dw),
+    "dark-web page: domain Delete button must be wrapped in AdminOnly (server requires admin)");
+}
+
+// ── 392. Community Intel admin-only participation/sync controls must be role-gated ─
+{
+  const ci = read("client/src/pages/community-intel.tsx");
+  // opt-in/opt-out/sync all require admin server-side (communityRoutes). The Settings tab,
+  // Sync button and Join CTAs are admin-gated so a non-admin never sees a control that 403s.
+  ok(/<AdminOnly>\s*<TabsTrigger value="settings"/.test(ci),
+    "community-intel: Settings tab trigger must be wrapped in AdminOnly (opt-in/out require admin)");
+  ok(/<AdminOnly>[\s\S]{0,200}syncMutation\.mutate/.test(ci),
+    "community-intel: Sync button must be wrapped in AdminOnly (POST /api/community/sync requires admin)");
+  ok(/<AdminOnly><TabsContent value="settings"/.test(ci),
+    "community-intel: Settings tab content must be wrapped in AdminOnly (defense in depth)");
+}
+
+// ── 393. IOC Management reference-set create/edit must be content-developer-gated ─
+{
+  const im = read("client/src/pages/ioc-management.tsx");
+  // POST/PATCH /api/reference-sets require content_developer; the Create/Edit controls must
+  // match (siblings IOC/MISP controls on the same page already use ContentDevOnly).
+  ok(/<ContentDevOnly>\s*<Button onClick=\{\(\) => \{ setEditingRefSet\(null\)/.test(im),
+    "ioc-management: Create Reference Set button must be wrapped in ContentDevOnly");
+  ok(/<ContentDevOnly>[\s\S]{0,200}setEditingRefSet\(refSet\)/.test(im),
+    "ioc-management: per-set Edit button must be wrapped in ContentDevOnly");
+  ok(/<ContentDevOnly>[\s\S]{0,200}setEditingRefSet\(viewingRefSet\)/.test(im),
+    "ioc-management: view-dialog Edit button must be wrapped in ContentDevOnly");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -202,10 +202,18 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
   { prefixes: ["/api/logs", "/api/log/", "/api/ingest", "/api/siem/logs", "/api/agents/logs", "/api/otlp", "/api/hec", "/api/collector", "/api/soc/logs", "/api/v1/logs"], scopes: ["write:logs"] },
   // Detection content (rules / sigma / suppression / gate).
   { prefixes: ["/api/correlation-rules", "/api/detection-rules", "/api/siem/correlation-rules", "/api/siem/rules", "/api/siem/detection-rules", "/api/sigma", "/api/siem/sigma", "/api/rules", "/api/suppression", "/api/siem/suppression-rules", "/api/siem/data-fields", "/api/log-gate", "/api/gate-rules", "/api/agent-detection-rules"], scopes: ["manage:rules"] },
-  // SOAR playbooks. mobileRoutes (POST /playbooks/:id/execute, no inline requireScope)
-  // is mounted at /api/mobile, so include that spelling or a key lacking manage:soar/
-  // respond:actions can trigger playbooks through the mobile alias.
-  { prefixes: ["/api/soar", "/api/playbooks", "/api/mobile/playbooks"], scopes: ["manage:soar", "respond:actions"] },
+  // SOAR playbooks. Base scope is manage:soar — authoring/editing/deleting/importing a
+  // playbook is the manage:soar boundary ("Create/edit playbooks and trigger"), NOT
+  // respond:actions ("active response only"). respond:actions is re-added below ONLY for
+  // the execute/trigger sub-action paths (SOAR_TRIGGER_RE) so an automation key scoped
+  // strictly respond:actions can fire a playbook but cannot author one: a prefix-only rule
+  // that accepted respond:actions for the whole /api/soar namespace let a "block IPs only"
+  // key POST /api/soar/playbooks (or /import) an attacker-controlled api_call/run_script
+  // playbook and execute it — the manage:soar capability the scope was meant to exclude.
+  // mobileRoutes (POST /playbooks/:id/execute, no inline requireScope) mounts at /api/mobile,
+  // so include that spelling; its /execute path matches SOAR_TRIGGER_RE so respond:actions
+  // still authorizes the mobile trigger alias.
+  { prefixes: ["/api/soar", "/api/playbooks", "/api/mobile/playbooks"], scopes: ["manage:soar"] },
   // Threat intel (feeds, MISP, dark web, community, TAXII/STIX).
   { prefixes: ["/api/threat-intel", "/api/misp", "/api/dark-web", "/api/darkweb", "/api/community", "/api/taxii", "/api/stix"], scopes: ["manage:threat-intel"] },
   // IOCs. socOperations is mounted at /api, /api/soc, AND /api/v1, so the IOC
@@ -275,6 +283,14 @@ const WRITE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
 // AI sub-actions can hang off many namespaces (e.g. /api/alerts/:id/investigate).
 const AI_ACTION_RE = /(investigate|\/analyze|\/ask\b|ai-analysis|\/summarize)/i;
 
+// SOAR trigger/execute sub-actions. respond:actions ("active response") authorizes FIRING
+// a playbook or a response action, but not authoring one — so it is accepted only for these
+// execute/trigger paths, while bare /api/soar/playbooks (create/edit/delete/steps/import/
+// test/export) stays confined to manage:soar. Matches /api/soar/playbooks/:id/execute,
+// /api/soar/execute, /api/playbooks/:id/execute, /api/mobile/playbooks/:id/execute and
+// /api/soar/check-triggers. Anchored so /executions (read listing) is NOT matched.
+const SOAR_TRIGGER_RE = /\/(execute|check-triggers)(\/|$)/i;
+
 export function keyAllowsWriteToPath(scopes: string[] | null | undefined, path: string): boolean {
   if (!scopes || scopes.length === 0) return true; // unrestricted key — owner role governs
   if (scopes.includes("admin")) return true;
@@ -284,6 +300,7 @@ export function keyAllowsWriteToPath(scopes: string[] | null | undefined, path: 
     if (rule.prefixes.some((pre) => p === pre || p.startsWith(pre + "/") || p.startsWith(pre))) {
       const accepted = new Set(rule.scopes);
       if (AI_ACTION_RE.test(p)) { accepted.add("use:ai"); accepted.add("manage:ai"); }
+      if (SOAR_TRIGGER_RE.test(p)) accepted.add("respond:actions");
       for (const s of held) if (accepted.has(s)) return true;
       return false; // mapped resource, but the key holds no scope that covers it
     }

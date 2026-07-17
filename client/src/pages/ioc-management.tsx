@@ -923,10 +923,12 @@ export default function IOCManagement() {
                 <h2 className="text-xl font-semibold text-foreground">Reference Sets</h2>
                 <p className="text-muted-foreground">Organize and share IOC collections</p>
               </div>
-              <Button onClick={() => { setEditingRefSet(null); setNewRefSet({ category: "General", isPublic: false, tags: [] }); setShowAddRefSet(true); }}>
-                <Plus className="h-4 w-4 mr-2" />
-                Create Reference Set
-              </Button>
+              <ContentDevOnly>
+                <Button onClick={() => { setEditingRefSet(null); setNewRefSet({ category: "General", isPublic: false, tags: [] }); setShowAddRefSet(true); }}>
+                  <Plus className="h-4 w-4 mr-2" />
+                  Create Reference Set
+                </Button>
+              </ContentDevOnly>
             </div>
 
             {refSetsError && (
@@ -994,22 +996,24 @@ export default function IOCManagement() {
                           <Eye className="h-3 w-3 mr-1" />
                           View
                         </Button>
-                        <Button 
-                          size="sm" 
-                          variant="outline"
-                          onClick={() => {
-                            setEditingRefSet(refSet);
-                            setNewRefSet({
-                              name: refSet.name, description: refSet.description,
-                              category: refSet.category, isPublic: refSet.isPublic, tags: refSet.tags,
-                            });
-                            setShowAddRefSet(true);
-                          }}
-                          aria-label="Edit reference set"
-                          title="Edit reference set"
-                        >
-                          <Edit className="h-3 w-3" />
-                        </Button>
+                        <ContentDevOnly>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setEditingRefSet(refSet);
+                              setNewRefSet({
+                                name: refSet.name, description: refSet.description,
+                                category: refSet.category, isPublic: refSet.isPublic, tags: refSet.tags,
+                              });
+                              setShowAddRefSet(true);
+                            }}
+                            aria-label="Edit reference set"
+                            title="Edit reference set"
+                          >
+                            <Edit className="h-3 w-3" />
+                          </Button>
+                        </ContentDevOnly>
                       </div>
                     </div>
                   </CardContent>
@@ -1027,10 +1031,12 @@ export default function IOCManagement() {
                   <p className="text-muted-foreground mb-4">
                     Create your first reference set to organize IOCs into collections.
                   </p>
-                  <Button onClick={() => { setEditingRefSet(null); setNewRefSet({ category: "General", isPublic: false, tags: [] }); setShowAddRefSet(true); }}>
-                    <Plus className="h-4 w-4 mr-2" />
-                    Create Reference Set
-                  </Button>
+                  <ContentDevOnly>
+                    <Button onClick={() => { setEditingRefSet(null); setNewRefSet({ category: "General", isPublic: false, tags: [] }); setShowAddRefSet(true); }}>
+                      <Plus className="h-4 w-4 mr-2" />
+                      Create Reference Set
+                    </Button>
+                  </ContentDevOnly>
                 </CardContent>
               </Card>
             )}
@@ -1217,22 +1223,24 @@ export default function IOCManagement() {
                   </div>
                 )}
                 <div className="flex gap-2 pt-2">
-                  <Button
-                    variant="outline"
-                    className="flex-1"
-                    onClick={() => {
-                      setEditingRefSet(viewingRefSet);
-                      if (viewingRefSet) setNewRefSet({
-                        name: viewingRefSet.name, description: viewingRefSet.description,
-                        category: viewingRefSet.category, isPublic: viewingRefSet.isPublic, tags: viewingRefSet.tags,
-                      });
-                      setShowViewRefSet(false);
-                      setShowAddRefSet(true);
-                    }}
-                  >
-                    <Edit className="h-4 w-4 mr-2" />
-                    Edit
-                  </Button>
+                  <ContentDevOnly>
+                    <Button
+                      variant="outline"
+                      className="flex-1"
+                      onClick={() => {
+                        setEditingRefSet(viewingRefSet);
+                        if (viewingRefSet) setNewRefSet({
+                          name: viewingRefSet.name, description: viewingRefSet.description,
+                          category: viewingRefSet.category, isPublic: viewingRefSet.isPublic, tags: viewingRefSet.tags,
+                        });
+                        setShowViewRefSet(false);
+                        setShowAddRefSet(true);
+                      }}
+                    >
+                      <Edit className="h-4 w-4 mr-2" />
+                      Edit
+                    </Button>
+                  </ContentDevOnly>
                   <Button variant="outline" onClick={() => setShowViewRefSet(false)}>
                     Close
                   </Button>

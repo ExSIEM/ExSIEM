@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import { RoleGuard } from "@/components/RoleGuard";
+import { RoleGuard, AdminOnly } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -487,13 +487,15 @@ export default function CommunityIntel() {
                     </p>
                   </div>
                 </div>
-                <Button
-                  className="bg-white text-blue-700 hover:bg-blue-50 shrink-0 font-semibold"
-                  onClick={() => setShowOptInDialog(true)}
-                >
-                  Join Now
-                  <ChevronRight className="h-4 w-4 ml-1" />
-                </Button>
+                <AdminOnly>
+                  <Button
+                    className="bg-white text-blue-700 hover:bg-blue-50 shrink-0 font-semibold"
+                    onClick={() => setShowOptInDialog(true)}
+                  >
+                    Join Now
+                    <ChevronRight className="h-4 w-4 ml-1" />
+                  </Button>
+                </AdminOnly>
               </div>
             </div>
           )}
@@ -546,23 +548,27 @@ export default function CommunityIntel() {
                   <Share2 className="h-4 w-4" />
                   Your Contributions
                 </TabsTrigger>
-                <TabsTrigger value="settings" className="gap-1.5">
-                  <Settings className="h-4 w-4" />
-                  Settings
-                </TabsTrigger>
+                <AdminOnly>
+                  <TabsTrigger value="settings" className="gap-1.5">
+                    <Settings className="h-4 w-4" />
+                    Settings
+                  </TabsTrigger>
+                </AdminOnly>
               </TabsList>
 
               {isOptedIn && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => syncMutation.mutate()}
-                  disabled={syncMutation.isPending}
-                  className="gap-1.5"
-                >
-                  <RefreshCw className={`h-4 w-4 ${syncMutation.isPending ? "animate-spin" : ""}`} />
-                  Sync
-                </Button>
+                <AdminOnly>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => syncMutation.mutate()}
+                    disabled={syncMutation.isPending}
+                    className="gap-1.5"
+                  >
+                    <RefreshCw className={`h-4 w-4 ${syncMutation.isPending ? "animate-spin" : ""}`} />
+                    Sync
+                  </Button>
+                </AdminOnly>
               )}
             </div>
 
@@ -877,10 +883,12 @@ export default function CommunityIntel() {
                         All data is anonymized before sharing.
                       </p>
                     </div>
-                    <Button onClick={() => setShowOptInDialog(true)}>
-                      <Share2 className="h-4 w-4 mr-2" />
-                      Join Community Network
-                    </Button>
+                    <AdminOnly>
+                      <Button onClick={() => setShowOptInDialog(true)}>
+                        <Share2 className="h-4 w-4 mr-2" />
+                        Join Community Network
+                      </Button>
+                    </AdminOnly>
                   </CardContent>
                 </Card>
               ) : (
@@ -1012,8 +1020,8 @@ export default function CommunityIntel() {
               )}
             </TabsContent>
 
-            {/* ── Settings Tab ─────────────────────────────────────────────────── */}
-            <TabsContent value="settings" className="mt-4 space-y-4">
+            {/* ── Settings Tab (admin-only: opt-in/out, sync, thresholds all require admin server-side) ── */}
+            <AdminOnly><TabsContent value="settings" className="mt-4 space-y-4">
               <Card>
                 <CardHeader>
                   <CardTitle className="text-base">Community Network Settings</CardTitle>
@@ -1154,7 +1162,7 @@ export default function CommunityIntel() {
                   </div>
                 </CardContent>
               </Card>
-            </TabsContent>
+            </TabsContent></AdminOnly>
           </Tabs>
         </div>
 

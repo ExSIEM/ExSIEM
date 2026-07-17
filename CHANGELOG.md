@@ -2,6 +2,44 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.316.0] - 2026-07-17
+
+### Fixed (Round 193 — multi-agent deep hunt: auth/RBAC/SOAR, correlation/Sigma, ingest/parsers, client role-guard)
+Four verification subagents swept distinct subsystems; every finding was re-verified against current
+source before any change. The correlation/Sigma/offense lane and the ingest/parsers/quota lane both came
+back clean (already hardened). One HIGH API-key scope escalation and the previously-deferred client
+role-guard cluster were fixed.
+
+- **SECURITY (HIGH) — API-key `respond:actions` scope could author SOAR playbooks (escalation to
+  `manage:soar`).** `keyAllowsWriteToPath` (`server/apiKeyService.ts`) matches request paths to write
+  scopes by prefix only. The SOAR rule listed both `manage:soar` and `respond:actions` for the whole
+  `/api/soar` namespace, so it could not distinguish *executing* a playbook (the `respond:actions` intent)
+  from *authoring* one. A key minted strictly `["respond:actions"]` for an EDR/firewall automation
+  integration ("block/unblock IPs, isolate hosts") — with an owner holding `content_developer`+ so
+  `requireContentDev` passes — could therefore `POST /api/soar/playbooks` or `/api/soar/playbooks/import`
+  to create an attacker-controlled playbook (an `api_call` step exfiltrating alert/offense data to a
+  webhook, or a `run_script` step) and then execute it: the advertised "block IPs only" credential became
+  a playbook-authoring + data-exfil credential. The base scope is now `manage:soar` only; a new
+  `SOAR_TRIGGER_RE` re-adds `respond:actions` solely for the execute/trigger sub-action paths
+  (`/api/soar/playbooks/:id/execute`, `/api/soar/execute`, `/api/playbooks/:id/execute`,
+  `/api/mobile/playbooks/:id/execute`, `/api/soar/check-triggers`), mirroring the existing `AI_ACTION_RE`
+  carve-out. **Runtime-proven**: 14/14 cases — `respond:actions` denied on create/edit/delete/steps/
+  import/test/executions-listing, allowed on the execute/trigger paths; `manage:soar` unaffected.
+- **Client role-guard cluster (deferred from Round 192) — admin/content-dev controls shown to lower
+  roles produced guaranteed-403 dead UI.** Each page's server contract requires a higher role than the
+  page's own `RoleGuard minimum` admits, so the mutating controls 403'd for the majority-role users:
+  - **Dark Web Monitoring** (`client/src/pages/dark-web-monitoring.tsx`): "Add Domain" dialog and
+    per-domain Delete button (`POST`/`DELETE /api/credential-monitoring/domains` require admin) now wrapped
+    in `AdminOnly`.
+  - **Community Intel** (`client/src/pages/community-intel.tsx`): the Settings tab (participation toggle,
+    sharing-threshold + anonymization selects), the Sync button, the Settings tab content, and both Join
+    CTAs (`POST /api/community/opt-in|opt-out|sync` require admin) now wrapped in `AdminOnly`.
+  - **IOC Management** (`client/src/pages/ioc-management.tsx`): the reference-set "Create Reference Set"
+    header + empty-state buttons and the per-set + view-dialog "Edit" buttons (`POST`/`PATCH
+    /api/reference-sets` require content_developer) now wrapped in `ContentDevOnly`, matching the sibling
+    IOC/MISP controls on the same page.
+- Security-regression gate: **+11 invariants (#390–#393)** → **570 total**. tsc clean; smoke 13,882 pass.
+
 ## [2.315.0] - 2026-07-16
 
 ### Fixed (Round 192 — multi-agent deep hunt: incident/case, ingest/metrics, netflow/asset, client contract)

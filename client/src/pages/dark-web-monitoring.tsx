@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { RoleGuard } from "@/components/RoleGuard";
+import { RoleGuard, AdminOnly } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -174,7 +174,7 @@ export default function DarkWebMonitoringPage() {
               <h2 className="text-2xl font-bold">Dark Web & Credential Monitoring</h2>
               <p className="text-muted-foreground">Monitor for leaked credentials and dark web mentions of your organization</p>
             </div>
-            <Dialog open={isAddDomainOpen} onOpenChange={setIsAddDomainOpen}>
+            <AdminOnly><Dialog open={isAddDomainOpen} onOpenChange={setIsAddDomainOpen}>
               <DialogTrigger asChild>
                 <Button>
                   <Plus className="h-4 w-4 mr-2" />
@@ -207,7 +207,7 @@ export default function DarkWebMonitoringPage() {
                   </Button>
                 </div>
               </DialogContent>
-            </Dialog>
+            </Dialog></AdminOnly>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
@@ -324,20 +324,22 @@ export default function DarkWebMonitoringPage() {
                               <Button variant="outline" size="sm" aria-label="Refresh breach data" title="Refresh breach data">
                                 <RefreshCw className="h-4 w-4" />
                               </Button>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => deleteDomainMutation.mutate(domain.id)}
-                                disabled={deleteDomainMutation.isPending && deleteDomainMutation.variables === domain.id}
-                                aria-label="Remove monitored domain"
-                                title="Remove domain"
-                              >
-                                {deleteDomainMutation.isPending && deleteDomainMutation.variables === domain.id ? (
-                                  <Loader2 className="h-4 w-4 animate-spin text-red-600" />
-                                ) : (
-                                  <Trash2 className="h-4 w-4 text-red-600" />
-                                )}
-                              </Button>
+                              <AdminOnly>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => deleteDomainMutation.mutate(domain.id)}
+                                  disabled={deleteDomainMutation.isPending && deleteDomainMutation.variables === domain.id}
+                                  aria-label="Remove monitored domain"
+                                  title="Remove domain"
+                                >
+                                  {deleteDomainMutation.isPending && deleteDomainMutation.variables === domain.id ? (
+                                    <Loader2 className="h-4 w-4 animate-spin text-red-600" />
+                                  ) : (
+                                    <Trash2 className="h-4 w-4 text-red-600" />
+                                  )}
+                                </Button>
+                              </AdminOnly>
                             </div>
                           </div>
                         </div>
