@@ -2,6 +2,28 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.339.0] - 2026-07-17
+
+### Fixed (Round 219 — threat-intel follow-ups: MISP key at rest + community-share privacy)
+Two of the tracked threat-intel follow-ups.
+
+- **MISP API key encryption at rest.** The MISP server API key was stored **plaintext** in
+  `misp_configurations.api_key`. The GET routes masked it (`***hidden***`) in responses, but any DB read,
+  read-replica, or backup exposed the real key. It is now **encrypted on write and decrypted on read** with a
+  dual-read for legacy plaintext (`encryptMispKey`/`decryptMispKey`, reusing the same apiKey-field crypto as
+  AI-model keys). Response masking is retained as defense in depth, and the PATCH route already strips the
+  `***hidden***` placeholder so a round-tripped config never overwrites the real key.
+- **Private / internal IOCs are never contributed to the community feed.** `shareIOC()` shared IP-type IOCs
+  with no public-IP check, so an internal `10.x` / `192.168.x` / `169.254.x` address — or an `*.internal`
+  host, or a URL/email at one — could be contributed: useless as shared intel and a leak of the contributor's
+  internal network topology. A new `isNonShareableIndicator` gate (RFC1918 / loopback / link-local / ULA via
+  `isPrivateHost`, plus internal name suffixes for domain/url/email) makes `shareIOC` return **before** the
+  local INSERT and the outbound POST. Public indicators and hash/CVE types remain shareable.
+
+New `tests/threat-intel-privacy.test.ts` (29 checks), registered in CI. tsc + security gate green. _(Remaining
+threat-intel follow-ups — IPv6 IOC canonicalization and MITRE parent/sub-technique attribution matching —
+stay tracked.)_
+
 ## [2.338.0] - 2026-07-17
 
 ### Fixed (Round 218 — SOC audit 2.323.0: F-03 syslog parity + F-12 parser-count docs + F-08 world-map build)
