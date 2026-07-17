@@ -2,6 +2,42 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.329.0] - 2026-07-17
+
+### Fixed (Round 209 — two adversarial audits: ingest-auth boundary + ExQL/query engine)
+Two parallel adversarial audits of previously-uncovered subsystems. Both subsystems audited **strong**;
+one real MEDIUM and one LOW hardening applied.
+
+- **MEDIUM (ingest-auth) — agent bearer-token ingest ignored the token lifecycle.** The Bearer
+  machine-ingest path (`POST /v1/logs`, `/api/otlp/v1/logs`, `/api/logs/ingest`) resolves its tenant via
+  `storage.getAgentByTokenHash(hash)`, which selected the `log_agent_configs` row by `authTokenHash`
+  equality **alone** — ignoring the token-lifecycle columns the table defines (`isEnabled`, `isActive`,
+  `tokenRevokedAt`, `tokenExpiresAt`). Revoke / disable / expire were therefore **phantom controls** on
+  this path: a leaked-then-revoked agent token kept ingesting, with a hard DELETE the only real kill
+  switch — in contrast to the sibling `X-API-Key` path, which already enforces all of this in
+  `authorizeIngestApiKey`. `getAgentByTokenHash` now resolves only a **live** row (enabled, active, not
+  revoked, not expired) in both storage implementations, so both Bearer call sites fail closed on a dead
+  token. Impact was confined to the token's own tenant (no cross-tenant break).
+- **LOW (query engine) — `runSavedSearch` made tenant-safe by construction.** The ExQL/query-engine audit
+  found the subsystem **clean** (no HIGH/MEDIUM): user-supplied field names are allowlisted end-to-end
+  (`safeField`/`FIELD_TO_DB_COL`), every value is parameterized (incl. the ClickHouse and cold-tier paths),
+  tenant scoping is derived from the server session (never `req.body`/`req.params`, superadmin all-tenant
+  reads role-gated), all regex sinks are `safeRegex`-guarded and fail closed, and result sets are bounded.
+  The one hardening: `runSavedSearch(id)` resolved the saved search by id across **all** tenants and ran it
+  under the owner's tenant, relying entirely on a caller-side pre-check for safety (not exploitable — the
+  only route pre-checks tenant → 404 — but fragile against future callers). The trusted `tenantId` is now
+  threaded through, so its internal `getSavedSearch(id, tenantId)` is tenant-scoped and `runSavedSearch`
+  is safe **by construction**; the run route and scheduler both pass a trusted tenant, and the route's
+  explicit cross-tenant 404 pre-check is retained.
+
+**Also flagged (no code change this round):** agent enrollment/API-key generation, storage-at-rest (SHA-256
+hash + prefix, plaintext nulled), verification (indexed hash lookup — no timing oracle), and ingest tenant
+binding (server-side from the credential on every HTTP path — no `tenantId` spoof) all audited **clean**.
+The fluentbit/bindplane secret-in-URL routes and unauthenticated syslog→default-tenant are noted as
+LOW/INFO architectural items (both appear unprovisioned/legacy). Two new tests
+(`tests/agent-token-lifecycle.test.ts` 14 checks, `tests/saved-search-tenant-safety.test.ts` 10 checks),
+both registered in CI. tsc + security gate green.
+
 ## [2.328.0] - 2026-07-17
 
 ### Fixed (Round 208 — multi-agent hunt: SOAR notifications + threat-intel correlation)
