@@ -2,6 +2,72 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.317.0] - 2026-07-17
+
+### Fixed (Round 194 — triage of external SOC acceptance & full-code audit against 2.312.0)
+An external SOC acceptance audit of 2.312.0 reported 15 findings (5 High, 5 Medium, 4 Low,
+1 Informational). Four verification subagents re-checked every finding against current 2.316.0
+source; all 14 code-relevant findings (FIND-01..14) were confirmed still present — an unusually
+accurate audit. This round ships the 7 well-bounded, independently-verifiable fixes; the
+intertwined offense-evidence pair and the dependency/installer/test-tooling items are tracked as
+follow-ups (see below).
+
+- **FIND-01 (High) — agent identity not preserved on stored logs.** The `source_agent_id` column,
+  ingest queue, and storage COPY/unnest already carried the agent UUID, but the `/api/agents/logs`
+  route never supplied it, so every agent-origin row stored `source_agent_id=NULL` and analysts
+  could not pivot an event to its enrolled endpoint (chain-of-custody). `IngestableLog` now declares
+  `sourceAgentId`; `processIngestedLogs` carries it onto the stored entry; the route stamps
+  `agent.id` on both the gate-bypassed telemetry `enqueue` and the gated `processIngestedLogs` call.
+  **Runtime-proven** against live Postgres: an entry built as the ingest path builds it persists the
+  agent UUID to `security_logs.source_agent_id`.
+- **FIND-03 (High) — Windows Event 4104 falsely triggered "Event Log Cleared".** The out-of-box
+  anti-forensic rule matched `EventID.*104`, whose `.*` substring-matches **4104**, so a normal
+  PowerShell ScriptBlock event (EventID 4104) produced a high-severity false offense. The match is
+  now digit-boundaried: `EventID\D*(?:1102|104)\b`. **Runtime-proven**: EventID 4104/4103/4688/1104
+  no longer fire; 104 and 1102 still do.
+- **FIND-10 (Medium) — generic BSD syslog mislabeled as Linux authentication.** The last-resort
+  BSD-syslog catch handed every `Mon DD HH:MM:SS host tag: msg` line to `parseAuthLog`, which forces
+  `category=authentication`, so a generic application syslog (even one carrying ransomware text) was
+  stored as authentication — corrupting category dashboards, baselines, correlation groupings and
+  auth analytics. The catch now routes to `parseAuthLog` only when the program tag is an auth/session
+  daemon (sshd/sudo/su/login/systemd-logind/cron/pam/…); every other tag gets a neutral generic
+  `syslog` normalization. **Runtime-proven**: a generic app line → `category=syslog`; real sshd/sudo
+  lines still → `authentication`.
+- **FIND-09 (Medium) — manual agent HTTPS config trusted any certificate.** A hand-written agent
+  config with an `https://` URL and no CA/fingerprint/tlsVerify fell through to
+  `rejectUnauthorized:false`, letting a network MITM impersonate the SIEM and capture the API key.
+  `applyServerTls` now defaults to full verification; an explicit `TLS_INSECURE_SKIP_VERIFY=true`
+  lab flag is required to opt back into accept-any. Generated installers were already secure;
+  fingerprint pinning for self-signed PKI is unchanged.
+- **FIND-11 (Low) — AI narrative queue logged repeated errors with no model configured.** Every
+  high/critical offense enqueues a narrative; with no BYO model, `incidentNarrativeEngine` emitted a
+  per-offense ERROR+stack. The no-model case is now downgraded to a throttled once-per-interval WARN;
+  genuine AI errors are still logged per offense.
+- **FIND-06 (Medium) — installer ignored a valid Node 22 on PATH/NVM.** `install_nodejs` checked only
+  three fixed paths and would trigger an internet install even when a compatible Node was on PATH. It
+  now consults `command -v node` first, honoring NVM/asdf/fnm/Homebrew/snap installs before any
+  network fallback.
+- **FIND-08 (Medium) — root docker-compose exposed raw Node HTTP by default.** The quick-start compose
+  published `${APP_BIND:-0.0.0.0}:…:5000`, exposing the unauthenticated-transport port on all
+  interfaces with no bundled TLS proxy. It now binds loopback (`${APP_BIND:-127.0.0.1}`) by default;
+  reaching it from another host requires deliberately setting `APP_BIND=0.0.0.0` (with TLS in front).
+
+### Deferred (tracked follow-ups)
+- **FIND-02 + FIND-04 (both High) — offense evidence accounting + pre-write FK race.** Intertwined:
+  `log_count` increments +1 per stitched alert without inserting distinct `log_offense_mapping` rows
+  (and `onConflictDoNothing` is a no-op with no unique constraint on `(log_id, offense_id)`), while
+  single-event rules evaluated pre-persist reference not-yet-committed log UUIDs (FK violations).
+  Requires a unique constraint, count-by-newly-inserted-unique-rows, and a post-persist/reconciliation
+  design with a delayed-flush concurrency proof — next round.
+- **FIND-05 (High) — 5 production dependency advisories** (multer→2.2.0, piscina>5.1.4, form-data→4.0.6,
+  thrift→0.23.0, @dsnp/parquetjs). Own round: version bumps + `npm install` + upload/worker/export/
+  parquet re-test.
+- **FIND-07 (Medium)** true offline installer, **FIND-12/13/14 (Low)** test-tooling hygiene
+  (regression teardown, stale assertions, `feature_check.sh` parameterization). **FIND-15
+  (Informational)** is environment-blocked, no product action.
+
+- Security-regression gate: **+11 invariants (#394–#398)** → **581 total**. tsc clean; smoke 13,882 pass.
+
 ## [2.316.0] - 2026-07-17
 
 ### Fixed (Round 193 — multi-agent deep hunt: auth/RBAC/SOAR, correlation/Sigma, ingest/parsers, client role-guard)

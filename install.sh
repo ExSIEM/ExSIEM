@@ -607,8 +607,18 @@ update_system() {
 install_nodejs() {
     print_step "Node.js 22 LTS"
 
-    # Method 0: check for pre-installed Node.js 22+ at known paths (air-gapped / restricted envs)
-    for node_candidate in /opt/node22/bin/node /usr/local/bin/node /usr/bin/node; do
+    # Method 0: reuse a pre-installed Node.js 22+ (air-gapped / restricted envs, and
+    # PATH-managed installs — NVM / asdf / fnm / Homebrew / snap). Consult PATH via
+    # `command -v node` FIRST so any compatible Node the operator already manages is
+    # honored before we fall back to the well-known fixed paths (and before the loop
+    # gives up and does a network install). Previously only three hard-coded paths
+    # were checked, so a valid Node 22 on PATH triggered an unnecessary internet install.
+    local node_candidates=()
+    local path_node
+    path_node=$(command -v node 2>/dev/null || true)
+    [[ -n "$path_node" ]] && node_candidates+=("$path_node")
+    node_candidates+=(/opt/node22/bin/node /usr/local/bin/node /usr/bin/node)
+    for node_candidate in "${node_candidates[@]}"; do
         if [[ -x "$node_candidate" ]]; then
             local cand_major
             cand_major=$("$node_candidate" --version 2>/dev/null | sed 's/v//' | cut -d. -f1)

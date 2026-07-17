@@ -2523,7 +2523,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // the event is DROPPED. The agent-telemetry path counted `accepted++` unconditionally,
   // so dropped compliance/FIM/SCA evidence was reported as persisted (201) and the agent
   // never retried — silent loss. It must branch on the boolean like the HTTP/gated paths.
-  ok(/if \(batchLogWriter\.enqueue\(\{[\s\S]{0,220}?\} as any\)\) \{\s*accepted\+\+;\s*\} else \{\s*dropped\+\+;/.test(rt),
+  ok(/if \(batchLogWriter\.enqueue\(\{[\s\S]{0,400}?\} as any\)\) \{\s*accepted\+\+;\s*\} else \{\s*dropped\+\+;/.test(rt),
     "routes.ts POST /api/agents/logs: telemetry enqueue must honor the false (dropped) return — count dropped, not accepted — or silently-dropped compliance/FIM evidence is reported persisted and never retried");
 }
 
@@ -4492,6 +4492,67 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "ioc-management: per-set Edit button must be wrapped in ContentDevOnly");
   ok(/<ContentDevOnly>[\s\S]{0,200}setEditingRefSet\(viewingRefSet\)/.test(im),
     "ioc-management: view-dialog Edit button must be wrapped in ContentDevOnly");
+}
+
+// ── 394. Agent-origin logs must preserve the enrolled agent UUID (FIND-01) ─
+{
+  const rt = read("server/routes.ts");
+  // processIngestedLogs must carry a sourceAgentId onto the stored entry, and the
+  // /api/agents/logs handler must supply agent.id on BOTH the gate-bypassed telemetry
+  // enqueue and the gated processIngestedLogs call — else every agent event lands with
+  // source_agent_id=NULL and analysts cannot pivot event -> enrolled endpoint (chain-of-custody).
+  ok(/sourceAgentId\?: string;/.test(rt),
+    "routes IngestableLog: must declare sourceAgentId for agent attribution");
+  ok(/sourceAgentId: \(log as any\)\.sourceAgentId \?\? sourceAgentId,/.test(rt),
+    "routes processIngestedLogs: stored entry must carry the agent UUID (sourceAgentId)");
+  ok(/sourceAgentId: agent\.id,/.test(rt),
+    "routes /api/agents/logs telemetry enqueue: must stamp sourceAgentId: agent.id");
+  ok(/processIngestedLogs\(gatedEntries, agent\.tenantId, randomUUID\(\), "agent", agent\.id\)/.test(rt),
+    "routes /api/agents/logs gated path: must pass agent.id into processIngestedLogs");
+}
+
+// ── 395. Windows Event Log Cleared rule must not fire on EventID 4104 (FIND-03) ─
+{
+  const ob = read("server/outOfBoxRules.ts");
+  // The rule must match 104/1102 with a digit boundary (EventID\D*(?:1102|104)\b) so a
+  // normal PowerShell ScriptBlock event (EventID 4104) does NOT trigger a high-severity
+  // anti-forensic "log cleared" false positive. The unbounded EventID.*104 substring-matched 4104.
+  ok(/\(\?:1102\|104\)/.test(ob),
+    "outOfBoxRules Event Log Cleared: EventID match must be digit-boundaried (no 4104 false positive)");
+  ok(!/EventID\.\*104/.test(ob),
+    "outOfBoxRules: no unbounded EventID.*104 substring match may remain (would match 4104)");
+}
+
+// ── 396. Manual agent HTTPS config must default to certificate verification (FIND-09) ─
+{
+  const ag = read("agent/exsiem-agent.js");
+  // applyServerTls must default rejectUnauthorized=true for https when no CA/fingerprint/
+  // tlsVerify is set, requiring an explicit TLS_INSECURE_SKIP_VERIFY opt-out — closing the
+  // manual-config MITM gap where the agent trusted ANY certificate by default.
+  ok(/tlsInsecure: getBool\("TLS_INSECURE_SKIP_VERIFY", "tlsInsecure", false\)/.test(ag),
+    "agent: TLS_INSECURE_SKIP_VERIFY opt-out flag must exist");
+  ok(/if \(!config\.tlsInsecure\) \{\s*options\.rejectUnauthorized = true;/.test(ag),
+    "agent applyServerTls: must default to verification unless tlsInsecure is explicitly set");
+}
+
+// ── 397. Generic BSD syslog must not be mislabeled as authentication (FIND-10) ─
+{
+  const lp = read("server/logParsers.ts");
+  // The last-resort BSD catch must gate parseAuthLog (which forces category=authentication)
+  // on an auth/session daemon program tag; non-auth tags get a generic syslog category.
+  ok(/const isAuthTag = \/\^\(sshd\|sudo\|su\|login/.test(lp),
+    "logParsers last-resort catch: must gate parseAuthLog on an auth-daemon program tag");
+  ok(/parserUsed: "syslog3164-bsd"/.test(lp) && /category: "syslog",[\s\S]{0,400}parserUsed: "syslog3164-bsd"/.test(lp),
+    "logParsers: a non-auth BSD line must fall to a generic syslog category, not authentication");
+}
+
+// ── 398. AI narrative no-model condition must be throttled, not per-offense ERROR (FIND-11) ─
+{
+  const ne = read("server/incidentNarrativeEngine.ts");
+  // A deliberately model-free deployment must not emit one ERROR+stack per high/critical
+  // offense; the no-model case is downgraded to a once-per-interval WARN.
+  ok(/no ai model \(available\|configured\)/.test(ne) && /_lastNoModelWarnAt/.test(ne),
+    "incidentNarrativeEngine: no-model narrative failure must be a throttled WARN, not a per-offense ERROR");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

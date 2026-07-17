@@ -3119,7 +3119,7 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects clearing of Windows security, system, or application event logs which is a common anti-forensic technique.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(Event.*log.*cleared|wevtutil.*cl|Clear-EventLog|EvtClear.*Security|EvtClear.*System|EventID.*1102|EventID.*104)" },
+      { field: "message", operator: "regex", value: "(?i)(Event.*log.*cleared|wevtutil.*cl|Clear-EventLog|EvtClear.*Security|EvtClear.*System|EventID\\D*(?:1102|104)\\b)" },
     ],
     ruleLogic: { threshold: 1 },
     timeWindowMinutes: 5,

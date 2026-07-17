@@ -424,6 +424,13 @@ function loadConfig() {
     serverCaPath: get("SERVER_CA_PATH", "serverCaPath", null),
     serverFingerprint: get("SERVER_FINGERPRINT", "serverFingerprint", null),
     tlsVerify: getBool("TLS_VERIFY", "tlsVerify", false),
+    // Explicit opt-in to the legacy accept-any-certificate posture. Without this,
+    // an https:// URL with no serverCaPath/serverFingerprint/tlsVerify now defaults
+    // to full verification against the system CA store (see applyServerTls) instead
+    // of silently trusting any cert — closing the manual-config MITM gap where a
+    // hand-written config defaulted to rejectUnauthorized:false. Set to true only for
+    // lab/self-signed use where pinning a serverFingerprint is not practical.
+    tlsInsecure: getBool("TLS_INSECURE_SKIP_VERIFY", "tlsInsecure", false),
     // Cloud metadata / IMDS enrichment (see exsiem-cloudmeta.js). When on, the
     // agent probes the link-local Instance Metadata Service (AWS → GCP → Azure,
     // first responder wins), collects instance identity ONCE, stamps it onto
@@ -568,6 +575,7 @@ function pickModule(url) {
 }
 
 let _tlsInsecureWarned = false;
+let _tlsVerifyDefaultNoted = false;
 function normalizeFingerprint(fp) {
   return String(fp || "").replace(/^sha256:/i, "").replace(/:/g, "").trim().toLowerCase();
 }
@@ -597,10 +605,24 @@ function applyServerTls(options) {
     options.rejectUnauthorized = false;
     return normalizeFingerprint(config.serverFingerprint);
   }
+  // No CA, no fingerprint, no explicit tlsVerify. The agent used to fall through
+  // to rejectUnauthorized:false ("trust any cert") here, so a hand-written config
+  // pointed at an https:// SIEM silently accepted a MITM's certificate. Default to
+  // full verification against the system CA store instead; an operator running a
+  // self-signed SIEM pins serverFingerprint (recommended) or supplies serverCaPath,
+  // or explicitly opts into the insecure lab posture with TLS_INSECURE_SKIP_VERIFY=true.
+  if (!config.tlsInsecure) {
+    options.rejectUnauthorized = true;
+    if (!_tlsVerifyDefaultNoted) {
+      _tlsVerifyDefaultNoted = true;
+      console.warn(`[tls] server certificate verification is ON by default for ${config.url}. If the SIEM uses a self-signed certificate, set serverFingerprint (recommended) or serverCaPath — or TLS_INSECURE_SKIP_VERIFY=true for lab use — otherwise the TLS handshake will fail with a certificate error.`);
+    }
+    return null;
+  }
   options.rejectUnauthorized = false;
   if (!_tlsInsecureWarned) {
     _tlsInsecureWarned = true;
-    console.warn(`[tls] SECURITY: server certificate verification is DISABLED for ${config.url} — no serverCaPath / serverFingerprint / tlsVerify configured. The agent will trust ANY TLS certificate, letting a network attacker impersonate the SIEM, capture the API key, and push active-response actions. Set serverFingerprint (recommended) or serverCaPath to close this.`);
+    console.warn(`[tls] SECURITY: server certificate verification is DISABLED for ${config.url} — TLS_INSECURE_SKIP_VERIFY is set. The agent will trust ANY TLS certificate, letting a network attacker impersonate the SIEM, capture the API key, and push active-response actions. Set serverFingerprint (recommended) or serverCaPath to close this.`);
   }
   return null;
 }

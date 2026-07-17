@@ -1753,6 +1753,11 @@ interface IngestableLog {
   timestamp: Date; source: string; level: "error" | "warn" | "info" | "debug";
   category: string; message: string; rawPayload: any;
   sourceIp?: string; user?: string; destinationIp?: string;
+  // Enrolled agent UUID for agent-origin events. Carried through to the stored
+  // security_logs row (source_agent_id) so analysts can pivot from an event to
+  // the enrolled endpoint/health/owner and chain-of-custody is preserved. NULL
+  // for non-agent surfaces (HTTP/OTLP/syslog).
+  sourceAgentId?: string;
 }
 
 /** Run normalized logs through the standard pipeline (ingest-node forward →
@@ -1760,6 +1765,7 @@ interface IngestableLog {
  *  surface behaves identically. */
 async function processIngestedLogs(
   logs: IngestableLog[], tenantId: string, batchId: string, ingestSource: string,
+  sourceAgentId?: string,
 ): Promise<{ accepted: number; dropped: number; forwarded?: number; total: number }> {
   // INGEST_QUEUE_MODE=pg replaces the single-manager HTTP forward with a durable
   // Postgres queue drained by any node (sub-phase 2). When it's on, we still gate
@@ -1807,6 +1813,10 @@ async function processIngestedLogs(
       protocol: gate.parsedFields.protocol,
       iocs: gate.parsedFields.iocs,
       sourceAgentType: ingestSource,
+      // Preserve the enrolled agent UUID end to end (per-log override wins, else
+      // the call-level agent id) so agent-origin rows retain source_agent_id for
+      // attribution/chain-of-custody instead of landing NULL.
+      sourceAgentId: (log as any).sourceAgentId ?? sourceAgentId,
       ingestBatchId: batchId,
       rawPayload: rp,
     };
@@ -4729,6 +4739,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
             tenantId: agent.tenantId,
             source, level, category, message,
             timestamp,
+            // Preserve agent attribution on gate-bypassed telemetry rows too.
+            sourceAgentType: "agent",
+            sourceAgentId: agent.id,
             rawPayload: entry?.metadata || {},
           } as any)) {
             accepted++;
@@ -4745,7 +4758,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       if (gatedEntries.length > 0) {
-        const result = await processIngestedLogs(gatedEntries, agent.tenantId, randomUUID(), "agent");
+        const result = await processIngestedLogs(gatedEntries, agent.tenantId, randomUUID(), "agent", agent.id);
         accepted += result.accepted;
         dropped += result.dropped;
       }

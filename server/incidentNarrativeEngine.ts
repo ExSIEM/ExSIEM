@@ -20,6 +20,14 @@ const MAX_NARRATIVE_QUEUE = 200;
 let narrativeQueue: Array<{ offenseId: string; tenantId: string }> = [];
 let narrativeRunning = false;
 
+// "No AI model configured" is an expected operational state in a deliberately
+// model-free (or temporarily disconnected) deployment, not a platform fault.
+// Every high/critical offense enqueues a narrative, so logging it as a per-offense
+// ERROR+stack floods the log and can hide real failures. Throttle that specific
+// case to one WARN per interval; genuine AI errors are still logged per offense.
+const NO_MODEL_WARN_INTERVAL_MS = 15 * 60 * 1000;
+let _lastNoModelWarnAt = 0;
+
 export function enqueueNarrativeGeneration(offenseId: string, tenantId: string): void {
   if (narrativeQueue.length >= MAX_NARRATIVE_QUEUE) {
     log.debug(`Narrative queue full (${MAX_NARRATIVE_QUEUE}) — dropping offense ${offenseId}`);
@@ -280,7 +288,18 @@ Respond with ONLY the JSON object, no markdown code fences.`;
       narrativeContent = `## AI Incident Narrative\n\n${rawText}`;
     }
   } catch (err: unknown) {
-    log.error(`AI call failed for narrative on offense ${offenseId}: ${(err as Error)?.message ?? String(err)}`, { stack: (err as Error)?.stack });
+    const msg = (err as Error)?.message ?? String(err);
+    // No-model is expected config state, not a fault — downgrade to a throttled
+    // WARN (once per interval) instead of a per-offense ERROR+stack.
+    if (/no ai model (available|configured)|no models? (available|configured|enabled)/i.test(msg)) {
+      const now = Date.now();
+      if (now - _lastNoModelWarnAt > NO_MODEL_WARN_INTERVAL_MS) {
+        _lastNoModelWarnAt = now;
+        log.warn(`AI incident narrative skipped: no AI model configured. Configure a model (or set ANTHROPIC_API_KEY) to enable narratives; further per-offense notices suppressed for ${Math.round(NO_MODEL_WARN_INTERVAL_MS / 60000)}m.`);
+      }
+      return;
+    }
+    log.error(`AI call failed for narrative on offense ${offenseId}: ${msg}`, { stack: (err as Error)?.stack });
     return;
   }
 

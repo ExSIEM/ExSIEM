@@ -97611,10 +97611,41 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 269b. Last-resort BSD-syslog catch — used to be at gate 44 with a much
   // broader shape, which stole lines that belonged to specific vendor
   // parsers. Run it AFTER every vendor gate above so authlog only fires
-  // when nothing more specific matched.
-  if (/^\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\S+\s+\S+/.test(trimmed)) {
-    const parsed = parseAuthLog(trimmed);
-    if (parsed) return parsed;
+  // when nothing more specific matched. parseAuthLog force-stamps
+  // category="authentication", so it must ONLY see genuine auth/session daemon
+  // lines: a generic application syslog reaching this catch (e.g. one carrying
+  // ransomware/process/network text) was mislabeled as Linux authentication,
+  // corrupting category dashboards, baselines, correlation groupings and
+  // authentication analytics. Gate parseAuthLog on the program tag; route every
+  // other BSD-shaped line to a generic syslog normalization (category "syslog").
+  {
+    const bsd = trimmed.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+(\S+?)(?:\[\d+\])?:\s+(.*)$/);
+    if (bsd) {
+      const tag = bsd[3].toLowerCase();
+      // Auth/session/account daemons whose lines parseAuthLog is designed for.
+      const isAuthTag = /^(sshd|sudo|su|login|logind|systemd-logind|passwd|chpasswd|useradd|userdel|usermod|groupadd|groupdel|gpasswd|cron|crond|polkitd?|pam(?:_\w+)?|sssd|saslauthd|dovecot|gdm|gdm-password|lightdm|sm-mta|sshd-session)$/;
+      if (isAuthTag.test(tag)) {
+        const parsed = parseAuthLog(trimmed);
+        if (parsed) return parsed;
+      } else {
+        // Generic BSD-syslog line with a non-auth program tag: preserve the
+        // syslog framing and a neutral "syslog" category. Detection still runs
+        // on the message text; only the misleading category is corrected.
+        return {
+          timestamp: new Date(`${bsd[1]} ${new Date().getFullYear()}`),
+          source: bsd[3],
+          level: "info",
+          category: "syslog",
+          message: bsd[4],
+          hostname: bsd[2],
+          application: bsd[3],
+          sourceIp: extractIPs(bsd[4])[0],
+          port: safePort(bsd[4].match(/\bport\s+(\d{1,5})\b/i)?.[1]),
+          rawLine: trimmed,
+          parserUsed: "syslog3164-bsd",
+        };
+      }
+    }
   }
 
   // 30. Generic key=value fallback. Many vendor parsers above gate on a
