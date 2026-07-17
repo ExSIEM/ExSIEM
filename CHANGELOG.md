@@ -2,6 +2,33 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.342.0] - 2026-07-17
+
+### Added (Round 222 — cold-tier envelope encryption: per-file DEK + KEK rotation)
+Closes the last cold-tier deferred item (previously INFO-tier). The direct scheme encrypts every cold blob
+with the one master key; **envelope encryption** generates a random per-file **Data Encryption Key (DEK)**,
+encrypts the blob with the DEK (same tenant/object GCM AAD binding), and **wraps the DEK with the master
+KEK**, storing the wrapped DEK in `encryption_key_id`. Two concrete benefits:
+
+- **KEK rotation without re-encrypting data.** Rotating the master key re-wraps only the tiny per-file DEKs
+  (`rewrapColdKey` for one object, `rewrapColdTierKeys` for a batch) — the multi-GB blobs are never read or
+  rewritten. A **keyring** (`getColdKeyring`) holds the new primary key plus retired keys supplied in
+  `EXSIEM_COLD_MASTER_KEY_RING` (JSON `{"<keyId>":"<hex32>"}`) so DEKs wrapped by an older KEK still unwrap
+  during/after rotation.
+- **Reduced blast radius.** A leaked single DEK exposes exactly one file, not the whole cold tier.
+
+`coldTierEncryption.ts` adds `encryptColdBlobEnvelope` / `decryptColdBlobEnvelope`, the KEK keyring, a unified
+reader dispatcher `decryptColdBlobAuto` (routes on the `aes-256-gcm-env` marker — **legacy direct blobs are
+unaffected and still read**), and `rewrapColdKey`. The existing direct encrypt/decrypt path is untouched.
+The writer (`encryptColdForWrite`) selects envelope vs direct on the **opt-in `EXSIEM_COLD_ENVELOPE_ENCRYPTION`
+flag** (default **off** = byte-for-byte current behavior) and persists the wrapped DEK; the reader routes
+through `decryptColdBlobAuto`. `rewrapColdTierKeys` is the KEK-rotation maintenance pass (touches only DEK
+metadata rows).
+
+New `tests/cold-tier-envelope-encryption.test.ts` (24 checks, including the rotation-without-blob-re-encrypt
+proof and AAD/tamper/keyring-miss cases). Security-regression cold-AAD invariant updated for the
+`encryptColdForWrite` indirection. tsc + security gate green.
+
 ## [2.341.0] - 2026-07-17
 
 ### Fixed (Round 221 — cold-tier deferred items: warm→cold advisory lock + tmp-Parquet hygiene)
