@@ -2,6 +2,45 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.334.0] - 2026-07-17
+
+### Fixed (Round 214 — external SOC acceptance audit of 2.323.0: both release blockers)
+An external SOC acceptance + full-code audit of the 2.323.0 build returned 1 Critical, 1 High, 8 Medium, and
+3 Low. Several of the mediums/lows were already closed in later rounds (F-07 object-store SSRF pinning in
+Round 205; F-05 installer offline mode and F-10/F-11 test-harness hygiene in Round 206). This round fixes the
+two **release blockers** the report gated production on.
+
+- **F-01 (CRITICAL) — the compiled production server crashed on the supported Node 22 runtime before database
+  init.** `server/middleware/audit.ts` imported the ESM `uuid` package (`v4`), which collided with the
+  CommonJS thrift/parquet dependency that also `require('uuid')` under the esbuild/Node-22 bundle — a
+  temporal-dead-zone initialization crash in thrift `compact_protocol.js`. `node dist/index.js` died before
+  the database config check while `npm run build` still succeeded, so Docker images and systemd/PM2 service
+  deploys could ship a **dead** service that looked healthy at build time. Fixed by minting the request id via
+  Node's built-in `crypto.randomUUID` (no `uuid` import) — the sole direct application use of the package.
+  Verified locally: the bundle now clears the entire import graph (thrift/parquet included) and reaches the
+  `DATABASE_URL must be set` config check instead of crashing. Added a **`prod-startup-smoke` CI job** that
+  builds the server bundle and fails if `node dist/index.js` crashes at import (thrift/uuid/TDZ markers)
+  instead of reaching that check — the compiled-artifact startup gate the audit asked for.
+- **F-02 (HIGH) — ransomware shadow-copy deletion was mislabeled as credential dumping.**
+  `server/uebaEngine.ts` `detectCredentialDumping` matched `vssadmin[^\n]{0,40}shadow`, so
+  `vssadmin delete shadows /all /quiet` (ransomware **impact**, T1490 Inhibit System Recovery) raised a
+  **Critical `BLADE: credential dumping`** offense mapped to **T1003 Credential Access** — the wrong tactic,
+  technique, investigation path, and response guidance, also distorting MITRE coverage/metrics. The shadow
+  branch now requires a **create/expose** verb — the genuine credential-access precursor (snapshot a volume to
+  copy the locked NTDS.dit/SAM) — so `vssadmin create shadow` / `vssadmin expose` still fire while
+  `delete shadows` does not. delete-shadows remains covered as T1490 by the impact/ransomware detectors
+  (`outOfBoxRules`, `outOfBoxAgentRules`, `aiStreamClassifier`, `mitreAttackLibrary`), so no detection is lost.
+
+New `tests/soc-audit-2323-blockers.test.ts` (14 checks: F-01 source invariants; F-02 positive/negative
+detection fixtures incl. `vssadmin delete shadows` → not-credential-dumping and `vssadmin create shadow` /
+procdump / secretsdump / ntds.dit / reg-save-SAM → still-fires) + the `prod-startup-smoke` gate, registered
+in CI. tsc + security gate green.
+
+Remaining audit findings tracked for follow-up rounds (all Medium/Low, none release-blocking): F-03 syslog
+direct-vs-agent retention parity, F-04 bare-IP NL-search rewrite, F-06 tsc time budget, F-08 vendored
+world-map atlas, F-09 unknown ExQL raw-field fail-closed, F-12 parser-count doc generation, F-13 residual
+Moderate dependency advisories.
+
 ## [2.333.0] - 2026-07-17
 
 ### Fixed (Round 213 — multi-agent hunt: Sigma wildcards, LEEF delimiter, storage PATCH, MISP test)

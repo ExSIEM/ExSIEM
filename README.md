@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.332.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.334.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.333.0) — Round 213: multi-agent hunt (correlation/Sigma, log parsers, cloud/EDR, client React) — 4 fixes (1 HIGH); rest clean.**
+> **Latest (2.334.0) — Round 214: external SOC acceptance audit of 2.323.0 — both release blockers fixed (1 CRITICAL + 1 HIGH).**
+> An external SOC acceptance + full-code audit returned 1 Critical, 1 High, 8 Medium, 3 Low; several mediums/lows were already closed in later rounds (object-store SSRF, installer offline, test-harness hygiene). This round fixes the two production blockers. **F-01 (CRITICAL) — the compiled server crashed on Node 22 before DB init:** `server/middleware/audit.ts` imported the ESM `uuid` package, which collided with the CommonJS thrift/parquet `require('uuid')` under the esbuild bundle (temporal-dead-zone crash in thrift `compact_protocol.js`), so `node dist/index.js` died before the database check while `npm run build` still passed — Docker/systemd/PM2 could ship a dead service. Fixed by minting the request id via Node's built-in `crypto.randomUUID`; verified the bundle now clears the import graph and reaches the DB config check, plus a new **`prod-startup-smoke` CI gate** that fails on an import-time crash. **F-02 (HIGH) — ransomware shadow-copy deletion mislabeled as credential dumping:** `detectCredentialDumping` matched `vssadmin[^\n]{0,40}shadow`, so `vssadmin delete shadows` (ransomware, T1490) raised a Critical T1003 credential-dumping offense with the wrong tactic/response. The shadow branch now requires a create/expose verb (the real credential-access precursor); delete-shadows stays with the T1490 impact detectors, so no detection is lost. New `tests/soc-audit-2323-blockers.test.ts` (14 checks) + the startup gate, registered in CI. Remaining findings (F-03/04/06/08/09/12/13, all Medium/Low, none release-blocking) tracked for follow-up. tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+>
+> **Previous (2.333.0) — Round 213: multi-agent hunt (correlation/Sigma, log parsers, cloud/EDR, client React) — 4 fixes (1 HIGH); rest clean.**
 > **HIGH — the Sigma importer silently produced dead rules for value wildcards.** In Sigma, `*`/`?` are wildcards
 > in every non-`|re` string value (`Image: '*\powershell.exe'` = endswith, `CommandLine: 'foo*bar'` = glob — the
 > most common Sigma idiom). Stored verbatim in a `contains`, the literal `*` never appears in a real log, so the
