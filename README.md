@@ -9,9 +9,20 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.324.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.325.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.324.0) — Round 202: v11 audit triage FIND-12/13 (contract lows) — triage complete.**
+> **Latest (2.325.0) — Round 205: cold-tier follow-up — S3/MinIO object I/O is now SSRF-pinned.** Closes the deferred
+> MEDIUM from Round 203. The S3/MinIO reads/writes/deletes used global `fetch()` (re-resolves DNS + follows redirects),
+> so an admin-set `customEndpoint` validated once as public could DNS-rebind to the cloud metadata IP
+> (`169.254.169.254`) and leak instance IAM credentials. The strict `guardedFetch` couldn't be dropped in — it blocks
+> **all** private hosts and would break legitimate on-prem MinIO (`localhost:9000` / private-LAN). Fix: a new
+> `isMetadataHost` classifier (the SSRF-critical subset — metadata + link-local only) and
+> `guardedFetch(…, { allowPrivateExceptMetadata })` (default off; existing callers unchanged), so an on-prem endpoint is
+> permitted while a rebind/redirect to metadata is refused and the socket is pinned to the resolved IP. All four S3 I/O
+> calls use it; no raw `fetch(url, …)` remains. New test `tests/object-store-ssrf.test.ts` (31 assertions); the existing
+> strict SSRF-rebind test still passes. tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.324.0) — Round 202: v11 audit triage FIND-12/13 (contract lows) — triage complete.**
 > **FIND-12:** the MISP config `description` was destructured out and had no backing column, yet the UI both wrote and
 > rendered it — so it always showed empty. Added a `description` column (schema + runtime `ADD COLUMN` for existing installs)
 > and the create/PATCH paths now persist it. **FIND-13:** `POST /integrations/from-provider` discarded the client's
@@ -20,7 +31,7 @@
 > invariant #407. This **completes the v11 audit triage** (all 14 findings resolved across Rounds 185–202). tsc + gate (613) +
 > smoke (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
 
-> **Round 203: cases/reporting/cold-tier audit — federated dedup + cold-tier read/crypto hardening.**
+> **Previous (2.323.0) — Round 203: cases/reporting/cold-tier audit — federated dedup + cold-tier read/crypto hardening.**
 > A four-facet adversarial audit. **Cases and cold-tier came back strongly isolated** — no cross-tenant IDOR (single
 > `getCaseWithAccessCheck` chokepoint + `validateCaseFks`), cold-tier encryption is AAD-bound + tag-verified with a
 > unique random IV per object, and purge is truthful (real byte-erasure). Residual fixes: **(MEDIUM, silent wrong

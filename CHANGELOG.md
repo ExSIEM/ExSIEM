@@ -2,6 +2,36 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.325.0] - 2026-07-17
+
+### Round 205 — cold-tier follow-up: object-store S3/MinIO I/O is now SSRF-pinned (metadata blocked, on-prem permitted)
+
+Closes the deferred **MEDIUM** from the Round 203 cold-tier audit. The S3/MinIO
+object I/O (`readFromS3Bucket` / `writeToS3Bucket` — both the customEndpoint and
+native-AWS paths — / `deleteFromS3Bucket` in `logStorageService.ts`) used global
+`fetch()`, which re-resolves DNS at connect time and follows redirects, so an
+admin-configured `customEndpoint` validated once as public could later DNS-rebind (or
+302-redirect) to the cloud metadata IP (`169.254.169.254`) and leak instance IAM
+credentials. The strict `guardedFetch` couldn't be used as-is — it blocks **all**
+private hosts, which would break legitimate on-prem object storage (the default MinIO
+endpoint is `localhost:9000`; self-hosted S3/MinIO commonly runs on a private LAN IP).
+
+- **New `isMetadataHost(host)`** — the SSRF-critical subset of `isPrivateHost`: cloud
+  instance-metadata + link-local **only** (`169.254.0.0/16`, IPv6 `fe80::/10`,
+  `metadata.google.internal` et al., Alibaba `100.100.100.200`, AWS IMDSv6
+  `fd00:ec2::254`, `::ffff:169.254.x`) — not ordinary loopback/RFC1918/ULA.
+- **`guardedFetch(input, init, { allowPrivateExceptMetadata })`** — new optional 3rd
+  arg (default off = the original strict behavior, so every existing caller is
+  unchanged). When set, the literal-host guard and the connect-time DNS lookup use
+  `isMetadataHost`, so an on-prem endpoint is permitted while a rebind/redirect to
+  metadata is refused and the socket is pinned to the resolved IP.
+- All four S3 object-I/O calls now use it; **no raw `fetch(url, …)` remains** in the
+  S3 signer paths. SigV4 stays valid (the signed Host header is preserved).
+
+New test `tests/object-store-ssrf.test.ts` (31 assertions); the existing
+`ssrf-rebind-guard.test.ts` (strict callers) still passes. tsc + security gate green.
+(Remaining cold-tier follow-up: the leader-flap split-brain advisory lock.)
+
 ## [2.324.0] - 2026-07-17
 
 ### Fixed (Round 202 — v11 audit triage FIND-12/13: client→server contract lows; triage complete)
