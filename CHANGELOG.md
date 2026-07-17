@@ -2,6 +2,32 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.343.0] - 2026-07-17
+
+### Added (Round 223 — AI Log Search transparency: surface the AI-unavailable keyword fallback)
+When a user runs a natural-language log query but no AI model is configured (or the AI call fails), the
+search silently degrades to the ExQL keyword heuristic. The user gets worse results with **no signal that
+the AI was skipped** — so a degraded search reads as a broken product rather than a missing-model
+configuration gap.
+
+`performAiLogSearch` (`server/routes.ts`) now returns a `naturalLanguage` boolean (`!isExQL`, i.e. true when
+the input was natural language rather than raw ExQL). This disambiguates the two ways a result can carry
+`queryOrigin: "heuristic"`:
+
+- **AI-unavailable NL fallback** (`naturalLanguage: true`) — the user asked in English, but AI generation was
+  unavailable, so the query fell back to the keyword heuristic.
+- **User typed ExQL directly** (`naturalLanguage: false`) — no AI was ever expected; heuristic is correct and
+  needs no note.
+
+The Log Search page (`client/src/pages/log-search.tsx`) adds a `naturalLanguage?: boolean` result field and
+renders an amber **"AI model unavailable — used keyword search"** banner **only** for the NL-fallback case. It
+points the user to **Settings → AI Models** and shows the ExQL that actually ran, so the degraded experience
+is explained rather than silent. The existing AI / learned-cache banners are unchanged.
+
+New security-regression invariant #417 pins both halves (the server `naturalLanguage` field and the client
+note), so the transparency can't silently regress. tsc + security gate green (643 invariants), full smoke
+suite green.
+
 ## [2.342.0] - 2026-07-17
 
 ### Added (Round 222 — cold-tier envelope encryption: per-file DEK + KEK rotation)

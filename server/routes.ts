@@ -719,6 +719,10 @@ async function performAiLogSearch(query: string, filters: {
     // "AI interpreted your search as: <exql>" and surface ignored typos.
     queryOrigin: aiGenerated ? aiGenerated.origin : "heuristic",
     aiCorrected: aiGenerated?.corrected ?? false,
+    // True when the INPUT was natural language (not raw ExQL). Lets the UI tell
+    // "AI unavailable → fell back to keyword search" (naturalLanguage + heuristic)
+    // apart from "user typed ExQL directly" (also heuristic, but no AI was expected).
+    naturalLanguage: !isExQL,
     warnings: result.warnings ?? [],
   };
 }

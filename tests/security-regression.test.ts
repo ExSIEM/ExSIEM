@@ -4865,6 +4865,22 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes MISP test: must expose `version` (aliasing mispVersion) so the client shows the real MISP version");
 }
 
+// ── 417. AI log-search must surface AI-unavailable (heuristic fallback), not degrade silently ─
+{
+  // performAiLogSearch already falls back to a keyword heuristic when no AI model
+  // is configured, but the UI only showed a banner for the "ai"/"learned-cache"
+  // origins — a natural-language query that fell back to "heuristic" gave no signal
+  // that AI was unavailable. The server must flag natural-language input and the UI
+  // must show an AI-unavailable note for a heuristic natural-language search.
+  const rt = read("server/routes.ts");
+  ok(/naturalLanguage: !isExQL,/.test(rt),
+    "performAiLogSearch must return naturalLanguage (so the UI can tell NL-fallback from raw-ExQL input)");
+  const ls = read("client/src/pages/log-search.tsx");
+  ok(/searchResults\.queryOrigin === "heuristic" && searchResults\.naturalLanguage/.test(ls) &&
+     /AI model unavailable — used keyword search/.test(ls),
+    "log-search must show an 'AI model unavailable — used keyword search' note for a heuristic natural-language query");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

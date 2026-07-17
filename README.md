@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.342.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.343.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.342.0) — Round 222: cold-tier envelope encryption — per-file DEK + KEK rotation.**
+> **Latest (2.343.0) — Round 223: AI Log Search transparency — surface AI-unavailable keyword fallback instead of degrading silently.**
+> When a natural-language log query runs but no AI model is configured (or the model call fails), the search silently falls back to the ExQL keyword heuristic — the user got worse results with no indication *why*, so they'd blame the product rather than the missing model. `performAiLogSearch` now returns `naturalLanguage` (true when the input was natural language, not raw ExQL), which disambiguates the two `heuristic` origins: **AI-unavailable NL fallback** vs. **user typed ExQL directly** (both otherwise report `queryOrigin: "heuristic"`). The Log Search UI shows an amber **"AI model unavailable — used keyword search"** note (only for the NL-fallback case) that points to **Settings → AI Models** and shows the ExQL that actually ran — so degraded search is explained, not mysterious. New security-regression invariant #417 pins both the server field and the client note. tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+>
+> **Previous (2.342.0) — Round 222: cold-tier envelope encryption — per-file DEK + KEK rotation.**
 > Closes the last cold-tier deferred item. Envelope encryption generates a random per-file **Data Encryption Key (DEK)**, encrypts the blob with the DEK (same tenant/object AAD), and **wraps the DEK with the master KEK** (stored in `encryption_key_id`). **KEK rotation without re-encrypting data:** rotating the master key re-wraps only the tiny DEKs (`rewrapColdKey` / `rewrapColdTierKeys`) — multi-GB blobs are never rewritten — via a **keyring** (new primary + retired keys in `EXSIEM_COLD_MASTER_KEY_RING`) so older-wrapped DEKs still unwrap. A leaked single DEK exposes one file, not the tier. The reader (`decryptColdBlobAuto`) routes on the `aes-256-gcm-env` marker, so **legacy direct blobs are unaffected**; the writer is opt-in (`EXSIEM_COLD_ENVELOPE_ENCRYPTION`, default off). New `tests/cold-tier-envelope-encryption.test.ts` (24 checks incl. the rotation-without-blob-re-encrypt proof). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
 >
 > **Previous (2.341.0) — Round 221: cold-tier deferred items — warm→cold advisory lock + plaintext-tmp hygiene.**

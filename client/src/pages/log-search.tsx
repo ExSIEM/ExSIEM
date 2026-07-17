@@ -64,6 +64,7 @@ interface SearchResult {
   query: string;
   /** How the query was resolved: typed ExQL, AI-translated, or a learned cache hit. */
   queryOrigin?: "heuristic" | "ai" | "learned-cache";
+  naturalLanguage?: boolean;
   /** True when the AI's first attempt was invalid and it self-corrected. */
   aiCorrected?: boolean;
   /** Non-fatal warnings (unknown command / field the engine ignored). */
@@ -749,6 +750,22 @@ export default function LogSearchPage() {
                       {searchResults.aiCorrected && (
                         <Badge variant="outline" className="ml-2 text-amber-700 border-amber-300">self-corrected</Badge>
                       )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* AI was expected (natural-language input) but unavailable — we fell
+                  back to a keyword heuristic. Tell the analyst so a missing/failed
+                  AI model isn't a silent degradation (v12 audit transparency gap). */}
+              {searchResults.queryOrigin === "heuristic" && searchResults.naturalLanguage && (
+                <div className="rounded-md border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 px-4 py-3" data-testid="ai-unavailable-banner">
+                  <div className="flex items-start gap-2">
+                    <Brain className="h-4 w-4 mt-0.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                    <div className="text-sm text-gray-700 dark:text-gray-300">
+                      AI model unavailable — used keyword search. Configure an AI model in{" "}
+                      <span className="font-medium">Settings → AI Models</span> for smarter natural-language queries. Ran ExQL:{" "}
+                      <code className="font-mono text-amber-800 dark:text-amber-300 break-all">{searchResults.query}</code>
                     </div>
                   </div>
                 </div>
