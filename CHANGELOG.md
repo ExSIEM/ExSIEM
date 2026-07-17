@@ -2,6 +2,23 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.337.0] - 2026-07-17
+
+### Fixed (Round 217 — SOC audit 2.323.0 F-13: bound the untrusted Sigma YAML parse)
+- **F-13 (MEDIUM, partial) — untrusted-YAML DoS surface hardened at the call site.** The production dependency
+  audit flags a direct **js-yaml** advisory (quadratic-complexity DoS in alias/merge-key handling) with no
+  non-breaking patched version on the 4.x line. The two untrusted parse sites — `parseSigmaYaml` /
+  `parseMultipleSigmaYaml` (Sigma rule import, content-developer role) — handed the YAML text straight to
+  `yaml.load` / `yaml.loadAll`, so a small blob of repeated aliases could make the **parse itself** block the
+  single Node event loop. js-yaml exposes no resource limits, so the input is now bounded **before** parsing
+  (`assertBoundedSigmaYaml`): a **5 MB byte cap** and a **1,000 anchor/alias-token cap** — legit Sigma rules
+  essentially never use YAML anchors, so hundreds of `&a`/`*a` tokens (the precondition for the blow-up) is
+  already anomalous. This is the byte/alias limit the audit recommended, applied independent of the dependency
+  bump; real rules and multi-document packs are unaffected. New `tests/sigma-yaml-dos-bounds.test.ts` (9
+  checks), registered in CI. tsc + security gate green. _(The remaining F-13 items — upgrading js-yaml and the
+  transitive `@google-cloud/storage`→gaxios/uuid Moderate chain once compatible patched versions ship — stay
+  tracked; all are Moderate, 0 Critical / 0 High.)_
+
 ## [2.336.0] - 2026-07-17
 
 ### Fixed (Round 216 — SOC audit 2.323.0 F-09: ExQL where-field validation alignment)

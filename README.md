@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.336.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.337.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.336.0) — Round 216: SOC audit 2.323.0 F-09 — ExQL where-field validation aligned with the engine.**
+> **Latest (2.337.0) — Round 217: SOC audit 2.323.0 F-13 — untrusted Sigma YAML parse is bounded (js-yaml DoS).**
+> **F-13 (MEDIUM, partial) — the untrusted-YAML DoS surface is hardened at the call site.** js-yaml 4.x has an unpatched quadratic-complexity advisory (alias/merge-key handling); a small blob of repeated aliases can make the **parse itself** block the event loop. The two Sigma-import parse sites now bound the input **before** `yaml.load`/`loadAll` (`assertBoundedSigmaYaml`): a 5 MB byte cap + a 1,000 anchor/alias-token cap (legit Sigma rules essentially never use anchors, so hundreds of `&a`/`*a` tokens is anomalous and is the DoS precondition). Real rules and multi-doc packs are unaffected. New `tests/sigma-yaml-dos-bounds.test.ts` (9 checks). Remaining F-13 items (upgrading js-yaml + the transitive `@google-cloud/storage`→uuid Moderate chain once patched versions ship) stay tracked — all Moderate, 0 Critical/High. tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+>
+> **Previous (2.336.0) — Round 216: SOC audit 2.323.0 F-09 — ExQL where-field validation aligned with the engine.**
 > **F-09 (MEDIUM) — an unknown raw-payload field filter looked ignored while it actually ran, and its fail mode was mislabeled.** `where rp.raw contains …` warned "unknown field — filter ignored (returns unfiltered results)", but `rp.*`/`np.*` are computed JSONB paths the engine applies as real SQL filters. `validateExQL` now recognizes well-formed `rp.`/`np.` paths as known (no false "ignored" warning for a filter that runs), and tells the truth for a genuinely unknown field: it maps to no column, so a positive filter matches nothing (**fails closed**) rather than "returns unfiltered results". Known fields and aliases (`src`→`sourceIp`) unaffected. New `tests/exql-unknown-field-validation.test.ts` (12 checks). On current `main` the engine already fails closed for positive unknown-field filters and applies `rp.`/`np.` paths; this closes the validator/engine misalignment. tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
 >
 > **Previous (2.335.0) — Round 215: SOC audit 2.323.0 F-04 — bare-indicator search is deterministic.**
