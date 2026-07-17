@@ -2,6 +2,24 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.335.0] - 2026-07-17
+
+### Fixed (Round 215 — SOC audit 2.323.0 F-04: bare-indicator search determinism)
+- **F-04 (MEDIUM) — a bare IP / indicator natural-language search returned unrelated events without warning.**
+  `203.0.113.241 last 1h` returned 53 rows dominated by unrelated system metrics and no warning, while the
+  explicit `source_ip:203.0.113.241 last 1h` returned exactly the 5 expected SSH events. Root cause:
+  `looksLikeExQL` treated a bare indicator plus a time window as structured ExQL (the `last N` weak signal),
+  so the query ran **verbatim** through the keyword engine — where `203.0.113.241` degrades to a substring
+  keyword match across every field — instead of being rewritten to the documented `ip:` pivot. During rapid
+  triage this reads as a successful broad result rather than an ambiguous/failed one. `looksLikeExQL` now
+  recognizes a bare IPv4/IPv6/file-hash/CVE indicator (with nothing but maybe a time window) **before** the
+  `last N` signal and routes it to the translator, which rewrites it to the `ip:`/`hash:`/`cve:` pivot (`ip:`
+  covers source **and** destination). The IPv6 detector requires 3+ hextets or a `::` so `HH:MM:SS` clock
+  times are never mistaken for addresses, and the field:value shortcut list is broadened to recognize
+  explicit `source_ip`/`dest_ip`/hash-type aliases so a genuine field query still runs verbatim
+  (regression-guarded). New `tests/search-bare-indicator-routing.test.ts` (16 checks), registered in CI.
+  tsc + security gate green.
+
 ## [2.334.0] - 2026-07-17
 
 ### Fixed (Round 214 — external SOC acceptance audit of 2.323.0: both release blockers)
