@@ -215,6 +215,8 @@ jobs:
         run: npx tsx tests/report-download-projection.test.ts
       - name: Agent token lifecycle (Bearer machine-ingest resolves only live tokens — revoke/disable/expire enforced)
         run: npx tsx tests/agent-token-lifecycle.test.ts
+      - name: Saved-search tenant safety (runSavedSearch tenant-safe by construction, not caller pre-check)
+        run: npx tsx tests/saved-search-tenant-safety.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)

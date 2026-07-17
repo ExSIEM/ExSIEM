@@ -349,7 +349,7 @@ async function schedulerCycle(): Promise<void> {
         }
         if (!claimed) continue;
         try {
-          await runSavedSearch(search.id);
+          await runSavedSearch(search.id, search.tenantId);
         } catch (err: any) {
           log.error(`Scheduled search failed: ${err?.message ?? String(err)}`, { stack: err?.stack, id: search.id, name: search.name });
         }

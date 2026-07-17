@@ -12175,9 +12175,12 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/saved-searches/:id/run", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
-      const search = await getSavedSearch(String(req.params.id));
+      const search = await getSavedSearch(String(req.params.id), tenantId);
       if (!search || search.tenantId !== tenantId) return res.status(404).json({ message: "Saved search not found" });
-      const result = await runSavedSearch(String(req.params.id));
+      // Pass tenantId so runSavedSearch is tenant-safe BY CONSTRUCTION (its internal
+      // getSavedSearch is tenant-scoped), not only via the pre-check above — a future
+      // caller that forgets the pre-check still can't run another tenant's query.
+      const result = await runSavedSearch(String(req.params.id), tenantId);
       if (!result) return res.status(404).json({ message: "Saved search not found" });
       res.json(result);
     } catch (error: any) {
