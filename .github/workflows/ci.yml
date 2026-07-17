@@ -235,6 +235,8 @@ jobs:
         run: npx tsx tests/world-atlas-explicit-build.test.ts
       - name: Threat-intel privacy (MISP key encrypted at rest; private/internal IOCs never community-shared)
         run: npx tsx tests/threat-intel-privacy.test.ts
+      - name: Threat-intel matching (IPv6 IOC canonicalization; MITRE parent/sub-technique attribution)
+        run: npx tsx tests/threat-intel-matching.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)

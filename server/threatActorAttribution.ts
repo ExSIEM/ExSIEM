@@ -425,6 +425,10 @@ export function attributeThreatActors(
   if (!mitreTechniqueIds || mitreTechniqueIds.length === 0) return [];
 
   const observed = new Set(mitreTechniqueIds.map((t) => t.trim().toUpperCase()));
+  // Parent (base) technique of every observed id, so a sub-technique satisfies its
+  // parent. `baseOf("T1059.001") === "T1059"`, `baseOf("T1059") === "T1059"`.
+  const baseOf = (t: string) => t.split(".")[0];
+  const observedBases = new Set(Array.from(observed).map(baseOf));
 
   const results: ThreatActorMatch[] = [];
 
@@ -438,7 +442,17 @@ export function attributeThreatActors(
     for (const tid of actorTechniques) {
       const w = techniqueWeight(tid);
       totalActorWeight += w;
-      if (observed.has(tid)) {
+      // Match ACROSS the parent/sub-technique boundary, not only exact ids:
+      //  - exact:                 actor T1059.001 vs observed T1059.001
+      //  - actor SUB, obs PARENT: actor T1059.001 satisfied by observed T1059
+      //  - actor PARENT, obs SUB: actor T1059 satisfied by observed T1059.001
+      // Sibling sub-techniques (T1059.001 vs T1059.003) do NOT match — they are
+      // distinct behaviors. Previously only the exact case matched, so an actor's
+      // parent TTP and a detector's sub-technique (or vice versa) silently missed,
+      // undercounting attribution overlap. (Threat-intel follow-up.)
+      const base = baseOf(tid);
+      const isMatch = observed.has(tid) || observed.has(base) || observedBases.has(tid);
+      if (isMatch) {
         matching.push(tid);
         weightedMatchScore += w;
       }

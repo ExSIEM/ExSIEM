@@ -24,6 +24,32 @@ import { eq, and, desc, sql, gte, inArray, notInArray, ilike, or } from "drizzle
 import { createChildLogger } from "./logger";
 import { wsManager } from "./websocket";
 import { isAllowedFetchUrl } from "./security";
+import ipaddr from "ipaddr.js";
+
+// Every canonical textual form of an IP, so an IPv6 IOC matches a log regardless of
+// how the log stored the address — compressed (`2001:db8::1`), expanded
+// (`2001:db8:0:0:0:0:0:1`), or fixed-length (`2001:0db8:…:0001`), in any case. An
+// exact string match against `securityLogs.sourceIp` otherwise missed the same
+// address written a different way. IPv4 has one canonical form; invalid input is
+// returned unchanged (never throws). Threat-intel follow-up: IPv6 IOC canonicalization.
+export function canonicalIpVariants(value: string): string[] {
+  const v = (value || "").trim();
+  if (!v) return [];
+  try {
+    if (!ipaddr.isValid(v)) return [v];
+    const addr: any = ipaddr.parse(v);
+    if (addr.kind() === "ipv4") return [addr.toString()];
+    const set = new Set<string>([
+      String(addr.toString()).toLowerCase(),            // compressed (RFC 5952)
+      String(addr.toNormalizedString()).toLowerCase(),  // expanded, leading zeros stripped
+      String(addr.toFixedLengthString()).toLowerCase(), // fully padded 8 groups
+      v.toLowerCase(),                                   // the IOC's original form
+    ]);
+    return Array.from(set);
+  } catch {
+    return [v];
+  }
+}
 
 const log = createChildLogger("threat-intel");
 
@@ -192,7 +218,10 @@ async function correlateIOCsWithLogs(iocs: NormalizedIOC[], tenantId: string): P
   // IOCs are persisted with the canonical capitalized enum form ("IP"/"Domain"),
   // so the previous lowercase-only check ("ip"/"domain") matched nothing and the
   // entire threat-intel correlation silently produced zero alerts.
-  const ips = iocs.filter(i => (i.type || "").toLowerCase() === "ip").map(i => i.value);
+  const ipIocs = iocs.filter(i => (i.type || "").toLowerCase() === "ip");
+  // Match on EVERY canonical variant of each IP IOC (IPv6 written any way), so a log
+  // stored in a different textual form still matches. IPv4 expands to itself.
+  const ips = Array.from(new Set(ipIocs.flatMap(i => canonicalIpVariants(i.value))));
   const domains = iocs.filter(i => (i.type || "").toLowerCase() === "domain").map(i => i.value);
 
   if (ips.length === 0 && domains.length === 0) return 0;
@@ -203,6 +232,9 @@ async function correlateIOCsWithLogs(iocs: NormalizedIOC[], tenantId: string): P
   // iterations per poll cycle.
   const iocByValue = new Map<string, NormalizedIOC>();
   for (const ioc of iocs) iocByValue.set(ioc.value, ioc);
+  // Also index each IP IOC by every canonical variant, so a matched log IP (in any
+  // IPv6 form) resolves back to its IOC when building the alert.
+  for (const ioc of ipIocs) for (const v of canonicalIpVariants(ioc.value)) if (!iocByValue.has(v)) iocByValue.set(v, ioc);
 
   const recentWindow = new Date(Date.now() - 24 * 3600000); // Last 24h
 
