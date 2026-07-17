@@ -26,7 +26,7 @@ const tlog = createChildLogger("tiering");
  * Default: 24h hot, 7d warm, 180d cold, unlimited frozen.
  */
 
-import { db } from "./db";
+import { db, pool } from "./db";
 import {
   securityLogs, retentionPolicies, tenants,
   logStorageBuckets, logObjectReferences,
@@ -152,7 +152,57 @@ async function transitionHotToWarm(tenantId: string, config: TierConfig): Promis
 
 // ── Tier Transition: Warm → Cold ─────────────────────────────────────────────
 
+// Pooled-connection-safe Postgres advisory lock. Session-level advisory locks are
+// tied to the CONNECTION, so we hold a dedicated client for the lock's lifetime rather
+// than acquiring on one pooled connection and unlocking on another. Guards the warm→cold
+// transition against a leader-flap split-brain (two nodes briefly both "leader" running
+// the same tenant's transition at once) — belt-and-suspenders over the leader election.
+// If the lock isn't free, another node/worker owns this tenant's transition right now.
+const COLD_TIER_LOCK_CLASS = 0x0c01d; // stable, arbitrary advisory-lock class id (int4)
+async function withColdTierLock<T>(tenantId: string, fn: () => Promise<T>): Promise<T | null> {
+  const client = await pool.connect();
+  try {
+    const got = await client.query("SELECT pg_try_advisory_lock($1, hashtext($2)) AS ok", [COLD_TIER_LOCK_CLASS, tenantId]);
+    if (!got.rows[0]?.ok) {
+      tlog.info(`warm→cold transition for tenant ${tenantId} skipped — advisory lock held by another node`);
+      return null;
+    }
+    try {
+      return await fn();
+    } finally {
+      await client.query("SELECT pg_advisory_unlock($1, hashtext($2))", [COLD_TIER_LOCK_CLASS, tenantId]).catch(() => {});
+    }
+  } finally {
+    client.release();
+  }
+}
+
+// Remove any stale plaintext export files left in COLD_EXPORT_DIR/.tmp by a crash
+// BETWEEN writing the plaintext Parquet and encrypting+moving it. Without this, a
+// crash mid-transition could leave decrypted log data sitting on disk indefinitely
+// even when cold encryption is enabled. Called on engine startup. (Cold-tier deferred.)
+export async function sweepColdTmp(): Promise<number> {
+  const tmpDir = path.join(COLD_EXPORT_DIR, ".tmp");
+  try {
+    const files = await fs.readdir(tmpDir);
+    let removed = 0;
+    for (const f of files) {
+      await fs.unlink(path.join(tmpDir, f)).then(() => { removed++; }).catch(() => {});
+    }
+    if (removed > 0) tlog.warn(`cold-tier startup sweep removed ${removed} stale tmp export file(s) from ${tmpDir} (crash residue)`);
+    return removed;
+  } catch {
+    return 0; // .tmp doesn't exist yet — nothing to sweep
+  }
+}
+
 async function transitionWarmToCold(tenantId: string, config: TierConfig): Promise<number> {
+  // Serialize per-tenant across nodes (leader-flap guard); skip if another holds it.
+  const result = await withColdTierLock(tenantId, () => _transitionWarmToColdLocked(tenantId, config));
+  return result ?? 0;
+}
+
+async function _transitionWarmToColdLocked(tenantId: string, config: TierConfig): Promise<number> {
   const cutoff = new Date(Date.now() - config.warmRetentionDays * 24 * 60 * 60 * 1000);
 
   // Get warm logs that are past the warm retention window
@@ -215,36 +265,44 @@ async function transitionWarmToCold(tenantId: string, config: TierConfig): Promi
       objectKey = `cold/${tenantId}/${dateStr}/${Date.now()}.parquet`;
       fileFormat = "parquet";
       compressionFormat = "brotli";
-      const tmpPath = path.join(COLD_EXPORT_DIR, ".tmp", `parquet-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.parquet`);
-      const { writeParquet } = await import("./parquetColdWriter");
-      const result = await writeParquet(warmLogs as any[], { outputPath: tmpPath, compression: "BROTLI" });
-      uncompressedBytes = result.uncompressedBytes;
-      fileSizeBytes = result.compressedBytes;
-      columnStats = result.columnStats as any;
-      // Read the plaintext Parquet, optionally encrypt, then place it
-      // at its final location. We always go through Buffer here so
-      // encryption fits the same pipeline whether we're uploading
-      // to a bucket or moving into the local cold dir.
-      let blob = await fs.readFile(tmpPath);
-      if (shouldEncrypt) {
-        const { encryptColdBlob } = await import("./coldTierEncryption");
-        const enc = encryptColdBlob(blob, `${tenantId}:${objectKey}`);
-        blob = enc.ciphertext;
-        encryptionAlgorithm = enc.algorithm;
-        encryptionIv = enc.iv.toString("hex");
-        encryptionAuthTag = enc.authTag.toString("hex");
-        fileSizeBytes = blob.length;
-      }
-      if (coldBucket) {
-        await writeToBucket(coldBucket, objectKey, blob);
-        await fs.unlink(tmpPath).catch(() => {});
-      } else {
-        // Local fallback: write the (possibly encrypted) blob into the
-        // cold dir at objectKey. We can't simply rename the tmp file
-        // because encryption rewrites the bytes.
-        const finalPath = coldLocalPath(objectKey);
-        await fs.mkdir(path.dirname(finalPath), { recursive: true });
-        await fs.writeFile(finalPath, blob);
+      // The tmp Parquet is written PLAINTEXT before optional encryption, so keep the
+      // .tmp dir private (0700) and ALWAYS remove the tmp file in finally — a crash
+      // between write and encrypt+move must not leave decrypted log data on disk
+      // (a startup sweepColdTmp() also clears any residue). (Cold-tier deferred.)
+      const tmpDir = path.join(COLD_EXPORT_DIR, ".tmp");
+      await fs.mkdir(tmpDir, { recursive: true, mode: 0o700 });
+      const tmpPath = path.join(tmpDir, `parquet-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.parquet`);
+      try {
+        const { writeParquet } = await import("./parquetColdWriter");
+        const result = await writeParquet(warmLogs as any[], { outputPath: tmpPath, compression: "BROTLI" });
+        uncompressedBytes = result.uncompressedBytes;
+        fileSizeBytes = result.compressedBytes;
+        columnStats = result.columnStats as any;
+        // Read the plaintext Parquet, optionally encrypt, then place it
+        // at its final location. We always go through Buffer here so
+        // encryption fits the same pipeline whether we're uploading
+        // to a bucket or moving into the local cold dir.
+        let blob = await fs.readFile(tmpPath);
+        if (shouldEncrypt) {
+          const { encryptColdBlob } = await import("./coldTierEncryption");
+          const enc = encryptColdBlob(blob, `${tenantId}:${objectKey}`);
+          blob = enc.ciphertext;
+          encryptionAlgorithm = enc.algorithm;
+          encryptionIv = enc.iv.toString("hex");
+          encryptionAuthTag = enc.authTag.toString("hex");
+          fileSizeBytes = blob.length;
+        }
+        if (coldBucket) {
+          await writeToBucket(coldBucket, objectKey, blob);
+        } else {
+          // Local fallback: write the (possibly encrypted) blob into the
+          // cold dir at objectKey. We can't simply rename the tmp file
+          // because encryption rewrites the bytes.
+          const finalPath = coldLocalPath(objectKey);
+          await fs.mkdir(path.dirname(finalPath), { recursive: true });
+          await fs.writeFile(finalPath, blob);
+        }
+      } finally {
         await fs.unlink(tmpPath).catch(() => {});
       }
     } else {
@@ -968,6 +1026,9 @@ export function startStorageTiering(): void {
   // stopStorageTiering can only clear the most-recent handle.
   if (tieringTimer) return;
   const INTERVAL = 60 * 60 * 1000; // Every hour
+
+  // Clear any plaintext tmp export files a prior crash left behind (data-at-rest hygiene).
+  sweepColdTmp().catch((e) => tlog.warn(`cold-tier tmp sweep failed: ${e?.message ?? e}`));
 
   // First run after 10 minutes (let system stabilize, indexes build)
   setTimeout(runTieringCycle, 10 * 60 * 1000).unref();
