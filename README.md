@@ -9,9 +9,18 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.323.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.324.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.323.0) — Round 203: cases/reporting/cold-tier audit — federated dedup + cold-tier read/crypto hardening.**
+> **Latest (2.324.0) — Round 202: v11 audit triage FIND-12/13 (contract lows) — triage complete.**
+> **FIND-12:** the MISP config `description` was destructured out and had no backing column, yet the UI both wrote and
+> rendered it — so it always showed empty. Added a `description` column (schema + runtime `ADD COLUMN` for existing installs)
+> and the create/PATCH paths now persist it. **FIND-13:** `POST /integrations/from-provider` discarded the client's
+> `connectorType` and always stored the provider-derived value (the create-dialog dropdown was misleading) — it now honors an
+> explicit valid client value, falling back to derivation. New live-Postgres `misp-description` test (3 checks); gate
+> invariant #407. This **completes the v11 audit triage** (all 14 findings resolved across Rounds 185–202). tsc + gate (613) +
+> smoke (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Round 203: cases/reporting/cold-tier audit — federated dedup + cold-tier read/crypto hardening.**
 > A four-facet adversarial audit. **Cases and cold-tier came back strongly isolated** — no cross-tenant IDOR (single
 > `getCaseWithAccessCheck` chokepoint + `validateCaseFks`), cold-tier encryption is AAD-bound + tag-verified with a
 > unique random IV per object, and purge is truthful (real byte-erasure). Residual fixes: **(MEDIUM, silent wrong

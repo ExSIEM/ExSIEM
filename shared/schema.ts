@@ -1289,6 +1289,7 @@ export const insertVulnerabilityFindingSchema = createInsertSchema(vulnerability
 export const mispConfigurations = pgTable("misp_configurations", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   name: text("name").notNull(), // Friendly name for this MISP instance
+  description: text("description"), // Optional free-text note shown in the config UI
   url: text("url").notNull(), // MISP API URL (e.g., https://misp.example.com)
   apiKey: text("api_key").notNull(), // MISP API key for authentication
   isEnabled: boolean("is_enabled").default(true),

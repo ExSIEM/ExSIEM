@@ -103,6 +103,9 @@ const CRITICAL_INDEXES = [
   `ALTER TABLE log_ingestion_sources ADD COLUMN IF NOT EXISTS poll_credentials jsonb`,
   // Device IP/CIDR metadata for shared syslog listeners (added when port uniqueness was removed)
   `ALTER TABLE log_ingestion_sources ADD COLUMN IF NOT EXISTS source_ip text`,
+  // MISP config free-text description — the UI wrote+rendered it but the column
+  // never existed, so it was silently dropped. Backfill it on existing installs.
+  `ALTER TABLE misp_configurations ADD COLUMN IF NOT EXISTS description text`,
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_log_sources_poll ON log_ingestion_sources (last_polled_at) WHERE source_type = 'cloud_api' AND is_enabled = true`,
 
   // Lean indexes for ExQL log list query pattern: no INCLUDE clause.

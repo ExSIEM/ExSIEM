@@ -10944,7 +10944,10 @@ Be specific, actionable, and concise. Use security terminology.`;
 
   app.post("/api/misp-configs", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
-      const { isActive, description: _desc, ...bodyRest } = req.body;
+      // `description` now has a backing column — persist it (it was silently
+      // dropped here while the UI both wrote and rendered it, so the field always
+      // round-tripped empty). isActive is the client's alias for isEnabled.
+      const { isActive, ...bodyRest } = req.body;
       const configData = {
         ...bodyRest,
         // Accept `baseUrl` as alias for `url` (MISP web UI calls it base URL)
@@ -10995,9 +10998,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!assertTenantAccess(req, res, (existingConfig as any).tenantId, "Configuration")) return;
 
       // Whitelist mutable fields — prevent tenantId/createdBy/id injection
-      const { name, url, apiKey, isEnabled, syncDirection, syncInterval } = req.body;
+      const { name, description, url, apiKey, isEnabled, syncDirection, syncInterval } = req.body;
       const updateData: Record<string, any> = {};
       if (name         !== undefined) updateData.name         = name;
+      if (description  !== undefined) updateData.description  = description;
       if (url          !== undefined) updateData.url          = url;
       // GET masks apiKey as "***hidden***"; a UI that round-trips the whole
       // config back would otherwise write that placeholder over the real

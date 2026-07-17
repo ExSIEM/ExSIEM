@@ -3298,6 +3298,16 @@ router.post("/integrations/from-provider", isAuthenticated, requireAdmin, enforc
     else if (smsProviders.includes(dbProvider)) connectorType = 'sms';
     else if (siemExportProviders.includes(dbProvider)) connectorType = 'siem_export';
 
+    // Honor an explicit, valid client connectorType — the create dialog offers a
+    // "Connector Type" dropdown, but its choice was always discarded here (only the
+    // provider-derived value was stored), so the control was misleading. Fall back
+    // to the derived value when the client didn't send one. The edit path
+    // (PATCH /integrations/:id) already honors connectorType.
+    const CONNECTOR_TYPES = ['ticketing', 'notification', 'threat_intel', 'siem_export', 'soar', 'email', 'sms', 'chat'];
+    if (typeof (req.body as any)?.connectorType === 'string' && CONNECTOR_TYPES.includes((req.body as any).connectorType)) {
+      connectorType = (req.body as any).connectorType;
+    }
+
     // Fall back to custom_webhook for unknown providers not in the DB enum
     const validProviders = ['slack', 'discord', 'teams', 'telegram', 'mattermost', 'email_smtp', 'custom_webhook', 'jira', 'servicenow', 'pagerduty', 'opsgenie', 'ntfy', 'twilio'];
     const finalProvider = validProviders.includes(dbProvider) ? dbProvider : 'custom_webhook';

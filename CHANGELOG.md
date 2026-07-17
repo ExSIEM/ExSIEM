@@ -2,6 +2,27 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.324.0] - 2026-07-17
+
+### Fixed (Round 202 — v11 audit triage FIND-12/13: client→server contract lows; triage complete)
+- **FIND-12 — MISP config `description` was silently dropped.** `POST /api/misp-configs` destructured `description: _desc`
+  out and discarded it, and `misp_configurations` had **no `description` column** — yet the config UI both wrote the field
+  (a Description textarea) and rendered it back, so it always showed empty. Added a `description` column to the schema
+  (`shared/schema.ts`) with a runtime `ALTER TABLE … ADD COLUMN IF NOT EXISTS description text` in `dbOptimize.ts` for existing
+  installs; the create handler now persists it (via the derived insert schema) and the PATCH whitelist accepts it.
+- **FIND-13 — integration `connectorType` was discarded on create.** `POST /integrations/from-provider` always stored a
+  provider-derived `connectorType` and ignored the client's choice, so the create dialog's "Connector Type" dropdown was
+  misleading (the edit path already honored it). The handler now honors an explicit, valid client `connectorType` and falls
+  back to the provider-derived value only when the client didn't send one.
+
+Verified against live Postgres: a new `tests/misp-description.test.ts` (3 assertions) drives the real storage layer — the
+`description` persists on create, round-trips on read-back (the UI card now renders a real value), and updates on PATCH; the
+`ADD COLUMN` DDL applies cleanly. Gate invariant #407 pins the column + the create/PATCH persistence + the connectorType
+client-honor. tsc + gate (613) + smoke (13,882) green.
+
+**This completes the v11 audit triage** — all 14 findings (2 High, 5 Medium, 5 Low + the 2 informational soft spots noted)
+are now resolved or documented across Rounds 185–202.
+
 ## [2.323.0] - 2026-07-17
 
 ### Round 203 — cases/reporting/cold-tier audit: federated dedup + cold-tier read/crypto hardening + honest close attribution

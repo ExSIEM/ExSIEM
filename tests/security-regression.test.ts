@@ -4686,6 +4686,26 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "package.json overrides must pin form-data >= 4.0.6");
 }
 
+// ── 407. MISP config description must persist; integration connectorType must honor the client ─
+{
+  // FIND-12: the MISP config `description` was destructured out (`description: _desc`)
+  // and had no backing column, so a field the UI wrote+rendered always round-tripped
+  // empty. FIND-13: the from-provider create discarded the client's connectorType and
+  // always stored the provider-derived value, making the dialog dropdown misleading.
+  const sch = read("shared/schema.ts");
+  ok(/mispConfigurations = pgTable\("misp_configurations"[\s\S]{0,400}description: text\("description"\)/.test(sch),
+    "shared/schema misp_configurations must define a description column");
+  const rt = read("server/routes.ts");
+  ok(!/description: _desc/.test(rt) && /if \(description  !== undefined\) updateData\.description  = description;/.test(rt),
+    "routes.ts MISP create must not drop description, and PATCH must whitelist it");
+  const opt = read("server/dbOptimize.ts");
+  ok(/ALTER TABLE misp_configurations ADD COLUMN IF NOT EXISTS description text/.test(opt),
+    "dbOptimize must backfill the misp_configurations.description column on existing installs");
+  const ps = read("server/routes/productionSiem.ts");
+  ok(/CONNECTOR_TYPES\.includes\(\(req\.body as any\)\.connectorType\)\) \{\s*\n\s*connectorType = \(req\.body as any\)\.connectorType;/.test(ps),
+    "productionSiem from-provider must honor an explicit valid client connectorType (not always derive)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
