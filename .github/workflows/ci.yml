@@ -213,6 +213,8 @@ jobs:
         run: npx tsx tests/object-store-ssrf.test.ts
       - name: Report export projection (JSON download projects to the report column set — no rawData over-disclosure)
         run: npx tsx tests/report-download-projection.test.ts
+      - name: Agent token lifecycle (Bearer machine-ingest resolves only live tokens — revoke/disable/expire enforced)
+        run: npx tsx tests/agent-token-lifecycle.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)

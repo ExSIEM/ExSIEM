@@ -176,7 +176,7 @@ import {
   type VulnerabilityFinding, type InsertVulnerabilityFinding, vulnerabilityFindings
 } from "@shared/schema";
 import { db, pool, copyPool, isConnectionError } from "./db";
-import { eq, desc, asc, and, or, sql, gte, lte, count, ilike, isNull, ne, inArray } from "drizzle-orm";
+import { eq, desc, asc, and, or, sql, gt, gte, lte, count, ilike, isNull, ne, inArray } from "drizzle-orm";
 import { randomUUID, createHash, randomBytes } from "crypto";
 import bcrypt from "bcrypt";
 import { ipAllowed } from "./apiKeyService";
@@ -4088,10 +4088,22 @@ export class DatabaseStorage implements IStorage {
 
 
   async getAgentByTokenHash(tokenHash: string): Promise<LogAgentConfig | undefined> {
+    // Resolve the agent bearer token ONLY when it is still live. The token
+    // lifecycle columns (isEnabled/isActive/tokenRevokedAt/tokenExpiresAt) are
+    // enforced here so that revoke/disable/expire are real kill switches on the
+    // Bearer machine-ingest path — matching authorizeIngestApiKey for the
+    // X-API-Key path. Without this, a revoked/expired/disabled agent token kept
+    // ingesting (revocation was a phantom control; hard-delete was the only kill).
     const [result] = await db
       .select()
       .from(logAgentConfigs)
-      .where(eq(logAgentConfigs.authTokenHash, tokenHash));
+      .where(and(
+        eq(logAgentConfigs.authTokenHash, tokenHash),
+        ne(logAgentConfigs.isEnabled, false),
+        ne(logAgentConfigs.isActive, false),
+        isNull(logAgentConfigs.tokenRevokedAt),
+        or(isNull(logAgentConfigs.tokenExpiresAt), gt(logAgentConfigs.tokenExpiresAt, new Date())),
+      ));
     return result;
   }
 
@@ -6491,10 +6503,22 @@ export class MemStorage implements IStorage {
   }
 
   async getAgentByTokenHash(tokenHash: string): Promise<LogAgentConfig | undefined> {
+    // Resolve the agent bearer token ONLY when it is still live. The token
+    // lifecycle columns (isEnabled/isActive/tokenRevokedAt/tokenExpiresAt) are
+    // enforced here so that revoke/disable/expire are real kill switches on the
+    // Bearer machine-ingest path — matching authorizeIngestApiKey for the
+    // X-API-Key path. Without this, a revoked/expired/disabled agent token kept
+    // ingesting (revocation was a phantom control; hard-delete was the only kill).
     const [result] = await db
       .select()
       .from(logAgentConfigs)
-      .where(eq(logAgentConfigs.authTokenHash, tokenHash));
+      .where(and(
+        eq(logAgentConfigs.authTokenHash, tokenHash),
+        ne(logAgentConfigs.isEnabled, false),
+        ne(logAgentConfigs.isActive, false),
+        isNull(logAgentConfigs.tokenRevokedAt),
+        or(isNull(logAgentConfigs.tokenExpiresAt), gt(logAgentConfigs.tokenExpiresAt, new Date())),
+      ));
     return result;
   }
 
