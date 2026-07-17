@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.340.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.341.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.340.0) — Round 220: threat-intel follow-ups closed — IPv6 IOC canonicalization + attribution matching.**
+> **Latest (2.341.0) — Round 221: cold-tier deferred items — warm→cold advisory lock + plaintext-tmp hygiene.**
+> **Leader-flap split-brain guard:** `transitionWarmToCold` now runs under a pooled-connection-safe per-tenant Postgres advisory lock (`withColdTierLock`), so a brief leader flap can't have two nodes export the same tenant's batch at once (belt-and-suspenders over leader election). **Transient plaintext Parquet on crash:** the warm→cold Parquet is written plaintext to `.tmp` before encryption+move; the `.tmp` dir is now `0700`, the tmp file is always removed in `finally` (even on error), and a startup `sweepColdTmp()` clears crash residue — decrypted log data never lingers on disk when cold encryption is enabled. New `tests/cold-tier-deferred.test.ts` (15 checks). The remaining cold-tier item (envelope encryption with a per-file DEK) is INFO-tier and stays tracked. tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+>
+> **Previous (2.340.0) — Round 220: threat-intel follow-ups closed — IPv6 IOC canonicalization + attribution matching.**
 > **IPv6 IOC canonicalization:** IOC↔log IP correlation was an exact string compare, so the same IPv6 address written a different way (compressed vs expanded vs fixed-length, any case) failed to match and produced no alert. A new `canonicalIpVariants` (ipaddr.js) expands each IP IOC to all canonical forms for the match batch and reverse lookup; IPv4/invalid pass through unchanged. **MITRE parent/sub-technique attribution:** `attributeThreatActors` matched observed techniques by exact id, so an actor's parent `T1059` was not satisfied by an observed sub `T1059.001` (or vice versa), undercounting overlap. It now matches across the parent/sub boundary (but not distinct sibling subs like `T1059.001` vs `T1059.003`). New `tests/threat-intel-matching.test.ts` (18 checks). **The threat-intel follow-up backlog is now complete.** tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
 >
 > **Previous (2.339.0) — Round 219: threat-intel follow-ups — MISP key encrypted at rest + community-share privacy.**

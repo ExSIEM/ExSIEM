@@ -2,6 +2,28 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.341.0] - 2026-07-17
+
+### Fixed (Round 221 — cold-tier deferred items: warm→cold advisory lock + tmp-Parquet hygiene)
+The two LOW cold-tier deferred items.
+
+- **Leader-flap split-brain guard on `transitionWarmToCold`.** The warm→cold export is leader-gated, but a
+  brief leader flap (two nodes momentarily both "leader") could run the same tenant's transition at once. It
+  now runs under a **pooled-connection-safe Postgres advisory lock** (`withColdTierLock`): a per-tenant
+  `pg_try_advisory_lock` is acquired on a **dedicated pooled client** held for the lock's lifetime (so the
+  unlock happens on the same connection — session locks are connection-scoped), and the other node simply
+  skips. Belt-and-suspenders over leader election; the collision-resistant object keys already prevented file
+  corruption, so this closes the wasted-work / duplicate-export window.
+- **Transient plaintext Parquet on crash.** The warm→cold Parquet is written **plaintext** to
+  `COLD_EXPORT_DIR/.tmp` before optional encryption + move, so a crash between write and encrypt could leave
+  decrypted log data on disk even with cold encryption enabled. The `.tmp` dir is now created **0700**, the
+  tmp file is **always removed in a `finally`** (even if `writeParquet` / encrypt / upload throws), and a
+  startup **`sweepColdTmp()`** clears any residue a prior crash left behind.
+
+New `tests/cold-tier-deferred.test.ts` (15 checks: a behavioral sweep + source invariants). tsc + security
+gate green. _(The remaining cold-tier item — envelope encryption with a per-file DEK wrapped by the master
+KEK, for key rotation and blast-radius reduction — is INFO-tier and stays tracked.)_
+
 ## [2.340.0] - 2026-07-17
 
 ### Fixed (Round 220 — threat-intel follow-ups closed: IPv6 IOC canonicalization + attribution matching)
