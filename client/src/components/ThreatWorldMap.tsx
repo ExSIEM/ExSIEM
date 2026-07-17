@@ -207,14 +207,20 @@ export function ThreatWorldMap({
         // (means the page itself wouldn't have loaded). Fall through to CDN
         // as a last-resort retry.
       }
-      try {
-        const cdnRes = await fetch(cdnUrl, { cache: "force-cache" });
-        if (cdnRes.ok) {
-          const json = await cdnRes.json();
-          if (!cancelled) setGeography(json);
-          return;
-        }
-      } catch { /* no map data available — render markers over plain ocean */ }
+      // Runtime CDN fallback is OPT-IN only (SOC audit F-08): strict-egress /
+      // air-gapped deployments must never reach an external CDN at runtime. It is
+      // disabled unless the operator sets VITE_ALLOW_MAP_CDN=true at build time;
+      // otherwise we render markers over a plain ocean rather than phoning home.
+      if (import.meta.env.VITE_ALLOW_MAP_CDN === "true") {
+        try {
+          const cdnRes = await fetch(cdnUrl, { cache: "force-cache" });
+          if (cdnRes.ok) {
+            const json = await cdnRes.json();
+            if (!cancelled) setGeography(json);
+            return;
+          }
+        } catch { /* no map data available — render markers over plain ocean */ }
+      }
     })();
     return () => { cancelled = true; };
   }, []);

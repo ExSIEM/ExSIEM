@@ -1,0 +1,72 @@
+/**
+ * SOC acceptance audit (2.323.0) F-12 (Low) — parser counts were internally inconsistent.
+ *
+ * The README claimed "3,869 Log Parsers" while docs/SUPPORTED_LOG_SOURCES.md said
+ * "78 built-in parsers" and that the engine "tries all 78 parsers in order" — three
+ * different, undefined numbers (and the "78" contradicted both the ~3,869 real parser
+ * implementations and its own table). A reader could not tell the actual supported
+ * surface or compare releases.
+ *
+ * Fix: the docs now DEFINE each number (parser implementations vs documented vendor
+ * families vs completeness cases vs corpus lines), and this test verifies the
+ * README's headline implementation count against the actual `parseXxx` functions in
+ * server/logParsers.ts — the count can drift as parsers are added, but the headline
+ * may never OVERSTATE the real number, and must stay reasonably current.
+ */
+if (!process.env.DATABASE_URL) process.env.DATABASE_URL = "postgres://ci:ci@127.0.0.1:5432/ci_novalue";
+if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "test-secret-novalue";
+
+import { readFileSync } from "fs";
+import { fileURLToPath } from "url";
+import { dirname, join } from "path";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const read = (rel: string) => readFileSync(join(__dirname, "..", rel), "utf8");
+
+let passed = 0, failed = 0;
+function ok(cond: boolean, msg: string) {
+  if (cond) { passed++; console.log(`  ✓ ${msg}`); }
+  else { failed++; console.log(`  ✗ FAIL: ${msg}`); }
+}
+
+// Ground truth: count the parser-implementation functions in the source.
+const parsersSrc = read("server/logParsers.ts");
+const actualParsers = (parsersSrc.match(/^(?:export )?function parse[A-Z]/gm) || []).length;
+console.log(`\n(actual parseXxx implementations in server/logParsers.ts: ${actualParsers})`);
+
+// The README headline number, e.g. "3,869 Log Parsers".
+const readme = read("README.md");
+const headline = readme.match(/([\d,]+)\s+Log Parsers/);
+const readmeCount = headline ? Number(headline[1].replace(/,/g, "")) : NaN;
+
+console.log("\n=== the README parser count is truthful vs the source ===");
+{
+  ok(Number.isFinite(readmeCount), `README states a parser count (${headline?.[1]})`);
+  ok(actualParsers >= 500, `logParsers.ts actually defines many parsers (${actualParsers})`);
+  ok(readmeCount <= actualParsers,
+    `README count (${readmeCount}) does NOT overstate the real implementation count (${actualParsers})`);
+  ok(actualParsers - readmeCount <= 250,
+    `README count is kept reasonably current (drift ${actualParsers - readmeCount} ≤ 250) — bump the headline when it grows`);
+}
+
+console.log("\n=== the README is internally consistent (headline vs coverage section) ===");
+{
+  const coverage = readme.match(/ships with \*\*([\d,]+) log parsers\*\*/i);
+  const coverageCount = coverage ? Number(coverage[1].replace(/,/g, "")) : NaN;
+  ok(Number.isFinite(coverageCount), "the Log Parser Coverage section states a count");
+  ok(coverageCount === readmeCount, `the headline (${readmeCount}) and coverage-section (${coverageCount}) counts agree`);
+}
+
+console.log("\n=== SUPPORTED_LOG_SOURCES defines the numbers instead of contradicting them ===");
+{
+  const sls = read("docs/SUPPORTED_LOG_SOURCES.md");
+  ok(/Parser counts, defined/.test(sls), "SUPPORTED_LOG_SOURCES has the 'Parser counts, defined' reconciliation note");
+  ok(/3,869 parser implementations/.test(sls), "it cites the 3,869 implementation count consistent with the README");
+  ok(!/tries all 78 parsers/.test(sls), "the misleading 'tries all 78 parsers' claim is gone");
+  ok(!/^\*\*78 built-in parsers\*\*/m.test(sls), "the standalone '78 built-in parsers' headline (contradicting 3,869) is gone");
+}
+
+console.log(`\n=== parser-count-consistency: ${passed} passed, ${failed} failed ===`);
+if (failed > 0) { console.log("❌ FAILURES"); process.exit(1); }
+console.log("✅ Parser counts are defined and the README headline is verified against the source (never overstated).");
+process.exit(0);

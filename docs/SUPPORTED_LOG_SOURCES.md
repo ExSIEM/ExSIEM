@@ -1,10 +1,28 @@
 # ExSIEM Supported Log Sources
 
-**78 built-in parsers** with auto-detection. Send any log via syslog, HTTP API, or file upload — ExSIEM identifies the format and normalizes it automatically.
+ExSIEM ships **3,869 parser implementations** (`server/logParsers.ts`) with
+auto-detection. Send any log via syslog, HTTP API, or file upload — ExSIEM
+identifies the format and normalizes it automatically. **This document catalogs the
+major vendor families** as a curated, human-readable reference; the table below is a
+highlighted subset, **not** the full parser list.
+
+> **Parser counts, defined** (these measure different things — see SOC audit F-12):
+> - **Parser implementations:** ~3,869 `parseXxx` functions in `server/logParsers.ts`
+>   (the number in the README headline and the `## Log Parser Coverage` section).
+> - **Documented vendor families:** the curated table in this file (a readable subset
+>   of the most common vendors/formats, not every implementation).
+> - **Completeness cases:** 195 canonical-field assertions in
+>   `tests/parser-completeness.test.ts`.
+> - **Real-data corpus lines:** 397 authentic vendor log lines in
+>   `tests/fixtures/parser-corpus/` (`tests/parser-corpus.test.ts`).
+>
+> The README implementation count is verified against the source in CI
+> (`tests/parser-count-consistency.test.ts`) so the headline can never overstate the
+> real number.
 
 ## How It Works
 
-ExSIEM's parser engine tries all 78 parsers in priority order against each log line. The first parser that matches wins. Every parsed log includes a `parserUsed` field showing which parser was applied. Unknown formats get best-effort keyword-based level detection and fall through to the raw fallback.
+ExSIEM's parser engine tries its parsers in priority order against each log line. The first parser that matches wins. Every parsed log includes a `parserUsed` field showing which parser was applied. Unknown formats get best-effort keyword-based level detection and fall through to the raw fallback.
 
 **Ingestion methods:** Syslog UDP/TCP (port 5514), HTTP API (`POST /api/agents/logs`), file upload (web UI), FluentBit agent, BindPlane agent.
 

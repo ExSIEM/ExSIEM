@@ -1,14 +1,26 @@
 #!/usr/bin/env node
 /**
- * Download the world-countries TopoJSON used by ThreatWorldMap into
- * client/public/ so installs run without an external CDN dependency.
+ * Fetch the world-countries TopoJSON used by ThreatWorldMap into client/public/
+ * so installs render the threat map without an external CDN dependency.
  *
- * Runs as the prebuild step (see package.json). Skips silently when
- * the file already exists or when there's no internet (so air-gapped
- * builds still succeed — operators can drop the file in by hand).
+ * Runs as the prebuild step (see package.json).
  *
- * Source: https://github.com/topojson/world-atlas (MIT-licensed,
- * Mike Bostock). Version pinned to 2.x for stability.
+ * SOC audit F-08: a required UI data asset must NOT be silently omitted. The
+ * threat map is an OPTIONAL feature, and this script now reports an EXPLICIT
+ * build result instead of a silent skip:
+ *   - present already            → "present" (no download)
+ *   - downloaded + validated      → "downloaded"
+ *   - unobtainable (offline/error)→ a prominent WARNING that the map will render
+ *                                   without country shapes, plus how to vendor it
+ *   - REQUIRE_WORLD_ATLAS=true     → any unobtainable outcome FAILS the build
+ *                                   (exit 1) so release/air-gapped packaging can
+ *                                   assert the asset is present.
+ *
+ * Source: https://github.com/topojson/world-atlas (MIT-licensed, Mike Bostock),
+ * pinned to 2.x. For a strict-egress or air-gapped build, vendor the file:
+ *   curl -fsSL https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json \
+ *     -o client/public/world-atlas-countries-110m.json
+ * and commit it, then this step reports "present" with no network access.
  */
 const fs = require("fs");
 const path = require("path");
@@ -16,10 +28,38 @@ const https = require("https");
 
 const DEST = path.join(__dirname, "..", "client", "public", "world-atlas-countries-110m.json");
 const URL  = "https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json";
+const REQUIRED = process.env.REQUIRE_WORLD_ATLAS === "true";
 
-if (fs.existsSync(DEST)) {
-  // Skip if already present — operator may have replaced with a custom
-  // (e.g. higher-resolution 50m or 10m) version they want to preserve.
+// Explicit, non-silent termination for an unobtainable asset. Fails the build
+// when REQUIRE_WORLD_ATLAS=true; otherwise emits a prominent (multi-line) warning
+// and exits 0 so an optional-map build still succeeds — but never silently.
+function unavailable(reason) {
+  const how =
+    `      Vendor it for an air-gapped / strict-egress build:\n` +
+    `        curl -fsSL ${URL} \\\n` +
+    `          -o client/public/world-atlas-countries-110m.json\n` +
+    `      and commit the file; this step then reports "present" with no network.`;
+  if (REQUIRED) {
+    console.error(
+      `\n[fetch-world-atlas] ERROR: world-atlas asset is unavailable (${reason}) ` +
+      `and REQUIRE_WORLD_ATLAS=true.\n${how}\n`);
+    process.exit(1);
+  }
+  console.warn(
+    `\n[fetch-world-atlas] ============================================================\n` +
+    `[fetch-world-atlas] WARNING: threat-map country shapes will be MISSING (${reason}).\n` +
+    `[fetch-world-atlas] The map still renders (threat markers over a plain ocean), but\n` +
+    `[fetch-world-atlas] this is an explicit, degraded build result — not a silent skip.\n` +
+    `${how}\n` +
+    `[fetch-world-atlas] Set REQUIRE_WORLD_ATLAS=true to make this a hard build failure.\n` +
+    `[fetch-world-atlas] ============================================================\n`);
+  process.exit(0);
+}
+
+if (fs.existsSync(DEST) && fs.statSync(DEST).size > 0) {
+  // Already vendored — an operator may have dropped in a custom (higher-res 50m/10m)
+  // copy. Report the explicit "present" result and do no network access.
+  console.log(`[fetch-world-atlas] present (${fs.statSync(DEST).size} bytes) → ${DEST} (no download)`);
   process.exit(0);
 }
 
@@ -27,31 +67,32 @@ fs.mkdirSync(path.dirname(DEST), { recursive: true });
 
 const req = https.get(URL, { timeout: 15_000 }, (res) => {
   if (res.statusCode !== 200) {
-    console.error(`[fetch-world-atlas] HTTP ${res.statusCode} from CDN — skipping. ` +
-                  `Drop ${DEST} in by hand for air-gapped installs.`);
-    process.exit(0);
+    res.resume();
+    unavailable(`HTTP ${res.statusCode} from CDN`);
+    return;
   }
   const f = fs.createWriteStream(DEST);
   res.pipe(f);
   f.on("finish", () => {
     f.close();
-    const bytes = fs.statSync(DEST).size;
-    console.log(`[fetch-world-atlas] downloaded ${bytes} bytes → ${DEST}`);
+    // Validate it actually parses as TopoJSON with country geometries, so a
+    // truncated/HTML error body isn't accepted as a good asset.
+    try {
+      const doc = JSON.parse(fs.readFileSync(DEST, "utf8"));
+      if (doc.type !== "Topology" || !doc.objects || !doc.objects.countries) {
+        throw new Error("not a countries TopoJSON");
+      }
+      console.log(`[fetch-world-atlas] downloaded ${fs.statSync(DEST).size} bytes → ${DEST}`);
+    } catch (e) {
+      try { fs.unlinkSync(DEST); } catch {}
+      unavailable(`downloaded body invalid (${e.message})`);
+    }
   });
   f.on("error", (err) => {
-    console.error(`[fetch-world-atlas] write failed: ${err.message}`);
     try { fs.unlinkSync(DEST); } catch {}
-    process.exit(0);
+    unavailable(`write failed: ${err.message}`);
   });
 });
 
-req.on("error", (err) => {
-  console.error(`[fetch-world-atlas] ${err.message} — skipping. ` +
-                `Drop ${DEST} in by hand for air-gapped installs.`);
-  process.exit(0);
-});
-req.on("timeout", () => {
-  req.destroy();
-  console.error(`[fetch-world-atlas] timeout — skipping.`);
-  process.exit(0);
-});
+req.on("error", (err) => unavailable(err.message));
+req.on("timeout", () => { req.destroy(); unavailable("timeout"); });
