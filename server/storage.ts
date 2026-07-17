@@ -489,6 +489,8 @@ export interface IStorage {
 
   // Live Query (osquery-style on-demand READ-ONLY endpoint interrogation)
   createAgentQuery(query: InsertAgentQuery): Promise<AgentQuery>;
+  createAgentQueries(queries: InsertAgentQuery[]): Promise<AgentQuery[]>;
+  bumpAgentsConfig(tenantId: string, agentIds: string[]): Promise<void>;
   getAgentQueryById(id: string): Promise<AgentQuery | undefined>;
   getPendingAgentQueries(agentId: string): Promise<AgentQuery[]>;
   getAgentQueries(tenantId: string, filters?: { agentId?: string; status?: string; queryBatchId?: string; limit?: number }): Promise<AgentQuery[]>;
@@ -3212,6 +3214,27 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
+  // Bulk insert — one INSERT for the whole fleet-broadcast fan-out instead of one
+  // per agent. Atomic: either every per-agent query row is created or none is, so
+  // a failure can't leave a partial fan-out (batch row present but only a prefix
+  // of agents got queries).
+  async createAgentQueries(queries: InsertAgentQuery[]): Promise<AgentQuery[]> {
+    if (queries.length === 0) return [];
+    return await db.insert(agentQueries).values(queries as any).returning();
+  }
+
+  // Bump config_updated_at for a whole target set in ONE UPDATE (so each agent
+  // polls promptly on its next heartbeat) instead of one UPDATE per agent. Scoped
+  // to the tenant as defense-in-depth even though the ids were already resolved
+  // within the caller's tenant.
+  async bumpAgentsConfig(tenantId: string, agentIds: string[]): Promise<void> {
+    if (agentIds.length === 0) return;
+    const now = new Date();
+    await db.update(agents)
+      .set({ configUpdatedAt: now, updatedAt: now })
+      .where(and(eq(agents.tenantId, tenantId), inArray(agents.id, agentIds)));
+  }
+
   async getAgentQueryById(id: string): Promise<AgentQuery | undefined> {
     const [result] = await db.select().from(agentQueries).where(eq(agentQueries.id, id));
     return result;
@@ -5629,6 +5652,21 @@ export class MemStorage implements IStorage {
     } as any;
     this.agentQueriesMap.set(record.id, record);
     return record;
+  }
+
+  async createAgentQueries(queries: InsertAgentQuery[]): Promise<AgentQuery[]> {
+    const out: AgentQuery[] = [];
+    for (const q of queries) out.push(await this.createAgentQuery(q));
+    return out;
+  }
+
+  async bumpAgentsConfig(tenantId: string, agentIds: string[]): Promise<void> {
+    this.agents = this.agents || new Map();
+    const now = new Date();
+    for (const id of agentIds) {
+      const a = this.agents.get(id);
+      if (a && (a as any).tenantId === tenantId) { (a as any).configUpdatedAt = now; (a as any).updatedAt = now; }
+    }
   }
 
   async getAgentQueryById(id: string): Promise<AgentQuery | undefined> {

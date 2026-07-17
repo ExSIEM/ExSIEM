@@ -9,9 +9,18 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.315.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.319.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.318.0) — Round 195: offense-evidence integrity — the SOC audit's two HIGH forensic blockers (FIND-02 + FIND-04).**
+> **Latest (2.319.0) — Round 199: v11 audit triage FIND-15 — fleet-broadcast fan-out was N+1 + non-atomic.**
+> `POST /api/agents/queries/broadcast` created its per-agent queries in a serial loop — one INSERT + one UPDATE per target
+> (~2N round-trips for up to 1000 agents) — and the unguarded per-item insert meant one failure 500'd the request while the
+> batch row already claimed `totalTargets=N` and only a **prefix** of agents had queries (a partial fan-out those agents would
+> still execute). It now bulk-inserts all signed rows in **one atomic statement** (a failure inserts zero rows — no partial
+> fan-out) and bumps `config_updated_at` for the whole set in **one tenant-scoped UPDATE**. New live-Postgres
+> `broadcast-fanout` test (7 checks incl. atomicity + tenant-scoping); gate invariant #403. tsc + gate (597) + smoke (13,882)
+> green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Round 195: offense-evidence integrity — the SOC audit's two HIGH forensic blockers (FIND-02 + FIND-04).**
 > Closes the audit's headline finding: an offense's `log_count` must equal the unique source logs mapped to it, and evidence mapping must never be lost or corrupt a transaction. **FIND-02 (HIGH) — count vs evidence:** `log_count` was incremented `+1` per stitched alert while `log_offense_mapping` had no unique constraint (so `ON CONFLICT DO NOTHING` was a no-op), so one ransomware log producing two correlation alerts + a SOAR alert showed `log_count=3` against **one** mapped log — the Logs tab could not substantiate the count. A unique `(log_id, offense_id)` index now makes the conflict clause real, and both engines (correlation + alert-stitching) increment `log_count` only by the rows that actually insert. **FIND-04 (HIGH) — pre-write FK race:** single-event rules evaluate from `onPreWrite`, before the source log is committed, so `createOffenseFromAlert` inserted `log_offense_mapping` rows referencing not-yet-persisted UUIDs → `log_offense_mapping_log_id_security_logs_id_fk` violations that rolled back the whole offense. Mapping now happens **outside** the offense transaction via a shared `offenseEvidence` module: only already-persisted logs are mapped; a not-yet-committed log is queued and reconciled after the next batch flush (when its row exists), bumping `log_count` as each mapping lands — so an FK race can never abort offense creation. **Runtime-proven** against live Postgres (10/10): the exact audit scenario (1 log → 3 alerts → `log_count=1`, not 3), pre-persist mapping queues without throwing then reconciles to `log_count=2` after the log lands, and the unique index blocks raw duplicates. tsc + security gate green (+12 invariants #399–#402, gate now 593); smoke 13,882. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.317.0) — Round 194: triage of an external SOC acceptance audit (2.312.0, 15 findings) — 7 verified fixes incl. agent-attribution + a detection false-positive.**

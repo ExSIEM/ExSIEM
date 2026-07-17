@@ -4607,6 +4607,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "alertStitchingEngine: both stitch and new-offense paths must map source logs via recordOffenseLogMappings");
 }
 
+// ── 403. Fleet live-query broadcast must bulk-insert queries (no per-item N+1 / partial fan-out) ─
+{
+  const rt = read("server/routes.ts");
+  // The broadcast handler used to INSERT one agent_queries row + UPDATE one agent
+  // per target in a serial loop (~2N round-trips); a failure mid-loop left a
+  // PARTIAL fan-out (batch claimed totalTargets=N but only a prefix had queries).
+  // It must build all rows then bulk-insert them (atomic) and bump config once.
+  ok(/await storage\.createAgentQueries\(queryRows as any\)/.test(rt) &&
+     !/for \(const agent of targets\) \{[\s\S]{0,400}await storage\.createAgentQuery\(/.test(rt),
+    "routes.ts broadcast: must bulk-insert queries via createAgentQueries, not one createAgentQuery per agent in a loop");
+  ok(/await storage\.bumpAgentsConfig\(tenantId, targets\.map/.test(rt),
+    "routes.ts broadcast: must bump config_updated_at for the whole target set in one bumpAgentsConfig call");
+  const st = read("server/storage.ts");
+  ok(/async createAgentQueries\(queries: InsertAgentQuery\[\]\): Promise<AgentQuery\[\]>/.test(st) &&
+     /db\.insert\(agentQueries\)\.values\(queries as any\)\.returning\(\)/.test(st),
+    "storage.createAgentQueries must bulk-insert in one statement (atomic — no partial fan-out)");
+  ok(/async bumpAgentsConfig\(tenantId: string, agentIds: string\[\]\): Promise<void>/.test(st) &&
+     /and\(eq\(agents\.tenantId, tenantId\), inArray\(agents\.id, agentIds\)\)/.test(st),
+    "storage.bumpAgentsConfig must be a single tenant-scoped UPDATE over the id set");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

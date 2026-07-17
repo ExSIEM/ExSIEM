@@ -2,6 +2,27 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.319.0] - 2026-07-17
+
+### Fixed (Round 199 — v11 audit triage FIND-15: broadcast fan-out was N+1 + non-atomic)
+- **The fleet live-query broadcast created its per-agent queries in a serial loop** (`POST /api/agents/queries/broadcast`,
+  `server/routes.ts`): for each of up to `MAX_BROADCAST_TARGETS` (1000) targets it issued one `createAgentQuery` INSERT **plus**
+  one `updateAgent(configUpdatedAt)` UPDATE — ~2N sequential DB round-trips that held a pool connection and scaled request
+  latency linearly with fleet size. Worse, the per-item `createAgentQuery` had **no guard**: one failing insert threw out of
+  the loop and 500'd the request, but the batch row already existed claiming `totalTargets = N` while only a **prefix** of
+  agents had queries created — a **partial, inconsistent fan-out** (those agents would still poll and execute) with no
+  partial-success reporting.
+- **Fix:** the handler now builds every signed per-agent row (signatures are still minted individually per `agentId`) and
+  inserts them in **one bulk `storage.createAgentQueries(...)`** statement — atomic, so a failure inserts **zero** rows (no
+  partial fan-out) — then bumps `config_updated_at` for the whole target set in **one tenant-scoped `storage.bumpAgentsConfig`
+  UPDATE**. The config bump is best-effort (agents poll on their interval regardless) and now logs instead of silently
+  swallowing. Two new storage methods (`createAgentQueries`, `bumpAgentsConfig`) back this on both the DB and in-memory stores.
+
+Verified with a new live-Postgres test `tests/broadcast-fanout.test.ts` (7 assertions): the bulk insert creates every row;
+a failing bulk insert inserts **zero** rows (atomicity — no partial fan-out); and `bumpAgentsConfig` advances
+`config_updated_at` for exactly the target set and is **tenant-scoped** (cannot bump another tenant's agent). Gate invariant
+#403 pins the bulk-insert + single-UPDATE shape. tsc + gate (597) + smoke (13,882) green.
+
 ## [2.318.0] - 2026-07-17
 
 ### Fixed (Round 195 — offense-evidence integrity: the SOC audit's two HIGH forensic blockers)

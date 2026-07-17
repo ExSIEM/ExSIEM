@@ -4062,28 +4062,38 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Fan out: one signed, TTL-bounded per-agent query each. Each is signed
       // individually over ITS agentId, so a signature only validates for the
       // agent it was minted for (per-agent tamper/replay detection unchanged).
-      for (const agent of targets) {
-        const signature = computeQuerySignature({
+      // Build every row, then insert them in ONE bulk statement instead of one
+      // INSERT + one UPDATE per agent (~2N serial round-trips that scaled latency
+      // linearly with fleet size). The bulk insert is atomic, so a failure can no
+      // longer leave a PARTIAL fan-out — the old per-item loop threw out mid-way,
+      // 500ing the request while the batch row already claimed totalTargets=N and
+      // a prefix of agents had queries they would still poll and execute.
+      const queryRows = targets.map((agent: any) => ({
+        tenantId,
+        agentId: agent.id,
+        queryBatchId: batch.id,
+        queryType: validated.queryType!,
+        params: validated.params!,
+        status: "pending",
+        requestedBy: userId,
+        ttlSecs: ttl,
+        signature: computeQuerySignature({
           agentId: agent.id,
           queryType: validated.queryType!,
           params: validated.params!,
           createdAt,
           ttlSecs: ttl,
-        });
-        await storage.createAgentQuery({
-          tenantId,
-          agentId: agent.id,
-          queryBatchId: batch.id,
-          queryType: validated.queryType!,
-          params: validated.params!,
-          status: "pending",
-          requestedBy: userId,
-          ttlSecs: ttl,
-          signature,
-          createdAt,
-        } as any);
-        // Bump configUpdatedAt so each agent polls promptly on its next heartbeat.
-        try { await storage.updateAgent(agent.id, { configUpdatedAt: new Date() } as any); } catch {}
+        }),
+        createdAt,
+      }));
+      await storage.createAgentQueries(queryRows as any);
+      // Bump configUpdatedAt for the whole target set in one UPDATE so each agent
+      // polls promptly. Best-effort: agents still poll on their interval regardless,
+      // so a bump failure must not 500 a fan-out whose queries are already created.
+      try {
+        await storage.bumpAgentsConfig(tenantId, targets.map((a: any) => a.id));
+      } catch (e: any) {
+        routeLog.warn(`broadcast configUpdatedAt bump failed (agents will still poll on interval): ${e?.message ?? String(e)}`);
       }
 
       await storage.recordAgentActivity({
