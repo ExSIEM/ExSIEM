@@ -2,6 +2,41 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.338.0] - 2026-07-17
+
+### Fixed (Round 218 — SOC audit 2.323.0: F-03 syslog parity + F-12 parser-count docs + F-08 world-map build)
+Closes the remaining actionable SOC-audit findings. With this round, **every code-relevant finding in the
+2.323.0 acceptance audit (F-01..F-13) is resolved or accounted for**: F-01/F-02 (Round 214), F-04 (215),
+F-09 (216), F-13 (217), and now F-03/F-08/F-12; F-05/F-07/F-10/F-11 were fixed in earlier rounds and F-06
+(tsc >20 min) is not reproducible on current `main` (clean `tsc --noEmit` runs in ~6s).
+
+- **F-03 (MEDIUM) — syslog retention depended on the transport.** A benign event (e.g. a low/benign Windows
+  4104) was retained through the direct syslog listener but dropped through the Linux agent's local syslog
+  forwarder. The agent stripped the PRI, guessed the level from keywords, and forced `category="syslog"`,
+  while the direct listener (`server/syslogWorker.ts`) derives level from the PRI severity and category from
+  the PRI facility — so the same raw line reached the security gate with a different level/category and a
+  different retention decision. The agent forwarder now derives `{ level, category }` from the PRI using the
+  **same mapping tables** as the server (`normalizeSyslogLevelCategory`), falling back to the server's no-PRI
+  default (pri 14 → user/info). A new test proves the agent's PRI→level and PRI→category tables are
+  byte-identical to the server's.
+- **F-12 (LOW) — parser counts were internally inconsistent.** The README claimed "3,869 Log Parsers" while
+  `docs/SUPPORTED_LOG_SOURCES.md` said "78 built-in parsers" and that the engine "tries all 78 parsers" —
+  three undefined numbers, and "78" contradicted both the ~3,869 real parser implementations and its own
+  table. The docs now **define** each metric (parser implementations ~3,869 / documented vendor families /
+  195 completeness cases / 397 corpus lines), and a new invariant test verifies the README headline against
+  the actual `parseXxx` count in `server/logParsers.ts` so it can never overstate the real number.
+- **F-08 (MEDIUM) — the world-map asset could be silently omitted.** `tools/fetch-world-atlas.cjs` downloaded
+  the TopoJSON at prebuild and, on any failure (offline/DNS/non-200), printed a one-line "skipping" and
+  exited 0 — so an air-gapped build could ship successfully with a missing/nonfunctional threat map. It now
+  reports an **explicit** result: present / downloaded (validated as real countries TopoJSON), or a prominent
+  multi-line WARNING when unobtainable; and **`REQUIRE_WORLD_ATLAS=true` makes an unobtainable asset a hard
+  build failure** (exit 1) for release/air-gapped packaging. The `ThreatWorldMap` runtime CDN fallback is now
+  **opt-in only** (`VITE_ALLOW_MAP_CDN=true`), off by default, so strict-egress deployments never reach an
+  external CDN at runtime.
+
+Three new tests (`syslog-agent-parity` 13, `parser-count-consistency` 10, `world-atlas-explicit-build` 8),
+all registered in CI. tsc + security gate green.
+
 ## [2.337.0] - 2026-07-17
 
 ### Fixed (Round 217 — SOC audit 2.323.0 F-13: bound the untrusted Sigma YAML parse)
