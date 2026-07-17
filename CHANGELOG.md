@@ -2,6 +2,33 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.322.0] - 2026-07-17
+
+### Fixed (Round 202 — SOC audit FIND-05: clear all production HIGH dependency advisories)
+FIND-05 was the last remaining High from the 2.312.0 SOC acceptance audit. `npm audit --omit=dev`
+reported 12 production advisories (5 high, 6 moderate, 1 low); all five **high** advisories are now
+cleared and the production audit reports **0 high, 0 critical**.
+
+- **multer** `^2.0.2` (resolved 2.1.1) → `^2.2.0`. Fixes GHSA-72gw-mp4g-v24j (high) — Denial of
+  Service via deeply nested multipart field names.
+- **piscina** `^5.1.4` → `^5.2.0`. Fixes GHSA-x9g3-xrwr-cwfg (high) — prototype-pollution gadget that
+  can escalate to remote code execution via an inherited `options.filename`.
+- **@dsnp/parquetjs** `^1.8.7` → `^1.8.8`, which depends on **thrift 0.23.0** (was 0.21.0) — clearing
+  the two high Apache Thrift advisories (GHSA-526f-jxpj-jmg2 uncontrolled recursion;
+  GHSA-r67j-r569-jrwp path traversal / HTTP request-response splitting / resource exhaustion).
+- **form-data** pinned to `^4.0.6` (was resolving 4.0.5), plus a scoped override of `@types/request`'s
+  transitive `form-data` to `^2.5.6` — fixing GHSA-hmw2-7cc7-3qxx (high) CRLF injection via unescaped
+  multipart field names, without breaking @types/request's 2.x requirement.
+- The 6 moderate + 1 low advisories (esbuild, the @google-cloud/storage / gaxios / retry-request /
+  teeny-request chain, js-yaml, uuid) are not part of FIND-05's High scope and remain — they require
+  breaking upgrades to the Google Cloud SDK and carry no High/Critical exposure.
+- **Verification:** the upgraded libraries were functionally exercised, not just installed — a parquet
+  write+read round-trip (exercises thrift 0.23 serialization), a piscina worker-pool run, and a
+  multer/form-data/thrift load smoke — plus full tsc and the 13,882-assertion smoke suite. A new gate
+  invariant (#406) asserts both the pinned package.json ranges and the lockfile-resolved versions meet
+  the patched floors, so a future downgrade is caught.
+- Security-regression gate: **+6 invariants (#406)**. tsc clean; smoke 13,882 pass.
+
 ## [2.321.0] - 2026-07-17
 
 ### Fixed (Round 201 — v11 audit triage FIND-17/18/19: query-efficiency lows)

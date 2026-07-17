@@ -4663,6 +4663,29 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "dbOptimize must index integration_connectors for the per-alert notification hot path");
 }
 
+// ── 406. Production dependency advisories cleared: patched versions pinned + resolved (FIND-05) ─
+{
+  const pkg = JSON.parse(read("package.json"));
+  const lock = JSON.parse(read("package-lock.json"));
+  const floor = (r: any): number[] => String(r ?? "0.0.0").replace(/^[\^~>=vV\s]+/, "").split("-")[0].split(".").map((n: string) => parseInt(n, 10) || 0);
+  const atLeast = (r: any, min: number[]): boolean => { const [x, y, z] = floor(r); const [a, b, c] = min; return x > a || (x === a && (y > b || (y === b && z >= c))); };
+  const resolved = (p: string): string | undefined => lock.packages?.[`node_modules/${p}`]?.version;
+  // The three direct HIGH advisories — pinned range AND lockfile-resolved version.
+  ok(atLeast(pkg.dependencies["multer"], [2, 2, 0]) && atLeast(resolved("multer"), [2, 2, 0]),
+    "multer must be >= 2.2.0 (DoS via deeply nested field names)");
+  ok(atLeast(pkg.dependencies["piscina"], [5, 2, 0]) && atLeast(resolved("piscina"), [5, 2, 0]),
+    "piscina must be >= 5.2.0 (prototype-pollution gadget -> RCE)");
+  ok(atLeast(pkg.dependencies["@dsnp/parquetjs"], [1, 8, 8]) && atLeast(resolved("@dsnp/parquetjs"), [1, 8, 8]),
+    "@dsnp/parquetjs must be >= 1.8.8 (pulls patched thrift 0.23)");
+  // The two transitive HIGH advisories — closed via resolution + override floor.
+  ok(atLeast(resolved("thrift"), [0, 23, 0]),
+    "thrift must resolve >= 0.23.0 (uncontrolled recursion / path traversal)");
+  ok(atLeast(resolved("form-data"), [4, 0, 6]),
+    "form-data must resolve >= 4.0.6 (CRLF injection)");
+  ok(atLeast(pkg.overrides?.["form-data"], [4, 0, 6]),
+    "package.json overrides must pin form-data >= 4.0.6");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

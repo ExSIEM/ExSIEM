@@ -11,7 +11,10 @@
 
 **Version 2.321.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.321.0) — Round 201: v11 audit triage FIND-17/18/19 — query-efficiency lows.**
+> **Latest (2.322.0) — Round 202: SOC audit FIND-05 — clear all 5 production HIGH dependency advisories.**
+> The last remaining HIGH from the 2.312.0 SOC acceptance audit. `npm audit --omit=dev` reported 12 production advisories (5 high, 6 moderate, 1 low); the five **high** ones are now cleared: **multer** 2.1.1→**2.2.0** (DoS via deeply nested field names), **piscina** 5.1.4→**5.2.0** (prototype-pollution gadget → RCE via inherited `options.filename`), **@dsnp/parquetjs** 1.8.7→**1.8.8** (pulls patched **thrift 0.23.0**, closing uncontrolled-recursion + path-traversal/request-splitting), and **form-data** →**4.0.6** / **2.5.6** (CRLF injection via unescaped multipart field names) pinned through package `overrides`. Prod audit now reports **0 high, 0 critical** (down from 5 high). The upgraded libraries were functionally exercised — parquet write+read round-trip (thrift 0.23 serialization), piscina worker-pool run, and multer/form-data/thrift load smoke — plus full tsc + smoke. A new gate invariant reads both the pinned ranges and the lockfile-resolved versions, so a downgrade regression is caught. _Remaining audit items: FIND-07 (offline installer) + FIND-12/13/14 (test-tooling); FIND-15 is environment-blocked._ tsc + security gate green (+6 invariants #406); smoke 13,882. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.321.0) — Round 201: v11 audit triage FIND-17/18/19 — query-efficiency lows.**
 > The agent poll endpoints (`actions/pending`, `queries/pending`) flipped each row `pending → sent` with one UPDATE per row
 > on every poll of every agent — now one guarded bulk UPDATE (`markAgent{Actions,Queries}Sent`, idempotent via
 > `status='pending'`). Offense-notes enrichment resolved authors one `getUser` per id — now one `getUsersByIds` query. And
