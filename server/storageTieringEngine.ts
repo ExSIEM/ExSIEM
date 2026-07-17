@@ -196,6 +196,23 @@ export async function sweepColdTmp(): Promise<number> {
   }
 }
 
+// Encrypt a cold blob for write, choosing envelope (per-file DEK wrapped by the KEK,
+// opt-in via EXSIEM_COLD_ENVELOPE_ENCRYPTION) or the direct-KEK scheme. Returns the
+// ciphertext plus the metadata to persist (the envelope wrapped-DEK goes in keyId →
+// encryption_key_id). The reader routes on `algorithm`, so either scheme reads back.
+async function encryptColdForWrite(
+  blob: Buffer,
+  aad: string,
+): Promise<{ blob: Buffer; algorithm: string; iv: string; authTag: string; keyId: string | null }> {
+  const mod = await import("./coldTierEncryption");
+  if (mod.coldEnvelopeEnabled()) {
+    const enc = mod.encryptColdBlobEnvelope(blob, aad);
+    return { blob: enc.ciphertext, algorithm: enc.algorithm, iv: enc.iv.toString("hex"), authTag: enc.authTag.toString("hex"), keyId: enc.wrappedKey };
+  }
+  const enc = mod.encryptColdBlob(blob, aad);
+  return { blob: enc.ciphertext, algorithm: enc.algorithm, iv: enc.iv.toString("hex"), authTag: enc.authTag.toString("hex"), keyId: null };
+}
+
 async function transitionWarmToCold(tenantId: string, config: TierConfig): Promise<number> {
   // Serialize per-tenant across nodes (leader-flap guard); skip if another holds it.
   const result = await withColdTierLock(tenantId, () => _transitionWarmToColdLocked(tenantId, config));
@@ -250,6 +267,7 @@ async function _transitionWarmToColdLocked(tenantId: string, config: TierConfig)
     let encryptionAlgorithm: string | null = null;
     let encryptionIv: string | null = null;
     let encryptionAuthTag: string | null = null;
+    let encryptionKeyId: string | null = null; // envelope: the wrapped-DEK metadata
     const shouldEncrypt = coldBucket?.encryptionEnabled === true;
     if (shouldEncrypt) {
       const { coldEncryptionAvailable } = await import("./coldTierEncryption");
@@ -284,12 +302,12 @@ async function _transitionWarmToColdLocked(tenantId: string, config: TierConfig)
         // to a bucket or moving into the local cold dir.
         let blob = await fs.readFile(tmpPath);
         if (shouldEncrypt) {
-          const { encryptColdBlob } = await import("./coldTierEncryption");
-          const enc = encryptColdBlob(blob, `${tenantId}:${objectKey}`);
-          blob = enc.ciphertext;
+          const enc = await encryptColdForWrite(blob, `${tenantId}:${objectKey}`);
+          blob = enc.blob;
           encryptionAlgorithm = enc.algorithm;
-          encryptionIv = enc.iv.toString("hex");
-          encryptionAuthTag = enc.authTag.toString("hex");
+          encryptionIv = enc.iv;
+          encryptionAuthTag = enc.authTag;
+          encryptionKeyId = enc.keyId;
           fileSizeBytes = blob.length;
         }
         if (coldBucket) {
@@ -357,12 +375,12 @@ async function _transitionWarmToColdLocked(tenantId: string, config: TierConfig)
         const { gzipSync } = await import("zlib");
         let blob = gzipSync(Buffer.from(ndjson));
         if (shouldEncrypt) {
-          const { encryptColdBlob } = await import("./coldTierEncryption");
-          const enc = encryptColdBlob(blob, `${tenantId}:${objectKey}`);
-          blob = enc.ciphertext;
+          const enc = await encryptColdForWrite(blob, `${tenantId}:${objectKey}`);
+          blob = enc.blob;
           encryptionAlgorithm = enc.algorithm;
-          encryptionIv = enc.iv.toString("hex");
-          encryptionAuthTag = enc.authTag.toString("hex");
+          encryptionIv = enc.iv;
+          encryptionAuthTag = enc.authTag;
+          encryptionKeyId = enc.keyId;
         }
         await writeToBucket(coldBucket, objectKey, blob);
         fileSizeBytes = blob.length;
@@ -370,15 +388,15 @@ async function _transitionWarmToColdLocked(tenantId: string, config: TierConfig)
         // Local fallback: the unencrypted path stores gzip(ndjson) and the
         // reader gunzips, so encrypt the gzipped bytes (reader: decrypt → gunzip).
         const { gzipSync } = await import("zlib");
-        const { encryptColdBlob } = await import("./coldTierEncryption");
-        const enc = encryptColdBlob(gzipSync(Buffer.from(ndjson)), `${tenantId}:${objectKey}`);
+        const enc = await encryptColdForWrite(gzipSync(Buffer.from(ndjson)), `${tenantId}:${objectKey}`);
         encryptionAlgorithm = enc.algorithm;
-        encryptionIv = enc.iv.toString("hex");
-        encryptionAuthTag = enc.authTag.toString("hex");
+        encryptionIv = enc.iv;
+        encryptionAuthTag = enc.authTag;
+        encryptionKeyId = enc.keyId;
         const finalPath = coldLocalPath(objectKey);
         await fs.mkdir(path.dirname(finalPath), { recursive: true });
-        await fs.writeFile(finalPath, enc.ciphertext);
-        fileSizeBytes = enc.ciphertext.length;
+        await fs.writeFile(finalPath, enc.blob);
+        fileSizeBytes = enc.blob.length;
       } else {
         // Record the actual on-disk (gzip-compressed) size, not the uncompressed
         // NDJSON length — the latter made the storage-settings compression-ratio card
@@ -436,7 +454,8 @@ async function _transitionWarmToColdLocked(tenantId: string, config: TierConfig)
               UPDATE log_object_references
               SET encryption_algorithm = ${encryptionAlgorithm},
                   encryption_iv        = ${encryptionIv},
-                  encryption_auth_tag  = ${encryptionAuthTag}
+                  encryption_auth_tag  = ${encryptionAuthTag},
+                  encryption_key_id    = ${encryptionKeyId}
               WHERE tenant_id = ${tenantId}
                 AND object_key = ${objectKey}
             `);
@@ -1040,6 +1059,45 @@ export function startStorageTiering(): void {
 
 export function stopStorageTiering(): void {
   if (tieringTimer) { clearInterval(tieringTimer); tieringTimer = null; }
+}
+
+// KEK rotation: re-wrap the per-file DEKs of envelope-encrypted cold objects to the
+// CURRENT primary KEK, WITHOUT reading or rewriting the (multi-GB) blobs — only the
+// tiny wrapped-DEK metadata (encryption_key_id) changes. This is the payoff of
+// envelope encryption. Operational flow: add a new EXSIEM_COLD_MASTER_KEY (the new
+// primary) while keeping the previous key in EXSIEM_COLD_MASTER_KEY_RING so in-flight
+// DEKs still unwrap, then run this. Idempotent: a DEK already wrapped by the primary
+// is skipped.
+export async function rewrapColdTierKeys(opts: { tenantId?: string; limit?: number } = {}): Promise<{ scanned: number; rewrapped: number }> {
+  const { rewrapColdKey, coldPrimaryKeyId } = await import("./coldTierEncryption");
+  const primary = coldPrimaryKeyId();
+  if (!primary) {
+    tlog.warn("rewrapColdTierKeys: no cold master key configured — nothing to do");
+    return { scanned: 0, rewrapped: 0 };
+  }
+  const res: any = await db.execute(sql`
+    SELECT id, encryption_key_id AS wrapped
+    FROM log_object_references
+    WHERE encryption_algorithm = 'aes-256-gcm-env' AND encryption_key_id IS NOT NULL
+    ${opts.tenantId ? sql`AND tenant_id = ${opts.tenantId}` : sql``}
+    LIMIT ${opts.limit ?? 10000}
+  `);
+  const rows: Array<{ id: string; wrapped: string }> = res.rows ?? res ?? [];
+  let rewrapped = 0;
+  for (const r of rows) {
+    if (!r.wrapped) continue;
+    try {
+      const next = rewrapColdKey(r.wrapped);
+      if (next !== r.wrapped) {
+        await db.execute(sql`UPDATE log_object_references SET encryption_key_id = ${next} WHERE id = ${r.id}`);
+        rewrapped++;
+      }
+    } catch (err: any) {
+      tlog.error(`rewrapColdTierKeys: failed to re-wrap ref ${r.id}: ${err?.message ?? String(err)}`);
+    }
+  }
+  tlog.info(`rewrapColdTierKeys: scanned ${rows.length}, re-wrapped ${rewrapped} DEK(s) to primary KEK '${primary}' (blobs untouched)`);
+  return { scanned: rows.length, rewrapped };
 }
 
 // Manual trigger

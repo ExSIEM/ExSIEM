@@ -239,6 +239,8 @@ jobs:
         run: npx tsx tests/threat-intel-matching.test.ts
       - name: Cold-tier deferred (warm→cold advisory lock; plaintext tmp Parquet 0700 + finally-cleanup + boot sweep)
         run: npx tsx tests/cold-tier-deferred.test.ts
+      - name: Cold-tier envelope encryption (per-file DEK wrapped by KEK keyring; rotation without blob re-encrypt)
+        run: npx tsx tests/cold-tier-envelope-encryption.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)

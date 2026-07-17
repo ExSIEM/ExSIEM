@@ -618,8 +618,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/cipher\.setAAD\(/.test(ce) && /decipher\.setAAD\(/.test(ce) && /aes-256-gcm-aad/.test(ce),
     "coldTierEncryption.ts: must bind tenant/object context as GCM AAD (blocks cross-tenant cold-blob swap)");
   const st = stripComments(read("server/storageTieringEngine.ts"));
-  ok(/encryptColdBlob\([^)]*`\$\{tenantId\}:\$\{objectKey\}`\)/.test(st),
-    "storageTieringEngine.ts: cold encrypt must pass the tenant:objectKey AAD");
+  // The cold encrypt now routes through encryptColdForWrite(blob, aad) (direct OR
+  // envelope). The call sites must still pass the tenant:objectKey AAD, and the helper
+  // must forward it to BOTH the direct and envelope encryptors.
+  ok(/encryptColdForWrite\([^)]*`\$\{tenantId\}:\$\{objectKey\}`\)/.test(st),
+    "storageTieringEngine.ts: cold encrypt must pass the tenant:objectKey AAD (via encryptColdForWrite)");
+  ok(/encryptColdBlobEnvelope\(blob, aad\)/.test(st) && /encryptColdBlob\(blob, aad\)/.test(st),
+    "storageTieringEngine.ts: encryptColdForWrite must forward the AAD to both the envelope and direct encryptors");
 }
 
 // ── 64. ORI API token must bind tenant as GCM AAD ──────────────────────────────

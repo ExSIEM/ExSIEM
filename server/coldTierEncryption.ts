@@ -15,10 +15,14 @@
  *
  * Does NOT protect against an attacker who has BOTH the master key and
  * the ciphertext — operators must store EXSIEM_COLD_MASTER_KEY in a
- * KMS / Secrets Manager and rotate periodically. The schema's
- * encryptionKeyId column is reserved for the future envelope-encryption
- * upgrade (per-file DEK wrapped with the master key) which lets us
- * rotate without re-encrypting historical data.
+ * KMS / Secrets Manager and rotate periodically. Two schemes are supported:
+ *   - DIRECT (default): the master key (KEK) encrypts each blob directly.
+ *   - ENVELOPE (opt-in, EXSIEM_COLD_ENVELOPE_ENCRYPTION=true): a random
+ *     per-file DEK encrypts the blob and is WRAPPED by the KEK, stored in
+ *     encryption_key_id. This lets the KEK rotate by re-wrapping only the tiny
+ *     DEKs (rewrapColdKey / rewrapColdTierKeys — no multi-GB re-encrypt) and
+ *     limits a leaked DEK's blast radius to one file. See the "Envelope
+ *     encryption" section below.
  *
  * Algorithm choice: AES-256-GCM
  *   - Authenticated (catches tampering — the auth tag fails on any flip)
@@ -183,4 +187,213 @@ export function decryptColdBlob(
  */
 export function coldEncryptionAvailable(): boolean {
   return getColdMasterKey() !== null;
+}
+
+// ── Envelope encryption (per-file DEK wrapped by a KEK keyring) ───────────────
+//
+// The direct scheme above encrypts every blob with the one master key (KEK). Envelope
+// encryption instead:
+//   1. generates a random per-file Data Encryption Key (DEK),
+//   2. encrypts the blob with the DEK (AES-256-GCM, tenant/object AAD as before),
+//   3. WRAPS the DEK by encrypting it with the master KEK,
+//   4. stores the wrapped DEK (+ its own IV/tag + the KEK id) in the object's
+//      encryption_key_id metadata column.
+// Benefits: KEK rotation re-wraps only the tiny DEKs (no multi-GB re-encrypt — see
+// rewrapColdKey), and a leaked single DEK exposes one file, not the whole tier.
+// The blob's IV/authTag still live in encryption_iv/encryption_auth_tag exactly like
+// the direct scheme, so only the DB metadata differs; the file stays pure ciphertext.
+//
+// Backward/opt-in: the WRITER only uses envelope when EXSIEM_COLD_ENVELOPE_ENCRYPTION
+// is "true" (default off → byte-for-byte the current direct scheme). The READER routes
+// on the persisted algorithm marker, so envelope blobs always read even if the flag is
+// later turned off, and legacy direct blobs always read regardless.
+const ALGO_ENV = "aes-256-gcm-env";
+const WRAP_VERSION = "1";
+
+/** True iff the operator opted the cold WRITER into envelope encryption. */
+export function coldEnvelopeEnabled(): boolean {
+  return process.env.EXSIEM_COLD_ENVELOPE_ENCRYPTION === "true";
+}
+
+// Deterministic short id for a KEK so the same key always resolves the same id
+// (used when the operator doesn't name keys explicitly).
+function fingerprintKek(key: Buffer): string {
+  return "kek-" + crypto.createHash("sha256").update(key).digest("hex").slice(0, 12);
+}
+
+interface Keyring {
+  primaryId: string;
+  keys: Map<string, Buffer>; // keyId → 32-byte KEK (primary + any retired keys)
+}
+let _keyringCached: Keyring | null = null;
+
+/**
+ * Build the KEK keyring: the primary key (EXSIEM_COLD_MASTER_KEY, id from
+ * EXSIEM_COLD_MASTER_KEY_ID or a deterministic fingerprint) plus any retired keys in
+ * EXSIEM_COLD_MASTER_KEY_RING (JSON `{"<keyId>":"<hex32>", …}`) so DEKs wrapped by an
+ * older KEK can still be unwrapped after rotation. Returns null if no primary key.
+ */
+export function getColdKeyring(): Keyring | null {
+  if (_keyringCached) return _keyringCached;
+  const primary = getColdMasterKey();
+  if (!primary) return null;
+
+  const primaryId = sanitizeKeyId(process.env.EXSIEM_COLD_MASTER_KEY_ID || fingerprintKek(primary));
+  const keys = new Map<string, Buffer>();
+  keys.set(primaryId, primary);
+
+  const ringRaw = process.env.EXSIEM_COLD_MASTER_KEY_RING;
+  if (ringRaw) {
+    try {
+      const parsed = JSON.parse(ringRaw) as Record<string, string>;
+      for (const [rawId, hex] of Object.entries(parsed)) {
+        const id = sanitizeKeyId(rawId);
+        const buf = Buffer.from(hex, "hex");
+        if (buf.length !== 32) { elog.error(`EXSIEM_COLD_MASTER_KEY_RING key '${id}' is not 32 bytes — ignored`); continue; }
+        if (!keys.has(id)) keys.set(id, buf);
+      }
+    } catch (err: any) {
+      elog.error(`EXSIEM_COLD_MASTER_KEY_RING is not valid JSON — retired keys unavailable: ${err?.message ?? err}`);
+    }
+  }
+  _keyringCached = { primaryId, keys };
+  return _keyringCached;
+}
+
+// keyIds are embedded in a ':'-delimited metadata string, so they must not contain ':'.
+function sanitizeKeyId(id: string): string {
+  const s = String(id).replace(/[^A-Za-z0-9_.-]/g, "");
+  return s.length > 0 ? s.slice(0, 64) : "kek-unnamed";
+}
+
+/** Wrap (encrypt) a DEK with a KEK. Returns the serialized wrapped-key metadata string. */
+function wrapDek(dek: Buffer, kekId: string, kek: Buffer): string {
+  const iv = crypto.randomBytes(IV_BYTES);
+  const cipher = crypto.createCipheriv(ALGO, kek, iv);
+  const ct = Buffer.concat([cipher.update(dek), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  // env:<ver>:<kekId>:<dekIvHex>:<dekTagHex>:<wrappedDekHex>
+  return ["env", WRAP_VERSION, kekId, iv.toString("hex"), tag.toString("hex"), ct.toString("hex")].join(":");
+}
+
+interface ParsedWrap { version: string; kekId: string; iv: Buffer; tag: Buffer; wrapped: Buffer; }
+function parseWrappedKey(s: string): ParsedWrap {
+  const parts = (s || "").split(":");
+  if (parts.length !== 6 || parts[0] !== "env") {
+    throw new Error("cold-tier wrapped key is malformed (expected env:<ver>:<kekId>:<iv>:<tag>:<wrapped>)");
+  }
+  const [, version, kekId, ivHex, tagHex, wrappedHex] = parts;
+  return { version, kekId, iv: Buffer.from(ivHex, "hex"), tag: Buffer.from(tagHex, "hex"), wrapped: Buffer.from(wrappedHex, "hex") };
+}
+
+/** Unwrap a DEK using the KEK named in the wrapped-key string (looked up in the keyring). */
+function unwrapDek(wrappedKey: string): Buffer {
+  const keyring = getColdKeyring();
+  if (!keyring) throw new Error("cold-tier envelope decrypt requested but no master key is configured");
+  const w = parseWrappedKey(wrappedKey);
+  if (w.version !== WRAP_VERSION) throw new Error(`unsupported cold-tier wrap version: ${w.version}`);
+  const kek = keyring.keys.get(w.kekId);
+  if (!kek) throw new Error(`cold-tier KEK '${w.kekId}' not in the keyring — add it to EXSIEM_COLD_MASTER_KEY_RING to read this object`);
+  if (!Buffer.isBuffer(w.tag) || w.tag.length !== 16) throw new Error(`invalid wrapped-DEK tag length: ${w.tag?.length ?? "none"}`);
+  const decipher = crypto.createDecipheriv(ALGO, kek, w.iv);
+  decipher.setAuthTag(w.tag);
+  const dek = Buffer.concat([decipher.update(w.wrapped), decipher.final()]);
+  if (dek.length !== 32) throw new Error(`unwrapped cold-tier DEK is not 32 bytes (got ${dek.length})`);
+  return dek;
+}
+
+export interface EnvelopeResult extends EncryptedResult {
+  /** Serialized wrapped DEK metadata; persist in log_object_references.encryption_key_id. */
+  wrappedKey: string;
+}
+
+/**
+ * Envelope-encrypt a blob: random per-file DEK encrypts the blob (AAD-bound), the DEK is
+ * wrapped by the primary KEK. Blob IV/tag are returned like encryptColdBlob; the wrapped
+ * DEK goes in `wrappedKey`. Throws if no master key is configured.
+ */
+export function encryptColdBlobEnvelope(plaintext: Buffer, aad?: string): EnvelopeResult {
+  const keyring = getColdKeyring();
+  if (!keyring) throw new Error("cold-tier encryption requested but EXSIEM_COLD_MASTER_KEY is not configured");
+  const kek = keyring.keys.get(keyring.primaryId)!;
+
+  const dek = crypto.randomBytes(32);
+  const iv = crypto.randomBytes(IV_BYTES);
+  const cipher = crypto.createCipheriv(ALGO, dek, iv);
+  if (aad) cipher.setAAD(Buffer.from(aad, "utf8"));
+  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+
+  const wrappedKey = wrapDek(dek, keyring.primaryId, kek);
+  return { ciphertext, iv, authTag, algorithm: ALGO_ENV, wrappedKey };
+}
+
+/** Decrypt an envelope-encrypted blob. Throws on auth-tag mismatch, unknown KEK, or bad AAD. */
+export function decryptColdBlobEnvelope(
+  ciphertext: Buffer,
+  iv: Buffer,
+  authTag: Buffer,
+  wrappedKey: string,
+  aad?: string,
+): Buffer {
+  if (!Buffer.isBuffer(authTag) || authTag.length !== 16) {
+    throw new Error(`invalid cold-tier GCM auth tag length: ${authTag?.length ?? "none"} (expected 16)`);
+  }
+  const dek = unwrapDek(wrappedKey);
+  const decipher = crypto.createDecipheriv(ALGO, dek, iv);
+  decipher.setAuthTag(authTag);
+  if (aad) decipher.setAAD(Buffer.from(aad, "utf8"));
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+}
+
+/**
+ * Unified reader: route to envelope or direct decryption on the persisted algorithm
+ * marker. `wrappedKey` is required only for envelope blobs (the encryption_key_id
+ * column). Legacy/direct blobs ignore it.
+ */
+export function decryptColdBlobAuto(
+  ciphertext: Buffer,
+  iv: Buffer,
+  authTag: Buffer,
+  algorithm: string,
+  wrappedKey: string | null | undefined,
+  aad?: string,
+): Buffer {
+  if (algorithm === ALGO_ENV) {
+    if (!wrappedKey) throw new Error("envelope-encrypted cold blob is missing its wrapped key (encryption_key_id)");
+    return decryptColdBlobEnvelope(ciphertext, iv, authTag, wrappedKey, aad);
+  }
+  return decryptColdBlob(ciphertext, iv, authTag, algorithm, aad);
+}
+
+/**
+ * Re-wrap a DEK to the CURRENT primary KEK without touching the (multi-GB) blob — the
+ * point of envelope encryption. Unwraps with whichever retired KEK wrapped it, re-wraps
+ * with the primary. Returns the new wrapped-key string, or the SAME string when the DEK
+ * is already wrapped by the primary (no-op). Used by a KEK-rotation maintenance pass.
+ */
+export function rewrapColdKey(wrappedKey: string): string {
+  const keyring = getColdKeyring();
+  if (!keyring) throw new Error("cold-tier rewrap requested but no master key is configured");
+  const w = parseWrappedKey(wrappedKey);
+  if (w.kekId === keyring.primaryId) return wrappedKey; // already current
+  const dek = unwrapDek(wrappedKey);
+  const kek = keyring.keys.get(keyring.primaryId)!;
+  try {
+    return wrapDek(dek, keyring.primaryId, kek);
+  } finally {
+    dek.fill(0); // best-effort wipe of the transient DEK copy
+  }
+}
+
+/** The current primary KEK id (for telemetry / rotation reporting). Null if unconfigured. */
+export function coldPrimaryKeyId(): string | null {
+  return getColdKeyring()?.primaryId ?? null;
+}
+
+/** Test/rotation seam: drop cached key material so a changed env is re-read. */
+export function _resetColdKeyCaches(): void {
+  _masterKeyCached = null;
+  _keyringCached = null;
+  _masterKeyMissingLogged = false;
 }
