@@ -7883,12 +7883,18 @@ Be specific, actionable, and concise. Use security terminology.`;
       const filename = `${(report as any).title || "report"}.${ext}`.replace(/[^a-zA-Z0-9._\-]/g, "_");
 
       if (ext === "json") {
+        // Project each row to the SAME explicit `columns` the CSV branch emits, so
+        // the JSON export doesn't over-disclose fields beyond the report's intended
+        // column set — e.g. a `/log/` report's rows come from getSecurityLogs (all
+        // columns, incl. the full `rawData` payload), which the documented column
+        // list deliberately omits. Same tenant-scoped data, narrower shape.
+        const projected = rows.map((r) => Object.fromEntries(columns.map((c) => [c, (r as any)[c]])));
         res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
         res.setHeader("Content-Type", "application/json");
         return res.send(JSON.stringify({
           report,
-          rowCount: rows.length,
-          data: rows,
+          rowCount: projected.length,
+          data: projected,
         }, null, 2));
       }
 
