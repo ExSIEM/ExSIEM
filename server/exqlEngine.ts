@@ -7550,11 +7550,22 @@ export function validateExQL(query: string): ExQLValidation {
       const m = seg.match(/where\s+([\p{L}_][\p{L}\p{N}_.]*)/iu);
       if (m) {
         const raw = m[1];
+        // rp.* / np.* are computed JSONB paths (rawPayload / normalizedPayload) that
+        // the engine applies as REAL filters (see safeField / normalizeField) — they
+        // are NOT unknown. Flagging them "unknown — filter ignored" was both wrong
+        // and dangerous: an analyst would believe a filter that actually ran had been
+        // dropped (SOC audit F-09 — validation, DB mapping, and computed-path syntax
+        // were not aligned).
+        const isComputedPath = (raw.startsWith("rp.") || raw.startsWith("np.")) && JSONB_PATH_RE.test(raw.slice(3));
         const norm = normalizeField(raw);
-        if (!ALLOWED_EXQL_FIELDS.has(norm) && !ALLOWED_EXQL_FIELDS.has(raw)) {
+        if (!isComputedPath && !ALLOWED_EXQL_FIELDS.has(norm) && !ALLOWED_EXQL_FIELDS.has(raw)) {
           unknownFields.push(raw);
           const sug = _closest(raw, ALLOWED_EXQL_FIELDS);
-          warnings.push(`Unknown field "${raw}" in where — the filter was ignored (returns unfiltered results)${sug ? `; did you mean "${sug}"?` : ""}.`);
+          // A genuinely unknown field maps to no column, so the engine's in-memory
+          // filter FAILS CLOSED for positive comparisons (=, contains, starts_with, …)
+          // — it matches nothing rather than returning unfiltered results. Say so
+          // truthfully so the analyst treats the query as failed, not broadly-successful.
+          warnings.push(`Unknown field "${raw}" in where — it maps to no known column, so a positive filter matches nothing (fails closed)${sug ? `; did you mean "${sug}"?` : ""}.`);
         }
       }
     }
