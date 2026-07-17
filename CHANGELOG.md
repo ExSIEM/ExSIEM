@@ -2,6 +2,49 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.332.0] - 2026-07-17
+
+### Fixed (Round 211 — two adversarial audits: outbound integrations + import/upload)
+Two parallel adversarial audits of previously-uncovered subsystems. Both audited **strong**; one real
+MEDIUM and one LOW/MEDIUM applied. (Round 210/211 label picked to stay monotonic after a parallel
+round-number collision.)
+
+- **MEDIUM (integrations) — Twilio `authToken` plaintext at rest and readable in cleartext by any tenant
+  user.** Twilio's `authToken` is a full-account credential (send SMS/voice, drain balance). It was absent
+  from **both** the encrypt-at-rest key list (`INTEGRATION_SECRET_KEYS`, `integrationService.ts`) and the
+  response-mask list (`sanitizeConfig`, `integrationRoutes.ts`), so it was persisted **plaintext** in the
+  `integration_connectors.config` jsonb — unlike every other provider secret — and returned in **clear** by
+  `GET /api/integrations` and `GET /api/integrations/:id`, which are `isAuthenticated`-only (no
+  `requireAdmin`), to any tenant user including read-only viewers. Both lists now include `authToken`
+  (masking `accountSid` too is reasonable but it is an account identifier, not a secret). Legacy plaintext
+  rows are handled by the existing dual-read (`isEncrypted`) on decrypt, so no migration is required.
+- **LOW/MEDIUM (integrations) — data-export webhook/HEC test fetches were DNS-rebind-exploitable.**
+  `sendWebhookTest`/`sendHecTest` (`dataExportRoutes.ts`) used Node's global `fetch()` guarded only by a
+  one-shot pre-flight `isPublicFetchUrlSafe()` check plus `redirect:"error"`. `redirect:"error"` closes the
+  redirect vector, but undici re-resolves DNS at connect time, so a fast-flipping / 0-TTL record (a public
+  IP at check time, `169.254.169.254` at connect time) still reached cloud metadata — the exact TOCTOU the
+  rest of the subsystem closes by pinning the socket to the checked IP. Both senders now dispatch through
+  `safeFetchJson`, which resolves via `guardedLookup` (the guard **is** the socket resolver), guards literal
+  private/metadata hosts, and refuses 3xx. Admin-gated test endpoints, hence lower severity. Security-
+  regression invariant #115 was retargeted from "must set `redirect:error`" (now obsolete) to "must
+  dispatch through `safeFetchJson` and leave no bare `fetch()`/pre-flight-only check."
+
+**Audited clean (no code change):** every integration/SOAR user-URL sender already routes through
+`safeFetchJson` (socket-pinned, redirect-refusing); notification payloads are escaped at every rich sink
+(Slack/Google-Chat mrkdwn, Discord/Teams/Mattermost markdown, Telegram MarkdownV2, email HTML + CRLF
+header stripping); integration read/write/test/toggle are all tenant-scoped (no cross-tenant IDOR);
+data-export webhook HMAC secret + Splunk HEC token are `encryptField`-encrypted and omitted from responses.
+The **entire import/upload surface** audited clean: path-traversal/zip-slip (resolve+prefix guards on every
+FS write, no archive extracted by entry name), prototype-pollution (`hasOwnProperty` guards, spread-not-
+mutate merges, `js-yaml` safe schema), XXE (SAML via xmldom entities-off, STIX/TAXII parsed as JSON),
+decompression-bomb/size DoS (10 MB body caps, multer caps, OCSF 10k-event cap, streamed byte ceilings), and
+tenant binding (every import bound to the session tenant, attachments served `Content-Disposition:
+attachment` + `nosniff`). Two hygiene residuals noted (bindplane `originalname` stored unsanitized as a DB
+label; note-attachment `fileFilter` uses OR) — neither exploitable given the forced-download serving path.
+
+New `tests/integration-secret-and-export-ssrf.test.ts` (15 checks), registered in CI. tsc + security gate
+green.
+
 ## [2.331.0] - 2026-07-17
 
 ### Fixed (Round 209 — multi-agent hunt: ExQL top/rare cross-tier fan-out)
