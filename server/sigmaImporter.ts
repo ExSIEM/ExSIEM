@@ -223,13 +223,25 @@ function parseFieldModifier(
         : { field: exsiemField, operator: 'regex', value: `(?i)${escapeRegex(strVal)}$` });
     } else if (isContains) {
       conditions.push({ field: exsiemField, operator: 'contains', value: strVal });
-    } else {
-      // Default: equality → use contains for string fields, regex for EventID
-      if (fieldName === 'EventID') {
-        conditions.push({ field: exsiemField, operator: 'contains', value: strVal });
-      } else {
-        conditions.push({ field: exsiemField, operator: 'contains', value: strVal });
+    } else if (hasSigmaGlob(strVal)) {
+      // Default (equality) value carrying Sigma wildcards — the single most common
+      // Sigma idiom (`Image: '*\powershell.exe'` = endswith, `CommandLine: 'foo*bar'`
+      // = glob). A literal `contains` here is a permanently-dead rule (the `*`/`?` are
+      // never in a real log). Translate to a case-insensitive regex, validated by the
+      // same isSafeRegex gate the |re path uses (fail LOUD on a ReDoS-risky pattern).
+      // Anchor on a dedicated column (the glob describes the whole field value); leave
+      // unanchored on `message` (which carries surrounding args/paths), mirroring the
+      // recall-favoring fallback the startswith/endswith branches use for message.
+      const frag = sigmaGlobToRegex(strVal);
+      const rx = exsiemField === 'message' ? `(?i)${frag}` : `(?i)^${frag}$`;
+      if (!isSafeRegex(rx.replace(/^\(\?[imsx]+\)/i, ""))) {
+        throw new Error(`Unsafe glob-derived regex for field '${exsiemField}' (ReDoS risk)`);
       }
+      conditions.push({ field: exsiemField, operator: 'regex', value: rx });
+    } else {
+      // Plain literal equality → substring match (recall-favoring for message-flattened
+      // fields). EventID and other non-glob values land here unchanged.
+      conditions.push({ field: exsiemField, operator: 'contains', value: strVal });
     }
   }
 
@@ -333,6 +345,36 @@ function combineOrBranches(branches: ParsedCondition[][]): ParsedCondition[] {
 
 function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Translate a Sigma value glob to a regex body. In Sigma, `*` (any run) and `?`
+ * (any single char) are wildcards in every non-|re string value — `\*` / `\?` mean
+ * a literal asterisk / question mark. Stored verbatim in a `contains` the wildcard
+ * is matched LITERALLY, so `Image: '*\powershell.exe'` compiles to a rule that can
+ * never fire. Convert to a regex fragment: unescaped `*` -> `.*`, `?` -> `.`, every
+ * other char (and the escaped `\*` / `\?`) is a regex literal.
+ */
+function sigmaGlobToRegex(glob: string): string {
+  let out = '';
+  for (let i = 0; i < glob.length; i++) {
+    const ch = glob[i];
+    if (ch === '\\' && i + 1 < glob.length) {
+      const next = glob[i + 1];
+      out += (next === '*' || next === '?') ? '\\' + next : escapeRegex(next);
+      i++;
+      continue;
+    }
+    if (ch === '*') { out += '.*'; continue; }
+    if (ch === '?') { out += '.'; continue; }
+    out += escapeRegex(ch);
+  }
+  return out;
+}
+
+/** True when a Sigma value carries an UNescaped `*` or `?` wildcard. */
+function hasSigmaGlob(strVal: string): boolean {
+  return /(?<!\\)[*?]/.test(strVal);
 }
 
 /**

@@ -2,6 +2,46 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.333.0] - 2026-07-17
+
+### Fixed (Round 213 — multi-agent hunt: Sigma wildcards, LEEF delimiter, storage PATCH, MISP test)
+A multi-lane parallel hunt (correlation/Sigma + detection-rule content, log parsers, cloud/EDR pollers, client React,
+plus incident/offense, auth/RBAC/quota). Most lanes and the full client-page sweep audited **clean**; four actionable
+defects were confirmed against source, fixed, and (where feasible) runtime-proven.
+
+- **HIGH — Sigma importer did not translate value wildcards (`*` / `?`), silently producing dead rules.** In Sigma,
+  `*` (any run) and `?` (any single char) are wildcards in **every** non-`|re` string value — this is how the
+  ubiquitous `Image: '*\powershell.exe'` (endswith) and `CommandLine: 'foo*bar'` (glob) idioms are written. The
+  importer stored the value verbatim into a `contains` condition, so `message.includes("*\\powershell.exe")` is
+  always false: the rule imported **enabled but could never fire**, and the dead-rule guard didn't catch it (the
+  condition list is non-empty). `parseFieldModifier`'s default branch now detects an unescaped `*`/`?` and converts
+  the value to a case-insensitive **regex** via a new `sigmaGlobToRegex` (`*`→`.*`, `?`→`.`, `\*`/`\?`→literal,
+  everything else regex-escaped), anchored on a dedicated column and left unanchored on `message` (mirroring the
+  startswith/endswith recall-favoring fallback), and validated by the same `isSafeRegex` ReDoS gate the `|re` path
+  uses (fail-loud on a risky pattern). Runtime-verified: `Image: '*\powershell.exe'` → `(?i).*\\powershell\.exe`
+  matches `…\powershell.exe -enc …`; `CommandLine: 'powershell*-enc*'` → `(?i)powershell.*-enc.*` matches real
+  command lines; non-glob values (e.g. `EventID: 4688`) keep the literal `contains`. All 28 existing Sigma tests pass.
+- **MEDIUM — LEEF 2.0 hex-notation delimiter (`x09` / `0x09`) was not decoded.** The LEEF 2.0 spec lets the delimiter
+  field be a hex escape (`x09` = tab), which producers commonly use. Used verbatim as the split string it never
+  matched the actual tab, collapsing every extension into one field — `src`/`dst` IP, port, user all lost or
+  corrupted. The delimiter is now hex-decoded before splitting. Runtime-verified against `parseLogLine`.
+- **MEDIUM — storage-bucket PATCH dropped `storageBackend`.** The create path accepts `provider`/`backend` aliases
+  for `storageBackend`, but the PATCH handler never destructured or wrote the field, so switching an existing
+  bucket's provider on edit silently no-op'd (the row kept its old backend). PATCH now honors it (with the same
+  alias handling), validated against the column enum so an unknown value can't be persisted.
+- **LOW — MISP "Test Connection" always displayed "version Unknown".** `testMispConnection` returns the server
+  version under `mispVersion`, but the client's success toast reads `version`. The route now exposes both keys.
+
+Adds invariants **#413–#416** (LEEF hex delimiter; Sigma glob→regex; storage PATCH storageBackend; MISP version
+alias) → security-regression gate 635 → 640 checks, all green. `tsc --noEmit` clean.
+
+### Deferred
+- Cisco Umbrella poller (`edrCollectors.ts`) fetches a single `limit=1000` page with no sort constraint; if the
+  Reporting v2 `/activity` endpoint returns newest-first and a poll window exceeds 1000 events, older events could
+  be skipped. Not fixed this round — the wrong-output trace depends on Umbrella's default sort order, which can't be
+  verified against source alone, and a speculative page-until-short / `sort=asc` change risks a request storm or a
+  no-op against the live API. Tracked for a verified fix.
+
 ## [2.332.0] - 2026-07-17
 
 ### Fixed (Round 211 — two adversarial audits: outbound integrations + import/upload)

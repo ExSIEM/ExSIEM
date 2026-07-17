@@ -6769,6 +6769,9 @@ Be specific, actionable, and concise. Use security terminology.`;
         compressionEnabled,
         retentionDays,
         storageFormat,
+        storageBackend: storageBackendRaw,
+        provider,
+        backend,
         gcpServiceAccountJson,
         awsAccessKeyId,
         awsSecretAccessKey,
@@ -6800,6 +6803,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (role !== undefined) updateData.role = role;
       if (storageFormat !== undefined && new Set(["ndjson","parquet"]).has(storageFormat)) {
         updateData.storageFormat = storageFormat;
+      }
+      // Re-provisioning an existing bucket: the create path accepts `provider`/`backend`
+      // aliases for storageBackend, but PATCH dropped the field entirely — so switching a
+      // bucket's provider on edit silently no-op'd (the row kept its old backend). Honor it
+      // here too, validated against the column enum so an unknown value can't be persisted.
+      const storageBackend = storageBackendRaw ?? provider ?? backend;
+      if (storageBackend !== undefined && new Set(["local","gcs","s3","azure_blob","minio"]).has(storageBackend)) {
+        updateData.storageBackend = storageBackend;
       }
       if (encryptionEnabled !== undefined) updateData.encryptionEnabled = encryptionEnabled;
       if (compressionEnabled !== undefined) updateData.compressionEnabled = compressionEnabled;
@@ -11059,7 +11070,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       
       // Test connection to MISP
       const testResult = await testMispConnection(config);
-      res.json(testResult);
+      // The service returns the server version under `mispVersion`, but the client's
+      // success toast reads `version` — so it always rendered "version Unknown". Expose
+      // both keys (keeping `mispVersion` for any existing consumer).
+      res.json({ ...testResult, version: (testResult as any).version ?? (testResult as any).mispVersion });
     } catch (error: any) {
       routeLog.error(`Error testing MISP connection: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to test MISP connection" });

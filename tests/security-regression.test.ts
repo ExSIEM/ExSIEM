@@ -4817,6 +4817,49 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "exqlEngine: the top/rare fan-out bail must live in fanoutCountAggregation, ahead of the CH countBy merge");
 }
 
+// ── 413. LEEF 2.0 hex-notation delimiter (x09/0x09) must be decoded before splitting ─
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // The LEEF 2.0 delimiter field may be a hex escape (x09 / 0x09 = tab). Used verbatim as
+  // the split string it never matches the actual tab, collapsing every extension into one
+  // field — src/dst IP, port, user all lost or corrupted. It must be hex-decoded first.
+  ok(/if \(\/\^0\?x\[0-9a-fA-F\]\{2\}\$\/\.test\(sep\)\) sep = String\.fromCharCode\(parseInt\(sep\.replace\(\/\^0\?x\/i, ""\), 16\)\);/.test(lp),
+    "logParsers LEEF 2.0: the explicit delimiter must be hex-decoded (x09/0x09 -> tab) before splitting extensions");
+}
+
+// ── 414. Sigma importer must translate value wildcards (* / ?), not store dead contains ─
+{
+  const si = stripComments(read("server/sigmaImporter.ts"));
+  // In Sigma, `*`/`?` in a bare value are wildcards (`Image: '*\powershell.exe'` = endswith).
+  // Stored verbatim in a `contains` the literal `*` never appears in a real log, so the rule
+  // imports enabled but can never fire. The importer must glob->regex the value instead.
+  ok(/function sigmaGlobToRegex\(/.test(si) && /function hasSigmaGlob\(/.test(si),
+    "sigmaImporter: must provide a glob->regex translation for Sigma value wildcards");
+  ok(/hasSigmaGlob\(strVal\)/.test(si) && /operator: 'regex', value: rx/.test(si),
+    "sigmaImporter: a default-branch value with an unescaped wildcard must become a validated regex, not a literal contains");
+}
+
+// ── 415. Storage bucket PATCH must honor storageBackend (re-provisioning an existing bucket) ─
+{
+  const rt = stripComments(read("server/routes.ts"));
+  // The create path accepts provider/backend aliases for storageBackend, but PATCH dropped
+  // the field, so switching a bucket's provider on edit silently no-op'd. PATCH must map it
+  // (enum-validated) like the create path.
+  ok(/const storageBackend = storageBackendRaw \?\? provider \?\? backend;/.test(rt) &&
+     /new Set\(\["local","gcs","s3","azure_blob","minio"\]\)\.has\(storageBackend\)/.test(rt) &&
+     /updateData\.storageBackend = storageBackend;/.test(rt),
+    "routes storage bucket PATCH: must accept + enum-validate storageBackend so a provider change on edit persists");
+}
+
+// ── 416. MISP test-connection must expose the server version under `version` ─
+{
+  const rt = stripComments(read("server/routes.ts"));
+  // testMispConnection returns the version under `mispVersion`, but the client toast reads
+  // `version`, so it always showed "version Unknown". The route must alias it.
+  ok(/res\.json\(\{ \.\.\.testResult, version: \(testResult as any\)\.version \?\? \(testResult as any\)\.mispVersion \}\)/.test(rt),
+    "routes MISP test: must expose `version` (aliasing mispVersion) so the client shows the real MISP version");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

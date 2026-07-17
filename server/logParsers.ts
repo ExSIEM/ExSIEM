@@ -518,8 +518,12 @@ function parseLEEF(line: string): NormalizedLog | null {
   let eventId = "";
   if (m) {
     v = m[1]; vendor = m[2]; product = m[3]; prodVer = m[4]; eventId = m[5];
-    // Explicit delimiter: take first non-empty token (handles 'x0x09' etc.).
+    // Explicit delimiter field. The LEEF 2.0 spec allows it as a literal character OR
+    // as a hex escape (x09 or 0x09 = tab) — producers commonly use the hex form because
+    // a literal tab in the header is awkward. Decode the hex form; a raw x09 used verbatim
+    // as the split string never matches the actual tab, collapsing every extension into one.
     sep = m[6] && m[6].length > 0 ? m[6] : "\t";
+    if (/^0?x[0-9a-fA-F]{2}$/.test(sep)) sep = String.fromCharCode(parseInt(sep.replace(/^0?x/i, ""), 16));
     extStr = m[7];
   } else {
     m = line.match(/LEEF:(\d+(?:\.\d+)?)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)/);

@@ -11,7 +11,19 @@
 
 **Version 2.332.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.332.0) — Round 211: outbound-integration + import/upload audits (both strong; 1 MEDIUM + 1 LOW/MEDIUM fixed).**
+> **Latest (2.333.0) — Round 213: multi-agent hunt (correlation/Sigma, log parsers, cloud/EDR, client React) — 4 fixes (1 HIGH); rest clean.**
+> **HIGH — the Sigma importer silently produced dead rules for value wildcards.** In Sigma, `*`/`?` are wildcards
+> in every non-`|re` string value (`Image: '*\powershell.exe'` = endswith, `CommandLine: 'foo*bar'` = glob — the
+> most common Sigma idiom). Stored verbatim in a `contains`, the literal `*` never appears in a real log, so the
+> rule imported enabled but could **never fire**. The importer now translates the glob to a validated case-insensitive
+> regex. **MEDIUM — LEEF 2.0 hex-notation delimiter (`x09`/`0x09`) wasn't decoded**, so every extension collapsed into
+> one field (src/dst IP, port, user lost); now hex-decoded before splitting. **MEDIUM — storage-bucket PATCH dropped
+> `storageBackend`**, so switching an existing bucket's provider on edit silently no-op'd; PATCH now honors it
+> (enum-validated). **LOW — MISP "Test Connection" always showed "version Unknown"** (`mispVersion` vs client `version`);
+> the route now exposes both. Runtime-proven (Sigma glob→regex, LEEF delimiter). Adds invariants #413–#416 → security
+> gate 640, all green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.332.0) — Round 211: outbound-integration + import/upload audits (both strong; 1 MEDIUM + 1 LOW/MEDIUM fixed).**
 > **MEDIUM — Twilio `authToken` was plaintext at rest AND readable in cleartext by any tenant user.** Twilio's `authToken` is a full-account credential (send SMS/voice, drain balance), but it was absent from both the encrypt-at-rest list (`INTEGRATION_SECRET_KEYS`) and the response-mask list (`sanitizeConfig`) — so it was persisted plaintext in the connector `config` jsonb (unlike every other provider secret) and returned in clear by `GET /api/integrations[/:id]` to any authenticated tenant user, including read-only viewers (those GET routes are `isAuthenticated`-only). Both lists now include `authToken`; existing rows are covered by the dual-read on decrypt. **LOW/MEDIUM — data-export webhook/HEC *test* fetches DNS-pinned.** The two test senders used a bare global `fetch()` guarded only by a one-shot pre-flight DNS check; undici re-resolves at connect time, so a 0-TTL name (public at check time, `169.254.169.254` at connect time) reached cloud metadata (TOCTOU rebind). Both now dispatch through `safeFetchJson`, which pins the socket to the guard-resolved IP and refuses redirects — matching the integration/SOAR send paths. **Both audited subsystems are otherwise strong:** every integration/SOAR sender already routes user URLs through `safeFetchJson`, notification payloads are escaped at every rich sink (Slack/Discord/Teams/Telegram/email/CRLF), integration IDOR is tenant-scoped, and the entire import/upload surface (path-traversal/zip-slip, prototype-pollution, XXE, decompression-bomb, tenant binding) audited **clean** with explicit guards. New `tests/integration-secret-and-export-ssrf.test.ts` (15 checks) + security-regression invariant #115 tightened to the `safeFetchJson` pin. tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
 >
 > **Previous (2.331.0) — Round 209: multi-agent hunt (Go processor/agents, ExQL/search, incident/offense, auth/RBAC/quota) — 1 functional fix; 3 lanes clean.**
