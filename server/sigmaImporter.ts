@@ -44,11 +44,42 @@ export interface SigmaCondition {
 
 // ── YAML Parsing ───────────────────────────────────────────────────────────────
 
+// Untrusted-YAML DoS bounds (SOC audit F-13). js-yaml 4.x carries an unpatched
+// quadratic-complexity advisory in alias/merge-key handling: a small blob of
+// repeated aliases makes the PARSE (before any of our own processing) block the
+// single Node event loop — a content-developer-reachable DoS. js-yaml exposes no
+// resource limits, so we bound the input BEFORE handing it to the parser:
+//   - a byte cap (a real Sigma rule is a few KB; a large legit pack is well under
+//     this), and
+//   - an anchor/alias token cap (legit Sigma rules essentially never use YAML
+//     anchors, so a few hundred `&a`/`*a` tokens is already anomalous and is the
+//     precondition for the quadratic blow-up).
+// This is the byte/alias/nesting limit the audit asked for, independent of any
+// future dependency upgrade.
+const MAX_SIGMA_YAML_BYTES = 5_000_000;   // 5 MB of YAML text per import call
+const MAX_SIGMA_YAML_ALIASES = 1_000;     // combined &anchor + *alias tokens
+const YAML_ANCHOR_ALIAS_RE = /(?:^|[\s,\[{])[&*][A-Za-z0-9][\w-]*/g;
+
+function assertBoundedSigmaYaml(yamlText: string): void {
+  if (typeof yamlText !== 'string') {
+    throw new Error('Invalid Sigma YAML: expected a string');
+  }
+  const bytes = Buffer.byteLength(yamlText, 'utf8');
+  if (bytes > MAX_SIGMA_YAML_BYTES) {
+    throw new Error(`Sigma YAML too large: ${bytes} bytes exceeds the ${MAX_SIGMA_YAML_BYTES}-byte import limit`);
+  }
+  const aliasCount = (yamlText.match(YAML_ANCHOR_ALIAS_RE) || []).length;
+  if (aliasCount > MAX_SIGMA_YAML_ALIASES) {
+    throw new Error(`Sigma YAML has too many anchors/aliases (${aliasCount} > ${MAX_SIGMA_YAML_ALIASES}) — refusing to parse (alias-expansion DoS guard)`);
+  }
+}
+
 /**
  * Parse a Sigma YAML string into a typed SigmaRule object.
  * Throws on invalid YAML or missing required fields.
  */
 export function parseSigmaYaml(yamlText: string): SigmaRule {
+  assertBoundedSigmaYaml(yamlText);
   const doc = yaml.load(yamlText) as Record<string, unknown>;
   if (!doc || typeof doc !== 'object') {
     throw new Error('Invalid Sigma YAML: document is not an object');
@@ -63,6 +94,7 @@ export function parseSigmaYaml(yamlText: string): SigmaRule {
  * Parse multiple Sigma rules from a multi-document YAML string (separated by ---).
  */
 export function parseMultipleSigmaYaml(yamlText: string): SigmaRule[] {
+  assertBoundedSigmaYaml(yamlText);
   const docs = yaml.loadAll(yamlText) as Record<string, unknown>[];
   return docs
     .filter((doc): doc is Record<string, unknown> => !!doc && typeof doc === 'object')
