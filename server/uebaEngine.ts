@@ -1425,10 +1425,16 @@ function detectCredentialDumping(tenantId: string, logs: any[]): DetectedAnomaly
   //    Linux `/etc/shadow` read.
   //  - added the tool/technique keywords a real dump often shows instead of the
   //    literal "lsass" (procdump, comsvcs.dll, secretsdump, dcsync, nanodump, esentutl,
-  //    vssadmin shadow) — their absence was a silent miss.
+  //    vssadmin create/expose shadow) — their absence was a silent miss.
+  //  - the shadow-copy branch requires a CREATE/EXPOSE verb (the credential-access
+  //    precursor: snapshot a volume to copy the locked NTDS.dit/SAM). It must NOT
+  //    match `vssadmin delete shadows` — that is ransomware/impact (T1490 Inhibit
+  //    System Recovery), covered by the impact detectors — else a destructive
+  //    ransomware command was mislabeled as a critical T1003 credential-dumping
+  //    alert with the wrong tactic, technique, and response guidance.
   const suspiciousLogs = logs.filter(l => {
     const msg = (l.message || "").slice(0, 4096).toLowerCase();
-    return /lsass|ntds\.dit|mimikatz|sekurlsa|hashdump|secretsdump|dcsync|procdump|comsvcs\.dll|nanodump|esentutl.*ntds|reg(\.exe)?\s+save[^\n]{0,40}\b(sam|system|security)\b|\bsam\b[^\n]{0,20}(hive|hklm)|hklm\\+sam|[\\/]etc[\\/]shadow|vssadmin[^\n]{0,40}shadow|credential[^\n]{0,20}dump/i.test(msg) ||
+    return /lsass|ntds\.dit|mimikatz|sekurlsa|hashdump|secretsdump|dcsync|procdump|comsvcs\.dll|nanodump|esentutl.*ntds|reg(\.exe)?\s+save[^\n]{0,40}\b(sam|system|security)\b|\bsam\b[^\n]{0,20}(hive|hklm)|hklm\\+sam|[\\/]etc[\\/]shadow|vssadmin[^\n]{0,40}\b(create|expose)\b[^\n]{0,40}shadow|credential[^\n]{0,20}dump/i.test(msg) ||
            (l.category === "credential_access");
   });
 

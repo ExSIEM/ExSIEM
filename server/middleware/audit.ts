@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID } from 'crypto';
 import { apiLog, auditLog, securityLog, errorLog, createChildLogger } from '../logger';
 import { User } from '../../shared/schema';
 
@@ -18,7 +18,7 @@ declare global {
 
 // Middleware to add request ID and start time
 export function requestContext(req: Request, res: Response, next: NextFunction) {
-  req.id = uuidv4();
+  req.id = randomUUID();
   req.startTime = process.hrtime();
   
   // Set response header for tracking

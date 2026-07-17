@@ -219,6 +219,8 @@ jobs:
         run: npx tsx tests/saved-search-tenant-safety.test.ts
       - name: Integration secret + export SSRF (Twilio authToken encrypted/masked; export test fetches DNS-pinned)
         run: npx tsx tests/integration-secret-and-export-ssrf.test.ts
+      - name: SOC audit 2.323.0 blockers (F-01 prod-startup TDZ fixed; F-02 shadow-delete not credential-dumping)
+        run: npx tsx tests/soc-audit-2323-blockers.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)
@@ -437,6 +439,47 @@ jobs:
         run: npx tsx tests/full-install-simulation.ts
       - name: Backup -> restore -> verify parity
         run: bash tests/backup-restore.sh
+
+  # ── Compiled-artifact production startup smoke (SOC audit F-01) ─────────────
+  # The compiled bundle once crashed at import time on Node 22: an ESM `uuid`
+  # import in the app collided with the CJS thrift/parquet `require('uuid')`
+  # (temporal-dead-zone init crash in thrift compact_protocol.js), so
+  # `node dist/index.js` died BEFORE the database config check while `npm run
+  # build` still passed. This gate builds the server bundle and runs it with NO
+  # DATABASE_URL: a healthy import graph reaches the "DATABASE_URL must be set"
+  # check and exits with THAT message; a regression crashes earlier (thrift /
+  # uuid / ReferenceError / "before initialization"). Either wrong outcome fails.
+  prod-startup-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build the server bundle (esbuild, packages external)
+        run: npx esbuild server/index.ts --platform=node --packages=external --bundle --format=esm --outdir=dist
+      - name: node dist/index.js must clear the import graph (no thrift/uuid TDZ crash)
+        run: |
+          set +e
+          env -u DATABASE_URL node dist/index.js > startup.log 2>&1 &
+          PID=$!
+          # Give the import graph time to load; the DATABASE_URL guard throws synchronously at init.
+          for i in $(seq 1 20); do
+            kill -0 "$PID" 2>/dev/null || break
+            sleep 1
+          done
+          kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null
+          echo "===== startup.log ====="; cat startup.log
+          if grep -qiE "thrift|compact_protocol|Cannot access .* before initialization|uuid" startup.log; then
+            echo "❌ F-01 regression: import-time crash (thrift/uuid TDZ) detected."; exit 1
+          fi
+          if grep -q "DATABASE_URL must be set" startup.log; then
+            echo "✅ import graph loaded cleanly; reached the DATABASE_URL config check (F-01 fixed)."; exit 0
+          fi
+          echo "❌ Unexpected startup output — did not reach the DATABASE_URL config check."; exit 1
 
   # ── Go ingest processor ─────────────────────────────────────────────────────
   go-processor:
