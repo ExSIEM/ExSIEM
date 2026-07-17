@@ -2,6 +2,29 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.328.0] - 2026-07-17
+
+### Fixed (Round 208 — multi-agent hunt: SOAR notifications + threat-intel correlation)
+A four-lane parallel hunt (UEBA/BLADE, compliance/retention, threat-intel, SOAR/notifications). Two lanes
+audited clean; two surfaced actionable **MEDIUM functional** defects, both fixed and runtime-verified.
+
+- **MEDIUM — SOAR `send_notification` dropped every named-channel notification.** Out-of-box playbooks author
+  a `channel` (`email`/`slack`/`soc_email`/`pagerduty`) with no `webhookUrl`, so the action threw
+  "No webhook URL configured" and every seeded notification was silently dead. The action now falls back to
+  `sendNotificationToAllIntegrations(tenantId, payload)` when a channel is named without an explicit webhook,
+  delivering to the tenant's configured connectors and reporting `{ delivered, total }`. When a tenant has no
+  connectors it returns a benign `skipped` result instead of throwing, so playbook runs no longer fail on a
+  cosmetic notification step.
+- **MEDIUM — threat-intel `correlateIOCsWithLogs` domain backfill over-matched on substrings.** The domain
+  backfill used `msg.includes(iocDomain)`, so IOC `update.net` spuriously matched `windowsupdate.net` and
+  raised a false high-severity correlation alert. Replaced with a domain-boundary matcher that rejects a hit
+  unless the character before the domain is not `[a-z0-9-]` and the character after is not `[a-z0-9.-]`
+  (the SQL `ilike` stays as a coarse prefilter; JS refines). Runtime-verified 9/9: rejects `windowsupdate.net`,
+  `update.network`, `update.net.evil.com`; matches `update.net`, `mal.update.net`, and URL hosts.
+
+Adds invariants **#409–#410** (SOAR tenant-integration fallback; threat-intel domain-boundary matcher) →
+security-regression gate 623 → 627 checks, all green. `tsc --noEmit` clean; smoke suite green.
+
 ## [2.327.0] - 2026-07-17
 
 ### Fixed (Round 207 — reporting/export audit: JSON download over-disclosure)

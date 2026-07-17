@@ -309,14 +309,34 @@ async function correlateIOCsWithLogs(iocs: NormalizedIOC[], tenantId: string): P
       .orderBy(desc(securityLogs.timestamp))
       .limit(5000);
 
-    // Attribute each domain to its most-recent matching log (message compared
-    // lowercase, mirroring the live matcher's case-insensitivity).
+    // Attribute each domain to its most-recent matching log. The SQL `ilike '%d%'` above is
+    // only a coarse prefilter; a raw substring test over-matches on label boundaries — IOC
+    // `update.net` would spuriously match `windowsupdate.net` (and `evil.com` → `myevil.com`),
+    // firing a high-severity "Threat Intel Match" alert on benign traffic. The live matcher
+    // (realtimePipeline.extractLogDomains + exact map lookup) matches full domain tokens, so
+    // mirror that here: the IOC must appear label-aligned — either as the whole hostname or a
+    // dotted subdomain suffix (`mal.update.net`), never mid-label. Require a non-[a-z0-9-]
+    // char before the match and a non-[a-z0-9.-] char after (so `update.network` and
+    // `update.net.evil.com` are both correctly rejected).
+    const domainBoundaryMatch = (msg: string, dom: string): boolean => {
+      let from = 0;
+      for (;;) {
+        const i = msg.indexOf(dom, from);
+        if (i < 0) return false;
+        const before = i === 0 ? "" : msg[i - 1];
+        const after = i + dom.length >= msg.length ? "" : msg[i + dom.length];
+        const beforeOk = before === "" || !/[a-z0-9-]/.test(before);
+        const afterOk = after === "" || !/[a-z0-9.-]/.test(after);
+        if (beforeOk && afterOk) return true;
+        from = i + 1;
+      }
+    };
     const domainToLog = new Map<string, { id: string; source: string; timestamp: Date | null; message: string }>();
     const lowered = domains.map((d) => ({ raw: d, lc: d.toLowerCase() }));
     for (const row of rows) {
       const msg = (row.message || "").toLowerCase();
       for (const { raw, lc } of lowered) {
-        if (!domainToLog.has(raw) && msg.includes(lc)) domainToLog.set(raw, row as any);
+        if (!domainToLog.has(raw) && domainBoundaryMatch(msg, lc)) domainToLog.set(raw, row as any);
       }
     }
 

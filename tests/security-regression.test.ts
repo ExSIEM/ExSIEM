@@ -4745,6 +4745,30 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "feature_check.sh: BASE_URL and credentials must be env-overridable (not hardcoded)");
 }
 
+// ── 409. SOAR send_notification must route a named channel to tenant integrations ─
+{
+  const se = stripComments(read("server/soarEngine.ts"));
+  // The out-of-box playbook pack authors send_notification with a named `channel`
+  // (email/slack/soc_email/pagerduty) and NO webhookUrl; without a fallback to the tenant's
+  // configured integrations, every seeded "notify SOC" step threw and the notification was dropped.
+  ok(/sendNotificationToAllIntegrations/.test(se),
+    "soarEngine send_notification: must fall back to the tenant's configured integrations when no webhookUrl");
+  ok(/output\.skipped/.test(se),
+    "soarEngine send_notification: a no-integrations-configured tenant must be a benign skip, not a hard failure");
+}
+
+// ── 410. Threat-intel domain backfill must match on domain boundaries, not substrings ─
+{
+  const ti = stripComments(read("server/threatIntelHub.ts"));
+  // A raw msg.includes(domain) over-matches on label boundaries — IOC `update.net` would
+  // spuriously match `windowsupdate.net` and fire a high-severity "Threat Intel Match" alert
+  // on benign traffic. The matcher must be label-aligned (mirrors the live exact-token path).
+  ok(/const domainBoundaryMatch = /.test(ti) && /domainBoundaryMatch\(msg, lc\)/.test(ti),
+    "threatIntelHub domain backfill: must use a domain-boundary matcher, not a raw substring includes()");
+  ok(!/if \(!domainToLog\.has\(raw\) && msg\.includes\(lc\)\)/.test(ti),
+    "threatIntelHub domain backfill: the raw substring msg.includes(lc) match must be gone");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

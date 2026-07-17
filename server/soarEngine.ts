@@ -40,7 +40,7 @@ function isAllowedSoarUrl(raw: string): Promise<boolean> {
 import { db } from "./db";
 import { soarPlaybooks, soarPlaybookSteps, soarPlaybookExecutions, alerts, offenses } from "@shared/schema";
 import { eq, and, ne, desc, sql, asc, inArray } from "drizzle-orm";
-import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification } from "./integrationService";
+import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendNotificationToAllIntegrations } from "./integrationService";
 import { storage } from "./storage";
 
 interface StepResult {
@@ -324,8 +324,31 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
             signal,
           });
           output = { sent: resp.ok, status: resp.status };
+        } else if (context.tenantId) {
+          // No explicit webhookUrl — route to the tenant's CONFIGURED notification
+          // integrations (Slack/email/Teams/PagerDuty/…). The builder and the ENTIRE
+          // out-of-box playbook pack author the destination as a named `channel`
+          // (email/slack/soc_email/pagerduty) and supply NO url, so without this branch
+          // every seeded "notify SOC / page on-call" step fell to the no-url case below
+          // and threw — the notification intent of the whole shipped library was dead.
+          const results = await sendNotificationToAllIntegrations(context.tenantId, payload);
+          if (Array.isArray(results) && results.length > 0) {
+            const delivered = results.filter((r: any) => r?.success).length;
+            output = {
+              sent: delivered > 0, delivered, total: results.length,
+              message: delivered > 0
+                ? `Delivered to ${delivered}/${results.length} integration(s)`
+                : "All configured notification integrations failed",
+            };
+          } else {
+            // No notification integrations configured for this tenant — there is no
+            // destination to deliver to. That is a configuration gap, not a delivery
+            // failure, so mark it skipped (below) and do NOT fail the step: a fresh
+            // install with no connectors must not error every playbook run.
+            output = { sent: false, skipped: true, message: "No notification integrations configured for tenant" };
+          }
         } else {
-          output = { sent: false, message: "No webhook URL configured" };
+          output = { sent: false, message: "No webhook URL configured and no tenant integrations available" };
         }
         // The delivery helpers (sendSlack/Discord/Teams) return { success:false }
         // on failure and DO NOT throw, and the plain-webhook branch sets
@@ -333,8 +356,9 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         // Without this check a failed page (webhook 500, rate-limit, missing URL)
         // was recorded as a SUCCESSFUL step — onFailure never fired, stepsFailed
         // stayed 0, and the on-call was silently never notified. Surface the
-        // failure so the execution reflects reality.
-        if (output && (output.sent === false || output.success === false)) {
+        // failure so the execution reflects reality — EXCEPT the `skipped` case
+        // (no integrations configured at all), which is a benign config gap.
+        if (output && (output.sent === false || output.success === false) && !output.skipped) {
           throw new Error(output.error || output.message || "Notification delivery failed");
         }
         break;
