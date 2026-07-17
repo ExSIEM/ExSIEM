@@ -187,6 +187,11 @@ const CRITICAL_INDEXES = [
   // DESC (no index on webhook_id previously → seq scan of a high-write log table).
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_webhook_logs_webhook_created ON webhook_logs (webhook_id, created_at DESC)`,
 
+  // integration_connectors — sendNotificationToAllIntegrations runs
+  // WHERE tenant_id=? AND is_enabled AND status='active' on the per-alert
+  // notification hot path, but the table had no index → a seq scan per dispatch.
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_integration_connectors_tenant_active ON integration_connectors (tenant_id) WHERE is_enabled AND status = 'active'`,
+
   // ai_inference_events — the AI-harness metrics dashboard (GET /api/ai/harness/metrics)
   // fires ~6 aggregates WHERE tenant_id=? AND created_at >= since, plus a trailing
   // WHERE tenant_id=? ORDER BY created_at DESC LIMIT 50. The existing indexes cover

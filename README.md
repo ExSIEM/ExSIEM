@@ -9,9 +9,17 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.320.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.321.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.320.0) — Round 200: v11 audit triage FIND-16 — missing AI-metrics time index.**
+> **Latest (2.321.0) — Round 201: v11 audit triage FIND-17/18/19 — query-efficiency lows.**
+> The agent poll endpoints (`actions/pending`, `queries/pending`) flipped each row `pending → sent` with one UPDATE per row
+> on every poll of every agent — now one guarded bulk UPDATE (`markAgent{Actions,Queries}Sent`, idempotent via
+> `status='pending'`). Offense-notes enrichment resolved authors one `getUser` per id — now one `getUsersByIds` query. And
+> `integration_connectors` (queried `WHERE tenant_id=? AND is_enabled AND status='active'` on the per-alert notification path)
+> had no index — added `idx_integration_connectors_tenant_active`. New live-Postgres `agent-poll-batch` test (6 checks incl.
+> idempotency); gate invariant #405. tsc + gate (603) + smoke (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Round 200: v11 audit triage FIND-16 — missing AI-metrics time index.**
 > `ai_inference_events` (one row per AI inference, fast-growing) had no `created_at` index, but the AI-harness metrics
 > dashboard runs ~6 `WHERE tenant_id=? AND created_at >= since` aggregates plus a `tenant_id=? ORDER BY created_at DESC
 > LIMIT 50` — so every load scanned and sorted the tenant's whole partition. Added

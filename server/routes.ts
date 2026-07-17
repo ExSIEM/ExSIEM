@@ -3810,23 +3810,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!agent) return;
 
       const pending = await storage.getPendingAgentActions(agent.id);
-      const out: any[] = [];
-      for (const action of pending) {
-        // Flip pending -> sent on first delivery (idempotent for re-polls of
-        // already-sent actions, which we still redeliver until acked/expired).
-        if (action.status === "pending") {
-          try { await storage.updateAgentActionStatus(action.id, "sent"); } catch {}
-        }
-        out.push({
-          id: action.id,
-          actionType: action.actionType,
-          params: action.params ?? {},
-          reason: action.reason,
-          ttlSecs: action.ttlSecs,
-          createdAt: action.createdAt,
-          signature: action.signature,
-        });
+      // Flip pending -> sent on first delivery in ONE bulk UPDATE (idempotent for
+      // re-polls of already-sent actions, which we still redeliver until
+      // acked/expired) instead of one UPDATE per row on every poll of every agent.
+      try {
+        await storage.markAgentActionsSent(pending.filter((a: any) => a.status === "pending").map((a: any) => a.id));
+      } catch (e: any) {
+        routeLog.warn(`markAgentActionsSent failed (actions still redeliver): ${e?.message ?? String(e)}`);
       }
+      const out = pending.map((action: any) => ({
+        id: action.id,
+        actionType: action.actionType,
+        params: action.params ?? {},
+        reason: action.reason,
+        ttlSecs: action.ttlSecs,
+        createdAt: action.createdAt,
+        signature: action.signature,
+      }));
 
       await storage.updateAgentLastSeen(agent.id, req.ip);
       res.json({ actions: out });
@@ -3895,20 +3895,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!agent) return;
 
       const pending = await storage.getPendingAgentQueries(agent.id);
-      const out: any[] = [];
-      for (const query of pending) {
-        if (query.status === "pending") {
-          try { await storage.updateAgentQueryStatus(query.id, "sent"); } catch {}
-        }
-        out.push({
-          id: query.id,
-          queryType: query.queryType,
-          params: query.params ?? {},
-          ttlSecs: query.ttlSecs,
-          createdAt: query.createdAt,
-          signature: query.signature,
-        });
+      // Bulk pending -> sent flip (one UPDATE) instead of one per row per poll.
+      try {
+        await storage.markAgentQueriesSent(pending.filter((q: any) => q.status === "pending").map((q: any) => q.id));
+      } catch (e: any) {
+        routeLog.warn(`markAgentQueriesSent failed (queries still redeliver): ${e?.message ?? String(e)}`);
       }
+      const out = pending.map((query: any) => ({
+        id: query.id,
+        queryType: query.queryType,
+        params: query.params ?? {},
+        ttlSecs: query.ttlSecs,
+        createdAt: query.createdAt,
+        signature: query.signature,
+      }));
 
       await storage.updateAgentLastSeen(agent.id, req.ip);
       res.json({ queries: out });
@@ -9742,15 +9742,12 @@ Be specific, actionable, and concise. Use security terminology.`;
       // distinct author.
       const authorIds = Array.from(new Set(notes.map((n: any) => n.authorId).filter(Boolean)));
       const authorMap = new Map<string, string>();
-      await Promise.all(authorIds.map(async (aid: any) => {
-        try {
-          const u = await storage.getUser(aid);
-          if (u) {
-            const name = [u.firstName, u.lastName].filter(Boolean).join(" ").trim() || u.email || String(aid);
-            authorMap.set(aid, name);
-          }
-        } catch { /* leave unmapped → fall back to the id */ }
-      }));
+      // Resolve all distinct authors in ONE query instead of one getUser per author.
+      const authors = await storage.getUsersByIds(authorIds as string[]);
+      for (const u of authors) {
+        const name = [u.firstName, u.lastName].filter(Boolean).join(" ").trim() || u.email || String(u.id);
+        authorMap.set(u.id, name);
+      }
       res.json(notes.map((n: any) => ({ ...n, authorName: authorMap.get(n.authorId) || n.authorId })));
     } catch (error: any) {
       routeLog.error(`Error fetching offense notes: ${error?.message ?? String(error)}`, { stack: error?.stack });

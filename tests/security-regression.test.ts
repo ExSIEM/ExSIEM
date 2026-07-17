@@ -4639,6 +4639,30 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "dbOptimize must create idx_ai_inference_tenant_created (tenant_id, created_at DESC) for the AI metrics dashboard");
 }
 
+// ── 405. Agent-poll paths must batch (no per-row status flip / per-author N+1) + connectors index ─
+{
+  const rt = read("server/routes.ts");
+  // The pending-actions/queries poll used to flip pending→sent one UPDATE per row
+  // on every poll of every agent; offense-notes enrichment resolved authors one
+  // getUser per id. Both must batch.
+  ok(/await storage\.markAgentActionsSent\(pending\.filter/.test(rt) &&
+     /await storage\.markAgentQueriesSent\(pending\.filter/.test(rt),
+    "routes.ts pending polls must bulk-flip pending→sent via markAgent{Actions,Queries}Sent, not one update per row");
+  ok(/await storage\.getUsersByIds\(authorIds/.test(rt) &&
+     !/authorIds\.map\(async \(aid: any\) => \{[\s\S]{0,120}storage\.getUser\(aid\)/.test(rt),
+    "routes.ts offense-notes must resolve authors via getUsersByIds, not one getUser per author");
+  const st = read("server/storage.ts");
+  ok(/async markAgentActionsSent\(ids: string\[\]\): Promise<void>/.test(st) &&
+     /inArray\(agentActions\.id, ids\), eq\(agentActions\.status, "pending"\)/.test(st),
+    "storage.markAgentActionsSent must be one guarded (status='pending') bulk UPDATE");
+  ok(/async getUsersByIds\(ids: string\[\]\): Promise<User\[\]>/.test(st) &&
+     /db\.select\(\)\.from\(users\)\.where\(inArray\(users\.id, ids\)\)/.test(st),
+    "storage.getUsersByIds must be a single inArray query");
+  const opt = read("server/dbOptimize.ts");
+  ok(/idx_integration_connectors_tenant_active ON integration_connectors \(tenant_id\) WHERE is_enabled AND status = 'active'/.test(opt),
+    "dbOptimize must index integration_connectors for the per-alert notification hot path");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

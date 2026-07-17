@@ -281,6 +281,7 @@ export interface IStorage {
 
   // User operations (authentication required)
   getUser(id: string): Promise<UserWithRole | undefined>;
+  getUsersByIds(ids: string[]): Promise<User[]>;
   getUserByEmail(email: string): Promise<UserWithRole | undefined>;
   upsertUser(user: UpsertUser): Promise<User>;
   getAllUsers(tenantId?: string): Promise<User[]>;
@@ -485,6 +486,7 @@ export interface IStorage {
   getPendingAgentActions(agentId: string): Promise<AgentAction[]>;
   getAgentActions(tenantId: string, filters?: { agentId?: string; status?: string; limit?: number }): Promise<AgentAction[]>;
   updateAgentActionStatus(id: string, status: string, result?: any): Promise<AgentAction>;
+  markAgentActionsSent(ids: string[]): Promise<void>;
   expireStaleAgentActions(): Promise<number>;
 
   // Live Query (osquery-style on-demand READ-ONLY endpoint interrogation)
@@ -496,6 +498,7 @@ export interface IStorage {
   getAgentQueries(tenantId: string, filters?: { agentId?: string; status?: string; queryBatchId?: string; limit?: number }): Promise<AgentQuery[]>;
   getAgentQueryStatusesByBatch(tenantId: string, batchIds: string[]): Promise<Array<{ queryBatchId: string | null; status: string; rowCount: number | null }>>;
   updateAgentQueryStatus(id: string, status: string, result?: any, rowCount?: number): Promise<AgentQuery>;
+  markAgentQueriesSent(ids: string[]): Promise<void>;
   expireStaleAgentQueries(): Promise<number>;
 
   // Fleet-wide live query broadcast: a batch fans out into N per-agent queries.
@@ -907,6 +910,13 @@ export class DatabaseStorage implements IStorage {
       .where(eq(users.id, id));
 
     return result;
+  }
+
+  // Batch fetch by id — one query for many users (e.g. resolving the distinct
+  // authors of an offense's notes) instead of one getUser per id.
+  async getUsersByIds(ids: string[]): Promise<User[]> {
+    if (ids.length === 0) return [];
+    return await db.select().from(users).where(inArray(users.id, ids));
   }
 
   /**
@@ -3194,6 +3204,17 @@ export class DatabaseStorage implements IStorage {
     return current;
   }
 
+  // Bulk pending→sent flip on the agent poll path — one UPDATE for the whole batch
+  // instead of one updateAgentActionStatus per pending row (a per-poll N+1 that ran
+  // for every agent every interval). The `status='pending'` guard keeps it
+  // idempotent (re-polls of already-sent rows are untouched).
+  async markAgentActionsSent(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    await db.update(agentActions)
+      .set({ status: "sent", sentAt: new Date() })
+      .where(and(inArray(agentActions.id, ids), eq(agentActions.status, "pending")));
+  }
+
   // Sweep: mark pending/sent actions whose TTL elapsed as expired so a
   // long-offline agent never executes a stale command. Returns count expired.
   async expireStaleAgentActions(): Promise<number> {
@@ -3306,6 +3327,16 @@ export class DatabaseStorage implements IStorage {
       .where(eq(agentQueries.id, id))
       .returning();
     return updated;
+  }
+
+  // Bulk pending→sent flip on the agent query-poll path — one UPDATE for the whole
+  // batch instead of one updateAgentQueryStatus per pending row. Idempotent via the
+  // status='pending' guard.
+  async markAgentQueriesSent(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    await db.update(agentQueries)
+      .set({ status: "sent", sentAt: new Date() })
+      .where(and(inArray(agentQueries.id, ids), eq(agentQueries.status, "pending")));
   }
 
   // Sweep: mark pending/sent queries whose TTL elapsed as expired so a
@@ -5024,6 +5055,11 @@ export class MemStorage implements IStorage {
     return this.users.get(id);
   }
 
+  async getUsersByIds(ids: string[]): Promise<User[]> {
+    const set = new Set(ids);
+    return Array.from(this.users.values()).filter((u: any) => set.has(u.id));
+  }
+
   async getUserByUsername(username: string): Promise<User | undefined> {
     return Array.from(this.users.values()).find(
       (user: any) => user.username === username,
@@ -5596,6 +5632,15 @@ export class MemStorage implements IStorage {
       .slice(0, Math.min(filters.limit ?? 200, 1000));
   }
 
+  async markAgentActionsSent(ids: string[]): Promise<void> {
+    this.agentActionsMap = this.agentActionsMap || new Map();
+    const now = new Date();
+    for (const id of ids) {
+      const a = this.agentActionsMap.get(id);
+      if (a && (a as any).status === "pending") { (a as any).status = "sent"; (a as any).sentAt = now; }
+    }
+  }
+
   async updateAgentActionStatus(id: string, status: string, result?: any): Promise<AgentAction> {
     this.agentActionsMap = this.agentActionsMap || new Map();
     const existing = this.agentActionsMap.get(id);
@@ -5732,6 +5777,15 @@ export class MemStorage implements IStorage {
       .filter(b => b.tenantId === tenantId)
       .sort((a, b) => new Date(b.createdAt as any).getTime() - new Date(a.createdAt as any).getTime())
       .slice(0, Math.min(filters.limit ?? 100, 500));
+  }
+
+  async markAgentQueriesSent(ids: string[]): Promise<void> {
+    this.agentQueriesMap = this.agentQueriesMap || new Map();
+    const now = new Date();
+    for (const id of ids) {
+      const q = this.agentQueriesMap.get(id);
+      if (q && (q as any).status === "pending") { (q as any).status = "sent"; (q as any).sentAt = now; }
+    }
   }
 
   async updateAgentQueryStatus(id: string, status: string, result?: any, rowCount?: number): Promise<AgentQuery> {

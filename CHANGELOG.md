@@ -2,6 +2,26 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.321.0] - 2026-07-17
+
+### Fixed (Round 201 — v11 audit triage FIND-17/18/19: query-efficiency lows)
+- **FIND-18 — per-poll status-flip N+1.** `GET /api/agents/actions/pending` and `.../queries/pending` flipped each pending
+  row `pending → sent` with one `updateAgent{Action,Query}Status` UPDATE per row — a loop that runs on **every** agent's
+  **every** poll. Replaced with a single guarded bulk UPDATE per poll (`storage.markAgentActionsSent` /
+  `markAgentQueriesSent` → `SET status='sent', sent_at=now() WHERE id = ANY($ids) AND status='pending'`; the `status='pending'`
+  guard keeps re-polls idempotent). The flip is best-effort and now logs on failure (actions/queries still redeliver).
+- **FIND-19 — offense-notes author N+1.** `GET /api/offenses/:offenseId/notes` resolved each distinct note author with one
+  `getUser` (a `users⋈roles` join) call. Added `storage.getUsersByIds` (one `inArray` query) and resolve all authors at once.
+- **FIND-17 — unindexed notification hot path.** `integration_connectors` had **no index**, but
+  `sendNotificationToAllIntegrations` runs `WHERE tenant_id=? AND is_enabled AND status='active'` on the per-alert dispatch
+  path (a seq scan every time). Added `idx_integration_connectors_tenant_active ON integration_connectors (tenant_id) WHERE
+  is_enabled AND status = 'active'`.
+
+Verified against live Postgres: a new `tests/agent-poll-batch.test.ts` (6 assertions) drives the real storage methods —
+`markAgentActionsSent` flips pending→sent, stamps `sent_at`, leaves already-sent rows untouched, and is idempotent on
+re-call; `getUsersByIds` resolves exactly the existing users in one query. The `integration_connectors` index DDL applies
+cleanly. Gate invariant #405 pins the batched shapes + the index. tsc + gate (603) + smoke (13,882) green.
+
 ## [2.320.0] - 2026-07-17
 
 ### Fixed (Round 200 — v11 audit triage FIND-16: missing AI-metrics time index)
