@@ -40,7 +40,7 @@ import { eq, and, desc, sql, gte, or } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { randomUUID, createHash } from "crypto";
 import { isAllowedFetchUrl } from "./security";
-import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
+import { isPublicFetchUrlSafe, isPrivateHost } from "./lib/ssrfGuard";
 import {
   pgTable,
   uuid,
@@ -554,6 +554,32 @@ export async function initCommunityNetwork(tenantId: string): Promise<void> {
  * Share an IOC to the community feed.
  * The IOC is anonymized before insertion. If opted-out, this is a no-op.
  */
+// Internal-only name suffixes that identify a contributor's private infrastructure —
+// these must never be contributed (worthless as shared intel, and a topology leak).
+const INTERNAL_NAME_RE = /(?:^|\.)(?:local|internal|intranet|corp|lan|home|localdomain)$|^localhost$/i;
+
+// A private / reserved / internal-only indicator must NOT be contributed to the
+// community feed. A 10.x/192.168.x/169.254.x address (or an `*.internal` host, or a
+// URL pointing at one) means nothing to another org and leaks the contributor's
+// internal network topology. Threat-intel follow-up: private-IP exclusion before share.
+export function isNonShareableIndicator(iocType: IocType, value: string): boolean {
+  const v = (value ?? "").trim();
+  if (!v) return true;
+  if (iocType === "ip") return isPrivateHost(v);
+  if (iocType === "domain") return INTERNAL_NAME_RE.test(v) || isPrivateHost(v);
+  if (iocType === "url") {
+    try {
+      const host = new URL(v.includes("://") ? v : `http://${v}`).hostname.replace(/^\[|\]$/g, "");
+      return isPrivateHost(host) || INTERNAL_NAME_RE.test(host);
+    } catch { return false; }
+  }
+  if (iocType === "email") {
+    const domain = v.split("@").pop() ?? "";
+    return INTERNAL_NAME_RE.test(domain) || isPrivateHost(domain);
+  }
+  return false;
+}
+
 export async function shareIOC(iocEntry: any, tenantId: string): Promise<void> {
   try {
     const config = await getOrCreateConfig(tenantId);
@@ -568,6 +594,11 @@ export async function shareIOC(iocEntry: any, tenantId: string): Promise<void> {
     const iocType = (iocEntry.iocType ?? iocEntry.ioc_type ?? "ip") as IocType;
     const rawValue: string = iocEntry.value ?? iocEntry.iocValue ?? "";
     if (!rawValue) return;
+
+    // Never contribute a private / reserved / internal-only indicator (RFC1918 /
+    // loopback / link-local IP, *.internal host, URL/email at a private host). It is
+    // useless as shared intel and would leak this install's internal topology.
+    if (isNonShareableIndicator(iocType, rawValue)) return;
 
     const anonLevel = (config.anonymization_level as "full" | "partial") ?? "partial";
     const anonValue = anonymizeValue(rawValue, iocType, anonLevel);

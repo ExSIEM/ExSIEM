@@ -244,6 +244,15 @@ function decryptAiKey<T extends { apiKey?: string | null }>(m: T | undefined): T
   return m;
 }
 
+// MISP configurations carry a MISP server API key in the same `{ apiKey }` shape and
+// use the identical encrypt-on-write / dual-read-on-read scheme as AI-model keys
+// (threat-intel follow-up: the MISP key was stored PLAINTEXT, so any DB read/replica/
+// backup leaked it — the GET routes masked it in responses, but the row at rest did
+// not). Reuse the generic helpers; the mask + already-ciphertext + legacy-plaintext
+// cases are handled the same way.
+const encryptMispKey = encryptAiKey;
+const decryptMispKey = decryptAiKey;
+
 // Escape PostgreSQL LIKE/ILIKE special characters so search terms are treated
 // literally. Without this, user input containing % or _ expands unexpectedly.
 export function escapeLike(s: string): string {
@@ -2482,31 +2491,37 @@ export class DatabaseStorage implements IStorage {
 
   // MISP configuration operations
   async createMispConfiguration(config: InsertMispConfiguration): Promise<MispConfiguration> {
-    const [result] = await db.insert(mispConfigurations).values(config).returning();
-    return result;
+    // Encrypt the MISP API key at rest (dual-read handles legacy plaintext on read).
+    const [result] = await db.insert(mispConfigurations).values(encryptMispKey(config as any) as any).returning();
+    return decryptMispKey(result)!;
   }
 
   async getMispConfigurations(tenantId?: string): Promise<MispConfiguration[]> {
     if (tenantId) {
-      return await db.select().from(mispConfigurations)
+      const rows = await db.select().from(mispConfigurations)
         .where(eq(mispConfigurations.tenantId, tenantId))
         .orderBy(desc(mispConfigurations.createdAt))
         .limit(100);
+      return rows.map((r: MispConfiguration) => decryptMispKey(r)!);
     }
-    return await db.select().from(mispConfigurations).orderBy(desc(mispConfigurations.createdAt)).limit(100);
+    const rows = await db.select().from(mispConfigurations).orderBy(desc(mispConfigurations.createdAt)).limit(100);
+    return rows.map((r: MispConfiguration) => decryptMispKey(r)!);
   }
 
   async getMispConfiguration(id: string): Promise<MispConfiguration | undefined> {
     const [result] = await db.select().from(mispConfigurations).where(eq(mispConfigurations.id, id));
-    return result;
+    return decryptMispKey(result);
   }
 
   async updateMispConfiguration(id: string, config: Partial<MispConfiguration>): Promise<MispConfiguration> {
+    // Encrypt the API key if this update includes one (the "***hidden***" mask and
+    // already-ciphertext are skipped by encryptMispKey, so a save that didn't touch
+    // the key doesn't double-encrypt or persist the mask).
     const [result] = await db.update(mispConfigurations)
-      .set({ ...config, updatedAt: new Date() })
+      .set({ ...(encryptMispKey(config as any) as any), updatedAt: new Date() })
       .where(eq(mispConfigurations.id, id))
       .returning();
-    return result;
+    return decryptMispKey(result)!;
   }
 
   async deleteMispConfiguration(id: string, tenantId?: string): Promise<void> {

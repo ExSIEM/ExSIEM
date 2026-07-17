@@ -233,6 +233,8 @@ jobs:
         run: npx tsx tests/parser-count-consistency.test.ts
       - name: World-atlas explicit build (F-08: no silent skip; REQUIRE hard-fail; runtime CDN opt-in)
         run: npx tsx tests/world-atlas-explicit-build.test.ts
+      - name: Threat-intel privacy (MISP key encrypted at rest; private/internal IOCs never community-shared)
+        run: npx tsx tests/threat-intel-privacy.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)
