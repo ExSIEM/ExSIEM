@@ -4769,6 +4769,29 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "threatIntelHub domain backfill: the raw substring msg.includes(lc) match must be gone");
 }
 
+// ── 411. v12 audit triage: IOC detection counter, TLS-cert false-OK, MITRE stat source ─
+{
+  // FIND (IOC): ioc_entries.detection_count was never incremented on a match, so
+  // the IOC UI always showed "Detections: 0" even for indicators that fired alerts.
+  const rp = read("server/realtimePipeline.ts");
+  ok(/UPDATE ioc_entries[\s\S]{0,120}detection_count = COALESCE\(detection_count, 0\) \+ 1[\s\S]{0,200}lower\(value\) = \$\{hitValue\.toLowerCase\(\)\} AND is_active = true/.test(rp),
+    "realtimePipeline fireIocAlert must increment ioc_entries.detection_count on a match (tenant- + active-scoped)");
+  // FIND (TLS): a set-but-missing SSL_CERT_PATH returned status 'ok' (probe skipped),
+  // a false-OK that hid a broken TLS config. ENOENT must be critical.
+  const mm = read("server/maintenanceMonitor.ts");
+  ok(/e\?\.code === "ENOENT"\)\s*\n\s*return \{ status: "critical", title: "TLS certificate missing"/.test(mm),
+    "maintenanceMonitor TLS check: a missing cert at a configured SSL_CERT_PATH must be critical, not ok");
+  // FIND (MITRE): the correlation-rules stat counted the global reference library
+  // (empty → 0) instead of the rules' own mitre_technique_ids.
+  const ps = read("server/routes/productionSiem.ts");
+  ok(/SELECT UNNEST\(mitre_technique_ids\) AS t\s*\n\s*FROM correlation_rules/.test(ps) &&
+     /res\.json\(\{ total: Number\(totalRes\.count\), active: Number\(activeRes\.count\), mitreTechniques \}\)/.test(ps),
+    "productionSiem correlation-rules/stats must return distinct mitre_technique_ids count");
+  const cr = read("client/src/pages/correlation-rules.tsx");
+  ok(/\{rulesStats\?\.mitreTechniques \?\? 0\}/.test(cr) && !/queryKey: \['\/api\/siem\/mitre-techniques'\]/.test(cr),
+    "correlation-rules page must render the rules' mitreTechniques stat, not the reference-library length");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

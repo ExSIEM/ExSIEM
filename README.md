@@ -9,9 +9,19 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.329.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.330.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.329.0) — Round 209: two adversarial audits — ingest-auth boundary + ExQL/query engine (both strong; 1 MEDIUM + 1 LOW fixed).**
+> **Latest (2.330.0) — Round 210: external v12 audit triage — 3 confirmed display/observability fixes.**
+> Triaged the external "v12" report (against 2.320.0). Most findings were false-positive, harness artifacts, or already fixed
+> on current main (Hunt-PATCH-crash endpoint doesn't exist; ExQL UI already calls `/execute`; `isFirstInstall` already excludes
+> the system user; XSS/SSRF/rate-limit correct-by-design). **Three real defects fixed:** the **IOC "Detections" counter** never
+> incremented on a match (hid active indicators) — `fireIocAlert` now bumps `detection_count`+`last_seen`; the **TLS-cert health
+> check** returned a false "OK" for a missing cert at a configured `SSL_CERT_PATH` — now critical; the **correlation-rules "MITRE
+> Techniques" counter** counted the empty reference library instead of the rules' own mappings — now the distinct
+> `mitre_technique_ids` count (363, was 0). New live-Postgres `ioc-detection-count` test (5 checks); gate invariant #411. tsc +
+> gate (631) + smoke (13,882) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Round 209: two adversarial audits — ingest-auth boundary + ExQL/query engine (both strong; 1 MEDIUM + 1 LOW fixed).**
 > **MEDIUM (ingest-auth) — agent bearer-token ingest ignored the token lifecycle.** The Bearer machine-ingest path (`POST /v1/logs`, `/api/otlp/v1/logs`, `/api/logs/ingest`) resolved its tenant via `getAgentByTokenHash`, matching the `log_agent_configs` row by token-hash **alone** — ignoring `isEnabled`/`isActive`/`tokenRevokedAt`/`tokenExpiresAt`. Revoke/disable/expire were **phantom controls**: a leaked-then-revoked agent token kept ingesting (hard-delete was the only kill switch), unlike the `X-API-Key` path which already enforces this in `authorizeIngestApiKey`. `getAgentByTokenHash` now resolves only a **live** row (both storage impls), so both Bearer call sites fail closed on a dead token (impact was confined to the token's own tenant). **LOW (query engine) — `runSavedSearch` made tenant-safe by construction.** The ExQL/query-engine audit came back **clean** (identifier allowlisting end-to-end, parameterized values incl. ClickHouse/cold-tier, session-derived tenant scoping, `safeRegex`-guarded fail-closed regex sinks, bounded result sets); the one hardening threads the trusted `tenantId` through `runSavedSearch` so its internal `getSavedSearch(id, tenantId)` is tenant-scoped — safe by construction rather than relying on a caller-side pre-check (which is retained as belt-and-suspenders). Agent key generation/storage/verification and ingest tenant-binding also audited clean. Two new tests (`agent-token-lifecycle` 14, `saved-search-tenant-safety` 10) registered in CI. tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
 >
 > **Previous (2.328.0) — Round 208: multi-agent hunt (UEBA/BLADE, compliance/reporting, threat-intel, SOAR/notifications) — 2 functional fixes; 2 lanes clean.**

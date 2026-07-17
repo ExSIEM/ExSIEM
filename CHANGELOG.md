@@ -2,6 +2,30 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.330.0] - 2026-07-17
+
+### Fixed (Round 210 — external v12 audit triage: the 3 confirmed display/observability defects)
+Triaged the external "v12" comprehensive audit report (Manus AI, against v2.320.0). The overwhelming majority of its findings
+were **false-positive, auditor-harness artifacts, or already-fixed** on current main (verified at file:line): the "Hunt PATCH
+crash" endpoint doesn't exist and the real analog is crash-safe; the ExQL UI already calls `/api/exql/execute`; `isFirstInstall`
+already excludes the seeded system user; `db:push`/`full-setup.sh`/version-badge/XSS/SSRF/rate-limit/SOAR-success-rate were all
+env artifacts, correct-by-design, or previously fixed. **Three genuine defects were confirmed and fixed:**
+- **IOC "Detections" counter never incremented.** `ioc_entries.detection_count` existed and the IOC UI read it, but no matcher
+  ever bumped it — so a real IOC that fired alerts still showed "Detections: 0", hiding active indicators from analysts.
+  `fireIocAlert` (`server/realtimePipeline.ts`) now increments `detection_count` and updates `last_seen` on each match
+  (tenant- and active-scoped, matched on `lower(value)`), fire-and-forget alongside the alert insert.
+- **TLS-certificate health check reported a false "OK" when the configured cert was missing.** With `SSL_CERT_PATH` set but the
+  file unreadable (ENOENT), `server/maintenanceMonitor.ts` returned `status: "ok"` ("probe skipped") — a green badge over a
+  broken TLS config. A missing cert at a configured path is now **critical**; an unreadable cert is a **warning**.
+- **Correlation-rules "MITRE Techniques" counter always showed 0.** The client counted rows of the global ATT&CK
+  reference-library table (`/api/siem/mitre-techniques`, empty unless separately seeded) instead of the rules' own mappings.
+  The `/correlation-rules/stats` endpoint now returns the distinct count of the rules' `mitre_technique_ids`, and the page
+  renders that (dropping the reference-library query). Verified live: 363 distinct techniques where the UI showed 0.
+
+Verified: a new live-Postgres `tests/ioc-detection-count.test.ts` (5 assertions) drives the real `fireIocAlert` — the counter
+increments per match, advances `last_seen`, and skips inactive IOCs; the MITRE distinct-count query was run against the live
+1,700+ rule set. Gate invariant #411 pins all three. tsc + gate (631) + smoke (13,882) green.
+
 ## [2.329.0] - 2026-07-17
 
 ### Fixed (Round 209 — two adversarial audits: ingest-auth boundary + ExQL/query engine)

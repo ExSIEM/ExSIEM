@@ -247,7 +247,17 @@ const PROBES: Probe[] = [
           return { status: "warning", title: "TLS certificate expiring", message: `Certificate expires in ${Math.ceil(daysLeft)} day(s) (${validTo.toLocaleDateString()})`, details };
         return { status: "ok", title: "TLS certificate", message: `valid, ${Math.round(daysLeft)} days left`, details };
       } catch (e: any) {
-        return { status: "ok", title: "TLS certificate", message: `probe skipped: ${e?.message ?? String(e)}`, details: {} };
+        // SSL_CERT_PATH is explicitly set, so the operator INTENDS TLS termination
+        // here — a missing/unreadable cert is a real problem, not a "probe skipped".
+        // Returning ok here made the health badge green while the card said "no
+        // certificate installed" (a false-OK that hides a broken TLS config).
+        if (e?.code === "ENOENT")
+          return { status: "critical", title: "TLS certificate missing",
+                   message: `SSL_CERT_PATH is set to ${certPath} but no certificate is present there`,
+                   details: { configured: true, path: certPath } };
+        return { status: "warning", title: "TLS certificate unreadable",
+                 message: `Could not read certificate at ${certPath}: ${e?.message ?? String(e)}`,
+                 details: { path: certPath } };
       }
     },
   },

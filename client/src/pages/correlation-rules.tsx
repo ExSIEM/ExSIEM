@@ -222,11 +222,7 @@ export default function CorrelationRules() {
   const totalRules = rulesResp?.total ?? 0;
   const pageCount = Math.max(1, Math.ceil(totalRules / PAGE_SIZE));
 
-  const { data: mitreTechniques = [] } = useQuery<any[]>({
-    queryKey: ['/api/siem/mitre-techniques'],
-  });
-
-  const { data: rulesStats } = useQuery<{ total: number; active: number }>({
+  const { data: rulesStats } = useQuery<{ total: number; active: number; mitreTechniques: number }>({
     queryKey: ['/api/siem/correlation-rules/stats'],
   });
 
@@ -471,7 +467,7 @@ export default function CorrelationRules() {
                 <div className="flex items-center justify-between">
                   <div>
                     <p className="text-sm font-medium text-gray-500 dark:text-gray-400">MITRE Techniques</p>
-                    <p className="text-3xl font-bold text-purple-600">{mitreTechniques.length}</p>
+                    <p className="text-3xl font-bold text-purple-600">{rulesStats?.mitreTechniques ?? 0}</p>
                   </div>
                   <Target className="h-8 w-8 text-purple-500" />
                 </div>

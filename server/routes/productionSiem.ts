@@ -2072,7 +2072,22 @@ router.get("/correlation-rules/stats", isAuthenticated, enforceTenantIsolation, 
         ? and(...conditions, eq(correlationRules.isEnabled, true))
         : eq(correlationRules.isEnabled, true));
 
-    res.json({ total: Number(totalRes.count), active: Number(activeRes.count) });
+    // Distinct MITRE techniques mapped BY THE RULES themselves. The UI counter
+    // previously read /api/siem/mitre-techniques (the global ATT&CK reference
+    // library, which is empty unless separately seeded → showed 0), so it never
+    // reflected the rules' own coverage. Count distinct entries of the rules'
+    // mitre_technique_ids array instead.
+    const mitreRes: any = await db.execute(sql`
+      SELECT COUNT(DISTINCT t) AS n
+      FROM (
+        SELECT UNNEST(mitre_technique_ids) AS t
+        FROM correlation_rules
+        ${isSuperAdmin ? sql`` : sql`WHERE tenant_id = ${tenantId}`}
+      ) s
+    `);
+    const mitreTechniques = Number((mitreRes.rows ?? mitreRes)[0]?.n ?? 0);
+
+    res.json({ total: Number(totalRes.count), active: Number(activeRes.count), mitreTechniques });
   } catch (error: any) {
     siemLog.error(`Error fetching correlation rules stats: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Failed to fetch rules stats" });

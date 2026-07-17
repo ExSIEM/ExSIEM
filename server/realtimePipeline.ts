@@ -408,7 +408,8 @@ export function extractLogDomains(log: any): string[] {
 // fingerprint dedup buckets on the LOG's timestamp (not processing time) so the
 // streaming and batch paths (or two workers) can't straddle a window boundary
 // and defeat the ON CONFLICT dedup.
-function fireIocAlert(log: any, tenantId: string, hitValue: string, kind: "IP" | "Domain", matchedIoc: CachedIOC): void {
+// Exported for the IOC detection-count regression test (tests/ioc-detection-count.test.ts).
+export function fireIocAlert(log: any, tenantId: string, hitValue: string, kind: "IP" | "Domain", matchedIoc: CachedIOC): void {
   pipelineStats.correlationMatches++;
   const iocTs = new Date((log as any).timestamp ?? Date.now()).getTime();
   const iocBucket = Math.floor(iocTs / (5 * 60_000));
@@ -436,6 +437,17 @@ function fireIocAlert(log: any, tenantId: string, hitValue: string, kind: "IP" |
   `)
     .then(() => { pipelineStats.alertsCreated++; })
     .catch((err: any) => plog.debug(`IOC alert creation failed: ${err?.message ?? String(err)}`));
+
+  // Bump the matched indicator's detection counter + last_seen so the IOC UI
+  // reflects real hits. The `detection_count` column existed and the IOC page
+  // read it, but nothing ever incremented it on a match — so every indicator
+  // showed "Detections: 0" even after firing alerts. Fire-and-forget, tenant- and
+  // active-scoped; match on lower(value) (domains are cached lower-cased).
+  db.execute(sql`
+    UPDATE ioc_entries
+    SET detection_count = COALESCE(detection_count, 0) + 1, last_seen = NOW()
+    WHERE tenant_id = ${tenantId} AND lower(value) = ${hitValue.toLowerCase()} AND is_active = true
+  `).catch((err: any) => plog.debug(`IOC detection_count bump failed: ${err?.message ?? String(err)}`));
 }
 
 async function refreshIocCache(): Promise<void> {
