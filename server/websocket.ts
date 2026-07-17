@@ -381,6 +381,14 @@ class WebSocketManager {
   private readonly MAX_CONNECTIONS_PER_TENANT = 50;
 
   private addClient(ws: WebSocketClient) {
+    // authenticateFromSession does an async DB round-trip (getUser) before calling us on
+    // the native-auth path. If the socket disconnects during that window its "close" fires
+    // before this insert, so removeClient never runs for it — adding it now would strand a
+    // closed socket in the tenant map (the heartbeat sweep only sees wss.clients). Skip it.
+    if (ws.readyState !== WebSocket.OPEN) {
+      this.removeClient(ws);
+      return;
+    }
     const tenantId = ws.tenantId || "";
 
     if (!this.clients.has(tenantId)) {

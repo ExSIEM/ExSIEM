@@ -7132,6 +7132,16 @@ async function fanoutCountAggregation(
     const push = extractPushableCountFilters(ctx.parsed);
     if (!push.ok) return result;
 
+    // CH's raw store is TTL-capped at CH_RAW_TTL_DAYS, so a range whose `since` reaches
+    // past that horizon has a (CH_RAW_TTL_DAYS, since] window served by NEITHER PG nor CH
+    // — only the cold Parquet tier, which the count fan-out does NOT consult (the row path
+    // gap-fills it; a merged count cannot). Stripping the coverage warning there would
+    // present an undercount as authoritative, so only strip when the whole range is within
+    // CH's TTL horizon; otherwise keep the honest partial label the non-mergeable aggs use.
+    const chHorizonMs = Date.now() - CH_RAW_TTL_DAYS * 86_400_000;
+    const stripIfComplete = (res: ExQLResult): ExQLResult =>
+      ctx.sinceMs >= chHorizonMs ? stripWarning(res, ctx.coverageWarning) : res;
+
     const since = new Date(ctx.sinceMs);
     // Disjoint partition at PG's PHYSICAL retention boundary — PG holds only the
     // recent window, CH holds the older, so there is no overlap to double-count.
@@ -7139,7 +7149,7 @@ async function fanoutCountAggregation(
     const end = ctx.parsed.timeRange?.end ?? undefined;
     const chUntil = end && end < chBoundary ? end : chBoundary;
     // Whole range is within PG's physical retention → PG count already complete.
-    if (chUntil.getTime() <= since.getTime()) return stripWarning(result, ctx.coverageWarning);
+    if (chUntil.getTime() <= since.getTime()) return stripIfComplete(result);
 
     const chOpts = { tenantId: ctx.tenantId, since, until: chUntil, level: push.level, source: push.source, sourceIp: push.sourceIp, category: push.category, search: push.search };
 
@@ -7148,7 +7158,7 @@ async function fanoutCountAggregation(
       const alias = ctx.aggPipe.args.fnAlias || "count";
       const cur = Number(result.rows?.[0]?.[alias] ?? 0);
       const rows = [{ ...(result.rows?.[0] ?? {}), [alias]: cur + chTotal }];
-      return stripWarning({ ...result, rows }, ctx.coverageWarning);
+      return stripIfComplete({ ...result, rows });
     }
 
     const rawField = byFields[0];
@@ -7158,7 +7168,7 @@ async function fanoutCountAggregation(
     const countKey = ctx.aggPipe.args.fnAlias || "count";
     const chRows = await clickhouse.countBy({ ...chOpts, groupColumn: chCol, limit: 5000 });
     const merged = mergeGroupCounts(result.rows ?? [], groupKey, countKey, chRows);
-    return stripWarning({ ...result, rows: merged, totalCount: merged.length }, ctx.coverageWarning);
+    return stripIfComplete({ ...result, rows: merged, totalCount: merged.length });
   } catch (err: any) {
     log.warn(`count fan-out to ClickHouse failed (keeping partial result): ${err?.message ?? String(err)}`);
     return result;

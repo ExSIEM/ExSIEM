@@ -4881,6 +4881,39 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "log-search must show an 'AI model unavailable — used keyword search' note for a heuristic natural-language query");
 }
 
+// ── 418. ExQL count fan-out must keep the coverage warning past ClickHouse's TTL horizon ─
+{
+  const eq = stripComments(read("server/exqlEngine.ts"));
+  // CH's raw store is TTL-capped at CH_RAW_TTL_DAYS; a range reaching past that horizon has a
+  // (CH_RAW_TTL_DAYS, since] cold-only window the count fan-out never counts. Stripping the
+  // coverage warning there presents an undercount as authoritative — it must only strip when
+  // the whole range is within CH's TTL horizon.
+  ok(/const stripIfComplete = \(res: ExQLResult\): ExQLResult =>\s*\n?\s*ctx\.sinceMs >= chHorizonMs \? stripWarning\(res, ctx\.coverageWarning\) : res;/.test(eq),
+    "exqlEngine fanoutCountAggregation: must gate the coverage-warning strip on the CH TTL horizon (stripIfComplete)");
+  ok(!/return stripWarning\(result, ctx\.coverageWarning\);/.test(eq) &&
+     !/return stripWarning\(\{ \.\.\.result, rows \}, ctx\.coverageWarning\);/.test(eq),
+    "exqlEngine fanoutCountAggregation: the unconditional stripWarning calls must be replaced by stripIfComplete");
+}
+
+// ── 419. On-demand report run must honor the schedule's configured format ─
+{
+  const rs = stripComments(read("server/reportScheduler.ts"));
+  // runReportNow's SELECT omitted `format`, so persistReportArtifact saw undefined and always
+  // fell back to csv even for a json-configured report. The SELECT must fetch format.
+  ok(/SELECT id, name, report_type, framework, format, recipients, tenant_id FROM scheduled_reports/.test(rs),
+    "reportScheduler runReportNow: SELECT must include format so an on-demand run honors the configured format");
+}
+
+// ── 420. WS addClient must not strand a socket that closed during async auth ─
+{
+  const ws = stripComments(read("server/websocket.ts"));
+  // authenticateFromSession awaits a DB round-trip before addClient; a disconnect in that window
+  // fires close before the insert, stranding a closed socket in the tenant map. addClient must
+  // skip a non-OPEN socket.
+  ok(/if \(ws\.readyState !== WebSocket\.OPEN\) \{\s*\n?\s*this\.removeClient\(ws\);\s*\n?\s*return;\s*\n?\s*\}/.test(ws),
+    "websocket addClient: must skip (and clean up) a socket that is no longer OPEN after async auth");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

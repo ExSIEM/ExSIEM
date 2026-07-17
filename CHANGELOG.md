@@ -2,6 +2,36 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.344.0] - 2026-07-17
+
+### Fixed (Round 217 — big multi-agent hunt: count coverage, report format, WS lifecycle)
+A five-lane parallel hunt (storage/retention/cold-tier + ClickHouse, realtime WS/SSE + schedulers + workers,
+ingest/batch-writer/quota, AI/ML pipeline, data-export/forensics/backup + reporting). Ingest/quota and the AI/ML
+pipeline audited **clean**; three actionable defects were confirmed against source and fixed.
+
+- **MEDIUM — long-range `count` aggregations undercounted the cold-only window while dropping the coverage
+  warning.** ClickHouse's raw `security_logs` store is TTL-capped at `CH_RAW_TTL_DAYS` (default 90d). The count
+  fan-out (`fanoutCountAggregation`) partitions the range at PG's warm boundary and asks CH for the entire
+  older window, then unconditionally **stripped** the `longRangeCoverageWarning` on a successful merge — but CH
+  physically holds only 90d, so the `(90d, since]` window (present in the cold Parquet tier, which the count
+  path never consults — the row-listing path gap-fills it) is counted by neither tier. `stats count by source
+  last 120d` therefore returned a total missing ~30 days of data, presented as authoritative. The strip is now
+  gated on the CH TTL horizon (`stripIfComplete`): the honest partial-coverage warning is kept whenever the
+  range reaches past what CH physically holds, and only removed when the merge is genuinely complete. Plain
+  within-retention counts are unaffected.
+- **LOW — on-demand "run now" reports ignored the schedule's configured `format`.** `runReportNow`'s SELECT
+  omitted the `format` column, so `persistReportArtifact` saw `undefined` and always fell back to csv even for a
+  json-configured report (the cron path selects it via `rescheduleAll`). The SELECT now fetches `format` (and
+  `recipients`).
+- **LOW — a WebSocket disconnect during native-auth's DB round-trip stranded a closed socket in the tenant
+  map.** `addClient` runs after `authenticateFromSession`'s `getUser` await; a disconnect in that window fires
+  `close` before the insert, so `removeClient` never runs and a closed socket lingers (the heartbeat sweep only
+  iterates live `wss.clients`). Bounded and self-healing (capped by the 50/tenant limit), but `addClient` now
+  skips — and cleans up — a socket that is no longer `OPEN`.
+
+Adds invariants **#418–#420** (count-coverage TTL gate; report-format SELECT; WS non-OPEN guard) →
+security-regression gate 643 → 647 checks, all green. `tsc --noEmit` clean.
+
 ## [2.343.0] - 2026-07-17
 
 ### Added (Round 223 — AI Log Search transparency: surface the AI-unavailable keyword fallback)

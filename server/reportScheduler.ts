@@ -228,7 +228,10 @@ export function cancelScheduledReport(id: string): void {
 export async function runReportNow(id: string, tenantId: string): Promise<{ success: boolean; message: string }> {
   try {
     const result = await db.execute(
-      sql`SELECT id, name, report_type, framework, tenant_id FROM scheduled_reports
+      // Include `format` (and `recipients`) so persistReportArtifact honors the schedule's
+      // configured format — omitting them made every on-demand run fall back to csv even for
+      // a json-configured report (the cron path selects them via rescheduleAll).
+      sql`SELECT id, name, report_type, framework, format, recipients, tenant_id FROM scheduled_reports
           WHERE id = ${id} AND tenant_id = ${tenantId} LIMIT 1`
     );
     const rows = ((result as any).rows ?? result) as any[];
