@@ -126,6 +126,12 @@ const CRITICAL_INDEXES = [
   // idx_log_offense_map_offense / _log pair here was a byte-identical duplicate
   // set on a different name, doubling the index writes on this join table for no
   // query benefit. Dropped in DROP_HEAVY_INDEXES.
+  //
+  // UNIQUE (log_id, offense_id): dedup guarantee so ON CONFLICT DO NOTHING works and
+  // offense.log_count reflects unique mapped evidence, not a per-alert running counter
+  // (FIND-02). Partial (both non-null) so legacy NULL-keyed rows don't block it.
+  // Duplicate rows are removed just above (in optimizeDatabase) before this builds.
+  `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS uq_log_offense_mapping_log_offense ON log_offense_mapping (log_id, offense_id) WHERE log_id IS NOT NULL AND offense_id IS NOT NULL`,
 
   // ai_models — queried by tenant_id + is_enabled (no index previously)
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ai_models_tenant_enabled ON ai_models (tenant_id, is_enabled)`,
@@ -327,6 +333,33 @@ export async function optimizeDatabase(): Promise<{ applied: number; errors: num
     }
   } catch (e: any) {
     dlog.warn(`cred_breaches dedup index reconciliation skipped: ${e?.message ?? String(e)}`);
+  }
+
+  // log_offense_mapping: build the UNIQUE (log_id, offense_id) index that makes
+  // ON CONFLICT DO NOTHING a real dedup (FIND-02). Existing deployments already
+  // accumulated duplicate mapping rows (the flat "+1 per alert" bug), so a plain
+  // CREATE UNIQUE INDEX would fail — delete the duplicates first (keep one row per
+  // pair via ctid), then build the partial-unique index. Guarded on the index not
+  // yet existing so the dedup DELETE only runs once. (CONCURRENTLY can't run in a
+  // txn, hence bare executes.)
+  try {
+    const uidx: any = await db.execute(sql`
+      SELECT 1 AS present FROM pg_indexes WHERE indexname = 'uq_log_offense_mapping_log_offense'
+    `);
+    const present = ((uidx?.rows ?? uidx ?? []) as any[]).length > 0;
+    if (!present) {
+      const dedup: any = await db.execute(sql`
+        DELETE FROM log_offense_mapping a
+        USING log_offense_mapping b
+        WHERE a.ctid > b.ctid
+          AND a.log_id = b.log_id
+          AND a.offense_id = b.offense_id
+      `);
+      const removed = (dedup?.rowCount ?? 0);
+      if (removed > 0) dlog.info(`log_offense_mapping: removed ${removed} duplicate (log,offense) rows before building the unique index`);
+    }
+  } catch (e: any) {
+    dlog.warn(`log_offense_mapping dedup reconciliation skipped: ${e?.message ?? String(e)}`);
   }
 
   for (const stmt of stmts) {

@@ -4555,6 +4555,58 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "incidentNarrativeEngine: no-model narrative failure must be a throttled WARN, not a per-offense ERROR");
 }
 
+// ── 399. Offense evidence: unique (log_id, offense_id) mapping constraint (FIND-02) ─
+{
+  const sch = read("shared/schema.ts");
+  const opt = stripComments(read("server/dbOptimize.ts"));
+  // The unique index is what makes ON CONFLICT DO NOTHING a real dedup so log_count
+  // can count unique mapped logs, not once-per-alert.
+  ok(/uniqueIndex\("uq_log_offense_mapping_log_offense"\)\.on\(table\.logId, table\.offenseId\)/.test(sch),
+    "schema: log_offense_mapping must have a unique (log_id, offense_id) index");
+  ok(/CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS uq_log_offense_mapping_log_offense/.test(opt),
+    "dbOptimize: must build the unique log_offense_mapping index at boot");
+  ok(/DELETE FROM log_offense_mapping a[\s\S]{0,120}USING log_offense_mapping b/.test(opt),
+    "dbOptimize: must dedup existing duplicate mappings before building the unique index");
+}
+
+// ── 400. Offense evidence module: mapping-based log_count + FK-race reconciliation (FIND-02/04) ─
+{
+  const oe = read("server/offenseEvidence.ts");
+  // Insert with ON CONFLICT DO NOTHING and count only rows that actually insert (RETURNING),
+  // so log_count reflects unique mapped evidence.
+  ok(/export async function recordOffenseLogMappings/.test(oe) && /export async function drainPendingOffenseMappings/.test(oe),
+    "offenseEvidence: must export recordOffenseLogMappings + drainPendingOffenseMappings");
+  ok(/onConflictDoNothing\(\)[\s\S]{0,60}\.returning\(/.test(oe),
+    "offenseEvidence: mappings must insert ON CONFLICT DO NOTHING and count only newly-inserted rows");
+  ok(/log_count = COALESCE\(log_count, 0\) \+ \$\{n\}/.test(oe),
+    "offenseEvidence: log_count must be incremented only by newly-mapped unique logs");
+  // Only map logs that already exist; queue the rest (pre-persist FK race) for reconciliation.
+  ok(/existingLogIds/.test(oe) && /pending\.push/.test(oe),
+    "offenseEvidence: not-yet-persisted logs must be queued for reconciliation, not FK-inserted");
+}
+
+// ── 401. createOffenseFromAlert must not FK-abort on pre-write logs / flat-count (FIND-02/04) ─
+{
+  const rp = read("server/realtimePipeline.ts");
+  // No flat +1 per alert anywhere; mapping is done via the reconciler-backed helper OUTSIDE
+  // the offense transaction; the flush path drains the reconciliation queue.
+  ok(!/log_count = COALESCE\(log_count, 0\) \+ 1/.test(rp),
+    "realtimePipeline: offense log_count must not be a flat +1 per alert (use unique-mapping count)");
+  ok(/recordOffenseLogMappings\(mapLogIds, targetOffenseId/.test(rp),
+    "realtimePipeline createOffenseFromAlert: must map source logs via recordOffenseLogMappings (post-tx)");
+  ok(/drainPendingOffenseMappings\(\)/.test(rp),
+    "realtimePipeline processFlushBatch: must drain the FK-race mapping reconciliation queue after flush");
+}
+
+// ── 402. Alert-stitching offense counting must be unique-mapping based (FIND-02) ─
+{
+  const as = read("server/alertStitchingEngine.ts");
+  ok(!/log_count = COALESCE\(log_count, 0\) \+ 1/.test(as),
+    "alertStitchingEngine: stitch must not flat +1 log_count per alert");
+  ok(/recordOffenseLogMappings\(stitchLogIds/.test(as) && /recordOffenseLogMappings\(sourceLogIds/.test(as),
+    "alertStitchingEngine: both stitch and new-offense paths must map source logs via recordOffenseLogMappings");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

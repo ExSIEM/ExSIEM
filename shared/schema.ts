@@ -1509,6 +1509,11 @@ export const logOffenseMapping = pgTable("log_offense_mapping", {
 }, (table) => [
   index("idx_log_offense_mapping_log").on(table.logId),
   index("idx_log_offense_mapping_offense").on(table.offenseId),
+  // One mapping per (log, offense). Makes ON CONFLICT DO NOTHING an actual dedup so
+  // offense.log_count can be incremented only by newly-inserted unique rows (FIND-02):
+  // a single source log producing several stitched alerts must count once, not once
+  // per alert. Enforced at runtime via dbOptimize's CREATE UNIQUE INDEX (with dedup).
+  uniqueIndex("uq_log_offense_mapping_log_offense").on(table.logId, table.offenseId),
 ]);
 
 // Offense timeline and activity tracking

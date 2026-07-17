@@ -19,12 +19,13 @@
 import { db } from "./db";
 import {
   alerts, offenses, offenseArtifacts, offenseActivities,
-  correlationRules, securityLogs, logOffenseMapping,
+  correlationRules, securityLogs,
 } from "@shared/schema";
 import { eq, and, asc, desc, sql, gte, inArray } from "drizzle-orm";
 import { extractIOCs, MITRE_TACTICS } from "./mitreAttackLibrary";
 import { wsManager } from "./websocket";
 import { createChildLogger } from "./logger";
+import { recordOffenseLogMappings } from "./offenseEvidence";
 
 const log = createChildLogger("alert-stitching");
 
@@ -316,9 +317,12 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
         // leave the alert unstitched so the next cycle opens a fresh offense
         // (no detection is dropped).
         const linked = await db.transaction(async (tx: typeof db) => {
+          // log_count is NOT bumped here — it is incremented after commit only by the
+          // number of NEWLY-mapped unique source logs (recordOffenseLogMappings), so a
+          // source log producing several stitched alerts counts once, not once per alert
+          // (FIND-02). The severity roll-up + eligibility gate stay in the transaction.
           const res: any = await tx.execute(sql`
             UPDATE offenses SET
-              log_count = COALESCE(log_count, 0) + 1,
               severity = CASE
                 WHEN (CASE severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END) >= ${incomingRank}
                 THEN severity ELSE ${incomingSeverity} END,
@@ -332,6 +336,16 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
           }).where(eq(alerts.id, alert.id));
           return true;
         });
+
+        // Map this alert's source logs to the offense, counting only unique newly-mapped
+        // evidence (a repeated log from another stitched alert is a no-op, FIND-02).
+        if (linked) {
+          const stitchLogIds = (alert as any).sourceLogIds as string[] | null;
+          if (Array.isArray(stitchLogIds) && stitchLogIds.length > 0) {
+            await recordOffenseLogMappings(stitchLogIds, matchedOffenseId as string, "supporting", 70)
+              .catch((e: any) => log.debug(`stitch log-mapping failed: ${e?.message ?? String(e)}`));
+          }
+        }
 
         if (!linked) {
           // Offense is no longer eligible — drop its stale mappings so this and
@@ -431,7 +445,10 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
               category: alert.category || "other",
               riskScore: 0,
               iocCount: 0,
-              logCount: 1,
+              // Starts at 0; recordOffenseLogMappings below sets it to the unique source
+              // logs actually mapped (FIND-02), rather than a flat 1 that the Logs tab
+              // may not be able to substantiate.
+              logCount: 0,
               artifactCount: 0,
               tenantId: alert.tenantId,
               // System-attributed so the incident-narrative engine can run: it skips
@@ -458,12 +475,13 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
         // Was claimed by another worker inside the transaction
         if (!offense) continue;
 
-        // Link source logs to offense so the offense detail "Logs" tab is populated
+        // Link source logs to offense so the offense detail "Logs" tab is populated,
+        // counting unique newly-mapped evidence into log_count (FIND-02) and deferring
+        // any not-yet-persisted log to the flush reconciler (FIND-04).
         const sourceLogIds = (alert as any).sourceLogIds as string[] | null;
         if (Array.isArray(sourceLogIds) && sourceLogIds.length > 0) {
-          await db.insert(logOffenseMapping).values(
-            sourceLogIds.map(logId => ({ logId, offenseId: offense.id, relevance: "primary" as const, confidence: 80 }))
-          ).onConflictDoNothing();
+          await recordOffenseLogMappings(sourceLogIds, offense.id, "primary", 80)
+            .catch((e: any) => log.debug(`new-offense log-mapping failed: ${e?.message ?? String(e)}`));
         }
 
         // Add to stitch index

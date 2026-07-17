@@ -31,11 +31,12 @@ import { createHash } from "crypto";
 import { wsManager } from "./websocket";
 import { checkPlaybookTriggers } from "./soarEngine";
 import { db } from "./db";
-import { correlationRules, alerts, offenses, iocEntries, logOffenseMapping, aiInsights as aiInsightsTable } from "@shared/schema";
+import { correlationRules, alerts, offenses, iocEntries, aiInsights as aiInsightsTable } from "@shared/schema";
 import { eq, and, desc, sql, inArray, or, isNotNull, ne } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { getSuppressionRules, shouldSuppress, recordSuppressionHit } from "./suppressionEngine";
 import { enqueueNarrativeGeneration } from "./incidentNarrativeEngine";
+import { recordOffenseLogMappings, drainPendingOffenseMappings } from "./offenseEvidence";
 import { sendNotificationToAllIntegrations, sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, sendEmailNotification } from "./integrationService";
 import { safeFetchJson } from "./lib/ssrfGuard";
 import { isSafeRegexShape } from "./customParserEngine";
@@ -1263,6 +1264,13 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
       await Promise.allSettled(chunk.map(log => analyzeLogWithAI(log)));
     }
   }
+
+  // Reconcile log→offense mappings deferred because their source log had not yet been
+  // persisted when a single-event rule fired pre-write (FIND-04). The batch just flushed
+  // is now committed, so those logs may exist — retry them and bump each offense's
+  // log_count by the rows that land. Fire-and-forget so it never delays the flush path.
+  drainPendingOffenseMappings().catch(err =>
+    plog.warn(`offense-mapping reconcile failed: ${err?.message ?? String(err)}`, { stack: err?.stack }));
 }
 
 // ── Alert creation from correlation rule match ───────────────────────────────
@@ -1426,6 +1434,18 @@ export async function createOffenseFromAlert(alert: any, tenantId: string, log: 
     // pattern soarEngine uses — and do the check + create inside it, so a second
     // creator blocks until the first commits and then finds its offense to link.
     let offense: any = null;
+    let existingOffenseId: string | null = null;
+    // Source logs to map to whichever offense (new or existing). log_offense_mapping
+    // inserts are done AFTER the transaction commits (below) — not inside it — because
+    // single-event rules fire pre-persist (onPreWrite), so the trigger log may not yet
+    // exist in security_logs; inserting the FK-referencing mapping inside the offense tx
+    // would FK-abort and roll back the whole offense (FIND-04). recordOffenseLogMappings
+    // maps only already-persisted logs and defers the rest to the flush reconciler.
+    const sourceLogIds = (alert as any).sourceLogIds as string[] | null;
+    const mapLogIds: string[] = (Array.isArray(sourceLogIds) && sourceLogIds.length > 0)
+      ? sourceLogIds
+      : (log.id ? [log.id] : []);
+
     await db.transaction(async (tx: typeof db) => {
       if (alert.correlationRuleId) {
         const lockKey = parseInt(
@@ -1445,7 +1465,10 @@ export async function createOffenseFromAlert(alert: any, tenantId: string, log: 
         if (existingRows.length > 0) {
           const existingId = existingRows[0].id;
           await tx.execute(sql`UPDATE alerts SET offense_id = ${existingId} WHERE id = ${alert.id}`);
-          await tx.execute(sql`UPDATE offenses SET log_count = COALESCE(log_count, 0) + 1, last_updated = NOW() WHERE id = ${existingId}`);
+          // log_count is NOT bumped here — it is incremented below only by the number
+          // of NEWLY-mapped unique source logs, so one log producing several stitched
+          // alerts counts once, not once per alert (FIND-02).
+          existingOffenseId = existingId;
           return; // linked to existing → offense stays null, skip create/broadcast
         }
       }
@@ -1458,7 +1481,11 @@ export async function createOffenseFromAlert(alert: any, tenantId: string, log: 
         status: "open",
         source: "correlation_engine",
         category: alert.category || "other",
-        logCount: 1,
+        // Starts at 0; recordOffenseLogMappings below bumps it by the unique logs it
+        // actually maps (or the flush reconciler does, if the trigger log is not yet
+        // persisted). Avoids the old flat logCount:1 that could not be substantiated
+        // by the Logs tab when the mapping insert FK-failed.
+        logCount: 0,
         // System-attributed so the incident-narrative engine can run (it needs a
         // non-null author for offense_notes.author_id and otherwise skips) — without
         // this, correlation-engine offenses never got an AI narrative.
@@ -1469,17 +1496,16 @@ export async function createOffenseFromAlert(alert: any, tenantId: string, log: 
       offense = created;
 
       await tx.execute(sql`UPDATE alerts SET offense_id = ${created.id} WHERE id = ${alert.id}`);
-      const sourceLogIds = (alert as any).sourceLogIds as string[] | null;
-      if (Array.isArray(sourceLogIds) && sourceLogIds.length > 0) {
-        await tx.insert(logOffenseMapping).values(
-          sourceLogIds.map((logId: string) => ({ logId, offenseId: created.id, relevance: "primary" as const, confidence: 80 }))
-        ).onConflictDoNothing();
-      } else if (log.id) {
-        await tx.insert(logOffenseMapping).values(
-          [{ logId: log.id, offenseId: created.id, relevance: "primary" as const, confidence: 75 }]
-        ).onConflictDoNothing();
-      }
     });
+
+    // Map source logs → offense OUTSIDE the transaction: counts unique newly-mapped
+    // evidence (FIND-02) and defers not-yet-persisted logs to the flush reconciler so
+    // a pre-persist FK race can never abort offense creation (FIND-04).
+    const targetOffenseId: string | null = offense?.id ?? existingOffenseId;
+    if (targetOffenseId && mapLogIds.length > 0) {
+      await recordOffenseLogMappings(mapLogIds, targetOffenseId, "primary", 80)
+        .catch((err: any) => plog.warn(`offense log-mapping failed: ${err?.message ?? String(err)}`, { stack: err?.stack }));
+    }
 
     if (!offense) return; // linked to an existing offense (or insert failed) — nothing new to announce
 

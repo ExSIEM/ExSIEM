@@ -2,6 +2,43 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.318.0] - 2026-07-17
+
+### Fixed (Round 195 — offense-evidence integrity: the SOC audit's two HIGH forensic blockers)
+Closes FIND-02 and FIND-04 from the 2.312.0 SOC acceptance audit — the intertwined offense-evidence
+accounting + pre-persist ordering findings the auditor named as the release blocker ("a SIEM is judged
+by the integrity of its evidence"). Both are runtime-proven against live Postgres (10/10 checks).
+
+- **FIND-02 (High) — offense.log_count diverged from unique mapped evidence.** Both offense engines
+  incremented `log_count` by a flat `+1` per stitched alert, and `log_offense_mapping` had no unique
+  constraint on `(log_id, offense_id)` — so the `.onConflictDoNothing()` guarding the mapping inserts
+  was a silent no-op (duplicates piled up) and the counter was unbounded from the real evidence. One
+  source log producing two correlation alerts + a SOAR alert stitched to one offense showed
+  `log_count=3` against a single unique mapped log, so the offense "Logs" tab could not substantiate
+  the displayed count. Fix: a partial unique index `uq_log_offense_mapping_log_offense (log_id,
+  offense_id)` (built at boot by `dbOptimize`, after de-duplicating existing rows), and both
+  `realtimePipeline.createOffenseFromAlert` and `alertStitchingEngine` now increment `log_count` only
+  by the number of rows that actually insert (`ON CONFLICT DO NOTHING … RETURNING`). New offenses
+  start at `logCount: 0` and are counted up by their real mappings rather than a flat `1`.
+- **FIND-04 (High) — pre-write rule evaluation raced source-log persistence (FK violations).**
+  Single-event rules are evaluated from `batchLogWriter.onPreWrite`, i.e. before the batch writer
+  commits the source log, so `createOffenseFromAlert` inserted `log_offense_mapping` rows referencing
+  UUIDs not yet in `security_logs` → `log_offense_mapping_log_id_security_logs_id_fk` violations that
+  aborted the entire offense-creation transaction (offense + alert link rolled back), with no
+  reconciliation. Fix: mapping is moved OUT of the offense transaction into a shared
+  `server/offenseEvidence.ts` module. The offense + alert link commit atomically; then
+  `recordOffenseLogMappings` maps only logs that already exist and queues any not-yet-persisted log in
+  a bounded reconciliation queue. `processFlushBatch` drains that queue after each flush — when the
+  just-written logs exist — inserting the deferred mappings and bumping each offense's `log_count` by
+  the rows that land. A pre-persist FK race can therefore never abort offense creation, and the
+  evidence trail self-heals within a flush cycle. Bounded attempts + queue size so a genuinely-missing
+  log (e.g. retention-aged) is discarded rather than retried forever.
+- **Runtime-proven** (live Postgres, 10/10): the exact audit scenario (1 log → 3 alerts → `log_count=1`,
+  not 3, with a single mapping row); a pre-persist mapping queues without throwing, then reconciles to
+  `log_count=2` after the source log is persisted and the queue drains; and the unique index rejects a
+  raw duplicate `(log_id, offense_id)` insert.
+- Security-regression gate: **+12 invariants (#399–#402)** → **593 total**. tsc clean; smoke 13,882 pass.
+
 ## [2.317.0] - 2026-07-17
 
 ### Fixed (Round 194 — triage of external SOC acceptance & full-code audit against 2.312.0)
