@@ -14,7 +14,7 @@ import { createChildLogger } from "./logger";
 import { workerId } from "./cluster";
 import { requireAdmin } from "./rbac";
 import { isAllowedWebhookUrl } from "./integrationService";
-import { isPublicFetchUrlSafe } from "./lib/ssrfGuard";
+import { safeFetchJson } from "./lib/ssrfGuard";
 import { encryptField, decryptField, isEncrypted } from "./security";
 
 // Decrypt a secret read from the DB, tolerating legacy plaintext rows written
@@ -104,34 +104,22 @@ async function sendWebhookTest(
   });
 
   const start = Date.now();
-  // DNS-resolving SSRF check at fetch time (the config-time isAllowedExportUrl
-  // check is literal-only and can be bypassed by a public name resolving to a
-  // private address)
-  if (!(await isPublicFetchUrlSafe(url))) {
-    return { success: false, status: 0, ms: Date.now() - start };
-  }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5_000);
-
   try {
-    const res = await fetch(url, {
+    // safeFetchJson PINS the socket to the guard-resolved IP (guardedLookup),
+    // guards literal private/metadata hosts, and refuses 3xx — closing the
+    // TOCTOU DNS-rebind that a bare fetch() + one-shot pre-flight DNS check left
+    // open (a 0-TTL name public at check time, 169.254.169.254 at connect time).
+    const res = await safeFetchJson(url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         ...buildSignatureHeader(secret, payload),
       },
       body: payload,
-      signal: controller.signal,
-      // isPublicFetchUrlSafe only vetted the INITIAL url; Node's fetch would
-      // otherwise follow up to 20 redirects, so a public host that 302s to
-      // 169.254.169.254 / an internal service defeats the guard (TOCTOU redirect
-      // SSRF). Treat any 3xx as an error so we never leave the vetted origin.
-      redirect: "error",
+      timeoutMs: 5_000,
     });
-    clearTimeout(timer);
     return { success: res.ok, status: res.status, ms: Date.now() - start };
   } catch (err: unknown) {
-    clearTimeout(timer);
     const message = err instanceof Error ? err.message : String(err);
     log.warn(`Webhook test failed for ${url}: ${message}`);
     return { success: false, status: 0, ms: Date.now() - start };
@@ -154,29 +142,20 @@ async function sendHecTest(
 
   const endpoint = `${splunkUrl.replace(/\/$/, "")}/services/collector/event`;
   const start = Date.now();
-  if (!(await isPublicFetchUrlSafe(endpoint))) {
-    return { success: false, status: 0, ms: Date.now() - start };
-  }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5_000);
-
   try {
-    const res = await fetch(endpoint, {
+    // See sendWebhookTest: safeFetchJson pins the resolved IP and refuses
+    // redirects, closing the DNS-rebind TOCTOU a bare fetch() left open.
+    const res = await safeFetchJson(endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Splunk ${hecToken}`,
       },
       body: payload,
-      signal: controller.signal,
-      // See sendWebhookTest: block redirect-based SSRF that would escape the
-      // endpoint isPublicFetchUrlSafe() already vetted.
-      redirect: "error",
+      timeoutMs: 5_000,
     });
-    clearTimeout(timer);
     return { success: res.ok, status: res.status, ms: Date.now() - start };
   } catch (err: unknown) {
-    clearTimeout(timer);
     const message = err instanceof Error ? err.message : String(err);
     log.warn(`HEC test failed for ${endpoint}: ${message}`);
     return { success: false, status: 0, ms: Date.now() - start };

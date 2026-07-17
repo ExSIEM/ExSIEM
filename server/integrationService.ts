@@ -119,6 +119,11 @@ if (process.env.SENDGRID_API_KEY) {
 // MUST stay in sync with the write-path list in integrationRoutes.ts.
 export const INTEGRATION_SECRET_KEYS = [
   'password', 'botToken', 'authHeader', 'apiKey', 'apiToken', 'routingKey', 'secret', 'token',
+  // Twilio's authToken is a full-account credential (send SMS/voice, drain balance).
+  // It was previously omitted here, so it was persisted PLAINTEXT in the config jsonb
+  // (unlike every other provider secret) — now encrypted at rest on write / decrypted
+  // at the dispatch boundary like the rest.
+  'authToken',
 ];
 export function decryptConfigSecrets(config: Record<string, any> | null | undefined): Record<string, any> {
   if (!config || typeof config !== 'object') return (config ?? {}) as Record<string, any>;

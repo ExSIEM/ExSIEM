@@ -217,6 +217,8 @@ jobs:
         run: npx tsx tests/agent-token-lifecycle.test.ts
       - name: Saved-search tenant safety (runSavedSearch tenant-safe by construction, not caller pre-check)
         run: npx tsx tests/saved-search-tenant-safety.test.ts
+      - name: Integration secret + export SSRF (Twilio authToken encrypted/masked; export test fetches DNS-pinned)
+        run: npx tsx tests/integration-secret-and-export-ssrf.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)

@@ -1064,12 +1064,22 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "eventQueueService.ts: dead-letter queue must be bounded via pushDeadLetter (drop-oldest), not raw .push");
 }
 
-// ── 115. Export webhook/HEC test fetches must block redirect-based SSRF ──────────
+// ── 115. Export webhook/HEC test fetches must use the connect-time SSRF guard ────
 {
   const de = stripComments(read("server/dataExportRoutes.ts"));
-  const redirects = (de.match(/redirect:\s*"error"/g) || []).length;
-  ok(redirects >= 2,
-    "dataExportRoutes.ts: sendWebhookTest and sendHecTest must set redirect:\"error\" (TOCTOU redirect SSRF past isPublicFetchUrlSafe)");
+  // Dispatch moved from `fetch(..., redirect:'error')` (pre-flight-resolve +
+  // global fetch, which re-resolves the host at connect → DNS-rebinding TOCTOU
+  // to metadata) to safeFetchJson, which PINS the socket to the guard-resolved
+  // IP AND refuses redirects. Requiring redirect:'error' on a bare fetch is
+  // therefore obsolete; the stronger invariant is that both test senders go
+  // through safeFetchJson and no bare fetch()/pre-flight-only check remains.
+  const safeCalls = (de.match(/await safeFetchJson\(/g) || []).length;
+  ok(safeCalls >= 2,
+    "dataExportRoutes.ts: sendWebhookTest and sendHecTest must dispatch through safeFetchJson (connect-time IP pin), not a pre-flight check + global fetch()");
+  ok(!/await fetch\(/.test(de),
+    "dataExportRoutes.ts: no bare global fetch() may remain in the export test senders (DNS-rebind TOCTOU)");
+  ok(!/isPublicFetchUrlSafe/.test(de),
+    "dataExportRoutes.ts: the obsolete one-shot pre-flight isPublicFetchUrlSafe check must be gone (superseded by safeFetchJson's socket pin)");
 }
 
 // ── 116. Fleet-monitor node-address guard must canonicalize IPs (no expanded-IPv6 bypass) ─

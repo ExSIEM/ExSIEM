@@ -507,7 +507,10 @@ router.get('/providers/available', isAuthenticated, async (req: Request, res: Re
 });
 
 function sanitizeConfig(config: Record<string, any>, provider: string): Record<string, any> {
-  const sensitiveFields = ['password', 'botToken', 'authHeader', 'apiKey', 'apiToken', 'routingKey', 'secret', 'webhookUrl', 'token'];
+  // 'authToken' is Twilio's full-account secret; it was previously missing here, so a
+  // GET /api/integrations[/:id] returned it in cleartext to ANY authenticated tenant
+  // user (incl. read-only viewers, since the GET routes are isAuthenticated-only).
+  const sensitiveFields = ['password', 'botToken', 'authHeader', 'apiKey', 'apiToken', 'routingKey', 'secret', 'webhookUrl', 'token', 'authToken'];
   const sanitized = { ...config };
 
   for (const field of sensitiveFields) {
