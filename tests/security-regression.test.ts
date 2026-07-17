@@ -4628,6 +4628,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "storage.bumpAgentsConfig must be a single tenant-scoped UPDATE over the id set");
 }
 
+// ── 404. ai_inference_events must have a (tenant_id, created_at) index for the metrics dashboard ─
+{
+  const opt = read("server/dbOptimize.ts");
+  // The AI-harness metrics dashboard filters WHERE tenant_id=? AND created_at >= since
+  // (~6 aggregates) plus WHERE tenant_id=? ORDER BY created_at DESC LIMIT 50. The
+  // existing (tenant_id, task_type) / (tenant_id, escalated, selected_model) indexes
+  // carry no created_at, so each load scanned + sorted the tenant's whole partition.
+  ok(/idx_ai_inference_tenant_created ON ai_inference_events \(tenant_id, created_at DESC\)/.test(opt),
+    "dbOptimize must create idx_ai_inference_tenant_created (tenant_id, created_at DESC) for the AI metrics dashboard");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

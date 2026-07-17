@@ -9,9 +9,17 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.319.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.320.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.319.0) — Round 199: v11 audit triage FIND-15 — fleet-broadcast fan-out was N+1 + non-atomic.**
+> **Latest (2.320.0) — Round 200: v11 audit triage FIND-16 — missing AI-metrics time index.**
+> `ai_inference_events` (one row per AI inference, fast-growing) had no `created_at` index, but the AI-harness metrics
+> dashboard runs ~6 `WHERE tenant_id=? AND created_at >= since` aggregates plus a `tenant_id=? ORDER BY created_at DESC
+> LIMIT 50` — so every load scanned and sorted the tenant's whole partition. Added
+> `idx_ai_inference_tenant_created (tenant_id, created_at DESC)`; `EXPLAIN` against live Postgres confirms the recent-50 query
+> now uses it as a direct index scan with no sort node. Gate invariant #404. tsc + gate (598) + smoke (13,882) green.
+> See [CHANGELOG.md](CHANGELOG.md).
+
+> **Round 199: v11 audit triage FIND-15 — fleet-broadcast fan-out was N+1 + non-atomic.**
 > `POST /api/agents/queries/broadcast` created its per-agent queries in a serial loop — one INSERT + one UPDATE per target
 > (~2N round-trips for up to 1000 agents) — and the unguarded per-item insert meant one failure 500'd the request while the
 > batch row already claimed `totalTargets=N` and only a **prefix** of agents had queries (a partial fan-out those agents would

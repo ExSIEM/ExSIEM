@@ -186,6 +186,15 @@ const CRITICAL_INDEXES = [
   // webhook_logs — delivery history is WHERE webhook_id=? ORDER BY created_at
   // DESC (no index on webhook_id previously → seq scan of a high-write log table).
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_webhook_logs_webhook_created ON webhook_logs (webhook_id, created_at DESC)`,
+
+  // ai_inference_events — the AI-harness metrics dashboard (GET /api/ai/harness/metrics)
+  // fires ~6 aggregates WHERE tenant_id=? AND created_at >= since, plus a trailing
+  // WHERE tenant_id=? ORDER BY created_at DESC LIMIT 50. The existing indexes cover
+  // (tenant_id, task_type) and (tenant_id, escalated, selected_model) — NEITHER
+  // carries created_at, so every load scanned the tenant's entire (fast-growing,
+  // one row per inference) partition and sorted it for the recent-50. This composite
+  // serves both the time-window aggregates and the recent-N sort.
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ai_inference_tenant_created ON ai_inference_events (tenant_id, created_at DESC)`,
 ];
 
 // GIN trigram indexes for text search (ILIKE / ExQL free-text).

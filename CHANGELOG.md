@@ -2,6 +2,22 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.320.0] - 2026-07-17
+
+### Fixed (Round 200 — v11 audit triage FIND-16: missing AI-metrics time index)
+- **`ai_inference_events` had no `created_at` index**, but the AI-harness metrics dashboard (`GET /api/ai/harness/metrics`)
+  fires ~6 aggregates `WHERE tenant_id=? AND created_at >= since` plus a trailing `WHERE tenant_id=? ORDER BY created_at DESC
+  LIMIT 50`. The only indexes were `(tenant_id, task_type)` and `(tenant_id, escalated, selected_model)` — neither carries
+  `created_at` — so every dashboard load scanned the tenant's **entire** inference partition (one of the fastest-growing tables,
+  one row per AI inference) and sorted it to return the recent 50.
+- **Fix:** added `idx_ai_inference_tenant_created ON ai_inference_events (tenant_id, created_at DESC)` to
+  `server/dbOptimize.ts` (runtime `CREATE INDEX CONCURRENTLY`). It serves both the time-window aggregates (range scan on
+  `created_at`) and the recent-N sort (index-ordered, no separate sort step).
+
+Verified against live Postgres: the DDL applies cleanly, and `EXPLAIN` confirms the recent-50 query now uses
+`idx_ai_inference_tenant_created` as a direct index scan with **no sort node**. Gate invariant #404 pins the index. tsc +
+gate (598) + smoke (13,882) green.
+
 ## [2.319.0] - 2026-07-17
 
 ### Fixed (Round 199 — v11 audit triage FIND-15: broadcast fan-out was N+1 + non-atomic)
