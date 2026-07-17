@@ -73,6 +73,33 @@ export function isPrivateHost(host: string): boolean {
 }
 
 /**
+ * The SSRF-CRITICAL subset of isPrivateHost: cloud instance-metadata + link-local
+ * only. Unlike isPrivateHost this does NOT block ordinary loopback / RFC1918 / ULA,
+ * so a legitimately operator-configured on-prem object store (MinIO on
+ * localhost:9000, or a private-LAN S3-compatible endpoint) is permitted — while the
+ * one target that must never be reachable, the cloud metadata service
+ * (169.254.169.254 on AWS/GCP/Azure, metadata.google.internal, Alibaba
+ * 100.100.100.200, AWS IMDSv6 fd00:ec2::254), stays blocked. Used by the
+ * object-store fetch path to close the DNS-rebind-to-metadata vector without
+ * breaking self-hosted object storage.
+ */
+export function isMetadataHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, "");
+  if (METADATA_HOSTNAMES.has(h)) return true;
+  if (/^169\.254\.\d+\.\d+$/.test(h)) return true;   // IPv4 link-local (all cloud metadata)
+  if (/^fe[89ab][0-9a-f]:/i.test(h)) return true;    // IPv6 fe80::/10 link-local
+  if (h === "100.100.100.200") return true;          // Alibaba Cloud metadata
+  if (h === "fd00:ec2::254") return true;            // AWS IMDSv2 over IPv6
+  if (h.startsWith("::ffff:")) {                     // IPv4-mapped link-local
+    const tail = h.slice(7);
+    if (/^169\.254\./.test(tail)) return true;
+    const g = tail.split(":");
+    if (g.length === 2 && parseInt(g[0] || "0", 16) === 0xa9fe) return true; // a9fe = 169.254
+  }
+  return false;
+}
+
+/**
  * Validate an outbound integration URL against SSRF. Requires http(s), rejects
  * private/loopback/metadata hosts by literal AND by DNS-resolved IP (closing
  * DNS-rebinding / public-name-to-internal-IP bypasses).
@@ -128,6 +155,30 @@ const guardedLookup: LookupFunction = (hostname, options, callback) => {
     }
     if (isPrivateHost(address)) {
       return (callback as any)(new Error(`SSRF blocked: ${hostname} resolved to private address ${address}`));
+    }
+    return (callback as any)(null, address, family);
+  });
+};
+
+/**
+ * Like guardedLookup but rejects ONLY metadata/link-local addresses (see
+ * isMetadataHost) — for the object-store path, which must reach operator-configured
+ * private endpoints yet must never be rebound to the cloud metadata IP at connect
+ * time.
+ */
+const guardedLookupMetadataOnly: LookupFunction = (hostname, options, callback) => {
+  (dnsLookup as any)(hostname, options, (err: any, address: any, family: any) => {
+    if (err) return (callback as any)(err, address, family);
+    if (Array.isArray(address)) {
+      for (const a of address) {
+        if (isMetadataHost(a.address)) {
+          return (callback as any)(new Error(`SSRF blocked: ${hostname} resolved to metadata address ${a.address}`));
+        }
+      }
+      return (callback as any)(null, address as any);
+    }
+    if (isMetadataHost(address)) {
+      return (callback as any)(new Error(`SSRF blocked: ${hostname} resolved to metadata address ${address}`));
     }
     return (callback as any)(null, address, family);
   });
@@ -258,7 +309,15 @@ export async function safeFetchJson(
  * Redirects are NOT followed (a 3xx Response is returned as-is): a redirect to an
  * internal/metadata address would otherwise bypass the connect-time guard.
  */
-export function guardedFetch(input: string | URL | { url: string }, init: RequestInit = {}): Promise<Response> {
+export function guardedFetch(
+  input: string | URL | { url: string },
+  init: RequestInit = {},
+  // allowPrivateExceptMetadata: permit operator-configured private/loopback hosts
+  // (self-hosted object storage) but STILL block cloud metadata/link-local, and pin
+  // the connection so a rebind to metadata is refused. Default off = the original
+  // strict behavior, so every existing caller is unchanged.
+  opts: { allowPrivateExceptMetadata?: boolean } = {},
+): Promise<Response> {
   let url: URL;
   try {
     url = new URL(typeof input === "string" ? input : (input instanceof URL ? input.href : input.url));
@@ -268,10 +327,12 @@ export function guardedFetch(input: string | URL | { url: string }, init: Reques
   if (url.protocol !== "https:" && url.protocol !== "http:") {
     return Promise.reject(new TypeError("Only http(s) URLs are allowed"));
   }
-  // Literal private host → block (guardedLookup only fires on DNS names, not IPs).
+  const blockLiteral = opts.allowPrivateExceptMetadata ? isMetadataHost : isPrivateHost;
+  const lookup = opts.allowPrivateExceptMetadata ? guardedLookupMetadataOnly : guardedLookup;
+  // Literal blocked host → reject (the lookup only fires on DNS names, not IPs).
   const literalHost = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (isPrivateHost(literalHost)) {
-    return Promise.reject(new Error(`SSRF blocked: ${literalHost} is a private/loopback/metadata host`));
+  if (blockLiteral(literalHost)) {
+    return Promise.reject(new Error(`SSRF blocked: ${literalHost} is a ${opts.allowPrivateExceptMetadata ? "metadata/link-local" : "private/loopback/metadata"} host`));
   }
 
   const method = (init.method ?? "GET").toUpperCase();
@@ -285,7 +346,7 @@ export function guardedFetch(input: string | URL | { url: string }, init: Reques
     // The `lookup` IS the socket's resolver, so the connected IP is the checked
     // IP. `servername`/Host default to url.hostname, so TLS validates the cert
     // against the hostname while connecting to the guarded IP.
-    const req = doRequest(url, { method, headers, lookup: guardedLookup }, (res) => {
+    const req = doRequest(url, { method, headers, lookup }, (res) => {
       const status = res.statusCode ?? 0;
       const resHeaders = new Headers();
       for (const [k, v] of Object.entries(res.headers)) {

@@ -7,6 +7,7 @@ import zlib from "zlib";
 import { promisify } from "util";
 import { Storage as GCSStorage } from "@google-cloud/storage";
 import { decryptField, isEncrypted } from "./security";
+import { guardedFetch } from "./lib/ssrfGuard";
 
 const gzipAsync = promisify(zlib.gzip);
 const gunzipAsync = promisify(zlib.gunzip);
@@ -509,7 +510,7 @@ export class LogStorageService {
 
     const authorization = `AWS4-HMAC-SHA256 Credential=${accessKey}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
 
-    const response = await fetch(url, {
+    const response = await guardedFetch(url, {
       method: "PUT",
       headers: {
         "Host": host,
@@ -520,7 +521,7 @@ export class LogStorageService {
         "Content-Length": String(data.length),
       },
       body: data,
-    });
+    }, { allowPrivateExceptMetadata: true }); // SSRF-guarded (metadata-blocked, private-permitted)
 
     if (!response.ok) {
       const body = await response.text();
@@ -719,7 +720,10 @@ export class LogStorageService {
 
     const authorization = `AWS4-HMAC-SHA256 Credential=${accessKey}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
 
-    const response = await fetch(url, {
+    // guardedFetch (not global fetch): pins the connection to the resolved IP and
+    // blocks a rebind/redirect to the cloud metadata service, while still permitting
+    // an operator-configured private/on-prem endpoint (MinIO/localhost).
+    const response = await guardedFetch(url, {
       method: "DELETE",
       headers: {
         "Host": host,
@@ -727,7 +731,7 @@ export class LogStorageService {
         "x-amz-date": dateStamp,
         "Authorization": authorization,
       },
-    });
+    }, { allowPrivateExceptMetadata: true });
 
     // 204 No Content is the success code; 404 (some S3-compatible stores) means
     // it's already gone — both are success for an idempotent erase.
@@ -858,7 +862,7 @@ export class LogStorageService {
 
     const authorization = `AWS4-HMAC-SHA256 Credential=${accessKey}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
 
-    const response = await fetch(url, {
+    const response = await guardedFetch(url, {
       method: "PUT",
       headers: {
         "Host": host,
@@ -868,7 +872,7 @@ export class LogStorageService {
         "Content-Type": "application/octet-stream",
       },
       body: data,
-    });
+    }, { allowPrivateExceptMetadata: true }); // SSRF-guarded (metadata-blocked, private-permitted)
 
     if (!response.ok) {
       const body = await response.text();
@@ -995,9 +999,9 @@ export class LogStorageService {
     const signature = crypto.createHmac("sha256", kSigning).update(stringToSign).digest("hex");
     const authorization = `AWS4-HMAC-SHA256 Credential=${accessKey}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
 
-    const response = await fetch(url, {
+    const response = await guardedFetch(url, {
       headers: { "Host": host, "x-amz-content-sha256": payloadHash, "x-amz-date": dateStamp, "Authorization": authorization },
-    });
+    }, { allowPrivateExceptMetadata: true }); // SSRF-guarded (metadata-blocked, private-permitted)
     if (!response.ok) throw new Error(`S3 GET failed: ${response.status}`);
     return Buffer.from(await response.arrayBuffer());
   }

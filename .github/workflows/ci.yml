@@ -209,6 +209,8 @@ jobs:
         run: npx tsx tests/storage-disk-tiers.test.ts
       - name: Cold-tier hardening — GCM tag/AAD, corrupt-gzip surfaced, federated dedup, NDJSON suffix, honest close attribution
         run: npx tsx tests/cold-tier-hardening.test.ts
+      - name: Object-store SSRF guard (metadata/link-local blocked, on-prem private permitted; S3 I/O pinned)
+        run: npx tsx tests/object-store-ssrf.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)
