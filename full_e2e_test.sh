@@ -30,6 +30,10 @@ GET()  { curl -sb "$ACTIVE_JAR" -s -o "$RESP" -w '%{http_code}' "${BASE}$1"; }
 # POST with cookie read
 POST() { curl -sb "$ACTIVE_JAR" -s -o "$RESP" -w '%{http_code}' \
     -X POST "${BASE}$1" -H "Content-Type: application/json" -d "$2"; }
+# Machine log ingestion authenticates with an API key (X-API-Key), NOT a browser session —
+# /api/logs/ingest returns 401 for cookie-only requests. INGEST_KEY is minted once below.
+INGEST() { curl -s -o "$RESP" -w '%{http_code}' \
+    -X POST "${BASE}$1" -H "Content-Type: application/json" -H "X-API-Key: ${INGEST_KEY:-}" -d "$2"; }
 # PATCH with cookie read
 PATCH() { curl -sb "$ACTIVE_JAR" -s -o "$RESP" -w '%{http_code}' \
     -X PATCH "${BASE}$1" -H "Content-Type: application/json" -d "$2"; }
@@ -189,6 +193,12 @@ use_admin  # switch back to superadmin for the rest
 # ─── 6. Caldera / Red Canary Attack Simulation Log Injection ─────────────────
 hdr "6. Caldera/Red Canary Attack Simulation — MITRE ATT&CK Log Injection"
 
+# Machine log ingestion authenticates with an API key, not the browser session. Mint one
+# (write:logs) as admin, then send it via X-API-Key on every /api/logs/ingest call below.
+S=$(POST /api/api-keys '{"name":"e2e-ingest","scopes":["write:logs"]}')
+INGEST_KEY=$(field rawKey)
+if [[ -n "$INGEST_KEY" ]]; then ok "Minted ingestion API key (write:logs)"; else fail "Could not mint ingestion API key ($(body))"; fi
+
 # Endpoint attack logs (Caldera-style MITRE TTPs)
 ENDPOINT_LOGS='[
   {"source":"WinEDR-PC01","level":"error","category":"execution",
@@ -222,7 +232,7 @@ ENDPOINT_LOGS='[
    "message":"CrowdStrike MalwareDetected FilePath=C:\\ProgramData\\svchost.exe SHA256=e3b0c44298fc1c149afbf4c8996fb924 Classification=BACKDOOR.RAT.REMCOS ThreatScore=99",
    "sourceIp":"10.0.1.51","hostname":"PC02.corp.local","user":"SYSTEM"}
 ]'
-S=$(POST /api/logs/ingest "$ENDPOINT_LOGS")
+S=$(INGEST /api/logs/ingest "$ENDPOINT_LOGS")
 chk_http "Batch ingest Caldera/EDR endpoint attack logs" 200 "$S"
 ACCEPTED=$(body | python3 -c "import sys,json; print(json.load(sys.stdin).get('accepted',0))" 2>/dev/null)
 if [[ "$ACCEPTED" -gt 0 ]] 2>/dev/null; then ok "Endpoint logs accepted: $ACCEPTED events"
@@ -249,14 +259,14 @@ EMAIL_LOGS='[
    "message":"ALERT ET TROJAN Possible Cobalt Strike Beacon Activity Outbound dst_ip=185.220.101.45 dst_port=443 proto=TCP sid=2019714",
    "sourceIp":"10.0.1.51","hostname":"ids.corp.local","user":"SYSTEM"}
 ]'
-S=$(POST /api/logs/ingest "$EMAIL_LOGS")
+S=$(INGEST /api/logs/ingest "$EMAIL_LOGS")
 chk_http "Batch ingest O365/Proofpoint phishing email logs" 200 "$S"
 ACCEPTED=$(body | python3 -c "import sys,json; print(json.load(sys.stdin).get('accepted',0))" 2>/dev/null)
 if [[ "$ACCEPTED" -gt 0 ]] 2>/dev/null; then ok "Email logs accepted: $ACCEPTED events"
 else fail "Email logs not accepted"; fi
 
 # CALDERA-formatted log (tests the custom parser we will create)
-S=$(POST /api/logs/ingest '{
+S=$(INGEST /api/logs/ingest '{
   "source":"caldera-c2","level":"error","category":"red_team",
   "message":"[CALDERA][op:apt29-sim] ability:credential-dump agent:win-pc01 result:success command:sekurlsa::logonpasswords",
   "sourceIp":"10.0.0.1"
@@ -929,8 +939,13 @@ else fail "MFA secret missing from response"; fi
 if [[ "$MFA_HAS_QR" == "yes" ]]; then ok "QR code URL generated"
 else fail "QR code URL missing"; fi
 
-# Compute TOTP code from secret and enable MFA
-TOTP_CODE=$(python3 -c "
+# TOTP helpers. The server prevents replay — a code consumed once (e.g. on mfa-enable) is
+# rejected if resubmitted within the replay window. So every distinct verify step must use a
+# code from a DIFFERENT 30s window. `_totp` computes the current-window code; `fresh_totp`
+# waits until the window rolls past the last code we consumed this run, then returns it.
+_LAST_TOTP_WINDOW=""
+_totp() {
+  python3 -c "
 import hmac, hashlib, time, base64, struct
 s = '$MFA_SECRET'
 pad = len(s) % 8
@@ -942,7 +957,18 @@ h = hmac.new(key, msg, hashlib.sha1).digest()
 offset = h[-1] & 0xf
 code = (struct.unpack('>I', h[offset:offset+4])[0] & 0x7fffffff) % 1000000
 print(f'{code:06d}')
-" 2>/dev/null)
+" 2>/dev/null
+}
+fresh_totp() {
+  local w
+  w=$(python3 -c "import time; print(int(time.time()) // 30)")
+  while [[ "$w" == "$_LAST_TOTP_WINDOW" ]]; do sleep 1; w=$(python3 -c "import time; print(int(time.time()) // 30)"); done
+  _LAST_TOTP_WINDOW="$w"
+  _totp
+}
+
+# Compute TOTP code from secret and enable MFA
+TOTP_CODE=$(fresh_totp)
 S=$(curl -sb "$MFA_JAR" -s -o "$RESP" -w '%{http_code}' -X POST "${BASE}/api/auth/mfa-enable" \
   -H "Content-Type: application/json" -d "{\"code\":\"${TOTP_CODE}\"}") 
 chk_http "Enable MFA with valid TOTP code" 200 "$S"
@@ -964,20 +990,9 @@ MFA_REQ=$(body | python3 -c "import sys,json; print(json.load(sys.stdin).get('mf
 if [[ "$MFA_REQ" == "True" ]]; then ok "Login returns mfaRequired:true when MFA enabled"
 else fail "Login should require MFA but got: $(body)"; fi
 
-# Verify with valid TOTP code → completes login
-TOTP2=$(python3 -c "
-import hmac, hashlib, time, base64, struct
-s = '$MFA_SECRET'
-pad = len(s) % 8
-if pad: s += '=' * (8 - pad)
-key = base64.b32decode(s.upper())
-t = int(time.time()) // 30
-msg = struct.pack('>Q', t)
-h = hmac.new(key, msg, hashlib.sha1).digest()
-offset = h[-1] & 0xf
-code = (struct.unpack('>I', h[offset:offset+4])[0] & 0x7fffffff) % 1000000
-print(f'{code:06d}')
-" 2>/dev/null)
+# Verify with valid TOTP code → completes login. fresh_totp waits for a new window so this
+# code differs from the one mfa-enable already consumed (else the server rejects the replay).
+TOTP2=$(fresh_totp)
 S=$(curl -sc "$MFA_LOGIN_JAR" -sb "$MFA_LOGIN_JAR" -s -o "$RESP" -w '%{http_code}' \
   -X POST "${BASE}/api/auth/mfa-login-verify" \
   -H "Content-Type: application/json" -d "{\"code\":\"${TOTP2}\"}") 
@@ -1009,19 +1024,7 @@ else fail "Invalid TOTP should return 401, got $S"; fi
 # Re-login as MFA user via TOTP to get a fresh authenticated session for manage operations
 MFA_MGMT_JAR=/tmp/e2e_mfamgmt_${TS}.txt
 login /api/auth/login "{\"email\":\"${MFA_EMAIL}\",\"password\":\"MfaTest1234!\"}" "" "$MFA_MGMT_JAR"
-TOTP_MGMT=$(python3 -c "
-import hmac, hashlib, time, base64, struct
-s = '$MFA_SECRET'
-pad = len(s) % 8
-if pad: s += '=' * (8 - pad)
-key = base64.b32decode(s.upper())
-t = int(time.time()) // 30
-msg = struct.pack('>Q', t)
-h = hmac.new(key, msg, hashlib.sha1).digest()
-offset = h[-1] & 0xf
-code = (struct.unpack('>I', h[offset:offset+4])[0] & 0x7fffffff) % 1000000
-print(f'{code:06d}')
-" 2>/dev/null)
+TOTP_MGMT=$(fresh_totp)
 curl -sc "$MFA_MGMT_JAR" -sb "$MFA_MGMT_JAR" -s -o /dev/null -X POST "${BASE}/api/auth/mfa-login-verify" \
   -H "Content-Type: application/json" -d "{\"code\":\"${TOTP_MGMT}\"}"
 
@@ -1033,21 +1036,8 @@ NEW_CODES=$(body | python3 -c "import sys,json; d=json.load(sys.stdin); print(le
 if [[ "$NEW_CODES" == "8" ]]; then ok "8 fresh backup codes generated"
 else fail "Expected 8 new backup codes, got: $NEW_CODES"; fi
 
-# Disable MFA (use fresh MGMT session, wait for new TOTP window if needed)
-sleep 2
-TOTP3=$(python3 -c "
-import hmac, hashlib, time, base64, struct
-s = '$MFA_SECRET'
-pad = len(s) % 8
-if pad: s += '=' * (8 - pad)
-key = base64.b32decode(s.upper())
-t = int(time.time()) // 30
-msg = struct.pack('>Q', t)
-h = hmac.new(key, msg, hashlib.sha1).digest()
-offset = h[-1] & 0xf
-code = (struct.unpack('>I', h[offset:offset+4])[0] & 0x7fffffff) % 1000000
-print(f'{code:06d}')
-" 2>/dev/null)
+# Disable MFA — fresh_totp guarantees a window not yet consumed by the mgmt login-verify above.
+TOTP3=$(fresh_totp)
 S=$(curl -sb "$MFA_MGMT_JAR" -s -o "$RESP" -w '%{http_code}' -X POST "${BASE}/api/auth/mfa-disable" \
   -H "Content-Type: application/json" -d "{\"code\":\"${TOTP3}\"}") 
 chk_http "Disable MFA with valid TOTP" 200 "$S"

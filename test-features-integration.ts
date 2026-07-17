@@ -623,15 +623,16 @@ async function testNotifications(): Promise<void> {
     fail("Teams: SSRF block failed");
   }
 
-  // 5d. Email: graceful degradation without SENDGRID_API_KEY
+  // 5d. Email disabled: without SENDGRID_API_KEY the sender must degrade GRACEFULLY — return an
+  // honest success:false with a "not configured" reason, NOT throw and NOT falsely report success
+  // (an unconfigured integration reporting success would silently swallow alert notifications).
   const savedKey = process.env.SENDGRID_API_KEY;
   delete process.env.SENDGRID_API_KEY;
   const emailResult = await sendEmailNotification({ from: "alerts@exsiem.io", to: "analyst@corp.com" }, testPayload);
-  // Without API key, emailService logs and returns success=true (no-op)
-  if (emailResult.success) {
-    pass("Email: graceful degradation without SENDGRID_API_KEY (no-op success)");
+  if (!emailResult.success && /not configured/i.test(emailResult.error ?? "")) {
+    pass("Email: disabled without SENDGRID_API_KEY returns an honest failure (not configured), no throw");
   } else {
-    fail("Email: unexpected failure without API key", emailResult.error);
+    fail("Email: unconfigured sender should report success:false with a 'not configured' error", JSON.stringify(emailResult));
   }
   if (savedKey) process.env.SENDGRID_API_KEY = savedKey;
 

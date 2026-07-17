@@ -4706,6 +4706,45 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "productionSiem from-provider must honor an explicit valid client connectorType (not always derive)");
 }
 
+// ── 408. SOC audit FIND-07/12/13/14: installer offline mode + test-tooling hygiene ─
+{
+  const inst = read("install.sh");
+  // FIND-07: --offline must be a TRUE air-gapped mode (gates apt/node/pm2), with --no-phone-home
+  // as the phone-home-only alias.
+  ok(/NETWORK_OFFLINE=true/.test(inst) && /--no-phone-home\)/.test(inst),
+    "install.sh: --offline must set NETWORK_OFFLINE and --no-phone-home must exist");
+  ok(/if \[\[ "\$NETWORK_OFFLINE" == "true" \]\]; then[\s\S]{0,160}skipping apt update\/upgrade/.test(inst),
+    "install.sh update_system: must skip apt update/upgrade in true-offline mode");
+  ok(/Offline mode: no compatible Node\.js 22\+ found and network installation is disabled/.test(inst),
+    "install.sh install_nodejs: must fail fast (no network download) in offline mode");
+
+  // FIND-12: the regression test must terminate cleanly (exit 0 on success), not hang.
+  const rf = read("tests/recent-fixes-regression.test.ts");
+  ok(/main\(\)\.then\(\(\) => process\.exit\(0\)\)/.test(rf),
+    "recent-fixes-regression: must exit 0 on success (deterministic teardown, no open-handle hang)");
+
+  // FIND-13: stale assertions updated to match secured behavior.
+  const sw = read("tests/soar-watchlist-honest.test.ts");
+  ok(/action: "added_to_watchlist",\[\^\}\]\*persisted: true/.test(sw),
+    "soar-watchlist: success assertion must tolerate intervening fields (behavior, not adjacency)");
+  const uiT = read("tests/ui-integration.test.ts");
+  ok(/\\\(req\\\.session as any\\\)\\\.\\w\+/.test(uiT),
+    "ui-integration auth scanner: must recognize the (req.session as any).X guard form");
+  const tf = read("test-features-integration.ts");
+  ok(/!emailResult\.success && \/not configured\/i\.test/.test(tf),
+    "test-features: disabled-email must assert an honest failure, not a false no-op success");
+  const e2e = read("full_e2e_test.sh");
+  ok(/INGEST\(\) \{/.test(e2e) && /X-API-Key: \$\{INGEST_KEY/.test(e2e),
+    "full_e2e: machine ingest must use an API key (X-API-Key), not the browser session");
+  ok(/fresh_totp\(\)/.test(e2e) && !/TOTP2=\$\(python3/.test(e2e),
+    "full_e2e: each MFA verify must use a fresh TOTP window (no replay of a consumed code)");
+
+  // FIND-14: feature_check.sh parameterized (no hardcoded endpoint/creds).
+  const fc = read("feature_check.sh");
+  ok(/BASE="\$\{BASE_URL:-http:\/\/localhost:5000\}"/.test(fc) && /ADMIN_EMAIL="\$\{ADMIN_EMAIL:-/.test(fc),
+    "feature_check.sh: BASE_URL and credentials must be env-overridable (not hardcoded)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

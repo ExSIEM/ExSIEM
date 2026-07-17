@@ -37,7 +37,10 @@ const block = eng.slice(start, start + 3400);
 console.log("\n=== add_to_watchlist reports persistence honestly ===");
 {
   ok(start > 0, "found the add_to_watchlist executor");
-  ok(/action: "added_to_watchlist", ioc, iocType, persisted: true/.test(block),
+  // Assert behavior, not field adjacency: the success output object carries both
+  // action:"added_to_watchlist" and persisted:true. Additional fields (e.g. confidence)
+  // may sit between them — [^}]* keeps the match within the one object literal.
+  ok(/action: "added_to_watchlist",[^}]*persisted: true/.test(block),
     "the success path marks persisted:true");
   ok(/action: "watchlist_add_failed"/.test(block),
     "a persist failure is labeled failed, not a benign 'skipped'");

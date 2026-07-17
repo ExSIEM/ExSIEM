@@ -65,7 +65,10 @@ DB_PORT="5432"
 AI_ENDPOINTS=""
 INGEST_NODE_IPS=""
 ALLOWED_DB_CLIENTS=""
-OFFLINE_MODE=false      # --offline disables phone-home for air-gapped installs
+OFFLINE_MODE=false      # phone-home suppression (written to config as EXSIEM_OFFLINE)
+NETWORK_OFFLINE=false   # true air-gapped mode: skip every outbound network operation
+                        # (apt update/upgrade, Node download, PM2 global install). --offline
+                        # sets BOTH; --no-phone-home sets only OFFLINE_MODE.
 ASSUME_YES=false        # --yes skips all interactive prompts (use with --mode)
 TLS_CERT_PATH=""        # --tls-cert <path> enables HTTPS via nginx
 TLS_KEY_PATH=""         # --tls-key <path>  (paired with --tls-cert)
@@ -92,7 +95,8 @@ parse_args() {
                         ;;
                 esac
                 ;;
-            --offline)       OFFLINE_MODE=true;  shift ;;  # disable phone-home
+            --offline)       OFFLINE_MODE=true; NETWORK_OFFLINE=true; shift ;;  # true air-gapped: no phone-home AND no network ops
+            --no-phone-home) OFFLINE_MODE=true; shift ;;  # suppress phone-home/registration only (network still used for install)
             --yes|-y)        ASSUME_YES=true;    shift ;;  # non-interactive mode
             --manager-ip)    MANAGER_IP="$2";        shift 2 ;;
             --manager-port)  MANAGER_PORT="$2";      shift 2 ;;
@@ -113,8 +117,12 @@ parse_args() {
                 echo "  --db-name <name>          Database name         (default: exsiem_db)"
                 echo "  --db-user <user>          DB user               (default: exsiem_user)"
                 echo "  --service-user <u>        System user           (default: exsiem)"
-                echo "  --offline                 Disable phone-home / registration ping"
-                echo "                            (use for air-gapped / no-internet installs)"
+                echo "  --offline                 True air-gapped install: makes ZERO outbound"
+                echo "                            calls — skips apt update/upgrade, Node download,"
+                echo "                            and PM2 install (fails fast if Node 22 is not"
+                echo "                            already present) and disables phone-home."
+                echo "  --no-phone-home           Disable only the phone-home / registration ping"
+                echo "                            (installer may still use the network for packages)"
                 echo "  --yes, -y                 Non-interactive: accept all defaults / use"
                 echo "                            supplied --mode without prompting (CI/IaC)"
                 echo ""
@@ -582,6 +590,13 @@ _wait_for_dpkg_lock() {
 
 update_system() {
     print_step "System packages"
+    # True offline (--offline): make ZERO outbound calls. apt update/upgrade both hit the
+    # network, so skip them entirely and rely on the already-installed base system. (This was
+    # the audit's core complaint: --offline still ran apt update/upgrade.)
+    if [[ "$NETWORK_OFFLINE" == "true" ]]; then
+        print_warning "Offline mode: skipping apt update/upgrade (no network). Ensure base packages are pre-installed."
+        return 0
+    fi
     _wait_for_dpkg_lock
     # Recover from any half-configured dpkg state (e.g. an earlier interrupted
     # tzdata/localtime config on minimal/container images — audit F4) so apt
@@ -640,6 +655,8 @@ install_nodejs() {
                 node_dir_local=$(dirname "$node_candidate")
                 if [[ -x "$node_dir_local/pm2" ]] || command -v pm2 &>/dev/null; then
                     print_success "PM2 already installed"
+                elif [[ "$NETWORK_OFFLINE" == "true" ]]; then
+                    print_warning "Offline mode: PM2 not found and its install needs the npm registry — skipping. Pre-install PM2 (npm i -g pm2) for process management, or the app will run without it."
                 else
                     local npm_bin
                     npm_bin="$node_dir_local/npm"
@@ -649,6 +666,16 @@ install_nodejs() {
             fi
         fi
     done
+
+    # True offline (--offline): no compatible Node was found on PATH or the fixed paths above,
+    # and every install method below hits the network (apt/NodeSource, snap, nodejs.org tarball).
+    # Fail fast with a clear remediation instead of stalling on a prohibited outbound call.
+    if [[ "$NETWORK_OFFLINE" == "true" ]]; then
+        print_error "Offline mode: no compatible Node.js 22+ found and network installation is disabled."
+        echo "  Pre-install Node 22 (e.g. into /opt/node22/bin or on PATH) before running with --offline," >&2
+        echo "  or drop --offline to allow the installer to download Node from apt/NodeSource." >&2
+        exit 1
+    fi
 
     apt-get remove -y nodejs npm 2>/dev/null || true
 

@@ -543,7 +543,7 @@ for (const r of backendRoutes) {
   // / `getApiKeyByHash` are the token-hash lookups the /api/logs/ingest path uses
   // to resolve+authenticate the caller (401 on no match). These are strong auth
   // signals the browser-session heuristic above doesn't otherwise recognize.
-  const hasAuth = /isAuthenticated|authMiddleware|requireAuth|requireAdmin|requireContentDev|requireAnalyst|requireRole|webhookAuth|apiKeyAuth|ingestAuth|\.\.\.mw\b|\.\.\.middleware\b|\.\.\.authMw\b|req\.session\.\w+|verifyNodeSecret|verifyAgentToken|verifyWebhookSignature|verifyApiKey|hmacVerify|verifyHmacSignature|req\.body\.apiKey|\bapiKey\b\s*[,}]|timingSafeEqual|authenticateAgent|getLogAgentConfigsByTokenHash|getApiKeyByHash/.test(block);
+  const hasAuth = /isAuthenticated|authMiddleware|requireAuth|requireAdmin|requireContentDev|requireAnalyst|requireRole|webhookAuth|apiKeyAuth|ingestAuth|\.\.\.mw\b|\.\.\.middleware\b|\.\.\.authMw\b|req\.session\.\w+|\(req\.session as any\)\.\w+|verifyNodeSecret|verifyAgentToken|verifyWebhookSignature|verifyApiKey|hmacVerify|verifyHmacSignature|req\.body\.apiKey|\bapiKey\b\s*[,}]|timingSafeEqual|authenticateAgent|getLogAgentConfigsByTokenHash|getApiKeyByHash/.test(block);
   // Exempt explicit "public" endpoints
   const isPublic = /\/api\/(auth\/(login|register|callback|mfa-login|logout|saml\/)|health|status|webhooks\/(ingest|callback)|ingest\/|setup-status|license\/(verify|activate)|nodes\/register|nodes\/heartbeat|cluster\/.*\/heartbeat|node-heartbeat|webhook-receivers\/|fluentbit\/|bindplane\/|cluster\/(nodes\/register|logs\/forward))/.test(r.path);
   if (!hasAuth && !isPublic) {

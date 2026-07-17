@@ -157,4 +157,8 @@ async function main() {
   console.log("\n✅ All recent-fixes regression guards hold!");
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+// Deterministic teardown: imported services (realtimePipeline, logGate -> db) open a pg Pool
+// (and other long-lived handles) at import time, so the process would otherwise hang after the
+// assertions complete and the independent runner would treat the timeout as a failure. Exit
+// explicitly — 0 on success, 1 on failure — so the test always terminates cleanly.
+main().then(() => process.exit(0)).catch((e) => { console.error(e); process.exit(1); });

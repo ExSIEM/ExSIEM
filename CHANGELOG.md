@@ -2,6 +2,48 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.326.0] - 2026-07-17
+
+### Fixed (Round 206 — SOC audit FIND-07/12/13/14: installer offline mode + test-tooling hygiene)
+The remaining Medium/Low findings from the 2.312.0 SOC acceptance audit. With these, **every
+code-relevant finding (FIND-01..14) is fixed**; FIND-15 is environment-blocked (external corpus
+downloads unavailable in the audit sandbox), not a product defect.
+
+- **FIND-07 (Medium) — `--offline` was not a true offline install.** The flag only suppressed the
+  phone-home ping (written to config as `EXSIEM_OFFLINE`) while the installer still ran
+  `apt update/upgrade`, attempted a Node download, and installed PM2 globally — so an `--offline`
+  run on a genuinely air-gapped host stalled on prohibited outbound calls. `--offline` is now a
+  true air-gapped mode (new `NETWORK_OFFLINE` flag): `update_system` skips apt update/upgrade;
+  `install_nodejs` fails fast with a clear remediation message when no compatible Node 22 is already
+  present instead of downloading; and the PM2 registry install is skipped with a warning. The old
+  phone-home-only behavior is preserved under a new `--no-phone-home` flag, and `--help` documents both.
+- **FIND-12 (Low) — `tests/recent-fixes-regression.test.ts` left open handles.** Its imported services
+  (`realtimePipeline`, `logGate` → `db`) open a pg `Pool` at import, so the process hung after the
+  assertions and the independent runner treated the timeout as a failure. It now exits deterministically
+  (`main().then(() => process.exit(0))`).
+- **FIND-13 (Low) — five tests reported false failures against secured behavior**, now corrected to
+  assert behavior rather than stale source shape:
+  - `soar-watchlist-honest.test.ts`: the success assertion tolerated no intervening fields; the
+    `added_to_watchlist` output legitimately carries `confidence` between `iocType` and `persisted` —
+    the regex now matches within the object literal, not by adjacency.
+  - `ui-integration.test.ts`: the auth scanner missed the `(req.session as any).nativeUserId` guard on
+    `POST /api/auth/change-password` (it only matched `req.session.X`) — the scanner now recognizes the
+    cast form.
+  - `test-features-integration.ts`: the email test expected a no-op `success:true` when
+    `SENDGRID_API_KEY` is unset, but the sender now correctly returns an honest `success:false` with a
+    "not configured" reason — the test asserts that (an unconfigured integration must not silently
+    report success).
+  - `full_e2e_test.sh`: machine log ingestion used a browser-session cookie, but `/api/logs/ingest`
+    now requires a Bearer agent token or API key — the script mints an ingestion API key (`write:logs`)
+    and sends it via `X-API-Key`. Its MFA flow also reused one TOTP across `mfa-enable` and each
+    `mfa-login-verify` within the same 30s window, which the server rejects as a replay — a `fresh_totp`
+    helper now draws each code from a window not yet consumed this run.
+- **FIND-14 (Low) — `feature_check.sh` was hardcoded to `localhost:5000` and seeded demo accounts**, so
+  it failed all checks against any other deployment. `BASE_URL` and the credentials are now
+  env-overridable with a reachability preflight that distinguishes a connection failure from a feature
+  failure (exit 2 with a clear message).
+- Security-regression gate: **+16 invariants (#408)** → **623 total**. tsc clean; smoke 13,882 pass.
+
 ## [2.325.0] - 2026-07-17
 
 ### Round 205 — cold-tier follow-up: object-store S3/MinIO I/O is now SSRF-pinned (metadata blocked, on-prem permitted)

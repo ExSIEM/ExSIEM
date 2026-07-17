@@ -2,12 +2,26 @@
 # ExSIEM Full Feature Check — end-to-end as a real user
 set -uo pipefail
 
-BASE="http://localhost:5000"
+# Endpoint + credentials are parameterized so this script works against any deployment
+# (not just a seeded localhost:5000). Override via environment:
+#   BASE_URL=https://siem.example:5100 ADMIN_EMAIL=... ADMIN_PASSWORD=... ./feature_check.sh
+BASE="${BASE_URL:-http://localhost:5000}"
+ADMIN_EMAIL="${ADMIN_EMAIL:-admin@exsiem.local}"; ADMIN_PASSWORD="${ADMIN_PASSWORD:-Admin1234!}"
+ALICE_EMAIL="${ALICE_EMAIL:-alice@acme.com}";     ALICE_PASSWORD="${ALICE_PASSWORD:-Alice1234!}"
+BOB_EMAIL="${BOB_EMAIL:-bob@globex.com}";          BOB_PASSWORD="${BOB_PASSWORD:-Bob1234!}"
 PASS=0; FAIL=0
 
 ok()     { echo "  ✓ $1"; PASS=$((PASS + 1)); }
 fail()   { echo "  ✗ $1"; FAIL=$((FAIL + 1)); }
 header() { echo; echo "═══ $1 ═══"; }
+
+# Preflight: a connection/DNS failure is NOT a feature failure. Fail fast with a clear message
+# so an unreachable or misconfigured BASE_URL doesn't masquerade as dozens of failed checks.
+if ! curl -s -o /dev/null --max-time 5 "$BASE/api/health" 2>/dev/null \
+   && ! curl -s -o /dev/null --max-time 5 "$BASE" 2>/dev/null; then
+  echo "✗ Preflight: cannot reach $BASE — set BASE_URL to your deployment (e.g. BASE_URL=https://host:5100)"
+  exit 2
+fi
 
 check() {
   local label="$1" expected="$2" got="$3"
@@ -25,17 +39,17 @@ header "1. Authentication"
 
 ADMIN_RESP=$(curl -sc /tmp/admin_cookies.txt -X POST "$BASE/api/auth/login" \
   -H 'Content-Type: application/json' \
-  -d '{"email":"admin@exsiem.local","password":"Admin1234!"}' 2>/dev/null)
+  -d "{\"email\":\"$ADMIN_EMAIL\",\"password\":\"$ADMIN_PASSWORD\"}" 2>/dev/null)
 check "Admin login" '"success":true' "$ADMIN_RESP"
 
 ALICE_RESP=$(curl -sc /tmp/alice_cookies.txt -X POST "$BASE/api/auth/login" \
   -H 'Content-Type: application/json' \
-  -d '{"email":"alice@acme.com","password":"Alice1234!"}' 2>/dev/null)
+  -d "{\"email\":\"$ALICE_EMAIL\",\"password\":\"$ALICE_PASSWORD\"}" 2>/dev/null)
 check "Alice (AcmeCorp admin) login" '"success":true' "$ALICE_RESP"
 
 BOB_RESP=$(curl -sc /tmp/bob_cookies.txt -X POST "$BASE/api/auth/login" \
   -H 'Content-Type: application/json' \
-  -d '{"email":"bob@globex.com","password":"Bob1234!"}' 2>/dev/null)
+  -d "{\"email\":\"$BOB_EMAIL\",\"password\":\"$BOB_PASSWORD\"}" 2>/dev/null)
 check "Bob (Globex admin) login" '"success":true' "$BOB_RESP"
 
 # /api/auth/me returns current user
