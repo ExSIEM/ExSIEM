@@ -2,6 +2,37 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.323.0] - 2026-07-17
+
+### Round 203 — cases/reporting/cold-tier audit: federated dedup + cold-tier read/crypto hardening + honest close attribution
+
+A four-facet adversarial audit (cases/incident, reporting/export, cold-tier query,
+cold-tier encryption/tiering). **Cases and cold-tier came back strongly isolated** —
+no cross-tenant IDOR (single `getCaseWithAccessCheck` chokepoint + `validateCaseFks`),
+encryption is **AAD-bound + tag-verified** with a **unique random IV per object**, and
+purge is **truthful** (real byte-erasure gated on `maxTimestamp`). The residual items:
+
+- **MEDIUM (silent wrong results) — federated hot+cold double-count.** The
+  non-ClickHouse long-range query concatenated cold rows onto the PG rows with no
+  id-dedup (the CH branch already deduped). Since `searchColdTier` scans all tiers, an
+  event in both Postgres and an overlapping cold object was returned twice and
+  inflated `totalCount`. The non-CH branch now dedups cold rows against the PG ids.
+- **LOW — NDJSON cold key collision.** The `.ndjson.gz` object key lacked the random
+  suffix the parquet path has; a same-millisecond cross-node flush during a leader flap
+  could overwrite a file while its reference kept the original IV/tag → unreadable
+  object. Random suffix added.
+- **LOW — corrupt gzip read silently returned 0 rows.** A truncated `.ndjson.gz` fell
+  back to `raw.toString()` → JSON.parse failed per line → empty, no error. Now gated on
+  the gzip magic bytes and surfaced (error log) + skipped, not silently empty.
+- **LOW — GCM tag length unvalidated on decrypt** (Node accepts 12–16 B) → now fails
+  closed. **LOW — case-close attribution spoof:** `closedBy` came from `req.body` (bare
+  varchar, no FK); now always the authenticated user.
+
+New test `tests/cold-tier-hardening.test.ts` (20 assertions). Deferred (tracked):
+S3/MinIO object-I/O SSRF residual (needs a purpose-built object-store guard —
+`guardedFetch` would break on-prem MinIO/localhost and S3 region-redirects) and the
+leader-flap split-brain advisory lock. tsc + security gate green.
+
 ## [2.322.0] - 2026-07-17
 
 ### Fixed (Round 202 — SOC audit FIND-05: clear all production HIGH dependency advisories)

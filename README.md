@@ -9,9 +9,22 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.321.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.323.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.322.0) — Round 202: SOC audit FIND-05 — clear all 5 production HIGH dependency advisories.**
+> **Latest (2.323.0) — Round 203: cases/reporting/cold-tier audit — federated dedup + cold-tier read/crypto hardening.**
+> A four-facet adversarial audit. **Cases and cold-tier came back strongly isolated** — no cross-tenant IDOR (single
+> `getCaseWithAccessCheck` chokepoint + `validateCaseFks`), cold-tier encryption is AAD-bound + tag-verified with a
+> unique random IV per object, and purge is truthful (real byte-erasure). Residual fixes: **(MEDIUM, silent wrong
+> results)** the non-ClickHouse long-range federated query didn't dedup cold rows against the PG rows, so an event in
+> both tiers during a transition was returned twice / inflated `totalCount` — now deduped (mirrors the ClickHouse
+> branch). **(LOW)** the NDJSON cold key gained a random suffix (same-ms cross-node collision → unreadable object);
+> a corrupt `.ndjson.gz` is now surfaced instead of silently returning 0 rows; the GCM auth-tag length is validated on
+> decrypt; and case-close `closedBy` is now the authenticated user, not `req.body`. New test
+> `tests/cold-tier-hardening.test.ts` (20 assertions). (Deferred/tracked: S3/MinIO object-I/O SSRF residual — needs a
+> guard that won't break on-prem MinIO — and the leader-flap advisory lock.) tsc + security gate green.
+> See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.322.0) — Round 202: SOC audit FIND-05 — clear all 5 production HIGH dependency advisories.**
 > The last remaining HIGH from the 2.312.0 SOC acceptance audit. `npm audit --omit=dev` reported 12 production advisories (5 high, 6 moderate, 1 low); the five **high** ones are now cleared: **multer** 2.1.1→**2.2.0** (DoS via deeply nested field names), **piscina** 5.1.4→**5.2.0** (prototype-pollution gadget → RCE via inherited `options.filename`), **@dsnp/parquetjs** 1.8.7→**1.8.8** (pulls patched **thrift 0.23.0**, closing uncontrolled-recursion + path-traversal/request-splitting), and **form-data** →**4.0.6** / **2.5.6** (CRLF injection via unescaped multipart field names) pinned through package `overrides`. Prod audit now reports **0 high, 0 critical** (down from 5 high). The upgraded libraries were functionally exercised — parquet write+read round-trip (thrift 0.23 serialization), piscina worker-pool run, and multer/form-data/thrift load smoke — plus full tsc + smoke. A new gate invariant reads both the pinned ranges and the lockfile-resolved versions, so a downgrade regression is caught. _Remaining audit items: FIND-07 (offline installer) + FIND-12/13/14 (test-tooling); FIND-15 is environment-blocked._ tsc + security gate green (+6 invariants #406); smoke 13,882. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.321.0) — Round 201: v11 audit triage FIND-17/18/19 — query-efficiency lows.**
