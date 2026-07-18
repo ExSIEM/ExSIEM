@@ -2,6 +2,29 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.352.0] - 2026-07-18
+
+### Fixed (Round 231 — two adversarial audits: RBAC/tenant-admin + real-time/dashboards)
+Two parallel adversarial audits swept the RBAC / multi-tenant-admin boundaries and the real-time delivery
+(WebSocket/SSE) + dashboard-sharing subsystems. **Both came back clean on cross-tenant isolation and
+privilege escalation** — role gates, self-update mass-assignment, session lifecycle, WS/SSE tenant scoping,
+and dashboard/widget IDOR are all hardened with matching guards. These are the two actionable items surfaced.
+
+- **LOW — platform-GLOBAL ingest telemetry was readable by any authenticated user.** The SSE
+  `/api/stream/ingest-metrics` and the JSON `/api/soc/stats/ingestion` and `/api/.../metrics/eps` routes
+  stream/return `batchLogWriter.getStats()` — **process-global, all-tenant** EPS / queue depth / drop rate —
+  behind `isAuthenticated` only, so any tenant's viewer could infer other tenants' aggregate ingestion volume
+  in real time. All three now require **admin** (`requireAdmin`), matching the JSON `/api/metrics` route that
+  was already admin-gated.
+- **Defense-in-depth — dashboard share target is now tenant-validated.** `POST /custom-dashboards/:id/share`
+  verified the **sharer** owns the dashboard but never checked the share **recipient** is in the same tenant,
+  so a cross-tenant share row could be written (inert today — every dashboard read path re-checks
+  `dashboard.tenantId === req.tenantId` — but a latent cross-tenant grant if `accessLevel` is ever wired into
+  an access decision). The share route now looks up the target user and rejects one that is missing or in
+  another tenant, before the write.
+
+New `tests/realtime-telemetry-authz.test.ts` (10 checks). tsc + security gate green.
+
 ## [2.351.0] - 2026-07-18
 
 ### Added (Round 230 — one-command acceptance harness + offline-installer fix)
