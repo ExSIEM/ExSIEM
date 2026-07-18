@@ -27,7 +27,7 @@ import { parseLogLine } from "../logParsers";
 import { gateLog } from "../logGate";
 import { getPipelineStats } from "../realtimePipeline";
 import { createChildLogger } from "../logger";
-import { roleAtLeast, requireAnalyst, requireContentDev } from "../rbac";
+import { roleAtLeast, requireAnalyst, requireContentDev, requireAdmin } from "../rbac";
 import { requireScope } from "../apiKeyService";
 
 const router = Router();
@@ -491,7 +491,10 @@ router.get("/stats/engines", isAuthenticated, enforceTenantIsolation, async (req
 });
 
 // Log ingestion stats
-router.get("/stats/ingestion", isAuthenticated, async (req: Request, res: Response) => {
+// Platform-GLOBAL ingest stats (all-tenant) — admin-gated, not exposed to every
+// authenticated user (cross-tenant volume inference). Matches /api/metrics + the
+// /api/stream/ingest-metrics stream.
+router.get("/stats/ingestion", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
   res.json(batchLogWriter.getStats());
 });
 

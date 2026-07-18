@@ -6015,7 +6015,11 @@ Be specific, actionable, and concise. Use security terminology.`;
 
   // GET /api/stream/ingest-metrics — SSE stream for real-time ingest stats
   // Fires every 2 seconds with current EPS, total events, queue depth, worker stats
-  app.get('/api/stream/ingest-metrics', isAuthenticated, (req, res) => {
+  // Platform-GLOBAL ingest telemetry (all-tenant EPS / queue depth / drop rate). This
+  // is cross-tenant operational data, so it is admin-gated (matching the JSON
+  // /api/metrics route) — not exposed to every authenticated user, which would let any
+  // tenant's viewer infer other tenants' aggregate ingestion volume in real time.
+  app.get('/api/stream/ingest-metrics', isAuthenticated, requireAdmin, (req, res) => {
     res.set({
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',
@@ -13849,6 +13853,16 @@ Be specific, actionable, and concise. Use security terminology.`;
       const dashboard = await storage.getCustomDashboard(dashboardId);
       if (!dashboard || dashboard.tenantId !== req.tenantId || dashboard.createdBy !== grantedBy) {
         return res.status(403).json({ message: "Access denied" });
+      }
+
+      // Defense-in-depth: the share recipient MUST be a user in the same tenant. Every
+      // dashboard read path already re-checks `dashboard.tenantId === req.tenantId`, so
+      // a foreign-tenant grantee can't load it today — but refusing to write a
+      // cross-tenant share row keeps accessLevel from ever becoming a latent
+      // cross-tenant grant if the share table is later wired into an access decision.
+      const targetUser = targetUserId ? await storage.getUser(String(targetUserId)) : null;
+      if (!targetUser || (targetUser as any).tenantId !== req.tenantId) {
+        return res.status(400).json({ message: "Share target must be a user in your tenant" });
       }
 
       const _shareDataParsed = insertDashboardSharedAccessSchema.safeParse({

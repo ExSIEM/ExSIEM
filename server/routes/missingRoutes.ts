@@ -670,7 +670,9 @@ router.get("/soc/overview", isAuthenticated, enforceTenantIsolation, async (req:
 // METRICS (EPS and per-source breakdown)
 // ═══════════════════════════════════════════════════════════════════════════
 
-router.get("/metrics/eps", isAuthenticated, async (_req: Request, res: Response) => {
+// Platform-GLOBAL EPS (all-tenant) — admin-gated (cross-tenant volume inference),
+// matching the other global-ingest-telemetry routes.
+router.get("/metrics/eps", isAuthenticated, requireAdmin, async (_req: Request, res: Response) => {
   try {
     const stats = batchLogWriter.getStats();
     const pipeline = getPipelineStats();
