@@ -4574,6 +4574,84 @@ npm run dev            # hot-reload dev server on http://localhost:5000
 
 ---
 
+## Theming & Accent Color
+
+The UI accent (buttons, links, focus rings, active nav, badges, chart accents) is
+driven by a **single source of truth** — an 11-step accent scale — so you can
+recolor the whole app, both light and dark themes and every page, from one place.
+
+### Change the accent for the whole app (one edit)
+
+Edit the `--accent-*` scale in **`client/src/index.css`** (the `:root` block):
+
+```css
+:root {
+  /* ACCENT SCALE — single source of truth for the brand color.
+     Bare "H S% L%" triples so hsl() can consume them and Tailwind opacity
+     modifiers (e.g. bg-brand-500/20) keep working. */
+  --accent-50:  214 100% 97%;
+  --accent-100: 214 96% 93%;
+  --accent-200: 213 93% 86%;
+  --accent-300: 213 90% 77%;
+  --accent-400: 213 87% 70%;
+  --accent-500: 213 84% 64%;   /* base — cornflower #569bf0 */
+  --accent-600: 214 74% 55%;
+  --accent-700: 215 70% 46%;
+  --accent-800: 216 66% 38%;
+  --accent-900: 216 60% 31%;
+  --accent-950: 217 58% 21%;
+}
+```
+
+Change those values and rebuild (`npm run build`, or hot-reload in `npm run dev`).
+That's the only edit needed — no page-by-page hunting.
+
+### How it's wired (why one edit is enough)
+
+- **Theme tokens reference the scale.** In `client/src/index.css`, both the light
+  `:root` and the `.dark` block set `--primary`, `--ring`, `--accent-foreground`,
+  and the dark sidebar's `--sidebar-primary` / `--sidebar-ring` to
+  `var(--accent-…)`. Each theme picks the shade that keeps contrast correct for its
+  background — **light mode uses `--accent-600`** (darker, for text/buttons on a
+  light ground), **dark mode uses `--accent-500`** (brighter, for the deep-navy
+  ground). So a single scale drives both themes without a contrast regression.
+
+- **Tailwind utility classes reference the same scale.** `tailwind.config.ts`
+  defines a shared `accentScale` that maps to `hsl(var(--accent-N) / <alpha-value>)`
+  and applies it to three color names:
+  - **`brand-*`** — the semantic name to use in **new** components
+    (`bg-brand-500`, `text-brand-400`, `ring-brand-500`, …).
+  - **`cyan-*` / `sky-*`** — remapped so the many existing hardcoded usages across
+    pages (headers, icons, badges, gradients, the app shell) follow the same knob
+    instead of literal colors. Opacity modifiers (`bg-cyan-500/20`) still work.
+
+Because every accent surface — token-driven shadcn components **and** raw
+utility-class usages — resolves through `--accent-*`, editing that one scale
+recolors the entire product.
+
+### Per-theme override (optional)
+
+If you want a *different* accent hue in dark vs light (not just a different shade),
+override the specific tokens inside the `.dark` block — e.g. point `--primary` /
+`--ring` at a different value there. The scale stays the shared default; the
+`.dark` overrides win for dark mode only.
+
+### What is intentionally NOT part of the accent scale
+
+Semantic colors are kept on their own tokens so they never move when you re-brand
+the accent:
+
+- **Severity** — `--sev-critical` / `--sev-high` / `--sev-medium` / `--sev-low` /
+  `--sev-info` (red/orange/amber/blue) encode alert severity and must stay stable
+  for at-a-glance triage.
+- **Charts** — `--chart-1 … --chart-5` are the distinct data-series colors used in
+  legends; recoloring them to the accent would collapse series that need to look
+  different.
+
+To retheme those too, edit their tokens directly in `client/src/index.css`.
+
+---
+
 ## First Steps After Install
 
 ### 1. Register your admin account
@@ -6809,6 +6887,7 @@ index in **[docs/README.md](docs/README.md)**. Quick links:
 | Deploy (modes, TLS, ClickHouse, AI, demo data) | [DEPLOYMENT.md](DEPLOYMENT.md) · [docs/UBUNTU_DEPLOYMENT.md](docs/UBUNTU_DEPLOYMENT.md) |
 | HA, capacity & recovery (clustering, leader election, failover, benchmarks) | [docs/HA_AND_RECOVERY.md](docs/HA_AND_RECOVERY.md) |
 | Configuration (every env var) | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) |
+| Theming & accent color (recolor from one place) | [§ Theming & Accent Color](#theming--accent-color) |
 | REST API + SDK | [docs/API.md](docs/API.md) · [docs/SDK_CODE_EXAMPLES.md](docs/SDK_CODE_EXAMPLES.md) · [docs/openapi-spec.yaml](docs/openapi-spec.yaml) |
 | Log ingestion & sources | [docs/LOG_INGESTION_GUIDE.md](docs/LOG_INGESTION_GUIDE.md) · [docs/SUPPORTED_LOG_SOURCES.md](docs/SUPPORTED_LOG_SOURCES.md) |
 | AI models (BYO / GPU) | [docs/AI_MODEL_GUIDE.md](docs/AI_MODEL_GUIDE.md) |
