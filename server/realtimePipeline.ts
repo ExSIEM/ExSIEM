@@ -1457,12 +1457,45 @@ export async function createOffenseFromAlert(alert: any, tenantId: string, log: 
     const mapLogIds: string[] = (Array.isArray(sourceLogIds) && sourceLogIds.length > 0)
       ? sourceLogIds
       : (log.id ? [log.id] : []);
+    // Canonical source-log id for the same-incident stitch (F-003).
+    const primaryLogId: string | null = mapLogIds.length > 0 ? mapLogIds[0] : null;
+    const advisoryLock = (seed: string) =>
+      parseInt(createHash("sha256").update(seed).digest("hex").slice(0, 15), 16) % 9007199254740991;
 
     await db.transaction(async (tx: typeof db) => {
+      // ── F-003 canonical-incident stitch ──────────────────────────────────
+      // Multiple overlapping detection rules matching the SAME source log within
+      // a short window are ONE incident, not N. Before the per-rule dedup, link
+      // to an existing open offense whose alerts already reference this exact
+      // source log — so one `vssadmin delete shadows` event yields a single
+      // offense (every matched rule's alert attached as evidence) instead of the
+      // five critical offenses the per-rule-only dedup produced (each rule has a
+      // distinct correlation_rule_id, so per-rule never collapsed across rules).
+      // Gated on a real source-log id, so evidence-less alerts never over-merge.
+      // The source-log lock is acquired BEFORE the per-rule lock below, and every
+      // caller follows that order, so the two-lock path stays deadlock-free.
+      if (primaryLogId) {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(${advisoryLock(`offense:${tenantId}:log:${primaryLogId}`)})`);
+        const stitched = await tx.execute(sql`
+          SELECT o.id FROM offenses o
+          JOIN alerts a ON a.offense_id = o.id
+          WHERE o.tenant_id     = ${tenantId}
+            AND a.source_log_ids && ${sql`ARRAY[${primaryLogId}]::text[]`}
+            AND o.status IN ('open', 'investigating')
+            AND o.last_updated  >= NOW() - INTERVAL '15 minutes'
+          LIMIT 1
+        `);
+        const stitchedRows = (stitched as any).rows ?? (stitched as any) ?? [];
+        if (stitchedRows.length > 0) {
+          const existingId = stitchedRows[0].id;
+          await tx.execute(sql`UPDATE alerts SET offense_id = ${existingId} WHERE id = ${alert.id}`);
+          existingOffenseId = existingId;
+          return; // stitched into the same-incident offense — no new offense
+        }
+      }
+
       if (alert.correlationRuleId) {
-        const lockKey = parseInt(
-          createHash("sha256").update(`offense:${tenantId}:${alert.correlationRuleId}`).digest("hex").slice(0, 15), 16
-        ) % 9007199254740991;
+        const lockKey = advisoryLock(`offense:${tenantId}:${alert.correlationRuleId}`);
         await tx.execute(sql`SELECT pg_advisory_xact_lock(${lockKey})`);
         const existing = await tx.execute(sql`
           SELECT o.id FROM offenses o

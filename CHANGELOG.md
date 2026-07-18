@@ -2,6 +2,73 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.345.0] - 2026-07-18
+
+### Fixed (Round 224 — external SOC-acceptance audit of 2.344.0: all 12 findings confirmed + fixed)
+A full-code SOC-acceptance + dependency + installer audit of 2.344.0 returned **0 Critical, 5 High, 4 Medium,
+3 Low**. Every finding was re-triaged against current `main` (each CONFIRMED at `file:line`) and fixed this
+round, with security-regression invariants #421–#430 pinning the fixes.
+
+**F-002 (High) — endpoint pre-detection alerts/offenses had no source-log evidence.** A promoted agent-detection
+alert stored `source_log_ids=[]`, and its offense had `log_count=0` with no `log_offense_mapping` row, so a
+high-severity offense could not be pivoted back to the event that caused it. The persisted `security_logs` UUID
+is now **pre-minted at the ingestion boundary** (`IngestableLog.id`, honored by `processIngestedLogs`), threaded
+onto the detection entry, and written into the alert's `source_log_ids` and the offense's `minimalLog.id` — so
+`createOffenseFromAlert` records the mapping and a correct `log_count`. (`server/routes.ts`,
+`server/agentDetectionAlerts.ts`.)
+
+**F-003 (High) — one shadow-copy deletion event created five critical offenses.** Five overlapping T1490 rules
+matched a single `vssadmin delete shadows` log; offense dedup keyed only on `correlation_rule_id`, so each rule
+minted its own offense. `createOffenseFromAlert` now runs a **canonical-incident stitch** (an advisory lock +
+lookup on `alerts.source_log_ids && [thisLog]` within a 15-minute window) BEFORE the per-rule dedup, collapsing
+same-source-log alerts into ONE offense (each rule's alert retained as evidence). The stitch is gated on a real
+source-log id and acquires its lock before the per-rule lock, keeping the two-lock path deadlock-free.
+(`server/realtimePipeline.ts`.)
+
+**F-001 (High) — high-core hosts oversubscribed PostgreSQL.** Production auto-scaled workers to an uncapped
+`os.cpus().length`, and the per-worker pool floors (main ≥2, copy ≥4) multiplied into a cluster total that
+exceeded `max_connections` — logged as an error but the oversubscribed pools opened anyway. Workers now cap at
+`CLUSTER_WORKERS_MAX` (default 8), and the per-worker main+copy pools are **clamped** so the resolved cluster
+total (incl. replica) fits `DB_MAX_CONNECTIONS` with 15% headroom. (`server/cluster.ts`, `server/db.ts`.)
+
+**F-004 (High) — `adm-zip` memory-exhaustion advisory.** Bumped `adm-zip` to `^0.6.0` (patched) and added a
+compressed-archive size cap **before** `AdmZip` parses the central directory in `maxmindService`. Production
+`npm audit --omit=dev` now reports **0 Critical / 0 High** (was 1 High + 6 Moderate + 1 Low).
+
+**F-005 (High) — `install.sh --offline` still ran `apt-get` for PostgreSQL.** `install_postgresql()` and
+`setup_database_node()` now guard on `NETWORK_OFFLINE`: in offline mode they validate a pre-installed PostgreSQL
+and **fail fast with a prerequisite list before mutating the host**, making zero outbound calls.
+
+**F-006 (Medium) — `db:push` omitted `pg_trgm` and could exit 0 after an index error.** A new bootstrap wrapper
+(`tools/db-push.cjs`, wired to `db:push`/`db:migrate`/`db:push:force`) creates `pg_trgm`/`pgcrypto` before
+`drizzle-kit push` and propagates a non-zero exit; the three source-install docs are updated to run it.
+
+**F-007 (Medium) — direct vs agent-relayed syslog stored different source/message/sourceIp.** A shared
+`normalizeRelayedSyslog` (exported from `syslogWorker`) now derives `source=hostname`, header-stripped `message`,
+and `sourceIp` for `syslog:<ip>`-tagged agent entries identically to the direct listener, so the same line is
+retained the same way regardless of transport.
+
+**F-009 (Medium) — Moderate advisories in the js-yaml / cloud-storage chains.** Bumped `js-yaml` to `^4.2.0` and
+scoped a `uuid ^11.1.1` override under `@google-cloud/storage`, clearing the six Moderate advisories (the
+Sigma-import YAML DoS was already bounded by `assertBoundedSigmaYaml`, kept as defense-in-depth).
+
+**F-008 (Medium) — world-map atlas not in the release archive.** `client/public/world-atlas-countries-110m.json`
+is now **vendored** (committed) and the prebuild verifies a pinned SHA-256, so an air-gapped build renders country
+geometry with no network.
+
+**F-010 (Low) — README version banner stale.** Banner updated to match `VERSION`/`package.json`, and invariant
+#315 extended to fail the gate whenever the README banner drifts from the release version.
+
+**F-011 (Low) — disk preflight could print an impossible free-space value.** `install.sh` now validates the `df`
+value is numeric and credible (≤ 1 PB) before enforcing/printing it; overlay/virtual filesystems report
+"unknown" and soft-pass instead of showing an overflow sentinel or spuriously exiting.
+
+**F-012 (Low) — HTTP integration test assumed public DNS.** The AI-model create test now uses a literal public
+IP endpoint (DNS-independent, still passes the SSRF public-IP check), so it is deterministic in air-gapped CI;
+SSRF fail-closed coverage stays in `tests/ai-model-ssrf.test.ts`.
+
+tsc clean, production `npm audit --omit=dev` 0 Critical/0 High, security-regression gate + full smoke suite green.
+
 ## [2.344.0] - 2026-07-17
 
 ### Fixed (Round 217 — big multi-agent hunt: count coverage, report format, WS lifecycle)

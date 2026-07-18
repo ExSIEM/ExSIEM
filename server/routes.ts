@@ -56,6 +56,7 @@ import { enqueueNarrativeGeneration } from './incidentNarrativeEngine';
 import { batchLogWriter } from './batchLogWriter';
 import { getPipelineStats } from './realtimePipeline';
 import { parseLogFile } from './logParsers';
+import { normalizeRelayedSyslog } from './syslogWorker';
 import { COMPREHENSIVE_THREAT_PROMPT } from './mitreAttackLibrary';
 import { executeExQL } from './exqlEngine';
 import { generateExQL, recordSuccessfulGeneration, looksLikeExQL, ensureExqlLearningTable, listLearnedQueries, deleteLearnedQuery, clearLearnedQueries, type ExqlGenResult } from './exqlGenerator';
@@ -1757,6 +1758,12 @@ interface IngestableLog {
   timestamp: Date; source: string; level: "error" | "warn" | "info" | "debug";
   category: string; message: string; rawPayload: any;
   sourceIp?: string; user?: string; destinationIp?: string;
+  // Optional caller-assigned UUID for the persisted security_logs row. When set,
+  // processIngestedLogs uses it instead of minting one internally, so the caller
+  // can pre-link the event elsewhere (e.g. an agent-detection alert's
+  // source_log_ids / log_offense_mapping) to the exact stored row — otherwise the
+  // promoted alert/offense has no pivot back to the triggering event (F-002).
+  id?: string;
   // Enrolled agent UUID for agent-origin events. Carried through to the stored
   // security_logs row (source_agent_id) so analysts can pivot from an event to
   // the enrolled endpoint/health/owner and chain-of-custody is preserved. NULL
@@ -1800,7 +1807,9 @@ async function processIngestedLogs(
     // the AI classifier, so the classifier's ClickHouse enrichment update targets
     // this exact row. The old synthetic `batchId + "-" + accepted` id was never a
     // UUID and never matched a stored row, so enrichment was a silent no-op.
-    const logId = randomUUID();
+    // Honor a caller-assigned id (F-002): the agent-detection path pre-mints the
+    // UUID so its promoted alert/offense can reference this exact stored row.
+    const logId = log.id ?? randomUUID();
     const entry = {
       id: logId,
       tenantId, source: log.source, level: gate.level, category: gate.category, message: gate.message,
@@ -4723,7 +4732,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // first-class alerts so they can auto-trigger SOAR playbooks. This is
       // additive — these categories are non-telemetry, so they still route to
       // gatedEntries/processIngestedLogs exactly as before.
-      const detectionEntries: Array<{ category: string; level: string; source: string; message: string; timestamp: Date; metadata: any }> = [];
+      const detectionEntries: Array<{ category: string; level: string; source: string; message: string; timestamp: Date; metadata: any; logId: string }> = [];
 
       for (const entry of entries) {
         // Agent-supplied fields are untrusted. Coerce message to a string (a
@@ -4732,13 +4741,35 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // and throws RangeError at insert, 500-ing this request and poisoning
         // the batch flush for other agents' logs).
         const rawMessage = entry?.message ?? entry?.raw ?? "";
-        const message = typeof rawMessage === "string"
+        let message = typeof rawMessage === "string"
           ? rawMessage
           : (() => { try { return typeof rawMessage === "object" ? JSON.stringify(rawMessage) : String(rawMessage); } catch { return String(rawMessage); } })();
         if (!message) { dropped++; continue; }
         const category = entry?.category || "general";
         const level = normalizeAgentLogLevel(entry?.level);
-        const source = entry?.source || agent.name || "agent";
+        let source = entry?.source || agent.name || "agent";
+        // Agent-relayed syslog parity (F-007): the direct listener stores
+        // source=hostname, header-stripped message, and sender IP, but the agent
+        // relay tagged source="syslog:<ip>" with only the <PRI> stripped, so the
+        // SAME line diverged by transport. Re-derive the canonical fields here so
+        // both paths store identical source/message/sourceIp. The `syslog:<ip>`
+        // sender is preserved as the sourceIp fallback (and stays in rawPayload).
+        let normalizedSourceIp: string | undefined = entry?.sourceIp;
+        {
+          const m = /^syslog:(.+)$/.exec(source);
+          if (m) {
+            const canonical = normalizeRelayedSyslog(message, m[1]);
+            if (canonical) {
+              source = canonical.source;
+              message = canonical.message;
+              normalizedSourceIp = normalizedSourceIp ?? canonical.sourceIp;
+            } else {
+              // Not a real syslog header — keep the sender IP as the source IP
+              // so attribution still matches the direct path's sender fallback.
+              normalizedSourceIp = normalizedSourceIp ?? m[1];
+            }
+          }
+        }
         let timestamp = entry?.timestamp ? new Date(entry.timestamp) : new Date();
         if (isNaN(timestamp.getTime())) timestamp = new Date();
 
@@ -4763,11 +4794,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
             dropped++;
           }
         } else {
-          gatedEntries.push({ timestamp, source, level, category, message, rawPayload: entry?.metadata || {} });
-        }
+          // Pre-mint the persisted-row UUID so a detection promoted to an
+          // alert/offense can reference this exact security_logs row (F-002).
+          // Detection categories are non-telemetry, so they always land here.
+          const preLogId = randomUUID();
+          gatedEntries.push({ id: preLogId, timestamp, source, level, category, message, sourceIp: normalizedSourceIp, rawPayload: entry?.metadata || {} });
 
-        if (AGENT_DETECTION_CATEGORIES.has(category)) {
-          detectionEntries.push({ category, level, source, message, timestamp, metadata: entry?.metadata || {} });
+          if (AGENT_DETECTION_CATEGORIES.has(category)) {
+            detectionEntries.push({ category, level, source, message, timestamp, metadata: entry?.metadata || {}, logId: preLogId });
+          }
         }
       }
 

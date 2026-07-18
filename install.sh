@@ -312,9 +312,19 @@ preflight_checks() {
         _disk_target=$(dirname "$_disk_target")
     done
     free_gb=$(df -BG "$_disk_target" | awk 'NR==2 {gsub("G",""); print $4}')
-    [[ "$free_gb" -ge "$MIN_DISK_GB" ]] || \
-        { print_error "Need ${MIN_DISK_GB}GB free disk on $_disk_target (have ${free_gb}GB)."; exit 1; }
-    print_success "Disk: ${free_gb}GB free on $_disk_target"
+    # Validate df's value before trusting it (F-011). Overlay/tmpfs/sandbox mounts
+    # report an unlimited-space sentinel (e.g. 8589934591 GB = 2^33-1), and an
+    # unusual/erroring FS can yield empty/non-numeric output — which would both
+    # print a nonsense figure AND make the bare `-ge` test raise "integer
+    # expression expected" and spuriously exit. Only enforce/print a credible
+    # value (≤ 1 PB); otherwise treat free space as unknown and soft-pass.
+    if [[ "$free_gb" =~ ^[0-9]+$ && "$free_gb" -le 1048576 ]]; then
+        [[ "$free_gb" -ge "$MIN_DISK_GB" ]] || \
+            { print_error "Need ${MIN_DISK_GB}GB free disk on $_disk_target (have ${free_gb}GB)."; exit 1; }
+        print_success "Disk: ${free_gb}GB free on $_disk_target"
+    else
+        print_warning "Disk: free space on $_disk_target is unknown (overlay/virtual filesystem) — skipping disk check"
+    fi
 
     # RAM
     local ram_mb
@@ -757,6 +767,25 @@ install_nodejs() {
 # ── PostgreSQL ─────────────────────────────────────────────────────────────────
 install_postgresql() {
     print_step "PostgreSQL"
+    # True offline (--offline): make ZERO outbound calls (F-005). The apt-get/wget
+    # below all hit the network, so in air-gapped mode we must NOT run them — the
+    # old code did, so --offline mutated the host and then failed on the PostgreSQL
+    # apt-get. Instead, validate that a usable PostgreSQL is already present and
+    # fail fast (before any host mutation) with a clear prerequisite list if not.
+    if [[ "$NETWORK_OFFLINE" == "true" ]]; then
+        if command -v psql &>/dev/null && command -v pg_ctl &>/dev/null 2>&1 || command -v psql &>/dev/null; then
+            svc_start postgresql 2>/dev/null || true
+            if ! wait_for_postgres; then
+                print_warning "Offline mode: PostgreSQL present but not ready — start it manually before continuing."
+            fi
+            print_success "Offline mode: using pre-installed PostgreSQL $(psql --version 2>/dev/null | awk '{print $3}')"
+            print_warning "Offline mode: skipping TimescaleDB download (install the matching timescaledb package from your offline mirror if desired)."
+            return 0
+        fi
+        print_error "Offline mode: PostgreSQL is not installed and cannot be fetched (--offline)."
+        print_error "Pre-install these before re-running with --offline: postgresql postgresql-contrib postgresql-client"
+        exit 1
+    fi
     DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql postgresql-contrib postgresql-client -qq
     svc_start postgresql
     svc_enable postgresql
@@ -812,6 +841,16 @@ setup_database_node() {
     # "could not change directory" noise for every SQL statement.
     cd / 2>/dev/null || true
 
+    # Offline mode: never fetch (F-005) — require a pre-installed PostgreSQL and
+    # fail fast if it's missing, before mutating the host.
+    if [[ "$NETWORK_OFFLINE" == "true" ]]; then
+        if command -v psql &>/dev/null; then
+            print_success "Offline mode: using pre-installed PostgreSQL $(psql --version 2>/dev/null | awk '{print $3}')"
+        else
+            print_error "Offline mode: PostgreSQL not installed and cannot be fetched (--offline). Pre-install postgresql postgresql-contrib postgresql-client."
+            exit 1
+        fi
+    else
     # Install PostgreSQL + contrib + TimescaleDB if available
     DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql postgresql-contrib postgresql-client -qq
 
@@ -826,6 +865,7 @@ setup_database_node() {
     else
         print_status "TimescaleDB package not available in apt — skipping"
     fi
+    fi  # end online-only apt/TimescaleDB block (F-005)
 
     svc_start postgresql
     svc_enable postgresql

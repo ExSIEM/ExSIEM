@@ -43,8 +43,38 @@ const DB_MAX_CONNECTIONS = parseInt(process.env.DB_MAX_CONNECTIONS ?? "100", 10)
 const POOL_MIN        = parseInt(process.env.DB_POOL_MIN     ?? "2",     10);
 const IDLE_TIMEOUT    = parseInt(process.env.DB_IDLE_TIMEOUT ?? "30000", 10);
 
-// Divide total pool across workers so each worker gets a fair share
-const POOL_PER_WORKER = Math.max(2, Math.floor(POOL_TOTAL_MAX / Math.max(1, RESOLVED_WORKER_COUNT)));
+// Divide total pool across workers so each worker gets a fair share. Raw shares
+// first; the global budget clamp below reduces them if the resolved cluster
+// total would exceed the server ceiling (F-001).
+let POOL_PER_WORKER = Math.max(2, Math.floor(POOL_TOTAL_MAX / Math.max(1, RESOLVED_WORKER_COUNT)));
+// Dedicated COPY pool for batchLogWriter and StagingFlusher — never shared with
+// API routes. batchLogWriter uses up to 4 priority-lane connections; StagingFlusher
+// runs only in worker 1 and uses up to STAGING_LANES (4) more. Divide across workers
+// so total = COPY_POOL_SIZE (floor 4 = the 4 batchLogWriter priority lanes).
+let COPY_POOL_SIZE = Math.max(
+  4,
+  Math.floor(parseInt(process.env.COPY_POOL_SIZE ?? "16", 10) / Math.max(1, RESOLVED_WORKER_COUNT))
+);
+
+// ── F-001 global connection-budget clamp ────────────────────────────────────
+// The old code only LOGGED an error when the resolved cluster total exceeded the
+// server ceiling — it still opened oversubscribed pools, so a high-core host
+// (e.g. 56 CPUs) hit "remaining connection slots reserved" under load. Now the
+// per-worker main+copy shares are scaled DOWN (each floored at 1) so the resolved
+// total (main × replica-factor + copy, across all workers) fits DB_MAX_CONNECTIONS
+// with 15% headroom reserved for admin/session/replication/backup sessions. This
+// makes the "total < max_connections" invariant machine-true instead of advisory.
+{
+  const replicaFactor = (process.env.DATABASE_REPLICA_URL?.trim()) ? 2 : 1;
+  const budget = Math.max(1, Math.floor(DB_MAX_CONNECTIONS * 0.85));
+  const resolvedTotal = () => (POOL_PER_WORKER * replicaFactor + COPY_POOL_SIZE) * RESOLVED_WORKER_COUNT;
+  if (resolvedTotal() > budget) {
+    const scale = budget / resolvedTotal();
+    POOL_PER_WORKER = Math.max(1, Math.floor(POOL_PER_WORKER * scale));
+    COPY_POOL_SIZE  = Math.max(1, Math.floor(COPY_POOL_SIZE * scale));
+    dbConnLog.warn(`[DB] connection budget clamped to fit DB_MAX_CONNECTIONS=${DB_MAX_CONNECTIONS} (15% headroom → ${budget}): main ${POOL_PER_WORKER} + copy ${COPY_POOL_SIZE} per worker × ${RESOLVED_WORKER_COUNT} workers${replicaFactor > 1 ? " + replica" : ""} = ${resolvedTotal()}`);
+  }
+}
 
 let pool: any;
 let db: any;
@@ -80,23 +110,7 @@ if (isNeon) {
   dbConnLog.info(`[DB] Standard pg (pool ${POOL_PER_WORKER}/worker × ${RESOLVED_WORKER_COUNT} workers = ${POOL_PER_WORKER * RESOLVED_WORKER_COUNT} total)`);
 }
 
-// Dedicated COPY pool for batchLogWriter and StagingFlusher — never shared
-// with API routes. batchLogWriter uses up to 4 priority-lane connections;
-// StagingFlusher runs only in worker 1 and uses up to STAGING_LANES (4) more.
-// In cluster mode, divide across workers so total = COPY_POOL_SIZE:
-//   COPY_POOL_SIZE=16, 4 workers → 4 per worker = 16 total
-// Default 16 total / 1 worker = 16 per single-process (dev); set explicitly for cluster.
-// Size as a TRUE share of the configured total (floor 4 = the 4 batchLogWriter
-// priority lanes; overlapping COPYs briefly queue rather than opening more
-// connections). The previous floor of 8 broke the "divide across workers"
-// invariant — for >4 workers every worker still grabbed 8, so total copy
-// connections grew as 8×workers and, together with the main pool, could exceed
-// the server's max_connections. A heavy-ingest single-worker deployment can
-// still raise COPY_POOL_SIZE.
-const COPY_POOL_SIZE = Math.max(
-  4,
-  Math.floor(parseInt(process.env.COPY_POOL_SIZE ?? "16", 10) / Math.max(1, RESOLVED_WORKER_COUNT))
-);
+// COPY_POOL_SIZE + POOL_PER_WORKER are computed and budget-clamped above (F-001).
 let copyPool: any;
 if (isNeon) {
   const { Pool: NeonPool } = await import('@neondatabase/serverless');

@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.343.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.345.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.344.0) — Round 217: big multi-agent hunt (storage/cold-tier, realtime/schedulers, ingest/quota, AI/ML, export/reports) — 3 fixes; 2 lanes clean.**
+> **Latest (2.345.0) — Round 224: external SOC-acceptance audit of 2.344.0 — all 12 findings (5 High/4 Medium/3 Low) confirmed real and fixed.**
+> A full-code SOC-acceptance audit returned 0 Critical, 5 High, 4 Medium, 3 Low; every one triaged CONFIRMED against current `main` and fixed this round. **F-002 (HIGH) — endpoint pre-detection offenses had no evidence:** a promoted agent-detection alert stored `source_log_ids=[]` and its offense `log_count=0` with no `log_offense_mapping`, so an analyst couldn't pivot from a high-severity offense to the triggering event. The persisted-row UUID is now pre-minted at ingestion and threaded into the alert's `source_log_ids` + the offense mapping. **F-003 (HIGH) — one `vssadmin delete shadows` event fanned out into five critical offenses** (five overlapping T1490 rules, dedup keyed only on `correlation_rule_id`); offense creation now stitches alerts sharing the same source log within a 15-min window into ONE canonical offense (every rule's alert retained as evidence). **F-001 (HIGH) — high-core hosts oversubscribed PostgreSQL:** auto workers were uncapped (`os.cpus().length`) and the connection budget was only logged; workers now cap at `CLUSTER_WORKERS_MAX` (8) and the per-worker pools are clamped to fit `DB_MAX_CONNECTIONS` with 15% headroom. **F-004 (HIGH) — `adm-zip` memory-exhaustion advisory** cleared (bumped to ^0.6.0 + a pre-parse compressed-size cap); production `npm audit --omit=dev` now reports **0 Critical / 0 High** (was 1 High + 6 Moderate). **F-005 (HIGH) — `install.sh --offline` still ran `apt-get` for PostgreSQL**; offline mode now validates a pre-installed PostgreSQL and fails fast before any host mutation. Plus F-006 (db:push bootstraps `pg_trgm`), F-007 (agent-relayed syslog canonically normalized for transport parity), F-008 (world-atlas vendored + checksum-pinned), F-009 (js-yaml ^4.2.0 + uuid override — Moderates cleared), F-010 (README banner pinned to VERSION by an extended invariant), F-011 (disk preflight validates `df`), F-012 (HTTP integration test DNS-independent). Adds security-regression invariants #421–#430 (README-banner check folded into #315). tsc + security gate + smoke all green. See [CHANGELOG.md](CHANGELOG.md).
+>
+> **Previous (2.344.0) — Round 217: big multi-agent hunt (storage/cold-tier, realtime/schedulers, ingest/quota, AI/ML, export/reports) — 3 fixes; 2 lanes clean.**
 > **MEDIUM — long-range `count` aggregations silently undercounted the cold-only window yet dropped the coverage warning.** ClickHouse's raw store is TTL-capped at `CH_RAW_TTL_DAYS` (90d), but the count fan-out asked CH for the whole pre-warm range and then **stripped** the honest partial-coverage warning on merge — so `stats count by source last 120d` returned a total missing ~30 days of cold-only data, presented as authoritative (the row-listing path gap-fills that window from cold storage; the count path can't). The strip is now gated on the CH TTL horizon: the warning stays whenever the range reaches past what CH physically holds. **LOW — on-demand "run now" reports ignored the schedule's configured `format`** (the `runReportNow` SELECT omitted the column, so a json-configured report always persisted as csv); the SELECT now fetches it. **LOW — a WS disconnect during native-auth's DB round-trip stranded a closed socket in the tenant map**; `addClient` now skips a non-OPEN socket. Adds invariants #418–#420 → security gate 647, all green. Ingest/batch-writer/quota and the AI/ML pipeline both audited **clean**. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.343.0) — Round 223: AI Log Search transparency — surface AI-unavailable keyword fallback instead of degrading silently.**
@@ -4553,7 +4556,7 @@ git clone https://github.com/Arkus626/ExSIEM-fixed.git
 cd ExSIEM-fixed
 cp .env.example .env   # fill in DATABASE_URL (points at the Postgres above) + SESSION_SECRET
 npm install
-npm run db:push        # connects to DATABASE_URL and creates all tables
+npm run db:push        # creates required extensions (pg_trgm) + all tables
 npm run dev            # hot-reload dev server on http://localhost:5000
 ```
 

@@ -41,7 +41,16 @@ const WORKER_COUNT = resolveWorkerCount();
 function resolveWorkerCount(): number {
   const env = parseInt(process.env.CLUSTER_WORKERS ?? "0", 10);
   if (env > 0) return env;
-  if (process.env.NODE_ENV === "production") return os.cpus().length;
+  if (process.env.NODE_ENV === "production") {
+    // Cap auto-scaled workers to a tested ceiling (F-001). Unbounded
+    // `os.cpus().length` on a high-core host (e.g. 56 CPUs) multiplied the
+    // per-worker DB pool floors (main ≥2, copy ≥4) into a cluster connection
+    // total that blew past PostgreSQL's max_connections at boot. 8 is the
+    // documented scaling sweet spot; operators with a provisioned high
+    // max_connections raise it explicitly via CLUSTER_WORKERS / CLUSTER_WORKERS_MAX.
+    const cap = Math.max(1, parseInt(process.env.CLUSTER_WORKERS_MAX ?? "8", 10) || 8);
+    return Math.min(os.cpus().length, cap);
+  }
   return 1; // development: single process for easier debugging
 }
 

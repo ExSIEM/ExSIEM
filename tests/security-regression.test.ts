@@ -9,7 +9,7 @@
  *
  * Run:  npx tsx tests/security-regression.test.ts
  */
-import { readFileSync } from "fs";
+import { readFileSync, existsSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 
@@ -3577,12 +3577,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "updateService.ts: cluster key delivery must fail closed in production when CLUSTER_NODE_ALLOWLIST is unset");
 }
 
-// ── 315. VERSION file must match package.json (no release-version drift) ─
+// ── 315. VERSION file must match package.json AND the README banner (no drift) ─
 {
   const pkg = JSON.parse(read("package.json"));
   const versionFile = read("VERSION").trim();
   ok(pkg.version === versionFile,
     `VERSION (${versionFile}) must match package.json version (${pkg.version}) — updateService reports currentVersion from VERSION`);
+  // F-010: the README banner drifted (said 2.343.0 while VERSION/package.json were
+  // 2.344.0). The banner is the first thing an operator reads to identify the
+  // release, so pin it to the same source of truth.
+  const readme = read("README.md");
+  const banner = readme.match(/\*\*Version (\d+\.\d+\.\d+)\*\*/);
+  ok(!!banner, "README.md must carry a **Version X.Y.Z** banner");
+  ok(banner?.[1] === pkg.version,
+    `README banner version (${banner?.[1]}) must match package.json/VERSION (${pkg.version}) — F-010 stale-banner guard`);
 }
 
 // ── 316. Postgres quick wins: connection budget, N+1 rollup, index dedup ─
@@ -3592,7 +3600,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/DB_POOL_MAX\s*\?\?\s*"50"/.test(dbts),
     "db.ts POOL_TOTAL_MAX must default to 50, not the server's own max_connections");
   // Copy-pool floor is a true share (4), not the old 8 that broke divide-across-workers.
-  ok(/const COPY_POOL_SIZE = Math\.max\(\s*4,/.test(dbts) && !/const COPY_POOL_SIZE = Math\.max\(\s*8,/.test(dbts),
+  ok(/(?:const|let) COPY_POOL_SIZE = Math\.max\(\s*4,/.test(dbts) && !/(?:const|let) COPY_POOL_SIZE = Math\.max\(\s*8,/.test(dbts),
     "db.ts COPY_POOL_SIZE floor must be 4 (a true per-worker share), not 8");
   // Boot-time combined-budget check errors when the cluster total exceeds the ceiling.
   ok(/clusterTotal > DB_MAX_CONNECTIONS/.test(dbts) && /connection budget/.test(dbts),
@@ -4912,6 +4920,103 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // skip a non-OPEN socket.
   ok(/if \(ws\.readyState !== WebSocket\.OPEN\) \{\s*\n?\s*this\.removeClient\(ws\);\s*\n?\s*return;\s*\n?\s*\}/.test(ws),
     "websocket addClient: must skip (and clean up) a socket that is no longer OPEN after async auth");
+}
+
+// ── 421. v13 F-001: cluster workers capped + DB pool budget enforced (not just logged) ─
+{
+  const cl = stripComments(read("server/cluster.ts"));
+  ok(/Math\.min\(os\.cpus\(\)\.length,/.test(cl) && /CLUSTER_WORKERS_MAX/.test(cl),
+    "cluster.ts: production auto worker count must be capped (min(cpus, CLUSTER_WORKERS_MAX)) — F-001");
+  const dbts = stripComments(read("server/db.ts"));
+  ok(/POOL_PER_WORKER\s*=\s*Math\.max\(1,\s*Math\.floor\(POOL_PER_WORKER\s*\*\s*scale\)\)/.test(dbts) &&
+     /COPY_POOL_SIZE\s*=\s*Math\.max\(1,\s*Math\.floor\(COPY_POOL_SIZE\s*\*\s*scale\)\)/.test(dbts),
+    "db.ts: connection budget must CLAMP the per-worker pools to fit DB_MAX_CONNECTIONS, not only warn — F-001");
+}
+
+// ── 422. v13 F-002: agent pre-detection alert/offense must carry source-log evidence ─
+{
+  const rt = stripComments(read("server/routes.ts"));
+  // IngestableLog carries an optional caller-assigned id, and processIngestedLogs honors it.
+  ok(/const logId = log\.id \?\? randomUUID\(\);/.test(rt),
+    "routes.ts: processIngestedLogs must honor a caller-assigned log id (log.id ?? randomUUID) — F-002");
+  ok(/detectionEntries\.push\(\{[\s\S]*?logId: preLogId/.test(rt),
+    "routes.ts: agent detection entries must carry the pre-minted persisted log id — F-002");
+  const ad = stripComments(read("server/agentDetectionAlerts.ts"));
+  ok(/entry\.logId \? sql`ARRAY\[\$\{entry\.logId\}\]::text\[\]` : sql`ARRAY\[\]::text\[\]`/.test(ad),
+    "agentDetectionAlerts.ts: promoted alert source_log_ids must use the persisted log id — F-002");
+  ok(/const minimalLog: any = \{\s*\n?\s*id: entry\.logId,/.test(ad),
+    "agentDetectionAlerts.ts: offense minimalLog must pass the persisted log id for log_offense_mapping — F-002");
+}
+
+// ── 423. v13 F-003: overlapping rules on one source log must stitch to ONE offense ─
+{
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  ok(/a\.source_log_ids && \$\{sql`ARRAY\[\$\{primaryLogId\}\]::text\[\]`\}/.test(rp) &&
+     /INTERVAL '15 minutes'/.test(rp),
+    "realtimePipeline.ts: createOffenseFromAlert must stitch same-source-log alerts into one offense (F-003)");
+}
+
+// ── 424. v13 F-004: adm-zip patched + compressed-archive cap before parse ─
+{
+  const pkg = JSON.parse(read("package.json"));
+  const adm = pkg.dependencies?.["adm-zip"] ?? "";
+  ok(/\^?0\.(6|[7-9]|\d{2,})\./.test(adm) || /\^?[1-9]/.test(adm),
+    `package.json: adm-zip must be >= 0.6.0 (patched), got ${adm} — F-004`);
+  const mm = stripComments(read("server/maxmindService.ts"));
+  ok(/zipBuf\.length > MAX_ZIP_ARCHIVE_BYTES/.test(mm),
+    "maxmindService.ts: must cap compressed archive size BEFORE AdmZip parse — F-004");
+}
+
+// ── 425. v13 F-005: install.sh --offline must not apt-get PostgreSQL ─
+{
+  const inst = read("install.sh");
+  // Both install_postgresql and setup_database_node must guard on NETWORK_OFFLINE
+  // before any apt-get, and fail fast if PostgreSQL is missing.
+  ok(/install_postgresql\(\)\s*\{[\s\S]*?if \[\[ "\$NETWORK_OFFLINE" == "true" \]\][\s\S]*?DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql/.test(inst),
+    "install.sh: install_postgresql must check NETWORK_OFFLINE before apt-get (F-005)");
+}
+
+// ── 426. v13 F-006: db:push must bootstrap required PG extensions (pg_trgm) ─
+{
+  const pkg = JSON.parse(read("package.json"));
+  ok(/db-push\.cjs/.test(pkg.scripts?.["db:push"] ?? ""),
+    "package.json: db:push must run the bootstrap wrapper (creates pg_trgm) — F-006");
+  const wrap = read("tools/db-push.cjs");
+  ok(/CREATE EXTENSION IF NOT EXISTS \$\{ext\}/.test(wrap) && /pg_trgm/.test(wrap),
+    "tools/db-push.cjs: must CREATE EXTENSION IF NOT EXISTS pg_trgm before drizzle push — F-006");
+}
+
+// ── 427. v13 F-007: agent-relayed syslog must be canonically normalized (transport parity) ─
+{
+  const sw = stripComments(read("server/syslogWorker.ts"));
+  ok(/export function normalizeRelayedSyslog\(/.test(sw),
+    "syslogWorker.ts: must export normalizeRelayedSyslog for transport parity — F-007");
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/normalizeRelayedSyslog\(message,/.test(rt),
+    "routes.ts: agent syslog entries must be routed through normalizeRelayedSyslog — F-007");
+}
+
+// ── 428. v13 F-008: world-atlas asset must be vendored + checksum-pinned ─
+{
+  ok(existsSync(join(ROOT, "client/public/world-atlas-countries-110m.json")),
+    "client/public/world-atlas-countries-110m.json must be committed (air-gapped map) — F-008");
+  const fa = read("tools/fetch-world-atlas.cjs");
+  ok(/PINNED_SHA256\s*=/.test(fa) && /checksum verified/.test(fa),
+    "fetch-world-atlas.cjs: must verify a pinned SHA-256 of the atlas — F-008");
+}
+
+// ── 429. v13 F-011: installer disk preflight must validate df output (no overflow sentinel) ─
+{
+  const inst = read("install.sh");
+  ok(/free_gb" =~ \^\[0-9\]\+\$ && "\$free_gb" -le 1048576/.test(inst),
+    "install.sh: disk preflight must validate df value is numeric + credible before use — F-011");
+}
+
+// ── 430. v13 F-012: HTTP integration test must not depend on public DNS ─
+{
+  const t = read("tests/integration-http.test.ts");
+  ok(!/endpoint: "https:\/\/api\.openai\.com/.test(t) && /endpoint: "https:\/\/1\.1\.1\.1/.test(t),
+    "integration-http.test.ts: AI-model create must use a literal public IP endpoint (DNS-independent) — F-012");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

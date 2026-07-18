@@ -195,9 +195,16 @@ async function main() {
 
     // 11. The AI-config round-trip the user needs: create a custom-API model and
     //     assign it to a feature (anomaly_detection) — the per-feature picker.
+    // Use a literal PUBLIC IP endpoint (F-012). A hostname like api.openai.com
+    // makes the SSRF guard do a DNS resolve, which fails closed in an air-gapped
+    // CI lane and broke this CRUD assertion even though the guard behaved
+    // correctly. A literal public IP passes the guard's is-public check with no
+    // DNS lookup, so the create/list round-trip is deterministic online AND
+    // offline. SSRF fail-closed on private/unresolvable hosts is covered
+    // separately by tests/ai-model-ssrf.test.ts.
     const mkModel = await api("/api/ai-models", {
       method: "POST", auth: true,
-      body: { name: `itest-model-${Date.now()}`, displayName: "ITest Model", modelType: "openai", endpoint: "https://api.openai.com/v1", apiKey: "sk-itest-key", capabilities: ["threat_detection"] },
+      body: { name: `itest-model-${Date.now()}`, displayName: "ITest Model", modelType: "openai", endpoint: "https://1.1.1.1/v1", apiKey: "sk-itest-key", capabilities: ["threat_detection"] },
     });
     check(mkModel.status === 200 || mkModel.status === 201, "Settings: POST /api/ai-models creates a custom model", `got ${mkModel.status} ${JSON.stringify(mkModel.json).slice(0,120)}`);
     const modelId = mkModel.json?.id;

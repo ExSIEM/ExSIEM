@@ -319,6 +319,8 @@ jobs:
         run: npx drizzle-kit push --force
       - name: Full install simulation (enterprise GPU scenario)
         run: npx tsx tests/full-install-simulation.ts
+      - name: Offense stitch + evidence (v13 F-002/F-003 — one log→one offense, offense has source-log mapping)
+        run: npx tsx tests/offense-stitch-and-evidence.test.ts
 
   # ── Booted-server HTTP integration test ────────────────────────────────────
   # Builds the REAL production artifact and drives it over HTTP: first-admin

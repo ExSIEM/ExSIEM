@@ -1,6 +1,6 @@
 {
   "name": "exsiem",
-  "version": "2.344.0",
+  "version": "2.345.0",
   "type": "module",
   "license": "GPL-2.0-only",
   "scripts": {
@@ -10,9 +10,9 @@
     "build": "vite build && esbuild server/index.ts --platform=node --packages=external --bundle --format=esm --outdir=dist && esbuild server/syslogWorker.ts --platform=node --packages=external --bundle --format=esm --outfile=dist/syslogWorker.js && cp server/parquetWorker.cjs dist/parquetWorker.cjs",
     "start": "NODE_ENV=production node --env-file-if-exists=.env dist/index.js",
     "check": "tsc",
-    "db:push": "drizzle-kit push",
-    "db:migrate": "drizzle-kit push",
-    "db:push:force": "drizzle-kit push --force"
+    "db:push": "node tools/db-push.cjs",
+    "db:migrate": "node tools/db-push.cjs",
+    "db:push:force": "node tools/db-push.cjs --force"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.97.1",
@@ -73,7 +73,7 @@
     "@uppy/progress-bar": "^4.3.2",
     "@uppy/react": "^4.5.2",
     "@xyflow/react": "^12.10.0",
-    "adm-zip": "^0.5.16",
+    "adm-zip": "^0.6.0",
     "bcrypt": "^6.0.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
@@ -93,7 +93,7 @@
     "google-auth-library": "^10.2.1",
     "helmet": "^8.1.0",
     "input-otp": "^1.4.2",
-    "js-yaml": "^4.1.1",
+    "js-yaml": "^4.2.0",
     "kafkajs": "^2.2.4",
     "ldapjs": "^3.0.7",
     "lucide-react": "^0.453.0",
@@ -173,6 +173,9 @@
     "form-data": "^4.0.6",
     "@types/request": {
       "form-data": "^2.5.6"
+    },
+    "@google-cloud/storage": {
+      "uuid": "^11.1.1"
     }
   }
 }

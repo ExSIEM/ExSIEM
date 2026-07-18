@@ -302,7 +302,18 @@ function readZipEntry(e: { header: { size: number }; getData(): Buffer; entryNam
   return e.getData();
 }
 
+// Compressed-archive ceiling checked BEFORE AdmZip parses the central directory
+// (F-004). The per-entry uncompressed cap above only fires after getData(); a
+// crafted archive could still make the parse itself over-allocate. A real
+// GeoLite2 City zip is ~60 MB; 512 MB compressed is far beyond any legitimate
+// edition and refuses an oversized blob before it is parsed. (adm-zip is also
+// pinned ≥0.6.0, which patches the underlying advisory — this is defense-in-depth.)
+const MAX_ZIP_ARCHIVE_BYTES = 512 * 1024 * 1024;
+
 async function loadZip(zipBuf: Buffer, editionId: string): Promise<number> {
+  if (zipBuf.length > MAX_ZIP_ARCHIVE_BYTES) {
+    throw new Error(`GeoIP archive is ${zipBuf.length} bytes compressed — exceeds ${MAX_ZIP_ARCHIVE_BYTES} cap (refused before parse)`);
+  }
   const zip = new AdmZip(zipBuf);
   const entries = zip.getEntries();
   const find = (re: RegExp) => entries.find((e) => re.test(e.entryName));

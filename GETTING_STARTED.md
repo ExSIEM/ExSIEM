@@ -69,7 +69,7 @@ nano .env
 
 # 4. Install, migrate, build, start
 npm install
-npm run db:push          # creates all tables (safe to re-run)
+npm run db:push          # creates extensions (pg_trgm) + all tables (safe to re-run)
 npm run build            # compiles TypeScript + bundles React
 npm start                # starts on port 5000
 ```

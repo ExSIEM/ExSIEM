@@ -95,6 +95,11 @@ export interface NormalizedAgentEntry {
   message: string;
   timestamp?: Date | string;
   metadata?: any;
+  // UUID of the persisted security_logs row this detection was extracted from,
+  // pre-minted at the ingestion boundary (F-002). Populated into the promoted
+  // alert's source_log_ids + the offense's log_offense_mapping so an analyst can
+  // pivot from the high-severity offense back to the triggering event.
+  logId?: string;
 }
 
 export interface DetectionClassification {
@@ -380,7 +385,7 @@ export async function promoteAgentDetectionsToAlerts(
           ${cls.category},
           ${"new"},
           ${null},
-          ${sql`ARRAY[]::text[]`},
+          ${entry.logId ? sql`ARRAY[${entry.logId}]::text[]` : sql`ARRAY[]::text[]`},
           ${cls.threatScore},
           ${cls.techniqueId ? sql`ARRAY[${cls.techniqueId}]::text[]` : sql`NULL`},
           ${fingerprint},
@@ -432,8 +437,14 @@ export async function promoteAgentDetectionsToAlerts(
 
       // Auto-create an offense for high/critical.
       if (cls.severity === "critical" || cls.severity === "high") {
-        // createOffenseFromAlert expects a BatchLogEntry-ish `log`.
+        // createOffenseFromAlert expects a BatchLogEntry-ish `log`. Pass the
+        // persisted-row id (F-002) so the offense gets a log_offense_mapping row
+        // and a non-zero log_count — otherwise the analyst can't pivot from the
+        // offense to the triggering event. createOffenseFromAlert prefers the
+        // alert's source_log_ids (set above) and falls back to log.id; supply
+        // both so the mapping resolves even if the array is empty.
         const minimalLog: any = {
+          id: entry.logId,
           tenantId,
           source: hostLabel,
           message: entry.message,

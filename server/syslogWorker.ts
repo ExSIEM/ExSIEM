@@ -71,6 +71,34 @@ function parseSyslogLine(raw: string) {
   };
 }
 
+/**
+ * Canonical normalization for an AGENT-RELAYED syslog line (F-007). The direct
+ * UDP/TCP listener runs every line through parseSyslogLine and stores
+ * source=hostname, message=header-stripped, sourceIp=sender — but the agent
+ * relay historically stored source="syslog:<ip>" with only the <PRI> stripped,
+ * so the SAME line yielded divergent source/message/sourceIp depending on
+ * transport. This derives the identical fields for the relay path.
+ *
+ * The agent may or may not have already stripped the leading <PRI>; if absent we
+ * prepend a default so the RFC3164/5424 header regexes engage. Returns null when
+ * the text is not a real syslog header (unknown hostname) so the caller keeps the
+ * original values — non-syslog agent categories are never touched.
+ */
+export function normalizeRelayedSyslog(
+  rawMessage: string,
+  senderIp?: string,
+): { source: string; message: string; sourceIp?: string } | null {
+  const text = String(rawMessage ?? "").trim();
+  if (!text) return null;
+  const withPri = text.startsWith("<") ? text : `<14>${text}`;
+  const parsed = parseSyslogLine(withPri);
+  // A genuine RFC3164/5424 header yields a concrete hostname; the fallback branch
+  // returns "unknown" (and leaves the message untouched) — treat that as "not
+  // syslog-shaped" and let the caller keep the original fields.
+  if (!parsed || parsed.hostname === "unknown") return null;
+  return { source: parsed.hostname, message: parsed.message, sourceIp: senderIp };
+}
+
 // ── Layer 1: noise patterns (kept in sync with logGate.ts) ───────────────────
 
 const NOISE_PATTERNS: RegExp[] = [

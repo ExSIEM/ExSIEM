@@ -25,10 +25,22 @@
 const fs = require("fs");
 const path = require("path");
 const https = require("https");
+const crypto = require("crypto");
 
 const DEST = path.join(__dirname, "..", "client", "public", "world-atlas-countries-110m.json");
 const URL  = "https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json";
 const REQUIRED = process.env.REQUIRE_WORLD_ATLAS === "true";
+// SHA-256 of world-atlas@2 countries-110m.json (MIT, Mike Bostock), pinned so a
+// vendored/downloaded copy is verified rather than trusted blindly (F-008). The
+// file is now committed to the repo, so a from-source/air-gapped build reports
+// "present (verified)" with no network access. An operator may still drop in a
+// custom higher-res copy (50m/10m) — that reports "present (custom)" and is
+// accepted, but a corrupt/truncated pinned file is caught.
+const PINNED_SHA256 = "2516c915867c7baf18ddec727aec46c315541a07cfb3d79a6559b05d5e94eee8";
+
+function sha256(file) {
+  return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+}
 
 // Explicit, non-silent termination for an unobtainable asset. Fails the build
 // when REQUIRE_WORLD_ATLAS=true; otherwise emits a prominent (multi-line) warning
@@ -57,10 +69,26 @@ function unavailable(reason) {
 }
 
 if (fs.existsSync(DEST) && fs.statSync(DEST).size > 0) {
-  // Already vendored — an operator may have dropped in a custom (higher-res 50m/10m)
-  // copy. Report the explicit "present" result and do no network access.
-  console.log(`[fetch-world-atlas] present (${fs.statSync(DEST).size} bytes) → ${DEST} (no download)`);
-  process.exit(0);
+  // Already vendored (committed to the repo, or a custom operator copy). Verify
+  // the pinned checksum so a corrupt/truncated file is caught; a mismatch is
+  // reported as "custom" (an intentional higher-res copy) rather than failing,
+  // unless it also fails to parse as TopoJSON.
+  const size = fs.statSync(DEST).size;
+  let verified = false;
+  try { verified = sha256(DEST) === PINNED_SHA256; } catch { /* fall through */ }
+  if (verified) {
+    console.log(`[fetch-world-atlas] present (${size} bytes, checksum verified) → ${DEST} (no download)`);
+    process.exit(0);
+  }
+  // Not the pinned file — accept only if it is still valid country TopoJSON.
+  try {
+    const doc = JSON.parse(fs.readFileSync(DEST, "utf8"));
+    if (doc.type !== "Topology" || !doc.objects || !doc.objects.countries) throw new Error("not a countries TopoJSON");
+    console.log(`[fetch-world-atlas] present (${size} bytes, custom copy — checksum differs from pinned 110m) → ${DEST} (no download)`);
+    process.exit(0);
+  } catch (e) {
+    unavailable(`vendored file is invalid (${e.message})`);
+  }
 }
 
 fs.mkdirSync(path.dirname(DEST), { recursive: true });
