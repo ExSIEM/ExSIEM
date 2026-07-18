@@ -40,11 +40,12 @@
 import { createHash } from "crypto";
 import { db } from "./db";
 import {
-  uebaUserProfiles, uebaAnomalies, uebaRiskRules, securityLogs, tenants, alerts, offenses, logOffenseMapping,
+  uebaUserProfiles, uebaAnomalies, uebaRiskRules, securityLogs, tenants, alerts, offenses,
 } from "@shared/schema";
 import { eq, and, desc, sql, gte, count, inArray } from "drizzle-orm";
 import { triageAnomaly } from "./bladeAI";
 import { enqueueNarrativeGeneration } from "./incidentNarrativeEngine";
+import { recordOffenseLogMappings } from "./offenseEvidence";
 import { wsManager } from "./websocket";
 import { createChildLogger } from "./logger";
 
@@ -67,9 +68,51 @@ const BLADE_TACTIC_TO_CATEGORY: Record<string, string> = {
  * open BLADE offense for the same entity+detector in the last 24h, enriched with
  * the AI triage verdict, and queued for an AI incident narrative.
  */
-async function createBladeOffense(anomaly: any, triage: any | null, tenantId: string): Promise<void> {
+async function createBladeOffense(anomaly: any, triage: any | null, tenantId: string, alertId?: string): Promise<void> {
   try {
     const title = `BLADE: ${String(anomaly.detectorName).replace(/_/g, " ")} — ${anomaly.entityId}`;
+    const relatedLogIds: string[] = Array.isArray(anomaly.relatedLogIds)
+      ? [...new Set((anomaly.relatedLogIds as any[]).filter(Boolean) as string[])].slice(0, 200)
+      : [];
+
+    // F-002: link the ALREADY-INSERTED BLADE alert to whichever offense we settle on,
+    // so the alert-stitching engine (which only offenses UNLINKED alerts) can't spawn a
+    // SECOND, parallel BLADE offense for the same anomaly. Only claim an unlinked alert.
+    const linkAlert = async (offenseId: string) => {
+      if (!alertId) return;
+      await db.execute(sql`UPDATE alerts SET offense_id = ${offenseId} WHERE id = ${alertId} AND offense_id IS NULL`).catch(() => {});
+    };
+    // F-003: map this anomaly's evidence logs (ON CONFLICT DO NOTHING) and let
+    // recordOffenseLogMappings keep log_count in step with UNIQUE mappings — never
+    // bump a counter without a successful evidence mapping.
+    const mapEvidence = async (offenseId: string) => {
+      if (relatedLogIds.length) await recordOffenseLogMappings(relatedLogIds, offenseId, "primary", 70).catch(() => {});
+      await db.execute(sql`UPDATE offenses SET last_updated = NOW() WHERE id = ${offenseId}`).catch(() => {});
+    };
+
+    // F-002 cross-engine attach: if an OPEN incident already references any of this
+    // anomaly's source logs (e.g. the correlation engine already offensed the same
+    // event), attach to it instead of spawning a parallel BLADE offense — one source
+    // event → one incident, regardless of how many engines detected it.
+    if (relatedLogIds.length) {
+      const shared: any = await db.execute(sql`
+        SELECT o.id FROM offenses o
+        WHERE o.tenant_id = ${tenantId}
+          AND o.status IN ('open','investigating')
+          AND o.last_updated >= NOW() - INTERVAL '24 hours'
+          AND EXISTS (
+            SELECT 1 FROM log_offense_mapping m
+             WHERE m.offense_id = o.id
+               AND m.log_id = ANY(${sql`ARRAY[${sql.join(relatedLogIds.map((id) => sql`${id}`), sql`, `)}]::text[]`})
+          )
+        ORDER BY o.last_updated DESC
+        LIMIT 1`);
+      if ((shared.rows ?? []).length > 0) {
+        await linkAlert(shared.rows[0].id);
+        await mapEvidence(shared.rows[0].id);
+        return;
+      }
+    }
 
     // Dedup: reuse an open/investigating BLADE offense with the same title in 24h.
     const existing: any = await db.execute(sql`
@@ -78,7 +121,10 @@ async function createBladeOffense(anomaly: any, triage: any | null, tenantId: st
         AND status IN ('open','investigating') AND last_updated >= NOW() - INTERVAL '24 hours'
       LIMIT 1`);
     if ((existing.rows ?? []).length > 0) {
-      await db.execute(sql`UPDATE offenses SET log_count = COALESCE(log_count,0)+1, last_updated = NOW() WHERE id = ${existing.rows[0].id}`);
+      // F-003: map new evidence + recompute log_count from real mappings on reuse
+      // (the old path incremented log_count without mapping the new source logs).
+      await linkAlert(existing.rows[0].id);
+      await mapEvidence(existing.rows[0].id);
       return;
     }
 
@@ -106,7 +152,9 @@ async function createBladeOffense(anomaly: any, triage: any | null, tenantId: st
       source: "blade_engine",
       category,
       riskScore: anomaly.severity === "critical" ? 90 : 70,
-      logCount: Array.isArray(anomaly.relatedLogIds) ? anomaly.relatedLogIds.length || 1 : 1,
+      // Starts at 0; recordOffenseLogMappings below bumps it by the unique logs it
+      // actually maps, so the count never overstates the Logs-tab evidence (F-003).
+      logCount: 0,
       // Attribute to the system actor so the incident-narrative engine can proceed:
       // generateOffenseNarrative needs a non-null author (offense_notes.author_id is
       // NOT NULL) and otherwise early-returns, so BLADE offenses got no narrative.
@@ -117,13 +165,12 @@ async function createBladeOffense(anomaly: any, triage: any | null, tenantId: st
 
     if (!offense) return;
 
-    // Best-effort: link the related logs to the offense.
-    const logIds: string[] = Array.isArray(anomaly.relatedLogIds) ? anomaly.relatedLogIds.slice(0, 200) : [];
-    if (logIds.length) {
-      await db.insert(logOffenseMapping)
-        .values(logIds.map((logId) => ({ logId, offenseId: offense.id, relevance: "primary" as const, confidence: 70 })))
-        .onConflictDoNothing()
-        .catch(() => {});
+    // F-002: link the BLADE alert to this offense so the stitching engine won't
+    // create a parallel one. F-003: map the related logs via the shared evidence
+    // recorder so log_count reflects unique mappings.
+    await linkAlert(offense.id);
+    if (relatedLogIds.length) {
+      await recordOffenseLogMappings(relatedLogIds, offense.id, "primary", 70).catch(() => {});
     }
 
     // Phase-3 incident narrative (BLADE offenses here are always high/critical).
@@ -2335,11 +2382,18 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
             ({ row }) => survivedKeys.has(`${row.userProfileId}:${row.anomalyType}`),
           );
           if (survivingEscalate.length > 0) {
-            await db.insert(alerts).values(survivingEscalate.map(e => e.alertRow) as any[]).catch((alertErr: any) =>
-              log.warn(`Failed to batch-insert BLADE alerts: ${alertErr?.message ?? String(alertErr)}`, { stack: alertErr?.stack })
-            );
-            for (const { anomaly } of survivingEscalate) {
-              await createBladeOffense(anomaly, triageByAnomaly.get(anomaly) ?? null, tenantId);
+            // F-002: insert each BLADE alert and capture its id so createBladeOffense
+            // can LINK the alert to its offense — leaving it unlinked is exactly what
+            // let the stitching engine spawn a second, duplicate BLADE offense.
+            for (const { anomaly, alertRow } of survivingEscalate) {
+              let alertId: string | undefined;
+              try {
+                const [inserted] = await db.insert(alerts).values(alertRow as any).returning({ id: alerts.id });
+                alertId = inserted?.id;
+              } catch (alertErr: any) {
+                log.warn(`Failed to insert BLADE alert: ${alertErr?.message ?? String(alertErr)}`, { stack: alertErr?.stack });
+              }
+              await createBladeOffense(anomaly, triageByAnomaly.get(anomaly) ?? null, tenantId, alertId);
             }
           }
         } catch (err: any) {

@@ -983,7 +983,33 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
     // ON-CONFLICT dedup gate). Counting on the threshold-fire double-counted genuine
     // alerts and over-counted every suppressed/deduped fire.
     if (usePerGroup && groupVal) markGroupFired(rule.id, groupVal);
-    await createAlertFromRule(rule, log, groupVal);
+
+    // F-001 (threshold evidence completeness): a threshold rule fires once for the
+    // whole window but the offense/alert must preserve EVERY contributing event as
+    // evidence — not just the one representative trigger log — so an analyst can
+    // pivot from the offense to all N events that established the threshold. Re-run
+    // the SAME bounded window with the SAME tenant/time/pattern/groupBy predicates
+    // used for the count, and collect the matching log ids. Single-event rules
+    // (skipCountGate) already carry their one log, so skip the extra query for them.
+    let contributingLogIds: string[] | undefined;
+    if (!skipCountGate) {
+      try {
+        const evRows: any = await db.execute(sql`
+          SELECT id FROM security_logs
+           WHERE tenant_id = ${tenantId}
+             AND timestamp >= ${countWindowStart}
+             AND timestamp <= ${evtEnd}
+             ${patternClause}
+             ${groupByClause}
+           ORDER BY timestamp DESC
+           LIMIT 500`);
+        contributingLogIds = ((evRows.rows ?? evRows) as any[]).map((r) => r.id).filter(Boolean);
+      } catch (err: any) {
+        // Fall back to the trigger log only — never let evidence-gathering abort the alert.
+        plog.debug(`threshold evidence gather failed (rule=${rule.id}): ${err?.message ?? String(err)}`);
+      }
+    }
+    await createAlertFromRule(rule, log, groupVal, contributingLogIds);
   }
 }
 
@@ -1351,9 +1377,16 @@ export function alertFingerprint(rule: CompiledRule, log: BatchLogEntry, groupVa
   return createHash("sha256").update(key).digest("hex").slice(0, 32);
 }
 
-async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry, groupVal?: string): Promise<void> {
+async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry, groupVal?: string, contributingLogIds?: string[]): Promise<void> {
   const tenantId = triggerLog.tenantId || rule.tenantId;
   if (!tenantId) return;
+
+  // F-001: evidence is the FULL set of contributing logs for a threshold fire
+  // (deduped, trigger log always included), not just the representative trigger.
+  const evidenceLogIds = [...new Set([
+    ...((contributingLogIds ?? []).filter(Boolean)),
+    ...(triggerLog.id ? [triggerLog.id] : []),
+  ])];
 
   try {
     // ── Check if the correlation rule itself is suppressed ──────────────────
@@ -1418,7 +1451,9 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
         ${"other"},
         ${"new"},
         ${rule.id},
-        ${sql`ARRAY[${triggerLog.id ? triggerLog.id : sql`NULL`}]::text[]`},
+        ${evidenceLogIds.length
+            ? sql`ARRAY[${sql.join(evidenceLogIds.map((id) => sql`${id}`), sql`, `)}]::text[]`
+            : sql`ARRAY[]::text[]`},
         ${rule.severity === "critical" ? 9.0 : rule.severity === "high" ? 7.0 : 5.0},
         ${fingerprint},
         1
@@ -1426,13 +1461,29 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
       ON CONFLICT (fingerprint) WHERE fingerprint IS NOT NULL
       DO UPDATE SET
         duplicate_count = alerts.duplicate_count + 1,
-        updated_at = NOW()
-      RETURNING id, duplicate_count
+        updated_at = NOW(),
+        -- F-001: union new contributing logs into the existing alert's evidence so a
+        -- later fire in the same 5-minute window doesn't lose the events it added.
+        source_log_ids = (
+          SELECT ARRAY(SELECT DISTINCT e
+                         FROM unnest(alerts.source_log_ids || EXCLUDED.source_log_ids) AS e
+                        WHERE e IS NOT NULL)
+        )
+      RETURNING id, duplicate_count, offense_id
     `);
 
     const rows = (result as any).rows ?? (result as any) ?? [];
-    // If duplicate_count > 1 this was a dedup hit — don't create offense/SOAR/notifications
-    if (!rows[0] || rows[0].duplicate_count > 1) return;
+    // If duplicate_count > 1 this was a dedup hit — don't create a second offense, but
+    // DO map any newly-contributing evidence logs onto the existing offense so the
+    // offense's log_count / Logs tab keep pace with the alert's unioned evidence (F-001).
+    if (!rows[0] || rows[0].duplicate_count > 1) {
+      const dupOffenseId = rows[0]?.offense_id;
+      if (dupOffenseId && evidenceLogIds.length > 0) {
+        await recordOffenseLogMappings(evidenceLogIds, dupOffenseId, "primary", 80)
+          .catch((e: any) => plog.debug(`dup-path offense mapping failed: ${e?.message ?? String(e)}`));
+      }
+      return;
+    }
 
     // Fetch the full alert row for downstream use
     const [alert] = await db.select().from(alerts).where(eq(alerts.id, rows[0].id)).limit(1);

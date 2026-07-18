@@ -63,6 +63,15 @@ async function main() {
     `INSERT INTO tenants (id, name, contact_email) VALUES ($1,$2,$3) ON CONFLICT (id) DO NOTHING`,
     [TENANT, "Detection E2E", "detect-e2e@local"]
   );
+  // F-006: seed the canonical "system" attribution actor exactly as startup does
+  // (server/index.ts). High-severity fires create an offense with createdBy:"system"
+  // (FK → users.id); without this the offense INSERT FK-fails and is swallowed inside
+  // createOffenseFromAlert, letting the test go green while the offense path is broken.
+  await c.query(
+    `INSERT INTO users (id, email, first_name, last_name, is_active)
+     VALUES ('system','system@exsiem.local','ExSIEM','System',false) ON CONFLICT (id) DO NOTHING`
+  );
+  await c.query(`DELETE FROM offenses WHERE tenant_id = $1`, [TENANT]);
 
   // Helper: insert a correlation_rules row (last_triggered NULL so it can fire).
   // The rule's threshold/conditions are carried by the in-memory CompiledRule the
@@ -125,6 +134,25 @@ async function main() {
   const numAlerts = await alertCount(numRuleId);
   ok(numAlerts === 1, `single-event numeric rule fired (got ${numAlerts}, expected 1)`);
 
+  // ── F-006: the high-severity fire above must ALSO create a real offense, linked
+  // to the alert and mapped to the triggering log. Before the system-actor seed,
+  // this offense INSERT FK-failed and was swallowed — the test still "passed".
+  const offRow = await c.query(
+    `SELECT o.id FROM offenses o
+       JOIN alerts a ON a.offense_id = o.id
+      WHERE a.correlation_rule_id = $1 AND o.tenant_id = $2 LIMIT 1`,
+    [numRuleId, TENANT]
+  );
+  ok(offRow.rows.length === 1, `high-severity single-event rule creates a linked offense (got ${offRow.rows.length})`);
+  if (offRow.rows.length === 1) {
+    const mapRow = await c.query(
+      `SELECT COUNT(*)::int n FROM log_offense_mapping WHERE offense_id = $1 AND log_id = $2`,
+      [offRow.rows[0].id, numLog.id]
+    );
+    ok(Number(mapRow.rows[0].n) >= 1, "offense has a log_offense_mapping evidence row for the triggering log");
+  }
+  // No offense FK errors were swallowed: with the actor seeded, the offense exists.
+
   // ── Test 4: threshold>1 not_contains counts NULL-field rows ──────────────────
   console.log("\n── threshold>1 not_contains is NULL-inclusive ──");
   const negRuleId = randomUUID();
@@ -142,7 +170,9 @@ async function main() {
   ok(negAlerts === 1, `not_contains threshold=2 fired on 2 NULL-action rows (got ${negAlerts}, expected 1)`);
 
   // Cleanup
+  await c.query(`DELETE FROM log_offense_mapping WHERE offense_id IN (SELECT id FROM offenses WHERE tenant_id = $1)`, [TENANT]);
   await c.query(`DELETE FROM alerts WHERE tenant_id = $1`, [TENANT]);
+  await c.query(`DELETE FROM offenses WHERE tenant_id = $1`, [TENANT]);
   await c.query(`DELETE FROM security_logs WHERE tenant_id = $1`, [TENANT]);
   await c.query(`DELETE FROM correlation_rules WHERE tenant_id = $1`, [TENANT]);
   await c.end();

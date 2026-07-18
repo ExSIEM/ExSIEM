@@ -122,6 +122,18 @@ export function serveStatic(app: Express) {
     maxAge: "1y",
     immutable: true,
     etag: true,
+    // F-004: content-hashed bundles are safe to cache immutably for a year, but the
+    // SPA entry document (index.html) must NOT be — its filename is stable while its
+    // contents change every deploy, so a 1-year immutable index.html pins browsers to
+    // stale HTML that references removed hashed bundles (blank page / stale UI until
+    // cache eviction). express.static applies maxAge to EVERY file including index.html,
+    // and it wins for GET / and GET /index.html before the no-cache SPA fallback below
+    // can run. Override just the entry document to always revalidate.
+    setHeaders: (res, filePath) => {
+      if (filePath.endsWith("index.html")) {
+        res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+      }
+    },
   }));
 
   // Return JSON 404 for unmatched API routes instead of serving SPA HTML

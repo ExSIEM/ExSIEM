@@ -25,6 +25,64 @@ and dashboard/widget IDOR are all hardened with matching guards. These are the t
 
 New `tests/realtime-telemetry-authz.test.ts` (10 checks). tsc + security gate green.
 
+## [2.353.0] - 2026-07-18
+
+### Fixed (Round 232 — v15 SOC-acceptance audit of 2.351.0: offense/evidence integrity)
+Triage of the external v15 audit (Test Matrix + Defect Register) confirmed five real defects
+against current code; all five fixed and verified against live PostgreSQL. One finding (F-005) is
+dev-tooling-only and accepted with mitigation (see below).
+
+- **F-001 (High) — threshold detections preserved only ONE contributing event as evidence.**
+  `fireIfThresholdMet` counted the whole DB window but passed only the single representative
+  trigger log to `createAlertFromRule`, so a 6-event SSH brute force yielded `source_log_ids`=1,
+  `log_count`=1, and one `log_offense_mapping` row — an analyst couldn't pivot to the events that
+  established the threshold. Fix (`server/realtimePipeline.ts`): on a threshold fire, re-query the
+  SAME bounded window with the SAME tenant/time/pattern/groupBy predicates, collect all matching
+  log ids, and pass a deduped array to `createAlertFromRule`; store the full set in
+  `source_log_ids`, union new ids on fingerprint conflict, and map all to the offense so
+  `log_count` reflects unique evidence. Verified live: 6 events → 6 source ids, 6 mappings,
+  `log_count`=6.
+- **F-002 (High) — one source event produced three separate offenses.** A BLADE anomaly inserted a
+  high/critical alert AND separately created a BLADE offense, leaving the alert unlinked — so the
+  alert-stitching engine created a SECOND BLADE offense, while the correlation engine created a
+  third for the same log. Fix (`server/uebaEngine.ts`): `createBladeOffense` now (a) attaches to an
+  existing OPEN incident that already maps any of the anomaly's source logs (cross-engine, bounded
+  24h window) instead of spawning a parallel offense, and (b) LINKS the BLADE alert to its offense
+  so the stitching engine won't duplicate it. Verified live: one anomaly → one offense with every
+  BLADE alert linked; when a correlation offense already holds the same log, BLADE attaches to it
+  (no new offense, no parallel `blade_engine` offense).
+- **F-003 (Medium) — BLADE offense reuse incremented `log_count` without linking evidence.** The
+  existing-offense branch did `log_count = log_count + 1` and returned before mapping the new
+  `relatedLogIds`. Fix: all reuse paths map evidence via the shared recorder (ON CONFLICT DO
+  NOTHING) and keep `log_count` in step with UNIQUE mappings — never a bare counter bump. Verified
+  live: `log_count` == distinct mapped logs.
+- **F-004 (Medium) — SPA `index.html` was cached one year immutable.** `express.static` applied
+  `max-age=31536000, immutable` to every file including the entry document, pinning browsers to
+  stale HTML that references removed hashed bundles after an upgrade. Fix (`server/vite.ts`): a
+  `setHeaders` override serves `index.html` as `no-cache, no-store, must-revalidate` while
+  content-hashed assets keep the 1-year immutable cache.
+- **F-006 (Low) — detection E2E could pass while offense creation failed.**
+  `tests/detection-e2e.test.ts` never seeded the canonical `system` actor, so the offense INSERT
+  (`createdBy:"system"`, FK → users.id) failed and was swallowed while the alert-only assertions
+  passed. Fix: seed the `system` user and assert offense creation + source-log mapping. Verified:
+  6/6 (was 4/4) including the offense path that previously errored silently.
+
+### Accepted with mitigation (not a production defect)
+- **F-005 (Medium) — development/build dependency advisories.** `npm audit --omit=dev` = **0**; the
+  advisories are in build-only tooling (vite/esbuild/drizzle-kit/babel) requiring major-version
+  upgrades. The Linux production runtime is unaffected. Mitigations already in place: dev servers
+  bind loopback, CI runs isolated/least-privilege. Not force-fixed (a risky Vite/drizzle-kit major
+  bump is out of scope for a defect-fix round); tracked for a planned toolchain upgrade.
+
+### Testing
+- **`tests/acceptance-e2e.test.ts`** extended with an F-001 threshold-evidence block (6 brute-force
+  events → 6 `source_log_ids` + 6 mappings + `log_count`=6). Full acceptance run: **25/25**, all
+  five acceptance items PASS.
+- **Gate invariants #440-#443** added to `tests/security-regression.test.ts` (threshold evidence
+  gather + union; BLADE single-authority + alert linkage + cross-engine attach + no bare log_count
+  bump; SPA index.html no-cache; detection-e2e system-actor seed + offense assertion). Gate
+  **704/0**, smoke **13,882/0**, tsc clean, `npm audit --omit=dev` = 0.
+
 ## [2.351.0] - 2026-07-18
 
 ### Added (Round 230 — one-command acceptance harness + offline-installer fix)

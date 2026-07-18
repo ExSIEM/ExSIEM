@@ -5126,6 +5126,50 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "install.sh offline_preflight must report missing base tools (git/rsync/curl/ss) — offline can't apt them");
 }
 
+// ── 440. v15 F-001: threshold detections preserve ALL contributing events ──────
+{
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  ok(/createAlertFromRule\(rule, log, groupVal, contributingLogIds\)/.test(rp),
+    "fireIfThresholdMet must pass the gathered contributing log ids to createAlertFromRule — F-001");
+  ok(/SELECT id FROM security_logs[\s\S]{0,400}contributingLogIds =/.test(rp),
+    "fireIfThresholdMet must gather the bounded matching-window log ids for threshold evidence — F-001");
+  ok(/const evidenceLogIds = \[\.\.\.new Set/.test(rp),
+    "createAlertFromRule must build the full evidence-log id set (not just the trigger log) — F-001");
+  ok(/source_log_ids = \(\s*SELECT ARRAY\(SELECT DISTINCT/.test(rp),
+    "createAlertFromRule ON CONFLICT must UNION new contributing logs into source_log_ids — F-001");
+}
+
+// ── 441. v15 F-002/F-003: BLADE offense is single-authority + maps evidence ────
+{
+  const ue = stripComments(read("server/uebaEngine.ts"));
+  ok(/async function createBladeOffense\(anomaly: any, triage: any \| null, tenantId: string, alertId\?: string\)/.test(ue),
+    "createBladeOffense must accept the alert id so it can link the alert to its offense — F-002");
+  ok(/UPDATE alerts SET offense_id = \$\{offenseId\} WHERE id = \$\{alertId\} AND offense_id IS NULL/.test(ue),
+    "createBladeOffense must link the BLADE alert to the offense (stops the stitching engine duplicating it) — F-002");
+  ok(/EXISTS \(\s*SELECT 1 FROM log_offense_mapping m/.test(ue),
+    "createBladeOffense must attach to an existing incident sharing the same source logs (cross-engine) — F-002");
+  ok(!/log_count = COALESCE\(log_count,0\)\+1/.test(ue),
+    "createBladeOffense must NOT bump log_count without mapping evidence (bare increment removed) — F-003");
+  ok(/\.returning\(\{ id: alerts\.id \}\)/.test(ue) && /createBladeOffense\(anomaly,[\s\S]*?tenantId, alertId\)/.test(ue),
+    "BLADE alert insert must capture the id and pass it into createBladeOffense — F-002");
+}
+
+// ── 442. v15 F-004: SPA index.html must not be cached immutably ─────────────────
+{
+  const vite = stripComments(read("server/vite.ts"));
+  ok(/setHeaders:\s*\(res, filePath\) =>[\s\S]{0,200}index\.html[\s\S]{0,120}no-cache, no-store, must-revalidate/.test(vite),
+    "vite.ts express.static must override index.html to no-cache (hashed assets stay immutable) — F-004");
+}
+
+// ── 443. v15 F-006: detection-e2e seeds the system actor + asserts the offense ──
+{
+  const t = read("tests/detection-e2e.test.ts");
+  ok(/INSERT INTO users[\s\S]*?'system'/.test(t),
+    "detection-e2e must seed the 'system' actor so the offense FK path is actually exercised — F-006");
+  ok(/JOIN alerts a ON a\.offense_id = o\.id/.test(t) && /log_offense_mapping WHERE offense_id/.test(t),
+    "detection-e2e must assert offense creation + source-log mapping (not just alert counts) — F-006");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

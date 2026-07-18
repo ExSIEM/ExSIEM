@@ -167,6 +167,46 @@ async function main() {
   ok(Number((mapRow.rows ?? mapRow)[0]?.n) >= 1, "offense has a log_offense_mapping evidence row for the triggering log");
   ok(Number(off?.log_count) >= 1, `offense log_count >= 1 (got ${off?.log_count})`);
 
+  // ══ ITEM 2b: threshold detections preserve ALL contributing events (F-001) ══
+  console.log("\n── Item 2b: threshold fire preserves every contributing event as evidence (F-001) ──");
+  const bfIp = "203.0.113.88";
+  const bfLogIds: string[] = [];
+  for (let i = 0; i < 6; i++) {
+    const id = randomUUID();
+    bfLogIds.push(id);
+    await db.execute(sql`
+      INSERT INTO security_logs (id, tenant_id, source, level, category, message, source_ip, "user", timestamp)
+      VALUES (${id}, ${T}, ${"host-acc-1"}, ${"warn"}, ${"auth"},
+              ${"Failed password for invalid user root from " + bfIp + " port 500" + i + " ssh2"},
+              ${bfIp}, ${"root"}, NOW())`);
+  }
+  const bfRule = mkCompiled({
+    id: randomUUID(), name: "SSH Brute Force", severity: "high",
+    conditions: [{ field: "message", operator: "contains", value: "failed password" }],
+    threshold: 6, groupByField: "sourceIp",
+  });
+  await db.execute(sql`
+    INSERT INTO correlation_rules (id, tenant_id, name, rule_type, conditions, is_enabled)
+    VALUES (${bfRule.id}, ${T}, ${bfRule.name}, ${"threshold"}, ${sql`'{}'::jsonb`}, true)`);
+  // Fire on the last contributing log (its sourceIp is the group value).
+  const bfTrigger: any = { id: bfLogIds[5], tenantId: T, source: "host-acc-1",
+    message: "Failed password for invalid user root from " + bfIp + " port 5005 ssh2",
+    sourceIp: bfIp, level: "warn", category: "auth", timestamp: new Date() };
+  await fireIfThresholdMet(bfRule, bfTrigger);
+
+  const bfAlert: any = await db.execute(sql`
+    SELECT id, source_log_ids, offense_id FROM alerts WHERE tenant_id = ${T} AND correlation_rule_id = ${bfRule.id} LIMIT 1`);
+  const bfa = (bfAlert.rows ?? bfAlert)[0];
+  ok(!!bfa?.id, "threshold rule created a brute-force alert");
+  ok(Array.isArray(bfa?.source_log_ids) && bfa.source_log_ids.length === 6,
+     `alert preserves all 6 contributing events (got ${bfa?.source_log_ids?.length})`);
+  const bfOff: any = await db.execute(sql`SELECT id, log_count FROM offenses WHERE tenant_id = ${T} AND id = ${bfa?.offense_id} LIMIT 1`);
+  const bfo = (bfOff.rows ?? bfOff)[0];
+  ok(!!bfo?.id, "threshold alert created a linked offense");
+  const bfMap: any = await db.execute(sql`SELECT count(*) n FROM log_offense_mapping WHERE offense_id = ${bfo?.id}`);
+  ok(Number((bfMap.rows ?? bfMap)[0]?.n) === 6, `offense maps all 6 contributing logs as evidence (got ${(bfMap.rows ?? bfMap)[0]?.n})`);
+  ok(Number(bfo?.log_count) === 6, `offense log_count reflects all 6 events (got ${bfo?.log_count})`);
+
   // ══ ITEM 3: direct vs agent syslog — forensic-field + detection parity ══════
   console.log("\n── Item 3: direct vs agent syslog parity ──");
   const senderIp = "203.0.113.44";

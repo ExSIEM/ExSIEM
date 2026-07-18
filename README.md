@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.352.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.353.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
 > **Latest (2.352.0) — Round 231: two adversarial audits (RBAC/tenant-admin + real-time/dashboards) — both clean; 1 LOW + 1 def-in-depth fixed.**
 > Both audits came back **clean on cross-tenant isolation and privilege escalation** (role gates, self-update mass-assignment, session lifecycle, WS/SSE tenant scoping, dashboard IDOR all hardened). **LOW — global ingest telemetry was readable by any authenticated user:** the SSE `/api/stream/ingest-metrics` + JSON `/api/soc/stats/ingestion` and `/api/.../metrics/eps` streamed **process-global, all-tenant** EPS/queue/drop stats behind `isAuthenticated` only, letting any tenant infer others' ingestion volume. All three now require **admin** (matching the already-gated `/api/metrics`). **Defense-in-depth — dashboard share target tenant-validated:** the share route verified the sharer owns the dashboard but not that the recipient is same-tenant; it now rejects a foreign-tenant (or missing) target before writing the share row. New `tests/realtime-telemetry-authz.test.ts` (10 checks). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
