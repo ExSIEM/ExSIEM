@@ -60,19 +60,19 @@
     --card-foreground: 210 30% 91%;
     --popover: 222 40% 10%;
     --popover-foreground: 210 30% 91%;
-    --primary: 199 100% 52%;         /* #00aeff */
+    --primary: 213 84% 64%;          /* #569bf0 — soft cornflower blue (was electric cyan #00aeff) */
     --primary-foreground: 222 47% 5%;
     --secondary: 220 33% 15%;
     --secondary-foreground: 210 30% 80%;
     --muted: 220 33% 13%;
     --muted-foreground: 215 18% 58%;   /* WCAG AA: ~5.9:1 on dark bg (was 48% / 4.1:1) */
     --accent: 220 33% 18%;
-    --accent-foreground: 199 100% 72%;
+    --accent-foreground: 213 84% 80%;   /* lighter cornflower tint (matches --primary) */
     --destructive: 0 84% 56%;
     --destructive-foreground: 0 0% 98%;
     --border: 220 33% 17%;           /* #1a2a40 */
     --input: 220 33% 17%;
-    --ring: 199 100% 52%;
+    --ring: 213 84% 64%;             /* soft cornflower (matches --primary) */
 
     /* Severity tokens */
     --sev-critical: 0 84% 62%;
@@ -87,6 +87,11 @@
     --chart-3: 43 100% 62%;          /* amber */
     --chart-4: 0 84% 62%;            /* red */
     --chart-5: 145 70% 52%;          /* green */
+
+    /* Sidebar accent — override the :root cyan so the dark sidebar's active item /
+       focus ring matches the softened cornflower accent (dark mode only). */
+    --sidebar-primary: 213 84% 64%;
+    --sidebar-ring: 213 84% 64%;
   }
 }
 

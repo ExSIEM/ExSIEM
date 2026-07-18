@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.348.0] - 2026-07-18
+
+### Changed (Round 227 — dark-mode accent: electric cyan → soft cornflower blue)
+UI polish only, requested. The dark theme's accent blue was a high-saturation electric cyan
+(`#00aeff` = `199 100% 52%`) that read as neon. It's now a softer cornflower blue
+(`#569bf0` = `213 84% 64%`) — calmer and less electric while still pairing with the deep-navy
+(`#070b14`) background. Updated tokens in the `.dark` block of `client/src/index.css`:
+`--primary`, `--ring`, `--accent-foreground` (lighter tint `213 84% 80%`), and the dark sidebar's
+`--sidebar-primary` / `--sidebar-ring` (previously inherited the `:root` cyan). **Dark mode only** —
+the light theme and the severity/chart data-encoding colors (sev-low/sev-info, chart-1) are unchanged.
+No functional change; tsc + security gate + smoke green, production build clean.
+
 ## [2.347.0] - 2026-07-18
 
 ### Fixed (Round 226 — SOC-acceptance audit of 2.346.0: fresh-install detection blocker + 5 more)
