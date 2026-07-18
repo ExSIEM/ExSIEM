@@ -1,5 +1,15 @@
 import type { Config } from "tailwindcss";
 
+// Accent scale — reads the `--accent-*` CSS vars (the single source of truth in
+// client/src/index.css). Shared by the `brand`, `cyan`, and `sky` color scales so
+// one edit to those vars recolors the whole app. <alpha-value> keeps Tailwind
+// opacity modifiers working (e.g. bg-brand-500/20).
+const accentScale = Object.fromEntries(
+  [50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950].map(
+    (n) => [n, `hsl(var(--accent-${n}) / <alpha-value>)`],
+  ),
+) as Record<number, string>;
+
 export default {
   darkMode: ["class"],
   content: ["./client/index.html", "./client/src/**/*.{js,jsx,ts,tsx}"],
@@ -11,6 +21,18 @@ export default {
         sm: "calc(var(--radius) - 4px)",
       },
       colors: {
+        // Brand accent — SINGLE SOURCE OF TRUTH.
+        // All three of these read the `--accent-*` scale defined in
+        // client/src/index.css (:root). Adjust those 11 CSS vars to recolor the
+        // entire app's accent at once:
+        //   • `brand-*`  — the semantic name to use in NEW components.
+        //   • `cyan-*` / `sky-*` — remapped so the ~420 EXISTING hardcoded usages
+        //     across pages (headers, icons, badges, gradients, app shell) follow
+        //     the same knob instead of literal electric-cyan values.
+        // <alpha-value> keeps opacity modifiers (e.g. bg-cyan-500/20) working.
+        brand: accentScale,
+        cyan: accentScale,
+        sky: accentScale,
         background: "hsl(var(--background) / <alpha-value>)",
         foreground: "hsl(var(--foreground) / <alpha-value>)",
         card: {

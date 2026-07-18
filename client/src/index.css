@@ -5,6 +5,25 @@
 /* ─── Design tokens ────────────────────────────────────────────────────────── */
 @layer base {
   :root {
+    /* ── ACCENT SCALE — single source of truth for the brand blue ──────────────
+       Adjust these 11 values to recolor the accent across EVERY page at once:
+       both the theme tokens below (--primary/--ring/--sidebar-primary/…) AND the
+       Tailwind `cyan-*` / `sky-*` utility classes used throughout the pages
+       (tailwind.config.ts maps those scales to these vars). Base 500 is the
+       cornflower blue. Keep them as bare "H S% L%" triples so hsl() can consume
+       them and Tailwind opacity modifiers (e.g. bg-cyan-500/20) keep working. */
+    --accent-50: 214 100% 97%;   /* #f0f6ff */
+    --accent-100: 214 96% 93%;   /* #dcebfe */
+    --accent-200: 213 93% 86%;   /* #bad8fd */
+    --accent-300: 213 90% 77%;   /* #90bff9 */
+    --accent-400: 213 87% 70%;   /* #70acf5 */
+    --accent-500: 213 84% 64%;   /* #569bf0 — cornflower */
+    --accent-600: 214 74% 55%;   /* #3781e1 */
+    --accent-700: 215 70% 46%;   /* #2368c7 */
+    --accent-800: 216 66% 38%;   /* #2154a1 */
+    --accent-900: 216 60% 31%;   /* #20467e */
+    --accent-950: 217 58% 21%;   /* #162e55 */
+
     /* Light mode — clean professional slate */
     --background: 216 28% 96%;       /* #f2f5fa */
     --foreground: 222 47% 11%;       /* #0f1a2e */
@@ -12,19 +31,19 @@
     --card-foreground: 222 47% 11%;
     --popover: 0 0% 100%;
     --popover-foreground: 222 47% 11%;
-    --primary: 211 100% 48%;         /* #0091f5 */
+    --primary: var(--accent-600);    /* darker shade for contrast on light bg */
     --primary-foreground: 0 0% 100%;
     --secondary: 216 20% 90%;
     --secondary-foreground: 222 47% 11%;
     --muted: 216 20% 92%;
     --muted-foreground: 220 14% 46%;
-    --accent: 211 100% 94%;
-    --accent-foreground: 211 100% 38%;
+    --accent: var(--accent-100);
+    --accent-foreground: var(--accent-700);
     --destructive: 0 84% 55%;
     --destructive-foreground: 0 0% 100%;
     --border: 216 18% 86%;
     --input: 216 18% 86%;
-    --ring: 211 100% 48%;
+    --ring: var(--accent-600);
     --radius: 0.375rem;
 
     /* Severity tokens */
@@ -44,12 +63,12 @@
     /* Sidebar */
     --sidebar-background: 222 47% 8%;
     --sidebar-foreground: 210 30% 88%;
-    --sidebar-primary: 199 100% 50%;
+    --sidebar-primary: var(--accent-500);
     --sidebar-primary-foreground: 0 0% 100%;
     --sidebar-accent: 220 33% 16%;
     --sidebar-accent-foreground: 210 30% 88%;
     --sidebar-border: 220 33% 16%;
-    --sidebar-ring: 199 100% 50%;
+    --sidebar-ring: var(--accent-500);
   }
 
   .dark {
@@ -60,19 +79,19 @@
     --card-foreground: 210 30% 91%;
     --popover: 222 40% 10%;
     --popover-foreground: 210 30% 91%;
-    --primary: 213 84% 64%;          /* #569bf0 — soft cornflower blue (was electric cyan #00aeff) */
+    --primary: var(--accent-500);    /* soft cornflower — from the shared accent scale */
     --primary-foreground: 222 47% 5%;
     --secondary: 220 33% 15%;
     --secondary-foreground: 210 30% 80%;
     --muted: 220 33% 13%;
     --muted-foreground: 215 18% 58%;   /* WCAG AA: ~5.9:1 on dark bg (was 48% / 4.1:1) */
     --accent: 220 33% 18%;
-    --accent-foreground: 213 84% 80%;   /* lighter cornflower tint (matches --primary) */
+    --accent-foreground: var(--accent-300);   /* lighter cornflower tint from the scale */
     --destructive: 0 84% 56%;
     --destructive-foreground: 0 0% 98%;
     --border: 220 33% 17%;           /* #1a2a40 */
     --input: 220 33% 17%;
-    --ring: 213 84% 64%;             /* soft cornflower (matches --primary) */
+    --ring: var(--accent-500);       /* soft cornflower (from the accent scale) */
 
     /* Severity tokens */
     --sev-critical: 0 84% 62%;
@@ -88,10 +107,10 @@
     --chart-4: 0 84% 62%;            /* red */
     --chart-5: 145 70% 52%;          /* green */
 
-    /* Sidebar accent — override the :root cyan so the dark sidebar's active item /
-       focus ring matches the softened cornflower accent (dark mode only). */
-    --sidebar-primary: 213 84% 64%;
-    --sidebar-ring: 213 84% 64%;
+    /* Sidebar accent inherits the shared accent scale (same as :root); listed for
+       clarity. Change --accent-* above to recolor everything. */
+    --sidebar-primary: var(--accent-500);
+    --sidebar-ring: var(--accent-500);
   }
 }
 

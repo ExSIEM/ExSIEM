@@ -2,6 +2,28 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.349.0] - 2026-07-18
+
+### Changed (Round 228 — single-source-of-truth accent scale: recolor the whole app from one place)
+Round 227 softened the token-driven accent, but ~420 hardcoded Tailwind `cyan-*`/`sky-*` utility classes
+across ~60 pages (page headers, icons, badges, gradients, login, dashboards, ExQL, MITRE coverage, the app
+shell) don't read the theme token and still rendered the old electric cyan. Instead of editing them one by one,
+the accent is now a **single knob**:
+
+- **`client/src/index.css` (`:root`)** defines an 11-step accent scale `--accent-50 … --accent-950` (bare
+  `H S% L%` triples; base `--accent-500` = cornflower `#569bf0`). This is the one source of truth.
+- **Every theme token references it** — light `:root` and `.dark` set `--primary`/`--ring`/`--accent-foreground`
+  and the dark sidebar's `--sidebar-primary`/`--sidebar-ring` to `var(--accent-…)`, each picking the shade that
+  keeps contrast correct for its background (light uses `--accent-600`, dark uses `--accent-500`).
+- **`tailwind.config.ts`** maps the `brand-*`, `cyan-*`, and `sky-*` scales to `hsl(var(--accent-N) / <alpha-value>)`
+  via a shared `accentScale`, so the ~420 existing hardcoded usages follow the same vars (opacity modifiers like
+  `bg-cyan-500/20` still work). New components should use the semantic `brand-*` name.
+
+Result: **changing the entire app's accent — both themes, every page, token-driven and utility-class — is an
+11-line edit to the `--accent-*` scale.** Verified in the compiled CSS: `cyan`/`sky` classes resolve to
+`hsl(var(--accent-N))` and zero old electric-cyan literals (`#06b6d4`/`#0ea5e9`) remain. No functional change;
+tsc + security gate + smoke green, production build clean.
+
 ## [2.348.0] - 2026-07-18
 
 ### Changed (Round 227 — dark-mode accent: electric cyan → soft cornflower blue)

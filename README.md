@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.348.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.349.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.348.0) — Round 227: dark-mode accent softened from electric cyan to a cornflower blue.**
+> **Latest (2.349.0) — Round 228: single-source-of-truth accent — one `--accent-*` scale recolors every page.**
+> Round 227 softened the token-driven accent, but ~420 hardcoded Tailwind `cyan-*`/`sky-*` classes across ~60 pages still rendered electric cyan. Rather than hand-edit them, the accent is now **one knob**: an 11-step `--accent-50…950` scale in `client/src/index.css` (`:root`) is the single source of truth. Every theme token (`--primary`/`--ring`/`--accent-foreground`/sidebar, per-theme shade for contrast) references it, and `tailwind.config.ts` maps `brand-*`, `cyan-*`, and `sky-*` to those same vars — so **changing the whole app's accent (both themes, every page, token-driven and utility-class) is an 11-line edit in one file**. Base 500 = cornflower `#569bf0`. Verified in the compiled CSS: `cyan`/`sky` classes now resolve to `hsl(var(--accent-N))`, zero old electric-cyan literals remain. New components should use `brand-*`. tsc + security gate + smoke green; production build clean. See [CHANGELOG.md](CHANGELOG.md).
+>
+> **Previous (2.348.0) — Round 227: dark-mode accent softened from electric cyan to a cornflower blue.**
 > UI polish only. The dark theme's accent (`--primary`/`--ring`/`--accent-foreground` + the dark sidebar's active-item/focus tokens in `client/src/index.css`) moves from the high-saturation electric cyan `#00aeff` (`199 100% 52%`) to a softer cornflower blue `#569bf0` (`213 84% 64%`) — calmer and less neon while still matching the deep-navy background. Dark mode only; light theme and the severity/chart data-encoding colors are unchanged. tsc + security gate + smoke green. See [CHANGELOG.md](CHANGELOG.md).
 >
 > **Previous (2.347.0) — Round 226: SOC-acceptance audit of 2.346.0 — fresh-install detection blind window (blocker) + 5 more, all fixed.**
