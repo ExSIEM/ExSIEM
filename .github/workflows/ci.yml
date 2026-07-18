@@ -321,6 +321,8 @@ jobs:
         run: npx tsx tests/full-install-simulation.ts
       - name: Offense stitch + evidence (v13 F-002/F-003 — one log→one offense, offense has source-log mapping)
         run: npx tsx tests/offense-stitch-and-evidence.test.ts
+      - name: Fresh-boot detection gate (v14 F-001 — not-ready until correlation rules loaded)
+        run: npx tsx tests/fresh-boot-detection.test.ts
       - name: Ingestion capacity benchmark (COPY-writer throughput, no silent loss)
         run: npx tsx tests/ingestion-load.bench.ts 20000 5000
 

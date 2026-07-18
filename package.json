@@ -1,6 +1,6 @@
 {
   "name": "exsiem",
-  "version": "2.346.0",
+  "version": "2.347.0",
   "type": "module",
   "license": "GPL-2.0-only",
   "scripts": {
@@ -160,7 +160,7 @@
     "postcss": "^8.4.47",
     "puppeteer": "^24.43.1",
     "tailwindcss": "^3.4.17",
-    "tsx": "^4.19.1",
+    "tsx": "^4.23.1",
     "typescript": "5.6.3",
     "vite": "^5.4.19",
     "vite-plugin-compression2": "^2.5.3"
@@ -176,6 +176,9 @@
     },
     "@google-cloud/storage": {
       "uuid": "^11.1.1"
+    },
+    "tsx": {
+      "esbuild": "^0.28.1"
     }
   }
 }

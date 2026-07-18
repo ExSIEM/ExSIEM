@@ -2,6 +2,62 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.347.0] - 2026-07-18
+
+### Fixed (Round 226 — SOC-acceptance audit of 2.346.0: fresh-install detection blocker + 5 more)
+An external SOC-acceptance + full-code audit of 2.346.0 re-verified every prior fix (v13 F-001…F-012 PASS,
+core pipeline PASS end-to-end) and found 1 release blocker plus 5 lower-severity items. All are fixed; the two
+WARNs it raised are non-defects (documented below).
+
+**F-001 (High, release blocker) — fresh-install detection blind window.** On a fresh DB the server bound its
+telemetry listeners and reported readiness BEFORE the built-in correlation rules were seeded and loaded — the
+compiled-rule cache starts empty and only refreshes every 120s, so first-boot events were persisted to
+`security_logs` but never correlated (a restart, with rules loaded, alerted on equivalent events). Fixed in the
+pipeline + boot + readiness:
+- `server/realtimePipeline.ts` adds `areRulesReady()` and `ensureRulesLoaded(timeoutMs)` (force-loads the cache,
+  bypassing the 120s interval; polls the DB so follower workers wait for the leader's seed). `rulesReady` latches
+  true once ≥1 rule is loaded.
+- `server/index.ts` **awaits `ensureRulesLoaded()` before binding the syslog/NetFlow listeners** (fails open after
+  a bounded timeout so a broken seed can't wedge boot).
+- `server/routes/health.ts` readiness returns **503 `rules_loading`** until rules are live — so an event sent
+  immediately after the node reports ready is actually evaluated (the auditor's retest gate).
+
+**F-002 (Medium) — offline installer mutated the host before validating prerequisites.** `install.sh --offline`
+wrote `/etc/sysctl.d/99-exsiem.conf` + edited `/etc/security/limits.conf` (in `tune_os`) before failing on a
+missing PostgreSQL. A new `offline_preflight()` runs right after deployment-mode selection and **before any host
+mutation**, validating every offline prerequisite (PostgreSQL server+client, and Node 22 + nginx for app nodes)
+and exiting once with the complete missing list, leaving the host unchanged.
+
+**F-003 (Medium) — direct vs agent-relayed syslog forensic parity.** Prior rounds aligned source/message/sourceIp/
+level; category, parserUsed, protocol, facility/severity/appName metadata, and the event timestamp still diverged
+because the agent path fed the PRI-stripped message to the gate's `parseLogLine` (→ `raw`/body-category/now())
+while the direct path parses the full raw line (→ `syslog3164`/facility-category/header-ts).
+`normalizeRelayedSyslog` now returns the full canonical parse from the PRI-intact raw line (forwarded by the agent
+as `metadata.raw`, cap raised 1 KiB→8 KiB), and `processIngestedLogs` prefers it (`IngestableLog.syslog`) over the
+gate re-derivation — so a syslog line is stored identically regardless of transport, including the header timestamp.
+
+**F-004 (Low) — offense-evidence test not isolated from bootstrap.** `tests/offense-stitch-and-evidence.test.ts`
+assumed startup had seeded the canonical `system` user (offenses use `createdBy:"system"`, FK → users.id). It now
+seeds that actor itself (mirroring `server/index.ts`), so it passes on a schema-only fresh DB in isolated CI.
+
+**F-005 (Low) — transitive dependency advisory.** `tsx` bundled a vulnerable `esbuild` (0.27.x dev-server file-read,
+GHSA-g7r4-m6w7-qqqr). Bumped `tsx` to ^4.23.1 and pinned its `esbuild` to ^0.28.1 via a scoped override.
+`npm audit --omit=dev` → **0 vulnerabilities**.
+
+**XSS-1 (Low) — case free-text input hardening.** A `<script>` in a case title was stored verbatim and echoed in
+the raw JSON API (the React UI and every server-side HTML sink already escape it, so it does not execute in-app;
+the residual risk is raw-API/integration consumers). `POST`/`PATCH /api/cases` now bound title/description/category
+length + type. We deliberately **do not strip HTML** — SIEM case content legitimately contains `<`/`>`/script-like
+strings, and lossy input mutation would corrupt evidence and break exact-match search; XSS is prevented by
+output-encoding at every sink (unchanged).
+
+**Non-defects (documented, no code change):** the TCP-syslog "port 601 connection refused" WARN — ExSIEM listens
+TCP **and** UDP on `SYSLOG_PORT` (default 5514); the probe hit 601. The login rate-limit loopback-exempt WARN is
+by-design for dev/test.
+
+New security-regression invariants #432–#437 pin all six fixes; a new live-PG `tests/fresh-boot-detection.test.ts`
+proves an attack event sent after readiness is correlated. tsc + security gate + smoke green.
+
 ## [2.346.0] - 2026-07-18
 
 ### Added (Round 225 — Enterprise-scalability evidence: HA runbook + ingestion capacity benchmark)

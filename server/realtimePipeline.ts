@@ -360,6 +360,38 @@ let rulesLastRefreshed = 0;
 let rulesRefreshInProgress = false;
 const RULES_REFRESH_INTERVAL = 120_000;
 
+// F-001: the correlation cache starts EMPTY and both evaluation paths early-return
+// when it's empty, so telemetry ingested before the built-in rules are seeded +
+// loaded is persisted but never correlated (a fresh-install detection blind
+// window). `rulesReady` flips true the first time a refresh loads ≥1 rule; boot
+// awaits `ensureRulesLoaded()` before binding ingest listeners, and the readiness
+// probe stays 503 until it's true, so a node never accepts telemetry it can't
+// evaluate. Once true it stays true (a transient empty reload must not un-ready a
+// running node).
+let rulesReady = false;
+export function areRulesReady(): boolean { return rulesReady; }
+
+/**
+ * Block until the correlation-rule cache holds ≥1 rule (i.e. the built-in rules
+ * have been seeded AND loaded), or a bounded timeout elapses. Every worker/node
+ * calls this — it re-queries the DB directly (bypassing the 120s interval), so
+ * followers that don't run the seeder still wait for the leader's seed to land.
+ * Fails OPEN after the timeout (returns false) so a genuinely broken seed can
+ * never wedge the fleet; the readiness probe stays 503 in that case.
+ */
+export async function ensureRulesLoaded(timeoutMs = 60_000): Promise<boolean> {
+  const deadline = Date.now() + Math.max(1_000, timeoutMs);
+  let delay = 250;
+  while (Date.now() < deadline) {
+    await refreshCorrelationRules();
+    if (rulesReady) return true;
+    await new Promise((r) => setTimeout(r, delay));
+    delay = Math.min(delay * 2, 3_000);
+  }
+  plog.warn(`[startup] ensureRulesLoaded timed out after ${timeoutMs}ms with ${compiledRules.length} rules — serving but readiness stays not-ready until rules load`);
+  return false;
+}
+
 // Cache of IOC IP/Domain values per tenant — refreshed every 5 minutes.
 // Stored as Map<tenantId, Map<lowercase-value, CachedIOC>> so the hot-path
 // lookup in processFlushBatch is O(1) per log instead of O(N) Array.find().
@@ -611,6 +643,9 @@ async function refreshCorrelationRules(): Promise<void> {
     rulesBySource = nextBySource;
     rulesWithoutSource = nextWithoutSource;
     rulesLastRefreshed = Date.now();
+    // F-001: mark the node ready for detection once at least one rule is loaded.
+    // Latches true — a later transient empty load won't un-ready a live node.
+    if (nextRules.length > 0) rulesReady = true;
   } catch (err) {
     const _e = err as any;
     plog.error(` Failed to refresh correlation rules: ${_e?.message ?? String(err)}${_e?.cause?.message ? ` | cause: ${_e.cause.message}` : ''}`, { stack: _e?.stack });

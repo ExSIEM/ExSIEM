@@ -4182,7 +4182,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 368. Agent/HTTP ingest must carry parsed hostname/application into rawPayload (syslog parity) ─
 {
   const rt = read("server/routes.ts");
-  ok(/hostname: gate\.parsedFields\.hostname \?\?[\s\S]{0,80}application: gate\.parsedFields\.application \?\?/.test(rt),
+  ok(/hostname:[^\n]*gate\.parsedFields\.hostname[\s\S]{0,200}application:[^\n]*gate\.parsedFields\.application/.test(rt),
     "routes processIngestedLogs: parsed hostname/application must be stashed in rawPayload (no dedicated column), matching the syslog path");
 }
 
@@ -4992,7 +4992,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/export function normalizeRelayedSyslog\(/.test(sw),
     "syslogWorker.ts: must export normalizeRelayedSyslog for transport parity — F-007");
   const rt = stripComments(read("server/routes.ts"));
-  ok(/normalizeRelayedSyslog\(message,/.test(rt),
+  ok(/normalizeRelayedSyslog\(rawForParse,/.test(rt),
     "routes.ts: agent syslog entries must be routed through normalizeRelayedSyslog — F-007");
 }
 
@@ -5031,6 +5031,64 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const ci = read(".github/workflows/ci.yml");
   ok(/tests\/ingestion-load\.bench\.ts/.test(ci),
     "ci.yml must run the ingestion capacity benchmark in the DB-backed job");
+}
+
+// ── 432. v14 F-001: no telemetry accepted before correlation rules are loaded ─
+{
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  ok(/export function areRulesReady\(\)/.test(rp) && /export async function ensureRulesLoaded\(/.test(rp),
+    "realtimePipeline.ts must expose areRulesReady() + ensureRulesLoaded() — F-001 fresh-install detection gate");
+  ok(/if \(nextRules\.length > 0\) rulesReady = true;/.test(rp),
+    "realtimePipeline.ts must latch rulesReady once ≥1 rule is loaded — F-001");
+  const idx = stripComments(read("server/index.ts"));
+  ok(/await ensureRulesLoaded\(\)/.test(idx),
+    "index.ts must await ensureRulesLoaded() before binding syslog/netflow listeners — F-001");
+  const h = stripComments(read("server/routes/health.ts"));
+  ok(/if \(!areRulesReady\(\)\)/.test(h) && /rules_loading/.test(h),
+    "readiness probe must return not_ready (rules_loading) until rules are loaded — F-001");
+}
+
+// ── 433. v14 F-002: offline installer validates prerequisites before any host mutation ─
+{
+  const inst = read("install.sh");
+  ok(/offline_preflight\(\)\s*\{/.test(inst),
+    "install.sh must define offline_preflight() — F-002");
+  // It must be called BEFORE tune_os (the sysctl/limits mutation) in main().
+  ok(/offline_preflight[\s\S]*?update_system[\s\S]*?tune_os/.test(inst),
+    "install.sh main() must run offline_preflight before update_system/tune_os (fail before host mutation) — F-002");
+}
+
+// ── 434. v14 F-003: agent-relayed syslog uses the full canonical parse (transport parity) ─
+{
+  const sw = stripComments(read("server/syslogWorker.ts"));
+  ok(/export interface RelayedSyslogNorm/.test(sw) && /parserUsed:/.test(sw) && /facility:/.test(sw),
+    "syslogWorker.ts normalizeRelayedSyslog must return the full canonical parse (parserUsed/facility/…) — F-003");
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/syslog\?: \{/.test(rt) && /sc\?\.category \?\? gate\.category/.test(rt),
+    "routes.ts processIngestedLogs must prefer the canonical syslog fields over gate re-derivation — F-003");
+  ok(/timestamp = canonical\.timestamp/.test(rt),
+    "routes.ts agent path must apply the syslog header timestamp (not now()) — F-003");
+}
+
+// ── 435. v14 F-004: offense-stitch test seeds its own 'system' actor (CI isolation) ─
+{
+  const t = read("tests/offense-stitch-and-evidence.test.ts");
+  ok(/INSERT INTO users[\s\S]*?'system'/.test(t),
+    "offense-stitch test must seed the 'system' user itself (schema-only fresh DB isolation) — F-004");
+}
+
+// ── 436. v14 F-005: production dependency tree free of the esbuild/tsx advisory ─
+{
+  const pkg = JSON.parse(read("package.json"));
+  ok(pkg.overrides?.tsx?.esbuild != null,
+    "package.json must pin tsx's esbuild via overrides (>=0.28.1) — F-005 dev-server advisory");
+}
+
+// ── 437. v14 XSS-1: case free-text is length/type-bounded (store-raw + escape-at-sink) ─
+{
+  const cr = stripComments(read("server/caseRoutes.ts"));
+  ok(/title\.length > 500/.test(cr),
+    "caseRoutes.ts must bound case title length on create/update — XSS-1 input hardening");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

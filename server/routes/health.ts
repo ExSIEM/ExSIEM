@@ -4,6 +4,7 @@ const healthLog = createChildLogger("health");
 import { db, isReplicaConfigured, isReplicaHealthy } from '../db';
 import { sql } from 'drizzle-orm';
 import { getIngestMetrics, isIngestReady, getCapacityState } from '../capacityMonitor';
+import { areRulesReady } from '../realtimePipeline';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
@@ -153,6 +154,20 @@ export async function readinessCheck(req: Request, res: Response) {
         status: 'not_ready',
         reason: `ingest_${state}`,
         ingest: getIngestMetrics(),
+        timestamp: new Date().toISOString(),
+      });
+      return;
+    }
+
+    // F-001: never report ready before the built-in correlation rules are loaded.
+    // On a fresh install the pipeline's rule cache starts empty and telemetry
+    // accepted in that window is persisted but never correlated. Staying 503 keeps
+    // the node out of LB rotation until detection content is live, so an event
+    // sent "immediately after ready" is actually evaluated.
+    if (!areRulesReady()) {
+      res.status(503).json({
+        status: 'not_ready',
+        reason: 'rules_loading',
         timestamp: new Date().toISOString(),
       });
       return;

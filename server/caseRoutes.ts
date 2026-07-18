@@ -366,6 +366,24 @@ export function registerCaseRoutes(app: any) {
 
       if (!title) return res.status(400).json({ error: "title is required" });
 
+      // Bounded type/length validation on user-authored free-text (XSS-1 / input
+      // hardening). We deliberately do NOT strip HTML: case content legitimately
+      // contains `<`, `>`, and script-like strings (it's SIEM incident material),
+      // and lossy input mutation would corrupt evidence + break exact-match search.
+      // XSS is prevented by output-encoding at every sink instead — the React UI
+      // auto-escapes (JSX) and every server-side HTML sink (forensic export, email,
+      // notifications) runs these fields through escapeHtml/esc. This guard just
+      // rejects non-string / oversized abuse.
+      if (typeof title !== "string" || title.length > 500) {
+        return res.status(400).json({ error: "title must be a string of at most 500 characters" });
+      }
+      if (description !== undefined && description !== null && (typeof description !== "string" || description.length > 20000)) {
+        return res.status(400).json({ error: "description must be a string of at most 20000 characters" });
+      }
+      if (category !== undefined && category !== null && (typeof category !== "string" || category.length > 100)) {
+        return res.status(400).json({ error: "category must be a string of at most 100 characters" });
+      }
+
       // Validate the priority/severity enums like PATCH does. The Drizzle enum is
       // a compile-time TS type only and the DDL has no CHECK constraint, so an
       // arbitrary value (e.g. "P1") would persist — counted in the stats total but
@@ -473,6 +491,17 @@ export function registerCaseRoutes(app: any) {
       if (status !== undefined && !VALID_CASE_STATUSES.has(status)) return res.status(400).json({ error: "Invalid status" });
       if (priority !== undefined && !VALID_CASE_PRIORITIES.has(priority)) return res.status(400).json({ error: "Invalid priority" });
       if (severity !== undefined && !VALID_CASE_PRIORITIES.has(severity)) return res.status(400).json({ error: "Invalid severity" });
+      // Bounded type/length validation on free-text (XSS-1 / input hardening) —
+      // parity with POST. Store-raw + escape-at-output; no lossy HTML stripping.
+      if (title !== undefined && (typeof title !== "string" || title.length < 1 || title.length > 500)) {
+        return res.status(400).json({ error: "title must be a string of 1–500 characters" });
+      }
+      if (description !== undefined && description !== null && (typeof description !== "string" || description.length > 20000)) {
+        return res.status(400).json({ error: "description must be a string of at most 20000 characters" });
+      }
+      if (category !== undefined && category !== null && (typeof category !== "string" || category.length > 100)) {
+        return res.status(400).json({ error: "category must be a string of at most 100 characters" });
+      }
 
       const fkError = await validateCaseFks(
         tenantId,

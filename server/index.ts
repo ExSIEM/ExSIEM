@@ -15,7 +15,7 @@ import passport from "passport";
 import { startSyslogServer } from "./syslogServer";
 import { batchLogWriter } from "./batchLogWriter";
 import { aiResourceManager } from "./aiResourceManager";
-import { startRealtimePipeline } from "./realtimePipeline";
+import { startRealtimePipeline, ensureRulesLoaded } from "./realtimePipeline";
 import { seedOutOfBoxRules } from "./outOfBoxRules";
 import { seedDefaultGateRules } from "./defaultGateRules";
 import { seedOutOfBoxAgentDetectionRules } from "./outOfBoxAgentRules";
@@ -514,7 +514,7 @@ async function startServer(): Promise<void> {
   const sessionStore = getSessionStore();
   wsManager.initialize(server, sessionStore, process.env.SESSION_SECRET);
 
-  server.listen({ port, host: "0.0.0.0", reusePort: true }, () => {
+  server.listen({ port, host: "0.0.0.0", reusePort: true }, async () => {
     const wid = workerId();
     const label = wid ? `Worker ${wid}` : "Server";
     log(`${label} serving on port ${port}`);
@@ -836,6 +836,19 @@ async function startServer(): Promise<void> {
 
     // Start ingest-mode heartbeat + log forwarding (only runs when EXSIEM_MODE=ingest)
     startHeartbeatCycle();
+
+    // F-001: do NOT bind the telemetry listeners until the built-in correlation
+    // rules are seeded AND loaded into the in-memory cache. Otherwise a fresh
+    // install accepts syslog/NetFlow the pipeline can't yet evaluate (persisted
+    // but never correlated — a permanent detection blind window). ensureRulesLoaded
+    // force-loads the cache (bypassing the 120s interval) and, on follower workers,
+    // waits for the leader's seed to land in the DB. It fails OPEN after its
+    // timeout so a broken seed can't wedge boot — the readiness probe stays 503
+    // (see server/routes/health.ts) until rules are actually present.
+    const _rulesReady = await ensureRulesLoaded();
+    if (!_rulesReady) {
+      startLog.warn("[startup] correlation rules not loaded before listener bind — telemetry listeners starting anyway; readiness stays not-ready until rules load");
+    }
 
     // Start NetFlow/IPFIX collector (UDP ports 2055 + 4739, all workers bind via SO_REUSEPORT)
     startNetflowCollector();

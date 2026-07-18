@@ -71,32 +71,87 @@ function parseSyslogLine(raw: string) {
   };
 }
 
+export interface RelayedSyslogNorm {
+  source: string;
+  message: string;
+  sourceIp?: string;
+  hostname: string;
+  appName: string;
+  facility: number;
+  severity: number;
+  level: "error" | "warn" | "info" | "debug";
+  category: string;
+  parserUsed: string;
+  protocol: string;
+  timestamp: Date;
+}
+
 /**
- * Canonical normalization for an AGENT-RELAYED syslog line (F-007). The direct
- * UDP/TCP listener runs every line through parseSyslogLine and stores
- * source=hostname, message=header-stripped, sourceIp=sender — but the agent
- * relay historically stored source="syslog:<ip>" with only the <PRI> stripped,
- * so the SAME line yielded divergent source/message/sourceIp depending on
- * transport. This derives the identical fields for the relay path.
+ * Canonical normalization for an AGENT-RELAYED syslog line (F-007 + F-003). The
+ * direct UDP/TCP listener runs every line through parseSyslogLine (header) then
+ * parseLogLine (format parser) and stores source=hostname, header-stripped
+ * message, sender IP, PRI-derived level/facility/severity/category, the syslog
+ * HEADER timestamp, and parserUsed from parseLogLine on the FULL raw line. The
+ * agent relay previously diverged on category/parserUsed/protocol/facility/
+ * severity/appName/timestamp because it fed the PRI-STRIPPED message to the gate's
+ * parseLogLine and defaulted the timestamp to now(). This returns the SAME
+ * canonical fields the direct path derives, so a syslog line is stored identically
+ * regardless of transport.
  *
- * The agent may or may not have already stripped the leading <PRI>; if absent we
- * prepend a default so the RFC3164/5424 header regexes engage. Returns null when
+ * Pass the PRI-intact original line (the agent forwards it as metadata.raw) so the
+ * real facility/severity and the syslog3164/5424 parser resolve; if only the
+ * PRI-stripped message is available we prepend a default PRI so the header regexes
+ * still engage (facility/severity then default to user/info). Returns null when
  * the text is not a real syslog header (unknown hostname) so the caller keeps the
  * original values — non-syslog agent categories are never touched.
  */
 export function normalizeRelayedSyslog(
   rawMessage: string,
   senderIp?: string,
-): { source: string; message: string; sourceIp?: string } | null {
+): RelayedSyslogNorm | null {
   const text = String(rawMessage ?? "").trim();
   if (!text) return null;
-  const withPri = text.startsWith("<") ? text : `<14>${text}`;
+  const hadPri = text.startsWith("<");
+  const withPri = hadPri ? text : `<14>${text}`;
   const parsed = parseSyslogLine(withPri);
   // A genuine RFC3164/5424 header yields a concrete hostname; the fallback branch
   // returns "unknown" (and leaves the message untouched) — treat that as "not
   // syslog-shaped" and let the caller keep the original fields.
   if (!parsed || parsed.hostname === "unknown") return null;
-  return { source: parsed.hostname, message: parsed.message, sourceIp: senderIp };
+
+  const level = (SEVERITY_LEVEL[parsed.severity] ?? "info") as RelayedSyslogNorm["level"];
+  const facilityCategory = FACILITY_CATEGORY[parsed.facility] ?? "syslog";
+
+  // Match the direct worker: run parseLogLine on the FULL raw line (PRI intact)
+  // so parserUsed resolves to syslog3164/syslog5424 and a specific (non-generic)
+  // parser category wins over the facility category. Falls back gracefully.
+  let parserUsed = "syslog";
+  let category = facilityCategory;
+  let protocol = "syslog";
+  try {
+    const p: any = parseLogLine(parsed.raw);
+    if (p) {
+      if (p.parserUsed) parserUsed = p.parserUsed;
+      if (p.category) category = GENERIC_CATS.has(p.category) ? facilityCategory : p.category;
+      if (p.protocol) protocol = p.protocol;
+    }
+  } catch { /* keep syslog/facility defaults */ }
+
+  const ts = parsed.ts ? new Date(parsed.ts) : new Date();
+  return {
+    source: parsed.hostname,
+    message: parsed.message,
+    sourceIp: senderIp,
+    hostname: parsed.hostname,
+    appName: parsed.appName,
+    facility: parsed.facility,
+    severity: parsed.severity,
+    level,
+    category,
+    parserUsed,
+    protocol,
+    timestamp: isNaN(ts.getTime()) ? new Date() : ts,
+  };
 }
 
 // ── Layer 1: noise patterns (kept in sync with logGate.ts) ───────────────────

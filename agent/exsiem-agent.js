@@ -1331,7 +1331,11 @@ function startSyslogForwarder() {
       source: `syslog:${rinfo.address}`,
       level,
       category,
-      metadata: { raw: raw.slice(0, 1024), remote: rinfo.address, port: rinfo.port },
+      // Forward the PRI-intact original line so the server re-derives the SAME
+      // canonical parse as the direct listener (F-003). 8 KiB matches RFC5424's
+      // typical max so long lines keep transport parity (was 1024, which truncated
+      // long lines and lost parser attribution).
+      metadata: { raw: raw.slice(0, 8192), remote: rinfo.address, port: rinfo.port },
     });
     feedDetectionLog(parsed, `syslog:${rinfo.address}`);
   });

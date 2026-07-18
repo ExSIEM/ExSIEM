@@ -764,6 +764,46 @@ install_nodejs() {
     fi
 }
 
+# ── Offline preflight (F-002) ──────────────────────────────────────────────────
+# In --offline mode the installer cannot fetch anything, so a missing prerequisite
+# is fatal. Validate EVERY offline prerequisite here — BEFORE any host mutation
+# (kernel tuning, limits, packages, users, dirs) — and exit once with a complete
+# list if any are missing, leaving the host unchanged. Runs after
+# select_deployment_mode so DEPLOY_MODE-specific needs (Node/nginx) are known.
+offline_preflight() {
+    [[ "$NETWORK_OFFLINE" == "true" ]] || return 0
+    print_step "Offline preflight — validating prerequisites before any host change"
+    local missing=()
+
+    # PostgreSQL server + client are required in every mode.
+    if ! command -v psql &>/dev/null; then
+        missing+=("PostgreSQL client (postgresql-client / psql)")
+    fi
+    if ! command -v pg_ctlcluster &>/dev/null && ! command -v pg_ctl &>/dev/null && ! command -v pg_lsclusters &>/dev/null; then
+        missing+=("PostgreSQL server (postgresql postgresql-contrib)")
+    fi
+
+    # App nodes additionally need Node 22+ and nginx (both are network installs).
+    if [[ "$DEPLOY_MODE" != "database" ]]; then
+        local have_node=false _c _mj
+        for _c in "$(command -v node 2>/dev/null || true)" /opt/node22/bin/node /usr/local/bin/node /usr/bin/node; do
+            [[ -n "$_c" && -x "$_c" ]] || continue
+            _mj=$("$_c" --version 2>/dev/null | sed 's/v//' | cut -d. -f1)
+            [[ "${_mj:-0}" -ge 22 ]] && { have_node=true; break; }
+        done
+        $have_node || missing+=("Node.js 22+ (on PATH or /opt/node22/bin)")
+        command -v nginx &>/dev/null || missing+=("nginx")
+    fi
+
+    if (( ${#missing[@]} > 0 )); then
+        print_error "Offline mode: required prerequisites are missing — NOTHING has been changed on this host."
+        echo "  Pre-install the following, then re-run with --offline:" >&2
+        local _m; for _m in "${missing[@]}"; do echo "    - $_m" >&2; done
+        exit 1
+    fi
+    print_success "Offline preflight passed — all prerequisites present; proceeding with configuration."
+}
+
 # ── PostgreSQL ─────────────────────────────────────────────────────────────────
 install_postgresql() {
     print_step "PostgreSQL"
@@ -3155,6 +3195,10 @@ main() {
     # Deployment mode must be selected before installing packages so that
     # database-only nodes can skip Node.js entirely.
     select_deployment_mode
+
+    # F-002: in offline mode, validate ALL prerequisites before any host mutation
+    # (tune_os writes sysctl/limits below). Fails fast + leaves the host unchanged.
+    offline_preflight
 
     update_system
     tune_os

@@ -39,6 +39,14 @@ async function offenseCount(): Promise<number> {
 
 async function main() {
   if (!process.env.DATABASE_URL) { console.log("⚠️  DATABASE_URL not set — skipping."); return; }
+  // F-004: seed the canonical "system" attribution user the same way startup does
+  // (server/index.ts) so this test is isolated from application bootstrap — offenses
+  // are created with createdBy:"system" (FK → users.id), which would FK-fail on a
+  // schema-only fresh DB where startup hasn't run.
+  await db.execute(sql`
+    INSERT INTO users (id, email, first_name, last_name, is_active)
+    VALUES ('system', 'system@exsiem.local', 'ExSIEM', 'System', false)
+    ON CONFLICT (id) DO NOTHING`);
   await db.execute(sql`INSERT INTO tenants (id, name, contact_email) VALUES (${T}, ${T}, ${T + "@local"}) ON CONFLICT (id) DO NOTHING`);
   // clean
   await db.execute(sql`DELETE FROM log_offense_mapping WHERE offense_id IN (SELECT id FROM offenses WHERE tenant_id = ${T})`);

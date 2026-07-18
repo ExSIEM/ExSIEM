@@ -1769,6 +1769,16 @@ interface IngestableLog {
   // the enrolled endpoint/health/owner and chain-of-custody is preserved. NULL
   // for non-agent surfaces (HTTP/OTLP/syslog).
   sourceAgentId?: string;
+  // Canonical syslog parse for an AGENT-RELAYED syslog line (F-003). When set,
+  // processIngestedLogs PREFERS these over the gate's re-derivation so a syslog
+  // line is stored identically whether it arrived on the direct listener or via
+  // the agent relay (category / parserUsed / protocol / facility / severity /
+  // appName / hostname parity). Without this the gate re-parses the header-stripped
+  // message and yields category=security/parser=raw instead of syslog/syslog3164.
+  syslog?: {
+    category: string; parserUsed: string; protocol: string;
+    facility: number; severity: number; appName: string; hostname: string;
+  };
 }
 
 /** Run normalized logs through the standard pipeline (ingest-node forward →
@@ -1795,13 +1805,19 @@ async function processIngestedLogs(
     const gate = await gateLog(log.message, log.source, log.level, log.category, tenantId);
     if (gate.action === 'drop') { dropped++; return; }
     accepted++;
-    const rp = { ...(log.rawPayload as any), parserUsed: gate.parserUsed, gateReason: gate.reason,
+    // F-003: for an agent-relayed syslog line, prefer the canonical syslog parse
+    // (computed from the PRI-intact raw line, matching the direct listener) over
+    // the gate's re-derivation from the header-stripped message.
+    const sc = log.syslog;
+    const rp = { ...(log.rawPayload as any), parserUsed: sc?.parserUsed ?? gate.parserUsed, gateReason: gate.reason,
       // Carry the parser's hostname/application into rawPayload (there is no
       // first-class column for either). The syslog path already stashes these; this
       // HTTP/OTLP/agent path dropped them, so the SAME log line yielded a row with
       // hostname/application over syslog but a row missing them via /api/agents/logs.
-      hostname: gate.parsedFields.hostname ?? (log.rawPayload as any)?.hostname,
-      application: gate.parsedFields.application ?? (log.rawPayload as any)?.application,
+      hostname: sc?.hostname ?? gate.parsedFields.hostname ?? (log.rawPayload as any)?.hostname,
+      application: sc?.appName ?? gate.parsedFields.application ?? (log.rawPayload as any)?.application,
+      // Facility/severity/appName parity with the direct syslog path's rawPayload.
+      ...(sc ? { facility: sc.facility, severity: sc.severity, appName: sc.appName } : {}),
       originalMessage: (gate.message && log.message && gate.message !== log.message) ? log.message : undefined };
     // One stable UUID per log, shared by the row we insert (PG + ClickHouse) AND
     // the AI classifier, so the classifier's ClickHouse enrichment update targets
@@ -1812,7 +1828,7 @@ async function processIngestedLogs(
     const logId = log.id ?? randomUUID();
     const entry = {
       id: logId,
-      tenantId, source: log.source, level: gate.level, category: gate.category, message: gate.message,
+      tenantId, source: log.source, level: gate.level, category: sc?.category ?? gate.category, message: gate.message,
       timestamp: log.timestamp,
       sourceIp: gate.parsedFields.sourceIp ?? log.sourceIp,
       destinationIp: gate.parsedFields.destinationIp ?? log.destinationIp,
@@ -1823,7 +1839,7 @@ async function processIngestedLogs(
       // so IOC-pivot detection + port/protocol network analytics silently saw
       // NULL for every event that didn't arrive over syslog.
       port: gate.parsedFields.port,
-      protocol: gate.parsedFields.protocol,
+      protocol: gate.parsedFields.protocol ?? sc?.protocol,
       iocs: gate.parsedFields.iocs,
       sourceAgentType: ingestSource,
       // Preserve the enrolled agent UUID end to end (per-log override wins, else
@@ -4745,24 +4761,35 @@ export async function registerRoutes(app: Express): Promise<Server> {
           ? rawMessage
           : (() => { try { return typeof rawMessage === "object" ? JSON.stringify(rawMessage) : String(rawMessage); } catch { return String(rawMessage); } })();
         if (!message) { dropped++; continue; }
-        const category = entry?.category || "general";
+        let category = entry?.category || "general";
         const level = normalizeAgentLogLevel(entry?.level);
         let source = entry?.source || agent.name || "agent";
-        // Agent-relayed syslog parity (F-007): the direct listener stores
-        // source=hostname, header-stripped message, and sender IP, but the agent
-        // relay tagged source="syslog:<ip>" with only the <PRI> stripped, so the
-        // SAME line diverged by transport. Re-derive the canonical fields here so
-        // both paths store identical source/message/sourceIp. The `syslog:<ip>`
-        // sender is preserved as the sourceIp fallback (and stays in rawPayload).
+        let timestamp = entry?.timestamp ? new Date(entry.timestamp) : new Date();
+        if (isNaN(timestamp.getTime())) timestamp = new Date();
+        // Agent-relayed syslog parity (F-007 + F-003): the direct listener stores
+        // source=hostname, header-stripped message, sender IP, PRI-derived
+        // level/facility/severity/category, the syslog HEADER timestamp, and
+        // parserUsed from parseLogLine on the FULL raw line. Re-derive the SAME
+        // canonical fields here so a syslog line is stored identically by transport.
+        // Parse the PRI-intact original (agent forwards it as metadata.raw) so the
+        // real facility/severity and the syslog3164/5424 parser resolve.
         let normalizedSourceIp: string | undefined = entry?.sourceIp;
+        let syslogCanonical: { category: string; parserUsed: string; protocol: string; facility: number; severity: number; appName: string; hostname: string } | undefined;
         {
           const m = /^syslog:(.+)$/.exec(source);
           if (m) {
-            const canonical = normalizeRelayedSyslog(message, m[1]);
+            const rawForParse = (typeof entry?.metadata?.raw === "string" && entry.metadata.raw) ? entry.metadata.raw : message;
+            const canonical = normalizeRelayedSyslog(rawForParse, m[1]);
             if (canonical) {
               source = canonical.source;
               message = canonical.message;
+              category = canonical.category;
+              timestamp = canonical.timestamp; // the syslog HEADER timestamp wins over now()
               normalizedSourceIp = normalizedSourceIp ?? canonical.sourceIp;
+              syslogCanonical = {
+                category: canonical.category, parserUsed: canonical.parserUsed, protocol: canonical.protocol,
+                facility: canonical.facility, severity: canonical.severity, appName: canonical.appName, hostname: canonical.hostname,
+              };
             } else {
               // Not a real syslog header — keep the sender IP as the source IP
               // so attribution still matches the direct path's sender fallback.
@@ -4770,8 +4797,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
             }
           }
         }
-        let timestamp = entry?.timestamp ? new Date(entry.timestamp) : new Date();
-        if (isNaN(timestamp.getTime())) timestamp = new Date();
 
         if (AGENT_TELEMETRY_CATEGORIES.has(category)) {
           // enqueue() returns false when the lane is saturated AND the durable
@@ -4798,7 +4823,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           // alert/offense can reference this exact security_logs row (F-002).
           // Detection categories are non-telemetry, so they always land here.
           const preLogId = randomUUID();
-          gatedEntries.push({ id: preLogId, timestamp, source, level, category, message, sourceIp: normalizedSourceIp, rawPayload: entry?.metadata || {} });
+          gatedEntries.push({ id: preLogId, timestamp, source, level, category, message, sourceIp: normalizedSourceIp, rawPayload: entry?.metadata || {}, syslog: syslogCanonical });
 
           if (AGENT_DETECTION_CATEGORIES.has(category)) {
             detectionEntries.push({ category, level, source, message, timestamp, metadata: entry?.metadata || {}, logId: preLogId });
