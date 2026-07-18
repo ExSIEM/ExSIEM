@@ -5091,6 +5091,41 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "caseRoutes.ts must bound case title length on create/update — XSS-1 input hardening");
 }
 
+// ── 438. Acceptance harness exists and covers all five acceptance-spec checks ──
+{
+  ok(existsSync(join(ROOT, "scripts/acceptance.sh")),
+    "scripts/acceptance.sh (one-command acceptance run) must exist");
+  ok(existsSync(join(ROOT, "tests/acceptance-e2e.test.ts")),
+    "tests/acceptance-e2e.test.ts (in-process items 1-3) must exist");
+  const e2e = stripComments(read("tests/acceptance-e2e.test.ts"));
+  // Item 1 drives the REAL readiness handler; items 2-3 drive the REAL pipeline.
+  ok(/readinessCheck/.test(e2e) && /ensureRulesLoaded/.test(e2e),
+    "acceptance-e2e must exercise the real readinessCheck + ensureRulesLoaded (item 1)");
+  ok(/fireIfThresholdMet/.test(e2e) && /log_offense_mapping/.test(e2e),
+    "acceptance-e2e must drive the real fire path and assert the evidence mapping (item 2)");
+  ok(/normalizeRelayedSyslog/.test(e2e) && /parserUsed parity/.test(e2e),
+    "acceptance-e2e must assert direct-vs-agent syslog forensic parity (item 3)");
+  const sh = read("scripts/acceptance.sh");
+  ok(/npm audit --omit=dev/.test(sh),
+    "acceptance.sh must run the production dependency audit (item 5)");
+  ok(/NOTHING has been changed/.test(sh),
+    "acceptance.sh must assert the installer's no-host-change message (item 4)");
+}
+
+// ── 439. install.sh --offline makes ZERO outbound calls in preflight_checks ────
+{
+  const inst = stripComments(read("install.sh"));
+  // The base-tool apt-install must be gated on online mode: in --offline it must
+  // NOT apt-get (that is an outbound call AND a host mutation before the offline
+  // preflight's no-change guarantee). Regression = an unguarded apt-get install
+  // of the base tools.
+  ok(/NETWORK_OFFLINE" == "true"[\s\S]{0,220}not installing/.test(inst),
+    "install.sh preflight_checks must skip apt-get for missing base tools in --offline mode");
+  // offline_preflight must itself account for the base tools it can no longer apt.
+  ok(/offline_preflight\(\)\s*\{[\s\S]*?command -v rsync[\s\S]*?command -v ss/.test(inst),
+    "install.sh offline_preflight must report missing base tools (git/rsync/curl/ss) — offline can't apt them");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -2,6 +2,46 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.351.0] - 2026-07-18
+
+### Added (Round 230 — one-command acceptance harness + offline-installer fix)
+An independent acceptance run now ships in-repo, mapping 1:1 to the five checks a fresh-install
+acceptance must pass. Every check drives **real** code against a **fresh** database / the **real** host —
+no mocks. Building it surfaced (and fixed) a real offline-installer defect.
+
+- **`scripts/acceptance.sh` (NEW):** one command, PASS/FAIL per item, non-zero exit on any failure.
+  Provisions a fresh schema-only database (`db-push` bootstraps `pg_trgm`), runs the in-process suite
+  for items 1-3, then runs the host/dependency checks for items 4-5. Portable via env vars
+  (`PGHOST/PGPORT/PGSUPER/ACCEPT_DB/PG_RUN_AS/SKIP_INSTALLER`).
+- **`tests/acceptance-e2e.test.ts` (NEW, live-Postgres):** drives the exact functions the HTTP/ingest
+  routes call after auth:
+  - **Item 1** — calls the real `readinessCheck()` handler: fresh DB returns **503 `rules_loading`**,
+    then **200 `ready`** only after `ensureRulesLoaded()` latches `areRulesReady()`.
+  - **Item 2** — inserts an attack into `security_logs` (searchable), confirms the **real compiled
+    matcher** fires, runs the **real** `fireIfThresholdMet → createAlertFromRule → createOffenseFromAlert`,
+    and asserts the alert (with `source_log_ids`), offense, and `log_offense_mapping` evidence row all
+    stitch back to the triggering log.
+  - **Item 3** — runs one raw syslog attack line through the **direct worker** and the **agent relay**
+    (`normalizeRelayedSyslog`) and asserts host/app/category/`parserUsed` parity plus a shared compiled
+    rule matching both normalized messages.
+  - Verified run: **20/20** in-process assertions pass; all five items **PASS**.
+
+### Fixed (Round 230 — `install.sh --offline` made outbound calls before the no-change guarantee)
+- **`install.sh` `preflight_checks()`:** the missing-base-tool path ran `apt-get update`/`apt-get install`
+  **unconditionally** — including in `--offline` mode, and it runs *before* `offline_preflight`. In a true
+  air-gap that both violates the documented "ZERO outbound calls" guarantee and can mutate the host before
+  `offline_preflight`'s "NOTHING has been changed" fail-fast. Now, in `--offline` mode, missing base tools
+  are **not** apt-installed; they are reported by `offline_preflight` instead.
+- **`install.sh` `offline_preflight()`:** now also checks the base tools it can no longer apt in offline
+  mode (`git`, `rsync`, `curl`, `ss`/iproute2) and folds them into the unified missing-prerequisite list,
+  so the installer aborts with a complete list and the host untouched. Verified: `--offline` exits `1`,
+  host markers unchanged, no-change message present, missing list includes `rsync`/`ss (iproute2)`/`nginx`.
+
+### Testing
+- **Gate invariants #438-#439** added to `tests/security-regression.test.ts`: the acceptance harness +
+  e2e suite must exist and cover all five checks; `preflight_checks` must skip apt in `--offline` and
+  `offline_preflight` must report the base tools.
+
 ## [2.350.0] - 2026-07-18
 
 ### Changed (Round 229 — full palette is variable-driven: recolor ANY color from one file)

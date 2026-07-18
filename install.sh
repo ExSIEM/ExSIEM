@@ -335,16 +335,25 @@ preflight_checks() {
         print_success "RAM: ${ram_mb}MB"
     fi
 
-    # Ensure required tools are present
+    # Ensure required tools are present. In --offline (air-gap) mode we must make
+    # ZERO outbound calls and change NOTHING on the host before offline_preflight
+    # gets its say — so we do NOT apt-install here. Any missing base tool is left
+    # for offline_preflight to report in its unified missing-prerequisite list and
+    # fail fast, host untouched. (preflight_checks runs before offline_preflight,
+    # so an apt-get here would violate both guarantees.)
     local missing=()
     command -v git   &>/dev/null || missing+=(git)
     command -v rsync &>/dev/null || missing+=(rsync)
     command -v curl  &>/dev/null || missing+=(curl)
     command -v ss    &>/dev/null || missing+=(iproute2)
     if [[ ${#missing[@]} -gt 0 ]]; then
-        print_status "Installing: ${missing[*]}"
-        apt-get update -qq || true
-        apt-get install -y "${missing[@]}" -qq
+        if [[ "$NETWORK_OFFLINE" == "true" ]]; then
+            print_warning "Offline mode: missing base tools (${missing[*]}) will be reported by the offline preflight — not installing."
+        else
+            print_status "Installing: ${missing[*]}"
+            apt-get update -qq || true
+            apt-get install -y "${missing[@]}" -qq
+        fi
     fi
 
     # Port collision check. If something else is already bound on $APP_PORT
@@ -774,6 +783,14 @@ offline_preflight() {
     [[ "$NETWORK_OFFLINE" == "true" ]] || return 0
     print_step "Offline preflight — validating prerequisites before any host change"
     local missing=()
+
+    # Base tooling the installer itself shells out to (git clone, rsync of the app
+    # tree, curl health checks, ss port probes). Online mode apt-installs these in
+    # preflight_checks; offline mode can't, so they must be present up front.
+    command -v git   &>/dev/null || missing+=("git")
+    command -v rsync &>/dev/null || missing+=("rsync")
+    command -v curl  &>/dev/null || missing+=("curl")
+    command -v ss    &>/dev/null || missing+=("ss (iproute2)")
 
     # PostgreSQL server + client are required in every mode.
     if ! command -v psql &>/dev/null; then

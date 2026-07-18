@@ -323,6 +323,8 @@ jobs:
         run: npx tsx tests/offense-stitch-and-evidence.test.ts
       - name: Fresh-boot detection gate (v14 F-001 — not-ready until correlation rules loaded)
         run: npx tsx tests/fresh-boot-detection.test.ts
+      - name: Acceptance items 1-3 (readiness gate, attack→log/alert/offense/evidence, syslog parity)
+        run: npx tsx tests/acceptance-e2e.test.ts
       - name: Ingestion capacity benchmark (COPY-writer throughput, no silent loss)
         run: npx tsx tests/ingestion-load.bench.ts 20000 5000
 

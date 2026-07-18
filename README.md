@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.350.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.351.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
 > **Latest (2.350.0) — Round 229: full palette is now variable-driven — recolor ANY color from one file.**
 > Round 228 made the accent a single knob; this extends it to the **whole palette**. Every Tailwind color family the app uses (gray, slate, red, orange, amber, yellow, green, emerald, teal, blue, indigo, violet, purple, pink, rose, …) is remapped in `tailwind.config.ts` to CSS variables defined in `client/src/index.css` (`:root` "FULL PALETTE" block, `--<family>-<shade>` as `R G B` channels). So the ~10,000 hardcoded color utilities across the pages (`text-red-500`, `bg-gray-800`, gradients, badges, icons) are **all** driven from that one file — edit a var, recolor everywhere; opacity modifiers (`bg-red-500/20`) still work. Seeded to Tailwind's exact defaults, so this release is a **zero visual change** no-op until you change a value. Verified: palette classes resolve to `rgb(var(--family-shade))` in the compiled CSS; tsc + gate + smoke green; build clean. See the [§ Theming & Accent Color](#theming--accent-color) guide. (~100 one-off arbitrary `[#hex]`/inline-style values remain literal — noted in the guide.) See [CHANGELOG.md](CHANGELOG.md).
