@@ -2,6 +2,31 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.350.0] - 2026-07-18
+
+### Changed (Round 229 — full palette is variable-driven: recolor ANY color from one file)
+Round 228 made the brand accent a single knob. This extends the same mechanism to the **entire palette** so
+every color in the UI is controllable from one place — requested for easier theming during development.
+
+- **`client/src/index.css` (`:root`) — "FULL PALETTE" block:** every Tailwind color family the app uses
+  (`slate`, `gray`, `zinc`, `neutral`, `stone`, `red`, `orange`, `amber`, `yellow`, `lime`, `green`, `emerald`,
+  `teal`, `blue`, `indigo`, `violet`, `purple`, `fuchsia`, `pink`, `rose`) × 11 shades is defined as a CSS var
+  `--<family>-<shade>` in space-separated `R G B` channel form. Seeded to Tailwind's exact defaults.
+- **`tailwind.config.ts`:** a `varScale(family)` helper maps every family to
+  `rgb(var(--<family>-<shade>) / <alpha-value>)`, so the ~10,000 existing hardcoded color utilities across the
+  pages (`text-red-500`, `bg-gray-800`, `border-green-600`, gradients, badges, icons) resolve through those vars
+  — no call-site edits. Opacity modifiers (`bg-red-500/20`) keep working. `cyan`/`sky`/`brand` continue to follow
+  the `--accent-*` scale from Round 228.
+
+Result: **recoloring any hue app-wide is an edit to `client/src/index.css`** (`--accent-*` for the brand,
+the FULL PALETTE block for any other family, the semantic `--sev-*`/`--chart-*` tokens for severity/charts).
+Because the vars are seeded to Tailwind defaults, this release is a **zero visual change** no-op until a value is
+edited. Verified: palette utility classes compile to `rgb(var(--family-shade))` and the `:root` carries the
+seeded channels; tsc + security gate + smoke green; production build clean.
+
+Residual (documented in the README theming guide): ~100 one-off *arbitrary* values (`bg-[#hex]`) and some inline
+`style`/SVG `fill` hex — mostly charts/decorative graphics — remain literal by design.
+
 ## [2.349.0] - 2026-07-18
 
 ### Changed (Round 228 — single-source-of-truth accent scale: recolor the whole app from one place)

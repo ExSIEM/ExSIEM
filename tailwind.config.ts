@@ -1,14 +1,33 @@
 import type { Config } from "tailwindcss";
 
-// Accent scale — reads the `--accent-*` CSS vars (the single source of truth in
+const SHADES = [50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950] as const;
+
+// Accent scale — reads the `--accent-*` CSS vars (the brand source of truth in
 // client/src/index.css). Shared by the `brand`, `cyan`, and `sky` color scales so
 // one edit to those vars recolors the whole app. <alpha-value> keeps Tailwind
 // opacity modifiers working (e.g. bg-brand-500/20).
 const accentScale = Object.fromEntries(
-  [50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950].map(
-    (n) => [n, `hsl(var(--accent-${n}) / <alpha-value>)`],
-  ),
+  SHADES.map((n) => [n, `hsl(var(--accent-${n}) / <alpha-value>)`]),
 ) as Record<number, string>;
+
+// Full palette as CSS vars: every `<family>-<shade>` reads `--<family>-<shade>`
+// (space-separated R G B channels defined in client/src/index.css :root). This
+// makes ALL hardcoded color utilities across the app (gray/red/green/blue/…)
+// controllable from that one file — edit a var, recolor everywhere. Seeded to
+// Tailwind's defaults, so it's a no-op until you change a value.
+const varScale = (family: string) =>
+  Object.fromEntries(
+    SHADES.map((n) => [n, `rgb(var(--${family}-${n}) / <alpha-value>)`]),
+  ) as Record<number, string>;
+
+const PALETTE_FAMILIES = [
+  "slate", "gray", "zinc", "neutral", "stone", "red", "orange", "amber",
+  "yellow", "lime", "green", "emerald", "teal", "blue", "indigo", "violet",
+  "purple", "fuchsia", "pink", "rose",
+] as const;
+const paletteScales = Object.fromEntries(
+  PALETTE_FAMILIES.map((f) => [f, varScale(f)]),
+) as Record<string, Record<number, string>>;
 
 export default {
   darkMode: ["class"],
@@ -33,6 +52,10 @@ export default {
         brand: accentScale,
         cyan: accentScale,
         sky: accentScale,
+        // Every other Tailwind color family → CSS vars (single-source-of-truth
+        // palette; see client/src/index.css :root). Spread first so the semantic
+        // theme tokens below always win over any same-named key.
+        ...paletteScales,
         background: "hsl(var(--background) / <alpha-value>)",
         foreground: "hsl(var(--foreground) / <alpha-value>)",
         card: {

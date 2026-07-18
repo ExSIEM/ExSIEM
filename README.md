@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.349.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.350.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.349.0) — Round 228: single-source-of-truth accent — one `--accent-*` scale recolors every page.**
+> **Latest (2.350.0) — Round 229: full palette is now variable-driven — recolor ANY color from one file.**
+> Round 228 made the accent a single knob; this extends it to the **whole palette**. Every Tailwind color family the app uses (gray, slate, red, orange, amber, yellow, green, emerald, teal, blue, indigo, violet, purple, pink, rose, …) is remapped in `tailwind.config.ts` to CSS variables defined in `client/src/index.css` (`:root` "FULL PALETTE" block, `--<family>-<shade>` as `R G B` channels). So the ~10,000 hardcoded color utilities across the pages (`text-red-500`, `bg-gray-800`, gradients, badges, icons) are **all** driven from that one file — edit a var, recolor everywhere; opacity modifiers (`bg-red-500/20`) still work. Seeded to Tailwind's exact defaults, so this release is a **zero visual change** no-op until you change a value. Verified: palette classes resolve to `rgb(var(--family-shade))` in the compiled CSS; tsc + gate + smoke green; build clean. See the [§ Theming & Accent Color](#theming--accent-color) guide. (~100 one-off arbitrary `[#hex]`/inline-style values remain literal — noted in the guide.) See [CHANGELOG.md](CHANGELOG.md).
+>
+> **Previous (2.349.0) — Round 228: single-source-of-truth accent — one `--accent-*` scale recolors every page.**
 > Round 227 softened the token-driven accent, but ~420 hardcoded Tailwind `cyan-*`/`sky-*` classes across ~60 pages still rendered electric cyan. Rather than hand-edit them, the accent is now **one knob**: an 11-step `--accent-50…950` scale in `client/src/index.css` (`:root`) is the single source of truth. Every theme token (`--primary`/`--ring`/`--accent-foreground`/sidebar, per-theme shade for contrast) references it, and `tailwind.config.ts` maps `brand-*`, `cyan-*`, and `sky-*` to those same vars — so **changing the whole app's accent (both themes, every page, token-driven and utility-class) is an 11-line edit in one file**. Base 500 = cornflower `#569bf0`. Verified in the compiled CSS: `cyan`/`sky` classes now resolve to `hsl(var(--accent-N))`, zero old electric-cyan literals remain. New components should use `brand-*`. tsc + security gate + smoke green; production build clean. See [CHANGELOG.md](CHANGELOG.md).
 >
 > **Previous (2.348.0) — Round 227: dark-mode accent softened from electric cyan to a cornflower blue.**
@@ -4628,6 +4631,47 @@ That's the only edit needed — no page-by-page hunting.
 Because every accent surface — token-driven shadcn components **and** raw
 utility-class usages — resolves through `--accent-*`, editing that one scale
 recolors the entire product.
+
+### Change ANY color (the full palette is variable-driven too)
+
+Beyond the accent, **every Tailwind color family** the app uses
+(`gray`, `slate`, `zinc`, `neutral`, `stone`, `red`, `orange`, `amber`, `yellow`,
+`lime`, `green`, `emerald`, `teal`, `blue`, `indigo`, `violet`, `purple`,
+`fuchsia`, `pink`, `rose`) is remapped to CSS variables. So the ~10,000 hardcoded
+color utilities across the pages (`text-red-500`, `bg-gray-800`, `border-green-600`,
+gradients, badges, icons…) are **all** driven from one place. In
+`client/src/index.css` (`:root`) there is a **FULL PALETTE** block:
+
+```css
+:root {
+  /* space-separated "R G B" channels so rgb(var(--x)/<alpha-value>) keeps
+     opacity modifiers (e.g. bg-red-500/20) working. Seeded to Tailwind's
+     defaults, so it's a no-op until you change a value. */
+  --red-500: 239 68 68;
+  --green-500: 34 197 94;
+  --gray-800: 31 41 55;
+  /* …every family × 11 shades (50–950)… */
+}
+```
+
+`tailwind.config.ts` maps each family to `rgb(var(--<family>-<shade>) / <alpha-value>)`,
+so changing e.g. `--red-500` recolors every `*-red-500` usage app-wide. This means:
+
+- **Rebrand a whole hue** — e.g. make every `green` mintier — by editing that
+  family's shades.
+- **Global dark/contrast tweaks** — nudge the `gray`/`slate` ramps once.
+- **No call-site edits** — the 10k existing usages already point at the vars.
+
+> **Rule of thumb:** to recolor the app, edit `client/src/index.css` only —
+> `--accent-*` for the brand accent, the FULL PALETTE block for any other hue, and
+> the semantic tokens (below) for severity/charts. `tailwind.config.ts` is just the
+> plumbing that points class names at those vars.
+
+**Not yet variable-driven (small residual):** ~100 one-off *arbitrary* values
+(`bg-[#123456]`) and some inline `style={{ color: '#…' }}` / SVG `fill` hex —
+mostly in a few charts and decorative graphics. Those are literal by design; if you
+want them under the palette too, replace the arbitrary hex with the nearest
+`brand-*`/family class.
 
 ### Per-theme override (optional)
 
