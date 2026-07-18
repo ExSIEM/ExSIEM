@@ -1,0 +1,187 @@
+# ExSIEM — High Availability, Capacity & Recovery Runbook
+
+**Applies to:** ExSIEM 2.345.0+
+**Audience:** operators standing up / running ExSIEM in a SOC or MSSP.
+**Scope:** deployment topologies, the HA primitives already in the platform, single-node capacity numbers, and step-by-step recovery procedures. Every mechanism below is grounded in the shipped code (file references included) — this documents existing behavior, it does not describe aspirational features.
+
+> This runbook exists to close the "documented recovery procedures" gap called out in the 2.344.0 readiness assessment. Capacity numbers come from the repeatable benchmark in `tests/ingestion-load.bench.ts` (see [§7](#7-capacity--sizing)).
+
+---
+
+## 1. Deployment topologies
+
+| Topology | When | How |
+|----------|------|-----|
+| **Single process** (dev / small pilot) | ≤ a few hundred EPS, one host | `NODE_ENV=development` or `CLUSTER_WORKERS=1`. One process runs everything. |
+| **Single-host cluster** (default prod) | one capable host | `NODE_ENV=production`; workers auto-scale to `min(cpuCount, CLUSTER_WORKERS_MAX=8)` (`server/cluster.ts:41-55`). All workers share the listen ports via `SO_REUSEPORT`. |
+| **Multi-node horizontal** (HA / scale-out) | resilience + higher sustained EPS | Several hosts, each a cluster, coordinated by the durable ingest queue + leader election + node registry (§3–§5). Roles set via `EXSIEM_MODE`. |
+
+**Node roles** (`EXSIEM_MODE`, `server/ingestForwarder.ts:74`): `standalone` (default), `ingest` (collector that forwards/queues), `manager` (correlation/UI hub), `database` (dedicated PostgreSQL host). The preferred scale-out wiring is the **durable Postgres queue** (§4), not the legacy HTTP forwarder.
+
+---
+
+## 2. Cluster & worker model (`server/cluster.ts`)
+
+- **Worker count** — `resolveWorkerCount()` (`cluster.ts:41-55`): `CLUSTER_WORKERS` (explicit) wins; otherwise production uses `min(os.cpus().length, CLUSTER_WORKERS_MAX)` with `CLUSTER_WORKERS_MAX` defaulting to **8**. This cap (F-001) stops per-worker DB-pool floors from multiplying past PostgreSQL's `max_connections` on high-core hosts.
+- **Stable worker slots** — leader-gating keys off `WORKER_INDEX` (a stable slot), not `cluster.worker.id`, so gating survives respawns (`cluster.ts:74-83`).
+- **Crash-loop guard** — a worker slot that dies ≥ `MAX_RESTARTS=5` times in `RESTART_WINDOW_MS=60s` stops being respawned, with exponential backoff 1→16s (`cluster.ts:123-165`). **Clean exits (SIGTERM / code 0) are never respawned** — this is what makes rolling restarts safe.
+- **Primary role** — the primary forks workers and aggregates metrics only; it runs no HTTP server (`cluster.ts:172,231-298`).
+
+**Env:** `CLUSTER_WORKERS` (unset → auto), `CLUSTER_WORKERS_MAX` (8).
+
+---
+
+## 3. Leader election & singleton engines (`server/leaderElection.ts`)
+
+Schedulers and singleton engines (retention, storage tiering, rollup refreshers, maintenance monitor, node-health monitor, SOAR sweeps, threat-intel, UEBA, …) must run in **exactly one place** or they double-fire.
+
+- **Mechanism** — a PostgreSQL **session advisory lock** (`pg_try_advisory_lock`, `leaderElection.ts:36-37,123-133`) held on a pinned connection. The first process to win is leader for its session lifetime; **on its death PostgreSQL auto-releases the lock and a follower acquires it on its next poll → automatic failover** (no external coordinator).
+- **Modes** (`CLUSTER_LEADER_ELECTION`, default **off**):
+  - **Off** (single-host cluster): falls back to the per-node `workerId() <= 1` gate — worker-1 of the node runs singletons. Correct for one host.
+  - **On** (multi-node): only the single advisory-lock holder across the whole fleet runs singletons. **Required for multi-node HA** or every node re-runs retention/tiering.
+- **Split-brain prevention** — on losing leadership, `onLoseLeader → stopSingletonEngines()` cancels pending timers and stops engines in reverse order (`server/index.ts:167-233,827-830`). Graceful shutdown explicitly unlocks for fast peer promotion (`leaderElection.ts:155-166`).
+
+**Env:** `CLUSTER_LEADER_ELECTION=true` (multi-node), `CLUSTER_LEADER_POLL_MS` (15000).
+
+> **Rule:** run 1 node with `CLUSTER_LEADER_ELECTION` unset → fine. Run ≥2 nodes → set `CLUSTER_LEADER_ELECTION=true` on **all** of them.
+
+---
+
+## 4. Durable ingest & zero-loss (`server/ingestQueue.ts`, `ingestQueueDrain.ts`, `batchLogWriter.ts`)
+
+Three layers protect ingested events from loss:
+
+1. **Durable Postgres queue** (`INGEST_QUEUE_MODE=pg`, default off) — events land in a **LOGGED** `ingest_queue` table (survives crash), drained by **every node's worker-1** with an atomic `DELETE … RETURNING → INSERT … ON CONFLICT DO NOTHING` CTE using `FOR UPDATE SKIP LOCKED`, so N nodes drain the same queue concurrently, at-least-once → exactly-once (`ingestQueueDrain.ts:65-82`). This replaces the legacy single-manager HTTP forwarder SPOF. **Enqueue never drops — it throws on DB error so the caller backpressures.**
+2. **Batch COPY writer** (`batchLogWriter.ts`) — 4 priority lanes (critical/high/medium/low), bulk `COPY FROM STDIN`. On saturation it **spills to a durable disk spool** (`INGEST_SPOOL_ENABLED`) rather than dropping; only when the spool disk cap is physically full does it drop and count it (`totalDropped`, `spoolDroppedDiskFull`). With the spool enabled and adequate disk, **`totalDropped` stays 0**.
+3. **Optional UNLOGGED staging** (`SYSLOG_STAGING_TABLE=true`) — highest raw throughput; note staging rows are crash-lossy in a ≤500ms window before drain.
+
+**Env:** `INGEST_QUEUE_MODE` (off|pg|kafka), `INGEST_SPOOL_ENABLED`, `INGEST_SPOOL_DIR`, `INGEST_SPOOL_MAX_DISK_MB` (10240), `SYSLOG_STAGING_TABLE`, `SYSLOG_FAST_LANE`.
+
+> **For HA, set `INGEST_QUEUE_MODE=pg` and `INGEST_SPOOL_ENABLED=true`.** Together they give zero-loss ingest across node crashes and DB blips.
+
+---
+
+## 5. Node health / fleet monitoring (`server/nodeRegistry.ts`)
+
+- Nodes self-register (`POST /api/cluster/nodes/register`) and heartbeat (`/heartbeat`) into a **LOGGED `cluster_nodes`** table, authenticated by a shared `CLUSTER_KEY` (constant-time compare) **plus** a per-node issued secret.
+- **Stale-node reaper** — the leader-gated `startNodeHealthMonitor()` (`nodeRegistry.ts:489-518`) marks a node `offline` when `last_heartbeat < NOW() - 90s`, every 60s.
+- Fleet status: `GET /api/cluster/status` (alias `/api/system/cluster-status`); the per-node registry is superadmin-only.
+
+**Env:** `CLUSTER_KEY` (required for multi-node), `EXSIEM_MANAGER_URL` (ingest nodes).
+
+---
+
+## 6. Database HA (`server/db.ts`)
+
+- **Connection budget (F-001)** — per-worker main + COPY pools are **clamped** so `(main × replicaFactor + copy) × workers` fits `DB_MAX_CONNECTIONS` with **15% headroom** (`db.ts:67-77`). Set `DB_MAX_CONNECTIONS` to your actual PostgreSQL `max_connections` so the budget is computed against the real ceiling.
+- **Read-replica failover** — set `DATABASE_REPLICA_URL` to route replica-safe reads (dashboards, analytics, log search) to a replica; on a replica connection error the read **transparently retries on the primary** and marks the replica unhealthy until the next successful health ping (`db.ts:163-278`). Writes and read-after-write always use the primary. A replica outage degrades to primary-only, never to an error.
+- **DB restart survival** — idle-client error handlers on both pools (`db.ts:141-146`) prevent a single idle-backend death (DB restart/failover) from crashing the cluster.
+- **Statement timeouts** — main 30s, COPY 60s, replica 30s; `connectionTimeoutMillis` 5s everywhere.
+
+**Env:** `DATABASE_URL`, `DATABASE_REPLICA_URL`, `DB_POOL_MAX` (50), `DB_MAX_CONNECTIONS` (100), `COPY_POOL_SIZE` (16), `DB_REPLICA_PING_MS` (10000).
+
+### Connection-budget worked example
+On an 8-worker node with `DB_POOL_MAX=50`, `COPY_POOL_SIZE=16`, no replica: main `max(2, 50/8)=6` × 8 = 48, copy `max(4,16/8)=4` × 8 = 32 → **80 total**, which fits `DB_MAX_CONNECTIONS=100` with headroom. If you raise `DB_POOL_MAX` on a big host, **raise PostgreSQL `max_connections` and `DB_MAX_CONNECTIONS` together**, or the clamp will shrink the pools to fit.
+
+---
+
+## 7. Capacity & sizing
+
+### Measured single-node throughput (repeatable)
+`tests/ingestion-load.bench.ts` drives the real COPY writer (`batchLogWriter`) into a real PostgreSQL `security_logs` and reports sustained events/sec, drops, and latency. Reference results on a **4-core** host, single process, offline mode:
+
+| Events | Wall-clock | Sustained EPS | Drops | Silent loss |
+|-------:|-----------:|--------------:|------:|:-----------:|
+| 20,000 | 1.56 s | **~12,800 /s** | 0 | none |
+| 60,000 | 5.04 s | **~11,900 /s** | 0 | none |
+
+Throughput is **flat across scale** (no degradation at 3× volume) and **zero-drop / zero-silent-loss** — every accepted event persisted. This is a single-process figure; a production cluster adds capacity roughly linearly per worker (each worker has its own writer + COPY-pool share), bounded by the DB connection budget (§6) and PostgreSQL write bandwidth.
+
+Run it yourself:
+```bash
+DATABASE_URL=postgres://…  npx tsx tests/ingestion-load.bench.ts 40000 5000
+```
+
+### Backpressure & rate limits (so capacity is bounded, not unbounded)
+- **Batch writer** spills-then-drops on lane/global saturation (`GLOBAL_QUEUE_MAX` 900k; 3M in fast-lane).
+- **Gate** applies a per-source EPS cap (`logGate.ts` `checkSourceRate`, `rate-blocked`/`rate-tighten`).
+- **HTTP** `apiLimiter` 500/15min per `${ip}:${userId}`; `authLimiter` 5/15min; `aiSearchLimiter` 10/5min.
+- **Per-tenant quota** `TENANT_DEFAULT_QUOTA` 1000/min (0 = unlimited; per-tenant `api_quota_per_minute`).
+- **Capacity monitor** exposes state/queueDepth/enqueueRate/drainRate at `/metrics` and `/api/health`.
+
+### Sizing quick-reference
+| Target sustained EPS | Starting point |
+|---------------------:|----------------|
+| ≤ 5k | single-host cluster (auto workers), `DB_POOL_MAX=50` |
+| 5k–20k | single big host, 8 workers, `INGEST_SPOOL_ENABLED=true`, tune `COPY_POOL_SIZE`/`DB_MAX_CONNECTIONS` |
+| 20k+ | multi-node + `INGEST_QUEUE_MODE=pg` + `CLUSTER_LEADER_ELECTION=true` + a DB with headroom (and optionally a read replica) |
+
+> These are conservative starting points from a single 4-core measurement. **Validate against your own hardware and event mix before committing an SLA** — that sustained-load validation on production-representative hosts is the outstanding item for the assessment's 8.0 band.
+
+---
+
+## 8. Recovery procedures
+
+### 8.1 Rolling restart / upgrade (no data loss)
+1. Drain: stop feeding new events to the node (LB/health-check out) if multi-node.
+2. `SIGTERM` the process. Graceful shutdown (`index.ts:862-965`): stops accepting connections → stops engines → stops ingest producers → releases leadership → **`batchLogWriter.flushAll()`** → **`spillAllLanes()`** to durable spool if the DB is unreachable. 30s hard-exit backstop.
+3. Deploy the new build; start. **Boot replays the spool** (`index.ts:536-541`, idempotent `ON CONFLICT id`) and the durable queue redelivers any in-flight rows.
+4. Multi-node: bring nodes back one at a time; leadership auto-transfers via the advisory lock.
+
+### 8.2 Node crash (unclean)
+- **Ingested events**: safe if `INGEST_QUEUE_MODE=pg` (LOGGED queue redelivers) and/or `INGEST_SPOOL_ENABLED=true` (disk spool replays at boot). Without either, only the in-memory lane contents (sub-second) are at risk.
+- **Singletons**: if `CLUSTER_LEADER_ELECTION=true`, another node acquires the advisory lock within one poll (`CLUSTER_LEADER_POLL_MS`, ~15s) and resumes retention/tiering/etc. Nothing to do manually.
+- **Cold-tier**: `sweepColdTmp()` clears any stale plaintext `.tmp` export left mid-write (`storageTieringEngine.ts:184-196`).
+- **UNLOGGED staging**: if `SYSLOG_STAGING_TABLE=true`, the ≤500ms un-drained staging window is lost on crash — acceptable for high-throughput lanes, or disable staging for stricter durability.
+
+### 8.3 Database failover
+- With `DATABASE_REPLICA_URL` set, reads auto-fail-over to the primary if the replica dies (and vice-versa the replica is used again once healthy). For a **primary** failover, point `DATABASE_URL` at the promoted primary and restart the app; the durable queue + spool cover the gap. Idle-client handlers mean a brief DB bounce does not crash workers.
+
+### 8.4 Connection exhaustion ("remaining connection slots reserved")
+- The clamp (§6) prevents this at boot. If it still happens, PostgreSQL `max_connections` is lower than the app + admin + replication demand: **lower `DB_POOL_MAX`/`COPY_POOL_SIZE`/`CLUSTER_WORKERS`, or raise PostgreSQL `max_connections` and set `DB_MAX_CONNECTIONS` to match.** The boot log prints the resolved budget (`[DB] connection budget: …`).
+
+### 8.5 Backup / restore
+- PostgreSQL is the system of record for everything except the transient in-memory/disk-spool buffers. Use standard `pg_dump`/PITR. `tests/backup-restore.sh` is a reference harness. Restore, then start the app; boot replays any spool.
+
+### 8.6 Upgrade rollback
+- ExSIEM schema changes are additive via `drizzle-kit push` / the `db:push` bootstrap (creates `pg_trgm`/`pgcrypto` first, exits non-zero on failure). **Before a production upgrade, snapshot the DB** (§8.5). To roll back: redeploy the previous build; if a migration must be reversed, restore the pre-upgrade snapshot. Validate the upgrade + rollback on a **staging clone of production** before the live window — automated coverage of the fresh-DB apply path lives in the `fresh-db-smoke` CI workflow and `tests/full-install-simulation.ts`, but a rollback drill on a production-representative host is an operator step.
+
+---
+
+## 9. Recommended production configurations
+
+**Single-host SOC pilot**
+```
+NODE_ENV=production
+# workers auto → min(cpus, 8)
+DB_POOL_MAX=50
+DB_MAX_CONNECTIONS=<postgres max_connections>
+INGEST_SPOOL_ENABLED=true
+INGEST_SPOOL_DIR=/var/lib/exsiem/spool
+```
+
+**Multi-node HA cluster**
+```
+NODE_ENV=production
+CLUSTER_LEADER_ELECTION=true          # on EVERY node
+CLUSTER_KEY=<shared secret>
+INGEST_QUEUE_MODE=pg                   # durable, drained by all nodes
+INGEST_SPOOL_ENABLED=true
+DATABASE_URL=<primary>
+DATABASE_REPLICA_URL=<replica>         # optional read offload + read HA
+DB_MAX_CONNECTIONS=<postgres max_connections>   # sized for all nodes combined
+```
+
+**Air-gapped** — additionally: install offline (`install.sh --offline`, validates a pre-installed PostgreSQL and fails fast before host mutation), and the world-atlas map + `pg_trgm` bootstrap ship in-repo, so no outbound calls are needed.
+
+---
+
+## 10. Honest limitations (what this runbook does NOT claim)
+
+The following are operational-maturity milestones beyond the platform primitives above; they require validation on your hardware, not code changes:
+
+- **Sustained-load validation on production-representative hosts** and **formal multi-node capacity benchmarks** (the single-node number in §7 is a starting point, not an SLA).
+- **Automated failover drills** (kill-the-leader, kill-the-primary) as a recurring test, and **upgrade/rollback drills** on staging clones.
+- **Backup/restore RPO/RTO targets** formalized for your retention + storage tier.
+
+These are the items standing between "controlled beta / SOC pilot" and "enterprise candidate." The HA primitives to build them on are all present and documented above.

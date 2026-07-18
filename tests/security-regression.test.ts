@@ -5019,6 +5019,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "integration-http.test.ts: AI-model create must use a literal public IP endpoint (DNS-independent) — F-012");
 }
 
+// ── 431. Enterprise-scalability evidence: ingestion benchmark + HA runbook present ─
+{
+  ok(existsSync(join(ROOT, "tests/ingestion-load.bench.ts")),
+    "tests/ingestion-load.bench.ts (capacity benchmark) must exist — Enterprise-scalability evidence");
+  const bench = read("tests/ingestion-load.bench.ts");
+  ok(/batchLogWriter\.enqueue\(/.test(bench) && /flushAll\(\)/.test(bench) && /no silent loss/.test(bench),
+    "ingestion-load.bench.ts must drive the real COPY writer and assert no silent loss");
+  ok(existsSync(join(ROOT, "docs/HA_AND_RECOVERY.md")),
+    "docs/HA_AND_RECOVERY.md (HA + recovery runbook) must exist — documented recovery procedures");
+  const ci = read(".github/workflows/ci.yml");
+  ok(/tests\/ingestion-load\.bench\.ts/.test(ci),
+    "ci.yml must run the ingestion capacity benchmark in the DB-backed job");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

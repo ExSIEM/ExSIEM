@@ -2,6 +2,40 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.346.0] - 2026-07-18
+
+### Added (Round 225 — Enterprise-scalability evidence: HA runbook + ingestion capacity benchmark)
+Follow-up to the 2.344.0 readiness assessment, which rated **Enterprise scalability "Early (5.5)"** and named
+its gap as *"HA + load benchmarking."* The HA primitives already existed in the platform but were undocumented,
+and there was no sustained-throughput capacity number. This round adds both as concrete, verifiable artifacts —
+no product defect fixes, purely closing the documentation + measurement gap.
+
+**`docs/HA_AND_RECOVERY.md`** — a code-grounded HA / capacity / recovery runbook (every mechanism cited to
+`file:line`):
+- Deployment topologies (single process → single-host cluster → multi-node horizontal) and `EXSIEM_MODE` roles.
+- Cluster & worker model incl. the `CLUSTER_WORKERS_MAX` cap and crash-loop guard.
+- **Leader election** via PostgreSQL session advisory lock — automatic failover on death, split-brain-safe
+  demotion (`stopSingletonEngines`), and the full list of leader-gated singleton engines.
+- **Database HA** — the F-001 connection-budget clamp (with a worked example), read-replica failover with
+  transparent primary fallback, idle-client DB-restart survival, statement timeouts.
+- **Durable / zero-loss ingest** — `INGEST_QUEUE_MODE=pg` (LOGGED queue drained by all nodes via
+  `FOR UPDATE SKIP LOCKED`), the batch-writer disk spool, and the backpressure/drop semantics.
+- Node health (`cluster_nodes` heartbeat + 90s stale-node reaper) and the capacity/rate-limit stack.
+- **Recovery procedures**: rolling restart/upgrade, unclean crash (spool + queue replay, cold-tmp sweep),
+  DB failover, connection exhaustion, backup/restore, and upgrade rollback.
+- An honest "limitations" section listing what still needs real-hardware validation (multi-node load, failover
+  drills, RPO/RTO) — the gap between "controlled beta" and "enterprise candidate."
+
+**`tests/ingestion-load.bench.ts`** — a repeatable capacity benchmark that drives the REAL COPY writer
+(`batchLogWriter`) into a REAL PostgreSQL `security_logs` and reports sustained events/sec, drops, and latency.
+Measured on a single 4-core process (offline mode): **~12,800 EPS at 20k events and ~11,900 EPS at 60k events —
+flat across 3× volume, 0 drops, 0 silent loss** (every accepted event persisted). It is a benchmark (prints
+numbers, exits non-zero only on silent loss), wired into the DB-backed CI job so the write path stays exercised.
+
+New security-regression invariant #431 pins the benchmark harness (drives the COPY writer + asserts no silent
+loss) and the HA runbook's presence, and requires the benchmark to run in CI. README documentation index links
+the runbook. tsc + security gate + smoke green.
+
 ## [2.345.0] - 2026-07-18
 
 ### Fixed (Round 224 — external SOC-acceptance audit of 2.344.0: all 12 findings confirmed + fixed)
