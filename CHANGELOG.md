@@ -2,28 +2,34 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
-## [2.352.0] - 2026-07-18
+## [2.354.0] - 2026-07-18
 
-### Fixed (Round 231 — two adversarial audits: RBAC/tenant-admin + real-time/dashboards)
-Two parallel adversarial audits swept the RBAC / multi-tenant-admin boundaries and the real-time delivery
-(WebSocket/SSE) + dashboard-sharing subsystems. **Both came back clean on cross-tenant isolation and
-privilege escalation** — role gates, self-update mass-assignment, session lifecycle, WS/SSE tenant scoping,
-and dashboard/widget IDOR are all hardened with matching guards. These are the two actionable items surfaced.
+### Fixed (Round 219 — multi-agent hunt: SLA dashboard truncation, honey-token trim)
+A four-lane parallel hunt (netflow/DNS/asset/vuln + CVSS, deception/zero-trust/supply-chain,
+reference-sets/suppression/saved-searches/hunt, metrics/dashboards/SLA/cost). Reference-sets/suppression/hunt and
+netflow/DNS/asset/vuln (including CVSS v3.0/v3.1) both audited **clean**; two defects were confirmed and fixed.
 
-- **LOW — platform-GLOBAL ingest telemetry was readable by any authenticated user.** The SSE
-  `/api/stream/ingest-metrics` and the JSON `/api/soc/stats/ingestion` and `/api/.../metrics/eps` routes
-  stream/return `batchLogWriter.getStats()` — **process-global, all-tenant** EPS / queue depth / drop rate —
-  behind `isAuthenticated` only, so any tenant's viewer could infer other tenants' aggregate ingestion volume
-  in real time. All three now require **admin** (`requireAdmin`), matching the JSON `/api/metrics` route that
-  was already admin-gated.
-- **Defense-in-depth — dashboard share target is now tenant-validated.** `POST /custom-dashboards/:id/share`
-  verified the **sharer** owns the dashboard but never checked the share **recipient** is in the same tenant,
-  so a cross-tenant share row could be written (inert today — every dashboard read path re-checks
-  `dashboard.tenantId === req.tenantId` — but a latent cross-tenant grant if `accessLevel` is ever wired into
-  an access decision). The share route now looks up the target user and rejects one that is missing or in
-  another tenant, before the write.
+- **MEDIUM — the SLA dashboard truncated at 10,000 alerts, under-reporting breaches and compliance (false-green).**
+  The `/sla-metrics` handler (`productionSiem.ts`, feeding `sla-config.tsx`) fetched alerts with a hard
+  `.limit(10000)` and **no `ORDER BY`**, then counted breaches/ack/resolve compliance by iterating in JS. For any
+  tenant exceeding 10k alerts in the selected window (trivial for a busy SIEM), Postgres returned an arbitrary 10k
+  subset, so `totalResolved` capped at 10000 and the "SLA Breaches" tile + per-severity compliance were silently
+  low-balled and order-nondeterministic. Rewritten to a single SQL `GROUP BY severity` aggregation over the full
+  window (no row fetch, no truncation), computing total, ack-met, resolve-met, and a breach count (resolution
+  completed late OR still open past its deadline) in SQL — mirroring the accurate sibling `/alerts/sla/metrics`,
+  which the frontend does not call. Per-severity thresholds are read from the default SLA-config row's columns
+  (as before) and embedded as int-cast CASE arms. Compliance still derives from the ack/resolve timestamps, never
+  the never-written `slaResponseMet`/`slaResolutionMet` columns. With no SLA policy the dashboard stays zeroed.
+  Runtime-verified against 10,001 alerts: `total=10001` (not capped at 10000), `breached=10001`, `ackMet=10001`,
+  `resolveMet=0` — all correct.
+- **LOW — a whitespace-padded honey token never fired.** `refreshHoneyTokenCache` trims the token value, but
+  `checkHoneyToken`'s confirmation query matches the raw DB `token_value` exactly. A token stored with surrounding
+  whitespace (realistic copy-paste input) was therefore scanned as its trimmed form yet never confirmed — a tripped
+  trap that silently produced no alert and no deception event. `createHoneypot` now trims `tokenValue` on write, so
+  the stored value matches what the cache and confirmation path expect.
 
-New `tests/realtime-telemetry-authz.test.ts` (10 checks). tsc + security gate green.
+Adds invariants **#444–#445** (SLA SQL-aggregation no-truncation; honey-token write-trim) → security-regression
+gate 707 checks, all green. `tsc --noEmit` clean.
 
 ## [2.353.0] - 2026-07-18
 
@@ -82,6 +88,29 @@ dev-tooling-only and accepted with mitigation (see below).
   gather + union; BLADE single-authority + alert linkage + cross-engine attach + no bare log_count
   bump; SPA index.html no-cache; detection-e2e system-actor seed + offense assertion). Gate
   **704/0**, smoke **13,882/0**, tsc clean, `npm audit --omit=dev` = 0.
+
+## [2.352.0] - 2026-07-18
+
+### Fixed (Round 231 — two adversarial audits: RBAC/tenant-admin + real-time/dashboards)
+Two parallel adversarial audits swept the RBAC / multi-tenant-admin boundaries and the real-time delivery
+(WebSocket/SSE) + dashboard-sharing subsystems. **Both came back clean on cross-tenant isolation and
+privilege escalation** — role gates, self-update mass-assignment, session lifecycle, WS/SSE tenant scoping,
+and dashboard/widget IDOR are all hardened with matching guards. These are the two actionable items surfaced.
+
+- **LOW — platform-GLOBAL ingest telemetry was readable by any authenticated user.** The SSE
+  `/api/stream/ingest-metrics` and the JSON `/api/soc/stats/ingestion` and `/api/.../metrics/eps` routes
+  stream/return `batchLogWriter.getStats()` — **process-global, all-tenant** EPS / queue depth / drop rate —
+  behind `isAuthenticated` only, so any tenant's viewer could infer other tenants' aggregate ingestion volume
+  in real time. All three now require **admin** (`requireAdmin`), matching the JSON `/api/metrics` route that
+  was already admin-gated.
+- **Defense-in-depth — dashboard share target is now tenant-validated.** `POST /custom-dashboards/:id/share`
+  verified the **sharer** owns the dashboard but never checked the share **recipient** is in the same tenant,
+  so a cross-tenant share row could be written (inert today — every dashboard read path re-checks
+  `dashboard.tenantId === req.tenantId` — but a latent cross-tenant grant if `accessLevel` is ever wired into
+  an access decision). The share route now looks up the target user and rejects one that is missing or in
+  another tenant, before the write.
+
+New `tests/realtime-telemetry-authz.test.ts` (10 checks). tsc + security gate green.
 
 ## [2.351.0] - 2026-07-18
 

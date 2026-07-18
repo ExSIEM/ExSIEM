@@ -9,9 +9,23 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.353.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.354.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.352.0) — Round 231: two adversarial audits (RBAC/tenant-admin + real-time/dashboards) — both clean; 1 LOW + 1 def-in-depth fixed.**
+> **Latest (2.354.0) — Round 219: multi-agent hunt (netflow/vuln, deception/ZT, ref-sets/hunt, metrics/SLA) — 2 fixes; 2 lanes clean.**
+> **MEDIUM — the SLA dashboard truncated at 10,000 alerts and under-reported breaches (false-green).** The
+> `/sla-metrics` handler fetched alerts with a hard `.limit(10000)` (no `ORDER BY`) and counted breaches/compliance
+> in JS, so any tenant with more than 10k alerts in the window got an arbitrary subset — the "SLA Breaches" tile and
+> compliance percentages were silently low-balled and non-deterministic. Rewritten to a single SQL `GROUP BY severity`
+> aggregation over the full window (no truncation), with the breach count computed in SQL (late-resolved OR overdue-open).
+> Runtime-verified over 10,001 alerts: `total=10001` (not capped), `breached=10001`. **LOW — a whitespace-padded honey
+> token never fired.** The scanner cache trims the token but `checkHoneyToken` confirms with an exact match on the raw
+> DB value, so a padded copy-paste token was scanned yet never confirmed (a tripped trap that silently alerts nothing);
+> `createHoneypot` now trims on write. Adds invariants #444–#445 → security gate green. Reference-sets/suppression/hunt
+> and netflow/DNS/asset/vuln (incl. CVSS) both audited **clean**. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.353.0) — Round 232: v15 SOC-acceptance audit of 2.351.0 — offense/evidence integrity fixes.** Threshold detections now preserve all contributing event ids, the BLADE offense path is single-authority and maps its evidence, index.html is no longer cached immutably, and the detection-e2e test seeds the system actor and asserts the offense + source-log mapping. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.352.0) — Round 231: two adversarial audits (RBAC/tenant-admin + real-time/dashboards) — both clean; 1 LOW + 1 def-in-depth fixed.**
 > Both audits came back **clean on cross-tenant isolation and privilege escalation** (role gates, self-update mass-assignment, session lifecycle, WS/SSE tenant scoping, dashboard IDOR all hardened). **LOW — global ingest telemetry was readable by any authenticated user:** the SSE `/api/stream/ingest-metrics` + JSON `/api/soc/stats/ingestion` and `/api/.../metrics/eps` streamed **process-global, all-tenant** EPS/queue/drop stats behind `isAuthenticated` only, letting any tenant infer others' ingestion volume. All three now require **admin** (matching the already-gated `/api/metrics`). **Defense-in-depth — dashboard share target tenant-validated:** the share route verified the sharer owns the dashboard but not that the recipient is same-tenant; it now rejects a foreign-tenant (or missing) target before writing the share row. New `tests/realtime-telemetry-authz.test.ts` (10 checks). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
 >
 > **Previous (2.350.0) — Round 229: full palette is now variable-driven — recolor ANY color from one file.**

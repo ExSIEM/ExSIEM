@@ -3723,79 +3723,91 @@ router.get("/sla-metrics", isAuthenticated, enforceTenantIsolation, async (req: 
     // precomputed slaResolutionMet/slaResponseMet are false for an unresolved
     // alert, so an overdue-open alert now correctly counts against compliance and
     // as a breach. Mirrors the fixed /alerts/sla/metrics handler above.
-    const windowAlerts = await db.select().from(alerts)
-      .where(and(eq(alerts.tenantId, tenantId), sql`${alerts.createdAt} >= ${startDate}`))
-      .limit(10000);
-    
     const slaConfigs = await db.select().from(slaConfigurations)
       .where(eq(slaConfigurations.tenantId, tenantId));
-    
+
     const metrics: any = {
       period: { days, startDate: startDate.toISOString() },
-      overall: { totalResolved: windowAlerts.length, slaCompliance: { acknowledge: 0, resolve: 0 } },
+      overall: { totalResolved: 0, slaCompliance: { acknowledge: 0, resolve: 0 } },
       // Count of SLA-tracked alerts that MISSED their resolution SLA — surfaced so
       // the "SLA Breaches" dashboard tile has a backing field (was always 0).
       breached: 0,
       bySeverity: {} as Record<string, any>,
     };
-    
+
     // Existence gate for an SLA policy. sla_configurations has NO `severity`
     // column — targets are per-severity COLUMNS (critical/high/…ResponseMinutes)
     // on one row keyed by isDefault, not one row per severity. Gate on the default
-    // (or any) policy's presence.
-    const slaConfig = slaConfigs.find((s: any) => s.isDefault) ?? slaConfigs[0];
-    // Per-severity ack/resolve thresholds (minutes) from the default config row's
-    // columns, with the same defaults as the sibling /alerts/sla/metrics handler.
-    const thresholdsFor = (sev: string) => {
-      const c: any = slaConfig ?? {};
-      const ackT = sev === 'critical' ? (c.criticalResponseMinutes ?? 15)
-                 : sev === 'high'     ? (c.highResponseMinutes ?? 60)
-                 : sev === 'medium'   ? (c.mediumResponseMinutes ?? 240)
-                 :                      (c.lowResponseMinutes ?? 1440);
-      const resT = sev === 'critical' ? (c.criticalResolutionMinutes ?? 60)
-                 : sev === 'high'     ? (c.highResolutionMinutes ?? 240)
-                 : sev === 'medium'   ? (c.mediumResolutionMinutes ?? 1440)
-                 :                      (c.lowResolutionMinutes ?? 4320);
-      return { ackMs: ackT * 60_000, resMs: resT * 60_000 };
-    };
-    // Compute compliance from the ack/resolve TIMESTAMPS, not the precomputed
-    // slaResponseMet/slaResolutionMet booleans — those columns are declared in the
-    // schema but never written by ANY code path, so they were always NULL/false and
-    // the dashboard read 0% compliant / 100% breached for every tenant regardless of
-    // real performance. An alert counts as ack-met/resolve-met only if the respective
-    // timestamp exists and the elapsed time is within the per-severity threshold; a
-    // breach is a resolution completed late OR still open past its deadline (an open
-    // alert still inside its window is neither met nor breached).
-    const nowMs = Date.now();
-    let totalAckMet = 0, totalResolveMet = 0, totalWithSla = 0, totalBreached = 0;
-    for (const severity of ['critical', 'high', 'medium', 'low', 'informational']) {
-      const sevAlerts = windowAlerts.filter((a: any) => a.severity === severity);
-      if (!slaConfig || sevAlerts.length === 0) continue;
-      const { ackMs, resMs } = thresholdsFor(severity);
+    // (or any) policy's presence; with no policy the dashboard stays zeroed.
+    const slaConfig: any = slaConfigs.find((s: any) => s.isDefault) ?? slaConfigs[0];
+    if (slaConfig) {
+      // Per-severity ack/resolve thresholds (minutes) from the default config row's
+      // columns, with the same defaults as the sibling /alerts/sla/metrics handler.
+      const ackMinFor = (sev: string): number => sev === 'critical' ? (slaConfig.criticalResponseMinutes ?? 15)
+        : sev === 'high' ? (slaConfig.highResponseMinutes ?? 60)
+        : sev === 'medium' ? (slaConfig.mediumResponseMinutes ?? 240)
+        : (slaConfig.lowResponseMinutes ?? 1440);
+      const resMinFor = (sev: string): number => sev === 'critical' ? (slaConfig.criticalResolutionMinutes ?? 60)
+        : sev === 'high' ? (slaConfig.highResolutionMinutes ?? 240)
+        : sev === 'medium' ? (slaConfig.mediumResolutionMinutes ?? 1440)
+        : (slaConfig.lowResolutionMinutes ?? 4320);
+      const ackCrit = ackMinFor('critical'), ackHigh = ackMinFor('high'), ackMed = ackMinFor('medium'), ackLow = ackMinFor('low'), ackInfo = ackMinFor('informational');
+      const resCrit = resMinFor('critical'), resHigh = resMinFor('high'), resMed = resMinFor('medium'), resLow = resMinFor('low'), resInfo = resMinFor('informational');
 
-      let ackMet = 0, resolveMet = 0, breached = 0;
-      for (const alert of sevAlerts) {
-        const created = new Date(alert.createdAt).getTime();
-        if (alert.acknowledgedAt && (new Date(alert.acknowledgedAt).getTime() - created) <= ackMs) ackMet++;
-        if (alert.resolvedAt && (new Date(alert.resolvedAt).getTime() - created) <= resMs) {
-          resolveMet++;
-        } else if ((alert.resolvedAt ? new Date(alert.resolvedAt).getTime() - created : nowMs - created) > resMs) {
-          breached++;
-        }
+      // SQL aggregation over the FULL window — replaces fetching rows with a hard
+      // .limit(10000) and counting in JS, which (with no ORDER BY) returned an arbitrary
+      // 10k subset for any tenant exceeding it, so breaches/compliance were silently
+      // low-balled (a false-green dashboard). Per-severity thresholds are embedded as
+      // int-cast CASE arms (untyped bind params infer as text and break the numeric
+      // BETWEEN, mirroring the sibling /alerts/sla/metrics handler). Compliance uses the
+      // ack/resolve TIMESTAMPS (the precomputed slaResponseMet/slaResolutionMet columns
+      // are never written by any path); a breach is a resolution completed late OR an
+      // alert still open past its deadline (an open alert inside its window is neither).
+      const resThreshCase = sql`CASE ${alerts.severity}
+        WHEN 'critical' THEN ${resCrit}::int WHEN 'high' THEN ${resHigh}::int
+        WHEN 'medium' THEN ${resMed}::int WHEN 'low' THEN ${resLow}::int
+        ELSE ${resInfo}::int END`;
+      const aggRows = await db.select({
+        severity: alerts.severity,
+        total: sql<number>`COUNT(*)::int`,
+        ackMet: sql<number>`COUNT(CASE WHEN ${alerts.acknowledgedAt} IS NOT NULL
+          AND EXTRACT(EPOCH FROM (${alerts.acknowledgedAt} - ${alerts.createdAt})) / 60.0 BETWEEN 0 AND
+          CASE ${alerts.severity}
+            WHEN 'critical' THEN ${ackCrit}::int WHEN 'high' THEN ${ackHigh}::int
+            WHEN 'medium' THEN ${ackMed}::int WHEN 'low' THEN ${ackLow}::int
+            ELSE ${ackInfo}::int END THEN 1 END)::int`,
+        resolveMet: sql<number>`COUNT(CASE WHEN ${alerts.resolvedAt} IS NOT NULL
+          AND EXTRACT(EPOCH FROM (${alerts.resolvedAt} - ${alerts.createdAt})) / 60.0 BETWEEN 0 AND ${resThreshCase} THEN 1 END)::int`,
+        breached: sql<number>`COUNT(CASE WHEN
+          (${alerts.resolvedAt} IS NOT NULL AND EXTRACT(EPOCH FROM (${alerts.resolvedAt} - ${alerts.createdAt})) / 60.0 > ${resThreshCase})
+          OR (${alerts.resolvedAt} IS NULL AND EXTRACT(EPOCH FROM (NOW() - ${alerts.createdAt})) / 60.0 > ${resThreshCase})
+          THEN 1 END)::int`,
+      }).from(alerts)
+        .where(and(eq(alerts.tenantId, tenantId), sql`${alerts.createdAt} >= ${startDate}`))
+        .groupBy(alerts.severity);
+
+      let totalAckMet = 0, totalResolveMet = 0, totalWithSla = 0, totalBreached = 0;
+      for (const row of aggRows) {
+        const sev = row.severity ?? 'unknown';
+        const total = Number(row.total);
+        if (total === 0) continue;
+        const ackMet = Number(row.ackMet), resolveMet = Number(row.resolveMet), breached = Number(row.breached);
+        totalAckMet += ackMet; totalResolveMet += resolveMet; totalWithSla += total; totalBreached += breached;
+        metrics.bySeverity[sev] = {
+          total,
+          ackCompliance: Math.round((ackMet / total) * 100),
+          resolveCompliance: Math.round((resolveMet / total) * 100),
+        };
       }
-      totalAckMet += ackMet; totalResolveMet += resolveMet; totalWithSla += sevAlerts.length; totalBreached += breached;
-      metrics.bySeverity[severity] = {
-        total: sevAlerts.length, ackCompliance: Math.round((ackMet / sevAlerts.length) * 100),
-        resolveCompliance: Math.round((resolveMet / sevAlerts.length) * 100),
-      };
+
+      metrics.overall.totalResolved = totalWithSla;
+      if (totalWithSla > 0) {
+        metrics.overall.slaCompliance.acknowledge = Math.round((totalAckMet / totalWithSla) * 100);
+        metrics.overall.slaCompliance.resolve = Math.round((totalResolveMet / totalWithSla) * 100);
+      }
+      metrics.breached = totalBreached;
     }
 
-    if (totalWithSla > 0) {
-      metrics.overall.slaCompliance.acknowledge = Math.round((totalAckMet / totalWithSla) * 100);
-      metrics.overall.slaCompliance.resolve = Math.round((totalResolveMet / totalWithSla) * 100);
-    }
-    metrics.breached = totalBreached;
-    
     res.json(metrics);
   } catch (error: any) {
     siemLog.error(`GET /siem/sla-metrics failed: ${error?.message ?? String(error)}`, { stack: error?.stack });

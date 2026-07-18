@@ -2684,8 +2684,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // code path, so reading them made the SLA dashboard report 0% compliant / 100%
   // breached for every tenant. Compliance must be derived from acknowledgedAt/resolvedAt
   // vs createdAt against per-severity thresholds, and breached must be genuinely-overdue.
-  ok(/alert\.acknowledgedAt && \(new Date\(alert\.acknowledgedAt\)\.getTime\(\) - created\) <= ackMs/.test(ps) &&
-     /alert\.resolvedAt && \(new Date\(alert\.resolvedAt\)\.getTime\(\) - created\) <= resMs/.test(ps) &&
+  // Now computed via a SQL GROUP BY aggregation (no 10k row truncation) that still derives
+  // compliance from the ack/resolve TIMESTAMPS vs createdAt, not the dead boolean columns.
+  ok(/EXTRACT\(EPOCH FROM \(\$\{alerts\.acknowledgedAt\} - \$\{alerts\.createdAt\}\)\)/.test(ps) &&
+     /EXTRACT\(EPOCH FROM \(\$\{alerts\.resolvedAt\} - \$\{alerts\.createdAt\}\)\)/.test(ps) &&
      /metrics\.breached = totalBreached/.test(ps) &&
      !/if \(alert\.slaResponseMet\) ackMet\+\+/.test(ps),
     "productionSiem.ts /siem/sla-metrics: SLA compliance must be computed from ack/resolve timestamps (not the never-written slaResponseMet/slaResolutionMet columns, which always yielded 0% compliant / 100% breached)");
@@ -5168,6 +5170,28 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "detection-e2e must seed the 'system' actor so the offense FK path is actually exercised — F-006");
   ok(/JOIN alerts a ON a\.offense_id = o\.id/.test(t) && /log_offense_mapping WHERE offense_id/.test(t),
     "detection-e2e must assert offense creation + source-log mapping (not just alert counts) — F-006");
+}
+
+// ── 444. Honey token must be trimmed on write so the trimmed cache matches the confirmation query ─
+{
+  const de = stripComments(read("server/deceptionEngine.ts"));
+  // refreshHoneyTokenCache trims the token, but checkHoneyToken confirms with an EXACT match on
+  // the raw DB value — a whitespace-padded token was scanned as its trimmed form yet never
+  // confirmed (a tripped token that silently fires no alert). createHoneypot must trim on write.
+  ok(/tokenValue: typeof data\.tokenValue === "string" \? data\.tokenValue\.trim\(\) : data\.tokenValue,/.test(de),
+    "deceptionEngine createHoneypot: must trim tokenValue on write so the cache and confirmation query agree");
+}
+
+// ── 445. SLA metrics must aggregate the full window in SQL, not truncate at 10k rows ─
+{
+  const ps = stripComments(read("server/routes/productionSiem.ts"));
+  // The /sla-metrics alias fetched alerts with a hard .limit(10000) (no ORDER BY) and counted in
+  // JS, so any tenant with >10k alerts in the window got an arbitrary subset — breaches and
+  // compliance were silently low-balled (a false-green dashboard). It must aggregate in SQL.
+  ok(!/\.where\(and\(eq\(alerts\.tenantId, tenantId\), sql`\$\{alerts\.createdAt\} >= \$\{startDate\}\`\)\)\s*\n?\s*\.limit\(10000\);/.test(ps),
+    "productionSiem /sla-metrics: the 10k-row truncating fetch must be gone");
+  ok(/breached: sql<number>`COUNT\(CASE WHEN/.test(ps) && /\.groupBy\(alerts\.severity\);/.test(ps),
+    "productionSiem /sla-metrics: must compute total/ackMet/resolveMet/breached via a SQL GROUP BY aggregation over the full window");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

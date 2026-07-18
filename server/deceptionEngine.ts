@@ -711,10 +711,16 @@ export async function createHoneypot(data: {
   metadata?: any;
   createdBy?: string;
 }): Promise<Honeypot> {
+  // Normalize the honey-token value at write time. The scanner cache trims the token
+  // (refreshHoneyTokenCache) but checkHoneyToken's confirmation query matches the raw DB
+  // value exactly, so a token stored with surrounding whitespace (realistic copy-paste
+  // input) would be scanned as its trimmed form yet never confirm — a tripped token that
+  // silently fires no alert. Trim on write so both paths see the same value.
   const [hp] = await db
     .insert(honeypots)
     .values({
       ...data,
+      tokenValue: typeof data.tokenValue === "string" ? data.tokenValue.trim() : data.tokenValue,
       isActive: true,
     })
     .returning();
