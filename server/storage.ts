@@ -431,7 +431,7 @@ export interface IStorage {
   updateRetentionPolicy(id: string, policy: Partial<RetentionPolicy>): Promise<RetentionPolicy>;
   deleteRetentionPolicy(id: string, tenantId?: string): Promise<void>;
   updateRetentionPolicyWithTenantCheck(id: string, tenantId: string, policy: Partial<RetentionPolicy>): Promise<RetentionPolicy | undefined>;
-  deleteRetentionPolicyWithTenantCheck(id: string, tenantId: string): Promise<RetentionPolicy | undefined>;
+  deleteRetentionPolicyWithTenantCheck(id: string, tenantId: string, isSuperAdmin?: boolean): Promise<RetentionPolicy | undefined>;
 
   // Security Log operations
   createSecurityLog(log: InsertSecurityLog): Promise<SecurityLog>;
@@ -2389,24 +2389,26 @@ export class DatabaseStorage implements IStorage {
   }
 
   // Atomic delete with tenant check - prevents TOCTOU race conditions and blocks default policy deletion
-  async deleteRetentionPolicyWithTenantCheck(id: string, tenantId: string): Promise<RetentionPolicy | undefined> {
+  async deleteRetentionPolicyWithTenantCheck(id: string, tenantId: string, isSuperAdmin = false): Promise<RetentionPolicy | undefined> {
     // First get the policy to return it on success
     const [existing] = await db.select().from(retentionPolicies).where(eq(retentionPolicies.id, id));
     if (!existing || existing.isDefault) {
       return undefined; // Cannot delete default or non-existent policy
     }
-    // Only delete if tenant owns it or it's a platform-wide policy
-    if (existing.tenantId && existing.tenantId !== tenantId) {
+    // A tenant-owned policy: only that tenant may delete it. A platform-wide policy
+    // (tenantId IS NULL) is NOT a tenant admin's to delete — mirror the update path,
+    // which confines the NULL row to a superadmin. Previously the NULL case slipped
+    // past this check, letting a tenant admin delete a global (non-default) policy that
+    // every other tenant falls back to.
+    if (existing.tenantId ? existing.tenantId !== tenantId : !isSuperAdmin) {
       return undefined; // Access denied
     }
-    // Defense-in-depth: re-assert tenant ownership (or platform-wide null) in the DELETE WHERE
-    // so a TOCTOU race between SELECT and DELETE can't drop another tenant's policy.
-    await db.delete(retentionPolicies).where(
-      and(
-        eq(retentionPolicies.id, id),
-        or(eq(retentionPolicies.tenantId, tenantId), isNull(retentionPolicies.tenantId)),
-      )
-    );
+    // Defense-in-depth: re-assert the same predicate in the DELETE WHERE so a TOCTOU
+    // race between SELECT and DELETE can't drop another tenant's (or the platform's) policy.
+    const tenantPredicate = isSuperAdmin
+      ? or(eq(retentionPolicies.tenantId, tenantId), isNull(retentionPolicies.tenantId))
+      : eq(retentionPolicies.tenantId, tenantId);
+    await db.delete(retentionPolicies).where(and(eq(retentionPolicies.id, id), tenantPredicate));
     return existing;
   }
 

@@ -15434,7 +15434,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const userId = req.user?.claims?.sub;
       
       // Atomic delete with tenant check - prevents TOCTOU race conditions
-      const deleted = await storage.deleteRetentionPolicyWithTenantCheck(req.params.id, tenantId);
+      const deleted = await storage.deleteRetentionPolicyWithTenantCheck(req.params.id, tenantId, !!(req as any).isSuperAdmin);
       if (!deleted) {
         return res.status(404).json({ message: "Retention policy not found, access denied, or cannot delete default policy" });
       }

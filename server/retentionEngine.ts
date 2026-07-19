@@ -38,6 +38,7 @@ interface ResolvedRetention {
   reportDays: number;
   warmDays: number;
   autoDelete: boolean;
+  legalHold: boolean;
 }
 
 // Map a retention_policies row to per-table day counts. The engine previously
@@ -70,6 +71,15 @@ function resolveRetention(policy: any): ResolvedRetention {
     // policy → false. The engine must PURGE NOTHING unless this is explicitly
     // true (see the gate in runRetentionEnforcement).
     autoDelete: policy?.autoDeleteEnabled === true,
+    // compliance_mode is a legal-hold / WORM switch. When set to a hold value the
+    // tenant's data is RETAINED regardless of the retention windows OR auto-delete —
+    // the engine skips ALL destructive purge for that tenant. Previously this column
+    // was read nowhere, so a tenant under litigation/regulatory hold had no protection
+    // and the field gave false assurance one existed. Tolerant of hyphen/underscore/case.
+    legalHold: (() => {
+      const cm = String(policy?.complianceMode ?? "").trim().toLowerCase().replace(/-/g, "_");
+      return cm === "legal_hold" || cm === "worm" || cm === "hold";
+    })(),
   };
 }
 
@@ -340,6 +350,14 @@ async function runRetentionEnforcement(): Promise<void> {
       // engine previously ignored the flag and hard-deleted every tenant's
       // security_logs/alerts/etc. past the window, destroying evidence a tenant
       // under legal hold never consented to delete.
+      // Legal-hold / WORM: a tenant under a litigation or regulatory hold has ALL
+      // destructive purge skipped, regardless of retention windows or auto-delete —
+      // the hold overrides the purge, not the other way around.
+      if (ret.legalHold) {
+        rlog.info(`Tenant ${tenant.name}: retention purge SKIPPED — complianceMode legal-hold/WORM active (data retained regardless of window)`);
+        continue;
+      }
+
       if (!ret.autoDelete) continue;
 
       // Isolate each tenant: enforceRetentionForTenant issues unguarded DELETEs,
