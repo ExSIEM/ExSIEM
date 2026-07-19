@@ -265,6 +265,18 @@ async function startServer(): Promise<void> {
     .catch((e: any) => startLog.warn(`alerts tags column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
   db.execute(sql.raw("ALTER TABLE offenses ADD COLUMN IF NOT EXISTS tags JSONB DEFAULT '[]'::jsonb"))
     .catch((e: any) => startLog.warn(`offenses tags column migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
+  // F-014: immutable offense-deletion archive (recycle bin). Fresh installs get it
+  // from shared/schema.ts via drizzle-kit push; this backfills existing DBs so a
+  // delete can snapshot evidence before the hard delete without a manual migration.
+  db.execute(sql.raw(`CREATE TABLE IF NOT EXISTS offense_deletions (
+    id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
+    offense_id varchar NOT NULL,
+    tenant_id varchar,
+    snapshot jsonb NOT NULL,
+    deleted_by varchar,
+    deleted_at timestamp DEFAULT now()
+  )`))
+    .catch((e: any) => startLog.warn(`offense_deletions table migration skipped: ${e?.message ?? String(e)}`, { stack: e?.stack }));
 
   // SOAR visual-builder node coordinates. The editor let users drag step nodes but
   // never persisted x/y, so a custom canvas layout snapped back to the default

@@ -327,6 +327,10 @@ jobs:
         run: npx tsx tests/fresh-boot-detection.test.ts
       - name: Acceptance items 1-3 (readiness gate, attack→log/alert/offense/evidence, syslog parity)
         run: npx tsx tests/acceptance-e2e.test.ts
+      - name: v16 audit fixes (SOAR stepOrder, minimal /api/health, offense recycle-bin)
+        run: |
+          psql "$DATABASE_URL" -c "CREATE TABLE IF NOT EXISTS cases (id varchar PRIMARY KEY DEFAULT gen_random_uuid(), offense_id varchar, tenant_id varchar)"
+          npx tsx tests/audit-v16-fixes.test.ts
       - name: Ingestion capacity benchmark (COPY-writer throughput, no silent loss)
         run: npx tsx tests/ingestion-load.bench.ts 20000 5000
 

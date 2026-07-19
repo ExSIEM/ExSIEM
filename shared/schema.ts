@@ -1467,6 +1467,26 @@ export const offenses = pgTable("offenses", {
   index("idx_offenses_assigned_to").on(table.assignedTo),
 ]);
 
+// F-014: immutable deletion archive (recycle bin). Deleting an offense is a hard
+// DELETE (it must leave all 51 offense read paths — dashboards, ExQL, engines —
+// clean, which a soft-delete flag can't guarantee without auditing every one).
+// To preserve chain-of-custody, deleteOffense snapshots the full offense plus its
+// alert/anomaly/case links and log→offense evidence mappings into this table
+// BEFORE the delete, so no security evidence is ever permanently destroyed and an
+// admin can restore it. Append-only; rows are removed only on a successful restore.
+export const offenseDeletions = pgTable("offense_deletions", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  offenseId: varchar("offense_id").notNull(),
+  tenantId: varchar("tenant_id"),
+  snapshot: jsonb("snapshot").notNull(), // { offense, alertIds, anomalyIds, caseIds, logMappings }
+  deletedBy: varchar("deleted_by"),
+  deletedAt: timestamp("deleted_at").defaultNow(),
+}, (table) => [
+  index("idx_offense_deletions_tenant").on(table.tenantId, table.deletedAt),
+  index("idx_offense_deletions_offense").on(table.offenseId),
+]);
+export type OffenseDeletion = typeof offenseDeletions.$inferSelect;
+
 export const offenseArtifacts = pgTable("offense_artifacts", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   offenseId: varchar("offense_id").references(() => offenses.id, { onDelete: "cascade" }),

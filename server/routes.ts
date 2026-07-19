@@ -2895,6 +2895,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Hash plain-text password if provided (admin user creation)
       if (bodyForSchema.password && !bodyForSchema.passwordHash) {
+        // F-011: apply the same minimum-length policy the self-registration path
+        // (localAuth.ts) enforces — the admin create-user endpoint previously
+        // hashed any password, letting an admin seed a 1-character-password account.
+        if (typeof bodyForSchema.password !== 'string' || bodyForSchema.password.length < 8) {
+          return res.status(400).json({ message: "Password must be at least 8 characters" });
+        }
         bodyForSchema.passwordHash = await hashPassword(bodyForSchema.password);
         delete bodyForSchema.password;
       }
@@ -9212,6 +9218,32 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // F-014: recycle bin — list deleted offenses (admin, tenant-scoped). MUST be
+  // registered before GET /api/offenses/:id so ":id" doesn't capture "deleted".
+  app.get("/api/offenses/deleted", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const rows = await storage.listDeletedOffenses((req as any).tenantId);
+      res.json(rows);
+    } catch (error: any) {
+      routeLog.error(`Error listing deleted offenses: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to list deleted offenses" });
+    }
+  });
+
+  // F-014: restore a deleted offense from the archive (admin, tenant-scoped).
+  app.post("/api/offenses/:id/restore", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const { id } = req.params;
+      const ok = await storage.restoreOffense(id, (req as any).tenantId);
+      if (!ok) return res.status(404).json({ message: "No deleted offense found to restore" });
+      auditLog(SecurityEvents.OFFENSE_UPDATED, { offenseId: id, action: "restore" }, req);
+      res.json({ message: "Offense restored successfully", id });
+    } catch (error: any) {
+      routeLog.error(`Error restoring offense: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ message: "Failed to restore offense" });
+    }
+  });
+
   app.get("/api/offenses/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
@@ -10479,9 +10511,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!existingOffense) return res.status(404).json({ message: "Offense not found" });
       if (!assertTenantAccess(req, res, (existingOffense as any).tenantId, "Offense")) return;
       
-      await storage.deleteOffense(id, (req as any).tenantId ?? (existingOffense as any).tenantId);
+      // F-014: pass the acting user so the deletion archive records who deleted it.
+      const _delBy = req.user?.claims?.sub ?? req.user?.id ?? null;
+      await storage.deleteOffense(id, (req as any).tenantId ?? (existingOffense as any).tenantId, _delBy);
       auditLog(SecurityEvents.OFFENSE_DELETED, { offenseId: id }, req);
-      res.json({ message: "Offense deleted successfully" });
+      res.json({ message: "Offense deleted successfully", restorable: true });
     } catch (error: any) {
       routeLog.error(`Error deleting offense: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to delete offense" });
@@ -15491,8 +15525,12 @@ Be specific, actionable, and concise. Use security terminology.`;
       });
 
       if (steps && Array.isArray(steps) && steps.length > 0) {
+        // F-008: step_order is NOT NULL with no default; the create schema makes
+        // stepOrder optional, so a create-with-steps that omits it hit a NOT NULL
+        // violation → 500. Default it to array position (1-based) like the import
+        // path does, honoring an explicitly supplied stepOrder when present.
         await storage.createSoarPlaybookSteps(
-          steps.map((step: any) => ({ ...step, playbookId: playbook.id }))
+          steps.map((step: any, i: number) => ({ ...step, stepOrder: step.stepOrder ?? i + 1, playbookId: playbook.id }))
         );
       }
 

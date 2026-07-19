@@ -2,6 +2,66 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.355.0] - 2026-07-19
+
+### Fixed (Round 233 — v16 SOC-audit of 2.351.0: 10 open findings triaged, 4 real fixes)
+The external v16 audit (Manus) confirmed F-001…F-006 fixed in 2.353.0 and raised 10 new "open"
+findings (F-007…F-016). Each was triaged against current code: **4 confirmed real and fixed**, 1
+accepted with mitigation, 1 already fixed, and **4 were false positives** (verified, not invented).
+
+- **F-008 (High) — SOAR playbook create 500 when steps omit stepOrder.** `POST /api/soar/playbooks`
+  mapped steps without `stepOrder`; `soar_playbook_steps.step_order` is NOT NULL with no default, so
+  a create-with-steps that omitted it hit a constraint violation → 500. Now defaults `stepOrder` to
+  the 1-based array position (honoring an explicit value), mirroring the import path.
+  (`server/routes.ts`)
+- **F-011 (High) — admin user creation bypassed the password policy.** `POST /api/users` hashed any
+  password; the self-registration path (`localAuth.ts`) enforces ≥ 8 chars. The admin endpoint now
+  applies the same minimum-length check before hashing. (`server/routes.ts`)
+- **F-013 (Medium) — `/api/health` leaked infrastructure detail unauthenticated.** The public body
+  returned exact version, environment tier, DB status/response-time, replica topology, heap/memory,
+  and ingest metrics — useful recon. `/api/health` is registered before the auth middleware (so LBs
+  can probe it), which only need the status + HTTP code, so the public body is now minimal
+  `{status,timestamp}`; full diagnostics remain on the admin-gated `/api/metrics`.
+  (`server/routes/health.ts`)
+- **F-014 (Medium) — offenses were hard-deleted with no recovery (chain-of-custody).** Rather than a
+  soft-delete flag (which would require auditing all 51 offense read paths and risk leaking deleted
+  evidence back into a missed view), added an **immutable deletion archive + restore (recycle bin)**:
+  `deleteOffense` snapshots the offense + its alert/anomaly/case links + log→offense evidence
+  mappings into a new `offense_deletions` table BEFORE the existing hard delete, so no evidence is
+  ever destroyed and it is fully restorable. New admin routes `GET /api/offenses/deleted` and
+  `POST /api/offenses/:id/restore`; boot-time `CREATE TABLE IF NOT EXISTS` backfills existing DBs.
+  (`shared/schema.ts`, `server/storage.ts`, `server/routes.ts`, `server/index.ts`)
+
+### Accepted with mitigation / not a defect
+- **F-012 (Medium) — CSP `style-src 'unsafe-inline'`.** Confirmed present, but `script-src` is strict
+  (`'self'`, no inline scripts — the half that matters). Radix UI + Recharts inject runtime inline
+  `style=` attributes, so removing it without a nonce/hash strategy breaks the dashboards. Accepted
+  as a documented trade-off; scripts remain locked down.
+
+### Triaged — NOT defects in current code (verified against source, not invented)
+- **F-007 (Critical) — "deleted agent key still valid": FALSE POSITIVE.** `authenticateAgent` already
+  returns 401 when the key lookup returns null (before any status check); auth fails closed. The
+  finding referenced a function name that does not exist in the codebase.
+- **F-009 (High) — "stored XSS on 12+ endpoints": FALSE POSITIVE.** No live sink: the app uses
+  store-raw + escape-at-sink (React auto-escapes; the two `dangerouslySetInnerHTML` AI panels escape
+  first; `script-src 'self'`). The proposed blanket `xss()` body middleware would corrupt legitimate
+  detection-rule conditions, ExQL queries, IOC values, and log content — the wrong fix, deliberately
+  not applied.
+- **F-010 (High) — "offense delete has no audit trail": FALSE POSITIVE.** The delete already emits
+  `OFFENSE_DELETED`; the audit system is used in ~150+ places, not just login.
+- **F-015 (Low) — "session cookie missing Secure": ALREADY FIXED.** `secure` is Secure-by-default in
+  production with a passing regression test (`tests/auth-cookie-secure.test.ts`).
+- **F-016 (Low) — "ExQL totalCount pre-filter": FALSE POSITIVE.** The count query already shares the
+  identical `where` (including `source:`) with the data query.
+
+### Testing
+- **`tests/audit-v16-fixes.test.ts` (NEW, live-Postgres):** verifies F-013 minimal health body,
+  F-008 step_order defaulting, and the full F-014 delete → archive → restore cycle (evidence,
+  alert re-link, mapping restore). 21/21. Wired into the DB-backed CI job.
+- **Gate invariants #444-#447** added. Gate **712/0**, smoke **13,882/0**, tsc clean,
+  `npm audit --omit=dev` = 0. Existing DB suites unaffected (offense-stitch 5/5, detection-e2e 6/6,
+  acceptance-e2e 25/25).
+
 ## [2.354.0] - 2026-07-18
 
 ### Fixed (Round 219 — multi-agent hunt: SLA dashboard truncation, honey-token trim)

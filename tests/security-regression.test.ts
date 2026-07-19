@@ -5194,6 +5194,45 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "productionSiem /sla-metrics: must compute total/ackMet/resolveMet/breached via a SQL GROUP BY aggregation over the full window");
 }
 
+// ── 446. v16 F-008: SOAR playbook create defaults step_order (NOT NULL) ────────
+{
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/steps\.map\(\(step: any, i: number\) => \(\{ \.\.\.step, stepOrder: step\.stepOrder \?\? i \+ 1, playbookId: playbook\.id \}\)\)/.test(rt),
+    "POST /api/soar/playbooks must default stepOrder on create (step_order is NOT NULL) — F-008");
+}
+
+// ── 447. v16 F-011: admin user creation enforces the password-length policy ────
+{
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/bodyForSchema\.password[\s\S]{0,220}password\.length < 8[\s\S]{0,120}at least 8 characters/.test(rt),
+    "POST /api/users (admin create) must enforce the minimum password length before hashing — F-011");
+}
+
+// ── 448. v16 F-013: public /api/health body is minimal (no infra recon leak) ───
+{
+  const h = stripComments(read("server/routes/health.ts"));
+  ok(/res\.status\(statusCode\)\.json\(\{ status: healthData\.status, timestamp: healthData\.timestamp \}\)/.test(h),
+    "healthCheck must return a minimal {status,timestamp} public body — F-013 (no version/env/db/memory leak)");
+}
+
+// ── 449. v16 F-014: offense delete archives evidence + restore path exists ─────
+{
+  const st = stripComments(read("server/storage.ts"));
+  ok(/insert\(offenseDeletions\)\.values\(/.test(st),
+    "deleteOffense must snapshot the offense into the deletion archive before delete — F-014");
+  ok(/async restoreOffense\(/.test(st) && /jsonb_populate_record\(NULL::offenses/.test(st),
+    "storage must expose restoreOffense that rebuilds the offense from its archived snapshot — F-014");
+  const sc = read("shared/schema.ts");
+  ok(/export const offenseDeletions = pgTable\("offense_deletions"/.test(sc),
+    "shared/schema.ts must define the offense_deletions archive table — F-014");
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/app\.get\("\/api\/offenses\/deleted"/.test(rt) && /app\.post\("\/api\/offenses\/:id\/restore"/.test(rt),
+    "routes must expose the recycle-bin list + restore endpoints (admin) — F-014");
+  // The /deleted list route must be registered BEFORE the /:id route or ':id' captures it.
+  ok(rt.indexOf('app.get("/api/offenses/deleted"') < rt.indexOf('app.get("/api/offenses/:id"'),
+    "GET /api/offenses/deleted must be registered before GET /api/offenses/:id — F-014 route ordering");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

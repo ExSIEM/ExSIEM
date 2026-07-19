@@ -121,7 +121,13 @@ export async function healthCheck(req: Request, res: Response) {
     // ingest `critical` degrades to 503.
     const statusCode = healthData.status === 'healthy' ? 200 : 503;
 
-    res.status(statusCode).json(healthData);
+    // F-013: /api/health is unauthenticated (registered before the auth middleware
+    // so load balancers and orchestration can probe it without a session). Those
+    // consumers only need the status + HTTP code, so the PUBLIC body is minimal —
+    // it must NOT leak recon detail (exact version, environment tier, DB internals /
+    // response time, replica topology, heap/memory, ingest metrics). Full diagnostics
+    // remain available to operators on the admin-gated /api/metrics route.
+    res.status(statusCode).json({ status: healthData.status, timestamp: healthData.timestamp });
     
   } catch (error) {
     healthLog.error(`Health check error: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });

@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.354.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.355.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.354.0) — Round 219: multi-agent hunt (netflow/vuln, deception/ZT, ref-sets/hunt, metrics/SLA) — 2 fixes; 2 lanes clean.**
+> **Latest (2.355.0) — Round 233: v16 SOC-audit of 2.351.0 — 10 open findings triaged; 4 real fixes, 4 false positives.**
+> The external v16 audit confirmed 2.353.0's fixes and raised 10 new "open" items; each was triaged against current code. **Fixed:** SOAR playbook create no longer 500s when steps omit `stepOrder` (F-008); admin `POST /api/users` now enforces the same min-8 password policy as self-registration (F-011); the public `/api/health` body is minimal `{status,timestamp}` (no version/env/DB/replica/memory recon leak — full detail stays on the admin-gated `/api/metrics`) (F-013); and offenses now have an **immutable deletion archive + restore (recycle bin)** — `deleteOffense` snapshots the offense + its links + evidence mappings before the hard delete, so no evidence is destroyed and it is restorable (F-014). **Accepted:** CSP `style-src 'unsafe-inline'` (scripts are strict; Radix/Recharts need it). **Not defects (verified):** F-007 agent-key (null already 401s), F-009 stored-XSS (no sink; blanket `xss()` would corrupt rules/queries), F-010 (delete already audited), F-015 (Secure cookie already prod-default), F-016 (count shares the data filter). New `tests/audit-v16-fixes.test.ts` (21/21, live PG) + invariants #444–#447. tsc + gate + smoke green. See [CHANGELOG.md](CHANGELOG.md).
+>
+> **Previous (2.354.0) — Round 219: multi-agent hunt (netflow/vuln, deception/ZT, ref-sets/hunt, metrics/SLA) — 2 fixes; 2 lanes clean.**
 > **MEDIUM — the SLA dashboard truncated at 10,000 alerts and under-reported breaches (false-green).** The
 > `/sla-metrics` handler fetched alerts with a hard `.limit(10000)` (no `ORDER BY`) and counted breaches/compliance
 > in JS, so any tenant with more than 10k alerts in the window got an arbitrary subset — the "SLA Breaches" tile and

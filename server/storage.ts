@@ -43,6 +43,7 @@ import {
   type InsertSecurityLog,
   type Offense,
   type InsertOffense,
+  type OffenseDeletion,
   type OffenseArtifact,
   type InsertOffenseArtifact,
   type LogOffenseMapping,
@@ -88,6 +89,7 @@ import {
   mobileDevices,
   securityLogs,
   offenses,
+  offenseDeletions,
   offenseArtifacts,
   logOffenseMapping,
   offenseActivities,
@@ -390,7 +392,9 @@ export interface IStorage {
   getOffenses(tenantId?: string, limit?: number, offset?: number): Promise<Offense[]>;
   getOffense(id: string): Promise<Offense | undefined>;
   updateOffense(id: string, offense: Partial<Offense>): Promise<Offense>;
-  deleteOffense(id: string, tenantId?: string): Promise<void>;
+  deleteOffense(id: string, tenantId?: string, deletedBy?: string): Promise<void>;
+  listDeletedOffenses(tenantId?: string, limit?: number): Promise<OffenseDeletion[]>;
+  restoreOffense(offenseId: string, tenantId?: string): Promise<boolean>;
   getOffensesByThreatId(threatId: string, tenantId?: string): Promise<Offense[]>;
   linkLogToOffense(logId: string, offenseId: string): Promise<void>;
   getLogsByOffense(offenseId: string): Promise<SecurityLog[]>;
@@ -1995,7 +1999,7 @@ export class DatabaseStorage implements IStorage {
     return result;
   }
 
-  async deleteOffense(id: string, tenantId?: string): Promise<void> {
+  async deleteOffense(id: string, tenantId?: string, deletedBy?: string): Promise<void> {
     const whereClause = tenantId
       ? and(eq(offenses.id, id), eq(offenses.tenantId, tenantId))
       : eq(offenses.id, id);
@@ -2011,12 +2015,68 @@ export class DatabaseStorage implements IStorage {
       // calling deleteOffense with another tenant's id left their offense intact
       // (the guarded delete matches 0 rows) but still nulled that tenant's
       // alerts/anomalies/case links — a cross-tenant mutation.
-      const [own] = await tx.select({ id: offenses.id }).from(offenses).where(whereClause);
+      const [own] = await tx.select().from(offenses).where(whereClause);
       if (!own) return;
+
+      // F-014: snapshot the offense + its links + evidence mappings into the
+      // immutable deletion archive BEFORE the hard delete, so chain-of-custody is
+      // preserved and the offense is restorable. Captured while the links still exist.
+      const alertIds = (await tx.execute(sql`SELECT id FROM alerts WHERE offense_id = ${id}`)).rows?.map((r: any) => r.id) ?? [];
+      const anomalyIds = (await tx.execute(sql`SELECT id FROM ueba_anomalies WHERE linked_offense_id = ${id}`)).rows?.map((r: any) => r.id) ?? [];
+      const caseIds = (await tx.execute(sql`SELECT id FROM cases WHERE offense_id = ${id}`)).rows?.map((r: any) => r.id) ?? [];
+      const logMappings = (await tx.execute(sql`SELECT log_id, relevance, confidence FROM log_offense_mapping WHERE offense_id = ${id}`)).rows ?? [];
+      await tx.insert(offenseDeletions).values({
+        offenseId: id,
+        tenantId: (own as any).tenantId ?? tenantId ?? null,
+        deletedBy: deletedBy ?? null,
+        snapshot: { offense: own, alertIds, anomalyIds, caseIds, logMappings },
+      } as any);
+
       await tx.execute(sql`UPDATE alerts SET offense_id = NULL WHERE offense_id = ${id}`);
       await tx.execute(sql`UPDATE ueba_anomalies SET linked_offense_id = NULL WHERE linked_offense_id = ${id}`);
       await tx.execute(sql`UPDATE cases SET offense_id = NULL WHERE offense_id = ${id}`);
       await tx.delete(offenses).where(whereClause);
+    });
+  }
+
+  // F-014: recycle bin — list archived (deleted) offenses for a tenant.
+  async listDeletedOffenses(tenantId?: string, limit = 200): Promise<OffenseDeletion[]> {
+    const rows = tenantId
+      ? await db.select().from(offenseDeletions).where(eq(offenseDeletions.tenantId, tenantId)).orderBy(desc(offenseDeletions.deletedAt)).limit(limit)
+      : await db.select().from(offenseDeletions).orderBy(desc(offenseDeletions.deletedAt)).limit(limit);
+    return rows;
+  }
+
+  // F-014: restore a deleted offense from the archive. Re-inserts the offense row
+  // (same id), re-links alerts/anomalies/cases and evidence mappings that still
+  // exist, then removes the archive row. Tenant-scoped and idempotent-safe.
+  async restoreOffense(offenseId: string, tenantId?: string): Promise<boolean> {
+    return await db.transaction(async (tx: typeof db) => {
+      const whereArchive = tenantId
+        ? and(eq(offenseDeletions.offenseId, offenseId), eq(offenseDeletions.tenantId, tenantId))
+        : eq(offenseDeletions.offenseId, offenseId);
+      const [archived] = await tx.select().from(offenseDeletions).where(whereArchive).orderBy(desc(offenseDeletions.deletedAt)).limit(1);
+      if (!archived) return false;
+      const snap = (archived as any).snapshot ?? {};
+      const off = snap.offense;
+      if (!off) return false;
+      // Re-insert the offense (skip if it already exists — restore is idempotent).
+      // Use jsonb_populate_record so Postgres coerces every column from the JSONB
+      // snapshot — including timestamp strings — back to the offenses row type; a
+      // typed drizzle insert would choke on the stringified dates in the snapshot.
+      await tx.execute(sql`
+        INSERT INTO offenses
+        SELECT * FROM jsonb_populate_record(NULL::offenses, ${JSON.stringify(off)}::jsonb)
+        ON CONFLICT (id) DO NOTHING`);
+      // Re-link the alerts/anomalies/cases that still exist (best-effort).
+      for (const aId of (snap.alertIds ?? [])) await tx.execute(sql`UPDATE alerts SET offense_id = ${offenseId} WHERE id = ${aId}`);
+      for (const anId of (snap.anomalyIds ?? [])) await tx.execute(sql`UPDATE ueba_anomalies SET linked_offense_id = ${offenseId} WHERE id = ${anId}`);
+      for (const cId of (snap.caseIds ?? [])) await tx.execute(sql`UPDATE cases SET offense_id = ${offenseId} WHERE id = ${cId}`);
+      for (const m of (snap.logMappings ?? [])) {
+        await tx.execute(sql`INSERT INTO log_offense_mapping (log_id, offense_id, relevance, confidence) VALUES (${m.log_id}, ${offenseId}, ${m.relevance ?? 'primary'}, ${m.confidence ?? 80}) ON CONFLICT DO NOTHING`);
+      }
+      await tx.delete(offenseDeletions).where(eq(offenseDeletions.id, (archived as any).id));
+      return true;
     });
   }
 
@@ -7253,7 +7313,9 @@ export class MemStorage implements IStorage {
   async getOffenses(_filter?: any): Promise<any[]> { return []; }
   async getOffense(_id: string): Promise<any> { return undefined; }
   async updateOffense(_id: string, _data: any): Promise<any> { throw new Error("Not implemented"); }
-  async deleteOffense(_id: string, _tenantId?: string): Promise<void> {}
+  async deleteOffense(_id: string, _tenantId?: string, _deletedBy?: string): Promise<void> {}
+  async listDeletedOffenses(_tenantId?: string, _limit?: number): Promise<any[]> { return []; }
+  async restoreOffense(_offenseId: string, _tenantId?: string): Promise<boolean> { return false; }
   async getOffensesByThreatId(_id: string): Promise<any[]> { return []; }
   async createOffenseNote(_n: any): Promise<any> { throw new Error("Not implemented"); }
   async getOffenseNotes(_offenseId: string): Promise<any[]> { return []; }
