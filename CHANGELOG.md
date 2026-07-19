@@ -2,6 +2,32 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.358.0] - 2026-07-19
+
+### Fixed (Round 236 — audit-log/retention audit: legal-hold enforcement + platform-policy delete gate)
+The two compliance-enforcement gaps the retention audit surfaced (companion to the AI/audit-log round in
+2.356.0).
+
+- **MEDIUM — no legal-hold / WORM enforcement; `complianceMode` was a dead field.** `retention_policies`
+  defines a `compliance_mode` column, but it was **read nowhere** in the engine — so a tenant under
+  litigation or a regulatory hold had no protection, and the field gave false assurance one existed. A tenant
+  admin could set 1-day windows + `autoDeleteEnabled` and the engine would permanently purge that tenant's
+  alerts / offenses / IOCs / ai-insights within the hour. `resolveRetention` now derives a `legalHold` flag
+  from `compliance_mode` (`legal_hold` / `worm` / `hold`, tolerant of case and hyphen/underscore), and
+  `runRetentionEnforcement` **skips all destructive purge** for a held tenant — evaluated **before** the
+  auto-delete gate, so the hold overrides the purge regardless of the retention windows or the auto-delete
+  flag.
+- **LOW — a tenant admin could delete a platform-wide retention policy.**
+  `deleteRetentionPolicyWithTenantCheck` skipped its ownership check when the policy's `tenantId` was NULL
+  (platform-wide) and its DELETE `WHERE` included the NULL branch, so a tenant admin could delete a global,
+  non-default policy that every other tenant falls back to. It now requires **superadmin** for the
+  NULL-tenant case (mirroring the update path), with the same predicate re-asserted in the DELETE `WHERE` for
+  TOCTOU safety; the route passes the caller's superadmin status.
+
+New `tests/retention-legal-hold.test.ts` (22 checks). tsc + security gate green. _(The remaining audit item —
+routing `auditLog()` mutations through the durable/queryable `security_audit_events` store so the audit log
+is authoritative and tamper-evident, not file-only — is a larger change tracked for a follow-up.)_
+
 ## [2.357.0] - 2026-07-19
 
 ### Fixed (Round 235 — adversarial self-review of the 2.355.0 recycle-bin: restore data-loss bug)
