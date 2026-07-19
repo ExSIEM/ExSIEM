@@ -5222,6 +5222,11 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "deleteOffense must snapshot the offense into the deletion archive before delete — F-014");
   ok(/async restoreOffense\(/.test(st) && /jsonb_populate_record\(NULL::offenses/.test(st),
     "storage must expose restoreOffense that rebuilds the offense from its archived snapshot — F-014");
+  // The snapshot MUST be captured as snake_case column JSON (to_jsonb), not a Drizzle
+  // select() — jsonb_populate_record matches snake_case column names, so a camelCase
+  // snapshot NULLs tenant_id/log_count/… on restore (orphans the offense from its tenant).
+  ok(/SELECT to_jsonb\(o\) AS j FROM offenses o/.test(st),
+    "deleteOffense must snapshot the offense via to_jsonb (snake_case) so restore round-trips every column — F-014");
   const sc = read("shared/schema.ts");
   ok(/export const offenseDeletions = pgTable\("offense_deletions"/.test(sc),
     "shared/schema.ts must define the offense_deletions archive table — F-014");

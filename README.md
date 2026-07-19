@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.356.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.357.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
 > **Latest (2.356.0) — Round 234: two adversarial audits (AI/agentic pipeline + audit-log/retention) — both strong; 2 MEDIUM fixed.**
 > Both audits came back strong (prompt-injection-to-action, cross-tenant AI cache, AI-driven privileged actions, audit-record tamper/forgery, retention tenant-scoping, forensic HMAC all closed). **MEDIUM (AI) — the offense "Generate AI Summary" prompt didn't fence untrusted evidence:** both summary prompts interpolated the offense `title`/`description`/`mispTags`/`impactAssessment` raw (AI/correlation offenses inherit these from ingested log content), so a crafted log could steer the analyst-facing summary ("mark this a benign false positive"). Both now wrap the fields in `<UNTRUSTED_EVIDENCE>` with a data-not-instructions directive, matching `incidentNarrativeEngine`. **MEDIUM (audit-log) — forensic evidence export wasn't audit-logged:** `POST /offenses/:id/export-forensic` produced a signed (un-redacted-PII) bundle with no queryable chain-of-custody; it now emits `auditLog(DATA_EXPORT)`. New `tests/ai-prompt-fence-forensic-audit.test.ts` (11 checks). Compliance-enforcement gaps (legal-hold/min-retention floor, tamper-evident audit log) tracked for follow-up. tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).

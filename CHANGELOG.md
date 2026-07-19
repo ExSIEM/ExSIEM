@@ -2,6 +2,40 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.357.0] - 2026-07-19
+
+### Fixed (Round 235 — adversarial self-review of the 2.355.0 recycle-bin: restore data-loss bug)
+An adversarial review of the just-shipped F-014 offense recycle bin found (and empirically reproduced on
+Postgres 16) a **High-severity data-integrity defect in the restore path**, now fixed.
+
+- **`restoreOffense` NULLed `tenant_id` + ~14 other columns on restore.** `deleteOffense` captured the
+  offense snapshot with a Drizzle `select()` (camelCase keys: `tenantId`, `logCount`, `riskScore`,
+  `createdBy`, timestamps, …), but `restoreOffense` re-inserts with
+  `jsonb_populate_record(NULL::offenses, snapshot)`, which matches JSON keys against **snake_case** column
+  names case-sensitively. Every camelCase key went unmatched → restored as **NULL**. Only the 8
+  identically-spelled columns survived. Result: a "restored" offense came back with `tenant_id = NULL`
+  (invisible to its owning tenant, unreachable by id) and its risk score, counts, assignee, and all
+  timestamps destroyed — silently violating the recycle bin's core guarantee.
+  **Fix (`server/storage.ts`):** snapshot the offense as snake_case column JSON via `to_jsonb(o)` (which
+  also serves as the ownership check), so `jsonb_populate_record` matches every column and the offense
+  round-trips intact. Also added a tenant-existence guard on restore: since `offenses.tenant_id` cascades
+  from `tenants`, restoring into a since-deleted tenant would FK-abort — it now refuses cleanly (404-style)
+  instead of 500ing. (This FK hazard was previously masked by the NULL-tenant bug.)
+- **Test gap closed.** The 2.355.0 test asserted only that the restored row *existed*, not its column
+  *values* — which is why the corruption slipped through. `tests/audit-v16-fixes.test.ts` now asserts the
+  restored offense keeps `tenant_id`, `log_count`, `severity`, `status`, `source`, `created_by`, and is
+  visible in the owning tenant's offense list. 25/25 (was 21/21).
+
+The rest of the 2.355.0 changes were reviewed and confirmed clean: cross-tenant list/restore isolation
+(archive is tenant-scoped; a super-admin's all-tenant view requires an explicit `?tenantId=all`), the
+re-link UPDATEs (server-generated UUIDs, no cross-tenant write), transaction atomicity, the F-013 minimal
+health body (no real consumer break), and the F-008/F-011 fixes (no off-by-one / bypass).
+
+### Testing
+- **Gate invariant #449 extended** to require the `to_jsonb` snake_case snapshot (so a regression back to a
+  Drizzle-object snapshot fails the build). Gate **716/0**, smoke **13,882/0**, tsc clean,
+  `npm audit --omit=dev` = 0.
+
 ## [2.356.0] - 2026-07-19
 
 ### Fixed (Round 234 — two adversarial audits: AI/agentic pipeline + audit-log/retention)
@@ -29,7 +63,6 @@ are the two actionable items surfaced.
 New `tests/ai-prompt-fence-forensic-audit.test.ts` (11 checks). tsc + security gate green. _(The audit also
 raised compliance-enforcement gaps — no legal-hold / minimum-retention floor behind the dead `complianceMode`
 field, and a file-only audit log that isn't itself tamper-evident — tracked for a follow-up round.)_
-
 ## [2.355.0] - 2026-07-19
 
 ### Fixed (Round 233 — v16 SOC-audit of 2.351.0: 10 open findings triaged, 4 real fixes)

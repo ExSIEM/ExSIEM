@@ -97,8 +97,18 @@ async function main() {
 
   const restored = await storage.restoreOffense(offId, T);
   ok(restored === true, "restoreOffense returns true");
-  const back: any = await db.execute(sql`SELECT id,log_count FROM offenses WHERE id=${offId}`);
+  const back: any = await db.execute(sql`SELECT id, tenant_id, log_count, severity, status, source, created_by FROM offenses WHERE id=${offId}`);
+  const br = (back.rows ?? back)[0];
   ok((back.rows ?? back).length === 1, "offense row restored to the active table");
+  // Every column must round-trip — the earlier jsonb_populate_record + camelCase
+  // snapshot NULLed tenant_id/log_count/etc on restore (orphaning the offense).
+  ok(br?.tenant_id === T, `restored offense keeps its tenant_id (got ${br?.tenant_id})`);
+  ok(Number(br?.log_count) === 1, `restored offense keeps log_count (got ${br?.log_count})`);
+  ok(br?.severity === "high" && br?.status === "open" && br?.source === "correlation_engine" && br?.created_by === "system",
+     "restored offense keeps severity/status/source/created_by");
+  // And it is visible again to its tenant (would be invisible if tenant_id were NULL).
+  const visible = await storage.getOffenses(T);
+  ok(Array.isArray(visible) && visible.some((o: any) => o.id === offId), "restored offense is visible in the tenant's offense list");
   const relinked: any = await db.execute(sql`SELECT offense_id FROM alerts WHERE id=${alertId}`);
   ok((relinked.rows ?? relinked)[0].offense_id === offId, "alert re-linked to the restored offense");
   const remap: any = await db.execute(sql`SELECT count(*) n FROM log_offense_mapping WHERE offense_id=${offId} AND log_id=${logId}`);

@@ -2015,8 +2015,19 @@ export class DatabaseStorage implements IStorage {
       // calling deleteOffense with another tenant's id left their offense intact
       // (the guarded delete matches 0 rows) but still nulled that tenant's
       // alerts/anomalies/case links — a cross-tenant mutation.
-      const [own] = await tx.select().from(offenses).where(whereClause);
-      if (!own) return;
+      // Snapshot the offense row as DB-column (snake_case) JSON via to_jsonb, NOT a
+      // Drizzle select(): restore re-inserts with jsonb_populate_record(NULL::offenses,
+      // …), which matches JSON keys against snake_case column names case-sensitively.
+      // A camelCase Drizzle object would leave tenant_id/log_count/created_at/… unmatched
+      // → NULL on restore (orphaning the offense from its tenant). to_jsonb keys are the
+      // real column names, so every column round-trips. Doubles as the ownership check.
+      const ownRes: any = await tx.execute(
+        tenantId
+          ? sql`SELECT to_jsonb(o) AS j FROM offenses o WHERE o.id = ${id} AND o.tenant_id = ${tenantId}`
+          : sql`SELECT to_jsonb(o) AS j FROM offenses o WHERE o.id = ${id}`,
+      );
+      const ownJson = (ownRes.rows ?? ownRes)[0]?.j;
+      if (!ownJson) return;
 
       // F-014: snapshot the offense + its links + evidence mappings into the
       // immutable deletion archive BEFORE the hard delete, so chain-of-custody is
@@ -2027,9 +2038,9 @@ export class DatabaseStorage implements IStorage {
       const logMappings = (await tx.execute(sql`SELECT log_id, relevance, confidence FROM log_offense_mapping WHERE offense_id = ${id}`)).rows ?? [];
       await tx.insert(offenseDeletions).values({
         offenseId: id,
-        tenantId: (own as any).tenantId ?? tenantId ?? null,
+        tenantId: ownJson.tenant_id ?? tenantId ?? null,
         deletedBy: deletedBy ?? null,
-        snapshot: { offense: own, alertIds, anomalyIds, caseIds, logMappings },
+        snapshot: { offense: ownJson, alertIds, anomalyIds, caseIds, logMappings },
       } as any);
 
       await tx.execute(sql`UPDATE alerts SET offense_id = NULL WHERE offense_id = ${id}`);
@@ -2060,10 +2071,18 @@ export class DatabaseStorage implements IStorage {
       const snap = (archived as any).snapshot ?? {};
       const off = snap.offense;
       if (!off) return false;
+      // The snapshot's tenant may have been deleted since (offenses.tenant_id → tenants
+      // ON DELETE CASCADE). Re-inserting into a vanished tenant would FK-abort the whole
+      // restore, so refuse cleanly (the caller returns a 404-style "cannot restore").
+      if (off.tenant_id) {
+        const t: any = await tx.execute(sql`SELECT 1 FROM tenants WHERE id = ${off.tenant_id} LIMIT 1`);
+        if (!((t.rows ?? t).length)) return false;
+      }
       // Re-insert the offense (skip if it already exists — restore is idempotent).
       // Use jsonb_populate_record so Postgres coerces every column from the JSONB
-      // snapshot — including timestamp strings — back to the offenses row type; a
-      // typed drizzle insert would choke on the stringified dates in the snapshot.
+      // snapshot — snake_case keys from to_jsonb match every column, and timestamp
+      // strings coerce back to the offenses row type (a typed drizzle insert would
+      // choke on the stringified dates).
       await tx.execute(sql`
         INSERT INTO offenses
         SELECT * FROM jsonb_populate_record(NULL::offenses, ${JSON.stringify(off)}::jsonb)
