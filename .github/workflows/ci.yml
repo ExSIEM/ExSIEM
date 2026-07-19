@@ -243,6 +243,8 @@ jobs:
         run: npx tsx tests/cold-tier-envelope-encryption.test.ts
       - name: Real-time telemetry authz (global ingest stats admin-gated; dashboard share tenant-validated)
         run: npx tsx tests/realtime-telemetry-authz.test.ts
+      - name: AI prompt fence + forensic-export audit (offense AI-summary fences untrusted evidence; export is chain-of-custody logged)
+        run: npx tsx tests/ai-prompt-fence-forensic-audit.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)
