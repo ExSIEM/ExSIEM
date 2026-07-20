@@ -2,6 +2,27 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.368.0] - 2026-07-20
+
+### Fixed (Round 245 — license/activation-key audit: LOW info-disclosure)
+An adversarial audit of `server/licenseService.ts` + `licenseRoutes.ts` found the crypto sound: Ed25519
+verification is real and its result enforced (no bypass, no alg-confusion, no `|| true`); the legacy HMAC path
+and the operator "static override" activation string are both env-gated with no compiled-in default (no
+backdoor); expiry is enforced on both verification paths; and `POST /api/license/activate` is superadmin-gated
+(reads the role from the server-side session). One LOW was fixed:
+
+- **LOW — commercial license detail disclosed to non-admins.** `GET /api/license/status` is intentionally
+  accessible to any authenticated user (the frontend license banner needs active/tier/expiry), but it spread
+  the full `getActiveLicense()` object — including `company`, `features`, `maxTenants`, `maxEps` — so a
+  viewer in any tenant could read the deployment's commercial license details. The handler now reads the
+  caller's server-side session role and projects only the banner fields (`active`/`tier`/`valid`/`type`/
+  `expiresAt`) for non-admins; the full status is returned only to admin/superadmin.
+- Tracked (design follow-up): the signed license payload carries no tenant/install binding, so a leaked
+  license validates on any deployment — currently inert (nothing gates on license state) but worth binding
+  before any entitlement enforcement is introduced.
+- New `tests/license-status-disclosure.test.ts` (11 checks), registered in CI. tsc clean; security-regression
+  gate green.
+
 ## [2.367.0] - 2026-07-20
 
 ### Fixed (Round 223 — multi-agent hunt: UEBA, parsers, REST validation, tenant create)

@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.367.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.368.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.367.0) — Round 223: multi-agent hunt (client React, parsers, detection-rule content, UEBA/BLADE, REST validation) — 6 fixes.**
+> **Latest (2.368.0) — Round 245: licensing audit — project commercial license detail away from non-admins.**
+> An adversarial audit of the license/activation-key path found the crypto **sound** — Ed25519 verification is real and enforced (no bypass/alg-confusion/`||true`), the legacy HMAC path and the operator static-override are both env-gated and off by default (no compiled-in backdoor), expiry is enforced on both paths, and `POST /api/license/activate` is superadmin-gated. The one shippable issue was info-disclosure: `GET /api/license/status` is intentionally open to any authenticated user (the frontend banner needs active/tier/expiry) but spread the full status — including `company`, `features`, `maxTenants`, `maxEps` — so a viewer in any tenant could read the deployment's commercial license detail. The handler now projects only the banner fields for non-admins and returns the full object solely to admin/superadmin. Tracked (design follow-up): no tenant/install binding on the signed payload (a leaked license validates anywhere). New `tests/license-status-disclosure.test.ts` (11 checks). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.367.0) — Round 223: multi-agent hunt (client React, parsers, detection-rule content, UEBA/BLADE, REST validation) — 6 fixes.**
 > **MEDIUM — UEBA brute-force escalated accounts failing auth *below* their own baseline.** `detectBruteForce` bumped
 > severity on an absolute z-score with no high-side guard, so a service account whose failure rate dropped far below
 > its 14-day baseline was escalated to critical → a spurious alert + BLADE offense; now gated on `cycleRate > mean`
