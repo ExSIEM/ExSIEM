@@ -2,6 +2,32 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.370.0] - 2026-07-20
+
+### Fixed (Round 246 — API-key management audit: HIGH read-confinement gap)
+An adversarial audit of `server/apiKeyService.ts` + `apiKeyRoutes.ts` (+ the `auth.ts` consumer) found key
+generation (256-bit CSPRNG), storage (SHA-256 hash + prefix, one-time reveal), revocation/expiry immediacy
+(re-read live per request), tenant binding, and IDOR/ownership checks all correctly implemented. One HIGH was
+fixed:
+
+- **HIGH — API-key READ scopes were not enforced (confused-deputy read exfiltration).** A key authenticates
+  AS its owner, so it inherits the owner role's access; scopes are meant to *restrict* it. The write path had
+  a resource-aware floor (`keyAllowsWriteToPath`) but there was **no read floor** — so a key scoped e.g.
+  `["read:logs"]` (which the UI presents as read-logs-only) could still `GET /api/users`, `/api/audit`,
+  `/api/integrations`, `/api/config` and read the user directory, audit trail, and connector/config data its
+  scope never granted. Added `keyAllowsReadToPath` + `READ_SENSITIVE_PATH_RULES` covering only the clearly
+  admin-surface namespaces (users/roles/access-control, audit, tenants, api-keys, integrations/config/sso),
+  each requiring the matching `read:` or `manage:` scope (or `admin`). Deliberately **no coarse read
+  fallback**: any path outside this curated set stays allowed, so the broad read surface (logs, offenses,
+  alerts, search, analytics, …) is unchanged and ordinary scoped integrations keep working. Enforced in
+  `auth.ts` for GET/HEAD, mirroring the write-floor on POST/PUT/PATCH/DELETE; denied reads return
+  403 `insufficient_scope`. Unrestricted (empty-scope) and `admin`-scope keys are unaffected.
+- Tracked (follow-up round): coarse write-floor fallback lets any write-ish scope mutate unmapped namespaces
+  (MEDIUM); `admin` scope self-selectable at create, rotate revives a revoked key, `key_hash` not UNIQUE
+  (LOW) — all bounded by the owner's role.
+- New `tests/api-key-read-scope-floor.test.ts` (35 checks), registered in CI. tsc clean; security-regression
+  gate green.
+
 ## [2.369.0] - 2026-07-20
 
 ### Fixed (Round 236 — proactive adversarial defect sweep: 3 confirmed defects)
