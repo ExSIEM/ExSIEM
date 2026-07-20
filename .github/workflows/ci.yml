@@ -247,6 +247,8 @@ jobs:
         run: npx tsx tests/ai-prompt-fence-forensic-audit.test.ts
       - name: Retention legal-hold (complianceMode WORM/legal-hold skips purge; platform-wide policy delete superadmin-only)
         run: npx tsx tests/retention-legal-hold.test.ts
+      - name: Audit durable store (compliance mutations dual-write to security_audit_events; login not duplicated, telemetry not flooded)
+        run: npx tsx tests/audit-durable-store.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)

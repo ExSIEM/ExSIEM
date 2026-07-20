@@ -434,7 +434,32 @@ export const setupSecurity = (app: Express) => {
   app.use('/api', apiLimiter);
 };
 
-import { auditLog as structuredAuditLog, securityLog as structuredSecurityLog } from './logger';
+import { auditLog as structuredAuditLog, securityLog as structuredSecurityLog, createChildLogger as _auditChildLogger } from './logger';
+const _auditStoreLog = _auditChildLogger('audit-store');
+
+// Compliance-critical events that must also land in the DURABLE, queryable
+// security_audit_events DB table (what the admin audit UIs + compliance queries read),
+// not only the rotating winston files. auditLog historically wrote ONLY to winston, so
+// the ~90 mutating events below (user/offense/ioc/dashboard/retention/config changes,
+// data exports, lockdowns, MFA/security incidents) were invisible to the audit API — an
+// admin destroying evidence left no queryable trace. Login/session events are EXCLUDED
+// here because localAuth writes them straight to createSecurityAuditEvent (no double
+// write); the high-volume telemetry events (ai_search_query, rate_limit_exceeded) are
+// left winston-only to avoid flooding the table.
+const DURABLE_AUDIT_EVENTS: ReadonlySet<string> = new Set([
+  'user_created', 'user_updated', 'user_deleted',
+  'offense_created', 'offense_updated', 'offense_deleted',
+  'alert_created', 'alert_updated', 'alert_deleted',
+  'ioc_created', 'ioc_updated', 'ioc_deleted',
+  'dashboard_created', 'dashboard_updated', 'dashboard_deleted', 'dashboard_shared',
+  'widget_created', 'widget_updated', 'widget_deleted',
+  'config_changed', 'config_change', 'ai_config_change', 'configuration_change', 'system_config_updated',
+  'data_export', 'data_modified',
+  'system_lockdown', 'deployment_action', 'mfa_configuration',
+  'security_alert', 'suspicious_activity', 'tenant_isolation_violation', 'unauthorized_access',
+  'audit_log_accessed', 'file_upload',
+  'retention_policy_created', 'retention_policy_updated', 'retention_policy_deleted',
+]);
 
 // Enhanced audit logging for security events using structured logging
 export const auditLog = (eventOrObject: string | any, detailsOrReq?: any, req?: any) => {
@@ -471,11 +496,45 @@ export const auditLog = (eventOrObject: string | any, detailsOrReq?: any, req?: 
 
   // Use the new structured audit logging
   structuredAuditLog(event, details, userInfo, request);
-  
+
   // Also log as security event if it's security-related
   if (isSecurityEvent(event)) {
     const severity = getEventSeverity(event, details);
     structuredSecurityLog(event, details, severity, userInfo, request);
+  }
+
+  // Durable/queryable dual-write for compliance-critical events (see DURABLE_AUDIT_EVENTS).
+  // Best-effort and NON-BLOCKING: auditLog is called synchronously in request handlers
+  // and its callers don't await it, so a DB blip must never break the request or lose the
+  // winston line already written above. Lazy storage import avoids the security↔storage
+  // import cycle (same pattern as elsewhere in this file).
+  if (DURABLE_AUDIT_EVENTS.has(event)) {
+    const severity = getEventSeverity(event, details);
+    const ip = request ? String((request as any).ip || ((request as any).socket?.remoteAddress) || "").replace(/^::ffff:/i, "") : "";
+    const ua = request ? String((request.headers?.["user-agent"] as string) ?? "") : "";
+    const outcome = (details && (details.success === false || details.outcome === "failure")) ? "failure" : "success";
+    void (async () => {
+      try {
+        const { storage } = await import("./storage");
+        await storage.createSecurityAuditEvent({
+          eventType: event,
+          severity,
+          source: "api",
+          description: typeof details?.description === "string" ? details.description.slice(0, 500) : null,
+          details: (details ?? null) as any,
+          userId: userInfo?.id ?? null,
+          tenantId: userInfo?.tenantId ?? null,
+          ipAddress: ip || null,
+          userAgent: ua ? ua.slice(0, 500) : null,
+          resourceType: (details?.resourceType ?? null) as any,
+          resourceId: (details?.resourceId ?? details?.offenseId ?? details?.userId ?? details?.id ?? null) as any,
+          outcome,
+        } as any);
+      } catch (err: any) {
+        // Winston already captured this event; log the store failure and move on.
+        _auditStoreLog.error(`durable audit-event write failed for '${event}': ${err?.message ?? String(err)}`);
+      }
+    })();
   }
 };
 
