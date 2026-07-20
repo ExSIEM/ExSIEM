@@ -267,6 +267,8 @@ jobs:
         run: npx tsx tests/asset-discovery-tenant-scope.test.ts
       - name: License status disclosure (commercial license detail — company/features/seats/EPS — projected away from non-admins)
         run: npx tsx tests/license-status-disclosure.test.ts
+      - name: API-key read-scope floor (scoped keys can't read sensitive admin namespaces — users/audit/tenants/api-keys/integrations — their scope never granted)
+        run: npx tsx tests/api-key-read-scope-floor.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)

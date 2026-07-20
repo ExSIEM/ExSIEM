@@ -309,6 +309,45 @@ export function keyAllowsWriteToPath(scopes: string[] | null | undefined, path: 
   return keyAllowsWrite(scopes);
 }
 
+// Sensitive READ namespaces. The write-floor confines mutations, but reads had no
+// equivalent floor: a key scoped e.g. ["read:logs"] authenticates AS its owner, so
+// it inherited the owner role's FULL read surface and could GET /api/users,
+// /api/audit, /api/integrations, /api/config — data its narrow scope never granted
+// (a confused-deputy exfiltration via a key the UI presents as read-logs-only).
+//
+// Unlike the write-floor there is NO coarse read fallback: only these clearly
+// admin-surface namespaces require a matching read/manage scope; every other read
+// path (logs, offenses, alerts, search, analytics, …) stays allowed, so ordinary
+// scoped integrations are unaffected. Accepted-scope sets include both the read:
+// and the manage:/write: variant (holding manage implies read) plus admin.
+const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
+  // Users / roles / access-control — user directory + grants.
+  { prefixes: ["/api/users", "/api/roles", "/api/access-control", "/api/user-management"], scopes: ["read:users", "manage:users"] },
+  // Security audit trail / access history.
+  { prefixes: ["/api/audit", "/api/security-audit", "/api/audit-logs", "/api/siem/audit", "/api/security-audit-logs"], scopes: ["read:audit", "manage:config"] },
+  // Tenants (multi-tenant administration) — no read:tenants scope exists.
+  { prefixes: ["/api/tenants"], scopes: ["manage:tenants"] },
+  // API keys — reading key metadata (prefixes, scopes, owners) is sensitive.
+  { prefixes: ["/api/api-keys", "/api/apikeys"], scopes: ["manage:config"] },
+  // Integrations / connectors / system config / SSO — stored-secret configuration.
+  { prefixes: ["/api/config", "/api/settings", "/api/integrations", "/api/siem/integrations", "/api/connectors", "/api/sso", "/api/sso-config"], scopes: ["read:config", "manage:config"] },
+];
+
+export function keyAllowsReadToPath(scopes: string[] | null | undefined, path: string): boolean {
+  if (!scopes || scopes.length === 0) return true; // unrestricted key — owner role governs
+  if (scopes.includes("admin")) return true;
+  const held = new Set(scopes.map(String));
+  const p = (path || "").toLowerCase();
+  for (const rule of READ_SENSITIVE_PATH_RULES) {
+    if (rule.prefixes.some((pre) => p === pre || p.startsWith(pre + "/"))) {
+      for (const s of rule.scopes) if (held.has(s)) return true;
+      return false; // sensitive read namespace, but the key holds no scope that covers it
+    }
+  }
+  // Not a sensitive read namespace — preserve prior behavior (allow).
+  return true;
+}
+
 // Per-key fixed-window rate limiter. `rateLimitPerMin` was persisted, validated,
 // and shown in the UI but never enforced — an operator's per-key throttle was a
 // phantom control. Keyed on the key id (not IP+user, which all a user's keys

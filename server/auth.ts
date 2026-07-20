@@ -626,7 +626,7 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
   if (rawApiKey) {
     try {
       const { createHash } = await import('crypto');
-      const { ipAllowed, recordApiKeyUsage, keyAllowsWriteToPath, apiKeyRateExceeded } = await import('./apiKeyService');
+      const { ipAllowed, recordApiKeyUsage, keyAllowsWriteToPath, keyAllowsReadToPath, apiKeyRateExceeded } = await import('./apiKeyService');
       const hash = createHash('sha256').update(rawApiKey).digest('hex');
       const apiKey = await (storage as any).getApiKeyByHash?.(hash);
       if (apiKey && apiKey.isActive && !apiKey.revokedAt && (!apiKey.expiresAt || apiKey.expiresAt > new Date())) {
@@ -682,6 +682,17 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
           if ((m === 'POST' || m === 'PUT' || m === 'PATCH' || m === 'DELETE') && !keyAllowsWriteToPath(apiKey.scopes, fullWritePath)) {
             authLog.warn(`API key ${apiKey.keyPrefix} denied ${m} ${fullWritePath}: scope does not cover this resource`);
             return res.status(403).json({ error: 'insufficient_scope', message: 'This API key does not hold a write scope that covers this resource.' });
+          }
+          // Default-deny reads of SENSITIVE admin-surface namespaces (users, audit,
+          // tenants, api-keys, integrations/config) for a restricted key that lacks a
+          // matching read/manage scope. A key authenticates as its owner, so without
+          // this a ["read:logs"] key inherited the owner's full read surface and could
+          // exfiltrate the user directory / audit trail / connector config. Only these
+          // namespaces are gated; all other reads are unchanged (no coarse read-floor),
+          // so ordinary scoped integrations keep working.
+          if ((m === 'GET' || m === 'HEAD') && !keyAllowsReadToPath(apiKey.scopes, fullWritePath)) {
+            authLog.warn(`API key ${apiKey.keyPrefix} denied ${m} ${fullWritePath}: scope does not cover this sensitive resource`);
+            return res.status(403).json({ error: 'insufficient_scope', message: 'This API key does not hold a read scope that covers this resource.' });
           }
           // Enforce the per-key rate limit (was stored/advertised but never applied).
           if (apiKeyRateExceeded(apiKey.id, apiKey.rateLimitPerMin, Date.now())) {
