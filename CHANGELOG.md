@@ -2,6 +2,26 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.379.0] - 2026-07-20
+
+### Added (Round 255 — opt-in strict API-key write-floor: last deferred design item)
+Addresses the MEDIUM tracked from the API-key audit — the write-floor's unmapped-path fallback
+(`keyAllowsWriteToPath`) used the coarse rule "holds any write-ish scope", so a key scoped strictly
+`write:logs` could still mutate an admin namespace not (yet) present in `WRITE_PATH_RULES`.
+
+- A hard default-deny would break scoped-key integrations that legitimately write to unmapped long-tail
+  routes, so it is offered as an **opt-in**. `EXSIEM_APIKEY_STRICT_WRITE_FLOOR` (default off) tightens the
+  unmapped fallback: an explicit-scope key may write an unmapped path only if it holds a management scope
+  (`manage:*`). A narrow `write:logs` / `use:ai` key is then confined out of unmapped admin namespaces, while
+  `admin`-scope and unrestricted (empty-scope) keys are unaffected, and every **mapped** path in
+  `WRITE_PATH_RULES` behaves identically regardless of the flag. Default (unset) preserves current behavior
+  exactly — zero breakage.
+- New `apiKeyStrictWriteFloorEnabled()` helper; new `tests/api-key-strict-write-floor.test.ts` (25 checks).
+  tsc clean; security-regression gate green.
+- **This completes the four deferred design-round items**: network-baseline poisoning resistance (2.375.0),
+  deception cross-tenant custom-path collision (2.377.0), active-response blast-radius breaker (2.378.0), and
+  this API-key strict floor.
+
 ## [2.378.0] - 2026-07-20
 
 ### Added (Round 254 — active-response blast-radius breaker: deferred design item, default-off)

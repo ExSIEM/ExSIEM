@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.378.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.379.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.378.0) — Round 254: active-response blast-radius breaker (deferred design item, default-off).**
+> **Latest (2.379.0) — Round 255: opt-in strict API-key write-floor (last deferred design item).**
+> The API-key write-floor's unmapped-path fallback used the coarse rule "holds any write-ish scope", so a key scoped strictly `write:logs` could still mutate an admin namespace not (yet) in `WRITE_PATH_RULES`. A hard default-deny would break scoped-key integrations writing to long-tail routes, so it's offered as an opt-in: `EXSIEM_APIKEY_STRICT_WRITE_FLOOR` (default off) confines an explicit-scope key to unmapped paths only if it holds a management scope (`manage:*`) — a narrow `write:logs`/`use:ai` key is then kept out of unmapped admin namespaces, while `admin`-scope and unrestricted keys are unaffected and every *mapped* path behaves identically regardless of the flag. Default (unset) preserves current behavior exactly. This completes the four deferred design-round items (network-baseline poisoning, deception custom-path collision, active-response breaker, API-key strict floor). New `tests/api-key-strict-write-floor.test.ts` (25 checks). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.378.0) — Round 254: active-response blast-radius breaker (deferred design item, default-off).**
 > Destructive endpoint actions (`isolate_host` / `kill_process` / `disable_user` / `block_ip`) are gated only by `requireAdmin` + tenant match, so a compromised or rogue admin session could mass-issue them across a tenant's whole fleet with no rate bound. Added a per-tenant rate cap that **defaults OFF** (zero behavior change), mirroring the SOAR auto-response circuit breaker: when `EXSIEM_ACTIVE_RESPONSE_MAX_PER_WINDOW > 0`, `POST /api/agents/:id/actions` counts a tenant's destructive actions in the last `EXSIEM_ACTIVE_RESPONSE_WINDOW_MIN` minutes (default 10) and returns 429 once the cap is reached (with a `rate_limit_exceeded` audit event). Reversal actions (`unblock_ip` / `unisolate_host`) are **never** capped so recovery is always possible. A persisted per-tenant enable flag + approval workflow is left for a dedicated product/UX round. New `tests/active-response-breaker.test.ts` (12 checks). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.377.0) — Round 253: deception cross-tenant custom-path collision refused (deferred design item).**
