@@ -76,6 +76,10 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
       const contentType = format === 'csv' ? 'text/csv' : 'application/json';
       res.setHeader('Content-Type', contentType);
       res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
+      // Surface truncation so a caller can't mistake a capped export for a
+      // complete table. truncated=true means rows were withheld at the row cap.
+      res.setHeader('X-Export-Truncated', String(result.truncated));
+      res.setHeader('X-Export-Row-Count', String(result.rowCount));
       res.send(result.data);
     } catch (error: any) {
       backupLog.error(`Error exporting table: ${error?.message ?? String(error)}`, { stack: error?.stack });

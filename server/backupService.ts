@@ -290,7 +290,8 @@ export async function downloadBackup(backupId: string, tenantId?: string): Promi
   }
 }
 
-export async function exportTableData(tableName: string, format: 'json' | 'csv' = 'json', tenantId?: string): Promise<{ data: string; filename: string } | null> {
+const EXPORT_ROW_CAP = 50000;
+export async function exportTableData(tableName: string, format: 'json' | 'csv' = 'json', tenantId?: string): Promise<{ data: string; filename: string; truncated: boolean; rowCount: number } | null> {
   // Tables that have a tenant_id column and should be filtered
   const tenantedTableMap: Record<string, any> = {
     offenses, alerts, correlation_rules: correlationRules,
@@ -307,14 +308,24 @@ export async function exportTableData(tableName: string, format: 'json' | 'csv' 
 
   try {
     let records: any[];
+    // Fetch one row beyond the cap so we can *detect* truncation rather than
+    // silently returning a partial table that looks complete. A caller/operator
+    // relying on this export for compliance/DR must be able to tell that rows
+    // were withheld — see the X-Export-Truncated header wired in backupRoutes.
     if (isTenanted && tenantId) {
       const table = tenantedTableMap[tableName];
-      records = await db.select().from(table).where(eq(table.tenantId, tenantId)).limit(50000);
+      records = await db.select().from(table).where(eq(table.tenantId, tenantId)).limit(EXPORT_ROW_CAP + 1);
     } else if (isGlobal) {
       const table = globalTableMap[tableName];
-      records = await db.select().from(table).limit(50000);
+      records = await db.select().from(table).limit(EXPORT_ROW_CAP + 1);
     } else {
       return null;
+    }
+
+    const truncated = records.length > EXPORT_ROW_CAP;
+    if (truncated) {
+      records = records.slice(0, EXPORT_ROW_CAP);
+      backupLog.warn(`Export of table ${tableName} truncated at ${EXPORT_ROW_CAP} rows`, { tableName, tenantId });
     }
 
     // Strip auth secrets (passwordHash/mfaSecret/backupCodes for users, keyHash,
@@ -346,12 +357,14 @@ export async function exportTableData(tableName: string, format: 'json' | 'csv' 
         });
         csvRows.push(values.join(','));
       }
-      return { data: csvRows.join('\n'), filename: `exsiem-${tableName}-${Date.now()}.csv` };
+      return { data: csvRows.join('\n'), filename: `exsiem-${tableName}-${Date.now()}.csv`, truncated, rowCount: records.length };
     }
-    
-    return { 
-      data: JSON.stringify(records, null, 2), 
-      filename: `exsiem-${tableName}-${Date.now()}.json` 
+
+    return {
+      data: JSON.stringify(records, null, 2),
+      filename: `exsiem-${tableName}-${Date.now()}.json`,
+      truncated,
+      rowCount: records.length,
     };
   } catch (error) {
     backupLog.error(`Error exporting table ${tableName}: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });

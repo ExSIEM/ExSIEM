@@ -253,6 +253,10 @@ jobs:
         run: npx tsx tests/saml-session-shape.test.ts
       - name: OIDC account-takeover guard (SSO can't rebind a password account by email; unverified IdP email refused)
         run: npx tsx tests/oidc-account-takeover.test.ts
+      - name: Backup export redaction gate (fail-closed: any secret-looking column on an exported table must be in BACKUP_REDACTED_FIELDS)
+        run: npx tsx tests/backup-redaction-gate.test.ts
+      - name: Backup export truncation indicator (capped download signals truncated/rowCount via X-Export-* headers, not a silent partial)
+        run: npx tsx tests/backup-export-truncation.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)
