@@ -471,12 +471,44 @@ const RESERVED_HONEYPOT_ROOTS = new Set([
   "api", "downloads", "assets", "ws", "health", "healthz", "metrics", "socket.io",
 ]);
 
+// First-path-segments owned by the SPA client router (client/src/App.tsx). The
+// honeypot dispatcher is mounted BEFORE the SPA catch-all, so a honeypot on a real
+// client route (/dashboard, /login lives at /, /offenses, …) would return the
+// decoy instead of index.html for EVERY tenant and every visitor — a cross-tenant
+// navigation/availability break. Reserve the whole SPA namespace so decoys can
+// only occupy non-application paths (/.env, /wp-login.php, /admin, …). This list
+// is kept in lockstep with App.tsx by a fail-closed CI gate
+// (tests/deception-spa-reserved-roots.test.ts): a new SPA route not listed here
+// fails the build. The built-in decoy paths are verified disjoint from this set.
+const SPA_CLIENT_ROOTS = new Set([
+  "agent-detection-rules", "agent-groups", "agents", "ai-analyst", "ai-harness", "ai-models",
+  "ai-task-assignments", "api-documentation", "api-keys", "artifacts", "assets", "attack-chains",
+  "attack-path", "backup-dashboard", "billing", "branding", "breach-calculator", "cases",
+  "cluster-management", "community-intel", "compliance", "correlation-rules", "custom-dashboards", "dark-web-monitoring",
+  "dashboard", "data-export", "data-fields", "deception", "detection-rules", "edr-integrations",
+  "entity-profiling", "executive-dashboard", "exql", "federated-search", "fleet-dashboard", "fleet-health",
+  "fleet-query", "hunt-workbench", "integrations", "ioc-enrichment", "ioc-management", "ip-access-rules",
+  "license", "live-logs", "log-management", "log-pipeline-rules", "log-search", "log-sources",
+  "mfa-setup", "mitre-coverage", "mobile", "mobile-app", "mobile-install", "network-baseline",
+  "network-flow", "network-hierarchy", "notifications", "observability", "offenses", "onboarding",
+  "operations", "purple-team", "retention-settings", "roi-dashboard", "roles", "saved-searches",
+  "scheduled-reports", "security-audit-logs", "security-dashboard", "siem-alerts", "sigma-rules", "sla-config",
+  "soar-playbooks", "soc-command-center", "soc-metrics", "sso-config", "storage-settings", "supply-chain",
+  "support", "suppression-rules", "system-health", "tenants", "threat-hunting", "threat-intel",
+  "threat-rules", "ueba", "update-center", "users", "vulnerabilities", "zero-trust",
+]);
+
+// Exposed for the fail-closed drift gate (test reads these to compare against App.tsx).
+export function _getReservedHoneypotRoots(): { api: string[]; spa: string[] } {
+  return { api: [...RESERVED_HONEYPOT_ROOTS], spa: [...SPA_CLIENT_ROOTS] };
+}
+
 export function isReservedHoneypotPath(p: string | null | undefined): boolean {
   if (!p) return false;
   const norm = p.replace(/\/+$/, "") || "/";
   if (norm === "/") return true; // the SPA/root — never trap the whole site
   const seg = (norm.split("/")[1] ?? "").toLowerCase();
-  return RESERVED_HONEYPOT_ROOTS.has(seg);
+  return RESERVED_HONEYPOT_ROOTS.has(seg) || SPA_CLIENT_ROOTS.has(seg);
 }
 
 function registerHoneypotRoute(app: Express, honeypot: Honeypot): void {
