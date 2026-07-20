@@ -2,6 +2,31 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.366.0] - 2026-07-20
+
+### Fixed (Round 244 — asset/network-discovery audit: two MEDIUM)
+An adversarial audit of `server/assetDiscovery.ts`, `assetRiskEngine.ts`, and `networkBaseline.ts` found
+tenant isolation, SQL safety, SSRF, and RBAC-on-writes all sound. Two MEDIUM defects were fixed:
+
+- **MEDIUM — cross-tenant discovery starvation.** The background sweep ran one global `.limit(500)` scan
+  across all tenants (`discoverFromLogs`), so a tenant flooding logs with many distinct public source IPs
+  consumed the entire 500-row budget and other tenants' new assets went permanently undiscovered while the
+  flood continued (a fairness/availability break, not a data leak — per-row `tenantId` was preserved).
+  `discoverFromLogs` now takes an optional `tenantId` that scopes the scan and applies `PER_TENANT_ROW_CAP`
+  to that tenant alone, and a new `discoverAllTenants` driver fans the background sweep out per tenant so
+  each gets its own cap.
+- **MEDIUM/LOW — ungated, cross-tenant manual trigger.** `POST /api/network-assets/discover` was gated only
+  by `isAuthenticated` (every other asset write requires `requireAdmin`) and ignored `req.tenantId`, kicking
+  a global all-tenant 24h scan + bulk upsert — any authenticated user, including a viewer, could launch a
+  heavy cross-tenant job. It now requires `requireAdmin` and passes `req.tenantId`, so it discovers only the
+  caller's own assets.
+- Tracked (design follow-up): network-baseline poisoning — `networkBaseline.ts` recomputes from a trailing
+  30-day window with no drift alarm, so a gradual "boiling-frog" attacker can train the off-hours/volume
+  detectors into silence. Fixing well needs robust statistics (median/MAD) + a baseline-drift signal; it
+  will land in a dedicated round.
+- New `tests/asset-discovery-tenant-scope.test.ts` (11 checks), registered in CI. tsc clean; security-regression
+  gate green (719 invariants).
+
 ## [2.365.0] - 2026-07-20
 
 ### Fixed (Round 243 — reporting/scheduler/email audit: MEDIUM recipient validation)
