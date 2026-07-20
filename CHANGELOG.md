@@ -2,6 +2,34 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.364.0] - 2026-07-20
+
+### Fixed (Round 242 — deception-layer audit: HIGH stored-XSS on the shared origin)
+An adversarial audit of `server/deceptionEngine.ts` + `server/deceptionRoutes.ts` found the CRUD authz solid
+(every route is `isAuthenticated + requireAdmin + enforceTenantIsolation`, tenant from session, tokens via
+`crypto.randomBytes`, no SSRF, no fabricated telemetry) but surfaced a **HIGH** in the deception model itself.
+
+- **HIGH — arbitrary content / stored XSS via `responseTemplate`, served without CSP.** The honeypot
+  dispatcher serves decoy responses on the **shared product origin** (same-origin with the SPA and every
+  tenant's session cookies) and is mounted *before* helmet, so trap responses carried no CSP and no nosniff.
+  A tenant admin fully controls a honeypot's `responseTemplate` (`{ content, contentType }`), and
+  `sendTrapResponse` set `Content-Type` verbatim from `contentType` and sent `content` as-is — so
+  `contentType:"text/html"` + `content:"<script>…</script>"` executed attacker JS in the real origin,
+  reachable by any unauthenticated visitor lured to the decoy path (cross-tenant phishing / credential
+  theft). `sendTrapResponse` now hardens every response, with all controls set **directly in the handler**
+  so they don't depend on middleware ordering: a content-type allowlist (`text/plain`, `text/html`, JSON,
+  XML, CSV — anything else, incl. `application/javascript` / `image/svg+xml`, coerces to `text/plain`); a
+  strict CSP with `sandbox` (no tokens → unique opaque origin, scripts/forms/same-origin all disabled) plus
+  `default-src 'none'`; `X-Content-Type-Options: nosniff`; `X-Frame-Options: DENY`; `Referrer-Policy`; and a
+  64 KiB body cap. `text/html` stays allowed because a fake login/admin page is a legitimate high-value
+  decoy — `sandbox` + CSP render it inert (it displays but cannot execute script or touch the real origin),
+  preserving deception value while closing the XSS.
+- Tracked (not yet fixed, design-heavy): cross-tenant global path shadowing of SPA routes and
+  nondeterministic cross-tenant attribution on shared decoy paths (`activeHps[0]`) — both require
+  tenant-scoped dispatch and will land in a follow-up round.
+- New `tests/deception-trap-response-xss.test.ts` (11 checks), registered in CI. tsc clean; security gate
+  green (719 invariants).
+
 ## [2.363.0] - 2026-07-20
 
 ### Fixed (Round 241 — vulnerability-scanner / agent threat-scan audit: two MEDIUM)
