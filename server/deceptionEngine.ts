@@ -271,15 +271,53 @@ function fingerprintAttacker(ip: string, ua: string): string {
 
 // ── Response builder ─────────────────────────────────────────────────────────
 
+// Content types a decoy may claim. A tenant admin fully controls the
+// responseTemplate, and the honeypot dispatcher is mounted BEFORE helmet
+// (index.ts) and serves on the shared product origin, same-origin with the SPA
+// and every tenant's session cookies. Without constraint, `contentType:"text/html"`
+// + `content:"<script>…</script>"` would execute attacker JS in the real origin
+// — a cross-tenant stored-XSS / phishing surface. Anything outside this allowlist
+// is coerced to text/plain.
+const SAFE_TRAP_CONTENT_TYPES = new Set([
+  "text/plain", "text/html", "application/json",
+  "application/xml", "text/xml", "text/csv",
+]);
+// Decoy bodies are meant to look like a small service response, not host a payload.
+const MAX_TRAP_BODY_BYTES = 64 * 1024;
+
+function resolveTrapContentType(raw: unknown): string {
+  const base = typeof raw === "string" ? raw.split(";")[0].trim().toLowerCase() : "";
+  return SAFE_TRAP_CONTENT_TYPES.has(base) ? base : "text/plain";
+}
+
+// Harden every trap response so a decoy can *look* like a login/admin page
+// (text/html is a legitimate, high-value decoy) yet can never execute script or
+// touch the real origin. `sandbox` (no tokens) forces a unique opaque origin with
+// scripts/forms/same-origin all disabled; the CSP double-locks it; nosniff stops a
+// text/plain body being re-interpreted as HTML. These are set directly here so the
+// protection does not depend on middleware ordering relative to the dispatcher.
+function applyTrapSecurityHeaders(res: Response): void {
+  res.setHeader("Content-Security-Policy",
+    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox; frame-ancestors 'none'");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
+}
+
 function sendTrapResponse(res: Response, honeypot: Honeypot): void {
+  applyTrapSecurityHeaders(res);
   try {
     if (honeypot.responseTemplate) {
       const tpl = JSON.parse(honeypot.responseTemplate) as {
         content: string;
         contentType: string;
       };
-      res.setHeader("Content-Type", tpl.contentType || "text/plain");
-      res.status(200).send(tpl.content);
+      let body = typeof tpl.content === "string" ? tpl.content : String(tpl.content ?? "");
+      if (Buffer.byteLength(body, "utf8") > MAX_TRAP_BODY_BYTES) {
+        body = Buffer.from(body, "utf8").subarray(0, MAX_TRAP_BODY_BYTES).toString("utf8");
+      }
+      res.setHeader("Content-Type", resolveTrapContentType(tpl.contentType));
+      res.status(200).send(body);
       return;
     }
   } catch {

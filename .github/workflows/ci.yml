@@ -259,6 +259,8 @@ jobs:
         run: npx tsx tests/backup-export-truncation.test.ts
       - name: Vuln-scan authz + threat-rule severity (mutating vuln-scan needs a role gate; rule severity validated against VALID_SEVERITIES before fleet distribution)
         run: npx tsx tests/vuln-scan-authz-severity.test.ts
+      - name: Deception trap-response XSS guard (honeypot responseTemplate served with CSP sandbox + nosniff + content-type allowlist — no script exec on the shared origin)
+        run: npx tsx tests/deception-trap-response-xss.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)
