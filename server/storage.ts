@@ -495,6 +495,7 @@ export interface IStorage {
 
   // Active Response (server-commanded agent actions)
   createAgentAction(action: InsertAgentAction): Promise<AgentAction>;
+  countRecentAgentActions(tenantId: string, actionTypes: string[], windowMinutes: number): Promise<number>;
   getAgentActionById(id: string): Promise<AgentAction | undefined>;
   getPendingAgentActions(agentId: string): Promise<AgentAction[]>;
   getAgentActions(tenantId: string, filters?: { agentId?: string; status?: string; limit?: number }): Promise<AgentAction[]>;
@@ -3290,6 +3291,22 @@ export class DatabaseStorage implements IStorage {
       .limit(Math.min(filters.limit ?? 200, 1000));
   }
 
+  // Count a tenant's actions of the given types created within the last N minutes.
+  // Backs the active-response blast-radius breaker (bounds a rogue/compromised
+  // admin session mass-isolating/killing a fleet).
+  async countRecentAgentActions(tenantId: string, actionTypes: string[], windowMinutes: number): Promise<number> {
+    if (!actionTypes.length) return 0;
+    const since = new Date(Date.now() - windowMinutes * 60_000);
+    const [row] = await db.select({ n: count() })
+      .from(agentActions)
+      .where(and(
+        eq(agentActions.tenantId, tenantId),
+        inArray(agentActions.actionType, actionTypes as any),
+        sql`${agentActions.createdAt} >= ${since}`,
+      ));
+    return Number((row as any)?.n ?? 0);
+  }
+
   async updateAgentActionStatus(id: string, status: string, result?: any): Promise<AgentAction> {
     const patch: any = { status };
     if (result !== undefined) patch.result = result;
@@ -5733,6 +5750,17 @@ export class MemStorage implements IStorage {
   async getAgentActionById(id: string): Promise<AgentAction | undefined> {
     this.agentActionsMap = this.agentActionsMap || new Map();
     return this.agentActionsMap.get(id);
+  }
+
+  async countRecentAgentActions(tenantId: string, actionTypes: string[], windowMinutes: number): Promise<number> {
+    this.agentActionsMap = this.agentActionsMap || new Map();
+    if (!actionTypes.length) return 0;
+    const since = Date.now() - windowMinutes * 60_000;
+    const types = new Set(actionTypes);
+    return Array.from(this.agentActionsMap.values())
+      .filter(a => a.tenantId === tenantId
+        && types.has(a.actionType as any)
+        && new Date(a.createdAt as any).getTime() >= since).length;
   }
 
   async getPendingAgentActions(agentId: string): Promise<AgentAction[]> {

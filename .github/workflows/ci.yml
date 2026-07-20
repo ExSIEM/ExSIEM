@@ -281,6 +281,8 @@ jobs:
         run: npx tsx tests/network-baseline-robust.test.ts
       - name: Deception cross-tenant path collision (a custom decoy path taken by another tenant is refused 409; built-in shared paths exempt; create + patch)
         run: npx tsx tests/deception-path-collision.test.ts
+      - name: Active-response blast-radius breaker (default-off per-tenant cap on destructive actions; reversals exempt; counter tenant/type/window-scoped)
+        run: npx tsx tests/active-response-breaker.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)

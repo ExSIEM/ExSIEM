@@ -4384,6 +4384,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       const ttl = Number.isInteger(ttlSecs) ? Math.min(Math.max(ttlSecs, 60), 86400) : 900;
 
+      // Active-response blast-radius breaker (default OFF). Destructive actions
+      // (isolate_host / kill_process / disable_user / block_ip) disrupt endpoints;
+      // a compromised or rogue admin session could mass-issue them across a tenant's
+      // fleet. When EXSIEM_ACTIVE_RESPONSE_MAX_PER_WINDOW > 0, cap the number of
+      // destructive actions a tenant may enqueue per window; the reversal actions
+      // (unblock/unisolate) are never capped so recovery is always possible.
+      const arMax = Number(process.env.EXSIEM_ACTIVE_RESPONSE_MAX_PER_WINDOW) || 0;
+      const DESTRUCTIVE_ACTIONS = ["isolate_host", "kill_process", "disable_user", "block_ip"];
+      if (arMax > 0 && DESTRUCTIVE_ACTIONS.includes(validated.actionType!)) {
+        const arWindowMin = Math.max(1, Number(process.env.EXSIEM_ACTIVE_RESPONSE_WINDOW_MIN) || 10);
+        const recent = await storage.countRecentAgentActions((agent as any).tenantId, DESTRUCTIVE_ACTIONS, arWindowMin);
+        if (recent >= arMax) {
+          auditLog(SecurityEvents.RATE_LIMIT_EXCEEDED, {
+            control: "active_response_breaker", actionType: validated.actionType,
+            recent, cap: arMax, windowMin: arWindowMin, agentId: agent.id,
+          }, req as any);
+          routeLog.warn(`Active-response breaker tripped for tenant ${(agent as any).tenantId}: ${recent} destructive actions in ${arWindowMin}m (cap ${arMax}) — holding ${validated.actionType}`);
+          return res.status(429).json({ message: `Active-response rate cap reached (${arMax} destructive actions / ${arWindowMin}m). Reversal actions (unblock/unisolate) are unaffected; retry shortly or raise EXSIEM_ACTIVE_RESPONSE_MAX_PER_WINDOW.` });
+        }
+      }
+
       const userId = (req as any).user?.id;
       const createdAt = new Date();
       const signature = computeActionSignature({
