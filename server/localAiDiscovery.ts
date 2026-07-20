@@ -28,6 +28,7 @@ import { aiModels } from '@shared/schema';
 import { eq, inArray } from 'drizzle-orm';
 import { createChildLogger } from './logger';
 import { detectHardware } from './hardwareDetector';
+import { guardedFetch } from './lib/ssrfGuard';
 
 const log = createChildLogger('local-ai-discovery');
 
@@ -66,13 +67,24 @@ function probeV1(base: string, suffix: string): string {
   return `${withV1(base)}${suffix}`;
 }
 
-export async function probeAnyEndpoint(rawUrl: string): Promise<DiscoveredServer | null> {
+export async function probeAnyEndpoint(rawUrl: string, opts: { guardPublic?: boolean } = {}): Promise<DiscoveredServer | null> {
   // Normalise: strip trailing slash, ensure http scheme
   const base = rawUrl.replace(/\/+$/, '');
 
+  // The admin HTTP probe route (/api/ai/probe-endpoint) accepts an attacker-influenceable
+  // URL and only pre-flight-validates it with isPublicFetchUrlSafe (a resolve-then-fetch
+  // that re-resolves DNS independently), leaving a DNS-rebinding TOCTOU to loopback/
+  // metadata. With guardPublic, probe via guardedFetch, which pins the socket to the
+  // connect-time-validated PUBLIC ip so a rebind is refused. The startup env-var auto-
+  // discovery (LOCAL_AI_ENDPOINTS/OLLAMA_BASE_URL) points at trusted, often loopback/
+  // private hosts by design, so it keeps the plain fetch (guardedFetch would reject them).
+  const doFetch: typeof fetch = opts.guardPublic
+    ? ((input: any, init?: any) => guardedFetch(input, init) as unknown as Promise<Response>)
+    : fetch;
+
   // Strategy 1: OpenAI-compatible /v1/models
   try {
-    const resp = await fetch(`${withV1(base)}/models`, { signal: AbortSignal.timeout(5000), redirect: "error" });
+    const resp = await doFetch(`${withV1(base)}/models`, { signal: AbortSignal.timeout(5000), redirect: "error" });
     if (resp.ok) {
       const body = await resp.json() as any;
       const models: string[] = (body.data || [])
@@ -95,7 +107,7 @@ export async function probeAnyEndpoint(rawUrl: string): Promise<DiscoveredServer
 
   // Strategy 2: Ollama /api/tags
   try {
-    const resp = await fetch(`${base}/api/tags`, { signal: AbortSignal.timeout(5000), redirect: "error" });
+    const resp = await doFetch(`${base}/api/tags`, { signal: AbortSignal.timeout(5000), redirect: "error" });
     if (resp.ok) {
       const body = await resp.json() as any;
       const models: string[] = (body.models || [])
@@ -117,7 +129,7 @@ export async function probeAnyEndpoint(rawUrl: string): Promise<DiscoveredServer
   // Strategy 3: probe /v1/chat/completions with a tiny test — some servers don't
   // expose /v1/models but still accept chat requests (e.g. llamafile defaults)
   try {
-    const resp = await fetch(`${withV1(base)}/chat/completions`, {
+    const resp = await doFetch(`${withV1(base)}/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model: 'default', messages: [{ role: 'user', content: 'hi' }], max_tokens: 1 }),

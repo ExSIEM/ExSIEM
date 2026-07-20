@@ -5521,6 +5521,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes PATCH /api/tenants: changing apiQuotaPerMinute must be rejected (403) for non-superadmins");
 }
 
+// ── 472. Admin AI probe-endpoint must connect-time-pin (guardedFetch) — DNS-rebind close ─
+{
+  const ld = stripComments(read("server/localAiDiscovery.ts"));
+  const rt = stripComments(read("server/routes.ts"));
+  // /api/ai/probe-endpoint pre-flight-validates the user URL with isPublicFetchUrlSafe, then
+  // fetched with unpinned global fetch — a DNS-rebind between the resolve and the fetch could
+  // reach loopback/metadata (internal read-oracle). probeAnyEndpoint takes a guardPublic opt
+  // that routes every probe strategy through guardedFetch (socket pinned to the validated
+  // public IP); the route must pass it. Env-var auto-discovery keeps plain fetch (trusted).
+  ok(/const doFetch: typeof fetch = opts\.guardPublic\s*\n\s*\? \(\(input: any, init\?: any\) => guardedFetch\(input, init\)/.test(ld),
+    "localAiDiscovery probeAnyEndpoint: guardPublic must route probes through guardedFetch (connect-time pin)");
+  ok(!/await fetch\(`\$\{withV1\(base\)\}\/models`/.test(ld) && !/await fetch\(`\$\{base\}\/api\/tags`/.test(ld),
+    "localAiDiscovery probeAnyEndpoint: the three probe strategies must use doFetch, not raw fetch");
+  ok(/probeAnyEndpoint\(url, \{ guardPublic: true \}\)/.test(rt),
+    "routes /api/ai/probe-endpoint: must call probeAnyEndpoint with guardPublic:true");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -2,6 +2,13 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.386.0] - 2026-07-20
+
+### Fixed (Round 262 — deferred Round-261 backlog: AI probe-endpoint SSRF)
+- **DNS-rebinding SSRF on the admin AI probe endpoint.** `POST /api/ai/probe-endpoint` validated the operator-supplied URL with a pre-flight `isPublicFetchUrlSafe(url)` (which resolves DNS once), then passed the raw string to `probeAnyEndpoint`, which issued the actual request(s) with Node's global `fetch` — no connect-time IP pinning, so the socket re-resolved DNS independently. An attacker-controlled hostname with TTL 0 answering a public IP on the first lookup and `169.254.169.254`/`127.0.0.1`/`[::1]` on the second passed the pre-flight and then connected to the internal/metadata address, returning its reachability/JSON/latency to the caller — an internal-network read-oracle (admin-gated, which bounds severity). `probeAnyEndpoint(rawUrl, { guardPublic })` now routes every probe strategy through `guardedFetch` when `guardPublic` is set, which pins the socket to the connect-time-validated public IP (via `guardedLookup`) and does not follow redirects, closing the TOCTOU; the admin route passes `guardPublic: true`. The startup env-var auto-discovery (`LOCAL_AI_ENDPOINTS`/`OLLAMA_BASE_URL`) and the localhost port-scan intentionally keep the plain `fetch` (they target trusted loopback/private hosts that `guardedFetch` would reject). (`server/localAiDiscovery.ts`, `server/routes.ts`)
+- Runtime-proved (7/7): `guardedFetch` rejects loopback `127.0.0.1`, cloud-metadata `169.254.169.254`, IPv6-loopback `[::1]`, and private `10.0.0.0/8` literals, and `probeAnyEndpoint(…, { guardPublic: true })` returns `null` (no connection to the internal service) for a loopback and a metadata target, rejecting fast. New security-regression invariant **#472**.
+- Not fixed (documented design item): the paired cross-tenant AI model-name dedup skip is a consequence of the **global** `UNIQUE` constraint on `ai_models.name` (two tenants physically cannot share a model name), so the current existence-check skip is protective against a `23505` violation rather than a defect; a true fix requires a schema migration to a composite `(tenant_id, name)` uniqueness and is out of scope for a localized change.
+
 ## [2.385.0] - 2026-07-20
 
 ### Fixed (Round 261 — multi-agent hunt: two HIGH — EDR secret-at-rest + tenant-quota escalation)

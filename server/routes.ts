@@ -17881,7 +17881,10 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.status(400).json({ error: 'URL resolves to a private or disallowed network address' });
       }
       const t0 = Date.now();
-      const result = await probeAnyEndpoint(url);
+      // guardPublic: pin the probe connection to the isPublicFetchUrlSafe-validated public
+      // IP so a DNS-rebind to a private/metadata address between the pre-flight check and
+      // the actual fetch is refused (TOCTOU close). Env-var auto-discovery keeps plain fetch.
+      const result = await probeAnyEndpoint(url, { guardPublic: true });
       const latencyMs = Date.now() - t0;
 
       if (!result) {
