@@ -212,6 +212,42 @@ export function validateCronExpression(expr: string): boolean {
   return cron.validate(expr);
 }
 
+// Scheduled reports email the tenant's executive PDF (offense/alert data) to every
+// recipient on every run. The recipient list is analyst-controlled, so without
+// validation it becomes a sanctioned exfiltration/mail-abuse channel: an analyst
+// could set recipients to arbitrary external addresses and have the platform mail
+// the tenant briefing out, bypassing DLP, and an unbounded list turns sender
+// reputation into a spam vector. Constrain to well-formed addresses and a bounded
+// count. A strict addr-spec (no quotes/backslashes/commas/whitespace) also means
+// the values are safe to embed in the hand-built PG `text[]` array literal.
+export const MAX_REPORT_RECIPIENTS = 50;
+// Deliberately strict: single @, no quoting, no comment syntax, bounded lengths.
+const REPORT_EMAIL_RE = /^[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,255}\.[A-Za-z]{2,24}$/;
+
+export interface RecipientValidation {
+  ok: boolean;
+  recipients?: string[];
+  error?: string;
+}
+
+export function validateReportRecipients(raw: unknown): RecipientValidation {
+  if (raw === undefined || raw === null) return { ok: true, recipients: [] };
+  if (!Array.isArray(raw)) return { ok: false, error: "recipients must be an array of email addresses" };
+  if (raw.length > MAX_REPORT_RECIPIENTS) {
+    return { ok: false, error: `recipients cannot exceed ${MAX_REPORT_RECIPIENTS} addresses` };
+  }
+  const out: string[] = [];
+  for (const r of raw) {
+    const s = typeof r === "string" ? r.trim() : "";
+    if (!s) continue; // skip empty entries silently
+    if (s.length > 320 || s.includes("..") || !REPORT_EMAIL_RE.test(s)) {
+      return { ok: false, error: `invalid recipient email address: ${s.slice(0, 80)}` };
+    }
+    out.push(s.toLowerCase());
+  }
+  return { ok: true, recipients: Array.from(new Set(out)) };
+}
+
 // ── Stop a scheduled report ───────────────────────────────────────────────────
 
 export function cancelScheduledReport(id: string): void {

@@ -132,7 +132,7 @@ import { seedCloudDetectionRules } from './cloudDetectionRules';
 import { seedDefaultRoles } from './seedDefaultRoles';
 import { listRoutes } from './routeInventory';
 import { requireScope, ipAllowed, keyHasScope, apiKeyRateExceeded, recordApiKeyUsage } from './apiKeyService';
-import { initReportScheduler, scheduleReport, cancelScheduledReport, runReportNow, validateCronExpression } from './reportScheduler';
+import { initReportScheduler, scheduleReport, cancelScheduledReport, runReportNow, validateCronExpression, validateReportRecipients } from './reportScheduler';
 import { getAllThreatActors, getThreatActorById, attributeThreatActors } from './threatActorAttribution';
 import { logManager, emergencyLogCleanup } from './lib/log-management';
 import { isPrivateHost, isPublicFetchUrlSafe, safeFetchJson } from './lib/ssrfGuard';
@@ -18450,11 +18450,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!validateCronExpression(schedule)) {
         return res.status(400).json({ error: "Invalid cron expression" });
       }
-      // pg-node will JSON-stringify a JS array when bound as a single param,
-      // so `${array}::text[]` ends up casting a string and fails. Build the
-      // PG array literal explicitly (e.g. '{a,b,c}') and bind it as text.
-      const recipientList = Array.isArray(recipients) ? recipients.map(String) : [];
-      const recipientPg = `{${recipientList.map(r => `"${r.replace(/"/g, '\\"')}"`).join(',')}}`;
+      // Validate + normalize recipients before persisting: an analyst-controlled
+      // list that emails the tenant PDF out is an exfiltration/spam channel unless
+      // every entry is a well-formed address and the list is bounded. The strict
+      // addr-spec also guarantees the values are safe inside the PG array literal.
+      const recipCheck = validateReportRecipients(recipients);
+      if (!recipCheck.ok) return res.status(400).json({ error: recipCheck.error });
+      const recipientList = recipCheck.recipients!;
+      const recipientPg = `{${recipientList.map(r => `"${r}"`).join(',')}}`;
       const result = await db.execute(
         sql`INSERT INTO scheduled_reports (tenant_id, name, report_type, framework, schedule, recipients, format)
             VALUES (${tenantId}, ${name}, ${report_type}, ${framework ?? null}, ${schedule},
@@ -18511,9 +18514,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       // COALESCE. Previously the PUT read `recipients` but never wrote it, so a
       // recipient-list update returned 200 yet the report kept emailing the old
       // list forever (create persisted recipients, update silently didn't).
-      const recipientPg = Array.isArray(recipients)
-        ? `{${recipients.map(String).map(r => `"${r.replace(/"/g, '\\"')}"`).join(',')}}`
-        : null;
+      // Same validation as POST; recipients===undefined leaves the column
+      // untouched via COALESCE, an empty/invalid list is rejected 400.
+      let recipientPg: string | null = null;
+      if (recipients !== undefined) {
+        const recipCheck = validateReportRecipients(recipients);
+        if (!recipCheck.ok) return res.status(400).json({ error: recipCheck.error });
+        recipientPg = `{${recipCheck.recipients!.map(r => `"${r}"`).join(',')}}`;
+      }
       const result = await db.execute(
         sql`UPDATE scheduled_reports
             SET name        = COALESCE(${name ?? null}, name),
