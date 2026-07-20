@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.377.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.378.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.377.0) — Round 253: deception cross-tenant custom-path collision refused (deferred design item).**
+> **Latest (2.378.0) — Round 254: active-response blast-radius breaker (deferred design item, default-off).**
+> Destructive endpoint actions (`isolate_host` / `kill_process` / `disable_user` / `block_ip`) are gated only by `requireAdmin` + tenant match, so a compromised or rogue admin session could mass-issue them across a tenant's whole fleet with no rate bound. Added a per-tenant rate cap that **defaults OFF** (zero behavior change), mirroring the SOAR auto-response circuit breaker: when `EXSIEM_ACTIVE_RESPONSE_MAX_PER_WINDOW > 0`, `POST /api/agents/:id/actions` counts a tenant's destructive actions in the last `EXSIEM_ACTIVE_RESPONSE_WINDOW_MIN` minutes (default 10) and returns 429 once the cap is reached (with a `rate_limit_exceeded` audit event). Reversal actions (`unblock_ip` / `unisolate_host`) are **never** capped so recovery is always possible. A persisted per-tenant enable flag + approval workflow is left for a dedicated product/UX round. New `tests/active-response-breaker.test.ts` (12 checks). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.377.0) — Round 253: deception cross-tenant custom-path collision refused (deferred design item).**
 > The honeypot dispatcher's `activeRoutes` map is keyed purely by path (global, no tenant dimension), so a tenant admin could register a custom honeypot on a path a *different* tenant already occupies — the second row shadows the first, serving the wrong tenant's `responseTemplate` and mis-attributing the original tenant's trap hits (a cross-tenant hijack/suppression of a decoy). New `assertHoneypotPathAvailable` refuses a custom path another tenant already has an active honeypot on (409), enforced on both create and the path-changing PATCH (which writes the row directly and would otherwise be a bypass). Built-in standard decoy paths (`/.env`, `/admin`, …) are intentionally shared across tenants and are exempt. The remaining deception items (per-tenant dispatch/attribution on *shared* built-in paths, SPA-route shadowing) are a larger architectural change tracked separately. New `tests/deception-path-collision.test.ts` (8 checks). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.376.0) — Round 252: inert AWS/GCP cloud rules fixed — CloudTrail/GCP parsers now surface the tokens the detection rules pivot on.**

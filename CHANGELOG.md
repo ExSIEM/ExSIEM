@@ -2,6 +2,24 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.378.0] - 2026-07-20
+
+### Added (Round 254 — active-response blast-radius breaker: deferred design item, default-off)
+Addresses the MEDIUM tracked from the live-query/fleet audit — destructive endpoint actions
+(`isolate_host` / `kill_process` / `disable_user` / `block_ip`) are gated only by `requireAdmin` + tenant
+match, so a compromised or rogue admin session could mass-issue them across a tenant's entire fleet with no
+rate bound.
+
+- A per-tenant rate cap that **defaults OFF** (zero behavior change), mirroring the SOAR auto-response
+  circuit breaker. When `EXSIEM_ACTIVE_RESPONSE_MAX_PER_WINDOW > 0`, `POST /api/agents/:id/actions` counts a
+  tenant's destructive actions in the last `EXSIEM_ACTIVE_RESPONSE_WINDOW_MIN` minutes (default 10) and
+  returns HTTP 429 once the cap is reached, emitting a `rate_limit_exceeded` audit event. Reversal actions
+  (`unblock_ip` / `unisolate_host`) are **never** capped, so recovery is always possible.
+- New `storage.countRecentAgentActions` (DB-backed + MemStorage). New `tests/active-response-breaker.test.ts`
+  (12 checks: counter tenant/type/window scoping + route wiring). tsc clean; security-regression gate green.
+- A persisted per-tenant enable flag + approval workflow (the audit's other suggestion) is a product/UX
+  decision left for a dedicated design round; this delivers the zero-breakage blast-radius bound now.
+
 ## [2.377.0] - 2026-07-20
 
 ### Fixed (Round 253 — deception cross-tenant custom-path collision: deferred design item)
