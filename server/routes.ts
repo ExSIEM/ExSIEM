@@ -121,7 +121,7 @@ import { computeActionSignature, verifyActionSignature, validateAction } from '.
 import { normalizeHealthMetrics, resolveHealthPolicy, buildLastHealth, computeDesiredStatus, sweepAgentHealth, DEFAULT_HEALTH_POLICY, type HealthStatus } from './agentHealth';
 import { computeQuerySignature, verifyQuerySignature, validateQuery, boundResult } from './liveQuery';
 import { clientCertFingerprint, evaluateAgentCertPin, normalizeFingerprint, isValidSha256Fingerprint, fingerprintFromPem } from './agentMtls';
-import { assembleThreatScanBlock, validateThreatRuleDefinition } from './threatScan';
+import { assembleThreatScanBlock, validateThreatRuleDefinition, VALID_SEVERITIES } from './threatScan';
 import { assembleLogPipelineBlock, validatePipelineRule } from './logPipeline';
 import { resolveAgentConfig, effectiveConfigUpdatedAt } from './agentConfig';
 import { buildAgentVersionManifest } from './agentVersion';
@@ -9047,7 +9047,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // On-demand re-scan of one asset from its stored inventory snapshot.
-  app.post('/api/assets/:id/vuln-scan', apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post('/api/assets/:id/vuln-scan', apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const asset = await storage.getNetworkAsset(req.params.id);
       if (!asset) return res.status(404).json({ message: "Asset not found" });
@@ -11865,6 +11865,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
       if (!name || name.length > 200) return res.status(400).json({ message: "name (1-200 chars) is required" });
       const severity = String(req.body?.severity || "high").toLowerCase();
+      // Validate against the same set the agent's SEVERITY_TO_LEVEL map understands.
+      // The embedded-definition validators check their own severity, but this
+      // row-level override is shipped fleet-wide via GET /api/agents/threat-rules
+      // and would otherwise let a content-dev persist an arbitrary/oversized
+      // string that maps to no log level on the agent.
+      if (!VALID_SEVERITIES.has(severity)) {
+        return res.status(400).json({ message: `severity must be one of: ${[...VALID_SEVERITIES].join(", ")}` });
+      }
       const definition = req.body?.definition;
       if (definition == null || typeof definition !== "object") {
         return res.status(400).json({ message: "definition (object) is required" });
