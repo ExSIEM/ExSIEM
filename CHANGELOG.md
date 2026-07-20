@@ -2,6 +2,38 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.388.0] - 2026-07-20
+
+### Fixed (Round 264 — realtime / data-export / cloud-poller / zero-trust audit wave)
+A fresh adversarial audit wave covered `server/websocket.ts`, `dataExportRoutes.ts`, `cloudApiPoller.ts`, and
+`zeroTrustEngine.ts`/`zeroTrustRoutes.ts`. **No CRITICAL or HIGH** was found: cross-tenant realtime leakage is
+verified absent (tenant session-derived, broadcasts tenant-bucketed, subs tenant-prefixed, auth pre-handshake,
+Origin/CSWSH checked); cloud-poller SSRF/metadata-theft is double-guarded (pre-flight + connect-time IP
+pinning + redirect refusal) with credentials encrypted at rest and the cursor silent-loss concern verified
+fixed; data-export send-time SSRF is guarded and secrets encrypted/redacted; zero-trust is advisory-only and
+gates nothing, with clean isolation/RBAC/injection. Fixes:
+
+- **WebSocket — MEDIUM.** At `MAX_CONNECTIONS_PER_TENANT` (50) `addClient` EVICTED the oldest socket, so one
+  authenticated member could open 50 sockets and deterministically knock every other member of their tenant
+  off the realtime feed (in-tenant DoS), with no per-user/global ceiling. It now REJECTS the offender's new
+  socket (per-user cap 10, per-tenant 50, global 20000) via a clean 1013 close, so a flood exhausts only the
+  flooder's own quota. Plus a defense-in-depth `client.tenantId === tenantId` re-check on `broadcastToTenant`
+  (mirroring `broadcastToChannel`).
+- **Zero-trust — MEDIUM.** `POST /api/zero-trust/assess` called `assessZeroTrust` directly, bypassing the GET
+  path's in-flight de-dup — a scripted admin could stack N parallel ~15-query `security_logs` scans. The
+  tracker is now a per-tenant shared PROMISE map; `POST` awaits the single in-flight run
+  (`runAssessmentDeduped`). It also rejects an empty `tenantId` (superadmin aggregate view) with 400 instead
+  of scanning/inserting `tenant_id=''` (FK 500).
+- **Data-export — LOW×2.** Export destinations forward SIEM events/IOCs/audit records outbound. (1) `http://`
+  destinations were permitted (cleartext, MITM-redirectable); TLS is now required by default with an
+  `EXSIEM_EXPORT_ALLOW_HTTP=true` opt-out. (2) No per-tenant webhook cap → unbounded outbound fan-out;
+  capped at 50/tenant (409 over cap).
+- **Cloud-poller — LOW.** The due-sources query capped at 50 with no `ORDER BY`, so a tenant with hundreds of
+  `cloud_api` sources could consume the whole per-cycle budget (arbitrary row order) and starve others'
+  ingestion. Added `ORDER BY last_polled_at ASC NULLS FIRST` for round-robin fairness.
+- New tests: `websocket-connection-caps` (10), `zero-trust-assess-dedup` (9), `data-export-hardening` (8),
+  `cloud-poller-fairness` (3). tsc clean; security-regression gate green.
+
 ## [2.387.0] - 2026-07-20
 
 ### Fixed (Round 263 — multi-agent hunt: one HIGH — EXQL mvexpand OOM — + one MEDIUM — cross-tenant offense-log read)
