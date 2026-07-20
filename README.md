@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.358.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.359.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.358.0) — Round 236: retention/compliance — legal-hold enforcement + platform-policy delete gate.**
+> **Latest (2.359.0) — Round 237: durable/queryable audit trail — compliance mutations now reach the audit store.**
+> Closes the last audit-log finding: `auditLog()` wrote **only** to rotating winston files, so the ~90 mutating events (user/offense/IOC/dashboard/retention/config changes, data exports, lockdowns, MFA/security incidents) never reached the queryable `security_audit_events` DB table the admin audit UIs + compliance queries read — an admin destroying evidence left no trace. `auditLog()` now **dual-writes** the compliance-critical events (`DURABLE_AUDIT_EVENTS`) to the DB store: best-effort + non-blocking (a DB blip can't break the request or lose the winston line), storage lazy-imported (no import cycle), actor/tenant server-derived. Login/session events are excluded (localAuth writes them directly — no double write) and high-volume telemetry stays winston-only (no flood). One centralized change makes every existing call site durable. New `tests/audit-durable-store.test.ts` (29 checks). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+>
+> **Previous (2.358.0) — Round 236: retention/compliance — legal-hold enforcement + platform-policy delete gate.**
 > The two compliance gaps from the audit-log/retention audit. **MEDIUM — `complianceMode` was a dead field:** `retention_policies.compliance_mode` was read nowhere, so a tenant under legal/regulatory hold had no protection — a tenant admin could set 1-day retention + auto-delete and permanently purge that tenant's alerts/offenses/IOCs/ai-insights. `resolveRetention` now derives `legalHold` (`legal_hold`/`worm`/`hold`) and `runRetentionEnforcement` **skips all purge** for a held tenant, before the auto-delete gate — the hold overrides the purge. **LOW — platform-policy delete:** a tenant admin could delete a platform-wide (NULL-tenant, non-default) retention policy every other tenant falls back to; it now requires **superadmin** (mirroring the update path, TOCTOU-safe). New `tests/retention-legal-hold.test.ts` (22 checks). Remaining audit item (durable/tamper-evident audit-event store) tracked. tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
 >
 > **Previous (2.356.0) — Round 234: two adversarial audits (AI/agentic pipeline + audit-log/retention) — both strong; 2 MEDIUM fixed.**

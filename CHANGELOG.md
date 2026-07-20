@@ -2,6 +2,31 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.359.0] - 2026-07-19
+
+### Fixed (Round 237 — audit-log/retention audit: durable/queryable audit trail)
+Closes the last audit-log/retention finding: the audit trail was **bifurcated**. `auditLog()` wrote **only**
+to rotating winston files, while the durable `security_audit_events` DB table — what the admin audit UIs and
+compliance queries read — was written only by `createSecurityAuditEvent` from the login/session paths.
+Consequently the ~90 mutating `auditLog()` events (user / offense / IOC / dashboard / retention / config
+changes, data exports, lockdowns, MFA and security incidents) produced **nothing queryable**: an admin
+destroying evidence left no trace in the audit API, and a file-only log isn't itself tamper-evident.
+
+- `auditLog()` now **dual-writes** the compliance-critical events (a curated `DURABLE_AUDIT_EVENTS` set) to
+  `security_audit_events`. The write is **best-effort and non-blocking** (fire-and-forget, so a DB blip can
+  never break the request or lose the winston line already written), storage is **lazy-imported** to avoid
+  the security↔storage import cycle, and the actor id + tenant are taken from the **server-derived** user
+  info (never `req.body`).
+- **Login/session events are excluded** (localAuth writes them straight to `createSecurityAuditEvent` — no
+  double write; verified only `login_*` use that path), and **high-volume telemetry** (`ai_search_query`,
+  `rate_limit_exceeded`) stays winston-only to avoid flooding the table.
+
+One centralized change makes every existing `auditLog()` mutation call site durable and queryable without
+touching them — so the Round 236 forensic-export `DATA_EXPORT` record (and every user/retention/config
+mutation) now lands in the compliance audit store. New `tests/audit-durable-store.test.ts` (29 checks). tsc +
+security gate green. _(A follow-on hardening — hash-chaining / append-only constraints on the audit table
+for full tamper-evidence — remains an option for a future round.)_
+
 ## [2.358.0] - 2026-07-19
 
 ### Fixed (Round 236 — audit-log/retention audit: legal-hold enforcement + platform-policy delete gate)
