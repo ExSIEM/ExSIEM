@@ -2137,11 +2137,23 @@ export class DatabaseStorage implements IStorage {
       // the count and duplicated the evidence list unbounded). Only insert the
       // genuinely-new links and bump log_count by that count.
       const uniqueIds = [...new Set(logIds)];
+      // Defense-in-depth cross-tenant guard: only link logs that belong to the
+      // offense's own tenant. The offense-create route passes caller-supplied logIds
+      // verbatim, so without this a crafted body could map another tenant's log id.
+      const [own] = await tx.select({ tenantId: offenses.tenantId }).from(offenses).where(eq(offenses.id, offenseId)).limit(1);
+      if (!own) return;
+      const sameTenant = own.tenantId
+        ? await tx.select({ id: securityLogs.id }).from(securityLogs)
+            .where(and(inArray(securityLogs.id, uniqueIds), eq(securityLogs.tenantId, own.tenantId)))
+        : [];
+      const allowed = new Set(sameTenant.map((r: { id: string }) => r.id));
+      const scopedIds = uniqueIds.filter(id => allowed.has(id));
+      if (scopedIds.length === 0) return;
       const existing = await tx.select({ logId: logOffenseMapping.logId })
         .from(logOffenseMapping)
-        .where(and(eq(logOffenseMapping.offenseId, offenseId), inArray(logOffenseMapping.logId, uniqueIds)));
+        .where(and(eq(logOffenseMapping.offenseId, offenseId), inArray(logOffenseMapping.logId, scopedIds)));
       const existingSet = new Set(existing.map((e: { logId: string | null }) => e.logId));
-      const newLogIds = uniqueIds.filter(id => !existingSet.has(id));
+      const newLogIds = scopedIds.filter(id => !existingSet.has(id));
       if (newLogIds.length === 0) return;
       await tx.insert(logOffenseMapping).values(
         newLogIds.map(logId => ({ logId, offenseId, relevance: "related", confidence: 75 }))
@@ -2153,11 +2165,17 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getLogsByOffense(offenseId: string): Promise<SecurityLog[]> {
+    // Cross-tenant guard (authoritative): only return logs whose tenant matches the
+    // offense's tenant. `POST /api/offenses {logIds:[…]}` links raw caller-supplied log
+    // ids with no tenant check, so a mapping row can point at ANOTHER tenant's log;
+    // joining securityLogs on (id AND tenant = the offense's tenant) means such a row
+    // never surfaces a foreign log here — and neutralises any pre-existing bad mapping.
     const mappings = await db.select({
       log: securityLogs
     })
     .from(logOffenseMapping)
-    .leftJoin(securityLogs, eq(logOffenseMapping.logId, securityLogs.id))
+    .innerJoin(offenses, eq(logOffenseMapping.offenseId, offenses.id))
+    .innerJoin(securityLogs, and(eq(logOffenseMapping.logId, securityLogs.id), eq(securityLogs.tenantId, offenses.tenantId)))
     .where(eq(logOffenseMapping.offenseId, offenseId))
     .limit(500);
 

@@ -5538,6 +5538,36 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes /api/ai/probe-endpoint: must call probeAnyEndpoint with guardPublic:true");
 }
 
+// ── 473. EXQL mvexpand/split row-multiplication is capped (no worker OOM) ───────
+{
+  const ex = stripComments(read("server/exqlEngine.ts"));
+  ok(/const EXQL_MAX_MV_ROWS =/.test(ex),
+    "exqlEngine must define a row ceiling for row-multiplying pipes — mvexpand OOM guard");
+  ok(/if \(expanded\.length >= EXQL_MAX_MV_ROWS\) break outer;/.test(ex),
+    "exqlEngine mvexpand must stop at EXQL_MAX_MV_ROWS (cartesian row-explosion OOM guard)");
+  ok(/\.split\(delim\)\.slice\(0, EXQL_MAX_MV_ROWS\)/.test(ex),
+    "exqlEngine split must cap the produced array length so it can't later cartesian-explode");
+}
+
+// ── 474. EXQL eventstats/computed-where pool is bounded to 50k rows ────────────
+{
+  const ex = stripComments(read("server/exqlEngine.ts"));
+  ok(!/statsWithComputedWherePool \|\| eventstatsWherePool \|\| computedWheresNoStats\s*\n\s*\?\s*200000/.test(ex),
+    "exqlEngine eventstats pool must not materialize 200k rows (memory-pressure DoS surface)");
+}
+
+// ── 475. Offense log-linking is tenant-scoped (cross-tenant log-read guard) ────
+{
+  const st = stripComments(read("server/storage.ts"));
+  // Read guard (authoritative): getLogsByOffense must join securityLogs on the offense's tenant.
+  ok(/innerJoin\(securityLogs, and\(eq\(logOffenseMapping\.logId, securityLogs\.id\), eq\(securityLogs\.tenantId, offenses\.tenantId\)\)\)/.test(st),
+    "storage.getLogsByOffense must scope returned logs to the offense's tenant (cross-tenant read guard)");
+  // Write guard (defense-in-depth): linkLogsToOffense must only map same-tenant logs.
+  ok(/const scopedIds = uniqueIds\.filter\(id => allowed\.has\(id\)\);/.test(st) &&
+     /eq\(securityLogs\.tenantId, own\.tenantId\)/.test(st),
+    "storage.linkLogsToOffense must only link logs belonging to the offense's tenant (cross-tenant write guard)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

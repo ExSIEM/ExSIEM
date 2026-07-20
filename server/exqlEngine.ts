@@ -98,6 +98,12 @@ const MAX_REGEX_LEN = 500;
 // multiplies into tens of GB and OOM-crashes the worker. 1 MB per produced value is far
 // beyond any legitimate derived field yet keeps total bounded.
 const EXQL_MAX_EVAL_STR = 1_000_000;
+// Cap the number of rows a single row-multiplying pipe may produce. `split` turns a
+// request-controlled string into an array and `mvexpand` cartesian-expands it into one
+// row per element — `makeresults count=1000 | eval x=repeat("a,",500000) | split … | mvexpand …`
+// otherwise pushes ~5e8 objects and OOM-crashes the worker (uncatchable). Bounding the
+// split array AND the mvexpand output to this ceiling keeps the whole pipeline in memory.
+const EXQL_MAX_MV_ROWS = 100_000;
 function safeRegex(pattern: string, flags = ""): RegExp | null {
   if (!pattern || pattern.length > MAX_REGEX_LEN) return null;
   // The old adjacent-quantifier heuristic (`(\+|\*|\{..\})\s*(\+|\*|\?)`) missed
@@ -3566,7 +3572,10 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         const fetchLimit = multistatsPipeAhead
           ? Math.min(50000, Math.max(statsPoolBase * 100, 5000))
           : statsWithComputedWherePool || eventstatsWherePool || computedWheresNoStats
-            ? 200000
+            // 50k matches the sibling stats-pool caps below; the prior flat 200k could
+            // materialize hundreds of MB of security_logs rows (incl. rawPayload) per
+            // request and amplify under concurrency (memory-pressure DoS surface).
+            ? 50000
           : inMemStatsPipeAhead || dedupIsComputedField
             ? Math.min(50000, Math.max(statsPoolBase * 50, 10000))
           : skipDbAgg
@@ -5349,7 +5358,8 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
       const { field, delim, as: asName } = pipe.args;
       result = result.map(r => {
         const val = String(r[field] ?? "");
-        return { ...r, [asName]: val.split(delim).map((s: string) => s.trim()) };
+        // Cap the array length so one huge string can't later cartesian-explode in mvexpand.
+        return { ...r, [asName]: val.split(delim).slice(0, EXQL_MAX_MV_ROWS).map((s: string) => s.trim()) };
       });
     }
   }
@@ -5417,6 +5427,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
     if ((pipe.type as string) === "mvexpand") {
       const { field } = pipe.args;
       const expanded: any[] = [];
+      outer:
       for (const r of result) {
         const val = r[field];
         let arr: any[];
@@ -5428,6 +5439,9 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
           arr = [val];
         }
         for (const item of arr) {
+          // Hard row ceiling: mvexpand multiplies rows × array size, both request-controlled.
+          // Stop at EXQL_MAX_MV_ROWS so a crafted query can't OOM the worker.
+          if (expanded.length >= EXQL_MAX_MV_ROWS) break outer;
           expanded.push({ ...r, [field]: item });
         }
       }

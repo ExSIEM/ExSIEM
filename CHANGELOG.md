@@ -2,6 +2,13 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.387.0] - 2026-07-20
+
+### Fixed (Round 263 — multi-agent hunt: one HIGH — EXQL mvexpand OOM — + one MEDIUM — cross-tenant offense-log read)
+- **EXQL `mvexpand` row-explosion OOM (HIGH — DoS).** The `split` pipe turned a request-controlled string into an array with no length cap, and `mvexpand` then emitted one output row per array element per input row (a cartesian product). A crafted query — e.g. `makeresults count=1000 | eval x=repeat("a,", 500000) | split x delim="," as y | mvexpand y` — asked the worker to materialize ~5×10⁸ result objects and OOM-crashed it. Any authenticated analyst with search access could trigger it. Both row-multiplying pipes are now bounded to a shared ceiling `EXQL_MAX_MV_ROWS = 100_000`: `split` slices the produced array to the cap, and `mvexpand` `break outer`s once the accumulated output reaches the cap. The query now returns a bounded (non-empty) result set instead of taking the process down. The `eventstats`/computed-where in-memory materialization pool was also lowered from `200000` to `50000` to match the sibling `stats`/dedup caps and shrink the memory-pressure surface. (`server/exqlEngine.ts`)
+- **Cross-tenant log exfiltration via offense log-linking (MEDIUM).** `linkLogsToOffense(logIds, offenseId)` and `getLogsByOffense(offenseId)` never verified that a linked `security_logs` id belonged to the same tenant as the offense. A caller could map another tenant's log id onto an offense they own and then read the log's message back via `getLogsByOffense`. Both paths are now tenant-scoped: the **write** guard looks up the offense's `tenant_id` and only maps logs belonging to that tenant (defense-in-depth), and the authoritative **read** guard `innerJoin`s `security_logs` on `eq(securityLogs.tenantId, offenses.tenantId)` so even a directly-planted bad `log_offense_mapping` row can never surface a foreign tenant's log. (`server/storage.ts`)
+- Runtime-proved 7/7 against live Postgres — mvexpand output bounded to ≤100k without crashing, and the cross-tenant link/read blocked on both the write and read guards while the same-tenant positive path still works (`tests/sweep-r246-fixes.test.ts`, wired into the DB-backed CI job). New security-regression invariants **#473–#475** (mvexpand cap + `break outer` + split slice; eventstats not 200k; offense-log innerJoin tenant scope + `scopedIds` write guard). `tsc` clean, security gate green, smoke **13,882/13,882** green.
+
 ## [2.386.0] - 2026-07-20
 
 ### Fixed (Round 262 — deferred Round-261 backlog: AI probe-endpoint SSRF)

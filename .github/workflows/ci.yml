@@ -379,6 +379,8 @@ jobs:
           npx tsx tests/audit-v16-fixes.test.ts
       - name: Multi-event threshold burst window (burst in one flush batch still fires)
         run: npx tsx tests/detection-burst-window.test.ts
+      - name: Round 246 sweep (EXQL mvexpand OOM cap, cross-tenant offense-log guard)
+        run: npx tsx tests/sweep-r246-fixes.test.ts
       - name: Ingestion capacity benchmark (COPY-writer throughput, no silent loss)
         run: npx tsx tests/ingestion-load.bench.ts 20000 5000
 
