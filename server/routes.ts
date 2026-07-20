@@ -12262,7 +12262,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       const search = await createSavedSearch({
         tenantId,
         name: String(name).slice(0, 200),
-        query: String(query),
+        // Cap query length like every sibling field. Uncapped, a ~1 MB ExQL query
+        // (bounded only by the global body limit) would persist and, if scheduled,
+        // be re-parsed/executed every scheduler cycle.
+        query: String(query).slice(0, 10000),
         description: description ? String(description).slice(0, 2000) : undefined,
         schedule: schedule ? String(schedule).slice(0, 200) : undefined,
         isEnabled: isEnabled !== false,
@@ -12302,7 +12305,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const patch: any = {};
       const { name, query, description, schedule, isEnabled, alertOnResults, alertSeverity, alertMinResults, tags } = req.body ?? {};
       if (name !== undefined)            patch.name = String(name).slice(0, 200);
-      if (query !== undefined)           patch.query = String(query);
+      if (query !== undefined)           patch.query = String(query).slice(0, 10000);
       if (description !== undefined)     patch.description = description === null ? null : String(description).slice(0, 2000);
       if (schedule !== undefined)        patch.schedule = schedule === null ? null : String(schedule).slice(0, 200);
       if (isEnabled !== undefined)       patch.isEnabled = !!isEnabled;

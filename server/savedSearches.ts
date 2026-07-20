@@ -173,12 +173,17 @@ export async function updateSavedSearch(id: string, updates: Partial<SavedSearch
 }
 
 export async function deleteSavedSearch(id: string, tenantId?: string): Promise<boolean> {
-  runHistory.delete(id);
   const whereClause = tenantId
     ? and(eq(savedSearchesTable.id, id), eq(savedSearchesTable.tenantId, tenantId))
     : eq(savedSearchesTable.id, id);
   const result = await db.delete(savedSearchesTable).where(whereClause).returning({ id: savedSearchesTable.id });
-  return result.length > 0;
+  const deleted = result.length > 0;
+  // Only evict the in-memory run history AFTER the tenant-scoped DB delete
+  // confirms the caller actually owned this search. Doing it unconditionally let
+  // an analyst in tenant A drop tenant B's ephemeral run-history cache for a known
+  // search id (the DB delete correctly 404s, but the eviction had already fired).
+  if (deleted) runHistory.delete(id);
+  return deleted;
 }
 
 export function getRunHistory(searchId: string): RunResult[] {

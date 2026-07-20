@@ -271,6 +271,8 @@ jobs:
         run: npx tsx tests/api-key-read-scope-floor.test.ts
       - name: Fleet/API-key wave-2 hardening (shared node SSRF guard on ping+alerts; rotate refuses a revoked/expired source key)
         run: npx tsx tests/fleet-apikey-hardening.test.ts
+      - name: Saved-search hardening (run-history evicted only after ownership-confirmed delete — no cross-tenant eviction; query length-capped)
+        run: npx tsx tests/saved-search-hardening.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)
