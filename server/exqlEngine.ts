@@ -1706,13 +1706,22 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           const orGroups: Filter[][] = [];
           for (const orPart of topOrParts) {
             const inner = orPart.trim().replace(/^\(|\)$/g, "").trim();
-            const andSubParts = parenAwareSplit(inner, "AND");
-            if (andSubParts.length > 1) {
-              const andFilters = andSubParts.map(p => parseWhereClause(p.trim())).filter(Boolean) as Filter[];
-              if (andFilters.length > 0) orGroups.push(andFilters);
-            } else {
-              const f = parseWhereClause(inner);
-              if (f) orGroups.push([f]);
+            // A parenthesized OR-part carries its own OR (e.g. "(A OR B) OR C"): the outer
+            // split yielded "(A OR B)" and stripping the parens left "A OR B", which — with
+            // no top-level AND — was handed whole to parseWhereClause and parsed as ONE
+            // filter (value "A OR B"), matching nothing. Re-split each part on OR so every
+            // alternative becomes its own OR group; a plain part (no inner OR) yields a
+            // single sub and behaves exactly as before.
+            for (const sub of parenAwareSplit(inner, "OR")) {
+              const subInner = sub.trim().replace(/^\(|\)$/g, "").trim();
+              const andSubParts = parenAwareSplit(subInner, "AND");
+              if (andSubParts.length > 1) {
+                const andFilters = andSubParts.map(p => parseWhereClause(p.trim())).filter(Boolean) as Filter[];
+                if (andFilters.length > 0) orGroups.push(andFilters);
+              } else {
+                const f = parseWhereClause(subInner);
+                if (f) orGroups.push([f]);
+              }
             }
           }
           if (orGroups.length > 0) { pipes.push({ type: "where_or", args: { orGroups } }); break; }
@@ -5600,11 +5609,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
           case "avg": case "mean": row[alias] = nums.length ? parseFloat((nums.reduce((a: number, b: number) => a + b, 0) / nums.length).toFixed(4)) : 0; break;
           case "min":     row[alias] = nums.length ? nums.reduce((a: number, b: number) => a < b ? a : b, Infinity) : 0; break;
           case "max":     row[alias] = nums.length ? nums.reduce((a: number, b: number) => a > b ? a : b, -Infinity) : 0; break;
-          case "p50": case "median": row[alias] = percentileCont(sorted, 0.50); break;
-          case "p75":     row[alias] = percentileCont(sorted, 0.75); break;
-          case "p90":     row[alias] = percentileCont(sorted, 0.90); break;
-          case "p95":     row[alias] = percentileCont(sorted, 0.95); break;
-          case "p99":     row[alias] = percentileCont(sorted, 0.99); break;
+          case "median": row[alias] = percentileCont(sorted, 0.50); break;
           case "dc": case "distinct": row[alias] = new Set(arr.filter((v: any) => v != null).map((v: any) => String(v))).size; break;
           case "stddev": case "std": {
             if (!nums.length) { row[alias] = 0; break; }
@@ -5636,7 +5641,14 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
             row[alias] = best;
             break;
           }
-          default:        row[alias] = arr.length;
+          default: {
+            // Arbitrary percentile p<N> (p25/p75/p80/…). `sorted` is already prepared for
+            // any fn starting with "p" (line above), so compute the fraction generically
+            // instead of falling through to a row count. Non-percentile unknowns keep count.
+            const pm = /^p(\d{1,3})$/.exec(fn);
+            row[alias] = pm ? percentileCont(sorted, Math.min(1, Math.max(0, Number(pm[1]) / 100))) : arr.length;
+            break;
+          }
         }
       }
       result.push(row);
@@ -7207,6 +7219,16 @@ async function executeAggregation(
     const fldSql = fld ? fieldSqlExpr(fld) : null;
     const alias = pipe.args.fnAlias || (rawFnField ? `${fn2}_${rawFnField}` : "count");
     let aggExpr2: any;
+    // Arbitrary percentile p<N> (p25/p75/p80/…). The tokenizer accepts p\d{1,3} and the
+    // in-memory multistats path computes any of them, but this SQL switch only special-cased
+    // p50/p90/p95/p99 — every other percentile fell through to `default → count(*)`, silently
+    // returning row counts labeled as if they were the requested percentile. Compute the
+    // fraction generically so the single-agg SQL path matches the tokenizer/in-memory contract.
+    const pMatch2 = /^p(\d{1,3})$/.exec(fn2);
+    if (pMatch2) {
+      const frac = Math.min(1, Math.max(0, Number(pMatch2[1]) / 100));
+      aggExpr2 = fldSql ? sql<number>`percentile_cont(${sql.raw(String(frac))}) within group (order by ${sql.raw(fldSql)}::numeric)::numeric(10,2)` : sql`null`;
+    } else
     switch (fn2) {
       case "avg":      aggExpr2 = fldSql ? sql<number>`avg(${sql.raw(fldSql)})::numeric(10,2)` : sql<number>`avg(1)::numeric(10,2)`; break;
       case "sum":      aggExpr2 = fldSql ? sql<number>`sum(${sql.raw(fldSql)})::numeric` : sql<number>`0`; break;
@@ -7261,6 +7283,15 @@ async function executeAggregation(
 
   let aggExpr: any;
   let aggLabel: string;
+  // Arbitrary percentile p<N> — see the total-only path above: this group-by switch only
+  // special-cased p50/p90/p95/p99, so p25/p75/p80/… silently returned count(*) labeled
+  // "count". Compute the fraction generically to match the tokenizer/in-memory contract.
+  const pMatch = /^p(\d{1,3})$/.exec(aggFn);
+  if (pMatch) {
+    const frac = Math.min(1, Math.max(0, Number(pMatch[1]) / 100));
+    aggExpr = sql<number>`percentile_cont(${sql.raw(String(frac))}) within group (order by ${sql.raw(aggSql)}::numeric)::numeric(10,2)`;
+    aggLabel = `${aggFn}_${aggField}`;
+  } else
   switch (aggFn) {
     case "avg":      aggExpr = sql<number>`avg(${sql.raw(aggSql)})::numeric(10,2)`;                            aggLabel = `avg_${aggField}`; break;
     case "sum":      aggExpr = sql<number>`sum(${sql.raw(aggSql)})::numeric`;                                   aggLabel = `sum_${aggField}`; break;

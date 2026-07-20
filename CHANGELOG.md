@@ -2,6 +2,15 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.380.0] - 2026-07-20
+
+### Fixed (Round 256 — multi-agent hunt: four silently-wrong-output correctness defects)
+- **ExQL `where` — parenthesized OR group at the top OR level dropped.** `logs | where (level = error OR level = warn) OR sourceIp = 10.0.0.1` split the outer OR into `["(level = error OR level = warn)", "sourceIp = 10.0.0.1"]`; the first part, after stripping parens, had no top-level AND, so `"level = error OR level = warn"` was handed whole to `parseWhereClause` and became a single filter with value `"error OR level = warn"` — matching zero rows. Any query that OR-groups with parentheses silently excluded the grouped alternatives (under-inclusive detection gap). Each top-OR part now re-splits on OR so every alternative becomes its own OR group. (`server/exqlEngine.ts`)
+- **ExQL `stats` — arbitrary percentile silently computed as `count`.** The stats tokenizer accepts `p\d{1,3}` and the in-memory multistats path computes any percentile, but both SQL aggregation switches (total-only and group-by) only special-cased p50/p90/p95/p99; every other percentile (`p25`, `p75`, `p80`, `p10`, `p98`, …) fell through to `default → count(*)` labeled `"count"`, silently returning per-group row counts instead of the requested percentile. All three code paths now derive `percentile_cont(N/100)` from the `p<N>` number. (`server/exqlEngine.ts`)
+- **SonicWall parser — severity inverted.** SonicWall's `pri=` field is a syslog severity (0=Emergency … 7=Debug, lower = more severe), but it was passed into `normalizeLevel`, whose numeric branch treats digits as a higher-is-worse 0-10 scale. So `pri=1` (Alert) mapped to `debug`, `pri=2` (Critical) to `info`, and the default `pri=6` (Informational) over-classified to `warn` — Alert/Emergency firewall events landed at the lowest severity and dropped out of error/warn alerting. Now mapped via the existing `parseSeverityFromPRI` (severity = `pri & 7`). (`server/logParsers.ts`)
+- **Sigma import — keyword list ANDed instead of ORed.** A Sigma selection's `keywords` list is OR semantics ("message matches ANY keyword"), but `parseSelectionBlock` emitted one `contains` condition per keyword, and the flat correlation engine ANDs a rule's conditions[] — so an imported rule with `keywords: [mimikatz, sekurlsa]` only fired when a single log contained **both** strings, silently missing a real `mimikatz`-only execution. A multi-keyword list now OR-collapses to one alternation regex on `message` (the same path `parseFieldModifier` uses for multi-value field lists). (`server/sigmaImporter.ts`)
+- Runtime-proved 13/13: ExQL parse of the parenthesized-OR query (3 groups, no un-split literal) + DB-backed `p75`/`p50` execution against seeded logs; SonicWall `pri` 0/1/4/6/7 → error/error/warn/info/debug; Sigma keyword collapse to one regex. New security-regression invariants **#462–#465**.
+
 ## [2.379.0] - 2026-07-20
 
 ### Added (Round 255 — opt-in strict API-key write-floor: last deferred design item)

@@ -416,10 +416,18 @@ function parseSelectionBlock(block: Record<string, unknown>): ParsedCondition[] 
   const conditions: ParsedCondition[] = [];
   for (const [key, value] of Object.entries(block)) {
     if (key === 'keywords') {
-      // Keywords are OR conditions on message field
+      // Sigma keyword lists are OR semantics ("message matches ANY keyword"), but the flat
+      // correlation engine ANDs a rule's conditions[] (realtimePipeline.compileRule). Pushing
+      // one `contains` per keyword required ALL keywords in a SINGLE log, so a rule with
+      // keywords: [mimikatz, sekurlsa] never fired on a log carrying only one. Collapse a
+      // multi-keyword list into one alternation regex on `message` — the same OR-preserving
+      // path parseFieldModifier uses for multi-value field lists.
       const kws = Array.isArray(value) ? value : [value];
-      for (const kw of kws) {
-        conditions.push({ field: 'message', operator: 'contains', value: String(kw) });
+      const kwConds: ParsedCondition[] = kws.map(kw => ({ field: 'message', operator: 'contains', value: String(kw) }));
+      if (kwConds.length > 1) {
+        conditions.push(orCollapseToRegex('message', kwConds));
+      } else {
+        conditions.push(...kwConds);
       }
       continue;
     }

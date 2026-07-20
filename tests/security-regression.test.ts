@@ -5389,6 +5389,53 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers parseGCPAuditLog: token-mint methods must surface a service-account marker");
 }
 
+// ── 462. ExQL where: a parenthesized OR group at the top OR level must re-split ─
+{
+  const ex = stripComments(read("server/exqlEngine.ts"));
+  // "(A OR B) OR C" split the outer OR into ["(A OR B)","C"]; the first part, after
+  // stripping parens, had no top-level AND so "A OR B" was handed WHOLE to
+  // parseWhereClause and became one filter (value "A OR B") matching nothing — the
+  // A/B alternatives were silently dropped (under-inclusive detection gap). Each OR
+  // part must be re-split on OR so every alternative becomes its own group.
+  ok(/for \(const sub of parenAwareSplit\(inner, "OR"\)\) \{\s*\n\s*const subInner = sub\.trim\(\)\.replace\(\/\^\\\(\|\\\)\$\/g, ""\)\.trim\(\);/.test(ex),
+    "exqlEngine where top-OR branch: each OR part must be re-split on OR (parenthesized inner OR group not dropped)");
+}
+
+// ── 463. ExQL stats: arbitrary percentile p<N> must compute a percentile, not count ─
+{
+  const ex = stripComments(read("server/exqlEngine.ts"));
+  // The tokenizer accepts p\d{1,3} and the in-memory path computes any p<N>, but the two
+  // SQL aggregation switches only special-cased p50/p90/p95/p99 — p25/p75/p80/… fell to
+  // `default → count(*)` labeled "count", silently returning row counts. Both SQL paths
+  // and the in-memory path must derive percentile_cont from the p<N> number generically.
+  ok((ex.match(/const pMatch2? = \/\^p\(\\d\{1,3\}\)\$\/\.exec\((?:fn2|aggFn)\);/g) || []).length === 2,
+    "exqlEngine: both SQL aggregation paths must generically handle p<N> percentiles (not default to count)");
+  ok(/const pm = \/\^p\(\\d\{1,3\}\)\$\/\.exec\(fn\);\s*\n\s*row\[alias\] = pm \? percentileCont\(sorted, Math\.min\(1, Math\.max\(0, Number\(pm\[1\]\) \/ 100\)\)\) : arr\.length;/.test(ex),
+    "exqlEngine in-memory multistats: the default branch must compute p<N> percentiles generically");
+}
+
+// ── 464. SonicWall pri= is a syslog severity (lower = more severe), not higher-worse ─
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // normalizeLevel treats digits as a higher-is-worse 0-10 scale; SonicWall pri= is a
+  // syslog SEVERITY (0=Emergency…7=Debug), so feeding it straight in inverted the level
+  // (pri=1 Alert → "debug"). Must route through parseSeverityFromPRI (severity = pri & 7).
+  ok(/source: "sonicwall",\s*\n\s*level: \(\(\) => \{ const p = parseInt\(fields\.pri \?\? "", 10\); return Number\.isFinite\(p\) \? parseSeverityFromPRI\(p\)\.level : "info"; \}\)\(\),/.test(lp),
+    "logParsers parseSonicWall: pri must map via parseSeverityFromPRI (syslog severity), not normalizeLevel");
+  ok(!/source: "sonicwall", level: normalizeLevel\(fields\.pri/.test(lp),
+    "logParsers parseSonicWall: must NOT feed syslog-severity pri into the higher-is-worse normalizeLevel");
+}
+
+// ── 465. Sigma keyword lists are OR semantics — collapse to one alternation regex ─
+{
+  const si = stripComments(read("server/sigmaImporter.ts"));
+  // The flat correlation engine ANDs a rule's conditions[]; pushing one `contains` per
+  // keyword required ALL keywords in a single log, so keywords: [mimikatz, sekurlsa] never
+  // fired on a log carrying only one. A multi-keyword list must OR-collapse to one regex.
+  ok(/if \(kwConds\.length > 1\) \{\s*\n\s*conditions\.push\(orCollapseToRegex\('message', kwConds\)\);/.test(si),
+    "sigmaImporter parseSelectionBlock: a multi-keyword list must OR-collapse to one message regex (not N ANDed contains)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

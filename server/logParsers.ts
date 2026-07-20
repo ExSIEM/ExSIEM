@@ -2477,7 +2477,12 @@ function parseSonicWall(line: string): NormalizedLog | null {
 
   return {
     timestamp: fields.time ? new Date(fields.time) : new Date(),
-    source: "sonicwall", level: normalizeLevel(fields.pri || "6"),
+    // SonicWall pri= is a syslog SEVERITY (0=Emergency … 7=Debug, lower = more severe),
+    // NOT the higher-is-worse numeric scale normalizeLevel assumes — feeding pri straight
+    // in inverted it (pri=1 Alert → "debug", the default pri=6 Informational → "warn").
+    // Map via parseSeverityFromPRI, whose severity = pri & 7 equals a bare 0-7 pri.
+    source: "sonicwall",
+    level: (() => { const p = parseInt(fields.pri ?? "", 10); return Number.isFinite(p) ? parseSeverityFromPRI(p).level : "info"; })(),
     category: fields.id === "sslvpn" ? "vpn" : "firewall",
     message: fields.msg || line, sourceIp: src.ip, destinationIp: dst.ip,
     port: fields.dstport ? parseInt(fields.dstport) : dst.port ?? src.port,
