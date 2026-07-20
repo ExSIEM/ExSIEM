@@ -21,7 +21,7 @@ import { alerts, tenants } from "@shared/schema";
 import {
   pgTable, text, varchar, timestamp, jsonb, integer, boolean, index,
 } from "drizzle-orm/pg-core";
-import { sql, eq, and, gte, desc, count, inArray, notInArray } from "drizzle-orm";
+import { sql, eq, ne, and, gte, desc, count, inArray, notInArray } from "drizzle-orm";
 import { createHash, randomBytes } from "crypto";
 
 const log = createChildLogger("deception");
@@ -737,6 +737,34 @@ export async function initDeceptionEngine(app: Express): Promise<void> {
 
 // ── CRUD operations ───────────────────────────────────────────────────────────
 
+// Cross-tenant custom-path collision guard. The dispatcher's activeRoutes map is
+// keyed purely by path (global, no tenant dimension), so if tenant B registers a
+// custom honeypot on a path tenant A already occupies, B's row can shadow A's —
+// serving B's responseTemplate and mis-attributing A's trap hits to B (a
+// cross-tenant hijack/suppression of A's decoy). Refuses a custom path that a
+// DIFFERENT tenant already has an active honeypot on. Built-in standard decoy
+// paths (/.env, /admin, …) are intentionally shared across every tenant, so they
+// are exempt — they are seeded per-tenant by design. Throws HONEYPOT_PATH_TAKEN
+// (routes map it to 409). Shared by create and the path-changing PATCH.
+export async function assertHoneypotPathAvailable(path: string | null | undefined, tenantId: string): Promise<void> {
+  if (!path || BUILT_IN_TRAP_PATHS.has(path)) return;
+  const conflict = await db
+    .select({ tenantId: honeypots.tenantId })
+    .from(honeypots)
+    .where(and(
+      eq(honeypots.path, path),
+      eq(honeypots.isActive, true),
+      ne(honeypots.tenantId, tenantId),
+    ))
+    .limit(1);
+  if (conflict.length > 0) {
+    throw Object.assign(
+      new Error("This decoy path is already in use by another tenant; choose a different path"),
+      { code: "HONEYPOT_PATH_TAKEN" },
+    );
+  }
+}
+
 export async function createHoneypot(data: {
   tenantId: string;
   name: string;
@@ -749,6 +777,9 @@ export async function createHoneypot(data: {
   metadata?: any;
   createdBy?: string;
 }): Promise<Honeypot> {
+  // Cross-tenant custom-path collision guard (see assertHoneypotPathAvailable).
+  await assertHoneypotPathAvailable(data.path, data.tenantId);
+
   // Normalize the honey-token value at write time. The scanner cache trims the token
   // (refreshHoneyTokenCache) but checkHoneyToken's confirmation query matches the raw DB
   // value exactly, so a token stored with surrounding whitespace (realistic copy-paste

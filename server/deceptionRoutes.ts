@@ -30,6 +30,7 @@ import {
   testTriggerHoneypot,
   getHoneypotStats,
   isReservedHoneypotPath,
+  assertHoneypotPathAvailable,
   type Honeypot,
 } from "./deceptionEngine";
 import { eq, and, desc, gte, ilike, sql, count } from "drizzle-orm";
@@ -182,6 +183,9 @@ export function registerDeceptionRoutes(app: Express): void {
       if (err instanceof z.ZodError) {
         return res.status(400).json({ message: "Validation error", errors: err.errors });
       }
+      if (err?.code === "HONEYPOT_PATH_TAKEN") {
+        return res.status(409).json({ message: err.message });
+      }
       log.error(`POST /honeypots error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Internal server error" });
     }
@@ -212,6 +216,13 @@ export function registerDeceptionRoutes(app: Express): void {
       const { id } = req.params;
       const body = updateHoneypotSchema.parse(req.body);
 
+      // A path change must pass the same cross-tenant collision guard as create —
+      // otherwise PATCH would be a bypass for moving a decoy onto another tenant's
+      // custom path.
+      if (body.path !== undefined) {
+        await assertHoneypotPathAvailable(body.path, tenantId);
+      }
+
       const [updated] = await db
         .update(honeypots)
         .set({
@@ -239,6 +250,9 @@ export function registerDeceptionRoutes(app: Express): void {
     } catch (err: any) {
       if (err instanceof z.ZodError) {
         return res.status(400).json({ message: "Validation error", errors: err.errors });
+      }
+      if (err?.code === "HONEYPOT_PATH_TAKEN") {
+        return res.status(409).json({ message: err.message });
       }
       log.error(`PATCH /honeypots/:id error: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Internal server error" });
