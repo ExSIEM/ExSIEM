@@ -2,6 +2,32 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.384.0] - 2026-07-20
+
+### Changed (Round 260 — deception dispatch: platform-owned built-in decoys, completing the architectural rework)
+Built-in scan-bait paths (`/.env`, `/admin`, `/.git/config`, `/backup.sql`, `/wp-admin/admin-ajax.php`,
+`/admin-export`) are generic internet noise served on the SHARED product origin, not tenant infrastructure.
+They were seeded identically per tenant, so a probe fired ONE arbitrary tenant's trap (landing in a random
+SOC) while every other tenant's identical built-in silently never fired — the attribution/silent-loss gap the
+prior single-fire behavior left open.
+
+- **Platform ownership.** Built-ins are now owned once by the platform/system tenant (`DEFAULT_TENANT_ID`).
+  `initDeceptionEngine` seeds the built-in set a single time under `PLATFORM_TENANT_ID` instead of fanning it
+  out to every tenant.
+- **Idempotent, non-destructive migration** (leader-worker only): deactivates the legacy SYSTEM-seeded
+  built-in traps owned by non-platform tenants (`isActive=true AND createdBy='system' AND tenant≠platform AND
+  path ∈ built-ins`). Tenant-CUSTOMIZED decoys on a built-in path (`createdBy != 'system'`) are left active
+  and keep their own attribution. Once flipped inactive the predicate matches nothing, so re-runs are no-ops.
+- **Deterministic attribution.** `honeypotDispatch` selects the firing honeypot via the new pure exported
+  `selectAttributionHoneypot`: the platform-owned trap wins on built-in paths (one platform-level detection,
+  never an arbitrary customer), and a stable `(tenantId, id)` sort removes the DB-row-order dependence for any
+  residual/transient case. Custom paths remain single-owner via the collision guard.
+- Result: a shared-origin scan-bait probe produces a single platform-level detection (visible to superadmins)
+  rather than an arbitrary tenant's alert or fleet-wide background-scan noise. **This completes the deception
+  dispatch rework** — custom-path cross-tenant hijack (2.377.0), SPA-route shadowing (2.382.0), and now
+  built-in attribution.
+- New `tests/deception-platform-builtins.test.ts` (13 checks). tsc clean; security-regression gate green.
+
 ## [2.383.0] - 2026-07-20
 
 ### Fixed (Round 259 — multi-agent hunt: integration-secret leak + vuln-scan reconcile)
