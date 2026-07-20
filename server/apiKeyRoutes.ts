@@ -212,6 +212,13 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
     try {
       const row = await fetchKey(req, req.params.id);
       if (!row) return res.status(404).json({ error: "API key not found" });
+      // Refuse to rotate a key that is already revoked/inactive/expired. Rotate
+      // clones the source's metadata into a fresh ACTIVE secret; doing that from a
+      // deliberately-revoked (but not-yet-purged) key silently revives that
+      // credential lineage. A dead key must stay dead — create a new key instead.
+      if (!row.isActive || row.revokedAt || (row.expiresAt && new Date(row.expiresAt as any) <= new Date())) {
+        return res.status(409).json({ error: "Cannot rotate a revoked, inactive, or expired key. Create a new key instead." });
+      }
       const graceHours = Math.min(Math.max(Number(req.body?.graceHours) || 0, 0), 168); // 0–7 days
 
       const { rawKey, keyHash, keyPrefix } = generateApiKey();

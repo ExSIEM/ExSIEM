@@ -31,6 +31,34 @@ async function fetchWithTimeout(
   }
 }
 
+// ── SSRF guard for node addresses ──────────────────────────────────────────────
+// cluster_nodes rows drive outbound HTTP (alerts fetch, ping/pollNode). Reject a
+// stored address that resolves to loopback/private/link-local/metadata/malformed
+// space before connecting. Shared by every node-fetching route so the guard can't
+// drift (the /ping path previously had NO guard while /alerts did — an internal or
+// link-local address landing in the table would have been fetched by /ping).
+export function isSafeNodeAddress(ipAddress: string | null | undefined, port: number | string): boolean {
+  const p = Number(port);
+  if (!Number.isInteger(p) || p < 1 || p > 65535) return false;
+  if (!ipAddress || typeof ipAddress !== "string") return false;
+  const ip = ipAddress.toLowerCase();
+  if (ip === "metadata.google.internal") return false;
+  if (/^::ffff:/i.test(ip)) return false;
+  if (/^\d+$/.test(ip) || /^0x[0-9a-f]+$/i.test(ip)) return false; // decimal/hex IP forms
+  const BLOCKED = [
+    /^127\./, /^10\./, /^192\.168\./,
+    /^172\.(1[6-9]|2\d|3[01])\./,
+    /^169\.254\./,
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./,
+    /^0\.0\.0\.0$/,
+    /^::1$/, /^fc[0-9a-f]{2}:/i, /^fd[0-9a-f]{2}:/i, /^fe80:/i,
+  ];
+  if (BLOCKED.some((r) => r.test(ip))) return false;
+  const isIPv4 = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(ipAddress);
+  const isIPv6 = /^[\da-fA-F:]+$/.test(ipAddress) || /^\[[\da-fA-F:]+\]$/.test(ipAddress);
+  return isIPv4 || isIPv6;
+}
+
 // ── Route registration ─────────────────────────────────────────────────────────
 
 export function registerFleetRoutes(app: Express): void {
@@ -135,27 +163,8 @@ export function registerFleetRoutes(app: Express): void {
       const clusterKey = process.env.CLUSTER_KEY ?? "";
       const authHeaders = { "x-cluster-key": clusterKey };
 
-      // Validate each node address before connecting (SSRF guard)
-      const safeNodes = onlineNodes.filter(node => {
-        const port = Number(node.port);
-        if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
-        const ip = node.ip_address?.toLowerCase() ?? "";
-        if (ip === "metadata.google.internal") return false;
-        if (/^::ffff:/i.test(ip)) return false;
-        if (/^\d+$/.test(ip) || /^0x[0-9a-f]+$/i.test(ip)) return false;
-        const BLOCKED = [
-          /^127\./, /^10\./, /^192\.168\./,
-          /^172\.(1[6-9]|2\d|3[01])\./,
-          /^169\.254\./,
-          /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./,
-          /^0\.0\.0\.0$/,
-          /^::1$/, /^fc[0-9a-f]{2}:/i, /^fd[0-9a-f]{2}:/i, /^fe80:/i,
-        ];
-        if (BLOCKED.some((r) => r.test(ip))) return false;
-        const isIPv4 = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(node.ip_address);
-        const isIPv6 = /^[\da-fA-F:]+$/.test(node.ip_address) || /^\[[\da-fA-F:]+\]$/.test(node.ip_address);
-        return isIPv4 || isIPv6;
-      });
+      // Validate each node address before connecting (SSRF guard, shared helper)
+      const safeNodes = onlineNodes.filter(node => isSafeNodeAddress(node.ip_address, node.port));
 
       const fetchResults = await Promise.allSettled(
         safeNodes.map(async (node) => {
@@ -255,6 +264,12 @@ export function registerFleetRoutes(app: Express): void {
       }
 
       const row = rows[0];
+      // SSRF guard: pollNode fetches http://<ip>:<port>/… so refuse a stored
+      // address that resolves to loopback/private/link-local/metadata space —
+      // the same guard the /alerts fan-out applies (previously absent here).
+      if (!isSafeNodeAddress(row.ip_address, row.port)) {
+        return res.status(400).json({ error: "Node address is not a routable public host" });
+      }
       await pollNode({
         id: row.id,
         name: row.node_name,
