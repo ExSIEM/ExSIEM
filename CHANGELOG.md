@@ -2,6 +2,20 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.374.0] - 2026-07-20
+
+### Fixed (Round 250 — cases audit: LOW write-growth hardening)
+Closes the last tracked LOW from the case-management audit.
+
+- **LOW — unbounded case activity/evidence writes.** `POST /api/cases/:id/activities` (`content`) and
+  `POST /api/cases/:id/evidence` (`title`/`description`/`content`/`source`) persisted user text bounded only
+  by the ~1 MB global body net, while every other case field (title/description) is explicitly length-capped.
+  An analyst could append megabyte comments/evidence rows to a case — a storage-growth vector. Both handlers
+  now cap each field before persisting (activity content 10 000; evidence title 500 / description 10 000 /
+  content 100 000 / source 2 000), mirroring the existing case title/description validation; `null` is
+  preserved on the optional evidence fields.
+- New `tests/case-write-caps.test.ts` (9 checks), registered in CI. tsc clean; security gate green.
+
 ## [2.373.0] - 2026-07-20
 
 ### Fixed (Round 249 — supply-chain monitor audit: MEDIUM route-middleware gap)

@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.373.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.374.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.373.0) — Round 249: supply-chain audit — apply tenant-isolation + rate-limit middleware; guard manual scan.**
+> **Latest (2.374.0) — Round 250: case-write hardening — length-cap activity + evidence fields (storage-growth).**
+> Closing the last tracked LOW from the cases audit. `POST /api/cases/:id/activities` (`content`) and `POST /api/cases/:id/evidence` (`title`/`description`/`content`/`source`) persisted user text bounded only by the ~1 MB global body net, while every other case field is length-capped — an analyst could inflate a case with megabyte comments/evidence (storage growth). Both handlers now cap each field before persisting (activity content 10k; evidence title 500 / description 10k / content 100k / source 2k), mirroring the existing case title/description validation; `null` is preserved on the optional evidence fields. New `tests/case-write-caps.test.ts` (9 checks). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.373.0) — Round 249: supply-chain audit — apply tenant-isolation + rate-limit middleware; guard manual scan.**
 > The supply-chain monitor itself audited clean (passive log scanner — no outbound I/O, no exec, SQL fully parameterized, tenant queries scoped), but its routes had a **MEDIUM** consistent-control gap: every route was `isAuthenticated [, requireAdmin]` only, missing `enforceTenantIsolation` (where the per-tenant IP-access gate + API quota run) and `apiLimiter`. So a client the tenant admin had IP-blocked could still read all supply-chain risk data, and no endpoint was rate-limited. Every route now chains `apiLimiter + isAuthenticated [+ requireAdmin] + enforceTenantIsolation`, matching every sibling router (also fixing the `getTenantId` `""` fallback). Separately (MEDIUM/LOW), `POST /scan` ran a heavy 5000-log × 7-detector scan with no concurrency guard on the manual path — parallel calls stacked full scans (CPU/DB exhaustion + duplicate risks); a per-tenant in-flight guard now returns 429 while one is running. New `tests/supply-chain-route-hardening.test.ts` (41 checks). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.372.0) — Round 248: saved-search LOW hardening — no cross-tenant run-history eviction + query length cap.**
