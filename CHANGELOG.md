@@ -2,6 +2,30 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.365.0] - 2026-07-20
+
+### Fixed (Round 243 — reporting/scheduler/email audit: MEDIUM recipient validation)
+An adversarial audit of `server/reportGenerator.ts`, `reportScheduler.ts`, `complianceReportScheduler.ts`,
+and `emailService.ts` found the path broadly hardened (every metric query is tenant-scoped; RBAC present on
+every route; CSV formula injection defanged; HTML-email XSS escaped; PDF built via PDFKit `.text()`; no SMTP
+header injection — SendGrid JSON API; no SSRF; no path traversal; no fabricated data). One MEDIUM was fixed:
+
+- **MEDIUM — scheduled-report recipients unvalidated and unbounded.** A scheduled report emails the tenant's
+  executive PDF (offense/alert data) to every recipient on every run, and the list is analyst-controlled
+  (`POST`/`PUT /api/scheduled-reports`, `requireAnalyst`). The handlers stored `recipients` with no
+  email-format validation and no length cap, so an analyst could point them at arbitrary external addresses
+  and have the platform mail the tenant briefing out — a sanctioned exfiltration channel bypassing DLP —
+  while an unbounded list is a spam/reputation vector. New `validateReportRecipients` (in `reportScheduler.ts`)
+  rejects non-arrays, enforces a strict addr-spec (single `@`, no quotes/backslashes/commas/whitespace, no
+  consecutive dots, bounded lengths), caps the list at `MAX_REPORT_RECIPIENTS` (50), and
+  trims/lowercases/de-duplicates. Both routes reject an invalid list with 400 before persisting.
+- **LOW (folded in) — fragile PG array-literal escaping.** The recipient list was hand-built into a
+  `text[]` literal escaping only double-quotes, so a backslash produced a malformed literal (500). The strict
+  addr-spec above guarantees no breakout characters survive validation, so the validated values are safe to
+  embed — the quote-only escaping is retired.
+- New `tests/report-recipient-validation.test.ts` (20 checks), registered in CI. tsc clean; security-regression
+  gate green (719 invariants).
+
 ## [2.364.0] - 2026-07-20
 
 ### Fixed (Round 242 — deception-layer audit: HIGH stored-XSS on the shared origin)
