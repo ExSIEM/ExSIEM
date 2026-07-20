@@ -2,6 +2,42 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.369.0] - 2026-07-20
+
+### Fixed (Round 236 — proactive adversarial defect sweep: 3 confirmed defects)
+A four-lens adversarial sweep (cross-tenant/IDOR, SQL-injection, detection data-path, auth/RBAC/crash)
+found three real, concretely-reproduced defects; all fixed and verified. SQL-injection and broad
+cross-tenant IDOR came back clean (verified negatives).
+
+- **HIGH — multi-event threshold rules missed a burst that lands in one flush batch.**
+  `processFlushBatch` collapsed matches to one trigger per (rule, group) but kept the **earliest**
+  event; `fireIfThresholdMet` caps the window `COUNT(*)` at the trigger's own event time (`evtEnd`),
+  so every later event in the same batch was excluded → a threshold-N rule saw `count = 1` and never
+  fired. An SSH brute force / password spray / port scan completing inside a single batch was silently
+  missed. Fix (`server/realtimePipeline.ts`): the batch dedup now keeps the **latest**-timestamp match
+  per group, so the window covers the whole burst — while preserving the anti-backfill cap (an all-old
+  burst still anchors to its own newest-old time, never `now`). Live-proven: earliest-anchored fire
+  raises no alert, latest-anchored fire raises the brute-force alert (`tests/detection-burst-window.test.ts`).
+- **HIGH — EXQL `repeat`/`padleft`/`padright` had no output-length cap (worker-OOM DoS).** The count/
+  width comes straight from request-controlled query text and the builder runs across up to 10k fetched
+  rows; `eval x=repeat("A", 5000000)` stays under JS's per-string RangeError yet multiplies into tens of
+  GB and OOM-crashes the worker (uncatchable — the eval try/catch doesn't help). A single
+  `POST /api/exql/execute` sufficed. Fix (`server/exqlEngine.ts`): cap each produced string to
+  `EXQL_MAX_EVAL_STR` (1 MB) — `repeat` bounds by result length, `pad*` bound the target width. (The
+  sibling `makeresults` was already capped; these were missed.)
+- **MEDIUM — `POST /api/network-assets/discover` was not admin-gated and scanned all tenants** (this
+  sweep's third finding). The trigger was reachable by any authenticated role (every sibling
+  asset-mutation route is `requireAdmin`) and `discoverFromLogs` had no tenant filter, so a viewer could
+  bulk-mutate the asset inventory and kick a scan across **all tenants'** logs. This finding **converged
+  with the independent 2.366.0 (Round 244) fix** — the shipped remediation (`requireAdmin` + a
+  `tenantId`-scoped `discoverFromLogs`) is that one; gate invariant #453 locks it.
+
+### Testing
+- **`tests/detection-burst-window.test.ts` (NEW, live-Postgres)** wired into the DB-backed CI job.
+  Gate invariants **#451-#453** added (#453 verifies the 2.366.0 asset-discovery gate). Gate green,
+  smoke **13,882/0**, tsc clean, `npm audit --omit=dev` = 0; existing DB suites unaffected
+  (detection-e2e 6/6, acceptance-e2e 25/25).
+
 ## [2.368.0] - 2026-07-20
 
 ### Fixed (Round 245 — license/activation-key audit: LOW info-disclosure)

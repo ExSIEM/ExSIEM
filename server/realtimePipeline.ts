@@ -1272,11 +1272,22 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
       // duplicate opens its own SELECT-FOR-UPDATE transaction, exhausting the
       // connection pool ("timeout exceeded when trying to connect") so the alert
       // is never written. One check per group covers every event in the window.
+      // Keep the LATEST-timestamp match per (rule, group), not the first. The trigger
+      // log's own event time becomes the window-count upper bound (evtEnd) in
+      // fireIfThresholdMet — so anchoring on the earliest event of a burst that lands
+      // in ONE flush batch would exclude every later event in that same batch from the
+      // COUNT(*) (they are > evtEnd), and a threshold-N rule would see count=1 and never
+      // fire (an SSH brute force / password spray / port scan completing inside one batch
+      // was silently missed). Anchoring on the latest event covers the whole burst while
+      // preserving the anti-backfill cap (an all-old burst still anchors to its own
+      // newest-old timestamp, never now()).
       const dedup = new Map<string, { rule: CompiledRule; log: BatchLogEntry }>();
+      const ts = (m: { log: BatchLogEntry }) => new Date((m.log as any).timestamp ?? 0).getTime() || 0;
       for (const m of ruleMatches) {
         const groupVal = m.rule.groupByField ? String((m.log as any)[m.rule.groupByField] ?? "") : "";
         const key = `${m.rule.id}|${groupVal}`;
-        if (!dedup.has(key)) dedup.set(key, m);
+        const prev = dedup.get(key);
+        if (!prev || ts(m) > ts(prev)) dedup.set(key, m);
       }
       // Bound concurrency so even a wide fan-out of distinct groups can't open
       // more transactions than the pool can serve (each serializes internally

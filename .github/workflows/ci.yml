@@ -355,6 +355,8 @@ jobs:
         run: |
           psql "$DATABASE_URL" -c "CREATE TABLE IF NOT EXISTS cases (id varchar PRIMARY KEY DEFAULT gen_random_uuid(), offense_id varchar, tenant_id varchar)"
           npx tsx tests/audit-v16-fixes.test.ts
+      - name: Multi-event threshold burst window (burst in one flush batch still fires)
+        run: npx tsx tests/detection-burst-window.test.ts
       - name: Ingestion capacity benchmark (COPY-writer throughput, no silent loss)
         run: npx tsx tests/ingestion-load.bench.ts 20000 5000
 

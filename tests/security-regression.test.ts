@@ -5314,6 +5314,42 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers microsoft-dhcp: desc/ip/host/mac must map to indices 3/4/5/6 (Date and Time are separate columns)");
 }
 
+// ── 457. Multi-event threshold: batch dedup anchors on the LATEST burst event ──
+{
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  // fireIfThresholdMet caps the window count at the trigger's evtEnd, so the batch
+  // dedup MUST keep the latest-timestamp match per (rule,group) — anchoring on the
+  // first/earliest excludes later same-batch events and a threshold-N rule never fires.
+  ok(/const prev = dedup\.get\(key\);\s*\n\s*if \(!prev \|\| ts\(m\) > ts\(prev\)\) dedup\.set\(key, m\);/.test(rp),
+    "processFlushBatch dedup must keep the latest-timestamp match per group (burst-in-one-batch fires) — sweep R236");
+  ok(!/if \(!dedup\.has\(key\)\) dedup\.set\(key, m\);/.test(rp),
+    "processFlushBatch must NOT keep the first (earliest) match — that misses same-batch bursts");
+}
+
+// ── 458. EXQL eval string builders are output-length capped (no OOM DoS) ───────
+{
+  const ex = stripComments(read("server/exqlEngine.ts"));
+  ok(/const EXQL_MAX_EVAL_STR =/.test(ex),
+    "exqlEngine must define an output-length cap for eval string builders — DoS guard");
+  ok(/EXQL_MAX_EVAL_STR \/ base\.length/.test(ex) && /padStart\(Math\.min\([\s\S]*?EXQL_MAX_EVAL_STR\)/.test(ex) && /padEnd\(Math\.min\([\s\S]*?EXQL_MAX_EVAL_STR\)/.test(ex),
+    "exqlEngine repeat/padleft/padright must cap output length by EXQL_MAX_EVAL_STR (worker-OOM guard)");
+  ok(!/case 'repeat': return s0\(\)\.repeat\(Math\.max\(0, Number\(args\[1\]\) \|\| 0\)\);/.test(ex),
+    "exqlEngine 'repeat' must not use the uncapped count form");
+}
+
+// ── 459. Asset-discovery trigger is admin-gated + tenant-scoped (2.366.0) ───────
+{
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/app\.post\('\/api\/network-assets\/discover', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation/.test(rt),
+    "POST /api/network-assets/discover must be requireAdmin (mutates asset inventory) — sweep R236");
+  ok(/discoverFromLogs\(24 \* 60 \* 60 \* 1000, tenantId\)/.test(rt),
+    "the manual asset-discovery scan must be scoped to the caller's tenant");
+  const ad = stripComments(read("server/assetDiscovery.ts"));
+  ok(/export async function discoverFromLogs\(lookbackMs: number = 5 \* 60 \* 1000, tenantId\?: string\)/.test(ad) &&
+     /if \(tenantId\) conditions\.push\(eq\(securityLogs\.tenantId, tenantId\)\)/.test(ad),
+    "discoverFromLogs must honor an optional tenantId filter for the scoped manual scan");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

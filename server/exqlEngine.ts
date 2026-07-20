@@ -92,6 +92,12 @@ const log = createChildLogger("exql");
 
 // ReDoS protection: reject patterns that are too long or catastrophic.
 const MAX_REGEX_LEN = 500;
+// Cap the output length of per-row string builders (repeat/padleft/padright) in the
+// EXQL eval engine. The count/width comes from request-controlled query text and the
+// builder runs across up to 10k fetched rows; without a ceiling an uncapped repeat/pad
+// multiplies into tens of GB and OOM-crashes the worker. 1 MB per produced value is far
+// beyond any legitimate derived field yet keeps total bounded.
+const EXQL_MAX_EVAL_STR = 1_000_000;
 function safeRegex(pattern: string, flags = ""): RegExp | null {
   if (!pattern || pattern.length > MAX_REGEX_LEN) return null;
   // The old adjacent-quantifier heuristic (`(\+|\*|\{..\})\s*(\+|\*|\?)`) missed
@@ -6093,10 +6099,22 @@ function exprFunction(name: string, args: any[], row: Record<string, any>): any 
     case 'split':  return s0().split(String(args[1] ?? ','));
     case 'concat': return args.map(a => String(a ?? '')).join('');
     case 'join':   return (Array.isArray(args[0]) ? args[0] : [args[0]]).join(String(args[1] ?? ','));
-    case 'repeat': return s0().repeat(Math.max(0, Number(args[1]) || 0));
+    // repeat/padleft/padright: cap the OUTPUT length. These run per-row across up to
+    // 10k fetched rows, and the count/length comes straight from request-controlled
+    // query text — an uncapped `repeat("A", 5000000)` (or pad to a huge width) stays
+    // under JS's per-string RangeError yet multiplies across rows into tens of GB,
+    // OOM-crashing the worker (uncatchable, so the eval try/catch doesn't help). Cap
+    // each produced string to MAX_EVAL_STR — generous for any real derived field.
+    case 'repeat': {
+      const base = s0();
+      if (!base.length) return '';
+      const want = Math.max(0, Number(args[1]) || 0);
+      const n = Math.min(want, Math.floor(EXQL_MAX_EVAL_STR / base.length));
+      return base.repeat(n);
+    }
     case 'reverse': return s0().split('').reverse().join('');
-    case 'padleft':  return s0().padStart(Number(args[1]) || 0, String(args[2] ?? ' '));
-    case 'padright': return s0().padEnd(Number(args[1]) || 0, String(args[2] ?? ' '));
+    case 'padleft':  return s0().padStart(Math.min(Math.max(0, Number(args[1]) || 0), EXQL_MAX_EVAL_STR), String(args[2] ?? ' '));
+    case 'padright': return s0().padEnd(Math.min(Math.max(0, Number(args[1]) || 0), EXQL_MAX_EVAL_STR), String(args[2] ?? ' '));
     case 'contains': return s0().toLowerCase().includes(String(args[1] ?? '').toLowerCase());
     case 'startswith': return s0().toLowerCase().startsWith(String(args[1] ?? '').toLowerCase());
     case 'endswith':   return s0().toLowerCase().endsWith(String(args[1] ?? '').toLowerCase());
