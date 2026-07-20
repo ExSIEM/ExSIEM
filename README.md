@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.359.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.360.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.359.0) — Round 237: durable/queryable audit trail — compliance mutations now reach the audit store.**
+> **Latest (2.360.0) — Round 238: SAML SSO was broken end-to-end — now fixed.**
+> A functional defect from the RBAC audit's SAML lead: **SAML single sign-on never worked past the callback.** The verify callback passed `done(null, user[0])` (a raw DB row), but `isAuthenticated()`'s passport branch **requires** `user.expires_at` and reads `user.claims.sub` — a raw row has neither, so every SAML request returned **401** right after login. The verify now shapes the principal like OIDC (`claims.sub`/`email` + an `expires_at` envelope, env-tunable `SAML_SESSION_SECONDS`, default 8h); role/tenant are still re-read from the DB each request (fail-closed), and on expiry the user re-SSOs (SAML has no refresh token; the no-refresh path 401s cleanly). New `tests/saml-session-shape.test.ts` (10 checks). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+>
+> **Previous (2.359.0) — Round 237: durable/queryable audit trail — compliance mutations now reach the audit store.**
 > Closes the last audit-log finding: `auditLog()` wrote **only** to rotating winston files, so the ~90 mutating events (user/offense/IOC/dashboard/retention/config changes, data exports, lockdowns, MFA/security incidents) never reached the queryable `security_audit_events` DB table the admin audit UIs + compliance queries read — an admin destroying evidence left no trace. `auditLog()` now **dual-writes** the compliance-critical events (`DURABLE_AUDIT_EVENTS`) to the DB store: best-effort + non-blocking (a DB blip can't break the request or lose the winston line), storage lazy-imported (no import cycle), actor/tenant server-derived. Login/session events are excluded (localAuth writes them directly — no double write) and high-volume telemetry stays winston-only (no flood). One centralized change makes every existing call site durable. New `tests/audit-durable-store.test.ts` (29 checks). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
 >
 > **Previous (2.358.0) — Round 236: retention/compliance — legal-hold enforcement + platform-policy delete gate.**

@@ -2,6 +2,23 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.360.0] - 2026-07-19
+
+### Fixed (Round 238 — SAML SSO was broken end-to-end)
+A functional defect found while chasing the RBAC audit's SAML INFO lead: **SAML single sign-on never worked
+past the callback redirect.** The SAML verify callback passed `done(null, user[0])` — a **raw DB user row** —
+but the passport branch of `isAuthenticated()` **requires** `user.expires_at`
+(`if (!req.isAuthenticated() || !user?.expires_at) → 401`) and reads `user.claims.sub` to re-read the user's
+role/tenant from the DB on every request. A raw row has **neither**, so every request from a
+SAML-authenticated user returned **401** immediately after a successful login.
+
+The verify callback now shapes the principal like the OIDC one: `claims.sub` / `claims.email` plus an
+`expires_at` session envelope (env-tunable `SAML_SESSION_SECONDS`, default 8h, 5-minute floor).
+`serializeUser`/`deserializeUser` pass the whole object through, so the fields persist across requests;
+role/tenant are still re-read from the DB each request (fail-closed). SAML has no refresh token, so on expiry
+the user simply re-SSOs — the no-refresh path in `isAuthenticated` 401s cleanly. New
+`tests/saml-session-shape.test.ts` (10 checks). tsc + security gate green.
+
 ## [2.359.0] - 2026-07-19
 
 ### Fixed (Round 237 — audit-log/retention audit: durable/queryable audit trail)
