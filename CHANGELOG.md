@@ -2,6 +2,46 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.367.0] - 2026-07-20
+
+### Fixed (Round 223 — multi-agent hunt: UEBA, parsers, REST validation, tenant create)
+A five-lane parallel hunt (client React contract-drift, log-parser corpus, out-of-box detection-rule content,
+UEBA/BLADE detectors, REST input-validation/schema). SOAR/compliance/provisioning and most parser/rule content
+audited clean; six defects were confirmed against source and fixed.
+
+- **MEDIUM — UEBA `detectBruteForce` escalated accounts failing auth BELOW their own baseline.** `zScore()` returns
+  an ABSOLUTE deviation, but the baseline severity bump fired on `baselineZ >= HIGH` with no high-side guard — so a
+  service account whose failed-auth rate dropped far below its 14-day baseline (e.g. repaired creds) was escalated
+  one tier to critical, spawning a spurious alert + BLADE offense + inflated entity risk. Now gated on
+  `cycleRate > baseline.mean`, matching every sibling z-score detector. (`server/uebaEngine.ts`)
+- **MEDIUM — the auditd parser stored the literal `"?"` as sourceIp/hostname.** Linux auditd emits `addr=?` /
+  `hostname=?` for every local (non-network) event — nearly all sudo/cron/local-login/PAM records — and the KV pass
+  captured the truthy `"?"` straight into `sourceIp`/`hostname`, polluting IP-based correlation/enrichment/threat
+  lookups. `"?"` (and empty) is now treated as absent. Runtime-verified. (`server/logParsers.ts`)
+- **LOW — Microsoft DHCP parser column mapping was shifted one left.** The `DhcpSrvLog` CSV is
+  `ID,Date,Time,Description,IP,Host,MAC` (Date and Time are separate columns), but the parser read fields starting at
+  index 3−1, so `ip` read the Description column, `destinationIp` was dropped, and `action` showed the timestamp.
+  Remapped to indices 3/4/5/6. Runtime-verified. (`server/logParsers.ts`)
+- **LOW — `GET /api/cases?limit=abc` returned a 500.** `?? "100"` only covers a missing param; a non-numeric value
+  parsed to NaN, which poisons `Math.min/max` and reaches `.limit(NaN)` → Postgres rejects binding `"NaN"`. Now falls
+  back on non-finite input. (`server/caseRoutes.ts`)
+- **LOW — `GET /api/netflow/flows?page=0` returned a 500.** `page` was not floored to ≥1, so `page=0`/negative
+  yielded a negative OFFSET, which Postgres rejects. Now `Math.max(1, …)` like every other paginated handler.
+  (`server/netflowRoutes.ts`)
+- **LOW — blank agent IDs collided on a UNIQUE constraint when creating a second tenant.** `bindplane_agent_id` /
+  `fluentbit_agent_id` are UNIQUE + nullable; the create form sends `""` for a blank id, so a second blank-id tenant
+  hit a 23505 unique violation surfaced as a confusing "already exists" toast. `POST /api/tenants` now coerces
+  empty/whitespace to null so blanks store as NULL. (`server/routes.ts`)
+
+Adds invariants **#451–#456** → security-regression gate 725 checks, all green. `tsc --noEmit` clean.
+
+### Deferred
+- An inert out-of-box AWS/GCP cloud-rule cluster (~8 rules in `outOfBoxRules.ts`): the AND-regex requires a second
+  token (from CloudTrail `requestParameters`/`eventSource`) that `parseCloudTrail`/`parseGCPAuditLog` never place in
+  `message`, so enabled critical/high rules (IAM privilege-escalation, S3-public, Lambda-backdoor, EBS-snapshot-exfil,
+  SCP-removal, GCP owner-grant/firewall/SA-impersonation) can never fire. Fixing requires per-rule runtime
+  verification against the compiled matcher — tracked for a focused next round.
+
 ## [2.366.0] - 2026-07-20
 
 ### Fixed (Round 244 — asset/network-discovery audit: two MEDIUM)
@@ -27,6 +67,7 @@ tenant isolation, SQL safety, SSRF, and RBAC-on-writes all sound. Two MEDIUM def
 - New `tests/asset-discovery-tenant-scope.test.ts` (11 checks), registered in CI. tsc clean; security-regression
   gate green (719 invariants).
 
+
 ## [2.365.0] - 2026-07-20
 
 ### Fixed (Round 243 — reporting/scheduler/email audit: MEDIUM recipient validation)
@@ -50,6 +91,7 @@ header injection — SendGrid JSON API; no SSRF; no path traversal; no fabricate
   embed — the quote-only escaping is retired.
 - New `tests/report-recipient-validation.test.ts` (20 checks), registered in CI. tsc clean; security-regression
   gate green (719 invariants).
+
 
 ## [2.364.0] - 2026-07-20
 

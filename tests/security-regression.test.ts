@@ -5256,6 +5256,64 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "OIDC upsert must refuse an explicitly IdP-unverified email");
 }
 
+// ── 451. UEBA brute-force baseline bump must be HIGH-side only (zScore is absolute) ─
+{
+  const ue = stripComments(read("server/uebaEngine.ts"));
+  // zScore() returns an ABSOLUTE deviation, so escalating detectBruteForce severity on
+  // baselineZ alone also fires for accounts failing auth far BELOW their own baseline
+  // (a repaired service account) — a spurious critical alert + BLADE offense. The bump
+  // must be gated on the high side (cycleRate > baseline.mean), like every sibling detector.
+  ok(/if \(baselineZ >= CONFIG\.HIGH_SEVERITY_ZSCORE && cycleRate > baseline!?\.mean\)/.test(ue),
+    "uebaEngine detectBruteForce: baseline severity bump must require cycleRate > baseline.mean (high-side only)");
+}
+
+// ── 452. GET /api/cases pagination must survive a non-numeric limit/offset ─
+{
+  const cr = stripComments(read("server/caseRoutes.ts"));
+  // `?? "100"` only covers a missing param; ?limit=abc parses to NaN which poisons
+  // Math.min/max and reaches .limit(NaN) → Postgres 500. Must fall back on non-finite input.
+  ok(/Number\.isFinite\(rawLimit\) \? rawLimit : 100/.test(cr) && /Number\.isFinite\(rawOffset\) \? rawOffset : 0/.test(cr),
+    "caseRoutes GET /api/cases: limit/offset must fall back on non-finite (NaN) input, not reach .limit(NaN)");
+}
+
+// ── 453. GET /api/netflow/flows page must be floored to >= 1 (no negative OFFSET) ─
+{
+  const nf = stripComments(read("server/netflowRoutes.ts"));
+  // An unfloored ?page=0/negative yields a NEGATIVE OFFSET, which Postgres rejects → 500.
+  ok(/const page\s+= Math\.max\(1, parseIntOrUndef\(req\.query\.page\) \?\? 1\);/.test(nf),
+    "netflowRoutes GET /flows: page must be floored to >= 1 so OFFSET can't go negative");
+}
+
+// ── 454. Tenant create must coerce blank agent IDs to null (UNIQUE-constraint collision) ─
+{
+  const rt = stripComments(read("server/routes.ts"));
+  // bindplane_agent_id / fluentbit_agent_id are UNIQUE + nullable; the create form sends ""
+  // for a blank id, so a second blank-id tenant collided on the unique constraint (23505).
+  // POST /api/tenants must coerce empty/whitespace to null so blanks store as NULL, not "".
+  ok(/for \(const k of \["bindplaneAgentId", "fluentbitAgentId"\] as const\)/.test(rt) &&
+     /\(tenantData as any\)\[k\]\.trim\(\) === ""[\s\S]{0,80}\(tenantData as any\)\[k\] = null;/.test(rt),
+    "routes POST /api/tenants: must coerce blank bindplane/fluentbit agent IDs to null to avoid a UNIQUE collision");
+}
+
+// ── 455. auditd parser must not store the literal "?" as sourceIp/hostname ─
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // auditd emits addr=? / hostname=? for local (non-network) events; the literal "?" used to
+  // land in sourceIp/hostname, polluting IP correlation/enrichment. Must treat "?" as absent.
+  ok(/const auditAddr = fields\.addr && fields\.addr !== "\?" \? fields\.addr : undefined;/.test(lp) &&
+     /sourceIp: auditAddr \|\| auditHost,/.test(lp),
+    "logParsers auditd: addr=?/hostname=? must be treated as absent, not stored as the literal '?'");
+}
+
+// ── 456. Microsoft DHCP parser column mapping (Date/Time are separate columns) ─
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // The DhcpSrvLog CSV is ID,Date,Time,Description,IP,Host,MAC — fields start at index 3.
+  // The prior mapping was shifted one left, dropping destinationIp and mislabeling action.
+  ok(/const desc = parts\[3\]\?\.trim\(\);\s*\n\s*const ip\s+= parts\[4\]\?\.trim\(\);\s*\n\s*const host = parts\[5\]\?\.trim\(\);\s*\n\s*const mac\s+= parts\[6\]\?\.trim\(\);/.test(lp),
+    "logParsers microsoft-dhcp: desc/ip/host/mac must map to indices 3/4/5/6 (Date and Time are separate columns)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

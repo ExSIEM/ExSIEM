@@ -3354,6 +3354,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (tenantData.apiQuotaPerMinute != null && (!Number.isInteger(tenantData.apiQuotaPerMinute) || tenantData.apiQuotaPerMinute < 0)) {
         return res.status(400).json({ message: "apiQuotaPerMinute must be a non-negative integer" });
       }
+      // bindplane_agent_id / fluentbit_agent_id are UNIQUE + nullable: Postgres allows many
+      // NULLs but not two identical ''. The create form sends "" for a blank agent ID, so a
+      // second blank-ID tenant collided on the unique constraint (23505 → a confusing
+      // "already exists" toast). Coerce empty/whitespace to null so blanks store as NULL.
+      for (const k of ["bindplaneAgentId", "fluentbitAgentId"] as const) {
+        if (typeof (tenantData as any)[k] === "string" && (tenantData as any)[k].trim() === "") {
+          (tenantData as any)[k] = null;
+        }
+      }
       const tenant = await storage.createTenant(tenantData);
       // Seed the built-in Administrator/Analyst/Viewer roles so a brand-new
       // tenant has working RBAC immediately (previously roles existed only for

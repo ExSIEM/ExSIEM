@@ -53,8 +53,11 @@ function timeRangeToMs(range: string): number {
 
 router.get("/flows", async (req: Request, res: Response) => {
   try {
-    const page     = parseIntOrUndef(req.query.page)     ?? 1;
-    const pageSize = Math.min(parseIntOrUndef(req.query.pageSize) ?? 50, 500);
+    // Floor page/pageSize to >= 1 — an unfloored ?page=0 (or negative) yields a NEGATIVE
+    // OFFSET, which Postgres rejects ("OFFSET must not be negative") → 500. Matches the
+    // Math.max(1, …) guard every other paginated handler uses.
+    const page     = Math.max(1, parseIntOrUndef(req.query.page) ?? 1);
+    const pageSize = Math.min(Math.max(1, parseIntOrUndef(req.query.pageSize) ?? 50), 500);
     const offset   = (page - 1) * pageSize;
 
     const tenantId = (req as any).tenantId as string;

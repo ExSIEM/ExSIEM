@@ -823,6 +823,12 @@ function parseAuditd(line: string): NormalizedLog | null {
     ? (res ? `${op}:${res}` : op)
     : isExec && fields.exe ? `exec:${fields.exe}` : undefined;
 
+  // auditd emits addr=? and hostname=? for every LOCAL (non-network) event — nearly all
+  // sudo/cron/local-login/PAM records. The generic KV pass captures the literal "?" (truthy),
+  // so it used to land in sourceIp/hostname, polluting IP-based correlation/enrichment/threat
+  // lookups with a bogus "?" address. Treat "?" (and empty) as absent.
+  const auditAddr = fields.addr && fields.addr !== "?" ? fields.addr : undefined;
+  const auditHost = fields.hostname && fields.hostname !== "?" ? fields.hostname : undefined;
   return {
     timestamp: auditMatch ? new Date(parseFloat(auditMatch[1]) * 1000) : new Date(),
     source: "auditd",
@@ -830,8 +836,8 @@ function parseAuditd(line: string): NormalizedLog | null {
     category: isAuth ? "authentication" : isExec ? "process" : "audit",
     message: line,
     user: fields.acct || fields.uid || fields.auid,
-    sourceIp: fields.addr || fields.hostname,
-    hostname: fields.hostname,
+    sourceIp: auditAddr || auditHost,
+    hostname: auditHost,
     action,
     rawLine: line,
     parserUsed: "auditd",
@@ -41712,11 +41718,15 @@ function parseMicrosoftDHCP(line: string): NormalizedLog | null {
   if (!/dhcp.*\d+,\d{2}\/\d{2}\/\d{4}|DhcpSrv|DHCP.*Assign|DHCP.*Release|DHCP.*Deny/i.test(line)) return null;
   const parts = line.split(",");
   if (parts.length < 5) return null;
+  // Columns are ID,Date,Time,Description,IP,Host,MAC — Date and Time are SEPARATE columns,
+  // so the fields start at index 3. The prior mapping was shifted one left (ip read the
+  // Description column, host read the IP, mac read the Host, desc read the Time), which
+  // dropped destinationIp and put the timestamp in `action`.
   const eventId = parts[0]?.trim();
-  const ip = parts[3]?.trim() || parts[4]?.trim();
-  const host = parts[4]?.trim() || parts[5]?.trim();
-  const mac = parts[5]?.trim() || parts[6]?.trim();
-  const desc = parts[2]?.trim() || parts[3]?.trim();
+  const desc = parts[3]?.trim();
+  const ip   = parts[4]?.trim();
+  const host = parts[5]?.trim();
+  const mac  = parts[6]?.trim();
   const isDenied = /deny|decline|nack/i.test(eventId || desc || "");
   if (!/^\d+$/.test(eventId)) return null;
   return {

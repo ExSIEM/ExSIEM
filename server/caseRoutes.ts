@@ -283,10 +283,13 @@ export function registerCaseRoutes(app: any) {
       if (status && !VALID_STATUSES.has(status)) return res.status(400).json({ error: "Invalid status" });
       if (priority && !VALID_PRIORITIES.has(priority)) return res.status(400).json({ error: "Invalid priority" });
 
-      const rawLimit = parseInt(req.query.limit ?? "100", 10);
-      const rawOffset = parseInt(req.query.offset ?? "0", 10);
-      const limit = Math.min(Math.max(rawLimit, 1), 200);
-      const offset = Math.max(rawOffset, 0);
+      // `?? "100"` only covers a MISSING param; a non-numeric value (?limit=abc) parses to
+      // NaN, which poisons Math.min/max (→ NaN) and reaches .limit(NaN) → pg binds "NaN" →
+      // Postgres 500 ("invalid input syntax for type bigint"). Fall back on non-finite input.
+      const rawLimit = parseInt(req.query.limit as string, 10);
+      const rawOffset = parseInt(req.query.offset as string, 10);
+      const limit = Math.min(Math.max(Number.isFinite(rawLimit) ? rawLimit : 100, 1), 200);
+      const offset = Math.max(Number.isFinite(rawOffset) ? rawOffset : 0, 0);
 
       const conditions: any[] = [eq(cases.tenantId, tenantId)];
       if (status) conditions.push(eq(cases.status, status as any));

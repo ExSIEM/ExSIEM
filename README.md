@@ -9,16 +9,31 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.366.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.367.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.366.0) — Round 244: asset-discovery audit — tenant-scope discovery + RBAC-gate the manual trigger.**
+> **Latest (2.367.0) — Round 223: multi-agent hunt (client React, parsers, detection-rule content, UEBA/BLADE, REST validation) — 6 fixes.**
+> **MEDIUM — UEBA brute-force escalated accounts failing auth *below* their own baseline.** `detectBruteForce` bumped
+> severity on an absolute z-score with no high-side guard, so a service account whose failure rate dropped far below
+> its 14-day baseline was escalated to critical → a spurious alert + BLADE offense; now gated on `cycleRate > mean`
+> like every sibling detector. **MEDIUM — the auditd parser stored the literal `"?"` as sourceIp/hostname** for local
+> (sudo/cron/PAM) events (auditd emits `addr=?`/`hostname=?`), polluting IP correlation; `"?"` is now treated as
+> absent. **LOW×4** — Microsoft DHCP parser column mapping was shifted one left (Date/Time are separate columns),
+> dropping `destinationIp`; `GET /api/cases?limit=abc` (NaN→`.limit(NaN)`) and `GET /api/netflow/flows?page=0`
+> (negative OFFSET) both 500'd on bad input; and blank BindPlane/Fluent-Bit agent IDs (`""`) collided on a UNIQUE
+> constraint when creating a second tenant (now coerced to null). Runtime-proven (auditd + DHCP parsers). Adds
+> invariants #451–#456. **Deferred:** an inert AWS/GCP out-of-box rule cluster (AND-regex needs a `requestParameters`
+> token the parser never puts in `message`) — tracked for a focused round. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.366.0) — Round 244: asset-discovery audit — tenant-scope discovery + RBAC-gate the manual trigger.**
 > An adversarial audit of the asset/network subsystem found two MEDIUM-class defects. (1) The background discovery sweep ran a single global `.limit(500)` scan across *all* tenants, so one tenant flooding logs with distinct public IPs consumed the whole budget and starved others' discovery. `discoverFromLogs` now accepts an optional `tenantId` (scoping the scan under a per-tenant cap) and a new `discoverAllTenants` driver fans the sweep out per tenant — no single tenant can starve the rest. (2) `POST /api/network-assets/discover` was gated only by `isAuthenticated` (every other asset write requires `requireAdmin`) and ignored `req.tenantId`, letting any user kick a global cross-tenant scan; it's now `requireAdmin`-gated and tenant-scoped. The rest audited clean (tenant isolation solid, no SQL injection, no SSRF/active-scan, no fabricated assets). Baseline-poisoning hardening (robust statistics) tracked as a design follow-up. New `tests/asset-discovery-tenant-scope.test.ts` (11 checks). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+> **Previous (2.365.0) — Round 243: reporting audit — validate scheduled-report recipients (exfil/spam channel).**
+
 
 > **Round 243: reporting audit — validate scheduled-report recipients (exfil/spam channel).**
 > A scheduled report emails the tenant's executive PDF (offense/alert data) to every recipient on every run, and the list is analyst-controlled. The `POST`/`PUT /api/scheduled-reports` handlers stored recipients with no email-format check and no length bound — so an analyst could set recipients to arbitrary external addresses and have the platform mail the tenant briefing out (a sanctioned exfiltration channel bypassing DLP), with an unbounded list also a spam vector. New `validateReportRecipients` enforces a strict addr-spec (single `@`, no quotes/backslashes/commas/whitespace/consecutive-dots), caps the list at 50, and trims/lowercases/de-duplicates; both routes now reject an invalid list with 400 before persisting. The strictness also retires the fragile quote-only escaping of the hand-built PG `text[]` literal. The rest of the reporting/scheduler/email path audited clean (tenant-scoped queries, RBAC present, CSV/HTML/PDF injection defended, no SMTP header injection, no SSRF). New `tests/report-recipient-validation.test.ts` (20 checks). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
 
-> **Round 242: deception-layer audit — HIGH stored-XSS on the shared origin, neutralized.**
-> An adversarial audit of the deception engine found a **HIGH** stored-XSS: the honeypot dispatcher serves on the shared product origin (same-origin with the SPA + every tenant's session cookies) and is mounted *before* helmet, so trap responses had no CSP. `sendTrapResponse` set `Content-Type` verbatim from the admin-controlled `responseTemplate.contentType` and sent `content` as-is, so `text/html` + `<script>…</script>` executed attacker JS in the real origin — reachable by any unauthenticated visitor lured to the decoy path. `sendTrapResponse` now hardens every trap response independent of middleware order: a content-type allowlist (unknown → `text/plain`), a strict CSP with `sandbox` (opaque origin, scripts/forms/same-origin disabled) + `default-src 'none'`, `nosniff`, `X-Frame-Options: DENY`, and a 64 KiB cap. `text/html` stays allowed (a fake login page is a legitimate decoy) but is rendered inert. New `tests/deception-trap-response-xss.test.ts` (11 checks). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+> **Previous (2.364.0) — Round 242: deception-layer audit — HIGH stored-XSS on the shared origin, neutralized.**
+
 
 > **Round 241: vuln-scan/threat-rule audit — role-gate mutating scan + validate rule severity.**
 > An adversarial audit of the vulnerability scanner + agent threat-scan path found two within-tenant defects. (1) `POST /api/assets/:id/vuln-scan` reconciles `vulnerability_findings` (creating findings and flipping active ones to *resolved*) but was gated only by `isAuthenticated` — a viewer-role user could force reconciliation cycles that mask open CVE findings. It now requires `requireAnalyst`, matching every other mutating security-state route. (2) `POST /api/threat-rules` stored the row-level `severity` unvalidated and shipped it fleet-wide via `GET /api/agents/threat-rules`, bypassing the embedded validator — a content-dev could distribute an arbitrary/oversized severity mapping to no agent log level. The create route now rejects any severity outside `VALID_SEVERITIES`. The rest of the scanner audited clean (no SSRF — OSV endpoints are hardcoded HTTPS with body-only user input; no command injection; no fabricated CVE data). New `tests/vuln-scan-authz-severity.test.ts` (8 checks). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).

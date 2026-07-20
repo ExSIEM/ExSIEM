@@ -1403,8 +1403,12 @@ function detectBruteForce(tenantId: string, logs: any[]): DetectedAnomaly[] {
 
     let severity: "critical" | "high" | "medium" | "low" =
       data.count >= 50 ? "critical" : data.count >= 20 ? "high" : data.count >= 10 ? "medium" : "low";
-    if (baselineZ >= CONFIG.HIGH_SEVERITY_ZSCORE) {
-      // Bump up one tier when the baseline deviation is extreme.
+    if (baselineZ >= CONFIG.HIGH_SEVERITY_ZSCORE && cycleRate > baseline!.mean) {
+      // Bump up one tier when the baseline deviation is extreme — but ONLY on the HIGH
+      // side. zScore() is an ABSOLUTE deviation, so without the `cycleRate > mean` guard a
+      // user failing auth far BELOW its own baseline (e.g. a fixed service account whose
+      // creds got repaired) would be escalated to critical and spawn a spurious alert +
+      // BLADE offense. Every sibling z-score detector pairs the bump with this same guard.
       severity = severity === "low" ? "medium" : severity === "medium" ? "high" : "critical";
     }
 
