@@ -8950,13 +8950,19 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Manually trigger asset auto-discovery for the current tenant (scans last 24h of logs)
-  app.post('/api/network-assets/discover', apiLimiter, isAuthenticated, enforceTenantIsolation, async (_req: any, res) => {
+  app.post('/api/network-assets/discover', apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
+      // Scope the manual scan to the caller's tenant. Previously this ran an
+      // ungated (isAuthenticated-only) GLOBAL, all-tenant 24h scan + bulk upsert
+      // — any user could kick a heavy cross-tenant job, and its 500-row budget
+      // was shared across tenants. Now requireAdmin-gated and tenant-scoped via
+      // req.tenantId, so it only discovers the caller's own assets.
       // Run a genuine one-shot discovery pass over the last 24h. Do NOT call
       // startAssetDiscovery here: on a non-leader worker (where its _timer is
       // null) that would spin up an ungated 24h setInterval that then runs
       // indefinitely on that worker. discoverFromLogs does exactly one pass.
-      discoverFromLogs(24 * 60 * 60 * 1000).catch((e: any) =>
+      const tenantId = (req as any).tenantId;
+      discoverFromLogs(24 * 60 * 60 * 1000, tenantId).catch((e: any) =>
         routeLog.error(`Manual asset discovery failed: ${e?.message ?? String(e)}`, { stack: e?.stack }));
       res.json({ message: "Asset discovery scan triggered. New assets will appear within a few seconds." });
     } catch (error: any) {

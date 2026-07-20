@@ -31,8 +31,24 @@ function isRoutablePublicIP(ip: string): boolean {
 // Simple IP validation
 const IP_RE = /^(\d{1,3}\.){3}\d{1,3}$|^[0-9a-fA-F:]{2,39}$/;
 
-export async function discoverFromLogs(lookbackMs: number = 5 * 60 * 1000) {
+const PER_TENANT_ROW_CAP = 500;
+
+// Scan recent logs for new public source IPs and upsert them as assets.
+// `tenantId` scopes the scan to one tenant: when supplied, the row cap applies to
+// THAT tenant alone, so one noisy tenant can't consume a global budget and starve
+// others' discovery (the manual trigger always passes it; the background sweep
+// fans out per tenant — see discoverAllTenants). Omitting it preserves the old
+// all-tenant single-pass behavior for any legacy caller.
+export async function discoverFromLogs(lookbackMs: number = 5 * 60 * 1000, tenantId?: string) {
   const since = new Date(Date.now() - lookbackMs);
+
+  const conditions = [
+    gte(securityLogs.timestamp, since),
+    isNotNull(securityLogs.sourceIp),
+    isNotNull(securityLogs.tenantId),
+    ne(securityLogs.sourceIp, ""),
+  ];
+  if (tenantId) conditions.push(eq(securityLogs.tenantId, tenantId));
 
   // Fetch distinct (tenantId, sourceIp) pairs seen in the lookback window
   const rows = await db
@@ -42,15 +58,8 @@ export async function discoverFromLogs(lookbackMs: number = 5 * 60 * 1000) {
       source: securityLogs.source,
     })
     .from(securityLogs)
-    .where(
-      and(
-        gte(securityLogs.timestamp, since),
-        isNotNull(securityLogs.sourceIp),
-        isNotNull(securityLogs.tenantId),
-        ne(securityLogs.sourceIp, ""),
-      ),
-    )
-    .limit(500);
+    .where(and(...conditions))
+    .limit(PER_TENANT_ROW_CAP);
 
   // Deduplicate by (tenantId, ip) and filter invalid/private IPs
   const seen = new Map<string, { tenantId: string; ip: string; source: string | null }>();
@@ -99,16 +108,42 @@ export async function discoverFromLogs(lookbackMs: number = 5 * 60 * 1000) {
   }
 }
 
+// Cap on tenants processed per background sweep — a backstop against an
+// unbounded fan-out, not an expected limit (real deployments have far fewer).
+const MAX_TENANTS_PER_SWEEP = 2000;
+
+// Background sweep: enumerate tenants with recent activity and run discovery for
+// each one under its OWN row cap. This replaces a single global .limit(500) scan
+// in which one high-volume tenant could consume the entire budget and leave other
+// tenants' new assets permanently undiscovered while the flood continued.
+export async function discoverAllTenants(lookbackMs: number = 5 * 60 * 1000) {
+  const since = new Date(Date.now() - lookbackMs);
+  const tenants = await db
+    .selectDistinct({ tenantId: securityLogs.tenantId })
+    .from(securityLogs)
+    .where(and(gte(securityLogs.timestamp, since), isNotNull(securityLogs.tenantId)))
+    .limit(MAX_TENANTS_PER_SWEEP);
+  for (const { tenantId } of tenants) {
+    if (!tenantId) continue;
+    try {
+      await discoverFromLogs(lookbackMs, tenantId);
+    } catch (e: any) {
+      log.warn(`Asset discovery failed for tenant ${tenantId}: ${e?.message ?? String(e)}`, { stack: e?.stack });
+    }
+  }
+}
+
 let _timer: ReturnType<typeof setInterval> | null = null;
 
 export function startAssetDiscovery(intervalMs: number = 5 * 60 * 1000) {
   if (_timer) return;
-  // Run once immediately (5-min lookback), then on the interval
-  discoverFromLogs(intervalMs).catch((e: any) =>
+  // Run once immediately (5-min lookback), then on the interval — per-tenant so
+  // no single tenant starves the others.
+  discoverAllTenants(intervalMs).catch((e: any) =>
     log.error(`Initial asset discovery failed: ${e?.message ?? String(e)}${e?.cause?.message ? ` | cause: ${e.cause.message}` : ''}`, { stack: e?.stack }),
   );
   _timer = setInterval(() => {
-    discoverFromLogs(intervalMs).catch((e: any) =>
+    discoverAllTenants(intervalMs).catch((e: any) =>
       log.error(`Periodic asset discovery failed: ${e?.message ?? String(e)}${e?.cause?.message ? ` | cause: ${e.cause.message}` : ''}`, { stack: e?.stack }),
     );
   }, intervalMs);

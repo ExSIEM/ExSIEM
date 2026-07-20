@@ -263,6 +263,8 @@ jobs:
         run: npx tsx tests/deception-trap-response-xss.test.ts
       - name: Scheduled-report recipient validation (analyst-set recipients must be well-formed + bounded — no exfil/spam channel; PG array literal safe)
         run: npx tsx tests/report-recipient-validation.test.ts
+      - name: Asset-discovery tenant scope (background sweep fans out per tenant — no global-budget starvation; manual trigger requireAdmin + tenant-scoped)
+        run: npx tsx tests/asset-discovery-tenant-scope.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)
