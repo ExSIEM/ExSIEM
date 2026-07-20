@@ -2,6 +2,30 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.362.0] - 2026-07-20
+
+### Fixed (Round 240 — backup/restore/DR audit: LOW hardening pair)
+Closing the two LOW items tracked from the backup/restore/DR audit (which was otherwise clean — no restore
+route ingests an untrusted backup file, and secret redaction is complete for the current schema). Both are
+about the **unencrypted per-table export** at `GET /api/exports/:tableName`.
+
+- **LOW — silent export truncation.** `exportTableData` hardcoded `.limit(50000)` and returned only
+  `{ data, filename }`, so a 50k-row file was indistinguishable from a complete table whether the source held
+  50k or 5M rows — a compliance/DR footgun where a partial export reads as authoritative. It now fetches
+  `EXPORT_ROW_CAP + 1` to **detect** overflow, slices back to the cap, logs a warning, and returns
+  `truncated` / `rowCount`, which the route echoes as `X-Export-Truncated` / `X-Export-Row-Count` response
+  headers. No behavior change below the cap.
+- **LOW — redaction drift risk (fail-closed gate).** Secret-column stripping via `BACKUP_REDACTED_FIELDS`
+  was manual and drift-prone: a newly-exported table, or a new secret column on an existing one, would leak
+  in **cleartext** unless someone remembered to update the map. Added a CI gate that enumerates the ACTUAL
+  Drizzle columns of every exported table and **fails the build** if any column matching
+  `/secret|password|token|hash|credential|key/i` is not in the redaction map. It also asserts each redaction
+  entry names a real column, catching the silent-no-op typo class the map's own comment warns about. Today
+  the only matches (`users.passwordHash`, `users.mfaSecret`, `integration_connectors.credentialSecretId`)
+  are all redacted — the gate keeps it that way as the schema evolves.
+- New `tests/backup-redaction-gate.test.ts` (24 checks) and `tests/backup-export-truncation.test.ts`
+  (10 checks), both registered in CI. tsc clean; security-regression gate green (719 invariants).
+
 ## [2.361.0] - 2026-07-19
 
 ### Fixed (Round 239 — OIDC/OAuth SSO audit: HIGH account-takeover via IdP email)
