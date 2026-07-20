@@ -2,6 +2,25 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.377.0] - 2026-07-20
+
+### Fixed (Round 253 — deception cross-tenant custom-path collision: deferred design item)
+The honeypot dispatcher's `activeRoutes` map is keyed purely by path (global, no tenant dimension), so a
+tenant admin could register a custom honeypot on a path a **different** tenant already occupies — the second
+row shadows the first, serving the wrong tenant's `responseTemplate` and mis-attributing the original
+tenant's trap hits (a cross-tenant hijack/suppression of a decoy).
+
+- New `assertHoneypotPathAvailable(path, tenantId)` refuses a custom path that another tenant already has an
+  ACTIVE honeypot on (throws `HONEYPOT_PATH_TAKEN` → HTTP 409). Enforced in `createHoneypot` **and** in the
+  path-changing `PATCH /api/deception/honeypots/:id` (which writes the row directly and would otherwise be a
+  bypass). Built-in standard decoy paths (`/.env`, `/admin`, …) are intentionally shared across every tenant
+  and are exempt — they are seeded per-tenant by design.
+- The remaining deception items — per-tenant dispatch/attribution on *shared built-in* paths, and SPA-route
+  shadowing — require a larger architectural change (host/prefix-scoped decoy namespacing) and stay tracked
+  for a dedicated round; this closes the concrete custom-path cross-tenant hijack.
+- New `tests/deception-path-collision.test.ts` (8 checks), registered in CI. tsc clean; security-regression
+  gate green.
+
 ## [2.376.0] - 2026-07-20
 
 ### Fixed
