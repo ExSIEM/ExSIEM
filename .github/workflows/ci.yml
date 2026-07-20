@@ -287,6 +287,8 @@ jobs:
         run: npx tsx tests/api-key-strict-write-floor.test.ts
       - name: Deception SPA reserved roots (fail-closed: honeypots can't shadow any SPA client route; built-in decoy paths stay registerable)
         run: npx tsx tests/deception-spa-reserved-roots.test.ts
+      - name: Deception platform-owned built-ins (shared scan-bait seeded once under platform tenant; idempotent migration; deterministic attribution)
+        run: npx tsx tests/deception-platform-builtins.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)

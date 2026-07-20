@@ -17,7 +17,17 @@ import type { Express, Request, Response, NextFunction } from "express";
 import { db } from "./db";
 import { wsManager } from "./websocket";
 import { createChildLogger } from "./logger";
-import { alerts, tenants } from "@shared/schema";
+import { alerts, tenants, DEFAULT_TENANT_ID } from "@shared/schema";
+
+// Built-in decoy paths (/.env, /admin, …) are generic internet scan-bait served on
+// the SHARED product origin, not tenant-specific infrastructure. Owning them ONCE
+// under the platform/system tenant (rather than seeding an identical copy per
+// tenant) means a probe produces a single platform-level detection instead of
+// firing an arbitrary tenant's trap (silent loss for the rest) or every tenant's
+// (fleet-wide background-scan noise). Custom, tenant-planted decoys stay
+// tenant-scoped (and single-owner via the collision guard).
+const PLATFORM_TENANT_ID = DEFAULT_TENANT_ID;
+import { workerId } from "./cluster";
 import {
   pgTable, text, varchar, timestamp, jsonb, integer, boolean, index,
 } from "drizzle-orm/pg-core";
@@ -549,6 +559,18 @@ function registerHoneypotRoute(app: Express, honeypot: Honeypot): void {
 // at runtime long after boot. Express matches layers in registration order and the
 // catch-all matched first, so every honeypot HTTP trap was DEAD — no event, no alert,
 // no triggerCount. Mounting one dispatcher early (before the catch-all) fixes both.
+// Deterministically pick the ONE honeypot a shared-path hit is attributed to.
+// Built-in scan-bait paths are platform-owned, so the PLATFORM_TENANT_ID trap wins
+// (a probe → one platform-level detection, never an arbitrary customer's). Custom
+// paths are single-owner (collision guard). The (tenantId, id) sort makes selection
+// reproducible and independent of DB row order. Pure + exported for unit testing.
+export function selectAttributionHoneypot<T extends { tenantId: string; id: string }>(candidates: T[]): T | undefined {
+  if (!candidates.length) return undefined;
+  const ordered = [...candidates].sort((a, b) =>
+    a.tenantId < b.tenantId ? -1 : a.tenantId > b.tenantId ? 1 : (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return ordered.find((h) => h.tenantId === PLATFORM_TENANT_ID) ?? ordered[0];
+}
+
 async function honeypotDispatch(req: Request, res: Response): Promise<void> {
   const metas = activeRoutes.get(req.path);
   if (!metas || metas.length === 0) {
@@ -579,19 +601,22 @@ async function honeypotDispatch(req: Request, res: Response): Promise<void> {
     return;
   }
 
-  // Cross-tenant fan-out fix: built-in traps are seeded on the SAME standard
-  // paths (/.env, /admin, …) for EVERY tenant, so `activeHps` at a shared path
-  // holds one honeypot per tenant. Firing all of them turned a single external
-  // scanner hit into a `critical` alert in EVERY customer's SOC. Record the hit
-  // against only ONE honeypot (the request has no tenant attribution — for a
-  // tenant-unique custom path there is exactly one honeypot anyway). Plus a
-  // per-(sourceIp,path) dedup so a flood can't amplify writes.
+  // Attribution: record the hit against exactly ONE honeypot, deterministically.
+  //  - Built-in scan-bait paths (/.env, /admin, …) are platform-owned, so prefer
+  //    the PLATFORM_TENANT_ID trap — a shared-origin probe becomes a single
+  //    platform-level detection, never an arbitrary customer's (fixes the old
+  //    "random SOC gets the alert, everyone else silently misses it").
+  //  - Custom paths are single-owner (collision guard), so there is one honeypot.
+  //  - Sort by (tenantId, id) as a stable tiebreak so selection is reproducible and
+  //    never depends on DB row order. Plus a per-(sourceIp,path) dedup so a flood
+  //    can't amplify writes.
+  const chosen = selectAttributionHoneypot(activeHps)!;
   const sourceIp = req.ip || req.socket?.remoteAddress || "unknown";
   if (!decoyHitSeen(sourceIp, req.path)) {
-    handleTrapTriggered(req, res, activeHps[0], false, true).catch(() => {});
+    handleTrapTriggered(req, res, chosen, false, true).catch(() => {});
   }
   // Always send a decoy response (looks live to the attacker even when deduped).
-  sendTrapResponse(res, activeHps[0]);
+  sendTrapResponse(res, chosen);
 }
 
 // Mount the honeypot dispatcher. MUST be called at boot BEFORE registerRoutes(app)
@@ -714,34 +739,51 @@ export async function initDeceptionEngine(app: Express): Promise<void> {
     log.warn(`Table creation skipped (may already exist): ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 
-  // Seed built-in traps per tenant (if none exist). N+1 → 2 queries:
-  // pull every tenant ID, then in one SELECT find which of those already
-  // have honeypots, set-subtract to find the unseeded tenants, and bulk-
-  // insert their traps in one statement. Prior loop made 2N round-trips
-  // (1 SELECT + 1 INSERT per tenant) on every engine boot.
+  // Seed built-in traps ONCE under the platform tenant, and idempotently retire the
+  // legacy per-tenant system-seeded copies so a shared-origin scan-bait probe
+  // produces a single platform-level detection (not an arbitrary tenant's). Only
+  // the platform build-in leader runs the migration so N workers don't race.
   try {
-    const allTenants = await db.select({ id: tenants.id }).from(tenants);
-    if (allTenants.length > 0) {
-      const tenantIds: string[] = allTenants.map((t: { id: string }) => t.id);
-      const tenantsWithHoneypots = await db
-        .selectDistinct({ tenantId: honeypots.tenantId })
-        .from(honeypots)
-        .where(inArray(honeypots.tenantId, tenantIds));
-      const seeded = new Set<string>();
-      for (const r of tenantsWithHoneypots as Array<{ tenantId: string | null }>) {
-        if (r.tenantId) seeded.add(r.tenantId);
+    if (workerId() <= 1) {
+      // (a) De-dup migration (non-destructive): deactivate legacy built-in traps
+      // that were SYSTEM-seeded for a non-platform tenant. Tenant-CUSTOMIZED decoys
+      // on a built-in path (createdBy != 'system') are left untouched — a tenant who
+      // deliberately edited their /.env decoy keeps it and its own attribution.
+      // Idempotent: once flipped inactive, the WHERE matches nothing on re-run.
+      const migrated = await db
+        .update(honeypots)
+        .set({ isActive: false, updatedAt: new Date() })
+        .where(and(
+          eq(honeypots.isActive, true),
+          eq(honeypots.createdBy, "system"),
+          ne(honeypots.tenantId, PLATFORM_TENANT_ID),
+          inArray(honeypots.path, [...BUILT_IN_TRAP_PATHS]),
+        ))
+        .returning({ id: honeypots.id });
+      if (migrated.length > 0) {
+        log.info(`Retired ${migrated.length} legacy per-tenant built-in trap(s) — built-ins are now platform-owned`);
       }
-      const toSeed = tenantIds.filter((id: string) => !seeded.has(id));
-      if (toSeed.length > 0) {
-        log.info(`Seeding built-in traps for ${toSeed.length} tenants`);
-        const rows = toSeed.flatMap((tenantId: string) =>
-          BUILT_IN_TRAPS.map(trap => ({ tenantId, ...trap, createdBy: "system" }))
-        );
-        await db.insert(honeypots).values(rows).onConflictDoNothing();
+
+      // (b) Seed the platform-owned built-in set if absent.
+      const existingPlatform = await db
+        .select({ path: honeypots.path })
+        .from(honeypots)
+        .where(and(
+          eq(honeypots.tenantId, PLATFORM_TENANT_ID),
+          eq(honeypots.createdBy, "system"),
+          inArray(honeypots.path, [...BUILT_IN_TRAP_PATHS]),
+        ));
+      const havePaths = new Set(existingPlatform.map((r: { path: string | null }) => r.path));
+      const missing = BUILT_IN_TRAPS.filter((t) => !havePaths.has(t.path));
+      if (missing.length > 0) {
+        log.info(`Seeding ${missing.length} platform-owned built-in trap(s)`);
+        await db.insert(honeypots)
+          .values(missing.map((trap) => ({ tenantId: PLATFORM_TENANT_ID, ...trap, createdBy: "system" })))
+          .onConflictDoNothing();
       }
     }
   } catch (err: any) {
-    log.warn(`Trap seeding error (non-fatal): ${err?.message ?? String(err)}`, { stack: err?.stack });
+    log.warn(`Trap seeding/migration error (non-fatal): ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 
   // Load all active HTTP-style honeypots and register routes
@@ -775,9 +817,10 @@ export async function initDeceptionEngine(app: Express): Promise<void> {
 // serving B's responseTemplate and mis-attributing A's trap hits to B (a
 // cross-tenant hijack/suppression of A's decoy). Refuses a custom path that a
 // DIFFERENT tenant already has an active honeypot on. Built-in standard decoy
-// paths (/.env, /admin, …) are intentionally shared across every tenant, so they
-// are exempt — they are seeded per-tenant by design. Throws HONEYPOT_PATH_TAKEN
-// (routes map it to 409). Shared by create and the path-changing PATCH.
+// paths (/.env, /admin, …) are exempt — they are platform-owned scan-bait, and a
+// tenant may still plant its own custom decoy on such a path. Throws
+// HONEYPOT_PATH_TAKEN (routes map it to 409). Shared by create and the
+// path-changing PATCH.
 export async function assertHoneypotPathAvailable(path: string | null | undefined, tenantId: string): Promise<void> {
   if (!path || BUILT_IN_TRAP_PATHS.has(path)) return;
   const conflict = await db
