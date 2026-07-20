@@ -90,8 +90,22 @@ export function registerSamlStrategy() {
           } as any);
           userId = id;
         }
-        const user = await db.select().from(users).where(eq(users.id, userId)).limit(1);
-        done(null, user[0]);
+        const row = (await db.select().from(users).where(eq(users.id, userId)).limit(1))[0];
+        if (!row) return done(new Error("SAML user not found after upsert"));
+        // Shape the SAML principal like the OIDC one so the passport branch of
+        // isAuthenticated() actually works. That branch REQUIRES `expires_at` (session
+        // validity) and reads `claims.sub` for the per-request DB re-read of role/tenant.
+        // A raw DB row has NEITHER, so every SAML request 401'd — SAML SSO was broken
+        // end-to-end. role/tenant are re-read from the DB each request (fail-closed), so
+        // we only need the session envelope here. SAML has no refresh token, so on expiry
+        // the user simply re-SSOs (the no-refresh path in isAuthenticated 401s cleanly).
+        // TTL is env-tunable (SAML_SESSION_SECONDS), default 8h, floor 5m.
+        const ttlSec = Math.max(300, Number(process.env.SAML_SESSION_SECONDS) || 8 * 3600);
+        done(null, {
+          ...row,
+          claims: { sub: row.id, email: row.email },
+          expires_at: Math.floor(Date.now() / 1000) + ttlSec,
+        });
       } catch (err) {
         done(err);
       }
