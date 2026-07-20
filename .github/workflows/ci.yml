@@ -275,6 +275,8 @@ jobs:
         run: npx tsx tests/saved-search-hardening.test.ts
       - name: Supply-chain route hardening (all routes carry apiLimiter+enforceTenantIsolation — IP-gate/quota enforced; POST /scan per-tenant in-flight guard)
         run: npx tsx tests/supply-chain-route-hardening.test.ts
+      - name: Case write caps (activity content + evidence title/description/content/source length-capped — no megabyte-write storage growth)
+        run: npx tsx tests/case-write-caps.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)

@@ -604,6 +604,9 @@ export function registerCaseRoutes(app: any) {
       const { content, activityType } = req.body;
 
       if (!content) return res.status(400).json({ error: "content is required" });
+      // Cap the field length (bounded only by the ~1 MB global body net otherwise)
+      // so an analyst can't inflate a case with megabyte comments — storage growth.
+      const cappedContent = String(content).slice(0, 10000);
 
       const VALID_ACTIVITY_TYPES = new Set(["comment", "status_change", "assignment", "evidence_added", "linked_offense", "sla_breach", "escalation", "note"]);
       const resolvedType = activityType ?? "comment";
@@ -613,7 +616,7 @@ export function registerCaseRoutes(app: any) {
       if (!c) return;
       const tenantId = c.tenantId;
 
-      await logActivity(id, tenantId, resolvedType, content, userId);
+      await logActivity(id, tenantId, resolvedType, cappedContent, userId);
 
       const activities = await db
         .select()
@@ -662,6 +665,12 @@ export function registerCaseRoutes(app: any) {
       const title = req.body.title ?? req.body.name;
 
       if (!title) return res.status(400).json({ error: "title (or name) is required" });
+      // Per-field length caps (otherwise bounded only by the ~1 MB global body net)
+      // to keep evidence writes from becoming a storage-growth vector.
+      const capTitle = String(title).slice(0, 500);
+      const capDescription = description == null ? null : String(description).slice(0, 10000);
+      const capContent = content == null ? null : String(content).slice(0, 100000);
+      const capSource = source == null ? null : String(source).slice(0, 2000);
 
       // Validate the evidenceType enum on create — mirrors the status/priority/
       // severity/activityType validation elsewhere in this file. The Drizzle enum
@@ -682,10 +691,10 @@ export function registerCaseRoutes(app: any) {
         caseId: id,
         tenantId,
         evidenceType: evidenceType ?? "note",
-        title,
-        description: description ?? null,
-        content: content ?? null,
-        source: source ?? null,
+        title: capTitle,
+        description: capDescription,
+        content: capContent,
+        source: capSource,
         collectedBy: userId,
         collectedAt: new Date(),
         createdAt: new Date(),
