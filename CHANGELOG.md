@@ -2,6 +2,27 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.371.0] - 2026-07-20
+
+### Fixed (Round 247 — live-query/fleet + API-key audits: two LOW hardening items)
+Both audits were otherwise clean — the fleet live-query/active-response dispatch uses closed action/query
+allowlists, checks agent tenancy on every dispatch, and caps broadcast fan-out; API-key generation, hashing,
+one-time reveal, revocation/expiry immediacy, tenant binding, and IDOR checks are all correct. Two LOW items
+were fixed:
+
+- **LOW — fleet node SSRF-guard asymmetry.** `GET /api/fleet/alerts` validated each stored `cluster_nodes`
+  address before fetching, but `POST /api/fleet/nodes/:id/ping` called `pollNode()` (which fetches
+  `http://<ip>:<port>/…`) with no such guard — a loopback/private/link-local/metadata address landing in the
+  table would be fetched by the ping path. Extracted the check into a shared `isSafeNodeAddress()` helper
+  (rejects loopback/RFC1918/CGNAT/link-local/metadata/decimal-hex/IPv4-mapped forms and out-of-range ports)
+  and applied it to both routes so the guard can't drift. Both routes are already superadmin-only.
+- **LOW — API-key rotate revived a revoked key.** Rotate clones the source key's metadata into a fresh
+  ACTIVE secret, but `fetchKey` never checked `isActive`/`revokedAt`/`expiresAt`, so rotating a
+  deliberately-revoked (but not-yet-purged) key resurrected that credential lineage. Rotate now returns 409
+  for a revoked/inactive/expired source — a dead key stays dead; create a new key instead.
+- New `tests/fleet-apikey-hardening.test.ts` (27 checks), registered in CI. tsc clean; security-regression
+  gate green.
+
 ## [2.370.0] - 2026-07-20
 
 ### Fixed (Round 246 — API-key management audit: HIGH read-confinement gap)
