@@ -3356,12 +3356,30 @@ router.post("/integrations/from-provider", isAuthenticated, requireAdmin, enforc
 // returned to a client. integrationConnectors.config is stored unencrypted and
 // these routes are reachable by any tenant user (incl. viewer), so secrets must
 // never be echoed in clear.
-function maskConnectorSecrets<T extends { config?: any }>(connector: T): T {
-  if (!connector?.config || typeof connector.config !== "object") return connector;
-  const SENSITIVE = ["password", "botToken", "authHeader", "apiKey", "apiToken", "routingKey", "secret", "apiSecret", "credentials", "webhookUrl", "token"];
-  const masked = { ...connector.config };
-  for (const f of SENSITIVE) if (masked[f]) masked[f] = "••••••••";
-  return { ...connector, config: masked };
+// Chat/webhook providers whose top-level apiEndpoint column is itself a bearer
+// secret (a Slack/Discord/Teams/Mattermost/custom incoming-webhook URL embeds an
+// unguessable token) — kept in lockstep with integrationRoutes.WEBHOOK_SECRET_PROVIDERS.
+const WEBHOOK_SECRET_PROVIDERS = new Set(["slack", "discord", "teams", "mattermost", "custom_webhook"]);
+
+function maskConnectorSecrets<T extends { config?: any; provider?: string; apiEndpoint?: any }>(connector: T): T {
+  if (!connector) return connector;
+  // `authToken` is Twilio's full-account secret; it was missing here (though masked by
+  // the sibling integrationRoutes.sanitizeConfig), so GET /api/siem/integrations echoed
+  // it in cleartext to ANY authenticated tenant user (incl. read-only viewers).
+  const SENSITIVE = ["password", "botToken", "authHeader", "apiKey", "apiToken", "routingKey", "secret", "apiSecret", "credentials", "webhookUrl", "token", "authToken"];
+  let out: any = connector;
+  if (connector.config && typeof connector.config === "object") {
+    const masked = { ...connector.config };
+    for (const f of SENSITIVE) if (masked[f]) masked[f] = "••••••••";
+    out = { ...connector, config: masked };
+  }
+  // The apiEndpoint column is an alternative webhook delivery target for chat providers
+  // (dispatch uses `connector.apiEndpoint || config.webhookUrl`), so it is a credential
+  // and must be masked on read exactly like config.webhookUrl.
+  if (out.apiEndpoint && WEBHOOK_SECRET_PROVIDERS.has(out.provider)) {
+    out = { ...out, apiEndpoint: "••••••••" };
+  }
+  return out;
 }
 
 router.get("/integrations", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {

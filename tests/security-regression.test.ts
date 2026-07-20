@@ -5462,6 +5462,36 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "offense PATCH: a terminal offense must reject a statusless field mutation before updateData/auto-case (no case spawned on a closed offense)");
 }
 
+// ── 468. Vuln-scan reconcile must read the FULL host-scoped set (not the 1000 cap) ─
+{
+  const vs = stripComments(read("server/vulnScanner.ts"));
+  const st = stripComments(read("server/storage.ts"));
+  // getVulnerabilityFindings hard-limited 1000 (display cap). runAssetScan reuses it to load
+  // the `existing` active set it reconciles against — so on a host with >1000 active findings,
+  // overflow rows were never flipped to resolved when patched (permanent false positives) and
+  // still-present matches beyond the window were re-inserted as duplicates (no unique key).
+  // Both reconcile reads must pass limit:0 (unbounded), and storage must honor it.
+  ok((vs.match(/status: "active",\s*\n\s*source: [^\n]*,\s*\n\s*(?:\/\/[^\n]*\n\s*)*limit: 0,/g) || []).length === 2,
+    "vulnScanner: both reconcile reads (osv + dep) must request the full active set via limit:0");
+  ok(/const max = filters\?\.limit \?\? 1000;\s*\n\s*return max > 0 \? await q\.limit\(max\) : await q;/.test(st),
+    "storage getVulnerabilityFindings: limit defaults to 1000 but limit:0 reads unbounded (reconcile completeness)");
+}
+
+// ── 469. /api/siem integrations must mask Twilio authToken + webhook apiEndpoint ─
+{
+  const ps = stripComments(read("server/routes/productionSiem.ts"));
+  // maskConnectorSecrets (the /api/siem masker the UI uses) omitted `authToken` and never
+  // masked the top-level apiEndpoint column, so GET /api/siem/integrations echoed a Twilio
+  // account secret and a Slack/Discord/etc incoming-webhook URL in cleartext to ANY
+  // authenticated tenant user (incl. read-only viewers) — matching the hardened sibling
+  // integrationRoutes.sanitizeConfig/sanitizeConnector.
+  ok(/const SENSITIVE = \[[^\]]*"authToken"\]/.test(ps),
+    "productionSiem maskConnectorSecrets: SENSITIVE must include authToken (Twilio account secret)");
+  ok(/const WEBHOOK_SECRET_PROVIDERS = new Set\(\["slack", "discord", "teams", "mattermost", "custom_webhook"\]\)/.test(ps) &&
+     /if \(out\.apiEndpoint && WEBHOOK_SECRET_PROVIDERS\.has\(out\.provider\)\) \{\s*\n\s*out = \{ \.\.\.out, apiEndpoint: "••••••••" \};/.test(ps),
+    "productionSiem maskConnectorSecrets: must mask apiEndpoint for chat/webhook providers (endpoint is a bearer secret)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

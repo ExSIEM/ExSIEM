@@ -56,7 +56,7 @@ export type FetchLike = (url: string, init?: any) => Promise<{
 export interface VulnFindingStore {
   getVulnerabilityFindings(
     tenantId: string,
-    filters?: { severity?: string; hostname?: string; status?: string; source?: string },
+    filters?: { severity?: string; hostname?: string; status?: string; source?: string; limit?: number },
   ): Promise<VulnerabilityFinding[]>;
   createVulnerabilityFinding(finding: InsertVulnerabilityFinding): Promise<VulnerabilityFinding>;
   updateVulnerabilityFinding(id: string, data: Partial<VulnerabilityFinding>): Promise<VulnerabilityFinding>;
@@ -458,6 +458,11 @@ export async function runAssetScan(
     hostname: input.hostname,
     status: "active",
     source: "osv",
+    // limit:0 = read the FULL host-scoped active set. The default 1000-row display
+    // cap would leave a host's overflow findings permanently unresolved (never flipped
+    // to `resolved` when patched) and re-insert still-present matches beyond the window
+    // as duplicates (no unique key on tenant+vuln+package+source). Reconcile needs all.
+    limit: 0,
   });
 
   const now = new Date();
@@ -585,6 +590,8 @@ export async function runDependencyScan(
     hostname: input.hostname,
     status: "active",
     source: DEP_SOURCE,
+    limit: 0, // read the FULL host-scoped active set (see runAssetScan) — avoid the
+              // 1000-row display cap that left overflow findings unresolved/duplicated.
   });
 
   const now = new Date();

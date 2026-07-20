@@ -368,7 +368,7 @@ export interface IStorage {
   getAssetsBySegment(segmentId: string): Promise<NetworkAsset[]>;
 
   // Vulnerability finding operations (agent-inventory CVE correlation)
-  getVulnerabilityFindings(tenantId: string, filters?: { severity?: string; hostname?: string; status?: string; source?: string }): Promise<VulnerabilityFinding[]>;
+  getVulnerabilityFindings(tenantId: string, filters?: { severity?: string; hostname?: string; status?: string; source?: string; limit?: number }): Promise<VulnerabilityFinding[]>;
   createVulnerabilityFinding(finding: InsertVulnerabilityFinding): Promise<VulnerabilityFinding>;
   updateVulnerabilityFinding(id: string, finding: Partial<VulnerabilityFinding>): Promise<VulnerabilityFinding>;
 
@@ -2555,21 +2555,28 @@ export class DatabaseStorage implements IStorage {
   // Vulnerability finding operations (agent-inventory CVE correlation)
   async getVulnerabilityFindings(
     tenantId: string,
-    filters?: { severity?: string; hostname?: string; status?: string; source?: string },
+    filters?: { severity?: string; hostname?: string; status?: string; source?: string; limit?: number },
   ): Promise<VulnerabilityFinding[]> {
     const conditions = [eq(vulnerabilityFindings.tenantId, tenantId)];
     if (filters?.severity) conditions.push(eq(vulnerabilityFindings.severity, filters.severity as any));
     if (filters?.hostname) conditions.push(eq(vulnerabilityFindings.hostname, filters.hostname));
     if (filters?.status) conditions.push(eq(vulnerabilityFindings.status, filters.status as any));
     if (filters?.source) conditions.push(eq(vulnerabilityFindings.source, filters.source));
-    return await db.select().from(vulnerabilityFindings)
+    const q = db.select().from(vulnerabilityFindings)
       .where(and(...conditions))
       // Severity rank (critical first), then most recently seen.
       .orderBy(
         sql`CASE ${vulnerabilityFindings.severity} WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END`,
         desc(vulnerabilityFindings.lastSeen),
-      )
-      .limit(1000);
+      );
+    // `limit` defaults to 1000 for the display/API path. The vuln-scan reconcile
+    // (runAssetScan) passes limit:0 to read the FULL host+source-scoped active set:
+    // with the cap, a host exceeding 1000 active findings left the overflow rows
+    // permanently unresolved (never flipped to `resolved` when patched) and, because
+    // vulnerability_findings has no unique key on (tenant,vuln,package,source), a
+    // still-present match beyond the window was re-inserted as a duplicate every scan.
+    const max = filters?.limit ?? 1000;
+    return max > 0 ? await q.limit(max) : await q;
   }
 
   async createVulnerabilityFinding(finding: InsertVulnerabilityFinding): Promise<VulnerabilityFinding> {

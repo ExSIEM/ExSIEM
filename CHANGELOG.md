@@ -2,6 +2,13 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.383.0] - 2026-07-20
+
+### Fixed (Round 259 — multi-agent hunt: integration-secret leak + vuln-scan reconcile)
+- **Integration secrets returned in cleartext by `GET /api/siem/integrations` (HIGH).** `integration_connectors.config` is stored unencrypted and the read routes are `isAuthenticated + enforceTenantIsolation` only (no `requireAdmin`), so the response masker is the sole barrier. `maskConnectorSecrets` in `server/routes/productionSiem.ts` — the masker the integrations UI actually calls — omitted Twilio's `authToken` from its `SENSITIVE` list and never masked the top-level `apiEndpoint` column. So any authenticated tenant user (including a read-only viewer) could read a Twilio full-account credential and Slack/Discord/Teams/Mattermost/custom incoming-webhook URLs (each an unguessable bearer secret) in cleartext. The masker now includes `authToken` and masks `apiEndpoint` for the chat/webhook providers, kept in lockstep with the already-hardened `integrationRoutes.sanitizeConfig`/`sanitizeConnector` (whose comments document the same `authToken` fix). No change to the sibling `integrationRoutes` masker, which was already correct.
+- **Vuln-scan reconcile silently capped at 1000 findings (Medium).** `getVulnerabilityFindings` applies a hard `limit(1000)` (a display/API cap), but `runAssetScan`/the dependency scanner reuse it to load the `existing` active-findings set they reconcile a fresh scan against. On a host with more than 1000 active findings in one `source` namespace, (a) an overflow finding that OSV no longer reports (now patched) was never flipped to `resolved` — it stayed `active` as a permanent false positive, because the resolve loop only iterates the loaded 1000; and (b) a still-present match whose key fell beyond the window was missed by `existingByKey` and re-inserted by `createVulnerabilityFinding` as a duplicate active row — and `vulnerability_findings` has no unique constraint on `(tenantId, vulnId, packageName, source)`, so duplicates accumulated every scan. `getVulnerabilityFindings` now accepts `limit` (default 1000 for the display path); both reconcile reads pass `limit:0` to load the full host+source-scoped active set. (`server/storage.ts`, `server/vulnScanner.ts`)
+- Runtime-proved the reconcile cap fix against Postgres (3/3: a 1001-finding host reads 1000 under the default cap, 1001 under `limit:0`, and exactly one finding is invisible to the capped read — the reconcile blind spot). New security-regression invariants **#468–#469**.
+
 ## [2.382.0] - 2026-07-20
 
 ### Fixed (Round 258 — deception dispatch: SPA-route shadowing, the availability half of the architectural item)
