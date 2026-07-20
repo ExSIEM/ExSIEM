@@ -2,6 +2,30 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.375.0] - 2026-07-20
+
+### Fixed (Round 251 — network-baseline poisoning resistance: deferred design item)
+Addresses the MEDIUM tracked from the asset/network audit — the network anomaly baseline could be trained
+into silence by an attacker whose traffic is attributed to an IP in the tenant (insider / compromised host).
+
+- **Robust volume statistics.** The volume-spike detector used mean + stdDev, which a gradual "boiling-frog"
+  ramp — or a few injected outlier days — inflates so `mean + 3·stdDev` climbs and a later exfil/beacon spike
+  stays under threshold. Replaced with **median + scaled-MAD** (median absolute deviation × 1.4826): these
+  barely move under outlier injection or a slow ramp, so the threshold stays reachable and the spike still
+  fires. Falls back to mean/stdDev only when MAD is 0 (a perfectly flat baseline). New pure `median()` /
+  `scaledMAD()` helpers; the baseline now carries `medianDailyEvents` / `madDailyEvents`.
+- **Baseline-drift detector** (new `baseline_drift` anomaly). Compares the recent 40% of the 30-day window's
+  median against the older 60% (`computeBaselineDrift`). A sustained ramp — the boiling frog made visible —
+  fires even when no single hour spikes (recent median ≥ 3× older, or newly-sustained activity after prior
+  silence). Gentle organic growth (~1.5×) does not trip it.
+- **Volume-weighted typical hours.** The off-hours detector could be disabled by emitting one low-volume
+  event per hour to mark every hour "typical". `selectTypicalActiveHoursWeighted` now additionally requires
+  an hour to carry ≥ 1% of total volume, so a negligible per-hour beacon can't establish an hour as typical
+  for a host with real traffic. (The presence-only `selectTypicalActiveHours` is retained for back-compat.)
+- All logic lives in pure exported helpers. New `tests/network-baseline-robust.test.ts` (19 checks) proves
+  outlier-threshold resistance, drift firing on a quiet→ramp poison, no false drift on organic growth, and
+  beacon-resistant typical hours. tsc clean; security-regression gate green.
+
 ## [2.374.0] - 2026-07-20
 
 ### Fixed (Round 250 — cases audit: LOW write-growth hardening)

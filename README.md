@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.374.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.375.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.374.0) — Round 250: case-write hardening — length-cap activity + evidence fields (storage-growth).**
+> **Latest (2.375.0) — Round 251: network-baseline poisoning resistance (deferred design item).**
+> Hardening the network anomaly baseline against an already-present attacker who trains it into silence. (1) The volume detector used mean + stdDev — a gradual "boiling-frog" ramp or a few injected outlier days inflate `mean + 3·stdDev` so a later spike hides under threshold. Switched to **robust statistics** (median + scaled-MAD), which barely move under outliers/ramp, keeping the bar reachable; falls back to mean/stdDev only for a perfectly flat baseline. (2) Added a **baseline-drift detector** (`baseline_drift` anomaly) comparing the recent 40% of the window's median vs the older 60% — the boiling frog itself fires even when no single hour spikes, while gentle organic growth (~1.5×) does not. (3) The off-hours detector could be disabled by a 1-event/hour beacon marking every hour "typical"; typical-hours selection now also requires ≥1% volume share. All in pure exported helpers. New `tests/network-baseline-robust.test.ts` (19 checks). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.374.0) — Round 250: case-write hardening — length-cap activity + evidence fields (storage-growth).**
 > Closing the last tracked LOW from the cases audit. `POST /api/cases/:id/activities` (`content`) and `POST /api/cases/:id/evidence` (`title`/`description`/`content`/`source`) persisted user text bounded only by the ~1 MB global body net, while every other case field is length-capped — an analyst could inflate a case with megabyte comments/evidence (storage growth). Both handlers now cap each field before persisting (activity content 10k; evidence title 500 / description 10k / content 100k / source 2k), mirroring the existing case title/description validation; `null` is preserved on the optional evidence fields. New `tests/case-write-caps.test.ts` (9 checks). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.373.0) — Round 249: supply-chain audit — apply tenant-isolation + rate-limit middleware; guard manual scan.**
