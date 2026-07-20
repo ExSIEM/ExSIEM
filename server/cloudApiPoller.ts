@@ -422,6 +422,11 @@ async function runPollCycle(): Promise<void> {
           sql`${logIngestionSources.lastPolledAt} + (${logIngestionSources.pollIntervalMinutes} * interval '1 minute') <= ${now}`,
         ),
       ))
+      // Fairness: process never-polled and least-recently-polled sources first so a
+      // single tenant that registers hundreds of cloud_api sources can't consume the
+      // 50-slot budget every cycle (arbitrary row order) and starve other tenants'
+      // ingestion. Oldest-due drains first, round-robin across tenants over cycles.
+      .orderBy(sql`${logIngestionSources.lastPolledAt} ASC NULLS FIRST`)
       .limit(50);
 
     if (dueSources.length === 0) return;

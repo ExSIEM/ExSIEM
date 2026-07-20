@@ -35,6 +35,12 @@ function isAllowedExportUrl(raw: string): boolean {
   if (!isAllowedWebhookUrl(raw)) return false;
   let url: URL;
   try { url = new URL(raw); } catch { return false; }
+  // Require TLS for export destinations by default — SIEM events, IOCs and audit
+  // records forwarded over http:// are exposed on the wire and the feed can be
+  // MITM-redirected. Operators with an internal plaintext collector can opt in via
+  // EXSIEM_EXPORT_ALLOW_HTTP=true.
+  const allowHttp = String(process.env.EXSIEM_EXPORT_ALLOW_HTTP ?? "").trim().toLowerCase() === "true";
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && allowHttp)) return false;
   const rawH = url.hostname.toLowerCase();
   const h = rawH.startsWith("[") ? rawH.slice(1, -1) : rawH;
   if (h.endsWith(".local") || h.endsWith(".internal")) return false;
@@ -221,10 +227,17 @@ export function registerDataExportRoutes(
         return res.status(400).json({ error: "name and url are required" });
       }
       if (!isAllowedExportUrl(url)) {
-        return res.status(400).json({ error: "url must be a public HTTPS/HTTP endpoint" });
+        return res.status(400).json({ error: "url must be a public HTTPS endpoint (set EXSIEM_EXPORT_ALLOW_HTTP=true to permit http)" });
       }
       if (!["json", "cef", "leef"].includes(format)) {
         return res.status(400).json({ error: "format must be json, cef, or leef" });
+      }
+      // Per-tenant cap: an export destination is an outbound event-forwarding
+      // channel, so bound how many a tenant can register (storage + fan-out guard).
+      const MAX_WEBHOOKS_PER_TENANT = 50;
+      const countRes = await db.execute(sql`SELECT COUNT(*)::int AS n FROM data_export_webhooks WHERE tenant_id = ${tenantId}`);
+      if (Number((countRes.rows?.[0] as any)?.n ?? 0) >= MAX_WEBHOOKS_PER_TENANT) {
+        return res.status(409).json({ error: `Webhook limit reached (${MAX_WEBHOOKS_PER_TENANT} per tenant); delete an existing one first` });
       }
 
       // Whitelist-validate event types before building postgres array literal.

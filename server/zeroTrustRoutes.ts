@@ -18,19 +18,28 @@ import { createChildLogger } from "./logger";
 
 const log = createChildLogger("zero-trust-routes");
 
-// Tracks tenants with an in-flight assessment so concurrent page loads (or
-// polling) never kick off more than one expensive (multi-second, log-scanning)
-// compute at a time.
-const assessmentsInFlight = new Set<string>();
+// Tracks the in-flight assessment PROMISE per tenant so concurrent page loads,
+// polling, AND the manual POST /assess all collapse onto ONE expensive
+// (multi-second, ~15 log-scanning queries) compute at a time. Sharing the promise
+// (rather than a plain presence Set) lets the synchronous POST path await the same
+// run instead of firing its own — closing the amplification where a scripted admin
+// stacked N parallel assessments against security_logs.
+const assessmentsInFlight = new Map<string, Promise<AssessmentResult>>();
 
-// Computes an assessment in the background (fire-and-forget), de-duplicated per
-// tenant. assessZeroTrust persists the result, so the next GET serves it fast.
+// Run (or join) the single de-duplicated assessment for a tenant. assessZeroTrust
+// persists the result, so the next GET serves it fast.
+function runAssessmentDeduped(tenantId: string): Promise<AssessmentResult> {
+  const existing = assessmentsInFlight.get(tenantId);
+  if (existing) return existing;
+  const p = assessZeroTrust(tenantId).finally(() => assessmentsInFlight.delete(tenantId));
+  assessmentsInFlight.set(tenantId, p);
+  return p;
+}
+
+// Fire-and-forget wrapper for the GET path (keeps the page responsive).
 function triggerAssessmentInBackground(tenantId: string): void {
-  if (assessmentsInFlight.has(tenantId)) return;
-  assessmentsInFlight.add(tenantId);
-  assessZeroTrust(tenantId)
-    .catch((e: any) => log.warn(`background zero-trust assessment failed: ${e?.message ?? String(e)}`))
-    .finally(() => assessmentsInFlight.delete(tenantId));
+  runAssessmentDeduped(tenantId)
+    .catch((e: any) => log.warn(`background zero-trust assessment failed: ${e?.message ?? String(e)}`));
 }
 
 // A valid, zeroed assessment returned immediately while the first real one is
@@ -115,9 +124,14 @@ export function registerZeroTrustRoutes(app: Express): void {
       const userRole = (req as any).user?.role;
       if (!["admin", "superadmin"].includes(userRole)) return res.status(403).json({ message: "Admin access required" });
       const tenantId = getTenantId(req);
+      // A resolved tenant is required. Empty tenantId (e.g. a superadmin in the
+      // aggregate "all" view) would scan/insert with tenant_id='' → an FK violation
+      // and a meaningless all-zero result, so reject rather than 500.
+      if (!tenantId) return res.status(400).json({ message: "Select a specific tenant to run a Zero Trust assessment" });
       log.info("Manual Zero Trust assessment triggered", { tenantId });
 
-      const assessment = await assessZeroTrust(tenantId);
+      // De-duplicated: concurrent triggers join the single in-flight compute.
+      const assessment = await runAssessmentDeduped(tenantId);
       res.json(assessment);
     } catch (err: any) {
       log.error(`POST /api/zero-trust/assess error: ${err?.message ?? String(err)}`, { stack: err?.stack });

@@ -291,6 +291,12 @@ jobs:
         run: npx tsx tests/deception-platform-builtins.test.ts
       - name: WebSocket connection caps (reject over-quota per-user/tenant/global instead of evicting tenant-mates; broadcastToTenant tenant re-check)
         run: npx tsx tests/websocket-connection-caps.test.ts
+      - name: Zero-trust assess de-dup (POST /assess joins the single in-flight compute; empty-tenant rejected 400 not 500)
+        run: npx tsx tests/zero-trust-assess-dedup.test.ts
+      - name: Data-export destination hardening (TLS required by default; per-tenant webhook cap)
+        run: npx tsx tests/data-export-hardening.test.ts
+      - name: Cloud-poller fairness (due sources ordered oldest-first so one tenant can't starve others' ingestion)
+        run: npx tsx tests/cloud-poller-fairness.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)
