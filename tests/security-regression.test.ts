@@ -5350,6 +5350,45 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "discoverFromLogs must honor an optional tenantId filter for the scoped manual scan");
 }
 
+// ── 460. CloudTrail parser must surface semantic markers so the AWS cloud rules fire ─
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // The IAM-privesc / S3-public / Lambda-backdoor / EBS-shared / SCP-removed rules match on
+  // tokens (AdministratorAccess, AllUsers, lambda, add+userId, SCP) that live in
+  // requestParameters — not in message. Without these markers appended to message the 5 rules
+  // were permanently inert. The message template must call cloudTrailSemanticMarkers(obj).
+  ok(/function cloudTrailSemanticMarkers\(obj: any\): string/.test(lp),
+    "logParsers: cloudTrailSemanticMarkers() must exist to surface AWS rule tokens from requestParameters");
+  ok(/\$\{cloudTrailSemanticMarkers\(obj\)\}/.test(lp),
+    "logParsers parseCloudTrail: message must append cloudTrailSemanticMarkers(obj)");
+  // The discriminating tokens each rule regex pivots on must be emitted by the marker fn.
+  ok(/m\.push\("AdministratorAccess"\)/.test(lp) && /m\.push\("lambda"\)/.test(lp) &&
+     /m\.push\("add"\); m\.push\("userId"\)/.test(lp) && /m\.push\("SCP"\); m\.push\("organizations"\)/.test(lp),
+    "logParsers cloudTrailSemanticMarkers: must emit AdministratorAccess / lambda / add+userId / SCP+organizations tokens");
+  // The markers are gated on the specific privileged eventName so benign same-service events
+  // (GetFunction, ReadOnlyAccess attach, remove-permission) do not over-fire the critical rules.
+  ok(/ev === "AttachUserPolicy"/.test(lp) && /ev === "ModifySnapshotAttribute" && \/"add"\/\.test\(rpStr\) && \/userId\/\.test\(rpStr\)/.test(lp),
+    "logParsers cloudTrailSemanticMarkers: tokens must be gated on the privileged eventName + value predicate (no over-fire)");
+}
+
+// ── 461. GCP audit parser must surface primitive-role / open-firewall / impersonation markers ─
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // GCP-PrimitiveIAM / GCP-Firewall / GCP-SA-Impersonation rules pivot on roles/owner|editor,
+  // 0.0.0.0/0 + allowed, and service-account — all of which live in protoPayload.request or are
+  // implied by methodName, not in the bare "methodName status" message. Gated on methodName so
+  // benign SetIamPolicy(viewer) / internal-CIDR firewall / ListServiceAccounts do not over-fire.
+  ok(/if \(\/SetIamPolicy\/i\.test\(method\)\)/.test(lp) &&
+     /reqMarkers\.push\("roles\/owner"\)/.test(lp) && /reqMarkers\.push\("roles\/editor"\)/.test(lp),
+    "logParsers parseGCPAuditLog: SetIamPolicy must surface roles/owner|roles/editor markers");
+  ok(/if \(\/firewalls\\\.\(insert\|patch\)\/i\.test\(method\)\)/.test(lp) &&
+     /reqMarkers\.push\("0\.0\.0\.0\/0"\)/.test(lp) && /reqMarkers\.push\("allowed"\)/.test(lp),
+    "logParsers parseGCPAuditLog: firewalls.insert|patch must surface CIDR + allowed markers");
+  ok(/if \(\/generateAccessToken\|generateIdToken\|signBlob\|signJwt\/i\.test\(method\)\)/.test(lp) &&
+     /reqMarkers\.push\("service-account"\)/.test(lp),
+    "logParsers parseGCPAuditLog: token-mint methods must surface a service-account marker");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

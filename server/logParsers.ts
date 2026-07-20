@@ -1802,6 +1802,49 @@ function cloudTrailReqMarkers(obj: any): string {
   return vals.length ? ` req:[${vals.join(" ")}]`.slice(0, 240) : "";
 }
 
+// Compact SEMANTIC markers for the specific discriminating token that shipped
+// out-of-box CloudTrail rules AND on. The generic value-dump above can't surface
+// these — the token often lives deeper than the 40-char scalar cap (a policy ARN)
+// or is an object KEY (createVolumePermission.add), never a value. Each marker is
+// gated on the exact eventName + a precise requestParameters check, so it only
+// fires when the malicious condition is truly present (no rule over-broadening).
+function cloudTrailSemanticMarkers(obj: any): string {
+  const ev = obj?.eventName;
+  const rp = obj?.requestParameters;
+  if (!ev || !rp) return "";
+  const rpStr = (() => { try { return JSON.stringify(rp); } catch { return ""; } })();
+  if (!rpStr) return "";
+  const m: string[] = [];
+  // IAM privilege escalation — attaching/putting an admin policy or a wildcard-Allow doc.
+  if (ev === "AttachUserPolicy" || ev === "AttachRolePolicy" || ev === "PutUserPolicy"
+      || ev === "PutRolePolicy" || ev === "CreatePolicyVersion" || ev === "SetDefaultPolicyVersion") {
+    if (/AdministratorAccess/.test(rpStr)
+        || /"Action"\s*:\s*"\*"/.test(rpStr)
+        || /arn:aws:iam::aws:policy\/AdministratorAccess/.test(rpStr)) m.push("AdministratorAccess");
+  }
+  // S3 bucket made public — AllUsers/AuthenticatedUsers grantee or a wildcard Principal.
+  if (ev === "PutBucketAcl" || ev === "PutBucketPolicy") {
+    if (/AllUsers/.test(rpStr)) m.push("AllUsers");
+    else if (/AuthenticatedUsers/.test(rpStr)) m.push("AuthenticatedUsers");
+    else if (/"Principal"\s*:\s*(?:"\*"|\{[^}]*"AWS"\s*:\s*"\*")/.test(rpStr)) m.push("Principal:*");
+  }
+  // Lambda backdoor — AddPermission grants invoke; surface "lambda" (+ wildcard principal).
+  if (ev === "AddPermission") {
+    m.push("lambda");
+    if (/"[Pp]rincipal"\s*:\s*"\*"/.test(rpStr)) m.push("Principal:*");
+  }
+  // EBS snapshot shared with an external account — createVolumePermission.add[].userId.
+  if (ev === "ModifySnapshotAttribute" && /"add"/.test(rpStr) && /userId/.test(rpStr)) {
+    m.push("add"); m.push("userId");
+  }
+  // Organizations SCP guardrail removed — detach/delete of a service-control policy.
+  if ((ev === "DetachPolicy" || ev === "DeletePolicy")
+      && /SERVICE_CONTROL_POLICY|"policyId"\s*:\s*"p-|organizations/.test(rpStr)) {
+    m.push("SCP"); m.push("organizations");
+  }
+  return m.length ? " " + m.join(" ") : "";
+}
+
 function parseCloudTrail(obj: any): NormalizedLog | null {
   // Require BOTH a CloudTrail event name AND at least one CloudTrail-
   // distinctive sibling (eventSource ending in amazonaws.com, the
@@ -1842,7 +1885,7 @@ function parseCloudTrail(obj: any): NormalizedLog | null {
     category: isSecurity ? "authentication" : "cloud",
     // FAILED marker is decoupled from errorCode (a ConsoleLogin failure has none, and
     // this avoids "FAILED: undefined"); ` MFA:No` appended only on a successful no-MFA login.
-    message: `${obj.eventName} by ${obj.userIdentity?.arn || obj.userIdentity?.userName || "unknown"} ${isError ? `FAILED${obj.errorCode ? `: ${obj.errorCode}` : ""}` : ""}${noMfa && !consoleLoginFailed ? " MFA:No" : ""}${cloudTrailReqMarkers(obj)}`,
+    message: `${obj.eventName} by ${obj.userIdentity?.arn || obj.userIdentity?.userName || "unknown"} ${isError ? `FAILED${obj.errorCode ? `: ${obj.errorCode}` : ""}` : ""}${noMfa && !consoleLoginFailed ? " MFA:No" : ""}${cloudTrailReqMarkers(obj)}${cloudTrailSemanticMarkers(obj)}`,
     sourceIp: obj.sourceIPAddress,
     user: obj.userIdentity?.userName || obj.userIdentity?.arn,
     application: obj.eventSource,
@@ -1982,9 +2025,29 @@ function parseGCPAuditLog(obj: any): NormalizedLog | null {
   // protoPayload.request, which was captured only in rawLine (not evaluated by the
   // correlation engine). Emit compact markers so the AND-ed rule condition matches.
   const reqStr = payload.request ? JSON.stringify(payload.request) : "";
+  const method = String(payload.methodName || "");
   const reqMarkers: string[] = [];
   if (/"(?:allUsers|allAuthenticatedUsers)"/.test(reqStr)) reqMarkers.push("allUsers");
   if (/auditLogConfigs|auditConfigs/.test(reqStr)) reqMarkers.push("auditLogConfigs");
+  // Primitive IAM role grant (owner/editor) — the role string lives in
+  // request.policy.bindings[].role, never in methodName, so the SetIamPolicy
+  // privilege-escalation rule could not fire without this marker.
+  if (/SetIamPolicy/i.test(method)) {
+    if (/"roles\/owner"/.test(reqStr)) reqMarkers.push("roles/owner");
+    if (/"roles\/editor"/.test(reqStr)) reqMarkers.push("roles/editor");
+  }
+  // Firewall opened to the internet — sourceRanges 0.0.0.0/0 (or ::/0) on an
+  // ingress allow rule. Surface the CIDR + "allowed" so the firewall rule matches.
+  if (/firewalls\.(insert|patch)/i.test(method)) {
+    if (/"0\.0\.0\.0\/0"/.test(reqStr)) reqMarkers.push("0.0.0.0/0");
+    if (/"::\/0"/.test(reqStr)) reqMarkers.push("::/0");
+    if (/"allowed"|"INGRESS"/.test(reqStr)) reqMarkers.push("allowed");
+  }
+  // Service-account impersonation — the iamcredentials token-mint methods ARE the
+  // signal; surface a "service-account" token so the impersonation rule fires.
+  if (/generateAccessToken|generateIdToken|signBlob|signJwt/i.test(method)) {
+    reqMarkers.push("service-account");
+  }
 
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),

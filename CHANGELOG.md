@@ -2,6 +2,15 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.376.0] - 2026-07-20
+
+### Fixed
+- **Eight inert AWS/GCP out-of-box cloud rules now fire (detection-coverage gap).** The enabled critical/high rules *AWS IAM Policy Privilege Escalation*, *AWS S3 Bucket Made Public*, *Lambda Function Backdoor Permission Added*, *AWS EBS Snapshot Shared with External Account*, *AWS Organizations SCP Guardrail Removed*, *GCP Primitive IAM Role Assigned*, *GCP Firewall Rule Opened to Internet*, and *GCP Service Account Impersonation* each pivot on a discriminating token — `AdministratorAccess`, `AllUsers`/`AuthenticatedUsers`/`Principal:*`, `lambda`, `add`+`userId`, `SCP`/`organizations`, `roles/owner`|`roles/editor`, `0.0.0.0/0`|`::/0`+`allowed`, `service-account` — that lives only in `requestParameters` (CloudTrail) or `protoPayload.request` (GCP), never in the `message` column the correlation engine evaluates. Every one of these rules was therefore permanently unable to match.
+  - `server/logParsers.ts`: `parseCloudTrail` now appends a new `cloudTrailSemanticMarkers(obj)` to `message`; `parseGCPAuditLog` emits the corresponding `reqMarkers`. Both are **gated on the specific privileged `eventName`/`methodName` plus a value predicate** (e.g. `AttachUserPolicy` *and* an admin policy ARN; `ModifySnapshotAttribute` *and* `add`+`userId`; `SetIamPolicy` *and* `roles/owner`; `firewalls.insert|patch` *and* a `0.0.0.0/0` source range), so benign same-service events (ReadOnly-policy attach, owner-only bucket ACL, `GetFunction`, snapshot-permission `remove`, non-SCP detach, `roles/viewer` grant, internal-CIDR firewall, `ListServiceAccounts`) do **not** over-fire.
+  - No change to `server/outOfBoxRules.ts` — the eight existing rule regexes now match because the token they look for is present in `message`.
+  - Runtime-proved: all 8 rules fire on a crafted malicious event and stay silent on a benign event with the *same* eventName (16/16 assertions).
+  - New security-regression invariants **#460–#461** pin the CloudTrail and GCP marker functions, the tokens they emit, and their eventName/methodName gating.
+
 ## [2.375.0] - 2026-07-20
 
 ### Fixed (Round 251 — network-baseline poisoning resistance: deferred design item)
