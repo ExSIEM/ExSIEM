@@ -379,6 +379,21 @@ class WebSocketManager {
   }
 
   private readonly MAX_CONNECTIONS_PER_TENANT = 50;
+  // Per-user and global ceilings. Without a per-user cap, a single authenticated
+  // member of a tenant could open MAX_CONNECTIONS_PER_TENANT sockets and (under the
+  // old evict-oldest policy) knock every other member of their tenant off the
+  // realtime feed. We now REJECT the offender's new socket instead of evicting
+  // existing ones, so a flooder can only exhaust its OWN quota.
+  private readonly MAX_CONNECTIONS_PER_USER = 10;
+  private readonly MAX_CONNECTIONS_GLOBAL = 20000;
+
+  private rejectConnection(ws: WebSocketClient, reason: string) {
+    try {
+      ws.send(JSON.stringify({ type: "error", payload: { message: reason }, timestamp: new Date().toISOString() }));
+    } catch { /* best effort */ }
+    // 1013 = "Try Again Later" (server overloaded / quota) per RFC 6455.
+    try { ws.close(1013, reason.slice(0, 120)); } catch { ws.terminate(); }
+  }
 
   private addClient(ws: WebSocketClient) {
     // authenticateFromSession does an async DB round-trip (getUser) before calling us on
@@ -391,18 +406,33 @@ class WebSocketManager {
     }
     const tenantId = ws.tenantId || "";
 
+    // Global ceiling: bound total sockets across all tenants (memory / fd guard).
+    if ((this.wss?.clients?.size ?? 0) > this.MAX_CONNECTIONS_GLOBAL) {
+      this.rejectConnection(ws, "Server realtime connection capacity reached; retry later");
+      return;
+    }
+
     if (!this.clients.has(tenantId)) {
       this.clients.set(tenantId, new Set());
     }
 
     const tenantClients = this.clients.get(tenantId)!;
-    if (tenantClients.size >= this.MAX_CONNECTIONS_PER_TENANT) {
-      // Evict the oldest connection (first inserted in the Set) to stay within limit
-      const oldest = tenantClients.values().next().value as WebSocketClient | undefined;
-      if (oldest) {
-        tenantClients.delete(oldest);
-        oldest.terminate();
+
+    // Per-user cap: one member can't monopolize (or evict) the tenant's slots.
+    if (ws.userId) {
+      let userCount = 0;
+      for (const c of tenantClients) if (c.userId === ws.userId) userCount++;
+      if (userCount >= this.MAX_CONNECTIONS_PER_USER) {
+        this.rejectConnection(ws, "Per-user realtime connection limit reached");
+        return;
       }
+    }
+
+    // Per-tenant cap: reject the NEW connection rather than evicting an existing,
+    // legitimate member — a flood harms only the flooder, not their tenant-mates.
+    if (tenantClients.size >= this.MAX_CONNECTIONS_PER_TENANT) {
+      this.rejectConnection(ws, "Tenant realtime connection limit reached");
+      return;
     }
 
     tenantClients.add(ws);
@@ -471,7 +501,13 @@ class WebSocketManager {
 
     const tenantClients = this.clients.get(tenantId);
     if (tenantClients) {
-      tenantClients.forEach((client) => this.safeSend(client, messageStr));
+      // Defense-in-depth tenant re-check (mirrors broadcastToChannel): Set
+      // membership already implies the tenant, and ws.tenantId is immutable after
+      // addClient, but re-verifying makes a future refactor that mis-buckets a
+      // socket fail closed rather than leak cross-tenant.
+      tenantClients.forEach((client) => {
+        if (client.tenantId === tenantId) this.safeSend(client, messageStr);
+      });
     }
   }
 
