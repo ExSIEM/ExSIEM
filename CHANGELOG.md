@@ -2,6 +2,28 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.372.0] - 2026-07-20
+
+### Fixed (Round 248 — cases/saved-search audit: two saved-search LOWs)
+A third adversarial audit wave covered case management/evidence (`caseRoutes.ts`, `offenseEvidence.ts`,
+`savedSearches.ts`), federated-search/mobile (`federatedSearch.ts`, `mobileRoutes.ts`), and the supply-chain
+monitor. Cases and federated-search/mobile came back with **no HIGH/MEDIUM**: case IDOR/RBAC, saved-search
+re-execution tenant-scoping, federation SSRF (DNS-rebind-pinned, redirect-refusing), and mobile RBAC/scope
+are all correctly implemented. Two saved-search LOWs were fixed:
+
+- **LOW — cross-tenant run-history eviction.** `deleteSavedSearch` ran `runHistory.delete(id)`
+  unconditionally, *before* the tenant-scoped DB delete. An analyst in tenant A calling
+  `DELETE /api/saved-searches/<tenant-B-id>` got a correct 404 (the DB delete matched nothing) but had
+  already evicted tenant B's ephemeral run-history cache for that id. The eviction now runs only after the
+  tenant-scoped delete confirms the caller owned the search.
+- **LOW — uncapped saved-search query.** Every sibling field (name/description/schedule) was length-capped,
+  but `query` was stored verbatim (bounded only by the ~1 MB global body net); a scheduled ~1 MB ExQL query
+  would be re-parsed/executed every scheduler cycle. Both POST and PATCH now cap `query` at 10000 chars.
+- Tracked (follow-up): unbounded case activity/evidence write growth (LOW), and — from the supply-chain
+  audit — supply-chain routes omit `enforceTenantIsolation`/`apiLimiter` (tenant IP-access-gate bypass +
+  no rate limiting, MEDIUM) and an unthrottled non-reentrant `POST /scan` (MEDIUM/LOW); next round.
+- New `tests/saved-search-hardening.test.ts` (8 checks), registered in CI. tsc clean; security gate green.
+
 ## [2.371.0] - 2026-07-20
 
 ### Fixed (Round 247 — live-query/fleet + API-key audits: two LOW hardening items)
