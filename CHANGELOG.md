@@ -2,6 +2,30 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.363.0] - 2026-07-20
+
+### Fixed (Round 241 — vulnerability-scanner / agent threat-scan audit: two MEDIUM)
+An adversarial audit of `server/vulnScanner.ts` + `server/threatScan.ts` and their four call sites found the
+code broadly hardened (no cross-tenant break, no SSRF — the OSV endpoints are hardcoded HTTPS with
+user input only in the POST body; no command injection; no fabricated CVE data). Two within-tenant defects
+were fixed:
+
+- **MEDIUM — no role gate on a mutating scan.** `POST /api/assets/:id/vuln-scan` runs `runAssetScan` /
+  `runDependencyScan` / `runWindowsUpdateScan`, which create `vulnerability_findings` and flip existing
+  active findings to `resolved`. It was gated only by `isAuthenticated` + `enforceTenantIsolation`, so a
+  viewer-role user could repeatedly trigger reconciliation cycles that mask open CVE findings (and drive
+  background OSV traffic). It now requires `requireAnalyst`, matching every other mutating security-state
+  route. Already tenant-scoped via `assertTenantAccess`, so this was never cross-tenant.
+- **MEDIUM — threat-rule severity bypassed the validator and was distributed fleet-wide.**
+  `POST /api/threat-rules` stored the row-level `severity` as `String(...).toLowerCase()` with no check,
+  then served it to every agent via `GET /api/agents/threat-rules`. The embedded-definition validators
+  check their own severity, but this override skipped `VALID_SEVERITIES` entirely, letting a
+  `content_developer` persist an arbitrary/oversized severity that maps to no agent log level
+  (`SEVERITY_TO_LEVEL`). The create route now rejects any severity outside `VALID_SEVERITIES` before
+  persisting.
+- New `tests/vuln-scan-authz-severity.test.ts` (8 checks), registered in CI. tsc clean; security-regression
+  gate green (719 invariants).
+
 ## [2.362.0] - 2026-07-20
 
 ### Fixed (Round 240 — backup/restore/DR audit: LOW hardening pair)

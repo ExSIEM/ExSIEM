@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.362.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.363.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.362.0) — Round 240: backup/DR audit LOW hardening — export truncation signal + fail-closed redaction gate.**
+> **Latest (2.363.0) — Round 241: vuln-scan/threat-rule audit — role-gate mutating scan + validate rule severity.**
+> An adversarial audit of the vulnerability scanner + agent threat-scan path found two within-tenant defects. (1) `POST /api/assets/:id/vuln-scan` reconciles `vulnerability_findings` (creating findings and flipping active ones to *resolved*) but was gated only by `isAuthenticated` — a viewer-role user could force reconciliation cycles that mask open CVE findings. It now requires `requireAnalyst`, matching every other mutating security-state route. (2) `POST /api/threat-rules` stored the row-level `severity` unvalidated and shipped it fleet-wide via `GET /api/agents/threat-rules`, bypassing the embedded validator — a content-dev could distribute an arbitrary/oversized severity mapping to no agent log level. The create route now rejects any severity outside `VALID_SEVERITIES`. The rest of the scanner audited clean (no SSRF — OSV endpoints are hardcoded HTTPS with body-only user input; no command injection; no fabricated CVE data). New `tests/vuln-scan-authz-severity.test.ts` (8 checks). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Round 240: backup/DR audit LOW hardening — export truncation signal + fail-closed redaction gate.**
 > Closing the two LOW items tracked from the backup/restore/DR audit. (1) The unencrypted per-table download (`/api/exports/:tableName`) capped results at 50k rows but returned no indicator, so a caller couldn't tell a capped partial table from a complete one — a compliance/DR footgun. It now fetches cap+1 to detect overflow and surfaces `truncated`/`rowCount` as `X-Export-Truncated` / `X-Export-Row-Count` headers. (2) Secret-column redaction (`BACKUP_REDACTED_FIELDS`) was drift-prone — a new exported table or secret column would silently leak cleartext. Added a **fail-closed CI gate** that enumerates the real Drizzle columns of every exported table and fails the build if any column matching `/secret|password|token|hash|credential|key/i` is absent from the redaction map (and verifies each redaction entry names a real column, catching typo no-ops). New `tests/backup-redaction-gate.test.ts` + `tests/backup-export-truncation.test.ts`. tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
 >
 > **Previous (2.360.0) — Round 238: SAML SSO was broken end-to-end — now fixed.**
