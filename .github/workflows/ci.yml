@@ -283,6 +283,8 @@ jobs:
         run: npx tsx tests/deception-path-collision.test.ts
       - name: Active-response blast-radius breaker (default-off per-tenant cap on destructive actions; reversals exempt; counter tenant/type/window-scoped)
         run: npx tsx tests/active-response-breaker.test.ts
+      - name: API-key strict write-floor (opt-in: unmapped writes require manage:*; default coarse floor preserved; mapped paths unchanged)
+        run: npx tsx tests/api-key-strict-write-floor.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)

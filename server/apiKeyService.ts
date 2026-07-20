@@ -305,8 +305,24 @@ export function keyAllowsWriteToPath(scopes: string[] | null | undefined, path: 
       return false; // mapped resource, but the key holds no scope that covers it
     }
   }
-  // Unmapped path — preserve prior behavior (coarse write-floor).
+  // Unmapped path. By default, preserve prior behavior (coarse write-floor: any
+  // write-ish scope passes) so long-tail routes keep working — flipping this to a
+  // hard default-deny would break scoped-key integrations that write to namespaces
+  // not (yet) in WRITE_PATH_RULES. Deployments wanting a strict posture can opt in
+  // via EXSIEM_APIKEY_STRICT_WRITE_FLOOR: an explicit-scope key may then mutate an
+  // UNMAPPED path only if it holds a management scope (manage:*) — so a narrowly
+  // scoped e.g. write:logs key can no longer reach an unmapped admin namespace.
+  // (`admin` scope and unrestricted/empty-scope keys are already allowed above.)
+  if (apiKeyStrictWriteFloorEnabled()) {
+    return scopes.some((s) => /^manage:/i.test(String(s)));
+  }
   return keyAllowsWrite(scopes);
+}
+
+/** Whether the opt-in strict write-floor is enabled (unmapped writes need manage:*). */
+export function apiKeyStrictWriteFloorEnabled(): boolean {
+  const v = String(process.env.EXSIEM_APIKEY_STRICT_WRITE_FLOOR ?? "").trim().toLowerCase();
+  return v === "true" || v === "1" || v === "yes" || v === "on";
 }
 
 // Sensitive READ namespaces. The write-floor confines mutations, but reads had no
