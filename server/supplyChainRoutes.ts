@@ -8,6 +8,7 @@ import { db } from "./db";
 import { isAuthenticated } from "./auth";
 import { tenants } from "@shared/schema";
 import { requireAdmin } from "./rbac";
+import { apiLimiter, enforceTenantIsolation } from "./security";
 import {
   scanForSupplyChainRisks,
   getSupplyChainRisks,
@@ -18,6 +19,14 @@ import {
 import { createChildLogger } from "./logger";
 
 const log = createChildLogger("supply-chain-routes");
+
+// In-flight guard for the manual scan. scanForSupplyChainRisks runs synchronously
+// over up to 5000 logs × 7 detectors + multiple DB writes; the background cycle
+// has its own reentrancy guard, but the manual route called it directly with none,
+// so parallel POST /scan calls stacked concurrent full scans (CPU/DB exhaustion)
+// and produced duplicate risks (dedup is a non-atomic pre-insert SELECT). Bound
+// one manual scan per tenant at a time.
+const scanInFlight = new Set<string>();
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -45,7 +54,7 @@ export function registerSupplyChainRoutes(app: Express): void {
    * List supply chain risks with optional filters.
    * Query params: status, severity, riskType, limit
    */
-  app.get(["/api/supply-chain/risks", "/api/supply-chain/vendors"], isAuthenticated, async (req: Request, res: Response) => {
+  app.get(["/api/supply-chain/risks", "/api/supply-chain/vendors"], apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
       const tenantId = getTenantId(req);
       const { status, severity, riskType, limit } = req.query as Record<string, string>;
@@ -68,7 +77,7 @@ export function registerSupplyChainRoutes(app: Express): void {
    * GET /api/supply-chain/stats
    * Summary statistics for the supply chain dashboard.
    */
-  app.get("/api/supply-chain/stats", isAuthenticated, async (req: Request, res: Response) => {
+  app.get("/api/supply-chain/stats", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
       const tenantId = getTenantId(req);
 
@@ -135,7 +144,7 @@ export function registerSupplyChainRoutes(app: Express): void {
    */
   // Single-item GET (API_GAPS backlog closure). Tenant-scoped SELECT, matching
   // the list route's auth; a cross-tenant id returns 404.
-  app.get("/api/supply-chain/risks/:id", isAuthenticated, async (req: Request, res: Response) => {
+  app.get("/api/supply-chain/risks/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
       const tenantId = getTenantId(req);
       const result = await db.execute(
@@ -150,7 +159,7 @@ export function registerSupplyChainRoutes(app: Express): void {
     }
   });
 
-  app.patch("/api/supply-chain/risks/:id", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
+  app.patch("/api/supply-chain/risks/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
       const tenantId = getTenantId(req);
       const { id } = req.params;
@@ -191,14 +200,23 @@ export function registerSupplyChainRoutes(app: Express): void {
    * POST /api/supply-chain/scan
    * Trigger an immediate manual scan for the tenant.
    */
-  app.post("/api/supply-chain/scan", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
+  app.post("/api/supply-chain/scan", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
       const userRole = (req as any).user?.role;
       if (!["admin", "superadmin"].includes(userRole)) return res.status(403).json({ message: "Admin access required" });
       const tenantId = getTenantId(req);
+      if (scanInFlight.has(tenantId)) {
+        return res.status(429).json({ message: "A supply-chain scan is already running for this tenant; try again shortly." });
+      }
       log.info(`Manual supply chain scan triggered`, { tenantId });
 
-      const result = await scanForSupplyChainRisks(tenantId);
+      scanInFlight.add(tenantId);
+      let result;
+      try {
+        result = await scanForSupplyChainRisks(tenantId);
+      } finally {
+        scanInFlight.delete(tenantId);
+      }
 
       res.json({
         message: "Scan complete",
@@ -217,7 +235,7 @@ export function registerSupplyChainRoutes(app: Express): void {
    * GET /api/supply-chain/allowlist
    * Get the list of trusted/allowed package sources for this tenant.
    */
-  app.get("/api/supply-chain/allowlist", isAuthenticated, async (req: Request, res: Response) => {
+  app.get("/api/supply-chain/allowlist", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
       const tenantId = getTenantId(req);
 
@@ -250,7 +268,7 @@ export function registerSupplyChainRoutes(app: Express): void {
    * Add a trusted package source to the tenant's allowlist.
    * Body: { hostname, description }
    */
-  app.post("/api/supply-chain/allowlist", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
+  app.post("/api/supply-chain/allowlist", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
       const userRole = (req as any).user?.role;
       if (!["admin", "superadmin"].includes(userRole)) return res.status(403).json({ message: "Admin access required" });
@@ -300,7 +318,7 @@ export function registerSupplyChainRoutes(app: Express): void {
    * DELETE /api/supply-chain/allowlist/:id
    * Remove an entry from the tenant's allowlist.
    */
-  app.delete("/api/supply-chain/allowlist/:id", isAuthenticated, requireAdmin, async (req: Request, res: Response) => {
+  app.delete("/api/supply-chain/allowlist/:id", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
       const userRole = (req as any).user?.role;
       if (!["admin", "superadmin"].includes(userRole)) return res.status(403).json({ message: "Admin access required" });
@@ -323,7 +341,7 @@ export function registerSupplyChainRoutes(app: Express): void {
    * GET /api/supply-chain/scan-history
    * Returns recent scan history for the tenant.
    */
-  app.get("/api/supply-chain/scan-history", isAuthenticated, async (req: Request, res: Response) => {
+  app.get("/api/supply-chain/scan-history", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
     try {
       const tenantId = getTenantId(req);
 
