@@ -10,18 +10,25 @@ const log = createChildLogger("license-routes");
 
 export function registerLicenseRoutes(app: Express): void {
   // Returns current license status — always accessible (exempt from licenseGate)
-  app.get("/api/license/status", isAuthenticated, async (_req: Request, res: Response) => {
+  app.get("/api/license/status", isAuthenticated, async (req: Request, res: Response) => {
     try {
       const status: any = await getActiveLicense();
+      const active = status?.active ?? status?.valid;
+      const tier = status?.tier ?? status?.type;
+      // Commercial license detail (company, features, seat/EPS entitlements) is
+      // sensitive deployment metadata — only admins should see it. A viewer in any
+      // tenant previously read the full object. Non-admins get just the banner
+      // fields (is-it-active + tier + expiry); admins get the full status.
+      const role = (req as any).user?.role;
+      const isAdmin = role === "admin" || role === "superadmin";
+      if (!isAdmin) {
+        return res.json({ active, tier, valid: active, type: tier, expiresAt: status?.expiresAt ?? null });
+      }
       // Backward-compatible field aliasing — historically returned `valid`
       // and `type`, but the frontend and external docs reference `active`
       // and `tier`. Surface both so old AND new consumers see what they
       // expect.
-      res.json({
-        ...status,
-        active: status?.active ?? status?.valid,
-        tier:   status?.tier   ?? status?.type,
-      });
+      res.json({ ...status, active, tier });
     } catch (err) {
       log.error("Failed to get license status", {
         error: err instanceof Error ? err.message : String(err),

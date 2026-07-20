@@ -265,6 +265,8 @@ jobs:
         run: npx tsx tests/report-recipient-validation.test.ts
       - name: Asset-discovery tenant scope (background sweep fans out per tenant — no global-budget starvation; manual trigger requireAdmin + tenant-scoped)
         run: npx tsx tests/asset-discovery-tenant-scope.test.ts
+      - name: License status disclosure (commercial license detail — company/features/seats/EPS — projected away from non-admins)
+        run: npx tsx tests/license-status-disclosure.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)
