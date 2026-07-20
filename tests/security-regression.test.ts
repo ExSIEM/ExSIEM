@@ -5492,6 +5492,35 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "productionSiem maskConnectorSecrets: must mask apiEndpoint for chat/webhook providers (endpoint is a bearer secret)");
 }
 
+// ── 470. EDR collector extraConfig secrets (AWS secret key) must be encrypted at rest ─
+{
+  const ec = stripComments(read("server/edrCollectors.ts"));
+  // The AWS Security Hub collector reads its SECRET access key from extraConfig (JSONB),
+  // which was persisted in cleartext — bypassing the AES-256-GCM-at-rest the client_secret/
+  // api_token columns get. Secret-named extraConfig keys must be encrypted on write and
+  // decrypted on read.
+  ok(/const EXTRA_SECRET_KEY_RE = \/secret\|password\|token\|privatekey\|priv\[_-\]\?key\/i;/.test(ec),
+    "edrCollectors: must define EXTRA_SECRET_KEY_RE to encrypt secret-named extraConfig keys");
+  ok(/EXTRA_SECRET_KEY_RE\.test\(k\) && typeof v === "string" && v && !isEncrypted\(v\)\) \? encryptField\(v\) : v/.test(ec),
+    "edrCollectors encryptExtraConfig: secret-named keys must be encryptField'd (non-secret keys pass through)");
+  ok(/JSON\.stringify\(encryptExtraConfig\(data\.extraConfig\)\)/.test(ec) &&
+     /extra_config = \$\$\{vals\.push\(JSON\.stringify\(encryptExtraConfig\(data\.extraConfig\)\)\)\}::jsonb/.test(ec),
+    "edrCollectors: both create and update must encrypt extraConfig before persisting");
+  ok(/extraConfig: decryptExtraConfig\(row\.extra_config as Record<string, string> \| null\)/.test(ec),
+    "edrCollectors rowToCollector: extraConfig must be decrypted on read");
+}
+
+// ── 471. Tenant API quota (fair-share/DoS control) is superadmin-only to change ─
+{
+  const rt = stripComments(read("server/routes.ts"));
+  // PATCH /api/tenants/:id is requireAdmin, which a regular per-tenant admin passes. The
+  // apiQuotaPerMinute field is a cross-tenant fair-share control (0 = unlimited sentinel);
+  // a tenant admin editing their own tenant must NOT be able to self-grant it (the sibling
+  // POST is superadmin-locked for the same reason). The write must be superadmin-gated.
+  ok(/if \(apiQuotaPerMinute !== undefined\) \{[\s\S]{0,400}?if \(!isSuper\) \{\s*\n\s*return res\.status\(403\)/.test(rt),
+    "routes PATCH /api/tenants: changing apiQuotaPerMinute must be rejected (403) for non-superadmins");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -3431,6 +3431,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // tenant that's starving others) was silently dropped and PATCH returned a false 200.
       // tenantQuotaMiddleware reads api_quota_per_minute, so the stale limit kept enforcing.
       if (apiQuotaPerMinute !== undefined) {
+        // The per-tenant API quota is a cross-tenant fair-share / DoS control, and `0`
+        // is the operator-only "trusted/unlimited" sentinel. A regular tenant `admin`
+        // (requireAdmin passes for them) editing their OWN tenant must NOT be able to
+        // self-grant the unlimited quota — or raise it at all — which would let one
+        // tenant starve the others; the sibling POST /api/tenants is superadmin-locked
+        // for exactly this reason. Restrict this governance field to superadmins.
+        if (!isSuper) {
+          return res.status(403).json({ message: "Only a superadmin may change a tenant's API quota" });
+        }
         if (apiQuotaPerMinute === null) {
           updateData.apiQuotaPerMinute = null; // inherit the system default
         } else {

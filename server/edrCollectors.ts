@@ -218,6 +218,34 @@ function safeDecrypt(value: string | null | undefined): string | null {
   }
 }
 
+// extraConfig is stored as JSONB and carries live external-service credentials for the
+// providers that authenticate via extraConfig rather than the client_secret/api_token
+// columns — notably the AWS Security Hub SECRET access key (awsSecretAccessKey). Those
+// values were persisted in cleartext, bypassing the AES-256-GCM-at-rest protection the
+// dedicated secret columns get. Encrypt any extraConfig value whose KEY names a secret
+// (secret/password/token/privatekey) at write, decrypt at read — mirroring
+// cloudApiPoller.encryptPollCredentials for customHeaders. Non-secret keys (region,
+// zoneId, org, projectId, …) pass through untouched.
+const EXTRA_SECRET_KEY_RE = /secret|password|token|privatekey|priv[_-]?key/i;
+
+export function encryptExtraConfig(cfg: Record<string, string> | null | undefined): Record<string, string> {
+  if (!cfg || typeof cfg !== "object") return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(cfg)) {
+    out[k] = (EXTRA_SECRET_KEY_RE.test(k) && typeof v === "string" && v && !isEncrypted(v)) ? encryptField(v) : v;
+  }
+  return out;
+}
+
+export function decryptExtraConfig(cfg: Record<string, string> | null | undefined): Record<string, string> {
+  if (!cfg || typeof cfg !== "object") return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(cfg)) {
+    out[k] = (typeof v === "string" && isEncrypted(v)) ? (safeDecrypt(v) ?? v) : v;
+  }
+  return out;
+}
+
 function rowToCollector(row: Record<string, unknown>): EdrCollector {
   return {
     id: row.id as string,
@@ -228,7 +256,7 @@ function rowToCollector(row: Record<string, unknown>): EdrCollector {
     clientId: (row.client_id as string | null) ?? null,
     clientSecret: safeDecrypt(row.client_secret as string | null),
     apiToken: safeDecrypt(row.api_token as string | null),
-    extraConfig: (row.extra_config as Record<string, string>) ?? {},
+    extraConfig: decryptExtraConfig(row.extra_config as Record<string, string> | null),
     enabled: Boolean(row.enabled),
     pollInterval: Number(row.poll_interval ?? 120),
     lastPolledAt: row.last_polled_at ? new Date(row.last_polled_at as string) : null,
@@ -273,7 +301,7 @@ export async function createCollector(data: Omit<EdrCollector, "id" | "createdAt
     VALUES
       (${data.tenantId ?? null}, ${data.name ?? null}, ${data.platform ?? null},
        ${data.baseUrl ?? null}, ${data.clientId ?? null}, ${encSecret},
-       ${encToken}, ${JSON.stringify(data.extraConfig ?? {})}::jsonb,
+       ${encToken}, ${JSON.stringify(encryptExtraConfig(data.extraConfig))}::jsonb,
        ${data.enabled ?? false}, ${data.pollInterval ?? 120})
     RETURNING *
   `) as unknown as Record<string, unknown>[];
@@ -297,7 +325,7 @@ export async function updateCollector(id: string, data: Partial<Omit<EdrCollecto
   if (data.clientId !== undefined)      { sets.push(`client_id = $${vals.push(data.clientId)}`);      }
   if (data.clientSecret !== undefined)  { sets.push(`client_secret = $${vals.push(data.clientSecret ? encryptField(data.clientSecret) : null)}`); }
   if (data.apiToken !== undefined)      { sets.push(`api_token = $${vals.push(data.apiToken ? encryptField(data.apiToken) : null)}`);      }
-  if (data.extraConfig !== undefined)   { sets.push(`extra_config = $${vals.push(JSON.stringify(data.extraConfig))}::jsonb`); }
+  if (data.extraConfig !== undefined)   { sets.push(`extra_config = $${vals.push(JSON.stringify(encryptExtraConfig(data.extraConfig)))}::jsonb`); }
   if (data.enabled !== undefined)       { sets.push(`enabled = $${vals.push(data.enabled)}`);         }
   if (data.pollInterval !== undefined)  { sets.push(`poll_interval = $${vals.push(data.pollInterval)}`); }
 
