@@ -195,6 +195,18 @@ async function upsertUser(
   claims: any,
 ) {
   const userId = claims["sub"];
+  // Defense-in-depth against SSO account-takeover by email: if the IdP EXPLICITLY marks
+  // the asserted email as unverified, do not trust it for account matching/provisioning
+  // (an attacker who can set an unverified email at the IdP could otherwise collide with
+  // a real user's address). Absent claim (undefined) is allowed — many IdPs don't emit
+  // email_verified — because storage.upsertUser additionally refuses to auto-link onto a
+  // password account. Only an explicit `false` is rejected.
+  if (claims["email"] && claims["email_verified"] === false) {
+    throw Object.assign(
+      new Error("OIDC login refused: the IdP reports this email as unverified"),
+      { code: 'EMAIL_UNVERIFIED' },
+    );
+  }
   const email = claims["email"] || `${userId}@user.local`;
   const userName = [claims["first_name"], claims["last_name"]].filter(Boolean).join(" ") || email || "User";
   

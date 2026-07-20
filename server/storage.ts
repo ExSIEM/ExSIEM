@@ -1009,6 +1009,20 @@ export class DatabaseStorage implements IStorage {
           .where(eq(users.email, userData.email as string))
           .limit(1);
         if (existing.length > 0) {
+          // SECURITY: NEVER auto-link an SSO/upsert identity onto a PASSWORD-based
+          // local account matched only by email. This update rewrites users.id to the
+          // caller-supplied id while keeping the existing row's role/tenant — so an
+          // OIDC login presenting sub=<attacker> + email=<victim> would rebind the
+          // victim's account (including the bootstrap SUPERADMIN, a password account)
+          // to the attacker's id and hand over superadmin, bypassing password/lockout/
+          // MFA entirely. The SAML path already refuses this (samlAuth.ts); mirror it —
+          // only SSO-managed accounts (no passwordHash) may be reconciled by email.
+          if ((existing[0] as any).passwordHash) {
+            throw Object.assign(
+              new Error("This email belongs to a password-based account; SSO auto-link is not permitted"),
+              { code: 'SSO_LINK_REFUSED' },
+            );
+          }
           const [updated] = await db.update(users)
             .set({ ...userData, updatedAt: new Date() } as any)
             .where(eq(users.email, userData.email as string))

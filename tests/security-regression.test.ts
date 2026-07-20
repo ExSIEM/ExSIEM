@@ -5238,6 +5238,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "GET /api/offenses/deleted must be registered before GET /api/offenses/:id — F-014 route ordering");
 }
 
+// ── 450. SSO must NOT auto-link onto a password account (OIDC/SAML account-takeover) ──
+// storage.upsertUser's email-collision path rewrites users.id to the caller's id while
+// keeping the existing row's role/tenant. Without the passwordHash guard, an OIDC login
+// (sub=attacker, email=victim) rebinds a password account — incl. the bootstrap
+// superadmin — to the attacker, granting superadmin and bypassing password/MFA. Both SSO
+// paths must refuse the merge onto a password account.
+{
+  const st = stripComments(read("server/storage.ts"));
+  ok(/if \(\(existing\[0\] as any\)\.passwordHash\)[\s\S]{0,220}SSO_LINK_REFUSED/.test(st),
+    "storage.upsertUser must refuse the email-merge onto a password account (OIDC account-takeover guard)");
+  const saml = stripComments(read("server/samlAuth.ts"));
+  ok(/passwordHash/.test(saml) && /auto-link is not permitted/.test(saml),
+    "samlAuth must refuse SSO auto-link onto a password account (parity with OIDC)");
+  const auth = stripComments(read("server/auth.ts"));
+  ok(/claims\["email_verified"\] === false/.test(auth),
+    "OIDC upsert must refuse an explicitly IdP-unverified email");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -251,6 +251,8 @@ jobs:
         run: npx tsx tests/audit-durable-store.test.ts
       - name: SAML session shape (SAML principal carries claims.sub + expires_at so SSO sessions authenticate, not 401)
         run: npx tsx tests/saml-session-shape.test.ts
+      - name: OIDC account-takeover guard (SSO can't rebind a password account by email; unverified IdP email refused)
+        run: npx tsx tests/oidc-account-takeover.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)
