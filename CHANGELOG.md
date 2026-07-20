@@ -2,6 +2,28 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.382.0] - 2026-07-20
+
+### Fixed (Round 258 — deception dispatch: SPA-route shadowing, the availability half of the architectural item)
+The honeypot dispatcher is mounted BEFORE the SPA catch-all, so a tenant admin registering a honeypot on a
+real client route (`/dashboard`, `/offenses`, `/billing`, …) would return the decoy instead of `index.html`
+for **every** tenant and every visitor — a platform-wide navigation/availability break driven by one tenant's
+config. The reserved-path guard (`isReservedHoneypotPath`) only covered backend roots
+(`api`/`downloads`/`assets`/…).
+
+- `isReservedHoneypotPath` now also refuses the entire SPA client-route namespace (`SPA_CLIENT_ROOTS`, 90
+  first-segments parsed from `client/src/App.tsx`). Decoys can still occupy any non-application path
+  (`/.env`, `/admin`, `/wp-login.php`, `/phpmyadmin`, `/.aws/credentials`, …); the six built-in decoy paths
+  are verified disjoint from the SPA set, so every built-in trap still registers, and `/login` (served at
+  `/`, not a client route) stays a valid fake-login decoy.
+- **Fail-closed drift gate**: `tests/deception-spa-reserved-roots.test.ts` parses the `<Route>` table in
+  `App.tsx` and fails the build if any top-level route segment is missing from `SPA_CLIENT_ROOTS` — a future
+  client route cannot silently become shadowable. (26 checks.) tsc clean; security-regression gate green.
+- **Remaining (product decision):** attribution of hits on *shared built-in* decoy paths (`/.env` seeded
+  per-tenant) — firing one arbitrary tenant loses detections for the rest; fanning out floods every tenant
+  with internet-background-scan noise. The clean fix is platform-owned built-in traps (a seed-model change +
+  idempotent de-dup migration), which changes what tenants see and is left for the owner to direct.
+
 ## [2.381.0] - 2026-07-20
 
 ### Fixed (Round 257 — multi-agent hunt: cross-tenant leak + terminal-offense lifecycle)
