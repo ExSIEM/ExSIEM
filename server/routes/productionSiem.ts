@@ -5223,7 +5223,7 @@ router.get("/correlation-rules/noisy", isAuthenticated, enforceTenantIsolation, 
 router.post("/compliance/report", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
-    const { framework, format, tenantId: bodyTenantId } = req.body;
+    const { framework, format } = req.body;
 
     const VALID_FRAMEWORKS = ["SOC2", "HIPAA", "PCI_DSS", "NIST_CSF", "ISO27001"];
     if (!framework || !VALID_FRAMEWORKS.includes(framework)) {
@@ -5233,7 +5233,15 @@ router.post("/compliance/report", isAuthenticated, requireAnalyst, enforceTenant
       return res.status(400).json({ error: "format must be 'json' or 'csv'" });
     }
 
-    const effectiveTenant = bodyTenantId || tenantId;
+    // Scope strictly to the tenant enforceTenantIsolation resolved (req.tenantId).
+    // Do NOT honor a body.tenantId override here: the isolation guard checks only
+    // `req.query.tenantId || req.body.tenantId` (first truthy wins), so a regular
+    // user who passes a matching ?tenantId=<own> alongside body.tenantId=<victim>
+    // sails past the cross-tenant check while an override would scope the report to
+    // the victim — a cross-tenant leak. A superadmin's tenant selection (header/
+    // query/body) is already folded into req.tenantId upstream, so no override is
+    // needed for the legitimate case either.
+    const effectiveTenant = tenantId;
 
     // ── Gather evidence from DB ──────────────────────────────────────────────
     const now = new Date();

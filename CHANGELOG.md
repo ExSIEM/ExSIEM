@@ -2,6 +2,13 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.381.0] - 2026-07-20
+
+### Fixed (Round 257 — multi-agent hunt: cross-tenant leak + terminal-offense lifecycle)
+- **Cross-tenant data leak in the compliance report endpoint (HIGH).** `POST /api/siem/compliance/report` derived its query scope from `bodyTenantId || tenantId`, but `enforceTenantIsolation` only validates `req.query.tenantId || req.body.tenantId` (first truthy value wins). A regular, non-superadmin analyst in tenant A who sent `?tenantId=A` (their own id — not secret to them) together with body `{tenantId: "<victim B>"}` passed the cross-tenant check (`A !== A` is false) while the handler set `effectiveTenant = "B"` and scoped every evidence query — security-log/alert/offense/failed-login/asset counts and the per-control pass/fail attestation — to tenant B. The handler now scopes strictly to the middleware-resolved `req.tenantId` and no longer destructures or honors a `body.tenantId` override; a superadmin's header/query/body tenant selection is already folded into `req.tenantId` upstream, so the legitimate path is unchanged. (`server/routes/productionSiem.ts`)
+- **Terminal offense not frozen against statusless field mutations (Medium).** The forward-only transition guard (`closed`/`false_positive` are terminal) lived inside the `if (status !== undefined)` block of `PATCH /api/offenses/:id`, so a request that changed only `severity` (no `status`) never reached it. On a closed offense that meant the severity was mutated and — because escalation to `critical`/`high` triggers `autoCreateCaseForOffense` (which itself does no offense-status check) — a fresh `open`, SLA-bound case was created for an already-closed incident, injecting phantom SLA-tracked work into the SOC queue. A pre-whitelist guard now rejects any field change on a terminal offense when `status` is absent, before `updateData` is built and before the auto-case trigger can fire. (`server/routes.ts`, `server/caseRoutes.ts`)
+- New security-regression invariants **#466–#467**. tsc + security gate (749) + smoke (13882) green. (Two low-severity offense findings — a permanently-idempotent "regenerate narrative" and a read-time `updatedAt` clobber on SLA-breach — and two SOAR out-of-box playbook contract-drift items were investigated and deferred as behavioral/design issues rather than shippable localized defects.)
+
 ## [2.380.0] - 2026-07-20
 
 ### Fixed (Round 256 — multi-agent hunt: four silently-wrong-output correctness defects)

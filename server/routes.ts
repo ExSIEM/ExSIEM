@@ -10384,6 +10384,17 @@ Be specific, actionable, and concise. Use security terminology.`;
       const { title, description, severity, status, category, source, assignedTo,
               resolvedAt, firstSeen, lastUpdated, offenseData, tags, mispTags,
               riskScore, impactAssessment, responseActions } = req.body;
+      // Terminal offenses (closed/false_positive) are frozen — enforced BEFORE the
+      // field-whitelist so a mutation that omits `status` can't slip past. The
+      // per-status transition guard below only runs when `status` is supplied, so a
+      // severity-only PATCH used to mutate a closed offense AND (on escalation to
+      // critical/high) spawn a fresh open, SLA-bound case via autoCreateCaseForOffense
+      // for an already-closed incident. Any field change on a terminal offense is
+      // rejected here; only re-transitioning its status is handled below.
+      const terminalStates = ["closed", "false_positive"];
+      if (terminalStates.includes(existingOffense.status ?? "") && status === undefined) {
+        return res.status(400).json({ message: `Offense is ${existingOffense.status} and cannot be modified` });
+      }
       const updateData: Record<string, any> = {};
       if (title       !== undefined) updateData.title       = title;
       if (description !== undefined) updateData.description = description;

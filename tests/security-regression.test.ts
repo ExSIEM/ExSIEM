@@ -5436,6 +5436,32 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "sigmaImporter parseSelectionBlock: a multi-keyword list must OR-collapse to one message regex (not N ANDed contains)");
 }
 
+// ── 466. Compliance report must NOT honor a body.tenantId override (cross-tenant leak) ─
+{
+  const ps = stripComments(read("server/routes/productionSiem.ts"));
+  // enforceTenantIsolation checks `req.query.tenantId || req.body.tenantId` (first truthy
+  // wins), so a regular user passing ?tenantId=<own> + body.tenantId=<victim> sails past the
+  // cross-tenant check. The compliance-report route used `bodyTenantId || tenantId`, scoping
+  // the report to the victim tenant — a cross-tenant data leak. It must scope strictly to
+  // the middleware-resolved req.tenantId (which already folds in a superadmin's selection).
+  ok(/const effectiveTenant = tenantId;/.test(ps) && !/const effectiveTenant = bodyTenantId \|\| tenantId;/.test(ps),
+    "productionSiem compliance/report: effectiveTenant must be req.tenantId only, never a body.tenantId override");
+  ok(!/tenantId: bodyTenantId \} = req\.body/.test(ps),
+    "productionSiem compliance/report: must not destructure body.tenantId (no cross-tenant override surface)");
+}
+
+// ── 467. Terminal offense (closed/false_positive) is frozen to ALL field mutations ─
+{
+  const rt = stripComments(read("server/routes.ts"));
+  // The per-status transition guard only runs when `status` is supplied, so a severity-only
+  // PATCH used to mutate a terminal offense AND spawn a fresh open, SLA-bound case via
+  // autoCreateCaseForOffense (escalation to critical/high) for an already-closed incident.
+  // A pre-whitelist guard must reject any field change on a terminal offense when status is
+  // absent — before updateData is built and before the auto-case trigger can fire.
+  ok(/const terminalStates = \["closed", "false_positive"\];\s*\n\s*if \(terminalStates\.includes\(existingOffense\.status \?\? ""\) && status === undefined\) \{\s*\n\s*return res\.status\(400\)/.test(rt),
+    "offense PATCH: a terminal offense must reject a statusless field mutation before updateData/auto-case (no case spawned on a closed offense)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
