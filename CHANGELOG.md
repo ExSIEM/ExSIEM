@@ -2,6 +2,29 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.373.0] - 2026-07-20
+
+### Fixed (Round 249 — supply-chain monitor audit: MEDIUM route-middleware gap)
+An adversarial audit of `server/supplyChainMonitor.ts` + `supplyChainRoutes.ts` confirmed the module is a
+passive log scanner — **no outbound network I/O, no shell-out**, SQL fully parameterized (Drizzle tagged
+templates), tenant data isolation via `WHERE tenant_id = ${tenantId}` on every query, RBAC on all mutations,
+and no ReDoS (adversarial regex inputs measured ~0 ms). Two consistency/DoS items were fixed:
+
+- **MEDIUM — routes omitted `enforceTenantIsolation` + `apiLimiter`.** Every supply-chain route was
+  `isAuthenticated [, requireAdmin]` only. `enforceTenantIsolation` is where the app runs the tenant's own
+  IP-access gate (`passesIpAccessGate`) and per-tenant API quota — so a client the tenant admin had
+  explicitly IP-blocked could still read all supply-chain risk data, and no endpoint was rate-limited. Every
+  route now chains `apiLimiter + isAuthenticated [+ requireAdmin] + enforceTenantIsolation`, matching every
+  sibling router. This also fixes the `getTenantId` `""` fallback (it now relies on the middleware-set
+  `req.tenantId`, correctly resolving superadmin).
+- **MEDIUM/LOW — unthrottled, non-reentrant manual scan.** `POST /api/supply-chain/scan` ran
+  `scanForSupplyChainRisks` (up to 5000 logs × 7 detectors + multiple DB writes) with no concurrency guard on
+  the manual path — the background cycle's reentrancy guard doesn't cover it — so parallel calls stacked
+  concurrent full scans (CPU/DB exhaustion) and produced duplicate risks (dedup is a non-atomic pre-insert
+  SELECT). A per-tenant in-flight guard now returns 429 while a scan is already running for that tenant.
+- New `tests/supply-chain-route-hardening.test.ts` (41 checks), registered in CI. tsc clean; security gate
+  green.
+
 ## [2.372.0] - 2026-07-20
 
 ### Fixed (Round 248 — cases/saved-search audit: two saved-search LOWs)
