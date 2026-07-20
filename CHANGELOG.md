@@ -2,6 +2,34 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.361.0] - 2026-07-19
+
+### Fixed (Round 239 — OIDC/OAuth SSO audit: HIGH account-takeover via IdP email)
+An OIDC/OAuth SSO audit found a **HIGH, exploitable account-takeover** of a native/password account —
+including the bootstrap **superadmin** — via the IdP-asserted email. The sibling backup/restore/DR audit run
+alongside it came back **clean** (no restore route ingests a backup file; secret redaction is complete for the
+current schema; the offense recycle-bin fix is sound) — two LOW hardening notes tracked.
+
+- **HIGH — OIDC account-takeover by email merge.** `storage.upsertUser({ id: claims.sub, email, … })` inserts
+  with `onConflictDoUpdate(id)`; when the **email** already exists under a different id, the insert violates
+  `users_email_unique` and the catch did `UPDATE users SET …userData WHERE email = …` — which **rewrites
+  `users.id`** to the caller-supplied `sub` while keeping the existing row's role/tenant. So an OIDC login
+  presenting `sub=<attacker>` + `email=<victim>` rebound the victim's account to the attacker's id;
+  `getUser(claims.sub)` then returned the victim's role/tenant, making the attacker's session **superadmin in
+  the default tenant** and bypassing password, lockout, and MFA entirely. The SAML path already refused this;
+  OIDC had no equivalent guard. **Fix (mirrors SAML):** `storage.upsertUser` now refuses the email-merge when
+  the existing row has a `passwordHash` (`SSO_LINK_REFUSED`) — only SSO-managed accounts (no password) may be
+  reconciled by email. Defense-in-depth: the OIDC upsert also refuses a login whose IdP marks the email
+  **explicitly** unverified (`email_verified === false`; absent is allowed, since many IdPs omit it and the
+  password-account guard already protects). A new **security-regression invariant #450** locks both SSO
+  paths' guards in permanently.
+
+Otherwise the OIDC path audited **clean**: the library (`openid-client`) validates state/PKCE/nonce/id_token
+signature+issuer+audience+expiry; JIT users get the analyst baseline (claims never elevate role/tenant);
+session regenerates on login; role/tenant re-read from the DB each request; deactivated users rejected;
+post-login redirect is not user-controlled. New `tests/oidc-account-takeover.test.ts` (10 checks). tsc +
+security gate green.
+
 ## [2.360.0] - 2026-07-19
 
 ### Fixed (Round 238 — SAML SSO was broken end-to-end)

@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.360.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.361.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.360.0) — Round 238: SAML SSO was broken end-to-end — now fixed.**
+> **Latest (2.361.0) — Round 239: OIDC/OAuth SSO audit — HIGH account-takeover via IdP email, fixed.**
+> An OIDC audit found a **HIGH, exploitable account-takeover**: `storage.upsertUser` inserts by id, but on an email-unique collision it `UPDATE`d by email — **rewriting `users.id`** to the caller's `sub` while keeping the existing row's role/tenant. So an OIDC login with `sub=<attacker>` + `email=<victim>` rebound the victim's account (incl. the bootstrap **superadmin**, a password account) to the attacker → superadmin, bypassing password/lockout/MFA. The **SAML path already refused this; OIDC didn't.** Fixed by refusing the email-merge onto a password account (`SSO_LINK_REFUSED`, mirroring SAML), plus refusing an explicitly IdP-unverified email; locked in with security-regression invariant #450. The rest of the OIDC path (state/PKCE/nonce/id_token validation, JIT baseline role, session lifecycle, DB-re-read authz) audited **clean**, as did the parallel backup/restore/DR audit. New `tests/oidc-account-takeover.test.ts` (10 checks). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+>
+> **Previous (2.360.0) — Round 238: SAML SSO was broken end-to-end — now fixed.**
 > A functional defect from the RBAC audit's SAML lead: **SAML single sign-on never worked past the callback.** The verify callback passed `done(null, user[0])` (a raw DB row), but `isAuthenticated()`'s passport branch **requires** `user.expires_at` and reads `user.claims.sub` — a raw row has neither, so every SAML request returned **401** right after login. The verify now shapes the principal like OIDC (`claims.sub`/`email` + an `expires_at` envelope, env-tunable `SAML_SESSION_SECONDS`, default 8h); role/tenant are still re-read from the DB each request (fail-closed), and on expiry the user re-SSOs (SAML has no refresh token; the no-refresh path 401s cleanly). New `tests/saml-session-shape.test.ts` (10 checks). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
 >
 > **Previous (2.359.0) — Round 237: durable/queryable audit trail — compliance mutations now reach the audit store.**
