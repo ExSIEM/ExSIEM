@@ -13426,17 +13426,41 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
+  // Object-level authorization for a custom dashboard. Tenant scoping alone is
+  // NOT enough: a dashboard has a private/shared model (createdBy = owner,
+  // isShared = tenant-wide read) plus a per-user share ACL (view/edit/admin).
+  // Without this, any tenant analyst could read/modify another user's PRIVATE
+  // dashboard (and its widgets) by id, or flip isShared on a colleague's private
+  // board. Returns true if the caller may act. `mode` is "read" or "edit".
+  const dashboardAccessAllowed = async (dashboard: any, userId: string | undefined, req: any, mode: "read" | "edit"): Promise<boolean> => {
+    if ((req as any).isSuperAdmin) return true;                     // cross-tenant admin (already tenant-checked)
+    if (dashboard?.createdBy && userId && dashboard.createdBy === userId) return true; // owner
+    if (mode === "read" && dashboard?.isShared === true) return true; // tenant-wide shared → read-only
+    try {
+      const shares = await storage.getDashboardShares(dashboard.id);
+      const mine = shares.find((s: any) => s.userId === userId);
+      if (mine) return mode === "read" ? true : (mine.accessLevel === "edit" || mine.accessLevel === "admin");
+    } catch { /* deny on lookup failure */ }
+    return false;
+  };
+
   app.get("/api/custom-dashboards/:id", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const { id } = req.params;
+      const userId = req.user?.claims?.sub;
       const dashboard = await storage.getCustomDashboard(id);
-      
+
       if (!dashboard) {
         return res.status(404).json({ message: "Dashboard not found" });
       }
       // assertTenantAccess allows superadmins (cross-tenant) and returns a
       // consistent 403 only on a genuine other-tenant access (audit F11).
       if (!assertTenantAccess(req, res, dashboard.tenantId, "Dashboard")) return;
+      // Object-level check: a PRIVATE dashboard owned by another tenant member is
+      // not readable — return 404 (not 403) so its existence isn't disclosed.
+      if (!(await dashboardAccessAllowed(dashboard, userId, req, "read"))) {
+        return res.status(404).json({ message: "Dashboard not found" });
+      }
 
       res.json(dashboard);
     } catch (error: any) {
@@ -13462,13 +13486,22 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (existingDashboard.tenantId !== req.tenantId) {
         return res.status(403).json({ message: "Access denied" });
       }
+      // Object-level edit check: only the owner or an edit/admin share may modify.
+      // A tenant-wide *shared* board is read-only to non-owners (isShared alone
+      // does NOT grant edit), and a private board is untouchable by others.
+      if (!(await dashboardAccessAllowed(existingDashboard, userId, req, "edit"))) {
+        return res.status(403).json({ message: "Access denied" });
+      }
 
       // Whitelist mutable fields — prevent tenantId/createdBy/id injection
       const { name: dName, description: dDesc, isShared, tags: dTags, layoutConfig } = req.body;
       const dashUpdateData: Record<string, any> = {};
       if (dName       !== undefined) dashUpdateData.name        = dName;
       if (dDesc       !== undefined) dashUpdateData.description = dDesc;
-      if (isShared    !== undefined) dashUpdateData.isShared    = isShared;
+      // Only the owner (or a superadmin) may change tenant-wide visibility — an
+      // edit-share grantee must not be able to expose the owner's board tenant-wide.
+      const isOwnerOrSuper = (req as any).isSuperAdmin || (existingDashboard.createdBy && existingDashboard.createdBy === userId);
+      if (isShared    !== undefined && isOwnerOrSuper) dashUpdateData.isShared = isShared;
       if (dTags       !== undefined) dashUpdateData.tags        = dTags;
       if (layoutConfig !== undefined) dashUpdateData.layoutConfig = layoutConfig;
 
@@ -13896,6 +13929,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       const dashboard = await storage.getCustomDashboard(dashboardId);
       if (!dashboard) return res.status(404).json({ message: "Dashboard not found" });
       if (!assertTenantAccess(req, res, dashboard.tenantId, "Dashboard")) return;
+      // Widget read mirrors dashboard read access (owner / shared / share-ACL).
+      if (!(await dashboardAccessAllowed(dashboard, req.user?.claims?.sub, req, "read"))) {
+        return res.status(404).json({ message: "Dashboard not found" });
+      }
 
       const widgets = await storage.getDashboardWidgets(dashboardId);
       res.json(widgets);
@@ -13913,6 +13950,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Verify dashboard access
       const dashboard = await storage.getCustomDashboard(dashboardId);
       if (!dashboard || dashboard.tenantId !== req.tenantId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      // Object-level edit check: only owner / edit-share may add widgets.
+      if (!(await dashboardAccessAllowed(dashboard, userId, req, "edit"))) {
         return res.status(403).json({ message: "Access denied" });
       }
 
@@ -13952,6 +13993,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!dashboard || dashboard.tenantId !== req.tenantId) {
         return res.status(404).json({ message: "Widget not found" });
       }
+      if (!(await dashboardAccessAllowed(dashboard, req.user?.claims?.sub, req, "read"))) {
+        return res.status(404).json({ message: "Widget not found" });
+      }
       res.json(widget);
     } catch (error: any) {
       routeLog.error(`Error fetching dashboard widget: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -13972,6 +14016,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Verify dashboard access
       const dashboard = await storage.getCustomDashboard(existingWidget.dashboardId);
       if (!dashboard || dashboard.tenantId !== req.tenantId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      // Object-level edit check: only owner / edit-share may modify a widget.
+      if (!(await dashboardAccessAllowed(dashboard, userId, req, "edit"))) {
         return res.status(403).json({ message: "Access denied" });
       }
 
@@ -14017,6 +14065,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Verify dashboard access
       const dashboard = await storage.getCustomDashboard(existingWidget.dashboardId);
       if (!dashboard || dashboard.tenantId !== req.tenantId) {
+        return res.status(403).json({ message: "Access denied" });
+      }
+      // Object-level edit check: only owner / edit-share may delete a widget.
+      if (!(await dashboardAccessAllowed(dashboard, userId, req, "edit"))) {
         return res.status(403).json({ message: "Access denied" });
       }
 
