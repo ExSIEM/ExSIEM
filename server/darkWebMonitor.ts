@@ -240,6 +240,9 @@ export function startDarkWebMonitor(): void {
       const dueDomains = await db.select().from(credentialMonitoringDomains)
         .where(and(
           eq(credentialMonitoringDomains.isActive, true),
+          // Only scan domains whose ownership has been DNS-verified (mirrors the
+          // manual path) — never query breach intel for an unverified/unowned domain.
+          eq(credentialMonitoringDomains.isVerified, true),
           sql`(${credentialMonitoringDomains.nextCheckAt} IS NULL OR ${credentialMonitoringDomains.nextCheckAt} <= NOW())`,
         ))
         .limit(10); // Process max 10 per cycle to respect rate limits
@@ -274,8 +277,28 @@ export function stopDarkWebMonitor(): void {
   if (scanTimer) { clearInterval(scanTimer); scanTimer = null; }
 }
 
+// Per-domain manual-scan cooldown. The manual path used to call scanDomain with no
+// throttle or breaker check, so a user looping POST …/scan fired unbounded HIBP
+// requests on the SHARED api key, tripping the module-global circuit breaker and
+// halting the automated scan cycle for EVERY tenant (cross-tenant breach-detection
+// suppression). Bound one manual scan per domain per cooldown window.
+const manualScanCooldown = new Map<string, number>();
+const MANUAL_SCAN_COOLDOWN_MS = 60_000;
+
 // Manual trigger for immediate scan
 export async function scanDomainNow(domainId: string, callerTenantId: string): Promise<{ newBreaches: number }> {
+  // Respect the shared circuit breaker — the manual path previously bypassed it,
+  // letting one tenant's failures (and one tenant's abuse) suppress scans for all.
+  if (Date.now() < hibpCircuitOpenUntil) {
+    throw Object.assign(new Error("Breach-check provider temporarily unavailable (circuit open); try again shortly"),
+      { code: "DARKWEB_CIRCUIT_OPEN" });
+  }
+  const last = manualScanCooldown.get(domainId) ?? 0;
+  if (Date.now() - last < MANUAL_SCAN_COOLDOWN_MS) {
+    throw Object.assign(new Error("This domain was scanned very recently; please wait before scanning again"),
+      { code: "DARKWEB_SCAN_COOLDOWN" });
+  }
+
   const [domain] = await db.select().from(credentialMonitoringDomains)
     .where(and(
       eq(credentialMonitoringDomains.id, domainId),
@@ -283,6 +306,17 @@ export async function scanDomainNow(domainId: string, callerTenantId: string): P
     ));
 
   if (!domain) throw new Error("Domain not found");
+  // Domain-ownership gate: HIBP domain search is meant for domains you control.
+  // Without this a tenant could add someone else's domain (a competitor's,
+  // google.com, …) and harvest breach intel about it. Require the DNS-TXT
+  // verification the schema already models before any scan.
+  if (!domain.isVerified) {
+    throw Object.assign(new Error("Domain ownership is not verified; complete DNS verification before scanning"),
+      { code: "DARKWEB_DOMAIN_UNVERIFIED" });
+  }
+
+  manualScanCooldown.set(domainId, Date.now());
+  if (manualScanCooldown.size > 10_000) manualScanCooldown.clear(); // bound memory
   const newBreaches = await scanDomain(domain);
   return { newBreaches };
 }

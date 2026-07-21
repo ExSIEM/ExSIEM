@@ -54,7 +54,11 @@ router.use(apiLimiter);
 
 // ===== DARK WEB MONITORING (manual scan trigger) =====
 
-router.post("/credential-monitoring/domains/:id/scan", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+// requireAnalyst: this mutating endpoint writes credentialBreaches rows and drives
+// outbound HIBP fan-out — every sibling credential-monitoring mutation is
+// admin/analyst gated, but this one was bare isAuthenticated, so a viewer could
+// trigger scans (and the breach-detection-suppression abuse below it).
+router.post("/credential-monitoring/domains/:id/scan", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const domains = await storage.getCredentialMonitoringDomains(tenantId);
@@ -64,6 +68,12 @@ router.post("/credential-monitoring/domains/:id/scan", isAuthenticated, enforceT
     const result = await scanDomainNow(req.params.id, tenantId);
     res.json(result);
   } catch (error: any) {
+    // Surface the manual-scan guards (breaker open / cooldown / unverified domain)
+    // with actionable status codes rather than a generic 500.
+    const code = error?.code;
+    if (code === "DARKWEB_CIRCUIT_OPEN") return res.status(503).json({ error: error.message });
+    if (code === "DARKWEB_SCAN_COOLDOWN") return res.status(429).json({ error: error.message });
+    if (code === "DARKWEB_DOMAIN_UNVERIFIED") return res.status(403).json({ error: error.message });
     featureLog.error(`Route error: ${error?.message ?? String(error)}`, { stack: error?.stack });
     res.status(500).json({ error: "Internal server error" });
   }
