@@ -12735,6 +12735,10 @@ Be specific, actionable, and concise. Use security terminology.`;
         backupCodes: hashedCodes,
       });
 
+      // Audit: MFA state changes are security-relevant — this is a SIEM, so its own
+      // correlation must be able to see a factor being enabled/disabled/rebound.
+      auditLog(SecurityEvents.MFA_CONFIGURATION, { action: "mfa_enabled", userId }, req);
+
       res.json({
         enabled: true,
         backupCodes: plainCodes, // return plain codes once for user to save; store only hashes
@@ -12783,6 +12787,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       const delta = totp.validate({ token: code, window: 1 });
       if (delta === null || isTotpReplayed(userId, code)) {
         await storage.registerAuthFailure(userId); // atomic increment + conditional lock
+        auditLog(SecurityEvents.MFA_CONFIGURATION, { action: "mfa_disable_failed", userId, reason: "invalid_code" }, req);
         return res.status(400).json({ message: "Invalid verification code" });
       }
       markTotpUsed(userId, code);
@@ -12794,6 +12799,9 @@ Be specific, actionable, and concise. Use security terminology.`;
         loginAttempts: 0,
         lockedUntil: null as any,
       });
+
+      // Audit: disabling MFA is a security downgrade — always record it.
+      auditLog(SecurityEvents.MFA_CONFIGURATION, { action: "mfa_disabled", userId }, req);
 
       res.json({ message: "MFA disabled successfully" });
     } catch (error: any) {
@@ -12820,6 +12828,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       const hashedCodes = plainCodes.map(c => createHash('sha256').update(c).digest('hex'));
 
       await storage.updateUser(userId, { backupCodes: hashedCodes });
+
+      // Audit: backup-code regeneration invalidates prior recovery codes — record it.
+      auditLog(SecurityEvents.MFA_CONFIGURATION, { action: "mfa_backup_codes_regenerated", userId }, req);
 
       res.json({
         backupCodes: plainCodes, // return plain codes once for user to save; store only hashes

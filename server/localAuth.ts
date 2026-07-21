@@ -281,7 +281,15 @@ export function setupLocalAuth(app: Express) {
       // only on FULL success — the no-MFA path below and the MFA-verify success
       // path (loginAttempts: 0) both clear it once the user is truly logged in.
 
-      if (user.mfaEnabled && user.mfaSecret) {
+      if (user.mfaEnabled) {
+        // Fail CLOSED on inconsistent state: a row with mfaEnabled=true but no
+        // usable secret must NOT fall through to a single-factor session. Gate on
+        // mfaEnabled alone (not mfaEnabled && mfaSecret) and refuse the login if the
+        // secret is missing rather than silently skipping the second factor.
+        if (!user.mfaSecret) {
+          authLog.error(`Login refused: user ${user.id} has mfaEnabled but no mfaSecret (inconsistent MFA state)`);
+          return res.status(403).json({ message: "MFA is required but not fully configured for this account; contact an administrator." });
+        }
         // Regenerate session ID BEFORE storing pending state to prevent session fixation
         await new Promise<void>((resolve, reject) =>
           req.session.regenerate((err) => err ? reject(err) : resolve())
@@ -377,8 +385,25 @@ export function setupLocalAuth(app: Express) {
 
       // Reject replayed TOTP codes — a valid code stays valid for ~90s (window:1)
       // so without this check it could be used multiple times within one login session.
+      // Record MFA verification outcomes in the durable audit trail — the password
+      // step is audited (login_success/failure) but the second factor was not, so a
+      // TOTP brute-force or a successful phished-account second factor left no
+      // security-audit event for this SIEM's own correlation. Best-effort.
+      const ip = req.ip || (req.socket as any)?.remoteAddress || 'unknown';
+      const userAgent = req.get?.('User-Agent') || 'unknown';
+      const mfaAudit = (outcome: 'success' | 'failure', reason: string, severity: string) => {
+        storage.createSecurityAuditEvent({
+          eventType: outcome === 'success' ? 'login_success' : 'login_failure',
+          severity, source: 'authentication',
+          description: `MFA ${outcome} for ${user.email}: ${reason}`,
+          details: { userId: user.id, email: user.email, ip, step: 'mfa', reason },
+          userId: user.id, tenantId: (user as any).tenantId || '', ipAddress: ip, userAgent, outcome,
+        } as any).catch((err: any) => authLog.error(`Failed to record MFA audit event: ${err?.message ?? String(err)}`));
+      };
+
       if (delta !== null && isTotpReplayed(user.id, cleanCode)) {
         await registerMfaFailure();
+        mfaAudit('failure', 'totp_replayed', 'high');
         return res.status(401).json({ message: 'TOTP code already used' });
       }
 
@@ -406,6 +431,7 @@ export function setupLocalAuth(app: Express) {
           await storage.updateUser(user.id, { backupCodes: newCodes });
         } else {
           await registerMfaFailure();
+          mfaAudit('failure', 'invalid_code', 'high');
           return res.status(401).json({ message: 'Invalid verification code' });
         }
       }
@@ -435,6 +461,8 @@ export function setupLocalAuth(app: Express) {
       }
       await storage.updateUser(user.id, { lastLoginAt: new Date(), loginAttempts: 0 });
       await new Promise<void>((resolve) => req.session.save(() => resolve()));
+
+      mfaAudit('success', backupCodeUsed ? 'backup_code' : 'totp', 'low');
 
       res.json({
         success: true,
