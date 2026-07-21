@@ -5912,6 +5912,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes SOAR create: step mapping must coerce params→actionConfig and default {} (never insert NULL → no 500)");
 }
 
+// ── 504. Production dependency overrides pin axios/body-parser above the vuln floor ─
+{
+  // npm audit --omit=dev flagged axios 1.16.1 (HIGH: prototype-pollution + DoS,
+  // pulled transitively via @sendgrid + @slack) and body-parser 1.20.5 (LOW: DoS on
+  // an invalid limit). package.json `overrides` must keep both on the fixed line so a
+  // transitive bump can't silently reintroduce the vulnerable range (F-003).
+  const pkg = JSON.parse(read("package.json"));
+  const ov = pkg.overrides || {};
+  ok(typeof ov.axios === "string" && /^\^?1\.(1[89]|[2-9]\d)\./.test(ov.axios),
+    "package.json overrides must pin axios >= 1.18.x (above the 1.0.0–1.17.0 vuln range)");
+  ok(typeof ov["body-parser"] === "string" && /^\^?1\.20\.([6-9]|\d\d)/.test(ov["body-parser"]),
+    "package.json overrides must pin body-parser >= 1.20.6 (invalid-limit DoS fix)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

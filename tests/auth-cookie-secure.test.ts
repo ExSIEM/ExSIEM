@@ -28,18 +28,25 @@ function ok(cond: boolean, msg: string) {
 }
 
 // Faithful reimplementation of server/auth.ts getSession()'s cookieSecure rule.
-function cookieSecure(env: { COOKIE_SECURE?: string; NODE_ENV?: string }): boolean {
-  return env.COOKIE_SECURE === "false"
-    ? false
-    : env.NODE_ENV === "production" && env.COOKIE_SECURE !== "false";
+// The default (COOKIE_SECURE unset) is 'auto': express-session then sets Secure
+// per the ACTUAL connection (via `trust proxy` + `proxy:true`) — ON behind a TLS
+// terminator (X-Forwarded-Proto=https), OFF over plain HTTP. The old static
+// `NODE_ENV === 'production'` default forced Secure over the plain-HTTP Quick Start
+// (NODE_ENV=production), which made express-session SUPPRESS Set-Cookie entirely →
+// a broken 401 loop (fixed in 2.414.0; the plain-HTTP path is runtime-proved in
+// tests/session-cookie-http.test.ts).
+function cookieSecure(env: { COOKIE_SECURE?: string; NODE_ENV?: string }): boolean | "auto" {
+  if (env.COOKIE_SECURE === "true") return true;
+  if (env.COOKIE_SECURE === "false") return false;
+  return "auto";
 }
 
-console.log("\n=== runtime rule: secure-by-default in production ===");
+console.log("\n=== runtime rule: connection-aware Secure ('auto') by default ===");
 {
-  ok(cookieSecure({ NODE_ENV: "production" }) === true, "prod + COOKIE_SECURE unset → Secure cookie");
-  ok(cookieSecure({ NODE_ENV: "development" }) === false, "dev + unset → not Secure (local HTTP dev works)");
+  ok(cookieSecure({ NODE_ENV: "production" }) === "auto", "prod + COOKIE_SECURE unset → 'auto' (Secure over HTTPS, sendable over plain HTTP)");
+  ok(cookieSecure({ NODE_ENV: "development" }) === "auto", "dev + unset → 'auto' (local HTTP dev works)");
   ok(cookieSecure({ NODE_ENV: "production", COOKIE_SECURE: "false" }) === false, "explicit false → not Secure (deliberate plain-HTTP install)");
-  ok(cookieSecure({ NODE_ENV: "production", COOKIE_SECURE: "true" }) === true, "explicit true → Secure");
+  ok(cookieSecure({ NODE_ENV: "production", COOKIE_SECURE: "true" }) === true, "explicit true → force Secure (behind TLS)");
 }
 
 console.log("\n=== .env.example does not ship an insecure ACTIVE default ===");
@@ -57,8 +64,13 @@ console.log("\n=== .env.example does not ship an insecure ACTIVE default ===");
 console.log("\n=== source: the runtime expression is intact ===");
 {
   const auth = read("server/auth.ts");
-  ok(/process\.env\.COOKIE_SECURE === 'false'\s*\?\s*false\s*:\s*process\.env\.NODE_ENV === 'production' && process\.env\.COOKIE_SECURE !== 'false'/.test(auth),
-    "getSession keeps the secure-by-default-in-prod expression");
+  // The default (COOKIE_SECURE unset) must be 'auto' (connection-aware), not a
+  // static NODE_ENV boolean — otherwise a plain-HTTP production Quick Start forces
+  // Secure and express-session drops the cookie. See 2.414.0 / F-001 in the audit.
+  ok(/process\.env\.COOKIE_SECURE === 'true'\s*\n?\s*\?\s*true\s*\n?\s*:\s*process\.env\.COOKIE_SECURE === 'false'\s*\n?\s*\?\s*false\s*\n?\s*:\s*'auto'/.test(auth),
+    "getSession default cookie Secure is 'auto' (COOKIE_SECURE=true|false still force on/off)");
+  ok(/proxy: true,/.test(auth),
+    "session sets proxy:true so 'auto' honors X-Forwarded-Proto behind a TLS terminator");
   ok(/httpOnly:\s*true/.test(auth) && /sameSite:\s*'lax'/.test(auth), "cookie stays httpOnly + SameSite=lax");
 }
 

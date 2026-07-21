@@ -2,6 +2,23 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.415.0] - 2026-07-21
+
+### Fixed (Round 271 — v2.413 Production Readiness / Defect Register: F-003 supply chain + F-011 stale test)
+Acting on the external Test Matrix + Defect Register. This round lands the two clean, verified items; the detection-integrity findings are triaged real and scoped for a dedicated round (below).
+
+- **F-003 (HIGH) — production dependency vulnerabilities.** `npm audit --omit=dev` reported **axios 1.16.1** (HIGH — a cluster of advisories: prototype-pollution gadgets that can alter request construction/inject Basic-auth, and several DoS classes via `formDataToJSON`/`maxBodyLength` bypass; reachable transitively via `@sendgrid/mail → @sendgrid/client → axios` and `@slack/web-api → axios`) and **body-parser 1.20.5** (LOW — DoS when an invalid `limit` silently disables size enforcement). `package.json` `overrides` now pin **axios `^1.18.1`** and **body-parser `^1.20.6`**; after `npm install`, `npm audit --omit=dev` reports **0 vulnerabilities**. New security-regression invariant **#504** keeps both above the vulnerable floor so a future transitive bump can't silently reintroduce them.
+- **F-011 (QA) — stale cookie test.** `tests/auth-cookie-secure.test.ts` asserted the *old* `secure: NODE_ENV === 'production'` source expression, which 2.414.0 replaced with the connection-aware `'auto'` default (the fix for the plain-HTTP Quick Start CRITICAL). The test's runtime assertions already passed; its source-regex and truth-table model are updated to the `'auto'` rule (Secure over HTTPS via `trust proxy`/`proxy:true`, sendable over plain HTTP; `COOKIE_SECURE=true|false` still force on/off). This removes a false-red CI signal.
+- `tsc` clean, security gate **805/805**, smoke green.
+
+### Triaged real — scoped for a dedicated round (detection integrity)
+The audit's two HIGH detection-integrity defects were reproduced and root-caused to exact lines in `server/realtimePipeline.ts`, and are being fixed with proper positive-and-negative live detection tests (a hydration error in the fix would cause detection *false negatives*, which is worse than the current over-firing — so it is not being rushed):
+- **F-001 (HIGH)** — a threshold rule whose first condition is `regex`/`not_regex` (or uses a field/operator the SQL compiler can't map, e.g. `protocol`/`action`) drops that predicate to an empty clause, so the window `COUNT(*)` counts **all** tenant events in the window, not only matching ones → false High-severity offenses (`firstConditionCountClause` count-all fallbacks; `fireIfThresholdMet`).
+- **F-002 (HIGH)** — a threshold grouped by a payload-only field (`host`, `process_name`, `url`, …) falls back to an **ungrouped tenant-wide** count, combining unrelated hosts/entities into one offense.
+- **F-008 (Medium)** — threshold evidence is gathered with `ORDER BY timestamp DESC LIMIT 500`, truncating contributing events for thresholds > 500; folds into the same fix (evidence built from the exact in-memory survivors).
+- **F-006 (Medium)** — a PRI-prefixed RFC3164 line (`<34>Jul 21 … sshd[777]: Failed password …`) is parsed as generic syslog and skips auth normalization (`user`/`action` null), weakening brute-force detection; a self-contained parser dispatch fix, also scoped with corpus tests.
+The remaining register items (F-004/F-005/F-007/F-009/F-010/F-012) are real but lower-severity installer/reverse-proxy/documentation issues, tracked for ops follow-up.
+
 ## [2.414.0] - 2026-07-21
 
 ### Fixed (Round 270 — external audit triage: v2.413 Manus AI — one CRITICAL + one HIGH real, rest verified)
