@@ -340,6 +340,19 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
       }
       // Whitelist allowed fields to prevent arbitrary field injection into DB rows
       const { ruleType, ipAddress, cidrRange, description, isActive, status, expiresAt } = req.body;
+      // Mirror the POST route's validation: enforcement acts on these rows, so a
+      // rule PATCHed to a non-enum ruleType or an unparseable IP/CIDR silently
+      // becomes inert (a block that never blocks, or an allow that bricks the
+      // allowlist into deny-all). Reject the mutation instead of persisting it.
+      if (ruleType !== undefined && ruleType !== "allow" && ruleType !== "block") {
+        return res.status(400).json({ error: "Rule type must be 'allow' or 'block'" });
+      }
+      if (ipAddress !== undefined && !isValidIpOrCidr(ipAddress)) {
+        return res.status(400).json({ error: "ipAddress must be a valid IP or CIDR" });
+      }
+      if (cidrRange !== undefined && cidrRange !== null && cidrRange !== "" && !isValidIpOrCidr(cidrRange)) {
+        return res.status(400).json({ error: "cidrRange must be a valid IP or CIDR" });
+      }
       // Accept both isActive (boolean) and status ('active'/'inactive') from the client
       const resolvedIsActive = isActive !== undefined ? isActive
         : status !== undefined ? status === 'active'

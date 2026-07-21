@@ -236,7 +236,19 @@ async function passesIpAccessGate(req: Request, tenantId: string | null | undefi
     if (!tenantId) return true;
     if (typeof req.path === "string" && req.path.startsWith("/api/ip-access-rules")) return true; // self-recovery
     const ip = String(req.ip || (req.socket as any)?.remoteAddress || "").replace(/^::ffff:/i, "");
-    if (!ip || isLoopbackOrPrivateIp(ip)) return true; // local/console recovery
+    if (!ip) return true; // client IP undeterminable → don't hard-lock (rare)
+    // We intentionally do NOT exempt the whole RFC-1918/link-local space here.
+    // The old code exempted any request whose *forwarded* req.ip resolved to a
+    // private address, which silently nullified every allow/block rule for any
+    // internal-sourced client — i.e. the gate became a no-op on essentially
+    // every on-prem LAN deploy, exactly where a block/allow list matters most.
+    // (Exempting on the socket peer instead is no better: in the standard
+    // nginx→node-over-loopback topology the peer is ALWAYS 127.0.0.1, so that
+    // would nullify the gate for every request.) Self-recovery from a bad rule
+    // is already guaranteed by the /api/ip-access-rules exemption above, so no
+    // blanket private exemption is required. Operators who truly want the legacy
+    // lenient behavior can opt back in explicitly.
+    if (process.env.IP_ACCESS_EXEMPT_PRIVATE === "1" && isLoopbackOrPrivateIp(ip)) return true;
     const rules = await getCachedActiveIpRules(tenantId);
     if (rules.length === 0) return true; // no policy → allow (common case)
     const { evaluateIpAccessRules } = await import("./storage");
