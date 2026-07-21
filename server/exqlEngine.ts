@@ -3426,16 +3426,41 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
 
         // CIDR filter using PostgreSQL inet operators — guard against non-IP strings in source_ip/destination_ip
         if (cidrFilter) {
-          const cidrRe = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/;
-          const cm = cidrFilter.value.match(cidrRe);
-          const validCidr = cm && [cm[1],cm[2],cm[3],cm[4]].every(o => parseInt(o) <= 255) && parseInt(cm[5]) <= 32;
-          if (validCidr) {
+          const raw = String(cidrFilter.value);
+          const v4m = raw.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/);
+          const validV4 = !!v4m && [v4m[1],v4m[2],v4m[3],v4m[4]].every(o => parseInt(o) <= 255) && parseInt(v4m[5]) <= 32;
+          // IPv6 CIDR: hex/colon address + prefix ≤128. The parser routes IPv6 CIDRs
+          // here too (`ip:2001:db8::/48`), but the old IPv4-only validator silently
+          // dropped them — emitting NO predicate, so the subnet restriction vanished
+          // and the query returned EVERY row as if it matched the subnet.
+          const v6m = raw.match(/^([0-9a-fA-F:]+)\/(\d{1,3})$/);
+          const validV6 = !!v6m && v6m[1].includes(":") && parseInt(v6m[2]) <= 128;
+          if (validV4) {
             const ipRe = "^[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}$";
+            // <<= (contained-by-OR-EQUALS), not << (strict): a host cast to inet has
+            // masklen /32, so `host::inet << host/32::inet` is FALSE (equal networks
+            // aren't strictly contained) — an exact-host CIDR (203.0.113.5/32, a
+            // standard single-host feed representation) matched nothing. <<= fixes it.
             conditions.push(sql`(
-              (${securityLogs.sourceIp} IS NOT NULL AND ${securityLogs.sourceIp} ~ ${ipRe} AND ${securityLogs.sourceIp}::inet << ${cidrFilter.value}::inet)
+              (${securityLogs.sourceIp} IS NOT NULL AND ${securityLogs.sourceIp} ~ ${ipRe} AND ${securityLogs.sourceIp}::inet <<= ${raw}::inet)
               OR
-              (${securityLogs.destinationIp} IS NOT NULL AND ${securityLogs.destinationIp} ~ ${ipRe} AND ${securityLogs.destinationIp}::inet << ${cidrFilter.value}::inet)
+              (${securityLogs.destinationIp} IS NOT NULL AND ${securityLogs.destinationIp} ~ ${ipRe} AND ${securityLogs.destinationIp}::inet <<= ${raw}::inet)
             )`);
+          } else if (validV6) {
+            // IPv6 field guard: hex + at least one colon. A v4 field carries a '.', so
+            // it's excluded here (a v4 address is never inside a v6 subnet), which also
+            // avoids a cross-family ::inet cast.
+            const ip6Re = "^[0-9A-Fa-f:]*:[0-9A-Fa-f:]*$";
+            conditions.push(sql`(
+              (${securityLogs.sourceIp} IS NOT NULL AND ${securityLogs.sourceIp} ~ ${ip6Re} AND ${securityLogs.sourceIp}::inet <<= ${raw}::inet)
+              OR
+              (${securityLogs.destinationIp} IS NOT NULL AND ${securityLogs.destinationIp} ~ ${ip6Re} AND ${securityLogs.destinationIp}::inet <<= ${raw}::inet)
+            )`);
+          } else {
+            // A CIDR filter validating as neither v4 nor v6 must NOT silently vanish
+            // (that returned every row, presenting unrelated data as a subnet hit).
+            // Fail closed: a malformed subnet restriction matches nothing.
+            conditions.push(sql`1=0`);
           }
         }
 

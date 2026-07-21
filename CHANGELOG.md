@@ -2,6 +2,14 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.403.0] - 2026-07-21
+
+### Fixed (Round 265 — multi-agent hunt: ExQL CIDR containment + ingest-queue enqueue accounting)
+- **ExQL `/32` (exact-host) CIDR hunts matched nothing (MEDIUM — false-negative).** The inet predicate used PostgreSQL `<<` (STRICTLY contained-by). A host address cast to `inet` carries masklen /32, so `203.0.113.5::inet << 203.0.113.5/32::inet` is **false** (equal networks aren't strictly contained) — a `/32`, the standard single-host representation in threat feeds, returned zero rows and read as "no activity" for that host. Prefixes `< 32` happened to work (the host /32 differs from the network mask), so only exact-host CIDRs broke. Switched both source-IP and destination-IP predicates to `<<=` (contained-by-or-equal). (`server/exqlEngine.ts`)
+- **ExQL IPv6 CIDR restriction silently vanished → returned every row (MEDIUM — false over-match).** The parser routes IPv6 CIDRs (`ip:2001:db8::/48`) to the CIDR path (its comment claims "works for both IPv4 and IPv6 via PostgreSQL INET"), but the execution-time validator was an IPv4-only regex. On an IPv6 value the validation failed and the block was skipped entirely — **no WHERE clause was emitted** — so the subnet restriction disappeared and the query returned **every log in the tenant/time-window** as if it matched the subnet (unrelated data presented as a subnet hit). IPv6 CIDRs (prefix ≤128) are now validated and applied with an IPv6 field guard, and any CIDR that validates as neither v4 nor v6 now **fails closed** (`1=0`, matches nothing) instead of dropping the predicate. (`server/exqlEngine.ts`)
+- **Ingest-queue enqueue counter counted ON-CONFLICT no-ops (LOW — telemetry).** `enqueueToIngestQueue` did `_enqueuedTotal += rows.length` unconditionally, but the INSERT is `ON CONFLICT (id) DO NOTHING`, so an idempotent source resend (a batch redelivered after a partial-flush failure) is a DB no-op yet still bumped the counter. `capacityMonitor` derives `enqueueRate` from the delta of `_enqueuedTotal`, while `queueDepth`/`drainRate` reflect only real rows — so during a resend storm `enqueueRate` overstated intake and could spuriously flip the `enqueueRate > drainRate` backing-up / critical scale-out clauses. Now counts the INSERT's actual `rowCount` (falling back to `rows.length` when the driver reports none). (`server/ingestQueue.ts`)
+- Runtime-proved 3/3 end-to-end through `executeExQL` against live Postgres — `ip:203.0.113.5/32` → only that host (was 0 rows), `ip:203.0.113.0/24` → both in-subnet hosts, `ip:2001:db8::/48` → only the in-subnet IPv6 host (not v4 rows or the outside v6, was ALL rows) — plus the PostgreSQL inet-operator truth table (`<<` vs `<<=` on a /32; v6 in/out of /48; cross-family). New security-regression invariants **#487–#489**.
+
 ## [2.402.0] - 2026-07-21
 
 ### Fixed (Round 264 — multi-agent hunt: Sigma evasion + SOAR fan-out + Go/EDR severity + storage usage)

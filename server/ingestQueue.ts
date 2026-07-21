@@ -143,7 +143,7 @@ export async function enqueueToIngestQueue(rows: IngestQueueRow[]): Promise<{ en
 
   // ON CONFLICT (id) DO NOTHING: if the same batch is retried after a partial
   // failure (source resend), a duplicate id is a no-op rather than an abort.
-  await copyPool.query(
+  const insertRes = await copyPool.query(
     `INSERT INTO ingest_queue (
         id, timestamp, source, level, message,
         source_ip, destination_ip, port, protocol, action, "user",
@@ -165,8 +165,15 @@ export async function enqueueToIngestQueue(rows: IngestQueueRow[]): Promise<{ en
      categories, threatScores, iocArrays, tenantIds, agentTypes, agentIds, batchIds, rawPayloads, normPayloads],
   );
 
-  _enqueuedTotal += rows.length;
-  return { enqueued: rows.length };
+  // Count only rows the INSERT actually admitted — ON CONFLICT no-ops (idempotent
+  // source resends after a partial-batch failure) are DB no-ops and must NOT inflate
+  // the lifetime enqueue counter. capacityMonitor derives enqueueRate from the delta
+  // of _enqueuedTotal; counting rows.length would overstate intake on a resend storm
+  // (queueDepth/drainRate reflect only real rows), spuriously flipping the
+  // `enqueueRate > drainRate` backing-up/critical clauses and poking scale-out.
+  const admitted = insertRes.rowCount ?? rows.length;
+  _enqueuedTotal += admitted;
+  return { enqueued: admitted };
 }
 
 /** Current queue backlog (rows awaiting drain) + lifetime enqueued count. */

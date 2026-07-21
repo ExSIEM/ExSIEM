@@ -5689,6 +5689,42 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers bomgar: denied/failed privileged-access → warn (dead both-arms-info ternary removed)");
 }
 
+// ── 487. ExQL CIDR containment must use <<= (contained-or-equal), not << (strict) ─
+{
+  const ex = stripComments(read("server/exqlEngine.ts"));
+  // `host::inet << host/32::inet` is FALSE in PostgreSQL (equal networks aren't
+  // STRICTLY contained), so an exact-host CIDR (203.0.113.5/32 — a standard single-host
+  // feed representation) matched nothing. Must use <<= so /32 (and every exact-net) hits.
+  ok(/securityLogs\.sourceIp}::inet <<= /.test(ex) &&
+     /securityLogs\.destinationIp}::inet <<= /.test(ex) &&
+     !/::inet << \$\{/.test(ex),
+    "exqlEngine CIDR: use <<= (contained-or-equal), never << (strict) — else /32 host CIDR matches nothing");
+}
+
+// ── 488. ExQL CIDR filter must handle IPv6 and fail closed on an unvalidatable CIDR ─
+{
+  const ex = stripComments(read("server/exqlEngine.ts"));
+  // The parser routes IPv6 CIDRs to _cidr too; the old IPv4-only validator dropped them,
+  // emitting NO predicate → the query returned EVERY row as if it matched the subnet.
+  // Must validate IPv6 (validV6) AND fail closed (1=0) rather than silently return all rows.
+  ok(/const validV6 = /.test(ex) &&
+     /v6m\[1\]\.includes\(":"\) && parseInt\(v6m\[2\]\) <= 128/.test(ex) &&
+     /conditions\.push\(sql`1=0`\)/.test(ex),
+    "exqlEngine CIDR: IPv6 CIDR must be validated+applied, and an unvalidatable CIDR must fail closed (1=0), not drop the predicate");
+}
+
+// ── 489. Ingest-queue enqueue counter must count admitted rows, not ON-CONFLICT no-ops ─
+{
+  const iq = stripComments(read("server/ingestQueue.ts"));
+  // The INSERT is ON CONFLICT (id) DO NOTHING; counting rows.length inflated _enqueuedTotal
+  // on idempotent source resends, so capacityMonitor's enqueueRate overstated intake and
+  // could spuriously flip the backing-up/critical clauses. Count the INSERT's real rowCount.
+  ok(/const admitted = insertRes\.rowCount \?\? rows\.length;/.test(iq) &&
+     /_enqueuedTotal \+= admitted;/.test(iq) &&
+     !/_enqueuedTotal \+= rows\.length;/.test(iq),
+    "ingestQueue: _enqueuedTotal must count admitted (insertRes.rowCount), not rows.length incl. ON-CONFLICT no-ops");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
