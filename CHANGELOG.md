@@ -2,6 +2,29 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.407.0] - 2026-07-21
+
+### Fixed (Round 279 — agent inventory bound to enrolled hostname)
+- **Cross-host vulnerability suppression / forgery via a spoofed inventory
+  hostname (MEDIUM-HIGH).** The vulnerability reconcile
+  (`runAssetScan`/`runDependencyScan`/`runWindowsUpdateScan`) resolves and inserts
+  findings keyed on `(tenantId, hostname)`. `POST /api/agents/inventory` took
+  `hostname` **unverified** from the request body, so an attacker holding one
+  agent's key could report a clean inventory under **another** host's name and flip
+  that host's active vuln findings to `resolved` — blinding the SIEM to real
+  vulnerabilities across the whole tenant fleet from a single foothold (and equally
+  forge findings onto arbitrary hosts). Tenant isolation was intact; this was an
+  intra-tenant integrity break of the entire vuln-management subsystem. Inventory
+  is now attributed to the agent's **enrolled** hostname: an enrolled agent's report
+  always uses `agent.hostname` and a conflicting body value is ignored (logged, not
+  rejected — FQDN-vs-short-name is legitimate); only an agent with no enrolled
+  hostname adopts the body value, which is then pinned to the agent. An agent can
+  therefore only ever write/reconcile findings for the host it is enrolled as.
+- New gate: `tests/agent-inventory-hostname-bind.test.ts` (6, source-invariant).
+  The vuln/asset audit also re-verified the earlier scan-authz/severity and
+  discovery-tenant-scope fixes hold, and confirmed tenant isolation, CVE-matching
+  integrity, and the null-vs-empty scan-completion distinction genuinely present.
+
 ## [2.406.0] - 2026-07-21
 
 ### Fixed (Round 278 — API-key granular read-scope enforcement + superadmin-key tenant pinning)

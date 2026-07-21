@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.406.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.407.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.406.0) — Round 278: API-key granular read-scope enforcement + superadmin-key tenant pinning.**
+> **Latest (2.407.0) — Round 279: agent inventory bound to enrolled hostname (cross-host vuln-suppression closed).**
+> The vulnerability reconcile keys findings on `(tenantId, hostname)`. `POST /api/agents/inventory` took `hostname` **unverified** from the request body (MEDIUM-HIGH), so an attacker holding one agent's key could report a clean inventory under **another** host's name and flip that host's active vuln findings to `resolved` — blinding the SIEM to real vulnerabilities across the whole tenant fleet from a single foothold (and forge findings onto arbitrary hosts). Inventory is now attributed to the agent's **enrolled** hostname: an enrolled agent always uses `agent.hostname` and a conflicting body value is ignored (logged, not rejected); only an agent with no enrolled hostname adopts + pins the body value. New test: `agent-inventory-hostname-bind` (6). tsc + security gate (769) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.406.0) — Round 278: API-key granular read-scope enforcement + superadmin-key tenant pinning.**
 > An adversarial audit of the API-key lifecycle found the storage/revocation/expiry/minting posture solid; two scope-confinement defects closed. **(HIGH)** the key UI advertises ~14 granular read scopes but the read floor gated only 5 admin namespaces — every other GET defaulted to ALLOW, so a `["read:logs"]` key inherited the owner's **full read surface** (alerts, cases, offenses, iocs, threat-intel, UEBA, analytics, assets, compliance) it was never granted. The read floor now maps the data namespaces to their read scopes and enforces them, mirroring the write floor; unmapped paths stay lenient. **(MEDIUM)** a superadmin-*owned* scoped key honored a client `X-Selected-Tenant` header — a key the operator believes is tenant-X-only could act across **all** tenants; `enforceTenantIsolation` now hard-binds an `api_key` request to the key's own tenant and drops the cross-tenant capability. New test: `apikey-read-scope-tenant` (21). tsc + security gate (769) green. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.405.0) — Round 266: offense severity-suppression on the sync stitch path + SLA-metrics ignoring tenant config — two fixes.**
