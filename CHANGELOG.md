@@ -2,6 +2,25 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.394.0] - 2026-07-21
+
+### Fixed (Round 270 — agentic AI: cross-tenant offense-activity write)
+- **Unvalidated `offenseId` let one tenant pollute another tenant's offense
+  timeline (HIGH).** `POST /api/ai-analyst/investigate` accepts an `offenseId` in
+  the request body and passes it into `investigate()` (`server/agenticAI.ts`).
+  During execution the engine writes `offenseActivities` rows (`"AI: <summary>"`
+  comment activities) **keyed on that id** — but the id arrived unvalidated, so a
+  tenant-A analyst could pass tenant-B's offense id and inject activities into
+  tenant B's offense timeline (a cross-tenant write / audit-trail pollution).
+  `investigate()` now verifies the offense belongs to `context.tenantId` up front
+  (`select … where id = ? AND tenant_id = ?`); if it isn't owned — or ownership
+  can't be confirmed — the id is **dropped (fail closed on the write path)**, so no
+  activity is written to a foreign offense. The check runs *before* the execution
+  loop that keys the inserts. The engine's read actions (`get_offense`, etc.)
+  already tenant-scope their own queries, so this removes only the unsafe write,
+  never a legitimate read (there is no legitimate cross-tenant read here).
+- New gate: `tests/agentic-offense-tenant-write.test.ts` (8, source-invariant).
+
 ## [2.393.0] - 2026-07-21
 
 ### Fixed (Round 269 — user-administration create/update hardening)

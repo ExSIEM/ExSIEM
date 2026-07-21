@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.393.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.394.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.393.0) — Round 269: user-administration create/update hardening.**
+> **Latest (2.394.0) — Round 270: agentic AI cross-tenant offense-activity write closed.**
+> `POST /api/ai-analyst/investigate` accepts an `offenseId` in the request body and passes it into the investigation engine (`agenticAI.ts`), which writes `offenseActivities` rows (`"AI: <summary>"` comments) **keyed on that id**. The id arrived **unvalidated (HIGH)**, so a tenant-A analyst could pass tenant-B's offense id and inject activities into tenant B's offense timeline (a cross-tenant write / audit-trail pollution). `investigate()` now verifies the offense belongs to the caller's tenant up front (`id = ? AND tenant_id = ?`); if it isn't owned — or ownership can't be confirmed — the id is **dropped (fail closed on the write path)** *before* the loop that keys the inserts, so no activity reaches a foreign offense. Read actions already tenant-scope their own queries, so only the unsafe write is removed. New test: `agentic-offense-tenant-write` (8). tsc + security gate (769) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.393.0) — Round 269: user-administration create/update hardening.**
 > An adversarial audit of the user/tenant admin handlers confirmed the headline risks (self-elevation to superadmin, cross-tenant user takeover) are already correctly closed, and found three residual integrity gaps. **(MEDIUM)** `POST /api/users` parsed the whole body through `insertUserSchema`, which still admits the server-managed columns `mfaSecret`/`backupCodes`/`mfaEnabled`/`isActive`/`loginAttempts`/`lockedUntil` — so a tenant admin could seed an account with an **attacker-known MFA secret / backup codes** (not a privesc: tenantId forced, role ceiling-checked, but an integrity hole). The create path now parses an explicit `.strip()` **whitelist** (email/firstName/lastName/role) and re-attaches only the server-forced tenantId and server-computed passwordHash. **(LOW)** a client-supplied `passwordHash` bypassed hashing + the 8-char policy — now dropped (server-managed). **(LOW/defense)** the PATCH role guard only special-cased `"superadmin"`; it now applies a symmetric `roleAtLeast` ceiling like POST. New test: `user-admin-mass-assignment` (15). tsc + security gate (769) green. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.392.0) — Round 268: IP-access gate no longer nullified by the private-range exemption.**
