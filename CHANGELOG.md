@@ -2,6 +2,12 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.412.0] - 2026-07-21
+
+### Fixed (Round 268 — ExQL non-SQL aggregation parity)
+- **`dc`/`median`/`stddev`/`variance`/`pN`/`values`/… silently returned the GROUP ROW COUNT in two aggregation paths (HIGH — misleading analytics).** ExQL's SQL aggregator implements the full `STAT_FN_RE` function set, but two non-SQL paths did not: (a) the **deferred-ioclookup** aggregator (`server/exqlEngine.ts`, reached when `ioclookup` + a virtual-IOC `where` forces aggregation to run after enrichment) and (b) the **in-memory single-`stats`** aggregator (`computeAgg`, reached for a computed by-field/`fnField`, a computed-`where`, or a metadata source like `users`/`agents`/`playbooks`/`blade:*`). Both implemented only `count/avg/sum/min/max` and let every other function — `dc`/`distinct`, `median`, `stddev`/`std`, `variance`, `range`, `sumsq`, `values`, `list`, `first`, `last`, `mode`, and arbitrary `pN` — fall through to a `default` that returned the number of rows in the group. So `… | ioclookup sourceIp | where ioc_match = true | stats dc(user) by category` reported `dc_user = 10` (rows) instead of `3` (distinct users), and `… | eval x = threatScore*2 | stats median(x) by category` returned the row count instead of the median — a statistic silently masquerading as a count, directly misleading an investigation. The in-memory `dc` additionally counted `null` as a distinct value (off-by-one vs the SQL `count(distinct)` and the multistats path, which both exclude null). All three paths now route through a single shared `computeStatValue(fn, arr)` helper, extracted verbatim from the already-correct `multistats` switch (null-excluding numerics, `percentileCont` for `median`/`pN`, null-skipping `dc`/`values`/`list`/`mode`), so the in-memory, deferred-ioclookup, multistats, and SQL aggregators all produce the same number. (`server/exqlEngine.ts`)
+- Runtime-proved 6/6 end-to-end through `executeExQL` against live Postgres — `median(x)` = 30 (was the group row count), `stddev(x)` = 16.33, `dc(user)` = 2 (a `null` in the group excluded, not counted as distinct), and `avg(x)` = 30 as a regression guard. New security-regression invariants **#497–#499**.
+
 ## [2.411.0] - 2026-07-21
 
 ### Fixed (Round 267 — multi-agent hunt: CEF/LEEF-over-syslog + hunt ILIKE escaping + SOAR coercion + WS suspended-user)

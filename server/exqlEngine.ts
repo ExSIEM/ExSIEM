@@ -3764,30 +3764,14 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                   groups.set(key, arr);
                 }
                 rows = [...groups.entries()].map(([k, g]) => {
-                  const vals = fnField ? g.map(r => Number(r[fnField])).filter(Number.isFinite) : [];
-                  let aggVal: number;
-                  switch (fn) {
-                    case "avg":  aggVal = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0; break;
-                    case "sum":  aggVal = vals.reduce((a, b) => a + b, 0); break;
-                    // Avoid Math.min/max(...vals) — the spread stack-overflows
-                    // once vals is in the ~100 k range, which an ExQL aggregate
-                    // over a million-row dataset will absolutely hit.
-                    case "min":  aggVal = vals.length ? vals.reduce((a, b) => a < b ? a : b) : 0; break;
-                    case "max":  aggVal = vals.length ? vals.reduce((a, b) => a > b ? a : b) : 0; break;
-                    default:     aggVal = g.length; break;
-                  }
+                  // Route through the shared aggregator so dc/median/stddev/variance/pN/
+                  // values/list/… compute the real statistic — the old inline switch fell
+                  // through to `g.length` (a row count masquerading as the requested agg).
+                  const aggVal = computeStatValue(fn, fnField ? g.map(r => r[fnField]) : g);
                   return { [byField]: k === "__null__" ? null : k, [aggLabel]: aggVal };
-                }).sort((a, b) => b[aggLabel] - a[aggLabel]);
+                }).sort((a, b) => (typeof b[aggLabel] === "number" && typeof a[aggLabel] === "number") ? (b[aggLabel] as number) - (a[aggLabel] as number) : 0);
               } else {
-                const allVals = fnField ? rows.map(r => Number(r[fnField])).filter(Number.isFinite) : [];
-                let aggVal: number;
-                switch (fn) {
-                  case "avg":  aggVal = allVals.length ? allVals.reduce((a, b) => a + b, 0) / allVals.length : 0; break;
-                  case "sum":  aggVal = allVals.reduce((a, b) => a + b, 0); break;
-                  case "min":  aggVal = allVals.length ? allVals.reduce((a, b) => a < b ? a : b) : 0; break;
-                  case "max":  aggVal = allVals.length ? allVals.reduce((a, b) => a > b ? a : b) : 0; break;
-                  default:     aggVal = rows.length; break;
-                }
+                const aggVal = computeStatValue(fn, fnField ? rows.map(r => r[fnField]) : rows);
                 rows = [{ [aggLabel]: aggVal }];
               }
             }
@@ -5029,19 +5013,18 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   if (inMemStatsPipe) {
     const { fn = "count", fnField, byFields, rawByFields, fnAlias, totalOnly } = inMemStatsPipe.args;
     const aggLabel = fnAlias || (fnField ? `${fn}_${fnField}` : "count");
-    const computeAgg = (rows: any[]): number => {
-      const vals = rows.map(r => Number(r[fnField])).filter(Number.isFinite);
-      switch (fn) {
-        case "sum":      return vals.reduce((a, b) => a + b, 0);
-        case "avg":      return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
-        case "max":      return vals.length ? vals.reduce((a, b) => a > b ? a : b, -Infinity) : 0;
-        case "min":      return vals.length ? vals.reduce((a, b) => a < b ? a : b, Infinity) : 0;
-        case "dc": case "distinct": return new Set(rows.map(r => r[fnField])).size;
-        default:         return rows.length;
-      }
-    };
+    // Route through the shared aggregator so median/stddev/variance/pN/values/list/…
+    // compute the real statistic — the old switch fell through to `rows.length` (a
+    // row count masquerading as the requested agg) and its `dc` counted null as a
+    // distinct value (off-by-one vs SQL count(distinct) / multistats).
+    const computeAgg = (rows: any[]): number | string | null =>
+      computeStatValue(fn, fnField ? rows.map(r => r[fnField]) : rows);
+    // A numeric aggregate is rounded to 4dp for display parity; string/null results
+    // (values/list/first/last/mode) pass through unchanged.
+    const fmtAgg = (v: number | string | null): number | string | null =>
+      typeof v === "number" ? parseFloat(v.toFixed(4)) : v;
     if (totalOnly || !byFields?.length) {
-      result = [{ [aggLabel]: parseFloat(computeAgg(result).toFixed(4)) }];
+      result = [{ [aggLabel]: fmtAgg(computeAgg(result)) }];
     } else {
       // Resolve effective field names: prefer rawByField when it exists in rows (for rex/extract-added fields)
       const effectiveByFields = byFields.map((f: string, i: number) => {
@@ -5062,7 +5045,7 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
         for (let i = 0; i < effectiveByFields.length; i++) {
           row[effectiveByFields[i]] = keyParts[i] === "\x00null\x00" ? null : keyParts[i];
         }
-        row[aggLabel] = parseFloat(computeAgg(gRows).toFixed(4));
+        row[aggLabel] = fmtAgg(computeAgg(gRows));
         grouped.push(row);
       }
       grouped.sort((a, b) => (b[aggLabel] ?? 0) - (a[aggLabel] ?? 0));
@@ -6518,6 +6501,62 @@ function percentileCont(sorted: number[], p: number): number {
   const lo = Math.floor(idx), hi = Math.ceil(idx);
   const val = lo === hi ? sorted[lo] : sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
   return Math.round(val * 100) / 100;
+}
+
+// Single-function statistical aggregator — the ONE correct implementation shared by
+// multistats, the deferred-ioclookup aggregator, and the in-memory single-stats path,
+// so all three agree with the SQL aggregator. `arr` is the group's RAW field values
+// (nulls included); numeric fns null-exclude, `dc`/`values`/`list`/`mode` skip nulls.
+// Previously the deferred + in-memory paths only implemented count/avg/sum/min/max and
+// let every other fn (dc/distinct/median/stddev/variance/range/sumsq/values/list/first/
+// last/mode/pN) fall through to a GROUP ROW COUNT — a median silently masquerading as a
+// count. Mirrors the multistats switch exactly. Returns number | string | null.
+function computeStatValue(fn: string, arr: any[]): number | string | null {
+  const nums = arr
+    .filter((v: any) => v !== null && v !== undefined && String(v).trim() !== "" && Number.isFinite(Number(v)))
+    .map((v: any) => Number(v));
+  const sorted = fn.startsWith("p") || fn === "median" ? [...nums].sort((a, b) => a - b) : nums;
+  switch (fn) {
+    case "count":   return arr.length;
+    case "sum":     return nums.reduce((a, b) => a + b, 0);
+    case "sumsq":   return nums.reduce((a, b) => a + b * b, 0);
+    case "avg": case "mean": return nums.length ? parseFloat((nums.reduce((a, b) => a + b, 0) / nums.length).toFixed(4)) : 0;
+    case "min":     return nums.length ? nums.reduce((a, b) => a < b ? a : b, Infinity) : 0;
+    case "max":     return nums.length ? nums.reduce((a, b) => a > b ? a : b, -Infinity) : 0;
+    case "median":  return percentileCont(sorted, 0.50);
+    case "dc": case "distinct": return new Set(arr.filter((v: any) => v != null).map((v: any) => String(v))).size;
+    case "stddev": case "std": {
+      if (!nums.length) return 0;
+      const mean = nums.reduce((a, b) => a + b, 0) / nums.length;
+      return parseFloat(Math.sqrt(nums.reduce((a, b) => a + (b - mean) ** 2, 0) / nums.length).toFixed(4));
+    }
+    case "variance": {
+      if (!nums.length) return 0;
+      const mean2 = nums.reduce((a, b) => a + b, 0) / nums.length;
+      return parseFloat((nums.reduce((a, b) => a + (b - mean2) ** 2, 0) / nums.length).toFixed(4));
+    }
+    case "range":   return nums.length ? nums.reduce((a, b) => a > b ? a : b, -Infinity) - nums.reduce((a, b) => a < b ? a : b, Infinity) : 0;
+    case "values":  return [...new Set(arr.filter((v: any) => v != null).map((v: any) => String(v)))].join(", ");
+    case "list":    return arr.filter((v: any) => v != null).map((v: any) => String(v)).join(", ");
+    case "first":   return arr.length ? arr[0] : null;
+    case "last":    return arr.length ? arr[arr.length - 1] : null;
+    case "mode": {
+      const freq = new Map<string, number>();
+      let best: any = null, bestN = -1;
+      for (const v of arr) {
+        if (v == null) continue;
+        const k = String(v);
+        const n = (freq.get(k) ?? 0) + 1;
+        freq.set(k, n);
+        if (n > bestN) { bestN = n; best = v; }
+      }
+      return best;
+    }
+    default: {
+      const pm = /^p(\d{1,3})$/.exec(fn);
+      return pm ? percentileCont(sorted, Math.min(1, Math.max(0, Number(pm[1]) / 100))) : arr.length;
+    }
+  }
 }
 
 // Apply a single Filter condition against an in-memory row (post-enrichment filtering)

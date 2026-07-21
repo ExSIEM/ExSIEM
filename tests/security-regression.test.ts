@@ -5803,6 +5803,41 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes tenant-health: active_users sub-select must filter u.is_active = true");
 }
 
+// ── 497. A single shared statistical aggregator (computeStatValue) covers all fns ─
+{
+  const ex = stripComments(read("server/exqlEngine.ts"));
+  // The deferred-ioclookup and in-memory single-stats paths only implemented
+  // count/avg/sum/min/max and fell through to a GROUP ROW COUNT for every other fn
+  // (dc/median/stddev/variance/pN/…). One shared helper now implements them all
+  // (null-excluding, percentileCont for median/pN), agreeing with the SQL path.
+  ok(/function computeStatValue\(fn: string, arr: any\[\]\): number \| string \| null \{/.test(ex) &&
+     /case "median":  return percentileCont\(sorted, 0\.50\);/.test(ex) &&
+     /case "stddev": case "std":/.test(ex) &&
+     /case "dc": case "distinct": return new Set\(arr\.filter\(\(v: any\) => v != null\)\.map\(\(v: any\) => String\(v\)\)\)\.size;/.test(ex),
+    "exqlEngine: computeStatValue must implement median/stddev/dc(null-excluded)/pN, not fall through to a row count");
+}
+
+// ── 498. Deferred-ioclookup aggregator must route through computeStatValue ─
+{
+  const ex = stripComments(read("server/exqlEngine.ts"));
+  // Was: `default: aggVal = g.length` / `rows.length` — a median/dc silently returned
+  // the group row count. Both grouped + total deferred paths now call the shared helper.
+  ok(/const aggVal = computeStatValue\(fn, fnField \? g\.map\(r => r\[fnField\]\) : g\);/.test(ex) &&
+     /const aggVal = computeStatValue\(fn, fnField \? rows\.map\(r => r\[fnField\]\) : rows\);/.test(ex) &&
+     !/default:     aggVal = g\.length;/.test(ex),
+    "exqlEngine deferred-ioclookup stats: grouped + total must use computeStatValue, not g.length/rows.length");
+}
+
+// ── 499. In-memory single-stats computeAgg must route through computeStatValue ─
+{
+  const ex = stripComments(read("server/exqlEngine.ts"));
+  // Was: `default: return rows.length` and `new Set(rows.map(r => r[fnField])).size` (dc
+  // counted null). Now delegates to computeStatValue (null-excluding, all fns).
+  ok(/const computeAgg = \(rows: any\[\]\): number \| string \| null =>\s*\n\s*computeStatValue\(fn, fnField \? rows\.map\(r => r\[fnField\]\) : rows\);/.test(ex) &&
+     !/case "dc": case "distinct": return new Set\(rows\.map\(r => r\[fnField\]\)\)\.size;/.test(ex),
+    "exqlEngine in-memory stats: computeAgg must delegate to computeStatValue (all fns, null-excluded dc)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
