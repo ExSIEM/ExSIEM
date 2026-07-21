@@ -125,12 +125,32 @@ export const INTEGRATION_SECRET_KEYS = [
   // at the dispatch boundary like the rest.
   'authToken',
 ];
+// A custom_webhook's free-form `config.headers` is an escape hatch for secrets:
+// an operator can put `Authorization: Bearer …` / `X-Api-Key: …` there instead of
+// the dedicated authHeader field. Those nested values must be masked-on-read and
+// encrypted-at-rest just like the top-level secret keys, otherwise any tenant
+// member (the GET routes are isAuthenticated-only) can read another operator's
+// credential in cleartext. Match by header NAME.
+export function isSensitiveHeaderName(name: string): boolean {
+  return /(authorization|cookie|auth|token|api[-_]?key|secret|password|credential)/i.test(name);
+}
+
 export function decryptConfigSecrets(config: Record<string, any> | null | undefined): Record<string, any> {
   if (!config || typeof config !== 'object') return (config ?? {}) as Record<string, any>;
   const out: Record<string, any> = { ...config };
   for (const k of INTEGRATION_SECRET_KEYS) {
     const v = out[k];
     if (typeof v === 'string' && isEncrypted(v)) out[k] = decryptField(v);
+  }
+  // Nested headers: decrypt any sensitive-named header value at the dispatch
+  // boundary so senders receive plaintext.
+  if (out.headers && typeof out.headers === 'object' && !Array.isArray(out.headers)) {
+    const h: Record<string, any> = { ...out.headers };
+    for (const name of Object.keys(h)) {
+      const val = h[name];
+      if (typeof val === 'string' && isSensitiveHeaderName(name) && isEncrypted(val)) h[name] = decryptField(val);
+    }
+    out.headers = h;
   }
   return out;
 }

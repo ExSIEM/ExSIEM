@@ -7,7 +7,7 @@ import { db } from './db';
 import { integrationConnectors, insertIntegrationConnectorSchema } from '@shared/schema';
 import { eq, and, desc } from 'drizzle-orm';
 import { z } from 'zod';
-import { testIntegrationConnection, sendNotificationToAllIntegrations, isAllowedWebhookUrl, INTEGRATION_SECRET_KEYS } from './integrationService';
+import { testIntegrationConnection, sendNotificationToAllIntegrations, isAllowedWebhookUrl, INTEGRATION_SECRET_KEYS, isSensitiveHeaderName } from './integrationService';
 import { encryptField, isEncrypted } from './security';
 
 // Encrypt credential sub-keys in a connector `config` at rest. Idempotent: a value
@@ -36,6 +36,26 @@ export function encryptConfigSecrets(
       continue;
     }
     if (typeof v === 'string' && v.length > 0 && !isEncrypted(v)) out[k] = encryptField(v);
+  }
+  // Nested custom_webhook headers: encrypt sensitive-named header values at rest,
+  // honoring the same mask-sentinel round-trip as the top-level keys (a re-submitted
+  // '••••••••' means "unchanged" → restore the prior encrypted value, never persist
+  // the placeholder). Non-sensitive headers (Content-Type, etc.) pass through.
+  if (out.headers && typeof out.headers === 'object' && !Array.isArray(out.headers)) {
+    const prevHeaders = (existingConfig && typeof existingConfig === 'object' && existingConfig.headers && typeof existingConfig.headers === 'object')
+      ? existingConfig.headers as Record<string, any> : undefined;
+    const h: Record<string, any> = { ...out.headers };
+    for (const name of Object.keys(h)) {
+      const val = h[name];
+      if (typeof val !== 'string' || !isSensitiveHeaderName(name)) continue;
+      if (val === '••••••••') {
+        const prev = prevHeaders ? prevHeaders[name] : undefined;
+        if (prev !== undefined) h[name] = prev; else delete h[name];
+        continue;
+      }
+      if (val.length > 0 && !isEncrypted(val)) h[name] = encryptField(val);
+    }
+    out.headers = h;
   }
   return out;
 }
@@ -517,6 +537,17 @@ function sanitizeConfig(config: Record<string, any>, provider: string): Record<s
     if (sanitized[field]) {
       sanitized[field] = '••••••••';
     }
+  }
+
+  // Nested custom_webhook headers: mask sensitive-named header values so a secret
+  // placed in a free-form header (Authorization / X-Api-Key / …) is not returned
+  // in cleartext to any authenticated tenant member (incl. read-only viewers).
+  if (sanitized.headers && typeof sanitized.headers === 'object' && !Array.isArray(sanitized.headers)) {
+    const h: Record<string, any> = { ...sanitized.headers };
+    for (const name of Object.keys(h)) {
+      if (typeof h[name] === 'string' && h[name] && isSensitiveHeaderName(name)) h[name] = '••••••••';
+    }
+    sanitized.headers = h;
   }
 
   return sanitized;
