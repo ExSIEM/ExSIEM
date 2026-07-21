@@ -7,7 +7,12 @@ ExSIEM has been thoroughly tested and optimized for Ubuntu 24.04.3 LTS deploymen
 ## Compatibility Features
 
 ### System Requirements
-- **Supported Versions**: Ubuntu 20.04+ through 24.04.3 LTS
+> These values mirror the canonical installer, [`install.sh`](../install.sh). Its `check_ubuntu()`
+> gate **requires Ubuntu 24.04 LTS or newer** (22.04 and earlier are rejected — TimescaleDB / glibc /
+> Node version mismatches), and its Node.js APT repo is pinned to **`node_22.x`**. If this table ever
+> disagrees with the installer, the installer wins.
+
+- **Supported Versions**: Ubuntu 24.04 LTS or newer (64-bit x86_64 or ARM64)
 - **Fully Tested On**: Ubuntu 24.04.3 LTS
 - **Minimum Hardware**: 4GB RAM, 20GB storage
 - **Recommended Hardware**: 8GB RAM, 50GB+ storage
@@ -15,9 +20,9 @@ ExSIEM has been thoroughly tested and optimized for Ubuntu 24.04.3 LTS deploymen
 ### Updated Dependencies
 
 #### Node.js
-- **Version**: Node.js 20 LTS (upgraded from 18)
-- **Reason**: Better Ubuntu 24.04 compatibility and long-term support
-- **Installation**: Uses NodeSource repository for consistent deployment
+- **Version**: Node.js 22 (pinned via NodeSource `node_22.x`)
+- **Reason**: Current baseline the installer provisions and the compiled server bundle is verified on
+- **Installation**: Uses a signed NodeSource APT keyring for consistent, verifiable deployment
 
 #### Docker
 - **Version**: Latest Docker CE with Ubuntu 24.04 support
@@ -37,7 +42,7 @@ Ubuntu 24.04.3 detected - Fully supported and tested!
 ```
 
 #### Updated Package Sources
-- Node.js 20 LTS from NodeSource
+- Node.js 22 from NodeSource (signed `node_22.x` keyring)
 - Docker from official Docker repository
 - PostgreSQL from Ubuntu 24.04 packages
 

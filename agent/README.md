@@ -1720,7 +1720,7 @@ Remove-Item -Recurse -Force "C:\ExSIEM-Agent"
 
 ## Security Notes
 
-- The agent uses `rejectUnauthorized: false` to support self-signed TLS certificates. In production, set this to `true` and ensure your ExSIEM certificate is trusted.
+- The agent **verifies the SIEM's TLS certificate by default** (`rejectUnauthorized: true` against the system CA store). No configuration is needed for a publicly-trusted certificate. For a **self-signed** SIEM, pin the leaf certificate with `serverFingerprint` (recommended) or trust a private CA with `serverCaPath` — either verifies server identity without weakening TLS. Verification is **only** disabled by an explicit opt-out, `TLS_INSECURE_SKIP_VERIFY=true` (config `tlsInsecure`), which logs a prominent one-time security warning and is intended for lab use only — never production.
 - The API key is stored in plain text in `agent-config.json`. Protect this file with `chmod 600 /opt/exsiem-agent/agent-config.json`.
 - On Linux, running as `root` is required to read `/var/log/auth.log`. Consider creating a dedicated `exsiem` user with read permissions to log files only.
 - Process monitoring on Linux reads `ps` output. No kernel modules or elevated privileges are required beyond what `ps` needs.

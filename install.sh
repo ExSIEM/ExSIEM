@@ -1349,7 +1349,17 @@ setup_application() {
         rm -rf "$INSTALL_DIR/node_modules" "$INSTALL_DIR/.npm" 2>/dev/null || true
     fi
 
+    # Air-gapped installs must make ZERO outbound calls. `--offline` forces npm to
+    # resolve everything from the local cache / vendored node_modules and to FAIL
+    # FAST if a package isn't already present — never silently reaching the registry
+    # (which `--prefer-offline` still does). Empty in online mode.
+    local _npm_offline=""
+    [[ "$NETWORK_OFFLINE" == "true" ]] && _npm_offline="--offline"
+
     if [[ "$_need_full_install" == true ]]; then
+        if [[ "$NETWORK_OFFLINE" == "true" ]]; then
+            print_warning "Offline mode: node_modules is missing/incomplete. npm will install strictly from the local cache (--offline) and fail if any package isn't cached. Ship a vendored node_modules (or a pre-populated npm cache) with the offline bundle."
+        fi
         print_status "Installing dependencies (this may take a few minutes)..."
         local _npm_log="/tmp/exsiem-npm-install.log"
         # Corporate networks and cloud sandboxes often run a TLS-intercepting
@@ -1375,13 +1385,13 @@ setup_application() {
             # shellcheck disable=SC2024
             sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" \
                 NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
-                npm ci --no-audit --no-fund \
+                npm ci --no-audit --no-fund $_npm_offline \
                 >"$_npm_log" 2>&1 || _npm_rc=$?
         else
             # shellcheck disable=SC2024
             sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" \
                 NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
-                npm install --no-audit --no-fund \
+                npm install --no-audit --no-fund $_npm_offline \
                 >"$_npm_log" 2>&1 || _npm_rc=$?
         fi
         if [[ $_npm_rc -ne 0 ]]; then
@@ -1407,9 +1417,11 @@ setup_application() {
         [[ -f /etc/ssl/certs/ca-certificates.crt ]] && _node_extra_ca="/etc/ssl/certs/ca-certificates.crt"
         # Redirect runs as this root shell, not the sudo'd user — log path writable; intentional.
         # shellcheck disable=SC2024
+        # Air-gapped: strictly offline (never touch the registry). Online: prefer the
+        # cache but allow a fetch for anything missing.
         if ! sudo -u "$SERVICE_USER" HOME="$INSTALL_DIR" \
                 NODE_EXTRA_CA_CERTS="$_node_extra_ca" \
-                npm install --prefer-offline --ignore-scripts --no-audit --no-fund \
+                npm install "${_npm_offline:---prefer-offline}" --ignore-scripts --no-audit --no-fund \
                 >"$_rebuild_log" 2>&1; then
             print_warning "Could not rebuild .bin symlinks — full log: $_rebuild_log"
         fi
@@ -2060,6 +2072,16 @@ start() {
     mkdir -p "\$LOG_DIR"
     chown "\$SERVICE_USER":"\$SERVICE_USER" "\$LOG_DIR" 2>/dev/null || true
 
+    # Pre-create the log files owned by the service user. The start redirects below
+    # run AS \$SERVICE_USER (sudo -u … 'nohup … > exsiem.log'), so if an earlier
+    # root-invoked start left a file root-owned, reopening it for write would EACCES
+    # and the service would fail to come back up on 'restart'. init.d runs as root,
+    # so touch+chown here makes them writable regardless of prior ownership.
+    for _lf in exsiem.log mock-ai.log; do
+        touch "\$LOG_DIR/\$_lf" 2>/dev/null || true
+        chown "\$SERVICE_USER":"\$SERVICE_USER" "\$LOG_DIR/\$_lf" 2>/dev/null || true
+    done
+
     # Run from \$INSTALL_DIR so Node resolves Piscina worker dependencies
     # (and any other relative imports) from the installed node_modules, not
     # from whatever directory the operator invoked /etc/init.d/exsiem from.
@@ -2121,8 +2143,13 @@ INITD
         print_status "Starting ExSIEM directly (no systemd)..."
         pkill -u "$SERVICE_USER" -f 'node.*dist/index\.js' 2>/dev/null || true
         sleep 1
-        # Redirect runs as this root shell, not the sudo'd user — log dir created
-        # by the installer (root); the service inherits the open fd — intentional.
+        # Pre-create the log file owned by the service user so BOTH this initial start
+        # and any later `/etc/init.d/exsiem restart` (which reopens the file AS the
+        # service user) can write it. The redirect below runs in this root shell, but
+        # root truncating a service-owned file leaves its ownership intact — so the
+        # file stays writable by the service user (fixes the non-systemd restart EACCES).
+        touch /var/log/exsiem/exsiem.log 2>/dev/null || true
+        chown "$SERVICE_USER":"$SERVICE_USER" /var/log/exsiem/exsiem.log 2>/dev/null || true
         # shellcheck disable=SC2024
         sudo -u "$SERVICE_USER" nohup "$node_bin" \
             --env-file="$INSTALL_DIR/.env" "$INSTALL_DIR/dist/index.js" \

@@ -21,8 +21,26 @@ FIX_MODE=false
 
 INSTALL_DIR="${EXSIEM_INSTALL_DIR:-/opt/exsiem}"
 DB_NAME="${EXSIEM_DB_NAME:-exsiem_db}"
-APP_URL="${EXSIEM_URL:-http://localhost:5000}"
-SERVICE_USER="${EXSIEM_SERVICE_USER:-exsiem}"
+SYSTEMD_UNIT="/etc/systemd/system/exsiem.service"
+
+# Derive the real install's identity from what install.sh actually wrote, so the
+# validator matches the deployment instead of assuming defaults. Precedence for
+# each value: explicit env override → the installed artifact (systemd unit / .env)
+# → the installer's own default.
+#   • SERVICE_USER: systemd unit's User= is authoritative (that's who the service
+#     runs as, hence who must own the dirs); fall back to EXSIEM_SERVICE_USER, then
+#     the installer default 'exsiem'.
+#   • PORT: the install .env's PORT is authoritative for the HTTP listener + health URL.
+_unit_user=""
+[[ -r "$SYSTEMD_UNIT" ]] && _unit_user=$(grep -m1 '^User=' "$SYSTEMD_UNIT" 2>/dev/null | cut -d= -f2- | tr -d '[:space:]')
+SERVICE_USER="${EXSIEM_SERVICE_USER:-${_unit_user:-exsiem}}"
+
+_env_port=""
+[[ -r "$INSTALL_DIR/.env" ]] && _env_port=$(grep -m1 '^PORT=' "$INSTALL_DIR/.env" 2>/dev/null | cut -d= -f2- | tr -cd '0-9')
+APP_PORT="${APP_PORT:-${_env_port:-5000}}"
+# If the caller didn't pin a full URL, build it from the resolved port.
+APP_URL="${EXSIEM_URL:-http://localhost:${APP_PORT}}"
+LOGDIR="${EXSIEM_LOG_DIR:-/var/log/exsiem}"
 FAILS=0
 FIXED=0
 
@@ -157,13 +175,13 @@ fi
 
 # ── 10. Log directory permissions ───────────────────────────────
 section "10. Log directory"
-LOGDIR=/var/log/exsiem
+# LOGDIR + SERVICE_USER are resolved from the environment / the real install up top.
 if [[ -d "$LOGDIR" ]]; then
   owner=$(stat -c "%U" "$LOGDIR")
-  if [[ "$owner" == "exsiem" ]]; then
-    pass "$LOGDIR owned by exsiem"
+  if [[ "$owner" == "$SERVICE_USER" ]]; then
+    pass "$LOGDIR owned by $SERVICE_USER"
   else
-    fail "$LOGDIR owned by $owner (expected exsiem) — service will EACCES on log writes"
+    fail "$LOGDIR owned by $owner (expected $SERVICE_USER) — service will EACCES on log writes"
   fi
 else
   fail "$LOGDIR missing"
@@ -205,7 +223,7 @@ done
 
 # ── 13. Systemd unit sanity ─────────────────────────────────────
 section "13. Systemd unit sanity"
-UNIT=/etc/systemd/system/exsiem.service
+UNIT="$SYSTEMD_UNIT"
 if [[ -f "$UNIT" ]]; then
   pass "$UNIT exists"
   # ProtectSystem=strict masks /var/lib read-only — must whitelist /var/lib/exsiem
@@ -288,7 +306,7 @@ fi
 
 # ── 16a. Network listeners ──────────────────────────────────────
 section "16a. Network listeners"
-APP_PORT="${APP_PORT:-5000}"
+# APP_PORT is resolved from the install .env up top; SYSLOG_PORT stays env-overridable.
 SYSLOG_PORT="${SYSLOG_PORT:-5514}"
 # HTTP API
 if ss -tln 2>/dev/null | awk '{print $4}' | grep -qE ":${APP_PORT}\$"; then

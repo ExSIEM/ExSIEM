@@ -5950,6 +5950,80 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers parseSyslog3164: a PRI-prefixed auth line must be dispatched to parseAuthLog (F-006)");
 }
 
+// ── 506. Non-systemd start pre-owns the log files to the service user (F-004) ──
+{
+  // The init.d start() redirect runs AS the service user; the installer's initial
+  // direct start creates exsiem.log via a ROOT-shell redirect. Without a touch+chown
+  // of the FILES (not just the dir), the first `/etc/init.d/exsiem restart` reopens a
+  // root-owned exsiem.log as the service user → EACCES → the service never comes back.
+  const inst = read("install.sh");
+  ok(/for _lf in exsiem\.log mock-ai\.log; do/.test(inst) &&
+     /chown "\\\$SERVICE_USER":"\\\$SERVICE_USER" "\\\$LOG_DIR\/\\\$_lf"/.test(inst),
+    "install.sh init.d start(): must touch+chown the log FILES to the service user (F-004 restart EACCES)");
+  ok(/touch \/var\/log\/exsiem\/exsiem\.log[\s\S]{0,160}?chown "\$SERVICE_USER":"\$SERVICE_USER" \/var\/log\/exsiem\/exsiem\.log/.test(inst),
+    "install.sh initial direct start: must pre-create exsiem.log owned by the service user so the first restart can write it (F-004)");
+}
+
+// ── 507. --offline makes npm strictly offline (zero registry calls) (F-005) ──
+{
+  const inst = read("install.sh");
+  // `--prefer-offline` still falls back to the registry — the audit's exact complaint.
+  // Air-gapped mode must pass `--offline` to every npm invocation so a missing package
+  // fails fast instead of silently phoning home.
+  ok(/local _npm_offline=""/.test(inst) &&
+     /\[\[ "\$NETWORK_OFFLINE" == "true" \]\] && _npm_offline="--offline"/.test(inst),
+    "install.sh: an _npm_offline flag must be '--offline' in air-gapped mode");
+  ok(/npm ci --no-audit --no-fund \$_npm_offline/.test(inst) &&
+     /npm install --no-audit --no-fund \$_npm_offline/.test(inst),
+    "install.sh setup_application: the full-install npm ci/install must pass $_npm_offline (F-005)");
+  ok(/npm install "\$\{_npm_offline:---prefer-offline\}" --ignore-scripts/.test(inst),
+    "install.sh: the .bin rebuild must be strictly --offline in air-gapped mode (F-005)");
+}
+
+// ── 508. nginx does not duplicate the app's security headers (F-007) ──
+{
+  const ngx = read("deploy/nginx.conf");
+  // The app (securityHardening.ts) is the single authoritative source; nginx `add_header`
+  // only APPENDS, so re-adding these emits duplicate/conflicting copies to the browser
+  // (e.g. app `X-XSS-Protection: 0` vs a stale nginx `1; mode=block`).
+  ok(!/add_header\s+(X-Frame-Options|X-XSS-Protection|Content-Security-Policy|Referrer-Policy|Strict-Transport-Security)\b/.test(ngx),
+    "nginx.conf must NOT add_header any app-owned security header (F-007 duplicate/conflicting headers)");
+  ok(/One authoritative layer per header/.test(ngx),
+    "nginx.conf must document that the app is the single authoritative security-header layer (F-007)");
+}
+
+// ── 509. validate-install.sh resolves user/port from the real install, not hardcodes (F-009) ──
+{
+  const vi = read("tools/validate-install.sh");
+  ok(/SERVICE_USER="\$\{EXSIEM_SERVICE_USER:-\$\{_unit_user:-exsiem\}\}"/.test(vi),
+    "validate-install.sh: SERVICE_USER must derive from the systemd unit's User= / env, not a bare 'exsiem'");
+  ok(/APP_PORT="\$\{APP_PORT:-\$\{_env_port:-5000\}\}"/.test(vi),
+    "validate-install.sh: APP_PORT must derive from the install .env PORT (F-009)");
+  ok(/if \[\[ "\$owner" == "\$SERVICE_USER" \]\]; then/.test(vi) &&
+     !/if \[\[ "\$owner" == "exsiem" \]\]; then/.test(vi),
+    "validate-install.sh §10: the log-dir owner check must compare against $SERVICE_USER, never a hardcoded 'exsiem' (F-009)");
+}
+
+// ── 510. OS/Node requirement docs match the installer's single source of truth (F-010) ──
+{
+  const dep = read("docs/UBUNTU_DEPLOYMENT.md");
+  ok(/Node\.js 22 \(application runtime\)/.test(dep) && !/Node\.js 20 \(application runtime\)/.test(dep),
+    "docs/UBUNTU_DEPLOYMENT.md must state Node.js 22 (matches install.sh node_22.x), not 20 (F-010)");
+  const compat = read("docs/UBUNTU_24_COMPATIBILITY.md");
+  ok(/Node\.js 22/.test(compat) && !/Node\.js 20 LTS \(upgraded from 18\)/.test(compat),
+    "docs/UBUNTU_24_COMPATIBILITY.md must state Node.js 22, not the stale Node 20 LTS (F-010)");
+  ok(/Ubuntu 24\.04 LTS or newer/.test(compat) && !/Ubuntu 20\.04\+ through 24\.04/.test(compat),
+    "docs/UBUNTU_24_COMPATIBILITY.md must require Ubuntu 24.04+ (matches check_ubuntu), not 20.04+ (F-010)");
+}
+
+// ── 511. Agent README states TLS verification is ON by default (F-012) ──
+{
+  const rme = read("agent/README.md");
+  ok(/verifies the SIEM's TLS certificate by default/.test(rme) &&
+     !/The agent uses `rejectUnauthorized: false` to support self-signed/.test(rme),
+    "agent/README.md must state TLS verification is ON by default (the code defaults rejectUnauthorized:true) — F-012");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
