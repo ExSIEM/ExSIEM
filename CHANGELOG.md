@@ -2,6 +2,12 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.417.0] - 2026-07-21
+
+### Fixed (Round 273 — v2.413 Defect Register: F-006 PRI-prefixed syslog auth normalization)
+- **PRI-prefixed RFC3164 auth lines lost user/action normalization (Medium).** A syslog line carrying a leading priority token — `<34>Jul 21 14:30:00 host sshd[777]: Failed password for invalid user root from 203.0.113.77 port 4242 ssh2` — was parsed by the generic `parseSyslog3164` path and stamped `category:"syslog"` with `user`/`action` **null**. The auth-specific normalizer (`parseAuthLog`) never ran because its regex anchors on the bare timestamp and does not match a `<PRI>` prefix, so brute-force / password-spray rules, per-user pivots, and authentication dashboards lost structured context for one of the most common syslog transports. `parseSyslog3164` now recognizes auth-daemon program tags (`sshd`, `sudo`, `su`, `login`, `pam*`, `systemd-logind`, `cron`, …) and dispatches the de-`<PRI>`'d payload to `parseAuthLog`, then keeps its structured fields (`category:"authentication"`, `user`, `action` = `login_failed`/`login_success`/`session_*`, `sourceIp`, client `port`) while preserving the syslog framing (`source`/`hostname`/`application`/`rawLine`, tagged `parserUsed:"syslog3164_auth"`). Non-auth program tags are unchanged (still generic `syslog3164`). (`server/logParsers.ts`)
+- Proved with `tests/syslog-auth-normalization.test.ts` (11/11): PRI-prefixed sshd Failed/Accepted/invalid-user lines resolve user+action+ip+port; a generic non-auth daemon line still parses as `syslog3164`; no bogus user is extracted from a non-auth line. The parser regression suites (`parser-completeness`, `parser-corpus`, `microsoft-parsers`, `syslog-agent-parity`) remain green. New security-regression invariant **#505**. `tsc` clean, security gate **810/810**, smoke green.
+
 ## [2.416.0] - 2026-07-21
 
 ### Fixed (Round 272 — v2.413 Defect Register: threshold detection integrity, 2 HIGH + evidence)

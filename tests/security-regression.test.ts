@@ -5937,6 +5937,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "package.json overrides must pin body-parser >= 1.20.6 (invalid-limit DoS fix)");
 }
 
+// ── 505. PRI-prefixed RFC3164 auth lines get user/action normalization (F-006) ──
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // parseSyslog3164 must dispatch auth-daemon program tags (sshd/sudo/pam/…) to the
+  // auth normalizer so a `<PRI>… sshd: Failed password …` line isn't stamped as a
+  // generic category:"syslog" with user/action NULL (weakening brute-force detection).
+  ok(/const AUTH_PROGRAM_RE = \/\^\(sshd\|sudo/.test(lp),
+    "logParsers: an AUTH_PROGRAM_RE must classify auth-daemon program tags");
+  ok(/if \(app && AUTH_PROGRAM_RE\.test\(app\)\) \{[\s\S]{0,400}?parseAuthLog\(/.test(lp) &&
+     /parserUsed: "syslog3164_auth"/.test(lp),
+    "logParsers parseSyslog3164: a PRI-prefixed auth line must be dispatched to parseAuthLog (F-006)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

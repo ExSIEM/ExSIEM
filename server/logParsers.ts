@@ -682,6 +682,29 @@ function parseSyslog3164(line: string): NormalizedLog | null {
   // And strip any stray trailing colon that snuck through.
   host = host.replace(/:+$/, "");
 
+  // F-006: a PRI-prefixed auth line (`<34>Jul 21 14:30:00 host sshd[777]: Failed
+  // password for invalid user root from 203.0.113.77`) used to be stamped as generic
+  // category:"syslog" with user/action NULL — parseAuthLog's regex doesn't match the
+  // `<PRI>` prefix, so it never ran, and brute-force rules / user pivots / auth
+  // dashboards lost structured context. When the program tag is an auth daemon,
+  // reconstruct the de-PRI'd RFC3164 line and dispatch it to the auth normalizer,
+  // then keep the auth fields (user/action/category/port) while preserving the
+  // syslog framing (source/host/rawLine).
+  if (app && AUTH_PROGRAM_RE.test(app)) {
+    const pid = m![5] ? `[${m![5]}]` : "";
+    const auth = parseAuthLog(`${m![2]} ${host || "-"} ${app}${pid}: ${m![6] || ""}`);
+    if (auth) {
+      return {
+        ...auth,
+        source: app || host,
+        hostname: host || undefined,
+        application: app,
+        rawLine: line,
+        parserUsed: "syslog3164_auth",
+      };
+    }
+  }
+
   return {
     timestamp: new Date(`${m![2]} ${new Date().getFullYear()}`),
     source: app || host,
@@ -695,6 +718,10 @@ function parseSyslog3164(line: string): NormalizedLog | null {
     parserUsed: "syslog3164",
   };
 }
+
+// Auth daemons whose PRI-prefixed syslog lines carry sshd/sudo/pam-style user +
+// outcome that parseAuthLog can normalize (see F-006 in parseSyslog3164).
+const AUTH_PROGRAM_RE = /^(sshd|sudo|su|login|passwd|useradd|userdel|usermod|groupadd|chpasswd|pam[_-]?\w*|systemd-logind|polkitd|gdm|xdm|lightdm|sddm|cron|crond|dovecot|vsftpd|proftpd)$/i;
 
 // ══════════════════════════════════════════════════════════════════════════════
 // 5. Linux auth.log / secure
