@@ -2,6 +2,33 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.397.0] - 2026-07-21
+
+### Fixed (Round 272 — session cookie Secure + SESSION_SECRET strength hardening)
+An adversarial audit of session/cookie/CSRF/CORS found the stack otherwise well
+hardened (session fixation, full SSO+native session revocation, CORS allowlist
+with no origin reflection, unconditional httpOnly, WS-cookie HMAC all already
+closed). Two defense-in-depth gaps closed and test-gated:
+
+- **Session-cookie `Secure` flag was contingent on `NODE_ENV==='production'`
+  (MEDIUM/LOW).** A production deploy that forgets to set `NODE_ENV` served the
+  session cookie **without `Secure`**, exposing it to a network MITM / TLS
+  downgrade. An explicit `COOKIE_SECURE=true` now forces `Secure` ON in any
+  environment, and a loud boot warning fires whenever the cookie will be served
+  without `Secure`. The `COOKIE_SECURE=false` plain-HTTP override and the
+  non-prod dev default are unchanged.
+- **`SESSION_SECRET` boot gate accepted low-entropy secrets (LOW).** The 16-char
+  floor let a repeated-character or placeholder secret boot — the value that signs
+  both the session cookie and the WebSocket auth HMAC. The gate now rejects the
+  documented placeholder and low-distinct (<8 unique chars) strings outright, and
+  warns below the recommended 32-char floor (kept a warning, not a hard fail, so
+  existing deployments aren't broken on upgrade).
+
+New gate: `tests/session-cookie-secret-hardening.test.ts` (11, source-invariant +
+behavioral). Tracked follow-up (larger, deployment-topology-dependent): a
+double-submit / custom-header CSRF layer on non-GET `/api` routes as
+defense-in-depth behind SameSite=Lax.
+
 ## [2.396.0] - 2026-07-21
 
 ### Fixed (Round 263 — multi-agent hunt: ExQL correctness + parser severity)
