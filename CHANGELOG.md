@@ -2,6 +2,41 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.389.0] - 2026-07-20
+
+### Fixed (Round 265 — purple-team / dark-web / hunt-workbench / entity-profiling audit wave)
+A fifth adversarial wave covered `purpleTeamEngine.ts`+routes, `darkWebMonitor.ts`+routes,
+`huntWorkbenchRoutes.ts`/`threatHuntingRoutes.ts`, and `entityProfilingRoutes.ts`. Two HIGH and several
+MEDIUM/LOW were fixed; the hunt query engine was **verified injection-safe** (ExQL AST + bound params +
+forced server-side tenant scope) and entity-profiling IDOR/tenant isolation was clean.
+
+- **Purple-team — HIGH (concrete-impact mitigation).** The simulator injects synthetic attack telemetry into
+  the LIVE ingest pipeline (batchLogWriter → security_logs → correlation → alerts → SOAR), so a run fires
+  real alerts and, with an auto-response playbook, real active-response. Several scenarios used REAL routable
+  public IPs as exfil IOCs (`8.8.8.8`, `142.250.27.26`/Google, `52.218.128.0`/AWS S3, `104.21.33.77`,
+  `185.220.x`/Tor, `91.195.240.33`) — a `block_ip` playbook firing on a simulated alert would blackhole real
+  services. All real public IPs in the scenario templates are replaced with RFC-5737 TEST-NET documentation
+  ranges (detection realism unaffected). **MEDIUM:** `POST /run` fired a detached ~14-min background loop
+  with no concurrency cap — now one simulation per tenant (409). Tracked follow-up: an enforced
+  `is_simulated` column on `security_logs`/`alerts` that correlation→SOAR and baseline queries filter on.
+- **Dark-web — HIGH.** The manual credential-scan (`scanDomainNow`) bypassed the module-global HIBP circuit
+  breaker with no throttle, and breaker state is shared across all tenants — one tenant looping
+  `POST …/domains/:id/scan` on their own domain drove unbounded HIBP requests on the shared api key until the
+  breaker opened (30 min), halting the automated scan cycle for EVERY tenant (cross-tenant breach-detection
+  suppression). The manual path now honors the breaker (503) + a per-domain 60s cooldown (429). **MEDIUM×2:**
+  the scan route was bare `isAuthenticated` (now `requireAnalyst`); neither scan path checked domain-ownership
+  verification (now `isVerified` required in both the manual path (403) and the periodic cycle) so a tenant
+  can't harvest breach intel for a domain they don't own.
+- **Hunt-workbench — MEDIUM×2.** Hunt name/description/query/tags were stored verbatim and re-emitted into
+  auto-generated alert text + the UI; the server now strips control chars and length-caps at store time
+  (defense-in-depth) in POST and PUT. `POST /api/hunts/:id/run` returned the full result array (up to ExQL's
+  10k cap) per repeatable call — now a bounded 1000-row sample + true count + `truncated` flag.
+- **Entity-profiling — MEDIUM.** `POST /entity-profiling/aggregate` took `entityTypes` unbounded from the
+  body and scans up to 2000 artifacts + 5000 IOCs per element — a giant array starved the event loop for all
+  tenants. `entityTypes` is now validated to the 6 known types and de-duplicated.
+- New tests: `purple-team-safety` (12), `dark-web-scan-guard` (8), `hunt-workbench-hardening` (11),
+  `entity-profiling-aggregate-bound` (6). tsc clean; security-regression gate green.
+
 ## [2.388.0] - 2026-07-20
 
 ### Fixed (Round 264 — realtime / data-export / cloud-poller / zero-trust audit wave)
