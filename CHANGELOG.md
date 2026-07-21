@@ -2,6 +2,31 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.408.0] - 2026-07-21
+
+### Fixed (Round 280 — custom-dashboard object-level authorization)
+- **Private/shared model and share ACL not enforced on dashboards/widgets
+  (MEDIUM — intra-tenant IDOR).** Custom dashboards have a private/shared model
+  (`createdBy` = owner, `isShared` = tenant-wide read) plus a per-user share ACL
+  (`view`/`edit`/`admin`), and the list endpoint enforces private-by-default — but
+  the by-id **read** and **update** paths and every **widget** CRUD path checked
+  only `tenantId`. So any tenant analyst could, by direct id, read another user's
+  **private** dashboard and its widgets, overwrite its layout/widgets, or flip
+  `isShared` to expose a colleague's private board. (DELETE and share already
+  checked `createdBy`, confirming the owner-scoping the other paths omitted.) A
+  shared `dashboardAccessAllowed(dashboard, userId, req, mode)` gate is now applied
+  to GET `/:id`, PUT/PATCH, the widgets list, widget create, widget GET `/:id`,
+  widget PUT, and widget DELETE: owner or superadmin always; `isShared` grants
+  **read** only; **edit** requires an edit/admin share row. Read-denials return 404
+  (no existence oracle), edit-denials 403, and `isShared` may be toggled only by the
+  owner/superadmin (an edit-share grantee cannot expose the board tenant-wide).
+- New gate: `tests/dashboard-object-authz.test.ts` (11, source-invariant). The
+  audit also confirmed cross-tenant isolation, saved-search hardening, widget-data
+  tenant scoping, and absence of stored XSS/SSRF in the dashboard subsystem.
+  Tracked follow-up (MEDIUM, cross-tenant): the global reference-set membership
+  cache is capped across all tenants with no ORDER BY — one tenant can silently
+  starve others' `in_referenceset` detections.
+
 ## [2.407.0] - 2026-07-21
 
 ### Fixed (Round 279 — agent inventory bound to enrolled hostname)

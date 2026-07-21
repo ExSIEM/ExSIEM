@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.407.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.408.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.407.0) — Round 279: agent inventory bound to enrolled hostname (cross-host vuln-suppression closed).**
+> **Latest (2.408.0) — Round 280: custom-dashboard object-level authorization (private/shared model enforced).**
+> Custom dashboards have a private/shared model (`createdBy` owner, `isShared` tenant-wide read) plus a per-user share ACL, and the list endpoint enforces private-by-default — but the by-id **read**/**update** and every **widget** CRUD path checked only `tenantId` (MEDIUM intra-tenant IDOR). Any tenant analyst could read another user's **private** dashboard/widgets by id, overwrite them, or flip `isShared` to expose a colleague's private board. A shared `dashboardAccessAllowed()` gate now covers all by-id read + mutation paths: owner/superadmin always, `isShared` grants read only, edit requires an edit/admin share; read-denials 404 (no existence oracle), and `isShared` toggling is owner-only. New test: `dashboard-object-authz` (11). tsc + security gate (769) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.407.0) — Round 279: agent inventory bound to enrolled hostname (cross-host vuln-suppression closed).**
 > The vulnerability reconcile keys findings on `(tenantId, hostname)`. `POST /api/agents/inventory` took `hostname` **unverified** from the request body (MEDIUM-HIGH), so an attacker holding one agent's key could report a clean inventory under **another** host's name and flip that host's active vuln findings to `resolved` — blinding the SIEM to real vulnerabilities across the whole tenant fleet from a single foothold (and forge findings onto arbitrary hosts). Inventory is now attributed to the agent's **enrolled** hostname: an enrolled agent always uses `agent.hostname` and a conflicting body value is ignored (logged, not rejected); only an agent with no enrolled hostname adopts + pins the body value. New test: `agent-inventory-hostname-bind` (6). tsc + security gate (769) green. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.406.0) — Round 278: API-key granular read-scope enforcement + superadmin-key tenant pinning.**
