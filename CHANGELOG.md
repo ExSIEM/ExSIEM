@@ -2,6 +2,41 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.392.0] - 2026-07-21
+
+### Fixed (Round 268 — IP-access gate: private-range exemption nullified all rules)
+Adversarial audit of the IP-access-control gate (`server/security.ts`) and the
+rule-management routes (`server/apiKeyRoutes.ts`) found one HIGH and one
+LOW/MEDIUM defect, both closed and test-gated:
+
+- **Private/loopback exemption silently nullified every allow/block rule for
+  internal-sourced clients (HIGH).** `passesIpAccessGate` short-circuited to
+  "allow" whenever the derived client IP was loopback **or anywhere in the
+  RFC-1918 / link-local space** — and that check ran against the *forwarded*
+  `req.ip`. On any on-prem LAN deploy (where legitimate/attacker clients present
+  a private `req.ip`) the IP-access feature was a complete no-op: a tenant admin's
+  `block 10.1.2.3` gave zero protection, and an allowlist meant to restrict access
+  was bypassed by any RFC-1918-sourced client. Exempting on the socket peer
+  instead is no better — in the standard nginx→node-over-loopback topology the
+  peer is always `127.0.0.1`, so that would nullify the gate for *every* request.
+  Since self-recovery from a bad rule is already guaranteed by the always-exempt
+  `/api/ip-access-rules` route family, the blanket private exemption is now **off
+  by default** and only restorable via an explicit opt-in env
+  (`IP_ACCESS_EXEMPT_PRIVATE=1`). An undeterminable client IP still fails open
+  (anti-lockout) as its own guard, and the rule-eval path is unchanged.
+- **PATCH rule route skipped the validation POST enforces (LOW/MEDIUM).**
+  `PATCH /api/ip-access-rules/:id` passed `ruleType` / `ipAddress` / `cidrRange`
+  straight through to storage, while `POST` validated them. Since `ruleType` is a
+  free-text column and the gate only reacts to exact `"allow"`/`"block"`, a rule
+  PATCHed to any other value (or an unparseable IP) silently became inert — a
+  block that never blocks, or an allowlist bricked into deny-all. PATCH now
+  mirrors POST's validation and 400s on a non-enum ruleType or invalid IP/CIDR.
+
+New gate: `tests/ip-access-gate-hardening.test.ts` (11, source-invariant). The
+audit also confirmed the surrounding design safe: allow/block precedence,
+CIDR/IPv4-mapped matching via `ipaddr.js`, per-tenant rule isolation, `requireAdmin`
+RBAC on CRUD, and superadmin-locked quota governance all verified genuinely present.
+
 ## [2.391.0] - 2026-07-21
 
 ### Fixed (Round 267 — MFA login gate + second-factor audit trail)
