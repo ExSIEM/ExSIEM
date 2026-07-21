@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.400.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.401.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.400.0) — Round 275: audit-trail completeness for destructive/egress ops.**
+> **Latest (2.401.0) — Round 276: opt-in per-tenant notification rate cap (notification-bomb guard).**
+> Grouped correlation rules fire once per distinct group value with no global cooldown, so an attacker spraying from many source IPs produces N distinct alerts → N × (connectors + channels) outbound messages — N PagerDuty pages, billed Twilio SMS, SendGrid-quota emails (MEDIUM cost-amplification / availability vector). There was **no aggregate throttle** on the dispatch path. `dispatchAlertNotifications` now consults an opt-in per-tenant/minute cap (`NOTIFICATION_RATE_LIMIT_PER_MIN`, **default 0 = disabled**); above the budget non-critical notifications are suppressed and counted, while **CRITICAL always bypasses the cap** so a real page is never dropped. New test: `notification-rate-cap` (8). tsc + security gate (769) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.400.0) — Round 275: audit-trail completeness for destructive/egress ops.**
 > Follow-ups from the audit-log integrity and reporting/export audits. **(LOW/MEDIUM)** the retention engine deletes records — including `login_events`, the authentication-history trail — but emitted **no security-audit event**; only the retention *policy change* was auditable, so an admin could shorten retention (audited) and then have auth history quietly purged (unaudited). Each per-tenant run that deletes records now records a durable `retention_purge_executed` event with per-table counts (best-effort; can't abort the purge). **(LOW/defense)** the forensic export built its `Content-Disposition` filename from the raw `offenseId` — now defanged to `[a-zA-Z0-9._-]` like the other download routes. New test: `retention-purge-audit` (7). tsc + security gate (769) green. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.399.0) — Round 274: custom_webhook nested-header secret exposure closed.**

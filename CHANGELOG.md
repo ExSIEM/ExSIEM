@@ -2,6 +2,25 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.401.0] - 2026-07-21
+
+### Fixed (Round 276 — opt-in per-tenant notification rate cap)
+- **Notification bomb / cost amplification via grouped rules (MEDIUM).** Grouped
+  correlation rules fire once per distinct group value with no global cooldown, so
+  an attacker generating traffic that trips such a rule with many distinct group
+  values (e.g. a distributed spray from N spoofed source IPs) produces N distinct
+  alerts → N × (integration connectors + notification channels) outbound messages:
+  N PagerDuty pages, billed Twilio SMS, SendGrid-quota emails, Slack posts. There
+  was **no aggregate throttle** on the ingest→dispatch path (only per-group
+  cooldown and same-group alert dedup), so this was a real availability +
+  cost-amplification vector that could also drown a genuine alert in noise.
+  `dispatchAlertNotifications` now consults an opt-in per-tenant/minute cap
+  (`NOTIFICATION_RATE_LIMIT_PER_MIN`, **default 0 = disabled** → byte-for-byte
+  current behavior). Above the budget, non-critical notifications are suppressed
+  and counted (surfaced once per window); **CRITICAL severity always bypasses the
+  cap** so a genuine page is never dropped.
+- New gate: `tests/notification-rate-cap.test.ts` (8, source-invariant).
+
 ## [2.400.0] - 2026-07-21
 
 ### Fixed (Round 275 — audit-trail completeness for destructive/egress ops)
