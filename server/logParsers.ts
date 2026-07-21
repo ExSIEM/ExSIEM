@@ -2138,10 +2138,20 @@ function parseEDRJson(obj: any): NormalizedLog | null {
       || obj.alertProductName || obj.IncidentId
       || (obj.Category === "Malware" && (obj.MachineName || obj.DeviceName))
       || (obj.DeviceName && obj.ActionType)) {
+    // Defender/MDE Severity is the enum Informational|Low|Medium|High — NOT a syslog
+    // severity. normalizeLevel only special-cases "high" (→warn) and lets Medium/Low fall
+    // through to "info", so a Medium EDR alert was tagged identically to a routine info log
+    // (under-triage). Map the enum explicitly, like the sibling SentinelOne path.
+    const dsev = String(obj.Severity ?? "").toLowerCase();
+    const defenderLevel: "error" | "warn" | "info" | "debug" =
+        dsev === "high" ? "error"
+      : dsev === "medium" ? "warn"
+      : dsev === "low" || dsev === "informational" || dsev === "info" ? "info"
+      : normalizeLevel(obj.Severity || "medium");
     return {
       timestamp: obj.CreatedDateTime || obj.Timestamp ? new Date(obj.CreatedDateTime || obj.Timestamp) : new Date(),
       source: "defender",
-      level: normalizeLevel(obj.Severity || "medium"),
+      level: defenderLevel,
       category: "edr",
       message: obj.Title || obj.Description || obj.AlertName
         || (obj.ActionType ? `${obj.ActionType} ${obj.InitiatingProcessFileName || ""} ${obj.RemoteIP ? `→ ${obj.RemoteIP}:${obj.RemotePort ?? ""}` : ""}`.trim() : "")

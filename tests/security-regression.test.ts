@@ -5582,6 +5582,48 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "caseRoutes.getCaseWithAccessCheck must not surface assertTenantAccess's 403 (which reveals cross-tenant existence)");
 }
 
+// ── 477. Go LEEF parser must surface the `msg` attribute, not the numeric EventID ─
+{
+  const gp = read("go-processor/internal/parser/parser.go");
+  // parseLEEF set Message to m[5] (the header EventID) and never read kv["msg"], unlike
+  // parseCEF — so every LEEF event's Message was a numeric code and the descriptive text
+  // survived only in RawLine. Must prefer kv["msg"], falling back to the EventID.
+  ok(/msg := kv\["msg"\]\s*\n\s*if msg == "" \{\s*\n\s*msg = m\[5\]\s*\n\s*\}[\s\S]{0,400}?Message:\s+msg,/.test(gp),
+    "go parseLEEF: Message must prefer kv[\"msg\"] over the header EventID (CEF-parity)");
+}
+
+// ── 478. ExQL where: NOT (compound) must De Morgan-distribute, not match-all ─
+{
+  const ex = stripComments(read("server/exqlEngine.ts"));
+  // parseWhereClause parses a single leaf, so `NOT (A AND B)` was handed whole and mis-parsed
+  // into a match-all `!=` (value "A AND B") — INCLUDING the rows the analyst meant to exclude
+  // (detection-evasion). The where handler must distribute the NOT: NOT(A AND B)=(NOT A)OR(NOT B),
+  // NOT(A OR B)=(NOT A)AND(NOT B).
+  ok(/const ng = body\.trim\(\)\.match\(\/\^NOT\\s\*\\\(\(\.\+\)\\\)\$\/i\);/.test(ex) &&
+     /const joiner = orP\.length > 1 \? " AND " : " OR ";/.test(ex) &&
+     /body = leaves\.map\(l => `NOT \$\{l\}`\)\.join\(joiner\)/.test(ex),
+    "exqlEngine where: NOT (compound) must De Morgan-distribute the negation over the group");
+}
+
+// ── 479. ExQL multistats numeric aggs must exclude null, not coerce to 0 ─
+{
+  const ex = stripComments(read("server/exqlEngine.ts"));
+  // `Number(v) || 0` counted a null value as a real 0, so avg/min/median over [50,80,null]
+  // gave 43.33/0/spurious-0 while every sibling path (computeAgg, SQL avg) excludes nulls.
+  // Must filter null/blank/non-numeric BEFORE coercion (Number(null)===0 passes isFinite).
+  ok(/\.filter\(\(v: any\) => v !== null && v !== undefined && String\(v\)\.trim\(\) !== "" && Number\.isFinite\(Number\(v\)\)\)\s*\n\s*\.map\(\(v: any\) => Number\(v\)\)/.test(ex),
+    "exqlEngine multistats: numeric view must drop null/blank/non-numeric before Number() (not coerce to 0)");
+}
+
+// ── 480. Microsoft Defender EDR severity enum must map, not fall through to info ─
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // Defender Severity is Informational|Low|Medium|High, not a syslog severity; normalizeLevel
+  // only handled "high" and let Medium/Low fall through to "info" (under-triage). Map explicitly.
+  ok(/const defenderLevel:[^\n]*\n\s*dsev === "high" \? "error"\s*\n\s*: dsev === "medium" \? "warn"/.test(lp),
+    "logParsers parseEDRJson(defender): Severity Medium→warn / High→error (not normalizeLevel fall-through to info)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

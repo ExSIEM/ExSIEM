@@ -1695,7 +1695,34 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
           return parts.map(p => p.trim()).filter(Boolean);
         };
 
-        const body = seg.replace(/^where\s+/i, "");
+        let body = seg.replace(/^where\s+/i, "");
+
+        // De Morgan: parseWhereClause only parses a single leaf, so `NOT (A AND B)` /
+        // `NOT (A OR B)` was handed whole to it and mis-parsed into a match-all `!=`
+        // (value = "A AND B") — silently including the very rows the analyst meant to
+        // EXCLUDE (detection-evasion). Distribute the negation over the top-level group:
+        //   NOT (A AND B) === (NOT A) OR  (NOT B)
+        //   NOT (A OR  B) === (NOT A) AND (NOT B)
+        // so the OR/AND splitters below handle it and parseWhereClause negates each leaf.
+        {
+          const ng = body.trim().match(/^NOT\s*\((.+)\)$/i);
+          if (ng) {
+            const innerBody = ng[1].trim();
+            const orP = parenAwareSplit(innerBody, "OR");
+            const andP = parenAwareSplit(innerBody, "AND");
+            const parts = orP.length > 1 ? orP : (andP.length > 1 ? andP : null);
+            const joiner = orP.length > 1 ? " AND " : " OR ";   // De Morgan flips the connective
+            if (parts) {
+              const leaves = parts.map(p => p.trim().replace(/^\(|\)$/g, "").trim());
+              // Only rewrite when every part is a single leaf, so a bare `NOT <leaf>` per
+              // part is unambiguous (the OR/AND splitters strip a lone outer paren, which
+              // would unbalance a wrapped `NOT (leaf)`). Nested groups fall through to the
+              // existing path unchanged rather than risk a mis-grouping.
+              const allLeaves = leaves.every(l => parenAwareSplit(l, "OR").length === 1 && parenAwareSplit(l, "AND").length === 1);
+              if (allLeaves) body = leaves.map(l => `NOT ${l}`).join(joiner);
+            }
+          }
+        }
 
         // Single between clause — must be checked BEFORE compound AND split because
         // "between N and M" contains the word "and" which would be misidentified as a compound AND
@@ -5612,9 +5639,14 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
       const row: any = { ...keys };
       for (const { fn, field, as: alias } of fns) {
         const arr = vals[alias] ?? [];
-        // Numeric view preserves the pre-existing Number(v)||0 semantics so
-        // sum/avg/min/max/percentile/stddev results are unchanged.
-        const nums = arr.map((v: any) => Number(v) || 0);
+        // Numeric view drops null/non-numeric values instead of coercing them to 0.
+        // The old `Number(v) || 0` counted a null threatScore as a real 0, so a group
+        // with [50, 80, null] gave avg 43.33 / min 0 / a spurious median 0 — while the
+        // single-agg (computeAgg), eventstats, streamstats and SQL avg()/percentile_cont
+        // paths all exclude nulls. Filtering to finite values makes multistats agree.
+        const nums = arr
+          .filter((v: any) => v !== null && v !== undefined && String(v).trim() !== "" && Number.isFinite(Number(v)))
+          .map((v: any) => Number(v));
         const sorted = fn.startsWith("p") || fn === "median" ? [...nums].sort((a, b) => a - b) : nums;
         switch (fn) {
           case "count":   row[alias] = arr.length; break;

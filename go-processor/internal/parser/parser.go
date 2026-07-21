@@ -212,12 +212,20 @@ func parseLEEF(line string) *ParsedLog {
 		return nil
 	}
 	kv := extractKV(m[6])
+	// `msg` is a standard LEEF predefined attribute carrying the human-readable
+	// event text; prefer it over the header EventID (m[5]), mirroring parseCEF.
+	// Without this, every LEEF event's Message was the numeric event code and the
+	// descriptive text survived only in RawLine.
+	msg := kv["msg"]
+	if msg == "" {
+		msg = m[5]
+	}
 	return &ParsedLog{
 		Timestamp:  time.Now().UTC(),
 		Source:     m[2] + "/" + m[3],
 		Level:      kvLevel(kv),
 		Category:   "security",
-		Message:    m[5],
+		Message:    msg,
 		SourceIP:   kv["src"],
 		DestIP:     kv["dst"],
 		Port:       atoiPort(firstNonEmpty(kv["dstPort"], kv["dpt"])),
