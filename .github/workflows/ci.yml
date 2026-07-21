@@ -297,6 +297,8 @@ jobs:
         run: npx tsx tests/data-export-hardening.test.ts
       - name: Cloud-poller fairness (due sources ordered oldest-first so one tenant can't starve others' ingestion)
         run: npx tsx tests/cloud-poller-fairness.test.ts
+      - name: Entity-profiling aggregate bound (entityTypes validated to the known set — no event-loop DoS via a giant array)
+        run: npx tsx tests/entity-profiling-aggregate-bound.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)

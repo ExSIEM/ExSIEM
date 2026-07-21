@@ -195,8 +195,29 @@ router.post("/entity-profiling/aggregate", requireAnalyst, async (req: Request, 
   try {
     const tenantId = getTenantId(req);
     if (!tenantId) return res.status(403).json({ error: "Tenant context required" });
+    // Validate + bound entityTypes. It was taken from the body with no type check
+    // or length cap, and the loop below scans up to 2000 artifacts PER element — an
+    // analyst posting a million-entry array (10 MB body) drove ~billions of
+    // synchronous iterations, starving Node's single event loop for EVERY tenant in
+    // the process. Constrain to the 6 known types (deduped), so the outer loop runs
+    // at most 6 times regardless of input.
+    const ALLOWED_ENTITY_TYPES = ["ip_address", "domain", "email", "file_hash", "user_account", "url"] as const;
+    type EntityTypeStr = (typeof ALLOWED_ENTITY_TYPES)[number];
     const { entityTypes } = req.body;
-    const typesToProcess = entityTypes || ["ip_address", "domain", "email", "file_hash", "user_account", "url"];
+    let typesToProcess: EntityTypeStr[];
+    if (entityTypes === undefined || entityTypes === null) {
+      typesToProcess = [...ALLOWED_ENTITY_TYPES];
+    } else {
+      if (!Array.isArray(entityTypes)) {
+        return res.status(400).json({ error: "entityTypes must be an array of entity-type strings" });
+      }
+      typesToProcess = [...new Set(entityTypes.filter(
+        (t: unknown): t is EntityTypeStr => typeof t === "string" && (ALLOWED_ENTITY_TYPES as readonly string[]).includes(t),
+      ))];
+      if (typesToProcess.length === 0) {
+        return res.status(400).json({ error: `entityTypes must include at least one of: ${ALLOWED_ENTITY_TYPES.join(", ")}` });
+      }
+    }
 
     const results = {
       profilesCreated: 0,
