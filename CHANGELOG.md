@@ -2,6 +2,31 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.391.0] - 2026-07-21
+
+### Fixed (Round 267 — MFA login gate + second-factor audit trail)
+Adversarial audit of the multi-factor auth path (`server/localAuth.ts`,
+`server/routes.ts`) surfaced two integrity gaps, both now closed and test-gated:
+
+- **Fail-closed login gate.** The login handler gated the second factor on
+  `user.mfaEnabled && user.mfaSecret`. A row with `mfaEnabled=true` but a
+  missing/empty secret (inconsistent MFA state) fell through to a **single-factor
+  session** — a silent MFA bypass. The gate now branches on `mfaEnabled` alone and
+  **refuses the login with HTTP 403** when the secret is absent, rather than
+  downgrading to one factor.
+- **Second-factor audit trail.** The password step emitted
+  `login_success`/`login_failure` audit events, but the TOTP/backup-code step was
+  invisible to the platform's own correlation — a TOTP brute-force or a phished
+  second factor left no security-audit event. A `mfaAudit` closure now records a
+  `createSecurityAuditEvent` on replayed-TOTP failure, invalid-code failure, and
+  success (distinguishing `totp` vs `backup_code`).
+- **MFA state-change audit.** Enabling, disabling, a failed disable attempt, and
+  backup-code regeneration now emit `auditLog(MFA_CONFIGURATION, …)` events so a
+  factor being added/removed/rebound is always on the record.
+
+Audit writes are best-effort and do not alter the verification logic. New gate:
+`tests/mfa-audit-and-failclosed.test.ts` (source-invariant).
+
 ## [2.390.0] - 2026-07-21
 
 ### Fixed (Round 266 — multi-agent hunt: one LOW — cross-tenant case existence oracle)
