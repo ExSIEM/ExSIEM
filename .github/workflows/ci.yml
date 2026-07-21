@@ -63,6 +63,8 @@ jobs:
         run: npx tsx tests/syslog-auth-normalization.test.ts
       - name: Parser real-data corpus
         run: npx tsx tests/parser-corpus.test.ts
+      - name: Parser affinity (per-source sticky parser cache — hit/miss/verify contract)
+        run: npx tsx tests/parser-affinity.test.ts
       - name: Vulnerability scanner (CVE matching)
         run: npx tsx tests/vuln-scanner.test.ts
       - name: Dependency + Windows-update scanning (SCA lockfiles, ecosystem grouping)

@@ -12,7 +12,7 @@
  */
 
 import { createHash } from 'crypto';
-import { parseLogLine } from './logParsers';
+import { parseLogLine, getParserAffinityStats } from './logParsers';
 import { isSafeRegex } from './customParserEngine';
 import { db } from './db';
 import { aiModels, gateRules, customParsers } from '@shared/schema';
@@ -632,6 +632,9 @@ export function getGateStats() {
     gateEnabled: GATE_ENABLED,
     minScore: MIN_SCORE,
     dedupTtlSec: DEDUP_TTL_MS / 1_000,
+    // Per-source sticky-parser cache counters (main-thread module instance;
+    // syslog Piscina workers hold their own per-thread memos not visible here).
+    parserAffinity: getParserAffinityStats(),
   };
 }
 
@@ -695,7 +698,10 @@ export async function gateLog(
   // ── Layer 3: Format parsing + security scoring ────────────────────────────
   let parsed: ReturnType<typeof parseLogLine> | null;
   try {
-    parsed = parseLogLine(text);
+    // sourceKey = tenant + source (same key shape as checkSourceRate): per-source
+    // parser-affinity hint — remembers which parser claims this source's lines so
+    // steady-format sources skip re-detection. Performance only; results unchanged.
+    parsed = parseLogLine(text, undefined, `${tenantId ?? ""}\u0000${source}`);
   } catch {
     parsed = null;
   }

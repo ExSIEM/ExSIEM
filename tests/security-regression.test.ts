@@ -6024,6 +6024,60 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "agent/README.md must state TLS verification is ON by default (the code defaults rejectUnauthorized:true) — F-012");
 }
 
+// ── 512. Parser-affinity memo: structural-gates-first, miss-falls-through, bounded ──
+{
+  // Per-source sticky parser cache: remembers which parser claims each source's
+  // lines and tries it first. The contract that keeps it a pure optimization —
+  // results NEVER differ from cold dispatch — is enforced structurally here.
+  const lp = read("server/logParsers.ts"); // raw read: some anchors live in comments
+  // (a) The memo consult sits AFTER the custom hook + structural gates
+  // (JSON/CEF/LEEF/syslog) and BEFORE the vendor chain (Sysmon is vendor gate #6a).
+  const iHook = lp.indexOf("_customParserHook(trimmed, tenantId)");
+  const iSyslog3164 = lp.indexOf("parseSyslog3164(trimmed)");
+  const iConsult = lp.indexOf("Parser-affinity consult");
+  const iSysmon = lp.indexOf("6a. Windows Sysmon");
+  ok(iHook > 0 && iSyslog3164 > 0 && iConsult > 0 && iSysmon > 0 &&
+     iHook < iConsult && iSyslog3164 < iConsult && iConsult < iSysmon,
+    "logParsers: affinity consult must sit after custom hook + structural syslog gates and before the vendor chain");
+  // (b) The memoized call runs in its own try/catch (an exception degrades to a
+  // miss, never to the outer parse_error catch).
+  ok(/try \{ _affHit = _affEntry\.fn\(trimmed\); \} catch \{/.test(lp),
+    "logParsers: memoized parser call must be wrapped in its own try/catch (exception = miss)");
+  // (c) A miss falls through: return happens ONLY on a truthy hit; the stale
+  // entry is deleted so the full chain re-records the winner.
+  ok(/if \(_affHit\) \{ _affinityStats\.hits\+\+; return _affHit; \}\s*\n\s*_affinityStats\.misses\+\+;\s*\n\s*_affinityMemo\.delete\(_currentSourceKey\);/.test(lp),
+    "logParsers: memo miss must fall through to the full chain (delete stale entry, no early return)");
+  // (d) Bounded cache with eviction.
+  ok(/_AFFINITY_MAX = Math\.max\(/.test(lp) && /_affinityStats\.evictions\+\+/.test(lp),
+    "logParsers: affinity memo must be bounded (_AFFINITY_MAX) with eviction accounting");
+  // (e) Depth-0 only: all syslog-envelope recursion goes through _parseInner
+  // (which nulls the source key), never bare parseLogLineInternal.
+  ok((lp.match(/const (?:specific|fallback) = parseLogLineInternal\(/g) || []).length === 0 &&
+     (lp.match(/= _parseInner\(/g) || []).length >= 4,
+    "logParsers: syslog recursion sites must use _parseInner (inner payloads never record/consult the memo)");
+  // (f) The raw fallback (#31) is never memoized — it can't return null, so a
+  // raw memo could permanently claim a source. kv-generic IS memoized (its
+  // greedy-shadow risk is covered by the sampled verifier).
+  const rawBlock = lp.slice(lp.indexOf("// 31. Fallback — raw line"), lp.indexOf('parserUsed: "raw",', lp.indexOf("// 31. Fallback — raw line")));
+  ok(rawBlock.length > 0 && !rawBlock.includes("_memoHit"),
+    "logParsers: the raw fallback must NOT be memoized (never returns null → would stick forever)");
+  ok(/return _memoHit\(_parseKvGenericFallback, kvParsed\);/.test(lp),
+    "logParsers: kv-generic fallback must be memoized via _memoHit (biggest steady-format win)");
+  // (g) The codemod actually covered the vendor chain: ≥1,170 dispatch sites
+  // return through _memoHit (1,169 uniform sites + Sysmon hand-edit).
+  ok((lp.match(/return _memoHit\(/g) || []).length >= 1170,
+    "logParsers: the full vendor dispatch chain must return through _memoHit (codemod coverage)");
+  // (h) Callers pass a per-source key on both hot paths.
+  const sw = read("server/syslogWorker.ts");
+  const lg = read("server/logGate.ts");
+  ok((sw.match(/parseLogLine\(\s*(?:syslog|parsed)\.raw,\s*undefined,/g) || []).length >= 2,
+    "syslogWorker: both parseLogLine call sites must pass a sourceKey (worker + relay normalizer)");
+  ok(/parsed = parseLogLine\(text, undefined, `\$\{tenantId \?\? ""\}/.test(lg),
+    "logGate: gateLog must pass the tenant+source key to parseLogLine");
+  ok(/parserAffinity: getParserAffinityStats\(\)/.test(lg),
+    "logGate: getGateStats must expose the parser-affinity counters");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

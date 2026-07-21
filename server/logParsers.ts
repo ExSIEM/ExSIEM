@@ -380,6 +380,85 @@ function _parseJsonMemo(line: string): any {
   }
 }
 
+// ── Per-source sticky parser cache (parser affinity) ─────────────────────────
+// Real log sources are steady-format: a device that spoke Fortinet kv yesterday
+// speaks Fortinet kv today. Yet the dispatch chain below re-runs full format
+// detection (up to ~1,169 vendor gates) on EVERY line. The memo remembers, per
+// caller-supplied opaque sourceKey, the top-level parse function that last
+// claimed a line from that source, and tries it FIRST on the next line — after
+// the cheap structural gates (custom hook / JSON / CEF / LEEF / syslog), which
+// always run in original order so a format switch is caught structurally.
+//
+// Correctness contract: a memo can only change which parser is TRIED first,
+// never the result. On a miss (memoized fn returns null or throws) the entry is
+// dropped and the line falls through to the identical full chain. A sampled
+// verifier (every _AFFINITY_VERIFY_N-th hit) re-runs the full chain instead and
+// compares winners, so a greedy memoized parser (kv-generic above all — vendor
+// kv lines ARE kv lines) cannot permanently shadow an earlier, more specific
+// parser: divergence is counted and the memo re-records the true winner.
+//
+// parseLogLine is single-threaded per worker (see _parseJsonMemo above), so
+// module-level state is safe; each Piscina worker thread holds its own memo.
+// The memo stores ONLY a function reference — no log content, no tenant data —
+// so a key collision across tenants behind a shared forwarder is a performance
+// detail, never a leakage vector.
+type _TopParser = (line: string) => NormalizedLog | null | undefined;
+const _AFFINITY_ON = !/^(off|0|false)$/i.test(process.env.PARSER_AFFINITY ?? "");
+const _AFFINITY_MAX = Math.max(16, parseInt(process.env.PARSER_AFFINITY_MAX ?? "5000", 10) || 5000);
+const _AFFINITY_VERIFY_N = Math.max(0, parseInt(process.env.PARSER_AFFINITY_VERIFY_N ?? "512", 10) || 0);
+let _currentSourceKey: string | null = null;
+let _verifyExpectedFn: _TopParser | null = null;
+const _affinityMemo = new Map<string, { fn: _TopParser; hits: number }>();
+const _affinityStats = { hits: 0, misses: 0, divergences: 0, evictions: 0 };
+
+// Records the winning top-level parser for the current source (depth-0 dispatch
+// only — _parseInner nulls the key for recursive re-parses) and returns the
+// parse result unchanged. Every successful dispatch site returns through here.
+function _memoHit(fn: _TopParser, parsed: NormalizedLog): NormalizedLog {
+  if (_verifyExpectedFn) {
+    // Sampled verification run: the full chain just picked its winner — compare
+    // with what the memo would have used. Divergence means the memoized parser
+    // was shadowing an earlier, more specific one; the re-record below heals it.
+    if (fn !== _verifyExpectedFn) _affinityStats.divergences++;
+    _verifyExpectedFn = null;
+  }
+  if (_currentSourceKey !== null) {
+    if (!_affinityMemo.delete(_currentSourceKey) && _affinityMemo.size >= _AFFINITY_MAX) {
+      const oldest = _affinityMemo.keys().next();
+      if (!oldest.done) { _affinityMemo.delete(oldest.value); _affinityStats.evictions++; }
+    }
+    _affinityMemo.set(_currentSourceKey, { fn, hits: 0 });
+  }
+  return parsed;
+}
+
+// Recursive re-parse wrapper for the syslog envelope branches: inner payloads
+// must never record or consult the per-source memo (the source's format is the
+// OUTER envelope; memoizing the inner vendor fn would hijack non-syslog lines).
+function _parseInner(line: string, tenantId?: string): NormalizedLog {
+  const savedKey = _currentSourceKey;
+  const savedVerify = _verifyExpectedFn;
+  _currentSourceKey = null;
+  _verifyExpectedFn = null;
+  try {
+    return parseLogLineInternal(line, tenantId);
+  } finally {
+    _currentSourceKey = savedKey;
+    _verifyExpectedFn = savedVerify;
+  }
+}
+
+export function getParserAffinityStats() {
+  return {
+    enabled: _AFFINITY_ON,
+    size: _affinityMemo.size,
+    hits: _affinityStats.hits,
+    misses: _affinityStats.misses,
+    divergences: _affinityStats.divergences,
+    evictions: _affinityStats.evictions,
+  };
+}
+
 function parseCsvLine(line: string): string[] {
   const fields: string[] = [];
   let current = '';
@@ -90800,8 +90879,12 @@ const _MAX_PARSE_BYTES = 16384;
 // single bounded, non-backtracking scan → linear in line length.
 const LONG_UNBROKEN_RUN = /[^\s]{2048,}/;
 
-function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
+function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: string): NormalizedLog {
   // @ts-ignore TS2563: file intentionally contains 4000+ parsers; module size exceeds TS control-flow limit
+  // Unconditional assignment: prevents a stale key/verify flag from a previous
+  // call bleeding into this one (parser affinity — see _memoHit above).
+  _currentSourceKey = _AFFINITY_ON && sourceKey ? sourceKey : null;
+  _verifyExpectedFn = null;
   if (line.length > _MAX_PARSE_BYTES) {
     line = line.slice(0, _MAX_PARSE_BYTES) + "…[truncated]";
   }
@@ -90877,19 +90960,19 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // / k8s / app logs that prepend a timestamp + level before the JSON).
   if (trimmed.startsWith("{") || trimmed.startsWith("[") || /\s\{[\s\S]*\}\s*$/.test(trimmed)) {
     const parsed = parseJSON(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseJSON, parsed);
   }
 
   // 2. CEF
   if (trimmed.includes("CEF:")) {
     const parsed = parseCEF(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCEF, parsed);
   }
 
   // 3. LEEF
   if (trimmed.includes("LEEF:")) {
     const parsed = parseLEEF(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseLEEF, parsed);
   }
 
   // 4. Syslog RFC 5424 (starts with <PRI>VERSION)
@@ -90904,7 +90987,7 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
       // the generic envelope so we still record SOMETHING.
       const inner = (parsed as any).message?.trim();
       if (inner && inner !== trimmed && inner.length > 8) {
-        const specific = parseLogLineInternal(inner, tenantId);
+        const specific = _parseInner(inner, tenantId);
         if (specific && specific.parserUsed !== "raw" && specific.parserUsed !== "syslog5424") {
           // Preserve syslog-envelope metadata the inner line doesn't carry
           return { ...specific, timestamp: specific.timestamp ?? parsed.timestamp, rawLine: line };
@@ -90926,7 +91009,7 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
       const [, pri, ts, host, inner] = envM;
       const priNum = parseInt(pri, 10);
       if (priNum >= 0 && priNum <= 191 && inner.length > 4) {
-        const specific = parseLogLineInternal(inner, tenantId);
+        const specific = _parseInner(inner, tenantId);
         if (specific && specific.parserUsed !== "raw") {
           return { ...specific, rawLine: line };
         }
@@ -90976,7 +91059,7 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
 
       for (const cand of candidates) {
         if (cand.length <= 8) continue;
-        const specific = parseLogLineInternal(cand, tenantId);
+        const specific = _parseInner(cand, tenantId);
         if (specific && specific.parserUsed !== "raw" && specific.parserUsed !== "syslog3164") {
           return { ...specific, timestamp: specific.timestamp ?? parsed.timestamp, rawLine: line };
         }
@@ -90988,9 +91071,36 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     // syslog 3164 by dispatch — try the stripped inner payload
     // recursively so vendor-specific parsers get a chance.
     if (envelopeStripped && envelopeStripped !== trimmed && envelopeStripped.length > 8) {
-      const fallback = parseLogLineInternal(envelopeStripped, tenantId);
+      const fallback = _parseInner(envelopeStripped, tenantId);
       if (fallback && fallback.parserUsed !== "raw" && fallback.parserUsed !== "syslog3164") {
         return { ...fallback, rawLine: line };
+      }
+    }
+  }
+
+  // ── Parser-affinity consult (see _memoHit above). Placed AFTER the custom
+  // hook and the cheap structural gates (JSON/CEF/LEEF/syslog) — those always
+  // run first in original order, so a source that switches to a structural
+  // format parses identically to cold dispatch — and BEFORE the ~900 vendor
+  // gates, which are the cost the memo exists to skip. On a miss the entry is
+  // dropped and the line falls through to the full chain: results never differ.
+  if (_currentSourceKey !== null) {
+    const _affEntry = _affinityMemo.get(_currentSourceKey);
+    if (_affEntry) {
+      _affEntry.hits++;
+      if (_AFFINITY_VERIFY_N && _affEntry.hits % _AFFINITY_VERIFY_N === 0) {
+        // Sampled verification: run the full chain this time; _memoHit compares
+        // the chain's winner against the memoized fn and counts divergence.
+        _verifyExpectedFn = _affEntry.fn;
+      } else {
+        let _affHit: NormalizedLog | null | undefined = null;
+        // Own try/catch: the memoized call skips the cold-path gate that
+        // guarantees this parser's preconditions — an exception here must
+        // degrade to a miss, never surface as a parse_error for the line.
+        try { _affHit = _affEntry.fn(trimmed); } catch { /* treat as miss */ }
+        if (_affHit) { _affinityStats.hits++; return _affHit; }
+        _affinityStats.misses++;
+        _affinityMemo.delete(_currentSourceKey); // stale — full chain re-records the winner
       }
     }
   }
@@ -91003,7 +91113,7 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   //     raw fallback when forwarded as plain text via WEC.
   if (/Sysmon|Microsoft-Windows-Sysmon|Process Create:|Network connection:|FileCreate(?:Time)?|RegistryEvent|DriverLoad|ImageLoad/i.test(trimmed)) {
     const sysmonParsed = parseSysmon(trimmed);
-    if (sysmonParsed) return sysmonParsed;
+    if (sysmonParsed) return _memoHit(parseSysmon, sysmonParsed);
   }
 
   // 6b. Windows Event Log (text or XML). Match the EVTX XML body, the
@@ -91013,33 +91123,33 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // Sysmon 1, etc.).
   if (/Event\s*ID|<Event |Microsoft-Windows-[\w-]+\s+\d/i.test(trimmed)) {
     const parsed = parseWindowsEventLog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseWindowsEventLog, parsed);
   }
 
   // 7. Palo Alto PAN-OS CSV
   if (/,TRAFFIC,|,THREAT,|,SYSTEM,/.test(trimmed)) {
     const parsed = parsePaloAlto(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePaloAlto, parsed);
   }
 
   // 8. Cisco syslog — '%FACILITY-SEV-MNEMONIC: ...' where MNEMONIC is a
   //    text identifier (BGP, NOTIFICATION, LOGIN, ...) or all-digit code.
   if (/%\w+-\d-[\w_]+:/.test(trimmed)) {
     const parsed = parseCiscoSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoSyslog, parsed);
   }
 
   // 9. Fortinet (all products — FortiGate, FortiWeb, FortiMail, FortiEDR, etc.)
   // devid values are often double-quoted (devid="FGT1"); allow that form too.
   if (/logid=|devname=.*type=|devid="?F/.test(trimmed)) {
     const parsed = parseFortinet(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFortinet, parsed);
   }
 
   // 9b. McAfee / Trellix (ePO, ENS, EDR, DLP, NSM — XML/text syslog)
   if (/McAfee|Trellix|EPOEvent|\bePO\b|ENS\s|VirusScan|MVISION|ThreatEvent/i.test(trimmed)) {
     const parsed = parseMcAfeeTrellix(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMcAfeeTrellix, parsed);
   }
 
   // 9c. McAfee / Skyhigh Web Gateway access log — no product keyword on the
@@ -91047,7 +91157,7 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   //     ±zzzz] <client-ip> <status> "<request>" "<url-category>" "<reputation>" ...'
   if (/^\[\d{2}\/\w{3}\/\d{4}:\d{2}:\d{2}:\d{2}\s+[+-]\d{4}\]\s+\d{1,3}(?:\.\d{1,3}){3}\s+\d{3}\s+"/.test(trimmed)) {
     const parsed = parseMcAfeeWebGateway(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMcAfeeWebGateway, parsed);
   }
 
   // 9d. Cisco Umbrella DNS / proxy log CSV export (S3 delivery) — every
@@ -91055,13 +91165,13 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   //     '"YYYY-MM-DD HH:MM:SS","<identity>","<identities>","<internal-ip>",...'
   if (/^"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}","/.test(trimmed) && /","(?:Blocked|Allowed)","/i.test(trimmed)) {
     const parsed = parseCiscoUmbrellaCSV(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoUmbrellaCSV, parsed);
   }
 
   // 10. Linux auditd
   if (/^type=\w+\s+msg=audit/.test(trimmed)) {
     const parsed = parseAuditd(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAuditd, parsed);
   }
 
   // 11. AWS VPC Flow Logs — '<version> <account> eni-<id> <src> <dst> ...'.
@@ -91069,13 +91179,13 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   //     all-digit account followed by an eni- token.
   if (/^\d+\s+\d+\s+eni-/.test(trimmed)) {
     const parsed = parseVPCFlowLog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseVPCFlowLog, parsed);
   }
 
   // 12. iptables/UFW/nftables
   if (/(iptables|nftables|UFW|IN=\w|OUT=\w)/.test(trimmed)) {
     const parsed = parseIptables(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseIptables, parsed);
   }
 
   // 13. Zeek/Bro TSV. Accept both the raw `<epoch>\t…` shape and the syslog-forwarded
@@ -91086,31 +91196,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   if (/^\d+\.\d+\t/.test(trimmed)
       || /^(?:conn|dns|ssl|http|x509|files|weird|notice)\t\d+\.\d+\t/.test(trimmed)) {
     const parsed = parseZeek(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseZeek, parsed);
   }
 
   // 14. macOS Unified Log
   if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+[+-]\d{4}/.test(trimmed)) {
     const parsed = parseMacOsUnifiedLog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMacOsUnifiedLog, parsed);
   }
 
   // 15. Web access log (Apache/Nginx Combined)
   if (/^\d+\.\d+\.\d+\.\d+\s+\S+\s+\S+\s+\[/.test(trimmed)) {
     const parsed = parseWebAccessLog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseWebAccessLog, parsed);
   }
 
   // 16. DNS server logs
   if (/query:|IN\s+(A|AAAA|MX|TXT|CNAME|NS)\b/.test(trimmed)) {
     const parsed = parseDNSLog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDNSLog, parsed);
   }
 
   // 17. DHCP logs
   if (/DHCP(ACK|OFFER|REQUEST|DISCOVER|RELEASE|NAK)/i.test(trimmed)) {
     const parsed = parseDHCPLog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDHCPLog, parsed);
   }
 
   // 18. Database logs (PostgreSQL/MySQL slow + MySQL error)
@@ -91130,7 +91240,7 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+\d+\s+(Connect|Quit|Query|Init DB|Change user|Ping|Shutdown|Statistics|Refresh|Field List|Kill|Prepare|Execute|Close stmt|Reset stmt|Fetch|Daemon|Binlog Dump|Sleep)\b/.test(trimmed)
   ) {
     const parsed = parseDatabaseLog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDatabaseLog, parsed);
   }
 
   // 19. Juniper SRX/JUNOS — flow/IDS sessions plus management-daemon UI
@@ -91138,25 +91248,25 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   //     which are syslog-shaped and would otherwise fall to the authlog catch.
   if (/RT_FLOW|RT_IDS|RT_UTM|CHASSISD|UI_(?:LOGIN|LOGOUT|AUTH|CMDLINE|COMMIT)/.test(trimmed)) {
     const parsed = parseJuniper(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseJuniper, parsed);
   }
 
   // 20. SonicWall
   if (/\bid=firewall\b|\bid=sslvpn\b|\bsn=\b/.test(trimmed) && /\bsrc=|\bdst=/.test(trimmed)) {
     const parsed = parseSonicWall(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSonicWall, parsed);
   }
 
   // 21. pfSense/OPNsense filterlog
   if (/filterlog/.test(trimmed)) {
     const parsed = parsePfSense(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePfSense, parsed);
   }
 
   // 22. Sophos UTM/XG
   if (/\bdevice=.*\bsrcip=|\blog_type=.*\bsrcip=/.test(trimmed)) {
     const parsed = parseSophos(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSophos, parsed);
   }
 
   // 23. WatchGuard Firebox — kv form (src_ip=/dst_ip=) and the positional
@@ -91166,13 +91276,13 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   if ((/\bmsg_id=|\bFirebox\b/.test(trimmed) && /\bsrc_ip=|\bdst_ip=/.test(trimmed))
       || /\bmsg_id="\d{4}-\d{4}"/.test(trimmed)) {
     const parsed = parseWatchGuard(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseWatchGuard, parsed);
   }
 
   // 24. F5 BIG-IP
   if (/\b(ASM|AFM|tmm|ltm|apmd)\b/.test(trimmed) && !trimmed.includes("CEF:")) {
     const parsed = parseF5BigIP(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseF5BigIP, parsed);
   }
 
   // 25. Snort alert — accept the classic [**] [SID:SID:SID] shape and the
@@ -91180,13 +91290,13 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   if (/\[\*\*\]\s+\[\d+:\d+:\d+\]/.test(trimmed) ||
       /\bsnort(?:[-\w]*)?\[\d+\]:\s+\[\d+:\d+:\d+\]/i.test(trimmed)) {
     const parsed = parseSnort(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSnort, parsed);
   }
 
   // 25a. HAProxy access log — has the 'haproxy[' or 'haproxy:' marker
   if (/\bhaproxy(?:\[\d+\])?:/i.test(trimmed)) {
     const parsed = parseHAProxy(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseHAProxy, parsed);
   }
 
   // 25b. Kubernetes pod log line — 'ISO_TS stream F|P message'.
@@ -91194,7 +91304,7 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   //      Fluent-bit using the CRI parser. Used to fall to raw.
   if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}.*\s+(stdout|stderr)\s+(F|P)\s/.test(trimmed)) {
     const parsed = parseK8sPodLog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseK8sPodLog, parsed);
   }
 
   // 25c. Go klog format — `[IWEF]MMDD HH:MM:SS.ffffff <tid> file.go:N] msg`
@@ -91203,13 +91313,13 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   //      enough to dispatch on directly.
   if (/^[IWEF]\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\d+\s+\S+\.go:\d+\]/.test(trimmed)) {
     const parsed = parseKlog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseKlog, parsed);
   }
 
   // 25d. Kubernetes event text dump — '<ISO TS> <count> <Reason> <object> <msg>'.
   if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+\d+\s+[A-Z][A-Za-z]+\s+\S+\s/.test(trimmed)) {
     const parsed = parseK8sEvent(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseK8sEvent, parsed);
   }
 
   // 25e. zerolog 3-letter level shape — Traefik, ArgoCD, MinIO, etc.
@@ -91217,19 +91327,19 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   //      as "zerolog" so we don't lie when the product hint is absent.
   if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+(TRC|DBG|INF|WRN|ERR|FTL|PNC)\s/.test(trimmed)) {
     const parsed = parseTraefikText(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTraefikText, parsed);
   }
 
   // 25f. Ceph (OSD / MON / MDS / RGW).
   if (/\b(osd|mon|mds|rgw)\.\d+\b/i.test(trimmed) && /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}/.test(trimmed)) {
     const parsed = parseCeph(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCeph, parsed);
   }
 
   // 25g. macOS ASL (reverse-DNS subsystem header).
   if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}.*\s+[\w.]+\.[\w.]+:\s/.test(trimmed) && /\bcom\.apple\b/i.test(trimmed)) {
     const parsed = parseMacosASL(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMacosASL, parsed);
   }
 
   // 25h. OSSEC / Wazuh flattened alert — '** Alert NNN:' form, plus the
@@ -91238,19 +91348,19 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   if (/^\*\*\s*Alert\s+\d+(?:\.\d+)?:/i.test(trimmed)
       || /^\d{4}\s+\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\(\S+\)\s+\S+->\S+\s+Rule:\s+\d+\s+\(level\s+\d+\)/.test(trimmed)) {
     const parsed = parseOSSECAlert(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOSSECAlert, parsed);
   }
 
   // 26. Squid proxy
   if (/^\d+\.\d+\s+\d+\s+\S+\s+TCP_/.test(trimmed)) {
     const parsed = parseSquidLog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSquidLog, parsed);
   }
 
   // 27. Oracle audit — plus alert.log ORA-NNNNN error records
   if (/ACTION\s*:\s*\[|SESSIONID/.test(trimmed) || /\bORA-\d{4,5}\b/.test(trimmed)) {
     const parsed = parseOracleAudit(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOracleAudit, parsed);
   }
 
   // 28. MSSQL audit — plus the ERRORLOG format:
@@ -91258,7 +91368,7 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   if (/Login failed|AUDIT_|action_id/.test(trimmed)
       || /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d{2,3}\s+(?:Server|Logon|Backup|spid\d+)\s/.test(trimmed)) {
     const parsed = parseMSSQLAudit(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMSSQLAudit, parsed);
   }
 
   // 29. NetFlow text export — both nfdump default order
@@ -91267,13 +91377,13 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   //     either side of the arrow depending on the tool.
   if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}.*\s+\S+\s*->\s*\S+.*\b(TCP|UDP|ICMP|GRE|ESP)\b/.test(trimmed)) {
     const parsed = parseNetFlow(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNetFlow, parsed);
   }
 
   // 29b. MessageTrace CSV export (Exchange Online)
   if (trimmed.includes("@") && trimmed.split(",").length >= 6 && /Deliver|Fail|Quarantin|Filter|Pending|Expand|Resolve/i.test(trimmed)) {
     const parsed = parseMessageTraceCSV(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMessageTraceCSV, parsed);
   }
 
   // (Sysmon already handled at step 6a, before Windows Event Log)
@@ -91281,13 +91391,13 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 31. AWS S3 Access Logs
   if (/^\S+\s+\S+\s+\[\d{2}\/\w{3}\/\d{4}/.test(trimmed) && trimmed.includes("REST.")) {
     const parsed = parseS3AccessLog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseS3AccessLog, parsed);
   }
 
   // 32. Cisco Meraki
   if (/\bflows\b|\burls\b|\bids-alerts\b|\bsecurity_event\b|\bevents\b|type=\w+/.test(trimmed) && /meraki/i.test(trimmed)) {
     const parsed = parseMeraki(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMeraki, parsed);
   }
 
   // 33. Citrix NetScaler/ADC — the native syslog form carries a
@@ -91295,7 +91405,7 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   //     'nsN' shape ('ns-gw01 0-PPE-0 : default SSLVPN LOGIN ...').
   if (/NetScaler|Citrix.*ADC|ns\d|\d+-PPE-\d+/i.test(trimmed) && /APPFW|SSLVPN|AAATM|\bAAA\b|TCP|HTTP/.test(trimmed)) {
     const parsed = parseCitrixADC(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCitrixADC, parsed);
   }
 
   // 34. RADIUS / FreeRADIUS / NPS — attribute form plus the radiusd syslog
@@ -91304,7 +91414,7 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   if (/Access-Accept|Access-Reject|NAS-IP|Calling-Station|Auth-Type/i.test(trimmed)
       || /\bradiusd(?:\[\d+\])?:/i.test(trimmed)) {
     const parsed = parseRADIUS(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseRADIUS, parsed);
   }
 
   // 35. OpenVPN — covers tag-line and OpenVPN's distinctive on-wire syntax
@@ -91316,37 +91426,37 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
       || /\bVERIFY\s+(?:OK|ERROR)\b.*\bCN=/.test(trimmed)
       || /\bAUTH_FAILED\b/.test(trimmed)) {
     const parsed = parseOpenVPN(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOpenVPN, parsed);
   }
 
   // 36. WireGuard
   if (/wireguard|wg\d/i.test(trimmed)) {
     const parsed = parseWireGuard(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseWireGuard, parsed);
   }
 
   // 37. ModSecurity WAF
   if (/ModSecurity|modsec|\[id "?\d+"\]/i.test(trimmed)) {
     const parsed = parseModSecurity(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseModSecurity, parsed);
   }
 
   // 38. VMware vSphere/ESXi
   if (/vmware|vpxd|hostd|vmkernel|vobd|fdm|esxi|vcenter/i.test(trimmed)) {
     const parsed = parseVMware(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseVMware, parsed);
   }
 
   // 39. Nginx error log
   if (/^\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}\s+\[/.test(trimmed)) {
     const parsed = parseNginxError(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNginxError, parsed);
   }
 
   // 39b. Apache httpd error log — '[<day mmm dd HH:MM:SS yyyy>] [module:lvl] [pid N] [client ip] msg'
   if (/^\[\w{3}\s+\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2}/.test(trimmed) && /\[client\s+/.test(trimmed)) {
     const parsed = parseApacheError(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseApacheError, parsed);
   }
 
   // 39c. AWS ALB / Classic ELB access log — ALB: '<type> <ts> <elb> <client>:<port> ...';
@@ -91355,31 +91465,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
       || /^(?:http|https|h2|ws|wss)\s+\d{4}-\d{2}-\d{2}T/.test(trimmed)
       || /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[.\d]*Z\s+\S+\s+\d{1,3}(?:\.\d{1,3}){3}:\d+\s+(?:\d{1,3}(?:\.\d{1,3}){3}:\d+|-)\s+[\d.-]+\s+[\d.-]+\s+[\d.-]+\s+(?:\d{3}|-)\s+(?:\d{3}|-)\s/.test(trimmed)) {
     const parsed = parseAwsELBAccess(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAwsELBAccess, parsed);
   }
 
   // 40. Redis log
   if (/^\d+:\w\s+\d+\s+\w+\s+\d+\s+\d+:\d+:\d+/.test(trimmed)) {
     const parsed = parseRedis(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseRedis, parsed);
   }
 
   // 41. Symantec Endpoint Protection
   if (/Symantec|SEPM|SymantecServer|Risk\s+name|Virus Found/i.test(trimmed)) {
     const parsed = parseSymantecEP(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSymantecEP, parsed);
   }
 
   // 42. CyberArk PAM
   if (/CyberArk|PrivateArk|PVWA|PSM|CPM/i.test(trimmed)) {
     const parsed = parseCyberArk(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCyberArk, parsed);
   }
 
   // 43. Barracuda Email
   if (/barracuda|bsf/i.test(trimmed) && trimmed.includes("@")) {
     const parsed = parseBarracuda(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBarracuda, parsed);
   }
 
   // 44a. Mail-server-specific gates MUST fire BEFORE the generic BSD-syslog
@@ -91388,39 +91498,39 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   //      the early exit the more specific parser never gets a turn.
   if (/postfix\/(smtpd|smtp|cleanup|qmgr|bounce|local|pipe|virtual|lmtp)\[/i.test(trimmed)) {
     const parsed = parsePostfix(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePostfix, parsed);
   }
   if (/dovecot:/i.test(trimmed)) {
     const parsed = parseDovecot(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDovecot, parsed);
   }
   // Sendmail — same rationale as postfix/dovecot: syslog-shaped, so it must
   // dispatch before the broad authlog catch-all.
   if (/\bsendmail\[\d+\]:|\bsm-mta\[\d+\]:/i.test(trimmed)) {
     const parsed = parseSendmail(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSendmail, parsed);
   }
   if (/fail2ban/i.test(trimmed)) {
     const parsed = parseFail2ban(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFail2ban, parsed);
   }
   // Kerberos KDC events — same rationale: they're syslog-shaped and would
   // otherwise be claimed by the catch-all authlog gate.
   if (/\b(krb5kdc|kdc\[|KRB5|TGS_REQ|AS_REQ)\b/.test(trimmed)) {
     const parsed = parseKerberos(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseKerberos, parsed);
   }
   // AWS Lambda invocation REPORT line.
   if (/^REPORT\s+RequestId:\s+/i.test(trimmed)) {
     const parsed = parseLambdaReport(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseLambdaReport, parsed);
   }
 
   // Check Point SmartLog / OPSEC LEA — must fire BEFORE the broad authlog
   // gate (its key=value form happens to match the BSD syslog shape).
   if (/product=|cp_mgmt|FW-\d+/i.test(trimmed) && /src=|dst=|orig=/i.test(trimmed)) {
     const parsed = parseCheckPoint(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCheckPoint, parsed);
   }
 
   // 44. Linux auth.log (BSD syslog without PRI). Run twice: a tightly
@@ -91430,37 +91540,37 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // vendor parsers didn't claim.
   if (/^\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\S+\s+(sshd|sudo|su|login|systemd-logind|polkit|pam|gdm|kdm|sddm|lightdm|runuser|passwd|chage|useradd|userdel|usermod|cron|crontab|sshfs|kerberos|krb5kdc|saslauthd|systemd)(?:\[\d+\])?:/i.test(trimmed)) {
     const parsed = parseAuthLog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAuthLog, parsed);
   }
 
   // 46. Fail2ban — kept as a fallback for legacy ordering
   if (/fail2ban/i.test(trimmed)) {
     const parsed = parseFail2ban(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFail2ban, parsed);
   }
 
   // 47. Postfix mail server — kept as a fallback for legacy ordering
   if (/postfix\/(smtpd|smtp|cleanup|qmgr|bounce|local|pipe|virtual|lmtp)\[/i.test(trimmed)) {
     const parsed = parsePostfix(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePostfix, parsed);
   }
 
   // 48. Pulse Secure / Ivanti VPN
   if (/PulseSecure|ivanti|pulse_secure|primaryUsername=|AUT\d{8}/i.test(trimmed)) {
     const parsed = parsePulseSecure(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePulseSecure, parsed);
   }
 
   // 49. Cisco FTD (Firepower Threat Defense)
   if (/%FTD-/i.test(trimmed)) {
     const parsed = parseCiscoFTD(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoFTD, parsed);
   }
 
   // 50. Cisco ISE
   if (/CISE_|Cisco\s+ISE|cise-/i.test(trimmed)) {
     const parsed = parseCiscoISE(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoISE, parsed);
   }
 
   // 51. Barracuda NG / CloudGen Firewall — classic 'Type=TRAFFIC Src-IP='
@@ -91470,19 +91580,19 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   if ((/Type=(TRAFFIC|ALERT|VPN|IPS|URL)/i.test(trimmed) || /box_Firewall_Activity/i.test(trimmed))
       && /Src-IP=|SrcIP=|srcIP=/.test(trimmed)) {
     const parsed = parseBarracudaNGFW(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBarracudaNGFW, parsed);
   }
 
   // 52. Huawei USG
   if (/%%\d+\w+\/\d+\/|HUSRG|USG\d{4}/i.test(trimmed)) {
     const parsed = parseHuaweiUSG(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseHuaweiUSG, parsed);
   }
 
   // 53. Forcepoint NGFW
   if (/forcepoint|stonesoft|action=(DROP|ALLOW|DISCARD|REFUSE)/i.test(trimmed) && /src_ip=/i.test(trimmed)) {
     const parsed = parseForcepoint(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseForcepoint, parsed);
   }
 
   // 54. Hillstone Networks — 'src=/dst=' kv form plus the StoneOS SGA
@@ -91490,13 +91600,13 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   if (/hillstone|iSG\d|StoneOS|\bSGA:/i.test(trimmed)
       && (/src=\S+.*dst=/i.test(trimmed) || /src-ip=\S+.*dst-ip=/i.test(trimmed))) {
     const parsed = parseHillstone(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseHillstone, parsed);
   }
 
   // 55. Aruba ClearPass
   if (/aruba|clearpass|ArubaOS|HPE.*NAC/i.test(trimmed)) {
     const parsed = parseArubaClearPass(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseArubaClearPass, parsed);
   }
 
   // 56. Microsoft IIS (W3C Extended Log Format) — default layout
@@ -91505,63 +91615,63 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+\S+\s+(GET|POST|PUT|DELETE|HEAD|OPTIONS|PATCH)\s/i.test(trimmed)
       || /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+W3SVC\d+\s/i.test(trimmed)) {
     const parsed = parseIIS(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseIIS, parsed);
   }
 
   // 57. Apache Tomcat
   if (/^\d{2}-\w{3}-\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+\s+(SEVERE|WARNING|INFO)\s+\[/i.test(trimmed)) {
     const parsed = parseTomcat(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTomcat, parsed);
   }
 
   // 57b. Spring Boot default layout — `<ts>  LEVEL <pid> --- [<thread>] <logger> :`
   if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+(ERROR|WARN|INFO|DEBUG|TRACE)\s+\d+\s+---\s+\[/i.test(trimmed)) {
     const parsed = parseSpringBoot(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSpringBoot, parsed);
   }
 
   // 57c. LiteSpeed web server error log —
   //      'YYYY-MM-DD HH:MM:SS.fff [LEVEL] [ip:port-N#vhost] message'
   if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+\[(?:ERROR|WARN|NOTICE|INFO|DEBUG)\]\s+\[/.test(trimmed)) {
     const parsed = parseLiteSpeedError(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseLiteSpeedError, parsed);
   }
 
   // 57d. Elasticsearch server / deprecation log —
   //      '[YYYY-MM-DDTHH:MM:SS,mmm][LEVEL ][logger] [node] message'
   if (/^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2},\d+\]\[\s*(?:INFO|WARN|ERROR|DEBUG|TRACE|FATAL)\s*\]\[/.test(trimmed)) {
     const parsed = parseElasticsearchLog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseElasticsearchLog, parsed);
   }
 
   // 58. RSA SecurID / Authentication Manager
   if (/RSA.{0,20}(SecurID|ACE|Authentication\s+Manager)|SECURID/i.test(trimmed)) {
     const parsed = parseRSASecurID(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseRSASecurID, parsed);
   }
 
   // 59. BeyondTrust PAM
   if (/BeyondTrust|beyondtrust|PasswordSafe|Privilege\s+Management/i.test(trimmed)) {
     const parsed = parseBeyondTrust(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBeyondTrust, parsed);
   }
 
   // 60. Delinea / Thycotic Secret Server
   if (/SecretServer|Delinea|Thycotic|Action="SECRET/i.test(trimmed)) {
     const parsed = parseDelinea(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDelinea, parsed);
   }
 
   // 61. Jenkins
   if (/hudson\.|jenkins\./i.test(trimmed)) {
     const parsed = parseJenkins(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseJenkins, parsed);
   }
 
   // 62. Cisco IronPort / ESA
   if (/\bMID\s+\d+\b|\bICID\s+\d+\b|ironport/i.test(trimmed)) {
     const parsed = parseCiscoESA(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoESA, parsed);
   }
 
   // 63. Microsoft Exchange SMTP transport log — plus the message-tracking
@@ -91571,7 +91681,7 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
       || (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[.\d]*Z?,\d{1,3}(?:\.\d{1,3}){3},/.test(trimmed)
           && /[,;](?:RECEIVE|SEND|DELIVER|FAIL|SUBMIT|TRANSFER|DEFER|EXPAND|RESOLVE|BADMAIL|DSN)[,;]/.test(trimmed))) {
     const parsed = parseExchange(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseExchange, parsed);
   }
 
   // 64. Exim MTA — both the standalone transaction log
@@ -91583,73 +91693,73 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     || /\bexim(?:\[\d+\])?:/i.test(trimmed)
   ) {
     const parsed = parseExim(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseExim, parsed);
   }
 
   // 65. Dovecot
   if (/dovecot:/i.test(trimmed)) {
     const parsed = parseDovecot(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDovecot, parsed);
   }
 
   // 66. Microsoft ADFS
   if (/ADFS|AD\s*FS|federation/i.test(trimmed)) {
     const parsed = parseADFS(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseADFS, parsed);
   }
 
   // 67. Cisco NX-OS (Nexus)
   if (/%(?:VSHD|VDC|FEX|ETHPORT|NXOS|AUTHPRIV|PLATFORM|VPC)-\d-/i.test(trimmed)) {
     const parsed = parseCiscoNXOS(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoNXOS, parsed);
   }
 
   // 68. Arista EOS
   if (/\bArista\b|EOS|%SEC-\d|%BGP-\d|%MLAG-\d/i.test(trimmed)) {
     const parsed = parseAristaEOS(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAristaEOS, parsed);
   }
 
   // 69. A10 Networks
   if (/A10|aXAPI|Thunder|TPS/i.test(trimmed) && /attack_type=|vip=/i.test(trimmed)) {
     const parsed = parseA10Networks(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseA10Networks, parsed);
   }
 
   // 70. Nagios / Icinga
   if (/^\[\d{10}\]\s+(SERVICE|HOST)\s+ALERT:/i.test(trimmed)) {
     const parsed = parseNagios(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNagios, parsed);
   }
 
   // 71. Zabbix
   if (/zabbix|Zabbix/i.test(trimmed) || /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+(Problem|Recovery|Resolved|Trigger)/i.test(trimmed)) {
     const parsed = parseZabbix(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseZabbix, parsed);
   }
 
   // 72. Redis
   if (/^\d+:[MCSX]\s+\d{2}\s+\w+\s+\d{4}\s+\d{2}:\d{2}:\d{2}\.\d+\s+[.*#\-]/.test(trimmed)) {
     const parsed = parseRedis(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseRedis, parsed);
   }
 
   // 73. Apache Cassandra
   if (/^(ERROR|WARN|INFO|DEBUG)\s+\[\S+\]\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2},\d+\s+\S+\.java/.test(trimmed)) {
     const parsed = parseCassandra(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCassandra, parsed);
   }
 
   // 74. IBM Db2 (db2diag.log)
   if (/^\d{4}-\d{2}-\d{2}-\d{2}\.\d{2}\.\d{2}/.test(trimmed) && /DB2|SQLCODE|db2diag/i.test(trimmed)) {
     const parsed = parseDB2(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDB2, parsed);
   }
 
   // 75. JFrog Artifactory
   if (/ACCEPTED\s+(DOWNLOAD|UPLOAD|DEPLOY)|\bDEPLOY\b.*libs-|REQUEST\s+DENIED|artifactory/i.test(trimmed)) {
     const parsed = parseArtifactory(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseArtifactory, parsed);
   }
 
   // 76. Apache Kafka — both the log4j "<logger> (thread):" shape and the
@@ -91659,181 +91769,181 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     && /\bkafka\./i.test(trimmed)
   ) {
     const parsed = parseKafka(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseKafka, parsed);
   }
 
   // 77. RabbitMQ
   if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+[+\-\d:Z]*\s+\[(warn|info|error|crit)\]\s+<\d/i.test(trimmed)) {
     const parsed = parseRabbitMQ(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseRabbitMQ, parsed);
   }
 
   // 78. Envoy / Istio
   if (/^\[\d{4}-\d{2}-\d{2}T[\d:.]+Z\]\s+"(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s+/i.test(trimmed)) {
     const parsed = parseEnvoy(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseEnvoy, parsed);
   }
 
   // 79. Keycloak / Red Hat SSO
   if (/keycloak|rhsso|org\.keycloak/i.test(trimmed)) {
     const parsed = parseKeycloak(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseKeycloak, parsed);
   }
 
   // 80. JBoss / WildFly
   if (/jboss|wildfly|undertow|EAP/i.test(trimmed)) {
     const parsed = parseJBoss(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseJBoss, parsed);
   }
 
   // 81. Oracle WebLogic
   if (trimmed.startsWith("####") && /weblogic|WebLogic|WL-/i.test(trimmed)) {
     const parsed = parseWebLogic(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseWebLogic, parsed);
   }
 
   // 82. IBM WebSphere
   if (/websphere|WebSphere|com\.ibm\.ws/i.test(trimmed)) {
     const parsed = parseWebSphere(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseWebSphere, parsed);
   }
 
   // 83. Tripwire / AIDE FIM
   if (/tripwire|aide|AIDE/i.test(trimmed) && /integrity|modified|added|removed|violation/i.test(trimmed)) {
     const parsed = parseTripwire(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTripwire, parsed);
   }
 
   // 84. OpenVAS / Greenbone
   if (/openvas|greenbone|gvmd|gvm-/i.test(trimmed)) {
     const parsed = parseOpenVAS(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOpenVAS, parsed);
   }
 
   // 85. Extreme Networks ExtremeXOS
   if (/extreme|ExtremeXOS|EXOS|Summit|BlackDiamond/i.test(trimmed)) {
     const parsed = parseExtremeXOS(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseExtremeXOS, parsed);
   }
 
   // 86. Ruckus / Brocade
   if (/ruckus|brocade|Brocade|FastIron|TurboIron/i.test(trimmed)) {
     const parsed = parseRuckusBrocade(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseRuckusBrocade, parsed);
   }
 
   // 87. PRTG Network Monitor
   if (/\bPRTG\b/i.test(trimmed)) {
     const parsed = parsePRTG(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePRTG, parsed);
   }
 
   // 88. ManageEngine
   if (/manageengine|ManageEngine|ADAudit|PAM360|OpManager/i.test(trimmed)) {
     const parsed = parseManageEngine(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseManageEngine, parsed);
   }
 
   // 89. ForgeRock / Red Hat SSO
   if (/forgerock|ForgeRock|openam|openidm|am\.audit|idm\.audit/i.test(trimmed)) {
     const parsed = parseForgeRock(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseForgeRock, parsed);
   }
 
   // 90. Shibboleth IdP
   if (/shibboleth|edu\.internet2\.middleware|Shibboleth/i.test(trimmed)) {
     const parsed = parseShibboleth(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseShibboleth, parsed);
   }
 
   // 91. MikroTik RouterOS
   if (/mikrotik|RouterOS/i.test(trimmed) || (/\b(forward|input|output):.*in:\S+.*out:\S+/i.test(trimmed) && /\b(firewall|ipsec|pppoe|dhcp|hotspot)\b/i.test(trimmed))) {
     const parsed = parseMikrotik(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMikrotik, parsed);
   }
 
   // 92. HPE Aruba OS switches / wireless (not ClearPass)
   if (/aruba|ArubaOS|ProCurve|AOS-CX/i.test(trimmed) && !/clearpass/i.test(trimmed)) {
     const parsed = parseArubaOS(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseArubaOS, parsed);
   }
 
   // 93. Falco text (container runtime security)
   if (/proc\.name=|container\.name=|k8s\.pod\.name=/i.test(trimmed)) {
     const parsed = parseFalcoText(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFalcoText, parsed);
   }
 
   // 94. LibreNMS / Observium
   if (/librenms|observium|LibreNMS/i.test(trimmed)) {
     const parsed = parseLibreNMS(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseLibreNMS, parsed);
   }
 
   // 95. SAP security audit
   if (/\bSAP\b|R\/3|ABAP|BASIS/i.test(trimmed) && /\b(AU[A-Z]|Logon|Logoff|tcode|SU01)\b/i.test(trimmed)) {
     const parsed = parseSAP(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSAP, parsed);
   }
 
   // 96. Zyxel USG / ATP firewall
   if (/zyxel|ZyWALL|USG|ATP\d+|zyxel_fw/i.test(trimmed)) {
     const parsed = parseZyxel(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseZyxel, parsed);
   }
 
   // 97. Teleport PAM (text format)
   if (/teleport|gravitational/i.test(trimmed)) {
     const parsed = parseTeleport(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTeleport, parsed);
   }
 
   // 98. Osquery (text log lines)
   if (/osquery|osqueryd|osqueryi/i.test(trimmed)) {
     const parsed = parseOsqueryText(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOsqueryText, parsed);
   }
 
   // 99. AlienVault OSSIM / USM
   if (/alienvault|AlienVault|OSSIM|USM\s*Anywhere/i.test(trimmed)) {
     const parsed = parseAlienVault(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAlienVault, parsed);
   }
 
   // 100. Apache ActiveMQ
   if (/activemq|ActiveMQ|org\.apache\.activemq/i.test(trimmed)) {
     const parsed = parseActiveMQ(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseActiveMQ, parsed);
   }
 
   // 101. Ansible Tower / AWX
   if (/ansible.?tower|awx|AnsibleTower/i.test(trimmed)) {
     const parsed = parseAnsibleTower(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAnsibleTower, parsed);
   }
 
   // 102. Nginx Ingress Controller (Kubernetes)
   if (/nginx.ingress|ingress.nginx/i.test(trimmed)) {
     const parsed = parseNginxIngress(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNginxIngress, parsed);
   }
 
   // 103. Palo Alto Panorama
   if (/PANORAMA|Panorama/i.test(trimmed) && (trimmed.includes(",TRAFFIC,") || trimmed.includes(",THREAT,") || trimmed.includes(",CONFIG,"))) {
     const parsed = parsePanorama(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePanorama, parsed);
   }
 
   // 104. VMware NSX-T (network virtualization)
   if (/nsx|NSX-T|NSX\s*Manager|nsxmgr|nsx-edge/i.test(trimmed)) {
     const parsed = parseNSXT(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNSXT, parsed);
   }
 
   // 105. Cisco SD-WAN (vManage)
   if (/vManage|vmanage|SD.WAN|SDWAN|vedge|vbond|vsmart/i.test(trimmed)) {
     const parsed = parseCiscoSDWAN(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoSDWAN, parsed);
   }
 
   // 106. HashiCorp hclog — Consul / Nomad / Vault / Boundary. Match either
@@ -91846,116 +91956,116 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     || /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+\[(?:ERROR|WARN(?:ING)?|INFO|DEBUG|TRACE)\]\s+\w[\w-]*:\s/i.test(trimmed)
   ) {
     const parsed = parseConsul(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseConsul, parsed);
   }
 
   // 107. Veeam Backup & Replication
   if (/veeam|Veeam|VeeamAgent/i.test(trimmed) && /job|backup|restore|task|session/i.test(trimmed)) {
     const parsed = parseVeeam(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseVeeam, parsed);
   }
 
   // 108. OpenLDAP / 389-DS
   if (/slapd|openldap|389-ds|dirsrv/i.test(trimmed)) {
     const parsed = parseOpenLDAP(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOpenLDAP, parsed);
   }
 
   // 109. FTP servers (vsftpd / ProFTPD)
   if (/vsftpd|proftpd|pure-ftpd|ftpd/i.test(trimmed)) {
     const parsed = parseFTP(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFTP, parsed);
   }
 
   // 110. Samba / CIFS
   if (/\bsmbd\b|\bsamba\b|\bnmbd\b|winbindd/i.test(trimmed)) {
     const parsed = parseSamba(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSamba, parsed);
   }
 
   // 111. Cortex XSOAR / Demisto (text format)
   if (/xsoar|XSOAR|demisto|Demisto|cortex.soar/i.test(trimmed)) {
     const parsed = parseXSOAR(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseXSOAR, parsed);
   }
 
   // 112. LogRhythm SIEM
   if (/logrhythm|LogRhythm|LR-|LRPM|LrAIE/i.test(trimmed)) {
     const parsed = parseLogRhythm(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseLogRhythm, parsed);
   }
 
   // 113. Cisco FMC / FireSIGHT — including the SFIMS intrusion-event syslog
   //      form ('firepower SFIMS: Protocol: TCP, SrcIP: ..., InlineResult: Blocked')
   if (/FireSIGHT|FMC|AC_BLOCKED|firepower\s*management|\bSFIMS\b/i.test(trimmed)) {
     const parsed = parseFMC(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFMC, parsed);
   }
 
   // 114. Ivanti Neurons EPM (not Pulse/VPN)
   if (/ivanti|landesk|LANDesk/i.test(trimmed) && !/pulse|connect\s*secure/i.test(trimmed)) {
     const parsed = parseIvanti(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseIvanti, parsed);
   }
 
   // 115. PingOne (text format)
   if (/pingone|PingOne|ping\s*one/i.test(trimmed)) {
     const parsed = parsePingOne(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePingOne, parsed);
   }
 
   // 116. Barracuda WAF (distinct from NG Firewall and email)
   if (/barracuda|Barracuda/i.test(trimmed) && /log_type=(?:WF|AT|SG|AC)/i.test(trimmed)) {
     const parsed = parseBarracudaWAF(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBarracudaWAF, parsed);
   }
 
   // 117. Cisco Catalyst switches (L2/L3 events — separate from generic IOS/ASA)
   if (/%(SW_MATM|PORT_SECURITY|DOT1X|AUTHMGR|MAB|STORM_CONTROL)/i.test(trimmed)) {
     const parsed = parseCiscoCatalyst(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoCatalyst, parsed);
   }
 
   // 118. Splunk (internal / forwarded events)
   if (/splunk|splunkd|SplunkD|SplunkForwarder/i.test(trimmed)) {
     const parsed = parseSplunk(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSplunk, parsed);
   }
 
   // 119. Grafana alerting
   if (/\bgrafana\b|grafana-server|GF_/i.test(trimmed)) {
     const parsed = parseGrafana(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseGrafana, parsed);
   }
 
   // 120. Prometheus Alertmanager
   if (/alertmanager|AlertManager/i.test(trimmed)) {
     const parsed = parseAlertmanager(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAlertmanager, parsed);
   }
 
   // 121. GitLab CI/CD runner
   if (/gitlab.?runner|gitlab-runner/i.test(trimmed)) {
     const parsed = parseGitlabRunner(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseGitlabRunner, parsed);
   }
 
   // 122. SolarWinds SIEM / LEM / Orion
   if (/solarwinds|SolarWinds|SWSIEM|LEM\b|SWEvent/i.test(trimmed)) {
     const parsed = parseSolarWinds(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSolarWinds, parsed);
   }
 
   // 123. Palo Alto WildFire
   if (trimmed.includes(",WILDFIRE,") || trimmed.includes(",WILDFIRE-VIRUS,")) {
     const parsed = parseWildFire(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseWildFire, parsed);
   }
 
   // 124. Cato Networks SASE (text/syslog)
   if (/\bcato\b|CatoNetworks|vendor=Cato\b/i.test(trimmed)) {
     const parsed = parseCatoNetworks(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCatoNetworks, parsed);
   }
 
   // 125. Versa Networks SD-WAN / SASE. Word-bounded on purpose — the bare
@@ -91963,213 +92073,213 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   //      'Attempted directory traversal') and stole those lines.
   if (/\bversa\b|\bVOS\b|Versa\s*Networks/i.test(trimmed)) {
     const parsed = parseVersa(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseVersa, parsed);
   }
 
   // 126. Dell EMC iDRAC (server management)
   if (/idrac|IDRAC|iDRAC|poweredge/i.test(trimmed)) {
     const parsed = parseiDRAC(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseiDRAC, parsed);
   }
 
   // 127. HPE iLO
   if (/\bilo\b|iLO|HP\s*iLO|hpe.ilo/i.test(trimmed)) {
     const parsed = parseHPEiLO(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseHPEiLO, parsed);
   }
 
   // 128. Nutanix HCI (text/syslog)
   if (/nutanix|Nutanix|NTNX|AOS\b/i.test(trimmed)) {
     const parsed = parseNutanix(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNutanix, parsed);
   }
 
   // 129. Palo Alto Cortex Analytics / XSIAM
   if (/cortex.?analytics|XSIAM|XDR.?analytics/i.test(trimmed)) {
     const parsed = parseCortexAnalytics(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCortexAnalytics, parsed);
   }
 
   // 130. Cisco DNA Center
   if (/dnac|DNAC|DNA\s*Center/i.test(trimmed)) {
     const parsed = parseCiscoDNAC(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoDNAC, parsed);
   }
 
   // 131. Azure Application Gateway / WAF
   if (/ApplicationGateway|appGW|app-gateway/i.test(trimmed) && /Firewall|WAF|Access/i.test(trimmed)) {
     const parsed = parseAzureAppGW(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAzureAppGW, parsed);
   }
 
   // 132. Cisco ACI (SDN)
   if (/\bACI\b|\bAPIC\b|fltCode/i.test(trimmed)) {
     const parsed = parseCiscoACI(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoACI, parsed);
   }
 
   // 133. Commvault backup
   if (/commvault|CommServe|CommCell/i.test(trimmed)) {
     const parsed = parseCommvault(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCommvault, parsed);
   }
 
   // 134. Veritas NetBackup
   if (/netbackup|NetBackup|nbpem|nbu\b/i.test(trimmed)) {
     const parsed = parseNetBackup(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNetBackup, parsed);
   }
 
   // 135. Cisco Webex (text format)
   if (/\bwebex\b|Webex|cisco.webex/i.test(trimmed) && /event_type=|actor=|target=/i.test(trimmed)) {
     const parsed = parseCiscoWebex(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoWebex, parsed);
   }
 
   // 136. Zoom (security audit text)
   if (/\bzoom\b|Zoom/i.test(trimmed) && /account_id=|user_id=|meeting_id=/i.test(trimmed)) {
     const parsed = parseZoom(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseZoom, parsed);
   }
 
   // 137. HashiCorp Nomad
   if (/\bnomad\b|Nomad|hashicorp.nomad/i.test(trimmed) && /EventType=|Namespace=|JobID=/i.test(trimmed)) {
     const parsed = parseNomad(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNomad, parsed);
   }
 
   // 138. Cisco Stealthwatch / SNA
   if (/stealthwatch|Stealthwatch|Cisco\s*SNA/i.test(trimmed)) {
     const parsed = parseCiscoSNA(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoSNA, parsed);
   }
 
   // 139. BeyondTrust Remote Support (Bomgar)
   if (/bomgar|Bomgar|BeyondTrust.*Remote\s*Support/i.test(trimmed)) {
     const parsed = parseBomgar(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBomgar, parsed);
   }
 
   // 140. Trellix Network Security Platform (NSP/IPS)
   if (/trellix.nsp|McAfee\s*IPS|McAfee\s*NSP|NetworkSecurityPlatform/i.test(trimmed)) {
     const parsed = parseTrellixNSP(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTrellixNSP, parsed);
   }
 
   // 141. Zimperium mobile threat defense
   if (/zimperium|zIPS|MTDS|mobile\s*threat/i.test(trimmed)) {
     const parsed = parseZimperium(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseZimperium, parsed);
   }
 
   // 142. Duo (text syslog — complements JSON Duo parser)
   if (/\bduo\b|\bDuo\b/i.test(trimmed) && /result=(?:ALLOW|DENY|FRAUD)|factor=/i.test(trimmed)) {
     const parsed = parseDuoText(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDuoText, parsed);
   }
 
   // 143. Palo Alto Auth / USERID
   if (trimmed.includes(",AUTH,") || trimmed.includes(",USERID,")) {
     const parsed = parsePaloAltoAuth(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePaloAltoAuth, parsed);
   }
 
   // 144. Juniper Mist (text syslog)
   if (/\bmist\b|MistSystems|juniper.mist/i.test(trimmed) && /site_name=|ap_mac=/i.test(trimmed)) {
     const parsed = parseJuniperMist(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseJuniperMist, parsed);
   }
 
   // 145. Rapid7 InsightConnect SOAR
   if (/insightconnect|InsightConnect|rapid7.*soar/i.test(trimmed)) {
     const parsed = parseInsightConnect(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseInsightConnect, parsed);
   }
 
   // 146. Forescout NAC (text syslog)
   if (/forescout|Forescout|CounterACT|counteract/i.test(trimmed)) {
     const parsed = parseForescout(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseForescout, parsed);
   }
 
   // 147. Palo Alto Global Protect VPN (text)
   if (/GlobalProtect|global.protect|GLOBALPROTECT/i.test(trimmed)) {
     const parsed = parseGlobalProtect(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseGlobalProtect, parsed);
   }
 
   // 148. Ivanti VPN Connect Secure (distinct from Pulse Secure)
   if (/ivanti.*(?:vpn|connect)|Ivanti\s*Connect/i.test(trimmed) && !/pulse\s*secure|PulseSecure/i.test(trimmed)) {
     const parsed = parseIvantiVPN(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseIvantiVPN, parsed);
   }
 
   // 149. Broadcom / CA PAM
   if (/broadcom.*pam|CA\s*PAM|CA\s*Privileged|CAPAM/i.test(trimmed)) {
     const parsed = parseBroadcomPAM(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBroadcomPAM, parsed);
   }
 
   // 150. Centrify / Delinea Server Suite
   if (/centrify|Centrify|dzdo|dzsh|delinea.*server/i.test(trimmed)) {
     const parsed = parseCentrify(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCentrify, parsed);
   }
 
   // 151. Cisco IOS XE / IOS XR (non-ASA/NXOS)
   if (/%(?:IPSEC|CRYPTO|BGP|OSPF|EIGRP|MPLS|QOS|PLATFORM|CPPOSLIB|RP_SPA)-/i.test(trimmed) &&
       !/%(?:CISCO|ASA|FTD|NXOS)/i.test(trimmed)) {
     const parsed = parseCiscoIosXE(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoIosXE, parsed);
   }
 
   // 152. Juniper SRX / Junos RT_FLOW
   if (/RT_FLOW_SESSION|JUNOS_RT|SRX\d+/i.test(trimmed)) {
     const parsed = parseJuniperSRX(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseJuniperSRX, parsed);
   }
 
   // 153. AWS ELB / ALB access logs
   if (/^(?:http|https|h2|ws|wss|grpcs)\s+\d{4}-\d{2}-\d{2}T/i.test(trimmed)) {
     const parsed = parseAWSELB(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAWSELB, parsed);
   }
 
   // 154. AWS CloudWatch structured text
   if (/CloudWatch|cloudwatch|logGroup|LogGroup/i.test(trimmed)) {
     const parsed = parseCloudWatchText(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCloudWatchText, parsed);
   }
 
   // 155. HashiCorp Packer image builds
   if (/\bpacker\b|Packer|hashicorp\.packer/i.test(trimmed) &&
       /Build|build|artifact|image/i.test(trimmed)) {
     const parsed = parsePacker(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePacker, parsed);
   }
 
   // 156. Datadog Agent internal logs
   if (/datadog.agent|datadog-agent|ddagent|dd\.agent/i.test(trimmed)) {
     const parsed = parseDatadogAgent(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDatadogAgent, parsed);
   }
 
   // 157. Apache Hadoop (HDFS / YARN)
   if (/org\.apache\.hadoop/i.test(trimmed) || /\b(?:HDFS|YARN)\b/.test(trimmed)) {
     const parsed = parseHadoop(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseHadoop, parsed);
   }
 
   // 158. Apache Spark
   if (/SparkContext|SparkSession|org\.apache\.spark/i.test(trimmed)) {
     const parsed = parseSpark(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSpark, parsed);
   }
 
   // 159. Sophos XG / SFOS firewall
   if (/device="SFW"|SFOS|SophosFirewall/i.test(trimmed)) {
     const parsed = parseSophosXG(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSophosXG, parsed);
   }
 
   // 159b. Sophos UTM / SG / Email Gateway syslog (id="0001" sys="SecureWeb"
@@ -92179,7 +92289,7 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   if (((/sophos.utm|sophos-utm/i.test(trimmed) || /\bid="0001"\b/.test(trimmed)) && /sys=|sub=|srcip=/i.test(trimmed))
       || (/sophos/i.test(trimmed) && /\bsys="/.test(trimmed) && /\bsrcip="/.test(trimmed))) {
     const parsed = parseSophosUTM(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSophosUTM, parsed);
   }
 
   // 160. Check Point syslog (native, non-CEF) — quoted action= form plus
@@ -92189,284 +92299,284 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
        || (/\bCheckPoint\b/i.test(trimmed) && /\bsrc:\s/i.test(trimmed))) &&
       !(/CEF:|LEEF:/i.test(trimmed))) {
     const parsed = parseCheckPointSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCheckPointSyslog, parsed);
   }
 
   // 161. Fortinet FortiProxy / FortiManager / FortiAnalyzer
   if (/FortiProxy|fortiproxy|FortiManager|FortiAnalyzer/i.test(trimmed)) {
     const parsed = parseFortiProxy(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFortiProxy, parsed);
   }
 
   // 162. Citrix ADC / NetScaler
   if (/NetScaler|Citrix ADC|NSSYSLOG|SSLVPN\s*:\s*User\s/i.test(trimmed)) {
     const parsed = parseCitrixADC(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCitrixADC, parsed);
   }
 
   // 163. Pulse Connect Secure (legacy Ivanti Pulse)
   if (/PulseSecure|Pulse Secure|pulse.*secure|ivanti.*pulse/i.test(trimmed)) {
     const parsed = parsePulseSecure(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePulseSecure, parsed);
   }
 
   // 164. F5 BIG-IP ASM / WAF
   if (/unit_hostname=.*policy_name=|ASM:/i.test(trimmed)) {
     const parsed = parseF5ASM(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseF5ASM, parsed);
   }
 
   // 165. ExtraHop Reveal(x) syslog/text
   if (/extrahop|ExtraHop|reveal.?x/i.test(trimmed)) {
     const parsed = parseExtraHopSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseExtraHopSyslog, parsed);
   }
 
   // 166. Vectra AI syslog/text
   if (/vectra|Vectra|cognito.*detect/i.test(trimmed)) {
     const parsed = parseVectraSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseVectraSyslog, parsed);
   }
 
   // 167. Mimecast email security syslog
   if (/mimecast|MIMECAST|MC_LOG/i.test(trimmed)) {
     const parsed = parseMimecastSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMimecastSyslog, parsed);
   }
 
   // 168. Forcepoint Web / DLP
   if (/forcepoint|Forcepoint|websense|WEBSENSE/i.test(trimmed)) {
     const parsed = parseForcepointWeb(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseForcepointWeb, parsed);
   }
 
   // 169. Symantec Endpoint Protection (SEP)
   if (/symantec.endpoint|Symantec Endpoint|SEP\b|norton.*endpoint/i.test(trimmed)) {
     const parsed = parseSymantecSEP(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSymantecSEP, parsed);
   }
 
   // 170. Trend Micro Deep Security / Apex One syslog (non-CEF)
   if (/trend.?micro|TrendMicro|Deep Security|Apex One|DS_/i.test(trimmed) && !(/CEF:/i.test(trimmed))) {
     const parsed = parseTrendMicroSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTrendMicroSyslog, parsed);
   }
 
   // 171. ESET Endpoint Security syslog
   if (/\beset\b|nod32/i.test(trimmed)) {
     const parsed = parseESETSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseESETSyslog, parsed);
   }
 
   // 172. IBM QRadar syslog (non-LEEF)
   if ((/qradar|QRadar|IBM QRadar/i.test(trimmed) || /\bqid=\d+/i.test(trimmed)) && !(/LEEF:/i.test(trimmed))) {
     const parsed = parseQRadarSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseQRadarSyslog, parsed);
   }
 
   // 173. Claroty / Dragos ICS/OT syslog
   if (/claroty|Claroty|dragos|Dragos/i.test(trimmed) && /alert|threat|anomaly|policy/i.test(trimmed)) {
     const parsed = parseClarotyDragosSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseClarotyDragosSyslog, parsed);
   }
 
   // 174. Rapid7 InsightVM / Nexpose (syslog)
   if (/insightvm|InsightVM|nexpose|Nexpose|rapid7.*scan/i.test(trimmed)) {
     const parsed = parseInsightVMSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseInsightVMSyslog, parsed);
   }
 
   // 175. Cloudflare Access (Zero Trust)
   if (/cloudflare.access|Cloudflare Access|cf-access|cf_access/i.test(trimmed)) {
     const parsed = parseCloudflareAccess(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCloudflareAccess, parsed);
   }
 
   // 176. Cloudflare WAF / Firewall Events
   if (/cloudflare|Cloudflare/i.test(trimmed) && /rule=|RayID=|waf/i.test(trimmed) &&
       !(/cloudflare.access|cf-access/i.test(trimmed))) {
     const parsed = parseCloudflareWAF(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCloudflareWAF, parsed);
   }
 
   // 177. HashiCorp Boundary
   if (/\bboundary\b|hashicorp\.boundary/i.test(trimmed) && /event_type=|session|target/i.test(trimmed)) {
     const parsed = parseBoundary(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBoundary, parsed);
   }
 
   // 178. AWS GuardDuty (text export)
   if (/guardduty|GuardDuty|guard\.duty/i.test(trimmed)) {
     const parsed = parseGuardDutySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseGuardDutySyslog, parsed);
   }
 
   // 179. AWS Config compliance
   if (/aws.config|AWS Config|configurationItem/i.test(trimmed)) {
     const parsed = parseAWSConfig(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAWSConfig, parsed);
   }
 
   // 180. GCP Cloud Audit Logs (text/structured)
   if (/protoPayload|cloudaudit/i.test(trimmed) && /methodName=|principalEmail=/i.test(trimmed)) {
     const parsed = parseGCPAuditSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseGCPAuditSyslog, parsed);
   }
 
   // 181. Elastic Stack (Logstash / Beats / Elastic Agent)
   if (/logstash|filebeat|metricbeat|elastic.agent|elasticagent/i.test(trimmed)) {
     const parsed = parseElasticStack(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseElasticStack, parsed);
   }
 
   // 182. Graylog syslog text export
   if (/\bgraylog\b|Graylog/i.test(trimmed) && /message=|facility=/i.test(trimmed)) {
     const parsed = parseGraylogSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseGraylogSyslog, parsed);
   }
 
   // 183. Cisco Meraki MX/MR/MS syslog
   if (/meraki|Meraki/i.test(trimmed) && /\bflows\b|\bsecurity_event\b|\bvpn_connectivity_change\b/i.test(trimmed)) {
     const parsed = parseCiscoMeraki(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoMeraki, parsed);
   }
 
   // 184. Ubiquiti UniFi controller
   if (/ubiquiti|UniFi|unifi|ubnt/i.test(trimmed)) {
     const parsed = parseUniFiSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseUniFiSyslog, parsed);
   }
 
   // 185. Azure AD / Entra ID syslog
   if (/AzureAD|Azure AD|Entra ID|AAD\b/i.test(trimmed) && /Sign-in|signin|UserLoggedIn|PasswordReset|RoleAssigned/i.test(trimmed)) {
     const parsed = parseAzureADSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAzureADSyslog, parsed);
   }
 
   // 186. Keeper Security PAM
   if (/keeper|Keeper Security|KeeperPAM/i.test(trimmed)) {
     const parsed = parseKeeperSecurity(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseKeeperSecurity, parsed);
   }
 
   // 187. ManageEngine ADAudit Plus / ADManager
   if (/ADAudit|ADManager|ManageEngine.*AD/i.test(trimmed)) {
     const parsed = parseManageEngineAD(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseManageEngineAD, parsed);
   }
 
   // 188. HCL BigFix / IBM BigFix
   if (/bigfix|BigFix|BESAPI/i.test(trimmed)) {
     const parsed = parseBigFix(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBigFix, parsed);
   }
 
   // 189. Telos / XACTA GRC
   if (/telos|Telos|xacta|XACTA/i.test(trimmed)) {
     const parsed = parseTelos(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTelos, parsed);
   }
 
   // 190. IronNet IronDefense NDR
   if (/ironnet|IronNet|IronDefense/i.test(trimmed)) {
     const parsed = parseIronNet(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseIronNet, parsed);
   }
 
   // 191. SentinelOne syslog (non-JSON)
   if (/sentinelone|SentinelOne|s1agent|SentinelAgent/i.test(trimmed)) {
     const parsed = parseSentinelOneSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSentinelOneSyslog, parsed);
   }
 
   // 192. BlackBerry CylancePROTECT syslog
   if (/cylance|Cylance|BlackBerry Protect|CylancePROTECT/i.test(trimmed)) {
     const parsed = parseCylanceSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCylanceSyslog, parsed);
   }
 
   // 193. Qualys VMDR syslog
   if (/qualys|Qualys|VMDR/i.test(trimmed)) {
     const parsed = parseQualysSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseQualysSyslog, parsed);
   }
 
   // 194. Rapid7 InsightAppSec / AppSpider
   if (/appsider|AppSpider|insightappsec|InsightAppSec/i.test(trimmed)) {
     const parsed = parseInsightAppSec(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseInsightAppSec, parsed);
   }
 
   // 195. Burp Suite Enterprise edition
   if (/burpsuite|BurpSuite|Burp Suite|burp\.enterprise/i.test(trimmed)) {
     const parsed = parseBurpSuite(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBurpSuite, parsed);
   }
 
   // 196. Cisco ISE TACACS device administration
   if (/CISE_TACACS|ISE.*TACACS|cisco.*tacacs/i.test(trimmed)) {
     const parsed = parseCiscoISETACACS(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoISETACACS, parsed);
   }
 
   // 197. NetBox IPAM / DCIM
   if (/netbox|NetBox/i.test(trimmed) && /action=|object_type=/i.test(trimmed)) {
     const parsed = parseNetBox(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNetBox, parsed);
   }
 
   // 198. Metasploit framework logs
   if (/metasploit|Metasploit|\bmsf\b/i.test(trimmed)) {
     const parsed = parseMetasploit(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMetasploit, parsed);
   }
 
   // 199. OpenVAS / GVM vulnerability scan syslog
   if (/openvas|OpenVAS|GVM\b|Greenbone/i.test(trimmed) && /nvt|cvss/i.test(trimmed)) {
     const parsed = parseOpenVASSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOpenVASSyslog, parsed);
   }
 
   // 200. Zabbix monitoring alert
   if (/zabbix|Zabbix/i.test(trimmed)) {
     const parsed = parseZabbix(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseZabbix, parsed);
   }
 
   // 201. Nagios / Icinga monitoring
   if (/nagios|Nagios|icinga|Icinga/i.test(trimmed) && / ALERT:|NOTIFICATION:/i.test(trimmed)) {
     const parsed = parseNagios(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNagios, parsed);
   }
 
   // 202. Prometheus Alertmanager alerts (text)
   if (/alertmanager|Alertmanager/i.test(trimmed) && /alertname=|state=/i.test(trimmed)) {
     const parsed = parsePrometheusAlert(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePrometheusAlert, parsed);
   }
 
   // 203. Tripwire Enterprise FIM syslog
   if (/tripwire|Tripwire Enterprise/i.test(trimmed)) {
     const parsed = parseTripwireSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTripwireSyslog, parsed);
   }
 
   // 204. Carbon Black Response (legacy on-prem EDR)
   if (/carbon.?black|carbonblack|cb.response|CB Response/i.test(trimmed) && !(/CEF:|CloudSOC/i.test(trimmed))) {
     const parsed = parseCarbonBlackResponse(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCarbonBlackResponse, parsed);
   }
 
   // 205. Elastic Endpoint (Endgame) EDR syslog
   if (/elastic.endpoint|Elastic Endpoint|endgame|Endgame/i.test(trimmed)) {
     const parsed = parseElasticEndpoint(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseElasticEndpoint, parsed);
   }
 
   // 206. Trellix ePO / McAfee ePolicy Orchestrator
   if (/McAfee.*ePolicy|Trellix.*ePO|TrellixEPO|McAfeeEPO/i.test(trimmed)) {
     const parsed = parseTrellixEPO(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTrellixEPO, parsed);
   }
 
   // ── Batch 20 text parsers ────────────────────────────────────────────────
@@ -92474,91 +92584,91 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 207. Infoblox NIOS DNS/DHCP syslog
   if (/infoblox|NIOS|named\[|dhcpd\[/i.test(trimmed) && /client\s+\S+#\d+|DHCPACK|DHCPREQUEST|query:|RPZ|SERVFAIL|NXDOMAIN/i.test(trimmed)) {
     const parsed = parseInfobloxNIOS(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseInfobloxNIOS, parsed);
   }
 
   // 208. PowerDNS Authoritative / Recursor syslog
   if (/pdns_server|pdns_recursor|PowerDNS/i.test(trimmed)) {
     const parsed = parsePowerDNS(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePowerDNS, parsed);
   }
 
   // 209. ISC BIND named DNS syslog
   if (/\bnamed\[/i.test(trimmed) && /query|zone|AXFR|IXFR|SERVFAIL|NXDOMAIN|denied/i.test(trimmed)) {
     const parsed = parseBINDNamed(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBINDNamed, parsed);
   }
 
   // 210. Symantec Blue Coat ProxySG access log
   if (/bluecoat|ProxySG|PROXIED|TCP_MISS|TCP_HIT|DENIED|OBSERVED|TUNNELED/i.test(trimmed)) {
     const parsed = parseBlueCoatProxySG(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBlueCoatProxySG, parsed);
   }
 
   // 211. Acunetix web vulnerability scanner
   if (/acunetix|Acunetix|WVS/i.test(trimmed) && /vulnerabilit|severity|scan|alert|finding/i.test(trimmed)) {
     const parsed = parseAcunetix(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAcunetix, parsed);
   }
 
   // 212. Nikto web server scanner output
   if (/nikto|OSVDB-\d+|Target IP:|Nikto/i.test(trimmed)) {
     const parsed = parseNikto(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNikto, parsed);
   }
 
   // 213. JetBrains TeamCity CI/CD
   if (/teamcity|TeamCity/i.test(trimmed) && /buildId=|build status|agentName=|BUILD/i.test(trimmed)) {
     const parsed = parseTeamCity(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTeamCity, parsed);
   }
 
   // 214. CircleCI pipeline log
   if (/circleci|circle-ci|CircleCI/i.test(trimmed) && /workflow|job|pipeline|status/i.test(trimmed)) {
     const parsed = parseCircleCI(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCircleCI, parsed);
   }
 
   // 215. Sonatype Nexus IQ / Repository Manager syslog
   if (/nexus|Nexus|sonatype|Sonatype/i.test(trimmed) && /applicationId=|policyName=|threatLevel=|repository=|componentId=/i.test(trimmed)) {
     const parsed = parseSonatypeNexus(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSonatypeNexus, parsed);
   }
 
   // 216. JFrog Xray / Artifactory syslog
   if (/jfrog|JFrog|xray|Xray|artifactory/i.test(trimmed) && /cve=|severity=|impacted_artifact=|violation/i.test(trimmed)) {
     const parsed = parseJFrogXray(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseJFrogXray, parsed);
   }
 
   // 217. Venafi Trust Protection Platform
   if (/venafi|Venafi|TrustAuthority|TrustProtect/i.test(trimmed) && /CertDN=|CertExpiry=|PolicyDN=|Revoke|Renew/i.test(trimmed)) {
     const parsed = parseVenafi(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseVenafi, parsed);
   }
 
   // 218. Trustwave Managed Security / SpiderLabs WAF
   if (/trustwave|Trustwave|SpiderLabs|TWIMS/i.test(trimmed)) {
     const parsed = parseTrustwave(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTrustwave, parsed);
   }
 
   // 219. WALLIX Bastion PAM session audit
   if (/wallix|WALLIX|Bastion/i.test(trimmed) && /session_id=|protocol=(SSH|RDP|TELNET)|action=(open|close|kill)/i.test(trimmed)) {
     const parsed = parseWALLIX(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseWALLIX, parsed);
   }
 
   // 220. Sangfor Next-Gen Firewall / SSL VPN
   if (/sangfor|SangFor|SANGFOR/i.test(trimmed)) {
     const parsed = parseSangfor(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSangfor, parsed);
   }
 
   // 221. Alibaba Cloud ActionTrail / SLS audit event
   if (/aliyun|alibaba|ActionTrail|AliyunLog|SLS/i.test(trimmed) && /eventName=|eventTime=|sourceIpAddress=/i.test(trimmed)) {
     const parsed = parseAlibabaCloud(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAlibabaCloud, parsed);
   }
 
   // ── Batch 21 text parsers ────────────────────────────────────────────────
@@ -92569,49 +92679,49 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   if ((/fortimail|FortiMail|FML\d+/i.test(trimmed) && /subtype=smtp|sender=|recipient=|action=.*(?:pass|block|quarantine|reject)/i.test(trimmed))
       || (/\bdevice_id="?FE\w+/.test(trimmed) && /\bclient_ip=|\bdisposition=/i.test(trimmed))) {
     const parsed = parseFortiMail(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFortiMail, parsed);
   }
 
   // 223. FortiSandbox ATP/sandbox analysis syslog
   if (/fortisandbox|FortiSandbox|FSA\d+/i.test(trimmed) && /verdict=|checksum=|filename=|malicious|suspicious/i.test(trimmed)) {
     const parsed = parseFortiSandbox(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFortiSandbox, parsed);
   }
 
   // 224. FortiEDR endpoint detection & response syslog
   if (/fortiedr|FortiEDR/i.test(trimmed) && /Classification=|RuleName=|EventType=|Action=/i.test(trimmed)) {
     const parsed = parseFortiEDR(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFortiEDR, parsed);
   }
 
   // 225. FortiAnalyzer log aggregation syslog forwarding
   if (/fortianalyzer|FortiAnalyzer|FAZ\d+/i.test(trimmed) && /devid=|devname=|type=|subtype=/i.test(trimmed)) {
     const parsed = parseFortiAnalyzer(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFortiAnalyzer, parsed);
   }
 
   // 226. Oracle Cloud Infrastructure (OCI) audit text event
   if (/\boci\b|oraclecloud|com\.oraclecloud/i.test(trimmed) && /eventType=|compartmentName=|principalId=|resourceName=/i.test(trimmed)) {
     const parsed = parseOCIAudit(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOCIAudit, parsed);
   }
 
   // 227. Tencent Cloud CloudAudit syslog event
   if (/tencent|Tencent|qcloud|CloudAudit/i.test(trimmed) && /eventName=|secretId=|sourceIPAddress=|errorCode=/i.test(trimmed)) {
     const parsed = parseTencentCloud(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTencentCloud, parsed);
   }
 
   // 228. IBM Cloud Activity Tracker syslog event
   if (/ibm.*cloud|ibmcloud|activity.?tracker|logdna.*ibm/i.test(trimmed) && /action=|outcome=|initiator\.|requestData\./i.test(trimmed)) {
     const parsed = parseIBMCloud(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseIBMCloud, parsed);
   }
 
   // 229. iboss Cloud SASE / SWG syslog
   if (/iboss|iBoss/i.test(trimmed) && /action=(Allow|Block|Bypass|Monitor)|category=|policy=/i.test(trimmed)) {
     const parsed = parseIboss(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseIboss, parsed);
   }
 
   // ── Batch 22 text parsers ────────────────────────────────────────────────
@@ -92619,49 +92729,49 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 230. SELinux AVC denial in audit.log
   if (/type=AVC/i.test(trimmed) && /avc:\s+(denied|granted)/i.test(trimmed)) {
     const parsed = parseSELinuxAVC(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSELinuxAVC, parsed);
   }
 
   // 231. AppArmor denial / audit record in syslog
   if (/apparmor=/i.test(trimmed) && /"(?:DENIED|AUDIT|ALLOWED)"/i.test(trimmed)) {
     const parsed = parseAppArmor(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAppArmor, parsed);
   }
 
   // 232. Microsoft Windows DNS Server log
   if (/\bDNS\b.*\bServer\b|W-DNS|microsoft.*dns/i.test(trimmed) && /PACKET|query=|QNAME|NXDOMAIN|SERVFAIL|NOERROR/i.test(trimmed)) {
     const parsed = parseMicrosoftDNS(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMicrosoftDNS, parsed);
   }
 
   // 233. Microsoft Windows DHCP Server log (CSV)
   if (/dhcp.*\d+,\d{2}\/\d{2}\/\d{4}|DhcpSrv|DHCP.*Assign|DHCP.*Deny/i.test(trimmed)) {
     const parsed = parseMicrosoftDHCP(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMicrosoftDHCP, parsed);
   }
 
   // 234. Kandji Apple MDM platform syslog
   if (/kandji|Kandji/i.test(trimmed) && /device_id=|blueprint=|event_type=|compliance_status=/i.test(trimmed)) {
     const parsed = parseKandji(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseKandji, parsed);
   }
 
   // 235. Hexnode UEM syslog
   if (/hexnode|Hexnode/i.test(trimmed) && /action=|policy=|device=|enrollment|compliance/i.test(trimmed)) {
     const parsed = parseHexnode(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseHexnode, parsed);
   }
 
   // 236. FortiSIEM correlation alert syslog
   if (/fortisiem|FortiSIEM|FSM\d+/i.test(trimmed) && /incidentId=|ruleName=|correlation|incident/i.test(trimmed)) {
     const parsed = parseFortiSIEMAlert(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFortiSIEMAlert, parsed);
   }
 
   // 237. Cisco Umbrella DNS Security syslog
   if (/umbrella|Umbrella/i.test(trimmed) && /verdict=|categories=|domain=|identity=/i.test(trimmed)) {
     const parsed = parseCiscoUmbrellaDNS(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoUmbrellaDNS, parsed);
   }
 
   // ── Batch 23 text parsers ────────────────────────────────────────────────
@@ -92669,49 +92779,49 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 238. OPNsense filterlog syslog
   if (/opnsense|OPNsense|filterlog/i.test(trimmed) && /\bfilterlog\b|pass\b.*block\b|\bblock\b/i.test(trimmed)) {
     const parsed = parseOPNsense(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOPNsense, parsed);
   }
 
   // 239. Stormshield Network Security / NETASQ syslog
   if (/stormshield|Stormshield|NETASQ|netasq/i.test(trimmed)) {
     const parsed = parseStormshield(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseStormshield, parsed);
   }
 
   // 240. Tufin SecureTrack / SecureChange policy management syslog
   if (/tufin|Tufin|SecureTrack|SecureChange/i.test(trimmed) && /policy|rule_change=|change_request|ticket/i.test(trimmed)) {
     const parsed = parseTufin(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTufin, parsed);
   }
 
   // 241. OpenStack Keystone identity service auth syslog
   if (/keystone|Keystone/i.test(trimmed) && /authenticated|Unauthorized|token|user_id|ERROR|audit/i.test(trimmed)) {
     const parsed = parseOpenStackKeystone(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOpenStackKeystone, parsed);
   }
 
   // 242. Proxmox VE cluster syslog
   if (/proxmox|Proxmox|pveproxy|pvedaemon|pvenetcommit|pve-manager/i.test(trimmed) && /authentication|task|backup|migration|qemu|lxc/i.test(trimmed)) {
     const parsed = parseProxmoxVE(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseProxmoxVE, parsed);
   }
 
   // 243. VMware ESXi / vSphere hostd/vpxa syslog
   if (/vmware|ESXi|hostd\b|vpxa\b|vmkernel|vobd\b/i.test(trimmed)) {
     const parsed = parseVMwareESXi(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseVMwareESXi, parsed);
   }
 
   // 244. Microsoft Hyper-V virtualization event
   if (/hyper.?v|Hyper-V|VMMS|VirtualMachine/i.test(trimmed) && /VirtualMachineName=|EventID=|migration|checkpoint|snapshot/i.test(trimmed)) {
     const parsed = parseHyperV(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseHyperV, parsed);
   }
 
   // 245. Cohesity DataProtect backup syslog
   if (/cohesity|Cohesity/i.test(trimmed) && /job_name=|policy=|backup|recovery|protection/i.test(trimmed)) {
     const parsed = parseCohesity(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCohesity, parsed);
   }
 
   // ── Batch 24 text parsers ────────────────────────────────────────────────
@@ -92719,49 +92829,49 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 246. Kaspersky Security Center / Kaspersky Endpoint Security syslog
   if (/kaspersky|Kaspersky|KES\d*|KSC\d*|KLMS|KATA/i.test(trimmed) && /event=|threat=|result=|TaskName=|Computer=|malware|detection/i.test(trimmed)) {
     const parsed = parseKaspersky(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseKaspersky, parsed);
   }
 
   // 247. AWS Macie finding syslog (CloudWatch Logs text)
   if (/macie|Macie|SensitiveData.*S3/i.test(trimmed) && /accountId=|severity=|bucket=|SensitiveData/i.test(trimmed)) {
     const parsed = parseAWSMacieSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAWSMacieSyslog, parsed);
   }
 
   // 248. AWS Inspector v2 finding syslog
   if (/inspector|Inspector|aws.*inspector/i.test(trimmed) && /findingArn=|packageVulnerabilityDetails|cvss|severity=/i.test(trimmed)) {
     const parsed = parseAWSInspectorSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAWSInspectorSyslog, parsed);
   }
 
   // 249. AWS Network Firewall syslog
   if (/aws.*network.*firewall|AWSNetworkFirewall|Network Firewall/i.test(trimmed) && /firewall.name=|action=PASS|action=DROP/i.test(trimmed)) {
     const parsed = parseAWSNetworkFirewallSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAWSNetworkFirewallSyslog, parsed);
   }
 
   // 250. Azure Key Vault audit log syslog export
   if (/azure.*key.*vault|AzureKeyVault|vaults\/[^/]+\//i.test(trimmed) && /operationName=|resultType=|SecretGet|CertificateGet/i.test(trimmed)) {
     const parsed = parseAzureKeyVault(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAzureKeyVault, parsed);
   }
 
   // 251. Azure Front Door WAF syslog
   if (/azure.*front.*door|AzureFrontDoor|FrontDoor.*WAF/i.test(trimmed) && /action=(Block|Detect|Allow)|clientIP=|ruleName=/i.test(trimmed)) {
     const parsed = parseAzureFrontDoor(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAzureFrontDoor, parsed);
   }
 
   // 252. Cisco Firepower Management Center (FMC) syslog
   if (/cisco.*fmc|FirepowerManagement|FMC\b/i.test(trimmed) && /DeviceUUID=|EventType=|Classification=|SrcIP=/i.test(trimmed)) {
     const parsed = parseCiscoFMC(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoFMC, parsed);
   }
 
   // 253. Amazon CloudFront access log (W3C TSV format)
   if (/^\d{4}-\d{2}-\d{2}\t\d{2}:\d{2}:\d{2}\t/.test(trimmed) && /\t[A-Z]{3,8}\t/.test(trimmed)) {
     const parsed = parseCloudFrontAccessLog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCloudFrontAccessLog, parsed);
   }
 
   // ── Batch 25 text parsers ────────────────────────────────────────────────
@@ -92769,1908 +92879,1908 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 254. GCP Cloud Armor WAF syslog
   if (/cloud.*armor|CloudArmor|securityPolicy.*DENY|securityPolicy.*ALLOW/i.test(trimmed) && /securityPolicy=|outcomeReason=|enforcedEdgeSecurityPolicy/i.test(trimmed)) {
     const parsed = parseGCPCloudArmor(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseGCPCloudArmor, parsed);
   }
 
   // 255. GCP Cloud Load Balancer access syslog
   if (/gcp.*loadbalanc|gcp.*lb|cloud.*load.*balanc|httpRequest.*statusCode/i.test(trimmed) && /statusCode=|remoteIp=|method=/i.test(trimmed)) {
     const parsed = parseGCPLoadBalancer(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseGCPLoadBalancer, parsed);
   }
 
   // 256. MongoDB mongod audit syslog
   if (/mongod|MongoDB|mongos/i.test(trimmed) && /atype=|authenticate|createCollection|"db":/i.test(trimmed)) {
     const parsed = parseMongoDBSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMongoDBSyslog, parsed);
   }
 
   // 257. MySQL Enterprise Audit syslog
   if (/mysql|MySQL/i.test(trimmed) && /\[Audit\]|\[Note\]|audit_log|querytext=|CONNECT|QUERY|FAILED CONNECTION/i.test(trimmed)) {
     const parsed = parseMySQLAudit(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMySQLAudit, parsed);
   }
 
   // 258. PostgreSQL pgAudit / postgresql.log
   if (/postgres|PostgreSQL|psql/i.test(trimmed) && /AUDIT:|LOG:|STATEMENT:|FATAL:|ERROR:/i.test(trimmed)) {
     const parsed = parsePostgreSQLAudit(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePostgreSQLAudit, parsed);
   }
 
   // 259. MSSQL Server Extended Events syslog
   if (/sqlserver|mssql|SQLServer|SQL Server/i.test(trimmed) && /event_name=|sql_statement_|audit_login|login_failed/i.test(trimmed)) {
     const parsed = parseMSSQLExtEvents(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMSSQLExtEvents, parsed);
   }
 
   // 260. Grafana Loki structured log line
   if (/^\{[^}]*job="/.test(trimmed) || /^\{[^}]*service_name="/.test(trimmed)) {
     const parsed = parseGrafanaLoki(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseGrafanaLoki, parsed);
   }
 
   // 261. OpenTelemetry trace syslog
   if (/opentelemetry|otelcol|otlp|OTLP/i.test(trimmed) && /traceId=|trace_id|service\.name/i.test(trimmed)) {
     const parsed = parseOpenTelemetry(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOpenTelemetry, parsed);
   }
 
   // ── Batch 161 — CDN / Edge Security (Akamai, Fastly WAF, AWS CloudFront, Azure CDN, Imperva CDN) ──
 
   // 1011. Akamai waf/firewall/edge/event/denial event
   if (/akamai/i.test(trimmed) && /waf|firewall|edge|event|denial/i.test(trimmed)) {
-    const parsed = parseAkamaiSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAkamaiSyslog(trimmed); if (parsed) return _memoHit(parseAkamaiSyslog, parsed);
   }
   // 1012. Fastly WAF waf/signal/attack/request event
   if (/fastly/i.test(trimmed) && /waf|signal|attack|request/i.test(trimmed)) {
-    const parsed = parseFastlyWafSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseFastlyWafSyslog(trimmed); if (parsed) return _memoHit(parseFastlyWafSyslog, parsed);
   }
   // 1013. AWS CloudFront distribution/invalidation/request/edge event
   if (/cloudfront/i.test(trimmed) && /distribution|invalidation|request|edge/i.test(trimmed)) {
-    const parsed = parseCloudFrontSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCloudFrontSyslog(trimmed); if (parsed) return _memoHit(parseCloudFrontSyslog, parsed);
   }
   // 1014. Azure CDN cdn/endpoint/origin event
   if (/azure-cdn/i.test(trimmed) || (/azure/i.test(trimmed) && /cdn|endpoint|origin/i.test(trimmed))) {
-    const parsed = parseAzureCdnSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAzureCdnSyslog(trimmed); if (parsed) return _memoHit(parseAzureCdnSyslog, parsed);
   }
   // 1015. Imperva CDN cdn/incapsula/ddos/bot event
   if (/imperva/i.test(trimmed) && /cdn|incapsula|ddos|bot/i.test(trimmed)) {
-    const parsed = parseImpervaCdnSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseImpervaCdnSyslog(trimmed); if (parsed) return _memoHit(parseImpervaCdnSyslog, parsed);
   }
 
   // ── Batch 162 — Runtime Application Self-Protection (Sqreen, Contrast Security, Datadog ASM, Signal Sciences, Jscrambler) ──
 
   // 1021. Sqreen attack/event/block/agent event
   if (/sqreen/i.test(trimmed) && /attack|event|block|agent/i.test(trimmed)) {
-    const parsed = parseSqreenSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSqreenSyslog(trimmed); if (parsed) return _memoHit(parseSqreenSyslog, parsed);
   }
   // 1022. Contrast Security attack/vuln/protect/assess event
   if (/contrast/i.test(trimmed) && /attack|vuln|protect|assess/i.test(trimmed)) {
-    const parsed = parseContrastSecSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseContrastSecSyslog(trimmed); if (parsed) return _memoHit(parseContrastSecSyslog, parsed);
   }
   // 1023. Datadog ASM asm/appsec/waf/attack event
   if (/datadog/i.test(trimmed) && /asm|appsec|waf|attack/i.test(trimmed)) {
-    const parsed = parseDatadogAsmSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseDatadogAsmSyslog(trimmed); if (parsed) return _memoHit(parseDatadogAsmSyslog, parsed);
   }
   // 1024. Signal Sciences sigsci event
   if (/signal-sciences|sigsci/i.test(trimmed)) {
-    const parsed = parseSignalSciSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSignalSciSyslog(trimmed); if (parsed) return _memoHit(parseSignalSciSyslog, parsed);
   }
   // 1025. Jscrambler threat/tamper/script/protect event
   if (/jscrambler/i.test(trimmed) && /threat|tamper|script|protect/i.test(trimmed)) {
-    const parsed = parseJscramblerSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseJscramblerSyslog(trimmed); if (parsed) return _memoHit(parseJscramblerSyslog, parsed);
   }
 
   // ── Batch 163 — Browser / Endpoint Isolation (Menlo Security, Authentic8, Garrison, Ericom Shield, Broadcom Symantec RBI) ──
 
   // 1031. Menlo Security isolation/browser/session/threat event
   if (/menlo/i.test(trimmed) && /isolation|browser|session|threat/i.test(trimmed)) {
-    const parsed = parseMenloSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseMenloSyslog(trimmed); if (parsed) return _memoHit(parseMenloSyslog, parsed);
   }
   // 1032. Authentic8 event
   if (/authentic8|AUTHENTIC8/i.test(trimmed)) {
-    const parsed = parseAuthentic8Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAuthentic8Syslog(trimmed); if (parsed) return _memoHit(parseAuthentic8Syslog, parsed);
   }
   // 1033. Garrison browser/isolation/remote/session event
   if (/garrison/i.test(trimmed) && /browser|isolation|remote|session/i.test(trimmed)) {
-    const parsed = parseGarrisonSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseGarrisonSyslog(trimmed); if (parsed) return _memoHit(parseGarrisonSyslog, parsed);
   }
   // 1034. Ericom Shield shield/browser/isolation event
   if (/ericom/i.test(trimmed) && /shield|browser|isolation/i.test(trimmed)) {
-    const parsed = parseEricomSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseEricomSyslog(trimmed); if (parsed) return _memoHit(parseEricomSyslog, parsed);
   }
   // 1035. Symantec RBI rbi/isolation/browser/proxy event
   if (/symantec/i.test(trimmed) && /rbi|isolation|browser|proxy/i.test(trimmed)) {
-    const parsed = parseSymantecRbiSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSymantecRbiSyslog(trimmed); if (parsed) return _memoHit(parseSymantecRbiSyslog, parsed);
   }
 
   // ── Batch 164 — AI / ML Security (Protect AI, HiddenLayer, Robust Intelligence, CalypsoAI, ModelScan) ──
 
   // 1041. Protect AI event
   if (/protect-ai|PROTECT-AI/i.test(trimmed)) {
-    const parsed = parseProtectAiSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseProtectAiSyslog(trimmed); if (parsed) return _memoHit(parseProtectAiSyslog, parsed);
   }
   // 1042. HiddenLayer model/threat/attack/detect event
   if (/hiddenlayer/i.test(trimmed) && /model|threat|attack|detect/i.test(trimmed)) {
-    const parsed = parseHiddenLayerSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseHiddenLayerSyslog(trimmed); if (parsed) return _memoHit(parseHiddenLayerSyslog, parsed);
   }
   // 1043. Robust Intelligence event
   if (/robust-intelligence|ROBUST-INTEL/i.test(trimmed)) {
-    const parsed = parseRobustIntelSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseRobustIntelSyslog(trimmed); if (parsed) return _memoHit(parseRobustIntelSyslog, parsed);
   }
   // 1044. CalypsoAI model/guardrail/scan/risk event
   if (/calypsoai/i.test(trimmed) && /model|guardrail|scan|risk/i.test(trimmed)) {
-    const parsed = parseCalypsoAiSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCalypsoAiSyslog(trimmed); if (parsed) return _memoHit(parseCalypsoAiSyslog, parsed);
   }
   // 1045. ModelScan model/scan/pickle/unsafe event
   if (/modelscan/i.test(trimmed) && /model|scan|pickle|unsafe/i.test(trimmed)) {
-    const parsed = parseModelScanSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseModelScanSyslog(trimmed); if (parsed) return _memoHit(parseModelScanSyslog, parsed);
   }
 
   // ── Batch 166 — DevSecOps / Pipeline Security (Snyk IaC, Checkov, KICS, Terrascan, tfsec) ──
 
   // 1056. Snyk IaC iac/terraform/cloudformation/kubernetes event
   if (/snyk/i.test(trimmed) && /iac|terraform|cloudformation|kubernetes/i.test(trimmed)) {
-    const parsed = parseSnykIacSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSnykIacSyslog(trimmed); if (parsed) return _memoHit(parseSnykIacSyslog, parsed);
   }
   // 1057. Checkov check/policy/resource/terraform event
   if (/checkov/i.test(trimmed) && /check|policy|resource|terraform/i.test(trimmed)) {
-    const parsed = parseCheckovSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCheckovSyslog(trimmed); if (parsed) return _memoHit(parseCheckovSyslog, parsed);
   }
   // 1058. KICS query/severity/file/terraform event
   if (/kics/i.test(trimmed) && /query|severity|file|terraform/i.test(trimmed)) {
-    const parsed = parseKicsSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseKicsSyslog(trimmed); if (parsed) return _memoHit(parseKicsSyslog, parsed);
   }
   // 1059. Terrascan violation/policy/resource/scan event
   if (/terrascan/i.test(trimmed) && /violation|policy|resource|scan/i.test(trimmed)) {
-    const parsed = parseTerrascanSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseTerrascanSyslog(trimmed); if (parsed) return _memoHit(parseTerrascanSyslog, parsed);
   }
   // 1060. tfsec rule/severity/location/terraform event
   if (/tfsec/i.test(trimmed) && /rule|severity|location|terraform/i.test(trimmed)) {
-    const parsed = parseTfsecB166Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseTfsecB166Syslog(trimmed); if (parsed) return _memoHit(parseTfsecB166Syslog, parsed);
   }
 
   // ── Batch 167 — Runtime Security Extended (Tracee, Tetragon, KubeArmor extended, Sysdig Secure, Falcosidekick) ──
 
   // 1061. Tracee event/syscall/container/signature event
   if (/tracee/i.test(trimmed) && /event|syscall|container|signature/i.test(trimmed)) {
-    const parsed = parseTraceeSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseTraceeSyslog(trimmed); if (parsed) return _memoHit(parseTraceeSyslog, parsed);
   }
   // 1062. Tetragon event/process/policy/network event
   if (/tetragon/i.test(trimmed) && /event|process|policy|network/i.test(trimmed)) {
-    const parsed = parseTetragonSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseTetragonSyslog(trimmed); if (parsed) return _memoHit(parseTetragonSyslog, parsed);
   }
   // 1063. KubeArmor extended alert/policy/block/audit event
   if (/kubearmor/i.test(trimmed) && /alert|policy|block|audit/i.test(trimmed)) {
-    const parsed = parseKubeArmorExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseKubeArmorExtSyslog(trimmed); if (parsed) return _memoHit(parseKubeArmorExtSyslog, parsed);
   }
   // 1064. Sysdig Secure secure/policy/alert/runtime event
   if (/sysdig/i.test(trimmed) && /secure|policy|alert|runtime/i.test(trimmed)) {
-    const parsed = parseSysdigSecureSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSysdigSecureSyslog(trimmed); if (parsed) return _memoHit(parseSysdigSecureSyslog, parsed);
   }
   // 1065. Falcosidekick output/alert/rule/priority event
   if (/falcosidekick/i.test(trimmed) && /output|alert|rule|priority/i.test(trimmed)) {
-    const parsed = parseFalcosidekickSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseFalcosidekickSyslog(trimmed); if (parsed) return _memoHit(parseFalcosidekickSyslog, parsed);
   }
 
   // ── Batch 168 — Privileged Session Management (CyberArk PSM, BeyondTrust PSM, Wallix Session Mgr, Centrify, SSH Bastion) ──
 
   // 1066. CyberArk PSM psm/session/record/target event
   if (/cyberark/i.test(trimmed) && /psm|session|record|target/i.test(trimmed)) {
-    const parsed = parseCyberArkPsmSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCyberArkPsmSyslog(trimmed); if (parsed) return _memoHit(parseCyberArkPsmSyslog, parsed);
   }
   // 1067. BeyondTrust PSM psm/session/recording/access event
   if (/beyondtrust/i.test(trimmed) && /psm|session|recording|access/i.test(trimmed)) {
-    const parsed = parseBeyondTrustPsmSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseBeyondTrustPsmSyslog(trimmed); if (parsed) return _memoHit(parseBeyondTrustPsmSyslog, parsed);
   }
   // 1068. Wallix Session session/recording/bastion/approval event
   if (/wallix/i.test(trimmed) && /session|recording|bastion|approval/i.test(trimmed)) {
-    const parsed = parseWallixSessionSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseWallixSessionSyslog(trimmed); if (parsed) return _memoHit(parseWallixSessionSyslog, parsed);
   }
   // 1069. Centrify session/privilege/access/zone event
   if (/centrify/i.test(trimmed) && /session|privilege|access|zone/i.test(trimmed)) {
-    const parsed = parseCentrifyB168Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCentrifyB168Syslog(trimmed); if (parsed) return _memoHit(parseCentrifyB168Syslog, parsed);
   }
   // 1070. SSH Bastion ssh/session/jump/user/target event
   if (/bastion/i.test(trimmed) && /ssh|session|jump|user|target/i.test(trimmed)) {
-    const parsed = parseSshBastionSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSshBastionSyslog(trimmed); if (parsed) return _memoHit(parseSshBastionSyslog, parsed);
   }
 
   // ── Batch 169 — Network Detection / Traffic Analysis (Corelight extended, ExtraHop extended, Gigamon, Plixer Scrutinizer, NetFlow) ──
 
   // 1071. Corelight extended sensor/notice/conn/dns/http event
   if (/corelight/i.test(trimmed) && /sensor|notice|conn|dns|http/i.test(trimmed)) {
-    const parsed = parseCorelight2Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCorelight2Syslog(trimmed); if (parsed) return _memoHit(parseCorelight2Syslog, parsed);
   }
   // 1072. ExtraHop extended detection/record/device/protocol event
   if (/extrahop/i.test(trimmed) && /detection|record|device|protocol/i.test(trimmed)) {
-    const parsed = parseExtraHopExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseExtraHopExtSyslog(trimmed); if (parsed) return _memoHit(parseExtraHopExtSyslog, parsed);
   }
   // 1073. Gigamon application/metadata/flow/event event
   if (/gigamon/i.test(trimmed) && /application|metadata|flow|event/i.test(trimmed)) {
-    const parsed = parseGigamonSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseGigamonSyslog(trimmed); if (parsed) return _memoHit(parseGigamonSyslog, parsed);
   }
   // 1074. Plixer Scrutinizer flow/alarm/report/netflow event
   if (/scrutinizer/i.test(trimmed) && /flow|alarm|report|netflow/i.test(trimmed)) {
-    const parsed = parseScrutinizerSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseScrutinizerSyslog(trimmed); if (parsed) return _memoHit(parseScrutinizerSyslog, parsed);
   }
   // 1075. NetFlow flow/src/dst/protocol/bytes event
   if (/netflow/i.test(trimmed) && /flow|src|dst|protocol|bytes/i.test(trimmed)) {
-    const parsed = parseNetflowB169Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseNetflowB169Syslog(trimmed); if (parsed) return _memoHit(parseNetflowB169Syslog, parsed);
   }
 
   // ── Batch 171 — Security Orchestration Extended (Tines extended, Torq extended, Swimlane extended, Shuffle extended, D3 Security) ──
 
   // 1081. Tines story/action/event/trigger event
   if (/tines/i.test(trimmed) && /story|action|event|trigger/i.test(trimmed)) {
-    const parsed = parseTinesExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseTinesExtSyslog(trimmed); if (parsed) return _memoHit(parseTinesExtSyslog, parsed);
   }
   // 1082. Torq workflow/step/trigger/action event
   if (/torq/i.test(trimmed) && /workflow|step|trigger|action/i.test(trimmed)) {
-    const parsed = parseTorqExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseTorqExtSyslog(trimmed); if (parsed) return _memoHit(parseTorqExtSyslog, parsed);
   }
   // 1083. Swimlane case/record/workflow/playbook event
   if (/swimlane/i.test(trimmed) && /case|record|workflow|playbook/i.test(trimmed)) {
-    const parsed = parseSwimlaneSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSwimlaneSyslog(trimmed); if (parsed) return _memoHit(parseSwimlaneSyslog, parsed);
   }
   // 1084. Shuffle workflow/action/trigger/app event
   if (/shuffle/i.test(trimmed) && /workflow|action|trigger|app/i.test(trimmed)) {
-    const parsed = parseShuffleSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseShuffleSyslog(trimmed); if (parsed) return _memoHit(parseShuffleSyslog, parsed);
   }
   // 1085. D3 Security event
   if (/d3security|D3-SECURITY/i.test(trimmed)) {
-    const parsed = parseD3SecurityB171Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseD3SecurityB171Syslog(trimmed); if (parsed) return _memoHit(parseD3SecurityB171Syslog, parsed);
   }
 
   // ── Batch 172 — Data Loss Prevention Extended (Symantec DLP ext, McAfee DLP ext, Zscaler DLP, Netskope DLP, Broadcom DLP) ──
 
   // 1086. Symantec DLP dlp/prevent/detect/incident event
   if (/symantec/i.test(trimmed) && /dlp|prevent|detect|incident/i.test(trimmed)) {
-    const parsed = parseSymantecDlpExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSymantecDlpExtSyslog(trimmed); if (parsed) return _memoHit(parseSymantecDlpExtSyslog, parsed);
   }
   // 1087. McAfee DLP dlp/prevent/monitor/endpoint event
   if (/mcafee/i.test(trimmed) && /dlp|prevent|monitor|endpoint/i.test(trimmed)) {
-    const parsed = parseMcAfeeDlpExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseMcAfeeDlpExtSyslog(trimmed); if (parsed) return _memoHit(parseMcAfeeDlpExtSyslog, parsed);
   }
   // 1088. Zscaler DLP dlp/policy/data/violation event
   if (/zscaler/i.test(trimmed) && /dlp|policy|data|violation/i.test(trimmed)) {
-    const parsed = parseZscalerDlpSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseZscalerDlpSyslog(trimmed); if (parsed) return _memoHit(parseZscalerDlpSyslog, parsed);
   }
   // 1089. Netskope DLP dlp/policy/violation/data event
   if (/netskope/i.test(trimmed) && /dlp|policy|violation|data/i.test(trimmed)) {
-    const parsed = parseNetskopesDlpSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseNetskopesDlpSyslog(trimmed); if (parsed) return _memoHit(parseNetskopesDlpSyslog, parsed);
   }
   // 1090. Broadcom DLP dlp/symantec/prevent/data event
   if (/broadcom/i.test(trimmed) && /dlp|symantec|prevent|data/i.test(trimmed)) {
-    const parsed = parseBroadcomDlpSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseBroadcomDlpSyslog(trimmed); if (parsed) return _memoHit(parseBroadcomDlpSyslog, parsed);
   }
 
   // ── Batch 173 — Cyber Threat Intelligence Extended (Recorded Future ext, Mandiant Advantage, ThreatQ ext, Anomali ext, Cyware) ──
 
   // 1091. Recorded Future alert/intel/ioc/risk event
   if (/recorded-future/i.test(trimmed) && /alert|intel|ioc|risk/i.test(trimmed)) {
-    const parsed = parseRecordedFutureExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseRecordedFutureExtSyslog(trimmed); if (parsed) return _memoHit(parseRecordedFutureExtSyslog, parsed);
   }
   // 1092. Mandiant Advantage advantage/intel/threat/ioc event
   if (/mandiant/i.test(trimmed) && /advantage|intel|threat|ioc/i.test(trimmed)) {
-    const parsed = parseMandiantAdvSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseMandiantAdvSyslog(trimmed); if (parsed) return _memoHit(parseMandiantAdvSyslog, parsed);
   }
   // 1093. ThreatQ indicator/event/intel/source event
   if (/threatq/i.test(trimmed) && /indicator|event|intel|source/i.test(trimmed)) {
-    const parsed = parseThreatQExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseThreatQExtSyslog(trimmed); if (parsed) return _memoHit(parseThreatQExtSyslog, parsed);
   }
   // 1094. Anomali match/feed/ioc/intel event
   if (/anomali/i.test(trimmed) && /match|feed|ioc|intel/i.test(trimmed)) {
-    const parsed = parseAnomaliExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAnomaliExtSyslog(trimmed); if (parsed) return _memoHit(parseAnomaliExtSyslog, parsed);
   }
   // 1095. Cyware intel/threat/fusion/ioc event
   if (/cyware/i.test(trimmed) && /intel|threat|fusion|ioc/i.test(trimmed)) {
-    const parsed = parseCywareB173Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCywareB173Syslog(trimmed); if (parsed) return _memoHit(parseCywareB173Syslog, parsed);
   }
 
   // ── Batch 174 — Retail / POS Security (Verifone, Ingenico, NCR, Toast POS, Square) ──
 
   // 1096. Verifone terminal/transaction/payment/pos event
   if (/verifone/i.test(trimmed) && /terminal|transaction|payment|pos/i.test(trimmed)) {
-    const parsed = parseVerifoneSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseVerifoneSyslog(trimmed); if (parsed) return _memoHit(parseVerifoneSyslog, parsed);
   }
   // 1097. Ingenico terminal/payment/transaction/pos event
   if (/ingenico/i.test(trimmed) && /terminal|payment|transaction|pos/i.test(trimmed)) {
-    const parsed = parseIngenicoSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseIngenicoSyslog(trimmed); if (parsed) return _memoHit(parseIngenicoSyslog, parsed);
   }
   // 1098. NCR pos/terminal/transaction/aloha event
   if (/\bncr\b/i.test(trimmed) && /pos|terminal|transaction|aloha/i.test(trimmed)) {
-    const parsed = parseNcrSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseNcrSyslog(trimmed); if (parsed) return _memoHit(parseNcrSyslog, parsed);
   }
   // 1099. Toast POS pos/order/payment/restaurant event
   if (/toast/i.test(trimmed) && /pos|order|payment|restaurant/i.test(trimmed)) {
-    const parsed = parseToastPosSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseToastPosSyslog(trimmed); if (parsed) return _memoHit(parseToastPosSyslog, parsed);
   }
   // 1100. Square payment/transaction/pos/reader event
   if (/\bsquare\b/i.test(trimmed) && /payment|transaction|pos|reader/i.test(trimmed)) {
-    const parsed = parseSquareSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSquareSyslog(trimmed); if (parsed) return _memoHit(parseSquareSyslog, parsed);
   }
 
   // ── Batch 186 — HR / Insider Threat Platforms (Veriato, Teramind, Awareness Technologies, ObserveIT, Dtex Systems) ──
 
   // 1101. Veriato user/session/activity/alert event
   if (/veriato/i.test(trimmed) && /user|session|activity|alert/i.test(trimmed)) {
-    const parsed = parseVeriatoSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseVeriatoSyslog(trimmed); if (parsed) return _memoHit(parseVeriatoSyslog, parsed);
   }
   // 1102. Teramind activity/user/alert/policy event
   if (/teramind/i.test(trimmed) && /activity|user|alert|policy/i.test(trimmed)) {
-    const parsed = parseTeramindSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseTeramindSyslog(trimmed); if (parsed) return _memoHit(parseTeramindSyslog, parsed);
   }
   // 1103. Awareness Technologies awareness-tech or ISPY event
   if (/awareness-tech/i.test(trimmed) || /\bISPY\b/.test(trimmed)) {
-    const parsed = parseAwarenessTechSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAwarenessTechSyslog(trimmed); if (parsed) return _memoHit(parseAwarenessTechSyslog, parsed);
   }
   // 1104. ObserveIT observeit or observe-it event
   if (/observeit/i.test(trimmed) || /observe-it/i.test(trimmed)) {
-    const parsed = parseObserveItSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseObserveItSyslog(trimmed); if (parsed) return _memoHit(parseObserveItSyslog, parsed);
   }
   // 1105. Dtex Systems dtex user/activity/threat/behavior event
   if (/dtex/i.test(trimmed) && /user|activity|threat|behavior/i.test(trimmed)) {
-    const parsed = parseDtexSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseDtexSyslog(trimmed); if (parsed) return _memoHit(parseDtexSyslog, parsed);
   }
 
   // ── Batch 187 — Network Access Control Extended (Cisco ISE ext, Aruba ClearPass ext, Forescout ext, Bradford Networks, Pulse Policy Secure) ──
 
   // 1106. Cisco ISE extended ise radius/posture/policy/endpoint/auth event
   if (/\bise\b/i.test(trimmed) && /radius|posture|policy|endpoint|auth/i.test(trimmed)) {
-    const parsed = parseCiscoIseExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCiscoIseExtSyslog(trimmed); if (parsed) return _memoHit(parseCiscoIseExtSyslog, parsed);
   }
   // 1107. Aruba ClearPass extended clearpass radius/posture/guest/endpoint event
   if (/clearpass/i.test(trimmed) && /radius|posture|guest|endpoint/i.test(trimmed)) {
-    const parsed = parseArubaClearPassExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseArubaClearPassExtSyslog(trimmed); if (parsed) return _memoHit(parseArubaClearPassExtSyslog, parsed);
   }
   // 1108. Forescout extended forescout device/policy/compliance/segment event
   if (/forescout/i.test(trimmed) && /device|policy|compliance|segment/i.test(trimmed)) {
-    const parsed = parseForescoutExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseForescoutExtSyslog(trimmed); if (parsed) return _memoHit(parseForescoutExtSyslog, parsed);
   }
   // 1109. Bradford Networks bradford nac/network/sentry/guest event
   if (/bradford/i.test(trimmed) && /nac|network|sentry|guest/i.test(trimmed)) {
-    const parsed = parseBradfordNacSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseBradfordNacSyslog(trimmed); if (parsed) return _memoHit(parseBradfordNacSyslog, parsed);
   }
   // 1110. Pulse Policy Secure pulse secure/policy/access/radius event
   if (/pulse/i.test(trimmed) && /secure|policy|access|radius/i.test(trimmed)) {
-    const parsed = parsePulsePolicySyslog(trimmed); if (parsed) return parsed;
+    const parsed = parsePulsePolicySyslog(trimmed); if (parsed) return _memoHit(parsePulsePolicySyslog, parsed);
   }
 
   // ── Batch 188 — Endpoint Detection Extended (Tanium extended, Carbon Black extended, Cybereason ext, ReaQta, Morphisec ext) ──
 
   // 1111b. Tanium extended tanium question/sensor/action/compliance event
   if (/tanium/i.test(trimmed) && /question|sensor|action|compliance/i.test(trimmed)) {
-    const parsed = parseTaniumExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseTaniumExtSyslog(trimmed); if (parsed) return _memoHit(parseTaniumExtSyslog, parsed);
   }
   // 1112b. Carbon Black extended carbonblack watchlist/feed/process/alert event
   if (/carbonblack/i.test(trimmed) && /watchlist|feed|process|alert/i.test(trimmed)) {
-    const parsed = parseCarbonBlackExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCarbonBlackExtSyslog(trimmed); if (parsed) return _memoHit(parseCarbonBlackExtSyslog, parsed);
   }
   // 1113b. Cybereason extended cybereason malop/detection/process/connection event
   if (/cybereason/i.test(trimmed) && /malop|detection|process|connection/i.test(trimmed)) {
-    const parsed = parseCybereasonExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCybereasonExtSyslog(trimmed); if (parsed) return _memoHit(parseCybereasonExtSyslog, parsed);
   }
   // 1114b. ReaQta extended reaqta event/process/alert/threat event
   if (/reaqta/i.test(trimmed) && /event|process|alert|threat/i.test(trimmed)) {
-    const parsed = parseReaQtaExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseReaQtaExtSyslog(trimmed); if (parsed) return _memoHit(parseReaQtaExtSyslog, parsed);
   }
   // 1115b. Morphisec extended morphisec event/threat/process/memory event
   if (/morphisec/i.test(trimmed) && /event|threat|process|memory/i.test(trimmed)) {
-    const parsed = parseMorphisecExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseMorphisecExtSyslog(trimmed); if (parsed) return _memoHit(parseMorphisecExtSyslog, parsed);
   }
 
   // ── Batch 189 — Cloud Infrastructure Extended (Terraform Cloud, Pulumi, AWS CDK, Crossplane, Ansible Tower ext) ──
 
   // 1116b. Terraform Cloud terraform cloud/run/plan/apply/workspace event
   if (/terraform/i.test(trimmed) && /cloud|run|plan|apply|workspace/i.test(trimmed)) {
-    const parsed = parseTerraformCloudSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseTerraformCloudSyslog(trimmed); if (parsed) return _memoHit(parseTerraformCloudSyslog, parsed);
   }
   // 1117b. Pulumi pulumi stack/update/resource/event event
   if (/pulumi/i.test(trimmed) && /stack|update|resource|event/i.test(trimmed)) {
-    const parsed = parsePulumiSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parsePulumiSyslog(trimmed); if (parsed) return _memoHit(parsePulumiSyslog, parsed);
   }
   // 1118b. AWS CDK aws-cdk or cdk stack/construct/deploy/synth event
   if (/aws-cdk/i.test(trimmed) || (/\bcdk\b/i.test(trimmed) && /stack|construct|deploy|synth/i.test(trimmed))) {
-    const parsed = parseAwsCdkSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAwsCdkSyslog(trimmed); if (parsed) return _memoHit(parseAwsCdkSyslog, parsed);
   }
   // 1119b. Crossplane (B189) crossplane managed/composite/claim/provider event
   if (/crossplane/i.test(trimmed) && /managed|composite|claim|provider/i.test(trimmed)) {
-    const parsed = parseCrossplaneB189Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCrossplaneB189Syslog(trimmed); if (parsed) return _memoHit(parseCrossplaneB189Syslog, parsed);
   }
   // 1120b. Ansible Tower extended awx or ansible tower/job/playbook/inventory event
   if (/\bawx\b/i.test(trimmed) || (/ansible/i.test(trimmed) && /tower|job|playbook|inventory/i.test(trimmed))) {
-    const parsed = parseAnsibleTowerExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAnsibleTowerExtSyslog(trimmed); if (parsed) return _memoHit(parseAnsibleTowerExtSyslog, parsed);
   }
 
   // ── Batch 191 — Threat Hunting Platforms (Cyborg Security, EclecticIQ, Recorded Future Hunt, ThreatQuotient Hunt, MITRE ATT&CK Navigator) ──
 
   // 1131. Cyborg Security cyborg-security event
   if (/cyborg-security|CYBORG-SECURITY/i.test(trimmed)) {
-    const parsed = parseCyborgSecuritySyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCyborgSecuritySyslog(trimmed); if (parsed) return _memoHit(parseCyborgSecuritySyslog, parsed);
   }
   // 1132. EclecticIQ eclecticiq intel/indicator/hunt/sighting event
   if (/eclecticiq/i.test(trimmed) && /intel|indicator|hunt|sighting/i.test(trimmed)) {
-    const parsed = parseEclecticIqSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseEclecticIqSyslog(trimmed); if (parsed) return _memoHit(parseEclecticIqSyslog, parsed);
   }
   // 1133. Recorded Future Hunt recorded-future hunt/detection/rule/yara event
   if (/recorded-future/i.test(trimmed) && /hunt|detection|rule|yara/i.test(trimmed)) {
-    const parsed = parseRfHuntSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseRfHuntSyslog(trimmed); if (parsed) return _memoHit(parseRfHuntSyslog, parsed);
   }
   // 1134. ThreatQuotient Hunt threatq hunt/rule/sigma/yara event
   if (/threatq/i.test(trimmed) && /hunt|rule|sigma|yara/i.test(trimmed)) {
-    const parsed = parseTqHuntSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseTqHuntSyslog(trimmed); if (parsed) return _memoHit(parseTqHuntSyslog, parsed);
   }
   // 1135. MITRE Navigator attack-navigator or MITRE-NAV event
   if (/attack-navigator|MITRE-NAV/i.test(trimmed)) {
-    const parsed = parseMitreNavSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseMitreNavSyslog(trimmed); if (parsed) return _memoHit(parseMitreNavSyslog, parsed);
   }
 
   // ── Batch 192 — Security Ratings / Risk (BitSight, SecurityScorecard, RiskRecon, Panorays, UpGuard) ──
 
   // 1136. BitSight bitsight rating/risk/finding/alert event
   if (/bitsight/i.test(trimmed) && /rating|risk|finding|alert/i.test(trimmed)) {
-    const parsed = parseBitSightSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseBitSightSyslog(trimmed); if (parsed) return _memoHit(parseBitSightSyslog, parsed);
   }
   // 1137. SecurityScorecard securityscorecard score/finding/issue/grade event
   if (/securityscorecard/i.test(trimmed) && /score|finding|issue|grade/i.test(trimmed)) {
-    const parsed = parseSecurityScorecardB192Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSecurityScorecardB192Syslog(trimmed); if (parsed) return _memoHit(parseSecurityScorecardB192Syslog, parsed);
   }
   // 1138. RiskRecon riskrecon finding/risk/vendor/issue event
   if (/riskrecon/i.test(trimmed) && /finding|risk|vendor|issue/i.test(trimmed)) {
-    const parsed = parseRiskReconB192Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseRiskReconB192Syslog(trimmed); if (parsed) return _memoHit(parseRiskReconB192Syslog, parsed);
   }
   // 1139. Panorays panorays vendor/risk/questionnaire/score event
   if (/panorays/i.test(trimmed) && /vendor|risk|questionnaire|score/i.test(trimmed)) {
-    const parsed = parsePanoraysSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parsePanoraysSyslog(trimmed); if (parsed) return _memoHit(parsePanoraysSyslog, parsed);
   }
   // 1140. UpGuard upguard risk/breach/finding/vendor event
   if (/upguard/i.test(trimmed) && /risk|breach|finding|vendor/i.test(trimmed)) {
-    const parsed = parseUpGuardSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseUpGuardSyslog(trimmed); if (parsed) return _memoHit(parseUpGuardSyslog, parsed);
   }
 
   // ── Batch 193 — Email Security Extended (Proofpoint TAP ext, Mimecast ext, Barracuda Email ext, Cisco Email ext, Agari ext) ──
 
   // 1141. Proofpoint TAP extended proofpoint tap/click/message/campaign event
   if (/proofpoint/i.test(trimmed) && /tap|click|message|campaign/i.test(trimmed)) {
-    const parsed = parseProofpointTapExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseProofpointTapExtSyslog(trimmed); if (parsed) return _memoHit(parseProofpointTapExtSyslog, parsed);
   }
   // 1142. Mimecast extended mimecast ttp/url/attachment/impersonation event
   if (/mimecast/i.test(trimmed) && /ttp|url|attachment|impersonation/i.test(trimmed)) {
-    const parsed = parseMimecastExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseMimecastExtSyslog(trimmed); if (parsed) return _memoHit(parseMimecastExtSyslog, parsed);
   }
   // 1143. Barracuda Email extended barracuda email/spam/phish/quarantine event
   if (/barracuda/i.test(trimmed) && /email|spam|phish|quarantine/i.test(trimmed)) {
-    const parsed = parseBarracudaEmailExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseBarracudaEmailExtSyslog(trimmed); if (parsed) return _memoHit(parseBarracudaEmailExtSyslog, parsed);
   }
   // 1144. Cisco Email extended ironport or cisco email/asyncos/spam/quarantine event
   if (/ironport/i.test(trimmed) || (/cisco/i.test(trimmed) && /email|asyncos|spam|quarantine/i.test(trimmed))) {
-    const parsed = parseCiscoEmailExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCiscoEmailExtSyslog(trimmed); if (parsed) return _memoHit(parseCiscoEmailExtSyslog, parsed);
   }
   // 1145. Agari extended agari dmarc/spf/dkim/brand event
   if (/agari/i.test(trimmed) && /dmarc|spf|dkim|brand/i.test(trimmed)) {
-    const parsed = parseAgariExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAgariExtSyslog(trimmed); if (parsed) return _memoHit(parseAgariExtSyslog, parsed);
   }
 
   // ── Batch 194 — Kubernetes Security Extended (kube-bench, kube-hunter, Polaris, OPA Gatekeeper, Kyverno) ──
 
   // 1146. kube-bench kube-bench check/test/cis/benchmark event
   if (/kube-bench/i.test(trimmed) && /check|test|cis|benchmark/i.test(trimmed)) {
-    const parsed = parseKubeBenchSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseKubeBenchSyslog(trimmed); if (parsed) return _memoHit(parseKubeBenchSyslog, parsed);
   }
   // 1147. kube-hunter kube-hunter vulnerability/test/hunter/cluster event
   if (/kube-hunter/i.test(trimmed) && /vulnerability|test|hunter|cluster/i.test(trimmed)) {
-    const parsed = parseKubeHunterB194Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseKubeHunterB194Syslog(trimmed); if (parsed) return _memoHit(parseKubeHunterB194Syslog, parsed);
   }
   // 1148. Polaris polaris check/score/workload/policy event
   if (/polaris/i.test(trimmed) && /check|score|workload|policy/i.test(trimmed)) {
-    const parsed = parsePolarisSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parsePolarisSyslog(trimmed); if (parsed) return _memoHit(parsePolarisSyslog, parsed);
   }
   // 1149. OPA Gatekeeper gatekeeper constraint/violation/policy/audit event
   if (/gatekeeper/i.test(trimmed) && /constraint|violation|policy|audit/i.test(trimmed)) {
-    const parsed = parseOpaGatekeeperSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseOpaGatekeeperSyslog(trimmed); if (parsed) return _memoHit(parseOpaGatekeeperSyslog, parsed);
   }
   // 1150. Kyverno kyverno policy/validate/mutate/generate event
   if (/kyverno/i.test(trimmed) && /policy|validate|mutate|generate/i.test(trimmed)) {
-    const parsed = parseKyvernoB194Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseKyvernoB194Syslog(trimmed); if (parsed) return _memoHit(parseKyvernoB194Syslog, parsed);
   }
 
   // ── Batch 196 — Cloud Workload Protection (Sysdig extended, Lacework extended, Prisma Cloud Compute, Aqua Wave, Orca extended) ──
 
   // 1151. Sysdig extended sysdig falco/runtime/workload/cwpp event
   if (/sysdig/i.test(trimmed) && /falco|runtime|workload|cwpp/i.test(trimmed)) {
-    const parsed = parseSysdigB196Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSysdigB196Syslog(trimmed); if (parsed) return _memoHit(parseSysdigB196Syslog, parsed);
   }
   // 1152. Lacework extended lacework workload/cwpp/agent/runtime event
   if (/lacework/i.test(trimmed) && /workload|cwpp|agent|runtime/i.test(trimmed)) {
-    const parsed = parseLaceworkB196Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseLaceworkB196Syslog(trimmed); if (parsed) return _memoHit(parseLaceworkB196Syslog, parsed);
   }
   // 1153. Prisma Cloud Compute prisma compute/twistlock/container/defender event
   if (/prisma/i.test(trimmed) && /compute|twistlock|container|defender/i.test(trimmed)) {
-    const parsed = parsePrismaComputeSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parsePrismaComputeSyslog(trimmed); if (parsed) return _memoHit(parsePrismaComputeSyslog, parsed);
   }
   // 1154. Aqua Wave extended aqua wave/trivy/sbom/image event
   if (/aqua/i.test(trimmed) && /wave|trivy|sbom|image/i.test(trimmed)) {
-    const parsed = parseAquaWaveB196Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAquaWaveB196Syslog(trimmed); if (parsed) return _memoHit(parseAquaWaveB196Syslog, parsed);
   }
   // 1155. Orca extended orca cwpp/workload/runtime/scan event
   if (/orca/i.test(trimmed) && /cwpp|workload|runtime|scan/i.test(trimmed)) {
-    const parsed = parseOrcaB196Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseOrcaB196Syslog(trimmed); if (parsed) return _memoHit(parseOrcaB196Syslog, parsed);
   }
 
   // ── Batch 197 — Backup / Disaster Recovery Extended (Veeam ext, Cohesity ext, Rubrik ext, Druva, Acronis) ──
 
   // 1156. Veeam extended veeam restore/replica/job/agent event
   if (/veeam/i.test(trimmed) && /restore|replica|job|agent/i.test(trimmed)) {
-    const parsed = parseVeeamExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseVeeamExtSyslog(trimmed); if (parsed) return _memoHit(parseVeeamExtSyslog, parsed);
   }
   // 1157. Cohesity extended cohesity protection/snapshot/restore/cluster event
   if (/cohesity/i.test(trimmed) && /protection|snapshot|restore|cluster/i.test(trimmed)) {
-    const parsed = parseCohesityExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCohesityExtSyslog(trimmed); if (parsed) return _memoHit(parseCohesityExtSyslog, parsed);
   }
   // 1158. Rubrik extended rubrik cluster/slm/protect/recover event
   if (/rubrik/i.test(trimmed) && /cluster|slm|protect|recover/i.test(trimmed)) {
-    const parsed = parseRubrikExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseRubrikExtSyslog(trimmed); if (parsed) return _memoHit(parseRubrikExtSyslog, parsed);
   }
   // 1159. Druva druva backup/cloud/endpoint/inSync event
   if (/druva/i.test(trimmed) && /backup|cloud|endpoint|inSync/i.test(trimmed)) {
-    const parsed = parseDruvaSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseDruvaSyslog(trimmed); if (parsed) return _memoHit(parseDruvaSyslog, parsed);
   }
   // 1160. Acronis acronis backup/protection/cyber/agent event
   if (/acronis/i.test(trimmed) && /backup|protection|cyber|agent/i.test(trimmed)) {
-    const parsed = parseAcronisB197Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAcronisB197Syslog(trimmed); if (parsed) return _memoHit(parseAcronisB197Syslog, parsed);
   }
 
   // ── Batch 198 — DNS Security (Infoblox ext, BlueCat, Men&Mice, EfficientIP, Cisco Umbrella ext) ──
 
   // 1161. Infoblox extended infoblox dns/dhcp/ipam/threat/dossier event
   if (/infoblox/i.test(trimmed) && /dns|dhcp|ipam|threat|dossier/i.test(trimmed)) {
-    const parsed = parseInfobloxExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseInfobloxExtSyslog(trimmed); if (parsed) return _memoHit(parseInfobloxExtSyslog, parsed);
   }
   // 1162. BlueCat bluecat dns/dhcp/ipam/gateway event
   if (/bluecat/i.test(trimmed) && /dns|dhcp|ipam|gateway/i.test(trimmed)) {
-    const parsed = parseBlueCatSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseBlueCatSyslog(trimmed); if (parsed) return _memoHit(parseBlueCatSyslog, parsed);
   }
   // 1163. Men&Mice menandmice or men-and-mice event
   if (/menandmice|men-and-mice/i.test(trimmed)) {
-    const parsed = parseMenAndMiceSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseMenAndMiceSyslog(trimmed); if (parsed) return _memoHit(parseMenAndMiceSyslog, parsed);
   }
   // 1164. EfficientIP efficientip dns/dhcp/ipam/smart event
   if (/efficientip/i.test(trimmed) && /dns|dhcp|ipam|smart/i.test(trimmed)) {
-    const parsed = parseEfficientIpSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseEfficientIpSyslog(trimmed); if (parsed) return _memoHit(parseEfficientIpSyslog, parsed);
   }
   // 1165. Cisco Umbrella extended umbrella dns/proxy/block/category event
   if (/umbrella/i.test(trimmed) && /dns|proxy|block|category/i.test(trimmed)) {
-    const parsed = parseUmbrellaExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseUmbrellaExtSyslog(trimmed); if (parsed) return _memoHit(parseUmbrellaExtSyslog, parsed);
   }
 
   // ── Batch 199 — Vulnerability Intelligence (Vulners, VulnDB, NVD feeds, EPSS, AttackerKB) ──
 
   // 1166. Vulners vulners cve/exploit/score/bulletin event
   if (/vulners/i.test(trimmed) && /cve|exploit|score|bulletin/i.test(trimmed)) {
-    const parsed = parseVulnersSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseVulnersSyslog(trimmed); if (parsed) return _memoHit(parseVulnersSyslog, parsed);
   }
   // 1167. VulnDB vulndb vulnerability/cve/cvss/patch event
   if (/vulndb/i.test(trimmed) && /vulnerability|cve|cvss|patch/i.test(trimmed)) {
-    const parsed = parseVulnDbSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseVulnDbSyslog(trimmed); if (parsed) return _memoHit(parseVulnDbSyslog, parsed);
   }
   // 1168. NVD Feed nvd cve/cvss/cpe/vulnerability event
   if (/\bnvd\b/i.test(trimmed) && /cve|cvss|cpe|vulnerability/i.test(trimmed)) {
-    const parsed = parseNvdFeedSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseNvdFeedSyslog(trimmed); if (parsed) return _memoHit(parseNvdFeedSyslog, parsed);
   }
   // 1169. EPSS epss score/probability/exploit/cve event
   if (/\bepss\b/i.test(trimmed) && /score|probability|exploit|cve/i.test(trimmed)) {
-    const parsed = parseEpssSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseEpssSyslog(trimmed); if (parsed) return _memoHit(parseEpssSyslog, parsed);
   }
   // 1170. AttackerKB attackerkb topic/weakness/exploit/score event
   if (/attackerkb/i.test(trimmed) && /topic|weakness|exploit|score/i.test(trimmed)) {
-    const parsed = parseAttackerKbSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAttackerKbSyslog(trimmed); if (parsed) return _memoHit(parseAttackerKbSyslog, parsed);
   }
 
   // ── Batch 200 — MILESTONE: Extended Cloud Native (AWS Security Lake, Azure Sentinel ext, GCP Chronicle, Google SecOps, Elastic Security ext) ──
 
   // 1171. AWS Security Lake security-lake or amazon security-lake/ocsf/parquet event
   if (/security-lake/i.test(trimmed) || (/amazon/i.test(trimmed) && /security-lake|ocsf|parquet/i.test(trimmed))) {
-    const parsed = parseAwsSecLakeSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAwsSecLakeSyslog(trimmed); if (parsed) return _memoHit(parseAwsSecLakeSyslog, parsed);
   }
   // 1172. Azure Sentinel extended sentinel analytics/workbook/hunting/playbook event
   if (/sentinel/i.test(trimmed) && /analytics|workbook|hunting|playbook/i.test(trimmed)) {
-    const parsed = parseAzureSentinelExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAzureSentinelExtSyslog(trimmed); if (parsed) return _memoHit(parseAzureSentinelExtSyslog, parsed);
   }
   // 1173. GCP Chronicle chronicle udm/rule/alert/detection/retrohunt event
   if (/chronicle/i.test(trimmed) && /udm|rule|alert|detection|retrohunt/i.test(trimmed)) {
-    const parsed = parseGcpChronicleSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseGcpChronicleSyslog(trimmed); if (parsed) return _memoHit(parseGcpChronicleSyslog, parsed);
   }
   // 1174. Google SecOps google-secops or GOOGLE-SECOPS event
   if (/google-secops|GOOGLE-SECOPS/.test(trimmed)) {
-    const parsed = parseGoogleSecOpsSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseGoogleSecOpsSyslog(trimmed); if (parsed) return _memoHit(parseGoogleSecOpsSyslog, parsed);
   }
   // 1175. Elastic Security extended elastic rule/alert/signal/endpoint/hunt event
   if (/elastic/i.test(trimmed) && /rule|alert|signal|endpoint|hunt/i.test(trimmed)) {
-    const parsed = parseElasticSecExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseElasticSecExtSyslog(trimmed); if (parsed) return _memoHit(parseElasticSecExtSyslog, parsed);
   }
 
   // ── Batch 195 — Cryptomining / Malware Detection (Minerva Labs, Deep Instinct ext, Malwarebytes ext, Bitdefender ext, GridinSoft) ──
 
   // 1151. Minerva Labs minerva threat/process/prevent/vaccinate event
   if (/minerva/i.test(trimmed) && /threat|process|prevent|vaccinate/i.test(trimmed)) {
-    const parsed = parseMinervaLabsSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseMinervaLabsSyslog(trimmed); if (parsed) return _memoHit(parseMinervaLabsSyslog, parsed);
   }
   // 1152. Deep Instinct extended deepinstinct prediction/malware/ransomware/file event
   if (/deepinstinct/i.test(trimmed) && /prediction|malware|ransomware|file/i.test(trimmed)) {
-    const parsed = parseDeepInstinctExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseDeepInstinctExtSyslog(trimmed); if (parsed) return _memoHit(parseDeepInstinctExtSyslog, parsed);
   }
   // 1153. Malwarebytes extended malwarebytes detection/quarantine/threat/block event
   if (/malwarebytes/i.test(trimmed) && /detection|quarantine|threat|block/i.test(trimmed)) {
-    const parsed = parseMalwarebytesExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseMalwarebytesExtSyslog(trimmed); if (parsed) return _memoHit(parseMalwarebytesExtSyslog, parsed);
   }
   // 1154. Bitdefender extended bitdefender detection/quarantine/threat/event event
   if (/bitdefender/i.test(trimmed) && /detection|quarantine|threat|event/i.test(trimmed)) {
-    const parsed = parseBitdefenderExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseBitdefenderExtSyslog(trimmed); if (parsed) return _memoHit(parseBitdefenderExtSyslog, parsed);
   }
   // 1155. GridinSoft gridinsoft threat/detect/malware/trojan event
   if (/gridinsoft/i.test(trimmed) && /threat|detect|malware|trojan/i.test(trimmed)) {
-    const parsed = parseGridinSoftSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseGridinSoftSyslog(trimmed); if (parsed) return _memoHit(parseGridinSoftSyslog, parsed);
   }
 
   // ── Batch 190 — Privacy / Consent Management (OneTrust ext, TrustArc, Privitar, BigID ext, Securiti.ai ext) ──
 
   // 1121. OneTrust extended onetrust consent/dsar/privacy/cookie event
   if (/onetrust/i.test(trimmed) && /consent|dsar|privacy|cookie/i.test(trimmed)) {
-    const parsed = parseOneTrustExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseOneTrustExtSyslog(trimmed); if (parsed) return _memoHit(parseOneTrustExtSyslog, parsed);
   }
   // 1122. TrustArc trustarc consent/cookie/privacy/dsar event
   if (/trustarc/i.test(trimmed) && /consent|cookie|privacy|dsar/i.test(trimmed)) {
-    const parsed = parseTrustArcSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseTrustArcSyslog(trimmed); if (parsed) return _memoHit(parseTrustArcSyslog, parsed);
   }
   // 1123. Privitar privitar privacy/data/policy/pipeline event
   if (/privitar/i.test(trimmed) && /privacy|data|policy|pipeline/i.test(trimmed)) {
-    const parsed = parsePrivitarSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parsePrivitarSyslog(trimmed); if (parsed) return _memoHit(parsePrivitarSyslog, parsed);
   }
   // 1124. BigID extended bigid scan/risk/data/consent event
   if (/bigid/i.test(trimmed) && /scan|risk|data|consent/i.test(trimmed)) {
-    const parsed = parseBigIdExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseBigIdExtSyslog(trimmed); if (parsed) return _memoHit(parseBigIdExtSyslog, parsed);
   }
   // 1125. Securiti.ai extended securiti consent/dsar/risk/privacy event
   if (/securiti/i.test(trimmed) && /consent|dsar|risk|privacy/i.test(trimmed)) {
-    const parsed = parseSecuritiAiSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSecuritiAiSyslog(trimmed); if (parsed) return _memoHit(parseSecuritiAiSyslog, parsed);
   }
 
   // ── Batch 185 — Physical Security / Access Control (Lenel, Software House, Genetec, Milestone XProtect, Bosch Video) ──
 
   // 1111. Lenel access/alarm/door/badge/event
   if (/lenel/i.test(trimmed) && /access|alarm|door|badge|event/i.test(trimmed)) {
-    const parsed = parseLenelSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseLenelSyslog(trimmed); if (parsed) return _memoHit(parseLenelSyslog, parsed);
   }
   // 1112. Software House (CCure) software-house or CCURE event
   if (/software-house/i.test(trimmed) || /CCURE/i.test(trimmed)) {
-    const parsed = parseSoftwareHouseSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSoftwareHouseSyslog(trimmed); if (parsed) return _memoHit(parseSoftwareHouseSyslog, parsed);
   }
   // 1113. Genetec access/camera/alarm/event/door event
   if (/genetec/i.test(trimmed) && /access|camera|alarm|event|door/i.test(trimmed)) {
-    const parsed = parseGenetecSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseGenetecSyslog(trimmed); if (parsed) return _memoHit(parseGenetecSyslog, parsed);
   }
   // 1114. Milestone XProtect xprotect/camera/alarm/event/video event
   if (/milestone/i.test(trimmed) && /xprotect|camera|alarm|event|video/i.test(trimmed)) {
-    const parsed = parseMilestoneXprotectSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseMilestoneXprotectSyslog(trimmed); if (parsed) return _memoHit(parseMilestoneXprotectSyslog, parsed);
   }
   // 1115. Bosch Video video/camera/alarm/event/vms event
   if (/bosch/i.test(trimmed) && /video|camera|alarm|event|vms/i.test(trimmed)) {
-    const parsed = parseBoschVideoSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseBoschVideoSyslog(trimmed); if (parsed) return _memoHit(parseBoschVideoSyslog, parsed);
   }
 
   // ── Batch 184 — Storage Security (NetApp ONTAP ext, Pure Storage, Dell PowerStore, HPE Nimble, IBM Spectrum) ──
 
   // 1116. NetApp ONTAP extended volume/snapshot/event/audit event
   if (/ontap/i.test(trimmed) && /volume|snapshot|event|audit/i.test(trimmed)) {
-    const parsed = parseNetAppOntapExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseNetAppOntapExtSyslog(trimmed); if (parsed) return _memoHit(parseNetAppOntapExtSyslog, parsed);
   }
   // 1117. Pure Storage pure-storage or purestorage array/volume/alert/event
   if (/pure-storage/i.test(trimmed) || (/purestorage/i.test(trimmed) && /array|volume|alert|event/i.test(trimmed))) {
-    const parsed = parsePureStorageSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parsePureStorageSyslog(trimmed); if (parsed) return _memoHit(parsePureStorageSyslog, parsed);
   }
   // 1118. Dell PowerStore volume/snapshot/alert/event event
   if (/powerstore/i.test(trimmed) && /volume|snapshot|alert|event/i.test(trimmed)) {
-    const parsed = parseDellPowerStoreSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseDellPowerStoreSyslog(trimmed); if (parsed) return _memoHit(parseDellPowerStoreSyslog, parsed);
   }
   // 1119. HPE Nimble storage/volume/snapshot/alert event
   if (/nimble/i.test(trimmed) && /storage|volume|snapshot|alert/i.test(trimmed)) {
-    const parsed = parseHpeNimbleSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseHpeNimbleSyslog(trimmed); if (parsed) return _memoHit(parseHpeNimbleSyslog, parsed);
   }
   // 1120. IBM Spectrum protect/storage/scale/backup event
   if (/spectrum/i.test(trimmed) && /protect|storage|scale|backup/i.test(trimmed)) {
-    const parsed = parseIbmSpectrumSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseIbmSpectrumSyslog(trimmed); if (parsed) return _memoHit(parseIbmSpectrumSyslog, parsed);
   }
 
   // ── Batch 183 — Application Delivery Controller (Citrix ADC/NetScaler, F5 BIG-IP ext, Radware, A10 Networks, Avi Networks) ──
 
   // 1121. Citrix ADC adc/netscaler/lb/ssl/vpn event
   if (/citrix/i.test(trimmed) && /adc|netscaler|lb|ssl|vpn/i.test(trimmed)) {
-    const parsed = parseCitrixAdcSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCitrixAdcSyslog(trimmed); if (parsed) return _memoHit(parseCitrixAdcSyslog, parsed);
   }
   // 1122. F5 BIG-IP extended asm/apm/ltm/dns/gtm event
   if (/bigip/i.test(trimmed) && /asm|apm|ltm|dns|gtm/i.test(trimmed)) {
-    const parsed = parseF5BigIpExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseF5BigIpExtSyslog(trimmed); if (parsed) return _memoHit(parseF5BigIpExtSyslog, parsed);
   }
   // 1123. Radware alteon/ddos/waf/appwall event
   if (/radware/i.test(trimmed) && /alteon|ddos|waf|appwall/i.test(trimmed)) {
-    const parsed = parseRadwareSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseRadwareSyslog(trimmed); if (parsed) return _memoHit(parseRadwareSyslog, parsed);
   }
   // 1124. A10 Networks thunder/acos/slb/waf/ddos event
   if (/\ba10\b/i.test(trimmed) && /thunder|acos|slb|waf|ddos/i.test(trimmed)) {
-    const parsed = parseA10NetworksSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseA10NetworksSyslog(trimmed); if (parsed) return _memoHit(parseA10NetworksSyslog, parsed);
   }
   // 1125. Avi Networks networks/nsx/vs/pool/waf event
   if (/\bavi\b/i.test(trimmed) && /networks|nsx|vs|pool|waf/i.test(trimmed)) {
-    const parsed = parseAviNetworksSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAviNetworksSyslog(trimmed); if (parsed) return _memoHit(parseAviNetworksSyslog, parsed);
   }
 
   // ── Batch 182 — Mainframe Security (IBM z/OS, IBM RACF ext, CA ACF2, Top Secret, Broadcom zSecure) ──
 
   // 1126. IBM z/OS saf/racf/syslog/smf event
   if ((/z\/os|zos/i.test(trimmed)) && /saf|racf|syslog|smf/i.test(trimmed)) {
-    const parsed = parseZosSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseZosSyslog(trimmed); if (parsed) return _memoHit(parseZosSyslog, parsed);
   }
   // 1127. IBM RACF extended userid/group/resource/access event
   if (/racf/i.test(trimmed) && /userid|group|resource|access/i.test(trimmed)) {
-    const parsed = parseRacfExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseRacfExtSyslog(trimmed); if (parsed) return _memoHit(parseRacfExtSyslog, parsed);
   }
   // 1128. CA ACF2 logon/resource/rule/audit event
   if (/acf2/i.test(trimmed) && /logon|resource|rule|audit/i.test(trimmed)) {
-    const parsed = parseCaAcf2Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCaAcf2Syslog(trimmed); if (parsed) return _memoHit(parseCaAcf2Syslog, parsed);
   }
   // 1129. CA Top Secret top-secret or TOPSECRET event
   if (/top-secret|TOPSECRET/i.test(trimmed)) {
-    const parsed = parseTopSecretSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseTopSecretSyslog(trimmed); if (parsed) return _memoHit(parseTopSecretSyslog, parsed);
   }
   // 1130. Broadcom zSecure zsecure or z-secure event
   if (/zsecure|z-secure/i.test(trimmed)) {
-    const parsed = parseZSecureSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseZSecureSyslog(trimmed); if (parsed) return _memoHit(parseZSecureSyslog, parsed);
   }
 
   // ── Batch 181 — Database Activity Monitoring (Imperva DAM, IBM Guardium ext, Oracle Audit Vault, McAfee DAM, Trustwave DbProtect) ──
 
   // 1131. Imperva DAM dam/database/query/alert/audit event
   if (/imperva/i.test(trimmed) && /dam|database|query|alert|audit/i.test(trimmed)) {
-    const parsed = parseImpervaDamSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseImpervaDamSyslog(trimmed); if (parsed) return _memoHit(parseImpervaDamSyslog, parsed);
   }
   // 1132. IBM Guardium extended session/policy/alert/database event
   if (/guardium/i.test(trimmed) && /session|policy|alert|database/i.test(trimmed)) {
-    const parsed = parseGuardiumExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseGuardiumExtSyslog(trimmed); if (parsed) return _memoHit(parseGuardiumExtSyslog, parsed);
   }
   // 1133. Oracle Audit Vault audit-vault/avdf/database/policy event
   if (/oracle/i.test(trimmed) && /audit-vault|avdf|database|policy/i.test(trimmed)) {
-    const parsed = parseOracleAuditVaultSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseOracleAuditVaultSyslog(trimmed); if (parsed) return _memoHit(parseOracleAuditVaultSyslog, parsed);
   }
   // 1134. McAfee DAM dam/database/monitor/audit event
   if (/mcafee/i.test(trimmed) && /dam|database|monitor|audit/i.test(trimmed)) {
-    const parsed = parseMcAfeeDamB181Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseMcAfeeDamB181Syslog(trimmed); if (parsed) return _memoHit(parseMcAfeeDamB181Syslog, parsed);
   }
   // 1135. Trustwave DbProtect database/dbprotect/audit/policy event
   if (/trustwave/i.test(trimmed) && /database|dbprotect|audit|policy/i.test(trimmed)) {
-    const parsed = parseTrustwaveDbSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseTrustwaveDbSyslog(trimmed); if (parsed) return _memoHit(parseTrustwaveDbSyslog, parsed);
   }
 
   // ── Batch 180 — Telecommunications (Ericsson OSS, Nokia NetAct, Huawei U2000, Cisco IOS XR, Juniper JunOS extended) ──
 
   // 1106. Ericsson OSS oss/bss/alarm/network event
   if (/ericsson/i.test(trimmed) && /oss|bss|alarm|network/i.test(trimmed)) {
-    const parsed = parseEricssonOssSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseEricssonOssSyslog(trimmed); if (parsed) return _memoHit(parseEricssonOssSyslog, parsed);
   }
   // 1107. Nokia NetAct netact/network/alarm/bts event
   if (/nokia/i.test(trimmed) && /netact|network|alarm|bts/i.test(trimmed)) {
-    const parsed = parseNokiaNetActSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseNokiaNetActSyslog(trimmed); if (parsed) return _memoHit(parseNokiaNetActSyslog, parsed);
   }
   // 1108. Huawei U2000 u2000/oss/ne/alarm event
   if (/huawei/i.test(trimmed) && /u2000|oss|ne|alarm/i.test(trimmed)) {
-    const parsed = parseHuaweiU2000Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseHuaweiU2000Syslog(trimmed); if (parsed) return _memoHit(parseHuaweiU2000Syslog, parsed);
   }
   // 1109. Cisco IOS XR iosxr or ios-xr alarm/syslog/ospf/bgp event
   if (/iosxr/i.test(trimmed) || (/ios-xr/i.test(trimmed) && /alarm|syslog|ospf|bgp/i.test(trimmed))) {
-    const parsed = parseCiscoIosXrSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCiscoIosXrSyslog(trimmed); if (parsed) return _memoHit(parseCiscoIosXrSyslog, parsed);
   }
   // 1110. Juniper JunOS extended junos alarm/commit/interface/bgp event
   if (/junos/i.test(trimmed) && /alarm|commit|interface|bgp/i.test(trimmed)) {
-    const parsed = parseJunosExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseJunosExtSyslog(trimmed); if (parsed) return _memoHit(parseJunosExtSyslog, parsed);
   }
 
   // ── Batch 179 — Gaming / Esports Security (Akamai Game Shield, AWS GameLift, Cloudflare Gaming, Riot Games Vanguard, Steam Guard) ──
 
   // 1111. Akamai Game Shield game-shield or akamai game/ddos/gaming event
   if (/game-shield/i.test(trimmed) || (/akamai/i.test(trimmed) && /game|ddos|gaming/i.test(trimmed))) {
-    const parsed = parseGameShieldSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseGameShieldSyslog(trimmed); if (parsed) return _memoHit(parseGameShieldSyslog, parsed);
   }
   // 1112. AWS GameLift gamelift session/fleet/player/game event
   if (/gamelift/i.test(trimmed) && /session|fleet|player|game/i.test(trimmed)) {
-    const parsed = parseGameLiftSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseGameLiftSyslog(trimmed); if (parsed) return _memoHit(parseGameLiftSyslog, parsed);
   }
   // 1113. Cloudflare Gaming cloudflare gaming/spectral/ddos/game event
   if (/cloudflare/i.test(trimmed) && /gaming|spectral|ddos|game/i.test(trimmed)) {
-    const parsed = parseCfGamingSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCfGamingSyslog(trimmed); if (parsed) return _memoHit(parseCfGamingSyslog, parsed);
   }
   // 1114. Riot Vanguard vanguard anti-cheat/kernel/driver/detect event
   if (/vanguard/i.test(trimmed) && /anti-cheat|kernel|driver|detect/i.test(trimmed)) {
-    const parsed = parseVanguardSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseVanguardSyslog(trimmed); if (parsed) return _memoHit(parseVanguardSyslog, parsed);
   }
   // 1115. Steam Guard steam guard/auth/trade/account event
   if (/steam/i.test(trimmed) && /guard|auth|trade|account/i.test(trimmed)) {
-    const parsed = parseSteamGuardSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSteamGuardSyslog(trimmed); if (parsed) return _memoHit(parseSteamGuardSyslog, parsed);
   }
 
   // ── Batch 178 — Smart Building / BMS (Johnson Controls, Siemens Desigo, Honeywell BMS, Schneider BMS, Delta Controls) ──
 
   // 1116. Johnson Controls johnson-controls or johnsoncontrols building/hvac/access/alarm event
   if (/johnson-controls/i.test(trimmed) || (/johnsoncontrols/i.test(trimmed) && /building|hvac|access|alarm/i.test(trimmed))) {
-    const parsed = parseJohnsonCtrlSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseJohnsonCtrlSyslog(trimmed); if (parsed) return _memoHit(parseJohnsonCtrlSyslog, parsed);
   }
   // 1117. Siemens Desigo desigo cc/building/hvac/trend event
   if (/desigo/i.test(trimmed) && /cc|building|hvac|trend/i.test(trimmed)) {
-    const parsed = parseSiemensDesigoSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSiemensDesigoSyslog(trimmed); if (parsed) return _memoHit(parseSiemensDesigoSyslog, parsed);
   }
   // 1118. Honeywell BMS honeywell bms/building/hvac/niagara event
   if (/honeywell/i.test(trimmed) && /bms|building|hvac|niagara/i.test(trimmed)) {
-    const parsed = parseHoneywellBmsSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseHoneywellBmsSyslog(trimmed); if (parsed) return _memoHit(parseHoneywellBmsSyslog, parsed);
   }
   // 1119. Schneider BMS schneider bms/building/smartstruxure/niagara event
   if (/schneider/i.test(trimmed) && /bms|building|smartstruxure|niagara/i.test(trimmed)) {
-    const parsed = parseSchneiderBmsSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSchneiderBmsSyslog(trimmed); if (parsed) return _memoHit(parseSchneiderBmsSyslog, parsed);
   }
   // 1120. Delta Controls delta-controls or deltacontrols bms/building/hvac event
   if (/delta-controls/i.test(trimmed) || (/deltacontrols/i.test(trimmed) && /bms|building|hvac/i.test(trimmed))) {
-    const parsed = parseDeltaControlsSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseDeltaControlsSyslog(trimmed); if (parsed) return _memoHit(parseDeltaControlsSyslog, parsed);
   }
 
   // ── Batch 177 — Automotive / Connected Vehicle (Argus Cyber, GuardKnox, Upstream, C2A Security, AUTOCRYPT) ──
 
   // 1121. Argus Cyber argus-cyber or ARGUS-CYBER event
   if (/argus-cyber/i.test(trimmed) || /ARGUS-CYBER/.test(trimmed)) {
-    const parsed = parseArgusCyberSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseArgusCyberSyslog(trimmed); if (parsed) return _memoHit(parseArgusCyberSyslog, parsed);
   }
   // 1122. GuardKnox guardknox vehicle/ecu/network/attack event
   if (/guardknox/i.test(trimmed) && /vehicle|ecu|network|attack/i.test(trimmed)) {
-    const parsed = parseGuardKnoxSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseGuardKnoxSyslog(trimmed); if (parsed) return _memoHit(parseGuardKnoxSyslog, parsed);
   }
   // 1123. Upstream upstream vehicle/fleet/anomaly/cyber event
   if (/upstream/i.test(trimmed) && /vehicle|fleet|anomaly|cyber/i.test(trimmed)) {
-    const parsed = parseUpstreamSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseUpstreamSyslog(trimmed); if (parsed) return _memoHit(parseUpstreamSyslog, parsed);
   }
   // 1124. C2A Security c2a-security or C2A-SECURITY event
   if (/c2a-security/i.test(trimmed) || /C2A-SECURITY/.test(trimmed)) {
-    const parsed = parseC2ASecuritySyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseC2ASecuritySyslog(trimmed); if (parsed) return _memoHit(parseC2ASecuritySyslog, parsed);
   }
   // 1125. AUTOCRYPT autocrypt v2x/vehicle/tls/cert event
   if (/autocrypt/i.test(trimmed) && /v2x|vehicle|tls|cert/i.test(trimmed)) {
-    const parsed = parseAutocryptSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAutocryptSyslog(trimmed); if (parsed) return _memoHit(parseAutocryptSyslog, parsed);
   }
 
   // ── Batch 176 — Energy / Utilities SCADA (GE Grid Solutions, Siemens Energy, Schneider Electric, ABB, Honeywell Forge Energy) ──
 
   // 1126. GE Grid Solutions ge-grid or emark/powerlink/grid + ge event
   if (/ge-grid/i.test(trimmed) || (/emark|powerlink|grid/i.test(trimmed) && /ge/i.test(trimmed))) {
-    const parsed = parseGeGridSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseGeGridSyslog(trimmed); if (parsed) return _memoHit(parseGeGridSyslog, parsed);
   }
   // 1127. Siemens Energy siemens energy/grid/substation/scada event
   if (/siemens/i.test(trimmed) && /energy|grid|substation|scada/i.test(trimmed)) {
-    const parsed = parseSiemensEnergySyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSiemensEnergySyslog(trimmed); if (parsed) return _memoHit(parseSiemensEnergySyslog, parsed);
   }
   // 1128. Schneider Electric schneider electric/ecostruxure/modbus/scada event
   if (/schneider/i.test(trimmed) && /electric|ecostruxure|modbus|scada/i.test(trimmed)) {
-    const parsed = parseSchneiderElecSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSchneiderElecSyslog(trimmed); if (parsed) return _memoHit(parseSchneiderElecSyslog, parsed);
   }
   // 1129. ABB abb ability/scada/substation/event event
   if (/abb/i.test(trimmed) && /ability|scada|substation|event/i.test(trimmed)) {
-    const parsed = parseAbbSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAbbSyslog(trimmed); if (parsed) return _memoHit(parseAbbSyslog, parsed);
   }
   // 1130. Honeywell Forge Energy honeywell forge/energy/grid/pmax event
   if (/honeywell/i.test(trimmed) && /forge|energy|grid|pmax/i.test(trimmed)) {
-    const parsed = parseHoneywellEnergySyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseHoneywellEnergySyslog(trimmed); if (parsed) return _memoHit(parseHoneywellEnergySyslog, parsed);
   }
 
   // ── Batch 175 — Legal / eDiscovery / Compliance (Relativity, Nuix, Exterro, ZL Technologies, Veritas eDiscovery) ──
 
   // 1101. Relativity matter/workspace/user/audit event
   if (/relativity/i.test(trimmed) && /matter|workspace|user|audit/i.test(trimmed)) {
-    const parsed = parseRelativitySyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseRelativitySyslog(trimmed); if (parsed) return _memoHit(parseRelativitySyslog, parsed);
   }
   // 1102. Nuix case/evidence/audit/process event
   if (/nuix/i.test(trimmed) && /case|evidence|audit|process/i.test(trimmed)) {
-    const parsed = parseNuixSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseNuixSyslog(trimmed); if (parsed) return _memoHit(parseNuixSyslog, parsed);
   }
   // 1103. Exterro legal/hold/collect/matter event
   if (/exterro/i.test(trimmed) && /legal|hold|collect|matter/i.test(trimmed)) {
-    const parsed = parseExterroSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseExterroSyslog(trimmed); if (parsed) return _memoHit(parseExterroSyslog, parsed);
   }
   // 1104. ZL Technologies zl-tech or zltech archive/ediscovery/policy event
   if (/zl-tech/i.test(trimmed) || (/zltech/i.test(trimmed) && /archive|ediscovery|policy/i.test(trimmed))) {
-    const parsed = parseZlTechSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseZlTechSyslog(trimmed); if (parsed) return _memoHit(parseZlTechSyslog, parsed);
   }
   // 1105. Veritas eDiscovery ediscovery/archive/collect/matter event
   if (/veritas/i.test(trimmed) && /ediscovery|archive|collect|matter/i.test(trimmed)) {
-    const parsed = parseVeritasEdiscSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseVeritasEdiscSyslog(trimmed); if (parsed) return _memoHit(parseVeritasEdiscSyslog, parsed);
   }
 
   // ── Batch 170 — Satellite / IoT Extended (Iridium, Inmarsat, SpaceX Starlink, AWS IoT Core, Azure IoT Hub) ──
 
   // 1076. Iridium satellite/session/terminal/message event
   if (/iridium/i.test(trimmed) && /satellite|session|terminal|message/i.test(trimmed)) {
-    const parsed = parseIridiumSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseIridiumSyslog(trimmed); if (parsed) return _memoHit(parseIridiumSyslog, parsed);
   }
   // 1077. Inmarsat terminal/satellite/session/broadband event
   if (/inmarsat/i.test(trimmed) && /terminal|satellite|session|broadband/i.test(trimmed)) {
-    const parsed = parseInmarsatSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseInmarsatSyslog(trimmed); if (parsed) return _memoHit(parseInmarsatSyslog, parsed);
   }
   // 1078. Starlink satellite/terminal/latency/obstruction event
   if (/starlink/i.test(trimmed) && /satellite|terminal|latency|obstruction/i.test(trimmed)) {
-    const parsed = parseStarlinkSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseStarlinkSyslog(trimmed); if (parsed) return _memoHit(parseStarlinkSyslog, parsed);
   }
   // 1079. AWS IoT Core iot-core or aws iot/thing/shadow/mqtt event
   if (/iot-core/i.test(trimmed) || (/aws/i.test(trimmed) && /iot|thing|shadow|mqtt/i.test(trimmed))) {
-    const parsed = parseAwsIotSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAwsIotSyslog(trimmed); if (parsed) return _memoHit(parseAwsIotSyslog, parsed);
   }
   // 1080. Azure IoT Hub iothub or azure iot/device/telemetry/twin event
   if (/iothub/i.test(trimmed) || (/azure/i.test(trimmed) && /iot|device|telemetry|twin/i.test(trimmed))) {
-    const parsed = parseAzureIotSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAzureIotSyslog(trimmed); if (parsed) return _memoHit(parseAzureIotSyslog, parsed);
   }
 
   // ── Batch 165 — Quantum-Safe / Post-Quantum Crypto (IBM Quantum-Safe, Thales, Entrust PQC, Palo Alto PQC, AWS KMS PQC) ──
 
   // 1051. IBM Quantum-Safe event
   if (/quantum-safe|ibm-pqc/i.test(trimmed)) {
-    const parsed = parseIbmQuantumSafeSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseIbmQuantumSafeSyslog(trimmed); if (parsed) return _memoHit(parseIbmQuantumSafeSyslog, parsed);
   }
   // 1052. Thales PQC pqc/kyber/dilithium/quantum event
   if (/thales/i.test(trimmed) && /pqc|kyber|dilithium|quantum/i.test(trimmed)) {
-    const parsed = parseThalesPqcSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseThalesPqcSyslog(trimmed); if (parsed) return _memoHit(parseThalesPqcSyslog, parsed);
   }
   // 1053. Entrust PQC pqc/quantum/hybrid/cert event
   if (/entrust/i.test(trimmed) && /pqc|quantum|hybrid|cert/i.test(trimmed)) {
-    const parsed = parseEntrustPqcSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseEntrustPqcSyslog(trimmed); if (parsed) return _memoHit(parseEntrustPqcSyslog, parsed);
   }
   // 1054. Palo Alto PQC quantum/pqc event
   if (/palo-pqc/i.test(trimmed) || (/paloalto/i.test(trimmed) && /quantum|pqc/i.test(trimmed))) {
-    const parsed = parsePaloPqcSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parsePaloPqcSyslog(trimmed); if (parsed) return _memoHit(parsePaloPqcSyslog, parsed);
   }
   // 1055. AWS KMS PQC pqc/quantum/ml-kem/hybrid event
   if (/kms/i.test(trimmed) && /pqc|quantum|ml-kem|hybrid/i.test(trimmed)) {
-    const parsed = parseKmsPqcSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseKmsPqcSyslog(trimmed); if (parsed) return _memoHit(parseKmsPqcSyslog, parsed);
   }
 
   // ── Batch 160 — Serverless / FaaS Security (AWS Lambda, Azure Functions, GCP Cloud Functions, Cloudflare Workers, Fastly Compute) ──
 
   // 1001. AWS Lambda function/invoke/cold/timeout/error event
   if (/lambda/i.test(trimmed) && /function|invoke|cold|timeout|error/i.test(trimmed)) {
-    const parsed = parseLambdaSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseLambdaSyslog(trimmed); if (parsed) return _memoHit(parseLambdaSyslog, parsed);
   }
   // 1002. Azure Functions host/trigger/binding event
   if (/azure-functions|Functions/i.test(trimmed) && (/azure-functions/i.test(trimmed) || /host|trigger|binding/i.test(trimmed))) {
-    const parsed = parseAzureFuncSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAzureFuncSyslog(trimmed); if (parsed) return _memoHit(parseAzureFuncSyslog, parsed);
   }
   // 1003. GCP Cloud Functions execution/function/trigger event
   if (/cloudfunctions/i.test(trimmed) && /execution|function|trigger/i.test(trimmed)) {
-    const parsed = parseGcpFuncSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseGcpFuncSyslog(trimmed); if (parsed) return _memoHit(parseGcpFuncSyslog, parsed);
   }
   // 1004. Cloudflare Workers worker/script/request/cpu event
   if (/cloudflare/i.test(trimmed) && /worker|script|request|cpu/i.test(trimmed)) {
-    const parsed = parseCfWorkersSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCfWorkersSyslog(trimmed); if (parsed) return _memoHit(parseCfWorkersSyslog, parsed);
   }
   // 1005. Fastly Compute compute/wasm/service/request event
   if (/fastly/i.test(trimmed) && /compute|wasm|service|request/i.test(trimmed)) {
-    const parsed = parseFastlyComputeSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseFastlyComputeSyslog(trimmed); if (parsed) return _memoHit(parseFastlyComputeSyslog, parsed);
   }
 
   // ── Batch 159 — Service Mesh Security (Istio, Envoy, Linkerd, Consul Connect, AWS App Mesh) ──
 
   // 991. Istio policy/authz/access/mixer/pilot event
   if (/istio/i.test(trimmed) && /policy|authz|access|mixer|pilot/i.test(trimmed)) {
-    const parsed = parseIstioSyslogB159(trimmed); if (parsed) return parsed;
+    const parsed = parseIstioSyslogB159(trimmed); if (parsed) return _memoHit(parseIstioSyslogB159, parsed);
   }
   // 992. Envoy upstream/downstream/route/cluster/filter event
   if (/envoy/i.test(trimmed) && /upstream|downstream|route|cluster|filter/i.test(trimmed)) {
-    const parsed = parseEnvoySyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseEnvoySyslog(trimmed); if (parsed) return _memoHit(parseEnvoySyslog, parsed);
   }
   // 993. Linkerd proxy/tap/route/retry event
   if (/linkerd/i.test(trimmed) && /proxy|tap|route|retry/i.test(trimmed)) {
-    const parsed = parseLinkerdSyslogB159(trimmed); if (parsed) return parsed;
+    const parsed = parseLinkerdSyslogB159(trimmed); if (parsed) return _memoHit(parseLinkerdSyslogB159, parsed);
   }
   // 994. Consul Connect connect/intention/service/mesh event
   if (/consul/i.test(trimmed) && /connect|intention|service|mesh/i.test(trimmed)) {
-    const parsed = parseConsulConnectSyslogB159(trimmed); if (parsed) return parsed;
+    const parsed = parseConsulConnectSyslogB159(trimmed); if (parsed) return _memoHit(parseConsulConnectSyslogB159, parsed);
   }
   // 995. AWS App Mesh virtual/route/envoy event
   if (/appmesh|app-mesh/i.test(trimmed)) {
-    const parsed = parseAppMeshSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAppMeshSyslog(trimmed); if (parsed) return _memoHit(parseAppMeshSyslog, parsed);
   }
 
   // ── Batch 158 — Messaging / Event Streaming Security (Kafka, RabbitMQ, ActiveMQ, NATS, Apache Pulsar) ──
 
   // 981. Apache Kafka topic/consumer/producer/broker/partition event
   if (/kafka/i.test(trimmed) && /topic|consumer|producer|broker|partition/i.test(trimmed)) {
-    const parsed = parseKafkaSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseKafkaSyslog(trimmed); if (parsed) return _memoHit(parseKafkaSyslog, parsed);
   }
   // 982. RabbitMQ queue/exchange/channel/connection event
   if (/rabbitmq/i.test(trimmed) && /queue|exchange|channel|connection/i.test(trimmed)) {
-    const parsed = parseRabbitMqSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseRabbitMqSyslog(trimmed); if (parsed) return _memoHit(parseRabbitMqSyslog, parsed);
   }
   // 983. ActiveMQ broker/queue/topic/destination event
   if (/activemq/i.test(trimmed) && /broker|queue|topic|destination/i.test(trimmed)) {
-    const parsed = parseActiveMqSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseActiveMqSyslog(trimmed); if (parsed) return _memoHit(parseActiveMqSyslog, parsed);
   }
   // 984. NATS server/subject/client/publish event
   if (/\bnats\b/i.test(trimmed) && /server|subject|client|publish/i.test(trimmed)) {
-    const parsed = parseNatsSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseNatsSyslog(trimmed); if (parsed) return _memoHit(parseNatsSyslog, parsed);
   }
   // 985. Apache Pulsar broker/topic/subscription/namespace event
   if (/pulsar/i.test(trimmed) && /broker|topic|subscription|namespace/i.test(trimmed)) {
-    const parsed = parsePulsarSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parsePulsarSyslog(trimmed); if (parsed) return _memoHit(parsePulsarSyslog, parsed);
   }
 
   // ── Batch 157 — Git / SCM Security (GitHub Advanced Security, GitLab SAST, Bitbucket, Azure DevOps, Gerrit) ──
 
   // 971. GitHub Advanced Security secret/code-scan/dependabot/advisory event
   if (/github/i.test(trimmed) && /secret|code-scan|dependabot|advisory/i.test(trimmed)) {
-    const parsed = parseGithubAdvSecSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseGithubAdvSecSyslog(trimmed); if (parsed) return _memoHit(parseGithubAdvSecSyslog, parsed);
   }
   // 972. GitLab SAST/DAST/scan/finding/secret event
   if (/gitlab/i.test(trimmed) && /sast|dast|scan|finding|secret/i.test(trimmed)) {
-    const parsed = parseGitlabSastSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseGitlabSastSyslog(trimmed); if (parsed) return _memoHit(parseGitlabSastSyslog, parsed);
   }
   // 973. Bitbucket push/repo/branch/pr/access event
   if (/bitbucket/i.test(trimmed) && /push|repo|branch|pr|access/i.test(trimmed)) {
-    const parsed = parseBitbucketSyslogB157(trimmed); if (parsed) return parsed;
+    const parsed = parseBitbucketSyslogB157(trimmed); if (parsed) return _memoHit(parseBitbucketSyslogB157, parsed);
   }
   // 974. Azure DevOps pipeline/repo/release event
   if (/azure-devops/i.test(trimmed) || (/devops/i.test(trimmed) && /pipeline|repo|release/i.test(trimmed))) {
-    const parsed = parseAzureDevOpsSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAzureDevOpsSyslog(trimmed); if (parsed) return _memoHit(parseAzureDevOpsSyslog, parsed);
   }
   // 975. Gerrit change/review/merge/push event
   if (/gerrit/i.test(trimmed) && /change|review|merge|push/i.test(trimmed)) {
-    const parsed = parseGerritSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseGerritSyslog(trimmed); if (parsed) return _memoHit(parseGerritSyslog, parsed);
   }
 
   // ── Batch 156 — Supply Chain Security (SLSA, Sigstore, in-toto, FOSSA, Dependency-Track) ──
 
   // 961. SLSA provenance/build/attestation event
   if (/slsa/i.test(trimmed) && /provenance|build|attestation/i.test(trimmed)) {
-    const parsed = parseSlsaSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSlsaSyslog(trimmed); if (parsed) return _memoHit(parseSlsaSyslog, parsed);
   }
   // 962. Sigstore cosign/rekor/fulcio/sign event
   if (/sigstore/i.test(trimmed) && /cosign|rekor|fulcio|sign/i.test(trimmed)) {
-    const parsed = parseSigstoreSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSigstoreSyslog(trimmed); if (parsed) return _memoHit(parseSigstoreSyslog, parsed);
   }
   // 963. in-toto supply chain attestation event
   if (/in-toto|INTOTO/i.test(trimmed)) {
-    const parsed = parseInTotoSyslogB156(trimmed); if (parsed) return parsed;
+    const parsed = parseInTotoSyslogB156(trimmed); if (parsed) return _memoHit(parseInTotoSyslogB156, parsed);
   }
   // 964. FOSSA license/vuln/dependency/scan event
   if (/fossa/i.test(trimmed) && /license|vuln|dependency|scan/i.test(trimmed)) {
-    const parsed = parseFossaSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseFossaSyslog(trimmed); if (parsed) return _memoHit(parseFossaSyslog, parsed);
   }
   // 965. Dependency-Track component/vulnerability event
   if (/dependency-track|DEPTRACK/i.test(trimmed)) {
-    const parsed = parseDepTrackSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseDepTrackSyslog(trimmed); if (parsed) return _memoHit(parseDepTrackSyslog, parsed);
   }
 
   // ── Batch 155 — Social Engineering / Phishing Platforms (KnowBe4, Proofpoint SA, Cofense, Infosec IQ, Mimecast Awareness) ──
 
   // 951. KnowBe4 phishing/training campaign event
   if (/knowbe4/i.test(trimmed) && /phish|training|click|campaign/i.test(trimmed)) {
-    const parsed = parseKnowBe4SyslogB155(trimmed); if (parsed) return parsed;
+    const parsed = parseKnowBe4SyslogB155(trimmed); if (parsed) return _memoHit(parseKnowBe4SyslogB155, parsed);
   }
   // 952. Proofpoint Security Awareness simulation/training event
   if (/proofpoint/i.test(trimmed) && /awareness|simulation|phish|training/i.test(trimmed)) {
-    const parsed = parseProofpointSaSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseProofpointSaSyslog(trimmed); if (parsed) return _memoHit(parseProofpointSaSyslog, parsed);
   }
   // 953. Cofense phishing report/click event
   if (/cofense/i.test(trimmed) && /phish|report|click|reporter/i.test(trimmed)) {
-    const parsed = parseCofenseB155Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCofenseB155Syslog(trimmed); if (parsed) return _memoHit(parseCofenseB155Syslog, parsed);
   }
   // 954. Infosec IQ security awareness event
   if (/infoseciq|INFOSECIQ/i.test(trimmed)) {
-    const parsed = parseInfosecIqSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseInfosecIqSyslog(trimmed); if (parsed) return _memoHit(parseInfosecIqSyslog, parsed);
   }
   // 955. Mimecast Awareness training/phishing event
   if (/mimecast/i.test(trimmed) && /awareness|training|phish/i.test(trimmed)) {
-    const parsed = parseMimecastAwareSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseMimecastAwareSyslog(trimmed); if (parsed) return _memoHit(parseMimecastAwareSyslog, parsed);
   }
 
   // ── Batch 154 — Data Warehouse / Analytics Security (Snowflake ext, Databricks, BigQuery ext, Redshift ext, Palantir) ──
 
   // 941. Snowflake query/login/grant/role event (extended)
   if (/snowflake/i.test(trimmed) && /query|login|grant|role|warehouse/i.test(trimmed)) {
-    const parsed = parseSnowflakeExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSnowflakeExtSyslog(trimmed); if (parsed) return _memoHit(parseSnowflakeExtSyslog, parsed);
   }
   // 942. Databricks cluster/notebook/job event (extended)
   if (/databricks/i.test(trimmed) && /cluster|notebook|job|workspace/i.test(trimmed)) {
-    const parsed = parseDatabricksExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseDatabricksExtSyslog(trimmed); if (parsed) return _memoHit(parseDatabricksExtSyslog, parsed);
   }
   // 943. BigQuery query/dataset/table/job event (extended)
   if (/bigquery/i.test(trimmed) && /query|dataset|table|job/i.test(trimmed)) {
-    const parsed = parseBigQueryExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseBigQueryExtSyslog(trimmed); if (parsed) return _memoHit(parseBigQueryExtSyslog, parsed);
   }
   // 944. Redshift query/user/group event (extended)
   if (/redshift/i.test(trimmed) && /query|user|group|copy/i.test(trimmed)) {
-    const parsed = parseRedshiftExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseRedshiftExtSyslog(trimmed); if (parsed) return _memoHit(parseRedshiftExtSyslog, parsed);
   }
   // 945. Palantir Foundry dataset/pipeline event
   if (/palantir/i.test(trimmed) && /foundry|apollo|dataset|pipeline/i.test(trimmed)) {
-    const parsed = parsePalantirSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parsePalantirSyslog(trimmed); if (parsed) return _memoHit(parsePalantirSyslog, parsed);
   }
 
   // ── Batch 153 — Observability / APM Extended (Datadog APM, New Relic extended, Dynatrace extended, AppDynamics, Elastic APM) ──
 
   // 931. Datadog APM trace/span event
   if (/datadog/i.test(trimmed) && /apm|trace|span|service/i.test(trimmed)) {
-    const parsed = parseDatadogApmSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseDatadogApmSyslog(trimmed); if (parsed) return _memoHit(parseDatadogApmSyslog, parsed);
   }
   // 932. New Relic APM trace/error event (extended)
   if (/newrelic|new-relic/i.test(trimmed) && /apm|trace|error|alert/i.test(trimmed)) {
-    const parsed = parseNewRelicExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseNewRelicExtSyslog(trimmed); if (parsed) return _memoHit(parseNewRelicExtSyslog, parsed);
   }
   // 933. Dynatrace problem/event/entity event (extended)
   if (/dynatrace/i.test(trimmed) && /problem|event|entity|trace/i.test(trimmed)) {
-    const parsed = parseDynatraceExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseDynatraceExtSyslog(trimmed); if (parsed) return _memoHit(parseDynatraceExtSyslog, parsed);
   }
   // 934. AppDynamics event/alert/violation event
   if (/appdynamics/i.test(trimmed) && /event|alert|violation|tier/i.test(trimmed)) {
-    const parsed = parseAppDynamicsSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAppDynamicsSyslog(trimmed); if (parsed) return _memoHit(parseAppDynamicsSyslog, parsed);
   }
   // 935. Elastic APM trace/transaction event
   if (/elastic/i.test(trimmed) && /apm|trace|transaction|error/i.test(trimmed)) {
-    const parsed = parseElasticApmSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseElasticApmSyslog(trimmed); if (parsed) return _memoHit(parseElasticApmSyslog, parsed);
   }
 
   // ── Batch 152 — Cloud Security Posture (Wiz extended, Orca extended, Lacework extended, Prisma Cloud extended, Aqua Wave) ──
 
   // 921. Wiz issue/finding/risk event (extended)
   if (/\bwiz\b/i.test(trimmed) && /issue|finding|cloud|risk|cspm/i.test(trimmed)) {
-    const parsed = parseWizExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseWizExtSyslog(trimmed); if (parsed) return _memoHit(parseWizExtSyslog, parsed);
   }
   // 922. Orca alert/risk/asset event (extended)
   if (/\borca\b/i.test(trimmed) && /alert|risk|asset|shift/i.test(trimmed)) {
-    const parsed = parseOrcaExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseOrcaExtSyslog(trimmed); if (parsed) return _memoHit(parseOrcaExtSyslog, parsed);
   }
   // 923. Lacework event/policy/alert event (extended)
   if (/lacework/i.test(trimmed) && /event|policy|alert|anomaly/i.test(trimmed)) {
-    const parsed = parseLaceworkExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseLaceworkExtSyslog(trimmed); if (parsed) return _memoHit(parseLaceworkExtSyslog, parsed);
   }
   // 924. Prisma Cloud alert/policy/compliance event (extended)
   if (/prisma/i.test(trimmed) && /alert|policy|compliance|runtime/i.test(trimmed)) {
-    const parsed = parsePrismaExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parsePrismaExtSyslog(trimmed); if (parsed) return _memoHit(parsePrismaExtSyslog, parsed);
   }
   // 925. Aqua Wave supply chain/SBOM event
   if (/\baqua\b/i.test(trimmed) && /wave|shift|supply|sbom/i.test(trimmed)) {
-    const parsed = parseAquaWaveSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAquaWaveSyslog(trimmed); if (parsed) return _memoHit(parseAquaWaveSyslog, parsed);
   }
 
   // ── Batch 151 — SCADA / Industrial Protocols (OSIsoft PI, GE Proficy, Honeywell Experion, Emerson DeltaV, Yokogawa Centum) ──
 
   // 911. OSIsoft PI tag/data/asset event
   if (/osisoft|pi-server/i.test(trimmed) && /tag|data|asset/i.test(trimmed)) {
-    const parsed = parseOsiSoftPiSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseOsiSoftPiSyslog(trimmed); if (parsed) return _memoHit(parseOsiSoftPiSyslog, parsed);
   }
   // 912. GE Proficy industrial event
   if (/proficy|GE-PROFICY/i.test(trimmed)) {
-    const parsed = parseGeProficySyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseGeProficySyslog(trimmed); if (parsed) return _memoHit(parseGeProficySyslog, parsed);
   }
   // 913. Honeywell Experion DCS controller/alarm event
   if (/experion/i.test(trimmed) && /dcs|controller|alarm/i.test(trimmed)) {
-    const parsed = parseHoneywellExperionSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseHoneywellExperionSyslog(trimmed); if (parsed) return _memoHit(parseHoneywellExperionSyslog, parsed);
   }
   // 914. Emerson DeltaV DCS controller/batch event
   if (/deltav/i.test(trimmed) && /dcs|controller|batch/i.test(trimmed)) {
-    const parsed = parseEmersonDeltaVSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseEmersonDeltaVSyslog(trimmed); if (parsed) return _memoHit(parseEmersonDeltaVSyslog, parsed);
   }
   // 915. Yokogawa Centum DCS plant event
   if (/yokogawa/i.test(trimmed) && /centum|dcs|plant/i.test(trimmed)) {
-    const parsed = parseYokogawaSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseYokogawaSyslog(trimmed); if (parsed) return _memoHit(parseYokogawaSyslog, parsed);
   }
 
   // ── Batch 150 — Healthcare / HIPAA (Epic EHR, Cerner, Meditech, Imprivata, Nuance) ────────────────
 
   // 896. Epic EHR patient/access audit event
   if (/\bepic\b/i.test(trimmed) && /ehr|patient|access|audit/i.test(trimmed)) {
-    const parsed = parseEpicEhrSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseEpicEhrSyslog(trimmed); if (parsed) return _memoHit(parseEpicEhrSyslog, parsed);
   }
   // 897. Cerner EHR patient/access audit event
   if (/\bcerner\b/i.test(trimmed) && /powerchart|patient|access|audit/i.test(trimmed)) {
-    const parsed = parseCernerSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCernerSyslog(trimmed); if (parsed) return _memoHit(parseCernerSyslog, parsed);
   }
   // 898. Meditech EHR patient/access audit event
   if (/\bmeditech\b/i.test(trimmed) && /patient|access|audit|ehr/i.test(trimmed)) {
-    const parsed = parseMeditechSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseMeditechSyslog(trimmed); if (parsed) return _memoHit(parseMeditechSyslog, parsed);
   }
   // 899. Imprivata clinical SSO/access event
   if (/\bimprivata\b/i.test(trimmed) && /sso|access|clinical|auth/i.test(trimmed)) {
-    const parsed = parseImprivataSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseImprivataSyslog(trimmed); if (parsed) return _memoHit(parseImprivataSyslog, parsed);
   }
   // 900. Nuance Dragon clinical voice/transcription event
   if (/\bnuance\b/i.test(trimmed) && /dragon|clinical|voice|transcription/i.test(trimmed)) {
-    const parsed = parseNuanceSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseNuanceSyslog(trimmed); if (parsed) return _memoHit(parseNuanceSyslog, parsed);
   }
 
   // ── Batch 149 — Financial Services / PCI (Actimize, NICE Actimize, Bottomline, Featurespace, BioCatch) ──
 
   // 901. Actimize fraud/risk alert event
   if (/\bactimize\b/i.test(trimmed) && /alert|case|risk|fraud/i.test(trimmed)) {
-    const parsed = parseActimizeSyslogB149(trimmed); if (parsed) return parsed;
+    const parsed = parseActimizeSyslogB149(trimmed); if (parsed) return _memoHit(parseActimizeSyslogB149, parsed);
   }
   // 902. NICE Actimize event
   if (/nice-actimize|NICE-ACTIMIZE/i.test(trimmed)) {
-    const parsed = parseNiceActimizeSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseNiceActimizeSyslog(trimmed); if (parsed) return _memoHit(parseNiceActimizeSyslog, parsed);
   }
   // 903. Bottomline payment/fraud transaction event
   if (/\bbottomline\b/i.test(trimmed) && /payment|fraud|transaction/i.test(trimmed)) {
-    const parsed = parseBottomlineSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseBottomlineSyslog(trimmed); if (parsed) return _memoHit(parseBottomlineSyslog, parsed);
   }
   // 904. Featurespace ARIC adaptive risk event
   if (/\bfeaturespace\b/i.test(trimmed) && /aric|adaptive|risk/i.test(trimmed)) {
-    const parsed = parseFeaturespaceSyslogB149(trimmed); if (parsed) return parsed;
+    const parsed = parseFeaturespaceSyslogB149(trimmed); if (parsed) return _memoHit(parseFeaturespaceSyslogB149, parsed);
   }
   // 905. BioCatch behavioral biometrics session/risk event
   if (/\bbiocatch\b/i.test(trimmed) && /session|behavior|risk/i.test(trimmed)) {
-    const parsed = parseBioCatchSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseBioCatchSyslog(trimmed); if (parsed) return _memoHit(parseBioCatchSyslog, parsed);
   }
 
   // ── Batch 148 — Zero Trust / Identity (BeyondCorp, Cloudflare Access, Zscaler ZPA, Netskope ZTNA, Illumio) ──
 
   // 906. BeyondCorp zero trust access event
   if (/beyondcorp|BEYONDCORP/i.test(trimmed)) {
-    const parsed = parseBeyondCorpSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseBeyondCorpSyslog(trimmed); if (parsed) return _memoHit(parseBeyondCorpSyslog, parsed);
   }
   // 907. Cloudflare Access gateway/identity event
   if (/\bcloudflare\b/i.test(trimmed) && /access|gateway|identity|zero/i.test(trimmed)) {
-    const parsed = parseCfAccessSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCfAccessSyslog(trimmed); if (parsed) return _memoHit(parseCfAccessSyslog, parsed);
   }
   // 908. Zscaler ZPA private access/connector event
   if (/\bzscaler\b/i.test(trimmed) && /zpa|private|access|connector/i.test(trimmed)) {
-    const parsed = parseZscalerZpaSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseZscalerZpaSyslog(trimmed); if (parsed) return _memoHit(parseZscalerZpaSyslog, parsed);
   }
   // 909. Netskope ZTNA private/tunnel/connector event
   if (/\bnetskope\b/i.test(trimmed) && /ztna|private|tunnel|connector/i.test(trimmed)) {
-    const parsed = parseNetskopeB148Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseNetskopeB148Syslog(trimmed); if (parsed) return _memoHit(parseNetskopeB148Syslog, parsed);
   }
   // 910. Illumio micro-segmentation flow/workload event
   if (/\billumio\b/i.test(trimmed) && /flow|traffic|workload|policy/i.test(trimmed)) {
-    const parsed = parseIllumioSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseIllumioSyslog(trimmed); if (parsed) return _memoHit(parseIllumioSyslog, parsed);
   }
 
   // ── Batch 147 — Log Management / SIEM Aggregators (Logstash, Fluentd, Vector, Cribl Stream, Graylog extended) ──
 
   // 911. Logstash pipeline/filter event
   if (/\blogstash\b/i.test(trimmed) && /pipeline|event|filter|input/i.test(trimmed)) {
-    const parsed = parseLogstashSyslogB147(trimmed); if (parsed) return parsed;
+    const parsed = parseLogstashSyslogB147(trimmed); if (parsed) return _memoHit(parseLogstashSyslogB147, parsed);
   }
   // 912. Fluentd tag/record/buffer event
   if (/\bfluentd\b/i.test(trimmed) && /tag|record|buffer|plugin/i.test(trimmed)) {
-    const parsed = parseFluentdSyslogB147(trimmed); if (parsed) return parsed;
+    const parsed = parseFluentdSyslogB147(trimmed); if (parsed) return _memoHit(parseFluentdSyslogB147, parsed);
   }
   // 913. Vector component/source/sink event
   if (/\bvector\b/i.test(trimmed) && /component|source|sink|transform/i.test(trimmed)) {
-    const parsed = parseVectorSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseVectorSyslog(trimmed); if (parsed) return _memoHit(parseVectorSyslog, parsed);
   }
   // 914. Cribl Stream pipeline/route event
   if (/\bcribl\b/i.test(trimmed) && /pipeline|route|pack|source/i.test(trimmed)) {
-    const parsed = parseCriblSyslogB147(trimmed); if (parsed) return parsed;
+    const parsed = parseCriblSyslogB147(trimmed); if (parsed) return _memoHit(parseCriblSyslogB147, parsed);
   }
   // 915. Graylog extended stream/alert/search event
   if (/\bgraylog\b/i.test(trimmed) && /stream|alert|search|input/i.test(trimmed)) {
-    const parsed = parseGraylogExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseGraylogExtSyslog(trimmed); if (parsed) return _memoHit(parseGraylogExtSyslog, parsed);
   }
 
   // ── Batch 146 — Container/K8s Runtime Security (Falco extended, Sysdig, Aqua Security, Anchore, Snyk Container) ──
 
   // 916. Falco extended syscall/container/k8s audit event
   if (/\bfalco\b/i.test(trimmed) && /syscall|container|k8s|audit/i.test(trimmed)) {
-    const parsed = parseFalcoExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseFalcoExtSyslog(trimmed); if (parsed) return _memoHit(parseFalcoExtSyslog, parsed);
   }
   // 917. Sysdig container/syscall event
   if (/\bsysdig\b/i.test(trimmed) && /event|container|syscall/i.test(trimmed)) {
-    const parsed = parseSysdigB146Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSysdigB146Syslog(trimmed); if (parsed) return _memoHit(parseSysdigB146Syslog, parsed);
   }
   // 918. Aqua Security container/scan/runtime event
   if (/\baqua\b/i.test(trimmed) && /container|scan|runtime|policy/i.test(trimmed)) {
-    const parsed = parseAquaSecuritySyslogB146(trimmed); if (parsed) return parsed;
+    const parsed = parseAquaSecuritySyslogB146(trimmed); if (parsed) return _memoHit(parseAquaSecuritySyslogB146, parsed);
   }
   // 919. Anchore image/vulnerability/policy scan event
   if (/\banchore\b/i.test(trimmed) && /image|vuln|policy|scan/i.test(trimmed)) {
-    const parsed = parseAnchoreSyslogB146(trimmed); if (parsed) return parsed;
+    const parsed = parseAnchoreSyslogB146(trimmed); if (parsed) return _memoHit(parseAnchoreSyslogB146, parsed);
   }
   // 920. Snyk Container image/layer/base vulnerability event
   if (/\bsnyk\b/i.test(trimmed) && /container|image|layer|base/i.test(trimmed)) {
-    const parsed = parseSnykContainerSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSnykContainerSyslog(trimmed); if (parsed) return _memoHit(parseSnykContainerSyslog, parsed);
   }
 
   // ── Batch 145 — Wireless / WiFi Security (Cisco WLC ext, Aruba ClearPass, Ruckus ext, Juniper Mist ext, FortiAP) ──
 
   // 891. Cisco WLC extended wireless event
   if (/\bwlc\b/i.test(trimmed) && /station|client|assoc|auth/i.test(trimmed)) {
-    const parsed = parseCiscoWlcExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCiscoWlcExtSyslog(trimmed); if (parsed) return _memoHit(parseCiscoWlcExtSyslog, parsed);
   }
   // 892. Aruba ClearPass NAC event
   if (/clearpass|CLEARPASS/i.test(trimmed)) {
-    const parsed = parseArubaClpSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseArubaClpSyslog(trimmed); if (parsed) return _memoHit(parseArubaClpSyslog, parsed);
   }
   // 893. Ruckus extended AP/WLAN event
   if (/ruckus/i.test(trimmed) && /\bap\b|client|wlan|radius/i.test(trimmed)) {
-    const parsed = parseRuckusExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseRuckusExtSyslog(trimmed); if (parsed) return _memoHit(parseRuckusExtSyslog, parsed);
   }
   // 894. Juniper Mist extended WiFi event
   if (/\bmist\b/i.test(trimmed) && /wifi|client|event|anomaly/i.test(trimmed)) {
-    const parsed = parseJuniperMistExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseJuniperMistExtSyslog(trimmed); if (parsed) return _memoHit(parseJuniperMistExtSyslog, parsed);
   }
   // 895. Fortinet FortiAP wireless event
   if (/fortiap/i.test(trimmed) || /fortinet.*(fortiap|wireless-controller)/i.test(trimmed)) {
-    const parsed = parseFortiApSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseFortiApSyslog(trimmed); if (parsed) return _memoHit(parseFortiApSyslog, parsed);
   }
 
   // ── Batch 144 — PKI / Certificate Management (Venafi, DigiCert, Sectigo, AppViewX, cert-manager) ──
 
   // 896. Venafi certificate lifecycle event
   if (/venafi/i.test(trimmed) && /cert|tls|ssl|expir/i.test(trimmed)) {
-    const parsed = parseVenafiSyslogB144(trimmed); if (parsed) return parsed;
+    const parsed = parseVenafiSyslogB144(trimmed); if (parsed) return _memoHit(parseVenafiSyslogB144, parsed);
   }
   // 897. DigiCert certificate event
   if (/digicert/i.test(trimmed) && /cert|issu|revok/i.test(trimmed)) {
-    const parsed = parseDigiCertSyslogB144(trimmed); if (parsed) return parsed;
+    const parsed = parseDigiCertSyslogB144(trimmed); if (parsed) return _memoHit(parseDigiCertSyslogB144, parsed);
   }
   // 898. Sectigo SSL/cert event
   if (/sectigo/i.test(trimmed) && /cert|ssl|order/i.test(trimmed)) {
-    const parsed = parseSectigoSyslogB144(trimmed); if (parsed) return parsed;
+    const parsed = parseSectigoSyslogB144(trimmed); if (parsed) return _memoHit(parseSectigoSyslogB144, parsed);
   }
   // 899. AppViewX certificate automation event
   if (/appviewx|APP-VIEWX/i.test(trimmed)) {
-    const parsed = parseAppViewXSyslogB144(trimmed); if (parsed) return parsed;
+    const parsed = parseAppViewXSyslogB144(trimmed); if (parsed) return _memoHit(parseAppViewXSyslogB144, parsed);
   }
   // 900. cert-manager Kubernetes certificate event
   if (/cert-manager/i.test(trimmed) && /certificate|renew|issuer/i.test(trimmed)) {
-    const parsed = parseCertManagerSyslogB144(trimmed); if (parsed) return parsed;
+    const parsed = parseCertManagerSyslogB144(trimmed); if (parsed) return _memoHit(parseCertManagerSyslogB144, parsed);
   }
 
   // ── Batch 143 — SD-WAN / SASE (Cisco Viptela, VMware VeloCloud, Palo Alto Prisma SD-WAN, Fortinet SD-WAN, Cato Networks) ──
 
   // 901. Cisco Viptela SD-WAN event
   if (/viptela/i.test(trimmed) || /sdwan.*cisco|cisco.*sdwan/i.test(trimmed)) {
-    const parsed = parseViptelaSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseViptelaSyslog(trimmed); if (parsed) return _memoHit(parseViptelaSyslog, parsed);
   }
   // 902. VMware VeloCloud SD-WAN event
   if (/velocloud|VELOCLOUD/i.test(trimmed)) {
-    const parsed = parseVeloCloudSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseVeloCloudSyslog(trimmed); if (parsed) return _memoHit(parseVeloCloudSyslog, parsed);
   }
   // 903. Palo Alto Prisma SD-WAN event
   if (/prisma-sdwan|CloudGenix/i.test(trimmed)) {
-    const parsed = parsePrismaSdwanSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parsePrismaSdwanSyslog(trimmed); if (parsed) return _memoHit(parsePrismaSdwanSyslog, parsed);
   }
   // 904. Fortinet SD-WAN event
   if (/fortiswan/i.test(trimmed) || /fortinet.*sdwan|sdwan.*fortinet/i.test(trimmed)) {
-    const parsed = parseFortisdwanSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseFortisdwanSyslog(trimmed); if (parsed) return _memoHit(parseFortisdwanSyslog, parsed);
   }
   // 905. Cato Networks SASE event
   if (/\bcato\b/i.test(trimmed) && /sase|network|event/i.test(trimmed)) {
-    const parsed = parseCatoSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCatoSyslog(trimmed); if (parsed) return _memoHit(parseCatoSyslog, parsed);
   }
 
   // ── Batch 142 — DLP Extended (Forcepoint DLP, Digital Guardian, Nightfall, Cyberhaven, BigID) ──
 
   // 906. Forcepoint DLP policy/incident event
   if (/forcepoint/i.test(trimmed) && /dlp|policy|incident/i.test(trimmed)) {
-    const parsed = parseForcepointDlpSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseForcepointDlpSyslog(trimmed); if (parsed) return _memoHit(parseForcepointDlpSyslog, parsed);
   }
   // 907. Digital Guardian DLP event
   if (/digital-guardian|DIGITAL-GUARDIAN/i.test(trimmed)) {
-    const parsed = parseDigitalGuardianSyslogB142(trimmed); if (parsed) return parsed;
+    const parsed = parseDigitalGuardianSyslogB142(trimmed); if (parsed) return _memoHit(parseDigitalGuardianSyslogB142, parsed);
   }
   // 908. Nightfall DLP detection event
   if (/nightfall/i.test(trimmed) && /detection|violation|sensitive/i.test(trimmed)) {
-    const parsed = parseNightfallSyslogB142(trimmed); if (parsed) return parsed;
+    const parsed = parseNightfallSyslogB142(trimmed); if (parsed) return _memoHit(parseNightfallSyslogB142, parsed);
   }
   // 909. Cyberhaven data exfiltration event
   if (/cyberhaven/i.test(trimmed) && /data|exfil|policy/i.test(trimmed)) {
-    const parsed = parseCybehavenSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCybehavenSyslog(trimmed); if (parsed) return _memoHit(parseCybehavenSyslog, parsed);
   }
   // 910. BigID data privacy/risk event
   if (/bigid/i.test(trimmed) && /data|privacy|risk/i.test(trimmed)) {
-    const parsed = parseBigIdSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseBigIdSyslog(trimmed); if (parsed) return _memoHit(parseBigIdSyslog, parsed);
   }
 
   // ── Batch 141 — Bot/Fraud Detection (DataDome, HUMAN Security, PerimeterX, Kount, Riskified) ──
 
   // 911. DataDome bot detection event
   if (/datadome|DATADOME/i.test(trimmed)) {
-    const parsed = parseDataDomeSyslogB141(trimmed); if (parsed) return parsed;
+    const parsed = parseDataDomeSyslogB141(trimmed); if (parsed) return _memoHit(parseDataDomeSyslogB141, parsed);
   }
   // 912. HUMAN Security bot mitigation event
   if (/human-security|HUMAN-SECURITY|PerimeterX/i.test(trimmed)) {
-    const parsed = parseHumanSecuritySyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseHumanSecuritySyslog(trimmed); if (parsed) return _memoHit(parseHumanSecuritySyslog, parsed);
   }
   // 913. PerimeterX bot attack/block event
   if (/perimeterx/i.test(trimmed) && /bot|attack|block/i.test(trimmed)) {
-    const parsed = parsePerimeterXSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parsePerimeterXSyslog(trimmed); if (parsed) return _memoHit(parsePerimeterXSyslog, parsed);
   }
   // 914. Kount fraud/order risk event
   if (/kount/i.test(trimmed) && /fraud|order|risk/i.test(trimmed)) {
-    const parsed = parseKountSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseKountSyslog(trimmed); if (parsed) return _memoHit(parseKountSyslog, parsed);
   }
   // 915. Riskified order/fraud/chargeback event
   if (/riskified/i.test(trimmed) && /order|fraud|chargeback/i.test(trimmed)) {
-    const parsed = parseRiskifiedSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseRiskifiedSyslog(trimmed); if (parsed) return _memoHit(parseRiskifiedSyslog, parsed);
   }
 
   // ── Batch 140 — API Security (Salt Security, Noname, Traceable AI, Apigee, Cequence) ────────────
 
   // 886. Salt Security API protection event
   if (/salt-security|SALT-SECURITY/i.test(trimmed)) {
-    const parsed = parseSaltSecuritySyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSaltSecuritySyslog(trimmed); if (parsed) return _memoHit(parseSaltSecuritySyslog, parsed);
   }
   // 887. Noname Security API anomaly event
   if (/\bnoname\b/i.test(trimmed) && /\b(?:api|attack|anomaly)\b/i.test(trimmed)) {
-    const parsed = parseNonameSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseNonameSyslog(trimmed); if (parsed) return _memoHit(parseNonameSyslog, parsed);
   }
   // 888. Traceable AI API threat event
   if (/\btraceable\b/i.test(trimmed) && /\b(?:api|threat|trace)\b/i.test(trimmed)) {
-    const parsed = parseTraceableSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseTraceableSyslog(trimmed); if (parsed) return _memoHit(parseTraceableSyslog, parsed);
   }
   // 889. Apigee API gateway event
   if (/\bapigee\b/i.test(trimmed) && /\b(?:api|proxy|quota|spike)\b/i.test(trimmed)) {
-    const parsed = parseApigeeSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseApigeeSyslog(trimmed); if (parsed) return _memoHit(parseApigeeSyslog, parsed);
   }
   // 890. Cequence API security event
   if (/cequence|CEQUENCE/i.test(trimmed)) {
-    const parsed = parseCequenceSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCequenceSyslog(trimmed); if (parsed) return _memoHit(parseCequenceSyslog, parsed);
   }
 
   // ── Batch 139 — Backup/DR (Veeam, Cohesity, Rubrik, Commvault Extended, Zerto) ─────────────────
 
   // 881. Veeam backup/restore job event
   if (/\bveeam\b/i.test(trimmed) && /\b(?:backup|restore|job|vm)\b/i.test(trimmed)) {
-    const parsed = parseVeeamSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseVeeamSyslog(trimmed); if (parsed) return _memoHit(parseVeeamSyslog, parsed);
   }
   // 882. Cohesity data protection event
   if (/cohesity|COHESITY/i.test(trimmed)) {
-    const parsed = parseCohesitySyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCohesitySyslog(trimmed); if (parsed) return _memoHit(parseCohesitySyslog, parsed);
   }
   // 883. Rubrik backup/snapshot event
   if (/\brubrik\b/i.test(trimmed) && /\b(?:backup|snapshot|archive)\b/i.test(trimmed)) {
-    const parsed = parseRubrikSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseRubrikSyslog(trimmed); if (parsed) return _memoHit(parseRubrikSyslog, parsed);
   }
   // 884. Commvault backup job/media event
   if (/\bcommvault\b/i.test(trimmed) && /\b(?:subclient|job|media|library)\b/i.test(trimmed)) {
-    const parsed = parseCommvaultExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCommvaultExtSyslog(trimmed); if (parsed) return _memoHit(parseCommvaultExtSyslog, parsed);
   }
   // 885. Zerto disaster recovery event
   if (/zerto|ZERTO-DR/i.test(trimmed)) {
-    const parsed = parseZertoB139Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseZertoB139Syslog(trimmed); if (parsed) return _memoHit(parseZertoB139Syslog, parsed);
   }
 
   // ── Batch 138 — SAST/Code Security (Checkmarx SAST, Veracode, Semgrep, GitGuardian, Snyk SAST) ──
 
   // 876. Checkmarx SAST scan/vulnerability event
   if (/\bcheckmarx\b/i.test(trimmed) && /\b(?:sast|scan|vulnerability|high|critical)\b/i.test(trimmed)) {
-    const parsed = parseCheckmarxSastSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCheckmarxSastSyslog(trimmed); if (parsed) return _memoHit(parseCheckmarxSastSyslog, parsed);
   }
   // 877. Veracode application security event
   if (/veracode|VERACODE/i.test(trimmed)) {
-    const parsed = parseVeracodeSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseVeracodeSyslog(trimmed); if (parsed) return _memoHit(parseVeracodeSyslog, parsed);
   }
   // 878. Semgrep SAST finding event
   if (/\bsemgrep\b/i.test(trimmed) && /\b(?:finding|rule|severity)\b/i.test(trimmed)) {
-    const parsed = parseSemgrepB138Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSemgrepB138Syslog(trimmed); if (parsed) return _memoHit(parseSemgrepB138Syslog, parsed);
   }
   // 879. GitGuardian secrets detection event
   if (/gitguardian|GIT-GUARDIAN/i.test(trimmed)) {
-    const parsed = parseGitGuardianSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseGitGuardianSyslog(trimmed); if (parsed) return _memoHit(parseGitGuardianSyslog, parsed);
   }
   // 880. Snyk SAST code vulnerability event
   if (/\bsnyk\b/i.test(trimmed) && /\b(?:sast|code|vulnerability)\b/i.test(trimmed)) {
-    const parsed = parseSnykSastSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSnykSastSyslog(trimmed); if (parsed) return _memoHit(parseSnykSastSyslog, parsed);
   }
 
   // ── Batch 137 — Deception/Honeypot Extended (Attivo, TrapX, Illusive, Cymmetria, CounterCraft) ──
 
   // 871. Attivo Networks deception event
   if (/attivo|ATTIVO/i.test(trimmed)) {
-    const parsed = parseAttivoSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAttivoSyslog(trimmed); if (parsed) return _memoHit(parseAttivoSyslog, parsed);
   }
   // 872. TrapX deception platform event
   if (/trapx|TRAPX-DECEPTION/i.test(trimmed)) {
-    const parsed = parseTrapXSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseTrapXSyslog(trimmed); if (parsed) return _memoHit(parseTrapXSyslog, parsed);
   }
   // 873. Illusive Networks deception event
   if (/illusive|ILLUSIVE-NETWORKS/i.test(trimmed)) {
-    const parsed = parseIllusiveSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseIllusiveSyslog(trimmed); if (parsed) return _memoHit(parseIllusiveSyslog, parsed);
   }
   // 874. Cymmetria MazeHunter deception event
   if (/cymmetria|MazeHunter/i.test(trimmed)) {
-    const parsed = parseCymmetriaSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCymmetriaSyslog(trimmed); if (parsed) return _memoHit(parseCymmetriaSyslog, parsed);
   }
   // 875. CounterCraft deception platform event
   if (/countercraft|COUNTERCRAFT/i.test(trimmed)) {
-    const parsed = parseCounterCraftSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCounterCraftSyslog(trimmed); if (parsed) return _memoHit(parseCounterCraftSyslog, parsed);
   }
 
   // ── Batch 136 — PAM/Secrets Extended (HashiCorp Vault, Senhasegura, Wallix, Arcon PAM, CyberArk PTA) ──
 
   // 866. HashiCorp Vault secrets/token event
   if (/\bvault\b/i.test(trimmed) && /\b(?:secret|token|lease|auth)\b/i.test(trimmed)) {
-    const parsed = parseVaultExtSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseVaultExtSyslog(trimmed); if (parsed) return _memoHit(parseVaultExtSyslog, parsed);
   }
   // 867. Senhasegura PAM event
   if (/senhasegura|SENHASEGURA/i.test(trimmed)) {
-    const parsed = parseSenhaseguraB136Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSenhaseguraB136Syslog(trimmed); if (parsed) return _memoHit(parseSenhaseguraB136Syslog, parsed);
   }
   // 868. Wallix Bastion PAM event
   if (/wallix|WALLIX-BASTION/i.test(trimmed)) {
-    const parsed = parseWallixSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseWallixSyslog(trimmed); if (parsed) return _memoHit(parseWallixSyslog, parsed);
   }
   // 869. Arcon PAM privileged session event
   if (/\barcon\b/i.test(trimmed) && /\b(?:pam|session|privilege)\b/i.test(trimmed)) {
-    const parsed = parseArconSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseArconSyslog(trimmed); if (parsed) return _memoHit(parseArconSyslog, parsed);
   }
   // 870. CyberArk PTA threat analytics event
   if (/\bcyberark\b/i.test(trimmed) && /\b(?:pta|threat|analytics)\b/i.test(trimmed)) {
-    const parsed = parseCyberarkPtaSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCyberarkPtaSyslog(trimmed); if (parsed) return _memoHit(parseCyberarkPtaSyslog, parsed);
   }
 
   // ── Batch 135 — Cisco Nexus, Arista EOS, Juniper EX, HPE Aruba, Extreme Networks ─────────────────
 
   // 837. Cisco Nexus data center switch event
   if (/\b(?:cisco[.\-]nexus|nexus[.\-]switch|nxos[.\-]agent)\b/i.test(trimmed) && /\b(?:nxos_version=|vpc_id=|vlan=|module=|interface=Eth)\b/i.test(trimmed)) {
-    const parsed = parseCiscoNexusSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseCiscoNexusSyslog(trimmed); if (parsed) return _memoHit(parseCiscoNexusSyslog, parsed);
   }
   // 838. Arista EOS cloud networking event
   if (/\b(?:arista[.\-]eos|arista[.\-]switch|eos[.\-]agent)\b/i.test(trimmed) && /\b(?:eos_version=|mlag_id=|bgp_peer=|vxlan_vni=|interface=Ethernet)\b/i.test(trimmed)) {
-    const parsed = parseAristaEOSSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAristaEOSSyslog(trimmed); if (parsed) return _memoHit(parseAristaEOSSyslog, parsed);
   }
   // 839. Juniper EX Series enterprise switch event
   if (/\b(?:juniper[.\-]ex|juniper[.\-]switch|ex[.\-]series)\b/i.test(trimmed) && /\b(?:junos_version=|rstp_root=|vlan_id=|ae_interface=|interface=ge-)\b/i.test(trimmed)) {
-    const parsed = parseJuniperEXSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseJuniperEXSyslog(trimmed); if (parsed) return _memoHit(parseJuniperEXSyslog, parsed);
   }
   // 840. HPE Aruba network access control event
   if (/\b(?:hpe[.\-]aruba|aruba[.\-]nac|aruba[.\-]clearpass|aruba[.\-]ap)\b/i.test(trimmed) && /\b(?:aruba_version=|client_mac=|ssid=|auth_method=|radius_server=)\b/i.test(trimmed)) {
-    const parsed = parseHPEArubaSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseHPEArubaSyslog(trimmed); if (parsed) return _memoHit(parseHPEArubaSyslog, parsed);
   }
   // 841. Extreme Networks campus networking event
   if (/\b(?:extreme[.\-]networks|extremexos|exos[.\-]agent|extreme[.\-]switch)\b/i.test(trimmed) && /\b(?:exos_version=|stacking_slot=|vlan_name=|elsm_state=|port=)\b/i.test(trimmed)) {
-    const parsed = parseExtremeNetworksSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseExtremeNetworksSyslog(trimmed); if (parsed) return _memoHit(parseExtremeNetworksSyslog, parsed);
   }
 
   // ── Batch 134 — Devo, Exabeam, LogSentinel, AT&T USM, FortiSIEM ──────────────────────────────────
 
   // 832. Devo Security Data Platform event
   if (/\b(?:devo[.\-]platform|devo[.\-]relay|devo[.\-]server)\b/i.test(trimmed) && /\b(?:devo_version=|table_name=|domain=|relay_id=|ingest_rate=)\b/i.test(trimmed)) {
-    const parsed = parseDevoSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseDevoSyslog(trimmed); if (parsed) return _memoHit(parseDevoSyslog, parsed);
   }
   // 833. Exabeam AI SIEM event
   if (/\b(?:exabeam[.\-]siem|exabeam[.\-]server|exabeam[.\-]collector)\b/i.test(trimmed) && /\b(?:exabeam_version=|session_id=|risk_score=|sequence_id=|anomaly_type=)\b/i.test(trimmed)) {
-    const parsed = parseExabeamSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseExabeamSyslog(trimmed); if (parsed) return _memoHit(parseExabeamSyslog, parsed);
   }
   // 834. LogSentinel SIEM event
   if (/\b(?:logsentinel[.\-]siem|logsentinel[.\-]server|logsentinel[.\-]agent)\b/i.test(trimmed) && /\b(?:logsentinel_version=|actor_id=|action=|application_id=|signature=)\b/i.test(trimmed)) {
-    const parsed = parseLogSentinelSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseLogSentinelSyslog(trimmed); if (parsed) return _memoHit(parseLogSentinelSyslog, parsed);
   }
   // 835. AT&T USM Anywhere (AlienVault) event
   if (/\b(?:att[.\-]usm|alienvault[.\-]usm|usm[.\-]anywhere|otx[.\-]sensor)\b/i.test(trimmed) && /\b(?:usm_version=|alarm_id=|event_name=|otx_pulse=|sensor_id=)\b/i.test(trimmed)) {
-    const parsed = parseATTUSMSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseATTUSMSyslog(trimmed); if (parsed) return _memoHit(parseATTUSMSyslog, parsed);
   }
   // 836. FortiSIEM (Fortinet) SIEM event
   if (/\b(?:fortisiem[.\-]server|fortisiem[.\-]collector|fortisiem[.\-]worker)\b/i.test(trimmed) && /\b(?:fortisiem_version=|incident_id=|rule_name=|device_group=|phCustId=)\b/i.test(trimmed)) {
-    const parsed = parseFortiSIEMSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseFortiSIEMSyslog(trimmed); if (parsed) return _memoHit(parseFortiSIEMSyslog, parsed);
   }
 
   // ── Batch 133 — Rapid7 InsightVM, Tenable.sc, Qualys VMDR, OpenVAS, Axonius ─────────────────────
 
   // 827. Rapid7 InsightVM vulnerability management event
   if (/\b(?:rapid7[.\-]insightvm|insightvm[.\-]agent|rapid7[.\-]nexpose)\b/i.test(trimmed) && /\b(?:insightvm_version=|scan_id=|vuln_id=|asset_id=|cvss_score=)\b/i.test(trimmed)) {
-    const parsed = parseRapid7InsightVMSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseRapid7InsightVMSyslog(trimmed); if (parsed) return _memoHit(parseRapid7InsightVMSyslog, parsed);
   }
   // 828. Tenable.sc (SecurityCenter) enterprise VM event
   if (/\b(?:tenable[.\-]sc|securitycenter[.\-]agent|tsc[.\-]scanner)\b/i.test(trimmed) && /\b(?:tsc_version=|plugin_id=|scan_policy=|repository_id=|severity=)\b/i.test(trimmed)) {
-    const parsed = parseTenableSCSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseTenableSCSyslog(trimmed); if (parsed) return _memoHit(parseTenableSCSyslog, parsed);
   }
   // 829. Qualys VMDR cloud-based VM event
   if (/\b(?:qualys[.\-]vmdr|qualys[.\-]agent|qualys[.\-]scanner)\b/i.test(trimmed) && /\b(?:qualys_version=|qid=|detection_status=|subscription_id=|cloud_agent=)\b/i.test(trimmed)) {
-    const parsed = parseQualysVMDRSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseQualysVMDRSyslog(trimmed); if (parsed) return _memoHit(parseQualysVMDRSyslog, parsed);
   }
   // 830. OpenVAS/Greenbone open-source VM event
   if (/\b(?:openvas[.\-]scanner|greenbone[.\-]gvm|gvmd[.\-]server|ospd[.\-]openvas)\b/i.test(trimmed) && /\b(?:openvas_version=|nvt_oid=|task_id=|report_id=|threat=)\b/i.test(trimmed)) {
-    const parsed = parseOpenVASSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseOpenVASSyslog(trimmed); if (parsed) return _memoHit(parseOpenVASSyslog, parsed);
   }
   // 831. Axonius cybersecurity asset management event
   if (/\b(?:axonius[.\-]platform|axonius[.\-]adapter|axonius[.\-]server)\b/i.test(trimmed) && /\b(?:axonius_version=|device_id=|adapter_name=|enforcement_id=|query_id=)\b/i.test(trimmed)) {
-    const parsed = parseAxoniusSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAxoniusSyslog(trimmed); if (parsed) return _memoHit(parseAxoniusSyslog, parsed);
   }
 
   // ── Batch 132 — Microsoft Intune, Jamf Pro, VMware Workspace ONE, BlackBerry UEM, Ivanti MobileIron
 
   // 822. Microsoft Intune MDM event
   if (/\b(?:microsoft[.\-]intune|intune[.\-]agent|intune[.\-]mdm)\b/i.test(trimmed) && /\b(?:intune_version=|device_id=|compliance_state=|enrollment_type=|policy_name=)\b/i.test(trimmed)) {
-    const parsed = parseMicrosoftIntuneSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseMicrosoftIntuneSyslog(trimmed); if (parsed) return _memoHit(parseMicrosoftIntuneSyslog, parsed);
   }
   // 823. Jamf Pro Apple MDM event
   if (/\b(?:jamf[.\-]pro|jamf[.\-]server|jamfpro[.\-]agent)\b/i.test(trimmed) && /\b(?:jamf_version=|computer_id=|policy_id=|checkin_frequency=|mdm_command=)\b/i.test(trimmed)) {
-    const parsed = parseJamfProSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseJamfProSyslog(trimmed); if (parsed) return _memoHit(parseJamfProSyslog, parsed);
   }
   // 824. VMware Workspace ONE (AirWatch) MDM event
   if (/\b(?:vmware[.\-]workspace[.\-]one|airwatch[.\-]agent|workspace[.\-]one[.\-]uem)\b/i.test(trimmed) && /\b(?:airwatch_version=|device_uuid=|enrollment_status=|profile_id=|aw_command=)\b/i.test(trimmed)) {
-    const parsed = parseVMwareWorkspaceONESyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseVMwareWorkspaceONESyslog(trimmed); if (parsed) return _memoHit(parseVMwareWorkspaceONESyslog, parsed);
   }
   // 825. BlackBerry UEM enterprise MDM event
   if (/\b(?:blackberry[.\-]uem|bb[.\-]uem[.\-]server|blackberry[.\-]mdm)\b/i.test(trimmed) && /\b(?:uem_version=|device_pin=|activation_type=|container_id=|uem_policy=)\b/i.test(trimmed)) {
-    const parsed = parseBlackBerryUEMSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseBlackBerryUEMSyslog(trimmed); if (parsed) return _memoHit(parseBlackBerryUEMSyslog, parsed);
   }
   // 826. Ivanti MobileIron MDM event
   if (/\b(?:ivanti[.\-]mobileiron|mobileiron[.\-]core|mobileiron[.\-]sentry)\b/i.test(trimmed) && /\b(?:mobileiron_version=|device_uuid=|registration_state=|space_id=|mi_command=)\b/i.test(trimmed)) {
-    const parsed = parseIvantiMobileIronSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseIvantiMobileIronSyslog(trimmed); if (parsed) return _memoHit(parseIvantiMobileIronSyslog, parsed);
   }
 
   // ── Batch 131 — Jira SM, Zendesk, Salesforce SC, SAP SolMan, ManageEngine SD ───────────────────
 
   // 817. Jira Service Management ITSM event
   if (/\b(?:jira[.\-]service[.\-]management|jira[.\-]sm[.\-]server|jsm[.\-]agent)\b/i.test(trimmed) && /\b(?:jsm_version=|ticket_id=|queue_id=|sla_breach=|request_type=)\b/i.test(trimmed)) {
-    const parsed = parseJiraServiceManagementSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseJiraServiceManagementSyslog(trimmed); if (parsed) return _memoHit(parseJiraServiceManagementSyslog, parsed);
   }
   // 818. Zendesk customer service platform event
   if (/\b(?:zendesk[.\-]server|zendesk[.\-]agent|zendesk[.\-]support)\b/i.test(trimmed) && /\b(?:zendesk_version=|ticket_id=|channel=|assignee_id=|satisfaction_rating=)\b/i.test(trimmed)) {
-    const parsed = parseZendeskSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseZendeskSyslog(trimmed); if (parsed) return _memoHit(parseZendeskSyslog, parsed);
   }
   // 819. Salesforce Service Cloud CRM/support event
   if (/\b(?:salesforce[.\-]service[.\-]cloud|sfdc[.\-]service|salesforce[.\-]crm[.\-]service)\b/i.test(trimmed) && /\b(?:sfsc_version=|case_id=|org_id=|record_type=|entitlement_id=)\b/i.test(trimmed)) {
-    const parsed = parseSalesforceServiceCloudSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSalesforceServiceCloudSyslog(trimmed); if (parsed) return _memoHit(parseSalesforceServiceCloudSyslog, parsed);
   }
   // 820. SAP Solution Manager ERP service management event
   if (/\b(?:sap[.\-]solution[.\-]manager|sapsolman[.\-]agent|solman[.\-]server)\b/i.test(trimmed) && /\b(?:solman_version=|system_id=|client_id=|transport_id=|incident_id=)\b/i.test(trimmed)) {
-    const parsed = parseSAPSolutionManagerSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSAPSolutionManagerSyslog(trimmed); if (parsed) return _memoHit(parseSAPSolutionManagerSyslog, parsed);
   }
   // 821. ManageEngine ServiceDesk Plus ITSM event
   if (/\b(?:manageengine[.\-]servicedesk|servicedesk[.\-]plus[.\-]server|sdp[.\-]agent)\b/i.test(trimmed) && /\b(?:sdp_version=|request_id=|technician_id=|category_id=|site_id=)\b/i.test(trimmed)) {
-    const parsed = parseManageEngineServiceDeskSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseManageEngineServiceDeskSyslog(trimmed); if (parsed) return _memoHit(parseManageEngineServiceDeskSyslog, parsed);
   }
 
   // ── Batch 130 — Stamus, Gatewatcher, Awake, Lastline, StellarCyber ───────────────────────────────
 
   // 787. Stamus Networks NDR suricata-based event
   if (/\b(?:stamus[.\-]networks|stamus[.\-]ndr|stamus[.\-]probe)\b/i.test(trimmed) && /\b(?:stamus_version=|threat_signature=|kill_chain=|alert\.signature=)\b/i.test(trimmed)) {
-    const parsed = parseStamusNetworksSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseStamusNetworksSyslog(trimmed); if (parsed) return _memoHit(parseStamusNetworksSyslog, parsed);
   }
   // 788. Gatewatcher NDR platform event
   if (/\b(?:gatewatcher[.\-]ndr|gcap[.\-]probe|gatewatcher[.\-]server)\b/i.test(trimmed) && /\b(?:gatewatcher_version=|malcore_score=|retrohunt=|engine=malcore|engine=codebreaker)\b/i.test(trimmed)) {
-    const parsed = parseGatewatcherSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseGatewatcherSyslog(trimmed); if (parsed) return _memoHit(parseGatewatcherSyslog, parsed);
   }
   // 789. Awake Security (Arista) NDR event
   if (/\b(?:awake[.\-]security|awake[.\-]ndr|arista[.\-]awake)\b/i.test(trimmed) && /\b(?:awake_version=|device_id=|threat_score=|activity_id=|model_id=)\b/i.test(trimmed)) {
-    const parsed = parseAwakeSecuritySyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAwakeSecuritySyslog(trimmed); if (parsed) return _memoHit(parseAwakeSecuritySyslog, parsed);
   }
   // 790. Lastline (VMware) NDR/malware analysis event
   if (/\b(?:lastline[.\-]ndr|lastline[.\-]analyst|vmware[.\-]lastline)\b/i.test(trimmed) && /\b(?:lastline_version=|analysis_score=|task_uuid=|threat_class=|malware_name=)\b/i.test(trimmed)) {
-    const parsed = parseLastlineSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseLastlineSyslog(trimmed); if (parsed) return _memoHit(parseLastlineSyslog, parsed);
   }
   // 791. Stellar Cyber Open XDR event
   if (/\b(?:stellar[.\-]cyber|stellarcyber[.\-]xdr|stellar[.\-]xdr)\b/i.test(trimmed) && /\b(?:stellar_version=|xdr_event_type=|fidelity=|story_id=|kill_chain_stage=)\b/i.test(trimmed)) {
-    const parsed = parseStellarCyberSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseStellarCyberSyslog(trimmed); if (parsed) return _memoHit(parseStellarCyberSyslog, parsed);
   }
 
   // ── Batch 129 — Abnormal, Area1, Agari, IRONSCALES, Vade ─────────────────────────────────────────
 
   // 792. Abnormal Security AI email security event
   if (/\b(?:abnormal[.\-]security|abnormal[.\-]email|abnormalsecurity)\b/i.test(trimmed) && /\b(?:abnormal_version=|threat_id=|attack_type=|remediation_status=|sender_ip=)\b/i.test(trimmed)) {
-    const parsed = parseAbnormalSecuritySyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAbnormalSecuritySyslog(trimmed); if (parsed) return _memoHit(parseAbnormalSecuritySyslog, parsed);
   }
   // 793. Area 1 (Cloudflare Email) phishing detection event
   if (/\b(?:area1[.\-]security|area1[.\-]email|cloudflare[.\-]email)\b/i.test(trimmed) && /\b(?:area1_version=|disposition=|phish_score=|campaign_id=|final_disposition=)\b/i.test(trimmed)) {
-    const parsed = parseArea1EmailSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseArea1EmailSyslog(trimmed); if (parsed) return _memoHit(parseArea1EmailSyslog, parsed);
   }
   // 794. Agari email fraud protection event
   if (/\b(?:agari[.\-]email|agari[.\-]dfp|agari[.\-]dmarc)\b/i.test(trimmed) && /\b(?:agari_version=|policy_action=|auth_results=|dmarc_result=|policy_evaluated=)\b/i.test(trimmed)) {
-    const parsed = parseAgariEmailSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAgariEmailSyslog(trimmed); if (parsed) return _memoHit(parseAgariEmailSyslog, parsed);
   }
   // 795. IRONSCALES email security event
   if (/\b(?:ironscales[.\-]email|ironscales[.\-]server|ironscales)\b/i.test(trimmed) && /\b(?:ironscales_version=|incident_id=|simulation_id=|threat_verdict=|mailbox=)\b/i.test(trimmed)) {
-    const parsed = parseIronscalesSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseIronscalesSyslog(trimmed); if (parsed) return _memoHit(parseIronscalesSyslog, parsed);
   }
   // 796. Vade Secure email AI security event
   if (/\b(?:vade[.\-]secure|vadesecure[.\-]email|vade[.\-]email)\b/i.test(trimmed) && /\b(?:vade_version=|filter_verdict=|threat_category=|message_id=|spam_score=)\b/i.test(trimmed)) {
-    const parsed = parseVadeSecureSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseVadeSecureSyslog(trimmed); if (parsed) return _memoHit(parseVadeSecureSyslog, parsed);
   }
 
   // ── Batch 128 — Netskope, ZscalerZIA, McAfeeMVISION, SymantecCloudSOC, MSDefenderCA ─────────────
 
   // 797. Netskope CASB/SSE event
   if (/\b(?:netskope[.\-]cloud|netskope[.\-]casb|netskope[.\-]sse)\b/i.test(trimmed) && /\b(?:netskope_version=|app_session_id=|traffic_type=|dlp_profile=|cloud_app=)\b/i.test(trimmed)) {
-    const parsed = parseNetskopeSSESyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseNetskopeSSESyslog(trimmed); if (parsed) return _memoHit(parseNetskopeSSESyslog, parsed);
   }
   // 798. Zscaler ZIA internet access event
   if (/\b(?:zscaler[.\-]zia|zia[.\-]service|zscaler[.\-]internet)\b/i.test(trimmed) && /\b(?:zia_version=|url_category=|cloud_name=|threat_name=|policy_name=|tunneltype=)\b/i.test(trimmed)) {
-    const parsed = parseZscalerZIASyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseZscalerZIASyslog(trimmed); if (parsed) return _memoHit(parseZscalerZIASyslog, parsed);
   }
   // 799. McAfee MVISION Cloud CASB event
   if (/\b(?:mcafee[.\-]mvision|mvision[.\-]cloud|mvision[.\-]casb)\b/i.test(trimmed) && /\b(?:mvision_version=|policy_id=|dlp_incident_id=|cloud_service=|anomaly_type=)\b/i.test(trimmed)) {
-    const parsed = parseMcAfeeMVISIONCloudSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseMcAfeeMVISIONCloudSyslog(trimmed); if (parsed) return _memoHit(parseMcAfeeMVISIONCloudSyslog, parsed);
   }
   // 800. Symantec CloudSOC CASB event
   if (/\b(?:symantec[.\-]cloudsoc|cloudsoc[.\-]casb|symantec[.\-]casb)\b/i.test(trimmed) && /\b(?:cloudsoc_version=|gatelet=|application_id=|threat_id=|audit_event=)\b/i.test(trimmed)) {
-    const parsed = parseSymantecCloudSOCSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSymantecCloudSOCSyslog(trimmed); if (parsed) return _memoHit(parseSymantecCloudSOCSyslog, parsed);
   }
   // 801. Microsoft Defender for Cloud Apps CASB event
   if (/\b(?:defender[.\-]cloud[.\-]apps|mdca[.\-]casb|mcas[.\-]casb)\b/i.test(trimmed) && /\b(?:mcas_version=|alert_id=|app_id=|investigation_priority=|policy_id=)\b/i.test(trimmed)) {
-    const parsed = parseMSDefenderCloudAppsSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseMSDefenderCloudAppsSyslog(trimmed); if (parsed) return _memoHit(parseMSDefenderCloudAppsSyslog, parsed);
   }
 
   // ── Batch 127 — ServiceNowGRC, MetricStream, Archer, LogicGate, OneTrust ─────────────────────────
 
   // 802. ServiceNow GRC risk & compliance event
   if (/\b(?:servicenow[.\-]grc|snow[.\-]grc|servicenow[.\-]risk)\b/i.test(trimmed) && /\b(?:snow_grc_version=|risk_id=|control_id=|assessment_id=|policy_id=)\b/i.test(trimmed)) {
-    const parsed = parseServiceNowGRCSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseServiceNowGRCSyslog(trimmed); if (parsed) return _memoHit(parseServiceNowGRCSyslog, parsed);
   }
   // 803. MetricStream GRC platform event
   if (/\b(?:metricstream[.\-]grc|metricstream[.\-]server|metricstream)\b/i.test(trimmed) && /\b(?:metricstream_version=|object_id=|workflow_id=|risk_score=|audit_id=)\b/i.test(trimmed)) {
-    const parsed = parseMetricStreamSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseMetricStreamSyslog(trimmed); if (parsed) return _memoHit(parseMetricStreamSyslog, parsed);
   }
   // 804. Archer (RSA) GRC platform event
   if (/\b(?:rsa[.\-]archer|archer[.\-]grc|archer[.\-]server)\b/i.test(trimmed) && /\b(?:archer_version=|record_id=|application_id=|workflow_stage=|content_id=)\b/i.test(trimmed)) {
-    const parsed = parseArcherGRCSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseArcherGRCSyslog(trimmed); if (parsed) return _memoHit(parseArcherGRCSyslog, parsed);
   }
   // 805. LogicGate risk cloud platform event
   if (/\b(?:logicgate[.\-]risk|logicgate[.\-]server|logicgate)\b/i.test(trimmed) && /\b(?:logicgate_version=|process_id=|step_id=|record_id=|workflow_id=)\b/i.test(trimmed)) {
-    const parsed = parseLogicGateSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseLogicGateSyslog(trimmed); if (parsed) return _memoHit(parseLogicGateSyslog, parsed);
   }
   // 806. OneTrust privacy & compliance event
   if (/\b(?:onetrust[.\-]privacy|onetrust[.\-]server|onetrust)\b/i.test(trimmed) && /\b(?:onetrust_version=|assessment_id=|dsr_id=|consent_id=|incident_id=)\b/i.test(trimmed)) {
-    const parsed = parseOneTrustSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseOneTrustSyslog(trimmed); if (parsed) return _memoHit(parseOneTrustSyslog, parsed);
   }
 
   // ── Batch 126 — Dragos, Nozomi, Claroty, Armis, Medigate ─────────────────────────────────────────
 
   // 807. Dragos Platform industrial cybersecurity event
   if (/\b(?:dragos[.\-]platform|dragos[.\-]server|dragos[.\-]ot)\b/i.test(trimmed) && /\b(?:dragos_version=|indicator_id=|threat_group=|asset_id=|detection_id=)\b/i.test(trimmed)) {
-    const parsed = parseDragosPlatformSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseDragosPlatformSyslog(trimmed); if (parsed) return _memoHit(parseDragosPlatformSyslog, parsed);
   }
   // 808. Nozomi Networks OT/ICS network visibility event
   if (/\b(?:nozomi[.\-]networks|nozomi[.\-]guardian|nozomi[.\-]arc)\b/i.test(trimmed) && /\b(?:nozomi_version=|node_id=|alert_id=|ics_event=)\b/i.test(trimmed)) {
-    const parsed = parseNozomiNetworksSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseNozomiNetworksSyslog(trimmed); if (parsed) return _memoHit(parseNozomiNetworksSyslog, parsed);
   }
   // 809. Claroty industrial security platform event
   if (/\b(?:claroty[.\-]platform|claroty[.\-]cti|claroty[.\-]edge)\b/i.test(trimmed) && /\b(?:claroty_version=|alert_id=|network_id=|policy_id=)\b/i.test(trimmed)) {
-    const parsed = parseClarotyPlatformSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseClarotyPlatformSyslog(trimmed); if (parsed) return _memoHit(parseClarotyPlatformSyslog, parsed);
   }
   // 810. Armis asset intelligence & IoT event
   if (/\b(?:armis[.\-]platform|armis[.\-]centrix|armis[.\-]agentless)\b/i.test(trimmed) && /\b(?:armis_version=|device_id=|alert_id=|risk_score=|activity_uuid=)\b/i.test(trimmed)) {
-    const parsed = parseArmisPlatformSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseArmisPlatformSyslog(trimmed); if (parsed) return _memoHit(parseArmisPlatformSyslog, parsed);
   }
   // 811. Medigate (Claroty Health) medical IoT security event
   if (/\b(?:medigate[.\-]health|medigate[.\-]platform|claroty[.\-]health)\b/i.test(trimmed) && /\b(?:medigate_version=|device_id=|alert_id=|phi_risk=|medical_device_type=)\b/i.test(trimmed)) {
-    const parsed = parseMedigateHealthSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseMedigateHealthSyslog(trimmed); if (parsed) return _memoHit(parseMedigateHealthSyslog, parsed);
   }
 
   // ── Batch 125 — Consul, Puppet, Chef, SysAid, HaloITSM ─────────────────────────────────────────
 
   // 782. HashiCorp Consul ACL audit event
   if (/\b(?:consul[.\-]server|consul[.\-]agent|consul[.\-]audit)\b/i.test(trimmed) && /\b(?:consul_version=|event=acl\.login|event=acl\.policy|token=tok-)\b/i.test(trimmed)) {
-    const parsed = parseConsulAuditSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseConsulAuditSyslog(trimmed); if (parsed) return _memoHit(parseConsulAuditSyslog, parsed);
   }
   // 783. Puppet agent run audit
   if (/\b(?:puppet[.\-]agent|puppet[.\-]server|puppet[.\-]master)\b/i.test(trimmed) && /\b(?:puppet_version=|catalog_version=|resources_failed=|environment=production)\b/i.test(trimmed)) {
-    const parsed = parsePuppetAuditSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parsePuppetAuditSyslog(trimmed); if (parsed) return _memoHit(parsePuppetAuditSyslog, parsed);
   }
   // 784. Chef client run audit
   if (/\b(?:chef[.\-]client|chef[.\-]infra[.\-]client)\b/i.test(trimmed) && /\b(?:chef_version=|run_status=|resources_updated=|cookbook=)\b/i.test(trimmed)) {
-    const parsed = parseChefAuditSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseChefAuditSyslog(trimmed); if (parsed) return _memoHit(parseChefAuditSyslog, parsed);
   }
   // 785. SysAid ITSM event
   if (/\b(?:sysaid[.\-]server|sysaid[.\-]agent)\b/i.test(trimmed) && /\b(?:sysaid_version=|action=incident_create|action=change_approve|ticket=INC-)\b/i.test(trimmed)) {
-    const parsed = parseSysAidSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseSysAidSyslog(trimmed); if (parsed) return _memoHit(parseSysAidSyslog, parsed);
   }
   // 786. HaloITSM event
   if (/\b(?:haloitsm[.\-]server|halo[.\-]itsm)\b/i.test(trimmed) && /\b(?:halo_version=|action=ticket_escalated|action=ticket_created|ticket=TKT-)\b/i.test(trimmed)) {
-    const parsed = parseHaloITSMSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseHaloITSMSyslog(trimmed); if (parsed) return _memoHit(parseHaloITSMSyslog, parsed);
   }
 
   // ── Batch 124 — Freshdesk, Intercom, Ivanti ITSM, Matrix42 ─────────────────────────────────────
 
   // 777. Freshdesk customer support event
   if (/\b(?:freshdesk[.\-]agent|freshdesk[.\-]server)\b/i.test(trimmed) && /\b(?:freshdesk_version=|action=ticket_export|action=ticket_deleted|tickets=)\b/i.test(trimmed)) {
-    const parsed = parseFreshdeskSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseFreshdeskSyslog(trimmed); if (parsed) return _memoHit(parseFreshdeskSyslog, parsed);
   }
   // 778. Intercom customer engagement event
   if (/\b(?:intercom[.\-]audit|intercom[.\-]agent)\b/i.test(trimmed) && /\b(?:intercom_version=|action=user_data_export|action=conversation_export)\b/i.test(trimmed)) {
-    const parsed = parseIntercomSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseIntercomSyslog(trimmed); if (parsed) return _memoHit(parseIntercomSyslog, parsed);
   }
   // 779. Ivanti ITSM event
   if (/\b(?:ivanti[.\-]itsm|ivanti[.\-]service[.\-]manager|ivanti[.\-]cherwell)\b/i.test(trimmed) && /\b(?:ivanti_itsm_version=|action=change_approve|change_id=CHG-|risk=High)\b/i.test(trimmed)) {
-    const parsed = parseIvantiITSMSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseIvantiITSMSyslog(trimmed); if (parsed) return _memoHit(parseIvantiITSMSyslog, parsed);
   }
   // 780. Matrix42 workspace management event
   if (/\b(?:matrix42[.\-]server|matrix42[.\-]agent)\b/i.test(trimmed) && /\b(?:matrix42_version=|action=software_install|action=device_quarantine)\b/i.test(trimmed)) {
-    const parsed = parseMatrix42Syslog(trimmed); if (parsed) return parsed;
+    const parsed = parseMatrix42Syslog(trimmed); if (parsed) return _memoHit(parseMatrix42Syslog, parsed);
   }
 
   // ── Batch 123 — Asterisk PBX, FreeSWITCH, Kamailio, Twilio, Vonage ─────────────────────────────
 
   // 767. Asterisk PBX VoIP event
   if (/\b(?:asterisk[.\-]pbx|asterisk[.\-]server|asterisk[.\-]agent)\b/i.test(trimmed) && /\b(?:asterisk_version=|event=FAILED_CALL|event=INVALID_PASSWORD|proto=SIP)\b/i.test(trimmed)) {
-    const parsed = parseAsteriskSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAsteriskSyslog(trimmed); if (parsed) return _memoHit(parseAsteriskSyslog, parsed);
   }
   // 768. FreeSWITCH security event
   if (/\b(?:freeswitch[.\-]server|freeswitch[.\-]agent)\b/i.test(trimmed) && /\b(?:freeswitch_version=|event=SECURITY_EVENT|type=INVALID_PASSWORD|realm=)\b/i.test(trimmed)) {
-    const parsed = parseFreeSWITCHSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseFreeSWITCHSyslog(trimmed); if (parsed) return _memoHit(parseFreeSWITCHSyslog, parsed);
   }
   // 769. Kamailio SIP proxy event
   if (/\b(?:kamailio[.\-]proxy|kamailio[.\-]server)\b/i.test(trimmed) && /\b(?:kamailio_version=|method=REGISTER|method=INVITE|status=401|status=403)\b/i.test(trimmed)) {
-    const parsed = parseKamailioSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseKamailioSyslog(trimmed); if (parsed) return _memoHit(parseKamailioSyslog, parsed);
   }
   // 770. Twilio API event
   if (/\b(?:twilio[.\-]api|twilio[.\-]webhook)\b/i.test(trimmed) && /\b(?:twilio_version=|account=AC|resource=calls|resource=messages|error_code=)\b/i.test(trimmed)) {
-    const parsed = parseTwilioSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseTwilioSyslog(trimmed); if (parsed) return _memoHit(parseTwilioSyslog, parsed);
   }
   // 771. Vonage communications event
   if (/\b(?:vonage[.\-]api|nexmo[.\-]api|vonage[.\-]agent)\b/i.test(trimmed) && /\b(?:vonage_version=|resource=sms|resource=voice|status=failed)\b/i.test(trimmed)) {
-    const parsed = parseVonageSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseVonageSyslog(trimmed); if (parsed) return _memoHit(parseVonageSyslog, parsed);
   }
 
   // ── Batch 122 — Mattermost, Notion, Trello, Asana, HubSpot ─────────────────────────────────────
 
   // 762. Mattermost audit event
   if (/\b(?:mattermost[.\-]server|mattermost[.\-]audit|mm[.\-]server)\b/i.test(trimmed) && /\b(?:mattermost_version=|team=|action=post_message|action=login|action=channel_deleted)\b/i.test(trimmed)) {
-    const parsed = parseMattermostSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseMattermostSyslog(trimmed); if (parsed) return _memoHit(parseMattermostSyslog, parsed);
   }
   // 763. Notion audit event
   if (/\b(?:notion[.\-]audit|notion[.\-]agent|notion[.\-]server)\b/i.test(trimmed) && /\b(?:notion_version=|workspace=|action=page_exported|action=page_deleted|action=member_removed)\b/i.test(trimmed)) {
-    const parsed = parseNotionSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseNotionSyslog(trimmed); if (parsed) return _memoHit(parseNotionSyslog, parsed);
   }
   // 764. Trello audit event
   if (/\b(?:trello[.\-]audit|atlassian[.\-]trello)\b/i.test(trimmed) && /\b(?:trello_version=|board=|action=addMemberToBoard|action=makeAdminOfBoard)\b/i.test(trimmed)) {
-    const parsed = parseTrelloSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseTrelloSyslog(trimmed); if (parsed) return _memoHit(parseTrelloSyslog, parsed);
   }
   // 765. Asana audit event
   if (/\b(?:asana[.\-]audit|asana[.\-]agent)\b/i.test(trimmed) && /\b(?:asana_version=|workspace=|event=task_deleted|event=workspace_export)\b/i.test(trimmed)) {
-    const parsed = parseAsanaSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAsanaSyslog(trimmed); if (parsed) return _memoHit(parseAsanaSyslog, parsed);
   }
   // 766. HubSpot CRM audit event
   if (/\b(?:hubspot[.\-]audit|hubspot[.\-]agent)\b/i.test(trimmed) && /\b(?:hubspot_version=|portal=|action=contact_export|action=deal_deleted)\b/i.test(trimmed)) {
-    const parsed = parseHubspotSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseHubspotSyslog(trimmed); if (parsed) return _memoHit(parseHubspotSyslog, parsed);
   }
 
   // ── Batch 121 — Azure Container Registry, Azure Monitor, GCP Pub/Sub, Dataflow, Spanner ──────────
 
   // 757. Azure Container Registry
   if (/\b(?:azure[.\-]container[.\-]registry|azure[.\-]acr|acr[.\-]agent)\b/i.test(trimmed) && /\b(?:acr_version=|registry=|action=push|action=pull|action=delete)\b/i.test(trimmed)) {
-    const parsed = parseAzureContainerRegistrySyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAzureContainerRegistrySyslog(trimmed); if (parsed) return _memoHit(parseAzureContainerRegistrySyslog, parsed);
   }
   // 758. Azure Monitor alert
   if (/\b(?:azure[.\-]monitor|azure[.\-]alertmanager|azmon[.\-]agent)\b/i.test(trimmed) && /\b(?:monitor_version=|alert=|resource=|severity=|fired_at=)\b/i.test(trimmed)) {
-    const parsed = parseAzureMonitorSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAzureMonitorSyslog(trimmed); if (parsed) return _memoHit(parseAzureMonitorSyslog, parsed);
   }
   // 759. GCP Pub/Sub event
   if (/\b(?:gcp[.\-]pubsub|googlecloud[.\-]pubsub)\b/i.test(trimmed) && /\b(?:pubsub_version=|topic=|subscription=|status=ack|status=nack)\b/i.test(trimmed)) {
-    const parsed = parseGCPPubSubSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseGCPPubSubSyslog(trimmed); if (parsed) return _memoHit(parseGCPPubSubSyslog, parsed);
   }
   // 760. GCP Dataflow job
   if (/\b(?:gcp[.\-]dataflow|googlecloud[.\-]dataflow|dataflow[.\-]agent)\b/i.test(trimmed) && /\b(?:dataflow_version=|state=JOB_STATE_FAILED|state=JOB_STATE_DONE)\b/i.test(trimmed)) {
-    const parsed = parseGCPDataflowSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseGCPDataflowSyslog(trimmed); if (parsed) return _memoHit(parseGCPDataflowSyslog, parsed);
   }
   // 761. GCP Spanner audit
   if (/\b(?:gcp[.\-]spanner|googlecloud[.\-]spanner|spanner[.\-]audit)\b/i.test(trimmed) && /\b(?:spanner_version=|instance=|method=spanner)\b/i.test(trimmed)) {
-    const parsed = parseGCPSpannerSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseGCPSpannerSyslog(trimmed); if (parsed) return _memoHit(parseGCPSpannerSyslog, parsed);
   }
 
   // ── Batch 120 — AWS Glue, AWS ElastiCache, AWS SNS, AWS SQS, AWS Kinesis ─────────────────────────
 
   // 752. AWS Glue ETL job
   if (/\b(?:aws[.\-]glue|glue[.\-]job[.\-]log|aws[.\-]glue[.\-]agent)\b/i.test(trimmed) && /\b(?:glue_version=|job=|run=jr_|state=FAILED|state=SUCCEEDED)\b/i.test(trimmed)) {
-    const parsed = parseAWSGlueSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAWSGlueSyslog(trimmed); if (parsed) return _memoHit(parseAWSGlueSyslog, parsed);
   }
   // 753. AWS ElastiCache event
   if (/\b(?:aws[.\-]elasticache|elasticache[.\-]agent)\b/i.test(trimmed) && /\b(?:elasticache_version=|cluster=|event=FailoverComplete|engine=redis)\b/i.test(trimmed)) {
-    const parsed = parseAWSElastiCacheSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAWSElastiCacheSyslog(trimmed); if (parsed) return _memoHit(parseAWSElastiCacheSyslog, parsed);
   }
   // 754. AWS SNS notification
   if (/\b(?:aws[.\-]sns|sns[.\-]agent)\b/i.test(trimmed) && /\b(?:sns_version=|topic=|message_id=msg-|status=Delivered|status=Failed)\b/i.test(trimmed)) {
-    const parsed = parseAWSSNSSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAWSSNSSyslog(trimmed); if (parsed) return _memoHit(parseAWSSNSSyslog, parsed);
   }
   // 755. AWS SQS queue event
   if (/\b(?:aws[.\-]sqs|sqs[.\-]agent)\b/i.test(trimmed) && /\b(?:sqs_version=|queue=|sender=arn:|messages=|oldest_age_s=)\b/i.test(trimmed)) {
-    const parsed = parseAWSSQSSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAWSSQSSyslog(trimmed); if (parsed) return _memoHit(parseAWSSQSSyslog, parsed);
   }
   // 756. AWS Kinesis stream event
   if (/\b(?:aws[.\-]kinesis|kinesis[.\-]agent)\b/i.test(trimmed) && /\b(?:kinesis_version=|stream=|shard=shardId|iterator_age_ms=)\b/i.test(trimmed)) {
-    const parsed = parseAWSKinesisSyslog(trimmed); if (parsed) return parsed;
+    const parsed = parseAWSKinesisSyslog(trimmed); if (parsed) return _memoHit(parseAWSKinesisSyslog, parsed);
   }
 
   // ── Batch 119 — AWS Lambda, AWS RDS, AWS EKS, AWS Cognito, AWS Redshift ──────────────────────────
@@ -94678,31 +94788,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 747. AWS Lambda function log
   if (/\b(?:aws[.\-]lambda|lambda[.\-]agent|aws[.\-]lambda[.\-]log)\b/i.test(trimmed) && /\b(?:lambda_version=|function=|request=req-|duration_ms=)\b/i.test(trimmed)) {
     const parsed = parseAWSLambdaSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAWSLambdaSyslog, parsed);
   }
 
   // 748. AWS RDS audit
   if (/\b(?:aws[.\-]rds[.\-]audit|aws[.\-]rds[.\-]log|rds[.\-]audit[.\-]agent)\b/i.test(trimmed) && /\b(?:rds_version=|instance=|query_type=|db=)\b/i.test(trimmed)) {
     const parsed = parseAWSRDSSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAWSRDSSyslog, parsed);
   }
 
   // 749. AWS EKS audit
   if (/\b(?:aws[.\-]eks|aws[.\-]eks[.\-]audit|eks[.\-]audit[.\-]agent)\b/i.test(trimmed) && /\b(?:eks_version=|cluster=|verb=delete|verb=create|resource=pods|resource=secrets)\b/i.test(trimmed)) {
     const parsed = parseAWSEKSSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAWSEKSSyslog, parsed);
   }
 
   // 750. AWS Cognito authentication event
   if (/\b(?:aws[.\-]cognito|cognito[.\-]agent|cognito[.\-]audit)\b/i.test(trimmed) && /\b(?:cognito_version=|pool=|event=SignIn|event=ForgotPassword|status=Failure)\b/i.test(trimmed)) {
     const parsed = parseAWSCognitoSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAWSCognitoSyslog, parsed);
   }
 
   // 751. AWS Redshift audit
   if (/\b(?:aws[.\-]redshift|redshift[.\-]audit|aws[.\-]redshift[.\-]log)\b/i.test(trimmed) && /\b(?:redshift_version=|cluster=|bytes_scanned=|query_type=)\b/i.test(trimmed)) {
     const parsed = parseAWSRedshiftSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAWSRedshiftSyslog, parsed);
   }
 
   // ── Batch 118 — Microsoft Teams, Azure Storage, Azure Event Hub, GCP IAM, GCP Cloud SQL ──────────
@@ -94710,31 +94820,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 742. Microsoft Teams audit event
   if (/\b(?:microsoft[.\-]teams|teams[.\-]audit|msteams[.\-]agent)\b/i.test(trimmed) && /\b(?:teams_version=|operation=MessageCreated|operation=MemberAdded|channel=)\b/i.test(trimmed)) {
     const parsed = parseMicrosoftTeamsSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMicrosoftTeamsSyslog, parsed);
   }
 
   // 743. Azure Storage audit event
   if (/\b(?:azure[.\-]storage[.\-]audit|azure[.\-]blob[.\-]audit|azure[.\-]storage[.\-]agent)\b/i.test(trimmed) && /\b(?:storage_version=|container=|operation=GetBlob|operation=PutBlob|operation=DeleteBlob)\b/i.test(trimmed)) {
     const parsed = parseAzureStorageSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAzureStorageSyslog, parsed);
   }
 
   // 744. Azure Event Hub event
   if (/\b(?:azure[.\-]eventhub|azure[.\-]event[.\-]hub|eventhub[.\-]agent)\b/i.test(trimmed) && /\b(?:eventhub_version=|namespace=|hub=|operation=SendMessage|operation=ManageEventHub)\b/i.test(trimmed)) {
     const parsed = parseAzureEventHubSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAzureEventHubSyslog, parsed);
   }
 
   // 745. GCP IAM Admin Activity event
   if (/\b(?:gcp[.\-]iam[.\-]audit|gcp[.\-]admin[.\-]activity|googlecloud[.\-]iam)\b/i.test(trimmed) && /\b(?:gcp_version=|method=SetIamPolicy|method=CreateServiceAccount|method=DeleteServiceAccount)\b/i.test(trimmed)) {
     const parsed = parseGCPIAMSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseGCPIAMSyslog, parsed);
   }
 
   // 746. GCP Cloud SQL audit event
   if (/\b(?:gcp[.\-]cloudsql[.\-]audit|gcp[.\-]cloud[.\-]sql|googlecloud[.\-]cloudsql)\b/i.test(trimmed) && /\b(?:cloudsql_version=|instance=|method=cloudsql|method=database)\b/i.test(trimmed)) {
     const parsed = parseGCPCloudSQLSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseGCPCloudSQLSyslog, parsed);
   }
 
   // ── Batch 117 — Prisma Access, KubeArmor, Security Onion, Elastic Packetbeat, Rancher ─────────────
@@ -94742,31 +94852,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 737. Palo Alto Prisma Access SASE event
   if (/\b(?:prisma[.\-]access[.\-]gateway|prisma[.\-]access[.\-]service|gpcs[.\-]gw)\b/i.test(trimmed) && /\b(?:prisma_version=|tenant=|url_cat=|action=allow|action=deny)\b/i.test(trimmed)) {
     const parsed = parsePrismaAccessSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePrismaAccessSyslog, parsed);
   }
 
   // 738. KubeArmor runtime security event
   if (/\b(?:kubearmor[.\-]relay[.\-]server|kubearmor[.\-]agent|kubearmor[.\-]daemon)\b/i.test(trimmed) && /\b(?:kubearmor_version=|action=Block|action=Audit|namespace=)\b/i.test(trimmed)) {
     const parsed = parseKubeArmorSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseKubeArmorSyslog, parsed);
   }
 
   // 739. Security Onion NSM alert
   if (/\b(?:securityonion[.\-]server|so[.\-]sensor|so[.\-]manager)\b/i.test(trimmed) && /\b(?:so_version=|alert=ET_|alert=GPL_|sensor=so-sensor|severity=high)\b/i.test(trimmed)) {
     const parsed = parseSecurityOnionSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSecurityOnionSyslog, parsed);
   }
 
   // 740. Elastic Packetbeat network event
   if (/\b(?:packetbeat[.\-]agent|packetbeat[.\-]server|elastic[.\-]packetbeat)\b/i.test(trimmed) && /\b(?:beat_version=|type=flow|type=http|type=dns|status=Error)\b/i.test(trimmed)) {
     const parsed = parsePacketbeatSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePacketbeatSyslog, parsed);
   }
 
   // 741. Rancher cluster management event
   if (/\b(?:rancher[.\-]server|rancher[.\-]agent|cattle[.\-]cluster[.\-]agent)\b/i.test(trimmed) && /\b(?:rancher_version=|cluster=|event=NodeNotReady|event=CrashLoop)\b/i.test(trimmed)) {
     const parsed = parseRancherSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseRancherSyslog, parsed);
   }
 
   // ── Batch 116 — VMware NSX, HarfangLab EDR, Centreon, Cylance OPTICS, Cisco Secure Endpoint ──────
@@ -94774,31 +94884,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 732. VMware NSX distributed firewall event
   if (/\b(?:vmware[.\-]nsx[.\-]manager|nsx[.\-]manager|nsx[.\-]edge)\b/i.test(trimmed) && /\b(?:nsx_version=|action=DROP|action=ALLOW|action=REJECT|dfw[._]rule=)\b/i.test(trimmed)) {
     const parsed = parseVMwareNSXSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseVMwareNSXSyslog, parsed);
   }
 
   // 733. HarfangLab EDR alert
   if (/\b(?:harfanglab[.\-]agent|harfanglab[.\-]server|harfanglab[.\-]edr)\b/i.test(trimmed) && /\b(?:harfanglab_version=|alert_id=HFL-|type=MaliciousProcess|type=Ransomware|severity=high|severity=critical)\b/i.test(trimmed)) {
     const parsed = parseHarfangLabSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseHarfangLabSyslog, parsed);
   }
 
   // 734. Centreon check result
   if (/\b(?:centreon[.\-]engine|centreon[.\-]server|centreon[.\-]broker|centreon[.\-]poller)\b/i.test(trimmed) && /\b(?:centreon_version=|check_result=CRITICAL|check_result=WARNING|check_result=OK)\b/i.test(trimmed)) {
     const parsed = parsecentreonSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsecentreonSyslog, parsed);
   }
 
   // 735. Cylance OPTICS threat detection
   if (/\b(?:cylance[.\-]optics|cylance[.\-]agent|cylanceOPTICS)\b/i.test(trimmed) && /\b(?:optics_version=|threat=DETECTED|threat=BLOCKED|threat_class=|score=)\b/i.test(trimmed)) {
     const parsed = parseCylanceOPTICSSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCylanceOPTICSSyslog, parsed);
   }
 
   // 736. Cisco Secure Endpoint (AMP for Endpoints) event
   if (/\b(?:cisco[.\-]secure[.\-]endpoint|cisco[.\-]amp[.\-]endpoint|amp[.\-]agent)\b/i.test(trimmed) && /\b(?:connector_version=|event=Threat_Detected|event=Quarantine|disposition=Malicious)\b/i.test(trimmed)) {
     const parsed = parseCiscoSecureEndpointSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoSecureEndpointSyslog, parsed);
   }
 
   // ── Batch 115 — WhatsUp Gold, SevOne, Cisco Crosswork, Cisco ThousandEyes, Riverbed ─────────────
@@ -94806,31 +94916,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 727. WhatsUp Gold network monitor alert
   if (/\b(?:whatsupgold[.\-]server|whatsupgold[.\-]agent|wug[.\-]server)\b/i.test(trimmed) && /\b(?:wug_version=|monitor=Ping|monitor=HTTP|state=Down|state=Warning)\b/i.test(trimmed)) {
     const parsed = parseWhatsUpGoldSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseWhatsUpGoldSyslog, parsed);
   }
 
   // 728. SevOne NMS performance alert
   if (/\b(?:sevone[.\-]nms|sevone[.\-]server|sevone[.\-]agent)\b/i.test(trimmed) && /\b(?:sevone_version=|object=CPU|object=Memory|severity=Critical|indicator=)\b/i.test(trimmed)) {
     const parsed = parseSevOneSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSevOneSyslog, parsed);
   }
 
   // 729. Cisco Crosswork workflow event
   if (/\b(?:cisco[.\-]crosswork|crosswork[.\-]server|crosswork[.\-]nso)\b/i.test(trimmed) && /\b(?:crosswork_version=|workflow=|status=FAILED|status=SUCCESS)\b/i.test(trimmed)) {
     const parsed = parseCiscoCrossworkSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoCrossworkSyslog, parsed);
   }
 
   // 730. Cisco ThousandEyes alert
   if (/\b(?:thousandeyes[.\-]collector|thousandeyes[.\-]agent|te[.\-]agent)\b/i.test(trimmed) && /\b(?:thousandeyes_version=|type=End-to-End|type=HTTP|loss=|agent=te-agent)\b/i.test(trimmed)) {
     const parsed = parseCiscoThousandEyesSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoThousandEyesSyslog, parsed);
   }
 
   // 731. Riverbed AppResponse event
   if (/\b(?:riverbed[.\-]appresponse|riverbed[.\-]steelcentral|riverbed[.\-]server)\b/i.test(trimmed) && /\b(?:riverbed_version=|response_time=|throughput=|app=Salesforce|app=SAP)\b/i.test(trimmed)) {
     const parsed = parseRiverbedSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseRiverbedSyslog, parsed);
   }
 
   // ── Batch 114 — Icinga, LogicMonitor, ManageEngine OpManager, NetCrunch, Observium ──────────────
@@ -94838,31 +94948,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 722. Icinga 2 check result
   if (/\b(?:icinga2|icinga[.\-]server|icinga[.\-]master)\b/i.test(trimmed) && /\b(?:host\.name=|check_result=CRITICAL|check_result=WARNING|icinga_version=)\b/i.test(trimmed)) {
     const parsed = parseIcingaSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseIcingaSyslog, parsed);
   }
 
   // 723. LogicMonitor alert
   if (/\b(?:logicmonitor[.\-]collector|logicmonitor[.\-]agent|logicmonitor[.\-]proxy)\b/i.test(trimmed) && /\b(?:logicmonitor_version=|datasource=|datapoint=|alert_type=)\b/i.test(trimmed)) {
     const parsed = parseLogicMonitorSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseLogicMonitorSyslog, parsed);
   }
 
   // 724. ManageEngine OpManager alarm
   if (/\b(?:opmanager[.\-]server|opmanager[.\-]agent|manage[.\-]engine[.\-]opm)\b/i.test(trimmed) && /\b(?:opmanager_version=|alarm=|category=Availability|category=Performance)\b/i.test(trimmed)) {
     const parsed = parseOpManagerSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOpManagerSyslog, parsed);
   }
 
   // 725. NetCrunch alert
   if (/\b(?:netcrunch[.\-]server|netcrunch[.\-]agent|netcrunch[.\-]proxy)\b/i.test(trimmed) && /\b(?:netcrunch_version=|state=Alarm|state=Warning|severity=Major|severity=Critical)\b/i.test(trimmed)) {
     const parsed = parseNetCrunchSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNetCrunchSyslog, parsed);
   }
 
   // 726. Observium network monitoring alert
   if (/\b(?:observium[.\-]poller|observium[.\-]server|observium[.\-]alerter)\b/i.test(trimmed) && /\b(?:observium_version=|entity_type=|alert_rule=|state=FAIL|state=WARN)\b/i.test(trimmed)) {
     const parsed = parseObserviumSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseObserviumSyslog, parsed);
   }
 
   // ── Batch 113 — SwimLane SOAR, Shuffle SOAR, D3 SOAR, AlertLogic MDR, LogPoint SIEM ─────────────
@@ -94870,31 +94980,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 717. SwimLane SOAR case/playbook
   if (/\b(?:swimlane[.\-]server|swimlane[.\-]agent|swimlane[.\-]proxy)\b/i.test(trimmed) && /\b(?:case=SWL-|swimlane_version=|playbook=|action=assign|action=close)\b/i.test(trimmed)) {
     const parsed = parseSwimLaneSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSwimLaneSyslog, parsed);
   }
 
   // 718. Shuffle SOAR workflow execution
   if (/\b(?:shuffle[.\-]server|shuffle[.\-]worker|shuffle[.\-]proxy)\b/i.test(trimmed) && /\b(?:workflow=wf-|shuffle_version=|exec=exec-|status=success|status=failure)\b/i.test(trimmed)) {
     const parsed = parseShuffleSOARSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseShuffleSOARSyslog, parsed);
   }
 
   // 719. D3 SOAR SecureOps incident
   if (/\b(?:d3soar[.\-]server|d3soar[.\-]agent|d3[.\-]secureops)\b/i.test(trimmed) && /\b(?:incident=INC-|d3_version=|playbook=PB-|stage=Contain|action=isolate)\b/i.test(trimmed)) {
     const parsed = parseD3SOARSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseD3SOARSyslog, parsed);
   }
 
   // 720. AlertLogic MDR incident
   if (/\b(?:alertlogic[.\-]collector|alertlogic[.\-]agent|alertlogic[.\-]proxy)\b/i.test(trimmed) && /\b(?:incident=ALI-|alertlogic_version=|class=Network:|class=Log:|severity=high|severity=critical)\b/i.test(trimmed)) {
     const parsed = parseAlertLogicSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAlertLogicSyslog, parsed);
   }
 
   // 721. LogPoint SIEM event
   if (/\b(?:logpoint[.\-]server|logpoint[.\-]agent|logpoint[.\-]collector)\b/i.test(trimmed) && /\b(?:event_id=LPT-|logpoint_version=|norm_id=|logpoint_alert=)\b/i.test(trimmed)) {
     const parsed = parseLogPointSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseLogPointSyslog, parsed);
   }
 
   // ── Batch 112 — Featurespace ARIC, NICE Actimize, Jumio, Sumsub, DataDome ────────────────────────
@@ -94902,31 +95012,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 707. Featurespace ARIC fraud detection
   if (/\b(?:featurespace[.\-]server|featurespace[.\-]proxy|aric[.\-]server|featurespace[.\-]engine)\b/i.test(trimmed) && /\b(?:entity=FSP-|featurespace_alert=|risk_score=|featurespace_version=|event=payment|event=login|action=block)\b/i.test(trimmed)) {
     const parsed = parseFeaturespaceSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFeaturespaceSyslog, parsed);
   }
 
   // 708. NICE Actimize financial crime
   if (/\b(?:actimize[.\-]server|actimize[.\-]proxy|nice[.\-]actimize|actimize[.\-]engine)\b/i.test(trimmed) && /\b(?:account=ACT-|actimize_alert=|alert_type=AML|alert_type=SAR|actimize_version=|amount=|case_id=)\b/i.test(trimmed)) {
     const parsed = parseActimizeSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseActimizeSyslog, parsed);
   }
 
   // 709. Jumio identity verification
   if (/\b(?:jumio[.\-]server|jumio[.\-]proxy|jumio[.\-]netverify|jumio[.\-]api)\b/i.test(trimmed) && /\b(?:transaction=JUM-|jumio_alert=|doc_type=|jumio_version=|result=APPROVED|result=REJECTED|result=WARNING)\b/i.test(trimmed)) {
     const parsed = parseJumioSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseJumioSyslog, parsed);
   }
 
   // 710. Sumsub KYC/AML
   if (/\b(?:sumsub[.\-]server|sumsub[.\-]proxy|sumsub[.\-]api|sumsub[.\-]webhook)\b/i.test(trimmed) && /\b(?:applicant=SMB-|sumsub_alert=|check_type=KYC|check_type=AML|sumsub_version=|result=GREEN|result=RED)\b/i.test(trimmed)) {
     const parsed = parseSumsubSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSumsubSyslog, parsed);
   }
 
   // 711. DataDome bot protection
   if (/\b(?:datadome[.\-]server|datadome[.\-]proxy|datadome[.\-]agent|datadome[.\-]module)\b/i.test(trimmed) && /\b(?:endpoint=DDM-|datadome_alert=|bot_score=|datadome_version=|action=block|bot_type=|action=challenge)\b/i.test(trimmed)) {
     const parsed = parseDataDomeSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDataDomeSyslog, parsed);
   }
 
   // ── Batch 111 — Medigate, Ordr, CyberX, Indegy, Zingbox/Palo Alto IoT Security ──────────────────
@@ -94934,31 +95044,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 702. Medigate healthcare IoT
   if (/\b(?:medigate[.\-]server|medigate[.\-]sensor|medigate[.\-]proxy|medigate[.\-]cloud)\b/i.test(trimmed) && /\b(?:device=MDG-|medigate_alert=|risk_score=|medigate_version=|protocol=HL7|protocol=DICOM|device_type=)\b/i.test(trimmed)) {
     const parsed = parseMedigateSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMedigateSyslog, parsed);
   }
 
   // 703. Ordr IoT security
   if (/\b(?:ordr[.\-]server|ordr[.\-]sensor|ordr[.\-]proxy|ordr[.\-]fabric)\b/i.test(trimmed) && /\b(?:device=ORD-|ordr_alert=|classification=|ordr_version=|risk=HIGH|risk=CRITICAL|flow_score=)\b/i.test(trimmed)) {
     const parsed = parseOrdrSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOrdrSyslog, parsed);
   }
 
   // 704. CyberX / Microsoft Defender for IoT
   if (/\b(?:cyberx[.\-]server|cyberx[.\-]sensor|cyberx[.\-]proxy|defender[.\-]iot)\b/i.test(trimmed) && /\b(?:asset=CXS-|cyberx_alert=|protocol=Modbus|protocol=DNP3|protocol=S7|cyberx_version=|alert=PLC|firmware_change=)\b/i.test(trimmed)) {
     const parsed = parseCyberXSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCyberXSyslog, parsed);
   }
 
   // 705. Indegy / Tenable OT Security
   if (/\b(?:indegy[.\-]server|indegy[.\-]sensor|tenable[.\-]ot|indegy[.\-]proxy)\b/i.test(trimmed) && /\b(?:device=IDG-|indegy_alert=|protocol=EtherNet\/IP|protocol=Profinet|indegy_version=|event=config_change|severity=HIGH)\b/i.test(trimmed)) {
     const parsed = parseIndegySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseIndegySyslog, parsed);
   }
 
   // 706. Zingbox / Palo Alto IoT Security
   if (/\b(?:zingbox[.\-]server|zingbox[.\-]sensor|palo[.\-]alto[.\-]iot|iot[.\-]security[.\-]server)\b/i.test(trimmed) && /\b(?:device=ZBX-|zingbox_alert=|category=smart|category=medical|zingbox_version=|threat=|anomaly_score=)\b/i.test(trimmed)) {
     const parsed = parseZingboxSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseZingboxSyslog, parsed);
   }
 
   // ── Batch 110 — FreeRADIUS, PacketFence NAC, Cisco WLC, Microsoft NPS, Ruckus SmartZone ──────────
@@ -94966,31 +95076,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 697. FreeRADIUS
   if (/\b(?:freeradius[.\-]server|freeradius[.\-]proxy|radiusd|freeradius[.\-]auth)\b/i.test(trimmed) && /\b(?:user=FRD-|freeradius_alert=|nas_ip=|freeradius_version=|auth_result=Access-Accept|auth_result=Access-Reject|realm=)\b/i.test(trimmed)) {
     const parsed = parseFreeRADIUSSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFreeRADIUSSyslog, parsed);
   }
 
   // 698. PacketFence NAC
   if (/\b(?:packetfence[.\-]server|packetfence[.\-]proxy|packetfence[.\-]api|pf[.\-]server)\b/i.test(trimmed) && /\b(?:mac=PFN-|packetfence_alert=|vlan=|packetfence_version=|status=registered|status=unregistered|role=)\b/i.test(trimmed)) {
     const parsed = parsePacketFenceSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePacketFenceSyslog, parsed);
   }
 
   // 699. Cisco WLC
   if (/\b(?:cisco[.\-]wlc|wlc[.\-]server|cisco[.\-]wireless|aireos[.\-]controller)\b/i.test(trimmed) && /\b(?:ap=CWL-|wlc_alert=|ssid=|wlc_version=|auth=802\.1x|result=associated|client_mac=)\b/i.test(trimmed)) {
     const parsed = parseCiscoWLCSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoWLCSyslog, parsed);
   }
 
   // 700. Microsoft NPS
   if (/\b(?:microsoft[.\-]nps|nps[.\-]server|windows[.\-]nps|ias[.\-]server)\b/i.test(trimmed) && /\b(?:user=NPS-|nps_alert=|policy=|nps_version=|result=Access-Accept|result=Access-Reject|nas_ip=)\b/i.test(trimmed)) {
     const parsed = parseMicrosoftNPSSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMicrosoftNPSSyslog, parsed);
   }
 
   // 701. Ruckus SmartZone
   if (/\b(?:ruckus[.\-]smartzone|smartzone[.\-]server|sz[.\-]controller|ruckus[.\-]controller)\b/i.test(trimmed) && /\b(?:ap=RSZ-|smartzone_alert=|ssid=|smartzone_version=|event=client_associated|event=client_disconnected|client=)\b/i.test(trimmed)) {
     const parsed = parseRuckusSmartZoneSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseRuckusSmartZoneSyslog, parsed);
   }
 
   // ── Batch 109 — Notary v2/TUF, Docker Scout, Clair, Zarf, OpenSSF Scorecard ─────────────────────
@@ -94998,31 +95108,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 692. Notary v2 / TUF
   if (/\b(?:notary[.\-]server|notary[.\-]signer|tuf[.\-]server|tuf[.\-]client)\b/i.test(trimmed) && /\b(?:artifact=NTV-|notary_alert=|signer=|notary_version=|action=sign|action=verify|result=verified)\b/i.test(trimmed)) {
     const parsed = parseNotarySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNotarySyslog, parsed);
   }
 
   // 693. Docker Scout
   if (/\b(?:docker[.\-]scout|scout[.\-]server|scout[.\-]cli|scout[.\-]agent)\b/i.test(trimmed) && /\b(?:image=DST-|scout_alert=|cve_count=|scout_version=|critical_count=|policy=)\b/i.test(trimmed)) {
     const parsed = parseDockerScoutSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDockerScoutSyslog, parsed);
   }
 
   // 694. Clair vulnerability scanner
   if (/\b(?:clair[.\-]server|clair[.\-]indexer|clair[.\-]matcher|clair[.\-]notifier)\b/i.test(trimmed) && /\b(?:image=CLR-|clair_alert=|layer=sha256:|clair_version=|vulnerabilities=|high_count=)\b/i.test(trimmed)) {
     const parsed = parseClairSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseClairSyslog, parsed);
   }
 
   // 695. Zarf supply chain
   if (/\b(?:zarf[.\-]agent|zarf[.\-]server|zarf[.\-]cli|zarf[.\-]registry)\b/i.test(trimmed) && /\b(?:package=ZRF-|zarf_alert=|component=|zarf_version=|action=deploy|action=publish|result=success)\b/i.test(trimmed)) {
     const parsed = parseZarfSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseZarfSyslog, parsed);
   }
 
   // 696. OpenSSF Scorecard
   if (/\b(?:scorecard[.\-]server|scorecard[.\-]agent|scorecard[.\-]cli|openssf[.\-]scorecard)\b/i.test(trimmed) && /\b(?:repo=OSS-|scorecard_alert=|score=|scorecard_version=|checks_passed=|checks_failed=)\b/i.test(trimmed)) {
     const parsed = parseOpenSSFScorecardSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOpenSSFScorecardSyslog, parsed);
   }
 
   // ── Batch 108 — Senhasegura PAM, ARCON PAM, IBM Security Verify, RSA Authentication, Duo Security ─
@@ -95030,31 +95140,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 687. Senhasegura PAM
   if (/\b(?:senhasegura[.\-]pam|senhasegura[.\-]server|senhasegura[.\-]proxy|senhasegura[.\-]auditor)\b/i.test(trimmed) && /\b(?:credential=SHG-|senhasegura_alert=|action=checkout|action=checkin|senhasegura_version=|session_id=)\b/i.test(trimmed)) {
     const parsed = parseSenhaseguraSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSenhaseguraSyslog, parsed);
   }
 
   // 688. ARCON PAM
   if (/\b(?:arcon[.\-]pam|arcon[.\-]server|arcon[.\-]proxy|arcon[.\-]gateway)\b/i.test(trimmed) && /\b(?:account=ARC-|arcon_alert=|action=login|action=logout|arcon_version=|privilege=|session_id=)\b/i.test(trimmed)) {
     const parsed = parseArconPAMSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseArconPAMSyslog, parsed);
   }
 
   // 689. IBM Security Verify
   if (/\b(?:ibm[.\-]verify[.\-]proxy|ibm[.\-]security[.\-]verify|verify[.\-]access|isam[.\-]proxy)\b/i.test(trimmed) && /\b(?:user=ISV-|ibm_verify_alert=|tenant=|verify_version=|event=login|mfa_type=|app_id=)\b/i.test(trimmed)) {
     const parsed = parseIBMVerifySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseIBMVerifySyslog, parsed);
   }
 
   // 690. RSA Authentication Manager
   if (/\b(?:rsa[.\-]auth[.\-]manager|rsa[.\-]authentication|rsa[.\-]server|rsa[.\-]proxy)\b/i.test(trimmed) && /\b(?:user=RSA-|rsa_alert=|auth_result=|rsa_version=|token_type=SecurID|agent=|realm=)\b/i.test(trimmed)) {
     const parsed = parseRSAAuthManagerSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseRSAAuthManagerSyslog, parsed);
   }
 
   // 691. Duo Security
   if (/\b(?:duo[.\-]auth[.\-]proxy|duo[.\-]security|duo[.\-]mfa|duo[.\-]server)\b/i.test(trimmed) && /\b(?:user=DUO-|duo_alert=|factor=push|factor=phone|factor=passcode|duo_version=|integration=|result=ALLOW|result=DENY)\b/i.test(trimmed)) {
     const parsed = parseDuoSecuritySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDuoSecuritySyslog, parsed);
   }
 
   // ── Batch 107 — Gravwell, OpenObserve, SigNoz, HyperDX, Better Stack ────────────────────────────
@@ -95062,31 +95172,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 682. Gravwell
   if (/\b(?:gravwell[.\-]indexer|gravwell[.\-]frontend|gravwell[.\-]webserver|gravwell[.\-]ingest)\b/i.test(trimmed) && /\b(?:well=GRV-|gravwell_alert=|query_id=|gravwell_version=|entries_indexed=|ingest_rate=)\b/i.test(trimmed)) {
     const parsed = parseGravwellSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseGravwellSyslog, parsed);
   }
 
   // 683. OpenObserve
   if (/\b(?:openobserve[.\-]server|openobserve[.\-]node|openobserve[.\-]ingester|openobserve[.\-]querier)\b/i.test(trimmed) && /\b(?:org=OOB-|openobserve_alert=|stream=|openobserve_version=|records_ingested=)\b/i.test(trimmed)) {
     const parsed = parseOpenObserveSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOpenObserveSyslog, parsed);
   }
 
   // 684. SigNoz
   if (/\b(?:signoz[.\-]server|signoz[.\-]collector|signoz[.\-]query|signoz[.\-]frontend)\b/i.test(trimmed) && /\b(?:service=SNZ-|signoz_alert=|trace_id=|signoz_version=|spans_received=|error_rate=)\b/i.test(trimmed)) {
     const parsed = parseSigNozSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSigNozSyslog, parsed);
   }
 
   // 685. HyperDX
   if (/\b(?:hyperdx[.\-]server|hyperdx[.\-]collector|hyperdx[.\-]aggregator|hyperdx[.\-]ingest)\b/i.test(trimmed) && /\b(?:team=HDX-|hyperdx_alert=|session_id=|hyperdx_version=|events_ingested=)\b/i.test(trimmed)) {
     const parsed = parseHyperDXSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseHyperDXSyslog, parsed);
   }
 
   // 686. Better Stack (Logtail)
   if (/\b(?:betterstack[.\-]ingest|betterstack[.\-]server|logtail[.\-]ingest|logtail[.\-]server)\b/i.test(trimmed) && /\b(?:source=BTK-|betterstack_alert=|token=|betterstack_version=|lines_ingested=)\b/i.test(trimmed)) {
     const parsed = parseBetterStackSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBetterStackSyslog, parsed);
   }
 
   // ── Batch 106 — Gloo Gateway, Ambassador, Kuma, Consul Connect, NGINX Plus API ───────────────────
@@ -95094,31 +95204,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 677. Gloo Gateway
   if (/\b(?:gloo[.\-]proxy|gloo[.\-]gateway|gloo[.\-]edge|gloo[.\-]mesh)\b/i.test(trimmed) && /\b(?:upstream=GLO-|gloo_alert=|virtual_host=|gloo_version=|cluster=gloo)\b/i.test(trimmed)) {
     const parsed = parseGlooGatewaySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseGlooGatewaySyslog, parsed);
   }
 
   // 678. Ambassador / Emissary-Ingress
   if (/\b(?:ambassador[.\-]edge|ambassador[.\-]proxy|emissary[.\-]ingress|emissary[.\-]proxy)\b/i.test(trimmed) && /\b(?:mapping=AMB-|ambassador_alert=|service=|ambassador_version=|path=|host=)\b/i.test(trimmed)) {
     const parsed = parseAmbassadorSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAmbassadorSyslog, parsed);
   }
 
   // 679. Kuma service mesh
   if (/\b(?:kuma[.\-]dp|kuma[.\-]cp|kuma[.\-]control[.\-]plane|kuma[.\-]ingress)\b/i.test(trimmed) && /\b(?:policy=KUM-|kuma_alert=|mesh=|kuma_version=|action=ALLOW|action=DENY|dataplane=)\b/i.test(trimmed)) {
     const parsed = parseKumaSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseKumaSyslog, parsed);
   }
 
   // 680. Consul Connect
   if (/\b(?:consul[.\-]connect|consul[.\-]agent|consul[.\-]proxy|consul[.\-]sidecar)\b/i.test(trimmed) && /\b(?:service=CSL-|consul_alert=|intention=|consul_version=|datacenter=|namespace=)\b/i.test(trimmed)) {
     const parsed = parseConsulConnectSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseConsulConnectSyslog, parsed);
   }
 
   // 681. NGINX Plus API Gateway
   if (/\b(?:nginx[.\-]plus[.\-]api|nginx[.\-]plus[.\-]proxy|nginx[.\-]plus[.\-]gateway)\b/i.test(trimmed) && /\b(?:upstream=NPL-|nginx_plus_alert=|zone=|nginx_plus_version=|active_connections=)\b/i.test(trimmed)) {
     const parsed = parseNGINXPlusAPISyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNGINXPlusAPISyslog, parsed);
   }
 
   // ── Batch 105 — Cilium, Hubble, Pixie, Falco syslog, Sysdig Enterprise syslog ───────────────────
@@ -95126,31 +95236,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 672. Cilium CNI
   if (/\b(?:cilium[.\-]agent|cilium[.\-]operator|cilium[.\-]node|cilium[.\-]proxy)\b/i.test(trimmed) && /\b(?:policy=CIL-|cilium_alert=|endpoint_id=|cilium_version=|action=ALLOW|action=DENY|verdict=)\b/i.test(trimmed)) {
     const parsed = parseCiliumSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiliumSyslog, parsed);
   }
 
   // 673. Hubble observability
   if (/\b(?:hubble[.\-]relay|hubble[.\-]ui|hubble[.\-]server|hubble[.\-]agent)\b/i.test(trimmed) && /\b(?:flow_id=HBL-|hubble_alert=|verdict=FORWARDED|verdict=DROPPED|hubble_version=|l7_type=)\b/i.test(trimmed)) {
     const parsed = parseHubbleSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseHubbleSyslog, parsed);
   }
 
   // 674. Pixie eBPF observability
   if (/\b(?:pixie[.\-]vizier|pixie[.\-]agent|pixie[.\-]cloud|pem[.\-]agent)\b/i.test(trimmed) && /\b(?:script=PXL-|pixie_alert=|cluster_id=|pixie_version=|latency_ms=)\b/i.test(trimmed)) {
     const parsed = parsePixieSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePixieSyslog, parsed);
   }
 
   // 675. Falco runtime security syslog
   if (/\b(?:falco[.\-]runtime|falco[.\-]agent|falco[.\-]engine|falco[.\-]daemonset)\b/i.test(trimmed) && /\b(?:rule=FAL-|falco_alert=|proc_name=|falco_version=|priority=WARNING|priority=CRITICAL|container_id=)\b/i.test(trimmed)) {
     const parsed = parseFalcoSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFalcoSyslog, parsed);
   }
 
   // 676. Sysdig Enterprise syslog
   if (/\b(?:sysdig[.\-]agent|sysdig[.\-]backend|sysdig[.\-]collector|sysdig[.\-]monitor)\b/i.test(trimmed) && /\b(?:policy=SDG-|sysdig_alert=|container=|sysdig_version=|syscall=|proc=)\b/i.test(trimmed)) {
     const parsed = parseSysdigEnterpriseSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSysdigEnterpriseSyslog, parsed);
   }
 
   // ── Batch 104 — Temporal, Conductor, Zeebe, Camunda BPM, Apache Camel ───────────────────────────
@@ -95158,31 +95268,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 667. Temporal workflow engine
   if (/\b(?:temporal[.\-]frontend|temporal[.\-]history|temporal[.\-]matching|temporal[.\-]worker)\b/i.test(trimmed) && /\b(?:namespace=TMP-|temporal_alert=|workflow_id=|temporal_version=|activity=|run_id=)\b/i.test(trimmed)) {
     const parsed = parseTemporalSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTemporalSyslog, parsed);
   }
 
   // 668. Netflix Conductor
   if (/\b(?:conductor[.\-]server|conductor[.\-]worker|conductor[.\-]proxy)\b/i.test(trimmed) && /\b(?:workflow=CDR-|conductor_alert=|taskId=|conductor_version=|status=COMPLETED|status=FAILED)\b/i.test(trimmed)) {
     const parsed = parseConductorSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseConductorSyslog, parsed);
   }
 
   // 669. Zeebe / Camunda Platform 8
   if (/\b(?:zeebe[.\-]broker|zeebe[.\-]gateway|zeebe[.\-]node|camunda[.\-]zeebe)\b/i.test(trimmed) && /\b(?:process=ZBE-|zeebe_alert=|instance_key=|zeebe_version=|job_type=|partition=)\b/i.test(trimmed)) {
     const parsed = parseZeebeSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseZeebeSyslog, parsed);
   }
 
   // 670. Camunda BPM (v7)
   if (/\b(?:camunda[.\-]engine|camunda[.\-]server|camunda[.\-]bpm|camunda[.\-]platform)\b/i.test(trimmed) && /\b(?:process=CBP-|camunda_alert=|task=|camunda_version=|assignee=|duration_ms=)\b/i.test(trimmed)) {
     const parsed = parseCamundaBPMSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCamundaBPMSyslog, parsed);
   }
 
   // 671. Apache Camel
   if (/\b(?:camel[.\-]route|camel[.\-]context|camel[.\-]server|apache[.\-]camel)\b/i.test(trimmed) && /\b(?:route=CAM-|camel_alert=|exchange_id=|camel_version=|elapsed_ms=|status=Completed|status=Failed)\b/i.test(trimmed)) {
     const parsed = parseApacheCamelSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseApacheCamelSyslog, parsed);
   }
 
   // ── Batch 103 — Redpanda, Apache Pulsar, NATS Server, Kafka Connect, Debezium ────────────────────
@@ -95190,31 +95300,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 662. Redpanda
   if (/\b(?:redpanda[.\-]broker|redpanda[.\-]node|redpanda[.\-]cluster|redpanda[.\-]proxy)\b/i.test(trimmed) && /\b(?:topic=RPD-|redpanda_alert=|partition=|redpanda_version=|producer_id=)\b/i.test(trimmed)) {
     const parsed = parseRedpandaSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseRedpandaSyslog, parsed);
   }
 
   // 663. Apache Pulsar
   if (/\b(?:pulsar[.\-]broker|pulsar[.\-]proxy|pulsar[.\-]bookkeeper|pulsar[.\-]zookeeper)\b/i.test(trimmed) && /\b(?:topic=persistent:\/\/PPL-|pulsar_alert=|subscription=|pulsar_version=|msg_throughput=)\b/i.test(trimmed)) {
     const parsed = parseApachePulsarSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseApachePulsarSyslog, parsed);
   }
 
   // 664. NATS Server
   if (/\b(?:nats[.\-]server|nats[.\-]cluster|nats[.\-]gateway|nats[.\-]leaf)\b/i.test(trimmed) && /\b(?:subject=NTS-|nats_alert=|client_id=|nats_version=|msgs_sent=|jetstream_enabled=)\b/i.test(trimmed)) {
     const parsed = parseNATSServerSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNATSServerSyslog, parsed);
   }
 
   // 665. Kafka Connect
   if (/\b(?:kafka[.\-]connect|connect[.\-]worker|connect[.\-]distributed|connect[.\-]standalone)\b/i.test(trimmed) && /\b(?:connector=KFC-|connect_alert=|task=|connect_version=|records_sent=|status=RUNNING|status=FAILED)\b/i.test(trimmed)) {
     const parsed = parseKafkaConnectSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseKafkaConnectSyslog, parsed);
   }
 
   // 666. Debezium CDC
   if (/\b(?:debezium[.\-]engine|debezium[.\-]connector|debezium[.\-]server|dbz[.\-]engine)\b/i.test(trimmed) && /\b(?:connector=DBZ-|debezium_alert=|table=|debezium_version=|events_captured=|snapshot_mode=)\b/i.test(trimmed)) {
     const parsed = parseDebeziumSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDebeziumSyslog, parsed);
   }
 
   // ── Batch 102 — Milvus, Meilisearch, Typesense, ClickHouse, Apache Druid ────────────────────────
@@ -95222,31 +95332,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 657. Milvus vector database
   if (/\b(?:milvus[.\-]server|milvus[.\-]node|milvus[.\-]standalone|milvus[.\-]proxy)\b/i.test(trimmed) && /\b(?:collection=MLV-|milvus_alert=|operation=search|milvus_version=|nprobe=)\b/i.test(trimmed)) {
     const parsed = parseMilvusSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMilvusSyslog, parsed);
   }
 
   // 658. Meilisearch
   if (/\b(?:meilisearch[.\-]server|meilisearch[.\-]node|meilisearch[.\-]proxy|meilisearch[.\-]cloud)\b/i.test(trimmed) && /\b(?:index=MEI-|meilisearch_alert=|operation=search|meilisearch_version=|hits=)\b/i.test(trimmed)) {
     const parsed = parseMeilisearchSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMeilisearchSyslog, parsed);
   }
 
   // 659. Typesense
   if (/\b(?:typesense[.\-]server|typesense[.\-]node|typesense[.\-]cluster|typesense[.\-]proxy)\b/i.test(trimmed) && /\b(?:collection=TYP-|typesense_alert=|operation=search|typesense_version=|results=)\b/i.test(trimmed)) {
     const parsed = parseTypesenseSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTypesenseSyslog, parsed);
   }
 
   // 660. ClickHouse
   if (/\b(?:clickhouse[.\-]server|clickhouse[.\-]keeper|clickhouse[.\-]cluster|ch[.\-]server)\b/i.test(trimmed) && /\b(?:clickhouse_alert=|query_kind=SELECT|query_kind=INSERT|rows_read=|error=access_denied|ch_version=)\b/i.test(trimmed)) {
     const parsed = parseClickHouseSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseClickHouseSyslog, parsed);
   }
 
   // 661. Apache Druid
   if (/\b(?:druid[.\-]broker|druid[.\-]coordinator|druid[.\-]overlord|druid[.\-]historical)\b/i.test(trimmed) && /\b(?:datasource=DRD-|druid_alert=|query_type=topN|query_type=groupBy|error=query_timeout|druid_version=)\b/i.test(trimmed)) {
     const parsed = parseApacheDruidSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseApacheDruidSyslog, parsed);
   }
 
   // ── Batch 101 — AWS Bedrock, Azure OpenAI, Google Vertex AI, Hugging Face, Cohere ───────────────
@@ -95254,31 +95364,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 652. AWS Bedrock
   if (/\b(?:aws[.\-]bedrock[.\-]gateway|aws[.\-]bedrock[.\-]proxy|aws[.\-]bedrock[.\-]audit|bedrock[.\-]runtime)\b/i.test(trimmed) && /\b(?:account_id=BDR-|bedrock_alert=|model_id=anthropic\.|model_id=amazon\.|input_tokens=|bedrock_version=)\b/i.test(trimmed)) {
     const parsed = parseAWSBedrockSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAWSBedrockSyslog, parsed);
   }
 
   // 653. Azure OpenAI
   if (/\b(?:azure[.\-]openai[.\-]gateway|azure[.\-]openai[.\-]proxy|azure[.\-]openai[.\-]audit|aoai[.\-]server)\b/i.test(trimmed) && /\b(?:resource_id=AOA-|azure_openai_alert=|deployment=|aoai_version=|tokens_used=|region=eastus|region=westus)\b/i.test(trimmed)) {
     const parsed = parseAzureOpenAISyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAzureOpenAISyslog, parsed);
   }
 
   // 654. Google Vertex AI
   if (/\b(?:vertex[.\-]ai[.\-]gateway|vertex[.\-]ai[.\-]proxy|vertex[.\-]ai[.\-]audit|vertexai[.\-]server)\b/i.test(trimmed) && /\b(?:project_id=VAI-|vertex_alert=|model=gemini|model=text-bison|vertex_version=|input_tokens=)\b/i.test(trimmed)) {
     const parsed = parseVertexAISyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseVertexAISyslog, parsed);
   }
 
   // 655. Hugging Face Inference
   if (/\b(?:huggingface[.\-]inference|huggingface[.\-]api|hf[.\-]inference[.\-]server|huggingface[.\-]proxy)\b/i.test(trimmed) && /\b(?:org_id=HF-|huggingface_alert=|model=mistralai\/|model=meta-llama\/|endpoint=dedicated|hf_version=)\b/i.test(trimmed)) {
     const parsed = parseHuggingFaceSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseHuggingFaceSyslog, parsed);
   }
 
   // 656. Cohere
   if (/\b(?:cohere[.\-]api[.\-]gateway|cohere[.\-]proxy|cohere[.\-]inference|cohere[.\-]server)\b/i.test(trimmed) && /\b(?:org_id=COH-|cohere_alert=|model=command-r|endpoint=chat|endpoint=embed|cohere_version=)\b/i.test(trimmed)) {
     const parsed = parseCohereSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCohereSyslog, parsed);
   }
 
   // ── Batch 100 — OpenAI API, LangSmith, Pinecone, Weaviate, Qdrant ───────────────────────────────
@@ -95286,31 +95396,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 647. OpenAI API Gateway
   if (/\b(?:openai[.\-]api[.\-]gateway|openai[.\-]proxy|openai[.\-]audit|openai[.\-]router)\b/i.test(trimmed) && /\b(?:org_id=OAI-|openai_alert=|model=gpt-|model=text-|tokens_used=|openai_version=|status=429|status=401)\b/i.test(trimmed)) {
     const parsed = parseOpenAIAPISyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOpenAIAPISyslog, parsed);
   }
 
   // 648. LangSmith
   if (/\b(?:langsmith[.\-]server|langsmith[.\-]api|langchain[.\-]server|langsmith[.\-]tracer)\b/i.test(trimmed) && /\b(?:run_id=LSM-|langsmith_alert=|project=|chain=|feedback_score=|langsmith_version=)\b/i.test(trimmed)) {
     const parsed = parseLangSmithSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseLangSmithSyslog, parsed);
   }
 
   // 649. Pinecone
   if (/\b(?:pinecone[.\-]server|pinecone[.\-]api|pinecone[.\-]index|pinecone[.\-]proxy)\b/i.test(trimmed) && /\b(?:index_id=PIN-|pinecone_alert=|operation=upsert|operation=query|pinecone_version=|api_key_prefix=)\b/i.test(trimmed)) {
     const parsed = parsePineconeSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePineconeSyslog, parsed);
   }
 
   // 650. Weaviate
   if (/\b(?:weaviate[.\-]server|weaviate[.\-]node|weaviate[.\-]cluster|weaviate[.\-]proxy)\b/i.test(trimmed) && /\b(?:weaviate_alert=|operation=batch_import|operation=graphql|operation=near_vector|weaviate_version=|objects_count=)\b/i.test(trimmed)) {
     const parsed = parseWeaviateSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseWeaviateSyslog, parsed);
   }
 
   // 651. Qdrant
   if (/\b(?:qdrant[.\-]server|qdrant[.\-]node|qdrant[.\-]cluster|qdrant[.\-]proxy)\b/i.test(trimmed) && /\b(?:collection=QDR-|qdrant_alert=|operation=search|operation=upsert|qdrant_version=|top_k=)\b/i.test(trimmed)) {
     const parsed = parseQdrantSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseQdrantSyslog, parsed);
   }
 
   // ── Batch 99 — ProxySQL, PgBouncer, CockroachDB, TiDB, ScyllaDB ──────────────────────────────────
@@ -95318,31 +95428,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 642. ProxySQL
   if (/\b(?:proxysql[.\-]admin|proxysql[.\-]server|proxysql[.\-]monitor|proxysql[.\-]cluster)\b/i.test(trimmed) && /\b(?:proxysql_alert=|query_digest=|hostgroup=|error=1045|access_denied=true|proxysql_version=)\b/i.test(trimmed)) {
     const parsed = parseProxySQLSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseProxySQLSyslog, parsed);
   }
 
   // 643. PgBouncer
   if (/\b(?:pgbouncer[.\-]pool|pgbouncer[.\-]server|pgbouncer[.\-]admin|pgbouncer[.\-]stats)\b/i.test(trimmed) && /\b(?:pgbouncer_alert=|pool_mode=|login_failed=yes|reason=auth_failed|pgbouncer_version=|client_addr=)\b/i.test(trimmed)) {
     const parsed = parsePgBouncerSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePgBouncerSyslog, parsed);
   }
 
   // 644. CockroachDB
   if (/\b(?:cockroachdb[.\-]node|cockroachdb[.\-]server|cockroachdb[.\-]cluster|crdb[.\-]node)\b/i.test(trimmed) && /\b(?:node_id=CRDB-|cockroachdb_alert=|event_type=client_authentication_failed|event_type=slow_query|crdb_version=)\b/i.test(trimmed)) {
     const parsed = parseCockroachDBSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCockroachDBSyslog, parsed);
   }
 
   // 645. TiDB
   if (/\b(?:tidb[.\-]server|tidb[.\-]cluster|tidb[.\-]monitor|tidb[.\-]dashboard)\b/i.test(trimmed) && /\b(?:conn_id=TDB-|tidb_alert=|event=slow_query|event=auth_failed|tidb_version=|duration_ms=\d{4})\b/i.test(trimmed)) {
     const parsed = parseTiDBSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTiDBSyslog, parsed);
   }
 
   // 646. ScyllaDB
   if (/\b(?:scylladb[.\-]node|scylladb[.\-]server|scylladb[.\-]cluster|scylla[.\-]server)\b/i.test(trimmed) && /\b(?:node_id=SDB-|scylladb_alert=|keyspace=|operation=READ|operation=WRITE|error=read_timeout|scylladb_version=)\b/i.test(trimmed)) {
     const parsed = parseScyllaDBSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseScyllaDBSyslog, parsed);
   }
 
   // ── Batch 98 — Pingdom, Uptime Robot, Checkly, Better Uptime, Robusta ────────────────────────────
@@ -95350,31 +95460,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 637. Pingdom
   if (/\b(?:pingdom[.\-]alert|pingdom[.\-]server|pingdom[.\-]monitor|pingdom[.\-]probe)\b/i.test(trimmed) && /\b(?:check_id=PDM-|pingdom_alert=|status=DOWN|status=UP|alert_type=outage|check_type=HTTP|pingdom_version=)\b/i.test(trimmed)) {
     const parsed = parsePingdomSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePingdomSyslog, parsed);
   }
 
   // 638. Uptime Robot
   if (/\b(?:uptimerobot[.\-]alert|uptimerobot[.\-]server|uptimerobot[.\-]monitor|uptime[.\-]robot)\b/i.test(trimmed) && /\b(?:monitor_id=UTR-|uptimerobot_alert=|status=down|status=up|alert_type=2|reason=Connection_timed|uptime_robot_version=)\b/i.test(trimmed)) {
     const parsed = parseUptimeRobotSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseUptimeRobotSyslog, parsed);
   }
 
   // 639. Checkly
   if (/\b(?:checkly[.\-]runner|checkly[.\-]agent|checkly[.\-]monitor|checkly[.\-]server)\b/i.test(trimmed) && /\b(?:check_id=CHK-|checkly_alert=|status=FAILED|status=PASSED|error=assertion_failed|check_type=API|checkly_version=)\b/i.test(trimmed)) {
     const parsed = parseChecklySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseChecklySyslog, parsed);
   }
 
   // 640. Better Uptime
   if (/\b(?:betteruptime[.\-]alert|betteruptime[.\-]server|better[.\-]uptime[.\-]monitor|betteruptime[.\-]worker)\b/i.test(trimmed) && /\b(?:monitor_id=BUT-|betteruptime_alert=|status=down|status=up|incident_id=INC-|acknowledged=false|betteruptime_version=)\b/i.test(trimmed)) {
     const parsed = parseBetterUptimeSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBetterUptimeSyslog, parsed);
   }
 
   // 641. Robusta
   if (/\b(?:robusta[.\-]runner|robusta[.\-]relay|robusta[.\-]forwarder|robusta[.\-]server)\b/i.test(trimmed) && /\b(?:fingerprint=ROB-|robusta_alert=|alert_name=KubePod|alert_name=KubeNode|severity=critical|robusta_version=)\b/i.test(trimmed)) {
     const parsed = parseRobustaSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseRobustaSyslog, parsed);
   }
 
   // ── Batch 97 — Menlo Security, Perimeter 81, Appgate SDP, Versa Networks SASE, Akamai ETP ─────────
@@ -95382,31 +95492,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 632. Menlo Security
   if (/\b(?:menlo[.\-]security|menlo[.\-]cloud|menlo[.\-]isolation|menlo[.\-]proxy)\b/i.test(trimmed) && /\b(?:menlo_alert=|isolation_mode=|action=blocked|threat=phishing|threat=malware|menlo_version=)\b/i.test(trimmed)) {
     const parsed = parseMenloSecuritySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMenloSecuritySyslog, parsed);
   }
 
   // 633. Perimeter 81 / NordLayer
   if (/\b(?:perimeter81[.\-]gateway|perimeter81[.\-]agent|nordlayer[.\-]gateway|p81[.\-]server)\b/i.test(trimmed) && /\b(?:tunnel_id=P81-|perimeter81_alert=|vpn_protocol=WireGuard|vpn_protocol=OpenVPN|action=connected|p81_version=)\b/i.test(trimmed)) {
     const parsed = parsePerimeter81Syslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePerimeter81Syslog, parsed);
   }
 
   // 634. Appgate SDP
   if (/\b(?:appgate[.\-]controller|appgate[.\-]gateway|appgate[.\-]client|appgate[.\-]sdp)\b/i.test(trimmed) && /\b(?:device_id=AG-|appgate_alert=|entitlement=|action=authorized|action=denied|policy=least_privilege|appgate_version=)\b/i.test(trimmed)) {
     const parsed = parseAppgateSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAppgateSyslog, parsed);
   }
 
   // 635. Versa Networks SASE
   if (/\b(?:versa[.\-]director|versa[.\-]analytics|versa[.\-]gateway|versa[.\-]flexvnf)\b/i.test(trimmed) && /\b(?:versa_alert=|tenant=|action=deny|action=allow|category=streaming|versa_version=|site=)\b/i.test(trimmed)) {
     const parsed = parseVersaNetworksSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseVersaNetworksSyslog, parsed);
   }
 
   // 636. Akamai ETP
   if (/\b(?:akamai[.\-]etp|akamai[.\-]enterprise|akamai[.\-]threat[.\-]protector|etp[.\-]gateway)\b/i.test(trimmed) && /\b(?:akamai_etp_alert=|threat_id=AKM-|threat_type=botnet|threat_type=phishing|action=blocked|etp_version=)\b/i.test(trimmed)) {
     const parsed = parseAkamaiETPSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAkamaiETPSyslog, parsed);
   }
 
   // ── Batch 96 — FleetDM, MobileIron/Ivanti Neurons, VMware Workspace ONE, IBM MaaS360, BlackBerry UEM
@@ -95414,31 +95524,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 627. FleetDM
   if (/\b(?:fleetdm[.\-]server|fleetdm[.\-]agent|fleet[.\-]osquery|fleetdm[.\-]orbit)\b/i.test(trimmed) && /\b(?:host_id=FDM-|policy_name=|fleetdm_alert=|policy_result=fail|policy_result=pass|fleet_version=)\b/i.test(trimmed)) {
     const parsed = parseFleetDMSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFleetDMSyslog, parsed);
   }
 
   // 628. MobileIron / Ivanti Neurons MDM
   if (/\b(?:mobileiron[.\-]core|mobileiron[.\-]sentry|ivanti[.\-]neurons[.\-]mdm|mobileiron[.\-]cloud)\b/i.test(trimmed) && /\b(?:device_id=MI-|mobileiron_alert=|policy_violation=|action=quarantine|action=wipe|mdm_version=)\b/i.test(trimmed)) {
     const parsed = parseMobileIronSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMobileIronSyslog, parsed);
   }
 
   // 629. VMware Workspace ONE (AirWatch)
   if (/\b(?:workspace[.\-]one[.\-]uem|airwatch[.\-]server|workspace[.\-]one[.\-]intelligence|airwatch[.\-]agent)\b/i.test(trimmed) && /\b(?:device_id=WS1-|ws1_alert=|event_type=compliance|compliance_status=non_compliant|airwatch_version=|action=enterprise_wipe)\b/i.test(trimmed)) {
     const parsed = parseWorkspaceONESyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseWorkspaceONESyslog, parsed);
   }
 
   // 630. IBM MaaS360
   if (/\b(?:maas360[.\-]server|maas360[.\-]agent|ibm[.\-]maas360|maas360[.\-]gateway)\b/i.test(trimmed) && /\b(?:device_id=M360-|maas360_alert=|event=policy_violation|event=device_wipe|event=compliance_fail|maas360_version=)\b/i.test(trimmed)) {
     const parsed = parseMaaS360Syslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMaaS360Syslog, parsed);
   }
 
   // 631. BlackBerry UEM
   if (/\b(?:blackberry[.\-]uem|blackberry[.\-]uem[.\-]core|blackberry[.\-]work|bes12[.\-]server)\b/i.test(trimmed) && /\b(?:device_id=BB-|blackberry_alert=|event=activation_failed|event=device_blocked|bbpolicy=|uem_version=)\b/i.test(trimmed)) {
     const parsed = parseBlackBerryUEMSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBlackBerryUEMSyslog, parsed);
   }
 
   // ── Batch 95 — CodeQL, GitHub Advanced Security, Horusec, Gosec, Brakeman ────────────────────────
@@ -95446,31 +95556,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 622. CodeQL
   if (/\b(?:codeql[.\-]runner|codeql[.\-]cli|codeql[.\-]action|codeql[.\-]server)\b/i.test(trimmed) && /\b(?:alert_id=CQL-|codeql_alert=|rule_id=|language=javascript|severity=high|severity=critical|codeql_version=)\b/i.test(trimmed)) {
     const parsed = parseCodeQLSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCodeQLSyslog, parsed);
   }
 
   // 623. GitHub Advanced Security (GHAS)
   if (/\b(?:ghas[.\-]action|github[.\-]advanced[.\-]security|ghas[.\-]server|github[.\-]advsec)\b/i.test(trimmed) && /\b(?:ghas_alert=|alert_type=code_scanning|alert_type=secret_scanning|alert_type=dependabot|alert_number=|state=open)\b/i.test(trimmed)) {
     const parsed = parseGHASSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseGHASSyslog, parsed);
   }
 
   // 624. Horusec
   if (/\b(?:horusec[.\-]cli|horusec[.\-]runner|horusec[.\-]manager|horusec[.\-]server)\b/i.test(trimmed) && /\b(?:horusec_alert=|rule_id=HS-|severity=CRITICAL|severity=HIGH|horusec_version=|file_path=)\b/i.test(trimmed)) {
     const parsed = parseHorusecSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseHorusecSyslog, parsed);
   }
 
   // 625. Gosec
   if (/\b(?:gosec[.\-]runner|gosec[.\-]cli|go[.\-]security|gosec[.\-]scan)\b/i.test(trimmed) && /\b(?:gosec_alert=|rule_id=G\d{3}|gosec_version=|severity=HIGH|confidence=HIGH|issue=use_of_weak)\b/i.test(trimmed)) {
     const parsed = parseGosecSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseGosecSyslog, parsed);
   }
 
   // 626. Brakeman
   if (/\b(?:brakeman[.\-]scanner|brakeman[.\-]cli|brakeman[.\-]runner|brakeman[.\-]report)\b/i.test(trimmed) && /\b(?:brakeman_alert=|warning_type=SQL|warning_type=Cross-Site|check_name=|brakeman_version=|confidence=High)\b/i.test(trimmed)) {
     const parsed = parseBrakemanSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBrakemanSyslog, parsed);
   }
 
   // ── Batch 94 — Syft SBOM, Cosign/Sigstore, In-Toto, Rekor, Chainguard Enforce ───────────────────
@@ -95478,31 +95588,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 617. Syft SBOM
   if (/\b(?:syft[.\-]scanner|syft[.\-]sbom|anchore[.\-]syft|syft[.\-]cli)\b/i.test(trimmed) && /\b(?:sbom_format=|packages_count=|syft_alert=|scan_status=|syft_version=)\b/i.test(trimmed)) {
     const parsed = parseSyftSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSyftSyslog, parsed);
   }
 
   // 618. Cosign/Sigstore
   if (/\b(?:cosign[.\-]verify|cosign[.\-]sign|sigstore[.\-]verify|cosign[.\-]cli)\b/i.test(trimmed) && /\b(?:signature_status=|cosign_alert=|keyless=|issuer=https|subject=repo:|verification_failed)\b/i.test(trimmed)) {
     const parsed = parseCosignSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCosignSyslog, parsed);
   }
 
   // 619. In-Toto
   if (/\b(?:in[.\-]toto[.\-]verify|in[.\-]toto[.\-]run|intoto[.\-]cli|in[.\-]toto[.\-]record)\b/i.test(trimmed) && /\b(?:layout=|link_name=|intoto_alert=|functionary=|threshold=|status=PASS|status=FAIL)\b/i.test(trimmed)) {
     const parsed = parseInTotoSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseInTotoSyslog, parsed);
   }
 
   // 620. Rekor Transparency Log
   if (/\b(?:rekor[.\-]server|rekor[.\-]cli|sigstore[.\-]rekor|rekor[.\-]transparency)\b/i.test(trimmed) && /\b(?:log_id=REK-|artifact_type=|rekor_alert=|status=entry_added|entry_index=|artifact_hash=sha256:)\b/i.test(trimmed)) {
     const parsed = parseRekorSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseRekorSyslog, parsed);
   }
 
   // 621. Chainguard Enforce
   if (/\b(?:chainguard[.\-]enforce|chainguard[.\-]agent|chainctl[.\-]enforce|chainguard[.\-]policy)\b/i.test(trimmed) && /\b(?:chainguard_alert=|policy=require|status=VIOLATION|status=PASS|reason=unsigned|reason=unverified)\b/i.test(trimmed)) {
     const parsed = parseChainguardEnforceSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseChainguardEnforceSyslog, parsed);
   }
 
   // ── Batch 93 — Flux CD, Argo Rollouts, OpenShift, Rancher, Crossplane ────────────────────────────
@@ -95510,31 +95620,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 612. Flux CD
   if (/\b(?:flux[.\-]source[.\-]controller|flux[.\-]kustomize[.\-]controller|flux[.\-]helm[.\-]controller|flux[.\-]notification[.\-]controller)\b/i.test(trimmed) && /\b(?:flux_alert=|revision=|kind=Kustomization|kind=HelmRelease|status=reconciliation_failed|status=reconciled)\b/i.test(trimmed)) {
     const parsed = parseFluxCDSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFluxCDSyslog, parsed);
   }
 
   // 613. Argo Rollouts
   if (/\b(?:argo[.\-]rollouts[.\-]controller|argo[.\-]rollouts[.\-]manager|rollouts[.\-]controller)\b/i.test(trimmed) && /\b(?:argo_rollout_alert=|rollout=|phase=Degraded|phase=Healthy|phase=Paused|canary_weight=|bluegreen_promotion)\b/i.test(trimmed)) {
     const parsed = parseArgoRolloutsSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseArgoRolloutsSyslog, parsed);
   }
 
   // 614. OpenShift
   if (/\b(?:openshift[.\-]apiserver|openshift[.\-]controller[.\-]manager|openshift[.\-]oauth|openshift[.\-]ingress)\b/i.test(trimmed) && /\b(?:openshift_alert=|openshift_user=|verb=create|verb=delete|verb=patch|status=403|status=401|reason=Forbidden|deploymentconfigs)\b/i.test(trimmed)) {
     const parsed = parseOpenShiftSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOpenShiftSyslog, parsed);
   }
 
   // 615. Rancher
   if (/\b(?:rancher[.\-]server|rancher[.\-]agent|rancher[.\-]management|cattle[.\-]cluster)\b/i.test(trimmed) && /\b(?:rancher_alert=|cluster=|action=delete|action=create|action=provision|cattle_cluster|rancher_user=)\b/i.test(trimmed)) {
     const parsed = parseRancherSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseRancherSyslog, parsed);
   }
 
   // 616. Crossplane
   if (/\b(?:crossplane[.\-]rbac[.\-]manager|crossplane[.\-]controller|crossplane[.\-]provider|provider[.\-]aws|provider[.\-]gcp|provider[.\-]azure)\b/i.test(trimmed) && /\b(?:crossplane_alert=|compositeresource=|claim=|provider=provider-|status=NotReady|status=Synced|reason=ReconcileError)\b/i.test(trimmed)) {
     const parsed = parseCrossplaneSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCrossplaneSyslog, parsed);
   }
 
   // ── Batch 92 — Apache Airflow, Prefect, Dagster, Kubeflow Pipelines, MLflow ──────────────────────
@@ -95542,31 +95652,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 607. Apache Airflow
   if (/\b(?:airflow[.\-]scheduler|airflow[.\-]worker|airflow[.\-]webserver|airflow[.\-]triggerer)\b/i.test(trimmed) && /\b(?:dag_id=|task_id=|airflow_alert=|state=failed|state=success|try_number=)\b/i.test(trimmed)) {
     const parsed = parseAirflowSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAirflowSyslog, parsed);
   }
 
   // 608. Prefect
   if (/\b(?:prefect[.\-]server|prefect[.\-]agent|prefect[.\-]worker|prefect[.\-]orion)\b/i.test(trimmed) && /\b(?:flow_run_id=PRF-|flow_name=|prefect_alert=|state=Failed|state=Completed|state=Crashed)\b/i.test(trimmed)) {
     const parsed = parsePrefectSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePrefectSyslog, parsed);
   }
 
   // 609. Dagster
   if (/\b(?:dagster[.\-]daemon|dagster[.\-]webserver|dagster[.\-]grpc|dagit[.\-]server)\b/i.test(trimmed) && /\b(?:run_id=DGS-|pipeline=|dagster_alert=|status=FAILURE|status=SUCCESS|op=|asset_key=)\b/i.test(trimmed)) {
     const parsed = parseDagsterSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDagsterSyslog, parsed);
   }
 
   // 610. Kubeflow Pipelines
   if (/\b(?:kubeflow[.\-]pipelines|kubeflow[.\-]ml|kfp[.\-]server|kubeflow[.\-]central)\b/i.test(trimmed) && /\b(?:run_id=KFP-|pipeline_name=|kubeflow_alert=|status=Failed|status=Succeeded|component=)\b/i.test(trimmed)) {
     const parsed = parseKubeflowPipelinesSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseKubeflowPipelinesSyslog, parsed);
   }
 
   // 611. MLflow
   if (/\b(?:mlflow[.\-]server|mlflow[.\-]tracking|mlflow[.\-]models|mlflow[.\-]registry)\b/i.test(trimmed) && /\b(?:run_id=MLF-|experiment_name=|mlflow_alert=|status=FAILED|status=FINISHED|metric_key=|model_name=)\b/i.test(trimmed)) {
     const parsed = parseMLflowSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMLflowSyslog, parsed);
   }
 
   // ── Batch 91 — Puppet Enterprise, SaltStack, Harness CI/CD, Spinnaker, Tekton Pipelines ──────────
@@ -95574,31 +95684,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 602. Puppet Enterprise
   if (/\b(?:puppet[.\-]enterprise|puppet[.\-]server|puppet[.\-]agent|puppetlabs)\b/i.test(trimmed) && /\b(?:catalog_type=|puppet_version=|status=failed|status=changed|resource=File|resource=Exec|puppet_alert=)\b/i.test(trimmed)) {
     const parsed = parsePuppetEnterpriseSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePuppetEnterpriseSyslog, parsed);
   }
 
   // 603. SaltStack / Salt Master
   if (/\b(?:saltstack[.\-]master|salt[.\-]master|salt[.\-]minion|saltstack[.\-]cloud)\b/i.test(trimmed) && /\b(?:jid=\d|minion=|function=state|function=cmd|salt_env=|result=False|result=True|saltstack_alert=)\b/i.test(trimmed)) {
     const parsed = parseSaltStackSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSaltStackSyslog, parsed);
   }
 
   // 604. Harness CI/CD
   if (/\b(?:harness[.\-]cicd|harness[.\-]io|harness[.\-]platform|harness[.\-]cd)\b/i.test(trimmed) && /\b(?:pipeline_id=HRN-|harness_action=|status=FAILED|status=SUCCESS|stage=Deploy|harness_alert=|error=image_pull)\b/i.test(trimmed)) {
     const parsed = parseHarnessCICDSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseHarnessCICDSyslog, parsed);
   }
 
   // 605. Spinnaker CD
   if (/\b(?:spinnaker[.\-]cd|spinnaker[.\-]io|spinnaker[.\-]gate|orca[.\-]spinnaker)\b/i.test(trimmed) && /\b(?:status=TERMINAL|status=SUCCEEDED|spinnaker_alert=|stage=DeployManifest|spinnaker_action=|cause=Deploy)\b/i.test(trimmed)) {
     const parsed = parseSpinnakerSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSpinnakerSyslog, parsed);
   }
 
   // 606. Tekton Pipelines
   if (/\b(?:tekton[.\-]pipelines|tekton[.\-]cd|tekton[.\-]triggers)\b/i.test(trimmed) && /\b(?:taskrun=|pipelinerun=|tekton_alert=|status=Failed|status=Succeeded|reason=CreateContainerError|tekton_action=)\b/i.test(trimmed)) {
     const parsed = parseTektonSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTektonSyslog, parsed);
   }
 
   // ── Batch 90 — RSA Archer GRC, MetricStream GRC, Styra DAS OPA, Cloud Custodian, Fugue Cloud ──────
@@ -95606,31 +95716,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 597. RSA Archer GRC
   if (/\b(?:rsa[.\-]archer|archer[.\-]grc|rsa[.\-]grc)\b/i.test(trimmed) && /\b(?:record_id=ARC-|module=|archer_alert=|risk_rating=|finding=|archer_action=|archer_policy=)\b/i.test(trimmed)) {
     const parsed = parseRSAArcherSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseRSAArcherSyslog, parsed);
   }
 
   // 598. MetricStream GRC
   if (/\b(?:metricstream[.\-]grc|metricstream[.\-]platform|metricstream[.\-]esg)\b/i.test(trimmed) && /\b(?:issue_id=MS-|framework=|control=|metricstream_alert=|risk_score=High|status=Deficient|metricstream_action=)\b/i.test(trimmed)) {
     const parsed = parseMetricStreamSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMetricStreamSyslog, parsed);
   }
 
   // 599. Styra DAS / Open Policy Agent
   if (/\b(?:styra[.\-]das|styra[.\-]opa|open[.\-]policy[.\-]agent)\b/i.test(trimmed) && /\b(?:decision_id=SDA-|result=deny|result=allow|styra_alert=|opa_policy=|opa_decision=|reason=missing_role)\b/i.test(trimmed)) {
     const parsed = parseStyraDASSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseStyraDASSyslog, parsed);
   }
 
   // 600. Cloud Custodian
   if (/\b(?:cloud[.\-]custodian|c7n[.\-]policy|custodian[.\-]cloud)\b/i.test(trimmed) && /\b(?:violation=|c7n_action=|policy=s3|policy=ec2|policy=iam|policy=vpc|resource=arn:|custodian_alert=)\b/i.test(trimmed)) {
     const parsed = parseCloudCustodianSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCloudCustodianSyslog, parsed);
   }
 
   // 601. Fugue Cloud Security Posture
   if (/\b(?:fugue[.\-]io|fugue[.\-]cloud|fugue[.\-]security|fugue[.\-]platform)\b/i.test(trimmed) && /\b(?:rule_id=FBP-|status=FAIL|status=PASS|fugue_alert=|family=FBP|fugue_action=|severity=Critical)\b/i.test(trimmed)) {
     const parsed = parseFugueCloudSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFugueCloudSyslog, parsed);
   }
 
   // ── Batch 89 — D3 Security SOAR, Cyware SOAR, LogPoint SIEM, Randori ASM, RiskRecon ─────────────
@@ -95638,31 +95748,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 592. D3 Security SOAR
   if (/\b(?:d3[.\-]soar|d3[.\-]security|d3[.\-]smart[.\-]soar)\b/i.test(trimmed) && /\b(?:incident_id=D3-|playbook=|d3_action=|resolution=True_Positive|d3_soar=|status=COMPLETED|status=IN_PROGRESS)\b/i.test(trimmed)) {
     const parsed = parseD3SecuritySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseD3SecuritySyslog, parsed);
   }
 
   // 593. Cyware SOAR (Cyber Fusion)
   if (/\b(?:cyware[.\-]soar|cyware[.\-]fusion|cyware[.\-]ctix|cyware[.\-]csap)\b/i.test(trimmed) && /\b(?:case_id=CW-|workflow=|cyware_severity=|cyware_action=|automation=true|phase=Containment|phase=Eradication)\b/i.test(trimmed)) {
     const parsed = parseCywareSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCywareSyslog, parsed);
   }
 
   // 594. LogPoint SIEM
   if (/\b(?:logpoint[.\-]siem|logpoint[.\-]platform|logpoint[.\-]alert)\b/i.test(trimmed) && /\b(?:alert_id=LP-|rule=|logpoint_severity=|logpoint_action=|event_count=\d|logpoint_policy=|logpoint_alert=)\b/i.test(trimmed)) {
     const parsed = parseLogPointSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseLogPointSyslog, parsed);
   }
 
   // 595. Randori Attack Surface Management
   if (/\b(?:randori[.\-]asm|randori[.\-]platform|randori[.\-]recon)\b/i.test(trimmed) && /\b(?:target_id=RAN-|temptation_score=|randori_alert=|exposure=Critical|exposure=High|randori_action=)\b/i.test(trimmed)) {
     const parsed = parseRandoriSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseRandoriSyslog, parsed);
   }
 
   // 596. RiskRecon Third-Party Risk
   if (/\b(?:riskrecon[.\-]com|riskrecon[.\-]platform|mastercard[.\-]riskrecon)\b/i.test(trimmed) && /\b(?:finding_id=RR-|issue_type=|risk_score=|riskrecon_alert=|riskrecon_action=|asset_ip=)\b/i.test(trimmed)) {
     const parsed = parseRiskReconSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseRiskReconSyslog, parsed);
   }
 
   // ── Batch 88 — Cymulate BAS, Pentera BAS, XM Cyber, SecurityScorecard, Instana APM ──────────────
@@ -95670,31 +95780,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 587. Cymulate Breach and Attack Simulation
   if (/\b(?:cymulate[.\-]bas|cymulate[.\-]platform|cymulate[.\-]io)\b/i.test(trimmed) && /\b(?:assessment_id=CYM-|simulation_type=|cymulate_action=|mitigation_gap=|vector=Email|vector=Web|vector=Lateral)\b/i.test(trimmed)) {
     const parsed = parseCymulateSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCymulateSyslog, parsed);
   }
 
   // 588. Pentera Automated Penetration Testing
   if (/\b(?:pentera[.\-]bas|pentera[.\-]platform|pcysys[.\-]pentera)\b/i.test(trimmed) && /\b(?:operation_id=PNT-|technique=T\d|result=BYPASSED|result=BLOCKED|pentera_policy=|pentera_action=|tactic=)\b/i.test(trimmed)) {
     const parsed = parsePenteraSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePenteraSyslog, parsed);
   }
 
   // 589. XM Cyber Attack Path Management
   if (/\b(?:xm[.\-]cyber|xmcyber[.\-]platform|xm[.\-]cyber[.\-]io)\b/i.test(trimmed) && /\b(?:scenario_id=XMC-|choke_point=|attack_path_length=|xmcyber_action=|technique=T\d|xm_cyber_risk=)\b/i.test(trimmed)) {
     const parsed = parseXMCyberSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseXMCyberSyslog, parsed);
   }
 
   // 590. SecurityScorecard Risk Assessment
   if (/\b(?:securityscorecard[.\-]io|securityscorecard[.\-]platform|ssc[.\-]report)\b/i.test(trimmed) && /\b(?:score=\d|grade=[ABCDF]|issue_type=|securityscorecard_alert=|ssc_factor=|score_change=)\b/i.test(trimmed)) {
     const parsed = parseSecurityScorecardSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSecurityScorecardSyslog, parsed);
   }
 
   // 591. Instana APM
   if (/\b(?:instana[.\-]apm|instana[.\-]observability|ibm[.\-]instana)\b/i.test(trimmed) && /\b(?:error_rate=|latency_p99=|anomaly=true|instana_alert=|instana_issue=|call_type=)\b/i.test(trimmed)) {
     const parsed = parseInstanaSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseInstanaSyslog, parsed);
   }
 
   // ── Batch 87 — Cisco Secure Email, Broadcom Email Security, Vade Secure, Avanan, Tessian ──────────
@@ -95702,31 +95812,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 582. Cisco Secure Email (IronPort ESA)
   if (/\b(?:cisco[.\-]secure[.\-]email|cisco[.\-]esa|cisco[.\-]ironport|ironport[.\-]esa)\b/i.test(trimmed) && /\b(?:mid=\d|icid=\d|verdict=MALICIOUS|verdict=SPAM|action=DROP|action=QUARANTINE|esa_policy=|cisco_esa=)\b/i.test(trimmed)) {
     const parsed = parseCiscoSecureEmailSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoSecureEmailSyslog, parsed);
   }
 
   // 583. Broadcom (Symantec) Email Security
   if (/\b(?:broadcom[.\-]email|symantec[.\-]email|symantec[.\-]messaging)\b/i.test(trimmed) && /\b(?:msg_id=SYM-|verdict=MALWARE|verdict=SPAM|action=DELETE|action=QUARANTINE|broadcom_email=|symantec_email=)\b/i.test(trimmed)) {
     const parsed = parseBroadcomEmailSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBroadcomEmailSyslog, parsed);
   }
 
   // 584. Vade Secure (Hornetsecurity) Email Security
   if (/\b(?:vade[.\-]secure|vade[.\-]cloud|vade[.\-]retro|hornetsecurity[.\-]vade)\b/i.test(trimmed) && /\b(?:message_id=VS-|category=Phishing|category=Malware|action=QUARANTINED|vade_policy=|vade_action=)\b/i.test(trimmed)) {
     const parsed = parseVadeSecureSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseVadeSecureSyslog, parsed);
   }
 
   // 585. Avanan (Check Point Cloud Email Security)
   if (/\b(?:avanan[.\-]email|avanan[.\-]cloud|checkpoint[.\-]avanan)\b/i.test(trimmed) && /\b(?:event_id=AV-|verdict=malicious|type=BEC|type=Phishing|avanan_policy=|avanan_action=|confidence_score=)\b/i.test(trimmed)) {
     const parsed = parseAvananSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAvananSyslog, parsed);
   }
 
   // 586. Tessian Human Layer Security
   if (/\b(?:tessian[.\-]hls|tessian[.\-]email|tessian[.\-]platform)\b/i.test(trimmed) && /\b(?:event_id=TSS-|threat_type=|risk_score=\d|tessian_policy=|tessian_action=|tessian_alert=)\b/i.test(trimmed)) {
     const parsed = parseTessianSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTessianSyslog, parsed);
   }
 
   // ── Batch 86 — Gurucul UEBA, DTEX Systems, ObserveIT, Lumu Networks, Gigamon ThreatINSIGHT ───────
@@ -95734,31 +95844,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 577. Gurucul UEBA / SIEM
   if (/\b(?:gurucul[.\-]ueba|gurucul[.\-]siem|gurucul[.\-]platform)\b/i.test(trimmed) && /\b(?:risk_score=\d|threat_model=|case_id=GU-|anomaly=|gurucul_alert=|gurucul_action=)\b/i.test(trimmed)) {
     const parsed = parseGuruculsyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseGuruculsyslog, parsed);
   }
 
   // 578. DTEX Systems UEBA
   if (/\b(?:dtex[.\-]systems|dtex[.\-]ueba|dtex[.\-]inTERCEPT)\b/i.test(trimmed) && /\b(?:event_type=|dtex_alert=|risk_level=|dtex_action=|bytes_transferred=|dtex_policy=)\b/i.test(trimmed)) {
     const parsed = parseDTEXSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDTEXSyslog, parsed);
   }
 
   // 579. ObserveIT (Fortra) UEBA
   if (/\b(?:observeit[.\-]fortra|observeit[.\-]ueba|fortra[.\-]observeit|observe[.\-]it)\b/i.test(trimmed) && /\b(?:session_id=OIT-|observeit_action=|policy=|risk_score=\d|observeit_alert=|action=File_Copy|action=Screen_Capture)\b/i.test(trimmed)) {
     const parsed = parseObserveITSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseObserveITSyslog, parsed);
   }
 
   // 580. Lumu Networks Compromise Assessment
   if (/\b(?:lumu[.\-]networks|lumu[.\-]io|lumu[.\-]platform)\b/i.test(trimmed) && /\b(?:incident_id=LUMU-|compromise_type=|lumu_alert=|threat=C2|threat=Malware|confidence=high|lumu_action=)\b/i.test(trimmed)) {
     const parsed = parseLumuNetworksSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseLumuNetworksSyslog, parsed);
   }
 
   // 581. Gigamon ThreatINSIGHT
   if (/\b(?:gigamon[.\-]ti|gigamon[.\-]insight|gigamon[.\-]threatinsight|insightiq[.\-]gigamon)\b/i.test(trimmed) && /\b(?:detection_id=GIG-|threat_category=|sensor=TAP|gigamon_alert=|gigamon_action=|rule=C2|rule=Malware)\b/i.test(trimmed)) {
     const parsed = parseGigamonThreatInsightSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseGigamonThreatInsightSyslog, parsed);
   }
 
   // ── Batch 85 — DataSunrise DB Security, Imperva SecureSphere DB, Oracle AVDF, McAfee DAM, SolarWinds DAM ──
@@ -95766,31 +95876,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 572. DataSunrise Database Security
   if (/\b(?:datasunrise[.\-]db|datasunrise[.\-]security|datasunrise[.\-]audit)\b/i.test(trimmed) && /\b(?:session_id=DS-|query_type=|blocked=true|rule=|datasunrise_action=|db_host=)\b/i.test(trimmed)) {
     const parsed = parseDataSunriseSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDataSunriseSyslog, parsed);
   }
 
   // 573. Imperva SecureSphere DB
   if (/\b(?:imperva[.\-]securesphere|securesphere[.\-]db|imperva[.\-]dam)\b/i.test(trimmed) && /\b(?:sql_verb=|db_user=|securesphere_action=|policy=|action=BLOCK|action=ALLOW|severity=High|severity=Critical)\b/i.test(trimmed)) {
     const parsed = parseImpervaSecureSphereSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseImpervaSecureSphereSyslog, parsed);
   }
 
   // 574. Oracle Audit Vault and Database Firewall
   if (/\b(?:oracle[.\-]avdf|oracle[.\-]audit[.\-]vault|oracle[.\-]dbfw|oracle[.\-]database[.\-]firewall)\b/i.test(trimmed) && /\b(?:alert_name=|db_user=|sql_text=|avdf_action=|avdf_policy=|oracle_avdf=|db_firewall=)\b/i.test(trimmed)) {
     const parsed = parseOracleAVDFSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOracleAVDFSyslog, parsed);
   }
 
   // 575. McAfee (Trellix) Database Activity Monitoring
   if (/\b(?:mcafee[.\-]dam|trellix[.\-]dam|mcafee[.\-]database[.\-]security)\b/i.test(trimmed) && /\b(?:statement_risk=|db_host=|sql_verb=|mcafee_dam=|action=Terminate|action=Alert|db_policy=)\b/i.test(trimmed)) {
     const parsed = parseMcAfeeDamSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMcAfeeDamSyslog, parsed);
   }
 
   // 576. SolarWinds Database Activity Monitoring
   if (/\b(?:solarwinds[.\-]dam|solarwinds[.\-]db|solarwinds[.\-]dpa|swdam[.\-]agent)\b/i.test(trimmed) && /\b(?:instance=|event=Permission|event=Login_Fail|solarwinds_dam=|swdam_policy=|swdam_action=)\b/i.test(trimmed)) {
     const parsed = parseSolarWindsDAMSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSolarWindsDAMSyslog, parsed);
   }
 
   // ── Batch 84 — Apigee API GW, Tyk API GW, MuleSoft API GW, AWS API Gateway, Azure APIM ───────────
@@ -95798,31 +95908,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 567. Apigee API Gateway
   if (/\b(?:apigee[.\-]edge|apigee[.\-]x|apigee[.\-]hybrid|apigee[.\-]api)\b/i.test(trimmed) && /\b(?:apiproxy=|fault=|apigee_proxy=|spike_arrest=|oauth_error=|apigee_env=)\b/i.test(trimmed)) {
     const parsed = parseApigeeGatewaySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseApigeeGatewaySyslog, parsed);
   }
 
   // 568. Tyk API Gateway
   if (/\b(?:tyk[.\-]gateway|tyk[.\-]api|tyk[.\-]dashboard)\b/i.test(trimmed) && /\b(?:api_id=|org_id=|tyk_error=|error=rate_limit|key_id=|tyk_api=|quota_exceeded=)\b/i.test(trimmed)) {
     const parsed = parseTykGatewaySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTykGatewaySyslog, parsed);
   }
 
   // 569. MuleSoft API Gateway
   if (/\b(?:mulesoft[.\-]gw|mulesoft[.\-]api|anypoint[.\-]gw|mule[.\-]gateway)\b/i.test(trimmed) && /\b(?:policy=|mule_worker|api_version=|anypoint_policy=|mulesoft_action=|mule_app=)\b/i.test(trimmed)) {
     const parsed = parseMuleSoftGatewaySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMuleSoftGatewaySyslog, parsed);
   }
 
   // 570. AWS API Gateway (CloudWatch exported syslog)
   if (/\b(?:aws[.\-]apigw|aws[.\-]api[.\-]gateway|apigateway[.\-]aws|awsapigateway)\b/i.test(trimmed) && /\b(?:requestId=|apiId=|resourcePath=|aws_apigw=|apigw_stage=|restApiId=)\b/i.test(trimmed)) {
     const parsed = parseAWSAPIGatewaySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAWSAPIGatewaySyslog, parsed);
   }
 
   // 571. Azure API Management
   if (/\b(?:azure[.\-]apim|azure[.\-]api[.\-]management|apim[.\-]azure|microsoft[.\-]apim)\b/i.test(trimmed) && /\b(?:subscription_key=|apim_service=|operation=|apim_product=|azure_apim=|apim_api=)\b/i.test(trimmed)) {
     const parsed = parseAzureAPIManagementSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAzureAPIManagementSyslog, parsed);
   }
 
   // ── Batch 83 — Imperva Cloud WAF, Barracuda WAF, DenyAll WAF, Radware AppWall, FortiWeb ───────────
@@ -95830,31 +95940,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 562. Imperva Cloud WAF (Incapsula)
   if (/\b(?:incapsula|imperva[.\-]cloud|imperva[.\-]waf|imperva[.\-]cwaf)\b/i.test(trimmed) && /\b(?:rule_id=\d|action=REQ_BLOCKED|action=REQ_ALLOW|attack_type=|imperva_waf=|incapsula_action=)\b/i.test(trimmed)) {
     const parsed = parseImpervaCloudWAFSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseImpervaCloudWAFSyslog, parsed);
   }
 
   // 563. Barracuda WAF
   if (/\b(?:barracuda[.\-]waf|barracuda[.\-]networks|barracuda[.\-]web[.\-]app)\b/i.test(trimmed) && /\b(?:log_type=WF|attack_detail=|rule_id=R\d|barracuda_waf=|action=DENY|action=ALLOW|barracuda_action=)\b/i.test(trimmed)) {
     const parsed = parseBarracudaWAFSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBarracudaWAFSyslog, parsed);
   }
 
   // 564. DenyAll WAF
   if (/\b(?:denyall[.\-]waf|denyall[.\-]seclabs|denyall[.\-]platform)\b/i.test(trimmed) && /\b(?:event_id=DA-|threat=SQLI|threat=XSS|threat=LFI|decision=BLOCKED|denyall_action=|denyall_waf=)\b/i.test(trimmed)) {
     const parsed = parseDenyAllWAFSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDenyAllWAFSyslog, parsed);
   }
 
   // 565. Radware AppWall WAF
   if (/\b(?:radware[.\-]appwall|radware[.\-]waf|appwall[.\-]radware)\b/i.test(trimmed) && /\b(?:violation_type=|radware_waf=|action=Block|action=Allow|appwall_action=|transaction_id=TXN-)\b/i.test(trimmed)) {
     const parsed = parseRadwareAppWallSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseRadwareAppWallSyslog, parsed);
   }
 
   // 566. Fortinet FortiWeb WAF
   if (/\b(?:fortiweb|fortinet[.\-]web|forti[.\-]waf|fortiweb[.\-]cloud)\b/i.test(trimmed) && /\b(?:main_type=|sub_type=|fortiweb_action=|action=Alert|action=Deny|action=Block|fortiweb_waf=)\b/i.test(trimmed)) {
     const parsed = parseFortiWebSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFortiWebSyslog, parsed);
   }
 
   // ── Batch 82 — Fastly WAF, Akamai Kona, F5 Silverline, Sucuri WAF, Reblaze WAF ──────────────────
@@ -95862,31 +95972,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 557. Fastly Next-Gen WAF (Signal Sciences)
   if (/\b(?:fastly[.\-]ngwaf|fastly[.\-]waf|signal[.\-]sciences)\b/i.test(trimmed) && /\b(?:rule_id=\d|anomaly_score=|type=sqli|type=xss|type=rce|fastly_waf=|response=406)\b/i.test(trimmed)) {
     const parsed = parseFastlyNGWAFSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFastlyNGWAFSyslog, parsed);
   }
 
   // 558. Akamai Kona Site Defender WAF
   if (/\b(?:akamai[.\-]kona|akamai[.\-]waf|kona[.\-]site[.\-]defender)\b/i.test(trimmed) && /\b(?:ruleId=\d|ruleGroup=|action=deny|kona_rule=|akamai_waf=|alert=true)\b/i.test(trimmed)) {
     const parsed = parseAkamaiKonaSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAkamaiKonaSyslog, parsed);
   }
 
   // 559. F5 Silverline WAF / Distributed Cloud
   if (/\b(?:f5[.\-]silverline|silverline[.\-]waf|f5[.\-]distributed[.\-]cloud)\b/i.test(trimmed) && /\b(?:violation=|sig_id=\d|silverline_waf=|f5_policy=|action=blocked|action=mitigated)\b/i.test(trimmed)) {
     const parsed = parseF5SilverlineSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseF5SilverlineSyslog, parsed);
   }
 
   // 560. Sucuri WAF / CloudProxy
   if (/\b(?:sucuri[.\-]waf|sucuri[.\-]cdn|sucuri[.\-]cloudproxy)\b/i.test(trimmed) && /\b(?:attack=|block=true|sucuri_block=|rule=\d|sucuri_alert=)\b/i.test(trimmed)) {
     const parsed = parseSucuriWAFSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSucuriWAFSyslog, parsed);
   }
 
   // 561. Reblaze WAF platform
   if (/\b(?:reblaze[.\-]io|reblaze[.\-]waf|reblaze[.\-]platform)\b/i.test(trimmed) && /\b(?:reason=|action=block|reblaze_action=|tags=bot|tags=sqli|status=403|reblaze_alert=)\b/i.test(trimmed)) {
     const parsed = parseReblazeSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseReblazeSyslog, parsed);
   }
 
   // ── Batch 81 — Symantec DLP, Digital Guardian, Nightfall AI, QNAP NAS, Synology NAS ─────────────
@@ -95894,31 +96004,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 552. Symantec DLP policy violation
   if (/\b(?:symantec[.\-]dlp|symantec[.\-]data[.\-]loss|broadcom[.\-]dlp)\b/i.test(trimmed) && /\b(?:policy_name=|incident_id=\d|dlp_severity=|action=BLOCKED|action=DETECTED|endpoint_dlp=)\b/i.test(trimmed)) {
     const parsed = parseSymantecDLPSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSymantecDLPSyslog, parsed);
   }
 
   // 553. Digital Guardian endpoint DLP
   if (/\b(?:digital[.\-]guardian|dg[.\-]agent|fortra[.\-]dg)\b/i.test(trimmed) && /\b(?:rule_name=|operation=COPY|operation=PRINT|operation=EMAIL|classification=|dg_alert=)\b/i.test(trimmed)) {
     const parsed = parseDigitalGuardianSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDigitalGuardianSyslog, parsed);
   }
 
   // 554. Nightfall AI cloud DLP
   if (/\b(?:nightfall[.\-]ai|nightfall[.\-]dlp|nightfall[.\-]cloud)\b/i.test(trimmed) && /\b(?:finding_id=NF-|detector=|confidence=VERY_LIKELY|confidence=LIKELY|nightfall_alert=)\b/i.test(trimmed)) {
     const parsed = parseNightfallSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNightfallSyslog, parsed);
   }
 
   // 555. QNAP NAS security audit
   if (/\b(?:qnap[.\-]nas|qts[.\-]os|qnap[.\-]qts)\b/i.test(trimmed) && /\b(?:app=FileStation|app=QuTS|result=success|result=failure|qnap_event=|action=login|action=logout)\b/i.test(trimmed)) {
     const parsed = parseQNAPSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseQNAPSyslog, parsed);
   }
 
   // 556. Synology NAS security audit
   if (/\b(?:synology[.\-]nas|synology[.\-]dsm|synology[.\-]diskstation)\b/i.test(trimmed) && /\b(?:app=DSM|app=FileStation|app=SynologyDrive|result=success|result=failed|synology_event=)\b/i.test(trimmed)) {
     const parsed = parseSynologySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSynologySyslog, parsed);
   }
 
   // ── Batch 80 — Zerto DR, Arcserve Backup, Veritas Backup Exec, Druva inSync, Egnyte ──────────────
@@ -95926,31 +96036,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 547. Zerto IT Resilience Platform (DR)
   if (/\b(?:zerto[.\-]io|zerto[.\-]dr|zerto[.\-]replication)\b/i.test(trimmed) && /\b(?:vpg_name=|zvm=|event=VPG_|rpo_alert=|alert_type=RPO|zerto_alert=)\b/i.test(trimmed)) {
     const parsed = parseZertoSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseZertoSyslog, parsed);
   }
 
   // 548. Arcserve Backup
   if (/\b(?:arcserve[.\-]backup|arcserve[.\-]udp|arcserve[.\-]replication)\b/i.test(trimmed) && /\b(?:job_id=\d|job_type=Backup|status=Failed|status=Succeeded|arcserve_job=|error_code=E)\b/i.test(trimmed)) {
     const parsed = parseArcserveSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseArcserveSyslog, parsed);
   }
 
   // 549. Veritas Backup Exec
   if (/\b(?:backup[.\-]exec|backupexec[.\-]veritas|bex[.\-]job)\b/i.test(trimmed) && /\b(?:job_name=|status=FAILED|status=COMPLETED|status=CANCELLED|media=|backup_exec_job=|error_code=0x)\b/i.test(trimmed)) {
     const parsed = parseBackupExecSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBackupExecSyslog, parsed);
   }
 
   // 550. Druva inSync endpoint backup
   if (/\b(?:druva[.\-]insync|druva[.\-]phoenix|druva[.\-]cloud)\b/i.test(trimmed) && /\b(?:event=BACKUP_|device_name=|druva_event=|data_loss=|quota_exceeded=|admin_action=)\b/i.test(trimmed)) {
     const parsed = parseDruvaInSyncSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDruvaInSyncSyslog, parsed);
   }
 
   // 551. Egnyte content collaboration security
   if (/\b(?:egnyte[.\-]com|egnyte[.\-]security|egnyte[.\-]audit)\b/i.test(trimmed) && /\b(?:action=PERMISSION_|action=DOWNLOAD|action=DELETE|action=SHARE_LINK|egnyte_action=|path=\/)\b/i.test(trimmed)) {
     const parsed = parseEgnyteSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseEgnyteSyslog, parsed);
   }
 
   // ── Batch 79 — Cisco AnyConnect, FortiClient VPN, Check Point VPN, Citrix Gateway, ZeroTier ──────
@@ -95958,31 +96068,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 542. Cisco AnyConnect VPN session
   if (/\b(?:cisco[.\-]anyconnect|anyconnect[.\-]vpn|asa.*anyconnect|asdm.*anyconnect)\b/i.test(trimmed) && /\b(?:VPN_session_started|VPN_session_ended|anyconnect_login|anyconnect_logout|GROUP=|DAP_select)\b/i.test(trimmed)) {
     const parsed = parseCiscoAnyConnectSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoAnyConnectSyslog, parsed);
   }
 
   // 543. FortiClient VPN session
   if (/\b(?:forticlient[.\-]vpn|fortigate.*vpn|fct[.\-]vpn|ems[.\-]vpn)\b/i.test(trimmed) && /\b(?:tunnel_type=|action=tunnel[.\-]up|action=tunnel[.\-]down|vpntype=ssl|vpntype=ipsec|action=ssl-login)\b/i.test(trimmed)) {
     const parsed = parseFortiClientVPNSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFortiClientVPNSyslog, parsed);
   }
 
   // 544. Check Point VPN Gateway
   if (/\b(?:checkpoint[.\-]vpn|check[.\-]point.*vpn|cp[.\-]vpn|smartdashboard.*vpn)\b/i.test(trimmed) && /\b(?:product=VPN-1|IKE_success|IKE_fail|message=IKE|encryption=AES|method=IKEv|SmartDefense)\b/i.test(trimmed)) {
     const parsed = parseCheckPointVPNSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCheckPointVPNSyslog, parsed);
   }
 
   // 545. Citrix Gateway (NetScaler)
   if (/\b(?:citrix[.\-]gateway|netscaler[.\-]gateway|cag[.\-]vpn|ns[.\-]vpn)\b/i.test(trimmed) && /\b(?:action=LOGIN_PASS|action=LOGIN_FAIL|action=LOGOUT|vserver=|sessionid=|Gateway.*user=)\b/i.test(trimmed)) {
     const parsed = parseCitrixGatewaySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCitrixGatewaySyslog, parsed);
   }
 
   // 546. ZeroTier SDN network
   if (/\b(?:zerotier[.\-]one|zerotier[.\-]net|zt[.\-]network)\b/i.test(trimmed) && /\b(?:network_id=|member_id=|zerotier_network=|zt_action=|flow_action=)\b/i.test(trimmed)) {
     const parsed = parseZeroTierSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseZeroTierSyslog, parsed);
   }
 
   // ── Batch 78 — Kyverno, KubeHunter, Linkerd, SPIRE, KubeScore ────────────────────────────────────
@@ -95990,31 +96100,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 537. Kyverno Kubernetes policy engine
   if (/\b(?:kyverno[.\-]io|kyverno[.\-]policy|kyverno[.\-]engine)\b/i.test(trimmed) && /\b(?:kind=ClusterPolicy|kind=Policy|action=Blocked|action=Allowed|resource=pod|policy=)\b/i.test(trimmed)) {
     const parsed = parseKyvernoSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseKyvernoSyslog, parsed);
   }
 
   // 538. KubeHunter K8s pentesting
   if (/\b(?:kube[.\-]hunter|kubehunter[.\-]io|aquasec[.\-]kubehunter)\b/i.test(trimmed) && /\b(?:vulnerability=|kube_hunter_vuln=|severity=high|severity=medium|category=)\b/i.test(trimmed)) {
     const parsed = parseKubeHunterSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseKubeHunterSyslog, parsed);
   }
 
   // 539. Linkerd service mesh
   if (/\b(?:linkerd[.\-]io|linkerd[.\-]proxy|linkerd[.\-]control)\b/i.test(trimmed) && /\b(?:identity=.*linkerd|tls=true|tls=false|linkerd_proxy=|l5d-proxy=)\b/i.test(trimmed)) {
     const parsed = parseLinkerdSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseLinkerdSyslog, parsed);
   }
 
   // 540. SPIRE SPIFFE certificate management
   if (/\b(?:spire[.\-]server|spire[.\-]agent|spiffe[.\-]org)\b/i.test(trimmed) && /\b(?:trust_domain=|spiffe_id=spiffe:|action=Attest|attestation_data=|svid=spiffe:)\b/i.test(trimmed)) {
     const parsed = parseSpireSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSpireSyslog, parsed);
   }
 
   // 541. KubeScore security scoring
   if (/\b(?:kube[.\-]score|kubescore[.\-]io|zegl[.\-]kube[.\-]score)\b/i.test(trimmed) && /\b(?:check=|score=\d|result=CRITICAL|result=WARNING|result=OK|kube_score=)\b/i.test(trimmed)) {
     const parsed = parseKubeScoreSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseKubeScoreSyslog, parsed);
   }
 
   // ── Batch 77 — Fluentd, Fluent Bit, Logstash, Telegraf, Apache NiFi ──────────────────────────────
@@ -96022,31 +96132,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 532. Fluentd log collector
   if (/\b(?:fluentd|td[.\-]agent|fluent[.\-]package)\b/i.test(trimmed) && /\b(?:plugin_id=|worker_id=|fluentd_worker=|type=elasticsearch|type=kafka|type=s3|level=)\b/i.test(trimmed)) {
     const parsed = parseFluentdSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFluentdSyslog, parsed);
   }
 
   // 533. Fluent Bit log processor
   if (/\b(?:fluent[.\-]bit|fluentbit[.\-]io)\b/i.test(trimmed) && /\b(?:name=output_|name=input_|name=filter_|fluent_bit_version=|attempts=\d)\b/i.test(trimmed)) {
     const parsed = parseFluentBitSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFluentBitSyslog, parsed);
   }
 
   // 534. Logstash pipeline
   if (/\b(?:logstash[.\-]pipeline|logstash[.\-]agent|logstash\.io)\b/i.test(trimmed) && /\b(?:pipeline\.id=|plugin\.id=|plugin\.type=|logstash_version=|retrying_in=)\b/i.test(trimmed)) {
     const parsed = parseLogstashSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseLogstashSyslog, parsed);
   }
 
   // 535. Telegraf metrics agent
   if (/\b(?:telegraf[.\-]agent|telegraf[.\-]io|influxdata[.\-]telegraf)\b/i.test(trimmed) && /\b(?:input=|measurement=|telegraf_version=|plugin_name=|metric_name=)\b/i.test(trimmed)) {
     const parsed = parseTelegrafSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTelegrafSyslog, parsed);
   }
 
   // 536. Apache NiFi data pipeline
   if (/\b(?:apache[.\-]nifi|nifi[.\-]registry|nifi[.\-]stateless)\b/i.test(trimmed) && /\b(?:component\.id=|component\.type=|bulletinLevel=|nifi_version=|processor\.class=)\b/i.test(trimmed)) {
     const parsed = parseApacheNiFiSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseApacheNiFiSyslog, parsed);
   }
 
   // ── Batch 76 — Cuckoo Sandbox, TheHive SOAR, ANY.RUN, Hybrid Analysis, Cortex XSOAR ─────────────
@@ -96054,31 +96164,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 527. Cuckoo Sandbox malware analysis
   if (/\b(?:cuckoo[.\-]sandbox|cuckoo[.\-]analysis|cuckoo[.\-]mist)\b/i.test(trimmed) && /\b(?:task_id=\d|verdict=|cuckoo_score=|cuckoo_report=|family=)\b/i.test(trimmed)) {
     const parsed = parseCuckooSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCuckooSyslog, parsed);
   }
 
   // 528. TheHive SOAR case
   if (/\b(?:thehive[.\-]io|the[.\-]hive[.\-]soar|thehive[.\-]case)\b/i.test(trimmed) && /\b(?:case_id=THV-|thehive_case=|hive_alert=|severity=\d|tlp=\d)\b/i.test(trimmed)) {
     const parsed = parseTheHiveSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTheHiveSyslog, parsed);
   }
 
   // 529. ANY.RUN sandbox analysis
   if (/\b(?:any[.\-]run|anyrun[.\-]io|any[.\-]run[.\-]sandbox)\b/i.test(trimmed) && /\b(?:task_id=AR-|anyrun_verdict=|anyrun_score=|threat_name=)\b/i.test(trimmed)) {
     const parsed = parseAnyRunSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAnyRunSyslog, parsed);
   }
 
   // 530. Hybrid Analysis sandbox
   if (/\b(?:hybrid[.\-]analysis|hybridanalysis[.\-]com|ha[.\-]sandbox)\b/i.test(trimmed) && /\b(?:threat_score=\d|ha_verdict=|hybrid_verdict=|environment=Windows|environment=Linux)\b/i.test(trimmed)) {
     const parsed = parseHybridAnalysisSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseHybridAnalysisSyslog, parsed);
   }
 
   // 531. Palo Alto Cortex XSOAR
   if (/\b(?:cortex[.\-]xsoar|xsoar[.\-]demisto|cortex[.\-]soar)\b/i.test(trimmed) && /\b(?:incident_id=XSOAR-|xsoar_alert=|playbook=|demisto_incident=)\b/i.test(trimmed)) {
     const parsed = parseCortexXSOARSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCortexXSOARSyslog, parsed);
   }
 
   // ── Batch 75 — Cowrie Honeypot, OpenCanary, Glastopf, T-Pot, Vector Pipeline ─────────────────────
@@ -96086,31 +96196,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 522. Cowrie SSH/Telnet honeypot
   if (/\b(?:cowrie|cowrie\.login|cowrie\.session|cowrie\.command)\b/i.test(trimmed) && /\b(?:eventid=cowrie\.|sensor=|cowrie_session=|ssh[.\-]honeypot)\b/i.test(trimmed)) {
     const parsed = parseCowrieSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCowrieSyslog, parsed);
   }
 
   // 523. Thinkst OpenCanary honeypot
   if (/\b(?:opencanary|open[.\-]canary|thinkst[.\-]canary)\b/i.test(trimmed) && /\b(?:logtype=|node_id=|oc[._]sensor=|canary_token=)\b/i.test(trimmed)) {
     const parsed = parseOpenCanarySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOpenCanarySyslog, parsed);
   }
 
   // 524. Glastopf web honeypot
   if (/\b(?:glastopf|glast[.\-]honey|web[.\-]honeypot)\b/i.test(trimmed) && /\b(?:attack_type=|glastopf_event=|honey_req=|emulator=glastopf)\b/i.test(trimmed)) {
     const parsed = parseGlastopfSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseGlastopfSyslog, parsed);
   }
 
   // 525. T-Pot honeypot platform
   if (/\b(?:tpot|t[.\-]pot[.\-]honey|honeynet[.\-]tpot)\b/i.test(trimmed) && /\b(?:type=honeytrap|type=dionaea|type=heralding|type=suricata|attacks=\d|honeypot_type=)\b/i.test(trimmed)) {
     const parsed = parseTPotSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTPotSyslog, parsed);
   }
 
   // 526. Vector observability pipeline
   if (/\b(?:vector[.\-]dev|vector[.\-]io|vector[.\-]pipeline)\b/i.test(trimmed) && /\b(?:component_id=|component_type=|source_type=|vector_version=|pipeline_id=)\b/i.test(trimmed)) {
     const parsed = parseVectorPipelineSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseVectorPipelineSyslog, parsed);
   }
 
   // ── Batch 74 — Red Canary, Expel, Deepwatch, ConnectWise SIEM, BlueVoyant ────────────────────────
@@ -96118,31 +96228,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 517. Red Canary MDR detection
   if (/\b(?:red[.\-]canary|redcanary|rc[.\-]mdr)\b/i.test(trimmed) && /\b(?:detection_id=RC-|headline=|rc_detection=|canary_alert=)\b/i.test(trimmed)) {
     const parsed = parseRedCanarySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseRedCanarySyslog, parsed);
   }
 
   // 518. Expel Managed Security investigation
   if (/\b(?:expel[.\-]io|expel[.\-]security|expel[.\-]mdr)\b/i.test(trimmed) && /\b(?:investigation_id=EXP-|expel_alert=|remediation_status=|expel_risk=)\b/i.test(trimmed)) {
     const parsed = parseExpelSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseExpelSyslog, parsed);
   }
 
   // 519. Deepwatch MDR event
   if (/\b(?:deepwatch[.\-]io|deepwatch[.\-]mdr|dw[.\-]platform)\b/i.test(trimmed) && /\b(?:event_id=DW-|dw_threat=|deepwatch_alert=|managed_soc=)\b/i.test(trimmed)) {
     const parsed = parseDeepwatchSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDeepwatchSyslog, parsed);
   }
 
   // 520. ConnectWise SIEM (Perch Security) alert
   if (/\b(?:connectwise[.\-]siem|perch[.\-]security|cw[.\-]siem|connectwise\.mdr)\b/i.test(trimmed) && /\b(?:alert_id=CW-|cw_alert=|perch_alert=|indicator_type=|signature=)\b/i.test(trimmed)) {
     const parsed = parseConnectWiseSIEMSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseConnectWiseSIEMSyslog, parsed);
   }
 
   // 521. BlueVoyant Cyber MDR incident
   if (/\b(?:bluevoyant[.\-]io|blue[.\-]voyant|bv[.\-]mdr)\b/i.test(trimmed) && /\b(?:incident_id=BV-|bv_incident=|cyber_intel=|victim=|campaign=)\b/i.test(trimmed)) {
     const parsed = parseBlueVoyantSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBlueVoyantSyslog, parsed);
   }
 
   // ── Batch 73 — Stellar Cyber, Hunters.ai, Code42 Incydr, ThreatConnect, Arctic Wolf ──────────────
@@ -96150,31 +96260,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 512. Stellar Cyber Open XDR alert
   if (/\b(?:stellar[.\-]cyber|stellar[.\-]xdr|starlight\.stellar)\b/i.test(trimmed) && /\b(?:alert_id=SC-|xdr_kill_chain=|stage=|tactic=|interflow=)\b/i.test(trimmed)) {
     const parsed = parseStellarCyberSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseStellarCyberSyslog, parsed);
   }
 
   // 513. Hunters.ai SOC lead
   if (/\b(?:hunters[.\-]ai|hunters\.soc|hnt[.\-]platform)\b/i.test(trimmed) && /\b(?:lead_id=HNT-|hunter_rule=|entity_type=|soc_lead=)\b/i.test(trimmed)) {
     const parsed = parseHuntersSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseHuntersSyslog, parsed);
   }
 
   // 514. Code42 Incydr insider threat
   if (/\b(?:code42|incydr|c42[.\-]agent)\b/i.test(trimmed) && /\b(?:event_id=C42-|type=FILE_EXFILTRATION|risk_score=\d|dest_category=|file_name=)\b/i.test(trimmed)) {
     const parsed = parseCode42IncydrSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCode42IncydrSyslog, parsed);
   }
 
   // 515. ThreatConnect TI platform
   if (/\b(?:threatconnect|threat[.\-]connect|tc[.\-]platform)\b/i.test(trimmed) && /\b(?:indicator_id=TC-|tc_indicator=|rating=\d|confidence=\d|owner=)\b/i.test(trimmed)) {
     const parsed = parseThreatConnectSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseThreatConnectSyslog, parsed);
   }
 
   // 516. Arctic Wolf Networks MDR
   if (/\b(?:arctic[.\-]wolf|arcticwolf|aw[.\-]mdr)\b/i.test(trimmed) && /\b(?:observation_id=AW-|aw_observation=|managed_detection=|triage_state=|mdr_alert=)\b/i.test(trimmed)) {
     const parsed = parseArcticWolfSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseArcticWolfSyslog, parsed);
   }
 
   // ── Batch 72 — Splunk ES, Microsoft Defender XDR, SentinelOne, Trellix, Tanium ─────────────────
@@ -96182,31 +96292,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 507. Splunk Enterprise Security notable event
   if (/\b(?:splunk[.\-]es|splunk.*enterprise.*security)\b/i.test(trimmed) && /\b(?:notable_id=|search_name=|risk_score=\d|status=New|ES_Alert)\b/i.test(trimmed)) {
     const parsed = parseSplunkESSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSplunkESSyslog, parsed);
   }
 
   // 508. Microsoft Defender XDR
   if (/\b(?:m365[.\-]defender|mdefender[.\-]xdr|defender.*xdr)\b/i.test(trimmed) && /\b(?:alert_id=da|mitre_technique=T\d{4}|category=Execution|mdefender)\b/i.test(trimmed)) {
     const parsed = parseMSDefenderXDRSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMSDefenderXDRSyslog, parsed);
   }
 
   // 509. SentinelOne EDR
   if (/\bsentinelone\b/i.test(trimmed) && /\b(?:threat_id=S1-|confidence_level=|mitigation_status=|threat_name=|analyst_verdict=)\b/i.test(trimmed)) {
     const parsed = parseSentinelOneSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSentinelOneSyslog, parsed);
   }
 
   // 510. Trellix (McAfee ePO)
   if (/\b(?:trellix|epo[.\-]server|mcafee.*epo)\b/i.test(trimmed) && /\b(?:event_id=TRELLIX-|threat_name=|rule=Detect|action=Quarantined|EPO_Agent)\b/i.test(trimmed)) {
     const parsed = parseTrellixSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTrellixSyslog, parsed);
   }
 
   // 511. Tanium endpoint management
   if (/\btanium\b/i.test(trimmed) && /\b(?:finding_id=TAN-|event=ThreatDetected|indicator=|TaniumDetect)\b/i.test(trimmed)) {
     const parsed = parseTaniumSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTaniumSyslog, parsed);
   }
 
   // ── Batch 71 — Elastic Security, IBM QRadar, LogRhythm, Exabeam, Securonix ─────────────────────
@@ -96214,31 +96324,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 502. Elastic Security (SIEM/Detection)
   if (/\b(?:elastic[.\-]security|elastic.*siem|kibana.*alert)\b/i.test(trimmed) && /\b(?:rule_name=|alert_id=|risk_score=|mitre_tactic=|DetectionAlert)\b/i.test(trimmed)) {
     const parsed = parseElasticSecuritySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseElasticSecuritySyslog, parsed);
   }
 
   // 503. IBM QRadar SIEM
   if (/\b(?:qradar|ibm.*qradar)\b/i.test(trimmed) && /\b(?:offense_id=|magnitude=\d|event_name=|offense_source=)\b/i.test(trimmed)) {
     const parsed = parseIBMQRadarSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseIBMQRadarSyslog, parsed);
   }
 
   // 504. LogRhythm SIEM
   if (/\blogrhythm\b/i.test(trimmed) && /\b(?:alarm_id=LR-|rule_name=|risk_priority=|ai_engine=|entity=)\b/i.test(trimmed)) {
     const parsed = parseLogRhythmSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseLogRhythmSyslog, parsed);
   }
 
   // 505. Exabeam SIEM/UEBA
   if (/\bexabeam\b/i.test(trimmed) && /\b(?:session_id=EXA-|risk_score=\d|SmartTimeline)\b/i.test(trimmed)) {
     const parsed = parseExabeamSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseExabeamSyslog, parsed);
   }
 
   // 506. Securonix SIEM/UEBA
   if (/\bsecuronix\b/i.test(trimmed) && /\b(?:spotter_id=SEC-|threat_model=|risk_score=\d|violator_ip=)\b/i.test(trimmed)) {
     const parsed = parseSecuronixSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSecuronixSyslog, parsed);
   }
 
   // ── Batch 70 — ServiceNow, Jira SM, BMC Remedy, PagerDuty, Opsgenie ────────────────────────────
@@ -96246,31 +96356,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 497. ServiceNow ITSM
   if (/\bservicenow\b/i.test(trimmed) && /\b(?:incident_id=INC|event=IncidentCreated|event=IncidentResolved|change_request=CHG|sys_id=|assignment_group=)\b/i.test(trimmed)) {
     const parsed = parseServiceNowSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseServiceNowSyslog, parsed);
   }
 
   // 498. Jira Service Management (JSM)
   if (/\b(?:jira[.\-]service[.\-]management|jira[.\-]sm|jiraservice)\b/i.test(trimmed) && /\b(?:issue_key=[A-Z]+-\d+|event=IssueCreated|event=Issue|project=[A-Z]+|reporter=)\b/i.test(trimmed)) {
     const parsed = parseJiraSMSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseJiraSMSyslog, parsed);
   }
 
   // 499. BMC Remedy ITSM
   if (/\b(?:bmc[.\-]remedy|remedy[.\-]itsm|bmc.*itsm)\b/i.test(trimmed) && /\b(?:ticket_id=INC|event=Ticket|category=Security|assignee=|bmc.*remedy)\b/i.test(trimmed)) {
     const parsed = parseBMCRemedySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBMCRemedySyslog, parsed);
   }
 
   // 500. PagerDuty incident
   if (/\bpagerduty\b/i.test(trimmed) && /\b(?:incident_id=[A-Z0-9]{12}|event=trigger|event=resolve|service=|escalation_policy=)\b/i.test(trimmed)) {
     const parsed = parsePagerDutySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePagerDutySyslog, parsed);
   }
 
   // 501. Opsgenie alert
   if (/\bopsgenie\b/i.test(trimmed) && /\b(?:alert_id=|event=Create|event=Acknowledge|priority=P[1-5]|team=)\b/i.test(trimmed)) {
     const parsed = parseOpsGenieSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOpsGenieSyslog, parsed);
   }
 
   // ── Batch 69 — HashiCorp Vault, CyberArk EPM, Thales Luna HSM, AWS Secrets, Azure Key Vault ───
@@ -96278,31 +96388,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 492. HashiCorp Vault audit
   if (/\bvault\b/i.test(trimmed) && /\b(?:auth\.type=|operation=login|secret\.lease_id=|client_token=|mount_type=kv|vault.*audit)\b/i.test(trimmed)) {
     const parsed = parseHashiCorpVaultSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseHashiCorpVaultSyslog, parsed);
   }
 
   // 493. CyberArk EPM (Endpoint Privilege Manager)
   if (/\b(?:cyberark[.\-]epm|epm[.\-]agent)\b/i.test(trimmed) && /\b(?:agent_id=EPM-|ElevationRequest|event=Elevation|policy=Elevate|endpoint_agent=|justification=)\b/i.test(trimmed)) {
     const parsed = parseCyberArkEPMSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCyberArkEPMSyslog, parsed);
   }
 
   // 494. Thales Luna HSM
   if (/\b(?:thales[.\-]luna|luna[.\-]hsm|safenet.*hsm)\b/i.test(trimmed) && /\b(?:hsm_serial=|KeyGeneration|partition=|key_type=|user=crypto_officer|LunaAudit)\b/i.test(trimmed)) {
     const parsed = parseThalesLunaHSMSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseThalesLunaHSMSyslog, parsed);
   }
 
   // 495. AWS Secrets Manager
   if (/\b(?:aws[.\-]secrets[.\-]manager|secretsmanager)\b/i.test(trimmed) && /\b(?:eventName=GetSecretValue|eventName=PutSecretValue|secretId=arn:aws:secretsmanager|DeleteSecret|RotateSecret)\b/i.test(trimmed)) {
     const parsed = parseAWSSecretsManagerSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAWSSecretsManagerSyslog, parsed);
   }
 
   // 496. Azure Key Vault
   if (/\b(?:azure[.\-]keyvault|key[.\-]vault)\b/i.test(trimmed) && /\b(?:operationName=Secret|operationName=Key|vaultName=|keyId=https:\/\/.*\.vault\.azure\.net|KeyVault)\b/i.test(trimmed)) {
     const parsed = parseAzureKeyVaultSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAzureKeyVaultSyslog, parsed);
   }
 
   // ── Batch 68 — Cisco IOS/IOS-XE, Arista EOS, Brocade, Dell EMC PowerScale, NetApp ONTAP ──────
@@ -96310,31 +96420,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 487. Cisco IOS / IOS-XE syslog (platform events starting with %)
   if (/^%[A-Z_]+-\d-[A-Z_]+:/i.test(trimmed)) {
     const parsed = parseCiscoIOSSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoIOSSyslog, parsed);
   }
 
   // 488. Arista EOS syslog (arista keyword + %FACILITY format)
   if (/\b(?:arista|eos)\b/i.test(trimmed) && /%[A-Z_]+-\d-[A-Z_]+/i.test(trimmed)) {
     const parsed = parseAristaEOSSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAristaEOSSyslog, parsed);
   }
 
   // 489. Brocade / Broadcom SAN switch
   if (/\b(?:brocade|broadcom.*san|FOS)\b/i.test(trimmed) && /\b(?:raslog|ZONE-|zone=|switch=FC-|fabric=|ZoneActivate|portstate=)\b/i.test(trimmed)) {
     const parsed = parseBrocadeSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBrocadeSyslog, parsed);
   }
 
   // 490. Dell EMC PowerScale (Isilon)
   if (/\b(?:powerscale|isilon|dell.*ifs)\b/i.test(trimmed) && /\b(?:audit_type=protocol|path=\/ifs\/|smb_share=|quota_exceeded|zone_name=)\b/i.test(trimmed)) {
     const parsed = parseDellEMCPowerScaleSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDellEMCPowerScaleSyslog, parsed);
   }
 
   // 491. NetApp ONTAP
   if (/\b(?:ontap|netapp|cluster-mode)\b/i.test(trimmed) && /\b(?:sv_type=audit|path=\/vol\/|cifs_share=|snapshot_create|aggregate=)\b/i.test(trimmed)) {
     const parsed = parseNetAppONTAPSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNetAppONTAPSyslog, parsed);
   }
 
   // ── Batch 67 — VMware vSphere, Nutanix, HPE Aruba, Juniper Mist, Extreme Networks ─────────────
@@ -96342,31 +96452,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 482. VMware vSphere / vCenter
   if (/\b(?:vpxd|vcenter|vsphere|vmware)\b/i.test(trimmed) && /\b(?:task=vim\.|vm=|host=esx|LoginFailure|vim\.event\.|UserLoggedIn|UserLoggedOut)\b/i.test(trimmed)) {
     const parsed = parseVMwarevSphereSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseVMwarevSphereSyslog, parsed);
   }
 
   // 483. Nutanix AHV/AOS cluster
   if (/\bnutanix\b/i.test(trimmed) && /\b(?:cluster=|LiveMigration|snapshot=|source_host=|AHV|CVM|NCC|prism)\b/i.test(trimmed)) {
     const parsed = parseNutanixSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNutanixSyslog, parsed);
   }
 
   // 484. HPE Aruba / ClearPass NAC
   if (/\b(?:aruba|clearpass|arubaos)\b/i.test(trimmed) && /\b(?:RadiusAuth|nas_ip=|ssid=|role=employee|vlan=\d|ClearPass)\b/i.test(trimmed)) {
     const parsed = parseHPEArubaSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseHPEArubaSyslog, parsed);
   }
 
   // 485. Juniper Mist wireless
   if (/\b(?:juniper[.\-]mist|mist[.\-]ai|mist\.juniper)\b/i.test(trimmed) && /\b(?:site_id=|ap=AP-|AssociationFailed|client_mac=|ssid=|WxlanEvent)\b/i.test(trimmed)) {
     const parsed = parseJuniperMistSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseJuniperMistSyslog, parsed);
   }
 
   // 486. Extreme Networks ExtremeCloud IQ / EXOS
   if (/\b(?:extreme[.\-]networks|extremecloud|extremexos|EXOS)\b/i.test(trimmed) && /\b(?:ap_serial=|ClientAssociation|snr=\d|ExtremeXOS|slot=\d+)\b/i.test(trimmed)) {
     const parsed = parseExtremeNetworksSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseExtremeNetworksSyslog, parsed);
   }
 
   // ── Batch 66 — Claroty, Dragos, Armis, Veritas NetBackup, Commvault ──────────────────────────────
@@ -96374,25 +96484,25 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 477. Claroty ICS/OT security
   if (/\bclaroty\b/i.test(trimmed) && /\b(?:AlertType=|zone=OT|protocol=EtherNet|CriticalProtocol|BaselineViolation|InsiderThreat)\b/i.test(trimmed)) {
     const parsed = parseClarotySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseClarotySyslog, parsed);
   }
 
   // 478. Dragos ICS/OT threat detection
   if (/\bdragos\b/i.test(trimmed) && /\b(?:activity_group=|indicator_type=|confidence=|tag=ICS|ThreatDetected|playbook=)\b/i.test(trimmed)) {
     const parsed = parseDragosSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDragosSyslog, parsed);
   }
 
   // 480. Veritas NetBackup
   if (/\b(?:netbackup|veritas.*backup|NBU)\b/i.test(trimmed) && /\b(?:job_id=NB-|policy=|schedule=Full|schedule=Incremental|exit_code=|kbytes=)\b/i.test(trimmed)) {
     const parsed = parseVeritasNetBackupSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseVeritasNetBackupSyslog, parsed);
   }
 
   // 481. Commvault backup
   if (/\bcommvault\b/i.test(trimmed) && /\b(?:job_id=CV-|subclient=|operation=Backup|operation=Restore|commcell=|bytes_transferred=)\b/i.test(trimmed)) {
     const parsed = parseCommvaultSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCommvaultSyslog, parsed);
   }
 
   // ── Batch 65 — Tenable.ot, Nozomi, ForeScout, PassiveTotal, Shodan ──────────────────────────────
@@ -96400,25 +96510,25 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 473. Tenable.ot OT security
   if (/\b(?:tenable[.\-]ot|tenableot)\b/i.test(trimmed) && /\b(?:asset=|VulnerabilityDetected|protocol=S7|protocol=Modbus|vendor=Siemens|function_code=)\b/i.test(trimmed)) {
     const parsed = parseTenableOTSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTenableOTSyslog, parsed);
   }
 
   // 474. Nozomi Networks OT/IoT security
   if (/\bnozomi\b/i.test(trimmed) && /\b(?:alert_type=|src_zone=|dst_zone=|function_code=|protocol=Modbus|VantageAlert)\b/i.test(trimmed)) {
     const parsed = parseNozomiSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNozomiSyslog, parsed);
   }
 
   // 475. ForeScout NAC
   if (/\bforescout\b/i.test(trimmed) && /\b(?:DeviceQuarantined|DeviceCompliant|DeviceNonCompliant|mac=|switch_ip=|reason=NoAgent|CounterACT)\b/i.test(trimmed)) {
     const parsed = parseForeScoutSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseForeScoutSyslog, parsed);
   }
 
   // 476. PassiveTotal/RiskIQ threat intelligence
   if (/\b(?:passivetotal|riskiq)\b/i.test(trimmed) && /\b(?:indicator=|osint_tags=|first_seen=|ProjectAlerted|indicator_type=|threat_score=)\b/i.test(trimmed)) {
     const parsed = parsePassiveTotalSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePassiveTotalSyslog, parsed);
   }
 
   // ── Batch 64 — Suricata, Zeek, MISP, OpenCTI, RSA NetWitness ───────────────────────────────────
@@ -96426,25 +96536,25 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 469. Suricata IDS/IPS alert (fast.log)
   if (/\bsuricata\b/i.test(trimmed) && /\b(?:\[\d+:\d+:\d+\]|Classification:|Priority:|ALERT|suricata.*alert)\b/i.test(trimmed)) {
     const parsed = parseSuricataSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSuricataSyslog, parsed);
   }
 
   // 470. MISP threat intel event
   if (/\bmisp\b/i.test(trimmed) && /\b(?:event_id=|attribute_type=|threat_level=|event_title=|ioc=)\b/i.test(trimmed)) {
     const parsed = parseMISPSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMISPSyslog, parsed);
   }
 
   // 471. OpenCTI threat intel indicator
   if (/\bopencti\b/i.test(trimmed) && /\b(?:indicator_type=|IndicatorCreated|confidence=|tlp=|threat_actor=|kill_chain=)\b/i.test(trimmed)) {
     const parsed = parseOpenCTISyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOpenCTISyslog, parsed);
   }
 
   // 472. RSA NetWitness network analytics
   if (/\b(?:netwitness|rsa.*netwitness)\b/i.test(trimmed) && /\b(?:device_class=|device_type=|alert_name=|session_id=NW|score=)\b/i.test(trimmed)) {
     const parsed = parseRSANetWitnessSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseRSANetWitnessSyslog, parsed);
   }
 
   // ── Batch 63 — Kubernetes Audit, containerd, Istio, Aqua Security ──────────────────────────────
@@ -96452,25 +96562,25 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 465. Kubernetes API server audit
   if (/\b(?:kube[.\-]apiserver|kube-audit|k8s-audit)\b/i.test(trimmed) && /\b(?:verb=|resource=|namespace=|code=\d{3}|user=system:)\b/i.test(trimmed)) {
     const parsed = parseKubeAuditSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseKubeAuditSyslog, parsed);
   }
 
   // 466. containerd container runtime event
   if (/\bcontainerd\b/i.test(trimmed) && /\b(?:ContainerStart|ContainerStop|ContainerKill|image=|runtime=runc|pid=)\b/i.test(trimmed)) {
     const parsed = parseContainerdSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseContainerdSyslog, parsed);
   }
 
   // 467. Istio service mesh access/policy
   if (/\bistio\b/i.test(trimmed) && /\b(?:src_workload=|dst_workload=|response_code=|x-forwarded-for=|istio.*policy)\b/i.test(trimmed)) {
     const parsed = parseIstioSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseIstioSyslog, parsed);
   }
 
   // 468. Aqua Security container policy
   if (/\b(?:aqua[.\-]security|aqua.*policy|aqua.*runtime)\b/i.test(trimmed) && /\b(?:BlockedExec|container_id=|image=|policy=.*Policy|action=blocked)\b/i.test(trimmed)) {
     const parsed = parseAquaSecuritySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAquaSecuritySyslog, parsed);
   }
 
   // ── Batch 62 — AWS S3, Azure Blob, Databricks, Snowflake, Redshift ──────────────────────────────
@@ -96478,31 +96588,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 460. AWS S3 CloudTrail syslog
   if (/\baws[.\-]s3\b/i.test(trimmed) && /\b(?:bucket=|GetObject|PutObject|DeleteObject|ListBucket|key=)\b/i.test(trimmed)) {
     const parsed = parseAWSS3Syslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAWSS3Syslog, parsed);
   }
 
   // 461. Azure Blob Storage diagnostic log
   if (/\b(?:azure[.\-]blob|StorageBlobLogs)\b/i.test(trimmed) && /\b(?:container=|blob=|operation=GetBlob|operation=PutBlob|operation=DeleteBlob|account=)\b/i.test(trimmed)) {
     const parsed = parseAzureBlobSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAzureBlobSyslog, parsed);
   }
 
   // 462. Databricks audit log
   if (/\bdatabricks\b/i.test(trimmed) && /\b(?:workspace_id=|cluster_id=|notebook_path=|runCreate|job_id=|mlflow)\b/i.test(trimmed)) {
     const parsed = parseDatabricksSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDatabricksSyslog, parsed);
   }
 
   // 463. Snowflake query audit
   if (/\bsnowflake\b/i.test(trimmed) && /\b(?:database=|warehouse=|query_id=|QUERY_COMPLETED|rows_produced=|execution_ms=)\b/i.test(trimmed)) {
     const parsed = parseSnowflakeSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSnowflakeSyslog, parsed);
   }
 
   // 464. Amazon Redshift audit
   if (/\bredshift\b/i.test(trimmed) && /\b(?:cluster=|database=|query_type=|rows=|table=|connection_id=)\b/i.test(trimmed)) {
     const parsed = parseRedshiftSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseRedshiftSyslog, parsed);
   }
 
   // ── Batch 61 — Zendesk, Confluence, Bitbucket, AWS IAM, Zoom ──────────────────────────────────
@@ -96510,31 +96620,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 455. Zendesk support/security audit
   if (/\bzendesk\b/i.test(trimmed) && /\b(?:ticket_id=|TicketCreated|UserLogin|AgentLogin|requester=|brand=)\b/i.test(trimmed)) {
     const parsed = parseZendeskSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseZendeskSyslog, parsed);
   }
 
   // 456. Confluence audit log
   if (/\bconfluence\b/i.test(trimmed) && /\b(?:space=|page_id=|PageCreated|SpacePermission|UserLogin|author=)\b/i.test(trimmed)) {
     const parsed = parseConfluenceSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseConfluenceSyslog, parsed);
   }
 
   // 457. Bitbucket code repository event
   if (/\bbitbucket\b/i.test(trimmed) && /\b(?:repo=|RepoPush|PullRequest|branch=|project=|commits=)\b/i.test(trimmed)) {
     const parsed = parseBitbucketSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBitbucketSyslog, parsed);
   }
 
   // 458. AWS IAM event syslog
   if (/\baws[.\-]iam\b/i.test(trimmed) && /\b(?:CreateAccessKey|DeleteUser|AttachPolicy|PutRolePolicy|CreateRole|key_id=AKIA)\b/i.test(trimmed)) {
     const parsed = parseAWSIAMSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAWSIAMSyslog, parsed);
   }
 
   // 459. Zoom meeting/security event syslog
   if (/\bzoom\b/i.test(trimmed) && /\b(?:meeting_id=|MeetingJoined|MeetingEnded|ScreenShared|RecordingStarted|join_type=)\b/i.test(trimmed)) {
     const parsed = parseZoomSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseZoomSyslog, parsed);
   }
 
   // ── Batch 60 — Cisco ASA, FortiGate, Azure NSG Flow, GCP VPC Flow ───────────────────────────────
@@ -96542,19 +96652,19 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 452. Cisco ASA firewall (%ASA-X-XXXXXX format)
   if (/%ASA-\d-\d{6}/.test(trimmed)) {
     const parsed = parseCiscoASASyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoASASyslog, parsed);
   }
 
   // 453. FortiGate NGFW (key=value devname=FG or logid=10-digit)
   if (/\b(?:devname=FG|type=traffic|type=utm|logid=\d{10})\b/i.test(trimmed) && /\b(?:srcip=|dstip=|action=|policyid=)\b/i.test(trimmed)) {
     const parsed = parseFortiGateSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFortiGateSyslog, parsed);
   }
 
   // 454. Azure NSG Flow Log syslog
   if (/\b(?:azure[.\-]nsg|nsg.*flow|NetworkSecurityGroupFlowEvent)\b/i.test(trimmed) && /\b(?:resourceGroup=|nsg=|action=[DA]|direction=[IO])\b/i.test(trimmed)) {
     const parsed = parseAzureNSGFlowSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAzureNSGFlowSyslog, parsed);
   }
 
   // ── Batch 59 — Sectigo, DigiCert, AppViewX, cert-manager, Let's Encrypt / Venafi PKI ───────────
@@ -96562,31 +96672,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 447. Sectigo Certificate Manager
   if (/\bsectigo\b/i.test(trimmed) && /\b(?:CertificateIssued|CertificateRevoked|cn=|serial=|validTo=|template=)\b/i.test(trimmed)) {
     const parsed = parseSectigoSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSectigoSyslog, parsed);
   }
 
   // 448. DigiCert CertCentral
   if (/\bdigicert\b/i.test(trimmed) && /\b(?:order_id=|OrderApproved|OrderRevoked|product_type=|expiry=)\b/i.test(trimmed)) {
     const parsed = parseDigiCertSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDigiCertSyslog, parsed);
   }
 
   // 449. AppViewX certificate lifecycle
   if (/\bappviewx\b/i.test(trimmed) && /\b(?:cert_id=|days_to_expiry=|CertRenewal|workflow=|owner=)\b/i.test(trimmed)) {
     const parsed = parseAppViewXSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAppViewXSyslog, parsed);
   }
 
   // 450. Kubernetes cert-manager
   if (/\bcert[.\-]manager\b/i.test(trimmed) && /\b(?:issuer=|not_after=|Certificate.*issued|CertificateRequest|namespace=)\b/i.test(trimmed)) {
     const parsed = parseCertManagerSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCertManagerSyslog, parsed);
   }
 
   // 451. Let's Encrypt / ACME / certbot
   if (/\b(?:letsencrypt|let.*encrypt|acme[.\-]v\d|certbot)\b/i.test(trimmed) && /\b(?:challenge_type=|order_url=|renew_before=|acme.*challenge|certbot.*renew)\b/i.test(trimmed)) {
     const parsed = parseLetsEncryptSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseLetsEncryptSyslog, parsed);
   }
 
   // ── Batch 58 — Sumo Logic, Coralogix, Graylog Enterprise, Cribl, Devo ────────────────────────────
@@ -96594,25 +96704,25 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 443. Sumo Logic SIEM syslog
   if (/\b(?:sumologic|sumo[.\-]logic)\b/i.test(trimmed) && /\b(?:_collector=|_source=|alertName=|_view=|logReduce)\b/i.test(trimmed)) {
     const parsed = parseSumoLogicSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSumoLogicSyslog, parsed);
   }
 
   // 444. Coralogix log management syslog
   if (/\bcoralogix\b/i.test(trimmed) && /\b(?:applicationName=|subsystemName=|computerName=|coralogix.*severity)\b/i.test(trimmed)) {
     const parsed = parseCoralogixSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCoralogixSyslog, parsed);
   }
 
   // 445. Cribl Stream pipeline syslog
   if (/\bcribl\b/i.test(trimmed) && /\b(?:pipeline=|worker_id=|RouteBlocked|bytes_in=|dest=)\b/i.test(trimmed)) {
     const parsed = parseCriblSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCriblSyslog, parsed);
   }
 
   // 446. Devo (Logtrust) SIEM platform syslog
   if (/\b(?:devo|logtrust)\b/i.test(trimmed) && /\b(?:domain=|table=|BlockedAttack|devo.*alert|score=)\b/i.test(trimmed)) {
     const parsed = parseDevoSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDevoSyslog, parsed);
   }
 
   // ── Batch 57 — Rapid7 InsightIDR, Carbon Black App Control, Ivanti EPMM, Jamf, Absolute ──────────
@@ -96620,31 +96730,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 438. Rapid7 InsightIDR SIEM/UEBA
   if (/\b(?:rapid7[.\-]insightidr|insightidr|rapid7.*idr)\b/i.test(trimmed) && /\b(?:event_type=|asset_id=|rule=|attacker=)\b/i.test(trimmed)) {
     const parsed = parseRapid7InsightIDRSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseRapid7InsightIDRSyslog, parsed);
   }
 
   // 439. Carbon Black App Control (application allowlisting)
   if (/\b(?:cb[.\-]appcontrol|carbonblack.*app.*control|cb.*bit9)\b/i.test(trimmed) && /\b(?:FileBlocked|FileApproved|rule=|policy=|hash=)\b/i.test(trimmed)) {
     const parsed = parseCarbonBlackAppControlSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCarbonBlackAppControlSyslog, parsed);
   }
 
   // 440. Ivanti EPMM (formerly MobileIron) MDM
   if (/\b(?:ivanti[.\-]epmm|mobileiron|ivanti.*epmm)\b/i.test(trimmed) && /\b(?:device_id=|platform=|compliance=|JailbreakDetected|enrollment)\b/i.test(trimmed)) {
     const parsed = parseIvantiEPMMSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseIvantiEPMMSyslog, parsed);
   }
 
   // 441. Jamf Pro Apple MDM
   if (/\bjamf\b/i.test(trimmed) && /\b(?:serial=|policy=|mdm.*command|device_enrollment|management_id=|computer=)\b/i.test(trimmed)) {
     const parsed = parseJamfSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseJamfSyslog, parsed);
   }
 
   // 442. Absolute Security device persistence/freeze
   if (/\b(?:absolute[.\-]security|absolute.*dds|computrace)\b/i.test(trimmed) && /\b(?:DeviceFreeze|freeze_reason=|device_id=|computrace|firmware_persistence)\b/i.test(trimmed)) {
     const parsed = parseAbsoluteSecuritySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAbsoluteSecuritySyslog, parsed);
   }
 
   // ── Batch 56 — Tenable.sc, Qualys VMDR, Nessus, ESET Endpoint, KnowBe4 ──────────────────────────
@@ -96652,31 +96762,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 433. Tenable.sc on-premises vulnerability management
   if (/\b(?:tenable[.\-]sc|securitycenter)\b/i.test(trimmed) && /\b(?:scan_id=|scan_name=|vuln_count=|plugin_id=)\b/i.test(trimmed)) {
     const parsed = parseTenableSCSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTenableSCSyslog, parsed);
   }
 
   // 434. Qualys VMDR vulnerability management
   if (/\b(?:qualys[.\-]vmdr|qualys.*vmdr)\b/i.test(trimmed) && /\b(?:QID=|Severity=|CVE=|CVSS=)\b/i.test(trimmed)) {
     const parsed = parseQualysVMDRSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseQualysVMDRSyslog, parsed);
   }
 
   // 435. Nessus vulnerability scanner syslog
   if (/\bnessus\b/i.test(trimmed) && /\b(?:plugin_id=|severity=|cvss_base_score=)\b/i.test(trimmed)) {
     const parsed = parseNessusScanSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNessusScanSyslog, parsed);
   }
 
   // 436. ESET Endpoint Security / ESET Protect
   if (/\b(?:eset|nod32|eset.*protect|eset.*endpoint)\b/i.test(trimmed) && /\b(?:threat=|THREAT_FOUND|scanner=|action=cleaned|action=quarantined)\b/i.test(trimmed)) {
     const parsed = parseEsetEndpointSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseEsetEndpointSyslog, parsed);
   }
 
   // 437. KnowBe4 security awareness training
   if (/\bknowbe4\b/i.test(trimmed) && /\b(?:campaign=|phish|training_assigned=|risk_score=|result=)\b/i.test(trimmed)) {
     const parsed = parseKnowBe4Syslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseKnowBe4Syslog, parsed);
   }
 
   // ── Batch 55 — SailPoint IdentityNow, BeyondTrust, One Identity, Saviynt, Entrust HSM ──────────
@@ -96684,31 +96794,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 428. SailPoint IdentityNow cloud IGA syslog
   if (/\b(?:identitynow|sailpoint.*cloud)\b/i.test(trimmed) && /\b(?:event=|identity=|entitlement=)\b/i.test(trimmed)) {
     const parsed = parseSailPointINowSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSailPointINowSyslog, parsed);
   }
 
   // 429. BeyondTrust PAM syslog
   if (/\b(?:beyondtrust|BT-PAM)\b/i.test(trimmed) && /\b(?:session_id=|target=|protocol=RDP|protocol=SSH)\b/i.test(trimmed)) {
     const parsed = parseBeyondTrustSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBeyondTrustSyslog, parsed);
   }
 
   // 430. One Identity Safeguard syslog
   if (/\b(?:oneidentity|one.*identity|safeguard|active.*roles)\b/i.test(trimmed) && /\b(?:event_type=|asset=|account=|ticket=)\b/i.test(trimmed)) {
     const parsed = parseOneIdentitySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOneIdentitySyslog, parsed);
   }
 
   // 431. Saviynt Enterprise Identity Cloud syslog
   if (/\bsaviynt\b/i.test(trimmed) && /\b(?:request_type=|requestor=|entitlement=)\b/i.test(trimmed)) {
     const parsed = parseSaviyntSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSaviyntSyslog, parsed);
   }
 
   // 432. Entrust HSM / nShield syslog
   if (/\b(?:entrust.*hsm|nshield|luna.*hsm|thales.*luna)\b/i.test(trimmed) && /\b(?:operation=|key_id=|module=)\b/i.test(trimmed)) {
     const parsed = parseEntrustHSMSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseEntrustHSMSyslog, parsed);
   }
 
   // ── Batch 54 — Cisco Meraki, Palo Alto Panorama, Checkpoint, Juniper Mist, New Relic ───────────
@@ -96716,31 +96826,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 423. Cisco Meraki MX/MR syslog
   if (/\b(?:meraki|cisco.*meraki)\b/i.test(trimmed) && /\b(?:src=|dst=|pattern=|flows)\b/i.test(trimmed)) {
     const parsed = parseCiscoMerakiSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoMerakiSyslog, parsed);
   }
 
   // 424. Palo Alto Panorama aggregate syslog
   if (/\b(?:panorama|PANORAMA)\b/i.test(trimmed) && /\b(?:type=THREAT|type=TRAFFIC|serial=)\b/i.test(trimmed)) {
     const parsed = parsePaloAltoPanoramaSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePaloAltoPanoramaSyslog, parsed);
   }
 
   // 425. Check Point Infinity syslog
   if (/\b(?:checkpoint|check.*point|blade=)\b/i.test(trimmed) && /\b(?:blade=|policy=|rule_name=)\b/i.test(trimmed)) {
     const parsed = parseCheckPointInfinitySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCheckPointInfinitySyslog, parsed);
   }
 
   // 426. Juniper Mist wireless syslog
   if (/\b(?:juniper.*mist|mist.*juniper|mist.*wireless)\b/i.test(trimmed) && /\b(?:event_type=|ssid=|ap=|site=)\b/i.test(trimmed)) {
     const parsed = parseJuniperMistSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseJuniperMistSyslog, parsed);
   }
 
   // 427. New Relic security alert syslog
   if (/\b(?:newrelic|new.*relic|NRQL)\b/i.test(trimmed) && /\b(?:alert_name=|condition=|threshold=)\b/i.test(trimmed)) {
     const parsed = parseNewRelicSecuritySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNewRelicSecuritySyslog, parsed);
   }
 
   // ── Batch 53 — Falco, Trivy, OWASP ZAP, Semgrep, Datadog Security ───────────────────────────
@@ -96748,31 +96858,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 418. Falco runtime security syslog
   if (/\bfalco\b/i.test(trimmed) && /\b(?:rule=|priority=|proc\.name=)\b/i.test(trimmed)) {
     const parsed = parseFalcoRuntimeSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFalcoRuntimeSyslog, parsed);
   }
 
   // 419. Trivy container scan syslog
   if (/\btrivy\b/i.test(trimmed) && /\b(?:vuln_id=|severity=CRITICAL|severity=HIGH|pkg=)\b/i.test(trimmed)) {
     const parsed = parseTrivySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTrivySyslog, parsed);
   }
 
   // 420. OWASP ZAP DAST syslog
   if (/\b(?:zap|owasp.*zap|zaproxy)\b/i.test(trimmed) && /\b(?:alert=|risk=|cweid=)\b/i.test(trimmed)) {
     const parsed = parseOWASPZAPSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOWASPZAPSyslog, parsed);
   }
 
   // 421. Semgrep SAST syslog
   if (/\bsemgrep\b/i.test(trimmed) && /\b(?:rule_id=|path=|line=)\b/i.test(trimmed)) {
     const parsed = parseSemgrepSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSemgrepSyslog, parsed);
   }
 
   // 422. Datadog Security Monitoring syslog
   if (/\bdatadog\b/i.test(trimmed) && /\b(?:signal_id=|rule_name=|service=)\b/i.test(trimmed)) {
     const parsed = parseDatadogSecuritySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDatadogSecuritySyslog, parsed);
   }
 
   // ── Batch 52 — Juniper, FortiNAC, Varonis, Proofpoint TAP, Mimecast, Exabeam ───────────────────
@@ -96780,31 +96890,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 413. Juniper SRX / JunOS firewall syslog
   if (/\b(?:juniper|JunOS|juniper.*srx)\b/i.test(trimmed) && /\b(?:FIREWALL_|RT_FLOW|zone=|policy=)\b/i.test(trimmed)) {
     const parsed = parseJuniperSRXSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseJuniperSRXSyslog, parsed);
   }
 
   // 414. Fortinet FortiNAC syslog
   if (/\b(?:fortinac|FortiNAC)\b/i.test(trimmed) && /\b(?:mac=|vlan=|event=)\b/i.test(trimmed)) {
     const parsed = parseFortiNACSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFortiNACSyslog, parsed);
   }
 
   // 415. Varonis DatAdvantage syslog
   if (/\bvaronis\b/i.test(trimmed) && /\b(?:resource=|access_type=|alert_name=)\b/i.test(trimmed)) {
     const parsed = parseVaronisSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseVaronisSyslog, parsed);
   }
 
   // 416. Proofpoint TAP syslog
   if (/\b(?:proofpoint|ProofpointTAP)\b/i.test(trimmed) && /\b(?:event_type=|threat=|url=)\b/i.test(trimmed)) {
     const parsed = parseProofpointTAPSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseProofpointTAPSyslog, parsed);
   }
 
   // 417. Mimecast email security syslog
   if (/\bmimecast\b/i.test(trimmed) && /\b(?:sender=|recipient=|threat_type=)\b/i.test(trimmed)) {
     const parsed = parseMimecastSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMimecastSyslog, parsed);
   }
 
   // ── Batch 51 — Okta Identity, Ping Identity, SailPoint IIQ, CyberArk PAM, Delinea ─────────────
@@ -96812,31 +96922,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 408. Okta Workforce Identity syslog
   if (/\b(?:okta|okta.*identity)\b/i.test(trimmed) && /\b(?:event_type=|outcome=|actor=)\b/i.test(trimmed)) {
     const parsed = parseOktaWorkforceSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOktaWorkforceSyslog, parsed);
   }
 
   // 409. Ping Identity / PingFederate syslog
   if (/\b(?:pingfederate|pingidentity|ping.*federation|PingFed)\b/i.test(trimmed) && /\b(?:client_id=|grant_type=|event=)\b/i.test(trimmed)) {
     const parsed = parsePingIdentitySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePingIdentitySyslog, parsed);
   }
 
   // 410. SailPoint IdentityIQ syslog
   if (/\b(?:sailpoint|identityiq|IIQ\b)\b/i.test(trimmed) && /\b(?:identity=|entitlement=|task=)\b/i.test(trimmed)) {
     const parsed = parseSailPointIIQSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSailPointIIQSyslog, parsed);
   }
 
   // 411. CyberArk PAM syslog
   if (/\b(?:cyberark|CyberArk|EPM\b)\b/i.test(trimmed) && /\b(?:vault=|safe=|session_id=)\b/i.test(trimmed)) {
     const parsed = parseCyberArkSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCyberArkSyslog, parsed);
   }
 
   // 412. Delinea / Thycotic Secret Server syslog
   if (/\b(?:delinea|thycotic|secret.*server|SecretServer)\b/i.test(trimmed) && /\b(?:secret_id=|secret_name=|event=)\b/i.test(trimmed)) {
     const parsed = parseDelineaSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDelineaSyslog, parsed);
   }
 
   // ── Batch 50 — HashiCorp Vault, Prisma Cloud, F5 BIG-IP, Cisco Duo, Lacework ───────────────
@@ -96844,31 +96954,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 403. HashiCorp Vault audit syslog
   if (/\b(?:vault|hashicorp.*vault)\b/i.test(trimmed) && /\b(?:path=|op=|client_token=|auth_type=)\b/i.test(trimmed)) {
     const parsed = parseHashiCorpVaultSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseHashiCorpVaultSyslog, parsed);
   }
 
   // 404. Prisma Cloud CSPM/CWPP syslog
   if (/\b(?:prisma.*cloud|palo.*prisma|twistlock)\b/i.test(trimmed) && /\b(?:policy_name=|resource_id=|account_id=)\b/i.test(trimmed)) {
     const parsed = parsePrismaCloudSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePrismaCloudSyslog, parsed);
   }
 
   // 405. F5 BIG-IP ASM/LTM syslog
   if (/\b(?:bigip|f5.*bigip|BIG-IP)\b/i.test(trimmed) && /\b(?:unit_hostname=|attack_type=|support_id=)\b/i.test(trimmed)) {
     const parsed = parseF5BIGIPSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseF5BIGIPSyslog, parsed);
   }
 
   // 406. Cisco Duo MFA syslog
   if (/\b(?:duo|cisco.*duo|Duo.*Security)\b/i.test(trimmed) && /\b(?:result=|factor=|integration=|reason=)\b/i.test(trimmed)) {
     const parsed = parseCiscoDuoSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoDuoSyslog, parsed);
   }
 
   // 407. Lacework CSPM/CWPP syslog
   if (/\blacework\b/i.test(trimmed) && /\b(?:alert_id=|policy=|resource=)\b/i.test(trimmed)) {
     const parsed = parseLaceworkSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseLaceworkSyslog, parsed);
   }
 
   // ── Batch 49 — Elastic Security, Splunk SIEM, QRadar, LogRhythm, Imperva, Aruba ─────────────
@@ -96876,31 +96986,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 398. Elastic Security detection rule alert syslog
   if (/\b(?:elastic.*security|elastic.*siem|kibana.*alert|elasticsearch.*alert)\b/i.test(trimmed) && /\b(?:rule_name=|alert_id=|mitre=|host=)\b/i.test(trimmed)) {
     const parsed = parseElasticSecuritySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseElasticSecuritySyslog, parsed);
   }
 
   // 399. Splunk SIEM notable event syslog
   if (/\b(?:splunk|splunkd|splunk.*notable)\b/i.test(trimmed) && /\b(?:search_name=|rule_id=|risk_score=)\b/i.test(trimmed)) {
     const parsed = parseSplunkNotableSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSplunkNotableSyslog, parsed);
   }
 
   // 400. IBM QRadar offense syslog
   if (/\b(?:qradar|IBM.*QRadar|QRadar.*offense)\b/i.test(trimmed) && /\b(?:offense_id=|magnitude=)\b/i.test(trimmed)) {
     const parsed = parseQRadarSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseQRadarSyslog, parsed);
   }
 
   // 401. Imperva WAF syslog
   if (/\b(?:imperva|incapsula|Distil)\b/i.test(trimmed) && /\b(?:attack_type=|action=blocked|action=allow)\b/i.test(trimmed)) {
     const parsed = parseImpervaSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseImpervaSyslog, parsed);
   }
 
   // 402. Aruba ClearPass NAC syslog
   if (/\b(?:aruba|clearpass|ClearPass)\b/i.test(trimmed) && /\b(?:mac=|role=|auth_method=)\b/i.test(trimmed)) {
     const parsed = parseArubaClearPassSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseArubaClearPassSyslog, parsed);
   }
 
   // ── Batch 48 — Microsoft Sentinel, Azure Firewall, Defender for Identity, Entra ID, Netskope ──
@@ -96908,31 +97018,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 393. Microsoft Sentinel analytics alert syslog
   if (/\b(?:microsoft.*sentinel|azure.*sentinel|sentinel.*alert)\b/i.test(trimmed) && /\b(?:rule_name=|alert_id=|workspace=)\b/i.test(trimmed)) {
     const parsed = parseMSSentinelSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMSSentinelSyslog, parsed);
   }
 
   // 394. Azure Firewall rule deny/allow syslog
   if (/\b(?:azure.*firewall|azfw|AzureFirewall)\b/i.test(trimmed) && /\b(?:rule_collection=|action=Deny|action=Allow)\b/i.test(trimmed)) {
     const parsed = parseAzureFirewallSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAzureFirewallSyslog, parsed);
   }
 
   // 395. Microsoft Defender for Identity alert syslog
   if (/\b(?:defender.*identity|MDI\b|azure.*atp|AzureATP)\b/i.test(trimmed) && /\b(?:alert_name=|targeted_user=|dc=)\b/i.test(trimmed)) {
     const parsed = parseMDISyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMDISyslog, parsed);
   }
 
   // 396. Microsoft Entra ID sign-in syslog
   if (/\b(?:entra.*id|microsoft.*entra|azure.*active.*directory|AAD\b)\b/i.test(trimmed) && /\b(?:ca_policy=|status=Failure|status=Success|reason=)\b/i.test(trimmed)) {
     const parsed = parseMSEntraIDSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMSEntraIDSyslog, parsed);
   }
 
   // 397. Netskope CASB / SSE syslog
   if (/\bnetskope\b/i.test(trimmed) && /\b(?:risk_level=|dlp_profile=|category=Cloud)\b/i.test(trimmed)) {
     const parsed = parseNetskopeSSESyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNetskopeSSESyslog, parsed);
   }
 
   // ── Batch 47 — Microsoft Intune/MDM, Defender for Cloud, SentinelOne Ranger, Sophos, Tanium ───
@@ -96940,31 +97050,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 388. Microsoft Intune device compliance syslog
   if (/\b(?:intune|mdm.*microsoft|microsoft.*mdm)\b/i.test(trimmed) && /\b(?:device_id=|compliance=|enrollment=|policy=)\b/i.test(trimmed)) {
     const parsed = parseMSIntuneSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMSIntuneSyslog, parsed);
   }
 
   // 389. Microsoft Defender for Cloud alert syslog
   if (/\b(?:defender.*cloud|azure.*defender|ASC\b|MDFC)\b/i.test(trimmed) && /\b(?:alert_id=|recommendation=|threat=|resource=)\b/i.test(trimmed)) {
     const parsed = parseMSDefenderForCloudSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMSDefenderForCloudSyslog, parsed);
   }
 
   // 390. SentinelOne Ranger IoT discovery syslog
   if (/\b(?:sentinelone.*ranger|ranger.*sentinelone|s1.*ranger)\b/i.test(trimmed) && /\b(?:device_ip=|mac=|device_type=|risk=)\b/i.test(trimmed)) {
     const parsed = parseSentinelOneRangerSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSentinelOneRangerSyslog, parsed);
   }
 
   // 391. Tanium Threat Response syslog
   if (/\btanium\b/i.test(trimmed) && /\b(?:threat_name=|intel_id=|computer=)\b/i.test(trimmed)) {
     const parsed = parseTaniumThreatSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTaniumThreatSyslog, parsed);
   }
 
   // 392. Sophos Intercept X syslog
   if (/\bsophos\b/i.test(trimmed) && /\b(?:type=ransomware|type=malware|type=exploit|type=pua|type=web)\b/i.test(trimmed)) {
     const parsed = parseSophosInterceptXSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSophosInterceptXSyslog, parsed);
   }
 
   // ── Batch 46 — Google Workspace Audit, GCP Services ──────────────────────────────────────────
@@ -96972,19 +97082,19 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 385. Google Workspace Admin Audit syslog
   if (/\b(?:google\.workspace.*admin|gsuite.*admin)\b/i.test(trimmed) && /\b(?:actor=|event_type=|target_user=)\b/i.test(trimmed)) {
     const parsed = parseGoogleWorkspaceAdminSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseGoogleWorkspaceAdminSyslog, parsed);
   }
 
   // 386. Google Workspace Login Audit syslog
   if (/\b(?:google\.workspace.*login|gsuite.*login)\b/i.test(trimmed) && /\b(?:event_type=|user=|ip=|country=)\b/i.test(trimmed)) {
     const parsed = parseGoogleWorkspaceLoginSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseGoogleWorkspaceLoginSyslog, parsed);
   }
 
   // 387. Google Workspace Token/OAuth syslog
   if (/\b(?:google\.workspace.*token|gsuite.*oauth)\b/i.test(trimmed) && /\b(?:client_id=|scope=|actor=)\b/i.test(trimmed)) {
     const parsed = parseGoogleWorkspaceTokenSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseGoogleWorkspaceTokenSyslog, parsed);
   }
 
   // ── Batch 45 — AWS Security Services: Detective, Shield, SSM, Route53, Organizations ─────────
@@ -96992,25 +97102,25 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 381. AWS Detective syslog
   if (/\baws.detective\b/i.test(trimmed) && /\b(?:finding_type|severity|entity_arn)=/i.test(trimmed)) {
     const parsed = parseAWSDetectiveSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAWSDetectiveSyslog, parsed);
   }
 
   // 382. AWS Shield Advanced syslog
   if (/\baws.shield\b/i.test(trimmed) && /\b(?:attack_type|vector|bps|resource)=/i.test(trimmed)) {
     const parsed = parseAWSShieldSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAWSShieldSyslog, parsed);
   }
 
   // 383. AWS SSM Session Manager syslog
   if (/\b(?:aws.ssm|systems.manager|ssm.session)\b/i.test(trimmed) && /\b(?:session_id|target|user|command)=/i.test(trimmed)) {
     const parsed = parseAWSSSMSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAWSSSMSyslog, parsed);
   }
 
   // 384. AWS Route53 Resolver DNS query syslog
   if (/\b(?:aws.route53|route53.*resolver|r53.resolver)\b/i.test(trimmed) && /\b(?:query_name|query_type|src_ip)=/i.test(trimmed)) {
     const parsed = parseAWSRoute53ResolverSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAWSRoute53ResolverSyslog, parsed);
   }
 
   // ── Batch 44 — Microsoft 365, Azure AD PIM, Azure Services, Exchange Online ─────────────
@@ -97018,19 +97128,19 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 378. Exchange Online transport/mail flow syslog
   if (/\b(?:exchange.*online|exchange.*transport|ExchangeOnline)\b/i.test(trimmed) && /\b(?:sender|recipient|operation|action)=/i.test(trimmed)) {
     const parsed = parseExchangeOnlineSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseExchangeOnlineSyslog, parsed);
   }
 
   // 379. Azure AD PIM syslog
   if (/\b(?:azure.*pim|pim.*azure|privileged.*identity|AzurePIM)\b/i.test(trimmed) && /\b(?:operation|role|user|requestor)=/i.test(trimmed)) {
     const parsed = parseAzureADPIMSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAzureADPIMSyslog, parsed);
   }
 
   // 380. Microsoft Teams audit syslog
   if (/\b(?:microsoft.teams|MicrosoftTeams|MSTeams)\b/i.test(trimmed) && /\b(?:operation|team|user|channel)=/i.test(trimmed)) {
     const parsed = parseMSTeamsSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMSTeamsSyslog, parsed);
   }
 
   // ── Batch 43 — Windows Security Telemetry, Sysmon, PowerShell, WMI, Lateral Movement ────────
@@ -97038,31 +97148,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 373. Sysmon enhanced event (process, network, registry, WMI, pipe)
   if (/\bSysmon\b/i.test(trimmed) && /\bEventID[=:\s]+[0-9]+/i.test(trimmed)) {
     const parsed = parseSysmonEnhanced(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSysmonEnhanced, parsed);
   }
 
   // 374. Windows PowerShell script block logging (EID 4103/4104)
   if (/\bPowerShell\b/i.test(trimmed) && /\bEventID[=:\s]+(?:4103|4104|4105|4106|600)/i.test(trimmed)) {
     const parsed = parseWindowsPowerShellEvent(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseWindowsPowerShellEvent, parsed);
   }
 
   // 375. Windows lateral movement detection (4648, 4624 type 3/10, 4768/4769)
   if (/\bEventID[=:\s]+(?:4648|4624|4768|4769)\b/i.test(trimmed) && /\b(?:TargetUserName|SubjectUserName|LogonType|TargetServerName|IpAddress)=/i.test(trimmed)) {
     const parsed = parseWindowsLateralMovement(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseWindowsLateralMovement, parsed);
   }
 
   // 376. Windows credential access (Sysmon EID 10 LSASS, EID 4661/4662 SAM, vault reads)
   if (/\bEventID[=:\s]+(?:10|4661|4662|5379|5381|5382)\b/i.test(trimmed) && /\b(?:TargetImage|lsass|SAM|SubjectUserName|AccountName)=/i.test(trimmed)) {
     const parsed = parseWindowsCredentialAccess(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseWindowsCredentialAccess, parsed);
   }
 
   // 377. Windows persistence detection (service install, scheduled tasks — EID 4697/4698/7045)
   if (/\bEventID[=:\s]+(?:4697|4698|4699|4700|4701|4702|7045|7040)\b/i.test(trimmed) && /\b(?:ServiceName|TaskName|ImagePath|ServiceFileName)=/i.test(trimmed)) {
     const parsed = parseWindowsPersistence(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseWindowsPersistence, parsed);
   }
 
   // ── Batch 42 — Deep Endpoint: CrowdStrike, Palo XDR, McAfee/Trellix, Defender ────────
@@ -97070,37 +97180,37 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 367. CrowdStrike Falcon Device Control syslog
   if (/\b(?:crowdstrike|falcon)\b/i.test(trimmed) && /\b(?:USB|DeviceControl|device.control)\b/i.test(trimmed)) {
     const parsed = parseCrowdStrikeDeviceControl(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCrowdStrikeDeviceControl, parsed);
   }
 
   // 368. CrowdStrike RTR (Real Time Response) syslog
   if (/\b(?:crowdstrike|falcon)\b/i.test(trimmed) && /\b(?:RTR|RealTimeResponse|real.time.response|SessionId=)\b/i.test(trimmed)) {
     const parsed = parseCrowdStrikeRTR(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCrowdStrikeRTR, parsed);
   }
 
   // 369. CrowdStrike OverWatch managed threat hunting syslog
   if (/\b(?:crowdstrike|falcon)\b/i.test(trimmed) && /\b(?:OverWatch|overwatch|ThreatName=|ActivityType=)\b/i.test(trimmed)) {
     const parsed = parseCrowdStrikeOverWatch(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCrowdStrikeOverWatch, parsed);
   }
 
   // 370. Trellix DLP syslog
   if (/\b(?:trellix|mcafee)\b/i.test(trimmed) && /\b(?:DLP|data.loss|PolicyName=|RuleName=)\b/i.test(trimmed)) {
     const parsed = parseTrellixDLP(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTrellixDLP, parsed);
   }
 
   // 371. Microsoft Defender ATP syslog streaming
   if (/\b(?:Microsoft.Defender|MicrosoftDefender|DefenderATP|MDE)\b/i.test(trimmed) && /\bAlertId=\w/i.test(trimmed)) {
     const parsed = parseMSDefenderATPSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMSDefenderATPSyslog, parsed);
   }
 
   // 372. SentinelOne Deep Visibility syslog
   if (/\bsentinelone\b/i.test(trimmed) && /\b(?:deep.viz|DeepVisibility|deep_visibility|telemetry)\b/i.test(trimmed)) {
     const parsed = parseSentinelOneDeepVizSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSentinelOneDeepVizSyslog, parsed);
   }
 
   // ── Batch 41 — ZTNA, IaC Security, Container Supply Chain, Kubernetes Policy ───────
@@ -97108,31 +97218,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 362. Twingate ZTNA syslog
   if (/\btwingate\b/i.test(trimmed) && /\b(?:event_type|user|resource|result)=/i.test(trimmed)) {
     const parsed = parseTwingateSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTwingateSyslog, parsed);
   }
 
   // 363. Tailscale network access syslog
   if (/\btailscale\b/i.test(trimmed) && /\b(?:nodeKey|srcIP|dstIP|action|proto)=/i.test(trimmed)) {
     const parsed = parseTailscaleSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTailscaleSyslog, parsed);
   }
 
   // 364. tfsec / Trivy IaC config scan syslog
   if (/\b(?:tfsec|trivy.*config)\b/i.test(trimmed) && /\b(?:CRITICAL|HIGH|MEDIUM|LOW)\b/.test(trimmed)) {
     const parsed = parseTfsecSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTfsecSyslog, parsed);
   }
 
   // 365. KICS IaC scanner syslog
   if (/\bkics\b/i.test(trimmed) && /\b(?:CRITICAL|HIGH|MEDIUM|LOW|query_id)=/i.test(trimmed)) {
     const parsed = parseKICSSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseKICSSyslog, parsed);
   }
 
   // 366. Anchore Enterprise container security syslog
   if (/\banchore\b/i.test(trimmed) && /\b(?:image|vulnerability|package|severity)=/i.test(trimmed)) {
     const parsed = parseAnchoreSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAnchoreSyslog, parsed);
   }
 
   // ── Batch 40 — HIDS, Runtime Security, Cloud WAF, Compliance Scanning ──────────
@@ -97140,31 +97250,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 357. OSSEC host-based IDS
   if (/\bossec\b/i.test(trimmed) && /\bRule:\s*\d+/i.test(trimmed)) {
     const parsed = parseOSSEC(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOSSEC, parsed);
   }
 
   // 358. AIDE file integrity monitor
   if (/\baide\b/i.test(trimmed) && /\b(?:Entry|differs|added|removed|changed)\b/i.test(trimmed)) {
     const parsed = parseAIDE(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAIDE, parsed);
   }
 
   // 359. Lynis security auditing
   if (/\blynis\b/i.test(trimmed) && /\b(?:Result|Warning|Suggestion|test)\b/i.test(trimmed)) {
     const parsed = parseLynis(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseLynis, parsed);
   }
 
   // 360. rkhunter rootkit scanner
   if (/\brkhunter\b/i.test(trimmed) && /\b(?:Warning|Checking|FOUND|INFECTED|WARNING)\b/i.test(trimmed)) {
     const parsed = parseRkhunter(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseRkhunter, parsed);
   }
 
   // 361. Signal Sciences / Fastly NGWAF syslog
   if (/\b(?:sigsci|signal.sciences|ngwaf)\b/i.test(trimmed) && /\btype=\w/i.test(trimmed)) {
     const parsed = parseSignalSciencesSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSignalSciencesSyslog, parsed);
   }
 
   // ── Batch 39 — DAST/Secrets Scanners, Backup Platforms, Network DDoS ───────────
@@ -97172,43 +97282,43 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 350. Invicti (Netsparker) DAST scanner syslog
   if (/\b(?:invicti|netsparker)\b/i.test(trimmed) && /\b(?:vulnerability_type|severity|url|cvss)=/i.test(trimmed)) {
     const parsed = parseInvictiNetsparker(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseInvictiNetsparker, parsed);
   }
 
   // 351. Nuclei vulnerability scanner syslog
   if (/\bnuclei\b/i.test(trimmed) && /\b(?:matched|template|severity|host)=?/i.test(trimmed)) {
     const parsed = parseNucleiSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNucleiSyslog, parsed);
   }
 
   // 352. Bandit Python SAST syslog
   if (/\bbandit\b/i.test(trimmed) && /\b(?:test_id|severity|filename|issue_text)=/i.test(trimmed)) {
     const parsed = parseBanditSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBanditSyslog, parsed);
   }
 
   // 353. TruffleHog secrets scanner syslog
   if (/\btrufflehog\b/i.test(trimmed) && /\b(?:detector|verified|branch|repo)=/i.test(trimmed)) {
     const parsed = parseTruffleHogSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTruffleHogSyslog, parsed);
   }
 
   // 354. NetScout / Arbor DDoS protection syslog
   if (/\b(?:netscout|arbor(?:networks)?|sightline|peakflow)\b/i.test(trimmed) && /\b(?:alert|type|source_ip|bandwidth)=/i.test(trimmed)) {
     const parsed = parseNetScoutArbor(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNetScoutArbor, parsed);
   }
 
   // 355. Acronis Cyber Protect syslog
   if (/\bacronis\b/i.test(trimmed) && /\b(?:event_type|task_type|status|machine)=/i.test(trimmed)) {
     const parsed = parseAcronisSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAcronisSyslog, parsed);
   }
 
   // 356. Datto RMM / BCDR syslog
   if (/\bdatto\b/i.test(trimmed) && /\b(?:alert_type|device|site|severity)=/i.test(trimmed)) {
     const parsed = parseDattoSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDattoSyslog, parsed);
   }
 
   // ── Batch 38 — Cisco Secure, DNS/Email Auth, OCSF, Cloud IDS ───────────────────
@@ -97216,31 +97326,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 345. Cisco Stealthwatch / Secure Network Analytics syslog
   if (/\b(?:stealthwatch|secure.network.analytics|SNA)\b/i.test(trimmed) && /\b(?:alarm_type|severity|source_ip)=/i.test(trimmed)) {
     const parsed = parseCiscoStealthwatch(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCiscoStealthwatch, parsed);
   }
 
   // 346. DMARC aggregate report
   if (/\bdmarc\b/i.test(trimmed) || /<feedback>|<record>|<policy_evaluated>/i.test(trimmed)) {
     const parsed = parseDMARCReport(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDMARCReport, parsed);
   }
 
   // 347. Microsoft Defender for IoT syslog
   if (/\b(?:defender.iot|azure.defender.*iot|defender.*for.*iot)\b/i.test(trimmed)) {
     const parsed = parseMicrosoftDefenderIoT(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMicrosoftDefenderIoT, parsed);
   }
 
   // 348. Google Cloud IDS syslog
   if (/\bcloud.ids\b/i.test(trimmed) && /\b(?:threat|severity|src_ip)=/i.test(trimmed)) {
     const parsed = parseGoogleCloudIDSSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseGoogleCloudIDSSyslog, parsed);
   }
 
   // 349. Snyk syslog CLI output
   if (/\bsnyk\b/i.test(trimmed) && /\b(?:severity|package|vulnerability_id|project)=/i.test(trimmed)) {
     const parsed = parseSnykSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSnykSyslog, parsed);
   }
 
   // ── Batch 37 — Incident Mgmt, AIOps, Network Traffic, More SAST ─────────────
@@ -97248,31 +97358,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 340. OpsGenie alert syslog
   if (/\bopsgenie\b/i.test(trimmed) && /\b(?:alert_id|priority|status|message)=/i.test(trimmed)) {
     const parsed = parseOpsGenieSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOpsGenieSyslog, parsed);
   }
 
   // 341. ntopng network traffic analysis syslog
   if (/\bntopng\b/i.test(trimmed) && /\b(?:alert_type|severity|src_ip|proto)=/i.test(trimmed)) {
     const parsed = parseNtopngSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNtopngSyslog, parsed);
   }
 
   // 342. Semgrep SAST syslog
   if (/\bsemgrep\b/i.test(trimmed) && /\b(?:rule_id|severity|file|message)=/i.test(trimmed)) {
     const parsed = parseSemgrepSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSemgrepSyslog, parsed);
   }
 
   // 343. GitLab security scan syslog
   if (/\bgitlab\b/i.test(trimmed) && /\b(?:scan_type|severity|vulnerability|project|event)=/i.test(trimmed)) {
     const parsed = parseGitLabSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseGitLabSyslog, parsed);
   }
 
   // 344. xMatters flow designer syslog
   if (/\bxmatters\b/i.test(trimmed) && /\b(?:event_id|event_type|priority|status|recipient)=/i.test(trimmed)) {
     const parsed = parseXMatters(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseXMatters, parsed);
   }
 
   // ── Batch 36 — Container Security, K8s, IaC Scanning, VPN, Scanner Outputs ────
@@ -97280,25 +97390,25 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 336. NeuVector container runtime security syslog
   if (/\bneuvector\b/i.test(trimmed) && /\b(?:category|threat|from|to|action|severity)=/i.test(trimmed)) {
     const parsed = parseNeuVector(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNeuVector, parsed);
   }
 
   // 337. Nmap port scanner text output
   if (/\bNmap scan report\b/i.test(trimmed) || (/\bnmap\b/i.test(trimmed) && /\b(?:open|filtered|closed)\b/.test(trimmed))) {
     const parsed = parseNmapText(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNmapText, parsed);
   }
 
   // 338. StrongSwan / charon IPsec syslog
   if (/\b(?:charon|strongswan|IKE_SA|CHILD_SA)\b/i.test(trimmed) && /\b(?:established|failed|deleting|rekeying)\b/i.test(trimmed)) {
     const parsed = parseStrongSwan(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseStrongSwan, parsed);
   }
 
   // 339. Masscan port scanner text output
   if (/\bDiscovered open port\b/i.test(trimmed) || /\bmasscan\b/i.test(trimmed)) {
     const parsed = parseMasscan(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMasscan, parsed);
   }
 
   // ── Batch 35 — CSPM/IaC, MDM, AV, Secrets Management, Vulnerability Mgmt ──────
@@ -97306,31 +97416,31 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 331. Prowler CSPM syslog
   if (/\bprowler\b/i.test(trimmed) && /\b(?:check_id|severity|status|service)=/i.test(trimmed)) {
     const parsed = parseProwler(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseProwler, parsed);
   }
 
   // 332. Avast / AVG Business antivirus syslog
   if (/\b(?:avast|avg)\b/i.test(trimmed) && /\b(?:threat|file|action|user)=/i.test(trimmed)) {
     const parsed = parseAvastAVG(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAvastAVG, parsed);
   }
 
   // 333. Webroot antivirus syslog
   if (/\bwebroot\b/i.test(trimmed) && /\b(?:threat|classification|host|action)=/i.test(trimmed)) {
     const parsed = parseWebroot(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseWebroot, parsed);
   }
 
   // 334. Conjur secrets management syslog
   if (/\bconjur\b/i.test(trimmed) && /\b(?:operation|role|resource|result|client_ip)=/i.test(trimmed)) {
     const parsed = parseConjur(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseConjur, parsed);
   }
 
   // 335. Chef InSpec compliance syslog
   if (/\b(?:inspec|chef.*compliance)\b/i.test(trimmed) && /\b(?:profile|control|status|impact)=/i.test(trimmed)) {
     const parsed = parseChefInSpec(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseChefInSpec, parsed);
   }
 
   // ── Batch 34 — Application Security, DevSecOps, SAST/DAST, Observability ─────
@@ -97338,25 +97448,25 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 327. Checkmarx SAST syslog
   if (/\bcheckmarx\b/i.test(trimmed) && /\b(?:project|query|severity|language|status)=/i.test(trimmed)) {
     const parsed = parseCheckmarxSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCheckmarxSyslog, parsed);
   }
 
   // 328. Gitleaks secrets detection syslog
   if (/\bgitleaks\b/i.test(trimmed) && /\b(?:rule|file|commit|author)=/i.test(trimmed)) {
     const parsed = parseGitLeaks(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseGitLeaks, parsed);
   }
 
   // 329. Fortify SSC syslog
   if (/\b(?:fortify|ssc\.microfocus)\b/i.test(trimmed) && /\b(?:kingdom|issue_type|severity|analyzer)=/i.test(trimmed)) {
     const parsed = parseFortifySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFortifySyslog, parsed);
   }
 
   // 330. Dynatrace syslog problem event
   if (/\bdynatrace\b/i.test(trimmed) && /\b(?:problem_id|severity|title|status)=/i.test(trimmed)) {
     const parsed = parseDynatraceSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseDynatraceSyslog, parsed);
   }
 
   // ── Batch 33 — Email Security, PAM, Identity Providers, Cloud Security ──────
@@ -97364,37 +97474,37 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 318. Proofpoint TAP syslog
   if (/proofpoint.tap|proofpointTAP/i.test(trimmed) && !trimmed.trimStart().startsWith("{")) {
     const parsed = parseProofpointTAPSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseProofpointTAPSyslog, parsed);
   }
 
   // 319. CyberArk PAS / EPV syslog
   if (/\bcyberark\b/i.test(trimmed) && /\b(?:Safe|Activity|Requester)=/i.test(trimmed)) {
     const parsed = parseCyberArkPAS(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCyberArkPAS, parsed);
   }
 
   // 320. BeyondTrust Privilege Management syslog
   if (/\bbeyondtrust\b/i.test(trimmed) && /\b(?:program|authority|policy|status)=/i.test(trimmed)) {
     const parsed = parseBeyondTrustPM(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBeyondTrustPM, parsed);
   }
 
   // 321. Thycotic / Delinea Secret Server syslog
   if (/\b(?:thycotic|delinea|secret.server)\b/i.test(trimmed) && /\b(?:secretname|action|user)=/i.test(trimmed)) {
     const parsed = parseThycotic(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseThycotic, parsed);
   }
 
   // 322. Ping Identity / PingFederate syslog
   if (/\b(?:pingfederate|pingidentity|ping.identity)\b/i.test(trimmed) && /\b(?:trackingId|event|status|subject)=/i.test(trimmed)) {
     const parsed = parsePingIdentity(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parsePingIdentity, parsed);
   }
 
   // 323. OneLogin syslog (KV variant)
   if (/\bonelogin\b/i.test(trimmed) && /\b(?:event_type|user_name|ipaddr)=/i.test(trimmed) && !trimmed.trimStart().startsWith("{")) {
     const parsed = parseOneLoginSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOneLoginSyslog, parsed);
   }
 
   // ── Batch 32 — SOAR Platforms, Threat Intelligence, Dark Web Monitoring ────
@@ -97402,49 +97512,49 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 310. Siemplify / Chronicle SOAR syslog
   if (/siemplify|Siemplify|chronicle.*soar|Chronicle.*SOAR/i.test(trimmed) && /case_id=|rule_name=|siemplify_id=|alert_identifier=/i.test(trimmed)) {
     const parsed = parseSiemplifySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSiemplifySyslog, parsed);
   }
 
   // 311. Torq security automation syslog
   if (/torq|Torq/i.test(trimmed) && /workflow=|trigger=|torq_id=|workflow_name=/i.test(trimmed)) {
     const parsed = parseTorqSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTorqSyslog, parsed);
   }
 
   // 312. IBM Resilient SOAR syslog
   if (/resilient|Resilient|ibm.*soar|qradar.*soar/i.test(trimmed) && /incident_id=|resilient_id=|incident.*type=|incident.*status=/i.test(trimmed)) {
     const parsed = parseIBMResilientSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseIBMResilientSyslog, parsed);
   }
 
   // 313. RSA Archer GRC syslog
   if (/archer|Archer|RSA.*Archer/i.test(trimmed) && /record_id=|application=|archer_id=|tracking_id=/i.test(trimmed)) {
     const parsed = parseArcherRSA(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseArcherRSA, parsed);
   }
 
   // 314. Flashpoint threat intelligence syslog
   if (/flashpoint|Flashpoint/i.test(trimmed) && /alert_type=|community=|flashpoint_id=|source_site=/i.test(trimmed)) {
     const parsed = parseFlashpoint(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFlashpoint, parsed);
   }
 
   // 315. Cybersixgill dark web intelligence syslog
   if (/cybersixgill|Cybersixgill|sixgill/i.test(trimmed) && /alert_name=|actor=|sixgill_id=|site_type=/i.test(trimmed)) {
     const parsed = parseCybersixgill(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCybersixgill, parsed);
   }
 
   // 316. Anomali ThreatStream intelligence syslog
   if (/anomali|Anomali|threatstream|ThreatStream/i.test(trimmed) && /intelligence_type=|indicator=|anomali_id=|tlp=|confidence=/i.test(trimmed)) {
     const parsed = parseAnomaili(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAnomaili, parsed);
   }
 
   // 317. ThreatQ threat intelligence syslog
   if (/threatq|ThreatQ|threat.*quotient/i.test(trimmed) && /event_type=|indicator=|threatq_id=|indicator_type=/i.test(trimmed)) {
     const parsed = parseThreatQ(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseThreatQ, parsed);
   }
 
   // ── Batch 31 — IoT/OT Security, NAC, Trellix NX/ETP, Breach Simulation ────
@@ -97452,49 +97562,49 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 302. Armis Asset Intelligence syslog
   if (/\barmis\b|Armis/i.test(trimmed) && /alert_title=|device_name=|armis_id=|device_type=/i.test(trimmed)) {
     const parsed = parseArmisSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseArmisSyslog, parsed);
   }
 
   // 303. Asimily Medical IoT syslog
   if (/asimily|Asimily/i.test(trimmed) && /alert_type=|device_category=|asimily_id=|device_class=/i.test(trimmed)) {
     const parsed = parseAsimilySyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAsimilySyslog, parsed);
   }
 
   // 304. FortiNAC Network Access Control syslog
   if (/fortinac|FortiNAC/i.test(trimmed) && /event_type=|mac=|host_name=|nac.*event/i.test(trimmed)) {
     const parsed = parseFortinac(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseFortinac, parsed);
   }
 
   // 305. Trellix Network Security (NX) syslog
   if (/trellix.*nx|trellix.*network|FireEye.*NX|fireeye.*network/i.test(trimmed) && /alert_type=|malware=|cnc_host=|signature=/i.test(trimmed)) {
     const parsed = parseTrellixNX(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTrellixNX, parsed);
   }
 
   // 306. Trellix Email Threat Prevention (ETP) syslog
   if (/trellix.*etp|trellix.*email|FireEye.*ETP|fireeye.*email/i.test(trimmed) && /from=|threat=|smtp.*threat|etp.*alert/i.test(trimmed)) {
     const parsed = parseTrellixETP(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTrellixETP, parsed);
   }
 
   // 307. AttackIQ breach & attack simulation syslog
   if (/attackiq|AttackIQ|attack.*simulation|breach.*attack/i.test(trimmed) && /scenario=|technique=|test_id=|result=/i.test(trimmed)) {
     const parsed = parseAttackIQ(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseAttackIQ, parsed);
   }
 
   // 308. SafeBreach security control validation syslog
   if (/safebreach|SafeBreach/i.test(trimmed) && /test_name=|attack_vector=|safebreach_id=|result=/i.test(trimmed)) {
     const parsed = parseSafeBreach(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSafeBreach, parsed);
   }
 
   // 309. Mandiant Advantage threat intelligence syslog
   if (/mandiant|Mandiant|google.*threat.*intel/i.test(trimmed) && /alert_type=|indicator=|threat_actor=|mandiant_id=/i.test(trimmed)) {
     const parsed = parseMandiantSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMandiantSyslog, parsed);
   }
 
   // ── Batch 30 — Data Governance, IGA, SIEM platforms, Asset Management ─────
@@ -97502,49 +97612,49 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 294. Varonis DatAdvantage / DatAlert syslog
   if (/varonis|Varonis|DatAlert|DatAdvantage/i.test(trimmed) && /alert_name=|alert_id=|DatAlert:/i.test(trimmed)) {
     const parsed = parseVaronisSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseVaronisSyslog, parsed);
   }
 
   // 295. Netwrix Auditor syslog
   if (/netwrix|Netwrix/i.test(trimmed) && /object_type=|action=|who=|object_name=|where=/i.test(trimmed)) {
     const parsed = parseNetwrixSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseNetwrixSyslog, parsed);
   }
 
   // 296. IBM RACF mainframe security syslog
   if (/\bRACF\b|ICH70001I|ICH408I|IRR010I|RACF.*VIOLATION/i.test(trimmed) && /\bUSER=|\bRESOURCE=|\bACCESS=/i.test(trimmed)) {
     const parsed = parseIBMRACF(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseIBMRACF, parsed);
   }
 
   // 297. IBM Guardium DAM syslog
   if (/guardium|Guardium/i.test(trimmed) && /PolicyViolation|policy_name=|category_name=|db_user=/i.test(trimmed)) {
     const parsed = parseIBMGuardiumSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseIBMGuardiumSyslog, parsed);
   }
 
   // 298. ArcSight CEF format
   if (/^(?:\w+\s+\d+\s+[\d:]+\s+\S+\s+)?CEF:\d+\|/i.test(trimmed)) {
     const parsed = parseArcSightCEF(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseArcSightCEF, parsed);
   }
 
   // 299. Silverfort zero trust MFA syslog
   if (/silverfort|Silverfort/i.test(trimmed) && /resource=|risk=|mfa_required=|silverfort_policy=/i.test(trimmed)) {
     const parsed = parseSilverfortSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSilverfortSyslog, parsed);
   }
 
   // 300. Saviynt IGA syslog
   if (/saviynt|Saviynt/i.test(trimmed) && /task_type=|endpoint=|access_name=|saviynt_id=/i.test(trimmed)) {
     const parsed = parseSaviyntSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSaviyntSyslog, parsed);
   }
 
   // 301. Oracle Database Unified Audit syslog
   if (/\bORACLE\b|ORA-\d{5}|oracle.*audit/i.test(trimmed) && /AUDIT_TYPE=|DB_USER=|OBJECT_NAME=|ACTION_NAME=/i.test(trimmed)) {
     const parsed = parseOracleDBAudit(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseOracleDBAudit, parsed);
   }
 
   // ── Batch 29 — More Windows/Microsoft product text parsers ──────────────────
@@ -97554,46 +97664,46 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     const eid = Number(trimmed.match(/\bEventID[=:\s]+(\d+)/i)?.[1]);
     if ([4103, 4104, 4105, 4106].includes(eid)) {
       const parsed = parseWindowsPowerShell(trimmed);
-      if (parsed) return parsed;
+      if (parsed) return _memoHit(parseWindowsPowerShell, parsed);
     }
     // 287. Windows AMSI events (1116-1120 with amsi/ContentName keywords)
     if ([1116, 1117, 1118, 1119, 1120].includes(eid) && /amsi|ContentName=|ScanResult=/i.test(trimmed)) {
       const parsed = parseWindowsAMSI(trimmed);
-      if (parsed) return parsed;
+      if (parsed) return _memoHit(parseWindowsAMSI, parsed);
     }
     // 288. Windows AppLocker events (8003/8004/8006/8007/8022/8025)
     if ([8003, 8004, 8006, 8007, 8022, 8025].includes(eid)) {
       const parsed = parseWindowsAppLocker(trimmed);
-      if (parsed) return parsed;
+      if (parsed) return _memoHit(parseWindowsAppLocker, parsed);
     }
     // 289. Windows BitLocker events (768-793 range)
     if (eid >= 768 && eid <= 793 && /bitlocker|BitLocker|VolumeMountPoint=/i.test(trimmed)) {
       const parsed = parseWindowsBitLocker(trimmed);
-      if (parsed) return parsed;
+      if (parsed) return _memoHit(parseWindowsBitLocker, parsed);
     }
     // 290. Windows WMI activity / subscription events
     if ([19, 20, 21, 5857, 5858, 5859, 5860, 5861].includes(eid) && /wmi|WMI|root.*subscription|ConsumerName=/i.test(trimmed)) {
       const parsed = parseWindowsWMI(trimmed);
-      if (parsed) return parsed;
+      if (parsed) return _memoHit(parseWindowsWMI, parsed);
     }
   }
 
   // 291. SCCM / Configuration Manager log
   if (/sccm|SCCM|configmgr|ConfigMgr|CcmExec|CcmMessaging/i.test(trimmed) && /PackageID=|DeploymentID=|ContentID=|PolicyAgentID=/i.test(trimmed)) {
     const parsed = parseSCCM(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSCCM, parsed);
   }
 
   // 292. WSUS / Windows Update log
   if (/wsus|WSUS|SoftwareDistribution|wuauserv|Windows Update/i.test(trimmed) && /ApprovedUpdates=|UpdateID=|ClientId=|TargetGroupId=/i.test(trimmed)) {
     const parsed = parseWSUS(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseWSUS, parsed);
   }
 
   // 293. Windows Remote Desktop Services (RDS) log
   if (/\bRDS\b|TerminalServices|Remote Desktop Services|RDP-Tcp/i.test(trimmed) && /SessionName=|ClientName=|Remote Desktop|EventID=/i.test(trimmed)) {
     const parsed = parseWindowsRDS(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseWindowsRDS, parsed);
   }
 
   // ── Batch 28 — Windows Security Event Log specialized text parsers ──────────
@@ -97603,47 +97713,47 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     const eid = Number((trimmed.match(/\bEventID[=:\s]+(\d+)/i) ?? trimmed.match(/<EventID>(\d+)<\/EventID>/))?.[1]);
     if ([4624,4625,4626,4627,4634,4647,4648,4649,4675,4778,4779,4800,4801,4802,4803,4964,5378,5632,5633].includes(eid)) {
       const parsed = parseWinSecurityLogon(trimmed);
-      if (parsed) return parsed;
+      if (parsed) return _memoHit(parseWinSecurityLogon, parsed);
     }
     // 279. Windows Account Management events (4720-4799)
     if ([4720,4722,4723,4724,4725,4726,4727,4728,4729,4730,4731,4732,4733,4734,
          4735,4737,4738,4740,4754,4755,4756,4757,4758,4764,4765,4766,4767,4780,
          4781,4783,4784,4785,4786,4787,4788,4789,4790,4791,4792,4794,4797,4798,4799,4830].includes(eid)) {
       const parsed = parseWinAccountManagement(trimmed);
-      if (parsed) return parsed;
+      if (parsed) return _memoHit(parseWinAccountManagement, parsed);
     }
     // 280. Windows Kerberos / NTLM events (4768-4777, 4821-4825)
     if ([4768,4769,4770,4771,4774,4775,4776,4777,4821,4822,4823,4824,4825].includes(eid)) {
       const parsed = parseWinKerberosNTLM(trimmed);
-      if (parsed) return parsed;
+      if (parsed) return _memoHit(parseWinKerberosNTLM, parsed);
     }
     // 281. Windows Object Access events (4656-4663, 5140-5149)
     if ([4656,4657,4658,4659,4660,4663,4671,4691,5140,5142,5143,5144,5145,5146,5147,5148,5149,5168].includes(eid)) {
       const parsed = parseWinObjectAccess(trimmed);
-      if (parsed) return parsed;
+      if (parsed) return _memoHit(parseWinObjectAccess, parsed);
     }
     // 282. Windows Policy Change events
     if ([4670,4703,4704,4705,4706,4707,4713,4714,4715,4716,4717,4718,4719,
          4817,4819,4826,4865,4866,4867,4902,4904,4905,4906,4907,4908,4911,4912,4913,
          4944,4945,4946,4947,4948,4949,4950,4951,4952,4954,4956,4957,4958,5447,6144,6145].includes(eid)) {
       const parsed = parseWinPolicyChange(trimmed);
-      if (parsed) return parsed;
+      if (parsed) return _memoHit(parseWinPolicyChange, parsed);
     }
     // 283. Windows Privilege Use events (4672-4674)
     if ([4672, 4673, 4674].includes(eid)) {
       const parsed = parseWinPrivilegeUse(trimmed);
-      if (parsed) return parsed;
+      if (parsed) return _memoHit(parseWinPrivilegeUse, parsed);
     }
     // 284. Windows Firewall Audit events
     if ([4944,4945,4946,4947,4948,4949,4950,4951,4952,4954,4956,4957,4958,
          5024,5025,5027,5028,5029,5030,5032,5033,5034,5035,5037,5146,5147,5148,5149,5447].includes(eid)) {
       const parsed = parseWinFirewallAudit(trimmed);
-      if (parsed) return parsed;
+      if (parsed) return _memoHit(parseWinFirewallAudit, parsed);
     }
     // 285. Windows Process Tracking events (4688, 4689, 4696)
     if ([4688, 4689, 4696].includes(eid)) {
       const parsed = parseWinProcessEvent(trimmed);
-      if (parsed) return parsed;
+      if (parsed) return _memoHit(parseWinProcessEvent, parsed);
     }
   }
 
@@ -97652,49 +97762,49 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 270. Harfanglab EDR syslog
   if (/harfanglab|HarfangLab|harfang/i.test(trimmed) && /agent_id=|rule_name=|threat_score=|process_name=/i.test(trimmed)) {
     const parsed = parseHarfanglab(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseHarfanglab, parsed);
   }
 
   // 271. Cynet 360 endpoint syslog
   if (/cynet|Cynet/i.test(trimmed) && /alert_type=|threat_name=|cynet_id=|endpoint_name=/i.test(trimmed)) {
     const parsed = parseCynet360(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCynet360, parsed);
   }
 
   // 272. Blackpoint Cyber MDR syslog
   if (/blackpoint|Blackpoint/i.test(trimmed) && /incident_id=|threat_type=|endpoint=|blackpoint_id=/i.test(trimmed)) {
     const parsed = parseBlackpointCyber(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBlackpointCyber, parsed);
   }
 
   // 273. Check Point Harmony Endpoint syslog
   if (/harmony.*endpoint|Harmony.*Endpoint|SandBlast.*Agent|check.*point.*harmony|checkpoint.*harmony/i.test(trimmed) && /blade=|protection_name=|confidence_level=|malware_action=/i.test(trimmed)) {
     const parsed = parseCheckPointHarmony(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCheckPointHarmony, parsed);
   }
 
   // 274. Sublime Security email platform syslog
   if (/sublime.*security|Sublime.*Security|sublimesecurity/i.test(trimmed) && /message_id=|rule=|from_address=|sublime_score=/i.test(trimmed)) {
     const parsed = parseSublimeSecurity(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSublimeSecurity, parsed);
   }
 
   // 275. Cofense Phishing Intelligence / Triage syslog
   if (/cofense|Cofense|PhishMe/i.test(trimmed) && /report_id=|threat_type=|reporter=|phish_score=/i.test(trimmed)) {
     const parsed = parseCofense(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCofense, parsed);
   }
 
   // 276. Ironscales anti-phishing syslog
   if (/ironscales|IRONSCALES/i.test(trimmed) && /incident_id=|threat_type=|mailbox=|ironscales_id=/i.test(trimmed)) {
     const parsed = parseIronscales(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseIronscales, parsed);
   }
 
   // 277. Sekoia.io XDR syslog
   if (/sekoia|Sekoia/i.test(trimmed) && /rule_uuid=|intake_key=|sekoiaio|sekoia\.io/i.test(trimmed)) {
     const parsed = parseSekoiaIO(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseSekoiaIO, parsed);
   }
 
   // ── Batch 26 — Endpoint Security syslog parsers ───────────────────────────
@@ -97702,56 +97812,56 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   // 262. CrowdStrike Falcon sensor / streaming API syslog
   if (/crowdstrike|CrowdStrike|falcon.*sensor|event_simpleName=|CustomerIdHash=/i.test(trimmed) && /event_simpleName=|ComputerName=|aid=|cid=/i.test(trimmed)) {
     const parsed = parseCrowdStrikeFalcon(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCrowdStrikeFalcon, parsed);
   }
 
   // 263. CrowdStrike Spotlight vulnerability syslog
   if (/crowdstrike.*spotlight|spotlight.*crowdstrike|CrowdStrike.*CVE/i.test(trimmed) && /CVE=|severity=|remediationStatus=/i.test(trimmed)) {
     const parsed = parseCrowdStrikeSpotlight(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCrowdStrikeSpotlight, parsed);
   }
 
   // 264. CrowdStrike Identity Protection (Falcon Identity) syslog
   if (/falcon.*identity|identity.*falcon|CrowdStrike.*identity/i.test(trimmed) && /riskScore=|alertType=|identity.*attack/i.test(trimmed)) {
     const parsed = parseCrowdStrikeIdentity(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCrowdStrikeIdentity, parsed);
   }
 
   // 265. Palo Alto Cortex XDR syslog alert
   if (/cortex.*xdr|CortexXDR|xdr.*palo.*alto|Cortex XDR/i.test(trimmed) && /alert_id=|severity=|endpoint_name=|host_ip=|actor_process/i.test(trimmed)) {
     const parsed = parseCortexXDRSyslog(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseCortexXDRSyslog, parsed);
   }
 
   // 266. Trellix ePO threat event syslog (ThreatName= / ThreatSeverity= format)
   if (/trellix|Trellix|McAfee/i.test(trimmed) && /ThreatName=|ThreatSeverity=|ThreatAction=|AnalyzerName=/i.test(trimmed)) {
     const parsed = parseTrellixePOEvent(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTrellixePOEvent, parsed);
   }
 
   // 267. Trellix Helix / Trellix XDR syslog alert
   if (/trellix.*helix|helix.*trellix|Trellix.*XDR/i.test(trimmed) && /rule_name=|event_type=|src_ip=|severity=/i.test(trimmed)) {
     const parsed = parseTrellixHelix(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseTrellixHelix, parsed);
   }
 
   // 268. Morphisec MTD endpoint alert syslog
   if (/morphisec|Morphisec|MTD.*alert/i.test(trimmed) && /alert_type=|technique=|process=|status=/i.test(trimmed)) {
     const parsed = parseMorphisec(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseMorphisec, parsed);
   }
 
   // 269. Velociraptor DFIR hunt syslog
   if (/velociraptor|Velociraptor/i.test(trimmed) && /client_id=|hunt_id=|flow_id=|artifact=/i.test(trimmed)) {
     const parsed = parseVelociraptor(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseVelociraptor, parsed);
   }
 
   // 269a2. Barracuda WAF positional Web Firewall (WF) log — must run before
   // the generic kv fallback, which only sees the trailing rule_id= pair.
   if (/\sWF\s+\S+\s+(?:ALLOW|DENY|LOG|WARN|MONITOR)\s+\d{3}\s/.test(trimmed) || /barracuda/i.test(trimmed)) {
     const parsed = parseBarracudaWAF(trimmed);
-    if (parsed) return parsed;
+    if (parsed) return _memoHit(parseBarracudaWAF, parsed);
   }
 
   // 269b. Last-resort BSD-syslog catch — used to be at gate 44 with a much
@@ -97772,7 +97882,7 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
       const isAuthTag = /^(sshd|sudo|su|login|logind|systemd-logind|passwd|chpasswd|useradd|userdel|usermod|groupadd|groupdel|gpasswd|cron|crond|polkitd?|pam(?:_\w+)?|sssd|saslauthd|dovecot|gdm|gdm-password|lightdm|sm-mta|sshd-session)$/;
       if (isAuthTag.test(tag)) {
         const parsed = parseAuthLog(trimmed);
-        if (parsed) return parsed;
+        if (parsed) return _memoHit(parseAuthLog, parsed);
       } else {
         // Generic BSD-syslog line with a non-auth program tag: preserve the
         // syslog framing and a neutral "syslog" category. Detection still runs
@@ -97794,69 +97904,13 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
     }
   }
 
-  // 30. Generic key=value fallback. Many vendor parsers above gate on a
-  // vendor-specific marker (devname=, ESM-NSM, hostname=fortinet…). If
-  // the line is unambiguously key=value-shaped but matches no vendor
-  // signature, harvest the IPs / action / msg / port at least so the
-  // gate sees the threat text and doesn't drop the line as opaque
-  // unknown.  Uses the same key-position slicing as parseCEF /
-  // parseFortinet so msg= values can span spaces.
-  // Gate at 2 pairs (not 3) — short kv lines like `src=… action=deny`
-  // are common from minimal firewall logs.
-  if ((trimmed.match(/\b\w+=/g) || []).length >= 2) {
-    const fields: Record<string, string> = {};
-    const KEY = /\b(\w[\w.]*)=/g;
-    const bounds: Array<{ key: string; valStart: number; matchStart: number }> = [];
-    for (const m of trimmed.matchAll(KEY)) {
-      bounds.push({ key: m[1], valStart: m.index! + m[0].length, matchStart: m.index! });
-    }
-    for (let bi = 0; bi < bounds.length; bi++) {
-      const start = bounds[bi].valStart;
-      const end = bi + 1 < bounds.length ? bounds[bi + 1].matchStart : trimmed.length;
-      let v = trimmed.slice(start, end).trim();
-      // Strip surrounding quotes if present
-      if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
-        v = v.slice(1, -1);
-      }
-      if (v && fields[bounds[bi].key] === undefined) fields[bounds[bi].key] = v;
-    }
-    const rawSip = fields["src"] ?? fields["srcip"] ?? fields["src_ip"] ?? fields["sourceip"]
-              ?? fields["client"] ?? fields["client_ip"] ?? fields["clientip"]
-              ?? fields["rhost"] ?? fields["remote_addr"] ?? fields["remoteaddr"]
-              ?? fields["remote"] ?? fields["remote_ip"] ?? fields["remoteip"]
-              ?? fields["peer"] ?? fields["peeraddr"] ?? fields["addr"]
-              ?? fields["ip"]
-              ?? fields["host"];
-    // Only treat as a source IP if the value parses as IPv4 or IPv6 —
-    // bare 'addr=0x100' / 'host=server01' shouldn't poison sourceIp.
-    const _isIp = (v: string | undefined): v is string =>
-      typeof v === "string" && (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(v) || /^[0-9a-fA-F:]+:[0-9a-fA-F:]*$/.test(v));
-    const sip = _isIp(rawSip) ? rawSip : undefined;
-    const dip = fields["dst"] ?? fields["dstip"] ?? fields["dst_ip"] ?? fields["destinationip"]
-             ?? fields["serverip"] ?? fields["server_ip"];
-    const port = fields["dstport"] ?? fields["dst_port"] ?? fields["port"];
-    const action = fields["action"] ?? fields["status"] ?? fields["outcome"];
-    // Prefer explicit msg/message/description; otherwise synthesize
-    // something descriptive from the structured fields rather than dumping
-    // the raw line. Helps the scorer see the security signal.
-    const synthesised = action
-      ? `${action}${sip ? ` src=${sip}` : ""}${dip ? ` dst=${dip}` : ""}${port ? ` port=${port}` : ""}`
-      : trimmed;
-    const message = fields["msg"] ?? fields["message"] ?? fields["description"] ?? synthesised;
-    return {
-      timestamp: new Date(),
-      source: "kv",
-      level: /error|fail|denied|blocked|reject|deny/i.test(action + " " + message) ? "warn" : "info",
-      category: action && /deny|block|reject|drop/i.test(action) ? "firewall" : "general",
-      message,
-      sourceIp: sip,
-      destinationIp: dip,
-      port: safePort(port),
-      action,
-      user: fields["user"] ?? fields["username"] ?? fields["suser"],
-      rawLine: line,
-      parserUsed: "kv-generic",
-    };
+  // 30. Generic key=value fallback (extracted to _parseKvGenericFallback so the
+  // parser-affinity memo can jump straight to it for keyword-less kv sources —
+  // the single most expensive steady-format case, since such lines previously
+  // paid the entire vendor chain on every event).
+  {
+    const kvParsed = _parseKvGenericFallback(trimmed, line);
+    if (kvParsed) return _memoHit(_parseKvGenericFallback, kvParsed);
   }
 
   // 31. Fallback — raw line with best-effort level detection.
@@ -97891,10 +97945,77 @@ function parseLogLineInternal(line: string, tenantId?: string): NormalizedLog {
   }
 }
 
+// Generic key=value fallback (dispatch step 30). Many vendor parsers gate on a
+// vendor-specific marker (devname=, ESM-NSM, hostname=fortinet…). If the line
+// is unambiguously key=value-shaped but matches no vendor signature, harvest
+// the IPs / action / msg / port at least so the gate sees the threat text and
+// doesn't drop the line as opaque unknown. Uses the same key-position slicing
+// as parseCEF / parseFortinet so msg= values can span spaces.
+// Gate at 2 pairs (not 3) — short kv lines like `src=… action=deny` are common
+// from minimal firewall logs. Returns null below the pair gate so the affinity
+// memo's miss-fallthrough contract holds. (Underscore-prefixed on purpose: the
+// parser-count consistency test counts `function parse[A-Z]` definitions.)
+function _parseKvGenericFallback(text: string, raw?: string): NormalizedLog | null {
+  if ((text.match(/\b\w+=/g) || []).length < 2) return null;
+  const fields: Record<string, string> = {};
+  const KEY = /\b(\w[\w.]*)=/g;
+  const bounds: Array<{ key: string; valStart: number; matchStart: number }> = [];
+  for (const m of text.matchAll(KEY)) {
+    bounds.push({ key: m[1], valStart: m.index! + m[0].length, matchStart: m.index! });
+  }
+  for (let bi = 0; bi < bounds.length; bi++) {
+    const start = bounds[bi].valStart;
+    const end = bi + 1 < bounds.length ? bounds[bi + 1].matchStart : text.length;
+    let v = text.slice(start, end).trim();
+    // Strip surrounding quotes if present
+    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+      v = v.slice(1, -1);
+    }
+    if (v && fields[bounds[bi].key] === undefined) fields[bounds[bi].key] = v;
+  }
+  const rawSip = fields["src"] ?? fields["srcip"] ?? fields["src_ip"] ?? fields["sourceip"]
+            ?? fields["client"] ?? fields["client_ip"] ?? fields["clientip"]
+            ?? fields["rhost"] ?? fields["remote_addr"] ?? fields["remoteaddr"]
+            ?? fields["remote"] ?? fields["remote_ip"] ?? fields["remoteip"]
+            ?? fields["peer"] ?? fields["peeraddr"] ?? fields["addr"]
+            ?? fields["ip"]
+            ?? fields["host"];
+  // Only treat as a source IP if the value parses as IPv4 or IPv6 —
+  // bare 'addr=0x100' / 'host=server01' shouldn't poison sourceIp.
+  const _isIp = (v: string | undefined): v is string =>
+    typeof v === "string" && (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(v) || /^[0-9a-fA-F:]+:[0-9a-fA-F:]*$/.test(v));
+  const sip = _isIp(rawSip) ? rawSip : undefined;
+  const dip = fields["dst"] ?? fields["dstip"] ?? fields["dst_ip"] ?? fields["destinationip"]
+           ?? fields["serverip"] ?? fields["server_ip"];
+  const port = fields["dstport"] ?? fields["dst_port"] ?? fields["port"];
+  const action = fields["action"] ?? fields["status"] ?? fields["outcome"];
+  // Prefer explicit msg/message/description; otherwise synthesize
+  // something descriptive from the structured fields rather than dumping
+  // the raw line. Helps the scorer see the security signal.
+  const synthesised = action
+    ? `${action}${sip ? ` src=${sip}` : ""}${dip ? ` dst=${dip}` : ""}${port ? ` port=${port}` : ""}`
+    : text;
+  const message = fields["msg"] ?? fields["message"] ?? fields["description"] ?? synthesised;
+  return {
+    timestamp: new Date(),
+    source: "kv",
+    level: /error|fail|denied|blocked|reject|deny/i.test(action + " " + message) ? "warn" : "info",
+    category: action && /deny|block|reject|drop/i.test(action) ? "firewall" : "general",
+    message,
+    sourceIp: sip,
+    destinationIp: dip,
+    port: safePort(port),
+    action,
+    user: fields["user"] ?? fields["username"] ?? fields["suser"],
+    rawLine: raw ?? text,
+    parserUsed: "kv-generic",
+  };
+}
+
 // ── Public entry point — applies action normalization across all parsers ──────
 
-export function parseLogLine(line: string, tenantId?: string): NormalizedLog {
-  const result = parseLogLineInternal(line, tenantId);
+export function parseLogLine(line: string, tenantId?: string, sourceKey?: string): NormalizedLog {
+  const result = parseLogLineInternal(line, tenantId, sourceKey);
   if (result.action != null) result.action = normalizeAction(result.action);
   // Backfill the event timestamp from the raw line when a vendor parser
   // stamped with new Date() (369 parsers do this today). Only override if

@@ -129,7 +129,14 @@ export function normalizeRelayedSyslog(
   let category = facilityCategory;
   let protocol = "syslog";
   try {
-    const p: any = parseLogLine(parsed.raw);
+    // sourceKey = senderIp + hostname + appName: enables the per-source parser
+    // affinity memo (a relay IP alone carries many device formats — hostname/
+    // appName disambiguate). Pure performance hint; results are unchanged.
+    const p: any = parseLogLine(
+      parsed.raw,
+      undefined,
+      `${senderIp ?? ""}\u0000${parsed.hostname}\u0000${parsed.appName ?? ""}`,
+    );
     if (p) {
       if (p.parserUsed) parserUsed = p.parserUsed;
       if (p.category) category = GENERIC_CATS.has(p.category) ? facilityCategory : p.category;
@@ -355,7 +362,14 @@ export default function({ lines, sourceIp, fastLane }: { lines: string[]; source
     let effectiveCategory = category;
 
     try {
-      const p = parseLogLine(syslog.raw);
+      // sourceKey = sourceIp + hostname + appName: per-source parser-affinity
+      // hint (see logParsers). IP alone would thrash behind relays/aggregators
+      // that forward many device formats from one address.
+      const p = parseLogLine(
+        syslog.raw,
+        undefined,
+        `${sourceIp}\u0000${syslog.hostname}\u0000${syslog.appName ?? ""}`,
+      );
       if (p) {
         parsedOk = true;
         parsedMessage = p.message || syslog.raw;
