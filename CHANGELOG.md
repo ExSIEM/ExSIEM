@@ -2,6 +2,27 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.395.0] - 2026-07-21
+
+### Fixed (Round 271 — agentic AI: fabricated fallback report)
+- **The deterministic fallback report invented threat findings (HIGH).** When the
+  AI synthesis step is unavailable (provider down, timeout, budget exhausted),
+  `investigate()` returns `buildFallbackReport()` as its `synthesizedReport`. The
+  old implementation emitted canned threat-intelligence **prose keyed only on regex
+  matches of the query text** — "Cobalt Strike beacon infrastructure", "REMCOS
+  family", "Mimikatz … NTLM hashes", "847 files staged", "krbtgt double-reset", and
+  a fixed list of specific MITRE techniques (T1003.001, T1550.002, T1021.002, …) —
+  **none of it derived from the actual collected results.** In a SIEM this reads as
+  confirmed evidence and could drive real containment (domain-wide password reset,
+  host isolation, Kerberos golden-ticket remediation) on entirely invented
+  findings. The fallback now reports **only real collected data** — the executed
+  action summaries, the real deduped BLADE anomalies, the real MITRE-from-DB
+  matches, and the real max risk score — and is explicitly labeled as a
+  deterministic fallback that has inferred no attribution or kill-chain. The
+  keyword-driven mock branches are removed entirely.
+- New gate: `tests/agentic-fallback-no-fabrication.test.ts` (18, source-invariant:
+  asserts every fabricated string is gone and the report is data-driven + labeled).
+
 ## [2.394.0] - 2026-07-21
 
 ### Fixed (Round 270 — agentic AI: cross-tenant offense-activity write)

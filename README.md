@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.394.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.395.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.394.0) — Round 270: agentic AI cross-tenant offense-activity write closed.**
+> **Latest (2.395.0) — Round 271: agentic AI fabricated fallback report replaced with real findings.**
+> When the AI synthesis step is unavailable (provider down, timeout, budget exhausted), the investigation returns `buildFallbackReport()` as its analysis. The old implementation emitted **canned threat-intelligence prose keyed only on regex matches of the query text (HIGH)** — "Cobalt Strike beacon infrastructure", "REMCOS family", "Mimikatz … NTLM hashes", "847 files staged", "krbtgt double-reset", and a fixed list of specific MITRE techniques — **none of it derived from the actual collected results.** In a SIEM that reads as confirmed evidence and could drive real containment (domain-wide password reset, host isolation) on entirely invented findings. The fallback now reports **only real collected data** (executed action summaries, real BLADE anomalies, real MITRE-from-DB matches, real max risk score) and is explicitly labeled as a deterministic fallback that has inferred no attribution or kill-chain; the keyword mock branches are removed. New test: `agentic-fallback-no-fabrication` (18). tsc + security gate (769) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.394.0) — Round 270: agentic AI cross-tenant offense-activity write closed.**
 > `POST /api/ai-analyst/investigate` accepts an `offenseId` in the request body and passes it into the investigation engine (`agenticAI.ts`), which writes `offenseActivities` rows (`"AI: <summary>"` comments) **keyed on that id**. The id arrived **unvalidated (HIGH)**, so a tenant-A analyst could pass tenant-B's offense id and inject activities into tenant B's offense timeline (a cross-tenant write / audit-trail pollution). `investigate()` now verifies the offense belongs to the caller's tenant up front (`id = ? AND tenant_id = ?`); if it isn't owned — or ownership can't be confirmed — the id is **dropped (fail closed on the write path)** *before* the loop that keys the inserts, so no activity reaches a foreign offense. Read actions already tenant-scope their own queries, so only the unsafe write is removed. New test: `agentic-offense-tenant-write` (8). tsc + security gate (769) green. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.393.0) — Round 269: user-administration create/update hardening.**
