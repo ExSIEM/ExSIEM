@@ -2,6 +2,27 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.404.0] - 2026-07-21
+
+### Fixed (Round 277 — durable audit-write failures are now visible, not silent)
+- **A dropped compliance-audit write left no visible signal (MEDIUM).**
+  Compliance-critical events (user/role/tenant deletion, MFA disable, retention
+  purge, data export) are dual-written to the queryable `security_audit_events`
+  table best-effort and non-blocking. The write's catch block only logged to a
+  child logger, so under DB pressure the queryable row that the audit UI and
+  compliance queries read could be **silently dropped** while the action itself
+  succeeded — a gap invisible to the platform's own monitoring, precisely what an
+  attacker covering their tracks relies on. The write stays non-blocking (the
+  originating action is never rolled back), but the gap is now loud: the catch
+  emits a distinct **CRITICAL `audit_write_failed`** security event into the
+  platform's own security-event stream and increments a counter exposed on
+  `/metrics` as `exsiem_audit_durable_write_failures_total` (alert on any
+  increase). The alarm emission is itself guarded so it can never throw out of the
+  audit path.
+- New gate: `tests/audit-write-failure-alarm.test.ts` (10, source-invariant).
+  Tracked follow-up (audit-log F1): cryptographic tamper-evidence (per-row
+  hash-chain / append-only trigger) on the audit table.
+
 ## [2.403.0] - 2026-07-21
 
 ### Fixed (Round 265 — multi-agent hunt: ExQL CIDR containment + ingest-queue enqueue accounting)
