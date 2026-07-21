@@ -2,6 +2,30 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.400.0] - 2026-07-21
+
+### Fixed (Round 275 — audit-trail completeness for destructive/egress ops)
+Follow-ups from the audit-log integrity and reporting/export audits:
+
+- **Retention purges were not audited (LOW/MEDIUM).** The retention engine deletes
+  records across `security_logs`, `alerts`, `offenses`, `ioc_entries`, `reports`,
+  `ueba_anomalies`, `soar_playbook_executions`, and — crucially — `login_events`
+  (the authentication-history trail), but emitted **no** security-audit event. Only
+  the retention *policy change* was auditable, so an admin could shorten retention
+  (audited) and then have auth history quietly purged (unaudited). Each per-tenant
+  run that actually deletes records now records a durable `retention_purge_executed`
+  event with the per-table deleted counts and the active windows (best-effort; a
+  lazy `storage` import avoids a circular dependency and a logging failure can't
+  abort the purge).
+- **Forensic export filename used the raw offenseId (LOW/defense).**
+  `forensicExporter` built its `Content-Disposition` filename from the raw
+  `offenseId`. Not exploitable today (the tenant-scoped evidence lookup throws
+  before any header is written, and offense ids are UUIDs), but the safety
+  shouldn't depend on that — the id is now defanged to `[a-zA-Z0-9._-]`, matching
+  the other download routes.
+
+New gate: `tests/retention-purge-audit.test.ts` (7, source-invariant).
+
 ## [2.399.0] - 2026-07-21
 
 ### Fixed (Round 274 — custom_webhook nested-header secret exposure)

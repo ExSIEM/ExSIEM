@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.399.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.400.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.399.0) — Round 274: custom_webhook nested-header secret exposure closed.**
+> **Latest (2.400.0) — Round 275: audit-trail completeness for destructive/egress ops.**
+> Follow-ups from the audit-log integrity and reporting/export audits. **(LOW/MEDIUM)** the retention engine deletes records — including `login_events`, the authentication-history trail — but emitted **no security-audit event**; only the retention *policy change* was auditable, so an admin could shorten retention (audited) and then have auth history quietly purged (unaudited). Each per-tenant run that deletes records now records a durable `retention_purge_executed` event with per-table counts (best-effort; can't abort the purge). **(LOW/defense)** the forensic export built its `Content-Disposition` filename from the raw `offenseId` — now defanged to `[a-zA-Z0-9._-]` like the other download routes. New test: `retention-purge-audit` (7). tsc + security gate (769) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.399.0) — Round 274: custom_webhook nested-header secret exposure closed.**
 > An adversarial audit of alerting/notification routing found the subsystem otherwise clean (SSRF connect-time pinning + redirect refusal, cross-tenant channel isolation, chat/HTML/CRLF escaping, dedup/suppression correctness all re-verified). One credential-exposure gap (LOW): `sanitizeConfig`/`encryptConfigSecrets`/`decryptConfigSecrets` only handled **top-level** config keys, but a `custom_webhook` supports a nested `config.headers` object — a secret placed there (`Authorization: Bearer …`, `X-Api-Key`, …) was stored **plaintext** and returned **in clear** by `GET /api/integrations[/:id]` (isAuthenticated-only), readable by any tenant member incl. a read-only viewer. A shared `isSensitiveHeaderName()` matcher now masks such headers on read, encrypts them at rest on write (with the mask-sentinel round-trip preserving the real secret), and decrypts them at dispatch; non-sensitive headers pass through. New test: `integration-header-secret` (15, behavioral round-trip). Tracked follow-up (MEDIUM): per-tenant notification rate cap. tsc + security gate (769) green. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.398.0) — Round 273: bulk-export authorization + audit-trail coverage.**
