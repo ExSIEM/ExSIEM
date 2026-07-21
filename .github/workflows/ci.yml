@@ -303,6 +303,8 @@ jobs:
         run: npx tsx tests/dark-web-scan-guard.test.ts
       - name: Purple-team safety (simulation IOCs use RFC-5737 doc ranges not real infra; one run per tenant)
         run: npx tsx tests/purple-team-safety.test.ts
+      - name: Hunt-workbench hardening (store-time field control-char strip + length caps; /run response rows bounded)
+        run: npx tsx tests/hunt-workbench-hardening.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)

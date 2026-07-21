@@ -24,6 +24,26 @@ import { wsManager } from "./websocket";
 
 const log = createChildLogger("hunt-workbench");
 
+// Store-time hardening for hunt fields. name/description/query are analyst-supplied
+// and re-emitted verbatim into auto-generated alert title/description and back to
+// the UI. React escapes on render, but strip control chars and length-cap here as
+// defense-in-depth (log-injection into the alert text, oversized-field storage) so
+// no downstream sink receives control characters or megabyte strings.
+const HUNT_FIELD_CAPS = { name: 200, description: 5000, query: 10000, tag: 100 } as const;
+function cleanHuntText(v: unknown, maxLen: number): string {
+  return String(v ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, maxLen);
+}
+function sanitizeHuntUpdates(updates: Record<string, any>): void {
+  if ("name" in updates) updates.name = cleanHuntText(updates.name, HUNT_FIELD_CAPS.name);
+  if ("description" in updates) updates.description = updates.description == null ? null : cleanHuntText(updates.description, HUNT_FIELD_CAPS.description);
+  if ("query" in updates) updates.query = cleanHuntText(updates.query, HUNT_FIELD_CAPS.query);
+  if ("tags" in updates) {
+    updates.tags = Array.isArray(updates.tags)
+      ? updates.tags.slice(0, 50).map((t: unknown) => cleanHuntText(t, HUNT_FIELD_CAPS.tag))
+      : [];
+  }
+}
+
 // ── Schedule intervals in milliseconds ───────────────────────────────────────
 
 const SCHEDULE_MS: Record<string, number> = {
@@ -193,14 +213,18 @@ export function registerHuntWorkbenchRoutes(app: any) {
       if (!name) return res.status(400).json({ error: "name is required" });
       if (!query) return res.status(400).json({ error: "query is required" });
 
+      // Store-time hardening: strip control chars + length-cap the text fields.
+      const clean: Record<string, any> = { name, description, query, tags };
+      sanitizeHuntUpdates(clean);
+
       const id = randomUUID();
       await db.insert(savedHunts).values({
         id,
         tenantId,
-        name,
-        description: description ?? null,
-        query,
-        tags: Array.isArray(tags) ? tags : [],
+        name: clean.name,
+        description: clean.description ?? null,
+        query: clean.query,
+        tags: clean.tags,
         schedule: schedule || null,
         alertOnResults: alertOnResults ?? false,
         alertThreshold: alertThreshold ?? 1,
@@ -256,6 +280,9 @@ export function registerHuntWorkbenchRoutes(app: any) {
       if (Object.keys(updates).length === 0) {
         return res.status(400).json({ error: "No valid fields to update" });
       }
+
+      // Store-time hardening: strip control chars + length-cap the text fields.
+      sanitizeHuntUpdates(updates);
 
       // Normalize schedule
       if ("schedule" in updates && !updates.schedule) updates.schedule = null;
@@ -373,7 +400,20 @@ export function registerHuntWorkbenchRoutes(app: any) {
         }
       }
 
-      return res.json({ resultCount, results, durationMs, triggered, error });
+      // Cap the rows returned to the client. ExQL already bounds a query to 10k
+      // rows, but returning all of them per "Run now" (repeatable) is a large
+      // response-payload amplifier — return a bounded sample plus the true count.
+      const RUN_RESPONSE_ROW_CAP = 1000;
+      const truncated = results.length > RUN_RESPONSE_ROW_CAP;
+      return res.json({
+        resultCount,
+        results: truncated ? results.slice(0, RUN_RESPONSE_ROW_CAP) : results,
+        returnedRows: truncated ? RUN_RESPONSE_ROW_CAP : results.length,
+        truncated,
+        durationMs,
+        triggered,
+        error,
+      });
     } catch (err) {
       log.error(`POST /api/hunts/:id/run failed: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });
       return res.status(500).json({ error: "Failed to run hunt" });
