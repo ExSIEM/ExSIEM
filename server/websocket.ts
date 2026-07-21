@@ -198,6 +198,11 @@ class WebSocketManager {
             if (!userId && sessionData?.nativeUserId) {
               const dbUser = await storage.getUser(sessionData.nativeUserId);
               if (!dbUser) { try { ws.terminate(); } catch {} resolve(); return; }
+              // Fail closed on a deactivated (suspended) account — the WS path was the
+              // lone auth entrypoint that never re-checked isActive, so a suspended user
+              // whose session wasn't revoked could keep streaming the tenant's live feed.
+              // Every HTTP entrypoint (auth.ts) already rejects `isActive === false`.
+              if ((dbUser as any).isActive === false) { try { ws.terminate(); } catch {} resolve(); return; }
               userId = dbUser.id;
               tenantId = (dbUser as any).tenantId || DEFAULT_TENANT_ID; // match auth.ts derivation exactly (NULL → default tenant, not phantom self-id)
             }

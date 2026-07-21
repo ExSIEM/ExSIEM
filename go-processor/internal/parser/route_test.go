@@ -42,6 +42,36 @@ func TestSysmonFieldExtraction(t *testing.T) {
 	}
 }
 
+// CEF/LEEF forwarded inside a syslog envelope (ArcSight/Palo-Alto "CEF over syslog")
+// must be routed to the CEF/LEEF parser, not swallowed by the syslog parser — otherwise
+// every security field and the CEF severity are lost and level comes from the PRI.
+func TestCEFOverSyslogDelegation(t *testing.T) {
+	// RFC5424-wrapped CEF, severity 8 (→ error), with src/dst/dpt/proto/act/suser.
+	line5424 := `<134>1 2026-06-01T12:00:00Z fw01 panos 12345 - - CEF:0|Palo Alto|PAN-OS|10.1|threat|Malware detected|8|src=1.2.3.4 dst=5.6.7.8 dpt=443 proto=tcp act=blocked suser=jdoe`
+	p := Parse(line5424)
+	if p == nil {
+		t.Fatal("Parse(CEF-over-5424) returned nil")
+	}
+	if p.ParserUsed != "cef" {
+		t.Errorf("ParserUsed = %q, want cef (CEF-over-syslog must delegate)", p.ParserUsed)
+	}
+	if p.Level != "error" {
+		t.Errorf("Level = %q, want error (CEF severity 8, not syslog PRI)", p.Level)
+	}
+	if p.SourceIP != "1.2.3.4" || p.DestIP != "5.6.7.8" || p.Port != 443 || p.Protocol != "tcp" {
+		t.Errorf("fields = src %q dst %q port %d proto %q, want 1.2.3.4/5.6.7.8/443/tcp", p.SourceIP, p.DestIP, p.Port, p.Protocol)
+	}
+	// RFC3164-wrapped LEEF must likewise reach the LEEF parser.
+	line3164 := `<134>Jun  1 12:00:00 fw01 leefsrc: LEEF:2.0|Lancope|StealthWatch|1.0|threat|src=9.8.7.6	dst=1.1.1.1	msg=exfil detected`
+	p2 := Parse(line3164)
+	if p2 == nil {
+		t.Fatal("Parse(LEEF-over-3164) returned nil")
+	}
+	if p2.ParserUsed != "leef" {
+		t.Errorf("ParserUsed = %q, want leef (LEEF-over-syslog must delegate)", p2.ParserUsed)
+	}
+}
+
 // The raw fallback's block/deny keyword override must ONLY escalate an
 // informational line to "warn" — it must never LOWER an error inferLevel already
 // derived. reBlocked's tokens (reject|deny|drop|…) co-occur with real errors, so

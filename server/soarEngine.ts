@@ -558,8 +558,15 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
           : context[field];
         let match = false;
         switch (operator) {
-          case "equals": match = actual === value; break;
-          case "not_equals": match = actual !== value; break;
+          // Coerce to string for (in)equality: the visual builder authors `value` as a
+          // plain text input (always a string), while `actual` is read raw from the entity
+          // where numeric/boolean columns (escalationLevel, threatScore, duplicateCount,
+          // slaResponseMet, …) are real numbers/booleans. Strict `===` made `3 === "3"` /
+          // `false === "false"` never hold, so every UI numeric/boolean equals-condition
+          // misrouted its branch — and `not_equals` was always true, double-firing guards.
+          // Sibling gt/lt already coerce with Number(); mirror that intent here.
+          case "equals": match = String(actual) === String(value); break;
+          case "not_equals": match = String(actual) !== String(value); break;
           case "contains": match = String(actual).includes(value); break;
           // Accept both the short forms and the step editor's dropdown values
           // (greater_than/less_than). Without the long forms, a UI-authored numeric

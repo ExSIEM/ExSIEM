@@ -5750,6 +5750,59 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "/alerts/sla/metrics: must read the isDefault SLA config row's per-severity columns, not a non-existent c.severity");
 }
 
+// ── 492. Go syslog parsers must delegate CEF/LEEF-over-syslog, not swallow it ─
+{
+  const gp = stripComments(read("go-processor/internal/parser/parser.go"));
+  // CEF/LEEF forwarded inside a syslog envelope is caught by parseSyslog5424/3164
+  // (checked before the bare-prefix CEF/LEEF dispatch); without delegation every
+  // security field + the CEF severity is lost and level comes from the syslog PRI.
+  // Both syslog parsers must delegate on the CEF:/LEEF: marker substring.
+  ok((gp.match(/if idx := strings\.Index\(line, "CEF:"\); idx >= 0 \{\s*\n\s*if p := parseCEF\(line\[idx:\]\); p != nil \{/g) || []).length >= 2 &&
+     (gp.match(/if idx := strings\.Index\(line, "LEEF:"\); idx >= 0 \{\s*\n\s*if p := parseLEEF\(line\[idx:\]\); p != nil \{/g) || []).length >= 2,
+    "go parseSyslog5424/3164: must delegate CEF/LEEF-over-syslog to parseCEF/parseLEEF (both parsers)");
+}
+
+// ── 493. Threat-hunt IOC-sweep ILIKE must escape LIKE metacharacters ─
+{
+  const th = stripComments(read("server/threatHuntingRoutes.ts"));
+  // The raw analyst query goes into an ILIKE pattern; an unescaped `\` in a Windows
+  // path IOC collapses under Postgres's ILIKE escape char → the core IOC-sweep returns
+  // 0 rows (false negative), and `_`/`%` over-match. Every other ILIKE site escapes.
+  ok(/import \{ escapeLike \} from "\.\/storage"/.test(th) &&
+     !/ilike\(securityLogs\.message, `%\$\{query\}%`\)/.test(th) &&
+     /ilike\(securityLogs\.message, `%\$\{escapeLike\(query\)\}%`\)/.test(th),
+    "threatHuntingRoutes executeHuntQuery: IOC/keyword ILIKE must wrap the term in escapeLike");
+}
+
+// ── 494. WebSocket auth must fail closed on a deactivated (isActive===false) account ─
+{
+  const ws = stripComments(read("server/websocket.ts"));
+  // The WS path was the lone auth entrypoint that never re-checked isActive — a
+  // suspended user whose session wasn't revoked could keep streaming the live feed.
+  ok(/if \(\(dbUser as any\)\.isActive === false\) \{ try \{ ws\.terminate\(\); \} catch \{\} resolve\(\); return; \}/.test(ws),
+    "websocket authenticateFromSession: must terminate when dbUser.isActive === false");
+}
+
+// ── 495. SOAR condition equals/not_equals must coerce (string compare), not strict === ─
+{
+  const se = stripComments(read("server/soarEngine.ts"));
+  // The visual builder authors `value` as a string; entity fields are numeric/boolean.
+  // Strict `actual === value` made `3 === "3"` never hold, misrouting every UI numeric/
+  // boolean equals-branch (and not_equals was always true → double-fired guards).
+  ok(/case "equals": match = String\(actual\) === String\(value\); break;/.test(se) &&
+     /case "not_equals": match = String\(actual\) !== String\(value\); break;/.test(se),
+    "soarEngine condition equals/not_equals: must String()-coerce both sides, not strict ===");
+}
+
+// ── 496. MSSP tenant-health activeUsers must count only is_active users ─
+{
+  const rt = stripComments(read("server/routes.ts"));
+  // The field is surfaced as `activeUsers` but the sub-select had no is_active filter,
+  // so deactivated accounts were counted as active.
+  ok(/FROM users u WHERE u\.tenant_id = t\.id AND u\.is_active = true\)\s*AS active_users/.test(rt),
+    "routes tenant-health: active_users sub-select must filter u.is_active = true");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

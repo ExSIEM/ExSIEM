@@ -3566,7 +3566,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           t.name,
           COUNT(o.id) FILTER (WHERE o.status IN ('open','investigating'))                             AS open_offenses,
           COUNT(o.id) FILTER (WHERE o.status IN ('open','investigating') AND o.severity = 'critical') AS crit_offenses,
-          (SELECT COUNT(*) FROM users u WHERE u.tenant_id = t.id)                    AS active_users,
+          (SELECT COUNT(*) FROM users u WHERE u.tenant_id = t.id AND u.is_active = true) AS active_users,
           (SELECT COUNT(*) FROM security_logs sl WHERE sl.tenant_id = t.id)          AS logs_total
         FROM tenants t
         LEFT JOIN offenses o ON o.tenant_id = t.id

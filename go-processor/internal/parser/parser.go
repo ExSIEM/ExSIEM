@@ -263,6 +263,22 @@ func parseSyslog5424(line string) *ParsedLog {
 			return p
 		}
 	}
+	// CEF/LEEF forwarded over syslog (ArcSight/Palo-Alto "CEF over syslog") arrives
+	// wrapped in this RFC5424 envelope, so the bare-prefix dispatch in Parse() never
+	// sees it and the security fields (src/dst/dpt/proto/act/suser) + the CEF severity
+	// are all lost, with level taken from the syslog PRI instead. Delegate to parseCEF/
+	// parseLEEF on the substring from the marker (reCEF/reLEEF are ^-anchored). Mirrors
+	// the iptables delegation above and the TS reference (parseSyslog5424 re-dispatch).
+	if idx := strings.Index(line, "CEF:"); idx >= 0 {
+		if p := parseCEF(line[idx:]); p != nil {
+			return p
+		}
+	}
+	if idx := strings.Index(line, "LEEF:"); idx >= 0 {
+		if p := parseLEEF(line[idx:]); p != nil {
+			return p
+		}
+	}
 	pri, _ := strconv.Atoi(m[1])
 	ts, _ := time.Parse(time.RFC3339, m[2])
 	if ts.IsZero() {
@@ -296,6 +312,20 @@ func parseSyslog3164(line string) *ParsedLog {
 	// recovers the fields (and sets level from the verdict) even with the envelope present.
 	if len(m) > 5 && reIPTables.MatchString(m[5]) {
 		if p := parseIPTables(line); p != nil {
+			return p
+		}
+	}
+	// CEF/LEEF forwarded over RFC3164 syslog — see parseSyslog5424 above. The 3164
+	// header ends before the message, and splitting on the `CEF:`/`LEEF:` colon would
+	// otherwise leave Application="CEF" and Message="0|…". Delegate on the marker
+	// substring so the full CEF/LEEF record (fields + severity) is recovered.
+	if idx := strings.Index(line, "CEF:"); idx >= 0 {
+		if p := parseCEF(line[idx:]); p != nil {
+			return p
+		}
+	}
+	if idx := strings.Index(line, "LEEF:"); idx >= 0 {
+		if p := parseLEEF(line[idx:]); p != nil {
 			return p
 		}
 	}

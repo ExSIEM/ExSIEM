@@ -11,6 +11,7 @@ import { isAuthenticated } from "./auth";
 import { enforceTenantIsolation } from "./security";
 import { isSafeRegex } from "./customParserEngine";
 import { db } from "./db";
+import { escapeLike } from "./storage";
 import { tenants, users, offenses, securityLogs } from "@shared/schema";
 import { createChildLogger } from "./logger";
 import { workerId } from "./cluster";
@@ -221,8 +222,13 @@ async function executeHuntQuery(
           and(
             eq(securityLogs.tenantId, tenantId),
             or(
-              ilike(securityLogs.message, `%${query}%`),
-              ilike(securityLogs.sourceIp, `%${query}%`),
+              // escapeLike: an IOC/keyword can contain LIKE metacharacters — most
+              // critically `\` in a Windows path (`C:\Users\Public\evil.exe`), which
+              // Postgres ILIKE treats as its escape char, collapsing the path so the
+              // sweep returns 0 rows (a false negative on the core IOC-sweep) — and
+              // `_`/`%` over-match. Every other ILIKE call site escapes; this one didn't.
+              ilike(securityLogs.message, `%${escapeLike(query)}%`),
+              ilike(securityLogs.sourceIp, `%${escapeLike(query)}%`),
             ),
           )
         )
@@ -255,7 +261,8 @@ async function executeHuntQuery(
       .where(
         and(
           eq(securityLogs.tenantId, tenantId),
-          ilike(securityLogs.message, `%${query}%`),
+          // escapeLike — see the IOC path above (LIKE metachars incl. `\` in paths).
+          ilike(securityLogs.message, `%${escapeLike(query)}%`),
         )
       )
       .orderBy(desc(securityLogs.timestamp))
