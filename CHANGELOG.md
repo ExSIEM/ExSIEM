@@ -2,6 +2,13 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.390.0] - 2026-07-21
+
+### Fixed (Round 266 — multi-agent hunt: one LOW — cross-tenant case existence oracle)
+- **Cross-tenant case existence oracle on the `/api/cases/:id` route family (LOW).** `getCaseWithAccessCheck` — the shared per-case helper behind `GET`/`PATCH`/`DELETE /api/cases/:id` and the `activities`/`evidence`/`evidence-delete`/`assign`/`link-offense` sub-routes — fetches the case by id *without* a tenant filter (intentionally: the by-id routes allow a superadmin cross-tenant read), then verified access with `assertTenantAccess`, which returns **403 "Access denied: Case belongs to a different tenant"** on a tenant mismatch. A nonexistent id returned **404 "Case not found."** The differing responses let a normal tenant-A analyst distinguish "this case id exists in another tenant" (403) from "no such case" (404) — an existence oracle. No case content is disclosed and case ids are random UUIDs (not practically enumerable), hence LOW. The helper now folds a cross-tenant id into the **same 404** as not-found (superadmin cross-tenant reads and the own-tenant positive path are preserved), mirroring the sibling `apiKeyRoutes.fetchKey`, which already returns a uniform not-found for both "missing" and "not yours." `assertTenantAccess` (still used correctly by other route families where a 403 is appropriate) is no longer imported into `caseRoutes.ts`. (`server/caseRoutes.ts`)
+- Proved with a decision truth-table test (`tests/case-existence-oracle.test.ts`, 9/9): nonexistent → 404, cross-tenant → 404, tenant-less/orphaned row → 404, own-tenant → returned, superadmin-cross-tenant → returned, and — the crux — nonexistent and cross-tenant are byte-identical to a normal analyst. New security-regression invariant **#476**. `tsc` clean, security gate **769/769**, smoke green.
+- The same hunt's other two lenses (SOAR execution / reference-sets / reports; notifications / IOC feeds / dashboards) traced clean — tenant scoping, `run_script` authz gating, atomic approval CAS, DoS caps, and connect-time-pinned SSRF guards were all verified genuinely present, with no confirmed cross-tenant, injection, authz-bypass, or exhaustion defect.
+
 ## [2.389.0] - 2026-07-20
 
 ### Fixed (Round 265 — purple-team / dark-web / hunt-workbench / entity-profiling audit wave)

@@ -4,7 +4,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { randomUUID } from "crypto";
 import { isAuthenticated } from "./auth";
-import { enforceTenantIsolation, assertTenantAccess, getEffectiveTenantId } from "./security";
+import { enforceTenantIsolation, getEffectiveTenantId } from "./security";
 import { db } from "./db";
 import { safeDate } from "./lib/dates";
 import { tenants, users, offenses } from "@shared/schema";
@@ -211,15 +211,19 @@ export function registerCaseRoutes(app: any) {
 
   // ── Per-case access check helper ──────────────────────────────────────────
   // Fetches a case by ID without a tenant filter, then verifies tenant access.
-  // Returns the case row on success; sends 404/403 and returns null on failure.
+  // Returns the case row on success; sends 404 and returns null on failure.
+  // A cross-tenant id is answered with the SAME 404 as a nonexistent id (never
+  // the 403 that assertTenantAccess would surface) so the by-id routes can't be
+  // used as an existence oracle to distinguish "exists in another tenant" from
+  // "no such case" — mirroring apiKeyRoutes.fetchKey's uniform not-found.
   async function getCaseWithAccessCheck(req: any, res: any, caseId: string): Promise<any | null> {
     const rows = await db.select().from(cases).where(eq(cases.id, caseId)).limit(1);
-    if (!rows.length) {
+    const row = rows[0];
+    if (!row || (!req.isSuperAdmin && (!row.tenantId || row.tenantId !== req.tenantId))) {
       res.status(404).json({ error: "Case not found" });
       return null;
     }
-    if (!assertTenantAccess(req, res, rows[0].tenantId, "Case")) return null;
-    return rows[0];
+    return row;
   }
 
   // ── GET /api/cases/stats/summary ──────────────────────────────────────────

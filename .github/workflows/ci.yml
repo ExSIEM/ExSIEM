@@ -277,6 +277,8 @@ jobs:
         run: npx tsx tests/supply-chain-route-hardening.test.ts
       - name: Case write caps (activity content + evidence title/description/content/source length-capped — no megabyte-write storage growth)
         run: npx tsx tests/case-write-caps.test.ts
+      - name: Case existence oracle closed (cross-tenant case id → uniform 404, not 403 — no exists-in-another-tenant leak)
+        run: npx tsx tests/case-existence-oracle.test.ts
       - name: Network-baseline poisoning resistance (robust median/MAD volume threshold + baseline-drift detector + volume-weighted typical hours)
         run: npx tsx tests/network-baseline-robust.test.ts
       - name: Deception cross-tenant path collision (a custom decoy path taken by another tenant is refused 409; built-in shared paths exempt; create + patch)

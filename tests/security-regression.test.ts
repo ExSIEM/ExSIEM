@@ -5568,6 +5568,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "storage.linkLogsToOffense must only link logs belonging to the offense's tenant (cross-tenant write guard)");
 }
 
+// ── 476. Case by-id helper must not be a cross-tenant existence oracle ─────────
+{
+  const cr = stripComments(read("server/caseRoutes.ts"));
+  // getCaseWithAccessCheck fetches a case without a tenant filter (the by-id
+  // routes need superadmin cross-tenant reads), then must answer a cross-tenant
+  // id with the SAME 404 as a nonexistent id — never assertTenantAccess's 403,
+  // which would let a tenant-A user distinguish "exists in tenant B" (403) from
+  // "no such case" (404). The tenant mismatch must fold into the not-found path.
+  ok(/if \(!row \|\| \(!req\.isSuperAdmin && \(!row\.tenantId \|\| row\.tenantId !== req\.tenantId\)\)\) \{\s*\n\s*res\.status\(404\)\.json\(\{ error: "Case not found" \}\);/.test(cr),
+    "caseRoutes.getCaseWithAccessCheck must return a uniform 404 on a cross-tenant id (no 403 existence oracle)");
+  ok(!/assertTenantAccess\(req, res, rows\[0\]\.tenantId, "Case"\)/.test(cr),
+    "caseRoutes.getCaseWithAccessCheck must not surface assertTenantAccess's 403 (which reveals cross-tenant existence)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
