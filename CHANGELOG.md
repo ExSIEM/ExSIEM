@@ -2,6 +2,36 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.406.0] - 2026-07-21
+
+### Fixed (Round 278 — API-key granular read-scope enforcement + superadmin-key tenant pinning)
+Adversarial audit of the API-key lifecycle found the storage/revocation/expiry/
+minting posture solid; two scope-confinement defects closed and test-gated:
+
+- **Granular read scopes were cosmetic (HIGH).** The key UI advertises ~14 read
+  scopes (`read:logs`, `read:alerts`, `read:cases`, `read:offenses`, `read:ioc`,
+  `read:threat-intel`, `read:ueba`, `read:analytics`, `read:assets`,
+  `read:compliance`, …), but the read floor gated only 5 admin-surface namespaces —
+  every other GET defaulted to ALLOW. A key scoped `["read:logs"]` therefore
+  inherited the owner's **full read surface** and could read the entire
+  investigation / case / threat-intel / UEBA / analytics / asset surface it was
+  never granted (a confused-deputy exfiltration via a key the UI presents as
+  read-logs-only). The read floor now maps the data namespaces to their read scopes
+  and enforces them (mirroring the write floor's mapped-path enforcement); unmapped
+  paths stay lenient and empty-/`admin`-scope keys are unaffected.
+- **Superadmin-owned scoped key could cross tenants via a header (MEDIUM).** Because
+  an API key authenticates as its owner, a key owned by a superadmin honored a
+  client `X-Selected-Tenant` header — so a key the operator believes is scoped to
+  tenant X could read/act across **all** tenants by adding one header.
+  `enforceTenantIsolation` now hard-binds an `api_key` request to the key's own
+  tenant and drops the cross-tenant (`isSuperAdmin`) capability; the owner's role
+  stays superadmin so same-tenant RBAC is unchanged.
+
+New gate: `tests/apikey-read-scope-tenant.test.ts` (21 — behavioral read-scope
+matrix + source-invariant tenant-pin). Other audit findings tracked for follow-up
+(default-on strict write floor; per-source-IP throttle on failed key auth;
+`denyApiKeyAuth` on the two key-metadata read routes).
+
 ## [2.405.0] - 2026-07-21
 
 ### Fixed (Round 266 — multi-agent hunt: offense stitch severity roll-up + SLA-metrics tenant config)
