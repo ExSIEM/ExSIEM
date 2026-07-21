@@ -25,6 +25,7 @@ import {
   getScenarioById,
   getScenariosByTactic,
   runSimulation,
+  isSimulationRunning,
   getSimulationRun,
   getRecentRuns,
   type PurpleTeamScenario,
@@ -294,6 +295,12 @@ export function registerPurpleTeamRoutes(
             error: "Unknown scenario IDs",
             unknownIds,
           });
+        }
+
+        // One simulation per tenant at a time — a run is a long-lived background
+        // loop; overlapping launches accumulate unbounded telemetry injection / load.
+        if (isSimulationRunning(tenantId)) {
+          return res.status(409).json({ error: "A purple-team simulation is already running for this tenant; wait for it to finish" });
         }
 
         log.info("Purple team run requested", {
