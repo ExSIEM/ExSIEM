@@ -2,6 +2,31 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.398.0] - 2026-07-21
+
+### Fixed (Round 273 — bulk-export authorization + audit-trail coverage)
+Two adversarial audits (reporting/export, audit-log integrity) found the export
+subsystem otherwise clean (tenant isolation, CSV formula-injection defense, PDF/
+HTML escaping, SSRF guards, recipient validation all verified present). Two
+governance gaps closed and test-gated:
+
+- **Bulk-export routes reachable by the read-only `viewer` role (LOW/MEDIUM).**
+  `GET /api/logs/export`, `/api/logs/ocsf/export`, and `/api/soar/playbooks/:id/export`
+  carried no role gate, while every sibling export route requires analyst+. A
+  viewer meant only to browse could bulk-exfiltrate up to 10k raw security logs /
+  OCSF rows or dump detection-content playbooks. Each now carries `requireAnalyst`,
+  making the export-authorization policy consistent.
+- **Bulk export/backup left no audit trace (MEDIUM).** The backup and per-table
+  export routes egress the full tenant dataset — including the
+  `security_audit_events` table itself — but emitted **no** audit event and were
+  not covered by the generic write-audit middleware (they are GETs), so a
+  privileged insider could snapshot/exfiltrate everything with zero record. Backup
+  creation, backup download, and per-table export now emit
+  `auditLog(SecurityEvents.DATA_EXPORT, …)`; the download event fires only after
+  the ownership-scoped resolve (never on a 404).
+
+New gate: `tests/export-authz-audit.test.ts` (11, source-invariant).
+
 ## [2.397.0] - 2026-07-21
 
 ### Fixed (Round 272 — session cookie Secure + SESSION_SECRET strength hardening)

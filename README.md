@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.397.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.398.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.397.0) — Round 272: session cookie Secure + SESSION_SECRET strength hardening.**
+> **Latest (2.398.0) — Round 273: bulk-export authorization + audit-trail coverage.**
+> Two adversarial audits (reporting/export, audit-log integrity) found the export subsystem otherwise clean (tenant isolation, CSV formula-injection defense, PDF/HTML escaping, SSRF guards). Two governance gaps closed. **(LOW/MEDIUM)** `GET /api/logs/export`, `/api/logs/ocsf/export`, and `/api/soar/playbooks/:id/export` were reachable by the read-only **viewer** role while every sibling export requires analyst+ — a viewer could bulk-exfiltrate up to 10k raw logs / OCSF rows or dump detection playbooks; each now carries `requireAnalyst`. **(MEDIUM)** the backup and per-table export routes egress the full tenant dataset (including the `security_audit_events` table itself) but emitted **no audit event** — a privileged insider could snapshot/exfiltrate everything with zero record; backup create/download and table export now emit `DATA_EXPORT` audit events (download only after the ownership-scoped resolve). New test: `export-authz-audit` (11). tsc + security gate (769) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.397.0) — Round 272: session cookie Secure + SESSION_SECRET strength hardening.**
 > An adversarial audit of session/cookie/CSRF/CORS found the stack otherwise well hardened (fixation, full SSO+native revocation, CORS allowlist with no origin reflection, unconditional httpOnly, WS-cookie HMAC). Two defense-in-depth gaps closed. **(MEDIUM/LOW)** the session-cookie `Secure` flag was contingent on `NODE_ENV==='production'`, so a prod deploy that forgets to set `NODE_ENV` served the cookie **without `Secure`** (MITM/downgrade capture) — an explicit `COOKIE_SECURE=true` now forces it ON in any env, and a loud boot warning fires whenever the cookie lacks `Secure`. **(LOW)** the `SESSION_SECRET` boot gate accepted 16-char/repeated/placeholder secrets (the value signs the session cookie **and** the WS auth HMAC) — it now rejects the documented placeholder and low-distinct strings outright and warns below 32 chars. New test: `session-cookie-secret-hardening` (11). tsc + security gate (769) green. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.396.0) — Round 263: ExQL NOT-compound evasion + multistats null-skew, Defender/LEEF severity — four correctness fixes.**
