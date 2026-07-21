@@ -5157,9 +5157,29 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!agent) return;
 
       const { hostname, operatingSystem, packages, ports, users, patches, firewall, dependencies, cloudMetadata } = req.body ?? {};
-      const targetHostname = (typeof hostname === "string" && hostname) ? hostname : agent.hostname;
-      if (!targetHostname) {
-        return res.status(400).json({ message: "hostname is required" });
+      // Bind inventory to the agent's ENROLLED identity. The vuln reconcile keys
+      // findings on (tenantId, hostname), so a body hostname taken unverified let
+      // an attacker holding ONE agent's key report a clean inventory under ANOTHER
+      // host's name and flip that host's active vuln findings to "resolved" —
+      // blinding the SIEM to real vulns across the whole tenant fleet from a single
+      // foothold (and equally forge findings onto arbitrary hosts). An agent may
+      // only write/reconcile findings for the hostname it is enrolled as: if the
+      // agent has a registered hostname, use it and ignore a conflicting body value
+      // (log the mismatch, don't reject — FQDN-vs-short-name is legitimate); if it
+      // has none yet, adopt the body hostname and pin it to the agent.
+      let targetHostname: string;
+      if (agent.hostname) {
+        if (typeof hostname === "string" && hostname && hostname !== agent.hostname) {
+          routeLog.warn(`Agent ${agent.id} reported inventory hostname '${String(hostname).slice(0, 128)}' != enrolled '${agent.hostname}'; attributing to enrolled hostname`);
+        }
+        targetHostname = agent.hostname;
+      } else {
+        const bodyHost = (typeof hostname === "string" && hostname) ? hostname : "";
+        if (!bodyHost) {
+          return res.status(400).json({ message: "hostname is required" });
+        }
+        targetHostname = bodyHost;
+        try { await storage.updateAgent(agent.id, { hostname: bodyHost } as any); } catch {}
       }
       // Cloud identity (role NAME only, never credentials) — stamped onto both
       // the network-asset record and the agent row.

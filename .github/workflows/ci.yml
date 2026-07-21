@@ -331,6 +331,8 @@ jobs:
         run: npx tsx tests/audit-write-failure-alarm.test.ts
       - name: API-key read-scope enforcement + superadmin-key tenant pinning (granular read scopes no longer cosmetic)
         run: npx tsx tests/apikey-read-scope-tenant.test.ts
+      - name: Agent inventory bound to enrolled hostname (one agent can't suppress/forge another host's vuln findings)
+        run: npx tsx tests/agent-inventory-hostname-bind.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)
