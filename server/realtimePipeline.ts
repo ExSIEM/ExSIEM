@@ -1953,8 +1953,39 @@ export function startRealtimePipeline(): void {
 
 // ── Alert Notification Dispatch ──────────────────────────────────────────────
 
+// ── Per-tenant notification rate cap (opt-in, default off) ───────────────────
+// A grouped correlation rule fires once per distinct group value with no global
+// cooldown, so an attacker spraying from many source IPs can produce N distinct
+// alerts → N × (connectors + channels) outbound messages (PagerDuty pages, billed
+// Twilio SMS, SendGrid quota) — a cost-amplification / availability vector that can
+// also drown a genuine alert in notification noise. When
+// NOTIFICATION_RATE_LIMIT_PER_MIN > 0, non-critical notifications beyond that
+// per-tenant/minute budget are suppressed (counted + surfaced once per window).
+// CRITICAL severity ALWAYS bypasses the cap so a real page is never dropped.
+// Default 0 = disabled → byte-for-byte current behavior.
+const _notifyRateWindow = new Map<string, { windowStart: number; count: number; suppressed: number }>();
+function notificationRateExceeded(tenantId: string, severity: string): boolean {
+  const limit = parseInt(process.env.NOTIFICATION_RATE_LIMIT_PER_MIN || "0", 10);
+  if (!Number.isFinite(limit) || limit <= 0) return false; // disabled (default)
+  if (String(severity).toLowerCase() === "critical") return false; // never cap criticals
+  const now = Date.now();
+  const w = _notifyRateWindow.get(tenantId);
+  if (!w || now - w.windowStart >= 60_000) {
+    if (w && w.suppressed > 0) {
+      plog.warn(`Tenant ${tenantId}: ${w.suppressed} non-critical notification(s) suppressed by NOTIFICATION_RATE_LIMIT_PER_MIN=${limit} in the last minute`);
+    }
+    _notifyRateWindow.set(tenantId, { windowStart: now, count: 1, suppressed: 0 });
+    return false;
+  }
+  if (w.count >= limit) { w.suppressed++; return true; }
+  w.count++;
+  return false;
+}
+
 export async function dispatchAlertNotifications(alert: any, tenantId: string): Promise<void> {
   try {
+    // Opt-in per-tenant fan-out cap; CRITICAL always passes (see above).
+    if (notificationRateExceeded(tenantId, alert?.severity || "medium")) return;
     const payload = {
       title: `ExSIEM Alert: ${alert.title}`,
       message: alert.description || alert.title || "Security alert triggered",

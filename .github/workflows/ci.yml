@@ -325,6 +325,8 @@ jobs:
         run: npx tsx tests/integration-header-secret.test.ts
       - name: Retention purge is audited (retention_purge_executed event) + forensic export filename sanitized
         run: npx tsx tests/retention-purge-audit.test.ts
+      - name: Per-tenant notification rate cap (opt-in; caps non-critical fan-out, never drops CRITICAL — notification-bomb guard)
+        run: npx tsx tests/notification-rate-cap.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)
