@@ -449,6 +449,12 @@ export const setupSecurity = (app: Express) => {
 import { auditLog as structuredAuditLog, securityLog as structuredSecurityLog, createChildLogger as _auditChildLogger } from './logger';
 const _auditStoreLog = _auditChildLogger('audit-store');
 
+// Count of compliance-critical audit events whose durable/queryable write failed
+// (winston still has the line, but the DB row the audit UI reads is missing).
+// Exposed so /metrics and health can surface a nonzero value as an integrity alarm.
+let durableAuditWriteFailures = 0;
+export function getDurableAuditWriteFailures(): number { return durableAuditWriteFailures; }
+
 // Compliance-critical events that must also land in the DURABLE, queryable
 // security_audit_events DB table (what the admin audit UIs + compliance queries read),
 // not only the rotating winston files. auditLog historically wrote ONLY to winston, so
@@ -545,6 +551,25 @@ export const auditLog = (eventOrObject: string | any, detailsOrReq?: any, req?: 
       } catch (err: any) {
         // Winston already captured this event; log the store failure and move on.
         _auditStoreLog.error(`durable audit-event write failed for '${event}': ${err?.message ?? String(err)}`);
+        // Make the GAP visible. A compliance-critical event (user/role/tenant
+        // deletion, MFA disable, retention purge, data export) whose queryable
+        // audit row was silently dropped is exactly what an attacker wants — the
+        // action succeeded but the trail the audit UI/compliance queries read is
+        // missing. Surface a distinct high-severity `audit_write_failed` security
+        // event (which flows into the platform's own security-event stream /
+        // alerting) and bump a counter, so a durable-audit gap is loud rather than
+        // buried in an error log. Still NON-BLOCKING: the originating action is not
+        // rolled back — this is observability, not a fail-closed gate.
+        durableAuditWriteFailures++;
+        try {
+          structuredSecurityLog(
+            "audit_write_failed",
+            { failedEvent: event, error: err?.message ?? String(err), tenantId: userInfo?.tenantId ?? null, userId: userInfo?.id ?? null },
+            "critical",
+            userInfo,
+            request,
+          );
+        } catch { /* never let the alarm itself throw out of the audit path */ }
       }
     })();
   }

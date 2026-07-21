@@ -17,6 +17,7 @@ import { batchLogWriter } from "../batchLogWriter";
 import { getIngestQueueStats } from "../ingestQueue";
 import { getIngestQueueDrainStats } from "../ingestQueueDrain";
 import { isReplicaConfigured, isReplicaHealthy } from "../db";
+import { getDurableAuditWriteFailures } from "../security";
 
 export function metricsEnabled(): boolean {
   return process.env.METRICS_ENABLED === "true";
@@ -87,6 +88,14 @@ export function renderPrometheus(): string {
   out += line("exsiem_db_replica_healthy",
     "1 when the read replica is healthy and receiving replica-safe reads (0 = reads on primary).",
     "gauge", isReplicaHealthy() ? 1 : 0);
+
+  // ── Audit-trail integrity ───────────────────────────────────────────────────
+  // Nonzero = a compliance-critical event's durable/queryable audit row failed to
+  // write (winston still has the line). Alert on any increase — an action happened
+  // whose queryable trail is missing.
+  out += line("exsiem_audit_durable_write_failures_total",
+    "Compliance-critical audit events whose durable DB write failed (queryable trail gap).",
+    "counter", getDurableAuditWriteFailures());
 
   return out;
 }

@@ -327,6 +327,8 @@ jobs:
         run: npx tsx tests/retention-purge-audit.test.ts
       - name: Per-tenant notification rate cap (opt-in; caps non-critical fan-out, never drops CRITICAL — notification-bomb guard)
         run: npx tsx tests/notification-rate-cap.test.ts
+      - name: Durable audit-write failure alarm (silent DB-write loss → CRITICAL audit_write_failed event + /metrics counter)
+        run: npx tsx tests/audit-write-failure-alarm.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)
