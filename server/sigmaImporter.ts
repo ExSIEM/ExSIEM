@@ -244,17 +244,21 @@ function parseFieldModifier(
       // content (args, paths), so `^`/`$` on the full message misses every event
       // that isn't EXACTLY the value. For those fall back to substring (contains)
       // — recall-favoring and correct, vs the anchored regex that matched nothing.
-      conditions.push(exsiemField === 'message'
-        ? { field: exsiemField, operator: 'contains', value: strVal }
-        : { field: exsiemField, operator: 'regex', value: `(?i)^${escapeRegex(strVal)}` });
+      // A wildcard INSIDE the value is still a Sigma wildcard (`Invoke-*Expression`);
+      // escapeRegex would freeze it to a literal (a permanently-dead rule), so route
+      // a glob-bearing value through the same validated translator the default branch
+      // uses — anchored ^ on a dedicated column, unanchored (recall) on message.
+      conditions.push(globAwareCondition(exsiemField, strVal, 'start'));
     } else if (isEndsWith) {
       // See startswith above — `X$` on the full message misses "…X <args>".
       // e.g. Image|endswith:'\powershell.exe' vs the real "powershell.exe -enc …".
-      conditions.push(exsiemField === 'message'
-        ? { field: exsiemField, operator: 'contains', value: strVal }
-        : { field: exsiemField, operator: 'regex', value: `(?i)${escapeRegex(strVal)}$` });
+      // Wildcards inside the value are honored (see startswith).
+      conditions.push(globAwareCondition(exsiemField, strVal, 'end'));
     } else if (isContains) {
-      conditions.push({ field: exsiemField, operator: 'contains', value: strVal });
+      // `contains` matches the value as a substring anywhere; a wildcard inside the
+      // value (`foo*bar`) is still a Sigma wildcard, so a glob-bearing value must be
+      // translated rather than stored as a literal substring that can never match.
+      conditions.push(globAwareCondition(exsiemField, strVal, 'contains'));
     } else if (hasSigmaGlob(strVal)) {
       // Default (equality) value carrying Sigma wildcards — the single most common
       // Sigma idiom (`Image: '*\powershell.exe'` = endswith, `CommandLine: 'foo*bar'`
@@ -407,6 +411,48 @@ function sigmaGlobToRegex(glob: string): string {
 /** True when a Sigma value carries an UNescaped `*` or `?` wildcard. */
 function hasSigmaGlob(strVal: string): boolean {
   return /(?<!\\)[*?]/.test(strVal);
+}
+
+/**
+ * Build one condition for a `|startswith` / `|endswith` / `|contains` modifier value,
+ * honoring any Sigma wildcard INSIDE the value. Without this a value like
+ * `CommandLine|contains: 'Invoke-*Expression'` would be stored as a literal substring
+ * (`escapeRegex` freezes the `*`), which no real log contains — a permanently-dead
+ * rule an attacker evades by placing any character where the `*` sits. When the value
+ * carries a glob it is routed through `sigmaGlobToRegex` (the same validated path the
+ * default-equality branch uses); otherwise the original literal behavior is preserved.
+ * `pos` selects the anchor: startswith → `^frag`, endswith → `frag$`, contains → `frag`
+ * (all on a dedicated column). A `message`-flattened field carries surrounding args, so
+ * it stays recall-favoring (unanchored / substring), matching the sibling branches.
+ */
+function globAwareCondition(
+  exsiemField: string,
+  strVal: string,
+  pos: 'start' | 'end' | 'contains',
+): ParsedCondition {
+  const isMessage = exsiemField === 'message';
+  if (hasSigmaGlob(strVal)) {
+    const frag = sigmaGlobToRegex(strVal);
+    let rx: string;
+    if (isMessage || pos === 'contains') {
+      rx = `(?i)${frag}`;                     // substring match; frag carries the wildcards
+    } else if (pos === 'start') {
+      rx = `(?i)^${frag}`;
+    } else {
+      rx = `(?i)${frag}$`;
+    }
+    if (!isSafeRegex(rx.replace(/^\(\?[imsx]+\)/i, ""))) {
+      throw new Error(`Unsafe glob-derived regex for field '${exsiemField}' (ReDoS risk)`);
+    }
+    return { field: exsiemField, operator: 'regex', value: rx };
+  }
+  // No wildcard — preserve the original literal semantics.
+  if (pos === 'contains' || isMessage) {
+    return { field: exsiemField, operator: 'contains', value: strVal };
+  }
+  return pos === 'start'
+    ? { field: exsiemField, operator: 'regex', value: `(?i)^${escapeRegex(strVal)}` }
+    : { field: exsiemField, operator: 'regex', value: `(?i)${escapeRegex(strVal)}$` };
 }
 
 /**

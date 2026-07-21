@@ -3981,9 +3981,20 @@ function parseTrendMicro(obj: any): NormalizedLog | null {
       && !(obj.TenantID && (obj.EventName || obj.EventID || obj.Description))) {
     return null;
   }
+  // Trend Micro Vision One / Apex severity vocabulary is Critical|High|Medium|Low|
+  // Informational — an EDR word-enum, not a syslog severity. normalizeLevel maps
+  // Medium/Low → "info" (under-triage), so a Medium ransomware-behavior detection was
+  // tagged like a routine log. Map the enum explicitly, mirroring the Defender/SentinelOne
+  // EDR paths. (RiskLevel is a numeric fallback and stays on normalizeLevel.)
+  const tmSevRaw = obj.Severity != null ? String(obj.Severity).toLowerCase() : "";
+  const trendLevel: "error" | "warn" | "info" | "debug" =
+      tmSevRaw === "critical" || tmSevRaw === "high" ? "error"
+    : tmSevRaw === "medium" ? "warn"
+    : tmSevRaw === "low" || tmSevRaw === "informational" || tmSevRaw === "info" ? "info"
+    : normalizeLevel(obj.Severity || obj.RiskLevel || "medium");
   return {
     timestamp: obj.LogDate || obj.EventTime ? new Date(obj.LogDate || obj.EventTime) : new Date(),
-    source: "trendmicro", level: normalizeLevel(obj.Severity || obj.RiskLevel || "medium"), category: "edr",
+    source: "trendmicro", level: trendLevel, category: "edr",
     message: obj.EventName || obj.Description || obj.EventType || JSON.stringify(obj).substring(0, 300),
     sourceIp: obj.SourceIP || obj.HostIP, destinationIp: obj.DestinationIP,
     user: obj.UserName, hostname: obj.HostName,
@@ -4048,9 +4059,21 @@ function parseSophosCentral(obj: any): NormalizedLog | null {
     return null;
   }
   if (!obj.severity && !obj.endpoint_id) return null;
+  // Sophos Central's Common API `severity` enum is exactly low|medium|high (no
+  // "critical") — an EDR word-enum, not a syslog severity. normalizeLevel maps
+  // medium/low → "info" and only high → "warn", so no Sophos alert could ever reach
+  // "error" and a Medium threat detection was tagged like a routine log (under-triage).
+  // Map explicitly, mirroring the Defender/SentinelOne EDR paths: high is the maximum
+  // Sophos severity (a running-malware detection) → error.
+  const sophosSev = String(obj.severity ?? "").toLowerCase();
+  const sophosLevel: "error" | "warn" | "info" | "debug" =
+      sophosSev === "high" ? "error"
+    : sophosSev === "medium" ? "warn"
+    : sophosSev === "low" ? "info"
+    : normalizeLevel(obj.severity || "medium");
   return {
     timestamp: obj.when || obj.created_at ? new Date(obj.when || obj.created_at) : new Date(),
-    source: "sophos-central", level: normalizeLevel(obj.severity || "medium"), category: "edr",
+    source: "sophos-central", level: sophosLevel, category: "edr",
     message: `${obj.type || ""}: ${obj.name || obj.threat || ""} on ${obj.location || ""}`,
     sourceIp: obj.source_info?.ip,
     // 'user' is the logged-in endpoint user; customer_id is only a tenant id.
@@ -6965,7 +6988,11 @@ function parseBomgar(line: string): NormalizedLog | null {
   return {
     timestamp: new Date(),
     source: "bomgar",
-    level: /terminated|closed|denied/i.test(evType || "") ? "info" : "info",
+    // A denied/failed privileged-remote-access attempt is security-relevant → warn;
+    // routine session lifecycle (started/terminated/closed) stays info. The old ternary
+    // returned "info" on BOTH arms, so the test was inoperative and a denied access
+    // event was tagged identically to a normal session.
+    level: /denied|failed|blocked|unauthorized/i.test(evType || "") ? "warn" : "info",
     category: "privileged_access",
     message: `${evType || "session"} user=${user || ""} customer=${customer || ""}`,
     sourceIp: ip,

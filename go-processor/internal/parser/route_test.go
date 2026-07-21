@@ -41,3 +41,35 @@ func TestSysmonFieldExtraction(t *testing.T) {
 		t.Errorf("Message = %q, want %q", p.Message, "Windows Event 1")
 	}
 }
+
+// The raw fallback's block/deny keyword override must ONLY escalate an
+// informational line to "warn" — it must never LOWER an error inferLevel already
+// derived. reBlocked's tokens (reject|deny|drop|…) co-occur with real errors, so
+// clobbering error→warn silently under-alerts.
+func TestRawBlockKeywordDoesNotDowngradeError(t *testing.T) {
+	cases := []struct {
+		line string
+		want string
+	}{
+		// error-level lines that also carry a block/deny token — must stay "error".
+		{"ERROR: authentication token rejected for user admin", "error"},
+		{"CRITICAL: database access denied - corruption detected", "error"},
+		{"kernel fatal error: packet dropped by driver", "error"},
+		// purely informational line with a block token — escalates to "warn".
+		{"connection blocked by policy for host 10.0.0.5", "warn"},
+		// informational line, no block token — stays "info".
+		{"user session started for account jdoe", "info"},
+	}
+	for _, c := range cases {
+		p := Parse(c.line)
+		if p == nil {
+			t.Fatalf("Parse(%q) returned nil", c.line)
+		}
+		if p.ParserUsed != "raw" {
+			t.Fatalf("Parse(%q): ParserUsed = %q, want raw (test assumes raw fallback)", c.line, p.ParserUsed)
+		}
+		if p.Level != c.want {
+			t.Errorf("Parse(%q): Level = %q, want %q", c.line, p.Level, c.want)
+		}
+	}
+}

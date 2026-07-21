@@ -5624,6 +5624,71 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers parseEDRJson(defender): Severity Medium→warn / High→error (not normalizeLevel fall-through to info)");
 }
 
+// ── 481. Go raw-parser block-keyword override must ONLY escalate, never lower error ─
+{
+  const gp = stripComments(read("go-processor/internal/parser/parser.go"));
+  // reBlocked (reject|deny|drop|…) co-occurs with real errors ("ERROR: token rejected").
+  // The override must be gated on `level == "info"` so it escalates info→warn but never
+  // clobbers an error/warn inferLevel already derived (which would silently under-alert).
+  ok(/if level == "info" && reBlocked\.MatchString\(strings\.ToLower\(line\)\) \{/.test(gp),
+    "go parseRaw: block-keyword escalation must be gated on level=='info' (never downgrade error→warn)");
+}
+
+// ── 482. SOAR checkAndTriggerPlaybooks must enforce the category contract, not always-true eventTypes ─
+{
+  const rt = stripComments(read("server/routes.ts"));
+  // The seeded playbooks trigger on alertCategory/alertCategories/alertTitle (the engine's
+  // checkPlaybookTriggers contract) — NOT `eventTypes`. Matching only on `!conditions.eventTypes`
+  // was always true, so any critical event fired EVERY alert_based playbook (isolate_host/block_ip).
+  ok(/const catList: string\[\] = conditions\.alertCategories\?\.length/.test(rt) &&
+     /const hasTypeConstraint =\s*\n\s*!!conditions\.eventTypes \|\| catList\.length > 0 \|\| !!conditions\.alertTitle;/.test(rt),
+    "routes checkAndTriggerPlaybooks: must match alertCategory/alertCategories/alertTitle, not only eventTypes");
+}
+
+// ── 483. Sigma |contains/|startswith/|endswith must honor embedded wildcards (no dead literal) ─
+{
+  const si = stripComments(read("server/sigmaImporter.ts"));
+  // A wildcard inside a modifier value (`CommandLine|contains: 'Invoke-*Expression'`) is still a
+  // Sigma wildcard; escapeRegex/literal-contains froze it into a permanently-dead rule an attacker
+  // evades. All three modifier branches must route glob-bearing values through globAwareCondition.
+  ok(/function globAwareCondition\(/.test(si) &&
+     /isStartsWith\)[\s\S]{0,600}?globAwareCondition\(exsiemField, strVal, 'start'\)/.test(si) &&
+     /isEndsWith\)[\s\S]{0,400}?globAwareCondition\(exsiemField, strVal, 'end'\)/.test(si) &&
+     /isContains\)[\s\S]{0,400}?globAwareCondition\(exsiemField, strVal, 'contains'\)/.test(si),
+    "sigmaImporter: contains/startswith/endswith modifiers must honor embedded Sigma wildcards via globAwareCondition");
+}
+
+// ── 484. /api/storage/usage must read the real fileSizeBytes column, not phantom size fields ─
+{
+  const rt = stripComments(read("server/routes.ts"));
+  // log_object_references stores bytes in file_size_bytes (fileSizeBytes) — there is no
+  // compressedSize/originalSize column, so the old `(ref as any).compressedSize || ...` always
+  // resolved to 0 and the endpoint reported 0 bytes for every tenant.
+  ok(/const size = Number\(\(ref as any\)\.fileSizeBytes\) \|\| 0;/.test(rt) &&
+     !/\(ref as any\)\.compressedSize/.test(rt),
+    "routes /api/storage/usage: must sum fileSizeBytes (not the non-existent compressedSize/originalSize)");
+}
+
+// ── 485. Trend Micro / Sophos EDR severity enums must map explicitly (not normalizeLevel fall-through) ─
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // Both are EDR word-enums (Trend: Critical|High|Medium|Low|Informational; Sophos: low|medium|high)
+  // that normalizeLevel under-triages (medium→info). Map explicitly like the Defender/SentinelOne paths.
+  ok(/const trendLevel:[^\n]*\n\s*tmSevRaw === "critical" \|\| tmSevRaw === "high" \? "error"\s*\n\s*: tmSevRaw === "medium" \? "warn"/.test(lp),
+    "logParsers trendmicro: Severity enum High/Critical→error, Medium→warn (not normalizeLevel fall-through)");
+  ok(/const sophosLevel:[^\n]*\n\s*sophosSev === "high" \? "error"\s*\n\s*: sophosSev === "medium" \? "warn"/.test(lp),
+    "logParsers sophos-central: severity enum high→error, medium→warn (not normalizeLevel fall-through)");
+}
+
+// ── 486. Bomgar privileged-access level must escalate denied/failed to warn (no dead ternary) ─
+{
+  const lp = stripComments(read("server/logParsers.ts"));
+  // The old ternary returned "info" on BOTH arms, so a denied privileged-remote-access attempt was
+  // tagged like a routine session. A denied/failed/blocked/unauthorized event must be warn.
+  ok(/level: \/denied\|failed\|blocked\|unauthorized\/i\.test\(evType \|\| ""\) \? "warn" : "info"/.test(lp),
+    "logParsers bomgar: denied/failed privileged-access → warn (dead both-arms-info ternary removed)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

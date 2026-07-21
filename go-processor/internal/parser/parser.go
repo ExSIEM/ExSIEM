@@ -564,7 +564,12 @@ func parseRaw(line string) *ParsedLog {
 		ip = ips[0]
 	}
 	level := inferLevel(line)
-	if reBlocked.MatchString(strings.ToLower(line)) {
+	// A block/deny keyword marks a noteworthy security action, so escalate a
+	// merely-informational line to "warn". It must ONLY escalate, never lower an
+	// already-derived error/warn: reBlocked's tokens (reject|deny|drop|…) co-occur
+	// constantly with real errors ("ERROR: token rejected", "fatal: packet dropped"),
+	// and clobbering error→warn silently under-alerts on those lines.
+	if level == "info" && reBlocked.MatchString(strings.ToLower(line)) {
 		level = "warn"
 	}
 	msg := truncRunes(line, 500)

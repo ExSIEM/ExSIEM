@@ -6671,22 +6671,35 @@ Be specific, actionable, and concise. Use security terminology.`;
       
       let totalSize = 0;
       let hotTierSize = 0;
+      let warmTierSize = 0;
       let coldTierSize = 0;
       let archiveTierSize = 0;
       let objectCount = objectRefs.length;
-      
+
       for (const ref of objectRefs) {
-        const size = (ref as any).compressedSize || (ref as any).originalSize || 0;
+        // log_object_references stores bytes in `file_size_bytes` (fileSizeBytes,
+        // NOT NULL) — there is no `compressedSize`/`originalSize` column, so the old
+        // `(ref as any).compressedSize || ... || 0` always resolved to 0 and this
+        // endpoint reported 0 bytes for every tenant regardless of GBs stored. The
+        // sibling stats paths (missingRoutes SUM(file_size_bytes), getStorageTierStats)
+        // already use the real column.
+        const size = Number((ref as any).fileSizeBytes) || 0;
         totalSize += size;
-        
-        if (ref.storageTier === 'hot') hotTierSize += size;
-        else if (ref.storageTier === 'cold') coldTierSize += size;
-        else if ((ref.storageTier as string) === 'archive') archiveTierSize += size;
+
+        // storageTier enum is hot|warm|cold|frozen (schema.ts:1023) — there is no
+        // `archive` tier, so the old `=== 'archive'` branch was dead. Bucket every
+        // real tier; `frozen` (the deepest tier) fills the archive line for API compat.
+        const tier = ref.storageTier as string;
+        if (tier === 'hot') hotTierSize += size;
+        else if (tier === 'warm') warmTierSize += size;
+        else if (tier === 'cold') coldTierSize += size;
+        else if (tier === 'frozen') archiveTierSize += size;
       }
-      
+
       res.json({
         totalSize,
         hotTierSize,
+        warmTierSize,
         coldTierSize,
         archiveTierSize,
         objectCount,
@@ -16088,13 +16101,27 @@ Be specific, actionable, and concise. Use security terminology.`;
         const conditions = playbook.triggerConditions as any;
         if (!conditions) continue;
         
-        const matchesSeverity = !conditions.minSeverity || 
-          ['info', 'low', 'medium', 'high', 'critical'].indexOf(severity) >= 
+        const matchesSeverity = !conditions.minSeverity ||
+          ['info', 'low', 'medium', 'high', 'critical'].indexOf(severity) >=
           ['info', 'low', 'medium', 'high', 'critical'].indexOf(conditions.minSeverity);
-        
-        const matchesType = !conditions.eventTypes || 
-          conditions.eventTypes.includes(eventType);
-        
+
+        // Match the category contract the engine's checkPlaybookTriggers enforces
+        // (alertCategory / alertCategories / alertTitle) — the seeded playbooks use
+        // those, NOT `eventTypes`. Keying only on `eventTypes` here meant category was
+        // never checked (`!conditions.eventTypes` is always true), so ANY event with
+        // sufficient severity fired EVERY enabled alert_based playbook — isolate_host /
+        // block_ip on unrelated events. The legacy `eventTypes` form is still accepted.
+        const evLc = String(eventType ?? "").toLowerCase();
+        const catList: string[] = conditions.alertCategories?.length
+          ? conditions.alertCategories
+          : (conditions.alertCategory ? [conditions.alertCategory] : []);
+        const hasTypeConstraint =
+          !!conditions.eventTypes || catList.length > 0 || !!conditions.alertTitle;
+        const matchesType = !hasTypeConstraint ||
+          (conditions.eventTypes ? conditions.eventTypes.includes(eventType) : false) ||
+          (catList.length > 0 ? catList.some((c: string) => String(c).toLowerCase() === evLc) : false) ||
+          (conditions.alertTitle ? evLc.includes(String(conditions.alertTitle).toLowerCase()) : false);
+
         if (matchesSeverity && matchesType) {
           routeLog.info(`Auto-triggering playbook ${playbook.name} for event ${eventType}`);
           executePlaybook(
