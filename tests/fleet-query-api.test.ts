@@ -45,6 +45,10 @@ async function main() {
     const { queryType, params, target, ttlSecs } = body ?? {};
     const validated = validateQuery(queryType, params);
     if (!validated.ok) return { code: 400, message: validated.error };
+    // Mirror the route's audit-reason gate. These fan-out/targeting tests don't
+    // exercise the reason itself, so default a valid one when the case omits it.
+    const reason = typeof body?.reason === "string" ? body.reason : "audit test reason";
+    if (reason.trim().length < 3) return { code: 400, message: "A reason (min 3 chars) is required for audit." };
     const mode = target?.mode;
     if (mode !== "all" && mode !== "group" && mode !== "agents") return { code: 400, message: "bad mode" };
     const ttl = Number.isInteger(ttlSecs) ? Math.min(Math.max(ttlSecs, 30), 3600) : 300;

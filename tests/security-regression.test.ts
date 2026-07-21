@@ -5838,6 +5838,53 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "exqlEngine in-memory stats: computeAgg must delegate to computeStatValue (all fns, null-excluded dc)");
 }
 
+// ── 500. Live-query dispatch must require an audit reason (parity with actions) ─
+{
+  const rt = stripComments(read("server/routes.ts"));
+  // Action dispatch (POST /api/agents/:id/actions) requires a `reason` (min 3)
+  // for the audit trail. Live query reads sensitive host state (process list,
+  // connections, files, users) off endpoints — the same class of privileged
+  // fleet interrogation — and both the single-agent and fleet-broadcast query
+  // routes must enforce the SAME reason so an analyst can't interrogate hosts
+  // with no accountability record.
+  const single = rt.slice(rt.indexOf('app.post("/api/agents/:id/queries"'),
+                          rt.indexOf('app.get("/api/agents/:id/queries"'));
+  ok(/const \{ queryType, params, reason, ttlSecs \} = req\.body/.test(single) &&
+     /typeof reason !== "string" \|\| reason\.trim\(\)\.length < 3/.test(single),
+    "routes single-agent live query must require an audit reason (min 3 chars)");
+  const broadcast = rt.slice(rt.indexOf('app.post("/api/agents/queries/broadcast"'),
+                             rt.indexOf('app.post("/api/agents/queries/broadcast"') + 6500);
+  ok(/const \{ queryType, params, target, reason, ttlSecs \} = req\.body/.test(broadcast) &&
+     /typeof reason !== "string" \|\| reason\.trim\(\)\.length < 3/.test(broadcast),
+    "routes fleet-broadcast live query must require an audit reason (min 3 chars)");
+}
+
+// ── 501. Offense/case free-text is output-encoded at every HTML sink (stored-XSS) ─
+{
+  // ExSIEM stores offense/case titles & descriptions raw (they are incident
+  // evidence that legitimately contains `<script>`-like captured attacker
+  // payloads; stripping on write would corrupt evidence and break exact-match
+  // search). Safety therefore comes from ENCODING AT EVERY SINK — this invariant
+  // locks that encoding so an auditor's "stored verbatim" finding stays a false
+  // positive and a future edit can't silently open a real DOM-XSS.
+  const fe = stripComments(read("server/forensicExporter.ts"));
+  ok(/function esc\(v: unknown\): string/.test(fe) &&
+     /replace\(\/<\/g, "&lt;"\)/.test(fe) && /replace\(\/>\/g, "&gt;"\)/.test(fe),
+    "forensicExporter (text/html export) must define an esc() that entity-encodes < and >");
+  const es = stripComments(read("server/emailService.ts"));
+  ok(/function escapeHtml\(str: string \| null \| undefined\): string/.test(es) &&
+     /replace\(\/<\/g, '&lt;'\)/.test(es),
+    "emailService (HTML email) must define escapeHtml() that entity-encodes <");
+  // The three client dangerouslySetInnerHTML sinks that carry user/offense/alert
+  // text must apply the escape BEFORE injecting — never raw interpolation.
+  const aip = read("client/src/components/AiInvestigationPanel.tsx");
+  ok(/__html: escapeHtml\(/.test(aip),
+    "AiInvestigationPanel dangerouslySetInnerHTML must inject escapeHtml(...) output, not raw text");
+  const sa = read("client/src/pages/siem-alerts.tsx");
+  ok(/__html: _escapeHtml\(/.test(sa),
+    "siem-alerts dangerouslySetInnerHTML must inject _escapeHtml(...) output, not raw text");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

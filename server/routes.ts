@@ -4094,13 +4094,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const tenantId = (req as any).tenantId;
       if (!tenantId) return res.status(400).json({ message: "No tenant context" });
 
-      const { queryType, params, target, ttlSecs } = req.body ?? {};
+      const { queryType, params, target, reason, ttlSecs } = req.body ?? {};
 
       // Same allowlist + param validation as the single-agent live query.
       const validated = validateQuery(queryType, params);
       if (!validated.ok) {
         return res.status(400).json({ message: `Validation failed: ${validated.error}` });
       }
+      // A fleet-wide live query interrogates sensitive host state across up to
+      // MAX_BROADCAST_TARGETS endpoints at once — the highest-blast-radius read
+      // in the fleet. Require an audit `reason` (parity with action dispatch and
+      // the single-agent query) so the broadcast can't bypass the audit trail.
+      if (typeof reason !== "string" || reason.trim().length < 3) {
+        return res.status(400).json({ message: "A reason (min 3 chars) is required for audit." });
+      }
+      const auditReason = reason.trim().slice(0, 2000);
 
       const mode = target?.mode;
       if (mode !== "all" && mode !== "group" && mode !== "agents") {
@@ -4208,7 +4216,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         ipAddress: req.ip || undefined,
         userAgent: req.headers["user-agent"] || undefined,
         status: "success",
-        metadata: { queryType: validated.queryType, batchId: batch.id, totalTargets: targets.length, mode, requestedBy: userId },
+        metadata: { queryType: validated.queryType, batchId: batch.id, totalTargets: targets.length, mode, requestedBy: userId, reason: auditReason },
       } as any);
 
       res.status(201).json({ batchId: batch.id, totalTargets: targets.length });
@@ -4531,11 +4539,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
       if (!agent) return res.status(404).json({ message: "Agent not found" });
       if (!assertTenantAccess(req, res, (agent as any).tenantId, "Agent")) return;
 
-      const { queryType, params, ttlSecs } = req.body ?? {};
+      const { queryType, params, reason, ttlSecs } = req.body ?? {};
       const validated = validateQuery(queryType, params);
       if (!validated.ok) {
         return res.status(400).json({ message: `Validation failed: ${validated.error}` });
       }
+      // A live query reads sensitive host state (process list, network
+      // connections, listening ports, users, arbitrary files) off an endpoint —
+      // the same class of privileged fleet interrogation that action dispatch
+      // requires a justification for. Enforce an audit `reason` here too so a
+      // query can't bypass the accountability trail actions already have.
+      if (typeof reason !== "string" || reason.trim().length < 3) {
+        return res.status(400).json({ message: "A reason (min 3 chars) is required for audit." });
+      }
+      const auditReason = reason.trim().slice(0, 2000);
       const ttl = Number.isInteger(ttlSecs) ? Math.min(Math.max(ttlSecs, 30), 3600) : 300;
 
       const userId = (req as any).user?.id;
@@ -4569,7 +4586,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         ipAddress: req.ip || undefined,
         userAgent: req.headers["user-agent"] || undefined,
         status: "success",
-        metadata: { queryType: validated.queryType, queryId: query.id, requestedBy: userId },
+        metadata: { queryType: validated.queryType, queryId: query.id, requestedBy: userId, reason: auditReason },
       } as any);
 
       res.status(201).json(query);

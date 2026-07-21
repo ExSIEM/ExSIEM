@@ -93,6 +93,8 @@ jobs:
         run: npx tsx tests/live-query-api.test.ts
       - name: Fleet query broadcast (allowlist, target resolution all/group/agents, per-agent signing, fan-out cap, cross-tenant reject, RBAC, batch rollup, aggregation)
         run: npx tsx tests/fleet-query-api.test.ts
+      - name: Live-query dispatch requires an audit reason (single + fleet broadcast, parity with action dispatch)
+        run: npx tsx tests/agent-live-query-reason.test.ts
       - name: Agent threat scanning (known-bad hash + YARA-subset engine, FIM piggyback)
         run: npx tsx tests/agent-threatscan.test.ts
       - name: Threat-rules server (YARA-JSON validator, config-pull assembly, RBAC)

@@ -39,6 +39,7 @@ function FleetQueryInner() {
   const [form, setForm] = useState({
     queryType: "processes",
     name: "", path: "", dir: "", namePattern: "",
+    reason: "",
     ttlSecs: "300",
     targetMode: "all" as "all" | "group" | "agents",
     groupId: "",
@@ -83,7 +84,7 @@ function FleetQueryInner() {
   });
 
   const submit = () => {
-    const { queryType, name, path, dir, namePattern, ttlSecs, targetMode, groupId, agentIds } = form;
+    const { queryType, name, path, dir, namePattern, reason, ttlSecs, targetMode, groupId, agentIds } = form;
     let params: Record<string, unknown> = {};
     if (queryType === "installed_package" || queryType === "service_status") {
       if (!name.trim()) { toast({ title: "Name required", description: "Enter a package/service name.", variant: "destructive" }); return; }
@@ -105,7 +106,11 @@ function FleetQueryInner() {
       target.agentIds = agentIds;
     }
 
-    broadcastMutation.mutate({ queryType, params, target, ttlSecs: parseInt(ttlSecs, 10) || 300 });
+    if (!reason.trim() || reason.trim().length < 3) {
+      toast({ title: "Reason required", description: "Enter a reason (min 3 chars) for the audit trail.", variant: "destructive" }); return;
+    }
+
+    broadcastMutation.mutate({ queryType, params, target, reason: reason.trim(), ttlSecs: parseInt(ttlSecs, 10) || 300 });
   };
 
   const toggleAgent = (id: string) => {
@@ -157,6 +162,11 @@ function FleetQueryInner() {
               <Label className="text-xs text-muted-foreground">Time-to-live (seconds)</Label>
               <Input type="number" value={form.ttlSecs} onChange={(e) => setForm({ ...form, ttlSecs: e.target.value })} />
             </div>
+          </div>
+
+          <div>
+            <Label className="text-xs text-muted-foreground">Reason (required — recorded to the audit trail)</Label>
+            <Input value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} placeholder="Fleet-wide sweep for IOC from offense #1234" />
           </div>
 
           {(form.queryType === "installed_package" || form.queryType === "service_status") && (

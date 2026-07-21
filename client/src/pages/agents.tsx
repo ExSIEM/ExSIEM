@@ -130,8 +130,8 @@ export default function AgentsPage() {
   } | null>(null);
   const [liveQueryAgent, setLiveQueryAgent] = useState<Agent | null>(null);
   const [liveQueryForm, setLiveQueryForm] = useState<{
-    queryType: string; name: string; path: string; dir: string; namePattern: string; ttlSecs: string;
-  }>({ queryType: "processes", name: "", path: "", dir: "", namePattern: "", ttlSecs: "300" });
+    queryType: string; name: string; path: string; dir: string; namePattern: string; reason: string; ttlSecs: string;
+  }>({ queryType: "processes", name: "", path: "", dir: "", namePattern: "", reason: "", ttlSecs: "300" });
 
   const downloadInstaller = async (agent: Agent, os: string, filename: string) => {
     setDownloadingOs(os);
@@ -409,13 +409,13 @@ export default function AgentsPage() {
   });
 
   const openLiveQueryDialog = (agent: Agent) => {
-    setLiveQueryForm({ queryType: "processes", name: "", path: "", dir: "", namePattern: "", ttlSecs: "300" });
+    setLiveQueryForm({ queryType: "processes", name: "", path: "", dir: "", namePattern: "", reason: "", ttlSecs: "300" });
     setLiveQueryAgent(agent);
   };
 
   const submitLiveQuery = () => {
     if (!liveQueryAgent) return;
-    const { queryType, name, path, dir, namePattern, ttlSecs } = liveQueryForm;
+    const { queryType, name, path, dir, namePattern, reason, ttlSecs } = liveQueryForm;
     let params: Record<string, unknown> = {};
     if (queryType === "installed_package" || queryType === "service_status") {
       if (!name.trim()) { toast({ title: "Name required", description: "Enter a package/service name.", variant: "destructive" }); return; }
@@ -427,9 +427,12 @@ export default function AgentsPage() {
       if (!dir.trim() || !namePattern.trim()) { toast({ title: "Dir + pattern required", description: "Enter an absolute directory and a filename pattern (e.g. *.conf).", variant: "destructive" }); return; }
       params = { dir: dir.trim(), namePattern: namePattern.trim() };
     }
+    if (!reason.trim() || reason.trim().length < 3) {
+      toast({ title: "Reason required", description: "Enter a reason (min 3 chars) for the audit trail.", variant: "destructive" }); return;
+    }
     createQueryMutation.mutate({
       agentId: liveQueryAgent.id,
-      body: { queryType, params, ttlSecs: parseInt(ttlSecs, 10) || 300 },
+      body: { queryType, params, reason: reason.trim(), ttlSecs: parseInt(ttlSecs, 10) || 300 },
     });
   };
 
@@ -1368,6 +1371,10 @@ export default function AgentsPage() {
                   </div>
                 </div>
               )}
+              <div>
+                <Label className="text-xs text-muted-foreground">Reason (required — recorded to the audit trail)</Label>
+                <Textarea rows={2} value={liveQueryForm.reason} onChange={(e) => setLiveQueryForm({ ...liveQueryForm, reason: e.target.value })} placeholder="Investigating suspicious process on this host (offense #1234)" />
+              </div>
               <div>
                 <Label className="text-xs text-muted-foreground">Time-to-live (seconds — expires if the agent is offline)</Label>
                 <Input type="number" value={liveQueryForm.ttlSecs} onChange={(e) => setLiveQueryForm({ ...liveQueryForm, ttlSecs: e.target.value })} />
