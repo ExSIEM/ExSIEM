@@ -2,6 +2,34 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.399.0] - 2026-07-21
+
+### Fixed (Round 274 — custom_webhook nested-header secret exposure)
+- **Secrets in a `custom_webhook` connector's free-form `config.headers` were
+  stored in cleartext and readable by any tenant member (LOW — credential
+  exposure).** `sanitizeConfig` (read), `encryptConfigSecrets` (write), and
+  `decryptConfigSecrets` (dispatch) only handled a fixed list of **top-level**
+  config keys. A `custom_webhook` supports a nested `config.headers` object; a
+  secret placed there (`Authorization: Bearer …`, `X-Api-Key: …`, etc. — instead
+  of the dedicated `authHeader` field) was persisted **plaintext** in the jsonb
+  column and returned **in clear** by `GET /api/integrations[/:id]`. Those GET
+  routes are `isAuthenticated`-only, so any tenant member — including a read-only
+  viewer — could read another operator's credential. A shared
+  `isSensitiveHeaderName()` matcher now gates nested-header handling at all three
+  boundaries: encrypted at rest on write (with the same mask-sentinel round-trip
+  so re-saving a masked value never destroys the real secret), masked to the
+  sentinel on read, and decrypted at the dispatch boundary. Non-sensitive headers
+  (`Content-Type`, etc.) pass through untouched.
+- The broader alerting/notification/escalation audit re-verified the SSRF guards
+  (connect-time IP pinning, redirect refusal), cross-tenant channel isolation,
+  chat/HTML/CRLF injection escaping, dedup/suppression correctness, and
+  delivery-honesty as genuinely present — no cross-tenant, injection, or
+  escalation-authz defect found.
+- New gate: `tests/integration-header-secret.test.ts` (15 — behavioral
+  encrypt→mask→decrypt round-trip). Tracked follow-up (MEDIUM): a per-tenant
+  notification rate cap to close the grouped-rule notification-bomb / cost-
+  amplification vector on the dispatch path.
+
 ## [2.398.0] - 2026-07-21
 
 ### Fixed (Round 273 — bulk-export authorization + audit-trail coverage)

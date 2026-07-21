@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.398.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.399.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.398.0) — Round 273: bulk-export authorization + audit-trail coverage.**
+> **Latest (2.399.0) — Round 274: custom_webhook nested-header secret exposure closed.**
+> An adversarial audit of alerting/notification routing found the subsystem otherwise clean (SSRF connect-time pinning + redirect refusal, cross-tenant channel isolation, chat/HTML/CRLF escaping, dedup/suppression correctness all re-verified). One credential-exposure gap (LOW): `sanitizeConfig`/`encryptConfigSecrets`/`decryptConfigSecrets` only handled **top-level** config keys, but a `custom_webhook` supports a nested `config.headers` object — a secret placed there (`Authorization: Bearer …`, `X-Api-Key`, …) was stored **plaintext** and returned **in clear** by `GET /api/integrations[/:id]` (isAuthenticated-only), readable by any tenant member incl. a read-only viewer. A shared `isSensitiveHeaderName()` matcher now masks such headers on read, encrypts them at rest on write (with the mask-sentinel round-trip preserving the real secret), and decrypts them at dispatch; non-sensitive headers pass through. New test: `integration-header-secret` (15, behavioral round-trip). Tracked follow-up (MEDIUM): per-tenant notification rate cap. tsc + security gate (769) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.398.0) — Round 273: bulk-export authorization + audit-trail coverage.**
 > Two adversarial audits (reporting/export, audit-log integrity) found the export subsystem otherwise clean (tenant isolation, CSV formula-injection defense, PDF/HTML escaping, SSRF guards). Two governance gaps closed. **(LOW/MEDIUM)** `GET /api/logs/export`, `/api/logs/ocsf/export`, and `/api/soar/playbooks/:id/export` were reachable by the read-only **viewer** role while every sibling export requires analyst+ — a viewer could bulk-exfiltrate up to 10k raw logs / OCSF rows or dump detection playbooks; each now carries `requireAnalyst`. **(MEDIUM)** the backup and per-table export routes egress the full tenant dataset (including the `security_audit_events` table itself) but emitted **no audit event** — a privileged insider could snapshot/exfiltrate everything with zero record; backup create/download and table export now emit `DATA_EXPORT` audit events (download only after the ownership-scoped resolve). New test: `export-authz-audit` (11). tsc + security gate (769) green. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.397.0) — Round 272: session cookie Secure + SESSION_SECRET strength hardening.**
