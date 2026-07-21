@@ -2892,6 +2892,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // admin mint a superadmin and escape their tenant. roleId is server-managed only
       // (the PATCH /api/users route already excludes it via its .strict() whitelist).
       delete bodyForSchema.roleId;
+      // passwordHash is a SERVER-managed column: never accept it from the client.
+      // The insertUserSchema previously admitted it, so a client could supply a
+      // passwordHash directly — bypassing both the hashing step and the min-length
+      // policy below, and seeding an account with an attacker-known hash. Drop it.
+      delete bodyForSchema.passwordHash;
 
       // Prevent privilege escalation: an admin can only create a user whose role
       // is at or below their own. In particular a tenant admin cannot mint a
@@ -2903,15 +2908,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       // Hash plain-text password if provided (admin user creation)
-      if (bodyForSchema.password && !bodyForSchema.passwordHash) {
+      let computedPasswordHash: string | undefined;
+      if (bodyForSchema.password) {
         // F-011: apply the same minimum-length policy the self-registration path
         // (localAuth.ts) enforces — the admin create-user endpoint previously
         // hashed any password, letting an admin seed a 1-character-password account.
         if (typeof bodyForSchema.password !== 'string' || bodyForSchema.password.length < 8) {
           return res.status(400).json({ message: "Password must be at least 8 characters" });
         }
-        bodyForSchema.passwordHash = await hashPassword(bodyForSchema.password);
-        delete bodyForSchema.password;
+        computedPasswordHash = await hashPassword(bodyForSchema.password);
       }
 
       // Required field guard: the users table allows null email/passwordHash
@@ -2924,9 +2929,26 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "email is required and must be a valid address" });
       }
 
-      const _userDataParsed = insertUserSchema.safeParse(bodyForSchema);
-      if (!_userDataParsed.success) return res.status(400).json({ message: "Validation failed", details: _userDataParsed.error.errors });
-      const userData = _userDataParsed.data;
+      // Mass-assignment guard: only these fields may be set at create time.
+      // insertUserSchema (createInsertSchema minus id/timestamps) still admits
+      // mfaSecret, backupCodes, mfaEnabled, isActive, loginAttempts, lockedUntil —
+      // so an admin could seed an account with an attacker-known MFA secret /
+      // backup codes, a pre-set lockedUntil, etc. A strict whitelist drops all of
+      // them; tenantId (server-forced) and the server-computed passwordHash are
+      // re-attached below. Mirrors the PATCH route's .strict() whitelist.
+      const _createSchema = z.object({
+        email:     z.string().trim().email().max(254),
+        firstName: z.string().trim().max(100).optional(),
+        lastName:  z.string().trim().max(100).optional(),
+        role:      z.enum(["viewer", "analyst", "content_developer", "admin", "superadmin"]).optional(),
+      }).strip();
+      const _createParsed = _createSchema.safeParse(bodyForSchema);
+      if (!_createParsed.success) return res.status(400).json({ message: "Validation failed", details: _createParsed.error.errors });
+      const userData = {
+        ..._createParsed.data,
+        tenantId: effectiveTenantId,
+        ...(computedPasswordHash ? { passwordHash: computedPasswordHash } : {}),
+      } as typeof insertUserSchema._type;
 
       const user = await storage.createUser(userData);
       auditLog(SecurityEvents.USER_CREATED, { userId: user.id, email: user.email }, req);
@@ -3017,6 +3039,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // superadmin may grant the superadmin role.
       if (updateData.role === 'superadmin' && currentUser?.role !== 'superadmin') {
         return res.status(403).json({ message: "Only a superadmin can assign the superadmin role" });
+      }
+      // General role ceiling, mirroring the POST create path: an admin must not be
+      // able to grant a role ABOVE their own — not merely the superadmin special
+      // case above. With the current 5-role ladder the two are equivalent, but the
+      // superadmin-only check is fragile if a role is ever inserted between admin
+      // and superadmin; roleAtLeast makes the ceiling symmetric and future-proof.
+      if (updateData.role !== undefined && !roleAtLeast(currentUser?.role, updateData.role as any)) {
+        return res.status(403).json({ message: `You cannot assign role '${updateData.role}' — it exceeds your own role.` });
       }
 
       const user = await storage.updateUser(id, updateData);
