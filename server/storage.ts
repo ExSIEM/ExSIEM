@@ -3491,11 +3491,26 @@ export class DatabaseStorage implements IStorage {
     if (rowCount !== undefined) patch.rowCount = rowCount;
     if (status === "sent") patch.sentAt = new Date();
     if (status === "completed" || status === "failed") patch.completedAt = new Date();
+    // Mirror updateAgentActionStatus's terminal-state guard: a terminal transition
+    // (from the agent's result callback) may only advance a query still in flight.
+    // Without this, a query the TTL sweep already flipped to "expired" could be
+    // silently RESURRECTED to "completed" by a late/replayed result (the HMAC covers
+    // only agentId|type|params|createdAt, not the rows or the status, and there is
+    // no nonce), and a compromised agent transport could overwrite the result
+    // repeatedly (result-spoofing within the agent's own query).
+    const isTerminal = status === "completed" || status === "failed";
+    const whereClause = isTerminal
+      ? and(eq(agentQueries.id, id), inArray(agentQueries.status, ["pending", "sent"]))
+      : eq(agentQueries.id, id);
     const [updated] = await db.update(agentQueries)
       .set(patch)
-      .where(eq(agentQueries.id, id))
+      .where(whereClause)
       .returning();
-    return updated;
+    if (updated) return updated;
+    // Guarded update matched nothing (already terminal/expired) — return the
+    // current row so callers still get a valid record, not undefined.
+    const [current] = await db.select().from(agentQueries).where(eq(agentQueries.id, id)).limit(1);
+    return current;
   }
 
   // Bulk pending→sent flip on the agent query-poll path — one UPDATE for the whole

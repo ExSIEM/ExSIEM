@@ -4046,7 +4046,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       if (status === "failed") {
-        const errPayload = (req.body?.result && typeof req.body.result === "object") ? req.body.result : { error: String(req.body?.error || "query failed") };
+        // Bound the failed-path payload too: unlike the completed path (which runs
+        // boundResult), the error blob was stored verbatim under only the 10 MB body
+        // cap, so a compromised/owning agent could persist ~10 MB error objects.
+        // Cap the serialized size.
+        const FAILED_PAYLOAD_CAP = 16 * 1024;
+        const rawErr = (req.body?.result && typeof req.body.result === "object") ? req.body.result : { error: String(req.body?.error || "query failed") };
+        let errPayload: any = rawErr;
+        try {
+          const serialized = JSON.stringify(rawErr);
+          if (serialized.length > FAILED_PAYLOAD_CAP) {
+            errPayload = { error: serialized.slice(0, FAILED_PAYLOAD_CAP), truncated: true };
+          }
+        } catch {
+          errPayload = { error: "query failed (unserializable error payload)" };
+        }
         const updated = await storage.updateAgentQueryStatus(queryId, "failed", errPayload, 0);
         await storage.updateAgentLastSeen(agent.id, req.ip);
         return res.json({ message: "recorded", status: updated.status });

@@ -337,6 +337,8 @@ jobs:
         run: npx tsx tests/dashboard-object-authz.test.ts
       - name: Reference-set membership hardening (per-tenant cache cap, per-value length cap, owner/isPublic not client-set)
         run: npx tsx tests/reference-set-hardening.test.ts
+      - name: Live-query result terminal-state guard (no expired-query resurrection/replay) + bounded failed payload
+        run: npx tsx tests/live-query-result-guard.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)
