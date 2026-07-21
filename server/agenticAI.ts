@@ -495,6 +495,32 @@ export async function investigate(query: string, context: InvestigationContext):
   const t0 = Date.now();
   log.info("Investigation started", { query: query.substring(0, 200), tenantId: context.tenantId });
 
+  // Cross-tenant write guard: offenseId flows in unvalidated from the request
+  // body and is used below (Phase 2) to KEY offense-activity INSERTs. Without
+  // this check a tenant-A analyst could pass tenant-B's offense id and inject
+  // "AI:" comment activities into tenant B's offense timeline (a cross-tenant
+  // write / audit-trail pollution). Verify ownership up front; if the offense is
+  // not this tenant's — or ownership can't be confirmed — drop the id so no
+  // activity is written to a foreign offense. The read actions (get_offense etc.)
+  // already tenant-scope their own queries, so dropping it only removes the
+  // unsafe write, never a legitimate cross-tenant read (there is none).
+  if (context.offenseId) {
+    let owned = false;
+    try {
+      const [row] = await db.select({ id: offenses.id }).from(offenses)
+        .where(and(eq(offenses.id, context.offenseId), eq(offenses.tenantId, context.tenantId)))
+        .limit(1);
+      owned = !!row;
+    } catch (e: any) {
+      log.warn(`Offense ownership check failed for ${context.offenseId}: ${e?.message ?? String(e)}`);
+      owned = false; // fail closed on the write path
+    }
+    if (!owned) {
+      log.warn(`Dropping offenseId ${context.offenseId} — not owned by tenant ${context.tenantId}`);
+      context = { ...context, offenseId: undefined };
+    }
+  }
+
   // Phase 1: LLM planning (with regex fallback)
   let plan: Array<{ action: string; params: Record<string, any> }> = [];
   let modelUsed: string | null = null;
