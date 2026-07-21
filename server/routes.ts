@@ -2320,7 +2320,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Export recent security logs as OCSF events (AWS Security Lake / Splunk /
   // Snowflake / Panther ingest), and import foreign OCSF events into the pipeline.
   // GET /api/logs/ocsf/export?limit=N
-  app.get("/api/logs/ocsf/export", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.get("/api/logs/ocsf/export", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
       const limit = Math.min(10_000, Math.max(1, parseInt(req.query.limit as string, 10) || 1000));
@@ -6267,7 +6267,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // Export logs with real database data
-  app.get("/api/logs/export", isAuthenticated, apiLimiter, enforceTenantIsolation, async (req, res) => {
+  app.get("/api/logs/export", isAuthenticated, apiLimiter, requireAnalyst, enforceTenantIsolation, async (req, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const {
@@ -16191,7 +16191,7 @@ Be specific, actionable, and concise. Use security terminology.`;
   });
 
   // ── SOAR Playbook Export ─────────────────────────────────────────────────────
-  app.get("/api/soar/playbooks/:id/export", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.get("/api/soar/playbooks/:id/export", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = (req as any).tenantId;
       const playbook = await storage.getSoarPlaybook(req.params.id);

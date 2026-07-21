@@ -7,6 +7,7 @@ import {
 } from './backupService';
 import { storage } from './storage';
 import { requireAdmin } from './rbac';
+import { auditLog, SecurityEvents } from './security';
 
 export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTenantIsolation: any, apiLimiter: any) {
   // All backup endpoints are admin-only. Backups contain a tenant's entire
@@ -29,6 +30,10 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
       const userId = req.user?.claims?.sub;
       const tenantId = req.tenantId;
       const backup = await createDatabaseBackup(userId, tenantId);
+      // Audit: a backup snapshots the tenant's entire dataset (incl. the audit
+      // trail itself). Bulk export/snapshot must leave a record — these routes
+      // were previously the one privileged data-egress path with no audit event.
+      auditLog(SecurityEvents.DATA_EXPORT, { action: "backup_created", backupId: (backup as any)?.id, tenantId }, req);
       res.json(backup);
     } catch (error: any) {
       backupLog.error(`Error creating backup: ${error?.message ?? String(error)}`, { stack: error?.stack });
@@ -43,6 +48,8 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
       // tenant_id matches, so a foreign or unknown id returns null → 404.
       const result = await downloadBackup(req.params.id, tenantId);
       if (!result) return res.status(404).json({ error: 'Backup not found' });
+      // Audit: full-dataset download is a bulk exfiltration point — record it.
+      auditLog(SecurityEvents.DATA_EXPORT, { action: "backup_downloaded", backupId: req.params.id, filename: result.filename, tenantId }, req);
 
       // Sanitize filename to prevent header injection via Content-Disposition
       const safeFilename = (result.filename || 'backup.json').replace(/[\r\n"\\]/g, '_');
@@ -71,6 +78,9 @@ export function registerBackupRoutes(app: any, isAuthenticated: any, enforceTena
       const format = (req.query.format || 'json') as 'json' | 'csv';
       const result = await exportTableData(req.params.tableName, format, tenantId);
       if (!result) return res.status(404).json({ error: 'Table not found' });
+      // Audit: a per-table dump (which can include the security_audit_events
+      // table itself) is a bulk exfiltration point — record what/how-much left.
+      auditLog(SecurityEvents.DATA_EXPORT, { action: "table_exported", table: req.params.tableName, format, rowCount: result.rowCount, truncated: result.truncated, tenantId }, req);
 
       const safeFilename = (result.filename || 'export').replace(/[\r\n"\\]/g, '_');
       const contentType = format === 'csv' ? 'text/csv' : 'application/json';

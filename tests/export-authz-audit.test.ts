@@ -1,0 +1,80 @@
+/**
+ * Bulk-export authorization + audit-trail coverage.
+ *
+ * From two audits (reporting/export F1, audit-log F3):
+ *
+ *  F1 (LOW/MEDIUM) — three bulk-export routes were reachable by the read-only
+ *  `viewer` role while every sibling export route requires analyst+:
+ *    GET /api/logs/export, GET /api/logs/ocsf/export, GET /api/soar/playbooks/:id/export.
+ *  A viewer could bulk-exfiltrate up to 10k raw logs / OCSF rows / detection
+ *  playbooks. Each now carries `requireAnalyst`, matching the other exports.
+ *
+ *  F3 (MEDIUM) — the backup/table-export routes (full-tenant-dataset egress,
+ *  including the security_audit_events table itself) produced NO audit event —
+ *  a privileged insider could snapshot/exfiltrate everything with zero record.
+ *  Backup create, backup download, and table export now emit
+ *  auditLog(SecurityEvents.DATA_EXPORT, …).
+ *
+ * Source-invariant on routes.ts + backupRoutes.ts.
+ *
+ * Usage: npx tsx tests/export-authz-audit.test.ts
+ */
+import { readFileSync } from "fs";
+import { fileURLToPath } from "url";
+import { dirname, join } from "path";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+
+let passed = 0, failed = 0;
+function ok(cond: boolean, msg: string) {
+  if (cond) { passed++; console.log(`  ✓ ${msg}`); }
+  else { failed++; console.log(`  ✗ FAIL: ${msg}`); }
+}
+
+const routes = readFileSync(join(__dirname, "..", "server", "routes.ts"), "utf8");
+const backup = readFileSync(join(__dirname, "..", "server", "backupRoutes.ts"), "utf8");
+
+console.log("Bulk-export routes require analyst+ (routes.ts):");
+
+// Each route line must include requireAnalyst between isAuthenticated and the handler.
+const EXPORT_ROUTES = [
+  '"/api/logs/export"',
+  '"/api/logs/ocsf/export"',
+  '"/api/soar/playbooks/:id/export"',
+];
+for (const r of EXPORT_ROUTES) {
+  const idx = routes.indexOf(`app.get(${r}`);
+  ok(idx !== -1, `route ${r} located`);
+  const line = routes.slice(idx, routes.indexOf("async", idx));
+  ok(/requireAnalyst/.test(line), `${r} is gated with requireAnalyst`);
+}
+
+console.log("\nBulk-export/backup routes emit a DATA_EXPORT audit event (backupRoutes.ts):");
+
+// The module imports auditLog + SecurityEvents.
+ok(
+  /import\s*\{\s*auditLog,\s*SecurityEvents\s*\}\s*from\s*['"]\.\/security['"]/.test(backup),
+  "backupRoutes imports auditLog + SecurityEvents",
+);
+
+for (const [action, label] of [
+  ["backup_created", "backup creation is audited"],
+  ["backup_downloaded", "backup download is audited"],
+  ["table_exported", "per-table export is audited"],
+] as const) {
+  ok(
+    new RegExp(`auditLog\\(\\s*SecurityEvents\\.DATA_EXPORT\\s*,[\\s\\S]{0,160}?action:\\s*["']${action}["']`).test(backup),
+    label,
+  );
+}
+
+// The download audit must fire only after the ownership-scoped resolve (not on a 404).
+const dlIdx = backup.indexOf("backup_downloaded");
+const notFoundIdx = backup.lastIndexOf("Backup not found", dlIdx);
+ok(
+  notFoundIdx !== -1 && notFoundIdx < dlIdx,
+  "download audit fires after the null-result 404 guard (only on a real egress)",
+);
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed > 0) process.exit(1);
