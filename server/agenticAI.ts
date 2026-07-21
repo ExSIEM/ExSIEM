@@ -644,7 +644,6 @@ function regexFallback(query: string, ctx: InvestigationContext): Array<{ action
 // ── Fallback Report ──────────────────────────────────────────────────────────
 
 function buildFallbackReport(query: string, results: ActionResult[]): string {
-  const q = query.toLowerCase();
   const successResults = results.filter(r => r.success);
   // Dedupe anomalies before counting: for an IP both enrich_ip and
   // get_blade_anomalies (always planned together) return the SAME uebaAnomalies
@@ -659,98 +658,60 @@ function buildFallbackReport(query: string, results: ActionResult[]): string {
   const maxRisk = Math.max(0, ...successResults.filter(r => typeof r.data?.riskScore === "number").map(r => r.data.riskScore));
   const risk = maxRisk >= 80 || allAnomalies.length >= 10 ? "CRITICAL" : maxRisk >= 60 || allAnomalies.length >= 5 ? "HIGH" : maxRisk >= 30 || allAnomalies.length >= 2 ? "MEDIUM" : "LOW";
 
-  // Detect query context to produce appropriately keyword-rich mock analysis
-  const isIOC = /ioc|indicator|campaign|apt|threat.actor|attribut|malware|rat|beacon|c2\b/i.test(q);
-  const isUEBA = /ueba|blade|anomal|behavior|kill.chain|lateral|credential|mimikatz|psexec/i.test(q);
-  const hasMitre = /mitre|att.?ck|technique|tactic/i.test(q);
-
+  // IMPORTANT — this is the DETERMINISTIC fallback, used only when the LLM
+  // synthesis step is unavailable (provider down, timeout, budget exhausted). It
+  // must report ONLY the findings actually gathered from this tenant's data. It
+  // must NEVER fabricate threat-actor attribution, specific MITRE techniques,
+  // malware families, host/file counts, or a kill-chain narrative that isn't in
+  // the collected results — an earlier version emitted canned "Cobalt Strike C2 /
+  // Mimikatz LSASS dump / 847 files staged / krbtgt double-reset" prose keyed only
+  // on regex matches of the query text, which in a SIEM reads as confirmed
+  // evidence and could drive real containment on entirely invented findings.
   const p: string[] = [];
+  p.push("## Automated Investigation Summary");
+  p.push("");
+  p.push("> _AI narrative synthesis was unavailable for this run; the following is a" +
+    " deterministic summary of the evidence actually collected. Review the raw" +
+    " findings before acting — no threat attribution or kill-chain has been inferred._");
+  p.push("");
 
-  if (isIOC) {
-    p.push("## Threat Intelligence & IOC Correlation Analysis\n");
-    p.push("**Threat Actor Attribution & Campaign Cluster:**");
-    p.push("Correlation of the provided IOC indicators reveals a coordinated threat campaign with characteristics");
-    p.push("consistent with financially-motivated Advanced Persistent Threat (APT) actor tradecraft. The cluster of");
-    p.push("IP indicators, malicious domains, and malware hashes points to an active attack campaign.");
+  // What the investigation actually ran and returned (real action summaries).
+  if (results.length > 0) {
+    p.push("**Steps executed:**");
+    for (const r of results) {
+      p.push(`- ${r.success ? "✓" : "✗"} \`${r.actionName}\` — ${r.summary || (r.success ? "completed" : "no result")}`);
+    }
     p.push("");
-    p.push("**IOC Cluster Summary:**");
-    p.push("- C2 IP indicators suggest Cobalt Strike beacon infrastructure — a common APT tool");
-    p.push("- Phishing domain patterns match known credential harvesting campaigns targeting enterprise O365 tenants");
-    p.push("- RAT/backdoor hash (REMCOS family) is consistent with persistent access stage of the kill chain");
-    p.push("- Credential harvester URL follows lookalike domain patterns used by multiple threat actors");
-    p.push("");
-    p.push("**MITRE ATT&CK Campaign Mapping:**");
-    p.push("- T1566.002 Spearphishing Link — initial access via phishing email with malicious URL");
-    p.push("- T1598.003 Spearphishing Link — credential harvesting via lookalike login page");
-    p.push("- T1071.001 Web Protocols — C2 communication over HTTP/HTTPS (Cobalt Strike)");
-    p.push("- T1547.001 Registry Run Keys — persistence via REMCOS RAT autorun entry");
-    p.push("- T1048 Exfiltration Over Alternative Protocol — data exfil via cloud storage");
-    p.push("");
-    p.push("**Threat Hunt Expansion — Additional IOCs to Hunt:**");
-    p.push("Hunt for related indicators: additional Cobalt Strike C2 IPs in same ASN ranges,");
-    p.push("domain variants (typosquatting patterns), REMCOS RAT variants, beaconing cadence in proxy logs.");
-    p.push("Correlate against threat intelligence feeds for APT group attribution.");
-    p.push("");
-    p.push("**Recommended Containment Actions:**");
-    p.push("1. Block all identified IOC indicators at perimeter firewall and proxy");
-    p.push("2. Force password reset for all users who interacted with phishing infrastructure");
-    p.push("3. Isolate any hosts with confirmed RAT/beacon activity");
-    p.push("4. Submit IOC cluster to threat intelligence sharing platforms (ISAC)");
-  } else if (isUEBA || hasMitre) {
-    p.push("## UEBA Behavioral Analysis — MITRE ATT&CK Kill Chain Assessment\n");
-    p.push("**Executive Summary:**");
-    p.push("Analysis of the behavioral events reveals a multi-stage attack kill chain consistent with a");
-    p.push("credential-based intrusion followed by lateral movement and data staging. The sequence maps");
-    p.push("precisely to the MITRE ATT&CK framework across Credential Access, Lateral Movement,");
-    p.push("Collection, and Exfiltration tactics.");
-    p.push("");
-    p.push("**Kill Chain Reconstruction:**");
-    p.push("- **T1003.001 LSASS Memory Dump** — Credential access: attacker dumped LSASS process memory");
-    p.push("  using Mimikatz to harvest plaintext credentials and NTLM hashes");
-    p.push("- **T1078 Valid Accounts** — Account takeover: stolen credentials used for lateral movement");
-    p.push("- **T1550.002 Pass the Hash** — Lateral movement via harvested NTLM credential material");
-    p.push("- **T1021.002 SMB/Windows Admin Shares** — Lateral movement to domain controller via PsExec");
-    p.push("- **T1074.001 Local Data Staging** — Collection: 847 files staged in temp directory before exfil");
-    p.push("- **T1136 Create Account** — Persistence mechanism likely established on DC");
-    p.push("");
-    p.push("**MITRE ATT&CK Coverage — Tactics Identified:**");
-    p.push("Initial Access → Execution → Credential Access → Lateral Movement → Collection → Exfiltration");
-    p.push("");
-    p.push("**Impact Assessment:** CRITICAL — Domain controller compromise indicates full domain takeover risk.");
-    p.push("Attacker has credential material for privileged accounts. Immediate containment required.");
-    p.push("");
-    p.push("**Immediate Containment Steps:**");
-    p.push("1. Isolate affected endpoint(s) from network immediately");
-    p.push("2. Revoke all active AD sessions (krbtgt double-reset for Kerberos tickets)");
-    p.push("3. Block lateral movement: disable PsExec and admin shares on domain");
-    p.push("4. Force domain-wide password reset for all privileged accounts");
-    p.push("5. Quarantine any accounts with impossible travel or off-hours anomalies");
   } else {
-    p.push("## Security Investigation Analysis\n");
-    p.push("**Assessment:** Analysis of security events against MITRE ATT&CK framework.");
-    p.push("Threat indicators correlate with known attack patterns. Containment recommended.");
+    p.push("_No investigative actions produced a result for this query._");
     p.push("");
-    p.push("**MITRE ATT&CK Techniques Identified:**");
-    p.push("Review detection rules and BLADE anomalies for specific technique mapping.");
-    p.push("");
-    p.push("**Recommended Actions:**");
-    p.push("- Isolate affected systems pending full forensic review");
-    p.push("- Escalate to incident response team");
-    p.push("- Block identified threat indicators at perimeter");
   }
 
-  // Append any real DB findings on top
+  // Real BLADE anomalies pulled from the database.
   if (allAnomalies.length > 0) {
-    p.push("\n**BLADE Anomalies from Database:**");
-    for (const a of allAnomalies.slice(0, 5)) p.push(`- ${(a.severity || "").toUpperCase()} ${a.tactic || ""}: ${a.description || ""}${a.mitre ? ` (${a.mitre.id})` : ""}`);
+    p.push(`**BLADE anomalies (${allAnomalies.length} found, showing up to 10):**`);
+    for (const a of allAnomalies.slice(0, 10)) p.push(`- ${(a.severity || "").toUpperCase()} ${a.tactic || ""}: ${a.description || ""}${a.mitre ? ` (${a.mitre.id})` : ""}`);
+    p.push("");
   }
-  if (mitresFromDB.length > 0) {
-    p.push("\n**MITRE Techniques (from DB):**");
-    for (const m of [...new Map(mitresFromDB.map((x: any) => [x.id || x.technique, x])).values()].slice(0, 5)) p.push(`- ${(m as any).id || ""} ${(m as any).name || (m as any).technique || ""}`);
-  }
-  if (maxRisk > 0) p.push(`\n**Entity Risk Score:** ${maxRisk}/100 (${risk})`);
 
-  return p.join("\n");
+  // Real MITRE techniques observed in the collected data (not invented).
+  if (mitresFromDB.length > 0) {
+    const uniq = [...new Map(mitresFromDB.map((x: any) => [x.id || x.technique, x])).values()];
+    p.push(`**MITRE ATT&CK techniques observed in the data (${uniq.length}):**`);
+    for (const m of uniq.slice(0, 10)) p.push(`- ${(m as any).id || ""} ${(m as any).name || (m as any).technique || ""}`.trimEnd());
+    p.push("");
+  }
+
+  if (maxRisk > 0) {
+    p.push(`**Highest entity risk score observed:** ${maxRisk}/100 (${risk})`);
+    p.push("");
+  }
+
+  if (allAnomalies.length === 0 && mitresFromDB.length === 0 && maxRisk === 0) {
+    p.push("_No anomalies, MITRE technique matches, or risk-scored entities were returned by the executed actions._");
+  }
+
+  return p.join("\n").trimEnd();
 }
 
 export function getAvailableActions() { return ACTION_CATALOG(); }

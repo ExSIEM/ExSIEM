@@ -315,6 +315,8 @@ jobs:
         run: npx tsx tests/user-admin-mass-assignment.test.ts
       - name: Agentic AI offense-activity write is tenant-guarded (unvalidated offenseId can't pollute another tenant's timeline)
         run: npx tsx tests/agentic-offense-tenant-write.test.ts
+      - name: Agentic AI fallback report is data-driven, not fabricated (no canned Cobalt Strike/Mimikatz/kill-chain narrative)
+        run: npx tsx tests/agentic-fallback-no-fabrication.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)
