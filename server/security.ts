@@ -281,6 +281,24 @@ export const enforceTenantIsolation = async (req: Request, res: Response, next: 
   // and hand any OIDC user with a crafted role claim a cross-tenant bypass.
   const userRole = user.role;
   if (userRole === "superadmin") {
+    // A superadmin-OWNED API key must NOT inherit the owner's cross-tenant
+    // authority via a client-supplied tenant selector. An API key is a scoped,
+    // non-interactive credential — not the superadmin sitting at the tenant
+    // switcher — so a key the operator believes is "read:logs for tenant X"
+    // could otherwise read/act across ALL tenants by adding one
+    // X-Selected-Tenant: all header. Hard-bind the request to the key's own
+    // tenant and drop the cross-tenant (isSuperAdmin) capability regardless of
+    // ?tenantId/body/header. Role stays superadmin so same-tenant RBAC is
+    // unchanged; only cross-tenant reach is removed. (A dedicated per-key
+    // all-tenants flag could re-enable this deliberately in future.)
+    if ((req as any).authMethod === "api_key") {
+      const keyTenant = (req as any).apiKey?.tenantId || user.tenantId || DEFAULT_TENANT_ID;
+      (req as any).tenantId = keyTenant;
+      user.tenantId = keyTenant;
+      (req as any).isSuperAdmin = false;
+      user.isSuperAdmin = false;
+      return next();
+    }
     (req as any).isSuperAdmin = true;
     user.isSuperAdmin = true;
     // Tenant-view selection (from the top-bar switcher), in priority order:

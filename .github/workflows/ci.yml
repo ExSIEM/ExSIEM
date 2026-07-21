@@ -329,6 +329,8 @@ jobs:
         run: npx tsx tests/notification-rate-cap.test.ts
       - name: Durable audit-write failure alarm (silent DB-write loss → CRITICAL audit_write_failed event + /metrics counter)
         run: npx tsx tests/audit-write-failure-alarm.test.ts
+      - name: API-key read-scope enforcement + superadmin-key tenant pinning (granular read scopes no longer cosmetic)
+        run: npx tsx tests/apikey-read-scope-tenant.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)

@@ -331,12 +331,21 @@ export function apiKeyStrictWriteFloorEnabled(): boolean {
 // /api/audit, /api/integrations, /api/config — data its narrow scope never granted
 // (a confused-deputy exfiltration via a key the UI presents as read-logs-only).
 //
-// Unlike the write-floor there is NO coarse read fallback: only these clearly
-// admin-surface namespaces require a matching read/manage scope; every other read
-// path (logs, offenses, alerts, search, analytics, …) stays allowed, so ordinary
-// scoped integrations are unaffected. Accepted-scope sets include both the read:
-// and the manage:/write: variant (holding manage implies read) plus admin.
+// Two tiers of mapped read namespaces below: the admin-surface tier (user
+// directory, audit trail, tenants, key metadata, stored-secret config) and the
+// DATA tier (logs, alerts, offenses, cases, iocs, threat-intel, ueba, analytics,
+// assets, compliance, reports). The granular read scopes (read:logs, read:alerts,
+// …) were ADVERTISED in the key UI but only the admin tier was gated, so a key
+// scoped e.g. ["read:logs"] inherited the owner's FULL read surface and could read
+// the entire investigation/case/threat-intel surface it was never granted — the
+// granular read scopes were cosmetic. Both tiers are now enforced: for a key with
+// an explicit scope list, a mapped read namespace requires a matching scope
+// (mirroring the write floor's mapped-path enforcement). Unmapped paths stay
+// lenient (no coarse read fallback), so long-tail routes keep working; empty-scope
+// and `admin`-scope keys are allowed above. Accepted-scope sets include the read:
+// scope plus the manage:/write: variant that implies read.
 const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }> = [
+  // ── Admin surface ──────────────────────────────────────────────────────────
   // Users / roles / access-control — user directory + grants.
   { prefixes: ["/api/users", "/api/roles", "/api/access-control", "/api/user-management"], scopes: ["read:users", "manage:users"] },
   // Security audit trail / access history.
@@ -347,6 +356,18 @@ const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }>
   { prefixes: ["/api/api-keys", "/api/apikeys"], scopes: ["manage:config"] },
   // Integrations / connectors / system config / SSO — stored-secret configuration.
   { prefixes: ["/api/config", "/api/settings", "/api/integrations", "/api/siem/integrations", "/api/connectors", "/api/sso", "/api/sso-config"], scopes: ["read:config", "manage:config"] },
+  // ── Data surface (granular read scopes are now enforced, not cosmetic) ──────
+  { prefixes: ["/api/logs", "/api/search", "/api/siem/logs", "/api/siem/search", "/api/live-tail", "/api/livetail", "/api/log-search"], scopes: ["read:logs", "manage:search"] },
+  { prefixes: ["/api/alerts", "/api/siem/alerts"], scopes: ["read:alerts"] },
+  { prefixes: ["/api/offenses", "/api/siem/offenses"], scopes: ["read:offenses"] },
+  { prefixes: ["/api/cases", "/api/siem/cases"], scopes: ["read:cases"] },
+  { prefixes: ["/api/iocs", "/api/ioc", "/api/soc/iocs", "/api/soc/ioc", "/api/v1/iocs", "/api/v1/ioc"], scopes: ["read:ioc", "write:ioc", "manage:threat-intel"] },
+  { prefixes: ["/api/threat-intel", "/api/misp", "/api/dark-web", "/api/darkweb", "/api/community", "/api/taxii", "/api/stix"], scopes: ["read:threat-intel", "manage:threat-intel"] },
+  { prefixes: ["/api/ueba"], scopes: ["read:ueba", "manage:ueba"] },
+  { prefixes: ["/api/analytics", "/api/dashboards", "/api/dashboard", "/api/soc-metrics", "/api/soc-gamification", "/api/attack-paths", "/api/statistics"], scopes: ["read:analytics"] },
+  { prefixes: ["/api/reports", "/api/report-templates"], scopes: ["read:analytics", "manage:reports"] },
+  { prefixes: ["/api/assets", "/api/network-assets", "/api/network"], scopes: ["read:assets"] },
+  { prefixes: ["/api/compliance", "/api/siem/compliance-reports"], scopes: ["read:compliance", "manage:compliance"] },
 ];
 
 export function keyAllowsReadToPath(scopes: string[] | null | undefined, path: string): boolean {
