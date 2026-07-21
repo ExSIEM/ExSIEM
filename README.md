@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.409.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.410.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.409.0) — Round 281: reference-set membership cache + value hardening.**
+> **Latest (2.410.0) — Round 282: live-query result callback terminal-state guard + bounded failed payload.**
+> `updateAgentActionStatus` guards its terminal transition, but the sibling `updateAgentQueryStatus` wrote **unconditionally** (MEDIUM) — so a query the TTL sweep already flipped to `expired` could be silently **resurrected** to `completed` by a late/replayed result (the agent HMAC covers only `agentId|type|params|createdAt`, not the rows or status, no nonce), and a compromised agent could overwrite the result repeatedly. It now mirrors the action guard: a terminal transition only advances a query still in `{pending,sent}`. Also (LOW): the failed-query error blob was stored verbatim under only the 10 MB body cap while the completed path runs `boundResult` — now capped at 16 KiB. New test: `live-query-result-guard` (8). tsc + security gate (769) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.409.0) — Round 281: reference-set membership cache + value hardening.**
 > The detection pipeline builds its `in_referenceset` membership cache from `getAllReferenceSetValues()`, which took a flat `LIMIT 1000000` across **all** tenants with **no ordering** (MEDIUM cross-tenant). Once total entries exceeded the cap the truncation dropped an arbitrary subset — **including other tenants' entries** — silently disabling their reference-set detections; a single tenant could trigger it by bulk-loading its own sets. The cache is now capped **per tenant** via `ROW_NUMBER() PARTITION BY tenant_id` with a deterministic order. Also: each value is capped to 1 KiB (in-memory-Set DoS guard), and `owner`/`isPublic` are no longer client-settable on create/PATCH. New test: `reference-set-hardening` (9). tsc + security gate (769) green. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.408.0) — Round 280: custom-dashboard object-level authorization (private/shared model enforced).**

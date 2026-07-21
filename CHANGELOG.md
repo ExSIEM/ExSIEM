@@ -2,6 +2,31 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.410.0] - 2026-07-21
+
+### Fixed (Round 282 — live-query result callback: terminal-state guard + bounded failed payload)
+- **Expired/replayed live-query result resurrection (MEDIUM).**
+  `updateAgentActionStatus` guards its terminal transition (only advances a row
+  still in `{pending,sent,acknowledged}`), but the sibling
+  `updateAgentQueryStatus` wrote **unconditionally**. So a query the TTL sweep had
+  already flipped to `expired` could be silently **resurrected** to `completed` by a
+  late or replayed result — the agent HMAC covers only
+  `agentId|type|params|createdAt`, not the rows or the status, and there is no nonce
+  — and a compromised agent transport could overwrite the result repeatedly
+  (result-spoofing within the agent's own query). `updateAgentQueryStatus` now
+  mirrors the action guard: a terminal transition only advances a query still in
+  `{pending,sent}`, otherwise the current row is returned unchanged.
+- **Failed-query error blob unbounded (LOW).** The completed path runs
+  `boundResult` (5000 rows / 2 MiB) but the failed path stored the error object
+  verbatim under only the 10 MB body cap, so an owning/compromised agent could
+  persist ~10 MB error blobs repeatedly. The failed path now caps the serialized
+  payload (16 KiB, truncated with a flag).
+
+New gate: `tests/live-query-result-guard.test.ts` (8, source-invariant). The
+WS/live-query/fleet audit re-verified the connection caps, cookie-HMAC auth,
+per-message tenant scoping, command allowlist + signing, cross-tenant target
+resolution, and revocation propagation as genuinely present.
+
 ## [2.409.0] - 2026-07-21
 
 ### Fixed (Round 281 — reference-set membership cache + value hardening)
