@@ -13,16 +13,36 @@ import { auditLog, securityLog, performanceLog, errorLog } from "./logger";
 import { SecurityEvents, authLimiter } from "./security";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
 
-// Fail fast at module load when SESSION_SECRET is missing or too short.
-// Previously a missing/empty secret survived module load and only blew up
-// deep inside express-session on the first request — operators saw a
-// confusing "secret option required" stack trace instead of a clear message.
-// A 16-char min stops trivial defaults like "secret" / "changeme".
-if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 16) {
-  throw new Error(
-    "SESSION_SECRET must be set to a value of at least 16 characters. " +
-    "Generate one with: node -e \"console.log(require('crypto').randomBytes(48).toString('hex'))\"",
-  );
+// Fail fast at module load when SESSION_SECRET is missing, too short, or an
+// obvious low-entropy placeholder. Previously a missing/empty secret survived
+// module load and only blew up deep inside express-session on the first request.
+// This secret signs both the HTTP session cookie and the WebSocket cookie HMAC,
+// so a weak value makes both forgeable.
+{
+  const secret = process.env.SESSION_SECRET;
+  if (!secret || secret.length < 16) {
+    throw new Error(
+      "SESSION_SECRET must be set to a value of at least 16 characters. " +
+      "Generate one with: node -e \"console.log(require('crypto').randomBytes(48).toString('hex'))\"",
+    );
+  }
+  // Reject trivially-weak secrets that meet the length floor but carry almost no
+  // entropy: the documented placeholder, and single-/few-distinct-character
+  // strings (e.g. "aaaaaaaaaaaaaaaa"). A real random secret always passes.
+  const distinct = new Set(secret).size;
+  if (/^YOUR_SUPER_SECURE_SESSION_SECRET_HERE/i.test(secret) || distinct < 8) {
+    throw new Error(
+      "SESSION_SECRET is a low-entropy placeholder or repeated-character string. " +
+      "Generate a real one with: node -e \"console.log(require('crypto').randomBytes(48).toString('hex'))\"",
+    );
+  }
+  // Below the recommended 32-char floor is accepted (to avoid breaking existing
+  // deployments) but warned — this secret protects session and WS-auth integrity.
+  if (secret.length < 32) {
+    authLog.warn(
+      `SESSION_SECRET is only ${secret.length} chars — 32+ is strongly recommended for the value that signs session cookies and the WebSocket auth HMAC.`,
+    );
+  }
 }
 
 function parseUserAgent(ua: string | undefined): string {
@@ -161,11 +181,26 @@ export function getSessionStore() {
 }
 
 export function getSession() {
-  // Secure cookies require HTTPS. Allow override via COOKIE_SECURE=false for
-  // direct installs accessed over plain HTTP (non-Docker, no TLS terminator).
-  const cookieSecure = process.env.COOKIE_SECURE === 'false'
-    ? false
-    : process.env.NODE_ENV === 'production' && process.env.COOKIE_SECURE !== 'false';
+  // Secure cookies require HTTPS. Three explicit outcomes:
+  //   COOKIE_SECURE=true  → force Secure ON in ANY env (safe knob for a prod
+  //                         deploy that forgot to set NODE_ENV=production, which
+  //                         would otherwise silently serve the cookie without
+  //                         Secure and expose it to a network MITM/downgrade).
+  //   COOKIE_SECURE=false → force OFF, for direct installs over plain HTTP
+  //                         (non-Docker, no TLS terminator).
+  //   unset               → ON in production, OFF otherwise (unchanged default).
+  const cookieSecure = process.env.COOKIE_SECURE === 'true'
+    ? true
+    : process.env.COOKIE_SECURE === 'false'
+      ? false
+      : process.env.NODE_ENV === 'production';
+  if (!cookieSecure) {
+    authLog.warn(
+      "Session cookie is being served WITHOUT the Secure flag (COOKIE_SECURE!=true and not NODE_ENV=production). " +
+      "This is expected only for a plain-HTTP install; over any network path the session cookie can be captured. " +
+      "Set COOKIE_SECURE=true (or NODE_ENV=production) behind TLS.",
+    );
+  }
   return session({
     secret: process.env.SESSION_SECRET!,
     store: globalSessionStore,
