@@ -2,6 +2,40 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.393.0] - 2026-07-21
+
+### Fixed (Round 269 — user-administration create/update hardening)
+Adversarial audit of the user/tenant admin handlers (`server/routes.ts`) confirmed
+the two headline risks — **self-elevation to superadmin** and **cross-tenant user
+takeover** — are already correctly closed (triple-guarded role ceiling, forced
+tenantId, per-`:id` tenant re-check, sensitive-field stripping). It found three
+residual integrity gaps, now closed and test-gated:
+
+- **Create-time mass-assignment of sensitive columns (MEDIUM).** `POST /api/users`
+  parsed the whole request body through `insertUserSchema`
+  (`createInsertSchema(users)` minus id/timestamps), which still admits the
+  server-managed columns `mfaSecret`, `backupCodes`, `mfaEnabled`, `isActive`,
+  `loginAttempts`, `lockedUntil`. A tenant admin could therefore seed a new account
+  with an **attacker-known MFA secret / backup codes** or a pre-set `lockedUntil`.
+  (Not a privesc — `tenantId` is forced and `role` ceiling-checked — but a
+  defense-in-depth / integrity hole.) The create path now parses through an
+  explicit `.strip()` **whitelist** (`email`/`firstName`/`lastName`/`role`) and
+  re-attaches only the server-forced `tenantId` and the server-computed
+  `passwordHash`, mirroring the PATCH route's `.strict()` whitelist.
+- **Client-supplied `passwordHash` bypassed the password policy (LOW).** The 8-char
+  minimum and hashing only ran on the `password` field, so passing `passwordHash`
+  directly skipped both. Any client-supplied `passwordHash` is now dropped before
+  use (the column is server-managed).
+- **PATCH role ceiling was a superadmin special-case, not a general ceiling
+  (LOW/defense).** `PATCH /api/users/:id` only blocked granting the literal
+  `"superadmin"`; it now applies a symmetric `roleAtLeast(caller, requestedRole)`
+  ceiling like the create path, future-proofing against a role inserted between
+  admin and superadmin.
+
+New gate: `tests/user-admin-mass-assignment.test.ts` (15, source-invariant).
+Tracked LOW follow-up (availability, self-inflicted by an already-privileged
+actor): no last-active-admin backstop on deactivate/delete.
+
 ## [2.392.0] - 2026-07-21
 
 ### Fixed (Round 268 — IP-access gate: private-range exemption nullified all rules)
