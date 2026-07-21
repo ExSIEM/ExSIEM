@@ -5725,6 +5725,31 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "ingestQueue: _enqueuedTotal must count admitted (insertRes.rowCount), not rows.length incl. ON-CONFLICT no-ops");
 }
 
+// ── 490. Synchronous stitch path must roll offense severity UP + refresh last_updated ─
+{
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  // The F-003 same-log and per-rule stitch branches re-point an alert onto an existing
+  // offense; without rolling severity up (like alertStitchingEngine does), a critical
+  // alert stitched onto a lower-severity offense stays hidden below its true severity
+  // (SmartScore/triage read the STORED severity) and the offense never re-enters the
+  // rescore window. A shared rollupOffenseSql must run before BOTH re-points.
+  ok(/const rollupOffenseSql = \(existingId: string\) => sql`/.test(rp) &&
+     /severity = CASE\s*\n\s*WHEN \(CASE severity WHEN 'critical' THEN 4/.test(rp) &&
+     (rp.match(/await tx\.execute\(rollupOffenseSql\(existingId\)\)/g) || []).length >= 2,
+    "realtimePipeline stitch: both stitch branches must roll offense severity up + bump last_updated before re-pointing the alert");
+}
+
+// ── 491. /alerts/sla/metrics must read the default SLA config row, not a phantom severity column ─
+{
+  const ps = stripComments(read("server/routes/productionSiem.ts"));
+  // sla_configurations has NO `severity` column — per-severity targets are COLUMNS on
+  // one isDefault row. Keying a map on `c.severity` was always empty, collapsing every
+  // threshold to the hardcoded fallback and ignoring the tenant's configured SLA targets.
+  ok(/const slaConfig: any = slaConfigs\.find\(\(s: any\) => s\.isDefault\) \?\? slaConfigs\[0\] \?\? \{\};/.test(ps) &&
+     !/for \(const c of slaConfigs\) \{ if \(c\.severity\) cfgBySev\.set/.test(ps),
+    "/alerts/sla/metrics: must read the isDefault SLA config row's per-severity columns, not a non-existent c.severity");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

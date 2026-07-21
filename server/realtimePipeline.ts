@@ -1571,6 +1571,22 @@ export async function createOffenseFromAlert(alert: any, tenantId: string, log: 
       // Gated on a real source-log id, so evidence-less alerts never over-merge.
       // The source-log lock is acquired BEFORE the per-rule lock below, and every
       // caller follows that order, so the two-lock path stays deadlock-free.
+      // Rank of the incoming alert's severity, used to roll a stitched-onto offense UP
+      // (never down). Mirrors alertStitchingEngine: without this a critical alert stitched
+      // onto a lower-severity offense leaves offenses.severity below its true level, so
+      // SmartScore/severity-sorted triage read the STORED (stale) severity and the critical
+      // detection is hidden. The stitch branches below also refresh last_updated so the
+      // offense re-enters the rescore window (it otherwise never moves on a pure re-point).
+      const incomingRank = alert.severity === 'critical' ? 4 : alert.severity === 'high' ? 3
+        : alert.severity === 'medium' ? 2 : alert.severity === 'low' ? 1 : 0;
+      const rollupOffenseSql = (existingId: string) => sql`
+        UPDATE offenses SET
+          severity = CASE
+            WHEN (CASE severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END) >= ${incomingRank}
+            THEN severity ELSE ${alert.severity} END,
+          last_updated = NOW()
+        WHERE id = ${existingId} AND status IN ('open', 'investigating')`;
+
       if (primaryLogId) {
         await tx.execute(sql`SELECT pg_advisory_xact_lock(${advisoryLock(`offense:${tenantId}:log:${primaryLogId}`)})`);
         const stitched = await tx.execute(sql`
@@ -1585,6 +1601,7 @@ export async function createOffenseFromAlert(alert: any, tenantId: string, log: 
         const stitchedRows = (stitched as any).rows ?? (stitched as any) ?? [];
         if (stitchedRows.length > 0) {
           const existingId = stitchedRows[0].id;
+          await tx.execute(rollupOffenseSql(existingId));
           await tx.execute(sql`UPDATE alerts SET offense_id = ${existingId} WHERE id = ${alert.id}`);
           existingOffenseId = existingId;
           return; // stitched into the same-incident offense — no new offense
@@ -1606,6 +1623,10 @@ export async function createOffenseFromAlert(alert: any, tenantId: string, log: 
         const existingRows = (existing as any).rows ?? (existing as any) ?? [];
         if (existingRows.length > 0) {
           const existingId = existingRows[0].id;
+          // Roll offense severity UP + refresh last_updated (see incomingRank note above)
+          // before re-pointing the alert, so a later higher-severity alert on the same rule
+          // isn't hidden under the offense's original severity.
+          await tx.execute(rollupOffenseSql(existingId));
           await tx.execute(sql`UPDATE alerts SET offense_id = ${existingId} WHERE id = ${alert.id}`);
           // log_count is NOT bumped here — it is incremented below only by the number
           // of NEWLY-mapped unique source logs, so one log producing several stitched

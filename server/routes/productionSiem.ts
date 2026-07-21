@@ -1895,11 +1895,17 @@ router.get("/alerts/sla/metrics", isAuthenticated, enforceTenantIsolation, async
       .where(eq(slaConfigurations.tenantId, tenantId))
       .limit(200);
 
-    const cfgBySev = new Map<string, any>();
-    for (const c of slaConfigs) { if (c.severity) cfgBySev.set(c.severity, c); }
+    // sla_configurations has NO `severity` column — per-severity targets are COLUMNS
+    // (critical/high/…ResponseMinutes) on a single row keyed by isDefault, not one row
+    // per severity. The old `cfgBySev` map keyed on the non-existent `c.severity` was
+    // therefore ALWAYS empty, so every threshold silently collapsed to the hardcoded
+    // fallbacks and the tenant's configured SLA targets were never read (wrong ack/
+    // resolve compliance %). Read the default (or any) policy row, mirroring the sibling
+    // /sla-metrics handler.
+    const slaConfig: any = slaConfigs.find((s: any) => s.isDefault) ?? slaConfigs[0] ?? {};
 
     function getSlaThresholds(sev: string) {
-      const c = cfgBySev.get(sev) ?? {};
+      const c = slaConfig;
       const ackT: number = sev === 'critical' ? (c.criticalResponseMinutes ?? 15) :
                            sev === 'high'     ? (c.highResponseMinutes ?? 60) :
                            sev === 'medium'   ? (c.mediumResponseMinutes ?? 240) :
