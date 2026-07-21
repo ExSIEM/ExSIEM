@@ -15746,7 +15746,13 @@ Be specific, actionable, and concise. Use security terminology.`;
         steps: z.array(z.object({
           name: z.string().min(1).max(200),
           actionType: z.string().min(1).max(50),
-          actionConfig: z.any(),
+          // `action_config` is NOT NULL. z.any() accepts `undefined`, so a step
+          // that omits actionConfig (or sends the legacy `params` field the older
+          // API used) previously inserted NULL → 500. Accept `params` as a legacy
+          // alias and default a missing config to {} in the mapping below so the
+          // create never crashes the DB insert (clean create, no 500).
+          actionConfig: z.any().optional(),
+          params: z.any().optional(),
           onSuccess: z.string().optional(),
           onFailure: z.string().optional(),
           stepOrder: z.number().int().min(0).max(10000).optional(),
@@ -15779,8 +15785,14 @@ Be specific, actionable, and concise. Use security terminology.`;
         // stepOrder optional, so a create-with-steps that omits it hit a NOT NULL
         // violation → 500. Default it to array position (1-based) like the import
         // path does, honoring an explicitly supplied stepOrder when present.
+        // action_config is also NOT NULL: coerce the legacy `params` alias into
+        // actionConfig and default a missing config to {} (strip `params` so it
+        // isn't inserted as an unknown column) — a params-only step no longer 500s.
         await storage.createSoarPlaybookSteps(
-          steps.map((step: any, i: number) => ({ ...step, stepOrder: step.stepOrder ?? i + 1, playbookId: playbook.id }))
+          steps.map((step: any, i: number) => {
+            const { params, ...rest } = step;
+            return { ...rest, actionConfig: step.actionConfig ?? params ?? {}, stepOrder: step.stepOrder ?? i + 1, playbookId: playbook.id };
+          })
         );
       }
 

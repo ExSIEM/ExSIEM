@@ -5197,7 +5197,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 446. v16 F-008: SOAR playbook create defaults step_order (NOT NULL) ────────
 {
   const rt = stripComments(read("server/routes.ts"));
-  ok(/steps\.map\(\(step: any, i: number\) => \(\{ \.\.\.step, stepOrder: step\.stepOrder \?\? i \+ 1, playbookId: playbook\.id \}\)\)/.test(rt),
+  ok(/stepOrder: step\.stepOrder \?\? i \+ 1, playbookId: playbook\.id \}/.test(rt),
     "POST /api/soar/playbooks must default stepOrder on create (step_order is NOT NULL) — F-008");
 }
 
@@ -5883,6 +5883,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const sa = read("client/src/pages/siem-alerts.tsx");
   ok(/__html: _escapeHtml\(/.test(sa),
     "siem-alerts dangerouslySetInnerHTML must inject _escapeHtml(...) output, not raw text");
+}
+
+// ── 502. Session cookie Secure defaults to 'auto' (works over plain-HTTP Quick Start) ─
+{
+  const au = stripComments(read("server/auth.ts"));
+  // The default (COOKIE_SECURE unset) MUST be 'auto', not `NODE_ENV === 'production'`.
+  // The Quick Start Docker runs NODE_ENV=production over plain HTTP; a static
+  // secure:true made express-session SUPPRESS Set-Cookie over http, so login
+  // "succeeded" but no cookie was issued and every request 401'd. 'auto' keys the
+  // Secure flag off the actual connection (via `trust proxy` + `proxy:true`), so it
+  // is ON behind a TLS terminator and OFF over plain HTTP.
+  ok(/\? false\s*\n?\s*: 'auto';/.test(au) && /secure: cookieSecure,/.test(au),
+    "auth.getSession: default cookie Secure must be 'auto' (the ternary else) so plain-HTTP installs still get a Set-Cookie");
+  ok(/proxy: true,/.test(au),
+    "auth.getSession: session must set proxy:true so 'auto' honors X-Forwarded-Proto behind a TLS terminator");
+}
+
+// ── 503. SOAR create-with-steps coerces legacy `params` → actionConfig (no 500) ─
+{
+  const rt = stripComments(read("server/routes.ts"));
+  // action_config is NOT NULL; the create schema's actionConfig: z.any() accepted
+  // undefined, so a legacy `params`-only step inserted NULL → 500. The schema must
+  // accept `params` and the mapping must coerce actionConfig := actionConfig ?? params ?? {}.
+  ok(/actionConfig: z\.any\(\)\.optional\(\),\s*\n\s*params: z\.any\(\)\.optional\(\),/.test(rt),
+    "routes SOAR create: step schema must accept a legacy `params` alias (so Zod doesn't strip it)");
+  ok(/const \{ params, \.\.\.rest \} = step;\s*\n\s*return \{ \.\.\.rest, actionConfig: step\.actionConfig \?\? params \?\? \{\}/.test(rt),
+    "routes SOAR create: step mapping must coerce params→actionConfig and default {} (never insert NULL → no 500)");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

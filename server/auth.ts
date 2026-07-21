@@ -188,17 +188,30 @@ export function getSession() {
   //                         Secure and expose it to a network MITM/downgrade).
   //   COOKIE_SECURE=false → force OFF, for direct installs over plain HTTP
   //                         (non-Docker, no TLS terminator).
-  //   unset               → ON in production, OFF otherwise (unchanged default).
-  const cookieSecure = process.env.COOKIE_SECURE === 'true'
+  //   unset               → 'auto': express-session sets Secure per the ACTUAL
+  //                         connection (via the `trust proxy` setting below), so
+  //                         it is ON behind a TLS proxy (X-Forwarded-Proto=https)
+  //                         and OFF over plain HTTP.
+  //
+  // The default was previously `NODE_ENV === 'production'` (a static boolean).
+  // The Quick Start Docker runs NODE_ENV=production over PLAIN HTTP, so that made
+  // `secure:true` on a non-TLS connection — and express-session then SUPPRESSES
+  // the Set-Cookie header entirely (it won't send a Secure cookie over http),
+  // so login "succeeded" server-side but the client never received a session
+  // cookie and every subsequent request 401'd. 'auto' keys off the real
+  // connection instead, fixing plain-HTTP installs while staying Secure behind
+  // TLS. (`app.set("trust proxy", …)` is configured so X-Forwarded-Proto from a
+  // TLS terminator like Caddy is honored.)
+  const cookieSecure: boolean | 'auto' = process.env.COOKIE_SECURE === 'true'
     ? true
     : process.env.COOKIE_SECURE === 'false'
       ? false
-      : process.env.NODE_ENV === 'production';
-  if (!cookieSecure) {
+      : 'auto';
+  if (cookieSecure === 'auto') {
     authLog.warn(
-      "Session cookie is being served WITHOUT the Secure flag (COOKIE_SECURE!=true and not NODE_ENV=production). " +
-      "This is expected only for a plain-HTTP install; over any network path the session cookie can be captured. " +
-      "Set COOKIE_SECURE=true (or NODE_ENV=production) behind TLS.",
+      "Session cookie Secure flag is 'auto' (set per-connection): ON behind a TLS proxy, OFF over plain HTTP. " +
+      "For a direct plain-HTTP install this is expected; over any network path an http session cookie can be captured. " +
+      "Set COOKIE_SECURE=true behind TLS to force it, or COOKIE_SECURE=false to silence this note on a trusted LAN.",
     );
   }
   return session({
@@ -207,6 +220,7 @@ export function getSession() {
     resave: false,
     saveUninitialized: false,
     rolling: true,               // refresh TTL on every active request
+    proxy: true,                 // honor X-Forwarded-Proto (paired with `trust proxy`) so 'auto' Secure works behind a TLS terminator
     cookie: {
       httpOnly: true,
       secure: cookieSecure,
