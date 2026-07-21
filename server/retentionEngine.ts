@@ -371,6 +371,24 @@ async function runRetentionEnforcement(): Promise<void> {
         if (results.length > 0) {
           const summary = results.map(r => `${r.table}: ${r.deletedCount}`).join(", ");
           rlog.info(`Tenant ${tenant.name} (logs=${ret.logDays}d alerts=${ret.alertDays}d ai=${ret.aiInsightDays}d): ${summary}`);
+          // Audit the destruction. The retention *policy change* was already
+          // auditable, but the purge itself — which erases records including
+          // login_events (the authentication-history trail) — produced no
+          // security-audit event, so an admin could shorten retention (audited)
+          // and then have auth history quietly deleted (unaudited). Record a
+          // durable per-run event with the per-table deleted counts. Best-effort;
+          // lazy import avoids a storage↔engine import cycle.
+          const totalDeleted = results.reduce((n, r) => n + r.deletedCount, 0);
+          import("./storage").then(({ storage }) =>
+            storage.createSecurityAuditEvent({
+              eventType: "retention_purge_executed",
+              severity: "medium",
+              source: "retention_engine",
+              description: `Retention purge deleted ${totalDeleted} record(s) for tenant ${tenant.name}: ${summary}`,
+              details: { tenantId: tenant.id, tables: results, windows: { logDays: ret.logDays, alertDays: ret.alertDays, aiInsightDays: ret.aiInsightDays } },
+              userId: "system", tenantId: tenant.id, ipAddress: "system", userAgent: "retention-engine", outcome: "success",
+            } as any),
+          ).catch((e: any) => rlog.error(`Failed to record retention-purge audit event for ${tenant.id}: ${e?.message ?? String(e)}`));
         }
       } catch (tErr: any) {
         rlog.error(`Retention failed for tenant ${tenant.name} (${tenant.id}); continuing with remaining tenants: ${tErr?.message ?? String(tErr)}`, { stack: tErr?.stack });

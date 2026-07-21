@@ -822,7 +822,12 @@ export async function handleForensicExportRequest(
     );
 
     const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-    const baseFilename = `forensic_${offenseId}_${ts}`;
+    // Sanitize offenseId before it reaches the Content-Disposition header. In
+    // practice a CRLF/quote-bearing id never gets here (collectEvidence looks the
+    // offense up tenant-scoped and throws first, and real ids are UUIDs), but the
+    // safety shouldn't rely on that lookup — defang like the other download routes.
+    const safeOffenseId = String(offenseId).replace(/[^a-zA-Z0-9._-]/g, "_");
+    const baseFilename = `forensic_${safeOffenseId}_${ts}`;
 
     if (format === "json") {
       res.setHeader("Content-Type", "application/json");

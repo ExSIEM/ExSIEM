@@ -323,6 +323,8 @@ jobs:
         run: npx tsx tests/export-authz-audit.test.ts
       - name: custom_webhook nested-header secret hygiene (Authorization/X-Api-Key masked on read, encrypted at rest, decrypted at dispatch)
         run: npx tsx tests/integration-header-secret.test.ts
+      - name: Retention purge is audited (retention_purge_executed event) + forensic export filename sanitized
+        run: npx tsx tests/retention-purge-audit.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)
