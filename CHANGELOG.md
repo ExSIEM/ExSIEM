@@ -2,6 +2,33 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.409.0] - 2026-07-21
+
+### Fixed (Round 281 — reference-set membership cache + value hardening)
+- **Global membership cache capped across all tenants → cross-tenant detection
+  bypass (MEDIUM).** The detection pipeline builds its `in_referenceset` /
+  `not_in_referenceset` membership cache from `getAllReferenceSetValues()`, which
+  took a flat `LIMIT 1000000` across **all** tenants with **no ordering**. Once the
+  total entry count exceeded the cap, the truncation dropped an arbitrary,
+  nondeterministic subset — **including other tenants' entries** — silently
+  disabling their reference-set detections (a cross-tenant detection bypass a
+  single tenant could trigger just by bulk-loading its own sets). The cache is now
+  capped **per tenant** via `ROW_NUMBER() PARTITION BY tenant_id` with a
+  deterministic `ORDER BY`, so one tenant's growth can only ever truncate its own
+  tail.
+- **No per-value length cap (LOW-MEDIUM).** Every reference-set value is held in the
+  in-process membership `Set` on every worker node, so multi-MB values were a
+  memory-pressure DoS. `addReferenceSetEntries` now caps each value to 1 KiB.
+- **`owner`/`isPublic` mass-assignment on reference-set create (LOW).** Create
+  accepted an arbitrary `owner` from the body and passed `isPublic` through; `owner`
+  is now forced to the creator, and `isPublic` (no defined cross-tenant read
+  semantics) is dropped on both create and PATCH.
+
+New gate: `tests/reference-set-hardening.test.ts` (9, source-invariant). This
+clears the reference-set follow-ups from the dashboards audit; the by-id
+reference-set read/update/delete and saved-search paths were already verified
+tenant-scoped.
+
 ## [2.408.0] - 2026-07-21
 
 ### Fixed (Round 280 — custom-dashboard object-level authorization)

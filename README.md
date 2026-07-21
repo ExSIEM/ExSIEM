@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.408.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.409.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.408.0) — Round 280: custom-dashboard object-level authorization (private/shared model enforced).**
+> **Latest (2.409.0) — Round 281: reference-set membership cache + value hardening.**
+> The detection pipeline builds its `in_referenceset` membership cache from `getAllReferenceSetValues()`, which took a flat `LIMIT 1000000` across **all** tenants with **no ordering** (MEDIUM cross-tenant). Once total entries exceeded the cap the truncation dropped an arbitrary subset — **including other tenants' entries** — silently disabling their reference-set detections; a single tenant could trigger it by bulk-loading its own sets. The cache is now capped **per tenant** via `ROW_NUMBER() PARTITION BY tenant_id` with a deterministic order. Also: each value is capped to 1 KiB (in-memory-Set DoS guard), and `owner`/`isPublic` are no longer client-settable on create/PATCH. New test: `reference-set-hardening` (9). tsc + security gate (769) green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.408.0) — Round 280: custom-dashboard object-level authorization (private/shared model enforced).**
 > Custom dashboards have a private/shared model (`createdBy` owner, `isShared` tenant-wide read) plus a per-user share ACL, and the list endpoint enforces private-by-default — but the by-id **read**/**update** and every **widget** CRUD path checked only `tenantId` (MEDIUM intra-tenant IDOR). Any tenant analyst could read another user's **private** dashboard/widgets by id, overwrite them, or flip `isShared` to expose a colleague's private board. A shared `dashboardAccessAllowed()` gate now covers all by-id read + mutation paths: owner/superadmin always, `isShared` grants read only, edit requires an edit/admin share; read-denials 404 (no existence oracle), and `isShared` toggling is owner-only. New test: `dashboard-object-authz` (11). tsc + security gate (769) green. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.407.0) — Round 279: agent inventory bound to enrolled hostname (cross-host vuln-suppression closed).**
