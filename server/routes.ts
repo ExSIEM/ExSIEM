@@ -12488,15 +12488,20 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post("/api/reference-sets", apiLimiter, isAuthenticated, requireContentDev, enforceTenantIsolation, async (req: any, res) => {
     try {
       const userId = (req as any).user?.claims?.sub || (req as any).user?.id;
-      const refSetData = {
+      const refSetData: Record<string, any> = {
         ...req.body,
         // category required by schema; default to 'custom' so minimal payloads
         // ({name, values}) work without forcing every caller to pick one.
         category: req.body.category || "custom",
-        owner: req.body.owner || userId,
+        // owner is the creator — do NOT accept an arbitrary body value.
+        owner: userId,
         tenantId: (req as any).tenantId,
         createdBy: userId
       };
+      // isPublic has no defined cross-tenant read semantics today (no read path
+      // honors it) — drop the client value so it can't be set as a latent footgun
+      // that a future cross-tenant read would silently trust.
+      delete refSetData.isPublic;
 
       const result = insertReferenceSetSchema.safeParse(refSetData);
       if (!result.success) {
@@ -12520,13 +12525,14 @@ Be specific, actionable, and concise. Use security terminology.`;
       const existing = await storage.getReferenceSet(id);
       if (!existing) return res.status(404).json({ message: "Reference set not found" });
       if (!assertTenantAccess(req, res, (existing as any).tenantId, "reference set")) return;
-      // Whitelist mutable fields — prevent tenantId/id/owner injection.
-      const { name, description, category, isPublic, tags } = req.body;
+      // Whitelist mutable fields — prevent tenantId/id/owner injection. isPublic is
+      // deliberately NOT accepted: it has no defined cross-tenant read semantics
+      // today, so allowing it to be toggled is a latent footgun.
+      const { name, description, category, tags } = req.body;
       const updateData: Record<string, any> = {};
       if (name        !== undefined) updateData.name        = name;
       if (description !== undefined) updateData.description = description;
       if (category    !== undefined) updateData.category    = category;
-      if (isPublic    !== undefined) updateData.isPublic    = isPublic;
       if (tags        !== undefined) updateData.tags        = tags;
 
       const refSet = await storage.updateReferenceSet(id, updateData);

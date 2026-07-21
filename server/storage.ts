@@ -2771,7 +2771,12 @@ export class DatabaseStorage implements IStorage {
 
   /** Bulk add values to a set, idempotent per (set, value). Returns rows inserted. */
   async addReferenceSetEntries(referenceSetId: string, tenantId: string, values: string[], addedBy?: string): Promise<number> {
-    const clean = Array.from(new Set(values.map(v => String(v ?? "").trim()).filter(Boolean))).slice(0, 100000);
+    // Cap each value's length (every value is held in the in-process membership
+    // Set on every worker node, so multi-MB values are a memory-pressure DoS) as
+    // well as the per-call count. A reference-set member is an IOC/host/user/CIDR —
+    // 1 KiB is far beyond any legitimate value.
+    const MAX_VALUE_LEN = 1024;
+    const clean = Array.from(new Set(values.map(v => String(v ?? "").trim().slice(0, MAX_VALUE_LEN)).filter(Boolean))).slice(0, 100000);
     if (clean.length === 0) return 0;
     const rows = clean.map(value => ({ referenceSetId, tenantId, value, addedBy: addedBy ?? null }));
     const inserted = await db.insert(referenceSetEntries).values(rows as any).onConflictDoNothing().returning({ id: referenceSetEntries.id });
@@ -2796,14 +2801,26 @@ export class DatabaseStorage implements IStorage {
    * so rules can reference a set by its human name, not its uuid.
    */
   async getAllReferenceSetValues(): Promise<Array<{ tenantId: string | null; name: string; value: string }>> {
-    return await db.select({
-      tenantId: referenceSetEntries.tenantId,
-      name: referencesets.name,
-      value: referenceSetEntries.value,
-    })
-      .from(referenceSetEntries)
-      .innerJoin(referencesets, eq(referenceSetEntries.referenceSetId, referencesets.id))
-      .limit(1000000);
+    // Per-tenant cap so one tenant cannot starve others' membership cache. The old
+    // query took a flat LIMIT 1000000 across ALL tenants with NO ordering, so once
+    // total entries exceeded the global cap the truncation dropped an arbitrary,
+    // nondeterministic subset — including OTHER tenants' entries — silently
+    // disabling their in_referenceset / not_in_referenceset detections (a
+    // cross-tenant detection bypass a single tenant could trigger by bulk-loading
+    // its own sets). ROW_NUMBER() PARTITION BY tenant_id bounds each tenant
+    // independently and orders deterministically, so growth in one tenant can only
+    // ever truncate that tenant's own tail.
+    const PER_TENANT_CAP = 200000;
+    const result: any = await db.execute(sql`
+      SELECT "tenantId", name, value FROM (
+        SELECT rse.tenant_id AS "tenantId", rs.name AS name, rse.value AS value,
+               ROW_NUMBER() OVER (PARTITION BY rse.tenant_id ORDER BY rse.created_at, rse.id) AS rn
+        FROM reference_set_entries rse
+        INNER JOIN referencesets rs ON rse.reference_set_id = rs.id
+      ) t WHERE t.rn <= ${PER_TENANT_CAP}
+    `);
+    const rows = ((result as any).rows ?? result) as Array<{ tenantId: string | null; name: string; value: string }>;
+    return rows.map(r => ({ tenantId: (r as any).tenantId ?? null, name: r.name, value: r.value }));
   }
 
   // Custom Dashboard operations
