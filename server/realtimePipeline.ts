@@ -558,7 +558,9 @@ const GROUPBY_FIELD_ALIASES: Record<string, string> = {
 };
 export function normalizeGroupByField(gb: string | null | undefined): string | null {
   if (!gb) return null;
-  return GROUPBY_FIELD_ALIASES[gb] ?? gb;
+  // The alias keys are lowercase; also match a camelCase spelling (e.g. a rule
+  // authored with groupBy:"userId" must still resolve to the `user` column).
+  return GROUPBY_FIELD_ALIASES[gb] ?? GROUPBY_FIELD_ALIASES[gb.toLowerCase()] ?? gb;
 }
 
 // Whitelist: normalized field name → real security_logs column (SQL-safe literal).
@@ -824,6 +826,105 @@ export function firstConditionCountClause(firstCond: CompiledRule["conditions"][
   }
 }
 
+// ── Field resolution across columns + the normalizedPayload ECS tree ──────────
+// A threshold rule's groupBy/uniqueField can name a real security_logs column
+// (user, sourceIp, …) OR a payload-only attribute that lives in the nested
+// normalizedPayload JSONB (host→host.name, process_name→process.name, url→
+// url.original, …). The old code could only read real columns off the flat entry,
+// so payload-only groups fell back to an UNGROUPED tenant-wide count (F-002). This
+// resolver bridges both so grouping is precise for every field — and when a value
+// truly can't be resolved, the caller FAILS CLOSED (no fire) rather than counting
+// tenant-wide.
+const PAYLOAD_FIELD_PATHS: Record<string, string[]> = {
+  host: ["host.name", "host.hostname"],
+  hostname: ["host.hostname", "host.name"],
+  dst_host: ["destination.hostname"],
+  process_name: ["process.name", "process.executable"],
+  image_name: ["container.image.name"],
+  url: ["url.original", "url.full"],
+  src_mac: ["source.mac"],
+};
+
+function getByPath(obj: any, path: string): unknown {
+  if (obj == null || typeof obj !== "object") return undefined;
+  let cur: any = obj;
+  for (const p of path.split(".")) {
+    if (cur == null || typeof cur !== "object") return undefined;
+    cur = cur[p];
+  }
+  return cur;
+}
+
+// Resolve a logical field to a concrete string on an entry: real column (via the
+// alias map) → normalizedPayload ECS path → rawPayload flat key. "" when absent.
+function resolveEntryField(entry: any, field: string): string {
+  if (!entry || !field) return "";
+  const mapped = normalizeGroupByField(field) ?? field;
+  if (SECURITY_LOG_COLUMN_MAP[mapped]) {
+    const v = entry[mapped];
+    return v != null && v !== "" ? String(v) : "";
+  }
+  const np = entry.normalizedPayload;
+  for (const path of (PAYLOAD_FIELD_PATHS[field] ?? PAYLOAD_FIELD_PATHS[mapped] ?? [])) {
+    const v = getByPath(np, path);
+    if (v != null && v !== "") return String(v);
+  }
+  const rp = entry.rawPayload;
+  if (rp && typeof rp === "object") {
+    const snake = field.replace(/([A-Z])/g, "_$1").toLowerCase();
+    for (const k of [field, mapped, snake]) {
+      const v = (rp as any)[k];
+      if (v != null && v !== "") return String(v);
+    }
+  }
+  return "";
+}
+
+// Hydrate a raw security_logs row (snake_case, from db.execute) into the flat
+// BatchLogEntry shape the in-memory rule evaluator reads, preserving the nested
+// normalizedPayload/rawPayload exactly as the trigger entry carries them — so
+// evaluateRule(candidate) behaves identically to the match that fired the trigger.
+function hydrateThresholdRow(row: any): BatchLogEntry {
+  return {
+    id: row.id,
+    timestamp: row.timestamp,
+    tenantId: row.tenant_id,
+    source: row.source,
+    level: row.level,
+    category: row.category,
+    message: row.message,
+    sourceIp: row.source_ip,
+    destinationIp: row.destination_ip,
+    port: row.port,
+    protocol: row.protocol,
+    action: row.action,
+    user: row.user,
+    threatScore: row.threat_score,
+    normalizedPayload: row.normalized_payload ?? undefined,
+    rawPayload: row.raw_payload ?? undefined,
+  } as any;
+}
+
+// Cap the candidate window fetched for in-memory threshold evaluation. A fire is
+// rare (post-match, cooldown-gated), so this bounded fetch + in-memory pass is off
+// the hot path. If the window genuinely exceeds the cap AND the threshold isn't met
+// on the bounded set, the caller fails closed (never approximates the count).
+const THRESHOLD_CANDIDATE_CAP = 20000;
+async function fetchThresholdCandidates(tenantId: string, start: Date, end: Date, groupByClause: any): Promise<any[]> {
+  const r: any = await db.execute(sql`
+    SELECT id, timestamp, tenant_id, source, level, category, message,
+           source_ip, destination_ip, port, protocol, action, "user",
+           threat_score, normalized_payload, raw_payload
+      FROM security_logs
+     WHERE tenant_id = ${tenantId}
+       AND timestamp >= ${start}
+       AND timestamp <= ${end}
+       ${groupByClause}
+     ORDER BY timestamp DESC
+     LIMIT ${THRESHOLD_CANDIDATE_CAP}`);
+  return (r.rows ?? r) as any[];
+}
+
 // DB-backed threshold check — atomic across all cluster workers.
 // Supports optional groupBy: counts matching events only from the same source/host
 // as the triggering log, so "5 failed logins from same host" works correctly.
@@ -844,17 +945,11 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
   const evtMs = new Date((log as any).timestamp ?? Date.now()).getTime();
   const countWindowStart = new Date((Number.isNaN(evtMs) ? Date.now() : evtMs) - rule.timeWindowMs);
 
-  // Build the window-count filter from the first condition, HONORING its operator.
-  // The old code always emitted `ILIKE '%value%'` regardless of operator, so a
-  // first condition that was a negation (not_contains/not_in/…) counted exactly
-  // the rows the rule wants to EXCLUDE, and a numeric op (bytesOut > 1e9) degraded
-  // to an ILIKE on the wrong column — the count returned 0 and the alert was
-  // never persisted even though the in-memory match already fired. See
-  // firstConditionCountClause: it emits the correct predicate for the operator,
-  // and returns an empty clause (count-all → fire early, never miss) for fields
-  // it can't express in SQL.
-  const firstCond = rule.conditions[0];
-  const patternClause = firstConditionCountClause(firstCond, tenantId);
+  // The window count is now computed by evaluating the COMPLETE rule against the
+  // candidate rows in memory (see below), not by an approximate single-condition
+  // SQL predicate — so regex/unmapped-field conditions no longer degrade to a
+  // tenant-wide count-all (F-001). (firstConditionCountClause is still exported for
+  // callers/tests that want the single-condition SQL fragment.)
   // Single-event rules (threshold <= 1) don't need a window count at all — the
   // in-memory evaluator already confirmed THIS event matches the full rule, so
   // count>=1 is trivially true. Skipping the gate makes single-event numeric /
@@ -868,67 +963,59 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
   let groupVal = "";
   let usePerGroup = false;
   if (rule.groupByField) {
-    // Map field names to DB columns via the shared whitelist (the security_logs
-    // column is literally named `user`, a reserved word, so it is emitted QUOTED).
+    // Resolve the trigger's group value from a real column OR the payload (host→
+    // host.name, process_name→process.name, …). Previously a payload-only group
+    // field fell through to an UNGROUPED tenant-wide count, combining unrelated
+    // hosts/entities into one false offense (F-002). Now: if the event can't be
+    // attributed to a group, FAIL CLOSED (don't fire) — never count tenant-wide.
+    groupVal = resolveEntryField(log, rule.groupByField);
+    if (!groupVal) return;
+    // Per-group cooldown (the rule's global last_triggered can't express it).
+    if (isGroupOnCooldown(rule.id, groupVal, rule.timeWindowMs)) return;
+    usePerGroup = true;
+    // When the group maps to a real column, narrow the candidate fetch in SQL as a
+    // pure optimization; the authoritative grouping is done in memory below.
     const col = SECURITY_LOG_COLUMN_MAP[rule.groupByField];
-    if (col) {
-      // The group field maps to a real column → precise per-group counting.
-      groupVal = String((log as any)[rule.groupByField] ?? "");
-      if (!groupVal) {
-        // A grouped rule counts events that SHARE this group value (e.g. "5 failed
-        // logins from the SAME sourceIp"). A log with no value for a *column*-backed
-        // group field genuinely can't participate in that grouping, and without a
-        // groupVal the window count would run tenant-wide and false-fire. Skip it.
-        return;
-      }
-      // Short-circuit per-group cooldown before hitting the DB. The rule's DB-level
-      // last_triggered is global to the rule; grouped rules would otherwise suppress
-      // all groups once any group fired. The in-memory per-group map gives each
-      // group its own cooldown window.
-      if (isGroupOnCooldown(rule.id, groupVal, rule.timeWindowMs)) return;
-      groupByClause = sql`AND ${sql.raw(col)} = ${groupVal}`;
-      usePerGroup = true;
-    }
-    // else: the group field is a payload-only attribute (host, process_name, url,
-    // namespace, src_mac, admin_user→user is aliased above, …) that lives in the
-    // raw/normalized_payload JSONB, not a top-level security_logs column. The old
-    // code `return`ed here, which meant ~43 built-in threshold rules — including the
-    // CRITICAL "Ransomware File Extension Mass Rename" (groupBy: host, threshold 20)
-    // — could NEVER fire for any log on any tenant. A reliable per-group SQL
-    // restriction isn't expressible for these (normalized_payload is a nested ECS
-    // tree, not a flat key), so fall back to an UNGROUPED tenant-wide count-all
-    // threshold: reachable detection beats permanent silent non-firing, matching
-    // this file's "unmappable ⇒ count-all → never miss" philosophy. The non-grouped
-    // firing branch's global last_triggered cooldown prevents alert storms.
+    if (col) groupByClause = sql`AND ${sql.raw(col)} = ${groupVal}`;
   }
 
-  // uniqueField (distinct-count) support: a rule like Password Spray
-  // {threshold: 10, groupBy: sourceIp, uniqueField: user} means "10 DISTINCT users
-  // from one IP", not 10 events. Previously uniqueField was ignored, so a single
-  // account brute-forced 10× from one IP false-fired the spray alert. When the
-  // field maps to a real column, count DISTINCT of it; otherwise fall back to
-  // COUNT(*) (unchanged behavior, no regression for payload-only fields).
-  const uniqueCol = rule.uniqueField ? SECURITY_LOG_COLUMN_MAP[rule.uniqueField] : undefined;
-  const countExpr = uniqueCol ? sql`COUNT(DISTINCT ${sql.raw(uniqueCol)})` : sql`COUNT(*)`;
-
-  // Cap the count window at the trigger event's own time. Without an upper bound,
-  // replaying/backfilling a log with an OLD timestamp made a rule like "100 events
-  // in 1h" count everything from evtMs-1h all the way to NOW (potentially days of
-  // live traffic), crossing the threshold on unrelated recent events and firing a
-  // false alert for the historical window. For live traffic evtMs ≈ now, so this is
-  // a no-op; it only fences off backfill/replay/clock-skew over-counts.
+  // Cap the count window at the trigger event's own time (see the backfill note in
+  // the fetch below): for live traffic evtMs ≈ now, so this is a no-op; it only
+  // fences off backfill/replay/clock-skew over-counts.
   const evtEnd = new Date(Number.isNaN(evtMs) ? Date.now() : evtMs);
-  const countSubquery = sql`(
-    SELECT ${countExpr} FROM security_logs
-     WHERE tenant_id = ${tenantId}
-       AND timestamp >= ${countWindowStart}
-       AND timestamp <= ${evtEnd}
-       ${patternClause}
-       ${groupByClause}
-  )`;
-  // For single-event rules the window count is meaningless (the match already
-  // happened) and the count filter could wrongly return 0 — gate on TRUE instead.
-  const countGate = skipCountGate ? sql`TRUE` : sql`${countSubquery} >= ${rule.threshold}`;
+
+  // ── Accurate window count via in-memory FULL-rule evaluation ────────────────
+  // F-001: the old SQL count built a predicate from ONLY the first condition and
+  // dropped it entirely for regex/not_regex or unmapped fields → it counted EVERY
+  // tenant event in the window and fired false offenses. We now fetch the bounded
+  // candidate window and evaluate the COMPLETE compiled rule (all conditions, incl.
+  // regex) against each row in memory, then group precisely by the resolved group
+  // value and honor uniqueField (distinct count) — for payload fields too. The
+  // survivors ARE the evidence (F-008: no loose 500-row re-query).
+  let thresholdMet = false;
+  let survivorIds: string[] = [];
+  if (!skipCountGate) {
+    const rows = await fetchThresholdCandidates(tenantId, countWindowStart, evtEnd, groupByClause);
+    const capHit = rows.length >= THRESHOLD_CANDIDATE_CAP;
+    const survivors = rows.map(hydrateThresholdRow).filter((c) => evaluateRule(c, rule));
+    const inScope = rule.groupByField
+      ? survivors.filter((c) => resolveEntryField(c, rule.groupByField!) === groupVal)
+      : survivors;
+    const count = rule.uniqueField
+      ? new Set(inScope.map((c) => resolveEntryField(c, rule.uniqueField!)).filter(Boolean)).size
+      : inScope.length;
+    thresholdMet = count >= rule.threshold;
+    survivorIds = inScope.map((c) => String((c as any).id)).filter(Boolean);
+    // Fail closed: if the window was truncated AND the threshold wasn't already met
+    // on the bounded set, do NOT fire — never substitute an approximate count.
+    if (capHit && !thresholdMet) {
+      plog.warn(`threshold candidate cap (${THRESHOLD_CANDIDATE_CAP}) hit for rule ${rule.id} — failing closed`);
+      return;
+    }
+  }
+  // Feed the accurate in-memory decision into the atomic fire gate below. Single-
+  // event rules (skipCountGate) already confirmed THIS event matches → TRUE.
+  const countGate = skipCountGate ? sql`TRUE` : (thresholdMet ? sql`TRUE` : sql`FALSE`);
 
   let fired = false;
   if (usePerGroup) {
@@ -984,31 +1071,13 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
     // alerts and over-counted every suppressed/deduped fire.
     if (usePerGroup && groupVal) markGroupFired(rule.id, groupVal);
 
-    // F-001 (threshold evidence completeness): a threshold rule fires once for the
-    // whole window but the offense/alert must preserve EVERY contributing event as
-    // evidence — not just the one representative trigger log — so an analyst can
-    // pivot from the offense to all N events that established the threshold. Re-run
-    // the SAME bounded window with the SAME tenant/time/pattern/groupBy predicates
-    // used for the count, and collect the matching log ids. Single-event rules
-    // (skipCountGate) already carry their one log, so skip the extra query for them.
-    let contributingLogIds: string[] | undefined;
-    if (!skipCountGate) {
-      try {
-        const evRows: any = await db.execute(sql`
-          SELECT id FROM security_logs
-           WHERE tenant_id = ${tenantId}
-             AND timestamp >= ${countWindowStart}
-             AND timestamp <= ${evtEnd}
-             ${patternClause}
-             ${groupByClause}
-           ORDER BY timestamp DESC
-           LIMIT 500`);
-        contributingLogIds = ((evRows.rows ?? evRows) as any[]).map((r) => r.id).filter(Boolean);
-      } catch (err: any) {
-        // Fall back to the trigger log only — never let evidence-gathering abort the alert.
-        plog.debug(`threshold evidence gather failed (rule=${rule.id}): ${err?.message ?? String(err)}`);
-      }
-    }
+    // F-001/F-008 (evidence completeness + accuracy): the offense/alert preserves
+    // EVERY contributing event as evidence — and it is now the EXACT set of in-memory
+    // survivors that established the threshold (the rows that passed the full rule and
+    // fell in the trigger's group), not a loose re-query. This is precise (no
+    // unrelated rows) and complete (no silent 500-row truncation). Single-event rules
+    // (skipCountGate) carry only their one trigger log.
+    const contributingLogIds: string[] | undefined = skipCountGate ? undefined : survivorIds;
     await createAlertFromRule(rule, log, groupVal, contributingLogIds);
   }
 }

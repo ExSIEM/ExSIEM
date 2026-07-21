@@ -431,6 +431,8 @@ jobs:
           npx tsx tests/audit-v16-fixes.test.ts
       - name: Multi-event threshold burst window (burst in one flush batch still fires)
         run: npx tsx tests/detection-burst-window.test.ts
+      - name: Threshold detection precision (regex/unmapped conditions + payload-only groupBy count precisely, not tenant-wide)
+        run: npx tsx tests/detection-threshold-precision.test.ts
       - name: Round 246 sweep (EXQL mvexpand OOM cap, cross-tenant offense-log guard)
         run: npx tsx tests/sweep-r246-fixes.test.ts
       - name: Session cookie over plain HTTP (Quick Start login returns Set-Cookie; secure='auto')

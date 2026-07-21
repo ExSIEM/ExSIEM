@@ -4145,26 +4145,35 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "integrationService: errorCount must be an atomic COALESCE(...)+1");
 }
 
-// ── 365. Payload-only groupBy correlation rules must be reachable (no silent permanent non-firing) ─
+// ── 365. Threshold detection integrity: accurate in-memory count + precise grouping (F-001/F-002/F-008) ─
 {
   const rp = read("server/realtimePipeline.ts");
-  // A groupBy field that maps to no security_logs column (host/process_name/url/…)
-  // used to `return` before any count/alert — ~43 built-in threshold rules (incl. the
-  // critical ransomware rename) could NEVER fire. It must now fall back to the
-  // ungrouped count-all firing path (usePerGroup=false) instead of returning.
-  ok(/let usePerGroup = false;/.test(rp),
-    "realtimePipeline: fireIfThresholdMet must gate the grouped firing branch on usePerGroup, not on rule.groupByField");
-  ok(/if \(usePerGroup\) \{[\s\S]{0,900}UPDATE correlation_rules/.test(rp),
-    "realtimePipeline: the per-group firing branch must be entered only when the group field maps to a real column");
-  // The early return must be scoped to the column-backed (col) path only.
-  ok(/const col = SECURITY_LOG_COLUMN_MAP\[rule\.groupByField\];\s*\n\s*if \(col\) \{/.test(rp),
-    "realtimePipeline: only a column-backed groupBy may early-return on an empty group value; payload-only fields fall through");
+  // F-001: the window count must be computed by evaluating the COMPLETE rule against
+  // the candidate rows in memory (all conditions, incl. regex) — NOT an approximate
+  // single-condition SQL predicate that dropped to a tenant-wide count-all for
+  // regex/unmapped fields.
+  ok(/\.map\(hydrateThresholdRow\)\.filter\(\(c\) => evaluateRule\(c, rule\)\)/.test(rp),
+    "realtimePipeline: threshold count must evaluate the full compiled rule in memory over candidates (F-001, no count-all)");
+  ok(/const countGate = skipCountGate \? sql`TRUE` : \(thresholdMet \? sql`TRUE` : sql`FALSE`\);/.test(rp),
+    "realtimePipeline: the fire gate must consume the accurate in-memory decision (thresholdMet), not an SQL count subquery");
+  // F-002: the group value must be resolved from a column OR the payload, and a rule
+  // that can't attribute the event to a group must FAIL CLOSED (never count tenant-wide).
+  ok(/groupVal = resolveEntryField\(log, rule\.groupByField\);\s*\n\s*if \(!groupVal\) return;/.test(rp),
+    "realtimePipeline: payload/column group value resolved via resolveEntryField; unresolvable → fail closed (F-002)");
+  ok(/const inScope = rule\.groupByField\s*\n?\s*\? survivors\.filter\(\(c\) => resolveEntryField\(c, rule\.groupByField!\) === groupVal\)/.test(rp),
+    "realtimePipeline: survivors are grouped by the resolved group value (per-group count, not tenant-wide)");
+  // F-002 must NOT reintroduce the old ungrouped tenant-wide count-all fallback.
+  ok(!/fall back to an UNGROUPED tenant-wide count-all/.test(rp),
+    "realtimePipeline: the old payload-only 'ungrouped tenant-wide count-all' fallback must be gone");
   // Username synonyms must alias to the real user column for precise per-user grouping.
   ok(/account_name: "user", admin_user: "user"/.test(rp),
     "realtimePipeline: username synonyms (account_name/admin_user/…) must alias to the user column");
-  // Count window must be upper-bounded at the trigger event's own time.
-  ok(/AND timestamp <= \$\{evtEnd\}/.test(rp),
-    "realtimePipeline: the threshold count window must be capped at the trigger event time (no backfill over-count)");
+  // F-008: evidence must be the exact in-memory survivors (no loose 500-row re-query).
+  ok(/const contributingLogIds: string\[\] \| undefined = skipCountGate \? undefined : survivorIds;/.test(rp),
+    "realtimePipeline: threshold evidence must be the exact matching survivors (F-008, no 500-row truncation)");
+  // Count window must be upper-bounded at the trigger event's own time (in the fetch).
+  ok(/fetchThresholdCandidates\(tenantId, countWindowStart, evtEnd/.test(rp),
+    "realtimePipeline: the candidate window must be [countWindowStart, evtEnd] (event-time cap, no backfill over-count)");
 }
 
 // ── 366. Offense-note PATCH must persist the full editable field set, not just content/isPrivate ─
@@ -4324,8 +4333,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/referenceSetCache\.get\(tenantId\)\?\.get\(setNameLower\)/.test(rp) &&
      /members\.size > REFSET_COUNT_INLINE_CAP\) return sql``/.test(rp),
     "realtimePipeline reference-set count must resolve members from the per-tenant cache with a size-capped count-all fallback (never-miss)");
-  ok(/const patternClause = firstConditionCountClause\(firstCond, tenantId\)/.test(rp),
-    "realtimePipeline fireIfThresholdMet must pass tenantId so reference-set membership can be resolved");
+  // The threshold count is now computed by the in-memory evaluator, which resolves
+  // reference-set membership against the LOG's tenant (not an SQL-inlined set count).
+  ok(/referenceSetHas\(String\(\(log as any\)\.tenantId \?\? ""\)/.test(rp),
+    "realtimePipeline: reference-set membership is resolved in-memory against the log's tenant (evaluateCondition)");
 }
 
 // ── 379. Warm→cold cutover must be atomic (ref insert + source delete in one tx) ─
@@ -5133,8 +5144,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const rp = stripComments(read("server/realtimePipeline.ts"));
   ok(/createAlertFromRule\(rule, log, groupVal, contributingLogIds\)/.test(rp),
     "fireIfThresholdMet must pass the gathered contributing log ids to createAlertFromRule — F-001");
-  ok(/SELECT id FROM security_logs[\s\S]{0,400}contributingLogIds =/.test(rp),
-    "fireIfThresholdMet must gather the bounded matching-window log ids for threshold evidence — F-001");
+  ok(/const contributingLogIds: string\[\] \| undefined = skipCountGate \? undefined : survivorIds;/.test(rp),
+    "fireIfThresholdMet threshold evidence must be the exact in-memory survivors (F-001/F-008; no loose 500-row re-query)");
   ok(/const evidenceLogIds = \[\.\.\.new Set/.test(rp),
     "createAlertFromRule must build the full evidence-log id set (not just the trigger log) — F-001");
   ok(/source_log_ids = \(\s*SELECT ARRAY\(SELECT DISTINCT/.test(rp),
