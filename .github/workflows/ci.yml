@@ -371,6 +371,8 @@ jobs:
         run: npx tsx tests/poll-credentials-merge.test.ts
       - name: OIDC JIT hardening (new SSO users default viewer, domain allowlist) + SAML login-event pipeline
         run: npx tsx tests/oidc-jit-saml-loginevent.test.ts
+      - name: Syslog events attributed to the matched source's tenant (not the global default) + opt-in strict source-match
+        run: npx tsx tests/syslog-tenant-attribution.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)

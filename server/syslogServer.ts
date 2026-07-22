@@ -513,10 +513,25 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
       if (rawLines.length === 0) return; // whole batch held as a pending event
     }
   }
+  // Optional strict source authentication: in a multi-tenant deployment a syslog
+  // batch from an IP with NO matching Log Sources row is unauthenticated and
+  // otherwise fails open into the default tenant (forged-telemetry injection).
+  // When SYSLOG_REQUIRE_SOURCE_MATCH is set, drop such traffic instead. Default
+  // off = current behavior (ungated ingestion into the default tenant).
+  if (!srcCfg && process.env.SYSLOG_REQUIRE_SOURCE_MATCH === "1") {
+    syslogDropStats.tenantLookupFailed += rawLines.length;
+    return;
+  }
   _dbgPending++;
   _dbgReceived += rawLines.length;
   try {
-  const tenantId = await getOrResolveTenantId();
+  // Attribute the batch to the MATCHED source's tenant (Log Sources row →
+  // tenantId); fall back to the default tenant only when no source row matched.
+  // Previously every syslog event was written to the DEFAULT tenant regardless of
+  // its resolved source — a tenant-isolation break: a genuine tenant-B syslog
+  // device's events landed in the default tenant (and superadmin/default
+  // dashboards), never tenant B.
+  const tenantId = srcCfg?.tenantId || await getOrResolveTenantId();
   if (!tenantId) {
     syslogDropStats.tenantLookupFailed += rawLines.length;
     return;
