@@ -13,6 +13,7 @@ import { logIngestionSources, alerts } from "@shared/schema";
 import { eq, and, isNotNull, ne, sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { wsManager } from "./websocket";
+import { sweepParserDrift } from "./parserHealth";
 
 const log = createChildLogger("source-health-monitor");
 
@@ -126,6 +127,46 @@ async function checkSourceHealth(): Promise<void> {
   } catch (err: any) {
     const _cause = (err as any)?.cause?.message ?? '';
     log.error(`Source health check failed: ${err?.message ?? String(err)}${_cause ? ` | cause: ${_cause}` : ''}`, { stack: err?.stack });
+  }
+
+  // ── Parse-drift sweep ──────────────────────────────────────────────────────
+  // Liveness (above) catches a source going SILENT; this catches the sneakier
+  // failure — the source keeps sending but we've silently stopped UNDERSTANDING
+  // it (fallback-parse spike or dominant-parser flip after a firmware/config
+  // change). Events keep flowing while field extraction and detection coverage
+  // quietly evaporate — the classic legacy-SIEM misparse blind spot.
+  try {
+    const findings = sweepParserDrift();
+    for (const f of findings) {
+      if (!f.tenantId) continue; // can't attribute an alert without a tenant
+      const alertTitle = f.kind === "fallback-spike"
+        ? `Log Source Parse Degraded: ${f.source}`
+        : `Log Source Parser Changed: ${f.source}`;
+      // Cross-node dedup, same pattern as the liveness alerts above.
+      const existing = await db.select({ id: alerts.id }).from(alerts)
+        .where(and(
+          eq(alerts.tenantId, f.tenantId),
+          eq(alerts.title, alertTitle),
+          ne(alerts.status, "resolved"),
+          sql`${alerts.createdAt} > NOW() - interval '6 hours'`,
+        ))
+        .limit(1);
+      if (existing.length > 0) continue;
+      await db.insert(alerts).values({
+        tenantId: f.tenantId,
+        title: alertTitle,
+        description: `Parse drift on log source "${f.source}": ${f.detail}`,
+        severity: "high",
+        status: "new",
+        category: "other",
+        sourceLogIds: [],
+        mitreTechniqueIds: ["T1562.006"], // Indicator Blocking — same class as silent-source
+      } as any);
+      log.warn(`Parse drift alert raised for ${f.source} (${f.kind})`, { tenantId: f.tenantId });
+      wsManager.broadcastToTenant(f.tenantId, "alert_created", { title: alertTitle, severity: "high" });
+    }
+  } catch (err: any) {
+    log.error(`Parse-drift sweep failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
 }
 

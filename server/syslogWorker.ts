@@ -4,7 +4,8 @@
 // Input:  { lines: string[]; sourceIp: string }
 // Output: WorkerEntry[]
 
-import { parseLogLine } from './logParsers.ts';
+import { parseLogLine, _parseRfc3164Utc } from './logParsers.ts';
+import { normalizeParsedLine } from './logNormalizer.ts';
 
 // ── Syslog parsers ────────────────────────────────────────────────────────────
 
@@ -46,19 +47,15 @@ function parseSyslogLine(raw: string) {
   if (m) {
     const pri = parseInt(m[1], 10);
     if (pri < 0 || pri > 191) return null;
-    const now = new Date();
-    let year = now.getFullYear();
-    let d = new Date(`${m[2]} ${year}`);
-    // A localized/garbage month token (the regex only requires \w{3}) yields an
-    // Invalid Date, and .toISOString() on it throws — which would escape the
-    // Piscina worker and drop the entire coalesced batch. Fall back to now().
-    if (!isNaN(d.getTime()) && d.getMonth() === 11 && now.getMonth() === 0) {
-      year -= 1;
-      d = new Date(`${m[2]} ${year}`);
-    }
+    // Deterministic UTC interpretation (env-adjustable via
+    // SYSLOG_TZ_OFFSET_MINUTES) — never the server's local timezone, and the
+    // Dec-in-Jan year rollback is handled inside. A localized/garbage month
+    // token yields null (never an Invalid Date whose .toISOString() would
+    // escape the Piscina worker and drop the whole coalesced batch).
+    const d = _parseRfc3164Utc(m[2]);
     return {
       pri, facility: Math.floor(pri / 8), severity: pri % 8,
-      ts: isNaN(d.getTime()) ? now.toISOString() : d.toISOString(),
+      ts: (d ?? new Date()).toISOString(),
       hostname: m[3], appName: m[4], message: m[5], raw: text,
     };
   }
@@ -302,6 +299,9 @@ export interface WorkerEntry {
   effectiveCategory: string;
   score: number;
   sourceIp: string;
+  // ECS tree built worker-side from the parse result (universal normalization).
+  // Absent on fastLane/noise/unparsed entries.
+  normalizedPayload?: Record<string, unknown>;
 }
 
 // ── Main worker function ──────────────────────────────────────────────────────
@@ -360,6 +360,7 @@ export default function({ lines, sourceIp, fastLane }: { lines: string[]; source
     let parserUsed: string | undefined;
     let effectiveLevel = level;
     let effectiveCategory = category;
+    let normalizedPayload: Record<string, unknown> | undefined;
 
     try {
       // sourceKey = sourceIp + hostname + appName: per-source parser-affinity
@@ -387,6 +388,9 @@ export default function({ lines, sourceIp, fastLane }: { lines: string[]; source
         parserUsed = p.parserUsed;
         effectiveCategory = GENERIC_CATS.has(p.category) ? (category || p.category) : p.category;
         effectiveLevel = (LEVEL_RANK[p.level] ?? 1) >= (LEVEL_RANK[level] ?? 1) ? p.level : level;
+        // Universal normalization: ECS tree built from the parse result, on the
+        // worker thread (parallel across the pool, off the main event loop).
+        normalizedPayload = normalizeParsedLine(p as any) as Record<string, unknown> | undefined;
       }
     } catch { /* keep defaults */ }
 
@@ -399,6 +403,7 @@ export default function({ lines, sourceIp, fastLane }: { lines: string[]; source
       parsedMessage, parsedFields, parserUsed,
       effectiveLevel, effectiveCategory, score,
       sourceIp,
+      normalizedPayload,
     });
   }
 

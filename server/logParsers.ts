@@ -193,6 +193,39 @@ function parseSeverityFromPRI(pri: number): { facility: number; severity: number
 
 // ── Helpers used by extended parsers (batches 136+) ──────────────────────────
 
+// ── RFC3164 timestamp: deterministic UTC interpretation ──────────────────────
+// Classic BSD-syslog timestamps ("Jul 21 14:30:00") carry NO timezone. The old
+// code fed them to `new Date(...)`, which V8 interprets in the SERVER's local
+// timezone — so the same device stream landed at different absolute times
+// depending on where the SIEM happened to run (and any non-UTC server skewed
+// every RFC3164 event by its UTC offset; the classic legacy-SIEM off-by-offset
+// bug). Interpretation is now deterministic: UTC by default, with
+// SYSLOG_TZ_OFFSET_MINUTES for fleets whose devices send local wall-clock time
+// (e.g. -420 for US-Pacific DST senders). This also makes the core engine
+// consistent with the custom-parser engine, which already defaulted to UTC.
+const _RFC3164_MONTHS: Record<string, number> = {
+  Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5,
+  Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11,
+};
+const _SYSLOG_TZ_OFFSET_MIN = (() => {
+  const v = parseInt(process.env.SYSLOG_TZ_OFFSET_MINUTES ?? "0", 10);
+  return Number.isFinite(v) && Math.abs(v) <= 14 * 60 ? v : 0;
+})();
+export function _parseRfc3164Utc(ts: string): Date | null {
+  const m = ts.match(/^([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})/);
+  if (!m) return null;
+  const mon = _RFC3164_MONTHS[m[1]];
+  if (mon === undefined) return null;
+  const now = new Date();
+  let year = now.getUTCFullYear();
+  // December events arriving in January belong to the year that just ended.
+  if (mon === 11 && now.getUTCMonth() === 0) year -= 1;
+  const t = Date.UTC(year, mon, parseInt(m[2], 10), parseInt(m[3], 10), parseInt(m[4], 10), parseInt(m[5], 10))
+          - _SYSLOG_TZ_OFFSET_MIN * 60_000;
+  const d = new Date(t);
+  return isNaN(d.getTime()) ? null : d;
+}
+
 function extractTimestamp(line: string): string {
   const iso = line.match(/\b(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+\-]\d{2}:?\d{2})?)\b/);
   // Guard with isNaN like the branches below: the regex matches structurally-
@@ -207,8 +240,9 @@ function extractTimestamp(line: string): string {
   }
   const rfc3164 = line.match(/^([A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})/);
   if (rfc3164) {
-    const d = new Date(`${rfc3164[1]} ${new Date().getFullYear()}`);
-    if (!isNaN(d.getTime())) return d.toISOString();
+    // Deterministic UTC (env-adjustable) — never the server's local timezone.
+    const d = _parseRfc3164Utc(rfc3164[1]);
+    if (d) return d.toISOString();
   }
   const epochMs = line.match(/\b(1[5-9]\d{11}|2\d{12})\b/);
   if (epochMs) return new Date(parseInt(epochMs[1], 10)).toISOString();
@@ -785,7 +819,7 @@ function parseSyslog3164(line: string): NormalizedLog | null {
   }
 
   return {
-    timestamp: new Date(`${m![2]} ${new Date().getFullYear()}`),
+    timestamp: _parseRfc3164Utc(m![2]) ?? new Date(),
     source: app || host,
     level,
     category: "syslog",
@@ -882,7 +916,7 @@ function parseAuthLog(line: string): NormalizedLog | null {
   }
 
   return {
-    timestamp: new Date(`${m[1]} ${new Date().getFullYear()}`),
+    timestamp: _parseRfc3164Utc(m[1]) ?? new Date(),
     source: m[2],
     level: isFailed ? "warn" : "info",
     category: "authentication",

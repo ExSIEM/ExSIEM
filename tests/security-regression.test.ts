@@ -482,7 +482,11 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const ss = stripComments(read("server/syslogServer.ts"));
   ok(!/maxQueue:\s*Infinity,/.test(ss) && /SYSLOG_MAX_QUEUE/.test(ss),
     "syslogServer.ts: Piscina maxQueue must be bounded (SYSLOG_MAX_QUEUE), not Infinity");
-  ok(/queueSize >= SYSLOG_QUEUE_SHED_AT/.test(ss) && /queueOverflowDropped/.test(ss),
+  // 2.420.0: shedding became two-tier weighted (soft threshold sheds only heavy
+  // sources; hard threshold sheds anyone) — the invariant follows the stronger
+  // shape: depth is still compared against the soft threshold, drops still land
+  // in queueOverflowDropped (now via the per-source attribution helper).
+  ok(/depth >= SYSLOG_QUEUE_SHED_AT/.test(ss) && /queueOverflowDropped/.test(ss),
     "syslogServer.ts: processBatch must shed + count when the worker queue is deep (backpressure)");
 }
 
@@ -6076,6 +6080,109 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logGate: gateLog must pass the tenant+source key to parseLogLine");
   ok(/parserAffinity: getParserAffinityStats\(\)/.test(lg),
     "logGate: getGateStats must expose the parser-affinity counters");
+}
+
+// ── 513. Universal normalization: the ECS tree is built on EVERY ingest path ──
+{
+  // normalized_payload used to be NULL outside the two /api/siem push endpoints,
+  // so schema-based detection grouping silently degraded to bare columns for the
+  // bulk of traffic. Lock the wiring on every path + the escape hatch.
+  const ln = read("server/logNormalizer.ts");
+  ok(/export function normalizeParsedLine\(/.test(ln) && /NORMALIZE_HOT_PATH/.test(ln),
+    "logNormalizer: normalizeParsedLine must exist with the NORMALIZE_HOT_PATH escape hatch");
+  ok(/skipIocScan/.test(ln),
+    "logNormalizer: hot-path callers must skip the duplicate IOC re-scan (parser already extracted IOCs)");
+  const lg = read("server/logGate.ts");
+  ok(/normalizedPayload: normalizeParsedLine\(parsed as any\)/.test(lg),
+    "logGate: the store branch must attach the ECS tree to GateResult");
+  const sw = read("server/syslogWorker.ts");
+  ok(/normalizedPayload = normalizeParsedLine\(p as any\)/.test(sw),
+    "syslogWorker: the parse-ok branch must build the ECS tree worker-side");
+  const rt = read("server/routes.ts");
+  ok((rt.match(/normalizedPayload: gate\.normalizedPayload/g) || []).length >= 2,
+    "routes: processIngestedLogs AND /api/logs/ingest must attach gate.normalizedPayload to the entry");
+  const ss = read("server/syslogServer.ts");
+  ok((ss.match(/normalizedPayload: e\.normalizedPayload/g) || []).length >= 2,
+    "syslogServer: batch builders must carry the worker's normalizedPayload to storage");
+  // The detection payoff: newly universal ECS fields must be groupable.
+  const rp = read("server/realtimePipeline.ts");
+  ok(/command_line: \["process\.command_line"\]/.test(rp) && /event_id: \["winlog\.event_id"/.test(rp),
+    "realtimePipeline: PAYLOAD_FIELD_PATHS must expose the newly universal fields (command_line, event_id, …)");
+  // winlog{} must not be fabricated from a bare hostname (every syslog line has one).
+  ok(/eventIdRaw !== undefined \|\| channel \|\| logonTypeRaw !== undefined\) \{\s*\n\s*np\.winlog = \{/.test(read("server/logNormalizer.ts")),
+    "logNormalizer: winlog section requires a REAL Windows signal, never just a hostname");
+}
+
+// ── 514. Parser health: attribution recorded on both gate paths + drift wired ──
+{
+  const lg = read("server/logGate.ts");
+  ok((lg.match(/recordParse\(/g) || []).length >= 2,
+    "logGate: recordParse must run on BOTH gateLog and gateLogSync");
+  const ph = read("server/parserHealth.ts");
+  ok(/FALLBACK_PARSERS = new Set\(\[\s*\n?\s*"raw", "raw-oversized-token", "kv-generic"/.test(ph),
+    "parserHealth: fallback set must classify raw/kv-generic as not-understood");
+  ok(/MAX_SOURCES = 10_000/.test(ph) && /totals\.evictions\+\+/.test(ph),
+    "parserHealth: source map bounded with eviction accounting");
+  const shm = read("server/sourceHealthMonitor.ts");
+  ok(/sweepParserDrift\(\)/.test(shm) && /Parse Degraded|fallback-spike/.test(shm),
+    "sourceHealthMonitor: the drift sweep must raise alerts through the normal alert pipeline");
+  const rt = read("server/routes.ts");
+  ok(/api\/system\/parser-health/.test(rt) && /getSourceRateStats\(\)/.test(rt),
+    "routes: parser-health endpoint registered and the per-source EPS stats wired (was dead code)");
+  ok(/gateStats\.aiPromoted\+\+/.test(lg),
+    "logGate: aiPromoted counter must actually increment on promotion (was dead)");
+}
+
+// ── 515. Queue fairness: weighted shed + poison quarantine ──
+{
+  const ss = read("server/syslogServer.ts");
+  ok(/SYSLOG_QUEUE_SHED_HARD = Math\.floor\(SYSLOG_MAX_QUEUE \* 0\.9\)/.test(ss),
+    "syslogServer: two-tier shed thresholds (soft 75% / hard 90%) must exist");
+  ok(/depth >= SYSLOG_QUEUE_SHED_AT && srcEps > SYSLOG_FAIR_EPS/.test(ss),
+    "syslogServer: the soft threshold must shed ONLY heavy sources (fair-EPS weighted victim selection)");
+  ok(/_attributeShed\(sourceIp, rawLines\.length\)/.test(ss),
+    "syslogServer: shed drops must be attributed per source (bounded top-N map)");
+  ok(/_isQuarantined\(sourceIp\)/.test(ss) && /_dur \/ rawLines\.length > POISON_MS_PER_LINE/.test(ss),
+    "syslogServer: poison quarantine must wall-clock batches per line and quarantine repeat offenders");
+  ok(/runWorkers\(rawLines, sourceIp, _quar\)/.test(ss) && /forceFastLane = false/.test(ss),
+    "syslogServer: quarantined sources parse header-only (fast lane) — events keep flowing, CPU is protected");
+}
+
+// ── 516. Custom parser runtime budget (catches what static ReDoS checks miss) ──
+{
+  const cpe = read("server/customParserEngine.ts");
+  ok(/_noteParserCpu\(parser, performance\.now\(\) - _t0\)/.test(cpe),
+    "customParserEngine: every executeParser call must be wall-clock metered");
+  ok(/isEnabled: false,\s*\n\s*lastError: `Auto-disabled/.test(cpe),
+    "customParserEngine: a parser over the ms/line budget must be auto-disabled with an explanatory lastError");
+  ok(/BUDGET_MIN_SAMPLES = 200/.test(cpe),
+    "customParserEngine: budget verdicts require a meaningful sample window (no single-line disables)");
+}
+
+// ── 517. RFC3164 timestamps: deterministic UTC, never server-local ──
+{
+  const lp = read("server/logParsers.ts");
+  ok(/export function _parseRfc3164Utc\(/.test(lp) && /Date\.UTC\(year, mon,/.test(lp),
+    "logParsers: RFC3164 parse must go through Date.UTC (deterministic), not new Date(string) local-tz");
+  ok(/SYSLOG_TZ_OFFSET_MINUTES/.test(lp),
+    "logParsers: device-local fleets must have the SYSLOG_TZ_OFFSET_MINUTES override");
+  ok(!/new Date\(`\$\{m!\[2\]\} \$\{new Date\(\)\.getFullYear\(\)\}`\)/.test(lp) &&
+     !/new Date\(`\$\{m\[1\]\} \$\{new Date\(\)\.getFullYear\(\)\}`\)/.test(lp),
+    "logParsers: the legacy local-tz RFC3164 template parses must be gone (syslog3164 + auth paths)");
+  const sw = read("server/syslogWorker.ts");
+  ok(/_parseRfc3164Utc\(m\[2\]\)/.test(sw),
+    "syslogWorker: the header parser must use the same deterministic UTC interpretation");
+}
+
+// ── 518. AI auto-promotion: extraction regexes, never static sample values ──
+{
+  const lg = read("server/logGate.ts");
+  ok(/if \(!verdict\.detectPattern \|\| !isSafeRegex\(verdict\.detectPattern\)\) return;/.test(lg),
+    "logGate: the AI's detect pattern is untrusted regex — must pass isSafeRegex before insertion");
+  ok(/export function _aiExtractionRule\(/.test(lg) && /if \(!m \|\| m\[1\] !== sampleValue\) return null;/.test(lg),
+    "logGate: promoted field rules must be generalized extraction regexes that self-verify on the sample");
+  ok(!/fieldRules\.push\(\{ field: 'sourceIp',\s*value:/.test(lg),
+    "logGate: the old static-value field rules (stamping every line with the sample's IP) must be gone");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

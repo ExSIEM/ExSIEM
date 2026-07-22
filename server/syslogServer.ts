@@ -141,6 +141,115 @@ export const syslogDropStats = {
   queueOverflowDropped:  0,
 };
 
+// ── Per-source queue fairness + poison-line quarantine ──────────────────────
+// The old shed policy was pure arrival timing: once the shared worker queue hit
+// the soft threshold, WHOEVER'S batch arrived next was dropped wholesale — a
+// flooding/pathological source could push a healthy low-volume source's batches
+// into the shed window. Two-tier weighted shedding fixes the victim selection:
+//   soft threshold (75%): shed only HEAVY sources (recent EPS above the fair
+//     line — the sources actually causing the pressure);
+//   hard threshold (90%): shed anyone (OOM protection, unchanged semantics).
+// Poison quarantine bounds the OTHER starvation vector — a source whose lines
+// are pathologically slow to parse (catastrophic-backtracking shapes that slip
+// past the static guards) pins worker threads. Batches are wall-clock-timed;
+// a source that repeatedly exceeds the per-line budget is quarantined to the
+// header-only fast lane for a cooldown: its events KEEP FLOWING (stored with
+// header attribution, surfaced as "unparsed" in parser health → drift alert),
+// but it can no longer burn vendor-chain CPU that healthy sources need.
+const SYSLOG_QUEUE_SHED_HARD = Math.floor(SYSLOG_MAX_QUEUE * 0.9);
+const SYSLOG_FAIR_EPS = Math.max(100, parseInt(process.env.SYSLOG_FAIR_EPS ?? "2000", 10) || 2000);
+const POISON_MS_PER_LINE = Math.max(1, parseInt(process.env.SYSLOG_POISON_MS_PER_LINE ?? "10", 10) || 10);
+const POISON_MIN_BATCH_MS = 500;   // ignore fast batches regardless of per-line math
+const POISON_STRIKES = 3;
+const POISON_WINDOW_MS = 10 * 60 * 1000;
+const POISON_COOLDOWN_MS = Math.max(60_000, parseInt(process.env.SYSLOG_POISON_COOLDOWN_MS ?? "", 10) || 10 * 60 * 1000);
+const FAIR_MAP_MAX = 100_000;
+
+const _srcRecent = new Map<string, { count: number; windowStart: number }>();
+const _poisonStrikes = new Map<string, { count: number; windowStart: number }>();
+const _quarantined = new Map<string, number>(); // sourceIp → quarantined-until epoch ms
+const _shedBySource = new Map<string, number>(); // bounded top-shed attribution
+
+export const syslogFairnessStats = {
+  shedHeavy: 0,        // batches shed at the soft threshold (heavy sources only)
+  shedHard: 0,         // batches shed at the hard threshold (any source)
+  quarantines: 0,      // times a source entered poison quarantine
+  quarantinedLines: 0, // lines parsed header-only while their source was quarantined
+};
+
+// Rolling 1s per-source-IP line counter; returns the source's current-window count.
+function _noteSourceLines(ip: string, n: number): number {
+  const now = Date.now();
+  let e = _srcRecent.get(ip);
+  if (!e) {
+    if (_srcRecent.size >= FAIR_MAP_MAX) _srcRecent.clear(); // pathological cardinality — reset cheaply
+    e = { count: 0, windowStart: now };
+    _srcRecent.set(ip, e);
+  } else if (now - e.windowStart >= 1000) {
+    e.count = 0;
+    e.windowStart = now;
+  }
+  e.count += n;
+  return e.count;
+}
+
+function _attributeShed(ip: string, n: number): void {
+  syslogDropStats.queueOverflowDropped += n;
+  if (_shedBySource.size >= 100 && !_shedBySource.has(ip)) ip = "_other";
+  _shedBySource.set(ip, (_shedBySource.get(ip) ?? 0) + n);
+}
+
+// Wall-time strike accounting; returns true when the source just crossed into quarantine.
+function _notePoisonBatch(ip: string): boolean {
+  const now = Date.now();
+  let s = _poisonStrikes.get(ip);
+  if (!s || now - s.windowStart >= POISON_WINDOW_MS) {
+    if (!s && _poisonStrikes.size >= FAIR_MAP_MAX) _poisonStrikes.clear();
+    s = { count: 0, windowStart: now };
+    _poisonStrikes.set(ip, s);
+  }
+  s.count++;
+  if (s.count >= POISON_STRIKES && !_quarantined.has(ip)) {
+    if (_quarantined.size >= FAIR_MAP_MAX) _quarantined.clear();
+    _quarantined.set(ip, now + POISON_COOLDOWN_MS);
+    _poisonStrikes.delete(ip);
+    syslogFairnessStats.quarantines++;
+    sysLog.warn(`[Syslog] POISON QUARANTINE: source ${ip} repeatedly exceeded ${POISON_MS_PER_LINE}ms/line parse budget — parsing header-only for ${Math.round(POISON_COOLDOWN_MS / 60000)}min (events still ingested; see parser health)`);
+    return true;
+  }
+  return false;
+}
+
+function _isQuarantined(ip: string): boolean {
+  const until = _quarantined.get(ip);
+  if (until === undefined) return false;
+  if (Date.now() >= until) {
+    _quarantined.delete(ip);
+    sysLog.info(`[Syslog] poison quarantine lifted for ${ip} — full parsing resumed`);
+    return false;
+  }
+  return true;
+}
+
+export function getSyslogFairnessStats() {
+  const topShed = [...(_shedBySource.entries())]
+    .sort((a, b) => b[1] - a[1]).slice(0, 20)
+    .map(([source, lines]) => ({ source, lines }));
+  return {
+    ...syslogFairnessStats,
+    fairEps: SYSLOG_FAIR_EPS,
+    quarantinedNow: [..._quarantined.keys()],
+    topShedSources: topShed,
+  };
+}
+
+/** Test hook: reset fairness/quarantine state (per-process module singleton). */
+export function _resetFairnessForTest(): void {
+  _srcRecent.clear(); _poisonStrikes.clear(); _quarantined.clear(); _shedBySource.clear();
+  syslogFairnessStats.shedHeavy = 0; syslogFairnessStats.shedHard = 0;
+  syslogFairnessStats.quarantines = 0; syslogFairnessStats.quarantinedLines = 0;
+}
+
 // ── Tenant resolver (cached) ─────────────────────────────────────────────────
 
 let cachedTenantId: string | null = null;
@@ -231,9 +340,10 @@ setInterval(() => {
 // Distribute lines across all Piscina workers in parallel for large batches.
 // For small batches a single pool.run() is cheaper (avoids Promise.all overhead).
 // fastLane flag tells workers to skip noise/scoring/logParsers (~100x speedup).
-async function runWorkers(rawLines: string[], sourceIp: string): Promise<WorkerEntry[]> {
+async function runWorkers(rawLines: string[], sourceIp: string, forceFastLane = false): Promise<WorkerEntry[]> {
+  const fastLane = FAST_LANE || forceFastLane;
   if (rawLines.length <= 200 || WORKER_COUNT <= 1) {
-    return pool.run({ lines: rawLines, sourceIp, fastLane: FAST_LANE }) as Promise<WorkerEntry[]>;
+    return pool.run({ lines: rawLines, sourceIp, fastLane }) as Promise<WorkerEntry[]>;
   }
   const chunkSize = Math.ceil(rawLines.length / WORKER_COUNT);
   const chunks: string[][] = [];
@@ -241,19 +351,31 @@ async function runWorkers(rawLines: string[], sourceIp: string): Promise<WorkerE
     chunks.push(rawLines.slice(i, i + chunkSize));
   }
   const results = await Promise.all(
-    chunks.map(c => pool.run({ lines: c, sourceIp, fastLane: FAST_LANE }) as Promise<WorkerEntry[]>),
+    chunks.map(c => pool.run({ lines: c, sourceIp, fastLane }) as Promise<WorkerEntry[]>),
   );
   return ([] as WorkerEntry[]).concat(...results);
 }
 
 async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<void> {
   let rawLines = rawLinesIn;
-  // Backpressure: if the worker queue is already deep, shed this batch instead of
-  // piling it on (each queued task pins its line array → unbounded heap → OOM).
-  // Dropping here is preferable to an OOM that stops ingest for every tenant.
-  if (SYSLOG_QUEUE_SHED_AT > 0 && (pool as any).queueSize >= SYSLOG_QUEUE_SHED_AT) {
-    syslogDropStats.queueOverflowDropped += rawLines.length;
-    return;
+  // Two-tier weighted backpressure (see the fairness block above). Track this
+  // source's recent rate FIRST so the shed decision sees its own contribution.
+  const srcEps = _noteSourceLines(sourceIp, rawLines.length);
+  if (SYSLOG_QUEUE_SHED_AT > 0) {
+    const depth = (pool as any).queueSize as number;
+    if (depth >= SYSLOG_QUEUE_SHED_HARD) {
+      // Hard threshold: OOM protection — shed regardless of source (old behavior).
+      _attributeShed(sourceIp, rawLines.length);
+      syslogFairnessStats.shedHard++;
+      return;
+    }
+    if (depth >= SYSLOG_QUEUE_SHED_AT && srcEps > SYSLOG_FAIR_EPS) {
+      // Soft threshold: only HEAVY sources shed — a healthy low-volume source's
+      // batch rides through the pressure the heavy source created.
+      _attributeShed(sourceIp, rawLines.length);
+      syslogFairnessStats.shedHeavy++;
+      return;
+    }
   }
   _dbgPending++;
   _dbgReceived += rawLines.length;
@@ -301,6 +423,7 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
       iocs:            e.parsedFields.iocs,
       sourceAgentType: "syslog",
       rawPayload: { raw: e.raw, facility: e.facility, severity: e.severity, appName: e.appName, parserUsed: e.parserUsed },
+      normalizedPayload: e.normalizedPayload,
     } as any));
 
     _dbgEnqueued += batch.length;
@@ -311,9 +434,19 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
 
   // Normal path: offload heavy work to Piscina workers, then sync gate on main thread.
   // runWorkers() splits large batches across all threads in parallel.
+  // Poison quarantine: a source that repeatedly blows the per-line wall-time
+  // budget gets header-only parsing for a cooldown (events still ingested).
+  const _quar = _isQuarantined(sourceIp);
   let entries: WorkerEntry[];
   try {
-    entries = await runWorkers(rawLines, sourceIp);
+    const _t0 = Date.now();
+    entries = await runWorkers(rawLines, sourceIp, _quar);
+    const _dur = Date.now() - _t0;
+    if (_quar) {
+      syslogFairnessStats.quarantinedLines += rawLines.length;
+    } else if (rawLines.length > 0 && _dur > POISON_MIN_BATCH_MS && _dur / rawLines.length > POISON_MS_PER_LINE) {
+      _notePoisonBatch(sourceIp);
+    }
     _dbgWorkerOk += entries.length;
   } catch (err) {
     sysLog.error(`[Syslog] Worker error: ${(err as any)?.message}`);
@@ -351,6 +484,7 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
         sourceAgentType: "syslog",
         rawPayload: { raw: e.raw, facility: e.facility, severity: e.severity, appName: e.appName,
                       hostname: gate.parsedFields.hostname, parserUsed: gate.parserUsed, gateReason: gate.reason },
+        normalizedPayload: e.normalizedPayload,
       });
     }
     if (batch.length > 0) {
@@ -387,6 +521,7 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
       sourceAgentType: "syslog",
       rawPayload: { raw: e.raw, facility: e.facility, severity: e.severity, appName: e.appName,
                     hostname: gate.parsedFields.hostname, parserUsed: gate.parserUsed, gateReason: gate.reason },
+      normalizedPayload: e.normalizedPayload ?? gate.normalizedPayload,
     } as any));
 
   if (batch.length > 0) {

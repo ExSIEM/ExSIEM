@@ -1,5 +1,8 @@
-import { createChildLogger } from "./logger";
-const normLog = createChildLogger("logNormalizer");
+// IMPORT-FREE ON PURPOSE (like logParsers.ts): this module is loaded inside the
+// syslog Piscina worker threads, whose ESM loader resolves only explicit-extension
+// relative imports — an extensionless local import (e.g. "./logger") crashes every
+// worker batch at module-link time. The one warn call uses console directly.
+const normLog = { warn: (msg: string, meta?: unknown) => console.warn(`[logNormalizer] ${msg}`, meta ?? "") };
 
 export interface NormalizedPayload {
   event?: {
@@ -249,6 +252,14 @@ function pick(obj: Record<string, unknown>, keys: string[]): unknown {
 }
 
 function getNestedValue(obj: Record<string, unknown>, path: string): unknown {
+  // Fast path: most alias keys are undotted — a direct property read avoids the
+  // split() array allocation (~500 alias probes run per normalize call; this is
+  // the difference between ~60µs and ~10µs per line on the ingest hot path).
+  if (path.indexOf(".") === -1) return obj[path];
+  // A literal dotted key (e.g. an ECS-style flat record {"host.name": …}) wins
+  // over nested traversal — flat producers outnumber nested ones at ingest.
+  const literal = obj[path];
+  if (literal !== undefined) return literal;
   const parts = path.split(".");
   let cur: unknown = obj;
   for (const p of parts) {
@@ -472,7 +483,100 @@ export function normalizeLog(raw: Record<string, unknown>): NormalizedLogResult 
   }
 }
 
-function doNormalize(raw: Record<string, unknown>): NormalizedLogResult {
+// ── Hot-path normalizer: parsed line → ECS tree ──────────────────────────────
+// Historically the ECS `normalizedPayload` tree was only built on the two
+// /api/siem/log-sources push endpoints; syslog, agent, OTLP, and the main
+// /api/logs/ingest all stored normalized_payload = NULL, so schema-based
+// detection grouping (`process.name`, `winlog.event_id`, `url.original`, …)
+// silently degraded to bare columns for the bulk of real traffic. This helper
+// closes that gap CHEAPLY: instead of re-scanning raw text, it feeds
+// doNormalize a small flat alias record built from what parseLogLine already
+// extracted (its flat columns + the detection-fields sweep), so the cost is
+// alias picks over ~a dozen keys — not a re-parse.
+//
+// The parser's `fields` map (eventId/processName/commandLine/httpStatus/…) was
+// previously computed and then DISCARDED by every ingest path; mapping it into
+// doNormalize's alias keys is what finally lands it in storage.
+//
+// NORMALIZE_HOT_PATH=off disables this (returns undefined → normalized_payload
+// stays NULL, exactly the old behavior).
+const _HOT_NORM_ON = !/^(off|0|false)$/i.test(process.env.NORMALIZE_HOT_PATH ?? "");
+
+// Structural view of parseLogLine's result (logParsers is not imported here —
+// that would create a require cycle; the shape is what matters).
+export interface ParsedLineLike {
+  sourceIp?: string;
+  destinationIp?: string;
+  port?: number;
+  protocol?: string;
+  action?: string;
+  user?: string;
+  hostname?: string;
+  application?: string;
+  fields?: Record<string, string | number | undefined>;
+}
+
+const _NORM_FIELD_ALIASES: Record<string, string> = {
+  // parser fields-map key → doNormalize pick alias
+  eventId: "EventID",
+  logonType: "LogonType",
+  processName: "process_name",
+  commandLine: "CommandLine",
+  parentProcess: "ParentProcessName",
+  httpStatus: "status_code",
+  httpMethod: "request_method",
+  requestUrl: "url",
+  userAgent: "user_agent",
+  fileName: "filename",
+  filePath: "file_path",
+  targetUser: "TargetUserName",
+  outcome: "outcome",
+  mitreTechniqueId: "mitre_technique_id",
+};
+
+// Keys never copied from a caller-supplied raw record into the alias record:
+// bulky text duplicates that would bloat winlog.event_data / IOC scans.
+const _NORM_SKIP_KEYS = new Set(["raw", "rawLine", "originalMessage", "message", "parserUsed", "gateReason"]);
+
+export function normalizeParsedLine(
+  parsed: ParsedLineLike,
+  extraRaw?: Record<string, unknown>,
+): NormalizedPayload | undefined {
+  if (!_HOT_NORM_ON) return undefined;
+  try {
+    const flat: Record<string, unknown> = {};
+    // Caller-supplied raw record first (e.g. a JSON ingest body) — parser wins on conflict.
+    if (extraRaw && typeof extraRaw === "object") {
+      const keys = Object.keys(extraRaw);
+      if (keys.length <= 200) {
+        for (const k of keys) {
+          if (!_NORM_SKIP_KEYS.has(k) && extraRaw[k] != null) flat[k] = extraRaw[k];
+        }
+      }
+    }
+    if (parsed.sourceIp) flat["src_ip"] = parsed.sourceIp;
+    if (parsed.destinationIp) flat["dst_ip"] = parsed.destinationIp;
+    if (parsed.port !== undefined) flat["dst_port"] = parsed.port;
+    // "syslog" is a transport marker, not a network protocol — keep it out of network.*
+    if (parsed.protocol && parsed.protocol !== "syslog") flat["protocol"] = parsed.protocol;
+    if (parsed.action) flat["action"] = parsed.action;
+    if (parsed.user) flat["user"] = parsed.user;
+    if (parsed.hostname) flat["hostname"] = parsed.hostname;
+    if (parsed.fields) {
+      for (const [k, alias] of Object.entries(_NORM_FIELD_ALIASES)) {
+        const v = parsed.fields[k];
+        if (v !== undefined && v !== null && v !== "" && flat[alias] === undefined) flat[alias] = v;
+      }
+    }
+    if (Object.keys(flat).length === 0) return undefined;
+    const np = doNormalize(flat, { skipIocScan: true }).normalizedPayload;
+    return Object.keys(np).length > 0 ? np : undefined;
+  } catch {
+    return undefined; // enrichment is best-effort; never fail ingest over it
+  }
+}
+
+function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolean }): NormalizedLogResult {
   const sourceIp = str(pick(raw, ["src", "src_ip", "srcip", "source_ip", "host.ip", "sourceIp", "c-ip", "remote_addr"]));
   const destinationIp = str(pick(raw, ["dst", "dst_ip", "dstip", "destination_ip", "dest_ip"]));
   const srcPort = toInt(pick(raw, ["spt", "src_port", "source_port", "c-port"]));
@@ -486,7 +590,10 @@ function doNormalize(raw: Record<string, unknown>): NormalizedLogResult {
   const threatScoreRaw = pick(raw, ["threat_score", "risk_score", "severity_score", "priority"]);
   const threatScore = clampThreatScore(threatScoreRaw);
 
-  const iocs = scanIocs(raw);
+  // Hot-path callers (normalizeParsedLine) already carry parser-extracted IOCs
+  // on the entry's iocs column — the JSON.stringify + multi-regex sweep here
+  // would be pure duplicate work for them.
+  const iocs = opts?.skipIocScan ? [] : scanIocs(raw);
 
   const eventIdRaw = toInt(pick(raw, ["EventID", "event_id", "EventCode", "event_code", "event.code", "winlog.event_id"]));
   const channel = str(pick(raw, ["Channel", "channel", "winlog.channel"]));
@@ -740,7 +847,11 @@ function doNormalize(raw: Record<string, unknown>): NormalizedLogResult {
     np.rule = { id: ruleId, name: ruleName, category: ruleCategory };
   }
 
-  if (eventIdRaw !== undefined || channel || computerName || logonTypeRaw !== undefined) {
+  // Requires a REAL Windows signal (event id / channel / logon type) — a bare
+  // hostname must not fabricate a winlog{} section (every syslog line carries a
+  // hostname; it lands in host.name instead). computer_name still rides along
+  // when a genuine Windows event triggers the section.
+  if (eventIdRaw !== undefined || channel || logonTypeRaw !== undefined) {
     np.winlog = {
       event_id: eventIdRaw,
       channel,

@@ -94,6 +94,8 @@ import QRCode from 'qrcode';
 import { callAIForAnalysis, performRuleBasedAnalysis as aiPerformRuleBasedAnalysis, discoverOllamaModels } from './aiService';
 import { isOverBudget as aiIsOverBudget, recordUsage as aiRecordUsage, estimateTokens as aiEstimateTokens, getBudgetStatus as aiGetBudgetStatus } from './aiTokenBudget';
 import { gateLog, getGateStats, invalidateTenantRuleCache } from './logGate';
+import { getParserHealthStats } from './parserHealth';
+import { getSourceRateStats } from './sourceRateLimiter';
 import { discoverFromLogs } from './assetDiscovery';
 import { calcAssetRiskScore } from './assetRiskEngine';
 import { getClusterStats } from './cluster';
@@ -156,7 +158,7 @@ import { fileURLToPath } from 'url';
 import { loadAllCollectors, loadCollectorById, createCollector, updateCollector, deleteCollector, testCollectorConnectivity, runCollectorPoll } from './edrCollectors';
 import * as maxmind from './maxmindService';
 import { applySecurityMiddleware } from './securityHardening';
-import { syslogDropStats } from './syslogServer';
+import { syslogDropStats, getSyslogFairnessStats } from './syslogServer';
 import { getStagingStats } from './stagingFlusher';
 import { generateReport } from './reportGenerator';
 
@@ -1848,6 +1850,9 @@ async function processIngestedLogs(
       sourceAgentId: (log as any).sourceAgentId ?? sourceAgentId,
       ingestBatchId: batchId,
       rawPayload: rp,
+      // ECS tree from the gate's parse (universal normalization — every path
+      // stores it now, not just /api/siem pushes).
+      normalizedPayload: gate.normalizedPayload,
     };
     if (useQueue) {
       queueRows.push(entry);
@@ -5443,6 +5448,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
             totalDropped: cluster.totalDropped,
           },
           syslogDrops: { ...syslogDropStats },
+          // Weighted shedding + poison quarantine + per-source shed attribution.
+          syslogFairness: getSyslogFairnessStats(),
           stagingFlusher: getStagingStats(),
           recordedAt: new Date(),
         });
@@ -17744,6 +17751,8 @@ Be specific, actionable, and concise. Use security terminology.`;
           sourceAgentType: "direct_api",
           ingestBatchId:   batchId,
           rawPayload:      rp,
+          // ECS tree from the gate's parse (universal normalization).
+          normalizedPayload: gate.normalizedPayload,
         };
         if (useQueue) {
           queueRows.push(entry);
@@ -17880,6 +17889,24 @@ Be specific, actionable, and concise. Use security terminology.`;
     } catch {
       res.json(local);
     }
+  });
+
+  // ── Parser Health ─────────────────────────────────────────────────────────
+  // Per-source parser distribution, fallback rate (raw/kv-generic share), and
+  // drift flags — the "is my firewall still being parsed as a firewall" view.
+  // Tenant-scoped for regular admins; superadmin sees all tenants. Also wires
+  // the per-source EPS ranking (getSourceRateStats) that previously had no route.
+  app.get("/api/system/parser-health", isAuthenticated, apiLimiter, (req: any, res) => {
+    const callerRole = req.user?.role;
+    if (!["admin", "superadmin"].includes(callerRole)) {
+      return res.status(403).json({ error: "Admin access required" });
+    }
+    const health = getParserHealthStats(100);
+    if (callerRole !== "superadmin") {
+      const tenantId = req.user?.tenantId ?? (req as any).tenantId;
+      health.top = health.top.filter(s => s.tenantId === tenantId);
+    }
+    res.json({ parserHealth: health, sourceRates: getSourceRateStats() });
   });
 
   // ── Gate Rules CRUD ───────────────────────────────────────────────────────

@@ -956,6 +956,7 @@ export default function LogSources() {
                 Platform API Sources{(collectors as EdrCollectorRow[]).length > 0 ? ` (${(collectors as EdrCollectorRow[]).length})` : ""}
               </TabsTrigger>
               <TabsTrigger value="custom-parsers">Custom Parsers</TabsTrigger>
+              <TabsTrigger value="parse-health">Parse Health</TabsTrigger>
             </TabsList>
 
             <TabsContent value="sources" className="space-y-4">
@@ -1331,6 +1332,10 @@ export default function LogSources() {
 
             <TabsContent value="custom-parsers">
               <CustomParsersSection />
+            </TabsContent>
+
+            <TabsContent value="parse-health">
+              <ParseHealthSection />
             </TabsContent>
           </Tabs>
 
@@ -2157,6 +2162,163 @@ headers=x-api-key:${newSourceToken?.token},Content-Type:application/json`}</pre>
 }
 
 // ── Custom Parsers Section (QRadar DSM Editor equivalent) ────────────────────
+
+// ── Parse Health ──────────────────────────────────────────────────────────────
+// Per-source parser distribution + fallback rate + drift flags, from
+// GET /api/system/parser-health (admin-gated). Answers "is my firewall still
+// being parsed as a firewall" — a source whose events keep flowing while its
+// fallback share climbs has silently lost field extraction/detection coverage.
+interface ParseHealthSourceRow {
+  tenantId: string;
+  source: string;
+  total: number;
+  fallbackPct: number;
+  dominantParser: string;
+  dominantSharePct: number;
+  distribution: Record<string, number>;
+  windowStart: string;
+  drift?: "fallback-spike" | "dominant-change";
+}
+interface ParseHealthResponse {
+  parserHealth: {
+    sources: number; recorded: number; fallback: number; fallbackRatePct: number;
+    windowRolls: number; evictions: number; top: ParseHealthSourceRow[];
+  };
+  sourceRates: { totalSources: number; topSources: Array<{ source: string; currentEps: number; peakEps: number; totalEvents: number; verdict: string }> };
+}
+
+function ParseHealthSection() {
+  const { data, isLoading, isError } = useQuery<ParseHealthResponse>({
+    queryKey: ["/api/system/parser-health"],
+    refetchInterval: 30_000,
+  });
+
+  if (isLoading) {
+    return <Card><CardContent className="pt-6 text-sm text-muted-foreground">Loading parse health…</CardContent></Card>;
+  }
+  if (isError || !data) {
+    return (
+      <Card>
+        <CardContent className="pt-6 text-sm text-muted-foreground">
+          Parse health requires an admin session. If you are an admin and still see this, the server may not have received any parsed events yet.
+        </CardContent>
+      </Card>
+    );
+  }
+  const ph = data.parserHealth;
+  const fallbackBadge = (pct: number) =>
+    pct >= 30 ? "destructive" : pct >= 10 ? "secondary" : "outline";
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <Card><CardContent className="pt-6">
+          <div className="text-2xl font-bold" data-testid="ph-sources">{ph.sources}</div>
+          <p className="text-xs text-muted-foreground">Active sources (current window)</p>
+        </CardContent></Card>
+        <Card><CardContent className="pt-6">
+          <div className="text-2xl font-bold">{ph.recorded.toLocaleString()}</div>
+          <p className="text-xs text-muted-foreground">Lines attributed</p>
+        </CardContent></Card>
+        <Card><CardContent className="pt-6">
+          <div className="text-2xl font-bold">{ph.fallbackRatePct}%</div>
+          <p className="text-xs text-muted-foreground">Overall fallback rate (raw / kv-generic)</p>
+        </CardContent></Card>
+        <Card><CardContent className="pt-6">
+          <div className="text-2xl font-bold">{ph.top.filter(s => s.drift).length}</div>
+          <p className="text-xs text-muted-foreground">Sources with parse drift</p>
+        </CardContent></Card>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Per-Source Parse Health</CardTitle>
+          <CardDescription>
+            Worst parse health first. A high fallback share means events are stored but not understood —
+            field extraction and detection coverage are degraded for that source. Drift badges mean the
+            source's parsing CHANGED between windows (device format/firmware change).
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {ph.top.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No parsed traffic in the current window yet.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b text-left text-muted-foreground">
+                    <th className="py-2 pr-4">Source</th>
+                    <th className="py-2 pr-4">Dominant parser</th>
+                    <th className="py-2 pr-4">Share</th>
+                    <th className="py-2 pr-4">Fallback</th>
+                    <th className="py-2 pr-4">Events</th>
+                    <th className="py-2 pr-4">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {ph.top.map((s) => (
+                    <tr key={`${s.tenantId}-${s.source}`} className="border-b last:border-0" data-testid={`ph-row-${s.source}`}>
+                      <td className="py-2 pr-4 font-medium">{s.source}</td>
+                      <td className="py-2 pr-4 font-mono text-xs">{s.dominantParser || "—"}</td>
+                      <td className="py-2 pr-4">{s.dominantSharePct}%</td>
+                      <td className="py-2 pr-4">
+                        <Badge variant={fallbackBadge(s.fallbackPct)}>{s.fallbackPct}%</Badge>
+                      </td>
+                      <td className="py-2 pr-4">{s.total.toLocaleString()}</td>
+                      <td className="py-2 pr-4">
+                        {s.drift === "fallback-spike" && <Badge variant="destructive">Parse degraded</Badge>}
+                        {s.drift === "dominant-change" && <Badge variant="destructive">Parser changed</Badge>}
+                        {!s.drift && s.fallbackPct < 10 && <Badge variant="outline">Healthy</Badge>}
+                        {!s.drift && s.fallbackPct >= 10 && <Badge variant="secondary">Partial</Badge>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {data.sourceRates?.topSources?.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Top Sources by Volume</CardTitle>
+            <CardDescription>Current events-per-second ranking with rate-limiter verdicts.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b text-left text-muted-foreground">
+                    <th className="py-2 pr-4">Source</th>
+                    <th className="py-2 pr-4">Current EPS</th>
+                    <th className="py-2 pr-4">Peak EPS</th>
+                    <th className="py-2 pr-4">Total events</th>
+                    <th className="py-2 pr-4">Verdict</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.sourceRates.topSources.map((s, i) => (
+                    <tr key={i} className="border-b last:border-0">
+                      <td className="py-2 pr-4 font-medium">{s.source}</td>
+                      <td className="py-2 pr-4">{s.currentEps}</td>
+                      <td className="py-2 pr-4">{s.peakEps}</td>
+                      <td className="py-2 pr-4">{s.totalEvents.toLocaleString()}</td>
+                      <td className="py-2 pr-4">
+                        <Badge variant={s.verdict === "allow" ? "outline" : s.verdict === "block" ? "destructive" : "secondary"}>{s.verdict}</Badge>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+}
 
 function CustomParsersSection() {
   const [showCreate, setShowCreate] = useState(false);

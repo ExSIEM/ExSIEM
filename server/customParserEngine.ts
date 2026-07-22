@@ -675,6 +675,57 @@ function executeParser(parser: CompiledParser, line: string): NormalizedLog | nu
 
 // ── Public API: Try Custom Parsers on a Log Line ─────────────────────────────
 
+// ── Runtime CPU budget per custom parser ─────────────────────────────────────
+// The static ReDoS shape check (isSafeRegex) rejects known-catastrophic
+// patterns at save time, but it cannot prove a pattern fast on all inputs. A
+// tenant parser that averages pathological wall-time per evaluation degrades
+// EVERY tenant's ingest (custom parsers run first in the dispatch chain). This
+// runtime budget catches what the static check misses: a parser averaging over
+// CUSTOM_PARSER_BUDGET_MS per evaluation across a meaningful sample window is
+// auto-disabled (DB isEnabled=false + lastError note) and drops out of the
+// compiled set on the next refresh.
+const CUSTOM_PARSER_BUDGET_MS = Math.max(0.5, parseFloat(process.env.CUSTOM_PARSER_BUDGET_MS ?? "") || 5);
+const BUDGET_MIN_SAMPLES = 200;
+const _parserCpu = new Map<string, { totalMs: number; evals: number; windowStart: number }>();
+const BUDGET_WINDOW_MS = 5 * 60 * 1000;
+const _budgetDisabled = new Set<string>();
+
+function _noteParserCpu(parser: CompiledParser, elapsedMs: number): void {
+  let s = _parserCpu.get(parser.id);
+  const now = Date.now();
+  if (!s || now - s.windowStart >= BUDGET_WINDOW_MS) {
+    if (!s && _parserCpu.size >= 10_000) _parserCpu.clear();
+    s = { totalMs: 0, evals: 0, windowStart: now };
+    _parserCpu.set(parser.id, s);
+  }
+  s.totalMs += elapsedMs;
+  s.evals++;
+  if (s.evals >= BUDGET_MIN_SAMPLES && s.totalMs / s.evals > CUSTOM_PARSER_BUDGET_MS && !_budgetDisabled.has(parser.id)) {
+    _budgetDisabled.add(parser.id);
+    const avg = (s.totalMs / s.evals).toFixed(2);
+    log.warn(`Custom parser "${parser.name}" auto-disabled: ${avg}ms/line average over ${s.evals} evaluations exceeds the ${CUSTOM_PARSER_BUDGET_MS}ms budget`);
+    db.update(customParsers).set({
+      isEnabled: false,
+      lastError: `Auto-disabled: averaged ${avg}ms/line over ${s.evals} evaluations (budget ${CUSTOM_PARSER_BUDGET_MS}ms). The detect/field regexes are too expensive for the ingest hot path — simplify and re-enable.`,
+    }).where(eq(customParsers.id, parser.id)).catch((e: any) => log.debug(`Background task failed: ${e?.message ?? String(e)}`));
+    // Drop it from the live compiled buckets immediately (refresh would take 60s).
+    for (const bucket of parsersByTenant.values()) {
+      const i = bucket.findIndex(p => p.id === parser.id);
+      if (i >= 0) bucket.splice(i, 1);
+    }
+    const gi = parsersGlobal.findIndex(p => p.id === parser.id);
+    if (gi >= 0) parsersGlobal.splice(gi, 1);
+  }
+}
+
+export function getCustomParserBudgetStats() {
+  return {
+    budgetMsPerLine: CUSTOM_PARSER_BUDGET_MS,
+    autoDisabled: [..._budgetDisabled],
+    tracked: _parserCpu.size,
+  };
+}
+
 export function tryCustomParsers(line: string, tenantId?: string): NormalizedLog | null {
   // Auto-refresh if stale
   if (Date.now() - lastRefresh > REFRESH_INTERVAL) {
@@ -694,7 +745,9 @@ export function tryCustomParsers(line: string, tenantId?: string): NormalizedLog
   buckets.push(parsersGlobal);
 
   for (const list of buckets) for (const parser of list) {
+    const _t0 = performance.now();
     const result = executeParser(parser, line);
+    _noteParserCpu(parser, performance.now() - _t0);
     if (result) {
       // Update match stats (fire-and-forget)
       db.update(customParsers).set({

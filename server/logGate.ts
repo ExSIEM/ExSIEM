@@ -13,6 +13,8 @@
 
 import { createHash } from 'crypto';
 import { parseLogLine, getParserAffinityStats } from './logParsers';
+import { normalizeParsedLine } from './logNormalizer';
+import { recordParse } from './parserHealth';
 import { isSafeRegex } from './customParserEngine';
 import { db } from './db';
 import { aiModels, gateRules, customParsers } from '@shared/schema';
@@ -51,6 +53,11 @@ export interface GateResult {
   };
   parserUsed?: string;
   isDuplicate: boolean;
+  // ECS tree built from the parser's already-extracted output (see
+  // normalizeParsedLine). Populated only on action:'store' with a successful
+  // parse — callers attach it to the stored entry so schema-based detection
+  // grouping/search works on EVERY ingest path, not just /api/siem pushes.
+  normalizedPayload?: Record<string, unknown>;
 }
 
 // ── Layer 1: Built-in noise patterns ─────────────────────────────────────────
@@ -278,6 +285,12 @@ export function gateLogSync(
 ): GateResult {
   gateStats.total++;
 
+  // Parser-health tally (worker already attributed the parse; noise lines are
+  // excluded — they are dropped before parsing and say nothing about format fit).
+  if (!entry.isNoise) {
+    recordParse(tenantId, entry.source, entry.parsedOk ? (entry.parserUsed ?? "unknown") : "unparsed");
+  }
+
   if (!GATE_ENABLED) {
     gateStats.stored++;
     return { action: 'store', reason: 'gate-disabled', level: entry.effectiveLevel as any, category: entry.effectiveCategory, message: entry.raw, parsedFields: {}, isDuplicate: false };
@@ -467,8 +480,45 @@ async function flushAIBatch(): Promise<void> {
   }));
 }
 
+// Build an EXTRACTION rule (not a static value) for an AI-identified field, by
+// locating the sample's value in the raw line and generalizing: literal escaped
+// prefix context + a type-appropriate capture class. The old behavior pushed
+// `{field, value: <sample's value>}`, which stamped EVERY later line matched by
+// the promoted parser with the sample's IP/user — corrupting attribution. If
+// the value can't be located in the sample (or the derived regex is unsafe),
+// the field is skipped: no rule beats a wrong rule.
+const _AI_FIELD_CLASSES: Record<string, string> = {
+  sourceIp:      String.raw`(\d{1,3}(?:\.\d{1,3}){3})`,
+  destinationIp: String.raw`(\d{1,3}(?:\.\d{1,3}){3})`,
+  port:          String.raw`(\d{1,5})`,
+};
+export function _aiExtractionRule(field: string, sampleValue: string, raw: string): { field: string; regex: string } | null {
+  const idx = raw.indexOf(sampleValue);
+  if (idx < 0 || !sampleValue) return null;
+  // Up to 16 chars of literal context before the value anchors the extraction
+  // (e.g. `src=`, `user "`); regex-escape it. Value at line start anchors on ^.
+  const rawPrefix = raw.slice(Math.max(0, idx - 16), idx);
+  const prefix = rawPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const cls = _AI_FIELD_CLASSES[field] ?? String.raw`([^\s,;|"']+)`;
+  const pattern = (idx === 0 ? "^" : prefix) + cls;
+  try {
+    if (!isSafeRegex(pattern)) return null;
+    // eslint-disable-next-line no-new
+    new RegExp(pattern);
+  } catch { return null; }
+  // The generalized rule must actually re-extract the sample's own value.
+  const m = raw.match(new RegExp(pattern));
+  if (!m || m[1] !== sampleValue) return null;
+  return { field, regex: pattern };
+}
+
 async function promoteToCustomParser(verdict: AIVerdict, pending: PendingUnknown): Promise<void> {
   try {
+    // The AI's detect pattern is untrusted regex — reject ReDoS-prone shapes
+    // BEFORE it lands in the customParsers table and gets compiled on the
+    // ingest hot path. (The engine also guards at compile; fail early here.)
+    if (!verdict.detectPattern || !isSafeRegex(verdict.detectPattern)) return;
+
     // Check if a parser for this format already exists
     const existing = await db.select({ id: customParsers.id })
       .from(customParsers)
@@ -477,10 +527,12 @@ async function promoteToCustomParser(verdict: AIVerdict, pending: PendingUnknown
     if (existing.length > 0) return;
 
     const fieldRules: any[] = [];
-    if (verdict.fields?.sourceIp)        fieldRules.push({ field: 'sourceIp',      value: verdict.fields.sourceIp });
-    if (verdict.fields?.destinationIp)   fieldRules.push({ field: 'destinationIp', value: verdict.fields.destinationIp });
-    if (verdict.fields?.user)            fieldRules.push({ field: 'user',           value: verdict.fields.user });
-    if (verdict.fields?.action)          fieldRules.push({ field: 'action',         value: verdict.fields.action });
+    for (const [field, sampleValue] of Object.entries(verdict.fields ?? {})) {
+      if (!["sourceIp", "destinationIp", "user", "action", "port"].includes(field)) continue;
+      if (typeof sampleValue !== "string" || !sampleValue) continue;
+      const rule = _aiExtractionRule(field, sampleValue, pending.raw);
+      if (rule) fieldRules.push(rule);
+    }
 
     // Never promote to a GLOBAL (tenant_id = NULL) parser: a NULL-tenant custom
     // parser is loaded into parsersGlobal and executed against EVERY tenant's ingest,
@@ -490,7 +542,7 @@ async function promoteToCustomParser(verdict: AIVerdict, pending: PendingUnknown
     await db.insert(customParsers).values({
       tenantId:        pending.tenantId,
       name:            `AI-discovered: ${verdict.detectedFormat}`,
-      description:     `Auto-generated from AI gate classification. Source: ${pending.source}`,
+      description:     `Auto-generated from AI gate classification. Source: ${pending.source}. Field rules are extraction regexes generalized from the sample line — review in Log Sources → Custom Parsers.`,
       isEnabled:       true,
       priority:        500,
       detectRegex:     verdict.detectPattern!,
@@ -499,7 +551,8 @@ async function promoteToCustomParser(verdict: AIVerdict, pending: PendingUnknown
       defaultLevel:    'info',
     } as any).onConflictDoNothing();
 
-    glog.info('Auto-promoted AI verdict to custom parser', { format: verdict.detectedFormat, source: pending.source });
+    gateStats.aiPromoted++;
+    glog.info('Auto-promoted AI verdict to custom parser', { format: verdict.detectedFormat, source: pending.source, fieldRules: fieldRules.length });
   } catch { /* non-fatal */ }
 }
 
@@ -705,6 +758,10 @@ export async function gateLog(
   } catch {
     parsed = null;
   }
+  // Parser-health tally: attribution regardless of the gate verdict — parse
+  // health is about whether we UNDERSTAND the source, not whether we keep the
+  // line. "unparsed" = fell through every parser to the AI layer.
+  recordParse(tenantId, source, parsed?.parserUsed ?? "unparsed");
 
   if (parsed) {
     // If parser assigned a generic category/level, prefer caller-supplied values
@@ -759,6 +816,9 @@ export async function gateLog(
       action: 'store', reason: `parsed:score=${score}`,
       level: effectiveLevel, category: effectiveCategory, message: parsed.message,
       parsedFields, parserUsed: parsed.parserUsed, isDuplicate: false,
+      // Built only for stored rows (drops never pay for it). Reuses the parser's
+      // flat fields + detection-fields sweep — no raw-text re-scan.
+      normalizedPayload: normalizeParsedLine(parsed as any) as Record<string, unknown> | undefined,
     };
   }
 

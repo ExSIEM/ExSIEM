@@ -843,6 +843,23 @@ const PAYLOAD_FIELD_PATHS: Record<string, string[]> = {
   image_name: ["container.image.name"],
   url: ["url.original", "url.full"],
   src_mac: ["source.mac"],
+  // Universal normalization (every ingest path now stores the ECS tree, built
+  // from the parser's detection-fields sweep) — these were unreachable before
+  // because normalized_payload was NULL outside the /api/siem push endpoints.
+  command_line: ["process.command_line"],
+  parent_process: ["process.parent.name", "process.parent.executable"],
+  event_id: ["winlog.event_id", "event.id"],
+  logon_type: ["winlog.logon_type"],
+  http_status: ["http.response.status_code"],
+  http_method: ["http.request.method"],
+  user_agent: ["user_agent.original"],
+  file_path: ["file.path"],
+  file_name: ["file.name"],
+  target_user: ["user.target.name"],
+  dns_query: ["dns.question.name"],
+  rule_name: ["rule.name"],
+  cloud_provider: ["cloud.provider"],
+  cloud_account: ["cloud.account.id"],
 };
 
 function getByPath(obj: any, path: string): unknown {

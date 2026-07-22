@@ -300,6 +300,9 @@ router.post("/logs/ingest/batch", isAuthenticated, requireAnalyst, enforceTenant
         timestamp:     entry.timestamp ? new Date(entry.timestamp) : new Date(),
         rawPayload:    rp,
         normalizedPayload: {
+          // Full ECS tree from the gate's parse (universal normalization) —
+          // legacy flat hostname/application keys kept for existing readers.
+          ...(gate.normalizedPayload ?? {}),
           hostname:    gate.parsedFields.hostname ?? entry.hostname,
           application: gate.parsedFields.application ?? entry.application,
         },

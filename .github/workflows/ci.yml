@@ -65,6 +65,14 @@ jobs:
         run: npx tsx tests/parser-corpus.test.ts
       - name: Parser affinity (per-source sticky parser cache — hit/miss/verify contract)
         run: npx tsx tests/parser-affinity.test.ts
+      - name: Universal normalization (ECS tree on every ingest path + OCSF bridge)
+        run: npx tsx tests/universal-normalization.test.ts
+      - name: Parser health (per-source distribution, fallback rate, drift detection)
+        run: npx tsx tests/parser-health.test.ts
+      - name: RFC3164 timezone determinism (UTC interpretation, offset override)
+        run: npx tsx tests/rfc3164-timezone.test.ts
+      - name: AI promotion extraction rules (generalized regexes, never static sample values)
+        run: npx tsx tests/ai-promotion-extraction.test.ts
       - name: Vulnerability scanner (CVE matching)
         run: npx tsx tests/vuln-scanner.test.ts
       - name: Dependency + Windows-update scanning (SCA lockfiles, ecosystem grouping)

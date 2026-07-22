@@ -136,6 +136,35 @@ export function toOcsf(log: ExsiemLogLike): Record<string, any> {
   }
   if (log.destinationIp) ev.dst_endpoint = { ip: log.destinationIp };
   if (log.user) ev.actor = { user: { name: log.user } };
+
+  // ECS→OCSF bridge: with universal normalization every ingest path now stores
+  // the ECS tree, so exports can carry the rich entities instead of bare columns.
+  const np: any = (log as any).normalizedPayload;
+  if (np && typeof np === "object") {
+    if (np.process?.name || np.process?.command_line) {
+      const proc: Record<string, any> = {};
+      if (np.process.name) proc.name = np.process.name;
+      if (np.process.command_line) proc.cmd_line = np.process.command_line;
+      if (np.process.pid != null) proc.pid = np.process.pid;
+      if (np.process.parent?.name) proc.parent_process = { name: np.process.parent.name };
+      ev.process = proc;
+    }
+    if (np.file?.path || np.file?.name) {
+      ev.file = { ...(np.file.path ? { path: np.file.path } : {}), ...(np.file.name ? { name: np.file.name } : {}) };
+    }
+    if (np.url?.original) ev.url = { url_string: np.url.original, ...(np.url.domain ? { hostname: np.url.domain } : {}) };
+    if (np.http?.request?.method || np.http?.response?.status_code) {
+      ev.http_request = np.http.request?.method ? { http_method: np.http.request.method } : undefined;
+      if (np.http.response?.status_code != null) ev.http_response = { code: np.http.response.status_code };
+    }
+    if (np.dns?.question?.name) ev.query = { hostname: np.dns.question.name };
+    if (np.host?.name && !ev.device) ev.device = { hostname: np.host.name };
+    if (np.user?.target?.name) {
+      ev.user = { name: np.user.target.name, ...(np.user.target.domain ? { domain: np.user.target.domain } : {}) };
+    }
+    if (np.winlog?.event_id != null) (ev.unmapped as any).winlog_event_id = np.winlog.event_id;
+    if (np.cloud?.provider) ev.cloud = { provider: np.cloud.provider, ...(np.cloud.region ? { region: np.cloud.region } : {}) };
+  }
   return ev;
 }
 
