@@ -2,6 +2,27 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.437.0] - 2026-07-22
+
+### Fixed (Round 293 — NUL bytes silently dead-lettered ingested events)
+- **A NUL byte in a log line silently dropped that event and forced the slow
+  insert path (MEDIUM — anti-forensics + throughput DoS).** PostgreSQL text/jsonb
+  cannot store a NUL (U+0000), so a NUL-bearing row aborts the fast `COPY` path,
+  then the `unnest` batch insert, and is finally **dropped (dead-lettered)** by the
+  bisect isolator. An attacker who gets a log line ingested with an embedded NUL (a
+  crafted username / filename / URL with `%00`) therefore **silently deletes that
+  exact event** from the SIEM — a reliable anti-forensic evasion fully under
+  attacker control — and a NUL stream forces every containing batch down the slow
+  COPY-fail → unnest-fail → bisect path, collapsing ingest throughput for
+  co-located legitimate logs. `batchLogWriter.normalize` (the common sink every
+  ingest path flows through) now strips U+0000 from every top-level string field,
+  keeping the data **and** the fast COPY path; a `.includes()` guard skips the
+  replace for the common clean line (cheap at high EPS).
+- New gate: `tests/ingest-nul-strip.test.ts` (7, source + behavioral). Remaining
+  tracked ingest follow-ups: a per-line parse deadline + non-spoofable poison key
+  (ReDoS from a rotating-source-IP flood) and a ReDoS guard on log-pipeline rule
+  regexes.
+
 ## [2.436.0] - 2026-07-22
 
 ### Added (Round 292 — ClickHouse HA posture + pivot projections, live-verified)
