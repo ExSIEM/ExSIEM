@@ -1,0 +1,54 @@
+[
+  { "label": "harfanglab-lsass-block", "line": "Jul 22 10:00:01 sec-gw harfanglab[1123]: agent_id=A-9f2c1 rule_name=Suspicious_LSASS_Access process_name=procdump.exe threat_score=87 hostname=FIN-WS-04 status=blocked src_ip=10.20.4.44 user=jdoe", "wantSourceIp": "10.20.4.44", "wantFields": { "category": "endpoint", "action": "*", "hostname": "*" } },
+  { "label": "harfanglab-persistence-detect", "line": "Jul 22 10:01:33 sec-gw harfanglab[1123]: agent_id=A-77b2 rule_name=Registry_RunKey_Persistence process_name=reg.exe threat_score=64 hostname=HR-LT-11 status=detected user_name=asmith", "wantFields": { "category": "endpoint", "action": "*", "hostname": "*" } },
+  { "label": "harfanglab-webshell-kill", "line": "harfanglab agent_id=A-1029 rule_name=Webshell_Dropper process_name=w3wp.exe threat_score=95 hostname=WEB-SRV-02 status=killed source_ip=172.16.9.10", "wantSourceIp": "172.16.9.10", "wantFields": { "category": "endpoint", "action": "*" } },
+
+  { "label": "cynet360-ransomware-crit", "line": "Jul 22 10:02:10 cynet-col cynet: alert_type=Ransomware threat_name=Conti.Variant endpoint_name=FIN-DB-01 severity=critical status=Blocked ip=10.30.5.7 user=svc_backup", "wantSourceIp": "10.30.5.7", "wantFields": { "category": "endpoint", "action": "*", "hostname": "FIN-DB-01" } },
+  { "label": "cynet360-memory-exploit", "line": "cynet: alert_type=MemoryExploit threat_name=CVE-2024-1234-Exploit endpoint_name=DEV-WS-22 severity=high status=Prevented", "wantFields": { "category": "endpoint", "action": "*", "hostname": "DEV-WS-22" } },
+  { "label": "cynet360-cynetid-alert", "line": "cynet: cynet_id=CY-88213 alert_type=SuspiciousBehavior host=MKT-LT-08 severity=medium status=Alerted threat_name=LOLBins.Rundll32", "wantFields": { "category": "endpoint", "action": "*" } },
+
+  { "label": "blackpoint-lateral-movement", "line": "Jul 22 10:03:44 mdr blackpoint: incident_id=BP-45021 threat_type=LateralMovement endpoint=CORP-DC-02 severity=high status=Contained src_ip=10.10.1.5", "wantSourceIp": "10.10.1.5", "wantFields": { "category": "endpoint", "action": "*", "hostname": "CORP-DC-02" } },
+  { "label": "blackpoint-credential-theft", "line": "blackpoint: blackpoint_id=BP-90112 threat_type=CredentialTheft endpoint=SALES-WS-14 severity=critical status=Isolated", "wantFields": { "category": "endpoint", "action": "*", "hostname": "SALES-WS-14" } },
+
+  { "label": "cpharmony-threatemulation-block", "line": "Jul 22 10:04:12 cp-mgmt check point harmony: protection_name=Trojan.Win32.Emotet confidence_level=High severity=Critical malware_action=prevent host=FIN-WS-30 src_ip=10.44.2.9 user=rlee", "wantSourceIp": "10.44.2.9", "wantFields": { "category": "endpoint", "action": "*", "hostname": "FIN-WS-30" } },
+  { "label": "cpharmony-antibot-detect", "line": "check point harmony: protection_name=Botnet.Generic confidence_level=High severity=High malware_action=detect host=IT-WS-07 src_ip=10.44.2.55", "wantSourceIp": "10.44.2.55", "wantFields": { "category": "endpoint", "action": "*", "hostname": "IT-WS-07" } },
+  { "label": "cpharmony-sandblast-agent", "line": "SandBlast Agent: protection_name=Ransomware.Ryuk confidence_level=High severity=Critical malware_action=quarantine host=HR-WS-19 user=mkhan", "wantFields": { "category": "endpoint", "action": "*", "hostname": "HR-WS-19" } },
+
+  { "label": "morphisec-exploit-block", "line": "Jul 22 10:05:00 mtd morphisec threat event: alert_type=exploit-prevention technique=T1055 host=FIN-WS-09 severity=high status=blocked", "wantFields": { "category": "security", "hostname": "FIN-WS-09" } },
+  { "label": "morphisec-fileless-prevent", "line": "morphisec threat event: alert_type=fileless-attack technique=T1620 host=DEV-WS-03 severity=critical status=prevented", "wantFields": { "category": "security", "hostname": "DEV-WS-03" } },
+
+  { "label": "velociraptor-detection-hunt", "line": "Jul 22 10:06:15 dfir velociraptor: client_id=C.1a2b3c hunt_id=H.9921 flow_id=F.5501 artifact=Windows.Detection.Amcache hostname=DC-01", "wantFields": { "category": "threat", "action": "*", "hostname": "DC-01" } },
+  { "label": "velociraptor-inventory-collect", "line": "velociraptor: client_id=C.44ff hunt_id=H.7712 flow_id=F.8830 artifact=Generic.Client.Info hostname=WKS-55", "wantFields": { "category": "endpoint", "action": "*", "hostname": "WKS-55" } },
+
+  { "label": "sekoia-bruteforce-alert", "line": "Jul 22 10:07:40 xdr sekoia: rule_uuid=8f3c-2211-aa90 rule_name=SSH_Bruteforce_Detected severity=high source_ip=185.220.101.5 destination_ip=10.0.0.9 intake_key=intk_abc123 action=alert user=root", "wantSourceIp": "185.220.101.5", "wantFields": { "category": "siem", "action": "*" } },
+  { "label": "sekoia-c2-beacon", "line": "sekoia.io: rule_uuid=1122-3344 name=C2_Beacon_Cobalt severity=critical source_ip=45.83.12.9 intake_key=intk_xyz789 action=block", "wantSourceIp": "45.83.12.9", "wantFields": { "category": "siem", "action": "*" } },
+
+  { "label": "avast-malware-quarantine", "line": "Jul 22 10:08:22 ep-01 avast: threat=Win32:Malware-gen file=C:\\Users\\jdoe\\down.exe action=quarantine hostname=WIN-EP-01 user=jdoe", "wantFields": { "category": "malware", "hostname": "WIN-EP-01" } },
+  { "label": "avg-pua-removed", "line": "avg: threat=Win32:PUP-gen file=C:\\ProgramData\\toolbar.exe action=removed hostname=WIN-EP-14 user=asmith", "wantFields": { "category": "malware", "hostname": "WIN-EP-14" } },
+
+  { "label": "webroot-trojan-quarantine", "line": "Jul 22 10:09:05 ep-02 webroot: threat=Trojan.Gen classification=Malware host=WIN-EP-02 action=quarantined md5=d41d8cd98f00b204e9800998ecf8427e", "wantFields": { "category": "malware", "hostname": "WIN-EP-02" } },
+  { "label": "webroot-pua-detect", "line": "webroot: threat=PUA.OptionalBundle classification=PUA host=WIN-EP-21 action=blocked", "wantFields": { "category": "malware", "hostname": "WIN-EP-21" } },
+
+  { "label": "sublime-bec-quarantine", "line": "Jul 22 10:10:30 mail sublime security: message_id=<abc123@corp.com> rule=BEC_Impersonation action=quarantine from_address=ceo@corp-lookalike.com to_address=cfo@corp.com sublime_score=92", "wantFields": { "category": "email", "action": "*", "user": "*" } },
+  { "label": "sublime-phish-block", "line": "sublimesecurity: message_id=<zz99@x.com> rule=Credential_Phishing action=block from_address=alerts@paypa1.com to_address=user@corp.com sublime_score=88", "wantFields": { "category": "email", "action": "*", "user": "*" } },
+  { "label": "sublime-flag-review", "line": "Sublime Security: rule=Suspicious_Link from_address=news@promo.io to_address=team@corp.com sublime_score=41 action=flag", "wantFields": { "category": "email", "action": "*" } },
+
+  { "label": "phishme-phish-report", "line": "Jul 22 10:11:50 phish PhishMe Triage: report_id=RPT-77213 threat_type=Credential_Phishing category=malicious reporter=jdoe@corp.com subject=\"Your account is locked\" phish_score=95", "wantFields": { "category": "email", "action": "*", "user": "*" } },
+  { "label": "phishme-triage-malware", "line": "PhishMe Triage: report_id=RPT-88320 threat_type=Malware_Attachment category=malicious reporter=asmith@corp.com subject=\"Invoice_April.zip\" phish_score=90", "wantFields": { "category": "email", "action": "*", "user": "*" } },
+  { "label": "phishme-benign", "line": "PhishMe: report_id=RPT-90011 threat_type=Spam category=non_malicious reporter=mkhan@corp.com phish_score=12", "wantFields": { "category": "email", "action": "*", "user": "*" } },
+
+  { "label": "ironscales-syslog-incident", "line": "Jul 22 10:12:40 mail ironscales: incident_id=INC-4471 threat_verdict=malicious mailbox=vip@corp.com severity=high", "wantFields": { "category": "email" } },
+  { "label": "ironscales-phish-open", "line": "IRONSCALES: ironscales_id=INC-5590 threat_type=Phishing recipient=finance@corp.com status=open severity=critical", "wantFields": { "category": "email", "action": "*", "user": "*" } },
+
+  { "label": "abnormal-phishing-json", "line": "{\"abnormal_version\":\"1.0\",\"threat_id\":\"T-88123\",\"attack_type\":\"phishing\",\"remediation_status\":\"remediated\",\"recipient\":\"user@corp.com\",\"sender_ip\":\"203.0.113.44\",\"timestamp\":\"2026-07-22T10:00:00Z\"}", "wantSourceIp": "203.0.113.44", "wantFields": { "category": "email" } },
+  { "label": "abnormal-ato-json", "line": "{\"abnormal_version\":\"1.0\",\"threat_id\":\"T-90551\",\"attack_type\":\"account_takeover\",\"remediation_status\":\"pending\",\"recipient\":\"exec@corp.com\",\"sender_ip\":\"198.51.100.9\"}", "wantSourceIp": "198.51.100.9", "wantFields": { "category": "email" } },
+
+  { "label": "agari-dmarc-reject-json", "line": "{\"agari_version\":\"2.1\",\"policy_action\":\"reject\",\"dmarc_result\":\"fail\",\"auth_results\":\"spf=fail dkim=fail\",\"from_domain\":\"spoofed-brand.com\",\"timestamp\":\"2026-07-22T10:01:00Z\"}", "wantFields": { "category": "email" } },
+  { "label": "agari-quarantine-json", "line": "{\"agari_version\":\"2.1\",\"policy_action\":\"quarantine\",\"dmarc_result\":\"fail\",\"policy_evaluated\":\"p=quarantine\",\"header_from\":\"newsletter@lookalike.io\"}", "wantFields": { "category": "email" } },
+
+  { "label": "vade-phishing-json", "line": "{\"vade_version\":\"3.0\",\"filter_verdict\":\"blocked\",\"threat_category\":\"phishing\",\"message_id\":\"<a1@mx.corp.com>\",\"spam_score\":\"9.2\",\"sender\":\"attacker@evil.io\"}", "wantFields": { "category": "email" } },
+  { "label": "vade-malware-json", "line": "{\"vade_version\":\"3.0\",\"filter_verdict\":\"blocked\",\"threat_category\":\"malware\",\"message_id\":\"<b2@mx.corp.com>\",\"spam_score\":\"9.9\"}", "wantFields": { "category": "email" } },
+
+  { "label": "area1-malicious-json", "line": "{\"area1_version\":\"1.0\",\"final_disposition\":\"MALICIOUS\",\"phish_score\":\"95\",\"campaign_id\":\"CMP-4401\",\"sender\":\"attacker@evil.io\"}", "wantFields": { "category": "email" } },
+  { "label": "area1-suspicious-json", "line": "{\"area1_version\":\"1.0\",\"disposition\":\"SUSPICIOUS\",\"phish_score\":\"60\",\"campaign_id\":\"CMP-5590\",\"sender\":\"promo@grey.io\"}", "wantFields": { "category": "email" } }
+]
