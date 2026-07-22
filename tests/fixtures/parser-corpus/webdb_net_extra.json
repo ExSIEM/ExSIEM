@@ -1,41 +1,230 @@
 [
-  { "label": "tomcat-info-protocol", "line": "28-Jul-2023 14:32:11.123 INFO [main] org.apache.coyote.http11.Http11NioProtocol: Starting ProtocolHandler [http-nio-8080]", "wantFields": { "category": "webserver", "parserUsed": "tomcat" } },
-  { "label": "tomcat-severe-servlet", "line": "28-Jul-2023 09:14:57.884 SEVERE [http-nio-8080-exec-3] org.apache.catalina.core.StandardWrapperValve: Servlet.service() for servlet dispatcher threw exception", "wantFields": { "category": "webserver", "parserUsed": "tomcat" } },
-
-  { "label": "springboot-error", "line": "2023-07-28 14:32:11.456  ERROR 12345 --- [http-nio-8080-exec-1] c.example.demo.web.OrderController        : Unexpected error handling POST /orders", "wantFields": { "category": "application", "parserUsed": "spring-boot" } },
-  { "label": "springboot-startup", "line": "2023-07-28 08:00:02.017  INFO 4821 --- [           main] com.example.demo.DemoApplication         : Started DemoApplication in 3.421 seconds (JVM running for 4.02)", "wantFields": { "category": "application", "parserUsed": "spring-boot" } },
-
-  { "label": "envoy-access-200", "line": "[2023-07-28T14:32:11.123Z] \"GET /api/v1/users HTTP/1.1\" 200 - 0 1024 5 4 \"10.0.0.1\" \"curl/7.68.0\" \"a1b2c3\" \"api.example.com\" \"10.0.0.5:8080\"", "wantFields": { "category": "webserver", "action": "allow", "parserUsed": "envoy" } },
-  { "label": "envoy-access-503", "line": "[2023-07-28T09:15:44.900Z] \"POST /checkout HTTP/2\" 503 UF 245 0 12 - \"203.0.113.9\" \"Mozilla/5.0\" \"f9e8d7\" \"shop.example.com\" \"10.0.2.7:9000\"", "wantFields": { "category": "webserver", "action": "block", "parserUsed": "envoy" } },
-
-  { "label": "jboss-wflyctl-error", "line": "14:32:11,456 ERROR [org.jboss.as.controller.management-operation] (Controller Boot Thread) WFLYCTL0013: Operation failed: address is not registered", "wantFields": { "category": "application", "parserUsed": "jboss" } },
-
-  { "label": "websphere-servlet-error", "line": "[28/Jul/2023 14:32:11:456 PDT] 00000042 ServletWrappe E com.ibm.ws.webcontainer.servlet.ServletWrapper service SRVE0068E: Uncaught exception created in one of the service methods", "wantFields": { "category": "application", "parserUsed": "websphere" } },
-
-  { "label": "kong-access-200", "line": "{\"request\":{\"method\":\"GET\",\"url\":\"http://api.example.com/v1/users\",\"uri\":\"/v1/users\"},\"response\":{\"status\":200},\"service\":{\"name\":\"users-api\"},\"client_ip\":\"203.0.113.30\",\"started_at\":1690558331000}", "wantSourceIp": "203.0.113.30", "wantFields": { "category": "webserver", "action": "allow", "parserUsed": "kong" } },
-  { "label": "kong-access-404", "line": "{\"request\":{\"method\":\"GET\",\"url\":\"http://api.example.com/v1/missing\",\"uri\":\"/v1/missing\"},\"response\":{\"status\":404},\"service\":{\"name\":\"catalog-api\"},\"client_ip\":\"198.51.100.66\",\"started_at\":1690558402000}", "wantSourceIp": "198.51.100.66", "wantFields": { "category": "webserver", "action": "block", "parserUsed": "kong" } },
-
-  { "label": "keycloak-login-error", "line": "2023-07-28 14:32:11,456 WARN  [org.keycloak.events] (default task-5) type=LOGIN_ERROR realmId=master clientId=account username=jdoe ipAddress=203.0.113.15 error=invalid_user_credentials", "wantSourceIp": "203.0.113.15", "wantFields": { "category": "authentication", "user": "jdoe", "action": "block", "parserUsed": "keycloak" } },
-  { "label": "keycloak-login-ok", "line": "2023-07-28 08:05:22,010 INFO  [org.keycloak.events] (default task-9) type=LOGIN realmId=corp clientId=web-portal username=asmith ipAddress=198.51.100.42", "wantSourceIp": "198.51.100.42", "wantFields": { "category": "authentication", "user": "asmith", "action": "allow", "parserUsed": "keycloak" } },
-
-  { "label": "arista-bgp-adjchange", "line": "Jul 28 14:32:11 spine1 ProcMgr: Arista EOS BGP neighbor 10.0.0.2 transitioned from Established to Idle", "wantFields": { "category": "network", "parserUsed": "arista-eos" } },
-  { "label": "arista-acl-deny", "line": "Jul 28 09:17:33 leaf3 Cli: Arista EOS access-list acl-in denied tcp 203.0.113.7 to 198.51.100.20 port 22", "wantFields": { "category": "network", "action": "block", "parserUsed": "arista-eos" } },
-
-  { "label": "a10-udp-flood", "line": "A10 Thunder TPS: attack_type=\"UDP flood\" src=203.0.113.5 dst=198.51.100.10 vip=198.51.100.10 dst_port=53 protocol=udp action=drop", "wantSourceIp": "203.0.113.5", "wantFields": { "category": "ddos", "action": "block", "parserUsed": "a10-networks" } },
-  { "label": "a10-syn-flood", "line": "A10 Thunder TPS: attack_type=\"SYN flood\" src=192.0.2.201 dst=203.0.113.80 vip=203.0.113.80 dst_port=443 protocol=tcp action=drop", "wantSourceIp": "192.0.2.201", "wantFields": { "category": "ddos", "action": "block", "parserUsed": "a10-networks" } },
-
-  { "label": "extreme-port-link", "line": "Jul 28 14:32:11 Summit-X460 Stack.Slot-1: Port 1:24 Link Down", "wantFields": { "category": "network", "parserUsed": "extreme-networks" } },
-  { "label": "extreme-aaa-fail", "line": "Jul 28 09:18:02 Summit-X670 AAA: WARNING login failed for user netadmin from src=192.0.2.44", "wantSourceIp": "192.0.2.44", "wantFields": { "category": "network", "parserUsed": "extreme-networks" } },
-
-  { "label": "ruckus-icx-link", "line": "Jul 28 14:32:11 icx7150-switch Brocade: System: Interface ethernet 1/1/24, state up", "wantFields": { "category": "network", "parserUsed": "ruckus-brocade" } },
-  { "label": "ruckus-fastiron-auth", "line": "Jul 28 09:19:10 FastIron-router Brocade: security: telnet access denied for user guest src 198.51.100.60", "wantFields": { "category": "network", "parserUsed": "ruckus-brocade" } },
-
-  { "label": "arubaos-deauth", "line": "Jul 28 14:32:11 sw-core AOS-CX: station 00:11:22:33:44:55 deauth from AP-215 reason unspecified", "wantFields": { "category": "network", "parserUsed": "aruba-os" } },
-  { "label": "arubaos-auth-fail", "line": "Jul 28 09:21:44 sw-edge2 AOS-CX: port 1/1/12 authentication failed for client 66:77:88:99:aa:bb", "wantFields": { "category": "network", "parserUsed": "aruba-os" } },
-
-  { "label": "nsxt-firewall-drop", "line": "2023-07-28T14:32:11Z nsxmgr NSX 12345 FIREWALL [nsx@6876 comp=\"nsx-edge\"] src=10.0.0.5 dst=10.0.0.9 protocol=TCP action=DROP", "wantSourceIp": "10.0.0.5", "wantFields": { "category": "microsegmentation", "parserUsed": "nsx-t" } },
-  { "label": "nsxt-firewall-allow", "line": "2023-07-28T09:22:00Z nsx-edge1 NSX 9981 FIREWALL [nsx@6876] src=192.0.2.50 dst=10.2.2.2 protocol=UDP action=ALLOW", "wantSourceIp": "192.0.2.50", "wantFields": { "category": "microsegmentation", "parserUsed": "nsx-t" } },
-
-  { "label": "avi-vs-alert", "line": "Jul 28 14:32:11 avi-se01 Avi: vs=web-vs pool=web-pool severity=high msg=\"connection reset by upstream\" src=203.0.113.20", "wantSourceIp": "203.0.113.20", "wantFields": { "parserUsed": "parseAviNetworksSyslog" } },
-  { "label": "avi-waf-alert", "line": "Jul 28 09:23:31 avi-se02 Avi: vs=api-vs pool=api-pool waf severity=medium msg=\"SQL injection signature matched\" src=198.51.100.90", "wantSourceIp": "198.51.100.90", "wantFields": { "parserUsed": "parseAviNetworksSyslog" } }
+  {
+    "label": "tomcat-info-protocol",
+    "line": "28-Jul-2023 14:32:11.123 INFO [main] org.apache.coyote.http11.Http11NioProtocol: Starting ProtocolHandler [http-nio-8080]",
+    "wantFields": {
+      "category": "webserver",
+      "parserUsed": "tomcat"
+    }
+  },
+  {
+    "label": "tomcat-severe-servlet",
+    "line": "28-Jul-2023 09:14:57.884 SEVERE [http-nio-8080-exec-3] org.apache.catalina.core.StandardWrapperValve: Servlet.service() for servlet dispatcher threw exception",
+    "wantFields": {
+      "category": "webserver",
+      "parserUsed": "tomcat"
+    }
+  },
+  {
+    "label": "springboot-error",
+    "line": "2023-07-28 14:32:11.456  ERROR 12345 --- [http-nio-8080-exec-1] c.example.demo.web.OrderController        : Unexpected error handling POST /orders",
+    "wantFields": {
+      "category": "application",
+      "parserUsed": "spring-boot"
+    }
+  },
+  {
+    "label": "springboot-startup",
+    "line": "2023-07-28 08:00:02.017  INFO 4821 --- [           main] com.example.demo.DemoApplication         : Started DemoApplication in 3.421 seconds (JVM running for 4.02)",
+    "wantFields": {
+      "category": "application",
+      "parserUsed": "spring-boot"
+    }
+  },
+  {
+    "label": "envoy-access-200",
+    "line": "[2023-07-28T14:32:11.123Z] \"GET /api/v1/users HTTP/1.1\" 200 - 0 1024 5 4 \"10.0.0.1\" \"curl/7.68.0\" \"a1b2c3\" \"api.example.com\" \"10.0.0.5:8080\"",
+    "wantFields": {
+      "category": "webserver",
+      "action": "allow",
+      "parserUsed": "envoy"
+    }
+  },
+  {
+    "label": "envoy-access-503",
+    "line": "[2023-07-28T09:15:44.900Z] \"POST /checkout HTTP/2\" 503 UF 245 0 12 - \"203.0.113.9\" \"Mozilla/5.0\" \"f9e8d7\" \"shop.example.com\" \"10.0.2.7:9000\"",
+    "wantFields": {
+      "category": "webserver",
+      "action": "block",
+      "parserUsed": "envoy"
+    }
+  },
+  {
+    "label": "jboss-wflyctl-error",
+    "line": "14:32:11,456 ERROR [org.jboss.as.controller.management-operation] (Controller Boot Thread) WFLYCTL0013: Operation failed: address is not registered",
+    "wantFields": {
+      "category": "application",
+      "parserUsed": "jboss"
+    }
+  },
+  {
+    "label": "websphere-servlet-error",
+    "line": "[28/Jul/2023 14:32:11:456 PDT] 00000042 ServletWrappe E com.ibm.ws.webcontainer.servlet.ServletWrapper service SRVE0068E: Uncaught exception created in one of the service methods",
+    "wantFields": {
+      "category": "application",
+      "parserUsed": "websphere"
+    }
+  },
+  {
+    "label": "kong-access-200",
+    "line": "{\"request\":{\"method\":\"GET\",\"url\":\"http://api.example.com/v1/users\",\"uri\":\"/v1/users\"},\"response\":{\"status\":200},\"service\":{\"name\":\"users-api\"},\"client_ip\":\"203.0.113.30\",\"started_at\":1690558331000}",
+    "wantSourceIp": "203.0.113.30",
+    "wantFields": {
+      "category": "webserver",
+      "action": "allow",
+      "parserUsed": "kong"
+    }
+  },
+  {
+    "label": "kong-access-404",
+    "line": "{\"request\":{\"method\":\"GET\",\"url\":\"http://api.example.com/v1/missing\",\"uri\":\"/v1/missing\"},\"response\":{\"status\":404},\"service\":{\"name\":\"catalog-api\"},\"client_ip\":\"198.51.100.66\",\"started_at\":1690558402000}",
+    "wantSourceIp": "198.51.100.66",
+    "wantFields": {
+      "category": "webserver",
+      "action": "block",
+      "parserUsed": "kong"
+    }
+  },
+  {
+    "label": "keycloak-sso-login-error-webdb",
+    "line": "2023-07-28 14:32:11,456 WARN  [org.keycloak.events] (default task-5) type=LOGIN_ERROR realmId=master clientId=account username=jdoe ipAddress=203.0.113.15 error=invalid_user_credentials",
+    "wantSourceIp": "203.0.113.15",
+    "wantFields": {
+      "category": "authentication",
+      "user": "jdoe",
+      "action": "block",
+      "parserUsed": "keycloak"
+    }
+  },
+  {
+    "label": "keycloak-login-ok",
+    "line": "2023-07-28 08:05:22,010 INFO  [org.keycloak.events] (default task-9) type=LOGIN realmId=corp clientId=web-portal username=asmith ipAddress=198.51.100.42",
+    "wantSourceIp": "198.51.100.42",
+    "wantFields": {
+      "category": "authentication",
+      "user": "asmith",
+      "action": "allow",
+      "parserUsed": "keycloak"
+    }
+  },
+  {
+    "label": "arista-bgp-adjchange",
+    "line": "Jul 28 14:32:11 spine1 ProcMgr: Arista EOS BGP neighbor 10.0.0.2 transitioned from Established to Idle",
+    "wantFields": {
+      "category": "network",
+      "parserUsed": "arista-eos"
+    }
+  },
+  {
+    "label": "arista-acl-deny",
+    "line": "Jul 28 09:17:33 leaf3 Cli: Arista EOS access-list acl-in denied tcp 203.0.113.7 to 198.51.100.20 port 22",
+    "wantFields": {
+      "category": "network",
+      "action": "block",
+      "parserUsed": "arista-eos"
+    }
+  },
+  {
+    "label": "a10-udp-flood",
+    "line": "A10 Thunder TPS: attack_type=\"UDP flood\" src=203.0.113.5 dst=198.51.100.10 vip=198.51.100.10 dst_port=53 protocol=udp action=drop",
+    "wantSourceIp": "203.0.113.5",
+    "wantFields": {
+      "category": "ddos",
+      "action": "block",
+      "parserUsed": "a10-networks"
+    }
+  },
+  {
+    "label": "a10-syn-flood",
+    "line": "A10 Thunder TPS: attack_type=\"SYN flood\" src=192.0.2.201 dst=203.0.113.80 vip=203.0.113.80 dst_port=443 protocol=tcp action=drop",
+    "wantSourceIp": "192.0.2.201",
+    "wantFields": {
+      "category": "ddos",
+      "action": "block",
+      "parserUsed": "a10-networks"
+    }
+  },
+  {
+    "label": "extreme-port-link",
+    "line": "Jul 28 14:32:11 Summit-X460 Stack.Slot-1: Port 1:24 Link Down",
+    "wantFields": {
+      "category": "network",
+      "parserUsed": "extreme-networks"
+    }
+  },
+  {
+    "label": "extreme-aaa-fail",
+    "line": "Jul 28 09:18:02 Summit-X670 AAA: WARNING login failed for user netadmin from src=192.0.2.44",
+    "wantSourceIp": "192.0.2.44",
+    "wantFields": {
+      "category": "network",
+      "parserUsed": "extreme-networks"
+    }
+  },
+  {
+    "label": "ruckus-icx-link",
+    "line": "Jul 28 14:32:11 icx7150-switch Brocade: System: Interface ethernet 1/1/24, state up",
+    "wantFields": {
+      "category": "network",
+      "parserUsed": "ruckus-brocade"
+    }
+  },
+  {
+    "label": "ruckus-fastiron-auth",
+    "line": "Jul 28 09:19:10 FastIron-router Brocade: security: telnet access denied for user guest src 198.51.100.60",
+    "wantFields": {
+      "category": "network",
+      "parserUsed": "ruckus-brocade"
+    }
+  },
+  {
+    "label": "arubaos-deauth",
+    "line": "Jul 28 14:32:11 sw-core AOS-CX: station 00:11:22:33:44:55 deauth from AP-215 reason unspecified",
+    "wantFields": {
+      "category": "network",
+      "parserUsed": "aruba-os"
+    }
+  },
+  {
+    "label": "arubaos-auth-fail",
+    "line": "Jul 28 09:21:44 sw-edge2 AOS-CX: port 1/1/12 authentication failed for client 66:77:88:99:aa:bb",
+    "wantFields": {
+      "category": "network",
+      "parserUsed": "aruba-os"
+    }
+  },
+  {
+    "label": "nsxt-firewall-drop",
+    "line": "2023-07-28T14:32:11Z nsxmgr NSX 12345 FIREWALL [nsx@6876 comp=\"nsx-edge\"] src=10.0.0.5 dst=10.0.0.9 protocol=TCP action=DROP",
+    "wantSourceIp": "10.0.0.5",
+    "wantFields": {
+      "category": "microsegmentation",
+      "parserUsed": "nsx-t"
+    }
+  },
+  {
+    "label": "nsxt-firewall-allow",
+    "line": "2023-07-28T09:22:00Z nsx-edge1 NSX 9981 FIREWALL [nsx@6876] src=192.0.2.50 dst=10.2.2.2 protocol=UDP action=ALLOW",
+    "wantSourceIp": "192.0.2.50",
+    "wantFields": {
+      "category": "microsegmentation",
+      "parserUsed": "nsx-t"
+    }
+  },
+  {
+    "label": "avi-vs-alert",
+    "line": "Jul 28 14:32:11 avi-se01 Avi: vs=web-vs pool=web-pool severity=high msg=\"connection reset by upstream\" src=203.0.113.20",
+    "wantSourceIp": "203.0.113.20",
+    "wantFields": {
+      "parserUsed": "parseAviNetworksSyslog"
+    }
+  },
+  {
+    "label": "avi-waf-alert",
+    "line": "Jul 28 09:23:31 avi-se02 Avi: vs=api-vs pool=api-pool waf severity=medium msg=\"SQL injection signature matched\" src=198.51.100.90",
+    "wantSourceIp": "198.51.100.90",
+    "wantFields": {
+      "parserUsed": "parseAviNetworksSyslog"
+    }
+  }
 ]

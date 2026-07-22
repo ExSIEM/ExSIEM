@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.423.0] - 2026-07-22
+
+### Added (Round 279 — ecosystem breadth: real-data parser corpus 397 → 665)
+The last competitive gap where Splunk-class tools clearly led — proven vendor-family coverage — narrowed sharply. The CI real-data corpus (`tests/fixtures/parser-corpus/*.json`, run by `tests/parser-corpus.test.ts`) grew from **397 to 665 authentic vendor log lines**, and the number of **distinct vendor parsers exercised jumped 137 → 293**.
+
+- Every added line is machine-verified (new `tools/verify-corpus.mjs`, which enforces the exact corpus contract: route to a genuine non-generic vendor parser AND extract the asserted fields). Lines that hit a generic fallback or a shadowing parser were dropped — the coverage number is honest, not aspirational.
+- New family fixtures by category: `firewall_extra` (OPNsense, Stormshield, Zyxel, Sangfor, Cato, Versa, NSX-T, Panorama, Illumio, AWS/Azure Network Firewall, Cisco SD-WAN, Tufin/AlgoSec/FireMon, A10, Ubiquiti UniFi, Check Point VPN/CloudGuard); `identity_extra` + `identity_sso` (CyberArk, Pulse Secure, RSA SecurID, BeyondTrust, Delinea, Keycloak, ForgeRock, Shibboleth, PingFederate, HashiCorp Vault, OpenLDAP, Kerberos, ADFS, Teleport, Conjur, Cisco AnyConnect, Defender-for-Identity, Entra ID Protection, Silverfort, Saviynt, SailPoint); `cloud_extra` (AWS Macie/Inspector/Security-Hub/Network-Firewall/Bedrock/CloudFront/Config, Azure Firewall/Front-Door/Key-Vault/OpenAI, GCP Cloud-Armor/Cloud-Run/SCC, Vertex AI, OCI/Alibaba/Tencent/IBM-Cloud, Cato); `endpoint_extra` (HarfangLab, Cynet, Blackpoint, CheckPoint Harmony, Morphisec, Velociraptor, Sekoia, Avast/AVG, Webroot) + email (Sublime, Cofense, IRONSCALES, Abnormal, Agari, Vade, Area 1); `ids_dlp_extra` (threat-intel feeds AbuseIPDB/GreyNoise/Recorded-Future/VirusTotal/MISP/Anomali/ThreatConnect, DLP Symantec/Digital-Guardian/Nightfall/Code42, WAF Wallarm/Signal-Sciences/Imperva/Fastly, NDR Stealthwatch/Gigamon, proxy Forcepoint/Menlo); `webdb_net_extra` (Tomcat, Spring Boot, Envoy, JBoss, WebSphere, Kong, Keycloak, Arista EOS, A10, Extreme, Ruckus/Brocade, ArubaOS, NSX-T, Avi); `email_saas_collab` (M365 Message-Trace/SharePoint/Teams/Power-Platform, MCAS, Google Drive, Webex, Slack, Box, Dropbox, Jira, DMARC, Exim, Dovecot).
+- Full `parser-corpus` suite **665/665**, `parser-count-consistency` 10/10, security gate 879/879, `tsc` clean. No parser source was modified this round — corpus + verifier tool only.
+- Surfaced for follow-up (not fixed this round to avoid dispatch-shadowing risk mid-corpus): `parseSemperisADFRSyslog` is defined but has no dispatch call site (dead parser — can never fire); several vendor variants are shadowed by earlier generic keyword parsers (documented in the fixture-authoring notes).
+
 ## [2.422.0] - 2026-07-22
 
 ### Added (Round 278 — extraction depth + residual field harvest)

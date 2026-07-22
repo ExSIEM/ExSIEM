@@ -1,0 +1,349 @@
+[
+  {
+    "label": "adfs-signin-success",
+    "line": "2026-07-21T09:14:02Z ADFS01 AD FS Auditing: Sign-in succeeded activity=urn:adfs:signin upn=jdoe@example.com clientIP=203.0.113.15 authType=Forms result=Success relyingParty=https://app.example.com/saml",
+    "wantSourceIp": "203.0.113.15",
+    "wantFields": {
+      "category": "*",
+      "user": "jdoe@example.com",
+      "action": "*"
+    }
+  },
+  {
+    "label": "adfs-extranet-lockout",
+    "line": "2026-07-21T09:20:44Z ADFS01 AD FS extranet lockout triggered: upn=svc.scanner@example.com clientIP=198.51.100.77 result=Failure familiarLocation=false badPasswordCount=11",
+    "wantSourceIp": "198.51.100.77",
+    "wantFields": {
+      "category": "*",
+      "action": "block"
+    }
+  },
+  {
+    "label": "keycloak-oidc-login-success",
+    "line": "2026-07-21 08:55:12,431 INFO  [org.keycloak.events] (default task-10) type=LOGIN realmId=corp clientId=account-console userId=af12bc34-5d6e-7f89-a0b1-c2d3e4f5a6b7 ipAddress=10.20.30.44 auth_method=openid-connect username=jdoe code_id=b1c2d3e4",
+    "wantSourceIp": "10.20.30.44",
+    "wantFields": {
+      "category": "*",
+      "user": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "keycloak-invalid-credentials",
+    "line": "2026-07-21 08:57:41,880 WARN  [org.keycloak.events] (default task-12) type=LOGIN_ERROR realmId=corp clientId=vpn-portal userId=null ipAddress=198.51.100.23 error=invalid_user_credentials username=admin auth_method=openid-connect",
+    "wantSourceIp": "198.51.100.23",
+    "wantFields": {
+      "category": "*",
+      "action": "block"
+    }
+  },
+  {
+    "label": "forgerock-am-access-success",
+    "line": "2026-07-21T10:02:11Z openam1 am.audit AM-ACCESS-OUTCOME: result=SUCCESSFUL userId=jdoe ipAddress=192.0.2.61 component=Authentication realm=/employees trackingIds=e5b1",
+    "wantSourceIp": "192.0.2.61",
+    "wantFields": {
+      "category": "*",
+      "user": "jdoe"
+    }
+  },
+  {
+    "label": "shibboleth-idp-auth",
+    "line": "2026-07-21 11:02:44,318 - INFO [Shibboleth-Audit.SSO:112] - principal=asmith relyingParty=https://sp.example.edu/shibboleth remoteAddress=141.219.24.10 authnMethod=urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport",
+    "wantSourceIp": "141.219.24.10",
+    "wantFields": {
+      "category": "*",
+      "user": "asmith"
+    }
+  },
+  {
+    "label": "krb5kdc-as-req-ticket-issue",
+    "line": "Jul 21 09:12:44 kdc1 krb5kdc[2033](info): AS_REQ (4 etypes {18 17 20 19}) 10.1.2.33: ISSUE: authtime 1784624400, etypes {rep=18 tkt=18 ses=18}, principal=jdoe@EXAMPLE.COM for krbtgt/EXAMPLE.COM@EXAMPLE.COM",
+    "wantFields": {
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "kerberos-preauth-failed",
+    "line": "Jul 21 09:13:02 kdc1 krb5kdc[2033](info): AS_REQ (4 etypes {18 17 20 19}) 203.0.113.88: PREAUTH_FAILED: principal=jdoe@EXAMPLE.COM for krbtgt/EXAMPLE.COM@EXAMPLE.COM, Decrypt integrity check failed",
+    "wantFields": {
+      "category": "*",
+      "action": "block"
+    }
+  },
+  {
+    "label": "windows-kerberos-4768-tgt",
+    "line": "EventID=4768 TimeCreated=2026-07-21T13:22:05Z Computer=DC01.example.com TargetUserName=jdoe ServiceName=krbtgt IpAddress=10.10.8.15 TicketEncryptionType=0x12 TicketOptions=0x40810010",
+    "wantSourceIp": "10.10.8.15",
+    "wantFields": {
+      "category": "*",
+      "user": "jdoe"
+    }
+  },
+  {
+    "label": "windows-kerberos-4771-preauth-fail",
+    "line": "EventID=4771 TimeCreated=2026-07-21T13:25:41Z Computer=DC01.example.com TargetUserName=administrator ServiceName=krbtgt/EXAMPLE IpAddress=198.51.100.90 FailureCode=0x18 PreAuthType=2",
+    "wantSourceIp": "198.51.100.90",
+    "wantFields": {
+      "category": "*",
+      "user": "administrator"
+    }
+  },
+  {
+    "label": "windows-ntlm-4776-validation",
+    "line": "EventID=4776 TimeCreated=2026-07-21T13:28:03Z Computer=DC01.example.com PackageName=MICROSOFT_AUTHENTICATION_PACKAGE_V1_0 TargetUserName=svc-scan SourceWorkstation=WKS-FIN-04 Status=0xC000006A",
+    "wantFields": {
+      "category": "*",
+      "user": "svc-scan"
+    }
+  },
+  {
+    "label": "openldap-simple-bind",
+    "line": "Jul 21 10:15:33 ldap1 slapd[1450]: conn=1042 op=0 BIND dn=\"uid=jdoe,ou=people,dc=example,dc=com\" method=128 mech=SIMPLE ssf=0",
+    "wantFields": {
+      "category": "*",
+      "user": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "openldap-invalid-credentials",
+    "line": "Jul 21 10:15:34 ldap1 slapd[1450]: conn=1043 op=0 RESULT tag=97 err=49 qtime=0.000012 etime=0.000902 text=",
+    "wantFields": {
+      "category": "*",
+      "action": "block"
+    }
+  },
+  {
+    "label": "cyberark-pas-retrieve-password",
+    "line": "Jul 21 10:22:07 vault01 CyberArk PTA: Safe=Prod-Unix Activity=Retrieve password Requester=jadmin Target Account=root@db01.example.com Address=10.9.8.7 Reason=CHG0042213",
+    "wantFields": {
+      "category": "*",
+      "user": "*"
+    },
+    "wantSourceIp": "10.9.8.7"
+  },
+  {
+    "label": "hashicorp-vault-audit-read",
+    "line": "{\"time\":\"2026-07-21T10:44:02.123456789Z\",\"type\":\"request\",\"auth\":{\"client_token\":\"hmac-sha256:f1a2\",\"accessor\":\"hmac-sha256:b3c4\",\"display_name\":\"token-jenkins\",\"policies\":[\"ci-read\"],\"token_type\":\"service\"},\"request\":{\"id\":\"7b1f4c22-90ab-4de1-b1f7-1a2b3c4d5e6f\",\"operation\":\"read\",\"client_token\":\"hmac-sha256:aa11\",\"path\":\"secret/data/prod/db\",\"remote_address\":\"10.9.1.22\"}}",
+    "wantSourceIp": "10.9.1.22",
+    "wantFields": {
+      "category": "*",
+      "action": "*",
+      "user": "token-jenkins"
+    }
+  },
+  {
+    "label": "teleport-session-start",
+    "line": "{\"event\":\"session.start\",\"uid\":\"4e9f2a10-77aa-4c2e-9d3b-6f1e2a3b4c5d\",\"code\":\"T2000I\",\"time\":\"2026-07-21T10:50:00Z\",\"user\":\"alice\",\"login\":\"root\",\"addr.remote\":\"203.0.113.9:52144\",\"server_id\":\"9d5e1f22-8c3a-4b6d-a1e2-f3a4b5c6d7e8\",\"namespace\":\"default\",\"sid\":\"c1d2e3f4-a5b6-7890-c1d2-e3f4a5b67890\"}",
+    "wantSourceIp": "203.0.113.9",
+    "wantFields": {
+      "category": "*",
+      "user": "alice"
+    }
+  },
+  {
+    "label": "beyondtrust-pm-denied",
+    "line": "2026-07-21T11:00:00Z btpm01 BeyondTrust Privilege Management: program=/usr/bin/vim authority=policy-server status=denied user=jdoe policy=Restricted_Editors host=web02.example.com",
+    "wantFields": {
+      "category": "*",
+      "user": "jdoe"
+    }
+  },
+  {
+    "label": "conjur-secret-fetch",
+    "line": "Jul 21 11:05:16 conjur01 conjur: operation=fetch role=host/app/frontend resource=prod/db/password result=success client_ip=10.3.4.5 request_id=c88f12",
+    "wantSourceIp": "10.3.4.5",
+    "wantFields": {
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "thycotic-secret-view",
+    "line": "2026-07-21T11:10:00Z secretserver01 thycotic: secretname=prod-root-password Action=VIEW UserName=jadmin result=Success folder=/Production/Unix",
+    "wantFields": {
+      "category": "*",
+      "user": "jadmin",
+      "action": "read"
+    }
+  },
+  {
+    "label": "delinea-secretserver-audit",
+    "line": "2026-07-21T11:14:52Z ss-cloud Delinea Secret Server: Action=\"SECRET - VIEW\" ItemId=442 ItemName=\"AWS Root Account\" UserId=17 UserName=jadmin IPAddress=10.8.9.10",
+    "wantFields": {
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "cisco-ise-tacacs-accounting",
+    "line": "2026-07-21T11:20:31Z ise01 CISE_TACACS_Accounting 0000012345 1 0 2026-07-21 11:20:31.442 +00:00 UserName=netadmin DeviceIP=10.255.0.12 Command=configure_terminal Privilege-Level=15 AcctRequest-Flags=Start",
+    "wantSourceIp": "10.255.0.12",
+    "wantFields": {
+      "category": "*",
+      "user": "netadmin"
+    }
+  },
+  {
+    "label": "rsa-securid-auth-success",
+    "line": "Jul 21 11:25:09 rsaam01 RSA Authentication Manager: SYSTEM_AUTH_ATTEMPT user=jdoe node=10.6.7.8 status=AUTH_SUCCESS server-node=rsaam01.example.com token=SecurID_700",
+    "wantFields": {
+      "category": "*",
+      "user": "jdoe"
+    }
+  },
+  {
+    "label": "centrify-dzdo-elevation",
+    "line": "Jul 21 11:30:44 web01 dzdo: user=jdoe command=/usr/bin/systemctl restart nginx host=web01.example.com role=WebAdmin/Global runas=root",
+    "wantFields": {
+      "category": "*",
+      "user": "jdoe"
+    }
+  },
+  {
+    "label": "wallix-bastion-session-open",
+    "line": "Jul 21 11:35:12 bastion01 WALLIX Bastion: session_id=WAB-88213 user=ops.admin target=root@db01.internal protocol=SSH action=open source=203.0.113.31",
+    "wantFields": {
+      "category": "*",
+      "user": "ops.admin"
+    }
+  },
+  {
+    "label": "openstack-keystone-auth",
+    "line": "2026-07-21 11:40:22.481 28451 INFO keystone.token.provider [req-a1b2c3d4-e5f6-7890-a1b2-c3d4e5f67890] User jdoe authenticated successfully from 10.30.40.50",
+    "wantSourceIp": "10.30.40.50",
+    "wantFields": {
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "saviynt-access-request-high-risk",
+    "line": "2026-07-21T11:45:00Z saviynt-cloud saviynt: task_type=AccessRequest endpoint=Workday-Prod username=jdoe access_name=Payroll_Admin risk_score=82 status=PendingApproval request_id=SAV-77120",
+    "wantFields": {
+      "category": "*",
+      "user": "jdoe"
+    }
+  },
+  {
+    "label": "silverfort-block-service-account",
+    "line": "Jul 21 11:50:33 silverfort-gw silverfort: user=EXAMPLE\\svc-sql resource=dc01.example.local protocol=Kerberos risk=high action=block reason=service_account_interactive_logon src_ip=10.44.2.19",
+    "wantSourceIp": "10.44.2.19",
+    "wantFields": {
+      "category": "*",
+      "user": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "crowdstrike-identity-password-spray",
+    "line": "2026-07-21T11:55:41Z falcon-cloud CrowdStrike Falcon Identity Protection: alertType=PasswordSpray user=jdoe@example.com riskScore=85 host=DC01 srcIp=198.51.100.34 accounts_targeted=37",
+    "wantSourceIp": "198.51.100.34",
+    "wantFields": {
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "manageengine-adaudit-lockout",
+    "line": "Jul 21 12:01:15 adaudit01 ADAudit Plus: Domain=EXAMPLE User=jdoe Status=Failure From=10.77.3.2 On=DC02 Report=Account_Lockout",
+    "wantFields": {
+      "category": "*",
+      "user": "jdoe"
+    }
+  },
+  {
+    "label": "duo-authproxy-allow",
+    "line": "2026-07-21T12:05:09Z duo-proxy01 duo-auth-proxy: username=jdoe@example.com ip=10.5.6.7 factor=push result=ALLOW integration=vpn-ssl duo_version=6.4.1",
+    "wantSourceIp": "10.5.6.7",
+    "wantFields": {
+      "category": "*",
+      "user": "jdoe@example.com",
+      "action": "allow"
+    }
+  },
+  {
+    "label": "onelogin-syslog-locked",
+    "line": "Jul 21 12:10:33 sso01 onelogin: event_type=user_locked_out user_name=jdoe ipaddr=203.0.113.40 app_name=Workday notes=too_many_failed_attempts",
+    "wantSourceIp": "203.0.113.40",
+    "wantFields": {
+      "category": "*",
+      "user": "jdoe"
+    }
+  },
+  {
+    "label": "pingfederate-authn-failure",
+    "line": "{\"event_type\":\"AUTHN_ATTEMPT\",\"subject\":\"jdoe@example.com\",\"status\":\"failure\",\"ip\":\"198.51.100.7\",\"timestamp\":\"2026-07-21T12:15:00Z\",\"protocol\":\"SAML20\",\"app\":\"https://sp.example.com/acs\",\"trackingid\":\"tid:GH5xK2\"}",
+    "wantSourceIp": "198.51.100.7",
+    "wantFields": {
+      "category": "*",
+      "user": "jdoe@example.com",
+      "action": "block"
+    }
+  },
+  {
+    "label": "pingfederate-syslog-sso",
+    "line": "Jul 21 12:20:02 pf01 PingFederate: event=OAuthAuthzCode client_id=sp-workday user=asmith@example.com result=success grant_type=authorization_code ip=10.12.13.14",
+    "wantFields": {
+      "category": "*",
+      "user": "asmith@example.com"
+    },
+    "wantSourceIp": "10.12.13.14"
+  },
+  {
+    "label": "ibm-verify-login",
+    "line": "2026-07-21T12:25:11Z verify-gw ibm-verify-proxy: user=ISV-user001@example.com tenant=example-tenant src_ip=10.3.4.5 event=login_success mfa_type=totp verify_version=10.0.8",
+    "wantSourceIp": "10.3.4.5",
+    "wantFields": {
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "sailpoint-access-request-approved",
+    "line": "{\"created\":\"2026-07-21T12:30:00Z\",\"action\":\"AccessRequestApproved\",\"type\":\"audit\",\"source\":\"sailpoint-identitynow\",\"actor\":{\"name\":\"jadmin\"},\"target\":{\"name\":\"jdoe\"},\"details\":\"role=Payroll_Admin approver=jadmin\"}",
+    "wantFields": {
+      "category": "*",
+      "user": "jadmin",
+      "action": "*"
+    }
+  },
+  {
+    "label": "workday-signon-failure",
+    "line": "{\"type\":\"SignOn\",\"signon\":{\"sysAccount\":\"jdoe\",\"networkAddress\":\"203.0.113.55\",\"successful\":false,\"sessionStatus\":\"failed\",\"signedOn\":\"2026-07-21T12:35:00Z\",\"authenticationChannel\":\"Browser\",\"deviceType\":\"Desktop\"}}",
+    "wantSourceIp": "203.0.113.55",
+    "wantFields": {
+      "category": "*",
+      "user": "jdoe",
+      "action": "block"
+    }
+  },
+  {
+    "label": "keeper-security-share",
+    "line": "Jul 21 12:40:19 keeper-gw Keeper Security: type=audit action=share user=jdoe@example.com ip=10.60.61.62 record_type=login_credential shared_with=partner@example.com",
+    "wantSourceIp": "10.60.61.62",
+    "wantFields": {
+      "category": "*",
+      "user": "*"
+    }
+  },
+  {
+    "label": "defender-identity-dcsync",
+    "line": "{\"Category\":\"SuspiciousActivity\",\"ExternalId\":2022,\"Severity\":\"High\",\"Title\":\"Suspected DCSync attack (replication of directory services)\",\"DetectionTime\":\"2026-07-21T12:45:00Z\",\"Entities\":[{\"Type\":\"User\",\"Name\":\"svc-backup\"},{\"Type\":\"Ip\",\"Address\":\"10.71.8.4\"},{\"Type\":\"Computer\",\"Name\":\"WKS-ENG-11\"}],\"Description\":\"svc-backup on WKS-ENG-11 sent replication requests to DC01\"}",
+    "wantSourceIp": "10.71.8.4",
+    "wantFields": {
+      "category": "*",
+      "user": "svc-backup"
+    }
+  },
+  {
+    "label": "entra-id-protection-password-spray",
+    "line": "{\"id\":\"8f0a1b2c3d4e5f60718293a4b5c6d7e8\",\"riskEventType\":\"passwordSpray\",\"riskLevel\":\"high\",\"riskState\":\"atRisk\",\"userPrincipalName\":\"jdoe@example.com\",\"userId\":\"41f3c2b1-aa22-4c3d-9e8f-7a6b5c4d3e2f\",\"ipAddress\":\"185.220.101.5\",\"location\":{\"city\":\"Amsterdam\",\"countryOrRegion\":\"NL\"},\"activityDateTime\":\"2026-07-21T12:50:00Z\",\"detectionTimingType\":\"offline\"}",
+    "wantSourceIp": "185.220.101.5",
+    "wantFields": {
+      "category": "*",
+      "user": "jdoe@example.com"
+    }
+  }
+]

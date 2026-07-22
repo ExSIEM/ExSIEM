@@ -1,9 +1,10 @@
 /**
  * Real-data parser corpus audit
  *
- * Runs 397 authentic vendor log lines (tests/fixtures/parser-corpus/*.json,
- * grouped by category: firewall, edr, cloud, ids_waf_proxy, web_db_os,
- * email_vpn_net) through the real parseLogLine and asserts:
+ * Runs the authentic vendor log lines in tests/fixtures/parser-corpus/*.json
+ * (grouped by category: firewall, edr, cloud, ids_waf_proxy, web_db_os,
+ * email_vpn_net, identity_sso, email_saas_collab, plus *_extra expansions)
+ * through the real parseLogLine and asserts:
  *
  *   - every line routes to a real vendor parser, never a generic fallback
  *     (raw / json / unknown / kv) — a generic hit means the format detector

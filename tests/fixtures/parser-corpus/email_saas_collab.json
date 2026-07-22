@@ -1,0 +1,270 @@
+[
+  {
+    "label": "abnormal-security-bec",
+    "line": "{\"threatId\":\"tid-9982\",\"attackType\":\"Business Email Compromise\",\"severity\":\"high\",\"route\":\"inbound\",\"recipientAddress\":\"cfo@example.com\",\"senderAddress\":\"ceo@examp1e-corp.biz\",\"firstObserved\":\"2026-07-21T08:12:00Z\",\"remediationStatus\":\"Auto-Remediated\",\"abxMessageId\":8827134401}",
+    "wantFields": {
+      "category": "*",
+      "user": "cfo@example.com",
+      "action": "*"
+    }
+  },
+  {
+    "label": "area1-email-phishing",
+    "line": "{\"alert\":{\"type\":\"PHISHING\",\"score\":0.96,\"sender\":\"it-support@secure-login-portal.example.ru\",\"recipient\":\"jdoe@example.com\",\"ts\":\"2026-07-21T08:20:00Z\",\"disposition\":\"BLOCK\",\"final_disposition\":\"MALICIOUS\",\"detection_reasons\":[\"credential harvester\"]}}",
+    "wantFields": {
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "ironscales-credential-harvest",
+    "line": "2026-07-21T08:25:00Z ironscales-api IRONSCALES: ironscales_id=IS-33121 threat_type=CredentialHarvesting recipient=jdoe@example.com status=Remediated severity=High",
+    "wantFields": {
+      "category": "*",
+      "user": "jdoe@example.com"
+    }
+  },
+  {
+    "label": "cofense-triage-report",
+    "line": "Jul 21 08:30:15 triage01 cofense: threat_type=Credential_Theft category=Malicious threat_id=CT-88213 mailbox_impacted=asmith@example.com",
+    "wantFields": {
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "tessian-spear-phishing-block",
+    "line": "2026-07-21T08:35:22Z tessian-gw tessian-hls: event_id=TSS-34219 from=attacker@spoofed-domain.example to=cfo@example.com threat_type=Spear_Phishing risk_score=92 action=block tessian_policy=Executive_Protection",
+    "wantFields": {
+      "category": "*",
+      "user": "cfo@example.com",
+      "action": "block"
+    }
+  },
+  {
+    "label": "avanan-bec-quarantine",
+    "line": "2026-07-21T08:40:10Z avanan-cloud avanan-email: event_id=AV-78812 from=ceo@spoof.biz to=finance@example.com verdict=malicious type=BEC confidence_score=0.97 action=quarantine avanan_policy=BEC_Protection",
+    "wantFields": {
+      "category": "*",
+      "user": "finance@example.com",
+      "action": "*"
+    }
+  },
+  {
+    "label": "vade-secure-phishing",
+    "line": "2026-07-21T08:45:31Z mx-eu1 vade-secure: message_id=VS-55432 filter_verdict=PHISHING threat_category=Phishing spam_score=99 sender=promo@bulk-sender.example action=QUARANTINED",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "broadcom-email-malware-delete",
+    "line": "2026-07-21T08:50:44Z ses-cloud broadcom-email: msg_id=SYM-99821 sender=phish@evil-sender.example recipient=cfo@example.com verdict=MALWARE threat=Emotet action=DELETE policy=Inbound_Security",
+    "wantFields": {
+      "category": "*",
+      "user": "cfo@example.com",
+      "action": "*"
+    }
+  },
+  {
+    "label": "sublime-security-quarantine",
+    "line": "2026-07-21T08:55:02Z sublime-platform sublimesecurity: message_id=msg_2c31a rule=credential_phishing_link_sus_tld action=quarantine from_address=alerts@login-verify.example to_address=jdoe@example.com sublime_score=0.93",
+    "wantFields": {
+      "category": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "menlo-security-isolation-block",
+    "line": "2026-07-21T09:00:17Z menlo-cloud menlo-security: user=jdoe@example.com src_ip=10.1.2.3 dst_url=https://malware-cdn.example.net/payload.js action=blocked menlo_version=8.4 menlo_alert=1",
+    "wantSourceIp": "10.1.2.3",
+    "wantFields": {
+      "category": "*",
+      "user": "jdoe@example.com"
+    }
+  },
+  {
+    "label": "trellix-etp-phish-url",
+    "line": "2026-07-21T09:05:28Z etp-cloud FireEye ETP email alert: from=invoice@compromised-vendor.example to=ap@example.com threat=Phishing-URL action=quarantined sender_ip=198.51.100.66 url=http://evil-tracker.example/track",
+    "wantSourceIp": "198.51.100.66",
+    "wantFields": {
+      "category": "*",
+      "user": "ap@example.com",
+      "action": "*"
+    }
+  },
+  {
+    "label": "dmarc-aggregate-fail",
+    "line": "Jul 21 09:10:41 dmarc-agg dmarc: domain=example.com source_ip=203.0.113.99 disposition=quarantine dkim=fail spf=fail count=17 header_from=example.com policy=quarantine",
+    "wantSourceIp": "203.0.113.99",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "m365-messagetrace-delivered",
+    "line": "{\"MessageTraceId\":\"1f2e3d4c-5b6a-7980-91a2-b3c4d5e6f708\",\"Organization\":\"example.onmicrosoft.com\",\"SenderAddress\":\"newsletter@vendor.example\",\"RecipientAddress\":\"jdoe@example.com\",\"Subject\":\"Weekly digest\",\"Status\":\"Delivered\",\"FromIP\":\"192.0.2.88\",\"ToIP\":\"10.20.1.5\",\"Received\":\"2026-07-21T09:20:00Z\",\"Size\":48213}",
+    "wantSourceIp": "192.0.2.88",
+    "wantFields": {
+      "category": "*",
+      "user": "newsletter@vendor.example"
+    }
+  },
+  {
+    "label": "exim-message-received",
+    "line": "Jul 21 09:25:14 mx1 exim[2231]: 1rXaBc-000Abc-3D <= sender@partner.example H=mail.partner.example [203.0.113.120] P=esmtps X=TLS1.3:ECDHE_SECP256R1__RSA_PSS_RSAE_SHA256__AES_256_GCM S=48213 id=8821a@partner.example",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "dovecot-imap-login",
+    "line": "Jul 21 09:30:33 mail1 dovecot: imap-login: Login: user=<jdoe>, method=PLAIN, rip=10.88.2.14, lip=10.88.2.1, mpid=2214, TLS, session=<Aa1Bb2Cc3>",
+    "wantSourceIp": "10.88.2.14",
+    "wantFields": {
+      "category": "*",
+      "user": "jdoe",
+      "action": "allow"
+    }
+  },
+  {
+    "label": "o365-exchange-new-inboxrule",
+    "line": "{\"CreationTime\":\"2026-07-21T09:40:12\",\"Id\":\"d4e5f6a7-b8c9-0d1e-2f3a-4b5c6d7e8f90\",\"Operation\":\"New-InboxRule\",\"OrganizationId\":\"a1b2c3d4-0000-0000-0000-000000000000\",\"RecordType\":1,\"ResultStatus\":\"True\",\"Workload\":\"Exchange\",\"UserId\":\"jdoe@example.com\",\"ClientIP\":\"185.220.101.44\",\"Parameters\":[{\"Name\":\"DeleteMessage\",\"Value\":\"True\"},{\"Name\":\"SubjectContainsWords\",\"Value\":\"invoice;payment\"}]}",
+    "wantSourceIp": "185.220.101.44",
+    "wantFields": {
+      "category": "*",
+      "user": "jdoe@example.com",
+      "action": "*"
+    }
+  },
+  {
+    "label": "sharepoint-anonymous-link",
+    "line": "{\"CreationTime\":\"2026-07-21T09:45:33\",\"Id\":\"e5f6a7b8-c9d0-1e2f-3a4b-5c6d7e8f9012\",\"Operation\":\"AnonymousLinkCreated\",\"OrganizationId\":\"a1b2c3d4-0000-0000-0000-000000000000\",\"RecordType\":14,\"UserId\":\"jdoe@example.com\",\"Workload\":\"SharePoint\",\"ClientIP\":\"203.0.113.10\",\"ObjectId\":\"https://example.sharepoint.com/sites/finance/Shared Documents/Q3-Forecast.xlsx\",\"SiteUrl\":\"https://example.sharepoint.com/sites/finance\",\"SourceFileName\":\"Q3-Forecast.xlsx\"}",
+    "wantSourceIp": "203.0.113.10",
+    "wantFields": {
+      "category": "*",
+      "user": "jdoe@example.com",
+      "action": "*"
+    }
+  },
+  {
+    "label": "ms-teams-external-member-added",
+    "line": "{\"CreationTime\":\"2026-07-21T09:50:41\",\"Id\":\"f6a7b8c9-d0e1-2f3a-4b5c-6d7e8f901234\",\"Operation\":\"MemberAdded\",\"OrganizationId\":\"a1b2c3d4-0000-0000-0000-000000000000\",\"RecordType\":25,\"UserId\":\"admin@example.com\",\"Workload\":\"MicrosoftTeams\",\"ClientIP\":\"198.51.100.12\",\"TeamName\":\"Finance\",\"Members\":[{\"UPN\":\"external.partner@othertenant.example\",\"Role\":3}]}",
+    "wantSourceIp": "198.51.100.12",
+    "wantFields": {
+      "category": "*",
+      "user": "admin@example.com",
+      "action": "*"
+    }
+  },
+  {
+    "label": "power-platform-create-flow",
+    "line": "{\"CreationTime\":\"2026-07-21T09:55:00\",\"Id\":\"a7b8c9d0-e1f2-3a4b-5c6d-7e8f90123456\",\"Operation\":\"CreateFlow\",\"OrganizationId\":\"a1b2c3d4-0000-0000-0000-000000000000\",\"RecordType\":30,\"Workload\":\"MicrosoftFlow\",\"UserId\":\"maker@example.com\",\"FlowName\":\"Export SharePoint list to FTP\",\"FlowConnectors\":[\"sharepointonline\",\"ftp\"],\"UserTypeInitiated\":\"Owner\"}",
+    "wantFields": {
+      "category": "*",
+      "user": "maker@example.com",
+      "action": "*"
+    }
+  },
+  {
+    "label": "gdrive-visibility-change",
+    "line": "{\"kind\":\"admin#reports#activity\",\"id\":{\"time\":\"2026-07-21T10:10:00.000Z\",\"uniqueQualifier\":\"-712983712\",\"applicationName\":\"drive\",\"customerId\":\"C03az79cb\"},\"actor\":{\"email\":\"jdoe@example.com\",\"profileId\":\"114511147312345678901\",\"callerType\":\"USER\"},\"ipAddress\":\"203.0.113.77\",\"events\":[{\"type\":\"acl_change\",\"name\":\"change_document_visibility\",\"parameters\":[{\"name\":\"doc_title\",\"value\":\"Q3 Forecast.xlsx\"},{\"name\":\"visibility\",\"value\":\"people_with_link\"}]}]}",
+    "wantSourceIp": "203.0.113.77",
+    "wantFields": {
+      "category": "*",
+      "user": "jdoe@example.com",
+      "action": "*"
+    }
+  },
+  {
+    "label": "webex-user-deactivated",
+    "line": "{\"created\":\"2026-07-21T10:15:00.000Z\",\"actorId\":\"Y2lzY29zcGFyazovL3VzL1BFT1BMRS9hYjEyY2QzNA\",\"actorEmail\":\"admin@example.com\",\"eventType\":\"user_deactivated\",\"targetType\":\"USER\",\"targetName\":\"contractor@example.com\",\"orgId\":\"Y2lzY29zcGFyazovL3VzL09SR0FOSVpBVElPTi9lZjU2Z2g3OA\",\"eventCategory\":\"users\"}",
+    "wantFields": {
+      "category": "*",
+      "user": "admin@example.com",
+      "action": "*"
+    }
+  },
+  {
+    "label": "slack-login-failed",
+    "line": "{\"id\":\"0123a45b-6c7d-8900-e12f-3456789abcd0\",\"date_create\":\"1784800000\",\"action\":\"user_login_failed\",\"actor\":{\"type\":\"user\",\"user\":{\"id\":\"W123AZ56K\",\"name\":\"jdoe\",\"email\":\"jdoe@example.com\"}},\"entity\":{\"type\":\"user\",\"user\":{\"id\":\"W123AZ56K\",\"name\":\"jdoe\"}},\"context\":{\"ip_address\":\"198.51.100.200\",\"ua\":\"Mozilla/5.0 (Windows NT 10.0; Win64; x64)\",\"location\":{\"type\":\"workspace\",\"id\":\"T1234ABCD\",\"name\":\"example-corp\"}}}",
+    "wantSourceIp": "198.51.100.200",
+    "wantFields": {
+      "category": "*",
+      "user": "jdoe@example.com",
+      "action": "*"
+    }
+  },
+  {
+    "label": "github-enterprise-branch-protection",
+    "line": "{\"@timestamp\":\"2026-07-21T10:25:00Z\",\"action\":\"protected_branch.destroy\",\"actor\":\"jdoe\",\"actor_ip\":\"203.0.113.44\",\"org\":\"example-corp\",\"repo\":\"example-corp/payments-api\",\"business\":\"example-holdings\",\"user_agent\":\"GitHub-Hookshot/1.0\"}",
+    "wantSourceIp": "203.0.113.44",
+    "wantFields": {
+      "category": "*",
+      "user": "jdoe",
+      "action": "*"
+    }
+  },
+  {
+    "label": "egnyte-external-share",
+    "line": "2026-07-21T10:30:31Z egnyte-cloud egnyte-audit: user=jdoe@example.com action=SHARE_LINK path=/Shared/Finance file=Q4_Results.xlsx ip=203.0.113.5 target_user=external@partner.example",
+    "wantSourceIp": "203.0.113.5",
+    "wantFields": {
+      "category": "*",
+      "user": "jdoe@example.com"
+    }
+  },
+  {
+    "label": "obsidian-saas-threat",
+    "line": "{\"type\":\"threat\",\"app\":\"salesforce\",\"user\":{\"email\":\"jdoe@example.com\"},\"risk_score\":78,\"title\":\"Session hijacking suspected\",\"timestamp\":\"2026-07-21T10:35:00Z\",\"details\":{\"anomaly\":\"token reuse from new ASN\"}}",
+    "wantFields": {
+      "category": "*",
+      "user": "jdoe@example.com"
+    }
+  },
+  {
+    "label": "servicenow-security-incident",
+    "line": "{\"number\":\"SEC0048213\",\"sys_id\":\"9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d\",\"sys_created_on\":\"2026-07-21 10:40:00\",\"short_description\":\"Suspicious login to HR portal\",\"category\":\"security\",\"severity\":\"1\",\"state\":\"In Progress\",\"assigned_to\":\"soc.analyst\"}",
+    "wantFields": {
+      "category": "*"
+    }
+  },
+  {
+    "label": "box-collaboration-invite",
+    "line": "{\"type\":\"event\",\"event_id\":\"b9f0a1c2-d3e4-5f60-7182-93a4b5c6d7e8\",\"event_type\":\"COLLABORATION_INVITE\",\"created_at\":\"2026-07-21T10:45:00-07:00\",\"created_by\":{\"type\":\"user\",\"id\":\"22887441\",\"name\":\"J Doe\",\"login\":\"jdoe@example.com\"},\"ip_address\":\"203.0.113.61\",\"source\":{\"item_type\":\"folder\",\"item_id\":\"11446498\",\"item_name\":\"Legal\"}}",
+    "wantSourceIp": "203.0.113.61",
+    "wantFields": {
+      "category": "*",
+      "user": "jdoe@example.com"
+    }
+  },
+  {
+    "label": "dropbox-shared-link-create",
+    "line": "{\"timestamp\":\"2026-07-21T10:50:00Z\",\"event_category\":{\".tag\":\"sharing\"},\"event_type\":{\".tag\":\"shared_link_create\",\"description\":\"Created shared link\"},\"actor\":{\".tag\":\"user\",\"user\":{\".tag\":\"team_member\",\"account_id\":\"dbid:AAAbCdEfGh12345\",\"display_name\":\"J Doe\",\"email\":\"jdoe@example.com\"}},\"origin\":{\"geo_location\":{\"city\":\"Denver\",\"region\":\"Colorado\",\"country\":\"US\",\"ip_address\":\"203.0.113.71\"},\"access_method\":{\".tag\":\"end_user\"}}}",
+    "wantSourceIp": "203.0.113.71",
+    "wantFields": {
+      "category": "*",
+      "user": "jdoe@example.com",
+      "action": "*"
+    }
+  },
+  {
+    "label": "jira-cloud-audit-group-add",
+    "line": "{\"id\":10432,\"summary\":\"User added to group\",\"category\":\"group management\",\"authorAccountId\":\"5b10a2844c20165700ede21g\",\"remoteAddress\":\"203.0.113.90\",\"created\":\"2026-07-21T10:55:00.000Z\",\"eventSource\":\"\",\"objectItem\":{\"name\":\"jira-administrators\",\"typeName\":\"GROUP\"},\"associatedItems\":[{\"name\":\"jdoe@example.com\",\"typeName\":\"USER\"}]}",
+    "wantSourceIp": "203.0.113.90",
+    "wantFields": {
+      "category": "*",
+      "user": "*",
+      "action": "*"
+    }
+  },
+  {
+    "label": "email-threat-credential-phish",
+    "line": "{\"threatId\":\"AbnT-441982\",\"attackType\":\"Credential Phishing\",\"overallStatus\":\"Remediated\",\"firstSeen\":\"2026-07-21T11:00:00Z\",\"messages\":[{\"abxMessageId\":77120943,\"fromAddress\":\"no-reply@login-alert-security.example\",\"toAddresses\":[\"jdoe@example.com\"],\"subject\":\"Unusual sign-in activity\",\"receivedTime\":\"2026-07-21T10:58:41Z\"}]}",
+    "wantFields": {
+      "category": "*",
+      "user": "jdoe@example.com",
+      "action": "*"
+    }
+  }
+]
