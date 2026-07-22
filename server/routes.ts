@@ -82,6 +82,7 @@ import { registerAgentAttackCoverageRoutes } from "./agentAttackCoverage";
 import { registerDataExportRoutes } from "./dataExportRoutes";
 import { registerInvestigatorRoutes } from "./investigatorRoutes";
 import { registerPurpleTeamRoutes } from "./purpleTeamRoutes";
+import { reparseSecurityLogs } from "./reparseEngine";
 import { registerBreachLikelihoodRoutes } from "./breachLikelihoodEngine";
 import { runAssetScan, runDependencyScan, runWindowsUpdateScan } from "./vulnScanner";
 import { handleForensicExportRequest } from "./forensicExporter";
@@ -1925,6 +1926,34 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // ── Maintenance / operational health alerts ──────────────────────────────
   // Open + recently-resolved platform maintenance alerts (disk, DB, ClickHouse,
   // ingestion, …). Admin-only; alerts are platform-level, not per-tenant.
+  // ── POST /api/logs/reparse ──────────────────────────────────────────────────
+  // Re-run the CURRENT parser chain over already-stored logs and repair the
+  // extracted fields IN PLACE — retroactively apply a parser fix / newly-wired
+  // vendor parser to historical data. Dry-run by default; `apply:true` writes.
+  // Admin-gated + tenant-scoped; bounded row cap. Body: { since?, until?, limit?, apply? }.
+  app.post("/api/logs/reparse", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
+    try {
+      const tenantId = req.tenantId as string;
+      const { since, until, limit, apply } = req.body ?? {};
+      const parseDate = (v: any) => (typeof v === "string" && !isNaN(Date.parse(v)) ? new Date(v) : undefined);
+      const result = await reparseSecurityLogs(tenantId, {
+        since: parseDate(since),
+        until: parseDate(until),
+        limit: typeof limit === "number" ? limit : undefined,
+        apply: apply === true,
+      });
+      if (apply === true) {
+        auditLog(SecurityEvents.CONFIG_CHANGED, {
+          action: "logs_reparse_apply", tenantId, changed: result.changed, applied: result.applied,
+        }, req);
+      }
+      res.json(result);
+    } catch (err: any) {
+      routeLog.error(`POST /api/logs/reparse failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      res.status(500).json({ message: "Failed to reparse logs" });
+    }
+  });
+
   app.get("/api/maintenance-alerts", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
     try {
       await ensureMaintenanceTable();

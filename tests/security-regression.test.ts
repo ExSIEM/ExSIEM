@@ -6497,6 +6497,29 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "detectionValidation: persistence + hydration are best-effort (un-migrated DB degrades, never breaks)");
 }
 
+// ── 534. Historical reparse is safe: dry-run default, in-place, no-downgrade (Round 299) ──
+{
+  // Retroactively applying a parser fix to stored logs must NEVER: (a) write in
+  // dry-run mode, (b) re-ingest (duplicate) rows — it updates in place by id,
+  // (c) downgrade a good vendor parse to a generic one when the raw text is
+  // gone, or (d) touch another tenant's rows. And the destructive `apply` path
+  // is admin-gated + audited.
+  const re = read("server/reparseEngine.ts");
+  ok(/const apply = opts\.apply === true;/.test(re) && /dryRun: !apply/.test(re),
+    "reparseEngine: dry-run is the default (apply must be explicitly true)");
+  ok(/db\.update\(securityLogs\)\.set\(patch as any\)\.where\(eq\(securityLogs\.id, row\.id\)\)/.test(re),
+    "reparseEngine: updates rows IN PLACE by id (no re-ingest / duplication)");
+  ok(/if \(wasSpecific && nowGeneric\) continue;/.test(re),
+    "reparseEngine: never downgrades a real vendor parse to a generic one");
+  ok(/eq\(securityLogs\.tenantId, tenantId\)/.test(re) && /Math\.min\(opts\.limit \?\? 1000, MAX_ROWS\)/.test(re),
+    "reparseEngine: tenant-scoped and row-bounded");
+  const rt = read("server/routes.ts");
+  ok(/app\.post\("\/api\/logs\/reparse", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation/.test(rt),
+    "routes: /api/logs/reparse is admin-gated + tenant-isolated");
+  ok(/action: "logs_reparse_apply"/.test(rt),
+    "routes: an applied reparse is written to the audit trail");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -2,6 +2,20 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.443.0] - 2026-07-22
+
+### Added (Round 299 — historical reparse / backfill: apply a parser fix to already-stored logs)
+The payoff for this session's parsing work (dead-parser wiring, five shadowing-collision fixes, per-source tz, etc.): those improvements can now be applied RETROACTIVELY to logs already ingested.
+
+- **`server/reparseEngine.ts`** — `reparseSecurityLogs(tenantId, {since, until, limit, apply})` re-runs the CURRENT `parseLogLine` chain (+ ECS normalization) over stored `security_logs` raw text and repairs the extracted columns (`source_ip`/`destination_ip`/`port`/`protocol`/`action`/`user`/`category`/`parser_used` + `normalized_payload`) in place. Raw text source, in priority: `rawPayload.rawLine`/`.raw`/`.originalMessage` → the stored `message`.
+- **Safe by construction**: dry-run by DEFAULT (`apply:false`) — reports rows that WOULD change + the before/after parser distribution, writing nothing; updates rows IN PLACE by id (never re-ingests → no duplication, ids/timestamps preserved); NEVER downgrades a real vendor parse to a generic one (guards the case where a well-parsed row's raw text is gone); only writes columns the reparse actually improved; tenant-scoped + row-bounded (`REPARSE_MAX_ROWS`, default 50k); stamps `parserUsed` + `reparsedAt` into `rawPayload` for auditability and idempotency.
+- **`POST /api/logs/reparse`** — admin-gated + tenant-isolated; an applied reparse is written to the audit trail (`logs_reparse_apply`).
+- Gate invariant **#534** (gate now 942): dry-run default, in-place-by-id, no-downgrade, tenant-scoped + bounded, admin-gated + audited.
+
+### Verified (Round 299 — live against Postgres)
+- `tests/reparse-engine.test.ts` (16/16): a row stored with a stale `raw` parse whose text now routes to `parseCiscoASASyslog` gets directional src (203.0.113.5) / dst (10.1.1.5) / port (443) repaired and its `parserUsed` stamped; dry-run writes nothing; an already-well-parsed row is NOT downgraded; a second apply is a no-op (idempotent); another tenant's reparse scans zero of our rows.
+- tsc clean; security gate 942/942; smoke 13,882.
+
 ## [2.442.0] - 2026-07-22
 
 ### Added (Round 298 — durable detection-coverage history + Continuous Validation UI panel)
