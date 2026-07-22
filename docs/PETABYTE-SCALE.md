@@ -94,9 +94,25 @@ high-volume lane. Shipped so far:
   traffic, dominated by exactly these families, punts far less than the
   long-tail-heavy corpus.
 
-Remaining for S2/S3: a sustained 0-drop per-node bench against a real
-Kafka + ClickHouse pair, then the multi-node reproducible harness with
-$/PB math.
+## Phase S3 — Reproducible benchmark harness  ✅ (v2.427.0)
+
+`bench/pb-harness/` — `docker compose up` topology (loadgen → Redpanda →
+go-processor → ClickHouse), designed so the numbers can't quietly lie:
+
+- seed-deterministic corpus-shaped traffic mix; only Kafka-ACKed events
+  count as produced;
+- `measure.sh` verifies stored == produced (a stalled drain exits 1 as a
+  DETECTED DROP) and prints the $/PB/day arithmetic with the formula;
+- the ClickHouse schema mirrors the production DDL byte-for-byte.
+
+Executed here (4-core Xeon @2.10GHz, 30s sustained, parse-lane mode):
+**189,478 EPS, 5.68M lines, 0 errors** (~47k EPS/core, realistic mix).
+The full Kafka→ClickHouse end-to-end run needs a host that can pull
+container images — one `docker compose up` away anywhere else.
+
+Remaining: publish end-to-end numbers from real multi-node hardware
+(EPS/node × node count, ingest-to-searchable p95, $/PB) using this harness
+as the receipt printer.
 
 ## Phase S3 — Scale-out proof + published benchmark harness
 

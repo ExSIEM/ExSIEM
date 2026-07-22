@@ -1,0 +1,64 @@
+# Petabyte-scale firehose benchmark harness — reproducible by anyone:
+#
+#   docker compose up -d redpanda clickhouse processor
+#   docker compose run --rm loadgen -mode=kafka -eps 200000 -duration 60s -workers 8
+#   ./measure.sh
+#
+# Topology: loadgen → Redpanda (Kafka API) → go-processor → ClickHouse.
+# measure.sh verifies ZERO-DROP (ClickHouse row count == loadgen's produced
+# count) and reports sustained EPS + the $/PB/day math. See README.md for the
+# honesty notes — publish the environment (instance type, core count) with
+# every number.
+
+services:
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.7
+    command:
+      - redpanda start
+      - --smp 2
+      - --memory 2G
+      - --overprovisioned
+      - --kafka-addr PLAINTEXT://0.0.0.0:9092
+      - --advertise-kafka-addr PLAINTEXT://redpanda:9092
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -q 'Healthy:.*true'"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8
+    environment:
+      CLICKHOUSE_DB: exsiem
+    volumes:
+      - ./clickhouse-init:/docker-entrypoint-initdb.d:ro
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --query 'SELECT 1'"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  processor:
+    build: ../../go-processor
+    environment:
+      KAFKA_BROKERS: redpanda:9092
+      CLICKHOUSE_URL: clickhouse://clickhouse:9000
+      CLICKHOUSE_DB: exsiem
+      PROCESSOR_WORKERS: "8"
+      PROCESSOR_BATCH_SIZE: "5000"
+      PROCESSOR_BATCH_FLUSH_MS: "100"
+      AI_SAMPLE_RATE: "0"          # benchmark the pipeline, not the classifier
+      # PUNT_TOPIC: exsiem.punt-logs   # enable to bench the punt split too
+    depends_on:
+      redpanda: { condition: service_healthy }
+      clickhouse: { condition: service_healthy }
+
+  loadgen:
+    build:
+      context: ../../go-processor
+      dockerfile: Dockerfile
+    entrypoint: ["/exsiem-loadgen"]
+    depends_on:
+      redpanda: { condition: service_healthy }

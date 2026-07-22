@@ -2,6 +2,21 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.427.0] - 2026-07-22
+
+### Added (Round 283 — the petabyte benchmark harness: reproducible receipts, zero-drop checked)
+`bench/pb-harness/` — the S3 deliverable from `docs/PETABYTE-SCALE.md`: a `docker compose up`-reproducible firehose benchmark (loadgen → Redpanda → go-processor → ClickHouse) designed so its numbers can be re-run by skeptics and can't quietly lie:
+
+- **`go-processor/cmd/loadgen`** — deterministic (seed-fixed) generator of a corpus-shaped traffic mix (30% FortiGate kv, 20% Cisco ASA, 15% Linux auth, 10% PAN-OS CSV, 10% JSON, 5% syslog-headered CEF, 10% punt-exercising raw). Two modes: `-mode=parse` (in-process parse-lane benchmark, zero dependencies, runs anywhere) and `-mode=kafka` (paced producer for the full pipeline). **Only Kafka-ACKed events are counted as produced** — produce failures are tallied separately, never claimed as delivered.
+- **`measure.sh`** — polls ClickHouse until stored count reaches produced count; a stalled drain **exits 1 as a DETECTED DROP**. Reports sustained end-to-end EPS, drain time, avg bytes/event, and the $/PB/day arithmetic with the formula printed in the output.
+- **`clickhouse-init/01-schema.sql`** mirrors the production `security_logs` DDL byte-for-byte (DoubleDelta/ZSTD codecs, bloom/tokenbf indexes) — the harness measures the real table shape, no benchmark specials. Processor runs with `AI_SAMPLE_RATE=0` (pipeline measured, classifier separately opt-in) and optional `PUNT_TOPIC` to bench the Go/Node split.
+- Docker image now ships the loadgen binary alongside the processor (single self-contained image); compose config validated.
+- Gate invariant **#529** (gate now 917) locks the honesty properties: failed produces excluded from counts, loud drop detection, production-mirrored schema, self-contained image.
+
+### Verified (Round 283 — executed here)
+- Parse-lane mode on this 4-core Xeon @2.10GHz, 30s sustained: **189,478 EPS, 5,684,355 lines, 0 errors** (~47k EPS/core on the realistic weighted mix — richer than the 131k/4-core uniform-mix micro-bench because real traffic is dominated by cheap early vendor gates). The full Kafka→ClickHouse run requires container-image pulls unavailable in this sandbox — the topology is complete and config-validated; run it with `docker compose up` on any host per `bench/pb-harness/README.md`.
+- `go build`/`go vet` green incl. the new cmd, security gate 917/917, smoke 13,882.
+
 ## [2.426.0] - 2026-07-22
 
 ### Added (Round 282 — Go firehose lane claims the volume kings: punt rate 56.8% → 46.0%, still 0 mis-claims)

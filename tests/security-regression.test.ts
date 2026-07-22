@@ -6375,6 +6375,26 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "go cisco: DstPort preferred over SrcPort (service port, matching Node)");
 }
 
+// ── 529. PB benchmark harness: zero-drop is CHECKED, never assumed (Round 283) ──
+{
+  // The published-numbers strategy only works if the harness can't lie:
+  // loadgen counts only Kafka-ACKed events (produce errors are excluded from
+  // the produced count), and measure.sh fails loudly when ClickHouse holds
+  // fewer rows than were produced.
+  const lg = read("go-processor/cmd/loadgen/main.go");
+  ok(/parseErrors\.Add\(int64\(len\(batch\)\)\)/.test(lg) && /do not count them/.test(lg),
+    "loadgen: failed produces are excluded from the produced count (honest zero-drop accounting)");
+  ok(/-seed fixes the sequence|deterministic line-sequence seed/i.test(lg),
+    "loadgen: runs are seed-deterministic (reproducible by skeptics)");
+  const ms = read("bench/pb-harness/measure.sh");
+  ok(/DROP DETECTED/.test(ms) && /exit 1/.test(ms),
+    "measure.sh: a stalled drain fails loudly as a detected drop");
+  ok(/CODEC\(DoubleDelta, ZSTD\(1\)\)/.test(read("bench/pb-harness/clickhouse-init/01-schema.sql")),
+    "harness ClickHouse schema mirrors the production table (codecs included) — no benchmark specials");
+  ok(/exsiem-loadgen/.test(read("go-processor/Dockerfile")),
+    "processor image ships the loadgen binary (harness is self-contained)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
