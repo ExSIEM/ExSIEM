@@ -262,14 +262,18 @@ async function upsertUser(
   // Ensure tenant exists for this user (auto-provision for new logins)
   await storage.ensureTenantForUser(userId, `${userName}'s Organization`, email);
   
-  // Now upsert the user with the tenant ID
+  // Now upsert the user with the tenant ID. Pass emailVerified so storage can
+  // decide whether an email-collision (a DIFFERENT id already owns this email) may
+  // rebind that account to this sub — only permitted for an IdP-verified email, so
+  // a permissive/rogue IdP omitting email_verified can't take over a real user's
+  // account by asserting their address.
   await storage.upsertUser({
     id: userId,
     email: claims["email"],
     firstName: claims["first_name"],
     lastName: claims["last_name"],
     profileImageUrl: claims["profile_image_url"],
-  });
+  }, { emailVerified: claims["email_verified"] === true });
 }
 
 export async function setupAuth(app: Express) {

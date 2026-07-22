@@ -294,7 +294,7 @@ export interface IStorage {
   getUser(id: string): Promise<UserWithRole | undefined>;
   getUsersByIds(ids: string[]): Promise<User[]>;
   getUserByEmail(email: string): Promise<UserWithRole | undefined>;
-  upsertUser(user: UpsertUser): Promise<User>;
+  upsertUser(user: UpsertUser, opts?: { emailVerified?: boolean }): Promise<User>;
   getAllUsers(tenantId?: string): Promise<User[]>;
   createUser(user: InsertUser): Promise<User>;
   updateUser(id: string, user: Partial<User>): Promise<User>;
@@ -981,7 +981,7 @@ export class DatabaseStorage implements IStorage {
     return result as any;
   }
 
-  async upsertUser(userData: UpsertUser): Promise<User> {
+  async upsertUser(userData: UpsertUser, opts?: { emailVerified?: boolean }): Promise<User> {
     // Honor an explicitly-provided tenantId (e.g. the bootstrap superadmin joins
     // the shared "default" tenant); otherwise fall back to a per-user tenant
     // (the MSSP auto-provision pattern for OIDC logins).
@@ -1020,17 +1020,28 @@ export class DatabaseStorage implements IStorage {
           .where(eq(users.email, userData.email as string))
           .limit(1);
         if (existing.length > 0) {
-          // SECURITY: NEVER auto-link an SSO/upsert identity onto a PASSWORD-based
-          // local account matched only by email. This update rewrites users.id to the
-          // caller-supplied id while keeping the existing row's role/tenant — so an
-          // OIDC login presenting sub=<attacker> + email=<victim> would rebind the
-          // victim's account (including the bootstrap SUPERADMIN, a password account)
-          // to the attacker's id and hand over superadmin, bypassing password/lockout/
-          // MFA entirely. The SAML path already refuses this (samlAuth.ts); mirror it —
-          // only SSO-managed accounts (no passwordHash) may be reconciled by email.
+          // SECURITY: this branch rewrites users.id to the caller-supplied (OIDC
+          // sub) id while keeping the existing row's role/tenant — so an OIDC login
+          // presenting sub=<attacker> + email=<victim> could REBIND the victim's
+          // account to the attacker's id and inherit the victim's role/tenant
+          // (account takeover; for the bootstrap superadmin, full superadmin),
+          // bypassing password/lockout/MFA. Two guards:
+          //  1. NEVER rebind a PASSWORD-based local account by email (the SAML path
+          //     refuses this too).
+          //  2. Only rebind an SSO-managed account when the IdP asserted the email as
+          //     VERIFIED. A permissive/rogue IdP that omits email_verified (or lets a
+          //     user self-set an arbitrary email) must not be able to collide with a
+          //     real user's address and take it over. An id/sub migration for an
+          //     unverified-email IdP must be reconciled by an admin, not auto-linked.
           if ((existing[0] as any).passwordHash) {
             throw Object.assign(
               new Error("This email belongs to a password-based account; SSO auto-link is not permitted"),
+              { code: 'SSO_LINK_REFUSED' },
+            );
+          }
+          if (opts?.emailVerified !== true) {
+            throw Object.assign(
+              new Error("An account with this email already exists under a different identity; SSO auto-link by email requires a verified email"),
               { code: 'SSO_LINK_REFUSED' },
             );
           }
