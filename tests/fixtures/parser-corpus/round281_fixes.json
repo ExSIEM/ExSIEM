@@ -63,5 +63,16 @@
     "label": "lacework-legit (tightened gate: entityMap/alertType still routes)",
     "line": "{\"alertId\":\"8911\",\"policyId\":\"lacework-global-46\",\"severity\":\"High\",\"alertType\":\"CloudActivityLogIngestion\",\"entityMap\":{},\"status\":\"Open\",\"startTime\":\"2026-07-21T05:00:00Z\"}",
     "wantFields": { "parserUsed": "parseLaceworkJson" }
+  },
+  {
+    "label": "semperis-adfr-syslog (was stolen by syslog3164-bsd generic catch before late-chain reorder)",
+    "line": "Jul 21 14:01:02 semperis01 SemperisADFR: severity=HIGH event=ForestRecovery user=admin src=10.4.4.4",
+    "wantSourceIp": "10.4.4.4",
+    "wantFields": { "parserUsed": "parseSemperisADFRSyslog", "category": "security", "hostname": "semperis01" }
+  },
+  {
+    "label": "harfanglab-edr-syslog (was stolen by syslog3164-bsd generic catch before late-chain reorder)",
+    "line": "Jul 21 14:06:00 hlab01 harfanglab-agent: hostname=WS01 alert_id=HFL-2024-00812 type=MaliciousProcess process=powershell.exe severity=high",
+    "wantFields": { "parserUsed": "parseHarfangLabSyslog", "category": "edr", "hostname": "WS01" }
   }
 ]

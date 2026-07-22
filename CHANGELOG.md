@@ -2,6 +2,46 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.439.0] - 2026-07-22
+
+### Fixed (Round 295 — generic BSD-syslog catch shadowed late-chain vendor parsers)
+- **`syslog3164-bsd` generic catch-all shadowed syslog-forwarded late-chain vendors (HIGH).**
+  Round 281 wired ~1,601 previously-dead vendor parsers into `parseLogLine` as a
+  "late-chain" dispatch block, positioned **after** the hand-ordered vendor chain
+  so a late parser "can only claim lines no earlier parser recognized." But the
+  generic `syslog3164-bsd` catch — which matches the standard BSD syslog frame
+  `Mon DD HH:MM:SS host tag: msg` and **returns immediately** for any non-auth
+  program tag — sat *above* the late-chain block. So a late-chain vendor whose
+  lines arrive syslog-forwarded and which has **no early-chain twin** (e.g.
+  Semperis ADFR on `SemperisADFR`, HarfangLab EDR on `harfanglab-agent`) was
+  claimed as the generic `syslog3164-bsd` and never reached its vendor parser —
+  the event lost its vendor category (`security`/`edr`), its extracted fields,
+  and its vendor-specific detection routing, landing instead as an untyped
+  `syslog` line.
+  - **Runtime-reproduced** against current source: `Jul 21 14:01:02 semperis01
+    SemperisADFR: severity=HIGH …` → `parserUsed: "syslog3164-bsd"` (wrong).
+  - **Fix:** moved the entire BSD-syslog catch block (auth-tag → `parseAuthLog`,
+    plus the generic non-auth normalization) to run **after** the late-chain
+    dispatch block and still **before** the kv-generic fallback. A generic
+    catch-all must run after every *specific* vendor gate; the late-chain block
+    is a set of vendor gates. Specific late-chain vendors now win; `sshd`/`sudo`/…
+    auth lines still route to `parseAuthLog`; unmatched BSD lines still normalize
+    to `syslog3164-bsd`.
+  - **Scope correction:** the upstream audit's "802 of 1,601 shadowed" figure was
+    overstated. Vendors with a hand-ordered early-chain parser (IBM QRadar,
+    Splunk, Okta, Tenable.sc) were **never** shadowed — they land on their proper
+    early parser (`qradar-syslog`, `splunk`, `parseOktaWorkforceSyslog`,
+    `parseTenableSCSyslog`); the audit conflated "doesn't reach the late-chain
+    B2xx duplicate" with "shadowed." Only vendors lacking an early-chain twin were
+    genuinely affected. Verified at runtime before and after the fix.
+  - Regression locks: security-regression invariant **#531** (BSD catch index >
+    late-chain dispatch index, < kv-generic fallback index); two parser-corpus
+    lines (`semperis-adfr-syslog`, `harfanglab-edr-syslog`) asserting the vendor
+    `parserUsed`/category. Gate 927/927, corpus 680/680, smoke 13,882, tsc clean,
+    Go↔Node parity 0 mis-claims.
+  - Files: `server/logParsers.ts`, `tests/security-regression.test.ts`,
+    `tests/fixtures/parser-corpus/round281_fixes.json`.
+
 ## [2.438.0] - 2026-07-22
 
 ### Fixed (Round 294 — non-spoofable global slow-parse degrade for syslog)

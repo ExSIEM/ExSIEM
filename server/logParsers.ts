@@ -97150,46 +97150,6 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     if (parsed) return _memoHit(parseBarracudaWAF, parsed);
   }
 
-  // 269b. Last-resort BSD-syslog catch — used to be at gate 44 with a much
-  // broader shape, which stole lines that belonged to specific vendor
-  // parsers. Run it AFTER every vendor gate above so authlog only fires
-  // when nothing more specific matched. parseAuthLog force-stamps
-  // category="authentication", so it must ONLY see genuine auth/session daemon
-  // lines: a generic application syslog reaching this catch (e.g. one carrying
-  // ransomware/process/network text) was mislabeled as Linux authentication,
-  // corrupting category dashboards, baselines, correlation groupings and
-  // authentication analytics. Gate parseAuthLog on the program tag; route every
-  // other BSD-shaped line to a generic syslog normalization (category "syslog").
-  {
-    const bsd = trimmed.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+(\S+?)(?:\[\d+\])?:\s+(.*)$/);
-    if (bsd) {
-      const tag = bsd[3].toLowerCase();
-      // Auth/session/account daemons whose lines parseAuthLog is designed for.
-      const isAuthTag = /^(sshd|sudo|su|login|logind|systemd-logind|passwd|chpasswd|useradd|userdel|usermod|groupadd|groupdel|gpasswd|cron|crond|polkitd?|pam(?:_\w+)?|sssd|saslauthd|dovecot|gdm|gdm-password|lightdm|sm-mta|sshd-session)$/;
-      if (isAuthTag.test(tag)) {
-        const parsed = parseAuthLog(trimmed);
-        if (parsed) return _memoHit(parseAuthLog, parsed);
-      } else {
-        // Generic BSD-syslog line with a non-auth program tag: preserve the
-        // syslog framing and a neutral "syslog" category. Detection still runs
-        // on the message text; only the misleading category is corrected.
-        return {
-          timestamp: new Date(`${bsd[1]} ${new Date().getFullYear()}`),
-          source: bsd[3],
-          level: "info",
-          category: "syslog",
-          message: bsd[4],
-          hostname: bsd[2],
-          application: bsd[3],
-          sourceIp: extractIPs(bsd[4])[0],
-          port: safePort(bsd[4].match(/\bport\s+(\d{1,5})\b/i)?.[1]),
-          rawLine: trimmed,
-          parserUsed: "syslog3164-bsd",
-        };
-      }
-    }
-  }
-
   // ── Late-chain batch dispatch (Round 281, tools/codemod-wire-dead-parsers.mjs) ──
   // 1601 authored vendor parsers (B2xx identity/SIEM/MDM/GRC batches, the
   // AD-security batch, and other stragglers) were defined but never dispatched —
@@ -98799,6 +98759,56 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
   { const parsed = parseFalcoSidekickVizJson(trimmed); if (parsed) return _memoHit(parseFalcoSidekickVizJson, parsed); }
   { const parsed = parseWazuhDashboardVizSyslog(trimmed); if (parsed) return _memoHit(parseWazuhDashboardVizSyslog, parsed); }
   { const parsed = parseWazuhDashboardVizJson(trimmed); if (parsed) return _memoHit(parseWazuhDashboardVizJson, parsed); }
+
+  // 269b. Last-resort BSD-syslog catch — used to be at gate 44 with a much
+  // broader shape, which stole lines that belonged to specific vendor
+  // parsers. Run it AFTER every vendor gate — INCLUDING the late-chain batch
+  // dispatch above — so authlog / the generic syslog3164-bsd normalization only
+  // fire when nothing more specific matched. This block MUST stay below the
+  // late-chain block: the late-chain vendors gate on syslog-body keywords
+  // (e.g. parseSemperisADFRSyslog on "SemperisADFR", parseHarfangLabSyslog on
+  // "HarfangLab"), and their real-world lines arrive BSD-syslog-framed. When
+  // this catch ran before the late-chain block it claimed those lines as the
+  // generic "syslog3164-bsd" and the specific vendor parser was never reached
+  // (only vendors WITHOUT an early-chain twin were actually shadowed — QRadar/
+  // Splunk/Okta/Tenable still land on their hand-ordered early parsers).
+  // parseAuthLog force-stamps category="authentication", so it must ONLY see
+  // genuine auth/session daemon lines: a generic application syslog reaching
+  // this catch (e.g. one carrying ransomware/process/network text) was
+  // mislabeled as Linux authentication, corrupting category dashboards,
+  // baselines, correlation groupings and authentication analytics. Gate
+  // parseAuthLog on the program tag; route every other BSD-shaped line to a
+  // generic syslog normalization (category "syslog").
+  {
+    const bsd = trimmed.match(/^(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+(\S+?)(?:\[\d+\])?:\s+(.*)$/);
+    if (bsd) {
+      const tag = bsd[3].toLowerCase();
+      // Auth/session/account daemons whose lines parseAuthLog is designed for.
+      const isAuthTag = /^(sshd|sudo|su|login|logind|systemd-logind|passwd|chpasswd|useradd|userdel|usermod|groupadd|groupdel|gpasswd|cron|crond|polkitd?|pam(?:_\w+)?|sssd|saslauthd|dovecot|gdm|gdm-password|lightdm|sm-mta|sshd-session)$/;
+      if (isAuthTag.test(tag)) {
+        const parsed = parseAuthLog(trimmed);
+        if (parsed) return _memoHit(parseAuthLog, parsed);
+      } else {
+        // Generic BSD-syslog line with a non-auth program tag: preserve the
+        // syslog framing and a neutral "syslog" category. Detection still runs
+        // on the message text; only the misleading category is corrected.
+        return {
+          timestamp: new Date(`${bsd[1]} ${new Date().getFullYear()}`),
+          source: bsd[3],
+          level: "info",
+          category: "syslog",
+          message: bsd[4],
+          hostname: bsd[2],
+          application: bsd[3],
+          sourceIp: extractIPs(bsd[4])[0],
+          port: safePort(bsd[4].match(/\bport\s+(\d{1,5})\b/i)?.[1]),
+          rawLine: trimmed,
+          parserUsed: "syslog3164-bsd",
+        };
+      }
+    }
+  }
+
   // 30. Generic key=value fallback (extracted to _parseKvGenericFallback so the
   // parser-affinity memo can jump straight to it for keyword-less kv sources —
   // the single most expensive steady-format case, since such lines previously

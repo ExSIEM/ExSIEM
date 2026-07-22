@@ -6423,6 +6423,34 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "pb-harness: HA init schema uses ReplicatedMergeTree");
 }
 
+// ── 531. Generic BSD-syslog catch runs AFTER the late-chain vendor block (Round 295) ──
+{
+  // The late-chain batch dispatch (Round 281) wired ~1,601 previously-dead vendor
+  // parsers into parseLogLine. Many gate on a syslog-body keyword (e.g.
+  // parseSemperisADFRSyslog on "SemperisADFR"), and their real-world lines arrive
+  // BSD-syslog-framed ("Mon DD HH:MM:SS host tag: msg"). The generic syslog3164-bsd
+  // catch-all matches that exact shape and returns immediately — so when it sat
+  // BEFORE the late-chain block it claimed those lines as the generic
+  // "syslog3164-bsd" and the specific vendor parser (with the vendor's category,
+  // fields, and detection routing) was never reached. A generic catch-all must run
+  // AFTER every specific vendor gate, INCLUDING the late-chain block, and still
+  // BEFORE the kv-generic fallback. Lock that ordering so no future edit re-hoists
+  // the catch above the late-chain vendors and silently re-shadows them.
+  const lp = stripComments(read("server/logParsers.ts"));
+  const firstLate = lp.indexOf("_memoHit(parseHAProxyLog, parsed)");   // first late-chain dispatch
+  const semperis  = lp.indexOf("_memoHit(parseSemperisADFRSyslog");    // representative shadowed vendor
+  const bsdCatch  = lp.indexOf('parserUsed: "syslog3164-bsd"');        // the generic BSD catch return
+  const kvFall    = lp.indexOf("_parseKvGenericFallback(trimmed");     // kv-generic fallback call
+  ok(firstLate > 0 && semperis > 0 && bsdCatch > 0 && kvFall > 0,
+    "logParsers: late-chain dispatch, Semperis vendor gate, syslog3164-bsd catch, and kv-generic fallback all present");
+  ok(bsdCatch > firstLate,
+    "logParsers: syslog3164-bsd catch runs AFTER the late-chain vendor block (no generic-catch shadowing of wired vendors)");
+  ok(bsdCatch > semperis,
+    "logParsers: syslog3164-bsd catch runs AFTER parseSemperisADFRSyslog (the representative previously-shadowed late-chain vendor)");
+  ok(kvFall > bsdCatch,
+    "logParsers: syslog3164-bsd catch still runs BEFORE the kv-generic fallback (generic framing preferred over key=value guesswork)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

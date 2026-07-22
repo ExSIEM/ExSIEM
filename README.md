@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.438.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.439.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.438.0) — Round 294: non-spoofable global slow-parse degrade closes a rotating-IP ReDoS DoS (HIGH).**
+> **Latest (2.439.0) — Round 295: generic BSD-syslog catch no longer shadows late-chain vendor parsers (HIGH).**
+> The Round 281 late-chain wiring dispatched ~1,601 previously-dead vendor parsers **after** the generic `syslog3164-bsd` catch-all — but that catch matches the standard `Mon DD HH:MM:SS host tag: msg` frame and **returns immediately**, so any late-chain vendor whose real-world lines arrive syslog-forwarded and which has **no early-chain twin** (e.g. Semperis ADFR, HarfangLab EDR) was claimed as the generic `syslog3164-bsd` and never reached its vendor parser — losing the vendor category, extracted fields, and detection routing. Runtime-reproduced (a `SemperisADFR:` line → `syslog3164-bsd`), fixed by moving the whole BSD catch to run **after** the late-chain block and still **before** the kv-generic fallback; auth-tag lines (`sshd`/`sudo`/…) still route to `parseAuthLog`, generic syslog still normalizes. (The upstream audit's "802 shadowed" figure was overstated — vendors with a hand-ordered early parser, e.g. QRadar/Splunk/Okta/Tenable, were never shadowed; verified at runtime.) New invariant **#531** locks the ordering; two corpus lines lock the routing. Gate 927/927; corpus 680; smoke 13,882; Go↔Node parity 0 mis-claims. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.438.0) — Round 294: non-spoofable global slow-parse degrade closes a rotating-IP ReDoS DoS (HIGH).**
 > The runtime slow-parse defense (poison quarantine) accumulated strikes **per source IP** — trivially spoofable over UDP — so a flood with **randomized source IPs** never accumulated strikes on any one IP, was never quarantined, and kept the parser workers pinned on full (slow) parsing, stalling ingest for every tenant. A new **global** slow-parse counter (`SYSLOG_GLOBAL_POISON_STRIKES`, default 20/min) increments on every slow batch **regardless of source**; when it trips (a symptom no spoofed IP can hide) the whole listener drops to **header-only parsing** for a cooldown (events still ingested — graceful degrade). Fed on the normal and fast-lane paths, honored alongside the per-source quarantine. New test: `syslog-global-poison-guard` (9). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.437.0) — Round 293: NUL bytes no longer silently dead-letter ingested events.**
