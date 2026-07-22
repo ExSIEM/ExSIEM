@@ -2,6 +2,21 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.448.0] - 2026-07-22
+
+### Fixed (Round 304 — log-pipeline rule regexes: ReDoS rejected at the authoritative server validator + agent-guard gaps closed, MEDIUM)
+A log-pipeline rule's `messageRegex` / `field.regex` / redact `patterns` are pushed to agents and run **synchronously** (`.test` + global `String.replace`) against every event's message on the agent's single event loop with **no per-match timeout**. A catastrophic-backtracking pattern — nested `(a+)+`, adjacent overlap `\d+\d+`, or polynomial `.*a.*a.*b` — from an operator with pipeline write access (or a malicious/MITM server pushing to an agent) freezes the tenant's whole fleet on one crafted log line.
+
+The **server-side** validator (`server/logPipeline.ts` `compilableRegex`) — the *authoritative* gate that decides what gets **stored** and **distributed** — validated only that the regex **compiled**, a strictly weaker check than the agent's own guard. So a ReDoS rule passed server validation, persisted, and shipped: the two lockstep validators had diverged, with the authoritative one being the weaker.
+
+- **`server/logPipeline.ts`** — `compilableRegex` now runs the same `isSafeRegex` shape/degree/overlap guard the custom-parser hot path enforces (after the compilability check). A ReDoS pattern in any regex slot is rejected at create/update, and `assembleLogPipelineBlock` skips any already-stored ReDoS rule so it is never distributed to agents.
+- **`server/customParserEngine.ts`** — `hasAdjacentOverlapQuantifiers` now computes a **precise character-class mask** (`_classMask`/`_bitForChar`) for positive `[...]` classes instead of conservatively assuming they match everything. This removes a false positive that rejected the very common **disjoint** `\s*[\w.-]+` / `key:\s*value+` redaction form, while still catching genuinely overlapping `[a-z]+[a-z]+` / `[0-9]+[0-9]+`. Strictly more accurate (same evil set rejected, fewer legit patterns falsely rejected) — also improves the untrusted custom-parser / Sigma `|re` path.
+- **`agent/exsiem-logpipe.js`** — the edge guard (MITM defense-in-depth) previously missed the **polynomial-degree-≥3** and **adjacent same-set overlap** classes; added self-contained checks for `\d+\d+` / `[a-z]+[a-z]+` / `.*.*` and broad-greedy degree ≥3, kept in lockstep with the server guard.
+
+### Verified (Round 304)
+- `tests/log-pipeline-api.test.ts` + `tests/agent-logpipe.test.ts` extended: every ReDoS class is rejected in `messageRegex`/`field.regex`/redact; legit `\s*[class]+` and bounded patterns still accepted (no false positives that would silently drop rules); a stored ReDoS rule is dropped by the assembler and skipped at agent load.
+- `tests/custom-parser-redos.test.ts`, `tests/redos-polynomial-dynamic.test.ts`, `tests/parser-corpus-redos.test.ts` still green (precise masking introduced no regression); tsc clean; security gate green.
+
 ## [2.447.0] - 2026-07-22
 
 ### Fixed (Round 303 — Purple Team drills no longer page, act, or pollute metrics)
