@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.429.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.430.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.429.0) — Round 285: account deactivation was dead code on the SSO/API-key paths (HIGH).**
+> **Latest (2.430.0) — Round 286: cross-tenant ingest-source creation via body.tenantId (HIGH).**
+> `POST /api/siem/log-sources` took its target tenant from `req.body.tenantId || req.tenantId` for **every** caller. `requireAdmin` admits an ordinary tenant admin, and `enforceTenantIsolation` evaluates `?tenantId OR body.tenantId` with the **query winning** — so a tenant-A admin could POST `?tenantId=<own>` (passing the isolation guard) with body `{tenantId:<victim>}`, creating an ingest source **owned by the victim tenant**. The response returns a valid webhook ingest **token** for it → cross-tenant log injection / data poisoning under the victim tenant. Only a superadmin's `body.tenantId` is now honored; a regular admin is pinned to their session tenant (mirroring the compliance/EDR routes). New test: `log-source-tenant-pin` (3). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.429.0) — Round 285: account deactivation was dead code on the SSO/API-key paths (HIGH).**
 > Every account-deactivation guard on the OIDC, SAML, and API-key auth paths is written `(dbUser as any).isActive === false`, reading the object from `storage.getUser()` — but its explicit-column projection (and `getUserByEmail`'s) **omitted `users.isActive`**, so the field was always `undefined`, `undefined === false` is always false, and **none of the guards ever fired**. A deactivated/offboarded/compromised user could re-login via SSO and mint a fresh session with their old role, and any API key they owned kept authenticating (revocation deletes sessions, not keys). Native password login reads the full row, which masked it. Both projections now select `isActive`, restoring every guard — a one-line data fix. New test: `getuser-isactive-projection` (5). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.428.0) — Round 284: SAML assertion replay guard + deactivated-account rejection.**

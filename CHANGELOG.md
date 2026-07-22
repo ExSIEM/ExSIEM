@@ -2,6 +2,30 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.430.0] - 2026-07-22
+
+### Fixed (Round 286 — cross-tenant ingest-source creation via body.tenantId)
+- **Cross-tenant log-source creation → cross-tenant log injection (HIGH).**
+  `POST /api/siem/log-sources` took its target tenant from
+  `req.body.tenantId || req.tenantId` for **every** caller. `requireAdmin` admits an
+  ordinary tenant-level admin, and `enforceTenantIsolation` evaluates
+  `?tenantId OR body.tenantId` with the **query winning** — so a tenant-A admin
+  could POST `?tenantId=<own>` (satisfying the isolation guard) with a body of
+  `{ tenantId: <victim> }`, creating an ingest source **owned by the victim tenant**.
+  The create response hands back a valid webhook ingest **token** for that source,
+  giving the attacker a credential to inject arbitrary `security_logs` under the
+  victim tenant — cross-tenant log injection / data poisoning (bury an intrusion,
+  fabricate evidence, trigger false alerts/pages, burn the victim's ingest/storage
+  quota). Only a superadmin's `body.tenantId` is now honored; a regular admin is
+  pinned to their session tenant, mirroring the compliance-report and EDR-create
+  routes that already refuse the override.
+- New gate: `tests/log-source-tenant-pin.test.ts` (3, source-invariant). The
+  cloud-connector audit otherwise confirmed credential encryption at rest, secret
+  masking on read, connect-time-pinned SSRF on both config and poll paths, hashed
+  ingest tokens, and tenant-scoped read/update/delete genuinely present. Tracked
+  follow-up (MEDIUM): a `pollCredentials` mask-sentinel round-trip so a config edit
+  can't wipe the stored cloud secret.
+
 ## [2.429.0] - 2026-07-22
 
 ### Fixed (Round 285 — account deactivation was dead code on SSO/API-key paths)
