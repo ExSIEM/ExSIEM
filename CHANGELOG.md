@@ -2,6 +2,28 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.429.0] - 2026-07-22
+
+### Fixed (Round 285 — account deactivation was dead code on SSO/API-key paths)
+- **`isActive` deactivation guards never fired (HIGH).** Every account-deactivation
+  guard on the OIDC, SAML, and API-key auth paths is written
+  `(dbUser as any).isActive === false` (`server/auth.ts`). Those guards read the
+  object returned by `storage.getUser()` — but its explicit-column projection (and
+  `getUserByEmail`'s) **omitted `users.isActive`**, so the field was always
+  `undefined`, `undefined === false` is always false, and **none of the guards ever
+  fired**. Consequences: a deactivated / offboarded / compromised user could simply
+  **re-login via SSO** and mint a fresh full session with their old role (the PATCH
+  that deactivates them deletes existing sessions but nothing stopped re-login), and
+  any **API key** they owned kept authenticating (session revocation deletes
+  sessions, not keys). Native password login reads the full row separately, which
+  masked the bug. Both projections now select `isActive`, restoring every
+  downstream guard — a one-line data fix with no guard-logic change.
+- New gate: `tests/getuser-isactive-projection.test.ts` (5, source-invariant). The
+  OIDC audit otherwise confirmed id_token/issuer/aud/nonce/PKCE/state validation,
+  DB-not-claims role/tenant derivation, and session-fixation protection genuinely
+  present. Tracked HIGH follow-up (OIDC F2): `upsertUser` rewrites `users.id` on an
+  email conflict — restrict SSO identity matching to the immutable `sub`.
+
 ## [2.428.0] - 2026-07-22
 
 ### Fixed (Round 284 — SAML assertion replay guard + deactivated-account rejection)
