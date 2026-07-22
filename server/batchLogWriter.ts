@@ -200,6 +200,19 @@ class BatchLogWriter {
   // sink a batch on replay.
   private normalize(entry: BatchLogEntry): void {
     if (!entry.id) (entry as any).id = randomUUID();
+    // NUL-byte strip. PostgreSQL text/jsonb cannot store a NUL (\u0000), so a
+    // NUL-bearing row aborts the fast COPY path, then the unnest insert, and is
+    // finally DROPPED (dead-lettered) by the bisect isolator. An attacker who gets a
+    // log line ingested with an embedded NUL (a crafted username/filename/URL with
+    // %00) therefore silently deletes THAT exact event from the SIEM (anti-forensics),
+    // and a NUL stream collapses ingest throughput for co-located logs. Strip NUL from
+    // every top-level string field at this common sink so the data is kept and the
+    // fast COPY path is preserved. The .includes() guard skips the replace for the
+    // overwhelmingly-common clean line (cheap at high EPS).
+    for (const k in entry) {
+      const v = (entry as any)[k];
+      if (typeof v === "string" && v.includes("\u0000")) (entry as any)[k] = v.replace(/\u0000/g, "");
+    }
     // Timestamp guard. A missing timestamp defaults to now; an Invalid Date
     // (e.g. new Date("garbage") from a malformed agent/log timestamp) is truthy
     // but throws RangeError at Date.toISOString() during the bulk INSERT, failing
