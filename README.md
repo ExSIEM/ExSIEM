@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.434.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.435.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.434.0) — Round 290: OIDC JIT hardening + SAML login-event pipeline.**
+> **Latest (2.435.0) — Round 291: syslog events attributed to the matched source's tenant (HIGH).**
+> The syslog listeners resolve the sending device's Log Sources row by IP — carrying the correct per-source `tenantId` — but `processBatch` wrote every event under the global **default** tenant, using the source config only for rate/parser/multiline. So a genuine tenant-B device's logs landed in the default tenant (and superadmin dashboards), never tenant B, and all tenants' syslog **commingled** where default-tenant viewers can read it (tenant-isolation break; independently found by two audits). The write tenant is now `srcCfg.tenantId` when a source row matched, default only for unmatched. Added opt-in `SYSLOG_REQUIRE_SOURCE_MATCH` to drop unmatched-IP traffic (forged-telemetry injection guard) in multi-tenant deployments. New test: `syslog-tenant-attribution` (4). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.434.0) — Round 290: OIDC JIT hardening + SAML login-event pipeline.**
 > Two SSO audit follow-ups. **(MEDIUM)** open JIT provisioning auto-created any IdP-authenticated account at the schema-default role `analyst` (write/triage) with no domain restriction — with the default Google issuer, *any Google account* could self-provision. New SSO users now default to **`viewer`** (`OIDC_DEFAULT_ROLE`, clamped low-priv), applied to the INSERT only so existing users are never downgraded on login; an optional **`OIDC_ALLOWED_EMAIL_DOMAINS`** allowlist (default empty) refuses unlisted domains when set. **(LOW)** SAML logins bypassed the login-event / anti-abuse pipeline (no `login_events` row, no new-IP anomaly detection) — the ACS handler now routes success/failure through `recordLoginEvent` at parity with native/OIDC. New test: `oidc-jit-saml-loginevent` (11). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.433.0) — Round 289: log-source edit no longer wipes stored cloud credentials.**

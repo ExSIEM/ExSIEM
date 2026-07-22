@@ -2,6 +2,30 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.435.0] - 2026-07-22
+
+### Fixed (Round 291 — syslog events attributed to the matched source's tenant)
+- **Syslog ingest hard-pinned every event to the default tenant (HIGH — tenant
+  isolation).** The syslog listeners resolve the sending device's Log Sources row
+  by IP (`lookupSourceConfig`), and that row carries the correct **per-source
+  `tenantId`** — but `processBatch` derived the write tenant from
+  `getOrResolveTenantId()` (the global **default** tenant), using the resolved
+  source config only for rate-limit/parser-pin/multiline/timezone. So every syslog
+  event was written under the default tenant regardless of its source: a genuine
+  tenant-B device's logs landed in the default tenant (and superadmin/default
+  dashboards), **never tenant B**, and all tenants' syslog **commingled** where
+  default-tenant viewers can read it — a tenant-isolation break for the entire
+  syslog transport (independently confirmed by two audits). The write tenant is now
+  `srcCfg.tenantId` when a source row matched, falling back to the default only for
+  unmatched sources. Added an opt-in **`SYSLOG_REQUIRE_SOURCE_MATCH`** that drops
+  traffic from IPs with no matching source row (default off = current
+  fail-open-into-default behavior) to blunt forged-telemetry injection into the
+  default tenant in multi-tenant deployments.
+- New gate: `tests/syslog-tenant-attribution.test.ts` (4, source-invariant).
+  Tracked ingest follow-ups from the same audits: strip NUL bytes at parse time
+  (anti-forensic drop + throughput DoS), a per-line parse deadline + non-spoofable
+  poison key (ReDoS), and a ReDoS guard on log-pipeline rule regexes.
+
 ## [2.434.0] - 2026-07-22
 
 ### Fixed (Round 290 — OIDC JIT hardening + SAML login-event pipeline)
