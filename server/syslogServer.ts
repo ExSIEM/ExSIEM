@@ -166,6 +166,32 @@ const POISON_WINDOW_MS = 10 * 60 * 1000;
 const POISON_COOLDOWN_MS = Math.max(60_000, parseInt(process.env.SYSLOG_POISON_COOLDOWN_MS ?? "", 10) || 10 * 60 * 1000);
 const FAIR_MAP_MAX = 100_000;
 
+// Non-spoofable GLOBAL slow-parse guard. The per-source quarantine above keys on
+// the source IP, which is trivially spoofable over UDP — so a flood with
+// RANDOMIZED source IPs never accumulates POISON_STRIKES on any one IP and is
+// never quarantined, leaving the workers doing full (slow) parsing while every
+// tenant's ingest stalls. This global counter increments on EVERY slow batch
+// regardless of source; when too many slow batches occur in a short window (a
+// symptom no single spoofed IP can hide), the whole listener drops to header-only
+// parsing for a cooldown. Events are still ingested (header-only), so it degrades
+// gracefully rather than dropping. Tunable; default trips at 20 slow batches/min.
+const GLOBAL_POISON_STRIKES = Math.max(1, parseInt(process.env.SYSLOG_GLOBAL_POISON_STRIKES ?? "20", 10) || 20);
+const GLOBAL_POISON_WINDOW_MS = 60 * 1000;
+let _globalPoison = { count: 0, windowStart: 0 };
+let _globalDegradeUntil = 0;
+function _noteGlobalPoisonBatch(): void {
+  const now = Date.now();
+  if (now - _globalPoison.windowStart >= GLOBAL_POISON_WINDOW_MS) _globalPoison = { count: 0, windowStart: now };
+  _globalPoison.count++;
+  if (_globalPoison.count >= GLOBAL_POISON_STRIKES && now >= _globalDegradeUntil) {
+    _globalDegradeUntil = now + POISON_COOLDOWN_MS;
+    _globalPoison = { count: 0, windowStart: now };
+    (syslogFairnessStats as any).globalDegrades = ((syslogFairnessStats as any).globalDegrades ?? 0) + 1;
+    sysLog.warn(`[Syslog] GLOBAL SLOW-PARSE DEGRADE: ${GLOBAL_POISON_STRIKES}+ slow batches in ${GLOBAL_POISON_WINDOW_MS / 1000}s across sources (spoofed-IP flood symptom) — header-only parsing for ALL sources for ${Math.round(POISON_COOLDOWN_MS / 60000)}min (events still ingested).`);
+  }
+}
+function _isGlobalDegraded(): boolean { return Date.now() < _globalDegradeUntil; }
+
 const _srcRecent = new Map<string, { count: number; windowStart: number }>();
 const _poisonStrikes = new Map<string, { count: number; windowStart: number }>();
 const _quarantined = new Map<string, number>(); // sourceIp → quarantined-until epoch ms
@@ -548,10 +574,17 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
 
   // Fast lane: skip all gating, write directly at maximum throughput
   if (FAST_LANE) {
-    // Still need to parse syslog headers — do it in worker
+    // Still need to parse syslog headers — do it in worker. Even in fast lane,
+    // honor the non-spoofable global slow-parse degrade and feed its counter, so a
+    // spoofed-IP flood can't pin the workers here either.
     let entries: WorkerEntry[];
     try {
-      entries = await runWorkers(rawLines, sourceIp, false, srcCfg?.tzOffsetMinutes);
+      const _tf0 = Date.now();
+      entries = await runWorkers(rawLines, sourceIp, _isGlobalDegraded(), srcCfg?.tzOffsetMinutes);
+      const _tfDur = Date.now() - _tf0;
+      if (rawLines.length > 0 && _tfDur > POISON_MIN_BATCH_MS && _tfDur / rawLines.length > POISON_MS_PER_LINE) {
+        _noteGlobalPoisonBatch();
+      }
     } catch {
       syslogDropStats.tenantLookupFailed += rawLines.length;
       return;
@@ -587,7 +620,9 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
   // runWorkers() splits large batches across all threads in parallel.
   // Poison quarantine: a source that repeatedly blows the per-line wall-time
   // budget gets header-only parsing for a cooldown (events still ingested).
-  const _quar = _isQuarantined(sourceIp);
+  // header-only when THIS source is quarantined OR the global (non-spoofable)
+  // slow-parse degrade is active (rotating-IP flood).
+  const _quar = _isQuarantined(sourceIp) || _isGlobalDegraded();
   let entries: WorkerEntry[];
   try {
     const _t0 = Date.now();
@@ -596,7 +631,11 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
     if (_quar) {
       syslogFairnessStats.quarantinedLines += rawLines.length;
     } else if (rawLines.length > 0 && _dur > POISON_MIN_BATCH_MS && _dur / rawLines.length > POISON_MS_PER_LINE) {
+      // Feed BOTH the per-source strike counter and the non-spoofable global one,
+      // so a spoofed-IP flood (which never trips the per-source quarantine) still
+      // trips the global degrade.
       _notePoisonBatch(sourceIp);
+      _noteGlobalPoisonBatch();
     }
     // Parser-pin validation: a source pinned to a format whose traffic parses
     // as something else is counted + warned (the drift alerts do the rest).
