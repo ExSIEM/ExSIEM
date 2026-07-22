@@ -2,6 +2,29 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.438.0] - 2026-07-22
+
+### Fixed (Round 294 — non-spoofable global slow-parse degrade for syslog)
+- **Slow-parse/ReDoS DoS via a rotating (spoofed) source IP (HIGH).** The only
+  runtime defense against a pathologically slow-to-parse line pinning a Piscina
+  worker is the poison quarantine, which accumulates strikes **per source IP** and
+  only quarantines a source after `POISON_STRIKES` slow batches. Over UDP the
+  source IP is trivially spoofable, so an attacker flooding with **randomized
+  source IPs** never accumulates strikes on any single IP, is never quarantined,
+  and keeps the workers pinned on full (slow) parsing — a DoS that stalls ingest for
+  every tenant, defeating the compensating control by design. Added a **global**
+  slow-parse counter (`SYSLOG_GLOBAL_POISON_STRIKES`, default 20/min) that
+  increments on every slow batch **regardless of source**; when it crosses the
+  threshold in a one-minute window — a symptom no single spoofed IP can hide — the
+  whole listener drops to **header-only parsing** for the poison cooldown (events
+  are still ingested; a graceful degrade, not a drop). It is fed on both the normal
+  and fast-lane paths and honored alongside the existing per-source quarantine. The
+  single-catastrophic-regex case remains bounded by the 16 KB input cap +
+  `LONG_UNBROKEN_RUN` guard; this closes the accumulation / rotating-IP vector.
+- New gate: `tests/syslog-global-poison-guard.test.ts` (9, source-invariant).
+  Remaining tracked ingest follow-ups: a per-line worker execution deadline and a
+  ReDoS static guard over the built-in parser corpus + log-pipeline rule regexes.
+
 ## [2.437.0] - 2026-07-22
 
 ### Fixed (Round 293 — NUL bytes silently dead-lettered ingested events)
