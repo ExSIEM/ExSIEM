@@ -499,6 +499,58 @@ class ClickHouseService {
     });
   }
 
+  // ── Historical reparse support ─────────────────────────────────────────────
+  // Read a bounded batch of rows (id + raw text + current extracted fields) for
+  // reparsing. tenant-scoped; time-bounded via best_effort (see queryLogs).
+  async selectForReparse(opts: {
+    tenantId: string; since?: Date; until?: Date; limit: number;
+  }): Promise<Array<{
+    id: string; source: string; message: string; raw_line: string;
+    source_ip: string; dest_ip: string; port: number; protocol: string;
+    action: string; user: string; category: string; parser_used: string;
+  }>> {
+    if (!this.client) throw new Error("ClickHouse not enabled");
+    const conds = ["tenant_id = {tenantId:String}"];
+    const params: Record<string, any> = { tenantId: opts.tenantId, lim: Math.max(1, Math.min(opts.limit, 100_000)) };
+    if (opts.since) { conds.push("timestamp >= parseDateTime64BestEffort({since:String}, 3)"); params.since = opts.since.toISOString(); }
+    if (opts.until) { conds.push("timestamp <= parseDateTime64BestEffort({until:String}, 3)"); params.until = opts.until.toISOString(); }
+    const r = await this.client.query({
+      query: `SELECT id, source, message, raw_line, source_ip, dest_ip, port, protocol, action, user, category, parser_used
+              FROM security_logs WHERE ${conds.join(" AND ")} ORDER BY timestamp DESC LIMIT {lim:UInt32}`,
+      query_params: params, format: "JSONEachRow",
+    });
+    return (await r.json<any>()) as any[];
+  }
+
+  // Apply a reparse to ONE row (a distinct field-tuple per row, so unlike the
+  // AI-enrichment batch this is per-id). CH mutations are heavy — the reparse
+  // engine caps how many it will apply. Tenant-scoped defense-in-depth.
+  async applyReparseRow(id: string, tenantId: string, fields: {
+    source_ip?: string; dest_ip?: string; port?: number; protocol?: string;
+    action?: string; user?: string; category?: string; parser_used: string;
+  }): Promise<void> {
+    if (!this.client) throw new Error("ClickHouse not enabled");
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!UUID_RE.test(id)) return;
+    // Only set columns the reparse populated; parser_used always set.
+    const sets: string[] = ["parser_used = {parser_used:String}"];
+    const qp: Record<string, any> = { id, tenantId, parser_used: fields.parser_used };
+    const put = (col: string, key: string, type: string, val: any) => {
+      if (val != null && val !== "") { sets.push(`${col} = {${key}:${type}}`); qp[key] = val; }
+    };
+    put("source_ip", "src", "String", fields.source_ip);
+    put("dest_ip", "dst", "String", fields.dest_ip);
+    put("port", "prt", "UInt16", fields.port);
+    put("protocol", "proto", "String", fields.protocol);
+    put("action", "act", "String", fields.action);
+    put("user", "usr", "String", fields.user);
+    put("category", "cat", "String", fields.category);
+    await this.client.command({
+      query: `ALTER TABLE security_logs UPDATE ${sets.join(", ")} WHERE id = {id:String} AND tenant_id = {tenantId:String}`,
+      query_params: qp,
+    });
+  }
+
   // Delete a tenant's logs older than `cutoff` from the ClickHouse mirror.
   // security_logs is dual-written at ingest (batchLogWriter) and read back for
   // long-range queries (exqlEngine fan-out), but the table's only lifecycle

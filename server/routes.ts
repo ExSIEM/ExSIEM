@@ -82,7 +82,7 @@ import { registerAgentAttackCoverageRoutes } from "./agentAttackCoverage";
 import { registerDataExportRoutes } from "./dataExportRoutes";
 import { registerInvestigatorRoutes } from "./investigatorRoutes";
 import { registerPurpleTeamRoutes } from "./purpleTeamRoutes";
-import { reparseSecurityLogs } from "./reparseEngine";
+import { reparseSecurityLogs, reparseClickHouse } from "./reparseEngine";
 import { registerBreachLikelihoodRoutes } from "./breachLikelihoodEngine";
 import { runAssetScan, runDependencyScan, runWindowsUpdateScan } from "./vulnScanner";
 import { handleForensicExportRequest } from "./forensicExporter";
@@ -1934,20 +1934,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post("/api/logs/reparse", apiLimiter, isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId as string;
-      const { since, until, limit, apply } = req.body ?? {};
+      const { since, until, limit, apply, tier } = req.body ?? {};
       const parseDate = (v: any) => (typeof v === "string" && !isNaN(Date.parse(v)) ? new Date(v) : undefined);
-      const result = await reparseSecurityLogs(tenantId, {
+      const opts = {
         since: parseDate(since),
         until: parseDate(until),
         limit: typeof limit === "number" ? limit : undefined,
         apply: apply === true,
-      });
+      };
+      // tier: "pg" (default, hot/warm) or "clickhouse" (the at-scale store).
+      const result = tier === "clickhouse"
+        ? await reparseClickHouse(tenantId, opts)
+        : await reparseSecurityLogs(tenantId, opts);
       if (apply === true) {
         auditLog(SecurityEvents.CONFIG_CHANGED, {
-          action: "logs_reparse_apply", tenantId, changed: result.changed, applied: result.applied,
+          action: "logs_reparse_apply", tenantId, tier: tier === "clickhouse" ? "clickhouse" : "pg",
+          changed: result.changed, applied: result.applied,
         }, req);
       }
-      res.json(result);
+      res.json({ tier: tier === "clickhouse" ? "clickhouse" : "pg", ...result });
     } catch (err: any) {
       routeLog.error(`POST /api/logs/reparse failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
       res.status(500).json({ message: "Failed to reparse logs" });

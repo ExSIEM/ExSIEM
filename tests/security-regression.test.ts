@@ -6547,6 +6547,25 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "purpleTeam: the alert scan selects source_log_ids for attribution");
 }
 
+// ── 535. ClickHouse reparse: same safety contract as PG, apply-capped (Round 300) ──
+{
+  // Reparse over the at-scale ClickHouse store must obey the SAME safety rules
+  // as the PG path (dry-run default, in-place by id, no-downgrade, tenant-
+  // scoped) AND cap the apply count harder because CH mutations are heavy.
+  const re = read("server/reparseEngine.ts");
+  ok(/export async function reparseClickHouse\(/.test(re),
+    "reparseEngine: reparseClickHouse exists (the at-scale tier)");
+  ok(/if \(downgrade \|\| changes\.length === 0 \|\| !parsed\) continue;/.test(re),
+    "reparseEngine(CH): no-downgrade + no-op-skip guard shared with the PG path");
+  ok(/apply && result\.applied < CH_APPLY_MAX/.test(re) && /REPARSE_CH_APPLY_MAX/.test(re),
+    "reparseEngine(CH): apply count capped (CH mutations are heavy)");
+  const ch = read("server/clickhouseClient.ts");
+  ok(/WHERE id = \{id:String\} AND tenant_id = \{tenantId:String\}/.test(ch),
+    "clickhouseClient: reparse mutation is scoped to id AND tenant (in-place, tenant-safe)");
+  ok(/tier === "clickhouse"\s*\n?\s*\? await reparseClickHouse/.test(read("server/routes.ts")),
+    "routes: /api/logs/reparse dispatches tier=clickhouse to reparseClickHouse");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

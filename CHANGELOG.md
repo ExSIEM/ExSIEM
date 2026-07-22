@@ -2,6 +2,20 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.446.0] - 2026-07-22
+
+### Added (Round 302 — historical reparse extends to the ClickHouse tier)
+Round 299 shipped reparse for the Postgres hot/warm tier; petabyte-scale history lives in ClickHouse, so reparse now reaches it.
+
+- **`reparseClickHouse(tenantId, opts)`** (`server/reparseEngine.ts`) + `clickhouseClient.selectForReparse` / `applyReparseRow`: reads stored CH rows (unwrapping a JSON-wrapped `raw_line` to the original line when present), re-runs the CURRENT `parseLogLine` chain, and repairs the extracted columns IN PLACE via per-id `ALTER TABLE security_logs UPDATE … WHERE id = {id} AND tenant_id = {tenant}` mutations.
+- **Same safety contract as the PG path** (shared `scoreReparse` diff): dry-run by DEFAULT, in-place by id, NEVER downgrades a real vendor parse to a generic one, tenant-scoped. Plus a **harder apply cap** (`REPARSE_CH_APPLY_MAX`, default 2000) — CH mutations are far heavier than a PG UPDATE (one background merge each), while dry-run reporting stays cheap up to `REPARSE_MAX_ROWS`.
+- **`POST /api/logs/reparse`** gains a `tier` param: `"pg"` (default) or `"clickhouse"`; the response echoes the tier and the applied reparse is audited with it.
+- Gate invariant **#535** (gate now 953): reparseClickHouse exists with the shared no-downgrade/no-op guard, apply-capped, id+tenant-scoped mutation, route dispatch.
+
+### Verified (Round 302 — live against a real ClickHouse engine)
+- `tests/reparse-clickhouse.test.ts` (15/15, self-skips without `CLICKHOUSE_URL`): a stale `raw` row whose text now routes to `parseCiscoASASyslog` gets directional src (203.0.113.5) / dst (10.1.1.5) / port (443) repaired through actual CH mutations; dry-run writes nothing; an already-well-parsed row is not downgraded; a second apply is a no-op; another tenant's reparse scans zero rows.
+- PG reparse suite still 16/16; tsc; security gate 953/953; smoke 13,882.
+
 ## [2.445.0] - 2026-07-22
 
 ### Fixed (Round 301 — Purple Team detection-validation scores by evidence, not a time window)
