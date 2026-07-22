@@ -6520,6 +6520,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes: an applied reparse is written to the audit trail");
 }
 
+// ── 535. Purple-team scoring attributes alerts by evidence, not a raw window (Round 301) ──
+{
+  // The detection-VALIDATION tool scores a scenario "detected" only when an alert
+  // that fired ON THE LOGS IT INJECTED matches an expected pattern. It must NOT
+  // count any tenant alert in the +Ns window whose title merely contains a generic
+  // token ("powershell", "rdp", "ntlm") — that would inflate coverage on a live
+  // tenant with background traffic, the exact failure a validation tool cannot
+  // have. Attribution is by source_log_ids (populated by the correlation engine)
+  // intersected with the scenario's pre-minted injected log ids; it must NOT use
+  // mitreTechniqueIds, which createAlertFromRule never populates (dead attribution).
+  const pt = stripComments(read("server/purpleTeamEngine.ts"));
+  ok(/injectedLogIds\.add\(id\)/.test(pt) && /const id = randomUUID\(\);/.test(pt),
+    "purpleTeam: each injected log carries a pre-minted id collected into injectedLogIds");
+  ok(/const scenarioAlerts = firedAlerts\.filter\(\s*\(a\) =>\s*\(a\.sourceLogIds \?\? \[\]\)\.some\(\(id\) => injectedLogIds\.has\(id\)\)/.test(pt),
+    "purpleTeam: scenarioAlerts attributes fired alerts by source_log_ids ∩ injectedLogIds");
+  ok(/const matchedAlerts = scenarioAlerts\.filter\(/.test(pt),
+    "purpleTeam: matchedAlerts (the detected path) is scoped to attributable scenarioAlerts, not all firedAlerts");
+  const idxScenario = pt.indexOf("const scenarioAlerts = firedAlerts.filter");
+  const idxMatched  = pt.indexOf("const matchedAlerts = scenarioAlerts.filter");
+  ok(idxScenario > 0 && idxMatched > idxScenario,
+    "purpleTeam: attribution (scenarioAlerts) is computed before pattern-matching (matchedAlerts)");
+  ok(!/mitreTechniqueIds \?\? \[\]/.test(pt),
+    "purpleTeam: scoring no longer keys on the never-populated alerts.mitreTechniqueIds");
+  ok(/sourceLogIds: alerts\.sourceLogIds/.test(pt),
+    "purpleTeam: the alert scan selects source_log_ids for attribution");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

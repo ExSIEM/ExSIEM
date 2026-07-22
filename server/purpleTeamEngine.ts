@@ -882,25 +882,38 @@ async function runSingleScenario(
   const injectedAt = new Date();
   let logsInjected = 0;
 
+  // Pre-minted IDs for the logs THIS scenario injects. batchLogWriter honors a
+  // caller-supplied entry.id and threads it through as the persisted
+  // security_logs row id, which the correlation engine copies into
+  // alerts.source_log_ids (createAlertFromRule). That is what lets us attribute
+  // a fired alert to THIS scenario precisely (sourceLogIds ∩ injectedLogIds)
+  // instead of guessing from a raw time window over all tenant traffic.
+  const injectedLogIds = new Set<string>();
+
   if (!dryRun) {
     // Inject each log template as a real log entry into the pipeline
-    const entries = scenario.logTemplates.map((template) => ({
-      tenantId,
-      timestamp: injectedAt,
-      source: "purple-team-simulator",
-      level: severityToLevel(scenario.difficulty) as "error" | "warn" | "info" | "debug",
-      category: scenario.category,
-      message: template,
-      rawPayload: {
-        purpleTeamRunId: runId,
-        scenarioId: scenario.id,
-        mitreId: scenario.mitreId,
-        tacticId: scenario.tacticId,
-        simulatedAttack: true,
-        parserUsed: "purple-team",
-      },
-      sourceAgentType: "direct_api" as const,
-    }));
+    const entries = scenario.logTemplates.map((template) => {
+      const id = randomUUID();
+      injectedLogIds.add(id);
+      return {
+        id,
+        tenantId,
+        timestamp: injectedAt,
+        source: "purple-team-simulator",
+        level: severityToLevel(scenario.difficulty) as "error" | "warn" | "info" | "debug",
+        category: scenario.category,
+        message: template,
+        rawPayload: {
+          purpleTeamRunId: runId,
+          scenarioId: scenario.id,
+          mitreId: scenario.mitreId,
+          tacticId: scenario.tacticId,
+          simulatedAttack: true,
+          parserUsed: "purple-team",
+        },
+        sourceAgentType: "direct_api" as const,
+      };
+    });
 
     const { accepted, dropped } = batchLogWriter.enqueueMany(entries);
     logsInjected = accepted;
@@ -926,7 +939,7 @@ async function runSingleScenario(
     description: string | null;
     severity: string;
     correlationRuleId: string | null;
-    mitreTechniqueIds: string[] | null;
+    sourceLogIds: string[] | null;
   }> = [];
 
   if (!dryRun) {
@@ -938,7 +951,7 @@ async function runSingleScenario(
           description: alerts.description,
           severity: alerts.severity,
           correlationRuleId: alerts.correlationRuleId,
-          mitreTechniqueIds: alerts.mitreTechniqueIds,
+          sourceLogIds: alerts.sourceLogIds,
         })
         .from(alerts)
         .where(
@@ -958,36 +971,40 @@ async function runSingleScenario(
     }
   }
 
-  // Score: match alert title/description against expectedRulePatterns
-  const matchedAlerts = firedAlerts.filter((alert) =>
+  // Attribute fired alerts to THIS scenario by EVIDENCE: an alert counts only
+  // when one of the logs this scenario injected is in its source_log_ids. Both
+  // "detected" and "partial" must be based on alerts attributable to THIS
+  // scenario, not on any tenant traffic in the window — firedAlerts is every
+  // tenant alert in the ~7s window, so on a live tenant with background traffic a
+  // real alert whose title merely contains a generic token ("powershell", "rdp",
+  // "ntlm", "sudo") would mark a genuinely-missed scenario as detected (100 pts),
+  // inflating coverage — the exact failure a detection-validation tool must not
+  // have. source_log_ids is populated by the correlation engine
+  // (createAlertFromRule); mitreTechniqueIds is NOT, so it cannot be the key.
+  const scenarioAlerts = firedAlerts.filter((a) =>
+    (a.sourceLogIds ?? []).some((id) => injectedLogIds.has(id)),
+  );
+
+  // Among the alerts attributable to this scenario, did the RIGHT detection fire?
+  //   detected (100) → an attributable alert matches an expected rule pattern
+  //   partial  (50)  → an attributable alert fired but matched no expected pattern
+  //   missed   (0)   → nothing attributable fired
+  const matchedAlerts = scenarioAlerts.filter((alert) =>
     matchesAnyPattern(
       `${alert.title} ${alert.description ?? ""}`.toLowerCase(),
-      scenario.expectedRulePatterns
-    )
+      scenario.expectedRulePatterns,
+    ),
   );
 
   const missedPatterns = scenario.expectedRulePatterns.filter((pattern) =>
-    !firedAlerts.some((alert) =>
-      `${alert.title} ${alert.description ?? ""}`.toLowerCase().includes(pattern.toLowerCase())
-    )
+    !scenarioAlerts.some((alert) =>
+      `${alert.title} ${alert.description ?? ""}`.toLowerCase().includes(pattern.toLowerCase()),
+    ),
   );
 
   const matchedRuleIds = matchedAlerts
     .map((a) => a.correlationRuleId)
     .filter((id): id is string => id !== null);
-
-  // "partial" must be based on alerts attributable to THIS scenario, not on any
-  // tenant traffic in the window. firedAlerts is every tenant alert in the ~7s
-  // window, so on a live tenant with background alerts `firedAlerts.length > 0`
-  // was almost always true — misclassifying genuinely-missed scenarios as
-  // partial (50 pts) and inflating overall coverage. Scope to alerts tagged with
-  // the scenario's MITRE technique (exact sub-technique or its base technique).
-  const scenarioBaseTech = scenario.mitreId.split(".")[0];
-  const scenarioAlerts = firedAlerts.filter((a) =>
-    (a.mitreTechniqueIds ?? []).some(
-      (t) => t === scenario.mitreId || t.split(".")[0] === scenarioBaseTech,
-    ),
-  );
 
   const detected = matchedAlerts.length > 0;
   const partial = !detected && scenarioAlerts.length > 0;
@@ -1001,7 +1018,7 @@ async function runSingleScenario(
     mitreId: scenario.mitreId,
     detected,
     partial,
-    alertsFired: firedAlerts.length,
+    alertsFired: scenarioAlerts.length,
     logsInjected,
     matchedRuleIds,
     missedPatterns,

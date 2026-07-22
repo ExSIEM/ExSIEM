@@ -2,6 +2,57 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.445.0] - 2026-07-22
+
+### Fixed (Round 301 — Purple Team detection-validation scores by evidence, not a time window)
+- **Coverage inflation: a scenario was scored "detected" from unattributed background alerts (HIGH).**
+  The Purple Team engine (`server/purpleTeamEngine.ts`) is the continuous
+  detection-validation feature — it injects MITRE ATT&CK telemetry into the real
+  ingest pipeline and scores how many detection rules fired. `runSingleScenario`
+  scored a scenario **detected (100 pts)** when *any* tenant alert created in the
+  `[injectedAt, injectedAt+5s+delayMs]` window had a title/description containing
+  one of the scenario's `expectedRulePatterns` — with **no attribution** to the
+  injected attack. Several patterns are generic ("powershell", "rdp", "ntlm",
+  "sudo", "office", "base64", "wmi", "dns tunnel"), so on a live tenant with real
+  traffic an unrelated background alert in the window marked a genuinely-**missed**
+  scenario as fully covered, inflating the coverage score — the exact failure a
+  detection-validation tool must never have.
+  - The `partial` path *did* have an attribution guard, but it filtered on
+    `alerts.mitreTechniqueIds` — a column the correlation engine
+    (`createAlertFromRule`) **never populates** — so the guard was effectively
+    dead and `partial` could almost never be awarded.
+  - **Fix:** attribute fired alerts to a scenario by **evidence**. Each injected
+    log now carries a pre-minted `id` (`batchLogWriter` honors a caller-supplied
+    `entry.id` and threads it through as the persisted `security_logs` row id,
+    which the correlation engine copies into `alerts.source_log_ids`). Both
+    `detected` and `partial` are now scored only from alerts whose
+    `source_log_ids` intersect the scenario's injected ids; the alert scan selects
+    `source_log_ids`; `alertsFired` reports the attributable count, not all tenant
+    traffic in the window.
+  - **Runtime-proved end-to-end** against live Postgres + the real correlation
+    pipeline: (1) a scenario with a matching correlation rule scores `detected`,
+    `alertsFired=1`, and reports the exact firing rule id; (2) a scenario with no
+    matching rule but a background `mimikatz lsass` alert in the window now
+    correctly scores **missed** (`detected=false, partial=false, alertsFired=0`) —
+    old code scored it 100.
+  - Regression lock: security-regression invariant **#535**. Gate 948/948, tsc
+    clean, purple-team-safety 12/12.
+  - Files: `server/purpleTeamEngine.ts`, `tests/security-regression.test.ts`.
+
+### Known follow-ups (audited, not in this round)
+- **Inert scenarios (coverage understatement).** Several scenarios'
+  `expectedRulePatterns` were written against seed-rule `alertTitle` text that
+  correlation alerts never contain (alerts use `"Correlation: " + rule.name` plus
+  the raw trigger line), so they can never score `detected` even with real
+  coverage (e.g. cred-002, cred-004, exfil-001..004, evade-002, lat-001). Tracked
+  for a content-fix round (make each scenario's patterns include a literal
+  substring present in its own log lines).
+- **Simulated-attack pollution.** Injected attacks create real, untagged
+  alerts/offenses that notify the SOC, count toward tenant metrics, and persist
+  for the full retention window (`simulatedAttack`/`purple-team-simulator` markers
+  are honored nowhere downstream). Tracked for a hardening round (tag simulated
+  alerts, suppress notifications, exclude from metrics, teardown after scoring).
+
 ## [2.444.0] - 2026-07-22
 
 ### Added (Round 300 — built-in parser corpus proven & locked free of catastrophic-backtracking ReDoS)
