@@ -2,6 +2,35 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.432.0] - 2026-07-22
+
+### Fixed (Round 288 — cloud-side SSRF: pin outbound probes via guardedFetch)
+Adversarial audit of the cloud metadata / outbound-fetch surface found the core
+SSRF guard strong and nearly all tenant/user-influenceable fetchers already
+connect-time-pinned. Four admin-gated probes still on the legacy "pre-flight check
++ raw `fetch()`" pattern (DNS-rebinding TOCTOU) are now migrated to `guardedFetch`,
+which pins the connect-time resolved IP (checked IP == connected IP) and refuses
+redirects — all MEDIUM:
+
+- **CSV asset/segment import** (`processCsvImport`): used only the **literal**-hostname
+  `isAllowedFetchUrl`, so a hostname whose A record points at an internal IP (or
+  `169.254.169.254`) was a **direct SSRF with no rebinding needed**. Now gates on the
+  DNS-resolving `isPublicFetchUrlSafe` and fetches via `guardedFetch`.
+- **`testAiModel`** custom endpoint and the **Okta / Duo** MFA-provider connection
+  tests: pre-flight `isPublicFetchUrlSafe` + raw `fetch` re-resolved independently at
+  connect — now `guardedFetch` (Duo POSTs, so a redirect-to-internal mattered).
+- **aiService** custom-endpoint inference: replaced a **weak inline private-range
+  regex** (missed IPv6 ULA/link-local, CGNAT, octal encodings) + raw `fetch` with
+  `guardedFetch`; a private address is permitted only for an operator-trusted-local
+  model host (`allowPrivateExceptMetadata`), and metadata/link-local is blocked even
+  then.
+
+New gate: `tests/ssrf-toctou-guardedfetch.test.ts` (11, source-invariant). The audit
+otherwise confirmed the agent IMDS collector is credential-safe (role name only,
+never the temp credentials), object-storage reads are tenant-scoped and SDK-based,
+and every other tenant-influenceable fetcher already routes through the pinned
+helpers.
+
 ## [2.431.0] - 2026-07-22
 
 ### Fixed (Round 287 — SSO account takeover via email-based id rebind)

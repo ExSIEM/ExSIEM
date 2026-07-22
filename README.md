@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.431.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.432.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.431.0) — Round 287: SSO account takeover via email-based id rebind (HIGH).**
+> **Latest (2.432.0) — Round 288: cloud-side SSRF — outbound probes pinned via guardedFetch.**
+> An audit of the cloud metadata / outbound-fetch surface found the SSRF guard strong and nearly all fetchers already connect-time-pinned. Four admin-gated probes still on the "pre-flight check + raw `fetch()`" pattern (DNS-rebinding TOCTOU) are migrated to `guardedFetch` (checked IP == connected IP; refuses redirects) — all MEDIUM: the **CSV import** used only a **literal**-hostname check so a host resolving to an internal IP was a **direct SSRF** (now DNS-resolving + pinned); **testAiModel** and the **Okta/Duo** MFA tests re-resolved independently at connect; and **aiService**'s custom endpoint used a **weak inline private-range regex** (missed IPv6 ULA/CGNAT/octal) — now `guardedFetch`, private allowed only for trusted-local model hosts, metadata always blocked. New test: `ssrf-toctou-guardedfetch` (11). tsc + security + SSRF gates green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.431.0) — Round 287: SSO account takeover via email-based id rebind (HIGH).**
 > `storage.upsertUser`'s email-conflict fallback did `db.update(users).set({ ...userData })` with `userData.id` = the OIDC `sub` — **rewriting an existing SSO-managed account's primary key** to the caller's sub while keeping its role/tenant. So a login presenting `sub=<attacker>` + `email=<victim>` at a permissive/rogue IdP (one omitting `email_verified`, which the caller accepted) could take over the victim's account, inheriting role and tenant. `upsertUser` now permits the rebind **only when the email is IdP-verified** (`auth.ts` passes `claims.email_verified === true`); the password-account refusal is unchanged. New test: `sso-email-rebind-guard` (5). Together with Round 285 this closes both HIGH findings from the OIDC audit. tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.430.0) — Round 286: cross-tenant ingest-source creation via body.tenantId (HIGH).**
