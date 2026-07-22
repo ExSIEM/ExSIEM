@@ -195,7 +195,7 @@ function broadUnboundedQuantifierCount(re: string): number {
 // `((a+))+$` (matching-equivalent to the classic evil `(a+)+$`). This walks the
 // paren nesting: a group that itself contains a quantifier or alternation and is
 // then quantified is catastrophic regardless of how deeply it's wrapped.
-function hasNestedQuantifier(re: string): boolean {
+export function hasNestedQuantifier(re: string): boolean {
   // Only UNBOUNDED quantifiers (`+`, `*`, `{n,}`) or alternation create the
   // ambiguity that makes nesting exponential — bounded `{n}` / `{n,m}` (e.g. the
   // IPv4 `(\d{1,3}\.){3}`) are polynomial and safe.
@@ -272,7 +272,7 @@ const _CC_ALL = _CC_DIGIT | _CC_ALPHA | _CC_SPACE | _CC_OTHER;
 // Groups/alternation break the adjacency chain (grouped high-degree forms are
 // caught by the shape gate's repeated-group pattern), so this targets the
 // ungrouped case. Returns the atom's char-set mask, or 0 for a narrow literal.
-function hasAdjacentOverlapQuantifiers(re: string): boolean {
+export function hasAdjacentOverlapQuantifiers(re: string): boolean {
   let i = 0; const n = re.length;
   const consumeQuant = (): boolean => {
     if (i >= n) return false;

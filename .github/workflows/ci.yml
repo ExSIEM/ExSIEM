@@ -39,6 +39,8 @@ jobs:
         run: npx tsx tests/notification-injection.test.ts
       - name: Custom-parser ReDoS guard (nested-quantifier rejection)
         run: npx tsx tests/custom-parser-redos.test.ts
+      - name: Built-in parser corpus ReDoS gate (no catastrophic literals + hot-path length guards)
+        run: npx tsx tests/parser-corpus-redos.test.ts
       - name: SSRF / DNS-rebinding guard on server-side fetches (pin resolved IP, refuse redirect/private)
         run: npx tsx tests/ssrf-rebind-guard.test.ts
 

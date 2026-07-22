@@ -1,0 +1,197 @@
+/**
+ * ReDoS regression gate for the BUILT-IN parser corpus (server/logParsers.ts).
+ *
+ * The ~13,900 vendor parser regexes in logParsers.ts are compiled as literal
+ * `RegExp` objects — they NEVER pass through the `isSafeRegex` guard that screens
+ * untrusted custom-parser / correlation-rule patterns (that path is covered by
+ * tests/custom-parser-redos.test.ts and tests/redos-polynomial-dynamic.test.ts).
+ * So a catastrophic-backtracking regex committed into the built-in corpus would
+ * hang the single-threaded ingest loop for every tenant with no guard to catch it.
+ *
+ * An empirical sweep (workers, 6–8 KB adversarial inputs, growth-exponent scaling)
+ * established the current corpus has ZERO exponential and ZERO super-quadratic
+ * regexes: the worst literals are clean O(n²) unanchored key=value scanners
+ * (exponent ≈ 2.0), and even those are bounded on the hot path by TWO layers —
+ * `_MAX_PARSE_BYTES` (16 KB line cap) and `LONG_UNBROKEN_RUN` (any ≥2048-char
+ * delimiter-free run is routed to raw normalization BEFORE the vendor chain). This
+ * test locks that in three ways so a future parser edit cannot silently regress it:
+ *
+ *   A. DETERMINISTIC corpus scan — every regex literal is walked via the TS AST and
+ *      screened with the REAL guard functions (hasNestedQuantifier for the
+ *      exponential `(a+)+` signature; a narrow adjacent-same-set overlap check for
+ *      `\d+\d+`/`.*.*`). The only permitted nested-quantifier literals are two
+ *      known-safe "unrolled" disjoint-alternation forms, allow-listed by exact body
+ *      with justification; ANY new one fails the gate and forces review.
+ *   B. HOT-PATH GUARD invariants (source-invariant) — asserts _MAX_PARSE_BYTES and
+ *      LONG_UNBROKEN_RUN exist with safe thresholds and that the LONG_UNBROKEN_RUN
+ *      short-circuit runs BEFORE the vendor parser chain in parseLogLineInternal.
+ *   C. BEHAVIORAL proof — parseLogLine() on the worst adversarial 16–20 KB lines
+ *      returns fast (generous ceilings; real is <10 ms) and classifies the long-run
+ *      case as raw-oversized-token, proving the short-circuit fires end-to-end.
+ *
+ * Self-contained (dummy DB/secret env; no live DB).
+ * Run:  npx tsx tests/parser-corpus-redos.test.ts
+ */
+if (!process.env.DATABASE_URL) process.env.DATABASE_URL = "postgresql://test:test@localhost:5432/test";
+if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "x".repeat(32);
+if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = "x".repeat(64);
+
+import { readFileSync } from "fs";
+import { fileURLToPath } from "url";
+import { dirname, resolve } from "path";
+import ts from "typescript";
+
+const __dirname_ = dirname(fileURLToPath(import.meta.url));
+const PARSER_FILE = resolve(__dirname_, "../server/logParsers.ts");
+
+let passed = 0, failed = 0;
+const failures: string[] = [];
+const ok = (cond: any, msg: string) => {
+  if (cond) { passed++; console.log("  ✅", msg); }
+  else { failed++; failures.push(msg); console.log("  ❌", msg); }
+};
+
+// Two nested-quantifier literals that hasNestedQuantifier conservatively flags but
+// which are the classic SAFE "unrolled loop" form — the alternatives / repetitions
+// are separated by a disjoint required token, so there is no backtracking ambiguity
+// (empirically flat <0.2 ms up to n=8000). Allow-listed by EXACT body; a new
+// nested-quantifier regex will not match either and must be reviewed & justified.
+const KNOWN_SAFE_NESTED = new Set<string>([
+  // RFC5424 structured-data: (?:[^\]\\]|\\.)* — alternatives disjoint on first char
+  // ([^\]\\] excludes '\', \\. requires it) inside \[...\], then + over bracket groups.
+  "^<(\\d{1,3})>(\\d)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(\\S+)\\s+(?:-|(?:\\[(?:[^\\]\\\\]|\\\\.)*\\])+)\\s*(.*)",
+  // key=multi-word-value: [^\s]+(?:\s+(?!\w+=)[^\s]+)* — repetitions separated by a
+  // required \s+ that [^\s]+ cannot match → disjoint, linear.
+  "(\\w+)=([^\\s]+(?:\\s+(?!\\w+=)[^\\s]+)*)",
+]);
+
+async function main() {
+  // Real guard implementations — single source of truth, so the gate tracks the
+  // shipped detector rather than a drifting copy.
+  const { hasNestedQuantifier } = await import("../server/customParserEngine");
+
+  const src = readFileSync(PARSER_FILE, "utf8");
+  const sf = ts.createSourceFile(PARSER_FILE, src, ts.ScriptTarget.Latest, true);
+
+  // ── A. Deterministic corpus scan ──────────────────────────────────────────
+  console.log("\n── A. Built-in regex corpus: exponential/overlap signature scan ──");
+  const nestedHits: { line: number; body: string }[] = [];
+  const overlapHits: { line: number; body: string }[] = [];
+  let regexCount = 0;
+  // Narrow adjacent same-set overlap: \d+\d+, \w+\w+, \S+\S+ (same shorthand repeated
+  // with no separating literal) or adjacent .* — genuinely polynomial, no false
+  // positive from conservative class masking.
+  const NARROW_OVERLAP = /(\\[dwsSDW])[+*]\1[+*]|\.\*\.\*/;
+  const walk = (node: ts.Node) => {
+    if (node.kind === ts.SyntaxKind.RegularExpressionLiteral) {
+      const m = (node as ts.RegularExpressionLiteral).text.match(/^\/(.*)\/([a-z]*)$/s);
+      if (m) {
+        regexCount++;
+        const body = m[1];
+        const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+        if (hasNestedQuantifier(body)) nestedHits.push({ line, body });
+        if (NARROW_OVERLAP.test(body)) overlapHits.push({ line, body });
+      }
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(sf);
+  console.log(`  scanned ${regexCount} regex literals`);
+  ok(regexCount > 5000, `corpus scan reached the full parser set (${regexCount} literals)`);
+
+  const unexpectedNested = nestedHits.filter(h => !KNOWN_SAFE_NESTED.has(h.body));
+  for (const h of unexpectedNested) {
+    console.log(`     ⚠ L${h.line}  /${h.body.length > 120 ? h.body.slice(0, 120) + "…" : h.body}/`);
+  }
+  ok(unexpectedNested.length === 0,
+    `no unreviewed nested-unbounded-quantifier (exponential-ReDoS) literals (${nestedHits.length} flagged, all allow-listed-safe)`);
+  for (const h of overlapHits) {
+    console.log(`     ⚠ L${h.line}  /${h.body.length > 120 ? h.body.slice(0, 120) + "…" : h.body}/`);
+  }
+  ok(overlapHits.length === 0,
+    `no narrow adjacent same-set overlap literals (\\d+\\d+, .*.*)`);
+
+  // ── B. Hot-path length-guard invariants ───────────────────────────────────
+  console.log("\n── B. Ingest hot-path length guards present & ordered ──");
+  const maxBytesMatch = src.match(/const\s+_MAX_PARSE_BYTES\s*=\s*(\d+)/);
+  ok(!!maxBytesMatch, "_MAX_PARSE_BYTES is defined");
+  if (maxBytesMatch) {
+    const v = parseInt(maxBytesMatch[1], 10);
+    ok(v > 0 && v <= 65536, `_MAX_PARSE_BYTES bounds line length to a safe cap (${v} ≤ 65536)`);
+  }
+  const runMatch = src.match(/const\s+LONG_UNBROKEN_RUN\s*=\s*\/\[\^\\s\]\{(\d+),\}\//);
+  ok(!!runMatch, "LONG_UNBROKEN_RUN delimiter-free-run guard is defined");
+  if (runMatch) {
+    const thr = parseInt(runMatch[1], 10);
+    ok(thr > 0 && thr <= 2048, `LONG_UNBROKEN_RUN threshold bounds the O(n²) window (${thr} ≤ 2048)`);
+  }
+  // Ordering: within parseLogLineInternal, the truncation + LONG_UNBROKEN_RUN
+  // short-circuit must appear before the vendor parser chain (the exported
+  // parseLogLine dispatcher that follows it). Use source offsets.
+  const fnStart = src.indexOf("function parseLogLineInternal");
+  const truncIdx = src.indexOf("_MAX_PARSE_BYTES", fnStart);
+  const guardIdx = src.indexOf("LONG_UNBROKEN_RUN.test", fnStart);
+  const exportIdx = src.indexOf("export function parseLogLine(", fnStart);
+  ok(fnStart >= 0 && truncIdx > fnStart && guardIdx > truncIdx,
+    "line truncation precedes the LONG_UNBROKEN_RUN short-circuit inside parseLogLineInternal");
+  ok(guardIdx > 0 && exportIdx > guardIdx,
+    "LONG_UNBROKEN_RUN short-circuit runs before the vendor parser chain / parseLogLine dispatcher");
+
+  // ── C. Behavioral proof on adversarial lines ───────────────────────────────
+  console.log("\n── C. parseLogLine() stays fast on adversarial input ──");
+  const { parseLogLine } = await import("../server/logParsers");
+  const timeParse = (line: string): number => {
+    const t = process.hrtime.bigint();
+    parseLogLine(line);
+    return Number(process.hrtime.bigint() - t) / 1e6;
+  };
+
+  // C1: 20 KB single delimiter-free run → LONG_UNBROKEN_RUN must short-circuit.
+  const longRun = "A".repeat(20000);
+  const r1 = parseLogLine(longRun);
+  const t1 = timeParse(longRun);
+  console.log(`  C1 long delimiter-free run: ${t1.toFixed(1)}ms → parserUsed="${r1.parserUsed}"`);
+  ok(r1.parserUsed === "raw-oversized-token", "20 KB delimiter-free run short-circuits to raw-oversized-token");
+  ok(t1 < 250, `20 KB delimiter-free run parses in <250ms (${t1.toFixed(1)}ms)`);
+
+  // C2: 16 KB of ~2000-char runs separated by single spaces — passes LONG_UNBROKEN_RUN
+  // (no run ≥2048) so it DOES reach the O(n²) key=value extractors; the 16 KB cap must
+  // keep it bounded. Generous ceiling vs CI noise; a real hang is multi-second.
+  const nearGuard = (("k=" + "v".repeat(1990) + " ").repeat(8)).slice(0, 16000);
+  const t2 = timeParse(nearGuard);
+  console.log(`  C2 near-guard O(n²) worst case: ${t2.toFixed(1)}ms`);
+  ok(t2 < 1000, `16 KB near-guard adversarial line parses in <1000ms (${t2.toFixed(1)}ms)`);
+
+  // C3: an all-'a' 16 KB line with spaces every 40 chars (many short key=value-ish
+  // tokens) — the common structured-log adversarial shape.
+  const manyTokens = (("x=" + "a".repeat(38) + " ").repeat(400)).slice(0, 16000);
+  const t3 = timeParse(manyTokens);
+  console.log(`  C3 many-short-token line: ${t3.toFixed(1)}ms`);
+  ok(t3 < 1000, `16 KB many-short-token line parses in <1000ms (${t3.toFixed(1)}ms)`);
+
+  // C4: the two allow-listed nested-quantifier literals must be genuinely linear.
+  console.log("\n── C4. Allow-listed nested-quantifier literals are linear ──");
+  for (const body of KNOWN_SAFE_NESTED) {
+    const rx = new RegExp(body);
+    const adversarial = [
+      "<13>1 " + "[".repeat(9000),
+      "k=" + "v ".repeat(4500),
+      "k=" + "v".repeat(9000) + " ".repeat(9000),
+    ];
+    let worst = 0;
+    for (const s of adversarial) {
+      const t = process.hrtime.bigint();
+      rx.test(s);
+      worst = Math.max(worst, Number(process.hrtime.bigint() - t) / 1e6);
+    }
+    ok(worst < 50, `allow-listed literal stays linear on adversarial input (${worst.toFixed(2)}ms) — /${body.slice(0, 48)}…/`);
+  }
+
+  console.log("\n═══════════════════════════════════════════════════");
+  console.log(`  Built-in parser-corpus ReDoS gate: ${passed} passed, ${failed} failed`);
+  console.log("═══════════════════════════════════════════════════");
+  if (failed > 0) { console.log("\nFailures:\n  - " + failures.join("\n  - ")); process.exit(1); }
+  console.log("\n✅ Built-in parser corpus is free of catastrophic-backtracking regexes and the hot-path guards hold!");
+}
+
+main().catch((e) => { console.error("crash:", e); process.exit(2); });
