@@ -352,10 +352,18 @@ router.get("/log-sources/:id", isAuthenticated, enforceTenantIsolation, async (r
 
 router.post("/log-sources", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
-    // A superadmin may target a specific tenant via body.tenantId; otherwise the
-    // resolved session tenant is used (their selected tenant, or the default
-    // tenant where ungated data lives). Regular users always use their tenant.
-    const tenantId = (req.body?.tenantId as string) || (req as any).tenantId;
+    // A superadmin may target a specific tenant via body.tenantId; a regular
+    // (tenant-level) admin is ALWAYS pinned to their own session tenant. Honoring
+    // body.tenantId for everyone let a tenant-A admin create an ingest source
+    // OWNED BY tenant B: enforceTenantIsolation evaluates ?tenantId OR body.tenantId
+    // with the query winning, so `?tenantId=<own>` satisfied the isolation guard
+    // while the body targeted the victim — the create returned a valid webhook
+    // ingest token for a source owned by the victim tenant → cross-tenant log
+    // injection / data poisoning. Mirror the compliance-report and EDR-create
+    // routes: only a superadmin's body.tenantId is trusted.
+    const tenantId = (req as any).isSuperAdmin
+      ? ((req.body?.tenantId as string) || (req as any).tenantId)
+      : (req as any).tenantId;
     const userId = (req.user as any)?.id;
     if (!tenantId) {
       return res.status(400).json({ error: "Tenant context required" });
