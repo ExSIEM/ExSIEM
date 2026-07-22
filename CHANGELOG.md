@@ -2,6 +2,22 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.444.0] - 2026-07-22
+
+### Added (Round 300 — built-in parser corpus proven & locked free of catastrophic-backtracking ReDoS)
+"Fix the defects in all of the parsers." An empirical audit of **every regex literal in `server/logParsers.ts`** — 13,883 compiled-as-literal vendor parser patterns, which (unlike untrusted custom-parser/correlation input) NEVER pass through the `isSafeRegex` guard — established the corpus already has **ZERO exponential and ZERO super-quadratic regexes**. The worst literals are clean O(n²) unanchored `key=value` scanners (measured growth exponent ~2.0), and even those are bounded on the single-threaded ingest hot path by two existing layers: `_MAX_PARSE_BYTES` (16 KB line cap) and `LONG_UNBROKEN_RUN` (any ≥2048-char delimiter-free run is routed to raw normalization **before** the vendor parser chain). The two literals `hasNestedQuantifier` flags are the classic SAFE "unrolled loop" disjoint-alternation form (RFC5424 structured-data; `key=`multi-word-value) — empirically flat (<0.2 ms at n=8000), not exponential. The ~170 hits from the shape heuristic are false positives against the trusted corpus (lazy `\S+?`, conservative `[class]` masking).
+
+Rather than fabricate regex rewrites for non-defects (which would risk parsing-correctness regressions), this **locks the proven guarantee in CI** so a future parser edit cannot silently regress it:
+- **`tests/parser-corpus-redos.test.ts`** (15/15):
+  - **(A) deterministic AST scan** of every regex literal — asserts no unreviewed nested-unbounded-quantifier (the exponential `(a+)+` signature) and no narrow adjacent same-set overlap (`\d+\d+`, `.*.*`); the two known-safe nested forms are allow-listed by **exact body with justification**, so any NEW nested-quantifier literal fails the gate and forces review.
+  - **(B) hot-path guard invariants** — `_MAX_PARSE_BYTES` and `LONG_UNBROKEN_RUN` exist with safe thresholds and the short-circuit provably runs **before** the vendor parser chain in `parseLogLineInternal`.
+  - **(C) behavioral proof** — `parseLogLine()` stays fast on the worst adversarial 16–20 KB lines (generous ceilings vs CI noise; real is <1 ms for the short-circuit case) and classifies the long delimiter-free run as `raw-oversized-token`.
+- **`server/customParserEngine.ts`** — exports `hasNestedQuantifier` (alongside `hasAdjacentOverlapQuantifiers`) so the gate screens with the **real shipped detector** rather than a drifting copy. No behavior change.
+
+### Verified (Round 300)
+- `tests/parser-corpus-redos.test.ts` 15/15; tsc clean; security gate 942/942; smoke unchanged.
+- Follow-up tuning noted (not a defect): the near-guard O(n²) worst case (16 KB of ~2000-char runs) measures ~220 ms/line; lowering `LONG_UNBROKEN_RUN` below 2048 would cut it further at the cost of truncating legitimate long tokens (base64/JWT/URLs) — a deliberate parsing-fidelity trade-off left as-is.
+
 ## [2.443.0] - 2026-07-22
 
 ### Added (Round 299 — historical reparse / backfill: apply a parser fix to already-stored logs)
