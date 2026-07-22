@@ -62,6 +62,9 @@ Tracked SAML follow-ups: route SAML success/failure through `recordLoginEvent`
 - Docker image now ships the loadgen binary alongside the processor (single self-contained image); compose config validated.
 - Gate invariant **#529** (gate now 917) locks the honesty properties: failed produces excluded from counts, loud drop detection, production-mirrored schema, self-contained image.
 
+### Docs (Round 283)
+- **`docs/AUDIT-NOTES-v2.427.md`** — auditor briefing for the next external audit round: change map v2.418→v2.427, a claims register pairing every headline claim with its independent verification command and what is explicitly NOT claimed, the six weak points we would attack first, and the tracked open items. Invariant index #505–#529.
+
 ### Verified (Round 283 — executed here)
 - Parse-lane mode on this 4-core Xeon @2.10GHz, 30s sustained: **189,478 EPS, 5,684,355 lines, 0 errors** (~47k EPS/core on the realistic weighted mix — richer than the 131k/4-core uniform-mix micro-bench because real traffic is dominated by cheap early vendor gates). The full Kafka→ClickHouse run requires container-image pulls unavailable in this sandbox — the topology is complete and config-validated; run it with `docker compose up` on any host per `bench/pb-harness/README.md`.
 - `go build`/`go vet` green incl. the new cmd, security gate 917/917, smoke 13,882.
