@@ -69,6 +69,33 @@ export function encryptPollCredentials(creds: any): any {
   return out;
 }
 
+/**
+ * Restore any secret sub-field the client left blank/absent from the stored
+ * (already-decrypted) credentials. The read paths OMIT the secret sub-fields
+ * entirely, so a config edit that resubmits pollCredentials (to change apiEndpoint,
+ * pollIntervalMinutes, eventsPath, …) without re-typing token/apiKeyValue/password
+ * would otherwise overwrite the encrypted secret with an empty value — silently
+ * breaking cloud ingestion (buildAuthHeaders then sends no auth; the source flips to
+ * error on the next poll). Mirrors the EDR collector's unmask round-trip.
+ */
+export function mergePollCredentialSecrets(incoming: any, existingDecrypted: any): any {
+  if (!incoming || typeof incoming !== "object") return incoming;
+  if (!existingDecrypted || typeof existingDecrypted !== "object") return incoming;
+  const blank = (v: any) => v === undefined || v === null || v === "" || v === "••••••••";
+  const out = { ...incoming };
+  for (const f of POLL_SECRET_FIELDS) {
+    if (blank(out[f]) && typeof existingDecrypted[f] === "string" && existingDecrypted[f]) out[f] = existingDecrypted[f];
+  }
+  if (out.customHeaders && typeof out.customHeaders === "object" &&
+      existingDecrypted.customHeaders && typeof existingDecrypted.customHeaders === "object") {
+    const eh = existingDecrypted.customHeaders as Record<string, any>;
+    for (const [k, v] of Object.entries(out.customHeaders as Record<string, any>)) {
+      if (blank(v) && typeof eh[k] === "string" && eh[k]) (out.customHeaders as any)[k] = eh[k];
+    }
+  }
+  return out;
+}
+
 /** Decrypt secret fields for use. Tolerant of legacy plaintext + bad blobs. */
 export function decryptPollCredentials(creds: any): any {
   if (!creds || typeof creds !== "object") return creds;

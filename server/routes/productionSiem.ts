@@ -8,7 +8,7 @@ import { isSafeRegex } from "../customParserEngine";
 import { batchLogWriter } from "../batchLogWriter";
 import { normalizeLog } from "../logNormalizer";
 import { CacheService } from "../cacheService";
-import { pollSourceById, validateCloudApiEndpoint, isAllowedCloudApiUrl, encryptPollCredentials } from "../cloudApiPoller";
+import { pollSourceById, validateCloudApiEndpoint, isAllowedCloudApiUrl, encryptPollCredentials, decryptPollCredentials, mergePollCredentialSecrets } from "../cloudApiPoller";
 
 const siemLog = createChildLogger("siem-routes");
 import { enforceTenantIsolation, configTenantId, auditLog, SecurityEvents, apiLimiter, aiSearchLimiter } from "../security";
@@ -446,9 +446,16 @@ router.patch("/log-sources/:id", isAuthenticated, requireAdmin, enforceTenantIso
 
     // Sync isEnabled with status: pausing a source must also disable ingest
     const updateData: Record<string, any> = { ...validation.data, updatedAt: new Date() };
-    // Encrypt pollCredentials secrets at rest on update too (idempotent).
+    // Encrypt pollCredentials secrets at rest on update too (idempotent). First
+    // restore any secret sub-field the client left blank/absent from the STORED
+    // creds — reads strip secrets, so a config edit that resubmits pollCredentials
+    // without re-typing token/apiKeyValue/password must NOT wipe the stored secret.
     if (validation.data.pollCredentials) {
-      updateData.pollCredentials = encryptPollCredentials(validation.data.pollCredentials);
+      const [existingSrc] = await db.select({ pc: logIngestionSources.pollCredentials })
+        .from(logIngestionSources).where(whereClause).limit(1);
+      const existingDecrypted = existingSrc?.pc ? decryptPollCredentials(existingSrc.pc as any) : null;
+      const merged = mergePollCredentialSecrets(validation.data.pollCredentials, existingDecrypted);
+      updateData.pollCredentials = encryptPollCredentials(merged);
     }
     if (validation.data.status === 'paused') updateData.isEnabled = false;
     else if (validation.data.status === 'active') updateData.isEnabled = true;

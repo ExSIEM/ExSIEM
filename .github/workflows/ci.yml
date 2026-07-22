@@ -367,6 +367,8 @@ jobs:
         run: npx tsx tests/sso-email-rebind-guard.test.ts
       - name: Cloud-side SSRF TOCTOU migration (CSV import/testAiModel/Okta/Duo/aiService now connect-time-pinned via guardedFetch)
         run: npx tsx tests/ssrf-toctou-guardedfetch.test.ts
+      - name: Cloud log-source PATCH preserves stored pollCredentials secrets (blank/masked resubmit doesn't wipe the credential)
+        run: npx tsx tests/poll-credentials-merge.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)
