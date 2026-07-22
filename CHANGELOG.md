@@ -2,6 +2,41 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.447.0] - 2026-07-22
+
+### Fixed (Round 303 — Purple Team drills no longer page, act, or pollute metrics)
+- **Simulated-attack pollution: detection-validation runs created real, untagged alerts/offenses (HIGH).**
+  The Purple Team engine injects attack telemetry into the REAL ingest pipeline
+  so real correlation rules fire and coverage is measured. But the resulting
+  alert is a **drill, not an incident**, and the `simulatedAttack` /
+  `source="purple-team-simulator"` markers were honored **nowhere downstream**.
+  A coverage run therefore produced real, indistinguishable alerts that:
+  - **paged the SOC** — `dispatchAlertNotifications` fans out to
+    PagerDuty/Slack/Teams/Telegram/email, and critical severity bypasses the
+    opt-in rate cap, so the highest-fidelity drill scenarios always notified;
+  - **executed SOAR response actions** (block_ip / isolate_host) via
+    `checkPlaybookTriggers`;
+  - **auto-created offenses** for high/critical alerts, inflating the tenant's
+    offense counts, SLA timers, and compliance metrics;
+  - persisted for the full retention window, indistinguishable from real incidents.
+  - **Fix (`server/realtimePipeline.ts`, `createAlertFromRule`):** a trigger log
+    from `source="purple-team-simulator"` (or `rawPayload.simulatedAttack`) now
+    **tags the created alert `simulated`**, and simulated alerts **skip SOC
+    notifications, skip SOAR playbook triggers, and never auto-create an
+    offense**. The tagged alert still persists as the drill record and still
+    feeds the coverage scorer (which attributes by `alerts.source_log_ids`, never
+    offenses). `dispatchAlertNotifications` also gained a defense-in-depth
+    simulated-tag short-circuit so any other caller is covered.
+  - **Runtime-proved** against live Postgres + the real correlation pipeline: a
+    high-severity drill scenario still scores `detected`, its alert carries the
+    `simulated` tag, and **zero offenses** are created for the tenant.
+  - Regression lock: security-regression invariant **#536**. Gate 958/958, tsc
+    clean, purple-team-safety 12/12.
+  - Files: `server/realtimePipeline.ts`, `tests/security-regression.test.ts`.
+- Note: full exclusion of `simulated`-tagged alerts from every SOC/compliance
+  metric *query* (vs. the offense-creation suppression done here) remains a
+  follow-up; the tag is the enabler.
+
 ## [2.446.0] - 2026-07-22
 
 ### Added (Round 302 — historical reparse extends to the ClickHouse tier)

@@ -6566,6 +6566,26 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes: /api/logs/reparse dispatches tier=clickhouse to reparseClickHouse");
 }
 
+// ── 536. Purple-team simulated alerts don't page, act, or pollute metrics (Round 303) ──
+{
+  // Detection-validation injects attack telemetry into the REAL pipeline so real
+  // rules fire — but the resulting alert is a DRILL. It must be tagged "simulated",
+  // must NOT page the SOC (dispatchAlertNotifications), must NOT execute SOAR
+  // response actions (block_ip/isolate), and must NOT auto-create an offense
+  // (which would inflate offense counts / SLA timers / compliance metrics).
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  ok(/const isSimulated = triggerLog\.source === "purple-team-simulator"\s*\|\|\s*\(triggerLog\.rawPayload as any\)\?\.simulatedAttack === true;/.test(rp),
+    "realtimePipeline: createAlertFromRule detects purple-team simulated triggers");
+  ok(/isSimulated \? sql`'\["simulated"\]'::jsonb` : sql`'\[\]'::jsonb`/.test(rp),
+    "realtimePipeline: a simulated alert is tagged 'simulated' at insert");
+  ok(/if \(!isSimulated\) \{[\s\S]{0,400}checkPlaybookTriggers\("alert"[\s\S]{0,400}dispatchAlertNotifications\(alert/.test(rp),
+    "realtimePipeline: simulated alerts skip SOAR triggers AND SOC notifications");
+  ok(/if \(!isSimulated && \(rule\.severity === "critical" \|\| rule\.severity === "high"\)\)/.test(rp),
+    "realtimePipeline: simulated alerts never auto-create an offense (no metric pollution)");
+  ok(/const _isSimulated = Array\.isArray\(_tags\)[\s\S]{0,160}if \(_isSimulated\) return;/.test(rp),
+    "realtimePipeline: dispatchAlertNotifications has a defense-in-depth simulated-tag short-circuit");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

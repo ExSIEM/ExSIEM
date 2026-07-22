@@ -1478,6 +1478,14 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
   const tenantId = triggerLog.tenantId || rule.tenantId;
   if (!tenantId) return;
 
+  // Purple-team (detection-validation) telemetry is injected into the REAL
+  // pipeline so real rules fire and coverage is measured — but the resulting
+  // alert is a DRILL, not an incident. Tag it "simulated" so it is identifiable
+  // downstream, and (below) skip SOC notifications and SOAR response actions:
+  // a coverage drill must never page an analyst or execute block_ip / isolate.
+  const isSimulated = triggerLog.source === "purple-team-simulator"
+    || (triggerLog.rawPayload as any)?.simulatedAttack === true;
+
   // F-001: evidence is the FULL set of contributing logs for a threshold fire
   // (deduped, trigger log always included), not just the representative trigger.
   const evidenceLogIds = [...new Set([
@@ -1536,7 +1544,7 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
         tenant_id, title, description,
         severity, category, status,
         correlation_rule_id, source_log_ids, threat_score,
-        fingerprint, duplicate_count
+        fingerprint, duplicate_count, tags
       ) VALUES (
         ${tenantId},
         ${"Correlation: " + rule.name},
@@ -1553,7 +1561,8 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
             : sql`ARRAY[]::text[]`},
         ${rule.severity === "critical" ? 9.0 : rule.severity === "high" ? 7.0 : 5.0},
         ${fingerprint},
-        1
+        1,
+        ${isSimulated ? sql`'["simulated"]'::jsonb` : sql`'[]'::jsonb`}
       )
       ON CONFLICT (fingerprint) WHERE fingerprint IS NOT NULL
       DO UPDATE SET
@@ -1604,13 +1613,21 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
       source_ip: triggerLog.sourceIp || triggerLog.source,
       network_destination: triggerLog.destinationIp,
     };
-    checkPlaybookTriggers("alert", soarContext, tenantId).catch(err => plog.warn(`SOAR trigger failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
+    // A simulated (purple-team drill) alert must not trigger real SOAR response
+    // actions (block_ip / isolate_host) or page the SOC — it still persists,
+    // tagged "simulated", as the drill record and feeds the coverage scorer.
+    if (!isSimulated) {
+      checkPlaybookTriggers("alert", soarContext, tenantId).catch(err => plog.warn(`SOAR trigger failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
 
-    // Dispatch notifications for this alert
-    dispatchAlertNotifications(alert, tenantId).catch(err => plog.warn(`Notification dispatch failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
+      // Dispatch notifications for this alert
+      dispatchAlertNotifications(alert, tenantId).catch(err => plog.warn(`Notification dispatch failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack }));
+    }
 
-    // Auto-create offense for critical/high alerts
-    if (rule.severity === "critical" || rule.severity === "high") {
+    // Auto-create offense for critical/high alerts — but NOT for simulated
+    // (drill) alerts: a coverage drill must not inflate the tenant's offense
+    // counts, SLA timers, or compliance metrics. The tagged alert is the record;
+    // the purple-team scorer attributes by alert.source_log_ids, never offenses.
+    if (!isSimulated && (rule.severity === "critical" || rule.severity === "high")) {
       await createOffenseFromAlert(alert, tenantId, triggerLog);
     }
   } catch (err: any) {
@@ -2091,6 +2108,13 @@ function notificationRateExceeded(tenantId: string, severity: string): boolean {
 
 export async function dispatchAlertNotifications(alert: any, tenantId: string): Promise<void> {
   try {
+    // Defense in depth: a simulated (purple-team drill) alert never pages the SOC,
+    // regardless of caller. Tags may arrive as an array or a JSON string.
+    const _tags = alert?.tags;
+    const _isSimulated = Array.isArray(_tags)
+      ? _tags.includes("simulated")
+      : typeof _tags === "string" && _tags.includes("simulated");
+    if (_isSimulated) return;
     // Opt-in per-tenant fan-out cap; CRITICAL always passes (see above).
     if (notificationRateExceeded(tenantId, alert?.severity || "medium")) return;
     const payload = {
