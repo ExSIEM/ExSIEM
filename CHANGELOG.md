@@ -2,6 +2,31 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.441.0] - 2026-07-22
+
+### Fixed (Round 297 — SOAR playbook-step secrets encrypted at rest + redacted on read)
+- **Playbook-step `action_config` secrets served in cleartext to any tenant user
+  (MEDIUM — credential exposure).** A SOAR step's `action_config` (jsonb) routinely
+  carries live secrets — a ticketing/IdP `apiToken` (`disable_user` →
+  `Authorization: Bearer`), a Slack/Discord `webhookUrl` (embeds an unguessable
+  token), custom auth headers. Those were stored **plaintext** and returned in
+  cleartext by `GET /api/soar/playbooks/:id` and `.../:id/steps` — gated by only
+  `isAuthenticated + enforceTenantIsolation`, so **any** authenticated tenant user
+  (including a read-only viewer) could harvest the ticketing/IdP token and webhook
+  secret. New helpers (mirroring the connector and `pollCredentials` handling) now
+  gate the secret sub-keys (`apiToken`/`webhookUrl`/`token`/`authHeader`/… + sensitive
+  nested headers) at every boundary: **encrypted at rest** on every write
+  (create-with-steps, standalone step create, step update, import); **decrypted at
+  the single execution read-point** so handlers get plaintext; **redacted** on
+  every read/response/export; and blank/masked values **restored** from the stored
+  secret on edit (so a config edit can't wipe the credential). Legacy plaintext
+  values are tolerated (dual-read) and re-encrypted on next save.
+- New gate: `tests/soar-action-config-secrets.test.ts` (17 — behavioral
+  encrypt→decrypt→redact→merge round-trip + wiring). The SOAR audit otherwise
+  confirmed the engine has no RCE/SSRF/SQLi/authz break (run_script is execFile +
+  bare-name allowlist + admin-gated on all authoring routes; all outbound actions
+  connect-time-pinned; cross-tenant action impossible; approval SoD/CAS intact).
+
 ## [2.440.0] - 2026-07-22
 
 ### Added (Round 296 — continuous detection validation: alert when a detection silently breaks)
