@@ -2,6 +2,21 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.440.0] - 2026-07-22
+
+### Added (Round 296 — continuous detection validation: alert when a detection silently breaks)
+Closes the detection loop most SIEMs leave open. ExSIEM already had an on-demand purple-team engine (inject ATT&CK scenario telemetry, score which detections fire); this makes it CONTINUOUS and adds the security-critical missing piece — detecting a detection that silently STOPS working.
+
+- **`server/detectionValidation.ts`** — periodically re-runs the purple-team scenario library through the LIVE pipeline (same real log injection, same correlation rules, same scoring — validates the ACTUAL detection stack, not a mock), tracks per-scenario coverage over time, and diffs each run against the previous snapshot.
+- **Silent-break alerting**: a scenario that WAS detected and is no longer detected is a regression — a rule edit, parser change, field rename, or schema drift quietly broke a detection and nothing errored. That detected→missed transition raises a **high-severity `T1562.001` (Impair Defenses: Disable or Modify Tools) alert** tagged with the origin technique. Still-broken and never-detected scenarios do NOT re-alert (no fatigue); alerts are cross-node deduped on a 6h window (same pattern as source-health/parse-drift).
+- **Opt-in + safe**: `DETECTION_VALIDATION=on`, leader-only singleton (one validator per cluster), hourly interval floor (each cycle injects real telemetry), optional `DETECTION_VALIDATION_TENANTS` allowlist. Coverage history is an in-memory ring buffer; the durable signal is the alert (a jsonb snapshot table is a documented follow-up, deferred to avoid a schema migration in a fast-moving branch).
+- **API**: `GET /api/detection-validation/history` (coverage time series + current regressions + stats) and `POST /api/detection-validation/run` (analyst-gated on-demand cycle, 409 if a run is already in flight).
+- Gate invariant **#532** (gate now 931): regression = exactly detected→missed; high-severity T1562.001 alert with origin technique; 6h dedup; opt-in + rate-limited scheduler; leader-only start/stop wiring.
+
+### Verified (Round 296 — live against Postgres)
+- The full break lifecycle proven end to end (`tests/detection-validation.test.ts`, 13/13): pure regression diff (detected→missed flags, missed→missed and missed→detected and no-prior do not); and against a live DB — fresh tenant no-alert, break raises exactly one high-severity T1562.001+origin alert, still-broken does not duplicate, recovery clears, history accumulates newest-last.
+- tsc; security gate 931/931; smoke 13,882.
+
 ## [2.439.0] - 2026-07-22
 
 ### Fixed (Round 295 — generic BSD-syslog catch shadowed late-chain vendor parsers)

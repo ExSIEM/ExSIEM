@@ -32,6 +32,12 @@ import {
   type SimulationRun,
   type ScenarioResult,
 } from "./purpleTeamEngine";
+import {
+  runDetectionValidation,
+  getCoverageHistory,
+  getLatestSnapshot,
+  getDetectionValidationStats,
+} from "./detectionValidation";
 import { requireAnalyst } from "./rbac";
 
 const log = createChildLogger("purple-team-routes");
@@ -508,6 +514,56 @@ export function registerPurpleTeamRoutes(
     }
   );
 
+  // ── GET /api/detection-validation/history ──────────────────────────────────
+  // Coverage time series for the tenant (newest last) + current regression list.
+  app.get(
+    "/api/detection-validation/history",
+    apiLimiter,
+    isAuthenticated,
+    enforceTenantIsolation,
+    (req: Request, res: Response) => {
+      try {
+        const tenantId = (req as any).tenantId as string;
+        const limit = Math.min(parseInt((req.query.limit as string) ?? "96", 10) || 96, 500);
+        const snapshots = getCoverageHistory(tenantId, limit);
+        const latest = getLatestSnapshot(tenantId);
+        res.json({
+          snapshots,
+          latest: latest ?? null,
+          stats: getDetectionValidationStats(),
+        });
+      } catch (err: any) {
+        log.error(`GET /api/detection-validation/history failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+        res.status(500).json({ error: "Failed to retrieve detection-validation history" });
+      }
+    }
+  );
+
+  // ── POST /api/detection-validation/run ──────────────────────────────────────
+  // Run one validation cycle NOW (analyst-gated — injects fabricated telemetry).
+  // Body: { scenarioIds?: string[] }. Returns the resulting snapshot + regressions.
+  app.post(
+    "/api/detection-validation/run",
+    apiLimiter,
+    isAuthenticated,
+    requireAnalyst,
+    enforceTenantIsolation,
+    async (req: Request, res: Response) => {
+      try {
+        const tenantId = (req as any).tenantId as string;
+        const scenarioIds = Array.isArray(req.body?.scenarioIds) ? req.body.scenarioIds : undefined;
+        const snapshot = await runDetectionValidation(tenantId, { scenarioIds });
+        res.json({ snapshot, regressionCount: snapshot.regressions.length });
+      } catch (err: any) {
+        if (err?.code === "VALIDATION_RUN_IN_PROGRESS") {
+          return res.status(409).json({ error: err.message, code: err.code });
+        }
+        log.error(`POST /api/detection-validation/run failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+        res.status(500).json({ error: "Failed to run detection validation" });
+      }
+    }
+  );
+
   log.info("Purple team routes registered", {
     routes: [
       "GET /api/purple-team/scenarios",
@@ -516,6 +572,8 @@ export function registerPurpleTeamRoutes(
       "GET /api/purple-team/runs",
       "GET /api/purple-team/runs/:id",
       "GET /api/purple-team/coverage",
+      "GET /api/detection-validation/history",
+      "POST /api/detection-validation/run",
     ],
   });
 }

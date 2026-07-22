@@ -6451,6 +6451,30 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers: syslog3164-bsd catch still runs BEFORE the kv-generic fallback (generic framing preferred over key=value guesswork)");
 }
 
+// ── 532. Continuous detection validation: silent-break alerting (Round 296) ──
+{
+  // The point of continuous validation is catching a detection that SILENTLY
+  // stops firing. That transition (detected → missed) must raise a high-severity
+  // detection-tampering alert, deduped, and must NOT fire on still-broken or
+  // never-detected scenarios (no fatigue). The scheduler is opt-in + leader-only.
+  const dv = read("server/detectionValidation.ts");
+  ok(/export function diffRegressions\(/.test(dv)
+     && /!s\.detected && prevById\.get\(s\.scenarioId\)\?\.detected === true/.test(dv),
+    "detectionValidation: a regression is exactly detected→missed (not still-broken, not never-detected)");
+  ok(/Detection Coverage Regression:/.test(dv) && /severity: "high"/.test(dv)
+     && /mitreTechniqueIds: \["T1562\.001", sc\.mitreId\]/.test(dv),
+    "detectionValidation: regression raises a high-severity T1562.001 alert tagged with the origin technique");
+  ok(/NOW\(\) - interval '6 hours'/.test(dv) && /if \(existing\.length > 0\) return;/.test(dv),
+    "detectionValidation: regression alerts are cross-node deduped (6h window)");
+  ok(/const VALIDATION_ON = \/\^\(1\|on\|true\)\$\/i\.test\(process\.env\.DETECTION_VALIDATION/.test(dv)
+     && /never faster than hourly/.test(dv),
+    "detectionValidation: scheduler is opt-in and rate-limited (real logs injected each cycle)");
+  // Wired into the leader-only singleton lifecycle (start + both stop paths).
+  const idx = read("server/index.ts");
+  ok(/startDetectionValidation\(\)/.test(idx) && (idx.match(/stopDetectionValidation/g) || []).length >= 2,
+    "index: detection validation started leader-only and stopped on demotion + shutdown");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

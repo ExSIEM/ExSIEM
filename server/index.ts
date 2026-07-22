@@ -50,6 +50,7 @@ import { storage } from "./storage";
 import * as schema from "../shared/schema";
 import { sql } from "drizzle-orm";
 import { startSourceHealthMonitor, stopSourceHealthMonitor } from "./sourceHealthMonitor";
+import { startDetectionValidation, stopDetectionValidation } from "./detectionValidation";
 import { sweepAgentHealth } from "./agentHealth";
 import { startSavedSearchScheduler } from "./savedSearches";
 import { startAssetDiscovery } from "./assetDiscovery";
@@ -222,6 +223,7 @@ async function stopSingletonEngines(): Promise<void> {
     ["savedSearchScheduler", () => savedSearch.stopSavedSearchScheduler?.()],
     ["cloudApiPoller",       () => stopCloudApiPoller()],
     ["sourceHealthMonitor",  () => stopSourceHealthMonitor()],
+    ["detectionValidation",  () => stopDetectionValidation()],
     ["threatIntelHub",       () => threatIntel.stopThreatIntelHub?.()],
     ["causalityEngine",      () => causality.stopCausalityEngine?.()],
   ];
@@ -716,6 +718,11 @@ async function startServer(): Promise<void> {
       // Start source health monitor (detects silent/dead log sources, 5-min cycle)
       _stagger(() => startSourceHealthMonitor());
 
+      // Continuous detection validation (opt-in DETECTION_VALIDATION=on): re-runs
+      // the purple-team scenario library through the live pipeline and alerts when
+      // a previously-firing detection silently breaks. Leader-only singleton.
+      _stagger(() => startDetectionValidation());
+
       // Start cloud API poller (pull-based ingestion for cloud_api type sources, 60s cycle)
       _stagger(() => startCloudApiPoller());
 
@@ -922,6 +929,7 @@ async function startServer(): Promise<void> {
         ["causalityEngine",   stopCausalityEngine],
         ["threatIntelHub",    stopThreatIntelHub],
         ["sourceHealthMonitor", stopSourceHealthMonitor],
+        ["detectionValidation", stopDetectionValidation],
         ["cloudApiPoller",    stopCloudApiPoller],
         ["savedSearchScheduler", stopSavedSearchScheduler],
         ["edrCollectors",     stopEdrCollectors],
