@@ -154,6 +154,16 @@ function PurpleTeamInner() {
     queryFn: () => apiJson("/api/purple-team/coverage") as Promise<CoverageData>,
   });
 
+  // Continuous detection-validation coverage time series (durable, survives restarts).
+  const { data: validationData } = useQuery({
+    queryKey: ["/api/detection-validation/history"],
+    queryFn: () => apiJson("/api/detection-validation/history") as Promise<{
+      snapshots: Array<{ at: string; overallCoverage: number; detectedCount: number; missedCount: number; regressions: string[] }>;
+      latest: { at: string; overallCoverage: number; regressions: string[]; perScenario: Array<{ scenarioId: string; name: string; mitreId: string; detected: boolean }> } | null;
+      stats: { enabled: boolean; snapshots: number };
+    }>,
+  });
+
   const runMutation = useMutation({
     mutationFn: (body: { scenarioIds: string[] | "all" }) =>
       // The server returns { run } (200, finished fast) OR 202 with no run (async —
@@ -272,6 +282,71 @@ function PurpleTeamInner() {
               </CardContent>
             </Card>
           </div>
+
+          {/* Continuous detection validation — durable coverage trend + silent-break watch */}
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-base flex items-center gap-2">
+                <RefreshCw className="h-4 w-4 text-purple-500" />
+                Continuous Detection Validation
+                {validationData?.stats?.enabled
+                  ? <Badge className="bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300">scheduled</Badge>
+                  : <Badge variant="outline">on-demand</Badge>}
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              {(() => {
+                const snaps = validationData?.snapshots ?? [];
+                const latest = validationData?.latest ?? null;
+                if (!snaps.length) {
+                  return <p className="text-sm text-gray-500 dark:text-gray-400">
+                    No validation history yet. Enable the scheduler (<code>DETECTION_VALIDATION=on</code>) or run a cycle — coverage is tracked over time and a
+                    high-severity alert fires the moment a detection that previously worked silently stops firing.
+                  </p>;
+                }
+                const max = 100;
+                const openRegressions = latest?.regressions ?? [];
+                const regById = new Map((latest?.perScenario ?? []).map(s => [s.scenarioId, s]));
+                return (
+                  <div className="space-y-4">
+                    {/* Sparkline-ish coverage trend */}
+                    <div>
+                      <div className="text-xs text-gray-500 dark:text-gray-400 mb-1">Coverage over time ({snaps.length} runs, newest right)</div>
+                      <div className="flex items-end gap-0.5 h-16">
+                        {snaps.map((s, i) => (
+                          <div
+                            key={i}
+                            title={`${new Date(s.at).toLocaleString()}: ${s.overallCoverage}%${s.regressions.length ? ` — ${s.regressions.length} regression(s)` : ""}`}
+                            className={`flex-1 min-w-[2px] rounded-t ${s.regressions.length ? "bg-red-500" : s.overallCoverage >= 80 ? "bg-green-500" : s.overallCoverage >= 50 ? "bg-yellow-500" : "bg-orange-500"}`}
+                            style={{ height: `${Math.max(4, (s.overallCoverage / max) * 100)}%` }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                    {/* Open regressions — the SOC-critical signal */}
+                    {openRegressions.length > 0 ? (
+                      <div className="rounded-md border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950 p-3">
+                        <div className="text-sm font-semibold text-red-700 dark:text-red-300 mb-1">
+                          {openRegressions.length} detection{openRegressions.length > 1 ? "s" : ""} silently broke
+                        </div>
+                        <ul className="text-xs text-red-700 dark:text-red-300 space-y-0.5">
+                          {openRegressions.map(id => {
+                            const s = regById.get(id);
+                            return <li key={id}>• {s?.name ?? id} <span className="opacity-70">({s?.mitreId ?? id})</span> — previously fired, now missed</li>;
+                          })}
+                        </ul>
+                      </div>
+                    ) : (
+                      <div className="text-sm text-green-700 dark:text-green-400">
+                        ✓ No coverage regressions — every previously-firing detection still fires.
+                        {latest && <span className="text-gray-500 dark:text-gray-400"> Last validated {new Date(latest.at).toLocaleString()}.</span>}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+            </CardContent>
+          </Card>
 
           <Tabs defaultValue="scenarios">
             <TabsList>

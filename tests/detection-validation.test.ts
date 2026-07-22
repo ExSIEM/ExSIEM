@@ -12,7 +12,7 @@
  */
 
 import { db } from "../server/db";
-import { alerts, tenants } from "@shared/schema";
+import { alerts, tenants, detectionCoverageSnapshots } from "@shared/schema";
 import { eq, and, like } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import {
@@ -75,9 +75,21 @@ async function main() {
   const s4 = await recordAndDetectRegressions(tenantId, cov(true), meta(100));
   check("run4 recovery: no regression, coverage 100", s4.regressions.length === 0 && s4.overallCoverage === 100);
 
-  const hist = getCoverageHistory(tenantId);
-  check("history: 4 snapshots newest-last", hist.length === 4 && hist[3].overallCoverage === 100);
+  // Durable history: read straight from the table (newest last).
+  const hist = await getCoverageHistory(tenantId);
+  check("history: 4 durable snapshots newest-last", hist.length === 4 && hist[3].overallCoverage === 100,
+    JSON.stringify(hist.map((h) => h.overallCoverage)));
 
+  // Restart survival: clear the in-memory cache (simulate a process restart) and
+  // confirm the NEXT run still sees the prior snapshot from the DB, so a break
+  // straddling a restart is still caught. detected(4) → missed(5) must regress.
+  _resetDetectionValidationForTest();
+  const s5 = await recordAndDetectRegressions(tenantId, cov(false), meta(0));
+  check("restart survival: break after cache-clear still flags regression from durable baseline",
+    s5.regressions.length === 1 && s5.regressions[0] === "cred-001", JSON.stringify(s5.regressions));
+  check("restart survival: history now has 5 durable snapshots", (await getCoverageHistory(tenantId)).length === 5);
+
+  await db.delete(detectionCoverageSnapshots).where(eq(detectionCoverageSnapshots.tenantId, tenantId));
   await db.delete(alerts).where(eq(alerts.tenantId, tenantId));
   await db.delete(tenants).where(eq(tenants.id, tenantId));
 

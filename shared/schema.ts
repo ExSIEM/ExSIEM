@@ -3167,6 +3167,27 @@ export const systemHealthMetrics = pgTable("system_health_metrics", {
   index("idx_health_metrics_component_time").on(table.component, table.recordedAt),
 ]);
 
+// Continuous detection-validation coverage snapshots (Round 297).
+// One row per validation cycle per tenant — a durable time series of which
+// ATT&CK scenarios the LIVE detection pipeline still catches, so coverage
+// history and the silent-break diff survive a restart (previously in-memory).
+export const detectionCoverageSnapshots = pgTable("detection_coverage_snapshots", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  tenantId: varchar("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  runId: varchar("run_id").notNull(),
+  overallCoverage: integer("overall_coverage").notNull(), // 0-100
+  detectedCount: integer("detected_count").notNull(),
+  partialCount: integer("partial_count").notNull(),
+  missedCount: integer("missed_count").notNull(),
+  // ScenarioCoverage[] — { scenarioId, name, mitreId, detected, partial, coverageScore }
+  perScenario: jsonb("per_scenario").notNull(),
+  // scenarioIds that regressed (detected → missed) vs the prior snapshot.
+  regressions: text("regressions").array().notNull().default(sql`ARRAY[]::text[]`),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (table) => [
+  index("idx_detection_coverage_tenant_time").on(table.tenantId, table.createdAt),
+]);
+
 // SLA Configurations
 export const slaConfigurations = pgTable("sla_configurations", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),

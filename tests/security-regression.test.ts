@@ -6478,6 +6478,25 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "index: detection validation started leader-only and stopped on demotion + shutdown");
 }
 
+// ── 533. Detection coverage history is DURABLE + restart-safe (Round 297) ──
+{
+  // Coverage snapshots persist to detection_coverage_snapshots so the time
+  // series survives restarts. Critically, the diff baseline is HYDRATED from
+  // the table before comparing — otherwise a restart between a good run and a
+  // break would reset the baseline and SUPPRESS the very regression the feature
+  // exists to catch. Persistence and hydration are both best-effort (an
+  // un-migrated DB degrades to in-memory, never breaks the live path).
+  const dv = read("server/detectionValidation.ts");
+  ok(/detectionCoverageSnapshots/.test(read("shared/schema.ts")),
+    "schema: detection_coverage_snapshots table defined");
+  ok(/await hydrate\(tenantId\);/.test(dv) && /orderBy\(desc\(detectionCoverageSnapshots\.createdAt\)\)/.test(dv),
+    "detectionValidation: diff baseline hydrated from the durable table before comparing (restart-safe)");
+  ok(/await db\.insert\(detectionCoverageSnapshots\)\.values\(/.test(dv),
+    "detectionValidation: each snapshot persisted to the durable table");
+  ok(/Coverage snapshot persist skipped/.test(dv) && /Coverage history hydrate skipped/.test(dv),
+    "detectionValidation: persistence + hydration are best-effort (un-migrated DB degrades, never breaks)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -2,6 +2,21 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.442.0] - 2026-07-22
+
+### Added (Round 298 — durable detection-coverage history + Continuous Validation UI panel)
+Completes the continuous-detection-validation feature from Round 296.
+
+- **`detection_coverage_snapshots` table** (`shared/schema.ts`) — one row per validation cycle per tenant: overall coverage, detected/partial/missed counts, the full per-scenario breakdown (jsonb), and the regression list. The ATT&CK coverage time series now survives restarts instead of living only in an in-memory ring buffer.
+- **Restart-safe silent-break diff**: `recordAndDetectRegressions` HYDRATES its diff baseline from the durable table before comparing, so a process restart between a last-good run and a break can no longer reset the baseline and SUPPRESS the regression the feature exists to catch. Both persistence and hydration are best-effort — an un-migrated DB degrades to in-memory and never breaks the live validation/alert path.
+- **`GET /api/detection-validation/history`** now reads the durable series (newest last, bounded).
+- **Continuous Detection Validation UI panel** (Purple Team page): coverage-trend bars (color-coded; red marks a run that carried a regression), a scheduled/on-demand status badge, and — front and center — the list of detections that silently broke (name + technique, "previously fired, now missed"). Green all-clear with last-validated timestamp otherwise.
+- Gate invariant **#533** (gate now 936): durable table present, baseline hydrated before diff (restart-safe), snapshots persisted, persistence + hydration best-effort.
+
+### Verified (Round 298 — live against Postgres + client build)
+- `tests/detection-validation.test.ts` grew to **15/15**: adds durable-history read-back and the restart-survival case — after clearing the in-memory cache (simulating a restart), a subsequent break is still flagged as a regression against the DB baseline, and history reads 5 durable snapshots.
+- tsc (server + client) clean; `vite build` succeeds with the new panel; security gate 936/936; smoke 13,882.
+
 ## [2.441.0] - 2026-07-22
 
 ### Fixed (Round 297 — SOAR playbook-step secrets encrypted at rest + redacted on read)

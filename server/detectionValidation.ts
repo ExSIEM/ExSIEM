@@ -26,8 +26,8 @@
  */
 
 import { db } from "./db";
-import { alerts, tenants } from "@shared/schema";
-import { eq, and, ne, sql } from "drizzle-orm";
+import { alerts, tenants, detectionCoverageSnapshots } from "@shared/schema";
+import { eq, and, ne, sql, desc } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { wsManager } from "./websocket";
 import { getAllScenarios, runSimulation, isSimulationRunning } from "./purpleTeamEngine";
@@ -67,17 +67,71 @@ export interface ValidationSnapshot {
   regressions: string[];   // scenarioIds that went detected → not-detected
 }
 
-// Per-tenant ring buffer of snapshots (newest last).
+// Per-tenant ring buffer of snapshots (newest last) — a hot cache over the
+// durable detection_coverage_snapshots table. The diff needs only the LAST
+// snapshot, so the in-memory tail is enough for the live path; the table is the
+// source of truth for history and survives restarts.
 const history = new Map<string, ValidationSnapshot[]>();
+// Tenants whose in-memory tail we've already hydrated from the DB this process.
+const hydrated = new Set<string>();
 
 let timer: NodeJS.Timeout | null = null;
 
-/** Coverage history for a tenant (newest last), most-recent `limit`. */
-export function getCoverageHistory(tenantId: string, limit = HISTORY_MAX): ValidationSnapshot[] {
-  const h = history.get(tenantId) ?? [];
-  return limit > 0 ? h.slice(-limit) : h.slice();
+function rowToSnapshot(r: any): ValidationSnapshot {
+  return {
+    runId: r.runId,
+    tenantId: r.tenantId,
+    at: new Date(r.createdAt).toISOString(),
+    overallCoverage: r.overallCoverage,
+    detectedCount: r.detectedCount,
+    partialCount: r.partialCount,
+    missedCount: r.missedCount,
+    perScenario: (r.perScenario ?? []) as ScenarioCoverage[],
+    regressions: (r.regressions ?? []) as string[],
+  };
 }
 
+/**
+ * On first access for a tenant this process, seed the in-memory tail from the
+ * durable table so the silent-break diff compares against the last snapshot
+ * that existed BEFORE the restart — not a blank slate (which would suppress the
+ * very regression this feature exists to catch).
+ */
+async function hydrate(tenantId: string): Promise<void> {
+  if (hydrated.has(tenantId)) return;
+  hydrated.add(tenantId);
+  try {
+    const rows = await db.select().from(detectionCoverageSnapshots)
+      .where(eq(detectionCoverageSnapshots.tenantId, tenantId))
+      .orderBy(desc(detectionCoverageSnapshots.createdAt))
+      .limit(HISTORY_MAX);
+    if (rows.length) {
+      history.set(tenantId, rows.reverse().map(rowToSnapshot)); // newest last
+    }
+  } catch (err: any) {
+    // Table may not exist yet on an un-migrated DB — degrade to in-memory only.
+    log.warn(`Coverage history hydrate skipped for ${tenantId}: ${err?.message ?? String(err)}`);
+  }
+}
+
+/**
+ * Durable coverage history for a tenant (newest last). Reads the table so it
+ * survives restarts; falls back to the in-memory tail if the table is absent.
+ */
+export async function getCoverageHistory(tenantId: string, limit = HISTORY_MAX): Promise<ValidationSnapshot[]> {
+  try {
+    const rows = await db.select().from(detectionCoverageSnapshots)
+      .where(eq(detectionCoverageSnapshots.tenantId, tenantId))
+      .orderBy(desc(detectionCoverageSnapshots.createdAt))
+      .limit(Math.max(1, Math.min(limit || HISTORY_MAX, 500)));
+    return rows.reverse().map(rowToSnapshot); // newest last
+  } catch {
+    const h = history.get(tenantId) ?? [];
+    return limit > 0 ? h.slice(-limit) : h.slice();
+  }
+}
+
+/** In-memory tail's latest snapshot — the diff baseline (hydrated on first use). */
 export function getLatestSnapshot(tenantId: string): ValidationSnapshot | undefined {
   const h = history.get(tenantId);
   return h && h.length ? h[h.length - 1] : undefined;
@@ -158,6 +212,9 @@ export async function recordAndDetectRegressions(
   perScenario: ScenarioCoverage[],
   meta: { runId: string; at: string; overallCoverage: number; detectedCount: number; partialCount: number; missedCount: number },
 ): Promise<ValidationSnapshot> {
+  // Seed the diff baseline from the durable table on first use this process, so
+  // a restart between the last-good run and a break can't hide the regression.
+  await hydrate(tenantId);
   const regressions = diffRegressions(getLatestSnapshot(tenantId)?.perScenario, perScenario);
 
   const snapshot: ValidationSnapshot = {
@@ -178,6 +235,23 @@ export async function recordAndDetectRegressions(
   buf.push(snapshot);
   while (buf.length > HISTORY_MAX) buf.shift();
   history.set(tenantId, buf);
+
+  // Durable write — the time series survives restarts. Best-effort: an insert
+  // failure (e.g. un-migrated DB) must not break the live validation/alert path.
+  try {
+    await db.insert(detectionCoverageSnapshots).values({
+      tenantId,
+      runId: meta.runId,
+      overallCoverage: meta.overallCoverage,
+      detectedCount: meta.detectedCount,
+      partialCount: meta.partialCount,
+      missedCount: meta.missedCount,
+      perScenario: perScenario as any,
+      regressions,
+    } as any);
+  } catch (err: any) {
+    log.warn(`Coverage snapshot persist skipped for ${tenantId}: ${err?.message ?? String(err)}`);
+  }
 
   for (const scenarioId of regressions) {
     const sc = perScenario.find((s) => s.scenarioId === scenarioId)!;
@@ -273,5 +347,6 @@ export function stopDetectionValidation(): void {
 // Test-only reset.
 export function _resetDetectionValidationForTest(): void {
   history.clear();
+  hydrated.clear();
   if (timer) { clearInterval(timer); timer = null; }
 }

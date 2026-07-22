@@ -35,7 +35,6 @@ import {
 import {
   runDetectionValidation,
   getCoverageHistory,
-  getLatestSnapshot,
   getDetectionValidationStats,
 } from "./detectionValidation";
 import { requireAnalyst } from "./rbac";
@@ -521,15 +520,14 @@ export function registerPurpleTeamRoutes(
     apiLimiter,
     isAuthenticated,
     enforceTenantIsolation,
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       try {
         const tenantId = (req as any).tenantId as string;
         const limit = Math.min(parseInt((req.query.limit as string) ?? "96", 10) || 96, 500);
-        const snapshots = getCoverageHistory(tenantId, limit);
-        const latest = getLatestSnapshot(tenantId);
+        const snapshots = await getCoverageHistory(tenantId, limit);
         res.json({
           snapshots,
-          latest: latest ?? null,
+          latest: snapshots.length ? snapshots[snapshots.length - 1] : null,
           stats: getDetectionValidationStats(),
         });
       } catch (err: any) {
