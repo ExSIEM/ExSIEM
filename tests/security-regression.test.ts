@@ -6239,6 +6239,61 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logGate: raw text threaded to the normalizer so the residual harvest runs on stored rows");
 }
 
+// ── 521. ClickHouse insert durability + wire-format contract (Round 280) ──
+{
+  // Two invariants that make the CH dual-write trustworthy: (a) async inserts
+  // must WAIT for the durable flush or a resolved insert can still lose the
+  // batch; (b) best_effort input format or every ISO-Z timestamp insert throws
+  // on a stock server and the dual-write silently degrades to PG-only forever.
+  const ch = read("server/clickhouseClient.ts");
+  ok(/wait_for_async_insert: 1/.test(ch),
+    "clickhouseClient: wait_for_async_insert must be 1 (ack only after durable flush)");
+  ok(/date_time_input_format: "best_effort"/.test(ch),
+    "clickhouseClient: date_time_input_format=best_effort (ISO-Z inserts parse on stock servers)");
+}
+
+// ── 522. ClickHouse timezone exactness on params and read-back (Round 280) ──
+{
+  // Strict {x:DateTime64} param casts reject ISO-Z strings (Code 457) → every
+  // time-bounded CH query failed and the fan-out silently served zero CH rows.
+  // Naive read-back strings got parsed in the Node process's local zone. Time
+  // must cross the wire as explicit-UTC in BOTH directions.
+  const ch = read("server/clickhouseClient.ts");
+  const chCode = ch.split("\n").filter(l => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
+  ok(!/\{\w+:DateTime/.test(chCode),
+    "clickhouseClient: no strict {x:DateTime…} typed params (ISO-Z rejected by the cast)");
+  ok(/parseDateTime64BestEffort\(\{since:String\}, 3\)/.test(ch),
+    "clickhouseClient: time bounds parsed server-side with parseDateTime64BestEffort");
+  ok(/toUnixTimestamp64Milli\(timestamp\) AS timestamp_ms/.test(ch) && /new Date\(Number\(timestamp_ms\)\)\.toISOString\(\)/.test(ch),
+    "clickhouseClient: queryLogs returns epoch-ms and normalizes to ISO-8601 UTC (no local-zone parse)");
+}
+
+// ── 523. ExQL ClickHouse tier gating + provenance (Round 280) ──
+{
+  // The CH fan-out only fires when CH is actually enabled; CH-primary mode may
+  // only WIDEN the trigger to time-bounded queries (never un-time-bounded), and
+  // CH-served rows must be labeled with their real storage tier.
+  const ex = read("server/exqlEngine.ts");
+  ok(/const useFanout = \(isLongRange \|\| \(_CH_PRIMARY_ON && since != null\)\) && clickhouse\.isEnabled;/.test(ex),
+    "exqlEngine: fan-out gate = (long-range OR CH-primary-with-time-bound) AND clickhouse.isEnabled");
+  ok(/storageTier: r\.storage_tier \?\? r\.storageTier \?\? "clickhouse",/.test(ex),
+    "exqlEngine: CH-tier rows default storageTier to \"clickhouse\" (honest provenance in the UI)");
+  ok(/const _CH_PRIMARY_ON = \/\^\(1\|on\|true\)\$\/i\.test\(process\.env\.EXQL_CH_PRIMARY \?\? ""\);/.test(ex),
+    "exqlEngine: CH-primary is an explicit opt-in env flag, off by default");
+}
+
+// ── 524. ClickHouse mutations stay tenant-scoped (Round 280) ──
+{
+  // Enrichment updates and retention deletes are ALTER mutations — they must
+  // carry the tenant predicate so a colliding/forged id can never let one
+  // tenant's job touch another tenant's rows.
+  const ch = read("server/clickhouseClient.ts");
+  ok(/AND tenant_id = \{tenantId:String\}/.test(ch) && /WHERE id IN \{ids:Array\(String\)\}\$\{tenantPredicate\}/.test(ch),
+    "clickhouseClient: updateAIEnrichment mutation carries the tenant predicate");
+  ok(/ALTER TABLE security_logs DELETE\s+WHERE tenant_id = \{tenantId:String\}/.test(ch),
+    "clickhouseClient: retention delete is tenant-scoped");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

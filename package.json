@@ -1,6 +1,6 @@
 {
   "name": "exsiem",
-  "version": "2.423.0",
+  "version": "2.424.0",
   "type": "module",
   "license": "GPL-2.0-only",
   "scripts": {
@@ -10,6 +10,7 @@
     "build": "vite build && esbuild server/index.ts --platform=node --packages=external --bundle --format=esm --outdir=dist && esbuild server/syslogWorker.ts --platform=node --packages=external --bundle --format=esm --outfile=dist/syslogWorker.js && cp server/parquetWorker.cjs dist/parquetWorker.cjs",
     "start": "NODE_ENV=production node --env-file-if-exists=.env dist/index.js",
     "check": "tsc",
+    "ch:dev": "python3 tools/ch-dev-server.py",
     "db:push": "node tools/db-push.cjs",
     "db:migrate": "node tools/db-push.cjs",
     "db:push:force": "node tools/db-push.cjs --force"

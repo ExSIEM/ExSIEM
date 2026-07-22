@@ -2,6 +2,30 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.424.0] - 2026-07-22
+
+### Fixed (Round 280 — petabyte-scale S1: the ClickHouse tier is live-verified for the first time, and it wasn't going to work)
+First-ever bring-up of the ClickHouse tier against a real engine (embedded ClickHouse **25.8.2.1** via the new chdb-backed dev server) immediately surfaced **three latent wire-format defects** in `server/clickhouseClient.ts` that would have broken any stock clickhouse-server deployment — all invisible to unit tests:
+
+- **Inserts**: `insertLogs` sent ISO-8601 `Z` timestamps (`Date.toISOString()`), which ClickHouse's default `date_time_input_format='basic'` REJECTS in JSONEachRow — every batch insert threw and the dual-write silently degraded to PG-only forever. Fixed: the client now sends `date_time_input_format: "best_effort"` (ISO-Z parses, timezone-exact, on any stock server).
+- **Query params**: time bounds used strict `{x:DateTime64(3)}` typed params, whose cast rejects ISO-Z strings (Code 457) — every time-bounded CH query failed, so the ExQL fan-out logged a warning and silently served **zero** ClickHouse rows. Fixed: bounds cross the wire as ISO strings parsed server-side with `parseDateTime64BestEffort(...)` (all six query surfaces: queryLogs, count where-builder, time series, source breakdown, threat summary, retention delete).
+- **Read-back**: CH returned naive `"YYYY-MM-DD hh:mm:ss.SSS"` strings that JS parses in the NODE PROCESS's local timezone — every CH-tier row shown to an analyst would be skewed by the server/client offset unless both ran UTC. Fixed: `queryLogs`/`getTimeSeries` select epoch-ms/epoch-s and normalize to ISO-8601 UTC before callers see rows. Live-proved: `2026-07-20T11:22:33.789Z` in → out, exact to the millisecond.
+- ExQL: CH-served rows were labeled `storageTier:"warm"` (indistinguishable from PG rows in the UI) — now `"clickhouse"`.
+
+### Added (Round 280 — CH-primary read mode, dev server, live suite)
+- **`EXQL_CH_PRIMARY=on`** — ClickHouse becomes the PRIMARY event tier: ExQL fans out to CH on **every** time-bounded row query, not only past the warm-retention boundary. This is the petabyte-scale read posture (PG shrinks to a small hot buffer; CH is the complete raw store — the dual-write already nulls PG `raw_payload` once CH holds the row). Merge semantics unchanged (PG wins id overlaps, residual filters re-apply), so the flag can only ADD rows PG no longer retains. Live-proved: a CH-only recent row is invisible with the flag off (plan `["hot_warm"]`) and served with it on (plan `["hot_warm","clickhouse"]`, tier-labeled).
+- **`tools/ch-dev-server.py`** (+ `npm run ch:dev`) — ClickHouse-HTTP-compatible dev server backed by chdb (the full ClickHouse engine compiled as a library; real MergeTree on disk, real mutations/MVs/TTL). `pip install chdb` is the only dependency: the entire CH tier now runs and is testable in any dev/CI environment with no clickhouse-server binary and no Docker. Speaks enough of the protocol for `@clickhouse/client` unmodified: chunked request bodies, gzip, `param_*` substitution, insert `SETTINGS` injection.
+- **`tests/clickhouse-live.test.ts`** — 17-check live suite (self-skips without `CLICKHOUSE_URL`): ISO-Z inserts, exact-ms UTC round-trip, search push-down, since-bound enforcement, counts, tenant isolation, tenant-scoped enrichment mutation (wrong tenant = no-op), threat summary, retention-delete cutoff semantics.
+- **Schema v2 codecs**: `timestamp CODEC(DoubleDelta, ZSTD(1))`, `message CODEC(ZSTD(3))` in the DDL, with idempotent best-effort `MODIFY COLUMN` reconciliation for already-created tables (parts recompress lazily on merge).
+- **`docs/PETABYTE-SCALE.md`** — the S1/S2/S3 roadmap with the honest math (1 PB/day ≈ 23M EPS vs the proven 12.8k EPS/4-core single node) and operating-modes matrix.
+- Gate invariants **#521–#524** (gate now 889): insert durability (`wait_for_async_insert=1`) + best_effort wire format; no strict DateTime typed params + epoch-ms read-back; fan-out gating (`(long-range OR CH-primary-with-time-bound) AND clickhouse.isEnabled`) + honest tier provenance + CH-primary off-by-default; tenant-scoped CH mutations.
+
+### Verified (Round 280 — live, end to end)
+- App boot with `CLICKHOUSE_URL` → `initSchema` created all tables/MVs live; 200 UDP syslog lines → Piscina workers → batchLogWriter dual-write → **CH rows carry parsed fields** (`parser_used=syslog3164_auth`, extracted `source_ip`/`user`), PG kept metadata with `raw_payload` nulled on all 200, id parity across tiers.
+- **Tier parity under stress**: a 67k-EPS burst and a 4k-EPS run above per-source thresholds were flood-limited upstream (by design, `SOURCE_RATE_WARN/FLOOD`) — and PG vs CH counts still matched **exactly** (12,019 = 12,019; 10,483 = 10,483): zero dual-write divergence. A paced run inside thresholds delivered **4,000/4,000 (100.0%)** to both stores.
+- ExQL long-range fan-out served 30/30 CH-only historical rows merged with correct UTC timestamps; `tests/clickhouse-live.test.ts` 17/17 against the real engine; tsc, security gate 889/889, smoke 13,882, ExQL suites (134+19+11+12) all green.
+- Honesty note: dev-shim throughput is a correctness harness, not a clickhouse-server benchmark — the proven pipeline number remains 12.8k EPS (PG COPY path); CH EPS/node claims wait for the S3 reproducible harness.
+
 ## [2.423.0] - 2026-07-22
 
 ### Added (Round 279 — ecosystem breadth: real-data parser corpus 397 → 665)

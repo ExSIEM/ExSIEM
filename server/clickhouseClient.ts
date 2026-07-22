@@ -117,6 +117,15 @@ class ClickHouseService {
           wait_for_async_insert: 1,
           async_insert_max_data_size: "10000000",
           async_insert_busy_timeout_ms: 200,
+          // insertLogs sends timestamps as ISO-8601 with a trailing Z
+          // (Date.toISOString()). ClickHouse's DEFAULT date_time_input_format is
+          // 'basic', which REJECTS that form in JSONEachRow ("Cannot parse
+          // input: expected '\"' before: 'Z…'") — so on a stock server every
+          // batch insert would throw and the dual-write would permanently fall
+          // back to PG. best_effort accepts full ISO-8601 (Z = UTC), making the
+          // wire format timezone-exact regardless of the server's own timezone.
+          // Found by live bring-up against a real engine, not unit tests.
+          date_time_input_format: "best_effort",
         },
       });
       this.enabled = true;
@@ -179,12 +188,20 @@ class ClickHouseService {
     const conditions: string[] = ["tenant_id = {tenantId:String}"];
     const params: Record<string, any> = { tenantId: opts.tenantId };
 
+    // Time bounds are passed as ISO-8601 STRINGS and parsed server-side with
+    // parseDateTime64BestEffort — NOT as {x:DateTime64(3)} typed params. The
+    // typed-param cast uses strict 'basic' parsing that rejects the trailing
+    // 'Z' Date.toISOString() emits (Code 457: "cannot be parsed as
+    // DateTime64(3) … isn't parsed completely"), so on a stock server every
+    // time-bounded query threw and the ExQL fan-out logged a warning and
+    // silently served ZERO ClickHouse rows. best_effort honors the Z (UTC),
+    // making the comparison timezone-exact on any server. Live-bring-up find.
     if (opts.since) {
-      conditions.push("timestamp >= {since:DateTime64(3)}");
+      conditions.push("timestamp >= parseDateTime64BestEffort({since:String}, 3)");
       params.since = opts.since.toISOString();
     }
     if (opts.until) {
-      conditions.push("timestamp <= {until:DateTime64(3)}");
+      conditions.push("timestamp <= parseDateTime64BestEffort({until:String}, 3)");
       params.until = opts.until.toISOString();
     }
     if (opts.level) {
@@ -227,8 +244,16 @@ class ClickHouseService {
 
     const [rowsResult, countResult] = await Promise.all([
       this.client.query({
+        // timestamp is returned as epoch milliseconds (toUnixTimestamp64Milli),
+        // not as ClickHouse's default naive "YYYY-MM-DD hh:mm:ss.SSS" string:
+        // that string carries no offset, so JS `new Date(...)` downstream parses
+        // it in the NODE PROCESS's local timezone — every CH-tier row shown to
+        // an analyst would be skewed by the server/client offset unless both
+        // happened to run UTC. Epoch ms is timezone-free; rows are normalized
+        // to ISO-8601 UTC below before callers ever see them.
         query: `
-          SELECT id, tenant_id, timestamp, source, level, category, message,
+          SELECT id, tenant_id, toUnixTimestamp64Milli(timestamp) AS timestamp_ms,
+                 source, level, category, message,
                  source_ip, dest_ip, port, protocol, action, user, hostname,
                  application, parser_used, ai_threat_score, ai_category,
                  ai_mitre_technique, ai_confidence, ai_action
@@ -247,7 +272,13 @@ class ClickHouseService {
       }),
     ]);
 
-    const rows = await rowsResult.json<any>();
+    const rawRows = (await rowsResult.json<any>()) as any[];
+    // Materialize the epoch-ms column back into an ISO-8601 UTC `timestamp` so
+    // callers (ExQL merge, UI) keep the field name/shape they've always had.
+    const rows = rawRows.map((r: any) => {
+      const { timestamp_ms, ...rest } = r;
+      return { ...rest, timestamp: new Date(Number(timestamp_ms)).toISOString() };
+    });
     const countRows = await countResult.json<{ total: string }>();
     const total = parseInt((countRows as any)[0]?.total || "0");
 
@@ -256,25 +287,31 @@ class ClickHouseService {
 
   async getTimeSeries(tenantId: string, since: Date, until: Date): Promise<CHTimeSeriesPoint[]> {
     if (!this.client) throw new Error("ClickHouse not enabled");
+    // Bounds go over the wire as full ISO-8601 UTC strings parsed with
+    // parseDateTimeBestEffort, and `minute` comes back as epoch seconds — the
+    // previous naive "YYYY-MM-DD hh:mm" strings (both directions) were
+    // interpreted in the SERVER's timezone on the way in and the NODE
+    // process's timezone on the way out (`new Date("2026-07-22 04:00:00")`),
+    // skewing the whole series unless every host ran UTC.
     const result = await this.client.query({
       query: `
-        SELECT minute, level, sum(count) AS count
+        SELECT toUnixTimestamp(minute) AS minute_ts, level, sum(count) AS count
         FROM eps_counters
         WHERE tenant_id = {tenantId:String}
-          AND minute >= {since:DateTime}
-          AND minute <= {until:DateTime}
-        GROUP BY minute, level
-        ORDER BY minute ASC
+          AND minute >= parseDateTimeBestEffort({since:String})
+          AND minute <= parseDateTimeBestEffort({until:String})
+        GROUP BY minute_ts, level
+        ORDER BY minute_ts ASC
       `,
       query_params: {
         tenantId,
-        since: since.toISOString().substring(0, 16).replace("T", " "),
-        until: until.toISOString().substring(0, 16).replace("T", " "),
+        since: since.toISOString(),
+        until: until.toISOString(),
       },
       format: "JSONEachRow",
     });
     const rows = (await result.json<any>()) as any[];
-    return rows.map(r => ({ minute: new Date(r.minute), count: Number(r.count), level: r.level }));
+    return rows.map(r => ({ minute: new Date(Number(r.minute_ts) * 1000), count: Number(r.count), level: r.level }));
   }
 
   async getSourceBreakdown(tenantId: string, since: Date): Promise<CHSourceBreakdown[]> {
@@ -286,14 +323,14 @@ class ClickHouseService {
           sum(count)       AS count,
           sum(error_count) AS errorCount
         FROM source_hourly
-        WHERE tenant_id = {tenantId:String} AND hour >= {since:DateTime}
+        WHERE tenant_id = {tenantId:String} AND hour >= parseDateTimeBestEffort({since:String})
         GROUP BY source
         ORDER BY count DESC
         LIMIT 20
       `,
       query_params: {
         tenantId,
-        since: since.toISOString().substring(0, 16).replace("T", " "),
+        since: since.toISOString(),
       },
       format: "JSONEachRow",
     });
@@ -325,8 +362,9 @@ class ClickHouseService {
   private buildCountWhere(opts: CHCountOptions): { where: string; params: Record<string, any> } {
     const conditions: string[] = ["tenant_id = {tenantId:String}"];
     const params: Record<string, any> = { tenantId: opts.tenantId };
-    if (opts.since) { conditions.push("timestamp >= {since:DateTime64(3)}"); params.since = opts.since.toISOString(); }
-    if (opts.until) { conditions.push("timestamp < {until:DateTime64(3)}"); params.until = opts.until.toISOString(); }
+    // String + parseDateTime64BestEffort, not {x:DateTime64(3)} — see queryLogs.
+    if (opts.since) { conditions.push("timestamp >= parseDateTime64BestEffort({since:String}, 3)"); params.since = opts.since.toISOString(); }
+    if (opts.until) { conditions.push("timestamp < parseDateTime64BestEffort({until:String}, 3)"); params.until = opts.until.toISOString(); }
     if (opts.level)    { conditions.push("level = {level:String}"); params.level = opts.level; }
     if (opts.source)   { conditions.push("source = {source:String}"); params.source = opts.source; }
     if (opts.sourceIp) { conditions.push("source_ip = {sourceIp:String}"); params.sourceIp = opts.sourceIp; }
@@ -378,7 +416,7 @@ class ClickHouseService {
           sum(ai_threat_score) / nullIf(count(), 0)     AS avgScore
         FROM security_logs
         WHERE tenant_id = {tenantId:String}
-          AND timestamp >= {since:DateTime}
+          AND timestamp >= parseDateTime64BestEffort({since:String}, 3)
           AND ai_category != ''
         GROUP BY ai_category, ai_mitre_technique
         ORDER BY total DESC
@@ -386,7 +424,7 @@ class ClickHouseService {
       `,
       query_params: {
         tenantId,
-        since: since.toISOString().substring(0, 16).replace("T", " "),
+        since: since.toISOString(),
       },
       format: "JSONEachRow",
     });
@@ -442,7 +480,7 @@ class ClickHouseService {
     await this.client.command({
       query: `
         ALTER TABLE security_logs DELETE
-        WHERE tenant_id = {tenantId:String} AND timestamp < {cutoff:DateTime64(3)}
+        WHERE tenant_id = {tenantId:String} AND timestamp < parseDateTime64BestEffort({cutoff:String}, 3)
       `,
       query_params: { tenantId, cutoff: cutoff.toISOString() },
     });
@@ -468,11 +506,11 @@ class ClickHouseService {
           CREATE TABLE IF NOT EXISTS security_logs (
             id           String DEFAULT generateUUIDv4(),
             tenant_id    String,
-            timestamp    DateTime64(3) DEFAULT now64(),
+            timestamp    DateTime64(3) DEFAULT now64() CODEC(DoubleDelta, ZSTD(1)),
             source       LowCardinality(String) DEFAULT '',
             level        LowCardinality(String) DEFAULT 'info',
             category     LowCardinality(String) DEFAULT 'general',
-            message      String DEFAULT '',
+            message      String DEFAULT '' CODEC(ZSTD(3)),
             source_ip    String DEFAULT '',
             dest_ip      String DEFAULT '',
             port         UInt16 DEFAULT 0,
@@ -512,6 +550,25 @@ class ClickHouseService {
         });
       } catch (ttlErr) {
         chLog.warn(`security_logs MODIFY TTL reconcile skipped: ${(ttlErr as any)?.message ?? String(ttlErr)}`);
+      }
+
+      // Reconcile storage codecs on an ALREADY-existing table (CREATE IF NOT
+      // EXISTS never re-applies column definitions). timestamp: DoubleDelta is
+      // the standard columnar codec for near-monotonic time series — within a
+      // part (sorted tenant_id, timestamp) deltas-of-deltas are ~0 and compress
+      // to almost nothing. message: ZSTD(3) over the default LZ4 — log text is
+      // highly repetitive; at PB scale this is a large slice of $/PB. Metadata-
+      // only ALTERs: existing parts recompress lazily on their next merge, new
+      // parts immediately. Best-effort, never blocks init.
+      try {
+        await this.client.command({
+          query: `ALTER TABLE security_logs MODIFY COLUMN timestamp DateTime64(3) DEFAULT now64() CODEC(DoubleDelta, ZSTD(1))`,
+        });
+        await this.client.command({
+          query: `ALTER TABLE security_logs MODIFY COLUMN message String DEFAULT '' CODEC(ZSTD(3))`,
+        });
+      } catch (codecErr) {
+        chLog.warn(`security_logs codec reconcile skipped: ${(codecErr as any)?.message ?? String(codecErr)}`);
       }
 
       // Per-minute EPS counters materialized view

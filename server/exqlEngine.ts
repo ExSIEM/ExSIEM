@@ -88,6 +88,14 @@ import { clickhouse, CH_RAW_TTL_DAYS } from "./clickhouseClient";
 
 const CH_FANOUT_DAYS = parseInt(process.env.CH_FANOUT_DAYS ?? "30", 10);
 
+// EXQL_CH_PRIMARY=on flips ClickHouse from "long-range fallback tier" to the
+// DEFAULT event source: every time-bounded row query fans out to CH and merges
+// (PG wins id overlaps). This is the petabyte-scale read posture — at high
+// volume PG holds only a small hot buffer while CH is the complete raw store.
+// Off by default: single-node deployments without CLICKHOUSE_URL are unaffected,
+// and even with CH enabled the extra per-query CH round-trip is opt-in.
+const _CH_PRIMARY_ON = /^(1|on|true)$/i.test(process.env.EXQL_CH_PRIMARY ?? "");
+
 const log = createChildLogger("exql");
 
 // ReDoS protection: reject patterns that are too long or catastrophic.
@@ -3854,7 +3862,15 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             } catch { /* keep CH_FANOUT_DAYS on error */ }
           }
           const isLongRange = since != null && (Date.now() - since.getTime()) > fanoutBoundaryDays * 86_400_000;
-          const useFanout = isLongRange && clickhouse.isEnabled;
+          // CH-primary mode (EXQL_CH_PRIMARY=on): consult ClickHouse for EVERY
+          // row query with a time bound, not only past the warm boundary. This
+          // is the petabyte-scale posture — CH is the complete raw store (the
+          // dual-write nulls PG rawPayload once CH holds the row), so at high
+          // volume PG can be tuned down to a small hot buffer and search still
+          // sees everything. Merge semantics are unchanged: PG rows win on id
+          // overlap, residual filters re-apply, so turning this on can only ADD
+          // rows PG no longer retains — never change or drop a PG-served row.
+          const useFanout = (isLongRange || (_CH_PRIMARY_ON && since != null)) && clickhouse.isEnabled;
           // Residual filters re-applied to historical-tier rows in memory. The
           // fan-out pushes only a few equality fields down to CH/cold, so without
           // this a long-range query's `action:`/`port:`/etc. base filters AND its
@@ -3946,7 +3962,11 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 message: r.message,
                 hostname: r.hostname,
                 application: r.application,
-                storageTier: r.storage_tier ?? r.storageTier ?? "warm",
+                // Rows served by this branch came from ClickHouse — label them
+                // so (falling back to "warm" made every CH-tier row
+                // indistinguishable from a PG hot/warm row in the UI, hiding
+                // which storage tier actually answered the query).
+                storageTier: r.storage_tier ?? r.storageTier ?? "clickhouse",
               }));
             // Re-apply the query's non-pushed-down filters (action/port/user/protocol/…)
             // in memory — CH only received level/source/sourceIp/search, so without this
@@ -3966,7 +3986,9 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             fanoutMeta = { enabled: true, pgRows: pgRowCount, chRows: chFiltered.length };
             queryPlan = {
               tiers: ["hot_warm", "clickhouse"],
-              reason: `time range crosses the ${fanoutBoundaryDays}d warm-retention boundary; ClickHouse enabled — using as long-range tier`,
+              reason: isLongRange
+                ? `time range crosses the ${fanoutBoundaryDays}d warm-retention boundary; ClickHouse enabled — using as long-range tier`
+                : `EXQL_CH_PRIMARY=on — ClickHouse consulted as the primary event tier for all time-bounded queries`,
               perTier: [
                 { tier: "hot_warm", rows: pgRowCount },
                 { tier: "clickhouse", rows: chFiltered.length },
