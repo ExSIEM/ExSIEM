@@ -6356,6 +6356,25 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "parity harness exists (Go may punt, never mis-claim vs the Node chain)");
 }
 
+// ── 528. Go lane vendor coverage stays claimed (Round 282) ──
+{
+  // The firehose lane claims the real-world volume kings (Cisco ASA/FTD/IOS,
+  // sshd/sudo auth, Palo Alto CSV, FortiGate, SonicWall, Juniper, Meraki) with
+  // Node-mirrored identity extraction, and CEF/LEEF gates are CONTAINS (syslog
+  // headers in front of CEF: no longer force a punt). Removing any of these
+  // would silently re-inflate the punt rate at PB volumes.
+  const gv = read("go-processor/internal/parser/vendors.go");
+  for (const fn of ["parseCiscoIOS", "parseAuthLogLine", "parsePaloAltoCSV", "parseFortiGateKV", "parseSonicWallKV", "parseJuniperFlow", "parseMerakiLine"]) {
+    ok(gv.includes(`func ${fn}(`), `go vendors.go: ${fn} present`);
+  }
+  const gp = read("go-processor/internal/parser/parser.go");
+  ok(/parseVendorLine\(line\)/.test(gp), "go parser: Parse() dispatches parseVendorLine");
+  ok(/strings\.Index\(line, "CEF:"\)/.test(gp) && /strings\.Index\(line, "LEEF:"\)/.test(gp),
+    "go parser: CEF/LEEF matched by contains (syslog-headered CEF/LEEF no longer punt)");
+  ok(/DstPort preferred over SrcPort|port := kv\["DstPort"\]/.test(gv),
+    "go cisco: DstPort preferred over SrcPort (service port, matching Node)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

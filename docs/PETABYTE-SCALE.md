@@ -87,9 +87,16 @@ high-volume lane. Shipped so far:
   dev box ≈ 133k EPS/core (JSON 4.0µs, CEF 8.1µs) — vs Node's ~50k EPS/core
   warm-affinity. Consumer groups scale linearly per partition.
 
-Remaining for S2: port the affinity-pinned top-vendor formats to Go (shrinks
-the punt rate for high-volume sources), and a sustained 0-drop per-node bench
-against a real Kafka + ClickHouse pair (the S3 harness).
+- **Top-vendor formats ported (v2.426.0)**: Cisco ASA/FTD/IOS, Linux auth
+  (sshd/sudo/systemd/CRON/pam), Palo Alto CSV, FortiGate, SonicWall, Juniper,
+  Meraki — plus contains-gates for syslog-headered CEF/LEEF. Corpus punt rate
+  56.8% → 46.0% at 0 mis-claims (366/366 identity-field agreement); real
+  traffic, dominated by exactly these families, punts far less than the
+  long-tail-heavy corpus.
+
+Remaining for S2/S3: a sustained 0-drop per-node bench against a real
+Kafka + ClickHouse pair, then the multi-node reproducible harness with
+$/PB math.
 
 ## Phase S3 — Scale-out proof + published benchmark harness
 

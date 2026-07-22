@@ -1,0 +1,105 @@
+package parser
+
+import "testing"
+
+// Table-driven routing + identity-field tests for the Round-282 vendor
+// parsers. Field expectations mirror server/logParsers.ts — the parity
+// harness (tools/parity-go-node.mjs) enforces the same agreement over the
+// full CI corpus; these are the fast in-package regression net.
+func TestVendorParsers(t *testing.T) {
+	cases := []struct {
+		name       string
+		line       string
+		parserUsed string
+		sourceIP   string
+		destIP     string
+		port       int
+		user       string
+	}{
+		{
+			name:       "asa built connection (directional src/dst)",
+			line:       "%ASA-6-302013: Built inbound TCP connection 11077 for outside:203.0.113.5/49722 (203.0.113.5/49722) to inside:10.1.1.5/443 (10.1.1.5/443)",
+			parserUsed: "cisco", sourceIP: "203.0.113.5", destIP: "10.1.1.5", port: 443,
+		},
+		{
+			name:       "ftd colon fields (DstPort preferred)",
+			line:       "%FTD-1-430003: AccessControlRuleAction: Block, SrcIP: 203.0.113.66, DstIP: 10.0.0.8, SrcPort: 51820, DstPort: 445, Protocol: tcp",
+			parserUsed: "cisco", sourceIP: "203.0.113.66", destIP: "10.0.0.8", port: 445,
+		},
+		{
+			name:       "asa aaa user extraction",
+			line:       "%ASA-6-113005: AAA user authentication Rejected : reason = AAA failure : server = 10.1.1.10 : user = bwhite : user IP = 10.4.4.4",
+			parserUsed: "cisco", sourceIP: "10.4.4.4", user: "bwhite",
+		},
+		{
+			name:       "sshd failed password",
+			line:       "Jul 21 10:00:00 web01 sshd[999]: Failed password for invalid user admin7 from 203.0.113.9 port 40007 ssh2",
+			parserUsed: "authlog", sourceIP: "203.0.113.9", port: 40007, user: "admin7",
+		},
+		{
+			name:       "systemd session user (trailing dot stripped like Node)",
+			line:       "Oct 15 14:22:31 web01 systemd[1]: Started Session 42 of user root.",
+			parserUsed: "authlog", user: "root",
+		},
+		{
+			name:       "cron cmd user",
+			line:       "Oct 15 14:25:01 web01 CRON[24600]: (root) CMD (/usr/local/bin/backup.sh)",
+			parserUsed: "authlog", user: "root",
+		},
+		{
+			name:       "paloalto traffic csv (f7/f8/f25 positions)",
+			line:       "1,2026/07/21 10:00:00,013201001234,TRAFFIC,end,2561,2026/07/21 10:00:00,10.2.3.4,8.8.8.8,0.0.0.0,0.0.0.0,rule1,corp\\alice,,dns,vsys1,trust,untrust,ethernet1/2,ethernet1/1,fwd,2026/07/21 10:00:00,55555,1,53211,53,0,0,0x19,udp,allow,196,98,98,2,2026/07/21 10:00:00,0,any,0",
+			parserUsed: "paloalto", sourceIP: "10.2.3.4", destIP: "8.8.8.8", port: 53, user: "corp\\alice",
+		},
+		{
+			name:       "fortigate traffic kv",
+			line:       `date=2026-07-21 time=10:00:00 devname="FGT-100F" devid="FGT100F123" logid="0000000013" type="traffic" subtype="forward" srcip=10.0.1.5 dstip=8.8.4.4 dstport=853 proto=17 action=deny policyname=BlockDoT`,
+			parserUsed: "fortigate", sourceIP: "10.0.1.5", destIP: "8.8.4.4", port: 853,
+		},
+		{
+			name:       "sonicwall triple-format src/dst",
+			line:       `id=firewall sn=C0EAE4123456 time="2026-07-21 10:00:00" fw=203.0.113.1 pri=5 c=64 m=36 msg="TCP connection dropped" src=10.9.8.7:52000:X0 dst=192.0.2.10:443:X1 proto=tcp/https`,
+			parserUsed: "sonicwall", sourceIP: "10.9.8.7", destIP: "192.0.2.10", port: 443,
+		},
+		{
+			name:       "juniper rt_flow deny",
+			line:       `RT_FLOW_SESSION_DENY: session denied 10.3.3.3/33001->198.51.100.9/22 ssh 6(0) policy deny-all`,
+			parserUsed: "juniper", sourceIP: "10.3.3.3", destIP: "198.51.100.9", port: 22,
+		},
+		{
+			name:       "cef with syslog header (contains-gate)",
+			line:       `<134>Jul 21 10:00:00 host1 CEF:0|Vendor|Product|1.0|100|Test Event|5|src=10.1.1.1 dst=10.2.2.2 dpt=443`,
+			parserUsed: "cef", sourceIP: "10.1.1.1", destIP: "10.2.2.2",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := Parse(tc.line)
+			if p.ParserUsed != tc.parserUsed {
+				t.Fatalf("parserUsed = %q, want %q", p.ParserUsed, tc.parserUsed)
+			}
+			if tc.sourceIP != "" && p.SourceIP != tc.sourceIP {
+				t.Errorf("sourceIP = %q, want %q", p.SourceIP, tc.sourceIP)
+			}
+			if tc.destIP != "" && p.DestIP != tc.destIP {
+				t.Errorf("destIP = %q, want %q", p.DestIP, tc.destIP)
+			}
+			if tc.port != 0 && p.Port != tc.port {
+				t.Errorf("port = %d, want %d", p.Port, tc.port)
+			}
+			if tc.user != "" && p.User != tc.user {
+				t.Errorf("user = %q, want %q", p.User, tc.user)
+			}
+		})
+	}
+}
+
+// A line no parser claims must still punt (ParserUsed=="raw") — the punt lane
+// depends on this signal; a vendor parser that claims garbage would silently
+// bypass the Node full chain.
+func TestUnknownStillPunts(t *testing.T) {
+	p := Parse("completely unstructured line with no recognizable format markers whatsoever")
+	if p.ParserUsed != "raw" {
+		t.Fatalf("expected raw (punt), got %q", p.ParserUsed)
+	}
+}

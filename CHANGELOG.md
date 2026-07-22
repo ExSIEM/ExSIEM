@@ -2,6 +2,24 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.426.0] - 2026-07-22
+
+### Added (Round 282 — Go firehose lane claims the volume kings: punt rate 56.8% → 46.0%, still 0 mis-claims)
+The PB-scale parse lane now handles the formats that dominate real deployments instead of punting them, chosen from a data-driven punt analysis over the CI corpus:
+
+- **`go-processor/internal/parser/vendors.go`** — seven high-volume vendor parsers ported from the Node chain with identity-field extraction that deliberately MIRRORS `server/logParsers.ts` (when unsure, extract less — an empty field can never violate parity, a wrong one can):
+  - **Cisco ASA/FTD/IOS** (`%FAC-SEV-MNEMONIC`): directional ASA connection extraction (src from `for`, dst from `to`), FTD `Key: Value` fields with DstPort preferred over the ephemeral SrcPort, AAA/WebVPN user + named-client-IP extraction — all the Round-281 Node fixes, in Go.
+  - **Linux auth log** (sshd/sudo/su/systemd/CRON/pam): invalid-user-first preference order, session/cron/pam user forms, Node's trailing-punctuation strip (`root.` → `root`), from-IP + client port.
+  - **Palo Alto PAN-OS CSV** (TRAFFIC/THREAT, exact Node column positions: src=f7, dst=f8, user=f12, port=f25, proto=f29, action=f30; SYSTEM/CONFIG deliberately punt — Node handles their odd layout).
+  - **FortiGate kv** (traffic/utm + event-subtype records without srcip), **SonicWall** (`src=IP:port:iface` triples, dstport preference), **Juniper** (RT_FLOW sessions + Junos UI auth events), **Meraki**.
+- **CEF/LEEF gates are now CONTAINS, not prefix**: real-world CEF/LEEF almost always arrives behind a syslog header (`<13>… host CEF:0|…`) and the prefix-only gate punted every such line.
+- 12 table-driven Go tests (`vendors_test.go`) incl. the punt-signal guard (unknown lines MUST stay `raw`); gate invariant **#528** (gate now 907) locks the vendor set, the contains-gates, and the DstPort preference.
+
+### Verified (Round 282)
+- Parity contract over the 678-line corpus: **366 claims / 366 identity-field agreements / 0 mis-claims** (was 293 claims); punt rate **56.8% → 46.0%** — and the corpus deliberately over-represents the 293-family long tail, so real-traffic punt rates (dominated by firewall/auth/CEF volume) drop far more.
+- Go mixed-workload bench unchanged: 7.6µs/line (~131k EPS/core single-goroutine) — the added vendor gates are cheap string checks.
+- `go build`/`go vet`/`go test` green, security gate 907/907, smoke 13,882.
+
 ## [2.425.0] - 2026-07-22
 
 ### Fixed (Round 281 — enterprise parsing: 1,635 of 3,898 parsers were DEAD CODE, plus five shadowing collisions)

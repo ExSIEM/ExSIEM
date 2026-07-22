@@ -525,14 +525,19 @@ func Parse(line string) *ParsedLog {
 		}
 	}
 
-	// Try structured parsers first (cheap regex checks)
-	if strings.HasPrefix(line, "CEF:") {
-		if p := parseCEF(line); p != nil {
+	// Try structured parsers first (cheap regex checks). CEF/LEEF are matched
+	// by CONTAINS, not prefix: real-world CEF/LEEF almost always arrives with a
+	// syslog header in front ("<13>Jul 21 ... host CEF:0|..."), and the old
+	// prefix-only gate punted every such line to the Node chain.
+	if i := strings.Index(line, "CEF:"); i >= 0 {
+		if p := parseCEF(line[i:]); p != nil {
+			p.RawLine = line
 			return p
 		}
 	}
-	if strings.HasPrefix(line, "LEEF:") {
-		if p := parseLEEF(line); p != nil {
+	if i := strings.Index(line, "LEEF:"); i >= 0 {
+		if p := parseLEEF(line[i:]); p != nil {
+			p.RawLine = line
 			return p
 		}
 	}
@@ -556,6 +561,12 @@ func Parse(line string) *ParsedLog {
 		if p := parseSyslog3164(line); p != nil {
 			return p
 		}
+	}
+	// High-volume vendor formats (Round 282): claimed here at firehose speed
+	// so the punt lane carries only the genuine long tail. Identity-field
+	// parity with the Node chain is CI-enforced (tools/parity-go-node.mjs).
+	if p := parseVendorLine(line); p != nil {
+		return p
 	}
 	if reAudit.MatchString(line) {
 		if p := parseAuditd(line); p != nil {

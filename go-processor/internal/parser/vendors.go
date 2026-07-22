@@ -1,0 +1,382 @@
+package parser
+
+// High-volume vendor formats ported from the Node chain (Round 282) so the
+// firehose lane claims the real-world traffic kings instead of punting them:
+// Cisco ASA/FTD/IOS, sshd/sudo auth logs, Palo Alto CSV, FortiGate kv,
+// SonicWall kv, Juniper RT_FLOW, Meraki. Identity-field extraction (source/
+// dest IP, port, user) deliberately MIRRORS server/logParsers.ts — the
+// tools/parity-go-node.mjs contract fails CI if this lane ever contradicts
+// the Node chain on a corpus line. When unsure, extract LESS: an empty field
+// can never violate parity, a wrong one can.
+
+import (
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+var (
+	reCiscoFac   = regexp.MustCompile(`%(\w+)-(\d)-([\w_]+):\s*(.*)`)
+	reAsaConn    = regexp.MustCompile(`\bfor\s+\w+:([\d.]+)/(\d+).*?\bto\s+\w+:([\d.]+)/(\d+)`)
+	reFtdKV      = regexp.MustCompile(`\b(SrcIP|DstIP|SrcPort|DstPort|Protocol):\s*([^,\s]+)`)
+	reCiscoUser  = regexp.MustCompile(`\bUser\s*<([^>]+)>|\[user:\s*([^\]]+)\]|\buser\s*=\s*([\w.@\\-]+)`)
+	reCiscoUsrIP = regexp.MustCompile(`\buser\s+IP\s*=?\s*<?(\d{1,3}(?:\.\d{1,3}){3})>?|\bIP\s*<(\d{1,3}(?:\.\d{1,3}){3})>`)
+	reIPv4Find   = regexp.MustCompile(`\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b`)
+
+	reAuthHdr    = regexp.MustCompile(`^\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+(\S+)\s+(\S+?)(?:\[\d+\])?:\s+(.*)$`)
+	reAuthFrom   = regexp.MustCompile(`\bfrom\s+(\d{1,3}(?:\.\d{1,3}){3})`)
+	reAuthPort   = regexp.MustCompile(`\bport\s+(\d{1,5})\b`)
+	reAuthInvUsr = regexp.MustCompile(`\bfor\s+invalid\s+user\s+(\S+?)\s+from\b`)
+	reAuthUser   = regexp.MustCompile(`\bfor\s+(\S+?)\s+from\b`)
+	reSudoUser   = regexp.MustCompile(`^([\w._\-]+)\s*:\s*TTY=`)
+	reSessUser   = regexp.MustCompile(`\bSession\s+\d+\s+of\s+user\s+(\S+)`)
+	reCronUser   = regexp.MustCompile(`^\((\S+)\)\s+CMD\b`)
+	rePamUser    = regexp.MustCompile(`\bfor\s+user\s+(\S+?)(?:\s+by\b|\s*$)`)
+	reTrailPunct = regexp.MustCompile(`[.,;:]+$`)
+	reJunosUI    = regexp.MustCompile(`UI_(LOGIN|LOGOUT|AUTH|CMDLINE_READ|COMMIT)\w*:\s*(.*)`)
+	reJunosUser  = regexp.MustCompile(`[Uu]ser\s+'([^']+)'`)
+
+	reRtFlow     = regexp.MustCompile(`RT_FLOW[_-](\w+).*?(\d+\.\d+\.\d+\.\d+)/(\d+)->(\d+\.\d+\.\d+\.\d+)/(\d+)`)
+	reKVQuoted   = regexp.MustCompile(`(\w+)=(?:"([^"]*)"|(\S+))`)
+	reMerakiPair = regexp.MustCompile(`\bsrc=(\d{1,3}(?:\.\d{1,3}){3})(?::(\d+))?\s.*?\bdst=(\d{1,3}(?:\.\d{1,3}){3})(?::(\d+))?`)
+)
+
+// parseVendorLine tries the ported vendor formats in order. Called from
+// Parse() after the structural formats (CEF/LEEF/JSON/syslog) have declined.
+func parseVendorLine(line string) *ParsedLog {
+	if p := parseCiscoIOS(line); p != nil {
+		return p
+	}
+	if p := parseAuthLogLine(line); p != nil {
+		return p
+	}
+	if p := parsePaloAltoCSV(line); p != nil {
+		return p
+	}
+	if p := parseFortiGateKV(line); p != nil {
+		return p
+	}
+	if p := parseSonicWallKV(line); p != nil {
+		return p
+	}
+	if p := parseJuniperFlow(line); p != nil {
+		return p
+	}
+	if p := parseMerakiLine(line); p != nil {
+		return p
+	}
+	return nil
+}
+
+// ── Cisco IOS/ASA/FTD (%FACILITY-SEV-MNEMONIC) ───────────────────────────────
+func parseCiscoIOS(line string) *ParsedLog {
+	m := reCiscoFac.FindStringSubmatch(line)
+	if m == nil {
+		return nil
+	}
+	facility, sevStr, msg := m[1], m[2], m[4]
+	sev, _ := strconv.Atoi(sevStr)
+	level := "info"
+	if sev <= 3 {
+		level = "error"
+	} else if sev <= 5 {
+		level = "warn"
+	}
+	p := &ParsedLog{
+		Timestamp: time.Now().UTC(), Source: "cisco-" + strings.ToLower(facility),
+		Level: level, Category: "network", Message: msg,
+		ParserUsed: "cisco", RawLine: line,
+	}
+	// ASA connection lines: directional "for outside:IP/port to inside:IP/port"
+	// (mirrors Node's dedicated parseCiscoASASyslog — src from `for`, dst from `to`).
+	if c := reAsaConn.FindStringSubmatch(line); c != nil {
+		p.SourceIP, p.DestIP = c[1], c[3]
+		if n, err := strconv.Atoi(c[4]); err == nil && n > 0 && n < 65536 {
+			p.Port = n
+		}
+	} else if strings.Contains(line, "SrcIP:") || strings.Contains(line, "DstIP:") {
+		// FTD structured "Key: Value" fields. DstPort preferred over SrcPort —
+		// the service port is what detections pivot on (matches Node).
+		kv := map[string]string{}
+		for _, f := range reFtdKV.FindAllStringSubmatch(line, -1) {
+			kv[f[1]] = f[2]
+		}
+		p.SourceIP, p.DestIP = kv["SrcIP"], kv["DstIP"]
+		port := kv["DstPort"]
+		if port == "" {
+			port = kv["SrcPort"]
+		}
+		if n, err := strconv.Atoi(port); err == nil && n > 0 && n < 65536 {
+			p.Port = n
+		}
+		p.Protocol = strings.ToLower(kv["Protocol"])
+	} else {
+		// AAA/WebVPN-style lines: named client IP wins; else first IP on the line
+		// (same preference order as the Node generic cisco parser).
+		if u := reCiscoUsrIP.FindStringSubmatch(msg); u != nil {
+			if u[1] != "" {
+				p.SourceIP = u[1]
+			} else {
+				p.SourceIP = u[2]
+			}
+		} else if ip := reIPv4Find.FindString(msg); ip != "" {
+			p.SourceIP = ip
+		}
+	}
+	if u := reCiscoUser.FindStringSubmatch(msg); u != nil {
+		for _, g := range u[1:] {
+			if g != "" {
+				p.User = g
+				break
+			}
+		}
+	}
+	switch {
+	case strings.Contains(strings.ToLower(msg), "deny"), strings.Contains(strings.ToLower(msg), "denied"),
+		strings.Contains(strings.ToLower(msg), "drop"), strings.Contains(strings.ToLower(msg), "block"):
+		p.Action = "blocked"
+		p.Category = "firewall"
+	case strings.Contains(msg, "Teardown"):
+		p.Action = "teardown"
+		p.Category = "firewall"
+	case strings.Contains(msg, "Built"), strings.Contains(strings.ToLower(msg), "permit"):
+		p.Action = "allowed"
+		p.Category = "firewall"
+	}
+	return p
+}
+
+// ── Linux auth log (sshd/sudo/su, BSD-headed, no PRI) ────────────────────────
+func parseAuthLogLine(line string) *ParsedLog {
+	m := reAuthHdr.FindStringSubmatch(line)
+	if m == nil {
+		return nil
+	}
+	host, proc, body := m[1], strings.TrimRight(m[2], ":"), m[3]
+	lp := strings.ToLower(proc)
+	if !strings.Contains(lp, "sshd") && !strings.Contains(lp, "sudo") &&
+		!strings.Contains(lp, "su") && !strings.Contains(lp, "login") &&
+		!strings.Contains(lp, "pam") && !strings.Contains(lp, "systemd") &&
+		!strings.Contains(lp, "cron") {
+		return nil
+	}
+	failed := regexp.MustCompile(`(?i)fail|invalid|error|denied`).MatchString(body)
+	level := "info"
+	action := "login_success"
+	if failed {
+		level = "warn"
+		action = "login_failed"
+	}
+	p := &ParsedLog{
+		Timestamp: time.Now().UTC(), Source: host, Hostname: host,
+		Level: level, Category: "authentication", Message: body,
+		Action: action, Application: proc,
+		ParserUsed: "authlog", RawLine: line,
+	}
+	// User preference order mirrors Node's parseAuthLog: invalid-user form
+	// first (plain `for X from` would capture the word "invalid").
+	if u := reAuthInvUsr.FindStringSubmatch(body); u != nil {
+		p.User = u[1]
+	} else if u := reAuthUser.FindStringSubmatch(body); u != nil {
+		p.User = u[1]
+	} else if u := reSudoUser.FindStringSubmatch(body); u != nil {
+		p.User = u[1]
+	} else if u := reSessUser.FindStringSubmatch(body); u != nil {
+		p.User = u[1]
+	} else if u := rePamUser.FindStringSubmatch(body); u != nil {
+		p.User = u[1]
+	} else if u := reCronUser.FindStringSubmatch(body); u != nil {
+		p.User = u[1]
+	}
+	// Node strips trailing punctuation from captured users ("root." → "root").
+	p.User = reTrailPunct.ReplaceAllString(p.User, "")
+	if ip := reAuthFrom.FindStringSubmatch(body); ip != nil {
+		p.SourceIP = ip[1]
+	}
+	if pt := reAuthPort.FindStringSubmatch(body); pt != nil {
+		if n, err := strconv.Atoi(pt[1]); err == nil && n > 0 && n < 65536 {
+			p.Port = n
+		}
+	}
+	return p
+}
+
+// ── Palo Alto PAN-OS CSV (TRAFFIC/THREAT only — SYSTEM/CONFIG punt) ──────────
+// Column positions mirror Node's parsePaloAlto exactly: type=f[3], src=f[7],
+// dst=f[8], user=f[12], port=f[25], proto=f[29], action=f[30].
+func parsePaloAltoCSV(line string) *ParsedLog {
+	if !strings.Contains(line, ",TRAFFIC,") && !strings.Contains(line, ",THREAT,") {
+		return nil
+	}
+	f := strings.Split(line, ",")
+	if len(f) < 31 || (f[3] != "TRAFFIC" && f[3] != "THREAT") {
+		return nil
+	}
+	level := "info"
+	if f[3] == "THREAT" {
+		level = "warn"
+	}
+	p := &ParsedLog{
+		Timestamp: time.Now().UTC(), Source: "paloalto", Hostname: f[2],
+		Level: level, Category: "firewall",
+		Message:  "PAN-OS " + f[3] + "/" + f[4] + ": " + f[len(f)-1],
+		SourceIP: f[7], DestIP: f[8], User: f[12],
+		Protocol: f[29], Action: f[30],
+		ParserUsed: "paloalto", RawLine: line,
+	}
+	if n, err := strconv.Atoi(f[25]); err == nil && n > 0 && n < 65536 {
+		p.Port = n
+	}
+	return p
+}
+
+// ── FortiGate kv (devname=/logid= + srcip=/dstip=) ───────────────────────────
+func parseFortiGateKV(line string) *ParsedLog {
+	if !strings.Contains(line, "devname=") && !strings.Contains(line, "logid=") {
+		return nil
+	}
+	// srcip/dstip present on traffic/utm records; event-subtype records
+	// (logins, config changes) legitimately lack them — still claim when both
+	// FortiGate markers are present (empty network fields can't break parity).
+	if !strings.Contains(line, "srcip=") && !strings.Contains(line, "dstip=") &&
+		!(strings.Contains(line, "devname=") && strings.Contains(line, "logid=")) {
+		return nil
+	}
+	kv := map[string]string{}
+	for _, f := range reKVQuoted.FindAllStringSubmatch(line, -1) {
+		v := f[2]
+		if v == "" {
+			v = f[3]
+		}
+		kv[f[1]] = v
+	}
+	level := "info"
+	if a := kv["action"]; a == "deny" || a == "block" || a == "blocked" || kv["type"] == "utm" {
+		level = "warn"
+	}
+	p := &ParsedLog{
+		Timestamp: time.Now().UTC(), Source: "fortigate", Hostname: kv["devname"],
+		Level: level, Category: "firewall", Message: line,
+		SourceIP: kv["srcip"], DestIP: kv["dstip"], User: kv["user"],
+		Action: kv["action"], ParserUsed: "fortigate", RawLine: line,
+	}
+	if n, err := strconv.Atoi(kv["dstport"]); err == nil && n > 0 && n < 65536 {
+		p.Port = n
+	}
+	return p
+}
+
+// ── SonicWall kv (id=firewall/sslvpn, src=IP:port:iface) ─────────────────────
+func parseSonicWallKV(line string) *ParsedLog {
+	if !strings.Contains(line, "id=firewall") && !strings.Contains(line, "id=sslvpn") {
+		return nil
+	}
+	kv := map[string]string{}
+	for _, f := range reKVQuoted.FindAllStringSubmatch(line, -1) {
+		v := f[2]
+		if v == "" {
+			v = f[3]
+		}
+		kv[f[1]] = v
+	}
+	ipOf := func(v string) (string, int) {
+		parts := strings.Split(v, ":")
+		ip := parts[0]
+		if reIPv4Find.MatchString(ip) && len(parts) > 1 {
+			if n, err := strconv.Atoi(parts[1]); err == nil && n > 0 && n < 65536 {
+				return ip, n
+			}
+		}
+		return ip, 0
+	}
+	srcIP, srcPort := ipOf(kv["src"])
+	dstIP, dstPort := ipOf(kv["dst"])
+	p := &ParsedLog{
+		Timestamp: time.Now().UTC(), Source: "sonicwall",
+		Level: "info", Category: "firewall", Message: kv["msg"],
+		SourceIP: srcIP, DestIP: dstIP,
+		Protocol:   strings.Split(kv["proto"], "/")[0],
+		ParserUsed: "sonicwall", RawLine: line,
+	}
+	if p.Message == "" {
+		p.Message = line
+	}
+	// Port preference mirrors Node: dstport field, else dst triple, else src.
+	if n, err := strconv.Atoi(kv["dstport"]); err == nil && n > 0 && n < 65536 {
+		p.Port = n
+	} else if dstPort != 0 {
+		p.Port = dstPort
+	} else if srcPort != 0 {
+		p.Port = srcPort
+	}
+	return p
+}
+
+// ── Juniper RT_FLOW (SESSION_CREATE/DENY/CLOSE) + Junos UI auth events ───────
+func parseJuniperFlow(line string) *ParsedLog {
+	m := reRtFlow.FindStringSubmatch(line)
+	if m == nil {
+		// Junos management-plane auth events (UI_LOGIN_EVENT etc.)
+		if ui := reJunosUI.FindStringSubmatch(line); ui != nil {
+			level := "info"
+			if strings.Contains(strings.ToLower(ui[2]), "fail") ||
+				strings.Contains(strings.ToLower(ui[2]), "denied") {
+				level = "warn"
+			}
+			p := &ParsedLog{
+				Timestamp: time.Now().UTC(), Source: "juniper",
+				Level: level, Category: "authentication", Message: ui[2],
+				ParserUsed: "juniper", RawLine: line,
+			}
+			if u := reJunosUser.FindStringSubmatch(ui[2]); u != nil {
+				p.User = u[1]
+			}
+			return p
+		}
+		return nil
+	}
+	level, action := "info", "allowed"
+	if strings.Contains(m[1], "DENY") {
+		level, action = "warn", "blocked"
+	} else if strings.Contains(m[1], "CLOSE") {
+		level = "warn"
+	}
+	p := &ParsedLog{
+		Timestamp: time.Now().UTC(), Source: "juniper",
+		Level: level, Category: "firewall", Message: line,
+		SourceIP: m[2], DestIP: m[4], Action: action,
+		ParserUsed: "juniper", RawLine: line,
+	}
+	if n, err := strconv.Atoi(m[5]); err == nil && n > 0 && n < 65536 {
+		p.Port = n
+	}
+	return p
+}
+
+// ── Cisco Meraki (events/flows src=IP:port dst=IP:port) ──────────────────────
+func parseMerakiLine(line string) *ParsedLog {
+	if !strings.Contains(line, "_MX") && !strings.Contains(line, "_MR") &&
+		!strings.Contains(line, " events ") && !strings.Contains(line, " flows ") &&
+		!strings.Contains(line, "meraki") {
+		return nil
+	}
+	m := reMerakiPair.FindStringSubmatch(line)
+	if m == nil {
+		return nil
+	}
+	p := &ParsedLog{
+		Timestamp: time.Now().UTC(), Source: "meraki",
+		Level: "info", Category: "firewall", Message: line,
+		SourceIP: m[1], DestIP: m[3],
+		ParserUsed: "meraki", RawLine: line,
+	}
+	if n, err := strconv.Atoi(m[4]); err == nil && n > 0 && n < 65536 {
+		p.Port = n
+	}
+	if strings.Contains(line, "deny") || strings.Contains(line, "block") {
+		p.Action = "blocked"
+		p.Level = "warn"
+	}
+	return p
+}
