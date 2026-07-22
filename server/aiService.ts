@@ -11,6 +11,7 @@
  */
 
 import { createChildLogger } from "./logger";
+import { guardedFetch } from "./lib/ssrfGuard";
 const aiLog = createChildLogger("ai-service");
 
 export interface AIModelConfig {
@@ -245,36 +246,28 @@ export async function callAIForAnalysis(
       // and must still go through the SSRF check (set type to `local`/`ollama`
       // explicitly when self-hosting).
       const localBypassTypes = new Set([...LOCAL_MODEL_TYPES].filter(t => t !== "custom_api"));
+      // Decide whether this endpoint is an OPERATOR-TRUSTED local model host. A
+      // trusted-local endpoint may reach a private address (self-hosted Ollama/
+      // vLLM/llamafile); everything else must be public. Either way the request
+      // goes through guardedFetch, which does the strong private/metadata blocking
+      // (shared isPrivateHost/isMetadataHost — the old inline regex missed IPv6
+      // ULA/link-local, CGNAT, and octal encodings) with a CONNECT-TIME IP PIN,
+      // closing the DNS-rebinding TOCTOU the old "inline check + raw fetch" left
+      // open, and refuses redirects. Metadata/link-local is blocked even for a
+      // trusted-local endpoint.
+      let trustedLocal = false;
       if (model.endpoint) {
         try {
-          const u = new URL(endpoint);
-          const h = u.hostname.toLowerCase();
-          const privateRanges = [/^10\./, /^172\.(1[6-9]|2\d|3[01])\./, /^192\.168\./, /^169\.254\./, /^127\./, /^0\.0\.0\.0$/, /^::1$/];
-          // Also treat cloud-metadata hostnames, localhost, *.internal, and
-          // non-dotted-quad IP encodings (decimal/hex integer, IPv4-mapped IPv6)
-          // as private — the plain dotted-quad regexes miss all of these, and a
-          // metadata endpoint (169.254.169.254 via metadata.google.internal or
-          // http://2130706433) is the classic SSRF target. Trusted-local bypass
-          // below still applies for a legitimately-configured local model host.
-          const privateHost = privateRanges.some(p => p.test(h))
-            || h === "localhost" || h === "metadata.google.internal"
-            || h.endsWith(".internal") || h.endsWith(".local")
-            || /^\d+$/.test(h) || /^0x[0-9a-f]+$/i.test(h)
-            || /^::ffff:/i.test(h) || /^\[?::ffff:/i.test(h);
-          if (privateHost) {
-            // Operator-trusted local endpoints bypass the block.
-            const trustedByType = localBypassTypes.has(modelType);
-            const trustedBase = (process.env.OLLAMA_BASE_URL || "").replace(/\/$/, "").toLowerCase();
-            const trustedHosts = new Set(
-              (process.env.AI_ALLOWED_LOCAL_HOSTS || "")
-                .split(",").map(s => s.trim().toLowerCase()).filter(Boolean)
-            );
-            const trustedByBase = trustedBase && endpoint.toLowerCase().startsWith(trustedBase);
-            const trustedByHost = trustedHosts.has(h);
-            if (!trustedByType && !trustedByBase && !trustedByHost) {
-              throw new Error(`endpoint resolves to a private address: ${h}`);
-            }
-          }
+          const h = new URL(endpoint).hostname.toLowerCase();
+          const trustedByType = localBypassTypes.has(modelType);
+          const trustedBase = (process.env.OLLAMA_BASE_URL || "").replace(/\/$/, "").toLowerCase();
+          const trustedHosts = new Set(
+            (process.env.AI_ALLOWED_LOCAL_HOSTS || "")
+              .split(",").map(s => s.trim().toLowerCase()).filter(Boolean)
+          );
+          const trustedByBase = !!trustedBase && endpoint.toLowerCase().startsWith(trustedBase);
+          const trustedByHost = trustedHosts.has(h);
+          trustedLocal = trustedByType || trustedByBase || trustedByHost;
         } catch (urlErr: any) {
           aiLog.warn("SSRF guard blocked endpoint", { modelType, error: urlErr.message });
           return { success: false, threats: [], error: `Endpoint not allowed: ${urlErr.message}` };
@@ -290,12 +283,12 @@ export async function callAIForAnalysis(
         headers["Authorization"] = `Bearer ${model.apiKey}`;
       }
 
-      const response = await fetch(endpoint, {
+      const response = await guardedFetch(endpoint, {
         method: "POST",
         headers,
         body: JSON.stringify(buildOpenAICompatibleRequest(model.name, prompt)),
         signal: AbortSignal.timeout(timeoutMs),
-      });
+      }, { allowPrivateExceptMetadata: trustedLocal });
 
       if (!response.ok) {
         throw new Error(`Local model API (${endpoint}): ${response.status} ${response.statusText}`);

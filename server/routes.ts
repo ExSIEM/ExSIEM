@@ -138,7 +138,7 @@ import { requireScope, ipAllowed, keyHasScope, apiKeyRateExceeded, recordApiKeyU
 import { initReportScheduler, scheduleReport, cancelScheduledReport, runReportNow, validateCronExpression, validateReportRecipients } from './reportScheduler';
 import { getAllThreatActors, getThreatActorById, attributeThreatActors } from './threatActorAttribution';
 import { logManager, emergencyLogCleanup } from './lib/log-management';
-import { isPrivateHost, isPublicFetchUrlSafe, safeFetchJson } from './lib/ssrfGuard';
+import { isPrivateHost, isPublicFetchUrlSafe, safeFetchJson, guardedFetch } from './lib/ssrfGuard';
 import { aiDashboardService } from './aiDashboardService';
 import { enrichAlert } from './alertEnrichmentPipeline';
 import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, isAllowedWebhookUrl } from './integrationService';
@@ -258,12 +258,15 @@ function parseCsvLine(line: string): string[] {
 
 async function processCsvImport(csvUrl: string, importType: 'assets' | 'segments', tenantId: string) {
   try {
-    if (!isAllowedFetchUrl(csvUrl)) {
-      throw new Error('CSV URL is not allowed (must be a public HTTPS URL)');
+    // isAllowedFetchUrl only checks the LITERAL hostname, so a host whose A record
+    // resolves to an internal IP (or 169.254.169.254) passed it and was then
+    // fetched — a direct SSRF needing no rebinding. Resolve-and-check up front for
+    // a clean rejection, then fetch via guardedFetch, which PINS the connect-time
+    // resolved IP (closing the rebinding TOCTOU) and refuses redirects.
+    if (!(await isPublicFetchUrlSafe(csvUrl))) {
+      throw new Error('CSV URL is not allowed (must resolve to a public HTTPS host)');
     }
-    // Parse CSV URL to get the actual file content. redirect:"error" so a
-    // validated public host cannot 302 to loopback/metadata (SSRF bypass).
-    const response = await fetch(csvUrl, { signal: AbortSignal.timeout(15000), redirect: "error" });
+    const response = await guardedFetch(csvUrl, { signal: AbortSignal.timeout(15000) });
     if (!response.ok) {
       throw new Error(`Failed to fetch CSV: ${response.statusText}`);
     }
@@ -582,13 +585,15 @@ async function testAiModel(model: any) {
         model = { ...model, endpoint: testEndpoint };
       }
 
-      // Test custom API endpoint
-      const response = await fetch(model.endpoint, {
+      // Test custom API endpoint. guardedFetch pins the connect-time resolved IP,
+      // so the pre-flight isPublicFetchUrlSafe check (above) and the actual request
+      // can't diverge via DNS rebinding (a raw fetch re-resolves independently);
+      // it also refuses redirects to an internal target. Mirrors /api/ai/probe-endpoint.
+      const response = await guardedFetch(model.endpoint, {
         method: "POST",
         headers,
         body: JSON.stringify(requestBody),
         signal: AbortSignal.timeout(model.timeoutMs || 30000),
-        redirect: "error", // never follow a redirect to an internal target (SSRF)
       });
 
       const responseTime = Date.now() - startTime;
@@ -12986,9 +12991,10 @@ Be specific, actionable, and concise. Use security terminology.`;
               testResult = { success: false, message: "Domain is not allowed (must resolve to a public address)" };
               break;
             }
-            const resp = await fetch(`${oktaUrl}/.well-known/openid-configuration`, {
+            // guardedFetch pins the connect-time IP so the checked host and the
+            // connected host can't diverge via DNS rebinding after the pre-flight check.
+            const resp = await guardedFetch(`${oktaUrl}/.well-known/openid-configuration`, {
               signal: AbortSignal.timeout(10000),
-              redirect: "error",
             });
             if (resp.ok) {
               const config = await resp.json() as any;
@@ -13015,11 +13021,13 @@ Be specific, actionable, and concise. Use security terminology.`;
               testResult = { success: false, message: "Domain is not allowed (must resolve to a public address)" };
               break;
             }
-            const resp = await fetch(`${duoHost}/auth/v2/check`, {
+            // guardedFetch pins the connect-time IP (rebinding TOCTOU) and refuses
+            // redirects — this handler POSTs, so a redirect-to-internal could
+            // otherwise hit a state-changing internal endpoint.
+            const resp = await guardedFetch(`${duoHost}/auth/v2/check`, {
               method: "POST",
               headers: { "Content-Type": "application/x-www-form-urlencoded" },
               signal: AbortSignal.timeout(10000),
-              redirect: "error",
             });
             // Duo returns 401 without proper auth, but a response means the host is reachable
             if (resp.status === 401 || resp.status === 200) {
