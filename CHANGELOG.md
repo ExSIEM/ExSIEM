@@ -2,6 +2,30 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.434.0] - 2026-07-22
+
+### Fixed (Round 290 — OIDC JIT hardening + SAML login-event pipeline)
+SSO audit follow-ups:
+
+- **Open JIT provisioning defaulted to a write role (MEDIUM, OIDC F3).** Any
+  principal the IdP authenticated was auto-created at the schema-default `analyst`
+  (write/triage) with no domain restriction — with the default `accounts.google.com`
+  issuer, *any Google account* could self-provision a tenant + analyst role. New
+  SSO users now default to **`viewer`** (`OIDC_DEFAULT_ROLE`, clamped to the
+  low-privilege set so an env typo can't mass-provision admins), applied to the
+  **INSERT only** so an existing user's role is never downgraded on login. An
+  optional **`OIDC_ALLOWED_EMAIL_DOMAINS`** allowlist (default empty = unchanged)
+  refuses logins from unlisted domains when set.
+- **SAML logins bypassed the auth-anomaly pipeline (LOW, SAML F4).** SAML sign-ins
+  produced no `login_events` row, no new-IP "suspicious login" detection, and no
+  failure record — invisible to the SIEM's own auth monitoring. The ACS handler
+  now routes success (DB-resolved identity) and failure through `recordLoginEvent`,
+  at parity with the native and OIDC paths.
+
+New gate: `tests/oidc-jit-saml-loginevent.test.ts` (11, source-invariant). The OIDC
+audit's remaining item (refresh tokens plaintext in the session store) is the next
+round.
+
 ## [2.433.0] - 2026-07-22
 
 ### Fixed (Round 289 — log-source edit no longer wipes stored cloud credentials)

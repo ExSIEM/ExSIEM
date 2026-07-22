@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.433.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.434.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.433.0) — Round 289: log-source edit no longer wipes stored cloud credentials.**
+> **Latest (2.434.0) — Round 290: OIDC JIT hardening + SAML login-event pipeline.**
+> Two SSO audit follow-ups. **(MEDIUM)** open JIT provisioning auto-created any IdP-authenticated account at the schema-default role `analyst` (write/triage) with no domain restriction — with the default Google issuer, *any Google account* could self-provision. New SSO users now default to **`viewer`** (`OIDC_DEFAULT_ROLE`, clamped low-priv), applied to the INSERT only so existing users are never downgraded on login; an optional **`OIDC_ALLOWED_EMAIL_DOMAINS`** allowlist (default empty) refuses unlisted domains when set. **(LOW)** SAML logins bypassed the login-event / anti-abuse pipeline (no `login_events` row, no new-IP anomaly detection) — the ACS handler now routes success/failure through `recordLoginEvent` at parity with native/OIDC. New test: `oidc-jit-saml-loginevent` (11). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.433.0) — Round 289: log-source edit no longer wipes stored cloud credentials.**
 > The log-source read paths omit the `pollCredentials` secret sub-fields, so an edit that resubmits `pollCredentials` to change a non-secret field sends the secrets back blank. `PATCH /api/siem/log-sources/:id` did a full-object replace — encrypting the blank secret and **overwriting the stored credential with nothing** (MEDIUM), so ingestion silently failed on the next poll. A new `mergePollCredentialSecrets()` restores any blank/masked secret sub-field (and custom-header secret) from the stored decrypted creds before re-encryption; a re-typed secret still replaces the old one (mirrors the EDR unmask round-trip). New test: `poll-credentials-merge` (8). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.432.0) — Round 288: cloud-side SSRF — outbound probes pinned via guardedFetch.**
