@@ -760,8 +760,20 @@ export async function gateLog(
   }
   // Parser-health tally: attribution regardless of the gate verdict — parse
   // health is about whether we UNDERSTAND the source, not whether we keep the
-  // line. "unparsed" = fell through every parser to the AI layer.
-  recordParse(tenantId, source, parsed?.parserUsed ?? "unparsed");
+  // line. "unparsed" = fell through every parser to the AI layer. For
+  // structured (k=v-shaped) lines, also record extraction DEPTH: structured
+  // tokens present vs fields the parser actually lifted — exposing shallow
+  // parses the way fallback rate exposes no-parse.
+  {
+    let depth: { tokens: number; extracted: number } | undefined;
+    const tokens = (text.match(/\b[A-Za-z_][\w.-]*=/g) || []).length;
+    if (tokens >= 4 && parsed) {
+      const pf = [parsed.sourceIp, parsed.destinationIp, parsed.user, parsed.action, parsed.port, parsed.protocol, parsed.hostname].filter(v => v != null && v !== "").length;
+      const ff = parsed.fields ? Object.keys(parsed.fields).length : 0;
+      depth = { tokens: Math.min(tokens, 64), extracted: pf + ff };
+    }
+    recordParse(tenantId, source, parsed?.parserUsed ?? "unparsed", depth);
+  }
 
   if (parsed) {
     // If parser assigned a generic category/level, prefer caller-supplied values
@@ -818,7 +830,7 @@ export async function gateLog(
       parsedFields, parserUsed: parsed.parserUsed, isDuplicate: false,
       // Built only for stored rows (drops never pay for it). Reuses the parser's
       // flat fields + detection-fields sweep — no raw-text re-scan.
-      normalizedPayload: normalizeParsedLine(parsed as any) as Record<string, unknown> | undefined,
+      normalizedPayload: normalizeParsedLine(parsed as any, undefined, text) as Record<string, unknown> | undefined,
     };
   }
 

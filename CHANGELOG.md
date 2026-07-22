@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.422.0] - 2026-07-22
+
+### Added (Round 278 — extraction depth + residual field harvest)
+Closes the shallow-parse blind spot: a line that parses "successfully" but extracts 4 of 12 available fields was invisible — parser health showed it green and the AI layer never saw it (Layer 5 only fires on full no-parse).
+
+- **Residual field harvest** (`server/logNormalizer.ts`): structured `k=v` pairs present in the raw line that the vendor parser did NOT lift into first-class fields land in ECS `labels` on every stored row (bounded 24 pairs / 16KB scan; first-class keys like srcip/action/user are never duplicated; quoted values unwrapped). Nothing structured a device sends is lost anymore, regardless of parser depth — searchable via `np.labels.*`. Wired through both normalization choke points (gateLog passes the raw text; the syslog worker passes the raw line).
+- **Extraction-depth metric** (`server/parserHealth.ts` + Parse Health UI): for structured lines (≥4 k=v tokens), the gate records tokens-present vs fields-extracted; Parse Health reports a per-source **extraction depth %** (only with a ≥20-token sample — honest absence otherwise) beside fallback rate and drift. Low depth on a high-volume source = the parser-improvement worklist.
+- **Live-proved** (real UDP syslog → worker → Postgres): Fortinet residuals (`policyid`, `sessionid`, `srcintf`, `service`) stored in `normalized_payload.labels`; and Round 277's per-source timezone enforcement verified end-to-end — a device row with `timezoneOffsetMinutes: -420` ingesting `Jul 21 08:00` header time stored **exactly 15:00 UTC**.
+- Verified: `tsc` clean, gate **879/879** (+#520; #513 updated to the 3-arg normalize calls), parser suites green (corpus 397, universal-norm 19, health 15, affinity 17, source-config 26), new `tests/extraction-depth.test.ts` **12/12** wired into CI.
+
 ## [2.421.0] - 2026-07-22
 
 ### Added (Round 277 — per-source config enforcement, multi-line events, header-CSV)

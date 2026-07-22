@@ -75,6 +75,8 @@ jobs:
         run: npx tsx tests/ai-promotion-extraction.test.ts
       - name: Per-source config enforcement + multi-line joining + header-CSV
         run: npx tsx tests/source-config-and-multiline.test.ts
+      - name: Extraction depth + residual field harvest (ECS labels)
+        run: npx tsx tests/extraction-depth.test.ts
       - name: Vulnerability scanner (CVE matching)
         run: npx tsx tests/vuln-scanner.test.ts
       - name: Dependency + Windows-update scanning (SCA lockfiles, ecosystem grouping)

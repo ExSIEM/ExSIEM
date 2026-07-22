@@ -392,7 +392,7 @@ export default function({ lines, sourceIp, fastLane, srcTzOffsetMin }: { lines: 
         effectiveLevel = (LEVEL_RANK[p.level] ?? 1) >= (LEVEL_RANK[level] ?? 1) ? p.level : level;
         // Universal normalization: ECS tree built from the parse result, on the
         // worker thread (parallel across the pool, off the main event loop).
-        normalizedPayload = normalizeParsedLine(p as any) as Record<string, unknown> | undefined;
+        normalizedPayload = normalizeParsedLine(p as any, undefined, syslog.raw) as Record<string, unknown> | undefined;
       }
     } catch { /* keep defaults */ }
 

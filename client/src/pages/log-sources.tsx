@@ -2175,6 +2175,7 @@ interface ParseHealthSourceRow {
   fallbackPct: number;
   dominantParser: string;
   dominantSharePct: number;
+  extractionDepthPct?: number;
   distribution: Record<string, number>;
   windowStart: string;
   drift?: "fallback-spike" | "dominant-change";
@@ -2251,6 +2252,7 @@ function ParseHealthSection() {
                     <th className="py-2 pr-4">Dominant parser</th>
                     <th className="py-2 pr-4">Share</th>
                     <th className="py-2 pr-4">Fallback</th>
+                    <th className="py-2 pr-4">Depth</th>
                     <th className="py-2 pr-4">Events</th>
                     <th className="py-2 pr-4">Status</th>
                   </tr>
@@ -2264,6 +2266,7 @@ function ParseHealthSection() {
                       <td className="py-2 pr-4">
                         <Badge variant={fallbackBadge(s.fallbackPct)}>{s.fallbackPct}%</Badge>
                       </td>
+                      <td className="py-2 pr-4">{s.extractionDepthPct !== undefined ? `${s.extractionDepthPct}%` : "—"}</td>
                       <td className="py-2 pr-4">{s.total.toLocaleString()}</td>
                       <td className="py-2 pr-4">
                         {s.drift === "fallback-spike" && <Badge variant="destructive">Parse degraded</Badge>}

@@ -6093,10 +6093,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/skipIocScan/.test(ln),
     "logNormalizer: hot-path callers must skip the duplicate IOC re-scan (parser already extracted IOCs)");
   const lg = read("server/logGate.ts");
-  ok(/normalizedPayload: normalizeParsedLine\(parsed as any\)/.test(lg),
+  ok(/normalizedPayload: normalizeParsedLine\(parsed as any, undefined, text\)/.test(lg),
     "logGate: the store branch must attach the ECS tree to GateResult");
   const sw = read("server/syslogWorker.ts");
-  ok(/normalizedPayload = normalizeParsedLine\(p as any\)/.test(sw),
+  ok(/normalizedPayload = normalizeParsedLine\(p as any, undefined, syslog\.raw\)/.test(sw),
     "syslogWorker: the parse-ok branch must build the ECS tree worker-side");
   const rt = read("server/routes.ts");
   ok((rt.match(/normalizedPayload: gate\.normalizedPayload/g) || []).length >= 2,
@@ -6218,6 +6218,25 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "agent multiline joiner: bounded (lines/bytes) with a flush timer");
   ok(/multilineJoin: getBool\("MULTILINE_JOIN", "multilineJoin", false\)/.test(read("agent/exsiem-agent.js")),
     "agent: multi-line joining is OPT-IN (changes event counts — never a silent default)");
+}
+
+// ── 520. Extraction depth + residual field harvest (Round 278) ──
+{
+  // "Parsers extract the majority of the data" is measurable and self-correcting:
+  // residual k=v pairs land in ECS labels; parser health tracks depth per source.
+  const ln = read("server/logNormalizer.ts");
+  ok(/labels\?: Record<string, string>;/.test(ln) && /_RESIDUAL_MAX = 24/.test(ln),
+    "logNormalizer: residual harvest into ECS labels must exist, bounded at 24 pairs");
+  ok(/_RESIDUAL_SKIP/.test(ln) && /rawText\.length <= 16_384/.test(ln),
+    "logNormalizer: harvest must skip first-class keys and bound the scanned text");
+  const ph = read("server/parserHealth.ts");
+  ok(/depthTokens/.test(ph) && /extractionDepthPct/.test(ph) && /depthTokens >= 20/.test(ph),
+    "parserHealth: extraction depth aggregated per source, reported only with a meaningful sample");
+  const lg = read("server/logGate.ts");
+  ok(/tokens >= 4 && parsed/.test(lg) && /recordParse\(tenantId, source, parsed\?\.parserUsed \?\? "unparsed", depth\)/.test(lg),
+    "logGate: depth computed for structured lines and passed to recordParse");
+  ok(/normalizeParsedLine\(parsed as any, undefined, text\)/.test(lg),
+    "logGate: raw text threaded to the normalizer so the residual harvest runs on stored rows");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

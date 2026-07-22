@@ -226,6 +226,10 @@ export interface NormalizedPayload {
     type?: string;
     rows_affected?: number;
   };
+  // ECS labels: residual structured pairs a vendor parser matched but did not
+  // extract into first-class fields (the shallow-parse remainder — see
+  // normalizeParsedLine's residual harvest).
+  labels?: Record<string, string>;
 }
 
 export interface NormalizedLogResult {
@@ -538,9 +542,21 @@ const _NORM_FIELD_ALIASES: Record<string, string> = {
 // bulky text duplicates that would bloat winlog.event_data / IOC scans.
 const _NORM_SKIP_KEYS = new Set(["raw", "rawLine", "originalMessage", "message", "parserUsed", "gateReason"]);
 
+// Keys already represented by first-class columns/sections — never duplicated
+// into labels by the residual harvest.
+const _RESIDUAL_SKIP = new Set([
+  "src", "srcip", "src_ip", "source_ip", "sourceip", "dst", "dstip", "dst_ip", "destination_ip",
+  "user", "username", "user_name", "action", "act", "status", "outcome", "port", "dstport",
+  "dst_port", "srcport", "src_port", "proto", "protocol", "host", "hostname", "devname",
+  "msg", "message", "date", "time", "timestamp", "level", "severity", "eventtime", "logid",
+]);
+const _RESIDUAL_MAX = 24;
+const _RESIDUAL_KEY_RE = /\b([A-Za-z_][\w.-]{0,63})=("[^"]{1,256}"|[^\s"]{1,256})/g;
+
 export function normalizeParsedLine(
   parsed: ParsedLineLike,
   extraRaw?: Record<string, unknown>,
+  rawText?: string,
 ): NormalizedPayload | undefined {
   if (!_HOT_NORM_ON) return undefined;
   try {
@@ -568,8 +584,28 @@ export function normalizeParsedLine(
         if (v !== undefined && v !== null && v !== "" && flat[alias] === undefined) flat[alias] = v;
       }
     }
-    if (Object.keys(flat).length === 0) return undefined;
+    if (Object.keys(flat).length === 0 && !rawText) return undefined;
     const np = doNormalize(flat, { skipIocScan: true }).normalizedPayload;
+    // Residual harvest: structured k=v pairs present in the raw line that the
+    // parser did NOT lift into first-class fields land in ECS labels — so a
+    // shallow vendor parse still surfaces ALL the device's structured data for
+    // search/pivot (and the extraction-depth metric can see what remains).
+    if (rawText && rawText.length <= 16_384) {
+      let labels: Record<string, string> | undefined;
+      let n = 0;
+      _RESIDUAL_KEY_RE.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while (n < _RESIDUAL_MAX && (m = _RESIDUAL_KEY_RE.exec(rawText)) !== null) {
+        const key = m[1].toLowerCase();
+        if (_RESIDUAL_SKIP.has(key)) continue;
+        let v = m[2];
+        if (v.startsWith('"') && v.endsWith('"')) v = v.slice(1, -1);
+        if (!v) continue;
+        (labels ??= {})[m[1]] = v;
+        n++;
+      }
+      if (labels) np.labels = { ...labels, ...(np.labels ?? {}) };
+    }
     return Object.keys(np).length > 0 ? np : undefined;
   } catch {
     return undefined; // enrichment is best-effort; never fail ingest over it
