@@ -908,6 +908,14 @@ export class DatabaseStorage implements IStorage {
         lastLoginAt: users.lastLoginAt,
         loginAttempts: users.loginAttempts,
         lockedUntil: users.lockedUntil,
+        // isActive MUST be projected: every deactivation guard on the OIDC, SAML,
+        // and API-key paths is written `(dbUser as any).isActive === false`. When
+        // this column is omitted the field is `undefined`, so `undefined === false`
+        // is always false and NONE of those guards ever fire — a deactivated /
+        // offboarded user could re-login via SSO and their API keys kept
+        // authenticating. (Native login reads the full row separately, which masked
+        // the bug.) Select it so those checks work as written.
+        isActive: users.isActive,
         eulaAcceptedAt: users.eulaAcceptedAt,
         eulaVersion: users.eulaVersion,
         tenantId: users.tenantId,
@@ -956,6 +964,8 @@ export class DatabaseStorage implements IStorage {
         lastLoginAt: users.lastLoginAt,
         loginAttempts: users.loginAttempts,
         lockedUntil: users.lockedUntil,
+        // See getUser: isActive must be projected or deactivation guards are dead.
+        isActive: users.isActive,
         eulaAcceptedAt: users.eulaAcceptedAt,
         eulaVersion: users.eulaVersion,
         tenantId: users.tenantId,
