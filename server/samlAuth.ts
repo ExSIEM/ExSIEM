@@ -26,6 +26,38 @@ const SAML_DEFAULT_TENANT_ID = process.env.SAML_DEFAULT_TENANT_ID || "";
 
 export function isSamlEnabled(): boolean { return SAML_ENABLED && !!SAML_ENTRY_POINT && !!SAML_CERT; }
 
+// Single-use guard for SAML assertions. validateInResponseTo:"ifPresent" binds a
+// SP-initiated Response to its outstanding AuthnRequest, but an IdP-initiated
+// (unsolicited) Response carries no InResponseTo and so bypasses node-saml's
+// request cache — a validly-signed assertion captured from a proxy/TLS-terminator
+// log can then be POSTed to the ACS repeatedly within its NotOnOrAfter window. We
+// track each assertion ID once (per process; consistent with node-saml's own
+// in-memory InResponseTo cache) so a replayed assertion is rejected regardless of
+// whether it is solicited. TTL comfortably exceeds a typical 2-5 min assertion
+// validity plus clock skew.
+const seenAssertionIds = new Map<string, number>(); // assertionId -> expiry ms
+const ASSERTION_REPLAY_TTL_MS = 10 * 60 * 1000;
+const ASSERTION_CACHE_MAX = 50_000;
+export function samlAssertionIsReplay(id: string, nowMs: number = Date.now()): boolean {
+  // Opportunistic sweep to bound memory.
+  if (seenAssertionIds.size > ASSERTION_CACHE_MAX) {
+    for (const [k, exp] of seenAssertionIds) if (exp <= nowMs) seenAssertionIds.delete(k);
+    if (seenAssertionIds.size > ASSERTION_CACHE_MAX) seenAssertionIds.clear();
+  }
+  const prev = seenAssertionIds.get(id);
+  if (prev && prev > nowMs) return true; // already used within its window → replay
+  seenAssertionIds.set(id, nowMs + ASSERTION_REPLAY_TTL_MS);
+  return false;
+}
+
+function extractAssertionId(profile: any): string | undefined {
+  try {
+    const a = profile?.getAssertion?.();
+    const id = a?.$?.ID ?? a?.ID;
+    return typeof id === "string" && id ? id : undefined;
+  } catch { return undefined; }
+}
+
 export function registerSamlStrategy() {
   if (!isSamlEnabled()) { log.info("SAML not configured — skipping"); return; }
 
@@ -46,6 +78,14 @@ export function registerSamlStrategy() {
     },
     async (profile: any, done: any) => {
       try {
+        // Reject a replayed assertion (covers the IdP-initiated/unsolicited path
+        // that carries no InResponseTo and so bypasses node-saml's request cache).
+        const assertionId = extractAssertionId(profile);
+        if (assertionId && samlAssertionIsReplay(assertionId)) {
+          log.warn("SAML assertion replay rejected", { assertionId });
+          return done(new Error("SAML assertion already used"));
+        }
+
         const email = profile[SAML_EMAIL_CLAIM] || profile.email || profile.nameID;
         if (!email) return done(new Error("No email in SAML assertion"));
 
@@ -92,6 +132,14 @@ export function registerSamlStrategy() {
         }
         const row = (await db.select().from(users).where(eq(users.id, userId)).limit(1))[0];
         if (!row) return done(new Error("SAML user not found after upsert"));
+        // Refuse a deactivated account at the handshake (the native and OIDC paths
+        // reject isActive===false too). isAuthenticated re-checks per request, but
+        // completing the login mints a cookie and a misleading login_success — fail
+        // closed here instead.
+        if ((row as any).isActive === false) {
+          log.warn("SAML login refused: account is deactivated", { email });
+          return done(null, false);
+        }
         // Shape the SAML principal like the OIDC one so the passport branch of
         // isAuthenticated() actually works. That branch REQUIRES `expires_at` (session
         // validity) and reads `claims.sub` for the per-request DB re-read of role/tenant.
@@ -116,6 +164,11 @@ export function registerSamlStrategy() {
     // refusal so no code path can ever auto-link SSO onto a local password account.
     async (profile: any, done: any) => {
       try {
+        const assertionId = extractAssertionId(profile);
+        if (assertionId && samlAssertionIsReplay(assertionId)) {
+          log.warn("SAML assertion replay rejected (idp-initiated path)", { assertionId });
+          return done(new Error("SAML assertion already used"));
+        }
         const email = profile[SAML_EMAIL_CLAIM] || profile.email || profile.nameID;
         if (!email) return done(new Error("No email in SAML assertion"));
         const existing = await db.select().from(users).where(eq(users.email, email)).limit(1);
@@ -125,6 +178,10 @@ export function registerSamlStrategy() {
           if (existing[0].passwordHash) {
             log.warn("IdP-initiated SAML login refused: email matches a password-based local account", { email });
             return done(new Error("This email belongs to a password-based account; SSO auto-link is not permitted"));
+          }
+          if ((existing[0] as any).isActive === false) {
+            log.warn("IdP-initiated SAML login refused: account is deactivated", { email });
+            return done(null, false);
           }
           return done(null, existing[0]);
         }
