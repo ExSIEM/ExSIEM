@@ -92,6 +92,7 @@ var (
 	statProcessed atomic.Int64
 	statDetected  atomic.Int64
 	statErrors    atomic.Int64
+	statPunted    atomic.Int64
 	startTime     = time.Now()
 )
 
@@ -117,6 +118,20 @@ func (p *processor) processMessage(msg kafka.Message) {
 
 	// Parse the log line
 	parsed := parser.Parse(raw.Line)
+
+	// Punt lane (fidelity contract): this processor knows the structural
+	// formats (CEF/LEEF/syslog/JSON/…) but NOT the Node side's 3,864-parser
+	// vendor chain, custom tenant parsers, or AI promotion. A line our parsers
+	// can't claim must NOT be frozen as "raw" at PB rates — when PUNT_TOPIC is
+	// set, forward it for full-fidelity parsing instead of storing. If the
+	// punt produce fails, fall through and store raw: defer fidelity, never
+	// lose data.
+	if parsed.ParserUsed == "raw" && p.cfg.PuntTopic != "" {
+		if p.punt(raw) {
+			statPunted.Add(1)
+			return
+		}
+	}
 
 	// MITRE ATT&CK pattern matching
 	detections := mitre.Match(parsed.Message)
@@ -175,6 +190,25 @@ func (p *processor) processMessage(msg kafka.Message) {
 		p.publishDetection(detection)
 		statDetected.Add(1)
 	}
+}
+
+// punt forwards an unparseable-here line to the Node full-parse lane.
+// Returns false on any produce error so the caller stores the raw row instead.
+func (p *processor) punt(raw RawLogMessage) bool {
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := p.producer.WriteMessages(ctx, kafka.Message{
+		Topic: p.cfg.PuntTopic,
+		Key:   []byte(raw.TenantID),
+		Value: b,
+	}); err != nil {
+		return false
+	}
+	return true
 }
 
 func (p *processor) publishDetection(d DetectionMessage) {
@@ -328,8 +362,8 @@ func main() {
 				eps := float64(now-lastCount) / 10.0
 				lastCount = now
 				stats := chWriter.Stats()
-				fmt.Printf("[stats] processed=%d detected=%d errors=%d EPS=%.0f ch_inserted=%d ch_dropped=%d\n",
-					now, statDetected.Load(), statErrors.Load(), eps,
+				fmt.Printf("[stats] processed=%d detected=%d errors=%d punted=%d EPS=%.0f ch_inserted=%d ch_dropped=%d\n",
+					now, statDetected.Load(), statErrors.Load(), statPunted.Load(), eps,
 					stats["inserted"], stats["dropped"],
 				)
 			}

@@ -497,7 +497,12 @@ func parseJSON(line string) *ParsedLog {
 	level := stringField(obj, "level", "severity", "loglevel")
 	level = normalizeLevel(level)
 	ip := stringField(obj, "src_ip", "source_ip", "ClientIP", "ipAddress", "callerIp")
-	user := stringField(obj, "user", "username", "actor", "principal")
+	// Actor-ish keys BEFORE subject/member-ish ones: audit records (GitHub
+	// et al) carry both the actor ("actor") and the affected account ("user")
+	// — the security-relevant identity is who PERFORMED the action, and the
+	// Node vendor chain extracts the actor. Preferring "user" first made this
+	// lane contradict Node on such lines (a parity-contract mis-claim).
+	user := stringField(obj, "actor", "principal", "user", "username")
 	ts := parseTimestamp(obj)
 
 	return &ParsedLog{

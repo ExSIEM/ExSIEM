@@ -1,13 +1,13 @@
 # ExSIEM Supported Log Sources
 
-ExSIEM ships **3,869 parser implementations** (`server/logParsers.ts`) with
+ExSIEM ships **3,864 parser implementations** (`server/logParsers.ts`) with
 auto-detection. Send any log via syslog, HTTP API, or file upload — ExSIEM
 identifies the format and normalizes it automatically. **This document catalogs the
 major vendor families** as a curated, human-readable reference; the table below is a
 highlighted subset, **not** the full parser list.
 
 > **Parser counts, defined** (these measure different things — see SOC audit F-12):
-> - **Parser implementations:** ~3,869 `parseXxx` functions in `server/logParsers.ts`
+> - **Parser implementations:** ~3,864 `parseXxx` functions in `server/logParsers.ts`
 >   (the number in the README headline and the `## Log Parser Coverage` section).
 > - **Documented vendor families:** the curated table in this file (a readable subset
 >   of the most common vendors/formats, not every implementation).

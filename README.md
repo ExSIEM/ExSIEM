@@ -9,9 +9,11 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.424.0** | Free & Open Source | Enterprise-Grade Security | **3,869 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.425.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.424.0) — Round 280: petabyte-scale S1 — the ClickHouse tier is live-verified for the first time (and it wasn't going to work), plus a CH-primary read mode.** First-ever bring-up against a real engine (embedded ClickHouse 25.8 via the new chdb-backed `tools/ch-dev-server.py`, `npm run ch:dev` — no clickhouse-server binary, no Docker) surfaced **three latent wire-format defects** that would have broken any stock deployment: ISO-`Z` timestamp inserts rejected by `date_time_input_format=basic` (every batch insert threw → dual-write silently degraded to PG-only forever), strict `{x:DateTime64}` param casts rejecting ISO-`Z` (every time-bounded CH query failed → ExQL fan-out silently served ZERO ClickHouse rows), and naive read-back strings parsed in the local timezone (CH-tier rows skewed by the server/client offset). All fixed stock-server-safe; timestamps now round-trip to the exact millisecond UTC. New **`EXQL_CH_PRIMARY=on`** makes ClickHouse the primary event tier — consulted on EVERY time-bounded query, the PB-scale posture where PG shrinks to a hot buffer (live-proved: a CH-only row invisible with the flag off is served with it on, plan-labeled and tier-labeled). Dual-write **tier parity proven under stress**: 67k-EPS burst + flood-limited runs → PG vs CH counts matched exactly (zero divergence); paced within per-source thresholds → **4,000/4,000 (100.0%)** to both stores. Schema v2 codecs (`DoubleDelta` timestamps, `ZSTD(3)` messages), 17-check live suite (self-skips without `CLICKHOUSE_URL`), invariants #521–#524 (gate 889), roadmap in `docs/PETABYTE-SCALE.md`. Honesty note: dev-shim throughput is a correctness harness, not a CH-server benchmark — 12.8k EPS (PG COPY) remains the proven pipeline number until the S3 reproducible harness.
+> **Latest (2.425.0) — Round 281: enterprise parsing — 1,635 dead parsers found (1,601 wired, 34 duplicates deleted), five shadowing collisions fixed, and the Go firehose lane gets an enforced parity + punt contract.** A reachability audit found **42% of all parser functions were unreachable dead code** — whole authored vendor batches (identity/SIEM/MDM/GRC, the AD-security batch, HAProxy) with no dispatch sites, silently counted in the README number. A hard-asserted codemod wired all 1,601 real parsers late-chain (after the hand-ordered vendor chain, before kv-generic — adds coverage, can never steal; warm-path cost unchanged thanks to the affinity memo) and a new gate invariant re-runs the reachability scan forever: **a parser without a call site can no longer exist**. Five documented parser-shadowing collisions fixed and corpus-locked (Forcepoint's `action=DROP` land-grab, Prisma's bare-`policyId` JSON grab that also leaked `[object Object]` usernames, google-workspace's bare `actor.email` grab, OpsGenie/Lacework's generic `{alertId,severity,status}` grabs, and generic-Cisco mangling ASA connection direction + FTD ports) — with the Microsoft cloud-security batch now dispatching BEFORE generic alert-shape batches. Corpus 665 → **678/678**. For PB scale, the Go lane (bench: **~133k EPS/core mixed** vs Node's ~50k warm) now has an ENFORCED fidelity contract: `tools/parity-go-node.mjs` proves over the whole corpus that Go **may punt, never mis-claim** (293/293 identity-field agreement, 0 violations — one real divergence found and fixed), and a new **punt topic** forwards Go-unparseable lines to Node's full 3,864-parser chain (`PUNT_TOPIC` + `PUNT_CONSUMER=on`) instead of freezing them as raw. Parser count corrected to the honest 3,864. Gate 902/902, smoke 13,882.
+>
+> **(2.424.0) — Round 280: petabyte-scale S1 — the ClickHouse tier is live-verified for the first time (and it wasn't going to work), plus a CH-primary read mode.** First-ever bring-up against a real engine (embedded ClickHouse 25.8 via the new chdb-backed `tools/ch-dev-server.py`, `npm run ch:dev` — no clickhouse-server binary, no Docker) surfaced **three latent wire-format defects** that would have broken any stock deployment: ISO-`Z` timestamp inserts rejected by `date_time_input_format=basic` (every batch insert threw → dual-write silently degraded to PG-only forever), strict `{x:DateTime64}` param casts rejecting ISO-`Z` (every time-bounded CH query failed → ExQL fan-out silently served ZERO ClickHouse rows), and naive read-back strings parsed in the local timezone (CH-tier rows skewed by the server/client offset). All fixed stock-server-safe; timestamps now round-trip to the exact millisecond UTC. New **`EXQL_CH_PRIMARY=on`** makes ClickHouse the primary event tier — consulted on EVERY time-bounded query, the PB-scale posture where PG shrinks to a hot buffer (live-proved: a CH-only row invisible with the flag off is served with it on, plan-labeled and tier-labeled). Dual-write **tier parity proven under stress**: 67k-EPS burst + flood-limited runs → PG vs CH counts matched exactly (zero divergence); paced within per-source thresholds → **4,000/4,000 (100.0%)** to both stores. Schema v2 codecs (`DoubleDelta` timestamps, `ZSTD(3)` messages), 17-check live suite (self-skips without `CLICKHOUSE_URL`), invariants #521–#524 (gate 889), roadmap in `docs/PETABYTE-SCALE.md`. Honesty note: dev-shim throughput is a correctness harness, not a CH-server benchmark — 12.8k EPS (PG COPY) remains the proven pipeline number until the S3 reproducible harness.
 >
 > **(2.423.0) — Round 279: ecosystem breadth — real-data parser corpus expanded 397 → 665 verified vendor lines.** The one area Splunk-class tools still clearly led (vendor-family coverage proven against real data) narrows sharply: **distinct vendor parsers exercised by the CI corpus jumped 137 → 293**. Every added line was machine-verified to route to a genuine (non-generic) vendor parser and extract its fields — dropped otherwise, so the number is honest, not aspirational. New families across firewall/NGFW (OPNsense, Stormshield, Zyxel, Sangfor, Cato, Versa, NSX-T, Panorama, Illumio, AWS/Azure Network Firewall, SD-WAN, Tufin/AlgoSec/FireMon), identity/SSO/PAM (CyberArk, Pulse Secure, RSA SecurID, BeyondTrust, Delinea, Keycloak, ForgeRock, PingFederate, Vault, ADFS, Teleport, Cisco AnyConnect), cloud/SaaS (AWS Macie/Inspector/Security-Hub/Bedrock, Azure Firewall/Front-Door/OpenAI, GCP Cloud-Armor/SCC, OCI/Alibaba/Tencent, Vertex AI), endpoint/email (HarfangLab, Cynet, Sekoia, Sublime, Cofense, IRONSCALES, Abnormal, Agari, Vade), IDS/DLP/WAF (Suricata-class NDR, Symantec/Digital-Guardian/Code42 DLP, Wallarm/Signal-Sciences/Imperva/Fastly WAF, threat-intel feeds), and web/db/net (Tomcat, Spring Boot, Envoy, Kong, Arista, A10, Ruckus, Avi). Corpus authoring also surfaced a dead parser (`parseSemperisADFRSyslog`, no dispatch site) — tracked for a follow-up. tsc clean, count-consistency + security gate green.
 >
@@ -5099,7 +5101,7 @@ CPU/RAM/disk usage, and bulk revoke.
 
 - **100% Free** — no license fees, no EPS caps, no feature gates
 - **AI-Native** — MITRE ATT&CK threat detection built into the ingestion pipeline
-- **Works Day One** — 1,802+ out-of-box correlation rules, 3,869 log parsers, 60 MITRE technique detectors
+- **Works Day One** — 1,802+ out-of-box correlation rules, 3,864 log parsers, 60 MITRE technique detectors
 - **Any AI Model** — OpenAI, Anthropic, Ollama (local CPU), vLLM, llamafile, or any OpenAI-compatible API
 - **Universal Log Ingestion** — syslog (RFC 3164/5424), JSON/NDJSON, CEF, LEEF, file upload, REST API — all normalized to the same schema
 - **Splunk-Style Storage** — hot/warm/cold/frozen tiering with automatic data lifecycle
@@ -5169,7 +5171,7 @@ CPU/RAM/disk usage, and bulk revoke.
 ```
                     ┌─────────────────────────────────────────────┐
   Syslog UDP/TCP    │              ExSIEM Server                  │
-  ──────────────────►  Log Parser (3,869 parsers, all formats)    │
+  ──────────────────►  Log Parser (3,864 parsers, all formats)    │
                     │       │                                     │
   HTTP API Ingest   │       ▼  NormalizedLog schema               │
   ──────────────────►  Zero-Drop Ingest (spool → durable queue)   │
@@ -5281,7 +5283,7 @@ CPU/RAM/disk usage, and bulk revoke.
 
 **60 MITRE Techniques** across all 14 tactics.
 
-**3,869 Log Parsers** covering every major vendor and format — see [Log Parser Coverage](#log-parser-coverage) below.
+**3,864 Log Parsers** covering every major vendor and format — see [Log Parser Coverage](#log-parser-coverage) below.
 
 **400+ SOAR Playbooks** including incident response templates for ransomware, brute force, data exfiltration, insider threat, cloud compromise, and more.
 
@@ -5289,7 +5291,7 @@ CPU/RAM/disk usage, and bulk revoke.
 
 ## Log Parser Coverage
 
-ExSIEM ships with **3,869 log parsers** in `server/logParsers.ts`. Every parser normalizes its input into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
+ExSIEM ships with **3,864 log parsers** in `server/logParsers.ts`. Every parser normalizes its input into a unified `NormalizedLog` schema for downstream correlation, AI analysis, and storage.
 
 Parser quality is enforced in CI with a **real-data corpus**: 397 authentic vendor log lines across firewalls, EDR, cloud, IDS/WAF/proxy, web/DB/OS, and email/VPN/network (`tests/fixtures/parser-corpus/`). Every line must route to its vendor parser (never a generic fallback) and extract the expected fields (source IP, action, user, protocol, port) — see `tests/parser-corpus.test.ts`.
 

@@ -2,6 +2,32 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.425.0] - 2026-07-22
+
+### Fixed (Round 281 — enterprise parsing: 1,635 of 3,898 parsers were DEAD CODE, plus five shadowing collisions)
+A reachability audit of `server/logParsers.ts` found **1,635 of 3,898 `parse*` functions were never called** — whole authored vendor batches (B201–B2xx identity/SIEM/MDM/GRC families, the Tenable/Semperis/Netwrix AD-security batch, `parseHAProxyLog`, …) had no dispatch sites, plus 34 auto-generated `DupNNNNN` duplicate leftovers. The README parser count included all of them.
+
+- **`tools/codemod-wire-dead-parsers.mjs`**: deleted the 34 duplicates and wired all **1,601** real parsers into the dispatch chain in one late-chain block — inserted AFTER the entire hand-ordered vendor chain and before the kv-generic fallback, so a newly wired parser can only claim lines no earlier parser recognized (adds coverage, can never steal). Hard-asserted counts; a re-scan proves zero dead parsers remain. Steady-state cost is absorbed by the parser-affinity memo (warm path unchanged at ~12–22µs; only cold no-match lines pay the extra string gates — bench: kv-generic cold worst case 1.68ms → 17µs warm, 97x).
+- **Five parser-shadowing collisions fixed** (each reproduced live before fixing, each locked by a corpus line):
+  - `parseForcepoint` claimed ANY line with `action=DROP/ALLOW` + `src_ip=` (a generic firewall kv shape) — now requires a vendor token (forcepoint/stonesoft/SMC/NodeId=/situation=).
+  - `parsePrismaExtJson` claimed ANY JSON with a bare `policyId` (stole MCAS alerts and leaked the user OBJECT into the user column) — now requires a Prisma-distinctive field; user coerced to strings only.
+  - `parseGoogleWorkspace` claimed ANY JSON with `actor.email` — now requires the Google id wrapper or actor.email TOGETHER WITH the Workspace `events[]` array.
+  - `parseOpsGenieJson` / `parseLaceworkJson` claimed the generic `{alertId, severity, status}` alert shape — both now require vendor-distinctive signals; and the **Microsoft Cloud Security batch (MCAS/M365 Defender/Purview/Entra/…) now dispatches BEFORE the generic SIEM/ITSM alert batches** (specific gates before generic-shape gates). `parseMCASAlert` itself tightened (bare policyId no longer claims — Lacework carries it too).
+  - Generic `parseCiscoSyslog` mangled ASA connection lines (dst=src, port=src-port via positional IP extraction) and FTD ports (SrcPort matched before DstPort) — ASA `Built/Teardown … for X to Y` lines now decline to the dedicated `parseCiscoASASyslog` (directionally correct src/dst/port), AAA/WebVPN lines keep the generic parser's user extraction, and DstPort is preferred.
+- README/docs parser count corrected to the honest **3,864** (was 3,869 including dead code); the count-consistency test now compares docs↔README dynamically.
+
+### Added (Round 281 — PB-scale parse lane: Go↔Node parity contract + punt topic)
+The Go processor is the petabyte-scale parse lane (bench on this 4-core box: **~7.5µs/line mixed workload single-goroutine ≈ 133k EPS/core**; JSON 4.0µs, CEF 8.1µs). Its division of labor with Node is now an ENFORCED contract:
+
+- **Punt lane**: `PUNT_TOPIC` (go-processor env) — lines the Go structural parsers can't claim (`ParserUsed=="raw"`) are forwarded to Kafka for the Node full chain instead of being frozen as raw; a punt produce failure falls back to storing raw (defer fidelity, never lose data). New `punted=` counter in the stats line.
+- **Node punt consumer** (`server/puntConsumer.ts`, opt-in `PUNT_CONSUMER=on`, topic `KAFKA_PUNT_TOPIC` default `exsiem.punt-logs`): punted lines flow through `processIngestedLogs` — the identical gate/UUID/dual-write/detection path as every HTTP ingest surface.
+- **`tools/parity-go-node.mjs` + `go-processor/cmd/parity`**: runs every CI-corpus line through BOTH parsers and enforces "Go may punt, never mis-claim" — any identity field (source/dest IP, port, user) Go extracts must agree with the Node vendor chain. Result on the 678-line corpus: **293 claims / 293 agree / 385 punts / 0 mis-claims** (one real divergence found and fixed: Go's generic JSON preferred the affected `user` over the `actor` on audit records — actor-first now, matching Node).
+- Gate invariants **#525–#527** (gate now 902): zero dead parsers forever (reachability re-scan), tightened gates + Microsoft-before-generic dispatch order, and the punt contract (raw+topic → punt; produce-failure → store; consumer → processIngestedLogs).
+
+### Verified (Round 281)
+- Corpus **678/678** (13 new lines lock every fix: MCAS un-stolen ×2, ASA directional dst/port, FTD DstPort, Forcepoint vendor-token, Prisma/GWS/OpsGenie/Lacework legit lines still route, Semperis/TenableAD/HAProxy newly reachable); parser-completeness, count-consistency (10/10), affinity (17/17) green.
+- Go: `go build`/`go vet`/`go test` green; parity harness 0 violations; tsc; security gate **902/902**; smoke 13,882.
+
 ## [2.424.0] - 2026-07-22
 
 ### Fixed (Round 280 — petabyte-scale S1: the ClickHouse tier is live-verified for the first time, and it wasn't going to work)

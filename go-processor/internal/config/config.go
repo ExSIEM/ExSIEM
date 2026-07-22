@@ -21,6 +21,12 @@ type Config struct {
 	AIBatchSize     int
 	AISampleRate    float64
 	LogLevel        string
+	// PuntTopic, when non-empty, enables the fidelity-preserving punt lane:
+	// lines this processor's format parsers cannot claim (ParserUsed=="raw")
+	// are forwarded to this Kafka topic for the Node side's full vendor chain
+	// (3,864 parsers + custom parsers + AI promotion) instead of being stored
+	// as raw. Empty (default) keeps the historical store-raw behavior.
+	PuntTopic       string
 }
 
 func Load() *Config {
@@ -52,6 +58,7 @@ func Load() *Config {
 		AIBatchSize:    aiBatchSize,
 		AISampleRate:   aiSampleRate,
 		LogLevel:       getEnvDefault("LOG_LEVEL", "info"),
+		PuntTopic:      os.Getenv("PUNT_TOPIC"),
 	}
 }
 

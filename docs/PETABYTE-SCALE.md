@@ -68,18 +68,28 @@ correctness harness, not a ClickHouse-server benchmark. The proven pipeline
 number remains 12.8k EPS (PG COPY, 4 cores); CH-server EPS/node claims wait
 for the S3 harness against a real clickhouse-server.
 
-## Phase S2 — Go firehose parse lane (next)
+## Phase S2 — Go firehose parse lane  ◐ (contract + punt shipped in v2.425.0)
 
-`go-processor/` (Kafka consumer → parser → ClickHouse writer, already in-repo)
-becomes the high-volume lane:
+`go-processor/` (Kafka consumer → parser → ClickHouse writer) is the
+high-volume lane. Shipped so far:
 
-- Port the structural gates + the affinity-pinned top-vendor formats to Go;
-  the Node side keeps the 293-parser long tail, custom parsers, and AI parsers
-  via a Kafka punt topic — zero coverage loss, Go handles the firehose.
-- Kafka consumer groups give linear scale-out per partition
-  (partition by tenant/source).
-- Deliverable: 500k–1M EPS per Go node, benched with the same rigor as the
-  12.8k number (sustained, 0-drop, DB-verified).
+- **Fidelity contract, enforced**: `tools/parity-go-node.mjs` +
+  `go-processor/cmd/parity` run every CI-corpus line through BOTH parsers —
+  the Go lane may PUNT (`ParserUsed=="raw"`), but any identity field it does
+  extract must agree with the Node vendor chain. Current corpus result:
+  293 claims / 293 agree / 385 punts / **0 mis-claims**.
+- **Punt topic**: `PUNT_TOPIC` (Go side) forwards unparseable lines to Kafka
+  instead of freezing them as raw; produce failure falls back to store-raw
+  (defer fidelity, never lose data). `PUNT_CONSUMER=on` (Node side) runs
+  punted lines through `processIngestedLogs` — the same gate/UUID/dual-write
+  path as every other ingest surface, so custom parsers + AI promotion apply.
+- **Measured**: ~7.5µs/line mixed workload single-goroutine on a 4-core
+  dev box ≈ 133k EPS/core (JSON 4.0µs, CEF 8.1µs) — vs Node's ~50k EPS/core
+  warm-affinity. Consumer groups scale linearly per partition.
+
+Remaining for S2: port the affinity-pinned top-vendor formats to Go (shrinks
+the punt rate for high-volume sources), and a sustained 0-drop per-node bench
+against a real Kafka + ClickHouse pair (the S3 harness).
 
 ## Phase S3 — Scale-out proof + published benchmark harness
 

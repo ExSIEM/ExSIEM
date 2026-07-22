@@ -1460,6 +1460,13 @@ function parseCiscoSyslog(line: string): NormalizedLog | null {
   // %SEC-6-IPACCESSLOGP, ...). Accept word OR digits.
   const m = line.match(/%(\w+)-(\d)-([\w_]+):\s*(.*)/);
   if (!m) return null;
+  // ASA connection lines ("Built/Teardown … for outside:IP/port to inside:IP/port")
+  // have a DEDICATED parser (parseCiscoASASyslog) that extracts src AND dst from
+  // the directional "for …/to …" pairs. This generic facility parser claimed them
+  // first and used positional extractIPs, which picked the parenthesized repeat of
+  // the SOURCE ip as the destination (dst=src, port=src-port). Decline just that
+  // shape — AAA/WebVPN/%ASA auth lines stay here for their user extraction.
+  if (/%ASA-\d-\d{6}/.test(line) && /\bfor\s+\w+:[\d.]+\/\d+.*\bto\s+\w+:[\d.]+\/\d+/i.test(line)) return null;
 
   const severityNum = parseInt(m[2]);
   const facility = m[1].toUpperCase();
@@ -1490,9 +1497,14 @@ function parseCiscoSyslog(line: string): NormalizedLog | null {
   // ASA "outside:1.2.3.4/443", IOS ACL "1.2.3.4(443)".
   const protocol = msg.match(/\bProtocol:\s*(\w+)/i)?.[1]?.toLowerCase()
     ?? msg.match(/\b(TCP|UDP|ICMP|ICMPV6|GRE|ESP|AH|SCTP)\b/i)?.[1]?.toLowerCase();
+  // DstPort BEFORE SrcPort: FTD structured lines list "SrcPort: N, DstPort: M"
+  // and the old (?:Src|Dst) alternation matched whichever came FIRST in the
+  // text — storing the ephemeral client port as the event's port instead of
+  // the service port every detection rule pivots on (445, 3389, …).
   const port = safePort(msg.match(/\d{1,3}(?:\.\d{1,3}){3}\/(\d{1,5})/)?.[1]
     ?? msg.match(/\d{1,3}(?:\.\d{1,3}){3}\((\d{1,5})\)/)?.[1]
-    ?? msg.match(/\b(?:Src|Dst)Port:\s*(\d{1,5})/i)?.[1]);
+    ?? msg.match(/\bDstPort:\s*(\d{1,5})/i)?.[1]
+    ?? msg.match(/\bSrcPort:\s*(\d{1,5})/i)?.[1]);
   const action = /\bden(?:y|ied)\b|\bdrop|\breject|\bblock(?:ed)?\b/i.test(msg) ? "blocked"
     : /\bteardown\b|\bterminat/i.test(msg) ? "teardown"
     : /\bpermit|\ballow(?:ed)?\b|\bbuilt\b|\bbuild\b|\baccept/i.test(msg) ? "allowed"
@@ -3686,10 +3698,13 @@ function parseS3AccessLog(line: string): NormalizedLog | null {
 // ══════════════════════════════════════════════════════════════════════════════
 
 function parseGoogleWorkspace(obj: any): NormalizedLog | null {
-  // Bare obj.events steals any '{events:[...]}' shape. Require the
-  // Google-shaped id wrapper OR an actor.email — both are highly
-  // distinctive of Google Workspace audit feeds.
-  if (!obj.actor?.email && !obj.id?.applicationName && !obj.id?.uniqueQualifier) return null;
+  // Bare obj.events steals any '{events:[...]}' shape, and a bare actor.email
+  // steals OTHER vendors' alert JSON (documented collision: MCAS records carry
+  // actor.email too). Require the Google-shaped id wrapper, or actor.email
+  // TOGETHER WITH the Workspace events array — real Workspace audit records
+  // always carry events[].
+  if (!obj.id?.applicationName && !obj.id?.uniqueQualifier
+      && !(obj.actor?.email && Array.isArray(obj.events))) return null;
   const event = obj.events?.[0];
   return {
     timestamp: obj.id?.time ? new Date(obj.id.time) : new Date(),
@@ -4579,7 +4594,13 @@ function parseHuaweiUSG(line: string): NormalizedLog | null {
 //    action=DROP protocol=TCP src_ip= src_port= dst_ip= dst_port= policy=
 // ══════════════════════════════════════════════════════════════════════════════
 function parseForcepoint(line: string): NormalizedLog | null {
-  if (!/forcepoint|stonesoft|SMC|ngfw/i.test(line) && !/action=(DROP|ALLOW|DISCARD|REFUSE)/i.test(line)) return null;
+  // A vendor token is REQUIRED. The old gate also claimed on bare
+  // `action=(DROP|ALLOW|DISCARD|REFUSE)` — but `action=ALLOW src_ip=… dst_ip=…`
+  // is a generic firewall kv shape shared by many vendors, so this parser
+  // shadowed every later kv firewall parser whose lines carried those fields
+  // (documented collision from the Round-279 corpus work). NodeId=/situation=
+  // cover Stonesoft/SMC exports that omit the vendor name itself.
+  if (!/forcepoint|stonesoft|\bSMC\b|NodeId=|situation=/i.test(line)) return null;
   if (!/src_ip=|dst_ip=/i.test(line)) return null;
   const kv: Record<string, string> = {};
   const re = /(\w+)=([^\s]+)/g;
@@ -18782,28 +18803,6 @@ function parseMaaS360Syslog(line: string): NormalizedLog | null {
 }
 
 // BlackBerry UEM syslog
-//   blackberry-uem: device_id=BB-dev004 user=exec@corp.com os=BlackBerry event=activation_failed reason=auth_failure bbpolicy=Good_for_Enterprise uem_version=12.19 blackberry_alert=1
-function parseBlackBerryUEMSyslogDup16004(line: string): NormalizedLog | null {
-  if (!/\b(?:blackberry[.\-]uem|blackberry[.\-]uem[.\-]core|blackberry[.\-]work|bes12[.\-]server)\b/i.test(line)) return null;
-  if (!/\b(?:device_id=BB-|blackberry_alert=|event=activation_failed|event=device_blocked|bbpolicy=|uem_version=|reason=auth_failure)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
-  const deviceId = line.match(/device_id=(BB-\S+)/)?.[1] ?? line.match(/device_id=(\S+)/)?.[1];
-  const user = line.match(/user=(\S+)/)?.[1];
-  const event = line.match(/event=(\S+)/)?.[1] ?? "unknown";
-  const reason = line.match(/reason=(\S+)/)?.[1];
-  const policy = line.match(/bbpolicy=(\S+)/)?.[1];
-  const level = /failed|blocked|violation/i.test(event) ? "warn" : "info";
-  return {
-    timestamp: ts,
-    source: "blackberry-uem",
-    level,
-    category: "mdm",
-    message: `BlackBerryUEM: device=${deviceId ?? "?"}${user ? ` user=${user}` : ""} event=${event}${reason ? ` reason=${reason}` : ""}${policy ? ` policy=${policy}` : ""}`,
-    user,
-    rawLine: line,
-    parserUsed: "blackberry-uem-syslog",
-  };
-}
 
 // ── Batch 95 — CodeQL, GitHub Advanced Security, Horusec, Gosec, Brakeman ───────────────────────
 
@@ -19121,29 +19120,6 @@ function parseOpenShiftSyslog(line: string): NormalizedLog | null {
 }
 
 // Rancher syslog
-//   rancher-server: cluster=prod-cluster user=admin@corp.com action=delete resource=namespace name=staging reason=decommission rancher_alert=1
-function parseRancherSyslogDup16343(line: string): NormalizedLog | null {
-  if (!/\b(?:rancher[.\-]server|rancher[.\-]agent|rancher[.\-]management|cattle[.\-]cluster)\b/i.test(line)) return null;
-  if (!/\b(?:rancher_alert=|cluster=|action=delete|action=create|action=provision|cattle_cluster|rancher_user=|reason=decommission)\b/i.test(line)) return null;
-  const ts = line.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)?.[0] ?? new Date().toISOString();
-  const cluster = line.match(/cluster=(\S+)/)?.[1] ?? "unknown";
-  const user = line.match(/user=(\S+)/)?.[1] ?? line.match(/rancher_user=(\S+)/)?.[1];
-  const action = line.match(/action=(\S+)/)?.[1] ?? "unknown";
-  const resource = line.match(/resource=(\S+)/)?.[1];
-  const name = line.match(/name=(\S+)/)?.[1];
-  const reason = line.match(/reason=(\S+)/)?.[1];
-  const level = /error|fail/i.test(line) ? "error" : "info";
-  return {
-    timestamp: ts,
-    source: "rancher",
-    level,
-    category: "container-platform",
-    message: `Rancher: cluster=${cluster} action=${action}${resource ? ` ${resource}` : ""}${name ? `/${name}` : ""}${user ? ` by=${user}` : ""}${reason ? ` reason=${reason}` : ""}`,
-    user,
-    rawLine: line,
-    parserUsed: "rancher-syslog",
-  };
-}
 
 // Crossplane syslog
 //   crossplane-rbac-manager: compositeresource=XDatabase/prod-db provider=provider-aws claim=Database/mydb-claim status=NotReady reason=ReconcileError crossplane_alert=1
@@ -19439,29 +19415,6 @@ function parseRSAArcherSyslog(line: string): NormalizedLog | null {
 }
 
 // MetricStream GRC syslog
-//   metricstream-grc: issue_id=MS-5592 framework=SOC2 control=CC6.1 status=Deficient risk_score=High owner=compliance_team audit_period=Q1-2024 metricstream_alert=true
-function parseMetricStreamSyslogDup16661(line: string): NormalizedLog | null {
-  if (!/\b(?:metricstream[.\-]grc|metricstream[.\-]platform|metricstream[.\-]esg)\b/i.test(line)) return null;
-  if (!/\b(?:issue_id=MS-|framework=|control=|metricstream_alert=|risk_score=High|status=Deficient|metricstream_action=)\b/i.test(line)) return null;
-  const issueId = line.match(/\bissue_id=([^\s,]+)/i)?.[1];
-  const framework = line.match(/\bframework=([^\s,]+)/i)?.[1];
-  const control = line.match(/\bcontrol=([^\s,]+)/i)?.[1];
-  const status = line.match(/\bstatus=([^\s,]+)/i)?.[1];
-  const riskScore = line.match(/\brisk_score=([^\s,]+)/i)?.[1];
-  const owner = line.match(/\bowner=([^\s,]+)/i)?.[1];
-  const level = /High|Critical|Deficient/i.test(riskScore || status || "") ? "warn" : "info";
-  return {
-    timestamp: new Date().toISOString(),
-    source: "metricstream",
-    level,
-    category: "grc",
-    message: `MetricStream ${framework || "GRC"} ${control || "control"} ${status || "status"}${riskScore ? " risk=" + riskScore : ""}${owner ? " owner=" + owner : ""}${issueId ? " id=" + issueId : ""}`,
-    user: owner,
-    action: level === "warn" ? "alert" : "monitor",
-    rawLine: line,
-    parserUsed: "metricstream-syslog",
-  };
-}
 
 // Styra DAS (Open Policy Agent / OPA) syslog
 //   styra-das: decision_id=SDA-7741 policy=rbac/allow system=payment-api input_user=alice result=deny reason=missing_role styra_alert=true
@@ -19587,31 +19540,6 @@ function parseCywareSyslog(line: string): NormalizedLog | null {
 }
 
 // LogPoint SIEM syslog
-//   logpoint-siem: alert_id=LP-9928 rule=Brute_Force_Login source_host=auth01 event_count=50 timeframe=5min user=root logpoint_severity=High action=block logpoint_policy=Auth_Policy
-function parseLogPointSyslogDup16809(line: string): NormalizedLog | null {
-  if (!/\b(?:logpoint[.\-]siem|logpoint[.\-]platform|logpoint[.\-]alert)\b/i.test(line)) return null;
-  if (!/\b(?:alert_id=LP-|rule=|logpoint_severity=|logpoint_action=|event_count=\d|logpoint_policy=|logpoint_alert=)\b/i.test(line)) return null;
-  const alertId = line.match(/\balert_id=([^\s,]+)/i)?.[1];
-  const rule = line.match(/\brule=([^\s,]+)/i)?.[1];
-  const sourceHost = line.match(/\bsource_host=([^\s,]+)/i)?.[1];
-  const user = line.match(/\buser=([^\s,]+)/i)?.[1];
-  const severity = line.match(/\blogpoint_severity=([^\s,]+)/i)?.[1];
-  const eventCount = line.match(/\bevent_count=(\d+)/i)?.[1];
-  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
-  const level = /High|Critical/i.test(severity || "") ? "warn" : "info";
-  return {
-    timestamp: new Date().toISOString(),
-    source: "logpoint",
-    level,
-    category: "siem",
-    message: `LogPoint SIEM ${rule || "alert"} from ${sourceHost || "unknown"}${user ? " user=" + user : ""}${eventCount ? " count=" + eventCount : ""}${severity ? " sev=" + severity : ""}${alertId ? " id=" + alertId : ""}`,
-    user,
-    hostname: sourceHost,
-    action: action?.toLowerCase(),
-    rawLine: line,
-    parserUsed: "logpoint-syslog",
-  };
-}
 
 // Randori Attack Surface Management syslog
 //   randori-asm: target_id=RAN-3312 hostname=vpn.corp.com ip=203.0.113.44 exposure=Critical service=SSL_VPN cve=CVE-2021-20016 temptation_score=8.5 randori_alert=true
@@ -19840,29 +19768,6 @@ function parseBroadcomEmailSyslog(line: string): NormalizedLog | null {
 }
 
 // Vade Secure (Hornetsecurity) email security syslog
-//   vade-secure: message_id=VS-55432 from=spam@example.com to=user@company.com category=Phishing confidence=99 action=QUARANTINED vade_policy=Phish_Block
-function parseVadeSecureSyslogDup17062(line: string): NormalizedLog | null {
-  if (!/\b(?:vade[.\-]secure|vade[.\-]cloud|vade[.\-]retro|hornetsecurity[.\-]vade)\b/i.test(line)) return null;
-  if (!/\b(?:message_id=VS-|category=Phishing|category=Malware|action=QUARANTINED|vade_policy=|vade_action=|confidence=\d)\b/i.test(line)) return null;
-  const msgId = line.match(/\bmessage_id=([^\s,]+)/i)?.[1];
-  const from = line.match(/\bfrom=([^\s,]+)/i)?.[1];
-  const to = line.match(/\bto=([^\s,]+)/i)?.[1];
-  const category = line.match(/\bcategory=([^\s,]+)/i)?.[1];
-  const confidence = line.match(/\bconfidence=(\d+)/i)?.[1];
-  const action = line.match(/\baction=([^\s,]+)/i)?.[1];
-  const level = /Phishing|Malware|QUARANTINED|BLOCKED/i.test(category || action || "") ? "warn" : "info";
-  return {
-    timestamp: new Date().toISOString(),
-    source: "vade-secure",
-    level,
-    category: "email-security",
-    message: `Vade ${action || "event"}: ${category || "unknown"} from ${from || "unknown"} to ${to || "unknown"}${confidence ? " conf=" + confidence + "%" : ""}${msgId ? " id=" + msgId : ""}`,
-    user: to,
-    action: action?.toLowerCase(),
-    rawLine: line,
-    parserUsed: "vade-secure-syslog",
-  };
-}
 
 // Avanan (Check Point Cloud Email Security) syslog
 //   avanan-email: event_id=AV-78812 from=ceo@spoof.biz to=finance@corp.com verdict=malicious type=BEC confidence_score=0.97 action=quarantine avanan_policy=BEC_Protection
@@ -21555,30 +21460,6 @@ function parseBlueVoyantSyslog(line: string): NormalizedLog | null {
 // ── Batch 73 — Stellar Cyber, Hunters.ai, Code42 Incydr, ThreatConnect, Arctic Wolf ──────────────
 
 // Stellar Cyber Open XDR platform syslog
-//   stellar-xdr: alert_id=SC-12345 stage=Lateral_Movement score=92 src_ip=10.1.1.5 dst_ip=10.2.2.6 tactic=Discovery
-function parseStellarCyberSyslogDup18777(line: string): NormalizedLog | null {
-  if (!/\b(?:stellar[.\-]cyber|stellar[.\-]xdr|starlight\.stellar)\b/i.test(line)) return null;
-  if (!/\b(?:alert_id=SC-|xdr_kill_chain=|stage=|tactic=|interflow=)\b/i.test(line)) return null;
-  const alertId = line.match(/\balert_id=(SC-\S+)/i)?.[1];
-  const stage = line.match(/\b(?:stage|xdr_kill_chain)=([^\s,]+)/i)?.[1];
-  const score = line.match(/\bscore=(\d+)/i)?.[1];
-  const tactic = line.match(/\btactic=([^\s,]+)/i)?.[1];
-  const srcIp = line.match(/\b(?:src_ip|srcip)=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
-  const dstIp = line.match(/\b(?:dst_ip|dstip)=(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
-  const sev = parseInt(score || "0");
-  return {
-    timestamp: new Date(),
-    source: "stellar-cyber",
-    level: sev >= 90 ? "error" : sev >= 70 ? "warn" : "info",
-    category: "xdr",
-    message: `[StellarCyber] ${stage || "alert"} alert=${alertId || ""} tactic=${tactic || ""} score=${score || ""}`,
-    sourceIp: srcIp,
-    destinationIp: dstIp,
-    action: "alert",
-    rawLine: line,
-    parserUsed: "stellar-cyber-syslog",
-  };
-}
 
 // Hunters.ai SOC Platform syslog
 //   hunters: lead_id=HNT-56789 rule=Lateral_Movement_via_SMB severity=critical src=10.1.1.5 entity=jdoe@corp.com
@@ -21866,29 +21747,6 @@ function parseLogRhythmSyslog(line: string): NormalizedLog | null {
 }
 
 // Exabeam SIEM/UEBA syslog
-//   exabeam: session_id=EXA-20241201-001 user=jdoe risk_score=87 rule=RareCountryLogin asset=LAPTOP-01 session_type=VPN
-function parseExabeamSyslogDup19088(line: string): NormalizedLog | null {
-  if (!/\bexabeam\b/i.test(line)) return null;
-  if (!/\b(?:session_id=EXA-|risk_score=\d|rule=\w|SmartTimeline|exabeam)\b/i.test(line)) return null;
-  const ts = extractTimestamp(line);
-  const sessionId = /\bsession_id=([\w\-]+)/i.exec(line)?.[1] ?? "";
-  const user = /\buser=([\w_.\-@]+)/i.exec(line)?.[1] ?? "";
-  const riskScore = /\brisk_score=(\d+)/i.exec(line)?.[1] ?? "";
-  const rule = /\brule=([\w_.\-]+)/i.exec(line)?.[1] ?? "ExabeamEvent";
-  const asset = /\basset=([\w_.\-]+)/i.exec(line)?.[1] ?? "";
-  const score = parseInt(riskScore);
-  const level = score >= 80 ? "error" : score >= 60 ? "error" : score >= 40 ? "warn" : "info";
-  return {
-    timestamp: ts ?? new Date(),
-    source: "exabeam",
-    level,
-    category: "ueba",
-    message: `Exabeam: ${rule}${user ? ` user=${user}` : ""}${riskScore ? ` risk=${riskScore}` : ""}${asset ? ` asset=${asset}` : ""}${sessionId ? ` session=${sessionId}` : ""}`,
-    user: user || undefined,
-    rawLine: line,
-    parserUsed: "parseExabeamSyslog",
-  };
-}
 
 // Securonix SIEM/UEBA syslog
 //   securonix: spotter_id=SEC-4567 threat_model=AccountCompromise risk_score=92 user=jdoe violator_ip=10.0.0.5 policy=RareActivity
@@ -22155,31 +22013,6 @@ function parseCiscoIOSSyslog(line: string): NormalizedLog | null {
 
 // Arista EOS network OS syslog
 //   Arista: %LINEPROTO-5-UPDOWN: Line protocol on Interface Ethernet1/1, changed state to up
-//   Arista: %BGP-5-ADJCHANGE: neighbor 10.0.0.1 Up
-function parseAristaEOSSyslogDup19377(line: string): NormalizedLog | null {
-  if (!/\b(?:arista|eos)\b/i.test(line)) return null;
-  if (!/^.*%[A-Z_]+-\d-[A-Z_]+/i.test(line)) return null;
-  const ts = extractTimestamp(line);
-  const facilityMatch = /%([A-Z_]+)-(\d)-([A-Z_]+):?\s*(.*)/i.exec(line);
-  if (!facilityMatch) return null;
-  const facility = facilityMatch[1];
-  const severityNum = facilityMatch[2];
-  const mnemonic = facilityMatch[3];
-  const description = facilityMatch[4] ?? "";
-  const iface = /Interface\s+([\w./]+)/i.exec(description)?.[1] ?? "";
-  const neighbor = /neighbor\s+([\d.]+)/i.exec(description)?.[1] ?? "";
-  const numMap: Record<string, string> = { "0": "critical", "1": "critical", "2": "critical", "3": "error", "4": "warn", "5": "info", "6": "info", "7": "info" };
-  return {
-    timestamp: ts ?? new Date(),
-    source: "arista-eos",
-    level: numMap[severityNum] ?? "info",
-    category: "network",
-    message: `Arista EOS: %${facility}-${severityNum}-${mnemonic}: ${description.slice(0, 120)}`,
-    sourceIp: neighbor || undefined,
-    rawLine: line,
-    parserUsed: "parseAristaEOSSyslog",
-  };
-}
 
 // Brocade / Broadcom SAN switch syslog
 //   brocade: raslog ZONE-1003 zone=Zone-A zoning_operation=ZoneActivate switch=FC-SW-01 fabric=PROD
@@ -22308,56 +22141,8 @@ function parseNutanixSyslog(line: string): NormalizedLog | null {
 }
 
 // HPE Aruba networking (ClearPass / ArubaOS-CX) syslog
-//   aruba: event=RadiusAuthSuccess user=jdoe@corp.com mac=AA:BB:CC:DD:EE:FF nas_ip=10.1.1.1 vlan=100 role=employee ssid=CORP-WIFI
-function parseHPEArubaSyslogDup19530(line: string): NormalizedLog | null {
-  if (!/\b(?:aruba|clearpass|arubaos)\b/i.test(line)) return null;
-  if (!/\b(?:RadiusAuth|nas_ip=|ssid=|role=employee|vlan=\d|ClearPass)\b/i.test(line)) return null;
-  const ts = extractTimestamp(line);
-  const event = /\b(RadiusAuthSuccess|RadiusAuthFailure|MacAuthSuccess|MacAuthFailure|RolesChanged|DisconnectRequest)\b/i.exec(line)?.[1] ?? "ArubaEvent";
-  const user = /\buser=([\w@.\-]+)/i.exec(line)?.[1] ?? "";
-  const mac = /\bmac=([\w:.\-]+)/i.exec(line)?.[1] ?? "";
-  const nasIp = /\bnas_ip=([\d.]+)/i.exec(line)?.[1] ?? "";
-  const vlan = /\bvlan=(\d+)/i.exec(line)?.[1] ?? "";
-  const role = /\brole=([\w.\-]+)/i.exec(line)?.[1] ?? "";
-  const ssid = /\bssid=([\w.\-]+)/i.exec(line)?.[1] ?? "";
-  const isFailure = /\b(Failure|Failed|Reject)\b/i.test(event);
-  return {
-    timestamp: ts ?? new Date(),
-    source: "aruba",
-    level: isFailure ? "warn" : "info",
-    category: "network_access_control",
-    message: `Aruba: ${event}${user ? ` user=${user}` : ""}${ssid ? ` ssid=${ssid}` : ""}${role ? ` role=${role}` : ""}${vlan ? ` vlan=${vlan}` : ""}${mac ? ` mac=${mac}` : ""}`,
-    sourceIp: nasIp || undefined,
-    user: user || undefined,
-    rawLine: line,
-    parserUsed: "parseHPEArubaSyslog",
-  };
-}
 
 // Extreme Networks ExtremeCloud IQ / EXOS syslog
-//   extreme: ap_serial=17301234567 event=ClientAssociation client_mac=AA:BB:CC:DD:EE:FF ssid=GUEST_WIFI channel=6 snr=28 vlan=200
-function parseExtremeNetworksSyslogDup19557(line: string): NormalizedLog | null {
-  if (!/\b(?:extreme[.\-]networks|extremecloud|extremexos|EXOS)\b/i.test(line)) return null;
-  if (!/\b(?:ap_serial=|ClientAssociation|snr=\d|ExtremeXOS|slot=\d+)\b/i.test(line)) return null;
-  const ts = extractTimestamp(line);
-  const event = /\b(ClientAssociation|ClientDeauth|APReboot|LinkUp|LinkDown|AuthFailure)\b/i.exec(line)?.[1] ?? "ExtremeEvent";
-  const apSerial = /\bap_serial=([\w.\-]+)/i.exec(line)?.[1] ?? "";
-  const clientMac = /\bclient_mac=([\w:.\-]+)/i.exec(line)?.[1] ?? "";
-  const ssid = /\bssid=([\w.\-]+)/i.exec(line)?.[1] ?? "";
-  const channel = /\bchannel=(\d+)/i.exec(line)?.[1] ?? "";
-  const vlan = /\bvlan=(\d+)/i.exec(line)?.[1] ?? "";
-  const snr = /\bsnr=(\d+)/i.exec(line)?.[1] ?? "";
-  const isFailure = /\b(Deauth|Reboot|Down|Failure)\b/i.test(event);
-  return {
-    timestamp: ts ?? new Date(),
-    source: "extreme-networks",
-    level: isFailure ? "warn" : "info",
-    category: "wireless",
-    message: `Extreme: ${event}${apSerial ? ` ap=${apSerial}` : ""}${ssid ? ` ssid=${ssid}` : ""}${channel ? ` ch=${channel}` : ""}${vlan ? ` vlan=${vlan}` : ""}${snr ? ` snr=${snr}` : ""}`,
-    rawLine: line,
-    parserUsed: "parseExtremeNetworksSyslog",
-  };
-}
 
 // ── Batch 66 — Claroty, Dragos, Armis, Veritas NetBackup, Commvault ──────────────────────────────
 
@@ -27884,7 +27669,12 @@ function parseLaceworkExtJson(line: string): NormalizedLog | null {
 function parsePrismaExtJson(line: string): NormalizedLog | null {
   try {
     const obj = _parseJsonMemo(line);
-    if (!obj.prisma && obj.vendor !== 'prisma' && !obj.policyId) return null;
+    // A bare `policyId` claimed ANY security-product JSON carrying that common
+    // field (documented collision: MCAS alerts — {alertId, policyId, severity,
+    // user:{userName}} — routed here and even leaked the user OBJECT into the
+    // user column). policyId only counts alongside a Prisma-distinctive field.
+    if (!obj.prisma && obj.vendor !== 'prisma'
+        && !(obj.policyId && (obj.cloudType || obj.alertRuleName || obj.resource?.cloudType || obj.rrn))) return null;
     return {
       timestamp: obj.timestamp ?? new Date().toISOString(),
       source: "Prisma Cloud",
@@ -27893,7 +27683,9 @@ function parsePrismaExtJson(line: string): NormalizedLog | null {
       message: obj.message || obj.msg || obj.description || "",
       sourceIp: obj.src_ip || obj.source_ip,
       destinationIp: obj.dst_ip || obj.dest_ip,
-      user: obj.user || obj.username,
+      // Strings only — obj.user is an OBJECT in several cloud-alert shapes
+      // ({userName: …}), and passing it through stored "[object Object]".
+      user: typeof obj.user === "string" ? obj.user : typeof obj.username === "string" ? obj.username : undefined,
       hostname: obj.hostname || obj.host,
       rawLine: line,
       parserUsed: "parsePrismaExtJson",
@@ -32322,28 +32114,6 @@ function parseMaaS360Json(obj: any): NormalizedLog | null {
 }
 
 // BlackBerry UEM JSON event
-//   { "device_id": "BB-dev004", "user": "exec@corp.com", "os": "BlackBerry", "event": "activation_failed", "reason": "auth_failure", "bbpolicy": "Good_for_Enterprise", "uem_version": "12.19" }
-function parseBlackBerryUEMJsonDup29377(obj: any): NormalizedLog | null {
-  if (!obj?.device_id || !/^BB-/i.test(obj.device_id)) return null;
-  if (!obj?.bbpolicy && !obj?.uem_version) return null;
-  const ts = obj.timestamp ?? new Date().toISOString();
-  const deviceId = obj.device_id;
-  const user = obj.user;
-  const event = obj.event ?? "unknown";
-  const reason = obj.reason;
-  const policy = obj.bbpolicy;
-  const level = /failed|blocked|violation/i.test(event) ? "warn" : "info";
-  return {
-    timestamp: ts,
-    source: "blackberry-uem",
-    level,
-    category: "mdm",
-    message: `BlackBerryUEM: device=${deviceId}${user ? ` user=${user}` : ""} event=${event}${reason ? ` reason=${reason}` : ""}${policy ? ` policy=${policy}` : ""}`,
-    user,
-    rawLine: JSON.stringify(obj),
-    parserUsed: "blackberry-uem-json",
-  };
-}
 
 // ── Batch 95 JSON parsers ─────────────────────────────────────────────────────────────────────────
 
@@ -32669,29 +32439,6 @@ function parseOpenShiftJson(obj: any): NormalizedLog | null {
 }
 
 // Rancher JSON event
-//   { "cluster": "prod-cluster", "user": "admin@corp.com", "action": "delete", "resource": "namespace", "name": "staging", "rancher_version": "2.8", "reason": "decommission" }
-function parseRancherJsonDup29724(obj: any): NormalizedLog | null {
-  if (!obj?.cluster || !obj?.action) return null;
-  if (!obj?.rancher_version && !obj?.cattle_cluster_id) return null;
-  const ts = obj.timestamp ?? new Date().toISOString();
-  const cluster = obj.cluster;
-  const user = obj.user ?? obj.rancher_user;
-  const action = obj.action;
-  const resource = obj.resource;
-  const name = obj.name;
-  const reason = obj.reason;
-  const level = /error|fail/i.test(action) ? "error" : "info";
-  return {
-    timestamp: ts,
-    source: "rancher",
-    level,
-    category: "container-platform",
-    message: `Rancher: cluster=${cluster} action=${action}${resource ? ` ${resource}` : ""}${name ? `/${name}` : ""}${user ? ` by=${user}` : ""}${reason ? ` reason=${reason}` : ""}`,
-    user,
-    rawLine: JSON.stringify(obj),
-    parserUsed: "rancher-json",
-  };
-}
 
 // Crossplane JSON event
 //   { "compositeresource": "XDatabase/prod-db", "provider": "provider-aws", "claim": "Database/mydb-claim", "status": "NotReady", "reason": "ReconcileError", "crossplane_version": "1.15" }
@@ -32983,28 +32730,6 @@ function parseRSAArcherJson(obj: any): NormalizedLog | null {
 }
 
 // MetricStream GRC JSON event
-//   { "issue_id": "MS-5592", "framework": "SOC2", "control": "CC6.1", "status": "Deficient", "risk_score": "High", "owner": "compliance_team" }
-function parseMetricStreamJsonDup30038(obj: any): NormalizedLog | null {
-  if (!obj?.issue_id && !obj?.metricstream_issue) return null;
-  if (!String(obj.issue_id || "").startsWith("MS-") && !obj.metricstream_issue) return null;
-  if (!obj?.framework && !obj?.metricstream_framework) return null;
-  const framework: string = obj.framework || obj.metricstream_framework || "";
-  const control: string = obj.control || obj.metricstream_control || "";
-  const status: string = obj.status || obj.metricstream_status || "";
-  const riskScore: string = obj.risk_score || obj.metricstream_risk || "";
-  const owner: string = obj.owner || obj.metricstream_owner || "";
-  return {
-    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
-    source: "metricstream",
-    level: /High|Critical|Deficient/i.test(riskScore + status) ? "warn" : "info",
-    category: "grc",
-    message: `MetricStream ${framework} ${control} ${status}${riskScore ? " risk=" + riskScore : ""}${owner ? " owner=" + owner : ""}`,
-    user: owner || undefined,
-    action: /High|Critical|Deficient/i.test(riskScore + status) ? "alert" : "monitor",
-    rawLine: JSON.stringify(obj),
-    parserUsed: "metricstream-json",
-  };
-}
 
 // Styra DAS / OPA JSON event
 //   { "decision_id": "SDA-7741", "policy": "rbac/allow", "system": "payment-api", "input": { "user": "alice" }, "result": "deny", "reason": "missing_role" }
@@ -33128,31 +32853,6 @@ function parseCywareJson(obj: any): NormalizedLog | null {
 }
 
 // LogPoint SIEM JSON event
-//   { "alert_id": "LP-9928", "rule": "Brute_Force_Login", "source_host": "auth01", "event_count": 50, "user": "root", "logpoint_severity": "High" }
-function parseLogPointJsonDup30183(obj: any): NormalizedLog | null {
-  if (!obj?.alert_id && !obj?.logpoint_alert) return null;
-  if (!String(obj.alert_id || "").startsWith("LP-") && !obj.logpoint_alert) return null;
-  if (!obj?.rule && !obj?.logpoint_rule) return null;
-  const rule: string = obj.rule || obj.logpoint_rule || "";
-  const sourceHost: string = obj.source_host || obj.hostname || "";
-  const user: string = obj.user || obj.logpoint_user || "";
-  const severity: string = obj.logpoint_severity || obj.severity || "";
-  const eventCount: number = parseInt(obj.event_count || "0");
-  const action: string = obj.action || obj.logpoint_action || "";
-  const level = /High|Critical/i.test(severity) ? "warn" : "info";
-  return {
-    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
-    source: "logpoint",
-    level,
-    category: "siem",
-    message: `LogPoint SIEM ${rule} from ${sourceHost || "unknown"}${user ? " user=" + user : ""}${eventCount ? " count=" + eventCount : ""}${severity ? " sev=" + severity : ""}`,
-    user: user || undefined,
-    hostname: sourceHost || undefined,
-    action: action.toLowerCase() || undefined,
-    rawLine: JSON.stringify(obj),
-    parserUsed: "logpoint-json",
-  };
-}
 
 // Randori ASM JSON event
 //   { "target_id": "RAN-3312", "hostname": "vpn.corp.com", "ip": "203.0.113.44", "exposure": "Critical", "service": "SSL_VPN", "cve": "CVE-2021-20016", "temptation_score": 8.5 }
@@ -33378,29 +33078,6 @@ function parseBroadcomEmailJson(obj: any): NormalizedLog | null {
 }
 
 // Vade Secure JSON event
-//   { "message_id": "VS-55432", "from": "spam@example.com", "to": "user@company.com", "category": "Phishing", "confidence": 99, "action": "QUARANTINED" }
-function parseVadeSecureJsonDup30433(obj: any): NormalizedLog | null {
-  if (!obj?.message_id && !obj?.vade_id) return null;
-  if (!String(obj.message_id || "").startsWith("VS-") && !obj.vade_id) return null;
-  if (!obj?.category && !obj?.vade_category) return null;
-  const from: string = obj.from || obj.sender || "";
-  const to: string = obj.to || obj.recipient || "";
-  const category: string = obj.category || obj.vade_category || "";
-  const confidence: number = parseInt(obj.confidence || "0");
-  const action: string = obj.action || obj.vade_action || "";
-  const level = /Phishing|Malware|QUARANTINED|BLOCKED/i.test(category + action) ? "warn" : "info";
-  return {
-    timestamp: obj.timestamp || obj.time || new Date().toISOString(),
-    source: "vade-secure",
-    level,
-    category: "email-security",
-    message: `Vade ${action}: ${category} from ${from || "unknown"} to ${to || "unknown"}${confidence ? " conf=" + confidence + "%" : ""}`,
-    user: to || undefined,
-    action: action.toLowerCase(),
-    rawLine: JSON.stringify(obj),
-    parserUsed: "vade-secure-json",
-  };
-}
 
 // Avanan JSON event
 //   { "event_id": "AV-78812", "from": "ceo@spoof.biz", "to": "finance@corp.com", "verdict": "malicious", "type": "BEC", "confidence_score": 0.97, "action": "quarantine" }
@@ -34972,25 +34649,6 @@ function parseBlueVoyantJson(obj: any): NormalizedLog | null {
 
 // Stellar Cyber Open XDR alert JSON
 //   { "alert_id": "SC-12345", "xdr_kill_chain": "Lateral Movement", "score": 92, "tactic": "Discovery",
-//     "src_ip": "10.1.1.5", "dst_ip": "10.2.2.6", "asset": "server01" }
-function parseStellarCyberJsonDup32020(obj: any): NormalizedLog | null {
-  if (!obj?.alert_id?.toString().startsWith("SC-") && !obj?.xdr_kill_chain) return null;
-  if (!obj?.score && !obj?.tactic) return null;
-  const score = typeof obj.score === "number" ? obj.score : parseInt(obj.score || "0");
-  return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
-    source: "stellar-cyber",
-    level: score >= 90 ? "error" : score >= 70 ? "warn" : "info",
-    category: "xdr",
-    message: `[StellarCyber] ${obj.xdr_kill_chain || "alert"} id=${obj.alert_id || ""} tactic=${obj.tactic || ""} score=${obj.score || ""}`,
-    sourceIp: obj.src_ip,
-    destinationIp: obj.dst_ip,
-    hostname: obj.asset || obj.hostname,
-    action: "alert",
-    rawLine: JSON.stringify(obj).substring(0, 500),
-    parserUsed: "stellar-cyber-json",
-  };
-}
 
 // Hunters.ai SOC Platform lead JSON
 //   { "lead_id": "HNT-56789", "rule": "Lateral_Movement_via_SMB", "severity": "critical",
@@ -35351,28 +35009,6 @@ function parseCiscoIOSJson(obj: any): NormalizedLog | null {
 }
 
 // Arista EOS JSON (CloudVision telemetry / event export)
-//   { "facility": "BGP", "severity": 5, "mnemonic": "ADJCHANGE", "description": "neighbor 10.0.0.1 Up", "device": "spine-01" }
-function parseAristaEOSJsonDup32399(obj: any): NormalizedLog | null {
-  if (!obj) return null;
-  const facility = obj.facility ?? obj.Facility ?? "";
-  const severityNum = obj.severity ?? obj.Severity ?? 0;
-  const mnemonic = obj.mnemonic ?? obj.Mnemonic ?? "";
-  const description = obj.description ?? obj.msg ?? "";
-  const device = obj.device ?? obj.hostname ?? obj.host ?? "";
-  if (!facility || !mnemonic) return null;
-  if (!/\b(?:arista|eos|CVP|cloudvision|BGP|LINEPROTO|STP|OSPF)\b/i.test(String(facility) + String(device) + String(obj.source ?? ""))) return null;
-  const numMap: Record<number, string> = { 0: "critical", 1: "critical", 2: "critical", 3: "error", 4: "warn", 5: "info", 6: "info", 7: "info" };
-  return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
-    source: "arista-eos",
-    level: numMap[Number(severityNum)] ?? "info",
-    category: "network",
-    message: `Arista EOS: %${facility}-${severityNum}-${mnemonic}: ${String(description).slice(0, 120)}`,
-    hostname: device || undefined,
-    rawLine: JSON.stringify(obj),
-    parserUsed: "parseAristaEOSJson",
-  };
-}
 
 // Dell EMC PowerScale (Isilon) JSON
 //   { "audit_type": "protocol", "event": "write", "path": "/ifs/data/finance.xlsx", "user": "jdoe", "client_ip": "10.0.0.5", "bytes": 102400 }
@@ -35456,31 +35092,6 @@ function parseVMwarevSphereJson(obj: any): NormalizedLog | null {
 }
 
 // HPE Aruba / ClearPass JSON
-//   { "event": "RadiusAuthSuccess", "user": "jdoe@corp.com", "mac": "AA:BB:CC:DD:EE:FF", "nas_ip": "10.1.1.1", "ssid": "CORP-WIFI", "role": "employee" }
-function parseHPEArubaJsonDup32504(obj: any): NormalizedLog | null {
-  if (!obj) return null;
-  const event = obj.event ?? obj.type ?? "";
-  const user = obj.user ?? obj.username ?? "";
-  const mac = obj.mac ?? obj.client_mac ?? "";
-  const nasIp = obj.nas_ip ?? obj.nasIp ?? "";
-  const ssid = obj.ssid ?? "";
-  const role = obj.role ?? "";
-  const vlan = obj.vlan ?? "";
-  if (!event || !mac) return null;
-  if (!/\b(?:Radius|Aruba|ClearPass|NAC|Mac.*Auth|Auth.*Success|Auth.*Failure)\b/i.test(String(event) + String(obj.source ?? ""))) return null;
-  const isFailure = /\b(Failure|Failed|Reject)\b/i.test(event);
-  return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
-    source: "aruba",
-    level: isFailure ? "warn" : "info",
-    category: "network_access_control",
-    message: `Aruba: ${event}${user ? ` user=${user}` : ""}${ssid ? ` ssid=${ssid}` : ""}${role ? ` role=${role}` : ""}${vlan ? ` vlan=${vlan}` : ""}`,
-    sourceIp: nasIp || undefined,
-    user: user || undefined,
-    rawLine: JSON.stringify(obj),
-    parserUsed: "parseHPEArubaJson",
-  };
-}
 
 // ── Batch 66 JSON parsers ─────────────────────────────────────────────────────────────────────────
 
@@ -36092,30 +35703,6 @@ function parseRedshiftSyslog(line: string): NormalizedLog | null {
 // ── Batch 61 — Zendesk, Confluence, Bitbucket, AWS IAM, Zoom ───────────────────────────────────
 
 // Zendesk support/security audit syslog
-//   zendesk: event=TicketCreated ticket_id=TKT-12345 requester=alice@corp.com priority=high assignee=support-team subject="Security incident report" brand=corporate
-function parseZendeskSyslogDup33129(line: string): NormalizedLog | null {
-  if (!/\bzendesk\b/i.test(line)) return null;
-  if (!/\b(?:ticket_id=|TicketCreated|UserLogin|AgentLogin|requester=|brand=)\b/i.test(line)) return null;
-  const ts = extractTimestamp(line);
-  const event = /event=(\S+)/i.exec(line)?.[1] ?? "";
-  const ticketId = /ticket_id=(\S+)/i.exec(line)?.[1] ?? "";
-  const requester = /requester=([^\s,]+)/i.exec(line)?.[1] ?? "";
-  const priority = /priority=(\w+)/i.exec(line)?.[1] ?? "";
-  const assignee = /assignee=([^\s,]+)/i.exec(line)?.[1] ?? "";
-  const subject = /subject="([^"]+)"/i.exec(line)?.[1] ?? "";
-  const lvl: "error" | "warn" | "info" = /high|urgent|security/i.test(priority + subject) ? "warn" : "info";
-  return {
-    timestamp: ts ?? new Date(),
-    source: "zendesk",
-    level: lvl,
-    category: "security",
-    message: `Zendesk ${event} ticket=${ticketId} requester=${requester} priority=${priority} assignee=${assignee} subject="${subject}"`,
-    user: requester,
-    action: event,
-    rawLine: line,
-    parserUsed: "parseZendeskSyslog",
-  };
-}
 
 // Confluence audit log syslog
 //   confluence: event=PageCreated space=SECURITY title="Incident Response Runbook" author=bob@corp.com page_id=98765 ip=10.0.1.5
@@ -36228,30 +35815,6 @@ function parseZoomSyslog(line: string): NormalizedLog | null {
 
 // ── Batch 61 JSON parsers — Zendesk, Confluence, Bitbucket, AWS IAM, Zoom ───────────────────────
 
-function parseZendeskJsonDup33264(obj: any): NormalizedLog | null {
-  if (!obj) return null;
-  // Zendesk JSON: ticket.id + requester.email + priority + status + subject
-  const ticketId = obj.ticket?.id ?? obj.ticket_id ?? obj.id ?? "";
-  const subject = obj.ticket?.subject ?? obj.subject ?? "";
-  if (!ticketId && !subject) return null;
-  if (!obj.ticket?.requester && !obj.requester && !obj.audit) return null;
-  const requester = obj.ticket?.requester?.email ?? obj.requester?.email ?? obj.email ?? "";
-  const priority = obj.ticket?.priority ?? obj.priority ?? "";
-  const status = obj.ticket?.status ?? obj.status ?? "";
-  const event = obj.audit?.events?.[0]?.type ?? obj.event ?? "TicketEvent";
-  const lvl: "error" | "warn" | "info" = /high|urgent|security/i.test(String(priority) + String(subject)) ? "warn" : "info";
-  return {
-    timestamp: obj.ticket?.created_at ? new Date(obj.ticket.created_at) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
-    source: "zendesk",
-    level: lvl,
-    category: "security",
-    message: `Zendesk ${event} ticket=${ticketId} subject="${subject}" priority=${priority} status=${status} requester=${requester}`,
-    user: requester,
-    action: String(event),
-    rawLine: JSON.stringify(obj),
-    parserUsed: "parseZendeskJson",
-  };
-}
 
 function parseConfluenceJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
@@ -36915,33 +36478,6 @@ function parseCriblSyslog(line: string): NormalizedLog | null {
 }
 
 // Devo (formerly Logtrust) SIEM platform syslog
-//   devo: domain=security.ips table=ips.alerts event_type=BlockedAttack srcIp=203.0.113.5 dstIp=10.0.0.1 port=443 protocol=TCP country=CN score=92
-function parseDevoSyslogDup33942(line: string): NormalizedLog | null {
-  if (!/\b(?:devo|logtrust)\b/i.test(line)) return null;
-  if (!/\b(?:domain=|table=|BlockedAttack|devo.*alert|score=)\b/i.test(line)) return null;
-  const ts = extractTimestamp(line);
-  const domain = /domain=([^\s,]+)/i.exec(line)?.[1] ?? "";
-  const table = /table=([^\s,]+)/i.exec(line)?.[1] ?? "";
-  const eventType = /event_type=(\S+)/i.exec(line)?.[1] ?? "";
-  const srcIp = /srcIp=([^\s,]+)/i.exec(line)?.[1] ?? "";
-  const dstIp = /dstIp=([^\s,]+)/i.exec(line)?.[1] ?? "";
-  const port = /port=(\d+)/i.exec(line)?.[1] ?? "";
-  const score = /score=(\d+)/i.exec(line)?.[1] ?? "0";
-  const lvl: "error" | "warn" | "info" = parseInt(score || "0", 10) >= 75 ? "warn" : "info";
-  return {
-    timestamp: ts ?? new Date(),
-    source: "devo",
-    level: lvl,
-    category: "siem",
-    message: `Devo ${eventType} domain=${domain} table=${table} src=${srcIp} dst=${dstIp} port=${port} score=${score}`,
-    sourceIp: srcIp,
-    destinationIp: dstIp,
-    port: port ? parseInt(port, 10) : undefined,
-    action: eventType,
-    rawLine: line,
-    parserUsed: "parseDevoSyslog",
-  };
-}
 
 // ── Batch 57 — Rapid7 InsightIDR, Carbon Black App Control, Ivanti EPMM, Jamf, Absolute ─────────
 
@@ -37083,57 +36619,8 @@ function parseAbsoluteSecuritySyslog(line: string): NormalizedLog | null {
 // ── Batch 56 — Tenable.sc, Qualys VMDR, Nessus, ESET Endpoint, KnowBe4 ─────────────────────────
 
 // Tenable.sc (SecurityCenter) on-premises vulnerability management syslog
-//   tenable-sc: scan_id=SC-1234 scan_name="Weekly Full Scan" severity=Critical vuln_count=42 target=192.168.1.0/24 plugin_id=99999 status=completed
-function parseTenableSCSyslogDup34110(line: string): NormalizedLog | null {
-  if (!/\b(?:tenable[.\-]sc|securitycenter)\b/i.test(line)) return null;
-  if (!/\b(?:scan_id=|scan_name=|vuln_count=|plugin_id=)\b/i.test(line)) return null;
-  const ts = extractTimestamp(line);
-  const scanId = /scan_id=(\S+)/i.exec(line)?.[1] ?? "";
-  const scanName = /scan_name="([^"]+)"/i.exec(line)?.[1] ?? /scan_name=(\S+)/i.exec(line)?.[1] ?? "";
-  const severity = /severity=(\w+)/i.exec(line)?.[1] ?? "";
-  const vulnCount = /vuln_count=(\d+)/i.exec(line)?.[1] ?? "0";
-  const target = /target=(\S+)/i.exec(line)?.[1] ?? "";
-  const status = /status=(\w+)/i.exec(line)?.[1] ?? "";
-  const lvl = /critical/i.test(severity) ? "error" : /high/i.test(severity) ? "warn" : "info";
-  return {
-    timestamp: ts ?? new Date(),
-    source: "tenable-sc",
-    level: lvl,
-    category: "vulnerability",
-    message: `Tenable.sc scan=${scanId} name="${scanName}" severity=${severity} vulns=${vulnCount} target=${target} status=${status}`,
-    hostname: target,
-    action: status,
-    rawLine: line,
-    parserUsed: "parseTenableSCSyslog",
-  };
-}
 
 // Qualys VMDR (Vulnerability Management Detection & Response) syslog
-//   qualys-vmdr: QID=91345 Title="OpenSSL Heap Overflow" Severity=5 IP=10.0.1.5 OS="Windows 10" CVE=CVE-2022-0778 CVSS=9.8 Status=Active
-function parseQualysVMDRSyslogDup34136(line: string): NormalizedLog | null {
-  if (!/\b(?:qualys[.\-]vmdr|qualys.*vmdr)\b/i.test(line)) return null;
-  if (!/\b(?:QID=|Severity=|CVE=|CVSS=)\b/i.test(line)) return null;
-  const ts = extractTimestamp(line);
-  const qid = /QID=(\d+)/i.exec(line)?.[1] ?? "";
-  const title = /Title="([^"]+)"/i.exec(line)?.[1] ?? /Title=(\S+)/i.exec(line)?.[1] ?? "";
-  const severity = /Severity=(\d)/i.exec(line)?.[1] ?? "";
-  const ip = /IP=([^\s,]+)/i.exec(line)?.[1] ?? "";
-  const cve = /CVE=(CVE-\d{4}-\d+)/i.exec(line)?.[1] ?? "";
-  const cvss = /CVSS=([\d.]+)/i.exec(line)?.[1] ?? "";
-  const status = /Status=(\w+)/i.exec(line)?.[1] ?? "";
-  const sevNum = parseInt(severity || "0", 10);
-  const lvl = sevNum >= 5 ? "error" : sevNum >= 3 ? "warn" : "info";
-  return {
-    timestamp: ts ?? new Date(),
-    source: "qualys-vmdr",
-    level: lvl,
-    category: "vulnerability",
-    message: `Qualys VMDR QID=${qid} "${title}" severity=${severity} cvss=${cvss} ip=${ip} cve=${cve} status=${status}`,
-    sourceIp: ip,
-    rawLine: line,
-    parserUsed: "parseQualysVMDRSyslog",
-  };
-}
 
 // Nessus vulnerability scanner syslog output
 //   nessus: host=10.0.0.5 port=443 protocol=TCP plugin_id=51192 severity=CRITICAL name="SSL Certificate Cannot Be Trusted" family=General cvss_base_score=6.4
@@ -38121,31 +37608,6 @@ function parseMSEntraIDSyslog(line: string): NormalizedLog | null {
 }
 
 // Netskope CASB / SSE syslog
-//   netskope: user=bob@corp.com app=Dropbox category=CloudStorage action=upload file=budget.xlsx risk_level=high dlp_profile=PII
-function parseNetskopeSSESyslogDup35148(line: string): NormalizedLog | null {
-  if (!/\bnetskope\b/i.test(line)) return null;
-  if (!/\b(?:app=|risk_level=|dlp_profile=|category=Cloud)\b/i.test(line)) return null;
-  const ts = extractTimestamp(line);
-  const user = /user=(\S+)/i.exec(line)?.[1] ?? "";
-  const app = /app=([^\s,]+)/i.exec(line)?.[1] ?? "";
-  const category = /category=([^\s,]+)/i.exec(line)?.[1] ?? "";
-  const action = /action=(\S+)/i.exec(line)?.[1] ?? "";
-  const file = /file=([^\s,]+)/i.exec(line)?.[1] ?? "";
-  const riskLevel = /risk_level=(\w+)/i.exec(line)?.[1] ?? "";
-  const dlpProfile = /dlp_profile=([^\s,]+)/i.exec(line)?.[1] ?? "";
-  const lvl = /high|critical/i.test(riskLevel) ? "warn" : "info";
-  return {
-    timestamp: ts ?? new Date(),
-    source: "netskope-sse",
-    level: lvl,
-    category: "dlp",
-    message: `Netskope ${action} user=${user} app=${app} category=${category} file=${file} risk=${riskLevel} dlp=${dlpProfile}`,
-    user,
-    action,
-    rawLine: line,
-    parserUsed: "parseNetskopeSSESyslog",
-  };
-}
 
 // ── Batch 47 — Microsoft Intune/MDM, Defender for Cloud, SentinelOne Ranger, Sophos, Tanium ───
 
@@ -42762,33 +42224,6 @@ function parseGraylogJson(obj: any): NormalizedLog | null {
   };
 }
 
-function parseDevoJsonDup39749(obj: any): NormalizedLog | null {
-  if (!obj) return null;
-  // Devo (Logtrust) JSON: domain + table + srcIp/dstIp + score/category
-  const domain = obj.domain ?? obj.sourceDomain ?? "";
-  const table = obj.table ?? obj.sourceName ?? "";
-  if (!domain && !table) return null;
-  if (!obj.srcIp && !obj.eventdate && !obj.score) return null;
-  const srcIp = obj.srcIp ?? obj.src_ip ?? "";
-  const dstIp = obj.dstIp ?? obj.dst_ip ?? "";
-  const score = Number(obj.score ?? obj.riskScore ?? 0);
-  const eventType = obj.eventType ?? obj.type ?? obj.category ?? "";
-  const port = obj.dstPort ?? obj.port ?? 0;
-  const lvl: "error" | "warn" | "info" = score >= 75 ? "warn" : "info";
-  return {
-    timestamp: obj.eventdate ? new Date(obj.eventdate) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
-    source: "devo",
-    level: lvl,
-    category: "siem",
-    message: `Devo ${eventType} domain=${domain} table=${table} src=${srcIp} dst=${dstIp} port=${port} score=${score}`,
-    sourceIp: String(srcIp),
-    destinationIp: String(dstIp),
-    port: port || undefined,
-    action: String(eventType),
-    rawLine: JSON.stringify(obj),
-    parserUsed: "parseDevoJson",
-  };
-}
 
 // ── Batch 57 JSON parsers — Rapid7 InsightIDR, Carbon Black App Control, Ivanti EPMM, Jamf, Absolute ──
 
@@ -42942,57 +42377,7 @@ function parseAbsoluteSecurityJson(obj: any): NormalizedLog | null {
 
 // ── Batch 56 JSON parsers — Tenable.sc, Qualys VMDR, Nessus, ESET Endpoint, KnowBe4 ─────────────
 
-function parseTenableSCJsonDup39912(obj: any): NormalizedLog | null {
-  if (!obj) return null;
-  // Tenable.sc JSON: scanId + scanName + severity + vulnCount + ipAddress
-  const scanId = obj.scanId ?? obj.scan_id ?? obj.id ?? "";
-  const scanName = obj.scanName ?? obj.scan_name ?? obj.name ?? "";
-  if (!scanId && !scanName) return null;
-  if (!obj.severity && !obj.vulnCount && !obj.vuln_count && !obj.ipAddress) return null;
-  const severity = String(obj.severity ?? obj.riskFactor ?? "").toLowerCase();
-  const vulnCount = obj.vulnCount ?? obj.vuln_count ?? obj.count ?? 0;
-  const ip = obj.ipAddress ?? obj.ip ?? obj.target ?? "";
-  const pluginId = obj.pluginId ?? obj.plugin_id ?? "";
-  const cve = Array.isArray(obj.cve) ? obj.cve[0] : (obj.cve ?? "");
-  const cvss = obj.cvssBaseScore ?? obj.cvss_base_score ?? obj.cvss ?? 0;
-  const lvl: "error" | "warn" | "info" = /critical/i.test(severity) ? "error" : /high/i.test(severity) ? "warn" : "info";
-  return {
-    timestamp: obj.lastModifiedDate ? new Date(obj.lastModifiedDate) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
-    source: "tenable-sc",
-    level: lvl,
-    category: "vulnerability",
-    message: `Tenable.sc scan="${scanName}" severity=${severity} vulns=${vulnCount} ip=${ip} plugin=${pluginId} cve=${cve} cvss=${cvss}`,
-    sourceIp: ip,
-    rawLine: JSON.stringify(obj),
-    parserUsed: "parseTenableSCJson",
-  };
-}
 
-function parseQualysVMDRJsonDup39938(obj: any): NormalizedLog | null {
-  if (!obj) return null;
-  // Qualys VMDR JSON: QID + Severity + IP/HostAssetId + CVE + Status
-  const qid = obj.QID ?? obj.qid ?? obj.id ?? "";
-  const title = obj.Title ?? obj.title ?? obj.name ?? "";
-  if (!qid && !title) return null;
-  if (!obj.Severity && !obj.severity && !obj.CVE && !obj.cve) return null;
-  const severity = obj.Severity ?? obj.severity ?? 0;
-  const ip = obj.IP ?? obj.ip ?? obj.ipAddress ?? obj.hostIp ?? "";
-  const cve = Array.isArray(obj.CVE) ? obj.CVE.join(",") : (obj.CVE ?? obj.cve ?? "");
-  const cvss = obj.CVSS ?? obj.cvss ?? obj.cvssScore ?? 0;
-  const status = obj.Status ?? obj.status ?? "";
-  const sevNum = Number(severity);
-  const lvl: "error" | "warn" | "info" = sevNum >= 5 ? "error" : sevNum >= 3 ? "warn" : "info";
-  return {
-    timestamp: obj.LastUpdated ? new Date(obj.LastUpdated) : obj.timestamp ? new Date(obj.timestamp) : new Date(),
-    source: "qualys-vmdr",
-    level: lvl,
-    category: "vulnerability",
-    message: `Qualys VMDR QID=${qid} "${title}" severity=${severity} cvss=${cvss} ip=${ip} cve=${cve} status=${status}`,
-    sourceIp: String(ip),
-    rawLine: JSON.stringify(obj),
-    parserUsed: "parseQualysVMDRJson",
-  };
-}
 
 function parseEsetEndpointJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
@@ -43395,29 +42780,6 @@ function parseFortiNACJson(obj: any): NormalizedLog | null {
   };
 }
 
-function parseExabeamJsonDup40335(obj: any): NormalizedLog | null {
-  if (!obj) return null;
-  // Exabeam SIEM / Advanced Analytics: riskScore + ruleId + userName + session
-  const riskScore = obj.riskScore ?? obj.risk_score ?? obj.score ?? -1;
-  if (riskScore < 0) return null;
-  const ruleId = obj.ruleId ?? obj.rule_id ?? obj.ruleType ?? "";
-  const userName = obj.userName ?? obj.user_name ?? obj.entity ?? "";
-  if (!ruleId && !userName) return null;
-  const session = obj.sessionId ?? obj.session_id ?? "";
-  const reason = obj.reason ?? obj.reasonIds?.join(",") ?? "";
-  const lvl = riskScore >= 90 ? "error" : riskScore >= 60 ? "warn" : "info";
-  return {
-    timestamp: obj.timestamp ? new Date(obj.timestamp) : new Date(),
-    source: "exabeam-siem",
-    level: lvl,
-    category: "threat",
-    message: `Exabeam risk=${riskScore} rule=${ruleId} user=${userName} session=${session} reason=${String(reason).slice(0, 80)}`,
-    user: userName,
-    action: ruleId,
-    rawLine: JSON.stringify(obj),
-    parserUsed: "parseExabeamJson",
-  };
-}
 
 // ── Batch 51 JSON parsers — Okta, Ping Identity, SailPoint IIQ, CyberArk PAM, Delinea ─────────
 
@@ -43606,7 +42968,15 @@ function parseCiscoDuoJson(obj: any): NormalizedLog | null {
 
 function parseLaceworkJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
-  // Lacework alert: alertId + severity + policyId + entityMap
+  // Lacework alert: alertId + severity + policyId + entityMap.
+  // (alertId|policyId)+severity alone is a GENERIC cloud-alert shape (MCAS and
+  // others match it and were stolen here) — require a Lacework-distinctive
+  // signal too: entityMap/alertProps/alertType, the LQL upper-case column
+  // forms, or an explicit lacework marker.
+  const laceworkish = obj.entityMap != null || obj.alertProps != null || obj.alertType != null
+    || obj.ALERT_ID != null || obj.POLICY_ID != null || obj.SEVERITY != null
+    || /lacework/i.test(String(obj.source ?? obj.vendor ?? ""));
+  if (!laceworkish) return null;
   const alertId = obj.alertId ?? obj.ALERT_ID ?? "";
   const policyId = obj.policyId ?? obj.POLICY_ID ?? "";
   if (!alertId && !policyId) return null;
@@ -43898,35 +43268,6 @@ function parseMSEntraIDJson(obj: any): NormalizedLog | null {
   };
 }
 
-function parseNetskopeSSEJsonDup40830(obj: any): NormalizedLog | null {
-  if (!obj) return null;
-  // Netskope CASB / SWG event: appcategory + user + app + type
-  const appCat = obj.appcategory ?? obj.app_category ?? "";
-  const app = obj.app ?? obj.application ?? "";
-  const user = obj.user ?? obj.userkey ?? "";
-  if (!app || !user) return null;
-  if (!appCat && !obj.dlp_profile && !obj.policy && !obj.risk_level) return null;
-  const action = obj.action ?? obj.policy_action ?? "allow";
-  const dlpProfile = obj.dlp_profile ?? "";
-  const riskLevel = obj.risk_level ?? obj.app_risk_level ?? "";
-  const file = obj.filename ?? obj.object ?? "";
-  const srcIp = obj.srcip ?? obj.src_ip ?? "";
-  const dstIp = obj.dstip ?? obj.dst_ip ?? "";
-  const lvl = /high|critical/i.test(riskLevel) || /block/i.test(action) ? "warn" : "info";
-  return {
-    timestamp: obj.timestamp ? new Date(Number(obj.timestamp) * 1000) : new Date(),
-    source: "netskope-sse",
-    level: lvl,
-    category: "dlp",
-    message: `Netskope ${action} user=${user} app=${app} category=${appCat} file=${file} risk=${riskLevel} dlp=${dlpProfile}`,
-    user,
-    sourceIp: srcIp,
-    destinationIp: dstIp,
-    action,
-    rawLine: JSON.stringify(obj),
-    parserUsed: "parseNetskopeSSEJson",
-  };
-}
 
 function parseMicrosoftGraphSecurityJson(obj: any): NormalizedLog | null {
   if (!obj) return null;
@@ -44207,29 +43548,6 @@ function parseTenableIOJson(obj: any): NormalizedLog | null {
   };
 }
 
-function parseRapid7InsightVMJsonDup41096(obj: any): NormalizedLog | null {
-  if (!obj) return null;
-  // Rapid7 InsightVM / Nexpose: vulnerabilities[] + assets[].hostName or asset.hostName
-  const vulnId = obj.vulnerability_id ?? obj.id ?? obj.vulnerabilityId ?? "";
-  const assetHost = obj.asset?.host_name ?? obj.asset?.ip ?? obj.assets?.[0]?.host_name ?? "";
-  if (!vulnId || !assetHost) return null;
-  const severity = obj.severity ?? obj.cvss_v3?.base_score ?? obj.cvssScore ?? "";
-  const title = obj.title ?? obj.vulnerability?.title ?? "";
-  const cves = Array.isArray(obj.cves) ? obj.cves.join(",") : (obj.cves ?? "");
-  const status = obj.status ?? obj.solution?.status ?? "unfixed";
-  const lvl = Number(severity) >= 9 ? "error" : Number(severity) >= 7 ? "warn" : "info";
-  return {
-    timestamp: obj.last_found ? new Date(obj.last_found) : new Date(),
-    source: "rapid7-insightvm",
-    level: lvl,
-    category: "vulnerability",
-    message: `InsightVM vuln=${vulnId} host=${assetHost} severity=${severity} cves=${String(cves).slice(0, 40)} title=${String(title).slice(0, 60)}`,
-    hostname: assetHost,
-    action: status,
-    rawLine: JSON.stringify(obj),
-    parserUsed: "parseRapid7InsightVMJson",
-  };
-}
 
 // ── Batch 46 JSON parsers — Google Workspace Audit, GCP Services, Endpoint ──────────────────
 
@@ -46190,6 +45508,13 @@ function parseGoSecJson(obj: any): NormalizedLog | null {
 //   { "alert": { "alertId": "...", "alias": "...", "message": "...", "priority": "P2", "source": "...", "status": "open" } }
 function parseOpsGenieJson(obj: any): NormalizedLog | null {
   const alert = obj?.alert ?? obj;
+  // {alertId, status} alone is a GENERIC alert shape — MCAS and other cloud
+  // security alerts carry exactly those fields and were stolen here. Require
+  // an OpsGenie-distinctive signal: the webhook's `alert` wrapper, an
+  // alias/tinyId, or a P1–P5 priority string.
+  const opsgenieish = obj?.alert != null || alert?.alias != null || alert?.tinyId != null
+    || /^P[1-5]$/i.test(String(alert?.priority ?? ""));
+  if (!opsgenieish) return null;
   if (!alert?.alertId && !alert?.alias) return null;
   if (!alert?.priority && !alert?.status) return null;
   const message = String(alert.message ?? "");
@@ -47981,30 +47306,6 @@ function parseBitsightJson(obj: any): NormalizedLog | null {
 
 // Axonius Asset Management policy violation / device alert JSON
 //   { "adapter_count": 3, "name": "...", "asset_type": "Device", "os": "Windows 10",
-//     "compliance_status": "non_compliant", "policy_name": "...", "severity": "High" }
-function parseAxoniusJsonDup44623(obj: any): NormalizedLog | null {
-  if (!obj?.compliance_status && !obj?.policy_name) return null;
-  if (!obj?.asset_type && !obj?.name) return null;
-  if (!obj?.adapter_count && !obj?.os && !obj?.severity) return null;
-  const assetName = obj.name ?? obj.hostname ?? obj.asset_name;
-  const assetType = obj.asset_type ?? "Device";
-  const complianceStatus = obj.compliance_status ?? obj.status;
-  const policyName = obj.policy_name;
-  const severity = obj.severity ?? (complianceStatus === "non_compliant" ? "Medium" : "Low");
-  const os = obj.os ?? obj.operating_system;
-  const isFailing = /non.compliant|fail|violation/i.test(complianceStatus ?? "");
-  return {
-    timestamp: obj.updated_at ? new Date(obj.updated_at) : new Date(),
-    source: "axonius",
-    level: isFailing ? "warn" : "info",
-    category: "asset_management",
-    message: `Axonius: ${assetType} ${assetName ?? "?"} compliance=${complianceStatus ?? "?"}${policyName ? ` policy=${policyName}` : ""}${os ? ` os=${os}` : ""}`,
-    hostname: assetName,
-    action: complianceStatus,
-    rawLine: JSON.stringify(obj),
-    parserUsed: "axonius-json",
-  };
-}
 
 // RunZero network discovery asset change JSON
 //   { "id": "...", "type": "asset", "change_type": "new|changed", "asset": { "name": "...",
@@ -48041,7 +47342,11 @@ function parseRunZeroJson(obj: any): NormalizedLog | null {
 //   { "activityId": "...", "severity": "High", "policyId": "...", "user": { "userName": "..." }, "IP": { "address": "..." } }
 function parseMCASAlert(obj: any): NormalizedLog | null {
   if (!obj?.activityId && !obj?.alertId) return null;
-  if (!obj?.user?.userName && !obj?.resolveTime && !obj?.policyId) return null;
+  // Bare policyId is NOT MCAS-distinctive (Lacework/Prisma alerts carry it
+  // too) — require the MCAS object shapes: user.userName / IP.address /
+  // resolveTime. Now that this batch dispatches BEFORE the generic SIEM/ITSM
+  // alert batches, a loose gate here would steal from them.
+  if (!obj?.user?.userName && !obj?.resolveTime && !obj?.IP?.address) return null;
   if (!obj?.severity && !obj?.status) return null;
   const alertId = obj.alertId ?? obj.activityId;
   const severity = obj.severity ?? obj.riskScore ?? "Medium";
@@ -48657,28 +47962,6 @@ function parseCofenseJson(obj: any): NormalizedLog | null {
 }
 
 // Ironscales API incident JSON
-//   { "incident_id": "...", "threat_type": "Phishing", "mailbox": "user@company.com", "severity": "High", "status": "Auto-Remediated" }
-function parseIronscalesJsonDup45299(obj: any): NormalizedLog | null {
-  if (!obj?.incident_id || !obj?.threat_type) return null;
-  if (!obj?.mailbox && !obj?.recipient) return null;
-  const incidentId = obj.incident_id;
-  const threatType = obj.threat_type;
-  const mailbox = obj.mailbox ?? obj.recipient;
-  const severity = obj.severity ?? obj.risk_level ?? "Medium";
-  const status = obj.status ?? obj.resolution ?? "detected";
-  const level = /high|critical/i.test(severity) ? "error" : /medium/i.test(severity) ? "warn" : "info";
-  return {
-    timestamp: obj.created_at ? new Date(obj.created_at) : new Date(),
-    source: "ironscales",
-    level,
-    category: "email",
-    message: `Ironscales: ${threatType} [${incidentId}] mailbox=${mailbox}`,
-    user: mailbox,
-    action: status,
-    rawLine: JSON.stringify(obj),
-    parserUsed: "ironscales-json",
-  };
-}
 
 // Sekoia.io Intelligence Center / XDR API alert JSON
 //   { "rule": { "uuid": "...", "name": "..." }, "severity": 80, "source": { "ip": "..." }, "status": "ongoing" }
@@ -49626,25 +48909,6 @@ function parsePulsedive(obj: any): NormalizedLog | null {
 
 // FortiSIEM correlation incident JSON (REST API export)
 //   { "incidentId": 12345, "ruleName": "...", "status": "active|cleared",
-//     "eventSeverity": 10, "srcIpAddr": "...", "dstIpAddr": "...", "category": "..." }
-function parseFortiSIEMJsonDup46256(obj: any): NormalizedLog | null {
-  if (!obj?.incidentId || !obj?.ruleName) return null;
-  if (!obj?.eventSeverity === undefined && !obj?.incidentRiskScore === undefined) return null;
-  if (!obj?.status || !/active|cleared|closed/i.test(obj.status)) return null;
-  const sev = Number(obj.eventSeverity || obj.incidentRiskScore || 0);
-  return {
-    timestamp: obj.firstSeenTime ? new Date(obj.firstSeenTime * 1000) : obj.eventTime ? new Date(obj.eventTime) : new Date(),
-    source: "fortisiem",
-    level: sev >= 8 ? "error" : sev >= 5 ? "warn" : "info",
-    category: "threat",
-    message: `[FortiSIEM] incident=${obj.incidentId} rule="${obj.ruleName}" severity=${sev} status=${obj.status} src=${obj.srcIpAddr || ""} dst=${obj.dstIpAddr || ""}`,
-    sourceIp: obj.srcIpAddr,
-    destinationIp: obj.dstIpAddr,
-    action: sev >= 5 ? "deny" : "allow",
-    rawLine: JSON.stringify(obj).substring(0, 500),
-    parserUsed: "fortisiem-json",
-  };
-}
 
 // Microsoft Defender for Endpoint alert JSON (Graph Security API / SIEM connector)
 //   { "alertType": "...", "title": "...", "severity": "High|Medium|Low|Informational",
@@ -50792,27 +50056,6 @@ function parsePantherSIEM(obj: any): NormalizedLog | null {
 // ── Batch 19 text parsers ─────────────────────────────────────────────────────
 
 // OpenVAS / GVM vulnerability scan (text export)
-//   openvas: host=... port=... nvt_name=... cvss=... severity=...
-function parseOpenVASSyslogDup47419(line: string): NormalizedLog | null {
-  if (!/openvas|OpenVAS|GVM\b|Greenbone/i.test(line)) return null;
-  if (!/nvt|host=|cvss/i.test(line)) return null;
-  const host = line.match(/\bhost=([^\s,]+)/i)?.[1];
-  const nvt = line.match(/\bnvt(?:_name)?=([^\s,]+)/i)?.[1];
-  const cvss = line.match(/\bcvss(?:_base)?=([0-9.]+)/i)?.[1];
-  const sev = line.match(/\bseverity=([^\s,]+)/i)?.[1] || line.match(/\bthreat=([^\s,]+)/i)?.[1];
-  const cvssNum = parseFloat(cvss || "0");
-  return {
-    timestamp: new Date(),
-    source: "openvas",
-    level: cvssNum >= 7 || /high|critical/i.test(sev || "") ? "error" : cvssNum >= 4 ? "warn" : "info",
-    category: "vulnerability",
-    message: `[OpenVAS] ${nvt || "finding"} cvss=${cvss || "?"} sev=${sev || "?"} host=${host || ""}`,
-    sourceIp: host,
-    action: "allow",
-    rawLine: line,
-    parserUsed: "openvas-syslog",
-  };
-}
 
 // Prometheus alerting (text format from Alertmanager)
 //   alertmanager: alert=... state=firing|resolved labels=... annotations=...
@@ -56229,6 +55472,45 @@ function parseJSON(line: string): NormalizedLog | null {
     const arcticWolfJ = parseArcticWolfJson(obj);
     if (arcticWolfJ) return arcticWolfJ;
 
+    // (Round 281) Batch 29 moved ABOVE the Batch 70-72 SIEM/ITSM alert batches:
+    // several of those gates accept the generic {alertId, severity, status} shape
+    // and stole Microsoft cloud-security records (MCAS et al) that these
+    // SPECIFIC parsers own. Specific-vendor gates must run before generic-shape ones.
+    // ── Batch 29 JSON parsers — Microsoft Cloud Security Products ──────────
+
+    // MCAS alert JSON — needs activityId/alertId + severity + user.userName/policyId
+    const mcasAlert = parseMCASAlert(obj);
+    if (mcasAlert) return mcasAlert;
+
+    // M365 Defender incident JSON — needs incidentId(number) + displayName + severity
+    const m365DefenderIncident = parseM365DefenderIncident(obj);
+    if (m365DefenderIncident) return m365DefenderIncident;
+
+    // Microsoft Purview DLP JSON — needs Operation=DlpRuleMatch + PolicyName
+    const purviewDLP = parseMicrosoftPurview(obj);
+    if (purviewDLP) return purviewDLP;
+
+    // Entra ID Protection risk detection JSON — needs riskEventType + riskLevel + userPrincipalName
+    const entraIDProtection = parseEntraIDProtection(obj);
+    if (entraIDProtection) return entraIDProtection;
+
+    // SharePoint Online audit JSON — needs Workload=SharePoint/OneDrive + Operation + ObjectId
+    const sharePointAudit = parseSharePointAudit(obj);
+    if (sharePointAudit) return sharePointAudit;
+
+    // Exchange Online Protection alert JSON — needs MessageId/NetworkMessageId + SenderAddress + ThreatName
+    const eopAlert = parseEOPAlert(obj);
+    if (eopAlert) return eopAlert;
+
+    // Azure Logic Apps audit JSON — needs resourceId with WORKFLOWS + operationName
+    const azureLogicApps = parseAzureLogicApps(obj);
+    if (azureLogicApps) return azureLogicApps;
+
+    // Power Platform audit JSON — needs Workload=MicrosoftFlow/PowerApps + Operation + UserId
+    const powerPlatformAudit = parsePowerPlatformAudit(obj);
+    if (powerPlatformAudit) return powerPlatformAudit;
+
+
     // ── Batch 72 JSON parsers — Splunk ES, Defender XDR, SentinelOne, Trellix ─────────────────────
 
     // Splunk ES notable event — needs notable_id (SA-ThreatIntel-*) + search_name + risk_score
@@ -57354,40 +56636,6 @@ function parseJSON(line: string): NormalizedLog | null {
     // RunZero network discovery JSON — needs change_type + asset.addresses/name
     const runZeroJson = parseRunZeroJson(obj);
     if (runZeroJson) return runZeroJson;
-
-    // ── Batch 29 JSON parsers — Microsoft Cloud Security Products ──────────
-
-    // MCAS alert JSON — needs activityId/alertId + severity + user.userName/policyId
-    const mcasAlert = parseMCASAlert(obj);
-    if (mcasAlert) return mcasAlert;
-
-    // M365 Defender incident JSON — needs incidentId(number) + displayName + severity
-    const m365DefenderIncident = parseM365DefenderIncident(obj);
-    if (m365DefenderIncident) return m365DefenderIncident;
-
-    // Microsoft Purview DLP JSON — needs Operation=DlpRuleMatch + PolicyName
-    const purviewDLP = parseMicrosoftPurview(obj);
-    if (purviewDLP) return purviewDLP;
-
-    // Entra ID Protection risk detection JSON — needs riskEventType + riskLevel + userPrincipalName
-    const entraIDProtection = parseEntraIDProtection(obj);
-    if (entraIDProtection) return entraIDProtection;
-
-    // SharePoint Online audit JSON — needs Workload=SharePoint/OneDrive + Operation + ObjectId
-    const sharePointAudit = parseSharePointAudit(obj);
-    if (sharePointAudit) return sharePointAudit;
-
-    // Exchange Online Protection alert JSON — needs MessageId/NetworkMessageId + SenderAddress + ThreatName
-    const eopAlert = parseEOPAlert(obj);
-    if (eopAlert) return eopAlert;
-
-    // Azure Logic Apps audit JSON — needs resourceId with WORKFLOWS + operationName
-    const azureLogicApps = parseAzureLogicApps(obj);
-    if (azureLogicApps) return azureLogicApps;
-
-    // Power Platform audit JSON — needs Workload=MicrosoftFlow/PowerApps + Operation + UserId
-    const powerPlatformAudit = parsePowerPlatformAudit(obj);
-    if (powerPlatformAudit) return powerPlatformAudit;
 
     // ── Batch 28 JSON parsers — Windows Security Event formats ──────────────
 
@@ -97942,6 +97190,1615 @@ function parseLogLineInternal(line: string, tenantId?: string, sourceKey?: strin
     }
   }
 
+  // ── Late-chain batch dispatch (Round 281, tools/codemod-wire-dead-parsers.mjs) ──
+  // 1601 authored vendor parsers (B2xx identity/SIEM/MDM/GRC batches, the
+  // AD-security batch, and other stragglers) were defined but never dispatched —
+  // unreachable dead code counted in the README parser number. They are wired
+  // HERE, after the entire hand-ordered vendor chain and before the kv-generic
+  // fallback, so a late parser can only claim lines no earlier parser recognized:
+  // adds coverage, can never steal. Per-source cost is absorbed by the parser-
+  // affinity memo; cold no-match lines pay cheap string-gate tests only.
+  { const parsed = parseHAProxyLog(trimmed); if (parsed) return _memoHit(parseHAProxyLog, parsed); }
+  { const parsed = parseOktaB201Syslog(trimmed); if (parsed) return _memoHit(parseOktaB201Syslog, parsed); }
+  { const parsed = parseOktaB201Json(trimmed); if (parsed) return _memoHit(parseOktaB201Json, parsed); }
+  { const parsed = parseAzureADB201Syslog(trimmed); if (parsed) return _memoHit(parseAzureADB201Syslog, parsed); }
+  { const parsed = parseAzureADB201Json(trimmed); if (parsed) return _memoHit(parseAzureADB201Json, parsed); }
+  { const parsed = parsePingIdentityB201Syslog(trimmed); if (parsed) return _memoHit(parsePingIdentityB201Syslog, parsed); }
+  { const parsed = parsePingIdentityB201Json(trimmed); if (parsed) return _memoHit(parsePingIdentityB201Json, parsed); }
+  { const parsed = parseForgeRockB201Syslog(trimmed); if (parsed) return _memoHit(parseForgeRockB201Syslog, parsed); }
+  { const parsed = parseForgeRockB201Json(trimmed); if (parsed) return _memoHit(parseForgeRockB201Json, parsed); }
+  { const parsed = parseOneLoginB201Syslog(trimmed); if (parsed) return _memoHit(parseOneLoginB201Syslog, parsed); }
+  { const parsed = parseOneLoginB201Json(trimmed); if (parsed) return _memoHit(parseOneLoginB201Json, parsed); }
+  { const parsed = parseIBMQRadarB202Syslog(trimmed); if (parsed) return _memoHit(parseIBMQRadarB202Syslog, parsed); }
+  { const parsed = parseIBMQRadarB202Json(trimmed); if (parsed) return _memoHit(parseIBMQRadarB202Json, parsed); }
+  { const parsed = parseSplunkB202Syslog(trimmed); if (parsed) return _memoHit(parseSplunkB202Syslog, parsed); }
+  { const parsed = parseSplunkB202Json(trimmed); if (parsed) return _memoHit(parseSplunkB202Json, parsed); }
+  { const parsed = parseArcSightB202Syslog(trimmed); if (parsed) return _memoHit(parseArcSightB202Syslog, parsed); }
+  { const parsed = parseArcSightB202Json(trimmed); if (parsed) return _memoHit(parseArcSightB202Json, parsed); }
+  { const parsed = parseLogRhythmB202Syslog(trimmed); if (parsed) return _memoHit(parseLogRhythmB202Syslog, parsed); }
+  { const parsed = parseLogRhythmB202Json(trimmed); if (parsed) return _memoHit(parseLogRhythmB202Json, parsed); }
+  { const parsed = parseSecuronixB202Syslog(trimmed); if (parsed) return _memoHit(parseSecuronixB202Syslog, parsed); }
+  { const parsed = parseSecuronixB202Json(trimmed); if (parsed) return _memoHit(parseSecuronixB202Json, parsed); }
+  { const parsed = parseZimperiumB203Syslog(trimmed); if (parsed) return _memoHit(parseZimperiumB203Syslog, parsed); }
+  { const parsed = parseZimperiumB203Json(trimmed); if (parsed) return _memoHit(parseZimperiumB203Json, parsed); }
+  { const parsed = parseLookoutMobileSyslog(trimmed); if (parsed) return _memoHit(parseLookoutMobileSyslog, parsed); }
+  { const parsed = parseLookoutMobileJson(trimmed); if (parsed) return _memoHit(parseLookoutMobileJson, parsed); }
+  { const parsed = parseMobileIronB203Syslog(trimmed); if (parsed) return _memoHit(parseMobileIronB203Syslog, parsed); }
+  { const parsed = parseMobileIronB203Json(trimmed); if (parsed) return _memoHit(parseMobileIronB203Json, parsed); }
+  { const parsed = parseWanderaJamfSyslog(trimmed); if (parsed) return _memoHit(parseWanderaJamfSyslog, parsed); }
+  { const parsed = parseWanderaJamfJson(trimmed); if (parsed) return _memoHit(parseWanderaJamfJson, parsed); }
+  { const parsed = parseIvantiNeuronsMDMSyslog(trimmed); if (parsed) return _memoHit(parseIvantiNeuronsMDMSyslog, parsed); }
+  { const parsed = parseIvantiNeuronsMDMJson(trimmed); if (parsed) return _memoHit(parseIvantiNeuronsMDMJson, parsed); }
+  { const parsed = parseServiceNowGRCB204Syslog(trimmed); if (parsed) return _memoHit(parseServiceNowGRCB204Syslog, parsed); }
+  { const parsed = parseServiceNowGRCB204Json(trimmed); if (parsed) return _memoHit(parseServiceNowGRCB204Json, parsed); }
+  { const parsed = parseMetricStreamB204Syslog(trimmed); if (parsed) return _memoHit(parseMetricStreamB204Syslog, parsed); }
+  { const parsed = parseMetricStreamB204Json(trimmed); if (parsed) return _memoHit(parseMetricStreamB204Json, parsed); }
+  { const parsed = parseRSAArcherB204Syslog(trimmed); if (parsed) return _memoHit(parseRSAArcherB204Syslog, parsed); }
+  { const parsed = parseRSAArcherB204Json(trimmed); if (parsed) return _memoHit(parseRSAArcherB204Json, parsed); }
+  { const parsed = parseLogicGateB204Syslog(trimmed); if (parsed) return _memoHit(parseLogicGateB204Syslog, parsed); }
+  { const parsed = parseLogicGateB204Json(trimmed); if (parsed) return _memoHit(parseLogicGateB204Json, parsed); }
+  { const parsed = parseRiskonnectSyslog(trimmed); if (parsed) return _memoHit(parseRiskonnectSyslog, parsed); }
+  { const parsed = parseRiskonnectJson(trimmed); if (parsed) return _memoHit(parseRiskonnectJson, parsed); }
+  { const parsed = parseArborDDoSB205Syslog(trimmed); if (parsed) return _memoHit(parseArborDDoSB205Syslog, parsed); }
+  { const parsed = parseArborDDoSB205Json(trimmed); if (parsed) return _memoHit(parseArborDDoSB205Json, parsed); }
+  { const parsed = parseRadwareDefenseProB205Syslog(trimmed); if (parsed) return _memoHit(parseRadwareDefenseProB205Syslog, parsed); }
+  { const parsed = parseRadwareDefenseProB205Json(trimmed); if (parsed) return _memoHit(parseRadwareDefenseProB205Json, parsed); }
+  { const parsed = parseA10NetworksB205Syslog(trimmed); if (parsed) return _memoHit(parseA10NetworksB205Syslog, parsed); }
+  { const parsed = parseA10NetworksB205Json(trimmed); if (parsed) return _memoHit(parseA10NetworksB205Json, parsed); }
+  { const parsed = parseF5AFMB205Syslog(trimmed); if (parsed) return _memoHit(parseF5AFMB205Syslog, parsed); }
+  { const parsed = parseF5AFMB205Json(trimmed); if (parsed) return _memoHit(parseF5AFMB205Json, parsed); }
+  { const parsed = parseImpervaWAFB205Syslog(trimmed); if (parsed) return _memoHit(parseImpervaWAFB205Syslog, parsed); }
+  { const parsed = parseImpervaWAFB205Json(trimmed); if (parsed) return _memoHit(parseImpervaWAFB205Json, parsed); }
+  { const parsed = parseNetskopeB206Syslog(trimmed); if (parsed) return _memoHit(parseNetskopeB206Syslog, parsed); }
+  { const parsed = parseNetskopeB206Json(trimmed); if (parsed) return _memoHit(parseNetskopeB206Json, parsed); }
+  { const parsed = parseSkyhighSecuritySyslog(trimmed); if (parsed) return _memoHit(parseSkyhighSecuritySyslog, parsed); }
+  { const parsed = parseSkyhighSecurityB206Json(trimmed); if (parsed) return _memoHit(parseSkyhighSecurityB206Json, parsed); }
+  { const parsed = parseMcAfeeMvisionCasbSyslog(trimmed); if (parsed) return _memoHit(parseMcAfeeMvisionCasbSyslog, parsed); }
+  { const parsed = parseMcAfeeMvisionCasbJson(trimmed); if (parsed) return _memoHit(parseMcAfeeMvisionCasbJson, parsed); }
+  { const parsed = parseSymantecCloudSOCB206Syslog(trimmed); if (parsed) return _memoHit(parseSymantecCloudSOCB206Syslog, parsed); }
+  { const parsed = parseSymantecCloudSOCB206Json(trimmed); if (parsed) return _memoHit(parseSymantecCloudSOCB206Json, parsed); }
+  { const parsed = parseMicrosoftDefenderCloudAppsSyslog(trimmed); if (parsed) return _memoHit(parseMicrosoftDefenderCloudAppsSyslog, parsed); }
+  { const parsed = parseMicrosoftDefenderCloudAppsJson(trimmed); if (parsed) return _memoHit(parseMicrosoftDefenderCloudAppsJson, parsed); }
+  { const parsed = parseGurucuB207Syslog(trimmed); if (parsed) return _memoHit(parseGurucuB207Syslog, parsed); }
+  { const parsed = parseGurucuB207Json(trimmed); if (parsed) return _memoHit(parseGurucuB207Json, parsed); }
+  { const parsed = parseSecuronixUbaB207Syslog(trimmed); if (parsed) return _memoHit(parseSecuronixUbaB207Syslog, parsed); }
+  { const parsed = parseSecuronixUbaB207Json(trimmed); if (parsed) return _memoHit(parseSecuronixUbaB207Json, parsed); }
+  { const parsed = parseExabeamB207Syslog(trimmed); if (parsed) return _memoHit(parseExabeamB207Syslog, parsed); }
+  { const parsed = parseExabeamB207Json(trimmed); if (parsed) return _memoHit(parseExabeamB207Json, parsed); }
+  { const parsed = parseSplunkUbaSyslog(trimmed); if (parsed) return _memoHit(parseSplunkUbaSyslog, parsed); }
+  { const parsed = parseSplunkUbaJson(trimmed); if (parsed) return _memoHit(parseSplunkUbaJson, parsed); }
+  { const parsed = parseMicrosoftEntraIdGovSyslog(trimmed); if (parsed) return _memoHit(parseMicrosoftEntraIdGovSyslog, parsed); }
+  { const parsed = parseMicrosoftEntraIdGovJson(trimmed); if (parsed) return _memoHit(parseMicrosoftEntraIdGovJson, parsed); }
+  { const parsed = parseTransUnionTruValidateSyslog(trimmed); if (parsed) return _memoHit(parseTransUnionTruValidateSyslog, parsed); }
+  { const parsed = parseTransUnionTruValidateJson(trimmed); if (parsed) return _memoHit(parseTransUnionTruValidateJson, parsed); }
+  { const parsed = parseNiceActimizeB208Syslog(trimmed); if (parsed) return _memoHit(parseNiceActimizeB208Syslog, parsed); }
+  { const parsed = parseNiceActimizeB208Json(trimmed); if (parsed) return _memoHit(parseNiceActimizeB208Json, parsed); }
+  { const parsed = parseSasFraudMgmtSyslog(trimmed); if (parsed) return _memoHit(parseSasFraudMgmtSyslog, parsed); }
+  { const parsed = parseSasFraudMgmtJson(trimmed); if (parsed) return _memoHit(parseSasFraudMgmtJson, parsed); }
+  { const parsed = parseFeaturespaceAricSyslog(trimmed); if (parsed) return _memoHit(parseFeaturespaceAricSyslog, parsed); }
+  { const parsed = parseFeaturespaceAricJson(trimmed); if (parsed) return _memoHit(parseFeaturespaceAricJson, parsed); }
+  { const parsed = parseBioCatchB208Syslog(trimmed); if (parsed) return _memoHit(parseBioCatchB208Syslog, parsed); }
+  { const parsed = parseBioCatchB208Json(trimmed); if (parsed) return _memoHit(parseBioCatchB208Json, parsed); }
+  { const parsed = parseHoneywellForgeB209Syslog(trimmed); if (parsed) return _memoHit(parseHoneywellForgeB209Syslog, parsed); }
+  { const parsed = parseHoneywellForgeB209Json(trimmed); if (parsed) return _memoHit(parseHoneywellForgeB209Json, parsed); }
+  { const parsed = parseYokogawaOpreXSyslog(trimmed); if (parsed) return _memoHit(parseYokogawaOpreXSyslog, parsed); }
+  { const parsed = parseYokogawaOpreXJson(trimmed); if (parsed) return _memoHit(parseYokogawaOpreXJson, parsed); }
+  { const parsed = parseAbbAbilitySyslog(trimmed); if (parsed) return _memoHit(parseAbbAbilitySyslog, parsed); }
+  { const parsed = parseAbbAbilityJson(trimmed); if (parsed) return _memoHit(parseAbbAbilityJson, parsed); }
+  { const parsed = parseEmersonDeltaVB209Syslog(trimmed); if (parsed) return _memoHit(parseEmersonDeltaVB209Syslog, parsed); }
+  { const parsed = parseEmersonDeltaVB209Json(trimmed); if (parsed) return _memoHit(parseEmersonDeltaVB209Json, parsed); }
+  { const parsed = parseSchneiderEcoStruxureB209Syslog(trimmed); if (parsed) return _memoHit(parseSchneiderEcoStruxureB209Syslog, parsed); }
+  { const parsed = parseSchneiderEcoStruxureB209Json(trimmed); if (parsed) return _memoHit(parseSchneiderEcoStruxureB209Json, parsed); }
+  { const parsed = parseFalcoB210Syslog(trimmed); if (parsed) return _memoHit(parseFalcoB210Syslog, parsed); }
+  { const parsed = parseFalcoB210Json(trimmed); if (parsed) return _memoHit(parseFalcoB210Json, parsed); }
+  { const parsed = parseAquaRuntimeSyslog(trimmed); if (parsed) return _memoHit(parseAquaRuntimeSyslog, parsed); }
+  { const parsed = parseAquaRuntimeJson(trimmed); if (parsed) return _memoHit(parseAquaRuntimeJson, parsed); }
+  { const parsed = parseSysdigFalcoSyslog(trimmed); if (parsed) return _memoHit(parseSysdigFalcoSyslog, parsed); }
+  { const parsed = parseSysdigFalcoJson(trimmed); if (parsed) return _memoHit(parseSysdigFalcoJson, parsed); }
+  { const parsed = parseNeuVectorB210Syslog(trimmed); if (parsed) return _memoHit(parseNeuVectorB210Syslog, parsed); }
+  { const parsed = parseNeuVectorB210Json(trimmed); if (parsed) return _memoHit(parseNeuVectorB210Json, parsed); }
+  { const parsed = parseStackRoxB210Syslog(trimmed); if (parsed) return _memoHit(parseStackRoxB210Syslog, parsed); }
+  { const parsed = parseStackRoxB210Json(trimmed); if (parsed) return _memoHit(parseStackRoxB210Json, parsed); }
+  { const parsed = parseBeyondTrustEPMB211Syslog(trimmed); if (parsed) return _memoHit(parseBeyondTrustEPMB211Syslog, parsed); }
+  { const parsed = parseBeyondTrustEPMB211Json(trimmed); if (parsed) return _memoHit(parseBeyondTrustEPMB211Json, parsed); }
+  { const parsed = parseCyberArkEPMB211Syslog(trimmed); if (parsed) return _memoHit(parseCyberArkEPMB211Syslog, parsed); }
+  { const parsed = parseCyberArkEPMB211Json(trimmed); if (parsed) return _memoHit(parseCyberArkEPMB211Json, parsed); }
+  { const parsed = parseIvantiAppControlSyslog(trimmed); if (parsed) return _memoHit(parseIvantiAppControlSyslog, parsed); }
+  { const parsed = parseIvantiAppControlJson(trimmed); if (parsed) return _memoHit(parseIvantiAppControlJson, parsed); }
+  { const parsed = parseThycoticSecretServerSyslog(trimmed); if (parsed) return _memoHit(parseThycoticSecretServerSyslog, parsed); }
+  { const parsed = parseThycoticSecretServerJson(trimmed); if (parsed) return _memoHit(parseThycoticSecretServerJson, parsed); }
+  { const parsed = parseCentrifyPrivilegeSyslog(trimmed); if (parsed) return _memoHit(parseCentrifyPrivilegeSyslog, parsed); }
+  { const parsed = parseCentrifyPrivilegeJson(trimmed); if (parsed) return _memoHit(parseCentrifyPrivilegeJson, parsed); }
+  { const parsed = parseDigitalShadowsSyslog(trimmed); if (parsed) return _memoHit(parseDigitalShadowsSyslog, parsed); }
+  { const parsed = parseDigitalShadowsJson(trimmed); if (parsed) return _memoHit(parseDigitalShadowsJson, parsed); }
+  { const parsed = parseRecordedFutureDigitalSyslog(trimmed); if (parsed) return _memoHit(parseRecordedFutureDigitalSyslog, parsed); }
+  { const parsed = parseRecordedFutureDigitalJson(trimmed); if (parsed) return _memoHit(parseRecordedFutureDigitalJson, parsed); }
+  { const parsed = parseZeroFoxB212Syslog(trimmed); if (parsed) return _memoHit(parseZeroFoxB212Syslog, parsed); }
+  { const parsed = parseZeroFoxB212Json(trimmed); if (parsed) return _memoHit(parseZeroFoxB212Json, parsed); }
+  { const parsed = parseIntSightsSyslog(trimmed); if (parsed) return _memoHit(parseIntSightsSyslog, parsed); }
+  { const parsed = parseIntSightsJson(trimmed); if (parsed) return _memoHit(parseIntSightsJson, parsed); }
+  { const parsed = parseTerbiumLabsSyslog(trimmed); if (parsed) return _memoHit(parseTerbiumLabsSyslog, parsed); }
+  { const parsed = parseTerbiumLabsJson(trimmed); if (parsed) return _memoHit(parseTerbiumLabsJson, parsed); }
+  { const parsed = parseServiceNowCMDBSyslog(trimmed); if (parsed) return _memoHit(parseServiceNowCMDBSyslog, parsed); }
+  { const parsed = parseServiceNowCMDBJson(trimmed); if (parsed) return _memoHit(parseServiceNowCMDBJson, parsed); }
+  { const parsed = parseAxoniusB213Syslog(trimmed); if (parsed) return _memoHit(parseAxoniusB213Syslog, parsed); }
+  { const parsed = parseAxoniusB213Json(trimmed); if (parsed) return _memoHit(parseAxoniusB213Json, parsed); }
+  { const parsed = parseArmisB213Syslog(trimmed); if (parsed) return _memoHit(parseArmisB213Syslog, parsed); }
+  { const parsed = parseArmisB213Json(trimmed); if (parsed) return _memoHit(parseArmisB213Json, parsed); }
+  { const parsed = parseClarotyB213Syslog(trimmed); if (parsed) return _memoHit(parseClarotyB213Syslog, parsed); }
+  { const parsed = parseClarotyB213Json(trimmed); if (parsed) return _memoHit(parseClarotyB213Json, parsed); }
+  { const parsed = parseForescoutEyeControlB213Syslog(trimmed); if (parsed) return _memoHit(parseForescoutEyeControlB213Syslog, parsed); }
+  { const parsed = parseForescoutEyeControlB213Json(trimmed); if (parsed) return _memoHit(parseForescoutEyeControlB213Json, parsed); }
+  { const parsed = parseGremlinSyslog(trimmed); if (parsed) return _memoHit(parseGremlinSyslog, parsed); }
+  { const parsed = parseGremlinJson(trimmed); if (parsed) return _memoHit(parseGremlinJson, parsed); }
+  { const parsed = parseChaosMonkeySyslog(trimmed); if (parsed) return _memoHit(parseChaosMonkeySyslog, parsed); }
+  { const parsed = parseChaosMonkeyJson(trimmed); if (parsed) return _memoHit(parseChaosMonkeyJson, parsed); }
+  { const parsed = parseNetflixChaosSyslog(trimmed); if (parsed) return _memoHit(parseNetflixChaosSyslog, parsed); }
+  { const parsed = parseNetflixChaosJson(trimmed); if (parsed) return _memoHit(parseNetflixChaosJson, parsed); }
+  { const parsed = parseLitmusChaosSyslog(trimmed); if (parsed) return _memoHit(parseLitmusChaosSyslog, parsed); }
+  { const parsed = parseLitmusChaosJson(trimmed); if (parsed) return _memoHit(parseLitmusChaosJson, parsed); }
+  { const parsed = parseSteadybitSyslog(trimmed); if (parsed) return _memoHit(parseSteadybitSyslog, parsed); }
+  { const parsed = parseSteadybitJson(trimmed); if (parsed) return _memoHit(parseSteadybitJson, parsed); }
+  { const parsed = parseTaniumB215Syslog(trimmed); if (parsed) return _memoHit(parseTaniumB215Syslog, parsed); }
+  { const parsed = parseTaniumB215Json(trimmed); if (parsed) return _memoHit(parseTaniumB215Json, parsed); }
+  { const parsed = parseBigFixB215Syslog(trimmed); if (parsed) return _memoHit(parseBigFixB215Syslog, parsed); }
+  { const parsed = parseBigFixB215Json(trimmed); if (parsed) return _memoHit(parseBigFixB215Json, parsed); }
+  { const parsed = parseWorkspaceONEB215Syslog(trimmed); if (parsed) return _memoHit(parseWorkspaceONEB215Syslog, parsed); }
+  { const parsed = parseWorkspaceONEB215Json(trimmed); if (parsed) return _memoHit(parseWorkspaceONEB215Json, parsed); }
+  { const parsed = parseMicrosoftIntuneB215Syslog(trimmed); if (parsed) return _memoHit(parseMicrosoftIntuneB215Syslog, parsed); }
+  { const parsed = parseMicrosoftIntuneB215Json(trimmed); if (parsed) return _memoHit(parseMicrosoftIntuneB215Json, parsed); }
+  { const parsed = parseJamfProB215Syslog(trimmed); if (parsed) return _memoHit(parseJamfProB215Syslog, parsed); }
+  { const parsed = parseJamfProB215Json(trimmed); if (parsed) return _memoHit(parseJamfProB215Json, parsed); }
+  { const parsed = parseWizB216Syslog(trimmed); if (parsed) return _memoHit(parseWizB216Syslog, parsed); }
+  { const parsed = parseWizB216Json(trimmed); if (parsed) return _memoHit(parseWizB216Json, parsed); }
+  { const parsed = parseOrcaB216Syslog(trimmed); if (parsed) return _memoHit(parseOrcaB216Syslog, parsed); }
+  { const parsed = parseOrcaB216Json(trimmed); if (parsed) return _memoHit(parseOrcaB216Json, parsed); }
+  { const parsed = parseLaceworkB216Syslog(trimmed); if (parsed) return _memoHit(parseLaceworkB216Syslog, parsed); }
+  { const parsed = parseLaceworkB216Json(trimmed); if (parsed) return _memoHit(parseLaceworkB216Json, parsed); }
+  { const parsed = parsePrismaCloudB216Syslog(trimmed); if (parsed) return _memoHit(parsePrismaCloudB216Syslog, parsed); }
+  { const parsed = parsePrismaCloudB216Json(trimmed); if (parsed) return _memoHit(parsePrismaCloudB216Json, parsed); }
+  { const parsed = parseSysdigB216Syslog(trimmed); if (parsed) return _memoHit(parseSysdigB216Syslog, parsed); }
+  { const parsed = parseSysdigB216Json(trimmed); if (parsed) return _memoHit(parseSysdigB216Json, parsed); }
+  { const parsed = parseVirusTotalEnterpriseSyslog(trimmed); if (parsed) return _memoHit(parseVirusTotalEnterpriseSyslog, parsed); }
+  { const parsed = parseVirusTotalEnterpriseJson(trimmed); if (parsed) return _memoHit(parseVirusTotalEnterpriseJson, parsed); }
+  { const parsed = parseShodanMonitorSyslog(trimmed); if (parsed) return _memoHit(parseShodanMonitorSyslog, parsed); }
+  { const parsed = parseShodanMonitorJson(trimmed); if (parsed) return _memoHit(parseShodanMonitorJson, parsed); }
+  { const parsed = parseCensysSyslog(trimmed); if (parsed) return _memoHit(parseCensysSyslog, parsed); }
+  { const parsed = parseCensysJson(trimmed); if (parsed) return _memoHit(parseCensysJson, parsed); }
+  { const parsed = parseBinaryEdgeSyslog(trimmed); if (parsed) return _memoHit(parseBinaryEdgeSyslog, parsed); }
+  { const parsed = parseBinaryEdgeJson(trimmed); if (parsed) return _memoHit(parseBinaryEdgeJson, parsed); }
+  { const parsed = parseGreyNoiseIntelligenceSyslog(trimmed); if (parsed) return _memoHit(parseGreyNoiseIntelligenceSyslog, parsed); }
+  { const parsed = parseGreyNoiseIntelligenceJson(trimmed); if (parsed) return _memoHit(parseGreyNoiseIntelligenceJson, parsed); }
+  { const parsed = parseCloudflareWafB218Syslog(trimmed); if (parsed) return _memoHit(parseCloudflareWafB218Syslog, parsed); }
+  { const parsed = parseCloudflareWafB218Json(trimmed); if (parsed) return _memoHit(parseCloudflareWafB218Json, parsed); }
+  { const parsed = parseAwsWafB218Syslog(trimmed); if (parsed) return _memoHit(parseAwsWafB218Syslog, parsed); }
+  { const parsed = parseAwsWafB218Json(trimmed); if (parsed) return _memoHit(parseAwsWafB218Json, parsed); }
+  { const parsed = parseAkamaiKonaB218Syslog(trimmed); if (parsed) return _memoHit(parseAkamaiKonaB218Syslog, parsed); }
+  { const parsed = parseAkamaiKonaB218Json(trimmed); if (parsed) return _memoHit(parseAkamaiKonaB218Json, parsed); }
+  { const parsed = parseFastlyWafB218Syslog(trimmed); if (parsed) return _memoHit(parseFastlyWafB218Syslog, parsed); }
+  { const parsed = parseFastlyWafB218Json(trimmed); if (parsed) return _memoHit(parseFastlyWafB218Json, parsed); }
+  { const parsed = parseSignalSciencesB218Syslog(trimmed); if (parsed) return _memoHit(parseSignalSciencesB218Syslog, parsed); }
+  { const parsed = parseSignalSciencesB218Json(trimmed); if (parsed) return _memoHit(parseSignalSciencesB218Json, parsed); }
+  { const parsed = parseSplunkItsiSyslog(trimmed); if (parsed) return _memoHit(parseSplunkItsiSyslog, parsed); }
+  { const parsed = parseSplunkItsiJson(trimmed); if (parsed) return _memoHit(parseSplunkItsiJson, parsed); }
+  { const parsed = parseServiceNowSecOpsSyslog(trimmed); if (parsed) return _memoHit(parseServiceNowSecOpsSyslog, parsed); }
+  { const parsed = parseServiceNowSecOpsJson(trimmed); if (parsed) return _memoHit(parseServiceNowSecOpsJson, parsed); }
+  { const parsed = parseDevoB219Syslog(trimmed); if (parsed) return _memoHit(parseDevoB219Syslog, parsed); }
+  { const parsed = parseDevoB219Json(trimmed); if (parsed) return _memoHit(parseDevoB219Json, parsed); }
+  { const parsed = parseSwimlaneB219Syslog(trimmed); if (parsed) return _memoHit(parseSwimlaneB219Syslog, parsed); }
+  { const parsed = parseSwimlaneB219Json(trimmed); if (parsed) return _memoHit(parseSwimlaneB219Json, parsed); }
+  { const parsed = parseRapid7InsightOpsSyslog(trimmed); if (parsed) return _memoHit(parseRapid7InsightOpsSyslog, parsed); }
+  { const parsed = parseRapid7InsightOpsJson(trimmed); if (parsed) return _memoHit(parseRapid7InsightOpsJson, parsed); }
+  { const parsed = parseDuoSecurityB220Syslog(trimmed); if (parsed) return _memoHit(parseDuoSecurityB220Syslog, parsed); }
+  { const parsed = parseDuoSecurityB220Json(trimmed); if (parsed) return _memoHit(parseDuoSecurityB220Json, parsed); }
+  { const parsed = parseRsaSecurIdSyslog(trimmed); if (parsed) return _memoHit(parseRsaSecurIdSyslog, parsed); }
+  { const parsed = parseRsaSecurIdJson(trimmed); if (parsed) return _memoHit(parseRsaSecurIdJson, parsed); }
+  { const parsed = parseHyprSyslog(trimmed); if (parsed) return _memoHit(parseHyprSyslog, parsed); }
+  { const parsed = parseHyprJson(trimmed); if (parsed) return _memoHit(parseHyprJson, parsed); }
+  { const parsed = parseSecretDoubleOctopusSyslog(trimmed); if (parsed) return _memoHit(parseSecretDoubleOctopusSyslog, parsed); }
+  { const parsed = parseSecretDoubleOctopusJson(trimmed); if (parsed) return _memoHit(parseSecretDoubleOctopusJson, parsed); }
+  { const parsed = parseBeyondIdentitySyslog(trimmed); if (parsed) return _memoHit(parseBeyondIdentitySyslog, parsed); }
+  { const parsed = parseBeyondIdentityJson(trimmed); if (parsed) return _memoHit(parseBeyondIdentityJson, parsed); }
+  { const parsed = parseKongB221Syslog(trimmed); if (parsed) return _memoHit(parseKongB221Syslog, parsed); }
+  { const parsed = parseKongB221Json(trimmed); if (parsed) return _memoHit(parseKongB221Json, parsed); }
+  { const parsed = parseApigeeB221Syslog(trimmed); if (parsed) return _memoHit(parseApigeeB221Syslog, parsed); }
+  { const parsed = parseApigeeB221Json(trimmed); if (parsed) return _memoHit(parseApigeeB221Json, parsed); }
+  { const parsed = parseAwsApiGatewayExtSyslog(trimmed); if (parsed) return _memoHit(parseAwsApiGatewayExtSyslog, parsed); }
+  { const parsed = parseAwsApiGatewayExtJson(trimmed); if (parsed) return _memoHit(parseAwsApiGatewayExtJson, parsed); }
+  { const parsed = parseAzureApimSyslog(trimmed); if (parsed) return _memoHit(parseAzureApimSyslog, parsed); }
+  { const parsed = parseAzureApimJson(trimmed); if (parsed) return _memoHit(parseAzureApimJson, parsed); }
+  { const parsed = parseMuleSoftB221Syslog(trimmed); if (parsed) return _memoHit(parseMuleSoftB221Syslog, parsed); }
+  { const parsed = parseMuleSoftB221Json(trimmed); if (parsed) return _memoHit(parseMuleSoftB221Json, parsed); }
+  { const parsed = parseIbmGuardiumExtSyslog(trimmed); if (parsed) return _memoHit(parseIbmGuardiumExtSyslog, parsed); }
+  { const parsed = parseIbmGuardiumExtJson(trimmed); if (parsed) return _memoHit(parseIbmGuardiumExtJson, parsed); }
+  { const parsed = parseMcAfeeDatabaseSyslog(trimmed); if (parsed) return _memoHit(parseMcAfeeDatabaseSyslog, parsed); }
+  { const parsed = parseMcAfeeDatabaseJson(trimmed); if (parsed) return _memoHit(parseMcAfeeDatabaseJson, parsed); }
+  { const parsed = parseImpervaSonarSyslog(trimmed); if (parsed) return _memoHit(parseImpervaSonarSyslog, parsed); }
+  { const parsed = parseImpervaSonarJson(trimmed); if (parsed) return _memoHit(parseImpervaSonarJson, parsed); }
+  { const parsed = parseTrustwaveDbProtectSyslog(trimmed); if (parsed) return _memoHit(parseTrustwaveDbProtectSyslog, parsed); }
+  { const parsed = parseTrustwaveDbProtectJson(trimmed); if (parsed) return _memoHit(parseTrustwaveDbProtectJson, parsed); }
+  { const parsed = parseDataSunriseB222Syslog(trimmed); if (parsed) return _memoHit(parseDataSunriseB222Syslog, parsed); }
+  { const parsed = parseDataSunriseB222Json(trimmed); if (parsed) return _memoHit(parseDataSunriseB222Json, parsed); }
+  { const parsed = parsePaloAltoAnalyticsSyslog(trimmed); if (parsed) return _memoHit(parsePaloAltoAnalyticsSyslog, parsed); }
+  { const parsed = parsePaloAltoAnalyticsJson(trimmed); if (parsed) return _memoHit(parsePaloAltoAnalyticsJson, parsed); }
+  { const parsed = parseFortiGateExtSyslog(trimmed); if (parsed) return _memoHit(parseFortiGateExtSyslog, parsed); }
+  { const parsed = parseFortiGateExtJson(trimmed); if (parsed) return _memoHit(parseFortiGateExtJson, parsed); }
+  { const parsed = parseCheckPointExtSyslog(trimmed); if (parsed) return _memoHit(parseCheckPointExtSyslog, parsed); }
+  { const parsed = parseCheckPointExtJson(trimmed); if (parsed) return _memoHit(parseCheckPointExtJson, parsed); }
+  { const parsed = parseCiscoFirepowerExtSyslog(trimmed); if (parsed) return _memoHit(parseCiscoFirepowerExtSyslog, parsed); }
+  { const parsed = parseCiscoFirepowerExtJson(trimmed); if (parsed) return _memoHit(parseCiscoFirepowerExtJson, parsed); }
+  { const parsed = parseJuniperSrxExtSyslog(trimmed); if (parsed) return _memoHit(parseJuniperSrxExtSyslog, parsed); }
+  { const parsed = parseJuniperSrxExtJson(trimmed); if (parsed) return _memoHit(parseJuniperSrxExtJson, parsed); }
+  { const parsed = parseCortexXsoarExtSyslog(trimmed); if (parsed) return _memoHit(parseCortexXsoarExtSyslog, parsed); }
+  { const parsed = parseCortexXsoarExtJson(trimmed); if (parsed) return _memoHit(parseCortexXsoarExtJson, parsed); }
+  { const parsed = parseSplunkSoarExtSyslog(trimmed); if (parsed) return _memoHit(parseSplunkSoarExtSyslog, parsed); }
+  { const parsed = parseSplunkSoarExtJson(trimmed); if (parsed) return _memoHit(parseSplunkSoarExtJson, parsed); }
+  { const parsed = parseMicrosoftSentinelSoarSyslog(trimmed); if (parsed) return _memoHit(parseMicrosoftSentinelSoarSyslog, parsed); }
+  { const parsed = parseMicrosoftSentinelSoarJson(trimmed); if (parsed) return _memoHit(parseMicrosoftSentinelSoarJson, parsed); }
+  { const parsed = parseIbmSoarExtSyslog(trimmed); if (parsed) return _memoHit(parseIbmSoarExtSyslog, parsed); }
+  { const parsed = parseIbmSoarExtJson(trimmed); if (parsed) return _memoHit(parseIbmSoarExtJson, parsed); }
+  { const parsed = parseServiceNowItsmSecuritySyslog(trimmed); if (parsed) return _memoHit(parseServiceNowItsmSecuritySyslog, parsed); }
+  { const parsed = parseServiceNowItsmSecurityJson(trimmed); if (parsed) return _memoHit(parseServiceNowItsmSecurityJson, parsed); }
+  { const parsed = parseElasticBeatsExtSyslog(trimmed); if (parsed) return _memoHit(parseElasticBeatsExtSyslog, parsed); }
+  { const parsed = parseElasticBeatsExtJson(trimmed); if (parsed) return _memoHit(parseElasticBeatsExtJson, parsed); }
+  { const parsed = parseFluentdExtSyslog(trimmed); if (parsed) return _memoHit(parseFluentdExtSyslog, parsed); }
+  { const parsed = parseFluentdExtJson(trimmed); if (parsed) return _memoHit(parseFluentdExtJson, parsed); }
+  { const parsed = parseLogstashExtSyslog(trimmed); if (parsed) return _memoHit(parseLogstashExtSyslog, parsed); }
+  { const parsed = parseLogstashExtJson(trimmed); if (parsed) return _memoHit(parseLogstashExtJson, parsed); }
+  { const parsed = parseVectorDatadogSyslog(trimmed); if (parsed) return _memoHit(parseVectorDatadogSyslog, parsed); }
+  { const parsed = parseVectorDatadogJson(trimmed); if (parsed) return _memoHit(parseVectorDatadogJson, parsed); }
+  { const parsed = parseOpenTelemetryCollectorSyslog(trimmed); if (parsed) return _memoHit(parseOpenTelemetryCollectorSyslog, parsed); }
+  { const parsed = parseOpenTelemetryCollectorJson(trimmed); if (parsed) return _memoHit(parseOpenTelemetryCollectorJson, parsed); }
+  { const parsed = parseCorelightB226Syslog(trimmed); if (parsed) return _memoHit(parseCorelightB226Syslog, parsed); }
+  { const parsed = parseCorelightB226Json(trimmed); if (parsed) return _memoHit(parseCorelightB226Json, parsed); }
+  { const parsed = parseExtraHopB226Syslog(trimmed); if (parsed) return _memoHit(parseExtraHopB226Syslog, parsed); }
+  { const parsed = parseExtraHopB226Json(trimmed); if (parsed) return _memoHit(parseExtraHopB226Json, parsed); }
+  { const parsed = parseDarktraceB226Syslog(trimmed); if (parsed) return _memoHit(parseDarktraceB226Syslog, parsed); }
+  { const parsed = parseDarktraceB226Json(trimmed); if (parsed) return _memoHit(parseDarktraceB226Json, parsed); }
+  { const parsed = parseVectraB226Syslog(trimmed); if (parsed) return _memoHit(parseVectraB226Syslog, parsed); }
+  { const parsed = parseVectraB226Json(trimmed); if (parsed) return _memoHit(parseVectraB226Json, parsed); }
+  { const parsed = parseIronNetB226Syslog(trimmed); if (parsed) return _memoHit(parseIronNetB226Syslog, parsed); }
+  { const parsed = parseIronNetB226Json(trimmed); if (parsed) return _memoHit(parseIronNetB226Json, parsed); }
+  { const parsed = parseVaronisB227Syslog(trimmed); if (parsed) return _memoHit(parseVaronisB227Syslog, parsed); }
+  { const parsed = parseVaronisB227Json(trimmed); if (parsed) return _memoHit(parseVaronisB227Json, parsed); }
+  { const parsed = parseDigitalGuardianB227Syslog(trimmed); if (parsed) return _memoHit(parseDigitalGuardianB227Syslog, parsed); }
+  { const parsed = parseDigitalGuardianB227Json(trimmed); if (parsed) return _memoHit(parseDigitalGuardianB227Json, parsed); }
+  { const parsed = parseNightfallB227Syslog(trimmed); if (parsed) return _memoHit(parseNightfallB227Syslog, parsed); }
+  { const parsed = parseNightfallB227Json(trimmed); if (parsed) return _memoHit(parseNightfallB227Json, parsed); }
+  { const parsed = parsePolymerDlpSyslog(trimmed); if (parsed) return _memoHit(parsePolymerDlpSyslog, parsed); }
+  { const parsed = parsePolymerDlpJson(trimmed); if (parsed) return _memoHit(parsePolymerDlpJson, parsed); }
+  { const parsed = parseElasticaBroadcomSyslog(trimmed); if (parsed) return _memoHit(parseElasticaBroadcomSyslog, parsed); }
+  { const parsed = parseElasticaBroadcomJson(trimmed); if (parsed) return _memoHit(parseElasticaBroadcomJson, parsed); }
+  { const parsed = parseCiscoAnyConnectB228Syslog(trimmed); if (parsed) return _memoHit(parseCiscoAnyConnectB228Syslog, parsed); }
+  { const parsed = parseCiscoAnyConnectB228Json(trimmed); if (parsed) return _memoHit(parseCiscoAnyConnectB228Json, parsed); }
+  { const parsed = parseGlobalProtectB228Syslog(trimmed); if (parsed) return _memoHit(parseGlobalProtectB228Syslog, parsed); }
+  { const parsed = parseGlobalProtectB228Json(trimmed); if (parsed) return _memoHit(parseGlobalProtectB228Json, parsed); }
+  { const parsed = parsePulseSecureB228Syslog(trimmed); if (parsed) return _memoHit(parsePulseSecureB228Syslog, parsed); }
+  { const parsed = parsePulseSecureB228Json(trimmed); if (parsed) return _memoHit(parsePulseSecureB228Json, parsed); }
+  { const parsed = parseFortinetSslVpnSyslog(trimmed); if (parsed) return _memoHit(parseFortinetSslVpnSyslog, parsed); }
+  { const parsed = parseFortinetSslVpnJson(trimmed); if (parsed) return _memoHit(parseFortinetSslVpnJson, parsed); }
+  { const parsed = parseCitrixGatewayB228Syslog(trimmed); if (parsed) return _memoHit(parseCitrixGatewayB228Syslog, parsed); }
+  { const parsed = parseCitrixGatewayB228Json(trimmed); if (parsed) return _memoHit(parseCitrixGatewayB228Json, parsed); }
+  { const parsed = parseWorkdaySecuritySyslog(trimmed); if (parsed) return _memoHit(parseWorkdaySecuritySyslog, parsed); }
+  { const parsed = parseWorkdaySecurityJson(trimmed); if (parsed) return _memoHit(parseWorkdaySecurityJson, parsed); }
+  { const parsed = parseSapSuccessFactorsSyslog(trimmed); if (parsed) return _memoHit(parseSapSuccessFactorsSyslog, parsed); }
+  { const parsed = parseSapSuccessFactorsJson(trimmed); if (parsed) return _memoHit(parseSapSuccessFactorsJson, parsed); }
+  { const parsed = parseOracleHcmSyslog(trimmed); if (parsed) return _memoHit(parseOracleHcmSyslog, parsed); }
+  { const parsed = parseOracleHcmJson(trimmed); if (parsed) return _memoHit(parseOracleHcmJson, parsed); }
+  { const parsed = parseAdpWorkforceNowSyslog(trimmed); if (parsed) return _memoHit(parseAdpWorkforceNowSyslog, parsed); }
+  { const parsed = parseAdpWorkforceNowJson(trimmed); if (parsed) return _memoHit(parseAdpWorkforceNowJson, parsed); }
+  { const parsed = parseUkgProSyslog(trimmed); if (parsed) return _memoHit(parseUkgProSyslog, parsed); }
+  { const parsed = parseUkgProJson(trimmed); if (parsed) return _memoHit(parseUkgProJson, parsed); }
+  { const parsed = parseQualysPolicyComplianceSyslog(trimmed); if (parsed) return _memoHit(parseQualysPolicyComplianceSyslog, parsed); }
+  { const parsed = parseQualysPolicyComplianceJson(trimmed); if (parsed) return _memoHit(parseQualysPolicyComplianceJson, parsed); }
+  { const parsed = parseTenableSCB230Syslog(trimmed); if (parsed) return _memoHit(parseTenableSCB230Syslog, parsed); }
+  { const parsed = parseTenableSCB230Json(trimmed); if (parsed) return _memoHit(parseTenableSCB230Json, parsed); }
+  { const parsed = parseRapid7NexposeSyslog(trimmed); if (parsed) return _memoHit(parseRapid7NexposeSyslog, parsed); }
+  { const parsed = parseRapid7NexposeJson(trimmed); if (parsed) return _memoHit(parseRapid7NexposeJson, parsed); }
+  { const parsed = parseTripwireIp360Syslog(trimmed); if (parsed) return _memoHit(parseTripwireIp360Syslog, parsed); }
+  { const parsed = parseTripwireIp360Json(trimmed); if (parsed) return _memoHit(parseTripwireIp360Json, parsed); }
+  { const parsed = parseNessusNetworkMonitorSyslog(trimmed); if (parsed) return _memoHit(parseNessusNetworkMonitorSyslog, parsed); }
+  { const parsed = parseNessusNetworkMonitorJson(trimmed); if (parsed) return _memoHit(parseNessusNetworkMonitorJson, parsed); }
+  { const parsed = parseWizB231Syslog(trimmed); if (parsed) return _memoHit(parseWizB231Syslog, parsed); }
+  { const parsed = parseWizB231Json(trimmed); if (parsed) return _memoHit(parseWizB231Json, parsed); }
+  { const parsed = parseOrcaB231Syslog(trimmed); if (parsed) return _memoHit(parseOrcaB231Syslog, parsed); }
+  { const parsed = parseOrcaB231Json(trimmed); if (parsed) return _memoHit(parseOrcaB231Json, parsed); }
+  { const parsed = parseTenableCloudSecSyslog(trimmed); if (parsed) return _memoHit(parseTenableCloudSecSyslog, parsed); }
+  { const parsed = parseTenableCloudSecJson(trimmed); if (parsed) return _memoHit(parseTenableCloudSecJson, parsed); }
+  { const parsed = parseLaceworkB231Syslog(trimmed); if (parsed) return _memoHit(parseLaceworkB231Syslog, parsed); }
+  { const parsed = parseLaceworkB231Json(trimmed); if (parsed) return _memoHit(parseLaceworkB231Json, parsed); }
+  { const parsed = parsePrismaCloudB231Syslog(trimmed); if (parsed) return _memoHit(parsePrismaCloudB231Syslog, parsed); }
+  { const parsed = parsePrismaCloudB231Json(trimmed); if (parsed) return _memoHit(parsePrismaCloudB231Json, parsed); }
+  { const parsed = parseIllumioB232Syslog(trimmed); if (parsed) return _memoHit(parseIllumioB232Syslog, parsed); }
+  { const parsed = parseIllumioB232Json(trimmed); if (parsed) return _memoHit(parseIllumioB232Json, parsed); }
+  { const parsed = parseGuardicoreSyslog(trimmed); if (parsed) return _memoHit(parseGuardicoreSyslog, parsed); }
+  { const parsed = parseGuardicoreJson(trimmed); if (parsed) return _memoHit(parseGuardicoreJson, parsed); }
+  { const parsed = parseCiscoTetrationSyslog(trimmed); if (parsed) return _memoHit(parseCiscoTetrationSyslog, parsed); }
+  { const parsed = parseCiscoTetrationJson(trimmed); if (parsed) return _memoHit(parseCiscoTetrationJson, parsed); }
+  { const parsed = parseColorTokensSyslog(trimmed); if (parsed) return _memoHit(parseColorTokensSyslog, parsed); }
+  { const parsed = parseColorTokensJson(trimmed); if (parsed) return _memoHit(parseColorTokensJson, parsed); }
+  { const parsed = parseEdgewiseSyslog(trimmed); if (parsed) return _memoHit(parseEdgewiseSyslog, parsed); }
+  { const parsed = parseEdgewiseJson(trimmed); if (parsed) return _memoHit(parseEdgewiseJson, parsed); }
+  { const parsed = parseMimecastB233Syslog(trimmed); if (parsed) return _memoHit(parseMimecastB233Syslog, parsed); }
+  { const parsed = parseMimecastB233Json(trimmed); if (parsed) return _memoHit(parseMimecastB233Json, parsed); }
+  { const parsed = parseProofpointB233Syslog(trimmed); if (parsed) return _memoHit(parseProofpointB233Syslog, parsed); }
+  { const parsed = parseProofpointB233Json(trimmed); if (parsed) return _memoHit(parseProofpointB233Json, parsed); }
+  { const parsed = parseAbnormalB233Syslog(trimmed); if (parsed) return _memoHit(parseAbnormalB233Syslog, parsed); }
+  { const parsed = parseAbnormalB233Json(trimmed); if (parsed) return _memoHit(parseAbnormalB233Json, parsed); }
+  { const parsed = parseBarracudaB233Syslog(trimmed); if (parsed) return _memoHit(parseBarracudaB233Syslog, parsed); }
+  { const parsed = parseBarracudaB233Json(trimmed); if (parsed) return _memoHit(parseBarracudaB233Json, parsed); }
+  { const parsed = parseIronscalesB233Syslog(trimmed); if (parsed) return _memoHit(parseIronscalesB233Syslog, parsed); }
+  { const parsed = parseIronscalesB233Json(trimmed); if (parsed) return _memoHit(parseIronscalesB233Json, parsed); }
+  { const parsed = parseGoogleCloudIdentitySyslog(trimmed); if (parsed) return _memoHit(parseGoogleCloudIdentitySyslog, parsed); }
+  { const parsed = parseGoogleCloudIdentityJson(trimmed); if (parsed) return _memoHit(parseGoogleCloudIdentityJson, parsed); }
+  { const parsed = parseAwsIamB234Syslog(trimmed); if (parsed) return _memoHit(parseAwsIamB234Syslog, parsed); }
+  { const parsed = parseAwsIamB234Json(trimmed); if (parsed) return _memoHit(parseAwsIamB234Json, parsed); }
+  { const parsed = parseAzureEntraB234Syslog(trimmed); if (parsed) return _memoHit(parseAzureEntraB234Syslog, parsed); }
+  { const parsed = parseAzureEntraB234Json(trimmed); if (parsed) return _memoHit(parseAzureEntraB234Json, parsed); }
+  { const parsed = parseOktaWorkflowsSyslog(trimmed); if (parsed) return _memoHit(parseOktaWorkflowsSyslog, parsed); }
+  { const parsed = parseOktaWorkflowsJson(trimmed); if (parsed) return _memoHit(parseOktaWorkflowsJson, parsed); }
+  { const parsed = parseJumpCloudB234Syslog(trimmed); if (parsed) return _memoHit(parseJumpCloudB234Syslog, parsed); }
+  { const parsed = parseJumpCloudB234Json(trimmed); if (parsed) return _memoHit(parseJumpCloudB234Json, parsed); }
+  { const parsed = parseSiemensSinecSyslog(trimmed); if (parsed) return _memoHit(parseSiemensSinecSyslog, parsed); }
+  { const parsed = parseSiemensSinecJson(trimmed); if (parsed) return _memoHit(parseSiemensSinecJson, parsed); }
+  { const parsed = parseGeDigitalApmSyslog(trimmed); if (parsed) return _memoHit(parseGeDigitalApmSyslog, parsed); }
+  { const parsed = parseGeDigitalApmJson(trimmed); if (parsed) return _memoHit(parseGeDigitalApmJson, parsed); }
+  { const parsed = parseHoneywellOneWirelessSyslog(trimmed); if (parsed) return _memoHit(parseHoneywellOneWirelessSyslog, parsed); }
+  { const parsed = parseHoneywellOneWirelessJson(trimmed); if (parsed) return _memoHit(parseHoneywellOneWirelessJson, parsed); }
+  { const parsed = parseEmersonPlantwebSyslog(trimmed); if (parsed) return _memoHit(parseEmersonPlantwebSyslog, parsed); }
+  { const parsed = parseEmersonPlantwebJson(trimmed); if (parsed) return _memoHit(parseEmersonPlantwebJson, parsed); }
+  { const parsed = parseYokogawaCentumSyslog(trimmed); if (parsed) return _memoHit(parseYokogawaCentumSyslog, parsed); }
+  { const parsed = parseYokogawaCentumJson(trimmed); if (parsed) return _memoHit(parseYokogawaCentumJson, parsed); }
+  { const parsed = parseCyborgSecurityB236Syslog(trimmed); if (parsed) return _memoHit(parseCyborgSecurityB236Syslog, parsed); }
+  { const parsed = parseCyborgSecurityB236Json(trimmed); if (parsed) return _memoHit(parseCyborgSecurityB236Json, parsed); }
+  { const parsed = parseEclecticIqB236Syslog(trimmed); if (parsed) return _memoHit(parseEclecticIqB236Syslog, parsed); }
+  { const parsed = parseEclecticIqB236Json(trimmed); if (parsed) return _memoHit(parseEclecticIqB236Json, parsed); }
+  { const parsed = parseThreatConnectB236Syslog(trimmed); if (parsed) return _memoHit(parseThreatConnectB236Syslog, parsed); }
+  { const parsed = parseThreatConnectB236Json(trimmed); if (parsed) return _memoHit(parseThreatConnectB236Json, parsed); }
+  { const parsed = parseMispB236Syslog(trimmed); if (parsed) return _memoHit(parseMispB236Syslog, parsed); }
+  { const parsed = parseMispB236Json(trimmed); if (parsed) return _memoHit(parseMispB236Json, parsed); }
+  { const parsed = parseOpenCtiB236Syslog(trimmed); if (parsed) return _memoHit(parseOpenCtiB236Syslog, parsed); }
+  { const parsed = parseOpenCtiB236Json(trimmed); if (parsed) return _memoHit(parseOpenCtiB236Json, parsed); }
+  { const parsed = parseZscalerB237Syslog(trimmed); if (parsed) return _memoHit(parseZscalerB237Syslog, parsed); }
+  { const parsed = parseZscalerB237Json(trimmed); if (parsed) return _memoHit(parseZscalerB237Json, parsed); }
+  { const parsed = parseNetskopeB237Syslog(trimmed); if (parsed) return _memoHit(parseNetskopeB237Syslog, parsed); }
+  { const parsed = parseNetskopeB237Json(trimmed); if (parsed) return _memoHit(parseNetskopeB237Json, parsed); }
+  { const parsed = parsePrismaSaseB237Syslog(trimmed); if (parsed) return _memoHit(parsePrismaSaseB237Syslog, parsed); }
+  { const parsed = parsePrismaSaseB237Json(trimmed); if (parsed) return _memoHit(parsePrismaSaseB237Json, parsed); }
+  { const parsed = parseCatoNetworksB237Syslog(trimmed); if (parsed) return _memoHit(parseCatoNetworksB237Syslog, parsed); }
+  { const parsed = parseCatoNetworksB237Json(trimmed); if (parsed) return _memoHit(parseCatoNetworksB237Json, parsed); }
+  { const parsed = parseVersaNetworksB237Syslog(trimmed); if (parsed) return _memoHit(parseVersaNetworksB237Syslog, parsed); }
+  { const parsed = parseVersaNetworksB237Json(trimmed); if (parsed) return _memoHit(parseVersaNetworksB237Json, parsed); }
+  { const parsed = parseVulcanCyberB238Syslog(trimmed); if (parsed) return _memoHit(parseVulcanCyberB238Syslog, parsed); }
+  { const parsed = parseVulcanCyberB238Json(trimmed); if (parsed) return _memoHit(parseVulcanCyberB238Json, parsed); }
+  { const parsed = parseNopSecB238Syslog(trimmed); if (parsed) return _memoHit(parseNopSecB238Syslog, parsed); }
+  { const parsed = parseNopSecB238Json(trimmed); if (parsed) return _memoHit(parseNopSecB238Json, parsed); }
+  { const parsed = parseKennaSecurityB238Syslog(trimmed); if (parsed) return _memoHit(parseKennaSecurityB238Syslog, parsed); }
+  { const parsed = parseKennaSecurityB238Json(trimmed); if (parsed) return _memoHit(parseKennaSecurityB238Json, parsed); }
+  { const parsed = parseRiskSenseB238Syslog(trimmed); if (parsed) return _memoHit(parseRiskSenseB238Syslog, parsed); }
+  { const parsed = parseRiskSenseB238Json(trimmed); if (parsed) return _memoHit(parseRiskSenseB238Json, parsed); }
+  { const parsed = parseBrinqaB238Syslog(trimmed); if (parsed) return _memoHit(parseBrinqaB238Syslog, parsed); }
+  { const parsed = parseBrinqaB238Json(trimmed); if (parsed) return _memoHit(parseBrinqaB238Json, parsed); }
+  { const parsed = parseSnortB239Syslog(trimmed); if (parsed) return _memoHit(parseSnortB239Syslog, parsed); }
+  { const parsed = parseSnortB239Json(trimmed); if (parsed) return _memoHit(parseSnortB239Json, parsed); }
+  { const parsed = parseSuricataB239Syslog(trimmed); if (parsed) return _memoHit(parseSuricataB239Syslog, parsed); }
+  { const parsed = parseSuricataB239Json(trimmed); if (parsed) return _memoHit(parseSuricataB239Json, parsed); }
+  { const parsed = parseCiscoIdsB239Syslog(trimmed); if (parsed) return _memoHit(parseCiscoIdsB239Syslog, parsed); }
+  { const parsed = parseCiscoIdsB239Json(trimmed); if (parsed) return _memoHit(parseCiscoIdsB239Json, parsed); }
+  { const parsed = parseTippingPointB239Syslog(trimmed); if (parsed) return _memoHit(parseTippingPointB239Syslog, parsed); }
+  { const parsed = parseTippingPointB239Json(trimmed); if (parsed) return _memoHit(parseTippingPointB239Json, parsed); }
+  { const parsed = parsePaloAltoNgfwIpsB239Syslog(trimmed); if (parsed) return _memoHit(parsePaloAltoNgfwIpsB239Syslog, parsed); }
+  { const parsed = parsePaloAltoNgfwIpsB239Json(trimmed); if (parsed) return _memoHit(parsePaloAltoNgfwIpsB239Json, parsed); }
+  { const parsed = parseCyCognitoB240Syslog(trimmed); if (parsed) return _memoHit(parseCyCognitoB240Syslog, parsed); }
+  { const parsed = parseCyCognitoB240Json(trimmed); if (parsed) return _memoHit(parseCyCognitoB240Json, parsed); }
+  { const parsed = parseRiskIqB240Syslog(trimmed); if (parsed) return _memoHit(parseRiskIqB240Syslog, parsed); }
+  { const parsed = parseRiskIqB240Json(trimmed); if (parsed) return _memoHit(parseRiskIqB240Json, parsed); }
+  { const parsed = parseCensysAsmB240Syslog(trimmed); if (parsed) return _memoHit(parseCensysAsmB240Syslog, parsed); }
+  { const parsed = parseCensysAsmB240Json(trimmed); if (parsed) return _memoHit(parseCensysAsmB240Json, parsed); }
+  { const parsed = parseMandiantAttackSurfaceB240Syslog(trimmed); if (parsed) return _memoHit(parseMandiantAttackSurfaceB240Syslog, parsed); }
+  { const parsed = parseMandiantAttackSurfaceB240Json(trimmed); if (parsed) return _memoHit(parseMandiantAttackSurfaceB240Json, parsed); }
+  { const parsed = parseBitDiscoveryB240Syslog(trimmed); if (parsed) return _memoHit(parseBitDiscoveryB240Syslog, parsed); }
+  { const parsed = parseBitDiscoveryB240Json(trimmed); if (parsed) return _memoHit(parseBitDiscoveryB240Json, parsed); }
+  { const parsed = parseCrowdStrikeFalconCloudSyslog(trimmed); if (parsed) return _memoHit(parseCrowdStrikeFalconCloudSyslog, parsed); }
+  { const parsed = parseCrowdStrikeFalconCloudJson(trimmed); if (parsed) return _memoHit(parseCrowdStrikeFalconCloudJson, parsed); }
+  { const parsed = parseSentinelOneSingularityCloudSyslog(trimmed); if (parsed) return _memoHit(parseSentinelOneSingularityCloudSyslog, parsed); }
+  { const parsed = parseSentinelOneSingularityCloudJson(trimmed); if (parsed) return _memoHit(parseSentinelOneSingularityCloudJson, parsed); }
+  { const parsed = parseMicrosoftDefenderXdrCloudSyslog(trimmed); if (parsed) return _memoHit(parseMicrosoftDefenderXdrCloudSyslog, parsed); }
+  { const parsed = parseMicrosoftDefenderXdrCloudJson(trimmed); if (parsed) return _memoHit(parseMicrosoftDefenderXdrCloudJson, parsed); }
+  { const parsed = parsePaloAltoCortexXdrCloudSyslog(trimmed); if (parsed) return _memoHit(parsePaloAltoCortexXdrCloudSyslog, parsed); }
+  { const parsed = parsePaloAltoCortexXdrCloudJson(trimmed); if (parsed) return _memoHit(parsePaloAltoCortexXdrCloudJson, parsed); }
+  { const parsed = parseTrendMicroCloudOneWorkloadSyslog(trimmed); if (parsed) return _memoHit(parseTrendMicroCloudOneWorkloadSyslog, parsed); }
+  { const parsed = parseTrendMicroCloudOneWorkloadJson(trimmed); if (parsed) return _memoHit(parseTrendMicroCloudOneWorkloadJson, parsed); }
+  { const parsed = parseDevoPlatformExtSyslog(trimmed); if (parsed) return _memoHit(parseDevoPlatformExtSyslog, parsed); }
+  { const parsed = parseDevoPlatformExtJson(trimmed); if (parsed) return _memoHit(parseDevoPlatformExtJson, parsed); }
+  { const parsed = parseSumoLogicCloudSiemExtSyslog(trimmed); if (parsed) return _memoHit(parseSumoLogicCloudSiemExtSyslog, parsed); }
+  { const parsed = parseSumoLogicCloudSiemExtJson(trimmed); if (parsed) return _memoHit(parseSumoLogicCloudSiemExtJson, parsed); }
+  { const parsed = parseSecuronixSnyprExtSyslog(trimmed); if (parsed) return _memoHit(parseSecuronixSnyprExtSyslog, parsed); }
+  { const parsed = parseSecuronixSnyprExtJson(trimmed); if (parsed) return _memoHit(parseSecuronixSnyprExtJson, parsed); }
+  { const parsed = parseHuntersXdrSyslog(trimmed); if (parsed) return _memoHit(parseHuntersXdrSyslog, parsed); }
+  { const parsed = parseHuntersXdrJson(trimmed); if (parsed) return _memoHit(parseHuntersXdrJson, parsed); }
+  { const parsed = parsePantherLabsSyslog(trimmed); if (parsed) return _memoHit(parsePantherLabsSyslog, parsed); }
+  { const parsed = parsePantherLabsJson(trimmed); if (parsed) return _memoHit(parsePantherLabsJson, parsed); }
+  { const parsed = parseAppOmniSyslog(trimmed); if (parsed) return _memoHit(parseAppOmniSyslog, parsed); }
+  { const parsed = parseAppOmniJson(trimmed); if (parsed) return _memoHit(parseAppOmniJson, parsed); }
+  { const parsed = parseAdaptiveShieldSyslog(trimmed); if (parsed) return _memoHit(parseAdaptiveShieldSyslog, parsed); }
+  { const parsed = parseAdaptiveShieldJson(trimmed); if (parsed) return _memoHit(parseAdaptiveShieldJson, parsed); }
+  { const parsed = parseObsidianSecurityExtSyslog(trimmed); if (parsed) return _memoHit(parseObsidianSecurityExtSyslog, parsed); }
+  { const parsed = parseObsidianSecurityExtJson(trimmed); if (parsed) return _memoHit(parseObsidianSecurityExtJson, parsed); }
+  { const parsed = parseValenceSecuritySyslog(trimmed); if (parsed) return _memoHit(parseValenceSecuritySyslog, parsed); }
+  { const parsed = parseValenceSecurityJson(trimmed); if (parsed) return _memoHit(parseValenceSecurityJson, parsed); }
+  { const parsed = parseGripSecuritySyslog(trimmed); if (parsed) return _memoHit(parseGripSecuritySyslog, parsed); }
+  { const parsed = parseGripSecurityJson(trimmed); if (parsed) return _memoHit(parseGripSecurityJson, parsed); }
+  { const parsed = parseCadoSecuritySyslog(trimmed); if (parsed) return _memoHit(parseCadoSecuritySyslog, parsed); }
+  { const parsed = parseCadoSecurityJson(trimmed); if (parsed) return _memoHit(parseCadoSecurityJson, parsed); }
+  { const parsed = parseMagnetAxiomCyberSyslog(trimmed); if (parsed) return _memoHit(parseMagnetAxiomCyberSyslog, parsed); }
+  { const parsed = parseMagnetAxiomCyberJson(trimmed); if (parsed) return _memoHit(parseMagnetAxiomCyberJson, parsed); }
+  { const parsed = parseEnCaseEDiscoverySyslog(trimmed); if (parsed) return _memoHit(parseEnCaseEDiscoverySyslog, parsed); }
+  { const parsed = parseEnCaseEDiscoveryJson(trimmed); if (parsed) return _memoHit(parseEnCaseEDiscoveryJson, parsed); }
+  { const parsed = parseAwsGuardDutyForensicsSyslog(trimmed); if (parsed) return _memoHit(parseAwsGuardDutyForensicsSyslog, parsed); }
+  { const parsed = parseAwsGuardDutyForensicsJson(trimmed); if (parsed) return _memoHit(parseAwsGuardDutyForensicsJson, parsed); }
+  { const parsed = parseSumoLogicCloudSiemForensicsSyslog(trimmed); if (parsed) return _memoHit(parseSumoLogicCloudSiemForensicsSyslog, parsed); }
+  { const parsed = parseSumoLogicCloudSiemForensicsJson(trimmed); if (parsed) return _memoHit(parseSumoLogicCloudSiemForensicsJson, parsed); }
+  { const parsed = parseSnykContainerExtSyslog(trimmed); if (parsed) return _memoHit(parseSnykContainerExtSyslog, parsed); }
+  { const parsed = parseSnykContainerExtJson(trimmed); if (parsed) return _memoHit(parseSnykContainerExtJson, parsed); }
+  { const parsed = parseAquaTrivyExtSyslog(trimmed); if (parsed) return _memoHit(parseAquaTrivyExtSyslog, parsed); }
+  { const parsed = parseAquaTrivyExtJson(trimmed); if (parsed) return _memoHit(parseAquaTrivyExtJson, parsed); }
+  { const parsed = parseAnchoreEnterpriseExtSyslog(trimmed); if (parsed) return _memoHit(parseAnchoreEnterpriseExtSyslog, parsed); }
+  { const parsed = parseAnchoreEnterpriseExtJson(trimmed); if (parsed) return _memoHit(parseAnchoreEnterpriseExtJson, parsed); }
+  { const parsed = parseTwistlockPrismaExtSyslog(trimmed); if (parsed) return _memoHit(parseTwistlockPrismaExtSyslog, parsed); }
+  { const parsed = parseTwistlockPrismaExtJson(trimmed); if (parsed) return _memoHit(parseTwistlockPrismaExtJson, parsed); }
+  { const parsed = parseSysdigSecureExtSyslog(trimmed); if (parsed) return _memoHit(parseSysdigSecureExtSyslog, parsed); }
+  { const parsed = parseSysdigSecureExtJson(trimmed); if (parsed) return _memoHit(parseSysdigSecureExtJson, parsed); }
+  { const parsed = parseLakeraSyslog(trimmed); if (parsed) return _memoHit(parseLakeraSyslog, parsed); }
+  { const parsed = parseLakeraJson(trimmed); if (parsed) return _memoHit(parseLakeraJson, parsed); }
+  { const parsed = parseRobustIntelligenceSyslog(trimmed); if (parsed) return _memoHit(parseRobustIntelligenceSyslog, parsed); }
+  { const parsed = parseRobustIntelligenceJson(trimmed); if (parsed) return _memoHit(parseRobustIntelligenceJson, parsed); }
+  { const parsed = parseHiddenLayerB246Syslog(trimmed); if (parsed) return _memoHit(parseHiddenLayerB246Syslog, parsed); }
+  { const parsed = parseHiddenLayerB246Json(trimmed); if (parsed) return _memoHit(parseHiddenLayerB246Json, parsed); }
+  { const parsed = parseLassoSecuritySyslog(trimmed); if (parsed) return _memoHit(parseLassoSecuritySyslog, parsed); }
+  { const parsed = parseLassoSecurityJson(trimmed); if (parsed) return _memoHit(parseLassoSecurityJson, parsed); }
+  { const parsed = parsePromptSecuritySyslog(trimmed); if (parsed) return _memoHit(parsePromptSecuritySyslog, parsed); }
+  { const parsed = parsePromptSecurityJson(trimmed); if (parsed) return _memoHit(parsePromptSecurityJson, parsed); }
+  { const parsed = parseIBMQuantumSafeSyslog(trimmed); if (parsed) return _memoHit(parseIBMQuantumSafeSyslog, parsed); }
+  { const parsed = parseIBMQuantumSafeJson(trimmed); if (parsed) return _memoHit(parseIBMQuantumSafeJson, parsed); }
+  { const parsed = parseIDQExtSyslog(trimmed); if (parsed) return _memoHit(parseIDQExtSyslog, parsed); }
+  { const parsed = parseIDQExtJson(trimmed); if (parsed) return _memoHit(parseIDQExtJson, parsed); }
+  { const parsed = parseToshibaQKDExtSyslog(trimmed); if (parsed) return _memoHit(parseToshibaQKDExtSyslog, parsed); }
+  { const parsed = parseToshibaQKDExtJson(trimmed); if (parsed) return _memoHit(parseToshibaQKDExtJson, parsed); }
+  { const parsed = parseQuintessenceLabsExtSyslog(trimmed); if (parsed) return _memoHit(parseQuintessenceLabsExtSyslog, parsed); }
+  { const parsed = parseQuintessenceLabsExtJson(trimmed); if (parsed) return _memoHit(parseQuintessenceLabsExtJson, parsed); }
+  { const parsed = parseCryptaLabsSyslog(trimmed); if (parsed) return _memoHit(parseCryptaLabsSyslog, parsed); }
+  { const parsed = parseCryptaLabsJson(trimmed); if (parsed) return _memoHit(parseCryptaLabsJson, parsed); }
+  { const parsed = parseChainalysisReactorExtSyslog(trimmed); if (parsed) return _memoHit(parseChainalysisReactorExtSyslog, parsed); }
+  { const parsed = parseChainalysisReactorExtJson(trimmed); if (parsed) return _memoHit(parseChainalysisReactorExtJson, parsed); }
+  { const parsed = parseTRMLabsExtSyslog(trimmed); if (parsed) return _memoHit(parseTRMLabsExtSyslog, parsed); }
+  { const parsed = parseTRMLabsExtJson(trimmed); if (parsed) return _memoHit(parseTRMLabsExtJson, parsed); }
+  { const parsed = parseEllipticExtSyslog(trimmed); if (parsed) return _memoHit(parseEllipticExtSyslog, parsed); }
+  { const parsed = parseEllipticExtJson(trimmed); if (parsed) return _memoHit(parseEllipticExtJson, parsed); }
+  { const parsed = parseCipherTraceExtSyslog(trimmed); if (parsed) return _memoHit(parseCipherTraceExtSyslog, parsed); }
+  { const parsed = parseCipherTraceExtJson(trimmed); if (parsed) return _memoHit(parseCipherTraceExtJson, parsed); }
+  { const parsed = parseCoinfirmSyslog(trimmed); if (parsed) return _memoHit(parseCoinfirmSyslog, parsed); }
+  { const parsed = parseCoinfirmJson(trimmed); if (parsed) return _memoHit(parseCoinfirmJson, parsed); }
+  { const parsed = parseIvantiPatchSyslog(trimmed); if (parsed) return _memoHit(parseIvantiPatchSyslog, parsed); }
+  { const parsed = parseIvantiPatchJson(trimmed); if (parsed) return _memoHit(parseIvantiPatchJson, parsed); }
+  { const parsed = parseManageEnginePatchSyslog(trimmed); if (parsed) return _memoHit(parseManageEnginePatchSyslog, parsed); }
+  { const parsed = parseManageEnginePatchJson(trimmed); if (parsed) return _memoHit(parseManageEnginePatchJson, parsed); }
+  { const parsed = parseTaniumPatchExtSyslog(trimmed); if (parsed) return _memoHit(parseTaniumPatchExtSyslog, parsed); }
+  { const parsed = parseTaniumPatchExtJson(trimmed); if (parsed) return _memoHit(parseTaniumPatchExtJson, parsed); }
+  { const parsed = parseWSUSSyslog(trimmed); if (parsed) return _memoHit(parseWSUSSyslog, parsed); }
+  { const parsed = parseWSUSJson(trimmed); if (parsed) return _memoHit(parseWSUSJson, parsed); }
+  { const parsed = parseRedHatSatelliteSyslog(trimmed); if (parsed) return _memoHit(parseRedHatSatelliteSyslog, parsed); }
+  { const parsed = parseRedHatSatelliteJson(trimmed); if (parsed) return _memoHit(parseRedHatSatelliteJson, parsed); }
+  { const parsed = parseCommvaultHyperScaleExtSyslog(trimmed); if (parsed) return _memoHit(parseCommvaultHyperScaleExtSyslog, parsed); }
+  { const parsed = parseCommvaultHyperScaleExtJson(trimmed); if (parsed) return _memoHit(parseCommvaultHyperScaleExtJson, parsed); }
+  { const parsed = parseVeritasNetBackupExtSyslog(trimmed); if (parsed) return _memoHit(parseVeritasNetBackupExtSyslog, parsed); }
+  { const parsed = parseVeritasNetBackupExtJson(trimmed); if (parsed) return _memoHit(parseVeritasNetBackupExtJson, parsed); }
+  { const parsed = parseDellPowerProtectExtSyslog(trimmed); if (parsed) return _memoHit(parseDellPowerProtectExtSyslog, parsed); }
+  { const parsed = parseDellPowerProtectExtJson(trimmed); if (parsed) return _memoHit(parseDellPowerProtectExtJson, parsed); }
+  { const parsed = parseHYCUCloudNativeSyslog(trimmed); if (parsed) return _memoHit(parseHYCUCloudNativeSyslog, parsed); }
+  { const parsed = parseHYCUCloudNativeJson(trimmed); if (parsed) return _memoHit(parseHYCUCloudNativeJson, parsed); }
+  { const parsed = parseNAKIVOBackupSyslog(trimmed); if (parsed) return _memoHit(parseNAKIVOBackupSyslog, parsed); }
+  { const parsed = parseNAKIVOBackupJson(trimmed); if (parsed) return _memoHit(parseNAKIVOBackupJson, parsed); }
+  { const parsed = parseStreamSyslog(trimmed); if (parsed) return _memoHit(parseStreamSyslog, parsed); }
+  { const parsed = parseStreamJson(trimmed); if (parsed) return _memoHit(parseStreamJson, parsed); }
+  { const parsed = parseMitigaSyslog(trimmed); if (parsed) return _memoHit(parseMitigaSyslog, parsed); }
+  { const parsed = parseMitigaJson(trimmed); if (parsed) return _memoHit(parseMitigaJson, parsed); }
+  { const parsed = parseSweetSyslog(trimmed); if (parsed) return _memoHit(parseSweetSyslog, parsed); }
+  { const parsed = parseSweetJson(trimmed); if (parsed) return _memoHit(parseSweetJson, parsed); }
+  { const parsed = parsePermisoSyslog(trimmed); if (parsed) return _memoHit(parsePermisoSyslog, parsed); }
+  { const parsed = parsePermisoJson(trimmed); if (parsed) return _memoHit(parsePermisoJson, parsed); }
+  { const parsed = parseGemSyslog(trimmed); if (parsed) return _memoHit(parseGemSyslog, parsed); }
+  { const parsed = parseGemJson(trimmed); if (parsed) return _memoHit(parseGemJson, parsed); }
+  { const parsed = parseTenableOTB252Syslog(trimmed); if (parsed) return _memoHit(parseTenableOTB252Syslog, parsed); }
+  { const parsed = parseTenableOTB252Json(trimmed); if (parsed) return _memoHit(parseTenableOTB252Json, parsed); }
+  { const parsed = parseDefenderIoTSyslog(trimmed); if (parsed) return _memoHit(parseDefenderIoTSyslog, parsed); }
+  { const parsed = parseDefenderIoTJson(trimmed); if (parsed) return _memoHit(parseDefenderIoTJson, parsed); }
+  { const parsed = parseForescoutEyeInspectSyslog(trimmed); if (parsed) return _memoHit(parseForescoutEyeInspectSyslog, parsed); }
+  { const parsed = parseForescoutEyeInspectJson(trimmed); if (parsed) return _memoHit(parseForescoutEyeInspectJson, parsed); }
+  { const parsed = parseDragosB252Syslog(trimmed); if (parsed) return _memoHit(parseDragosB252Syslog, parsed); }
+  { const parsed = parseDragosB252Json(trimmed); if (parsed) return _memoHit(parseDragosB252Json, parsed); }
+  { const parsed = parseClarotyXDomeSyslog(trimmed); if (parsed) return _memoHit(parseClarotyXDomeSyslog, parsed); }
+  { const parsed = parseClarotyXDomeJson(trimmed); if (parsed) return _memoHit(parseClarotyXDomeJson, parsed); }
+  { const parsed = parseProtectAISyslog(trimmed); if (parsed) return _memoHit(parseProtectAISyslog, parsed); }
+  { const parsed = parseProtectAIJson(trimmed); if (parsed) return _memoHit(parseProtectAIJson, parsed); }
+  { const parsed = parseCalypsoAISyslog(trimmed); if (parsed) return _memoHit(parseCalypsoAISyslog, parsed); }
+  { const parsed = parseCalypsoAIJson(trimmed); if (parsed) return _memoHit(parseCalypsoAIJson, parsed); }
+  { const parsed = parseMLSecuritySyslog(trimmed); if (parsed) return _memoHit(parseMLSecuritySyslog, parsed); }
+  { const parsed = parseMLSecurityJson(trimmed); if (parsed) return _memoHit(parseMLSecurityJson, parsed); }
+  { const parsed = parseBlobAISyslog(trimmed); if (parsed) return _memoHit(parseBlobAISyslog, parsed); }
+  { const parsed = parseBlobAIJson(trimmed); if (parsed) return _memoHit(parseBlobAIJson, parsed); }
+  { const parsed = parseAdversaAISyslog(trimmed); if (parsed) return _memoHit(parseAdversaAISyslog, parsed); }
+  { const parsed = parseAdversaAIJson(trimmed); if (parsed) return _memoHit(parseAdversaAIJson, parsed); }
+  { const parsed = parseVectraCognitoSyslog(trimmed); if (parsed) return _memoHit(parseVectraCognitoSyslog, parsed); }
+  { const parsed = parseVectraCognitoJson(trimmed); if (parsed) return _memoHit(parseVectraCognitoJson, parsed); }
+  { const parsed = parseDarktraceDetectSyslog(trimmed); if (parsed) return _memoHit(parseDarktraceDetectSyslog, parsed); }
+  { const parsed = parseDarktraceDetectJson(trimmed); if (parsed) return _memoHit(parseDarktraceDetectJson, parsed); }
+  { const parsed = parseExtraHopRevealxNDRSyslog(trimmed); if (parsed) return _memoHit(parseExtraHopRevealxNDRSyslog, parsed); }
+  { const parsed = parseExtraHopRevealxNDRJson(trimmed); if (parsed) return _memoHit(parseExtraHopRevealxNDRJson, parsed); }
+  { const parsed = parseCorelightNDRSyslog(trimmed); if (parsed) return _memoHit(parseCorelightNDRSyslog, parsed); }
+  { const parsed = parseCorelightNDRJson(trimmed); if (parsed) return _memoHit(parseCorelightNDRJson, parsed); }
+  { const parsed = parseStamusSyslog(trimmed); if (parsed) return _memoHit(parseStamusSyslog, parsed); }
+  { const parsed = parseStamusJson(trimmed); if (parsed) return _memoHit(parseStamusJson, parsed); }
+  { const parsed = parseCoalitionSyslog(trimmed); if (parsed) return _memoHit(parseCoalitionSyslog, parsed); }
+  { const parsed = parseCoalitionJson(trimmed); if (parsed) return _memoHit(parseCoalitionJson, parsed); }
+  { const parsed = parseAtBaySyslog(trimmed); if (parsed) return _memoHit(parseAtBaySyslog, parsed); }
+  { const parsed = parseAtBayJson(trimmed); if (parsed) return _memoHit(parseAtBayJson, parsed); }
+  { const parsed = parseResilienceSyslog(trimmed); if (parsed) return _memoHit(parseResilienceSyslog, parsed); }
+  { const parsed = parseResilienceJson(trimmed); if (parsed) return _memoHit(parseResilienceJson, parsed); }
+  { const parsed = parseCorvusSyslog(trimmed); if (parsed) return _memoHit(parseCorvusSyslog, parsed); }
+  { const parsed = parseCorvusJson(trimmed); if (parsed) return _memoHit(parseCorvusJson, parsed); }
+  { const parsed = parseCowbellSyslog(trimmed); if (parsed) return _memoHit(parseCowbellSyslog, parsed); }
+  { const parsed = parseCowbellJson(trimmed); if (parsed) return _memoHit(parseCowbellJson, parsed); }
+  { const parsed = parseSalesforceShieldSyslog(trimmed); if (parsed) return _memoHit(parseSalesforceShieldSyslog, parsed); }
+  { const parsed = parseSalesforceShieldJson(trimmed); if (parsed) return _memoHit(parseSalesforceShieldJson, parsed); }
+  { const parsed = parseServiceNowSecuritySyslog(trimmed); if (parsed) return _memoHit(parseServiceNowSecuritySyslog, parsed); }
+  { const parsed = parseServiceNowSecurityJson(trimmed); if (parsed) return _memoHit(parseServiceNowSecurityJson, parsed); }
+  { const parsed = parseWorkdayAuditSyslog(trimmed); if (parsed) return _memoHit(parseWorkdayAuditSyslog, parsed); }
+  { const parsed = parseWorkdayAuditJson(trimmed); if (parsed) return _memoHit(parseWorkdayAuditJson, parsed); }
+  { const parsed = parseMicrosoftGraphAuditSyslog(trimmed); if (parsed) return _memoHit(parseMicrosoftGraphAuditSyslog, parsed); }
+  { const parsed = parseMicrosoftGraphAuditJson(trimmed); if (parsed) return _memoHit(parseMicrosoftGraphAuditJson, parsed); }
+  { const parsed = parseSlackEnterpriseAuditSyslog(trimmed); if (parsed) return _memoHit(parseSlackEnterpriseAuditSyslog, parsed); }
+  { const parsed = parseSlackEnterpriseAuditJson(trimmed); if (parsed) return _memoHit(parseSlackEnterpriseAuditJson, parsed); }
+  { const parsed = parseSnowflakeSecuritySyslog(trimmed); if (parsed) return _memoHit(parseSnowflakeSecuritySyslog, parsed); }
+  { const parsed = parseSnowflakeSecurityJson(trimmed); if (parsed) return _memoHit(parseSnowflakeSecurityJson, parsed); }
+  { const parsed = parseDatabricksLakehouseSyslog(trimmed); if (parsed) return _memoHit(parseDatabricksLakehouseSyslog, parsed); }
+  { const parsed = parseDatabricksLakehouseJson(trimmed); if (parsed) return _memoHit(parseDatabricksLakehouseJson, parsed); }
+  { const parsed = parseAwsRedshiftAuditSyslog(trimmed); if (parsed) return _memoHit(parseAwsRedshiftAuditSyslog, parsed); }
+  { const parsed = parseAwsRedshiftAuditJson(trimmed); if (parsed) return _memoHit(parseAwsRedshiftAuditJson, parsed); }
+  { const parsed = parseAzureSynapseAuditSyslog(trimmed); if (parsed) return _memoHit(parseAzureSynapseAuditSyslog, parsed); }
+  { const parsed = parseAzureSynapseAuditJson(trimmed); if (parsed) return _memoHit(parseAzureSynapseAuditJson, parsed); }
+  { const parsed = parseGoogleBigQueryAuditSyslog(trimmed); if (parsed) return _memoHit(parseGoogleBigQueryAuditSyslog, parsed); }
+  { const parsed = parseGoogleBigQueryAuditJson(trimmed); if (parsed) return _memoHit(parseGoogleBigQueryAuditJson, parsed); }
+  { const parsed = parseTalonCyberSyslog(trimmed); if (parsed) return _memoHit(parseTalonCyberSyslog, parsed); }
+  { const parsed = parseTalonCyberJson(trimmed); if (parsed) return _memoHit(parseTalonCyberJson, parsed); }
+  { const parsed = parseIslandBrowserSyslog(trimmed); if (parsed) return _memoHit(parseIslandBrowserSyslog, parsed); }
+  { const parsed = parseIslandBrowserJson(trimmed); if (parsed) return _memoHit(parseIslandBrowserJson, parsed); }
+  { const parsed = parseSurfSecuritySyslog(trimmed); if (parsed) return _memoHit(parseSurfSecuritySyslog, parsed); }
+  { const parsed = parseSurfSecurityJson(trimmed); if (parsed) return _memoHit(parseSurfSecurityJson, parsed); }
+  { const parsed = parseMenloSecurityB258Syslog(trimmed); if (parsed) return _memoHit(parseMenloSecurityB258Syslog, parsed); }
+  { const parsed = parseMenloSecurityB258Json(trimmed); if (parsed) return _memoHit(parseMenloSecurityB258Json, parsed); }
+  { const parsed = parseLayerXSecuritySyslog(trimmed); if (parsed) return _memoHit(parseLayerXSecuritySyslog, parsed); }
+  { const parsed = parseLayerXSecurityJson(trimmed); if (parsed) return _memoHit(parseLayerXSecurityJson, parsed); }
+  { const parsed = parseTrustwaveVistaSyslog(trimmed); if (parsed) return _memoHit(parseTrustwaveVistaSyslog, parsed); }
+  { const parsed = parseTrustwaveVistaJson(trimmed); if (parsed) return _memoHit(parseTrustwaveVistaJson, parsed); }
+  { const parsed = parseTrendMicroIoTSyslog(trimmed); if (parsed) return _memoHit(parseTrendMicroIoTSyslog, parsed); }
+  { const parsed = parseTrendMicroIoTJson(trimmed); if (parsed) return _memoHit(parseTrendMicroIoTJson, parsed); }
+  { const parsed = parseFortinetFortiNACIoTSyslog(trimmed); if (parsed) return _memoHit(parseFortinetFortiNACIoTSyslog, parsed); }
+  { const parsed = parseFortinetFortiNACIoTJson(trimmed); if (parsed) return _memoHit(parseFortinetFortiNACIoTJson, parsed); }
+  { const parsed = parseArmisCentrixSyslog(trimmed); if (parsed) return _memoHit(parseArmisCentrixSyslog, parsed); }
+  { const parsed = parseArmisCentrixJson(trimmed); if (parsed) return _memoHit(parseArmisCentrixJson, parsed); }
+  { const parsed = parseForescoutEyeSegmentIoTSyslog(trimmed); if (parsed) return _memoHit(parseForescoutEyeSegmentIoTSyslog, parsed); }
+  { const parsed = parseForescoutEyeSegmentIoTJson(trimmed); if (parsed) return _memoHit(parseForescoutEyeSegmentIoTJson, parsed); }
+  { const parsed = parseAwsCloudTrailSyslog(trimmed); if (parsed) return _memoHit(parseAwsCloudTrailSyslog, parsed); }
+  { const parsed = parseAwsCloudTrailJson(trimmed); if (parsed) return _memoHit(parseAwsCloudTrailJson, parsed); }
+  { const parsed = parseAzureActivityLogsSyslog(trimmed); if (parsed) return _memoHit(parseAzureActivityLogsSyslog, parsed); }
+  { const parsed = parseAzureActivityLogsJson(trimmed); if (parsed) return _memoHit(parseAzureActivityLogsJson, parsed); }
+  { const parsed = parseGcpCloudAuditLogsSyslog(trimmed); if (parsed) return _memoHit(parseGcpCloudAuditLogsSyslog, parsed); }
+  { const parsed = parseGcpCloudAuditLogsJson(trimmed); if (parsed) return _memoHit(parseGcpCloudAuditLogsJson, parsed); }
+  { const parsed = parseOracleCloudAuditSyslog(trimmed); if (parsed) return _memoHit(parseOracleCloudAuditSyslog, parsed); }
+  { const parsed = parseOracleCloudAuditJson(trimmed); if (parsed) return _memoHit(parseOracleCloudAuditJson, parsed); }
+  { const parsed = parseIbmCloudActivityTrackerSyslog(trimmed); if (parsed) return _memoHit(parseIbmCloudActivityTrackerSyslog, parsed); }
+  { const parsed = parseIbmCloudActivityTrackerJson(trimmed); if (parsed) return _memoHit(parseIbmCloudActivityTrackerJson, parsed); }
+  { const parsed = parseJoeSandboxSyslog(trimmed); if (parsed) return _memoHit(parseJoeSandboxSyslog, parsed); }
+  { const parsed = parseJoeSandboxJson(trimmed); if (parsed) return _memoHit(parseJoeSandboxJson, parsed); }
+  { const parsed = parseHybridAnalysisB261Syslog(trimmed); if (parsed) return _memoHit(parseHybridAnalysisB261Syslog, parsed); }
+  { const parsed = parseHybridAnalysisB261Json(trimmed); if (parsed) return _memoHit(parseHybridAnalysisB261Json, parsed); }
+  { const parsed = parseAnyRunB261Syslog(trimmed); if (parsed) return _memoHit(parseAnyRunB261Syslog, parsed); }
+  { const parsed = parseAnyRunB261Json(trimmed); if (parsed) return _memoHit(parseAnyRunB261Json, parsed); }
+  { const parsed = parseFireEyeAXSyslog(trimmed); if (parsed) return _memoHit(parseFireEyeAXSyslog, parsed); }
+  { const parsed = parseFireEyeAXJson(trimmed); if (parsed) return _memoHit(parseFireEyeAXJson, parsed); }
+  { const parsed = parseLastlineB261Syslog(trimmed); if (parsed) return _memoHit(parseLastlineB261Syslog, parsed); }
+  { const parsed = parseLastlineB261Json(trimmed); if (parsed) return _memoHit(parseLastlineB261Json, parsed); }
+  { const parsed = parseIEC62443AuditorSyslog(trimmed); if (parsed) return _memoHit(parseIEC62443AuditorSyslog, parsed); }
+  { const parsed = parseIEC62443AuditorJson(trimmed); if (parsed) return _memoHit(parseIEC62443AuditorJson, parsed); }
+  { const parsed = parseNERCCIPAuditorSyslog(trimmed); if (parsed) return _memoHit(parseNERCCIPAuditorSyslog, parsed); }
+  { const parsed = parseNERCCIPAuditorJson(trimmed); if (parsed) return _memoHit(parseNERCCIPAuditorJson, parsed); }
+  { const parsed = parseNIS2AuditorSyslog(trimmed); if (parsed) return _memoHit(parseNIS2AuditorSyslog, parsed); }
+  { const parsed = parseNIS2AuditorJson(trimmed); if (parsed) return _memoHit(parseNIS2AuditorJson, parsed); }
+  { const parsed = parseISAIECConformanceSyslog(trimmed); if (parsed) return _memoHit(parseISAIECConformanceSyslog, parsed); }
+  { const parsed = parseISAIECConformanceJson(trimmed); if (parsed) return _memoHit(parseISAIECConformanceJson, parsed); }
+  { const parsed = parseICSCERTComplianceSyslog(trimmed); if (parsed) return _memoHit(parseICSCERTComplianceSyslog, parsed); }
+  { const parsed = parseICSCERTComplianceJson(trimmed); if (parsed) return _memoHit(parseICSCERTComplianceJson, parsed); }
+  { const parsed = parseCyberArkPTASyslog(trimmed); if (parsed) return _memoHit(parseCyberArkPTASyslog, parsed); }
+  { const parsed = parseCyberArkPTAJson(trimmed); if (parsed) return _memoHit(parseCyberArkPTAJson, parsed); }
+  { const parsed = parseBeyondTrustPRASyslog(trimmed); if (parsed) return _memoHit(parseBeyondTrustPRASyslog, parsed); }
+  { const parsed = parseBeyondTrustPRAJson(trimmed); if (parsed) return _memoHit(parseBeyondTrustPRAJson, parsed); }
+  { const parsed = parseCentrifyTASyslog(trimmed); if (parsed) return _memoHit(parseCentrifyTASyslog, parsed); }
+  { const parsed = parseCentrifyTAJson(trimmed); if (parsed) return _memoHit(parseCentrifyTAJson, parsed); }
+  { const parsed = parseQuestTPAMSyslog(trimmed); if (parsed) return _memoHit(parseQuestTPAMSyslog, parsed); }
+  { const parsed = parseQuestTPAMJson(trimmed); if (parsed) return _memoHit(parseQuestTPAMJson, parsed); }
+  { const parsed = parseWallixBastionSyslog(trimmed); if (parsed) return _memoHit(parseWallixBastionSyslog, parsed); }
+  { const parsed = parseWallixBastionJson(trimmed); if (parsed) return _memoHit(parseWallixBastionJson, parsed); }
+  { const parsed = parseTinesB264Syslog(trimmed); if (parsed) return _memoHit(parseTinesB264Syslog, parsed); }
+  { const parsed = parseTinesB264Json(trimmed); if (parsed) return _memoHit(parseTinesB264Json, parsed); }
+  { const parsed = parseTorqB264Syslog(trimmed); if (parsed) return _memoHit(parseTorqB264Syslog, parsed); }
+  { const parsed = parseTorqB264Json(trimmed); if (parsed) return _memoHit(parseTorqB264Json, parsed); }
+  { const parsed = parseMindflowSyslog(trimmed); if (parsed) return _memoHit(parseMindflowSyslog, parsed); }
+  { const parsed = parseMindflowJson(trimmed); if (parsed) return _memoHit(parseMindflowJson, parsed); }
+  { const parsed = parseD3SmartSOARSyslog(trimmed); if (parsed) return _memoHit(parseD3SmartSOARSyslog, parsed); }
+  { const parsed = parseD3SmartSOARJson(trimmed); if (parsed) return _memoHit(parseD3SmartSOARJson, parsed); }
+  { const parsed = parseRapid7KomandSyslog(trimmed); if (parsed) return _memoHit(parseRapid7KomandSyslog, parsed); }
+  { const parsed = parseRapid7KomandJson(trimmed); if (parsed) return _memoHit(parseRapid7KomandJson, parsed); }
+  { const parsed = parseGreenboneOpenVASSyslog(trimmed); if (parsed) return _memoHit(parseGreenboneOpenVASSyslog, parsed); }
+  { const parsed = parseGreenboneOpenVASJson(trimmed); if (parsed) return _memoHit(parseGreenboneOpenVASJson, parsed); }
+  { const parsed = parseTrivyVulnSyslog(trimmed); if (parsed) return _memoHit(parseTrivyVulnSyslog, parsed); }
+  { const parsed = parseTrivyVulnJson(trimmed); if (parsed) return _memoHit(parseTrivyVulnJson, parsed); }
+  { const parsed = parseGrypeAnchoreSyslog(trimmed); if (parsed) return _memoHit(parseGrypeAnchoreSyslog, parsed); }
+  { const parsed = parseGrypeAnchoreJson(trimmed); if (parsed) return _memoHit(parseGrypeAnchoreJson, parsed); }
+  { const parsed = parseAcunetixSyslog(trimmed); if (parsed) return _memoHit(parseAcunetixSyslog, parsed); }
+  { const parsed = parseAcunetixJson(trimmed); if (parsed) return _memoHit(parseAcunetixJson, parsed); }
+  { const parsed = parseBurpSuiteEnterpriseSyslog(trimmed); if (parsed) return _memoHit(parseBurpSuiteEnterpriseSyslog, parsed); }
+  { const parsed = parseBurpSuiteEnterpriseJson(trimmed); if (parsed) return _memoHit(parseBurpSuiteEnterpriseJson, parsed); }
+  { const parsed = parseAwsIamAccessAnalyzerSyslog(trimmed); if (parsed) return _memoHit(parseAwsIamAccessAnalyzerSyslog, parsed); }
+  { const parsed = parseAwsIamAccessAnalyzerJson(trimmed); if (parsed) return _memoHit(parseAwsIamAccessAnalyzerJson, parsed); }
+  { const parsed = parseAzurePimSyslog(trimmed); if (parsed) return _memoHit(parseAzurePimSyslog, parsed); }
+  { const parsed = parseAzurePimJson(trimmed); if (parsed) return _memoHit(parseAzurePimJson, parsed); }
+  { const parsed = parseGcpIamRecommenderSyslog(trimmed); if (parsed) return _memoHit(parseGcpIamRecommenderSyslog, parsed); }
+  { const parsed = parseGcpIamRecommenderJson(trimmed); if (parsed) return _memoHit(parseGcpIamRecommenderJson, parsed); }
+  { const parsed = parseOracleCloudIamSyslog(trimmed); if (parsed) return _memoHit(parseOracleCloudIamSyslog, parsed); }
+  { const parsed = parseOracleCloudIamJson(trimmed); if (parsed) return _memoHit(parseOracleCloudIamJson, parsed); }
+  { const parsed = parseAkeylessVaultSyslog(trimmed); if (parsed) return _memoHit(parseAkeylessVaultSyslog, parsed); }
+  { const parsed = parseAkeylessVaultJson(trimmed); if (parsed) return _memoHit(parseAkeylessVaultJson, parsed); }
+  { const parsed = parseGigamonB267Syslog(trimmed); if (parsed) return _memoHit(parseGigamonB267Syslog, parsed); }
+  { const parsed = parseGigamonB267Json(trimmed); if (parsed) return _memoHit(parseGigamonB267Json, parsed); }
+  { const parsed = parseKeysightIxiaVisionSyslog(trimmed); if (parsed) return _memoHit(parseKeysightIxiaVisionSyslog, parsed); }
+  { const parsed = parseKeysightIxiaVisionJson(trimmed); if (parsed) return _memoHit(parseKeysightIxiaVisionJson, parsed); }
+  { const parsed = parseCubroSyslog(trimmed); if (parsed) return _memoHit(parseCubroSyslog, parsed); }
+  { const parsed = parseCubroJson(trimmed); if (parsed) return _memoHit(parseCubroJson, parsed); }
+  { const parsed = parseNiagaraNetworksSyslog(trimmed); if (parsed) return _memoHit(parseNiagaraNetworksSyslog, parsed); }
+  { const parsed = parseNiagaraNetworksJson(trimmed); if (parsed) return _memoHit(parseNiagaraNetworksJson, parsed); }
+  { const parsed = parseNetscoutInfiniStreamNGSyslog(trimmed); if (parsed) return _memoHit(parseNetscoutInfiniStreamNGSyslog, parsed); }
+  { const parsed = parseNetscoutInfiniStreamNGJson(trimmed); if (parsed) return _memoHit(parseNetscoutInfiniStreamNGJson, parsed); }
+  { const parsed = parseCloudabilitySyslog(trimmed); if (parsed) return _memoHit(parseCloudabilitySyslog, parsed); }
+  { const parsed = parseCloudabilityJson(trimmed); if (parsed) return _memoHit(parseCloudabilityJson, parsed); }
+  { const parsed = parseSpotIoSyslog(trimmed); if (parsed) return _memoHit(parseSpotIoSyslog, parsed); }
+  { const parsed = parseSpotIoJson(trimmed); if (parsed) return _memoHit(parseSpotIoJson, parsed); }
+  { const parsed = parseDensifySyslog(trimmed); if (parsed) return _memoHit(parseDensifySyslog, parsed); }
+  { const parsed = parseDensifyJson(trimmed); if (parsed) return _memoHit(parseDensifyJson, parsed); }
+  { const parsed = parseProsperOpsSyslog(trimmed); if (parsed) return _memoHit(parseProsperOpsSyslog, parsed); }
+  { const parsed = parseProsperOpsJson(trimmed); if (parsed) return _memoHit(parseProsperOpsJson, parsed); }
+  { const parsed = parseVantageSyslog(trimmed); if (parsed) return _memoHit(parseVantageSyslog, parsed); }
+  { const parsed = parseVantageJson(trimmed); if (parsed) return _memoHit(parseVantageJson, parsed); }
+  { const parsed = parseKapeSyslog(trimmed); if (parsed) return _memoHit(parseKapeSyslog, parsed); }
+  { const parsed = parseKapeJson(trimmed); if (parsed) return _memoHit(parseKapeJson, parsed); }
+  { const parsed = parseVelociraptorSyslog(trimmed); if (parsed) return _memoHit(parseVelociraptorSyslog, parsed); }
+  { const parsed = parseVelociraptorB269Json(trimmed); if (parsed) return _memoHit(parseVelociraptorB269Json, parsed); }
+  { const parsed = parseVolatilitySyslog(trimmed); if (parsed) return _memoHit(parseVolatilitySyslog, parsed); }
+  { const parsed = parseVolatilityJson(trimmed); if (parsed) return _memoHit(parseVolatilityJson, parsed); }
+  { const parsed = parsePlasoSyslog(trimmed); if (parsed) return _memoHit(parsePlasoSyslog, parsed); }
+  { const parsed = parsePlasoJson(trimmed); if (parsed) return _memoHit(parsePlasoJson, parsed); }
+  { const parsed = parseAutopsySyslog(trimmed); if (parsed) return _memoHit(parseAutopsySyslog, parsed); }
+  { const parsed = parseAutopsyJson(trimmed); if (parsed) return _memoHit(parseAutopsyJson, parsed); }
+  { const parsed = parseIstioB270Syslog(trimmed); if (parsed) return _memoHit(parseIstioB270Syslog, parsed); }
+  { const parsed = parseIstioB270Json(trimmed); if (parsed) return _memoHit(parseIstioB270Json, parsed); }
+  { const parsed = parseLinkerdB270Syslog(trimmed); if (parsed) return _memoHit(parseLinkerdB270Syslog, parsed); }
+  { const parsed = parseLinkerdB270Json(trimmed); if (parsed) return _memoHit(parseLinkerdB270Json, parsed); }
+  { const parsed = parseConsulConnectB270Syslog(trimmed); if (parsed) return _memoHit(parseConsulConnectB270Syslog, parsed); }
+  { const parsed = parseConsulConnectB270Json(trimmed); if (parsed) return _memoHit(parseConsulConnectB270Json, parsed); }
+  { const parsed = parseAwsAppMeshSyslog(trimmed); if (parsed) return _memoHit(parseAwsAppMeshSyslog, parsed); }
+  { const parsed = parseAwsAppMeshJson(trimmed); if (parsed) return _memoHit(parseAwsAppMeshJson, parsed); }
+  { const parsed = parseOpenServiceMeshSyslog(trimmed); if (parsed) return _memoHit(parseOpenServiceMeshSyslog, parsed); }
+  { const parsed = parseOpenServiceMeshJson(trimmed); if (parsed) return _memoHit(parseOpenServiceMeshJson, parsed); }
+  { const parsed = parseTenableNessusOtSyslog(trimmed); if (parsed) return _memoHit(parseTenableNessusOtSyslog, parsed); }
+  { const parsed = parseTenableNessusOtJson(trimmed); if (parsed) return _memoHit(parseTenableNessusOtJson, parsed); }
+  { const parsed = parseClarotyCtdSyslog(trimmed); if (parsed) return _memoHit(parseClarotyCtdSyslog, parsed); }
+  { const parsed = parseClarotyCtdJson(trimmed); if (parsed) return _memoHit(parseClarotyCtdJson, parsed); }
+  { const parsed = parseNozomiVantageSyslog(trimmed); if (parsed) return _memoHit(parseNozomiVantageSyslog, parsed); }
+  { const parsed = parseNozomiVantageJson(trimmed); if (parsed) return _memoHit(parseNozomiVantageJson, parsed); }
+  { const parsed = parseDragosOtWatchSyslog(trimmed); if (parsed) return _memoHit(parseDragosOtWatchSyslog, parsed); }
+  { const parsed = parseDragosOtWatchJson(trimmed); if (parsed) return _memoHit(parseDragosOtWatchJson, parsed); }
+  { const parsed = parseScadaFenceSyslog(trimmed); if (parsed) return _memoHit(parseScadaFenceSyslog, parsed); }
+  { const parsed = parseScadaFenceJson(trimmed); if (parsed) return _memoHit(parseScadaFenceJson, parsed); }
+  { const parsed = parseVolatility3Syslog(trimmed); if (parsed) return _memoHit(parseVolatility3Syslog, parsed); }
+  { const parsed = parseVolatility3Json(trimmed); if (parsed) return _memoHit(parseVolatility3Json, parsed); }
+  { const parsed = parseMemoryzeSyslog(trimmed); if (parsed) return _memoHit(parseMemoryzeSyslog, parsed); }
+  { const parsed = parseMemoryzeJson(trimmed); if (parsed) return _memoHit(parseMemoryzeJson, parsed); }
+  { const parsed = parseRekallSyslog(trimmed); if (parsed) return _memoHit(parseRekallSyslog, parsed); }
+  { const parsed = parseRekallJson(trimmed); if (parsed) return _memoHit(parseRekallJson, parsed); }
+  { const parsed = parseMemProComaeSyslog(trimmed); if (parsed) return _memoHit(parseMemProComaeSyslog, parsed); }
+  { const parsed = parseMemProComaeJson(trimmed); if (parsed) return _memoHit(parseMemProComaeJson, parsed); }
+  { const parsed = parseVolDiffSyslog(trimmed); if (parsed) return _memoHit(parseVolDiffSyslog, parsed); }
+  { const parsed = parseVolDiffJson(trimmed); if (parsed) return _memoHit(parseVolDiffJson, parsed); }
+  { const parsed = parseJaegerTracingSyslog(trimmed); if (parsed) return _memoHit(parseJaegerTracingSyslog, parsed); }
+  { const parsed = parseJaegerTracingJson(trimmed); if (parsed) return _memoHit(parseJaegerTracingJson, parsed); }
+  { const parsed = parseZipkinSyslog(trimmed); if (parsed) return _memoHit(parseZipkinSyslog, parsed); }
+  { const parsed = parseZipkinJson(trimmed); if (parsed) return _memoHit(parseZipkinJson, parsed); }
+  { const parsed = parseAwsXRaySyslog(trimmed); if (parsed) return _memoHit(parseAwsXRaySyslog, parsed); }
+  { const parsed = parseAwsXRayJson(trimmed); if (parsed) return _memoHit(parseAwsXRayJson, parsed); }
+  { const parsed = parseAzureAppInsightsTracingSyslog(trimmed); if (parsed) return _memoHit(parseAzureAppInsightsTracingSyslog, parsed); }
+  { const parsed = parseAzureAppInsightsTracingJson(trimmed); if (parsed) return _memoHit(parseAzureAppInsightsTracingJson, parsed); }
+  { const parsed = parseLightstepSyslog(trimmed); if (parsed) return _memoHit(parseLightstepSyslog, parsed); }
+  { const parsed = parseLightstepJson(trimmed); if (parsed) return _memoHit(parseLightstepJson, parsed); }
+  { const parsed = parseAzureIotHubSecuritySyslog(trimmed); if (parsed) return _memoHit(parseAzureIotHubSecuritySyslog, parsed); }
+  { const parsed = parseAzureIotHubSecurityJson(trimmed); if (parsed) return _memoHit(parseAzureIotHubSecurityJson, parsed); }
+  { const parsed = parseAwsIotDeviceDefenderSyslog(trimmed); if (parsed) return _memoHit(parseAwsIotDeviceDefenderSyslog, parsed); }
+  { const parsed = parseAwsIotDeviceDefenderJson(trimmed); if (parsed) return _memoHit(parseAwsIotDeviceDefenderJson, parsed); }
+  { const parsed = parseGcpIotCoreSyslog(trimmed); if (parsed) return _memoHit(parseGcpIotCoreSyslog, parsed); }
+  { const parsed = parseGcpIotCoreJson(trimmed); if (parsed) return _memoHit(parseGcpIotCoreJson, parsed); }
+  { const parsed = parseCiscoKineticIotSyslog(trimmed); if (parsed) return _memoHit(parseCiscoKineticIotSyslog, parsed); }
+  { const parsed = parseCiscoKineticIotJson(trimmed); if (parsed) return _memoHit(parseCiscoKineticIotJson, parsed); }
+  { const parsed = parseIbmWatsonIotSyslog(trimmed); if (parsed) return _memoHit(parseIbmWatsonIotSyslog, parsed); }
+  { const parsed = parseIbmWatsonIotJson(trimmed); if (parsed) return _memoHit(parseIbmWatsonIotJson, parsed); }
+  { const parsed = parseAwsBackupSyslog(trimmed); if (parsed) return _memoHit(parseAwsBackupSyslog, parsed); }
+  { const parsed = parseAwsBackupJson(trimmed); if (parsed) return _memoHit(parseAwsBackupJson, parsed); }
+  { const parsed = parseAzureBackupSyslog(trimmed); if (parsed) return _memoHit(parseAzureBackupSyslog, parsed); }
+  { const parsed = parseAzureBackupJson(trimmed); if (parsed) return _memoHit(parseAzureBackupJson, parsed); }
+  { const parsed = parseGcpBackupDrSyslog(trimmed); if (parsed) return _memoHit(parseGcpBackupDrSyslog, parsed); }
+  { const parsed = parseGcpBackupDrJson(trimmed); if (parsed) return _memoHit(parseGcpBackupDrJson, parsed); }
+  { const parsed = parseVeeamForAwsSyslog(trimmed); if (parsed) return _memoHit(parseVeeamForAwsSyslog, parsed); }
+  { const parsed = parseVeeamForAwsJson(trimmed); if (parsed) return _memoHit(parseVeeamForAwsJson, parsed); }
+  { const parsed = parseDruvaCloudRangerSyslog(trimmed); if (parsed) return _memoHit(parseDruvaCloudRangerSyslog, parsed); }
+  { const parsed = parseDruvaCloudRangerJson(trimmed); if (parsed) return _memoHit(parseDruvaCloudRangerJson, parsed); }
+  { const parsed = parseGuardicoreB276Syslog(trimmed); if (parsed) return _memoHit(parseGuardicoreB276Syslog, parsed); }
+  { const parsed = parseGuardicoreB276Json(trimmed); if (parsed) return _memoHit(parseGuardicoreB276Json, parsed); }
+  { const parsed = parseIllumioCoreSyslog(trimmed); if (parsed) return _memoHit(parseIllumioCoreSyslog, parsed); }
+  { const parsed = parseIllumioCoreJson(trimmed); if (parsed) return _memoHit(parseIllumioCoreJson, parsed); }
+  { const parsed = parseSecureWorkloadSyslog(trimmed); if (parsed) return _memoHit(parseSecureWorkloadSyslog, parsed); }
+  { const parsed = parseSecureWorkloadJson(trimmed); if (parsed) return _memoHit(parseSecureWorkloadJson, parsed); }
+  { const parsed = parseNSXATPSyslog(trimmed); if (parsed) return _memoHit(parseNSXATPSyslog, parsed); }
+  { const parsed = parseNSXATPJson(trimmed); if (parsed) return _memoHit(parseNSXATPJson, parsed); }
+  { const parsed = parseZscalerCloudConnectorSyslog(trimmed); if (parsed) return _memoHit(parseZscalerCloudConnectorSyslog, parsed); }
+  { const parsed = parseZscalerCloudConnectorJson(trimmed); if (parsed) return _memoHit(parseZscalerCloudConnectorJson, parsed); }
+  { const parsed = parseSCADAfenceSyslog(trimmed); if (parsed) return _memoHit(parseSCADAfenceSyslog, parsed); }
+  { const parsed = parseSCADAfenceJson(trimmed); if (parsed) return _memoHit(parseSCADAfenceJson, parsed); }
+  { const parsed = parseVerveIndustrialSyslog(trimmed); if (parsed) return _memoHit(parseVerveIndustrialSyslog, parsed); }
+  { const parsed = parseVerveIndustrialJson(trimmed); if (parsed) return _memoHit(parseVerveIndustrialJson, parsed); }
+  { const parsed = parseMetaDefenderICSSyslog(trimmed); if (parsed) return _memoHit(parseMetaDefenderICSSyslog, parsed); }
+  { const parsed = parseMetaDefenderICSJson(trimmed); if (parsed) return _memoHit(parseMetaDefenderICSJson, parsed); }
+  { const parsed = parseIndegyB277Syslog(trimmed); if (parsed) return _memoHit(parseIndegyB277Syslog, parsed); }
+  { const parsed = parseIndegyB277Json(trimmed); if (parsed) return _memoHit(parseIndegyB277Json, parsed); }
+  { const parsed = parseBayshoreSyslog(trimmed); if (parsed) return _memoHit(parseBayshoreSyslog, parsed); }
+  { const parsed = parseBayshoreJson(trimmed); if (parsed) return _memoHit(parseBayshoreJson, parsed); }
+  { const parsed = parseDrataSyslog(trimmed); if (parsed) return _memoHit(parseDrataSyslog, parsed); }
+  { const parsed = parseDrataJson(trimmed); if (parsed) return _memoHit(parseDrataJson, parsed); }
+  { const parsed = parseVantaSyslog(trimmed); if (parsed) return _memoHit(parseVantaSyslog, parsed); }
+  { const parsed = parseVantaJson(trimmed); if (parsed) return _memoHit(parseVantaJson, parsed); }
+  { const parsed = parseSecureframeSyslog(trimmed); if (parsed) return _memoHit(parseSecureframeSyslog, parsed); }
+  { const parsed = parseSecureframeJson(trimmed); if (parsed) return _memoHit(parseSecureframeJson, parsed); }
+  { const parsed = parseTugboatLogicSyslog(trimmed); if (parsed) return _memoHit(parseTugboatLogicSyslog, parsed); }
+  { const parsed = parseTugboatLogicJson(trimmed); if (parsed) return _memoHit(parseTugboatLogicJson, parsed); }
+  { const parsed = parseStrikeGraphSyslog(trimmed); if (parsed) return _memoHit(parseStrikeGraphSyslog, parsed); }
+  { const parsed = parseStrikeGraphJson(trimmed); if (parsed) return _memoHit(parseStrikeGraphJson, parsed); }
+  { const parsed = parseRecordedFutureSyslog(trimmed); if (parsed) return _memoHit(parseRecordedFutureSyslog, parsed); }
+  { const parsed = parseRecordedFutureJson(trimmed); if (parsed) return _memoHit(parseRecordedFutureJson, parsed); }
+  { const parsed = parseAnomaliThreatStreamSyslog(trimmed); if (parsed) return _memoHit(parseAnomaliThreatStreamSyslog, parsed); }
+  { const parsed = parseAnomaliThreatStreamJson(trimmed); if (parsed) return _memoHit(parseAnomaliThreatStreamJson, parsed); }
+  { const parsed = parseThreatQuotientSyslog(trimmed); if (parsed) return _memoHit(parseThreatQuotientSyslog, parsed); }
+  { const parsed = parseThreatQuotientJson(trimmed); if (parsed) return _memoHit(parseThreatQuotientJson, parsed); }
+  { const parsed = parseFalconXSyslog(trimmed); if (parsed) return _memoHit(parseFalconXSyslog, parsed); }
+  { const parsed = parseFalconXJson(trimmed); if (parsed) return _memoHit(parseFalconXJson, parsed); }
+  { const parsed = parseMandiantAdvantageSyslog(trimmed); if (parsed) return _memoHit(parseMandiantAdvantageSyslog, parsed); }
+  { const parsed = parseMandiantAdvantageJson(trimmed); if (parsed) return _memoHit(parseMandiantAdvantageJson, parsed); }
+  { const parsed = parseCycloneDXSyslog(trimmed); if (parsed) return _memoHit(parseCycloneDXSyslog, parsed); }
+  { const parsed = parseCycloneDXJson(trimmed); if (parsed) return _memoHit(parseCycloneDXJson, parsed); }
+  { const parsed = parseSPDXSyslog(trimmed); if (parsed) return _memoHit(parseSPDXSyslog, parsed); }
+  { const parsed = parseSPDXJson(trimmed); if (parsed) return _memoHit(parseSPDXJson, parsed); }
+  { const parsed = parseFOSSASyslog(trimmed); if (parsed) return _memoHit(parseFOSSASyslog, parsed); }
+  { const parsed = parseFOSSAJson(trimmed); if (parsed) return _memoHit(parseFOSSAJson, parsed); }
+  { const parsed = parseSyftB280Syslog(trimmed); if (parsed) return _memoHit(parseSyftB280Syslog, parsed); }
+  { const parsed = parseSyftB280Json(trimmed); if (parsed) return _memoHit(parseSyftB280Json, parsed); }
+  { const parsed = parseTernSyslog(trimmed); if (parsed) return _memoHit(parseTernSyslog, parsed); }
+  { const parsed = parseTernJson(trimmed); if (parsed) return _memoHit(parseTernJson, parsed); }
+  { const parsed = parseTripwireB281Syslog(trimmed); if (parsed) return _memoHit(parseTripwireB281Syslog, parsed); }
+  { const parsed = parseTripwireJson(trimmed); if (parsed) return _memoHit(parseTripwireJson, parsed); }
+  { const parsed = parseOSSECSyslog(trimmed); if (parsed) return _memoHit(parseOSSECSyslog, parsed); }
+  { const parsed = parseOSSECJson(trimmed); if (parsed) return _memoHit(parseOSSECJson, parsed); }
+  { const parsed = parseWazuhFimSyslog(trimmed); if (parsed) return _memoHit(parseWazuhFimSyslog, parsed); }
+  { const parsed = parseWazuhFimJson(trimmed); if (parsed) return _memoHit(parseWazuhFimJson, parsed); }
+  { const parsed = parseQualysFimSyslog(trimmed); if (parsed) return _memoHit(parseQualysFimSyslog, parsed); }
+  { const parsed = parseQualysFimJson(trimmed); if (parsed) return _memoHit(parseQualysFimJson, parsed); }
+  { const parsed = parseBeyondTrustFimSyslog(trimmed); if (parsed) return _memoHit(parseBeyondTrustFimSyslog, parsed); }
+  { const parsed = parseBeyondTrustFimJson(trimmed); if (parsed) return _memoHit(parseBeyondTrustFimJson, parsed); }
+  { const parsed = parseSpiffeSpireSyslog(trimmed); if (parsed) return _memoHit(parseSpiffeSpireSyslog, parsed); }
+  { const parsed = parseSpiffeSpireJson(trimmed); if (parsed) return _memoHit(parseSpiffeSpireJson, parsed); }
+  { const parsed = parseHashicorpBoundarySyslog(trimmed); if (parsed) return _memoHit(parseHashicorpBoundarySyslog, parsed); }
+  { const parsed = parseHashicorpBoundaryJson(trimmed); if (parsed) return _memoHit(parseHashicorpBoundaryJson, parsed); }
+  { const parsed = parseAzureWorkloadIdentitySyslog(trimmed); if (parsed) return _memoHit(parseAzureWorkloadIdentitySyslog, parsed); }
+  { const parsed = parseAzureWorkloadIdentityJson(trimmed); if (parsed) return _memoHit(parseAzureWorkloadIdentityJson, parsed); }
+  { const parsed = parseAwsIamRolesAnywhereSyslog(trimmed); if (parsed) return _memoHit(parseAwsIamRolesAnywhereSyslog, parsed); }
+  { const parsed = parseAwsIamRolesAnywhereJson(trimmed); if (parsed) return _memoHit(parseAwsIamRolesAnywhereJson, parsed); }
+  { const parsed = parseGcpWorkloadIdentityFederationSyslog(trimmed); if (parsed) return _memoHit(parseGcpWorkloadIdentityFederationSyslog, parsed); }
+  { const parsed = parseGcpWorkloadIdentityFederationJson(trimmed); if (parsed) return _memoHit(parseGcpWorkloadIdentityFederationJson, parsed); }
+  { const parsed = parseVormetricSyslog(trimmed); if (parsed) return _memoHit(parseVormetricSyslog, parsed); }
+  { const parsed = parseVormetricJson(trimmed); if (parsed) return _memoHit(parseVormetricJson, parsed); }
+  { const parsed = parseVoltageSyslog(trimmed); if (parsed) return _memoHit(parseVoltageSyslog, parsed); }
+  { const parsed = parseVoltageJson(trimmed); if (parsed) return _memoHit(parseVoltageJson, parsed); }
+  { const parsed = parseGuardiumDpeSyslog(trimmed); if (parsed) return _memoHit(parseGuardiumDpeSyslog, parsed); }
+  { const parsed = parseGuardiumDpeJson(trimmed); if (parsed) return _memoHit(parseGuardiumDpeJson, parsed); }
+  { const parsed = parseProtegritySyslog(trimmed); if (parsed) return _memoHit(parseProtegritySyslog, parsed); }
+  { const parsed = parseProtegrityJson(trimmed); if (parsed) return _memoHit(parseProtegrityJson, parsed); }
+  { const parsed = parseComforteSyslog(trimmed); if (parsed) return _memoHit(parseComforteSyslog, parsed); }
+  { const parsed = parseComforteJson(trimmed); if (parsed) return _memoHit(parseComforteJson, parsed); }
+  { const parsed = parseForcepointWebSyslog(trimmed); if (parsed) return _memoHit(parseForcepointWebSyslog, parsed); }
+  { const parsed = parseForcepointWebJson(trimmed); if (parsed) return _memoHit(parseForcepointWebJson, parsed); }
+  { const parsed = parseSymantecWebSyslog(trimmed); if (parsed) return _memoHit(parseSymantecWebSyslog, parsed); }
+  { const parsed = parseSymantecWebJson(trimmed); if (parsed) return _memoHit(parseSymantecWebJson, parsed); }
+  { const parsed = parseUmbrellaDnsSyslog(trimmed); if (parsed) return _memoHit(parseUmbrellaDnsSyslog, parsed); }
+  { const parsed = parseUmbrellaDnsJson(trimmed); if (parsed) return _memoHit(parseUmbrellaDnsJson, parsed); }
+  { const parsed = parseSophosWebSyslog(trimmed); if (parsed) return _memoHit(parseSophosWebSyslog, parsed); }
+  { const parsed = parseSophosWebJson(trimmed); if (parsed) return _memoHit(parseSophosWebJson, parsed); }
+  { const parsed = parseInterScanSyslog(trimmed); if (parsed) return _memoHit(parseInterScanSyslog, parsed); }
+  { const parsed = parseInterScanJson(trimmed); if (parsed) return _memoHit(parseInterScanJson, parsed); }
+  { const parsed = parseFalcoAuditSyslog(trimmed); if (parsed) return _memoHit(parseFalcoAuditSyslog, parsed); }
+  { const parsed = parseFalcoAuditJson(trimmed); if (parsed) return _memoHit(parseFalcoAuditJson, parsed); }
+  { const parsed = parseKubeAuditB285Syslog(trimmed); if (parsed) return _memoHit(parseKubeAuditB285Syslog, parsed); }
+  { const parsed = parseKubeAuditB285Json(trimmed); if (parsed) return _memoHit(parseKubeAuditB285Json, parsed); }
+  { const parsed = parseAudit2RbacSyslog(trimmed); if (parsed) return _memoHit(parseAudit2RbacSyslog, parsed); }
+  { const parsed = parseAudit2RbacJson(trimmed); if (parsed) return _memoHit(parseAudit2RbacJson, parsed); }
+  { const parsed = parseStackroxSyslog(trimmed); if (parsed) return _memoHit(parseStackroxSyslog, parsed); }
+  { const parsed = parseStackroxJson(trimmed); if (parsed) return _memoHit(parseStackroxJson, parsed); }
+  { const parsed = parseTraceeB285Syslog(trimmed); if (parsed) return _memoHit(parseTraceeB285Syslog, parsed); }
+  { const parsed = parseTraceeB285Json(trimmed); if (parsed) return _memoHit(parseTraceeB285Json, parsed); }
+  { const parsed = parseCofenseTriageSyslog(trimmed); if (parsed) return _memoHit(parseCofenseTriageSyslog, parsed); }
+  { const parsed = parseCofenseTriageJson(trimmed); if (parsed) return _memoHit(parseCofenseTriageJson, parsed); }
+  { const parsed = parseKnowBe4PhishERSyslog(trimmed); if (parsed) return _memoHit(parseKnowBe4PhishERSyslog, parsed); }
+  { const parsed = parseKnowBe4PhishERJson(trimmed); if (parsed) return _memoHit(parseKnowBe4PhishERJson, parsed); }
+  { const parsed = parseIRONSCALESSyslog(trimmed); if (parsed) return _memoHit(parseIRONSCALESSyslog, parsed); }
+  { const parsed = parseIRONSCALESJson(trimmed); if (parsed) return _memoHit(parseIRONSCALESJson, parsed); }
+  { const parsed = parseAvananEmailSecuritySyslog(trimmed); if (parsed) return _memoHit(parseAvananEmailSecuritySyslog, parsed); }
+  { const parsed = parseAvananEmailSecurityJson(trimmed); if (parsed) return _memoHit(parseAvananEmailSecurityJson, parsed); }
+  { const parsed = parseVadeSecureB286Syslog(trimmed); if (parsed) return _memoHit(parseVadeSecureB286Syslog, parsed); }
+  { const parsed = parseVadeSecureB286Json(trimmed); if (parsed) return _memoHit(parseVadeSecureB286Json, parsed); }
+  { const parsed = parseSaltSecurityB287Syslog(trimmed); if (parsed) return _memoHit(parseSaltSecurityB287Syslog, parsed); }
+  { const parsed = parseSaltSecurityB287Json(trimmed); if (parsed) return _memoHit(parseSaltSecurityB287Json, parsed); }
+  { const parsed = parseNonameSecuritySyslog(trimmed); if (parsed) return _memoHit(parseNonameSecuritySyslog, parsed); }
+  { const parsed = parseNonameSecurityJson(trimmed); if (parsed) return _memoHit(parseNonameSecurityJson, parsed); }
+  { const parsed = parseWallarmSyslog(trimmed); if (parsed) return _memoHit(parseWallarmSyslog, parsed); }
+  { const parsed = parseWallarmB287Json(trimmed); if (parsed) return _memoHit(parseWallarmB287Json, parsed); }
+  { const parsed = parseTraceableAISyslog(trimmed); if (parsed) return _memoHit(parseTraceableAISyslog, parsed); }
+  { const parsed = parseTraceableAIJson(trimmed); if (parsed) return _memoHit(parseTraceableAIJson, parsed); }
+  { const parsed = parseApiiroSyslog(trimmed); if (parsed) return _memoHit(parseApiiroSyslog, parsed); }
+  { const parsed = parseApiiroJson(trimmed); if (parsed) return _memoHit(parseApiiroJson, parsed); }
+  { const parsed = parseSigstoreCosignSyslog(trimmed); if (parsed) return _memoHit(parseSigstoreCosignSyslog, parsed); }
+  { const parsed = parseSigstoreCosignJson(trimmed); if (parsed) return _memoHit(parseSigstoreCosignJson, parsed); }
+  { const parsed = parseNotaryV2Syslog(trimmed); if (parsed) return _memoHit(parseNotaryV2Syslog, parsed); }
+  { const parsed = parseNotaryV2Json(trimmed); if (parsed) return _memoHit(parseNotaryV2Json, parsed); }
+  { const parsed = parseDockerContentTrustSyslog(trimmed); if (parsed) return _memoHit(parseDockerContentTrustSyslog, parsed); }
+  { const parsed = parseDockerContentTrustJson(trimmed); if (parsed) return _memoHit(parseDockerContentTrustJson, parsed); }
+  { const parsed = parseOPAConftestSyslog(trimmed); if (parsed) return _memoHit(parseOPAConftestSyslog, parsed); }
+  { const parsed = parseOPAConftestJson(trimmed); if (parsed) return _memoHit(parseOPAConftestJson, parsed); }
+  { const parsed = parseOpenPolicyAgentContainerSyslog(trimmed); if (parsed) return _memoHit(parseOpenPolicyAgentContainerSyslog, parsed); }
+  { const parsed = parseOpenPolicyAgentContainerJson(trimmed); if (parsed) return _memoHit(parseOpenPolicyAgentContainerJson, parsed); }
+  { const parsed = parseCyberArkPSMSyslog(trimmed); if (parsed) return _memoHit(parseCyberArkPSMSyslog, parsed); }
+  { const parsed = parseCyberArkPSMJson(trimmed); if (parsed) return _memoHit(parseCyberArkPSMJson, parsed); }
+  { const parsed = parseBeyondTrustPRAB289Syslog(trimmed); if (parsed) return _memoHit(parseBeyondTrustPRAB289Syslog, parsed); }
+  { const parsed = parseBeyondTrustPRAB289Json(trimmed); if (parsed) return _memoHit(parseBeyondTrustPRAB289Json, parsed); }
+  { const parsed = parseCentrifyCloudSuiteSyslog(trimmed); if (parsed) return _memoHit(parseCentrifyCloudSuiteSyslog, parsed); }
+  { const parsed = parseCentrifyCloudSuiteJson(trimmed); if (parsed) return _memoHit(parseCentrifyCloudSuiteJson, parsed); }
+  { const parsed = parseSenhaseguraCryptoApplianceSyslog(trimmed); if (parsed) return _memoHit(parseSenhaseguraCryptoApplianceSyslog, parsed); }
+  { const parsed = parseSenhaseguraCryptoApplianceJson(trimmed); if (parsed) return _memoHit(parseSenhaseguraCryptoApplianceJson, parsed); }
+  { const parsed = parseSaviyntPAMSyslog(trimmed); if (parsed) return _memoHit(parseSaviyntPAMSyslog, parsed); }
+  { const parsed = parseSaviyntPAMJson(trimmed); if (parsed) return _memoHit(parseSaviyntPAMJson, parsed); }
+  { const parsed = parsePushSecuritySyslog(trimmed); if (parsed) return _memoHit(parsePushSecuritySyslog, parsed); }
+  { const parsed = parsePushSecurityJson(trimmed); if (parsed) return _memoHit(parsePushSecurityJson, parsed); }
+  { const parsed = parsePermisoIdentitySyslog(trimmed); if (parsed) return _memoHit(parsePermisoIdentitySyslog, parsed); }
+  { const parsed = parsePermisoIdentityJson(trimmed); if (parsed) return _memoHit(parsePermisoIdentityJson, parsed); }
+  { const parsed = parseAuthomizeSyslog(trimmed); if (parsed) return _memoHit(parseAuthomizeSyslog, parsed); }
+  { const parsed = parseAuthomizeJson(trimmed); if (parsed) return _memoHit(parseAuthomizeJson, parsed); }
+  { const parsed = parseSweetITDRSyslog(trimmed); if (parsed) return _memoHit(parseSweetITDRSyslog, parsed); }
+  { const parsed = parseSweetITDRJson(trimmed); if (parsed) return _memoHit(parseSweetITDRJson, parsed); }
+  { const parsed = parseSperaIdentitySyslog(trimmed); if (parsed) return _memoHit(parseSperaIdentitySyslog, parsed); }
+  { const parsed = parseSperaIdentityJson(trimmed); if (parsed) return _memoHit(parseSperaIdentityJson, parsed); }
+  { const parsed = parseSailPointIdentityNowSyslog(trimmed); if (parsed) return _memoHit(parseSailPointIdentityNowSyslog, parsed); }
+  { const parsed = parseSailPointIdentityNowJson(trimmed); if (parsed) return _memoHit(parseSailPointIdentityNowJson, parsed); }
+  { const parsed = parseSailPointIdentityIQSyslog(trimmed); if (parsed) return _memoHit(parseSailPointIdentityIQSyslog, parsed); }
+  { const parsed = parseSailPointIdentityIQJson(trimmed); if (parsed) return _memoHit(parseSailPointIdentityIQJson, parsed); }
+  { const parsed = parseSaviyntEICSyslog(trimmed); if (parsed) return _memoHit(parseSaviyntEICSyslog, parsed); }
+  { const parsed = parseSaviyntEICJson(trimmed); if (parsed) return _memoHit(parseSaviyntEICJson, parsed); }
+  { const parsed = parseOmadaIdentitySuiteSyslog(trimmed); if (parsed) return _memoHit(parseOmadaIdentitySuiteSyslog, parsed); }
+  { const parsed = parseOmadaIdentitySuiteJson(trimmed); if (parsed) return _memoHit(parseOmadaIdentitySuiteJson, parsed); }
+  { const parsed = parseIBMSecurityVerifyGovernanceSyslog(trimmed); if (parsed) return _memoHit(parseIBMSecurityVerifyGovernanceSyslog, parsed); }
+  { const parsed = parseIBMSecurityVerifyGovernanceJson(trimmed); if (parsed) return _memoHit(parseIBMSecurityVerifyGovernanceJson, parsed); }
+  { const parsed = parseAWSS3AccessLogsSyslog(trimmed); if (parsed) return _memoHit(parseAWSS3AccessLogsSyslog, parsed); }
+  { const parsed = parseAWSS3AccessLogsJson(trimmed); if (parsed) return _memoHit(parseAWSS3AccessLogsJson, parsed); }
+  { const parsed = parseAzureBlobStorageAuditSyslog(trimmed); if (parsed) return _memoHit(parseAzureBlobStorageAuditSyslog, parsed); }
+  { const parsed = parseAzureBlobStorageAuditJson(trimmed); if (parsed) return _memoHit(parseAzureBlobStorageAuditJson, parsed); }
+  { const parsed = parseGCPCloudStorageAuditSyslog(trimmed); if (parsed) return _memoHit(parseGCPCloudStorageAuditSyslog, parsed); }
+  { const parsed = parseGCPCloudStorageAuditJson(trimmed); if (parsed) return _memoHit(parseGCPCloudStorageAuditJson, parsed); }
+  { const parsed = parseMinIOAuditSyslog(trimmed); if (parsed) return _memoHit(parseMinIOAuditSyslog, parsed); }
+  { const parsed = parseMinIOAuditJson(trimmed); if (parsed) return _memoHit(parseMinIOAuditJson, parsed); }
+  { const parsed = parseWasabiObjectStorageAuditSyslog(trimmed); if (parsed) return _memoHit(parseWasabiObjectStorageAuditSyslog, parsed); }
+  { const parsed = parseWasabiObjectStorageAuditJson(trimmed); if (parsed) return _memoHit(parseWasabiObjectStorageAuditJson, parsed); }
+  { const parsed = parseAtlassianCloudAuditSyslog(trimmed); if (parsed) return _memoHit(parseAtlassianCloudAuditSyslog, parsed); }
+  { const parsed = parseAtlassianCloudAuditJson(trimmed); if (parsed) return _memoHit(parseAtlassianCloudAuditJson, parsed); }
+  { const parsed = parseGitHubEnterpriseAuditSyslog(trimmed); if (parsed) return _memoHit(parseGitHubEnterpriseAuditSyslog, parsed); }
+  { const parsed = parseGitHubEnterpriseAuditJson(trimmed); if (parsed) return _memoHit(parseGitHubEnterpriseAuditJson, parsed); }
+  { const parsed = parseGitLabEnterpriseAuditSyslog(trimmed); if (parsed) return _memoHit(parseGitLabEnterpriseAuditSyslog, parsed); }
+  { const parsed = parseGitLabEnterpriseAuditJson(trimmed); if (parsed) return _memoHit(parseGitLabEnterpriseAuditJson, parsed); }
+  { const parsed = parseBitbucketCloudAuditSyslog(trimmed); if (parsed) return _memoHit(parseBitbucketCloudAuditSyslog, parsed); }
+  { const parsed = parseBitbucketCloudAuditJson(trimmed); if (parsed) return _memoHit(parseBitbucketCloudAuditJson, parsed); }
+  { const parsed = parseLinearAuditSyslog(trimmed); if (parsed) return _memoHit(parseLinearAuditSyslog, parsed); }
+  { const parsed = parseLinearAuditJson(trimmed); if (parsed) return _memoHit(parseLinearAuditJson, parsed); }
+  { const parsed = parseHarborSyslog(trimmed); if (parsed) return _memoHit(parseHarborSyslog, parsed); }
+  { const parsed = parseHarborJson(trimmed); if (parsed) return _memoHit(parseHarborJson, parsed); }
+  { const parsed = parseJFrogArtifactoryB294Syslog(trimmed); if (parsed) return _memoHit(parseJFrogArtifactoryB294Syslog, parsed); }
+  { const parsed = parseJFrogArtifactoryB294Json(trimmed); if (parsed) return _memoHit(parseJFrogArtifactoryB294Json, parsed); }
+  { const parsed = parseSonatypeNexusSyslog(trimmed); if (parsed) return _memoHit(parseSonatypeNexusSyslog, parsed); }
+  { const parsed = parseSonatypeNexusB294Json(trimmed); if (parsed) return _memoHit(parseSonatypeNexusB294Json, parsed); }
+  { const parsed = parseGitHubContainerRegistrySyslog(trimmed); if (parsed) return _memoHit(parseGitHubContainerRegistrySyslog, parsed); }
+  { const parsed = parseGitHubContainerRegistryJson(trimmed); if (parsed) return _memoHit(parseGitHubContainerRegistryJson, parsed); }
+  { const parsed = parseDockerHubAuditSyslog(trimmed); if (parsed) return _memoHit(parseDockerHubAuditSyslog, parsed); }
+  { const parsed = parseDockerHubAuditJson(trimmed); if (parsed) return _memoHit(parseDockerHubAuditJson, parsed); }
+  { const parsed = parseAWSVPCFlowLogsSyslog(trimmed); if (parsed) return _memoHit(parseAWSVPCFlowLogsSyslog, parsed); }
+  { const parsed = parseAWSVPCFlowLogsJson(trimmed); if (parsed) return _memoHit(parseAWSVPCFlowLogsJson, parsed); }
+  { const parsed = parseAzureNSGFlowLogsSyslog(trimmed); if (parsed) return _memoHit(parseAzureNSGFlowLogsSyslog, parsed); }
+  { const parsed = parseAzureNSGFlowLogsJson(trimmed); if (parsed) return _memoHit(parseAzureNSGFlowLogsJson, parsed); }
+  { const parsed = parseGCPVPCFlowLogsSyslog(trimmed); if (parsed) return _memoHit(parseGCPVPCFlowLogsSyslog, parsed); }
+  { const parsed = parseGCPVPCFlowLogsJson(trimmed); if (parsed) return _memoHit(parseGCPVPCFlowLogsJson, parsed); }
+  { const parsed = parseAWSNetworkFirewallB295Syslog(trimmed); if (parsed) return _memoHit(parseAWSNetworkFirewallB295Syslog, parsed); }
+  { const parsed = parseAWSNetworkFirewallB295Json(trimmed); if (parsed) return _memoHit(parseAWSNetworkFirewallB295Json, parsed); }
+  { const parsed = parseAzureFirewallB295Syslog(trimmed); if (parsed) return _memoHit(parseAzureFirewallB295Syslog, parsed); }
+  { const parsed = parseAzureFirewallB295Json(trimmed); if (parsed) return _memoHit(parseAzureFirewallB295Json, parsed); }
+  { const parsed = parseAWSAuditManagerSyslog(trimmed); if (parsed) return _memoHit(parseAWSAuditManagerSyslog, parsed); }
+  { const parsed = parseAWSAuditManagerJson(trimmed); if (parsed) return _memoHit(parseAWSAuditManagerJson, parsed); }
+  { const parsed = parseAzureComplianceManagerSyslog(trimmed); if (parsed) return _memoHit(parseAzureComplianceManagerSyslog, parsed); }
+  { const parsed = parseAzureComplianceManagerJson(trimmed); if (parsed) return _memoHit(parseAzureComplianceManagerJson, parsed); }
+  { const parsed = parseGCPSCCComplianceSyslog(trimmed); if (parsed) return _memoHit(parseGCPSCCComplianceSyslog, parsed); }
+  { const parsed = parseGCPSCCComplianceJson(trimmed); if (parsed) return _memoHit(parseGCPSCCComplianceJson, parsed); }
+  { const parsed = parseOracleCloudComplianceSyslog(trimmed); if (parsed) return _memoHit(parseOracleCloudComplianceSyslog, parsed); }
+  { const parsed = parseOracleCloudComplianceJson(trimmed); if (parsed) return _memoHit(parseOracleCloudComplianceJson, parsed); }
+  { const parsed = parseIBMCloudSCCSyslog(trimmed); if (parsed) return _memoHit(parseIBMCloudSCCSyslog, parsed); }
+  { const parsed = parseIBMCloudSCCJson(trimmed); if (parsed) return _memoHit(parseIBMCloudSCCJson, parsed); }
+  { const parsed = parseCyberArkAuditSyslog(trimmed); if (parsed) return _memoHit(parseCyberArkAuditSyslog, parsed); }
+  { const parsed = parseCyberArkAuditJson(trimmed); if (parsed) return _memoHit(parseCyberArkAuditJson, parsed); }
+  { const parsed = parseBeyondTrustSmartRulesSyslog(trimmed); if (parsed) return _memoHit(parseBeyondTrustSmartRulesSyslog, parsed); }
+  { const parsed = parseBeyondTrustSmartRulesJson(trimmed); if (parsed) return _memoHit(parseBeyondTrustSmartRulesJson, parsed); }
+  { const parsed = parseCentrifyAuditTrailSyslog(trimmed); if (parsed) return _memoHit(parseCentrifyAuditTrailSyslog, parsed); }
+  { const parsed = parseCentrifyAuditTrailJson(trimmed); if (parsed) return _memoHit(parseCentrifyAuditTrailJson, parsed); }
+  { const parsed = parseSenhaseguraAuditSyslog(trimmed); if (parsed) return _memoHit(parseSenhaseguraAuditSyslog, parsed); }
+  { const parsed = parseSenhaseguraAuditJson(trimmed); if (parsed) return _memoHit(parseSenhaseguraAuditJson, parsed); }
+  { const parsed = parseWallixAuditSyslog(trimmed); if (parsed) return _memoHit(parseWallixAuditSyslog, parsed); }
+  { const parsed = parseWallixAuditJson(trimmed); if (parsed) return _memoHit(parseWallixAuditJson, parsed); }
+  { const parsed = parseTenableLuminSyslog(trimmed); if (parsed) return _memoHit(parseTenableLuminSyslog, parsed); }
+  { const parsed = parseTenableLuminJson(trimmed); if (parsed) return _memoHit(parseTenableLuminJson, parsed); }
+  { const parsed = parseQualysVMDRB298Syslog(trimmed); if (parsed) return _memoHit(parseQualysVMDRB298Syslog, parsed); }
+  { const parsed = parseQualysVMDRB298Json(trimmed); if (parsed) return _memoHit(parseQualysVMDRB298Json, parsed); }
+  { const parsed = parseRapid7InsightVMB298Syslog(trimmed); if (parsed) return _memoHit(parseRapid7InsightVMB298Syslog, parsed); }
+  { const parsed = parseRapid7InsightVMB298Json(trimmed); if (parsed) return _memoHit(parseRapid7InsightVMB298Json, parsed); }
+  { const parsed = parseTripwireIP360Syslog(trimmed); if (parsed) return _memoHit(parseTripwireIP360Syslog, parsed); }
+  { const parsed = parseTripwireIP360Json(trimmed); if (parsed) return _memoHit(parseTripwireIP360Json, parsed); }
+  { const parsed = parseFrontlineCloudSyslog(trimmed); if (parsed) return _memoHit(parseFrontlineCloudSyslog, parsed); }
+  { const parsed = parseFrontlineCloudJson(trimmed); if (parsed) return _memoHit(parseFrontlineCloudJson, parsed); }
+  { const parsed = parseWizCNAPPSyslog(trimmed); if (parsed) return _memoHit(parseWizCNAPPSyslog, parsed); }
+  { const parsed = parseWizCNAPPJson(trimmed); if (parsed) return _memoHit(parseWizCNAPPJson, parsed); }
+  { const parsed = parseOrcaCNAPPSyslog(trimmed); if (parsed) return _memoHit(parseOrcaCNAPPSyslog, parsed); }
+  { const parsed = parseOrcaCNAPPJson(trimmed); if (parsed) return _memoHit(parseOrcaCNAPPJson, parsed); }
+  { const parsed = parseLaceworkCNAPPSyslog(trimmed); if (parsed) return _memoHit(parseLaceworkCNAPPSyslog, parsed); }
+  { const parsed = parseLaceworkCNAPPJson(trimmed); if (parsed) return _memoHit(parseLaceworkCNAPPJson, parsed); }
+  { const parsed = parsePrismaCloudCNAPPSyslog(trimmed); if (parsed) return _memoHit(parsePrismaCloudCNAPPSyslog, parsed); }
+  { const parsed = parsePrismaCloudCNAPPJson(trimmed); if (parsed) return _memoHit(parsePrismaCloudCNAPPJson, parsed); }
+  { const parsed = parseSysdigSecureCNAPPSyslog(trimmed); if (parsed) return _memoHit(parseSysdigSecureCNAPPSyslog, parsed); }
+  { const parsed = parseSysdigSecureCNAPPJson(trimmed); if (parsed) return _memoHit(parseSysdigSecureCNAPPJson, parsed); }
+  { const parsed = parseSuricataIDSAuditSyslog(trimmed); if (parsed) return _memoHit(parseSuricataIDSAuditSyslog, parsed); }
+  { const parsed = parseSuricataIDSAuditJson(trimmed); if (parsed) return _memoHit(parseSuricataIDSAuditJson, parsed); }
+  { const parsed = parseZeekBroAuditSyslog(trimmed); if (parsed) return _memoHit(parseZeekBroAuditSyslog, parsed); }
+  { const parsed = parseZeekBroAuditJson(trimmed); if (parsed) return _memoHit(parseZeekBroAuditJson, parsed); }
+  { const parsed = parseWazuhManagerAuditSyslog(trimmed); if (parsed) return _memoHit(parseWazuhManagerAuditSyslog, parsed); }
+  { const parsed = parseWazuhManagerAuditJson(trimmed); if (parsed) return _memoHit(parseWazuhManagerAuditJson, parsed); }
+  { const parsed = parseGraylogAuditSyslog(trimmed); if (parsed) return _memoHit(parseGraylogAuditSyslog, parsed); }
+  { const parsed = parseGraylogAuditJson(trimmed); if (parsed) return _memoHit(parseGraylogAuditJson, parsed); }
+  { const parsed = parseElasticStackAuditSyslog(trimmed); if (parsed) return _memoHit(parseElasticStackAuditSyslog, parsed); }
+  { const parsed = parseElasticStackAuditJson(trimmed); if (parsed) return _memoHit(parseElasticStackAuditJson, parsed); }
+  { const parsed = parseJenkinsSyslog(trimmed); if (parsed) return _memoHit(parseJenkinsSyslog, parsed); }
+  { const parsed = parseJenkinsJson(trimmed); if (parsed) return _memoHit(parseJenkinsJson, parsed); }
+  { const parsed = parseCircleCIAuditSyslog(trimmed); if (parsed) return _memoHit(parseCircleCIAuditSyslog, parsed); }
+  { const parsed = parseCircleCIAuditJson(trimmed); if (parsed) return _memoHit(parseCircleCIAuditJson, parsed); }
+  { const parsed = parseGitHubActionsAuditSyslog(trimmed); if (parsed) return _memoHit(parseGitHubActionsAuditSyslog, parsed); }
+  { const parsed = parseGitHubActionsAuditJson(trimmed); if (parsed) return _memoHit(parseGitHubActionsAuditJson, parsed); }
+  { const parsed = parseGitLabCIAuditSyslog(trimmed); if (parsed) return _memoHit(parseGitLabCIAuditSyslog, parsed); }
+  { const parsed = parseGitLabCIAuditJson(trimmed); if (parsed) return _memoHit(parseGitLabCIAuditJson, parsed); }
+  { const parsed = parseBuildkiteAuditSyslog(trimmed); if (parsed) return _memoHit(parseBuildkiteAuditSyslog, parsed); }
+  { const parsed = parseBuildkiteAuditJson(trimmed); if (parsed) return _memoHit(parseBuildkiteAuditJson, parsed); }
+  { const parsed = parseHashiCorpVaultB302Syslog(trimmed); if (parsed) return _memoHit(parseHashiCorpVaultB302Syslog, parsed); }
+  { const parsed = parseHashiCorpVaultB302Json(trimmed); if (parsed) return _memoHit(parseHashiCorpVaultB302Json, parsed); }
+  { const parsed = parseAWSSecretsManagerB302Syslog(trimmed); if (parsed) return _memoHit(parseAWSSecretsManagerB302Syslog, parsed); }
+  { const parsed = parseAWSSecretsManagerB302Json(trimmed); if (parsed) return _memoHit(parseAWSSecretsManagerB302Json, parsed); }
+  { const parsed = parseAzureKeyVaultB302Syslog(trimmed); if (parsed) return _memoHit(parseAzureKeyVaultB302Syslog, parsed); }
+  { const parsed = parseAzureKeyVaultB302Json(trimmed); if (parsed) return _memoHit(parseAzureKeyVaultB302Json, parsed); }
+  { const parsed = parseGCPSecretManagerSyslog(trimmed); if (parsed) return _memoHit(parseGCPSecretManagerSyslog, parsed); }
+  { const parsed = parseGCPSecretManagerJson(trimmed); if (parsed) return _memoHit(parseGCPSecretManagerJson, parsed); }
+  { const parsed = parseDopplerSecretsSyslog(trimmed); if (parsed) return _memoHit(parseDopplerSecretsSyslog, parsed); }
+  { const parsed = parseDopplerSecretsJson(trimmed); if (parsed) return _memoHit(parseDopplerSecretsJson, parsed); }
+  { const parsed = parseMicrosoftThreatModelingToolSyslog(trimmed); if (parsed) return _memoHit(parseMicrosoftThreatModelingToolSyslog, parsed); }
+  { const parsed = parseMicrosoftThreatModelingToolJson(trimmed); if (parsed) return _memoHit(parseMicrosoftThreatModelingToolJson, parsed); }
+  { const parsed = parseOWASPThreatDragonSyslog(trimmed); if (parsed) return _memoHit(parseOWASPThreatDragonSyslog, parsed); }
+  { const parsed = parseOWASPThreatDragonJson(trimmed); if (parsed) return _memoHit(parseOWASPThreatDragonJson, parsed); }
+  { const parsed = parseIriusRiskSyslog(trimmed); if (parsed) return _memoHit(parseIriusRiskSyslog, parsed); }
+  { const parsed = parseIriusRiskJson(trimmed); if (parsed) return _memoHit(parseIriusRiskJson, parsed); }
+  { const parsed = parseThreatModelerSyslog(trimmed); if (parsed) return _memoHit(parseThreatModelerSyslog, parsed); }
+  { const parsed = parseThreatModelerJson(trimmed); if (parsed) return _memoHit(parseThreatModelerJson, parsed); }
+  { const parsed = parseSDElementsSyslog(trimmed); if (parsed) return _memoHit(parseSDElementsSyslog, parsed); }
+  { const parsed = parseSDElementsJson(trimmed); if (parsed) return _memoHit(parseSDElementsJson, parsed); }
+  { const parsed = parseAWSTransitGatewayLogsSyslog(trimmed); if (parsed) return _memoHit(parseAWSTransitGatewayLogsSyslog, parsed); }
+  { const parsed = parseAWSTransitGatewayLogsJson(trimmed); if (parsed) return _memoHit(parseAWSTransitGatewayLogsJson, parsed); }
+  { const parsed = parseAzureVirtualWANLogsSyslog(trimmed); if (parsed) return _memoHit(parseAzureVirtualWANLogsSyslog, parsed); }
+  { const parsed = parseAzureVirtualWANLogsJson(trimmed); if (parsed) return _memoHit(parseAzureVirtualWANLogsJson, parsed); }
+  { const parsed = parseGCPCloudRouterLogsSyslog(trimmed); if (parsed) return _memoHit(parseGCPCloudRouterLogsSyslog, parsed); }
+  { const parsed = parseGCPCloudRouterLogsJson(trimmed); if (parsed) return _memoHit(parseGCPCloudRouterLogsJson, parsed); }
+  { const parsed = parseAWSDirectConnectLogsSyslog(trimmed); if (parsed) return _memoHit(parseAWSDirectConnectLogsSyslog, parsed); }
+  { const parsed = parseAWSDirectConnectLogsJson(trimmed); if (parsed) return _memoHit(parseAWSDirectConnectLogsJson, parsed); }
+  { const parsed = parseAzureExpressRouteLogsSyslog(trimmed); if (parsed) return _memoHit(parseAzureExpressRouteLogsSyslog, parsed); }
+  { const parsed = parseAzureExpressRouteLogsJson(trimmed); if (parsed) return _memoHit(parseAzureExpressRouteLogsJson, parsed); }
+  { const parsed = parseAWSPermissionBoundariesAuditSyslog(trimmed); if (parsed) return _memoHit(parseAWSPermissionBoundariesAuditSyslog, parsed); }
+  { const parsed = parseAWSPermissionBoundariesAuditJson(trimmed); if (parsed) return _memoHit(parseAWSPermissionBoundariesAuditJson, parsed); }
+  { const parsed = parseAzureRBACAuditSyslog(trimmed); if (parsed) return _memoHit(parseAzureRBACAuditSyslog, parsed); }
+  { const parsed = parseAzureRBACAuditJson(trimmed); if (parsed) return _memoHit(parseAzureRBACAuditJson, parsed); }
+  { const parsed = parseGCPIAMConditionsAuditSyslog(trimmed); if (parsed) return _memoHit(parseGCPIAMConditionsAuditSyslog, parsed); }
+  { const parsed = parseGCPIAMConditionsAuditJson(trimmed); if (parsed) return _memoHit(parseGCPIAMConditionsAuditJson, parsed); }
+  { const parsed = parseCyclopsIdentityVerificationSyslog(trimmed); if (parsed) return _memoHit(parseCyclopsIdentityVerificationSyslog, parsed); }
+  { const parsed = parseCyclopsIdentityVerificationJson(trimmed); if (parsed) return _memoHit(parseCyclopsIdentityVerificationJson, parsed); }
+  { const parsed = parseVezaAuthorizationPlatformSyslog(trimmed); if (parsed) return _memoHit(parseVezaAuthorizationPlatformSyslog, parsed); }
+  { const parsed = parseVezaAuthorizationPlatformJson(trimmed); if (parsed) return _memoHit(parseVezaAuthorizationPlatformJson, parsed); }
+  { const parsed = parseCrystalBlockchainSyslog(trimmed); if (parsed) return _memoHit(parseCrystalBlockchainSyslog, parsed); }
+  { const parsed = parseCrystalBlockchainJson(trimmed); if (parsed) return _memoHit(parseCrystalBlockchainJson, parsed); }
+  { const parsed = parseMerkleScienceSyslog(trimmed); if (parsed) return _memoHit(parseMerkleScienceSyslog, parsed); }
+  { const parsed = parseMerkleScienceJson(trimmed); if (parsed) return _memoHit(parseMerkleScienceJson, parsed); }
+  { const parsed = parseCoinpathSyslog(trimmed); if (parsed) return _memoHit(parseCoinpathSyslog, parsed); }
+  { const parsed = parseCoinpathJson(trimmed); if (parsed) return _memoHit(parseCoinpathJson, parsed); }
+  { const parsed = parseWhaleAlertSyslog(trimmed); if (parsed) return _memoHit(parseWhaleAlertSyslog, parsed); }
+  { const parsed = parseWhaleAlertJson(trimmed); if (parsed) return _memoHit(parseWhaleAlertJson, parsed); }
+  { const parsed = parseGlassnodeSyslog(trimmed); if (parsed) return _memoHit(parseGlassnodeSyslog, parsed); }
+  { const parsed = parseGlassnodeJson(trimmed); if (parsed) return _memoHit(parseGlassnodeJson, parsed); }
+  { const parsed = parseLookoutMTDExtSyslog(trimmed); if (parsed) return _memoHit(parseLookoutMTDExtSyslog, parsed); }
+  { const parsed = parseLookoutMTDExtJson(trimmed); if (parsed) return _memoHit(parseLookoutMTDExtJson, parsed); }
+  { const parsed = parseZimperiumMTDExtSyslog(trimmed); if (parsed) return _memoHit(parseZimperiumMTDExtSyslog, parsed); }
+  { const parsed = parseZimperiumMTDExtJson(trimmed); if (parsed) return _memoHit(parseZimperiumMTDExtJson, parsed); }
+  { const parsed = parsePradeoMobileSyslog(trimmed); if (parsed) return _memoHit(parsePradeoMobileSyslog, parsed); }
+  { const parsed = parsePradeoMobileJson(trimmed); if (parsed) return _memoHit(parsePradeoMobileJson, parsed); }
+  { const parsed = parseBetterMobileSyslog(trimmed); if (parsed) return _memoHit(parseBetterMobileSyslog, parsed); }
+  { const parsed = parseBetterMobileJson(trimmed); if (parsed) return _memoHit(parseBetterMobileJson, parsed); }
+  { const parsed = parseWanderaJamfMTDExtSyslog(trimmed); if (parsed) return _memoHit(parseWanderaJamfMTDExtSyslog, parsed); }
+  { const parsed = parseWanderaJamfMTDExtJson(trimmed); if (parsed) return _memoHit(parseWanderaJamfMTDExtJson, parsed); }
+  { const parsed = parseDocuSignAuditSyslog(trimmed); if (parsed) return _memoHit(parseDocuSignAuditSyslog, parsed); }
+  { const parsed = parseDocuSignAuditJson(trimmed); if (parsed) return _memoHit(parseDocuSignAuditJson, parsed); }
+  { const parsed = parseBoxEnterpriseAuditSyslog(trimmed); if (parsed) return _memoHit(parseBoxEnterpriseAuditSyslog, parsed); }
+  { const parsed = parseBoxEnterpriseAuditJson(trimmed); if (parsed) return _memoHit(parseBoxEnterpriseAuditJson, parsed); }
+  { const parsed = parseEgnyteAuditSyslog(trimmed); if (parsed) return _memoHit(parseEgnyteAuditSyslog, parsed); }
+  { const parsed = parseEgnyteAuditJson(trimmed); if (parsed) return _memoHit(parseEgnyteAuditJson, parsed); }
+  { const parsed = parseCitrixShareFileAuditSyslog(trimmed); if (parsed) return _memoHit(parseCitrixShareFileAuditSyslog, parsed); }
+  { const parsed = parseCitrixShareFileAuditJson(trimmed); if (parsed) return _memoHit(parseCitrixShareFileAuditJson, parsed); }
+  { const parsed = parseAsanaEnterpriseAuditSyslog(trimmed); if (parsed) return _memoHit(parseAsanaEnterpriseAuditSyslog, parsed); }
+  { const parsed = parseAsanaEnterpriseAuditJson(trimmed); if (parsed) return _memoHit(parseAsanaEnterpriseAuditJson, parsed); }
+  { const parsed = parseDefenderIoTExtSyslog(trimmed); if (parsed) return _memoHit(parseDefenderIoTExtSyslog, parsed); }
+  { const parsed = parseDefenderIoTExtJson(trimmed); if (parsed) return _memoHit(parseDefenderIoTExtJson, parsed); }
+  { const parsed = parseArmisExtSyslog(trimmed); if (parsed) return _memoHit(parseArmisExtSyslog, parsed); }
+  { const parsed = parseArmisExtJson(trimmed); if (parsed) return _memoHit(parseArmisExtJson, parsed); }
+  { const parsed = parseForescoutEyeInspectExtSyslog(trimmed); if (parsed) return _memoHit(parseForescoutEyeInspectExtSyslog, parsed); }
+  { const parsed = parseForescoutEyeInspectExtJson(trimmed); if (parsed) return _memoHit(parseForescoutEyeInspectExtJson, parsed); }
+  { const parsed = parseClarotyXDomeExtSyslog(trimmed); if (parsed) return _memoHit(parseClarotyXDomeExtSyslog, parsed); }
+  { const parsed = parseClarotyXDomeExtJson(trimmed); if (parsed) return _memoHit(parseClarotyXDomeExtJson, parsed); }
+  { const parsed = parseNozomiVantageExtSyslog(trimmed); if (parsed) return _memoHit(parseNozomiVantageExtSyslog, parsed); }
+  { const parsed = parseNozomiVantageExtJson(trimmed); if (parsed) return _memoHit(parseNozomiVantageExtJson, parsed); }
+  { const parsed = parseHackerOneSyslog(trimmed); if (parsed) return _memoHit(parseHackerOneSyslog, parsed); }
+  { const parsed = parseHackerOneJson(trimmed); if (parsed) return _memoHit(parseHackerOneJson, parsed); }
+  { const parsed = parseBugcrowdSyslog(trimmed); if (parsed) return _memoHit(parseBugcrowdSyslog, parsed); }
+  { const parsed = parseBugcrowdJson(trimmed); if (parsed) return _memoHit(parseBugcrowdJson, parsed); }
+  { const parsed = parseSynackSyslog(trimmed); if (parsed) return _memoHit(parseSynackSyslog, parsed); }
+  { const parsed = parseSynackJson(trimmed); if (parsed) return _memoHit(parseSynackJson, parsed); }
+  { const parsed = parseIntigritiSyslog(trimmed); if (parsed) return _memoHit(parseIntigritiSyslog, parsed); }
+  { const parsed = parseIntigritiJson(trimmed); if (parsed) return _memoHit(parseIntigritiJson, parsed); }
+  { const parsed = parseYesWeHackSyslog(trimmed); if (parsed) return _memoHit(parseYesWeHackSyslog, parsed); }
+  { const parsed = parseYesWeHackJson(trimmed); if (parsed) return _memoHit(parseYesWeHackJson, parsed); }
+  { const parsed = parseJwtSyslog(trimmed); if (parsed) return _memoHit(parseJwtSyslog, parsed); }
+  { const parsed = parseJwtJson(trimmed); if (parsed) return _memoHit(parseJwtJson, parsed); }
+  { const parsed = parseOauthTokenSyslog(trimmed); if (parsed) return _memoHit(parseOauthTokenSyslog, parsed); }
+  { const parsed = parseOauthTokenJson(trimmed); if (parsed) return _memoHit(parseOauthTokenJson, parsed); }
+  { const parsed = parseOidcTokenSyslog(trimmed); if (parsed) return _memoHit(parseOidcTokenSyslog, parsed); }
+  { const parsed = parseOidcTokenJson(trimmed); if (parsed) return _memoHit(parseOidcTokenJson, parsed); }
+  { const parsed = parseSamlSyslog(trimmed); if (parsed) return _memoHit(parseSamlSyslog, parsed); }
+  { const parsed = parseSamlJson(trimmed); if (parsed) return _memoHit(parseSamlJson, parsed); }
+  { const parsed = parseKerberosSyslog(trimmed); if (parsed) return _memoHit(parseKerberosSyslog, parsed); }
+  { const parsed = parseKerberosJson(trimmed); if (parsed) return _memoHit(parseKerberosJson, parsed); }
+  { const parsed = parseOracleDbVaultSyslog(trimmed); if (parsed) return _memoHit(parseOracleDbVaultSyslog, parsed); }
+  { const parsed = parseOracleDbVaultJson(trimmed); if (parsed) return _memoHit(parseOracleDbVaultJson, parsed); }
+  { const parsed = parseMysqlEnterpriseAuditSyslog(trimmed); if (parsed) return _memoHit(parseMysqlEnterpriseAuditSyslog, parsed); }
+  { const parsed = parseMysqlEnterpriseAuditJson(trimmed); if (parsed) return _memoHit(parseMysqlEnterpriseAuditJson, parsed); }
+  { const parsed = parsePostgresqlAuditSyslog(trimmed); if (parsed) return _memoHit(parsePostgresqlAuditSyslog, parsed); }
+  { const parsed = parsePostgresqlAuditJson(trimmed); if (parsed) return _memoHit(parsePostgresqlAuditJson, parsed); }
+  { const parsed = parseMongoDbAuditSyslog(trimmed); if (parsed) return _memoHit(parseMongoDbAuditSyslog, parsed); }
+  { const parsed = parseMongoDbAuditJson(trimmed); if (parsed) return _memoHit(parseMongoDbAuditJson, parsed); }
+  { const parsed = parseMssqlAuditSyslog(trimmed); if (parsed) return _memoHit(parseMssqlAuditSyslog, parsed); }
+  { const parsed = parseMssqlAuditJson(trimmed); if (parsed) return _memoHit(parseMssqlAuditJson, parsed); }
+  { const parsed = parseSnowflakeAccessHistorySyslog(trimmed); if (parsed) return _memoHit(parseSnowflakeAccessHistorySyslog, parsed); }
+  { const parsed = parseSnowflakeAccessHistoryJson(trimmed); if (parsed) return _memoHit(parseSnowflakeAccessHistoryJson, parsed); }
+  { const parsed = parseDatabricksUnityCatalogSyslog(trimmed); if (parsed) return _memoHit(parseDatabricksUnityCatalogSyslog, parsed); }
+  { const parsed = parseDatabricksUnityCatalogJson(trimmed); if (parsed) return _memoHit(parseDatabricksUnityCatalogJson, parsed); }
+  { const parsed = parseDynamoDbAuditSyslog(trimmed); if (parsed) return _memoHit(parseDynamoDbAuditSyslog, parsed); }
+  { const parsed = parseDynamoDbAuditJson(trimmed); if (parsed) return _memoHit(parseDynamoDbAuditJson, parsed); }
+  { const parsed = parseCosmosDbAuditSyslog(trimmed); if (parsed) return _memoHit(parseCosmosDbAuditSyslog, parsed); }
+  { const parsed = parseCosmosDbAuditJson(trimmed); if (parsed) return _memoHit(parseCosmosDbAuditJson, parsed); }
+  { const parsed = parseSpannerAuditSyslog(trimmed); if (parsed) return _memoHit(parseSpannerAuditSyslog, parsed); }
+  { const parsed = parseSpannerAuditJson(trimmed); if (parsed) return _memoHit(parseSpannerAuditJson, parsed); }
+  { const parsed = parseChromeEnterpriseSyslog(trimmed); if (parsed) return _memoHit(parseChromeEnterpriseSyslog, parsed); }
+  { const parsed = parseChromeEnterpriseJson(trimmed); if (parsed) return _memoHit(parseChromeEnterpriseJson, parsed); }
+  { const parsed = parseEdgeForBusinessSyslog(trimmed); if (parsed) return _memoHit(parseEdgeForBusinessSyslog, parsed); }
+  { const parsed = parseEdgeForBusinessJson(trimmed); if (parsed) return _memoHit(parseEdgeForBusinessJson, parsed); }
+  { const parsed = parseFirefoxEnterpriseSyslog(trimmed); if (parsed) return _memoHit(parseFirefoxEnterpriseSyslog, parsed); }
+  { const parsed = parseFirefoxEnterpriseJson(trimmed); if (parsed) return _memoHit(parseFirefoxEnterpriseJson, parsed); }
+  { const parsed = parseBraveEnterpriseSyslog(trimmed); if (parsed) return _memoHit(parseBraveEnterpriseSyslog, parsed); }
+  { const parsed = parseBraveEnterpriseJson(trimmed); if (parsed) return _memoHit(parseBraveEnterpriseJson, parsed); }
+  { const parsed = parseVivaldiEnterpriseSyslog(trimmed); if (parsed) return _memoHit(parseVivaldiEnterpriseSyslog, parsed); }
+  { const parsed = parseVivaldiEnterpriseJson(trimmed); if (parsed) return _memoHit(parseVivaldiEnterpriseJson, parsed); }
+  { const parsed = parseOneDriveSyslog(trimmed); if (parsed) return _memoHit(parseOneDriveSyslog, parsed); }
+  { const parsed = parseOneDriveJson(trimmed); if (parsed) return _memoHit(parseOneDriveJson, parsed); }
+  { const parsed = parseGoogleDriveEnterpriseSyslog(trimmed); if (parsed) return _memoHit(parseGoogleDriveEnterpriseSyslog, parsed); }
+  { const parsed = parseGoogleDriveEnterpriseJson(trimmed); if (parsed) return _memoHit(parseGoogleDriveEnterpriseJson, parsed); }
+  { const parsed = parseDropboxBusinessSyslog(trimmed); if (parsed) return _memoHit(parseDropboxBusinessSyslog, parsed); }
+  { const parsed = parseDropboxBusinessJson(trimmed); if (parsed) return _memoHit(parseDropboxBusinessJson, parsed); }
+  { const parsed = parseBoxGovernanceSyslog(trimmed); if (parsed) return _memoHit(parseBoxGovernanceSyslog, parsed); }
+  { const parsed = parseBoxGovernanceJson(trimmed); if (parsed) return _memoHit(parseBoxGovernanceJson, parsed); }
+  { const parsed = parseSharepointOnlineSyslog(trimmed); if (parsed) return _memoHit(parseSharepointOnlineSyslog, parsed); }
+  { const parsed = parseSharepointOnlineJson(trimmed); if (parsed) return _memoHit(parseSharepointOnlineJson, parsed); }
+  { const parsed = parseSnykCodeB316Syslog(trimmed); if (parsed) return _memoHit(parseSnykCodeB316Syslog, parsed); }
+  { const parsed = parseSnykCodeB316Json(trimmed); if (parsed) return _memoHit(parseSnykCodeB316Json, parsed); }
+  { const parsed = parseCheckmarxCxSASTB316Syslog(trimmed); if (parsed) return _memoHit(parseCheckmarxCxSASTB316Syslog, parsed); }
+  { const parsed = parseCheckmarxCxSASTB316Json(trimmed); if (parsed) return _memoHit(parseCheckmarxCxSASTB316Json, parsed); }
+  { const parsed = parseVeracodeSASTB316Syslog(trimmed); if (parsed) return _memoHit(parseVeracodeSASTB316Syslog, parsed); }
+  { const parsed = parseVeracodeSASTB316Json(trimmed); if (parsed) return _memoHit(parseVeracodeSASTB316Json, parsed); }
+  { const parsed = parseSonarQubeB316Syslog(trimmed); if (parsed) return _memoHit(parseSonarQubeB316Syslog, parsed); }
+  { const parsed = parseSonarQubeB316Json(trimmed); if (parsed) return _memoHit(parseSonarQubeB316Json, parsed); }
+  { const parsed = parseFortifyStaticCodeB316Syslog(trimmed); if (parsed) return _memoHit(parseFortifyStaticCodeB316Syslog, parsed); }
+  { const parsed = parseFortifyStaticCodeB316Json(trimmed); if (parsed) return _memoHit(parseFortifyStaticCodeB316Json, parsed); }
+  { const parsed = parseCobaltIoSyslog(trimmed); if (parsed) return _memoHit(parseCobaltIoSyslog, parsed); }
+  { const parsed = parseCobaltIoJson(trimmed); if (parsed) return _memoHit(parseCobaltIoJson, parsed); }
+  { const parsed = parseSynackPentestSyslog(trimmed); if (parsed) return _memoHit(parseSynackPentestSyslog, parsed); }
+  { const parsed = parseSynackPentestJson(trimmed); if (parsed) return _memoHit(parseSynackPentestJson, parsed); }
+  { const parsed = parseNetSPIResolveSyslog(trimmed); if (parsed) return _memoHit(parseNetSPIResolveSyslog, parsed); }
+  { const parsed = parseNetSPIResolveJson(trimmed); if (parsed) return _memoHit(parseNetSPIResolveJson, parsed); }
+  { const parsed = parseBishopFoxCosmosSyslog(trimmed); if (parsed) return _memoHit(parseBishopFoxCosmosSyslog, parsed); }
+  { const parsed = parseBishopFoxCosmosJson(trimmed); if (parsed) return _memoHit(parseBishopFoxCosmosJson, parsed); }
+  { const parsed = parsePenteraB317Syslog(trimmed); if (parsed) return _memoHit(parsePenteraB317Syslog, parsed); }
+  { const parsed = parsePenteraB317Json(trimmed); if (parsed) return _memoHit(parsePenteraB317Json, parsed); }
+  { const parsed = parseHackerOneB318Syslog(trimmed); if (parsed) return _memoHit(parseHackerOneB318Syslog, parsed); }
+  { const parsed = parseHackerOneB318Json(trimmed); if (parsed) return _memoHit(parseHackerOneB318Json, parsed); }
+  { const parsed = parseBugcrowdB318Syslog(trimmed); if (parsed) return _memoHit(parseBugcrowdB318Syslog, parsed); }
+  { const parsed = parseBugcrowdB318Json(trimmed); if (parsed) return _memoHit(parseBugcrowdB318Json, parsed); }
+  { const parsed = parseSynackBBSyslog(trimmed); if (parsed) return _memoHit(parseSynackBBSyslog, parsed); }
+  { const parsed = parseSynackBBJson(trimmed); if (parsed) return _memoHit(parseSynackBBJson, parsed); }
+  { const parsed = parseYesWeHackB318Syslog(trimmed); if (parsed) return _memoHit(parseYesWeHackB318Syslog, parsed); }
+  { const parsed = parseYesWeHackB318Json(trimmed); if (parsed) return _memoHit(parseYesWeHackB318Json, parsed); }
+  { const parsed = parseOpenBugBountySyslog(trimmed); if (parsed) return _memoHit(parseOpenBugBountySyslog, parsed); }
+  { const parsed = parseOpenBugBountyJson(trimmed); if (parsed) return _memoHit(parseOpenBugBountyJson, parsed); }
+  { const parsed = parseTenableOTB319Syslog(trimmed); if (parsed) return _memoHit(parseTenableOTB319Syslog, parsed); }
+  { const parsed = parseTenableOTB319Json(trimmed); if (parsed) return _memoHit(parseTenableOTB319Json, parsed); }
+  { const parsed = parseClarotyCTDB319Syslog(trimmed); if (parsed) return _memoHit(parseClarotyCTDB319Syslog, parsed); }
+  { const parsed = parseClarotyCTDB319Json(trimmed); if (parsed) return _memoHit(parseClarotyCTDB319Json, parsed); }
+  { const parsed = parseNozomiGuardianB319Syslog(trimmed); if (parsed) return _memoHit(parseNozomiGuardianB319Syslog, parsed); }
+  { const parsed = parseNozomiGuardianB319Json(trimmed); if (parsed) return _memoHit(parseNozomiGuardianB319Json, parsed); }
+  { const parsed = parseDragosSitestoreSyslog(trimmed); if (parsed) return _memoHit(parseDragosSitestoreSyslog, parsed); }
+  { const parsed = parseDragosSitestoreJson(trimmed); if (parsed) return _memoHit(parseDragosSitestoreJson, parsed); }
+  { const parsed = parseForescoutSilentDefenseB319Syslog(trimmed); if (parsed) return _memoHit(parseForescoutSilentDefenseB319Syslog, parsed); }
+  { const parsed = parseForescoutSilentDefenseB319Json(trimmed); if (parsed) return _memoHit(parseForescoutSilentDefenseB319Json, parsed); }
+  { const parsed = parseAWSKMSSyslog(trimmed); if (parsed) return _memoHit(parseAWSKMSSyslog, parsed); }
+  { const parsed = parseAWSKMSJson(trimmed); if (parsed) return _memoHit(parseAWSKMSJson, parsed); }
+  { const parsed = parseAzureKeyVaultB320Syslog(trimmed); if (parsed) return _memoHit(parseAzureKeyVaultB320Syslog, parsed); }
+  { const parsed = parseAzureKeyVaultB320Json(trimmed); if (parsed) return _memoHit(parseAzureKeyVaultB320Json, parsed); }
+  { const parsed = parseGCPCloudKMSSyslog(trimmed); if (parsed) return _memoHit(parseGCPCloudKMSSyslog, parsed); }
+  { const parsed = parseGCPCloudKMSJson(trimmed); if (parsed) return _memoHit(parseGCPCloudKMSJson, parsed); }
+  { const parsed = parseHashiCorpVaultTransitSyslog(trimmed); if (parsed) return _memoHit(parseHashiCorpVaultTransitSyslog, parsed); }
+  { const parsed = parseHashiCorpVaultTransitJson(trimmed); if (parsed) return _memoHit(parseHashiCorpVaultTransitJson, parsed); }
+  { const parsed = parseThalesCipherTrustB320Syslog(trimmed); if (parsed) return _memoHit(parseThalesCipherTrustB320Syslog, parsed); }
+  { const parsed = parseThalesCipherTrustB320Json(trimmed); if (parsed) return _memoHit(parseThalesCipherTrustB320Json, parsed); }
+  { const parsed = parsePurviewDLPSyslog(trimmed); if (parsed) return _memoHit(parsePurviewDLPSyslog, parsed); }
+  { const parsed = parsePurviewDLPJson(trimmed); if (parsed) return _memoHit(parsePurviewDLPJson, parsed); }
+  { const parsed = parseGoogleCloudDLPSyslog(trimmed); if (parsed) return _memoHit(parseGoogleCloudDLPSyslog, parsed); }
+  { const parsed = parseGoogleCloudDLPJson(trimmed); if (parsed) return _memoHit(parseGoogleCloudDLPJson, parsed); }
+  { const parsed = parseMacieSyslog(trimmed); if (parsed) return _memoHit(parseMacieSyslog, parsed); }
+  { const parsed = parseMacieJson(trimmed); if (parsed) return _memoHit(parseMacieJson, parsed); }
+  { const parsed = parseSymantecDLPCloudSyslog(trimmed); if (parsed) return _memoHit(parseSymantecDLPCloudSyslog, parsed); }
+  { const parsed = parseSymantecDLPCloudJson(trimmed); if (parsed) return _memoHit(parseSymantecDLPCloudJson, parsed); }
+  { const parsed = parseForcepointDLPCloudSyslog(trimmed); if (parsed) return _memoHit(parseForcepointDLPCloudSyslog, parsed); }
+  { const parsed = parseForcepointDLPCloudJson(trimmed); if (parsed) return _memoHit(parseForcepointDLPCloudJson, parsed); }
+  { const parsed = parseF5DistributedCloudSyslog(trimmed); if (parsed) return _memoHit(parseF5DistributedCloudSyslog, parsed); }
+  { const parsed = parseF5DistributedCloudJson(trimmed); if (parsed) return _memoHit(parseF5DistributedCloudJson, parsed); }
+  { const parsed = parseImpervaDDoSSyslog(trimmed); if (parsed) return _memoHit(parseImpervaDDoSSyslog, parsed); }
+  { const parsed = parseImpervaDDoSJson(trimmed); if (parsed) return _memoHit(parseImpervaDDoSJson, parsed); }
+  { const parsed = parseCloudflareBotSyslog(trimmed); if (parsed) return _memoHit(parseCloudflareBotSyslog, parsed); }
+  { const parsed = parseCloudflareBotJson(trimmed); if (parsed) return _memoHit(parseCloudflareBotJson, parsed); }
+  { const parsed = parseAWSShieldB322Syslog(trimmed); if (parsed) return _memoHit(parseAWSShieldB322Syslog, parsed); }
+  { const parsed = parseAWSShieldB322Json(trimmed); if (parsed) return _memoHit(parseAWSShieldB322Json, parsed); }
+  { const parsed = parseAzureDDoSSyslog(trimmed); if (parsed) return _memoHit(parseAzureDDoSSyslog, parsed); }
+  { const parsed = parseAzureDDoSJson(trimmed); if (parsed) return _memoHit(parseAzureDDoSJson, parsed); }
+  { const parsed = parseDefenderForIdentitySyslog(trimmed); if (parsed) return _memoHit(parseDefenderForIdentitySyslog, parsed); }
+  { const parsed = parseDefenderForIdentityJson(trimmed); if (parsed) return _memoHit(parseDefenderForIdentityJson, parsed); }
+  { const parsed = parseQuestActiveRolesSyslog(trimmed); if (parsed) return _memoHit(parseQuestActiveRolesSyslog, parsed); }
+  { const parsed = parseQuestActiveRolesJson(trimmed); if (parsed) return _memoHit(parseQuestActiveRolesJson, parsed); }
+  { const parsed = parseTenableADSyslog(trimmed); if (parsed) return _memoHit(parseTenableADSyslog, parsed); }
+  { const parsed = parseTenableADJson(trimmed); if (parsed) return _memoHit(parseTenableADJson, parsed); }
+  { const parsed = parseSemperisADFRSyslog(trimmed); if (parsed) return _memoHit(parseSemperisADFRSyslog, parsed); }
+  { const parsed = parseSemperisADFRJson(trimmed); if (parsed) return _memoHit(parseSemperisADFRJson, parsed); }
+  { const parsed = parseNetwrixADSyslog(trimmed); if (parsed) return _memoHit(parseNetwrixADSyslog, parsed); }
+  { const parsed = parseNetwrixADJson(trimmed); if (parsed) return _memoHit(parseNetwrixADJson, parsed); }
+  { const parsed = parseGuardDutyB324Syslog(trimmed); if (parsed) return _memoHit(parseGuardDutyB324Syslog, parsed); }
+  { const parsed = parseGuardDutyB324Json(trimmed); if (parsed) return _memoHit(parseGuardDutyB324Json, parsed); }
+  { const parsed = parseAzureDefenderSyslog(trimmed); if (parsed) return _memoHit(parseAzureDefenderSyslog, parsed); }
+  { const parsed = parseAzureDefenderJson(trimmed); if (parsed) return _memoHit(parseAzureDefenderJson, parsed); }
+  { const parsed = parseGCPSCCSyslog(trimmed); if (parsed) return _memoHit(parseGCPSCCSyslog, parsed); }
+  { const parsed = parseGCPSCCJson(trimmed); if (parsed) return _memoHit(parseGCPSCCJson, parsed); }
+  { const parsed = parseFalcoCloudSyslog(trimmed); if (parsed) return _memoHit(parseFalcoCloudSyslog, parsed); }
+  { const parsed = parseFalcoCloudJson(trimmed); if (parsed) return _memoHit(parseFalcoCloudJson, parsed); }
+  { const parsed = parseSysdigCloudSyslog(trimmed); if (parsed) return _memoHit(parseSysdigCloudSyslog, parsed); }
+  { const parsed = parseSysdigCloudJson(trimmed); if (parsed) return _memoHit(parseSysdigCloudJson, parsed); }
+  { const parsed = parseOpenShiftAuditSyslog(trimmed); if (parsed) return _memoHit(parseOpenShiftAuditSyslog, parsed); }
+  { const parsed = parseOpenShiftAuditJson(trimmed); if (parsed) return _memoHit(parseOpenShiftAuditJson, parsed); }
+  { const parsed = parseRancherAuditSyslog(trimmed); if (parsed) return _memoHit(parseRancherAuditSyslog, parsed); }
+  { const parsed = parseRancherAuditJson(trimmed); if (parsed) return _memoHit(parseRancherAuditJson, parsed); }
+  { const parsed = parseTanzuAuditSyslog(trimmed); if (parsed) return _memoHit(parseTanzuAuditSyslog, parsed); }
+  { const parsed = parseTanzuAuditJson(trimmed); if (parsed) return _memoHit(parseTanzuAuditJson, parsed); }
+  { const parsed = parseMirantisSyslog(trimmed); if (parsed) return _memoHit(parseMirantisSyslog, parsed); }
+  { const parsed = parseMirantisJson(trimmed); if (parsed) return _memoHit(parseMirantisJson, parsed); }
+  { const parsed = parseNomadAuditSyslog(trimmed); if (parsed) return _memoHit(parseNomadAuditSyslog, parsed); }
+  { const parsed = parseNomadAuditJson(trimmed); if (parsed) return _memoHit(parseNomadAuditJson, parsed); }
+  { const parsed = parseLunaHSMSyslog(trimmed); if (parsed) return _memoHit(parseLunaHSMSyslog, parsed); }
+  { const parsed = parseLunaHSMJson(trimmed); if (parsed) return _memoHit(parseLunaHSMJson, parsed); }
+  { const parsed = parseNShieldExtSyslog(trimmed); if (parsed) return _memoHit(parseNShieldExtSyslog, parsed); }
+  { const parsed = parseNShieldExtJson(trimmed); if (parsed) return _memoHit(parseNShieldExtJson, parsed); }
+  { const parsed = parseCloudHSMExtSyslog(trimmed); if (parsed) return _memoHit(parseCloudHSMExtSyslog, parsed); }
+  { const parsed = parseCloudHSMExtJson(trimmed); if (parsed) return _memoHit(parseCloudHSMExtJson, parsed); }
+  { const parsed = parseAzureDedicatedHSMSyslog(trimmed); if (parsed) return _memoHit(parseAzureDedicatedHSMSyslog, parsed); }
+  { const parsed = parseAzureDedicatedHSMJson(trimmed); if (parsed) return _memoHit(parseAzureDedicatedHSMJson, parsed); }
+  { const parsed = parseUtimacoSecurityServerSyslog(trimmed); if (parsed) return _memoHit(parseUtimacoSecurityServerSyslog, parsed); }
+  { const parsed = parseUtimacoSecurityServerJson(trimmed); if (parsed) return _memoHit(parseUtimacoSecurityServerJson, parsed); }
+  { const parsed = parseOneTrustDSARSyslog(trimmed); if (parsed) return _memoHit(parseOneTrustDSARSyslog, parsed); }
+  { const parsed = parseOneTrustDSARJson(trimmed); if (parsed) return _memoHit(parseOneTrustDSARJson, parsed); }
+  { const parsed = parseBigIDPrivacyExtSyslog(trimmed); if (parsed) return _memoHit(parseBigIDPrivacyExtSyslog, parsed); }
+  { const parsed = parseBigIDPrivacyExtJson(trimmed); if (parsed) return _memoHit(parseBigIDPrivacyExtJson, parsed); }
+  { const parsed = parseTrustArcDSRSyslog(trimmed); if (parsed) return _memoHit(parseTrustArcDSRSyslog, parsed); }
+  { const parsed = parseTrustArcDSRJson(trimmed); if (parsed) return _memoHit(parseTrustArcDSRJson, parsed); }
+  { const parsed = parseDataGrailSyslog(trimmed); if (parsed) return _memoHit(parseDataGrailSyslog, parsed); }
+  { const parsed = parseDataGrailJson(trimmed); if (parsed) return _memoHit(parseDataGrailJson, parsed); }
+  { const parsed = parsePrivyaAISyslog(trimmed); if (parsed) return _memoHit(parsePrivyaAISyslog, parsed); }
+  { const parsed = parsePrivyaAIJson(trimmed); if (parsed) return _memoHit(parsePrivyaAIJson, parsed); }
+  { const parsed = parseFalconLogScaleSyslog(trimmed); if (parsed) return _memoHit(parseFalconLogScaleSyslog, parsed); }
+  { const parsed = parseFalconLogScaleJson(trimmed); if (parsed) return _memoHit(parseFalconLogScaleJson, parsed); }
+  { const parsed = parseSentinelOneStorylineSyslog(trimmed); if (parsed) return _memoHit(parseSentinelOneStorylineSyslog, parsed); }
+  { const parsed = parseSentinelOneStorylineJson(trimmed); if (parsed) return _memoHit(parseSentinelOneStorylineJson, parsed); }
+  { const parsed = parseDefenderXDRTelemetrySyslog(trimmed); if (parsed) return _memoHit(parseDefenderXDRTelemetrySyslog, parsed); }
+  { const parsed = parseDefenderXDRTelemetryJson(trimmed); if (parsed) return _memoHit(parseDefenderXDRTelemetryJson, parsed); }
+  { const parsed = parseCortexXDRTelemetrySyslog(trimmed); if (parsed) return _memoHit(parseCortexXDRTelemetrySyslog, parsed); }
+  { const parsed = parseCortexXDRTelemetryJson(trimmed); if (parsed) return _memoHit(parseCortexXDRTelemetryJson, parsed); }
+  { const parsed = parseTrendVisionOneTelemetrySyslog(trimmed); if (parsed) return _memoHit(parseTrendVisionOneTelemetrySyslog, parsed); }
+  { const parsed = parseTrendVisionOneTelemetryJson(trimmed); if (parsed) return _memoHit(parseTrendVisionOneTelemetryJson, parsed); }
+  { const parsed = parseDatadogLogsSyslog(trimmed); if (parsed) return _memoHit(parseDatadogLogsSyslog, parsed); }
+  { const parsed = parseDatadogLogsJson(trimmed); if (parsed) return _memoHit(parseDatadogLogsJson, parsed); }
+  { const parsed = parseNewRelicLogsSyslog(trimmed); if (parsed) return _memoHit(parseNewRelicLogsSyslog, parsed); }
+  { const parsed = parseNewRelicLogsJson(trimmed); if (parsed) return _memoHit(parseNewRelicLogsJson, parsed); }
+  { const parsed = parseLogzIoSyslog(trimmed); if (parsed) return _memoHit(parseLogzIoSyslog, parsed); }
+  { const parsed = parseLogzIoJson(trimmed); if (parsed) return _memoHit(parseLogzIoJson, parsed); }
+  { const parsed = parseSumoLogicLogsExtSyslog(trimmed); if (parsed) return _memoHit(parseSumoLogicLogsExtSyslog, parsed); }
+  { const parsed = parseSumoLogicLogsExtJson(trimmed); if (parsed) return _memoHit(parseSumoLogicLogsExtJson, parsed); }
+  { const parsed = parseBetterStackLogsSyslog(trimmed); if (parsed) return _memoHit(parseBetterStackLogsSyslog, parsed); }
+  { const parsed = parseBetterStackLogsJson(trimmed); if (parsed) return _memoHit(parseBetterStackLogsJson, parsed); }
+  { const parsed = parseAlienVaultOTXExtSyslog(trimmed); if (parsed) return _memoHit(parseAlienVaultOTXExtSyslog, parsed); }
+  { const parsed = parseAlienVaultOTXExtJson(trimmed); if (parsed) return _memoHit(parseAlienVaultOTXExtJson, parsed); }
+  { const parsed = parseMandiantThreatIntelExtSyslog(trimmed); if (parsed) return _memoHit(parseMandiantThreatIntelExtSyslog, parsed); }
+  { const parsed = parseMandiantThreatIntelExtJson(trimmed); if (parsed) return _memoHit(parseMandiantThreatIntelExtJson, parsed); }
+  { const parsed = parseFalconIntelSyslog(trimmed); if (parsed) return _memoHit(parseFalconIntelSyslog, parsed); }
+  { const parsed = parseFalconIntelJson(trimmed); if (parsed) return _memoHit(parseFalconIntelJson, parsed); }
+  { const parsed = parseRecordedFutureIntelExtSyslog(trimmed); if (parsed) return _memoHit(parseRecordedFutureIntelExtSyslog, parsed); }
+  { const parsed = parseRecordedFutureIntelExtJson(trimmed); if (parsed) return _memoHit(parseRecordedFutureIntelExtJson, parsed); }
+  { const parsed = parseXForceExchangeExtSyslog(trimmed); if (parsed) return _memoHit(parseXForceExchangeExtSyslog, parsed); }
+  { const parsed = parseXForceExchangeExtJson(trimmed); if (parsed) return _memoHit(parseXForceExchangeExtJson, parsed); }
+  { const parsed = parseOktaWorkforceB331Syslog(trimmed); if (parsed) return _memoHit(parseOktaWorkforceB331Syslog, parsed); }
+  { const parsed = parseOktaWorkforceB331Json(trimmed); if (parsed) return _memoHit(parseOktaWorkforceB331Json, parsed); }
+  { const parsed = parseEntraIdSyslog(trimmed); if (parsed) return _memoHit(parseEntraIdSyslog, parsed); }
+  { const parsed = parseEntraIdJson(trimmed); if (parsed) return _memoHit(parseEntraIdJson, parsed); }
+  { const parsed = parseGoogleCloudIdentityB331Syslog(trimmed); if (parsed) return _memoHit(parseGoogleCloudIdentityB331Syslog, parsed); }
+  { const parsed = parseGoogleCloudIdentityB331Json(trimmed); if (parsed) return _memoHit(parseGoogleCloudIdentityB331Json, parsed); }
+  { const parsed = parsePingDaVinciSyslog(trimmed); if (parsed) return _memoHit(parsePingDaVinciSyslog, parsed); }
+  { const parsed = parsePingDaVinciJson(trimmed); if (parsed) return _memoHit(parsePingDaVinciJson, parsed); }
+  { const parsed = parseAuth0AuditSyslog(trimmed); if (parsed) return _memoHit(parseAuth0AuditSyslog, parsed); }
+  { const parsed = parseAuth0AuditJson(trimmed); if (parsed) return _memoHit(parseAuth0AuditJson, parsed); }
+  { const parsed = parseRACFSyslog(trimmed); if (parsed) return _memoHit(parseRACFSyslog, parsed); }
+  { const parsed = parseRACFJson(trimmed); if (parsed) return _memoHit(parseRACFJson, parsed); }
+  { const parsed = parseACF2Syslog(trimmed); if (parsed) return _memoHit(parseACF2Syslog, parsed); }
+  { const parsed = parseACF2Json(trimmed); if (parsed) return _memoHit(parseACF2Json, parsed); }
+  { const parsed = parseTopSecretB332Syslog(trimmed); if (parsed) return _memoHit(parseTopSecretB332Syslog, parsed); }
+  { const parsed = parseTopSecretB332Json(trimmed); if (parsed) return _memoHit(parseTopSecretB332Json, parsed); }
+  { const parsed = parseZOSAuditSyslog(trimmed); if (parsed) return _memoHit(parseZOSAuditSyslog, parsed); }
+  { const parsed = parseZOSAuditJson(trimmed); if (parsed) return _memoHit(parseZOSAuditJson, parsed); }
+  { const parsed = parseBMCAMISecuritySyslog(trimmed); if (parsed) return _memoHit(parseBMCAMISecuritySyslog, parsed); }
+  { const parsed = parseBMCAMISecurityJson(trimmed); if (parsed) return _memoHit(parseBMCAMISecurityJson, parsed); }
+  { const parsed = parsePureStorageAuditSyslog(trimmed); if (parsed) return _memoHit(parsePureStorageAuditSyslog, parsed); }
+  { const parsed = parsePureStorageAuditJson(trimmed); if (parsed) return _memoHit(parsePureStorageAuditJson, parsed); }
+  { const parsed = parseNetAppONTAPAuditSyslog(trimmed); if (parsed) return _memoHit(parseNetAppONTAPAuditSyslog, parsed); }
+  { const parsed = parseNetAppONTAPAuditJson(trimmed); if (parsed) return _memoHit(parseNetAppONTAPAuditJson, parsed); }
+  { const parsed = parseDellEMCAuditSyslog(trimmed); if (parsed) return _memoHit(parseDellEMCAuditSyslog, parsed); }
+  { const parsed = parseDellEMCAuditJson(trimmed); if (parsed) return _memoHit(parseDellEMCAuditJson, parsed); }
+  { const parsed = parseHPE3PARAuditSyslog(trimmed); if (parsed) return _memoHit(parseHPE3PARAuditSyslog, parsed); }
+  { const parsed = parseHPE3PARAuditJson(trimmed); if (parsed) return _memoHit(parseHPE3PARAuditJson, parsed); }
+  { const parsed = parseHitachiVantaraAuditSyslog(trimmed); if (parsed) return _memoHit(parseHitachiVantaraAuditSyslog, parsed); }
+  { const parsed = parseHitachiVantaraAuditJson(trimmed); if (parsed) return _memoHit(parseHitachiVantaraAuditJson, parsed); }
+  { const parsed = parseVeeamBackupVerifSyslog(trimmed); if (parsed) return _memoHit(parseVeeamBackupVerifSyslog, parsed); }
+  { const parsed = parseVeeamBackupVerifJson(trimmed); if (parsed) return _memoHit(parseVeeamBackupVerifJson, parsed); }
+  { const parsed = parseCohesityDataLockSyslog(trimmed); if (parsed) return _memoHit(parseCohesityDataLockSyslog, parsed); }
+  { const parsed = parseCohesityDataLockJson(trimmed); if (parsed) return _memoHit(parseCohesityDataLockJson, parsed); }
+  { const parsed = parseRubrikAirGapSyslog(trimmed); if (parsed) return _memoHit(parseRubrikAirGapSyslog, parsed); }
+  { const parsed = parseRubrikAirGapJson(trimmed); if (parsed) return _memoHit(parseRubrikAirGapJson, parsed); }
+  { const parsed = parseCommvaultAirGapSyslog(trimmed); if (parsed) return _memoHit(parseCommvaultAirGapSyslog, parsed); }
+  { const parsed = parseCommvaultAirGapJson(trimmed); if (parsed) return _memoHit(parseCommvaultAirGapJson, parsed); }
+  { const parsed = parseDruvaInviolableSyslog(trimmed); if (parsed) return _memoHit(parseDruvaInviolableSyslog, parsed); }
+  { const parsed = parseDruvaInviolableJson(trimmed); if (parsed) return _memoHit(parseDruvaInviolableJson, parsed); }
+  { const parsed = parseGuardDutyNetworkSyslog(trimmed); if (parsed) return _memoHit(parseGuardDutyNetworkSyslog, parsed); }
+  { const parsed = parseGuardDutyNetworkJson(trimmed); if (parsed) return _memoHit(parseGuardDutyNetworkJson, parsed); }
+  { const parsed = parseAzureNetworkWatcherSyslog(trimmed); if (parsed) return _memoHit(parseAzureNetworkWatcherSyslog, parsed); }
+  { const parsed = parseAzureNetworkWatcherJson(trimmed); if (parsed) return _memoHit(parseAzureNetworkWatcherJson, parsed); }
+  { const parsed = parseGCPVPCServiceControlsSyslog(trimmed); if (parsed) return _memoHit(parseGCPVPCServiceControlsSyslog, parsed); }
+  { const parsed = parseGCPVPCServiceControlsJson(trimmed); if (parsed) return _memoHit(parseGCPVPCServiceControlsJson, parsed); }
+  { const parsed = parseAWSVPCLatticeSyslog(trimmed); if (parsed) return _memoHit(parseAWSVPCLatticeSyslog, parsed); }
+  { const parsed = parseAWSVPCLatticeJson(trimmed); if (parsed) return _memoHit(parseAWSVPCLatticeJson, parsed); }
+  { const parsed = parseAzureAppGatewayWAFSyslog(trimmed); if (parsed) return _memoHit(parseAzureAppGatewayWAFSyslog, parsed); }
+  { const parsed = parseAzureAppGatewayWAFJson(trimmed); if (parsed) return _memoHit(parseAzureAppGatewayWAFJson, parsed); }
+  { const parsed = parseFalconXDRSyslog(trimmed); if (parsed) return _memoHit(parseFalconXDRSyslog, parsed); }
+  { const parsed = parseFalconXDRJson(trimmed); if (parsed) return _memoHit(parseFalconXDRJson, parsed); }
+  { const parsed = parseSentinelOneXDRSyslog(trimmed); if (parsed) return _memoHit(parseSentinelOneXDRSyslog, parsed); }
+  { const parsed = parseSentinelOneXDRJson(trimmed); if (parsed) return _memoHit(parseSentinelOneXDRJson, parsed); }
+  { const parsed = parseMicrosoftSentinelXDRSyslog(trimmed); if (parsed) return _memoHit(parseMicrosoftSentinelXDRSyslog, parsed); }
+  { const parsed = parseMicrosoftSentinelXDRJson(trimmed); if (parsed) return _memoHit(parseMicrosoftSentinelXDRJson, parsed); }
+  { const parsed = parseCortexXDRExtSyslog(trimmed); if (parsed) return _memoHit(parseCortexXDRExtSyslog, parsed); }
+  { const parsed = parseCortexXDRExtJson(trimmed); if (parsed) return _memoHit(parseCortexXDRExtJson, parsed); }
+  { const parsed = parseTrellixXDRSyslog(trimmed); if (parsed) return _memoHit(parseTrellixXDRSyslog, parsed); }
+  { const parsed = parseTrellixXDRJson(trimmed); if (parsed) return _memoHit(parseTrellixXDRJson, parsed); }
+  { const parsed = parseProofpointEmailExtSyslog(trimmed); if (parsed) return _memoHit(parseProofpointEmailExtSyslog, parsed); }
+  { const parsed = parseProofpointEmailExtJson(trimmed); if (parsed) return _memoHit(parseProofpointEmailExtJson, parsed); }
+  { const parsed = parseMimecastEmailExtSyslog(trimmed); if (parsed) return _memoHit(parseMimecastEmailExtSyslog, parsed); }
+  { const parsed = parseMimecastEmailExtJson(trimmed); if (parsed) return _memoHit(parseMimecastEmailExtJson, parsed); }
+  { const parsed = parseCiscoSecureEmailExtSyslog(trimmed); if (parsed) return _memoHit(parseCiscoSecureEmailExtSyslog, parsed); }
+  { const parsed = parseCiscoSecureEmailExtJson(trimmed); if (parsed) return _memoHit(parseCiscoSecureEmailExtJson, parsed); }
+  { const parsed = parseDefenderO365ExtSyslog(trimmed); if (parsed) return _memoHit(parseDefenderO365ExtSyslog, parsed); }
+  { const parsed = parseDefenderO365ExtJson(trimmed); if (parsed) return _memoHit(parseDefenderO365ExtJson, parsed); }
+  { const parsed = parseBarracudaEmailExtB337Syslog(trimmed); if (parsed) return _memoHit(parseBarracudaEmailExtB337Syslog, parsed); }
+  { const parsed = parseBarracudaEmailExtB337Json(trimmed); if (parsed) return _memoHit(parseBarracudaEmailExtB337Json, parsed); }
+  { const parsed = parseAWSCloudTrailLakeSyslog(trimmed); if (parsed) return _memoHit(parseAWSCloudTrailLakeSyslog, parsed); }
+  { const parsed = parseAWSCloudTrailLakeJson(trimmed); if (parsed) return _memoHit(parseAWSCloudTrailLakeJson, parsed); }
+  { const parsed = parseAzureMonitorActivitySyslog(trimmed); if (parsed) return _memoHit(parseAzureMonitorActivitySyslog, parsed); }
+  { const parsed = parseAzureMonitorActivityJson(trimmed); if (parsed) return _memoHit(parseAzureMonitorActivityJson, parsed); }
+  { const parsed = parseGCPCloudLoggingAuditSyslog(trimmed); if (parsed) return _memoHit(parseGCPCloudLoggingAuditSyslog, parsed); }
+  { const parsed = parseGCPCloudLoggingAuditJson(trimmed); if (parsed) return _memoHit(parseGCPCloudLoggingAuditJson, parsed); }
+  { const parsed = parseOracleCloudActivitySyslog(trimmed); if (parsed) return _memoHit(parseOracleCloudActivitySyslog, parsed); }
+  { const parsed = parseOracleCloudActivityJson(trimmed); if (parsed) return _memoHit(parseOracleCloudActivityJson, parsed); }
+  { const parsed = parseIBMCloudActivityExtSyslog(trimmed); if (parsed) return _memoHit(parseIBMCloudActivityExtSyslog, parsed); }
+  { const parsed = parseIBMCloudActivityExtJson(trimmed); if (parsed) return _memoHit(parseIBMCloudActivityExtJson, parsed); }
+  { const parsed = parseDefenderForIdentityExtSyslog(trimmed); if (parsed) return _memoHit(parseDefenderForIdentityExtSyslog, parsed); }
+  { const parsed = parseDefenderForIdentityExtJson(trimmed); if (parsed) return _memoHit(parseDefenderForIdentityExtJson, parsed); }
+  { const parsed = parseFalconIdentityProtectionSyslog(trimmed); if (parsed) return _memoHit(parseFalconIdentityProtectionSyslog, parsed); }
+  { const parsed = parseFalconIdentityProtectionJson(trimmed); if (parsed) return _memoHit(parseFalconIdentityProtectionJson, parsed); }
+  { const parsed = parseSilverfortB339Syslog(trimmed); if (parsed) return _memoHit(parseSilverfortB339Syslog, parsed); }
+  { const parsed = parseSilverfortB339Json(trimmed); if (parsed) return _memoHit(parseSilverfortB339Json, parsed); }
+  { const parsed = parseAuthomizeITDRSyslog(trimmed); if (parsed) return _memoHit(parseAuthomizeITDRSyslog, parsed); }
+  { const parsed = parseAuthomizeITDRJson(trimmed); if (parsed) return _memoHit(parseAuthomizeITDRJson, parsed); }
+  { const parsed = parseOortIdentitySyslog(trimmed); if (parsed) return _memoHit(parseOortIdentitySyslog, parsed); }
+  { const parsed = parseOortIdentityJson(trimmed); if (parsed) return _memoHit(parseOortIdentityJson, parsed); }
+  { const parsed = parseAWSInspectorExtSyslog(trimmed); if (parsed) return _memoHit(parseAWSInspectorExtSyslog, parsed); }
+  { const parsed = parseAWSInspectorExtJson(trimmed); if (parsed) return _memoHit(parseAWSInspectorExtJson, parsed); }
+  { const parsed = parseAWSDetectiveExtSyslog(trimmed); if (parsed) return _memoHit(parseAWSDetectiveExtSyslog, parsed); }
+  { const parsed = parseAWSDetectiveExtJson(trimmed); if (parsed) return _memoHit(parseAWSDetectiveExtJson, parsed); }
+  { const parsed = parseAzureSentinelFusionSyslog(trimmed); if (parsed) return _memoHit(parseAzureSentinelFusionSyslog, parsed); }
+  { const parsed = parseAzureSentinelFusionJson(trimmed); if (parsed) return _memoHit(parseAzureSentinelFusionJson, parsed); }
+  { const parsed = parseGCPChronicleExtSyslog(trimmed); if (parsed) return _memoHit(parseGCPChronicleExtSyslog, parsed); }
+  { const parsed = parseGCPChronicleExtJson(trimmed); if (parsed) return _memoHit(parseGCPChronicleExtJson, parsed); }
+  { const parsed = parseAWSConfigConformancePackSyslog(trimmed); if (parsed) return _memoHit(parseAWSConfigConformancePackSyslog, parsed); }
+  { const parsed = parseAWSConfigConformancePackJson(trimmed); if (parsed) return _memoHit(parseAWSConfigConformancePackJson, parsed); }
+  { const parsed = parseVirtruSyslog(trimmed); if (parsed) return _memoHit(parseVirtruSyslog, parsed); }
+  { const parsed = parseVirtruJson(trimmed); if (parsed) return _memoHit(parseVirtruJson, parsed); }
+  { const parsed = parseZixEncryptSyslog(trimmed); if (parsed) return _memoHit(parseZixEncryptSyslog, parsed); }
+  { const parsed = parseZixEncryptJson(trimmed); if (parsed) return _memoHit(parseZixEncryptJson, parsed); }
+  { const parsed = parseEchoworxSyslog(trimmed); if (parsed) return _memoHit(parseEchoworxSyslog, parsed); }
+  { const parsed = parseEchoworxJson(trimmed); if (parsed) return _memoHit(parseEchoworxJson, parsed); }
+  { const parsed = parseVoltageSecureMailSyslog(trimmed); if (parsed) return _memoHit(parseVoltageSecureMailSyslog, parsed); }
+  { const parsed = parseVoltageSecureMailJson(trimmed); if (parsed) return _memoHit(parseVoltageSecureMailJson, parsed); }
+  { const parsed = parseTrustifiSyslog(trimmed); if (parsed) return _memoHit(parseTrustifiSyslog, parsed); }
+  { const parsed = parseTrustifiJson(trimmed); if (parsed) return _memoHit(parseTrustifiJson, parsed); }
+  { const parsed = parseHuntersAISyslog(trimmed); if (parsed) return _memoHit(parseHuntersAISyslog, parsed); }
+  { const parsed = parseHuntersAIJson(trimmed); if (parsed) return _memoHit(parseHuntersAIJson, parsed); }
+  { const parsed = parseCyborgHunterSyslog(trimmed); if (parsed) return _memoHit(parseCyborgHunterSyslog, parsed); }
+  { const parsed = parseCyborgHunterJson(trimmed); if (parsed) return _memoHit(parseCyborgHunterJson, parsed); }
+  { const parsed = parseRecordedFutureHuntingSyslog(trimmed); if (parsed) return _memoHit(parseRecordedFutureHuntingSyslog, parsed); }
+  { const parsed = parseRecordedFutureHuntingJson(trimmed); if (parsed) return _memoHit(parseRecordedFutureHuntingJson, parsed); }
+  { const parsed = parseVectraRecallSyslog(trimmed); if (parsed) return _memoHit(parseVectraRecallSyslog, parsed); }
+  { const parsed = parseVectraRecallJson(trimmed); if (parsed) return _memoHit(parseVectraRecallJson, parsed); }
+  { const parsed = parseSumoLogicHuntingSyslog(trimmed); if (parsed) return _memoHit(parseSumoLogicHuntingSyslog, parsed); }
+  { const parsed = parseSumoLogicHuntingJson(trimmed); if (parsed) return _memoHit(parseSumoLogicHuntingJson, parsed); }
+  { const parsed = parseOneTrustPrivacyAssessmentSyslog(trimmed); if (parsed) return _memoHit(parseOneTrustPrivacyAssessmentSyslog, parsed); }
+  { const parsed = parseOneTrustPrivacyAssessmentJson(trimmed); if (parsed) return _memoHit(parseOneTrustPrivacyAssessmentJson, parsed); }
+  { const parsed = parseTrustArcDPIASyslog(trimmed); if (parsed) return _memoHit(parseTrustArcDPIASyslog, parsed); }
+  { const parsed = parseTrustArcDPIAJson(trimmed); if (parsed) return _memoHit(parseTrustArcDPIAJson, parsed); }
+  { const parsed = parseBigIDDPIASyslog(trimmed); if (parsed) return _memoHit(parseBigIDDPIASyslog, parsed); }
+  { const parsed = parseBigIDDPIAJson(trimmed); if (parsed) return _memoHit(parseBigIDDPIAJson, parsed); }
+  { const parsed = parsePrivyaDPIASyslog(trimmed); if (parsed) return _memoHit(parsePrivyaDPIASyslog, parsed); }
+  { const parsed = parsePrivyaDPIAJson(trimmed); if (parsed) return _memoHit(parsePrivyaDPIAJson, parsed); }
+  { const parsed = parseIAPPPrivacyTemplatesSyslog(trimmed); if (parsed) return _memoHit(parseIAPPPrivacyTemplatesSyslog, parsed); }
+  { const parsed = parseIAPPPrivacyTemplatesJson(trimmed); if (parsed) return _memoHit(parseIAPPPrivacyTemplatesJson, parsed); }
+  { const parsed = parseTenableOTAssetMgmtSyslog(trimmed); if (parsed) return _memoHit(parseTenableOTAssetMgmtSyslog, parsed); }
+  { const parsed = parseTenableOTAssetMgmtJson(trimmed); if (parsed) return _memoHit(parseTenableOTAssetMgmtJson, parsed); }
+  { const parsed = parseClarotyXDomeAssetSyslog(trimmed); if (parsed) return _memoHit(parseClarotyXDomeAssetSyslog, parsed); }
+  { const parsed = parseClarotyXDomeAssetJson(trimmed); if (parsed) return _memoHit(parseClarotyXDomeAssetJson, parsed); }
+  { const parsed = parseNozomiAssetIntelSyslog(trimmed); if (parsed) return _memoHit(parseNozomiAssetIntelSyslog, parsed); }
+  { const parsed = parseNozomiAssetIntelJson(trimmed); if (parsed) return _memoHit(parseNozomiAssetIntelJson, parsed); }
+  { const parsed = parseForescoutOTAssetSyslog(trimmed); if (parsed) return _memoHit(parseForescoutOTAssetSyslog, parsed); }
+  { const parsed = parseForescoutOTAssetJson(trimmed); if (parsed) return _memoHit(parseForescoutOTAssetJson, parsed); }
+  { const parsed = parseArmisOTAssetSyslog(trimmed); if (parsed) return _memoHit(parseArmisOTAssetSyslog, parsed); }
+  { const parsed = parseArmisOTAssetJson(trimmed); if (parsed) return _memoHit(parseArmisOTAssetJson, parsed); }
+  { const parsed = parseBitlockerAuditSyslog(trimmed); if (parsed) return _memoHit(parseBitlockerAuditSyslog, parsed); }
+  { const parsed = parseBitlockerAuditJson(trimmed); if (parsed) return _memoHit(parseBitlockerAuditJson, parsed); }
+  { const parsed = parseFileVaultAuditSyslog(trimmed); if (parsed) return _memoHit(parseFileVaultAuditSyslog, parsed); }
+  { const parsed = parseFileVaultAuditJson(trimmed); if (parsed) return _memoHit(parseFileVaultAuditJson, parsed); }
+  { const parsed = parseLUKSAuditSyslog(trimmed); if (parsed) return _memoHit(parseLUKSAuditSyslog, parsed); }
+  { const parsed = parseLUKSAuditJson(trimmed); if (parsed) return _memoHit(parseLUKSAuditJson, parsed); }
+  { const parsed = parseVMwareVSANEncryptionSyslog(trimmed); if (parsed) return _memoHit(parseVMwareVSANEncryptionSyslog, parsed); }
+  { const parsed = parseVMwareVSANEncryptionJson(trimmed); if (parsed) return _memoHit(parseVMwareVSANEncryptionJson, parsed); }
+  { const parsed = parseAzureDiskEncryptionSyslog(trimmed); if (parsed) return _memoHit(parseAzureDiskEncryptionSyslog, parsed); }
+  { const parsed = parseAzureDiskEncryptionJson(trimmed); if (parsed) return _memoHit(parseAzureDiskEncryptionJson, parsed); }
+  { const parsed = parseVectraDetectSyslog(trimmed); if (parsed) return _memoHit(parseVectraDetectSyslog, parsed); }
+  { const parsed = parseVectraDetectJson(trimmed); if (parsed) return _memoHit(parseVectraDetectJson, parsed); }
+  { const parsed = parseDarktraceAntigenaSyslog(trimmed); if (parsed) return _memoHit(parseDarktraceAntigenaSyslog, parsed); }
+  { const parsed = parseDarktraceAntigenaJson(trimmed); if (parsed) return _memoHit(parseDarktraceAntigenaJson, parsed); }
+  { const parsed = parseCrowdStrikeFalconInsightSyslog(trimmed); if (parsed) return _memoHit(parseCrowdStrikeFalconInsightSyslog, parsed); }
+  { const parsed = parseCrowdStrikeFalconInsightJson(trimmed); if (parsed) return _memoHit(parseCrowdStrikeFalconInsightJson, parsed); }
+  { const parsed = parseMicrosoftSentinelDetectSyslog(trimmed); if (parsed) return _memoHit(parseMicrosoftSentinelDetectSyslog, parsed); }
+  { const parsed = parseMicrosoftSentinelDetectJson(trimmed); if (parsed) return _memoHit(parseMicrosoftSentinelDetectJson, parsed); }
+  { const parsed = parseCortexXDRDetectSyslog(trimmed); if (parsed) return _memoHit(parseCortexXDRDetectSyslog, parsed); }
+  { const parsed = parseCortexXDRDetectJson(trimmed); if (parsed) return _memoHit(parseCortexXDRDetectJson, parsed); }
+  { const parsed = parseCiliumNetworkPolicyAuditSyslog(trimmed); if (parsed) return _memoHit(parseCiliumNetworkPolicyAuditSyslog, parsed); }
+  { const parsed = parseCiliumNetworkPolicyAuditJson(trimmed); if (parsed) return _memoHit(parseCiliumNetworkPolicyAuditJson, parsed); }
+  { const parsed = parseCalicoCloudSyslog(trimmed); if (parsed) return _memoHit(parseCalicoCloudSyslog, parsed); }
+  { const parsed = parseCalicoCloudJson(trimmed); if (parsed) return _memoHit(parseCalicoCloudJson, parsed); }
+  { const parsed = parseAWSAppMeshControlPlaneSyslog(trimmed); if (parsed) return _memoHit(parseAWSAppMeshControlPlaneSyslog, parsed); }
+  { const parsed = parseAWSAppMeshControlPlaneJson(trimmed); if (parsed) return _memoHit(parseAWSAppMeshControlPlaneJson, parsed); }
+  { const parsed = parseAzureServiceFabricMeshSyslog(trimmed); if (parsed) return _memoHit(parseAzureServiceFabricMeshSyslog, parsed); }
+  { const parsed = parseAzureServiceFabricMeshJson(trimmed); if (parsed) return _memoHit(parseAzureServiceFabricMeshJson, parsed); }
+  { const parsed = parseGCPCloudServiceMeshSyslog(trimmed); if (parsed) return _memoHit(parseGCPCloudServiceMeshSyslog, parsed); }
+  { const parsed = parseGCPCloudServiceMeshJson(trimmed); if (parsed) return _memoHit(parseGCPCloudServiceMeshJson, parsed); }
+  { const parsed = parseNewRelicVulnMgmtSyslog(trimmed); if (parsed) return _memoHit(parseNewRelicVulnMgmtSyslog, parsed); }
+  { const parsed = parseNewRelicVulnMgmtJson(trimmed); if (parsed) return _memoHit(parseNewRelicVulnMgmtJson, parsed); }
+  { const parsed = parseDatadogASMSyslog(trimmed); if (parsed) return _memoHit(parseDatadogASMSyslog, parsed); }
+  { const parsed = parseDatadogASMJson(trimmed); if (parsed) return _memoHit(parseDatadogASMJson, parsed); }
+  { const parsed = parseAppDynamicsCiscoSecureSyslog(trimmed); if (parsed) return _memoHit(parseAppDynamicsCiscoSecureSyslog, parsed); }
+  { const parsed = parseAppDynamicsCiscoSecureJson(trimmed); if (parsed) return _memoHit(parseAppDynamicsCiscoSecureJson, parsed); }
+  { const parsed = parseDynatraceAppSecSyslog(trimmed); if (parsed) return _memoHit(parseDynatraceAppSecSyslog, parsed); }
+  { const parsed = parseDynatraceAppSecJson(trimmed); if (parsed) return _memoHit(parseDynatraceAppSecJson, parsed); }
+  { const parsed = parseSumoLogicAppObsSyslog(trimmed); if (parsed) return _memoHit(parseSumoLogicAppObsSyslog, parsed); }
+  { const parsed = parseSumoLogicAppObsJson(trimmed); if (parsed) return _memoHit(parseSumoLogicAppObsJson, parsed); }
+  { const parsed = parseWizMultiCloudSyslog(trimmed); if (parsed) return _memoHit(parseWizMultiCloudSyslog, parsed); }
+  { const parsed = parseWizMultiCloudJson(trimmed); if (parsed) return _memoHit(parseWizMultiCloudJson, parsed); }
+  { const parsed = parseOrcaMultiCloudSyslog(trimmed); if (parsed) return _memoHit(parseOrcaMultiCloudSyslog, parsed); }
+  { const parsed = parseOrcaMultiCloudJson(trimmed); if (parsed) return _memoHit(parseOrcaMultiCloudJson, parsed); }
+  { const parsed = parseLaceworkMultiCloudSyslog(trimmed); if (parsed) return _memoHit(parseLaceworkMultiCloudSyslog, parsed); }
+  { const parsed = parseLaceworkMultiCloudJson(trimmed); if (parsed) return _memoHit(parseLaceworkMultiCloudJson, parsed); }
+  { const parsed = parsePrismaCloudMultiCloudSyslog(trimmed); if (parsed) return _memoHit(parsePrismaCloudMultiCloudSyslog, parsed); }
+  { const parsed = parsePrismaCloudMultiCloudJson(trimmed); if (parsed) return _memoHit(parsePrismaCloudMultiCloudJson, parsed); }
+  { const parsed = parseCrowdStrikeFalconCloudSecSyslog(trimmed); if (parsed) return _memoHit(parseCrowdStrikeFalconCloudSecSyslog, parsed); }
+  { const parsed = parseCrowdStrikeFalconCloudSecJson(trimmed); if (parsed) return _memoHit(parseCrowdStrikeFalconCloudSecJson, parsed); }
+  { const parsed = parseOpenSourceSIEMFedSyslog(trimmed); if (parsed) return _memoHit(parseOpenSourceSIEMFedSyslog, parsed); }
+  { const parsed = parseOpenSourceSIEMFedJson(trimmed); if (parsed) return _memoHit(parseOpenSourceSIEMFedJson, parsed); }
+  { const parsed = parseCrossCloudAuditAggSyslog(trimmed); if (parsed) return _memoHit(parseCrossCloudAuditAggSyslog, parsed); }
+  { const parsed = parseCrossCloudAuditAggJson(trimmed); if (parsed) return _memoHit(parseCrossCloudAuditAggJson, parsed); }
+  { const parsed = parseUnifiedIdentityRiskSyslog(trimmed); if (parsed) return _memoHit(parseUnifiedIdentityRiskSyslog, parsed); }
+  { const parsed = parseUnifiedIdentityRiskJson(trimmed); if (parsed) return _memoHit(parseUnifiedIdentityRiskJson, parsed); }
+  { const parsed = parseUniversalAssetTelemetrySyslog(trimmed); if (parsed) return _memoHit(parseUniversalAssetTelemetrySyslog, parsed); }
+  { const parsed = parseUniversalAssetTelemetryJson(trimmed); if (parsed) return _memoHit(parseUniversalAssetTelemetryJson, parsed); }
+  { const parsed = parseFederatedThreatIntelSyslog(trimmed); if (parsed) return _memoHit(parseFederatedThreatIntelSyslog, parsed); }
+  { const parsed = parseFederatedThreatIntelJson(trimmed); if (parsed) return _memoHit(parseFederatedThreatIntelJson, parsed); }
+  { const parsed = parseNistPqcSyslog(trimmed); if (parsed) return _memoHit(parseNistPqcSyslog, parsed); }
+  { const parsed = parseNistPqcJson(trimmed); if (parsed) return _memoHit(parseNistPqcJson, parsed); }
+  { const parsed = parseCrystalsKyberSyslog(trimmed); if (parsed) return _memoHit(parseCrystalsKyberSyslog, parsed); }
+  { const parsed = parseCrystalsKyberJson(trimmed); if (parsed) return _memoHit(parseCrystalsKyberJson, parsed); }
+  { const parsed = parseFalconSyslog(trimmed); if (parsed) return _memoHit(parseFalconSyslog, parsed); }
+  { const parsed = parseFalconJson(trimmed); if (parsed) return _memoHit(parseFalconJson, parsed); }
+  { const parsed = parseSphincsPlusSyslog(trimmed); if (parsed) return _memoHit(parseSphincsPlusSyslog, parsed); }
+  { const parsed = parseSphincsPlusJson(trimmed); if (parsed) return _memoHit(parseSphincsPlusJson, parsed); }
+  { const parsed = parseBikeHqcSyslog(trimmed); if (parsed) return _memoHit(parseBikeHqcSyslog, parsed); }
+  { const parsed = parseBikeHqcJson(trimmed); if (parsed) return _memoHit(parseBikeHqcJson, parsed); }
+  { const parsed = parseHyperledgerFabricSyslog(trimmed); if (parsed) return _memoHit(parseHyperledgerFabricSyslog, parsed); }
+  { const parsed = parseHyperledgerFabricJson(trimmed); if (parsed) return _memoHit(parseHyperledgerFabricJson, parsed); }
+  { const parsed = parseR3CordaSyslog(trimmed); if (parsed) return _memoHit(parseR3CordaSyslog, parsed); }
+  { const parsed = parseR3CordaJson(trimmed); if (parsed) return _memoHit(parseR3CordaJson, parsed); }
+  { const parsed = parseEthereumEnterpriseSyslog(trimmed); if (parsed) return _memoHit(parseEthereumEnterpriseSyslog, parsed); }
+  { const parsed = parseEthereumEnterpriseJson(trimmed); if (parsed) return _memoHit(parseEthereumEnterpriseJson, parsed); }
+  { const parsed = parseQuorumSyslog(trimmed); if (parsed) return _memoHit(parseQuorumSyslog, parsed); }
+  { const parsed = parseQuorumJson(trimmed); if (parsed) return _memoHit(parseQuorumJson, parsed); }
+  { const parsed = parseHederaHashgraphSyslog(trimmed); if (parsed) return _memoHit(parseHederaHashgraphSyslog, parsed); }
+  { const parsed = parseHederaHashgraphJson(trimmed); if (parsed) return _memoHit(parseHederaHashgraphJson, parsed); }
+  { const parsed = parseIntelSgxSyslog(trimmed); if (parsed) return _memoHit(parseIntelSgxSyslog, parsed); }
+  { const parsed = parseIntelSgxJson(trimmed); if (parsed) return _memoHit(parseIntelSgxJson, parsed); }
+  { const parsed = parseAmdSevSnpSyslog(trimmed); if (parsed) return _memoHit(parseAmdSevSnpSyslog, parsed); }
+  { const parsed = parseAmdSevSnpJson(trimmed); if (parsed) return _memoHit(parseAmdSevSnpJson, parsed); }
+  { const parsed = parseAzureConfidentialVmSyslog(trimmed); if (parsed) return _memoHit(parseAzureConfidentialVmSyslog, parsed); }
+  { const parsed = parseAzureConfidentialVmJson(trimmed); if (parsed) return _memoHit(parseAzureConfidentialVmJson, parsed); }
+  { const parsed = parseAwsNitroEnclavesSyslog(trimmed); if (parsed) return _memoHit(parseAwsNitroEnclavesSyslog, parsed); }
+  { const parsed = parseAwsNitroEnclavesJson(trimmed); if (parsed) return _memoHit(parseAwsNitroEnclavesJson, parsed); }
+  { const parsed = parseGcpConfidentialVmSyslog(trimmed); if (parsed) return _memoHit(parseGcpConfidentialVmSyslog, parsed); }
+  { const parsed = parseGcpConfidentialVmJson(trimmed); if (parsed) return _memoHit(parseGcpConfidentialVmJson, parsed); }
+  { const parsed = parseTxOneNetworksSyslog(trimmed); if (parsed) return _memoHit(parseTxOneNetworksSyslog, parsed); }
+  { const parsed = parseTxOneNetworksJson(trimmed); if (parsed) return _memoHit(parseTxOneNetworksJson, parsed); }
+  { const parsed = parseOtorioRam2Syslog(trimmed); if (parsed) return _memoHit(parseOtorioRam2Syslog, parsed); }
+  { const parsed = parseOtorioRam2Json(trimmed); if (parsed) return _memoHit(parseOtorioRam2Json, parsed); }
+  { const parsed = parseMissionSecureSyslog(trimmed); if (parsed) return _memoHit(parseMissionSecureSyslog, parsed); }
+  { const parsed = parseMissionSecureJson(trimmed); if (parsed) return _memoHit(parseMissionSecureJson, parsed); }
+  { const parsed = parseOpswatIndustrialSyslog(trimmed); if (parsed) return _memoHit(parseOpswatIndustrialSyslog, parsed); }
+  { const parsed = parseOpswatIndustrialJson(trimmed); if (parsed) return _memoHit(parseOpswatIndustrialJson, parsed); }
+  { const parsed = parseOwlCyberDefenseSyslog(trimmed); if (parsed) return _memoHit(parseOwlCyberDefenseSyslog, parsed); }
+  { const parsed = parseOwlCyberDefenseJson(trimmed); if (parsed) return _memoHit(parseOwlCyberDefenseJson, parsed); }
+  { const parsed = parseAwsIotGreengrassSyslog(trimmed); if (parsed) return _memoHit(parseAwsIotGreengrassSyslog, parsed); }
+  { const parsed = parseAwsIotGreengrassJson(trimmed); if (parsed) return _memoHit(parseAwsIotGreengrassJson, parsed); }
+  { const parsed = parseAzureIotEdgeSyslog(trimmed); if (parsed) return _memoHit(parseAzureIotEdgeSyslog, parsed); }
+  { const parsed = parseAzureIotEdgeJson(trimmed); if (parsed) return _memoHit(parseAzureIotEdgeJson, parsed); }
+  { const parsed = parseGoogleEdgeCloudSyslog(trimmed); if (parsed) return _memoHit(parseGoogleEdgeCloudSyslog, parsed); }
+  { const parsed = parseGoogleEdgeCloudJson(trimmed); if (parsed) return _memoHit(parseGoogleEdgeCloudJson, parsed); }
+  { const parsed = parseCiscoEdgeIntelSyslog(trimmed); if (parsed) return _memoHit(parseCiscoEdgeIntelSyslog, parsed); }
+  { const parsed = parseCiscoEdgeIntelJson(trimmed); if (parsed) return _memoHit(parseCiscoEdgeIntelJson, parsed); }
+  { const parsed = parseCloudflareWorkersSyslog(trimmed); if (parsed) return _memoHit(parseCloudflareWorkersSyslog, parsed); }
+  { const parsed = parseCloudflareWorkersJson(trimmed); if (parsed) return _memoHit(parseCloudflareWorkersJson, parsed); }
+  { const parsed = parseAquaWorkloadSyslog(trimmed); if (parsed) return _memoHit(parseAquaWorkloadSyslog, parsed); }
+  { const parsed = parseAquaWorkloadJson(trimmed); if (parsed) return _memoHit(parseAquaWorkloadJson, parsed); }
+  { const parsed = parseSysdigFalcoWorkloadSyslog(trimmed); if (parsed) return _memoHit(parseSysdigFalcoWorkloadSyslog, parsed); }
+  { const parsed = parseSysdigFalcoWorkloadJson(trimmed); if (parsed) return _memoHit(parseSysdigFalcoWorkloadJson, parsed); }
+  { const parsed = parseCrowdStrikeFalconWorkloadSyslog(trimmed); if (parsed) return _memoHit(parseCrowdStrikeFalconWorkloadSyslog, parsed); }
+  { const parsed = parseCrowdStrikeFalconWorkloadJson(trimmed); if (parsed) return _memoHit(parseCrowdStrikeFalconWorkloadJson, parsed); }
+  { const parsed = parseDefenderForServersSyslog(trimmed); if (parsed) return _memoHit(parseDefenderForServersSyslog, parsed); }
+  { const parsed = parseDefenderForServersJson(trimmed); if (parsed) return _memoHit(parseDefenderForServersJson, parsed); }
+  { const parsed = parseTrendMicroWorkloadSecuritySyslog(trimmed); if (parsed) return _memoHit(parseTrendMicroWorkloadSecuritySyslog, parsed); }
+  { const parsed = parseTrendMicroWorkloadSecurityJson(trimmed); if (parsed) return _memoHit(parseTrendMicroWorkloadSecurityJson, parsed); }
+  { const parsed = parseSentinelSoarSyslog(trimmed); if (parsed) return _memoHit(parseSentinelSoarSyslog, parsed); }
+  { const parsed = parseSentinelSoarJson(trimmed); if (parsed) return _memoHit(parseSentinelSoarJson, parsed); }
+  { const parsed = parseSplunkSoarCloudSyslog(trimmed); if (parsed) return _memoHit(parseSplunkSoarCloudSyslog, parsed); }
+  { const parsed = parseSplunkSoarCloudJson(trimmed); if (parsed) return _memoHit(parseSplunkSoarCloudJson, parsed); }
+  { const parsed = parseCortexXsoarCloudSyslog(trimmed); if (parsed) return _memoHit(parseCortexXsoarCloudSyslog, parsed); }
+  { const parsed = parseCortexXsoarCloudJson(trimmed); if (parsed) return _memoHit(parseCortexXsoarCloudJson, parsed); }
+  { const parsed = parseIbmSoarCloudSyslog(trimmed); if (parsed) return _memoHit(parseIbmSoarCloudSyslog, parsed); }
+  { const parsed = parseIbmSoarCloudJson(trimmed); if (parsed) return _memoHit(parseIbmSoarCloudJson, parsed); }
+  { const parsed = parseServiceNowSecOpsSoarCloudSyslog(trimmed); if (parsed) return _memoHit(parseServiceNowSecOpsSoarCloudSyslog, parsed); }
+  { const parsed = parseServiceNowSecOpsSoarCloudJson(trimmed); if (parsed) return _memoHit(parseServiceNowSecOpsSoarCloudJson, parsed); }
+  { const parsed = parseAwsMacieExtSyslog(trimmed); if (parsed) return _memoHit(parseAwsMacieExtSyslog, parsed); }
+  { const parsed = parseAwsMacieExtJson(trimmed); if (parsed) return _memoHit(parseAwsMacieExtJson, parsed); }
+  { const parsed = parseAzureInfoProtCloudSyslog(trimmed); if (parsed) return _memoHit(parseAzureInfoProtCloudSyslog, parsed); }
+  { const parsed = parseAzureInfoProtCloudJson(trimmed); if (parsed) return _memoHit(parseAzureInfoProtCloudJson, parsed); }
+  { const parsed = parseGcpDlpDiscoverySyslog(trimmed); if (parsed) return _memoHit(parseGcpDlpDiscoverySyslog, parsed); }
+  { const parsed = parseGcpDlpDiscoveryJson(trimmed); if (parsed) return _memoHit(parseGcpDlpDiscoveryJson, parsed); }
+  { const parsed = parseOracleCloudDataSafeSyslog(trimmed); if (parsed) return _memoHit(parseOracleCloudDataSafeSyslog, parsed); }
+  { const parsed = parseOracleCloudDataSafeJson(trimmed); if (parsed) return _memoHit(parseOracleCloudDataSafeJson, parsed); }
+  { const parsed = parseIbmCpsDlpSyslog(trimmed); if (parsed) return _memoHit(parseIbmCpsDlpSyslog, parsed); }
+  { const parsed = parseIbmCpsDlpJson(trimmed); if (parsed) return _memoHit(parseIbmCpsDlpJson, parsed); }
+  { const parsed = parseSysdigImageScannerSyslog(trimmed); if (parsed) return _memoHit(parseSysdigImageScannerSyslog, parsed); }
+  { const parsed = parseSysdigImageScannerJson(trimmed); if (parsed) return _memoHit(parseSysdigImageScannerJson, parsed); }
+  { const parsed = parseAquaImageScannerSyslog(trimmed); if (parsed) return _memoHit(parseAquaImageScannerSyslog, parsed); }
+  { const parsed = parseAquaImageScannerJson(trimmed); if (parsed) return _memoHit(parseAquaImageScannerJson, parsed); }
+  { const parsed = parseSnykContainerImageSyslog(trimmed); if (parsed) return _memoHit(parseSnykContainerImageSyslog, parsed); }
+  { const parsed = parseSnykContainerImageJson(trimmed); if (parsed) return _memoHit(parseSnykContainerImageJson, parsed); }
+  { const parsed = parseAnchoreContainerImageSyslog(trimmed); if (parsed) return _memoHit(parseAnchoreContainerImageSyslog, parsed); }
+  { const parsed = parseAnchoreContainerImageJson(trimmed); if (parsed) return _memoHit(parseAnchoreContainerImageJson, parsed); }
+  { const parsed = parseTwistlockImagePrismaSyslog(trimmed); if (parsed) return _memoHit(parseTwistlockImagePrismaSyslog, parsed); }
+  { const parsed = parseTwistlockImagePrismaJson(trimmed); if (parsed) return _memoHit(parseTwistlockImagePrismaJson, parsed); }
+  { const parsed = parseAwsSecurityHubFindingsSyslog(trimmed); if (parsed) return _memoHit(parseAwsSecurityHubFindingsSyslog, parsed); }
+  { const parsed = parseAwsSecurityHubFindingsJson(trimmed); if (parsed) return _memoHit(parseAwsSecurityHubFindingsJson, parsed); }
+  { const parsed = parseAzureDefenderRecommendationsSyslog(trimmed); if (parsed) return _memoHit(parseAzureDefenderRecommendationsSyslog, parsed); }
+  { const parsed = parseAzureDefenderRecommendationsJson(trimmed); if (parsed) return _memoHit(parseAzureDefenderRecommendationsJson, parsed); }
+  { const parsed = parseGcpSccFindingsSyslog(trimmed); if (parsed) return _memoHit(parseGcpSccFindingsSyslog, parsed); }
+  { const parsed = parseGcpSccFindingsJson(trimmed); if (parsed) return _memoHit(parseGcpSccFindingsJson, parsed); }
+  { const parsed = parseFalcoSidekickVizSyslog(trimmed); if (parsed) return _memoHit(parseFalcoSidekickVizSyslog, parsed); }
+  { const parsed = parseFalcoSidekickVizJson(trimmed); if (parsed) return _memoHit(parseFalcoSidekickVizJson, parsed); }
+  { const parsed = parseWazuhDashboardVizSyslog(trimmed); if (parsed) return _memoHit(parseWazuhDashboardVizSyslog, parsed); }
+  { const parsed = parseWazuhDashboardVizJson(trimmed); if (parsed) return _memoHit(parseWazuhDashboardVizJson, parsed); }
   // 30. Generic key=value fallback (extracted to _parseKvGenericFallback so the
   // parser-affinity memo can jump straight to it for keyword-less kv sources —
   // the single most expensive steady-format case, since such lines previously

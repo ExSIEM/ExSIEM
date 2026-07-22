@@ -1,0 +1,68 @@
+/**
+ * Punt-lane consumer — the Node half of the firehose fidelity contract.
+ *
+ * At PB scale the Go processor (go-processor/) parses the structural formats
+ * at firehose rates and PUNTS every line its parsers can't claim
+ * (ParserUsed=="raw") to a Kafka topic instead of freezing it as raw. This
+ * consumer picks those lines up and runs them through the FULL Node chain —
+ * 3,864 vendor parsers, per-tenant custom parsers, universal ECS
+ * normalization, and AI parser promotion — via the same processIngestedLogs
+ * path every other ingest surface uses (gate rules, UUIDs, dual-write,
+ * detection feed all identical).
+ *
+ * Opt-in: PUNT_CONSUMER=on (plus KAFKA_BROKERS). Topic: KAFKA_PUNT_TOPIC
+ * (default "exsiem.punt-logs" — must match the Go side's PUNT_TOPIC).
+ */
+import { randomUUID } from "node:crypto";
+import { kafka, type RawLogMessage } from "./kafkaClient";
+import { createChildLogger } from "./logger";
+
+const log = createChildLogger("punt-consumer");
+
+const PUNT_ON = /^(1|on|true)$/i.test(process.env.PUNT_CONSUMER ?? "");
+const PUNT_TOPIC = process.env.KAFKA_PUNT_TOPIC ?? "exsiem.punt-logs";
+const PUNT_GROUP = process.env.KAFKA_PUNT_GROUP ?? "exsiem-punt-consumer";
+
+export const puntStats = { consumed: 0, accepted: 0, dropped: 0, errors: 0 };
+
+type IngestFn = (
+  logs: Array<{ message: string; source: string; level: "error" | "warn" | "info" | "debug"; category: string; timestamp?: Date; rawPayload?: unknown }>,
+  tenantId: string, batchId: string, ingestSource: string,
+) => Promise<{ accepted: number; dropped: number }>;
+
+/**
+ * Starts consuming when enabled. The ingest function is injected by the caller
+ * (routes.ts owns processIngestedLogs) to avoid a routes→consumer→routes cycle.
+ */
+export async function startPuntConsumer(ingest: IngestFn): Promise<void> {
+  if (!PUNT_ON) return;
+  if (!kafka.isEnabled) {
+    log.warn("PUNT_CONSUMER=on but KAFKA_BROKERS is not configured — punt consumer not started");
+    return;
+  }
+  await kafka.subscribeAndConsume(PUNT_GROUP, PUNT_TOPIC, async (value: RawLogMessage) => {
+    puntStats.consumed++;
+    try {
+      const tenantId = typeof value?.tenantId === "string" ? value.tenantId : "";
+      const line = typeof value?.line === "string" ? value.line : "";
+      if (!tenantId || !line) { puntStats.dropped++; return; }
+      const r = await ingest(
+        [{
+          message: line,
+          source: value.ingestSource || "go-punt",
+          level: "info",       // gateLog re-derives from the real parse
+          category: "general",
+          timestamp: value.receivedAt ? new Date(value.receivedAt) : undefined,
+          rawPayload: { puntedFrom: "go-processor" },
+        }],
+        tenantId, randomUUID(), "kafka-punt",
+      );
+      puntStats.accepted += r.accepted;
+      puntStats.dropped += r.dropped;
+    } catch (err: any) {
+      puntStats.errors++;
+      log.error(`punt ingest failed: ${err?.message ?? String(err)}`);
+    }
+  });
+  log.info(`Punt consumer started (topic=${PUNT_TOPIC} group=${PUNT_GROUP}) — Go-lane raw lines get full-fidelity parsing here`);
+}

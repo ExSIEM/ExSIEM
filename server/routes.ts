@@ -1,6 +1,7 @@
 import type { Express } from "express";
 import express from "express";
 import { createServer, type Server } from "http";
+import { startPuntConsumer } from "./puntConsumer";
 import passport from "passport";
 import { storage, computeBatchRollupStatus } from "./storage";
 import { safeDate } from "./lib/dates";
@@ -19347,6 +19348,14 @@ Be specific, actionable, and concise. Use security terminology.`;
   // paths the dashboard uses ({/soc/response/, /soc/alerts/bulk/, /soc/iocs/})
   // resolve to the same handlers.
   app.use('/api/soc', apiLimiter, socOperations);
+
+  // Punt-lane consumer (PUNT_CONSUMER=on): lines the Go firehose lane could
+  // not parse arrive on the punt topic and go through processIngestedLogs —
+  // the identical gate/UUID/dual-write path as every HTTP ingest surface —
+  // so the fast lane defers fidelity to the full chain instead of storing raw.
+  // Injected here because this module owns processIngestedLogs (avoids a cycle).
+  startPuntConsumer(processIngestedLogs as any).catch((err) =>
+    routeLog.error(`punt consumer failed to start: ${err?.message ?? String(err)}`));
 
   const httpServer = createServer(app);
   return httpServer;

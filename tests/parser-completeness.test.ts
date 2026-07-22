@@ -210,7 +210,10 @@ async function main(): Promise<void> {
   await check("Cisco ASA 302013 (built TCP connection)",
     "%ASA-6-302013: Built outbound TCP connection 1234 for outside:1.2.3.4/80 to inside:5.6.7.8/12345",
     {
-      parserUsed: /cisco|asa/,
+      // Round 281: connection-shaped %ASA- lines now route to the DEDICATED
+      // parseCiscoASASyslog (correct src AND dst) instead of the generic
+      // facility parser — case-insensitive so the new parserUsed matches.
+      parserUsed: /cisco|asa/i,
       sourceIp: /5\.6\.7\.8|1\.2\.3\.4/,
       level: /info|warn/,
     }, parseLogLine);

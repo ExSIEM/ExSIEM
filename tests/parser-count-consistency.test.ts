@@ -61,7 +61,12 @@ console.log("\n=== SUPPORTED_LOG_SOURCES defines the numbers instead of contradi
 {
   const sls = read("docs/SUPPORTED_LOG_SOURCES.md");
   ok(/Parser counts, defined/.test(sls), "SUPPORTED_LOG_SOURCES has the 'Parser counts, defined' reconciliation note");
-  ok(/3,869 parser implementations/.test(sls), "it cites the 3,869 implementation count consistent with the README");
+  // Compare against the README headline dynamically (Round 281 dropped the
+  // count to 3,864 after deleting 34 duplicate dead parsers) — a hardcoded
+  // number here would drift the moment the parser set changes again.
+  const slsCount = sls.match(/([\d,]+) parser implementations/);
+  ok(slsCount != null && Number(slsCount[1].replace(/,/g, "")) === readmeCount,
+    `SUPPORTED_LOG_SOURCES cites the implementation count (${slsCount?.[1]}) consistent with the README (${readmeCount})`);
   ok(!/tries all 78 parsers/.test(sls), "the misleading 'tries all 78 parsers' claim is gone");
   ok(!/^\*\*78 built-in parsers\*\*/m.test(sls), "the standalone '78 built-in parsers' headline (contradicting 3,869) is gone");
 }

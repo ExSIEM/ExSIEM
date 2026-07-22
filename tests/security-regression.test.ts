@@ -6294,6 +6294,68 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "clickhouseClient: retention delete is tenant-scoped");
 }
 
+// ── 525. Every parser is reachable — zero dead parse functions (Round 281) ──
+{
+  // An audit found 1,635 of 3,898 parse* functions were NEVER CALLED (whole
+  // authored vendor batches missing dispatch sites + 34 Dup duplicates) while
+  // the README counted them all. The duplicates were deleted and every parser
+  // wired (late-chain, before kv-generic — adds coverage, can never steal).
+  // This invariant re-runs the reachability scan so dead parsers can never
+  // silently accumulate again: a parser that isn't dispatched doesn't exist.
+  const lp = read("server/logParsers.ts");
+  const defs = [...lp.matchAll(/^function (parse\w+)\(/gm)].map(m => m[1]);
+  const callCounts: Record<string, number> = {};
+  for (const m of lp.matchAll(/\b(parse\w+)\(/g)) callCounts[m[1]] = (callCounts[m[1]] ?? 0) + 1;
+  const deadNow = defs.filter(n => (callCounts[n] ?? 0) <= 1);
+  ok(deadNow.length === 0,
+    `logParsers: every parse* function has a call site (dead: ${deadNow.length}${deadNow.length ? " — " + deadNow.slice(0, 5).join(", ") : ""})`);
+  ok(!/Dup\d+\(/.test(lp), "logParsers: no Dup-suffixed duplicate parsers remain");
+  ok(/Late-chain batch dispatch \(Round 281/.test(lp),
+    "logParsers: the late-chain batch dispatch block exists (wired parsers stay wired)");
+}
+
+// ── 526. Greedy JSON/kv gates stay tightened (Round 281 shadowing fixes) ──
+{
+  // Five documented parser-shadowing collisions: each generic-shape gate now
+  // requires a vendor-distinctive signal, and the specific-vendor Microsoft
+  // batch dispatches BEFORE the generic SIEM/ITSM alert batches.
+  const lp = read("server/logParsers.ts");
+  ok(!/action=\(DROP\|ALLOW\|DISCARD\|REFUSE\)\/i\.test\(line\)\) return null;\n\s+if \(!\/src_ip=/.test(lp)
+     && /forcepoint|stonesoft|\\bSMC\\b|NodeId=|situation=/.test(lp),
+    "forcepoint: bare action=DROP/ALLOW no longer claims — vendor token required");
+  ok(/const laceworkish = /.test(lp) && /const opsgenieish = /.test(lp),
+    "lacework/opsgenie: generic {alertId,severity,status} shapes no longer claim");
+  ok(/!obj\?\.user\?\.userName && !obj\?\.resolveTime && !obj\?\.IP\?\.address/.test(lp),
+    "mcas: gate requires MCAS-distinctive object shapes, not bare policyId");
+  ok(/Batch 29 moved ABOVE the Batch 70-72/.test(lp),
+    "dispatch order: specific-vendor Microsoft batch runs before generic alert batches");
+  ok(/%ASA-\S+\.test\(line\) && \/\\bfor\\s\+/.test(lp.replace(/\n/g, " ")) || /Decline just that\s*\n\s*\/\/ shape/.test(lp),
+    "cisco: generic parser declines ASA connection lines for the dedicated parser");
+}
+
+// ── 527. Go firehose lane: punt, never mis-claim (Round 281) ──
+{
+  // The PB-scale division of labor: the Go lane parses structural formats at
+  // firehose rates and PUNTS unparseable lines to the Node full chain — it
+  // must never store raw when a punt topic is configured, and Node's consumer
+  // must run punted lines through the SAME processIngestedLogs path as every
+  // other ingest surface. tools/parity-go-node.mjs enforces the field-level
+  // never-contradict contract over the CI corpus.
+  const goMain = read("go-processor/main.go");
+  ok(/parsed\.ParserUsed == "raw" && p\.cfg\.PuntTopic != ""/.test(goMain),
+    "go-processor: raw-parsed lines punt when PUNT_TOPIC is set");
+  ok(/if err := p\.producer\.WriteMessages\(ctx, kafka\.Message\{\s*Topic: p\.cfg\.PuntTopic/.test(goMain)
+     && /return false/.test(goMain),
+    "go-processor: punt produce failure falls back to storing raw (defer fidelity, never lose data)");
+  const pc = read("server/puntConsumer.ts");
+  ok(/PUNT_CONSUMER/.test(pc) && /kafka\.subscribeAndConsume\(PUNT_GROUP, PUNT_TOPIC/.test(pc),
+    "puntConsumer: opt-in consumer on the punt topic exists");
+  ok(/startPuntConsumer\(processIngestedLogs as any\)/.test(read("server/routes.ts")),
+    "routes: punted lines flow through processIngestedLogs (same gate/UUID/dual-write path)");
+  ok(/MIS-CLAIMS/.test(read("tools/parity-go-node.mjs")),
+    "parity harness exists (Go may punt, never mis-claim vs the Node chain)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
