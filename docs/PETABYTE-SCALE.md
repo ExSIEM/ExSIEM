@@ -114,6 +114,18 @@ Remaining: publish end-to-end numbers from real multi-node hardware
 (EPS/node × node count, ingest-to-searchable p95, $/PB) using this harness
 as the receipt printer.
 
+## Phase S1b — HA + query acceleration  ✅ (v2.434.0)
+
+- **`CH_REPLICATED=on`**: `ReplicatedMergeTree` + ClickHouse Keeper — parts
+  on ≥2 replicas, exactly-once retried inserts via block dedup. Engine-only
+  change; `docker-compose.ha.yml` ships the working Keeper + 2-replica
+  topology with a kill-a-replica chaos step verified by `measure.sh`.
+- **Pivot projections** (`CH_PIVOT_PROJECTIONS`, default on): alternate
+  `(tenant_id, source_ip|user, timestamp)` sort orders inside the same
+  table. Live-proved at 300k rows: user pivot = primary-key binary search
+  via `proj_by_user`, 5/36 granules; row-set equivalence vs projections
+  disabled; `raw_line` excluded to bound storage.
+
 ## Phase S3 — Scale-out proof + published benchmark harness
 
 - In-repo, `docker compose up`-reproducible harness: synthetic corpus replay

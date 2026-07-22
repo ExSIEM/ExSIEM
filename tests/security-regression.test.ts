@@ -6395,6 +6395,34 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "processor image ships the loadgen binary (harness is self-contained)");
 }
 
+// ── 530. ClickHouse HA posture + pivot projections (Round 290) ──
+{
+  const ch = read("server/clickhouseClient.ts");
+  // Replication is an explicit opt-in that ONLY changes the engine — the
+  // {shard}/{replica} macros are the standard per-node config contract, and
+  // no query/insert code may depend on the engine choice.
+  ok(/const _CH_REPLICATED = \/\^\(1\|on\|true\)\$\/i\.test\(process\.env\.CH_REPLICATED \?\? ""\);/.test(ch)
+     && /ReplicatedMergeTree\('\/clickhouse\/tables\/\{shard\}\/security_logs', '\{replica\}'\)/.test(ch),
+    "clickhouseClient: CH_REPLICATED opt-in switches ONLY the table engine (Keeper macros standard)");
+  // Pivot projections: cover exactly the queryLogs column set (planner only
+  // uses a projection that covers every referenced column) and exclude
+  // raw_line (the fattest column, never selected by queryLogs).
+  ok(/proj_by_source_ip/.test(ch) && /proj_by_user/.test(ch)
+     && /ORDER BY \(tenant_id, source_ip, timestamp\)/.test(ch)
+     && /ORDER BY \(tenant_id, user, timestamp\)/.test(ch),
+    "clickhouseClient: pivot projections for source_ip and user exist with tenant-first sort");
+  ok(!/_PROJECTION_COLS[\s\S]{0,400}raw_line/.test(ch),
+    "clickhouseClient: projections exclude raw_line (storage cost bounded; queryLogs never selects it)");
+  ok(/CH_PIVOT_PROJECTIONS/.test(ch),
+    "clickhouseClient: projections have an env off-switch");
+  // HA harness variant exists with Keeper + 2 replicas.
+  const hay = read("bench/pb-harness/docker-compose.ha.yml");
+  ok(/clickhouse-keeper/.test(hay) && /clickhouse-1:/.test(hay) && /clickhouse-2:/.test(hay),
+    "pb-harness: HA compose variant (Keeper + 2 ClickHouse replicas) exists");
+  ok(/ReplicatedMergeTree/.test(read("bench/pb-harness/clickhouse-init-ha/01-schema.sql")),
+    "pb-harness: HA init schema uses ReplicatedMergeTree");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

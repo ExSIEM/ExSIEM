@@ -1,0 +1,83 @@
+# HA variant of the firehose harness: ClickHouse Keeper + 2 replicas on
+# ReplicatedMergeTree. Every part exists on both replicas; kill either node
+# mid-run and measure.sh still verifies stored == produced against the
+# survivor — that's the reliability claim, checked the same way as zero-drop.
+#
+#   docker compose -f docker-compose.ha.yml up -d
+#   docker compose -f docker-compose.ha.yml run --rm loadgen \
+#     -mode=kafka -eps 100000 -duration 60s -workers 8
+#   docker compose -f docker-compose.ha.yml stop clickhouse-2   # chaos step
+#   CH_SERVICE=clickhouse-1 ./measure.sh <produced>
+#
+# The app connects the same way (CLICKHOUSE_URL to either replica, or both
+# behind any TCP LB) with CH_REPLICATED=on so initSchema creates the
+# replicated engine. Inserts are exactly-once under retry via replica block
+# dedup — the same wait_for_async_insert=1 client settings apply unchanged.
+
+services:
+  keeper:
+    image: clickhouse/clickhouse-keeper:24.8
+    volumes:
+      - ./keeper-config/keeper.xml:/etc/clickhouse-keeper/keeper_config.xml:ro
+
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.7
+    command:
+      - redpanda start
+      - --smp 2
+      - --memory 2G
+      - --overprovisioned
+      - --kafka-addr PLAINTEXT://0.0.0.0:9092
+      - --advertise-kafka-addr PLAINTEXT://redpanda:9092
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -q 'Healthy:.*true'"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  clickhouse-1:
+    image: clickhouse/clickhouse-server:24.8
+    environment: { CLICKHOUSE_DB: exsiem }
+    volumes:
+      - ./clickhouse-init-ha:/docker-entrypoint-initdb.d:ro
+      - ./ch-ha-config/replica1.xml:/etc/clickhouse-server/config.d/replica.xml:ro
+    depends_on: [keeper]
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --query 'SELECT 1'"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  clickhouse-2:
+    image: clickhouse/clickhouse-server:24.8
+    environment: { CLICKHOUSE_DB: exsiem }
+    volumes:
+      - ./clickhouse-init-ha:/docker-entrypoint-initdb.d:ro
+      - ./ch-ha-config/replica2.xml:/etc/clickhouse-server/config.d/replica.xml:ro
+    depends_on: [keeper]
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --query 'SELECT 1'"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  processor:
+    build: ../../go-processor
+    environment:
+      KAFKA_BROKERS: redpanda:9092
+      CLICKHOUSE_URL: clickhouse://clickhouse-1:9000
+      CLICKHOUSE_DB: exsiem
+      PROCESSOR_WORKERS: "8"
+      AI_SAMPLE_RATE: "0"
+    depends_on:
+      redpanda: { condition: service_healthy }
+      clickhouse-1: { condition: service_healthy }
+      clickhouse-2: { condition: service_healthy }
+
+  loadgen:
+    build:
+      context: ../../go-processor
+      dockerfile: Dockerfile
+    entrypoint: ["/exsiem-loadgen"]
+    depends_on:
+      redpanda: { condition: service_healthy }

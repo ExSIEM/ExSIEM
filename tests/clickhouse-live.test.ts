@@ -87,6 +87,20 @@ async function main() {
   const summary = await clickhouse.getThreatSummary(tenant, new Date("2026-07-01T00:00:00Z"));
   check("threat summary sees enrichment", summary.some((s: any) => s.ai_category === "brute_force" && s.mitre_technique === "T1110"), JSON.stringify(summary));
 
+  // ── Pivot projections (Round 290): present, and provably harmless ────────
+  // The planner picks a projection only when it wins (verified at 300k-row
+  // scale: proj_by_user → binary search, 5/36 granules); at any scale the
+  // row SET must be identical with projections force-disabled.
+  const ddl = await (clickhouse as any)["client"].query({ query: "SHOW CREATE TABLE security_logs", format: "TSVRaw" }).then((r: any) => r.text());
+  check("pivot projections in DDL", ddl.includes("proj_by_source_ip") && ddl.includes("proj_by_user"));
+  const eq = async (settings: string) => (await (clickhouse as any)["client"].query({
+    query: `SELECT id, user, source_ip FROM security_logs WHERE tenant_id = {t:String} AND user = 'root' ORDER BY id SETTINGS ${settings}`,
+    query_params: { t: tenant }, format: "JSONEachRow",
+  }).then((r: any) => r.json())) as any[];
+  const projOn = await eq("optimize_use_projections=1");
+  const projOff = await eq("optimize_use_projections=0");
+  check("projection results identical to full scan", JSON.stringify(projOn) === JSON.stringify(projOff));
+
   // ── Retention delete: cutoff semantics, tenant-scoped ────────────────────
   await clickhouse.deleteLogsOlderThan(tenant, new Date("2026-07-20T12:00:00Z"));
   await new Promise(r => setTimeout(r, 1500));

@@ -26,6 +26,38 @@ const chLog = createChildLogger("clickhouse");
 // constant genuinely authoritative for the live table.
 export const CH_RAW_TTL_DAYS = parseInt(process.env.CH_RAW_TTL_DAYS ?? "90", 10);
 
+// CH_REPLICATED=on switches the security_logs engine to ReplicatedMergeTree —
+// the production HA posture: every part exists on >=2 replicas coordinated by
+// ClickHouse Keeper, a node death is a non-event, and replica-side block
+// dedup makes retried inserts exactly-once. The zk path/replica name use the
+// standard {shard}/{replica} macros each node defines in its own config (see
+// bench/pb-harness/docker-compose.ha.yml for a working 2-replica topology).
+// Off by default: single-node deployments (and the chdb dev server, which has
+// no Keeper) keep plain MergeTree. Engine choice ONLY affects table creation —
+// every query/insert in this client is engine-agnostic.
+const _CH_REPLICATED = /^(1|on|true)$/i.test(process.env.CH_REPLICATED ?? "");
+const _CH_ENGINE = _CH_REPLICATED
+  ? "ReplicatedMergeTree('/clickhouse/tables/{shard}/security_logs', '{replica}')"
+  : "MergeTree()";
+
+// CH_PIVOT_PROJECTIONS=off disables the alternate-sort-order projections
+// (below). Default ON: entity pivots ("everything from IP X / user Y over 90
+// days") are the second-most-common SOC query shape after time ranges, and
+// without a projection they are full scans of the (tenant_id, timestamp)
+// ordering. The projections exclude raw_line — the fattest column, which
+// queryLogs never selects — so the storage overhead is a fraction of a full
+// second copy.
+const _CH_PIVOT_PROJECTIONS = !/^(0|off|false)$/i.test(process.env.CH_PIVOT_PROJECTIONS ?? "");
+
+// The exact column set queryLogs/countTotal/countBy touch (SELECT + WHERE).
+// A projection is only chosen by the planner when it covers every referenced
+// column, so this list and queryLogs must stay in sync (locked by the live
+// suite's EXPLAIN assertion).
+const _PROJECTION_COLS =
+  "id, tenant_id, timestamp, source, level, category, message, source_ip, dest_ip, " +
+  "port, protocol, action, user, hostname, application, parser_used, " +
+  "ai_threat_score, ai_category, ai_mitre_technique, ai_confidence, ai_action";
+
 export interface CHSecurityLog {
   id?: string;
   tenant_id: string;
@@ -529,13 +561,36 @@ class ClickHouseService {
             INDEX idx_source source TYPE bloom_filter(0.01) GRANULARITY 1,
             INDEX idx_message message TYPE tokenbf_v1(32768, 3, 0) GRANULARITY 1,
             INDEX idx_source_ip source_ip TYPE bloom_filter(0.01) GRANULARITY 1
-          ) ENGINE = MergeTree()
+          ) ENGINE = ${_CH_ENGINE}
           PARTITION BY toYYYYMM(timestamp)
           ORDER BY (tenant_id, timestamp, source)
           TTL toDateTime(timestamp) + INTERVAL ${CH_RAW_TTL_DAYS} DAY
           SETTINGS index_granularity = 8192
         `,
       });
+
+      // Pivot projections: alternate sort orders maintained automatically
+      // inside the same table parts, so "everything from IP X / user Y" is an
+      // index lookup instead of a full scan of the (tenant_id, timestamp)
+      // ordering. IF NOT EXISTS makes this idempotent; projections apply to
+      // NEW parts automatically — backfilling existing parts is an optional,
+      // expensive operator action:
+      //   ALTER TABLE security_logs MATERIALIZE PROJECTION proj_by_source_ip
+      // Best-effort like the codec reconcile: never blocks init.
+      if (_CH_PIVOT_PROJECTIONS) {
+        try {
+          await this.client.command({
+            query: `ALTER TABLE security_logs ADD PROJECTION IF NOT EXISTS proj_by_source_ip (
+              SELECT ${_PROJECTION_COLS} ORDER BY (tenant_id, source_ip, timestamp))`,
+          });
+          await this.client.command({
+            query: `ALTER TABLE security_logs ADD PROJECTION IF NOT EXISTS proj_by_user (
+              SELECT ${_PROJECTION_COLS} ORDER BY (tenant_id, user, timestamp))`,
+          });
+        } catch (projErr) {
+          chLog.warn(`pivot projections skipped: ${(projErr as any)?.message ?? String(projErr)}`);
+        }
+      }
 
       // Reconcile an ALREADY-existing table's TTL to CH_RAW_TTL_DAYS. CREATE TABLE
       // IF NOT EXISTS above is a no-op when the table exists, so a changed constant

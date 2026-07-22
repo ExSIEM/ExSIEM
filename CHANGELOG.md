@@ -2,6 +2,21 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.436.0] - 2026-07-22
+
+### Added (Round 292 — ClickHouse HA posture + pivot projections, live-verified)
+The two reliability/performance upgrades chosen over an OpenSearch-style store swap (which would regress ingest cost, compression, and ops for our workload):
+
+- **`CH_REPLICATED=on`** — `initSchema` creates `security_logs` as `ReplicatedMergeTree('/clickhouse/tables/{shard}/security_logs','{replica}')`: every part on ≥2 replicas coordinated by ClickHouse Keeper, node death a non-event, retried inserts exactly-once via replica block dedup (pairs with the existing `wait_for_async_insert=1` durability). Engine choice affects table creation ONLY — every query/insert stays engine-agnostic. Off by default (single-node and the chdb dev server keep plain MergeTree).
+- **`bench/pb-harness/docker-compose.ha.yml`** — working Keeper + 2-replica topology (config-validated) with per-replica macros and a ReplicatedMergeTree init schema, including the chaos step in the header: kill either replica mid-run and `measure.sh` still verifies stored == produced against the survivor.
+- **Pivot projections** (`CH_PIVOT_PROJECTIONS`, default on): `proj_by_source_ip` and `proj_by_user` — alternate `(tenant_id, <entity>, timestamp)` sort orders maintained automatically inside the same table parts, so "everything from IP X / user Y" is an index lookup instead of a full scan of the `(tenant_id, timestamp)` ordering. They cover exactly the queryLogs column set (the planner only uses a projection covering every referenced column) and EXCLUDE `raw_line` — the fattest column, which queryLogs never selects — bounding the storage overhead well below a second full copy. Idempotent `ADD PROJECTION IF NOT EXISTS`; backfill of pre-existing parts is a documented operator action (`MATERIALIZE PROJECTION`).
+- Gate invariant **#530** (gate now 923): opt-in engine switch shape, projection sort orders, raw_line exclusion, env off-switch, HA compose + schema.
+
+### Verified (Round 292 — live at 300k rows against the real engine)
+- Seeded 300,000 rows (3,000 IPs / 500 users / 30 days) through the real client; `EXPLAIN indexes=1` proves the **user pivot reads from `proj_by_user` via primary-key binary search — 5/36 granules** (the previously UNINDEXED worst case). For the source_ip pivot the optimizer correctly kept the base table at this scale (the existing bloom skip-index already prunes 36→5 granules; the planner costs both and projections can never make a query slower — at billions of rows the projection's sort order wins where bloom pruning degrades).
+- **Row-set equivalence proven**: identical results with `optimize_use_projections=0` vs `1` on the full queryLogs select shape.
+- `tests/clickhouse-live.test.ts` grew to **19 checks** (projection DDL presence + equivalence), 19/19 against embedded ClickHouse 25.8; tsc; gate 923/923; smoke 13,882.
+
 ## [2.435.0] - 2026-07-22
 
 ### Fixed (Round 291 — syslog events attributed to the matched source's tenant)
