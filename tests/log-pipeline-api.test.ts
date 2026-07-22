@@ -49,6 +49,28 @@ async function main() {
   assert(!validatePipelineRule({ id: "r", action: { type: "enrich", tags: { a: { nested: 1 } } } }).ok, "enrich non-scalar tag value rejected");
   assert(BUILTIN_REDACTION_NAMES.includes("secret") && BUILTIN_REDACTION_NAMES.includes("email"), "built-in redaction names exported");
 
+  // ── ReDoS guard: a compilable but catastrophic-backtracking pattern in any
+  //    regex slot is rejected (it would ship to agents and hang the fleet). ────
+  section("ReDoS guard on pipeline regexes");
+  const evilRegexes = ["(a+)+$", "(\\d+)*$", ".*a.*a.*b", "\\d+\\d+\\d+x", "(a|a)+", "([a-z]+)+$", "[a-z]+[a-z]+x"];
+  for (const p of evilRegexes) {
+    assert(!validatePipelineRule({ id: "r", match: { messageRegex: p }, action: { type: "drop" } }).ok, `messageRegex ReDoS rejected: ${p}`);
+    assert(!validatePipelineRule({ id: "r", match: { field: { name: "f", regex: p } }, action: { type: "drop" } }).ok, `field.regex ReDoS rejected: ${p}`);
+    assert(!validatePipelineRule({ id: "r", action: { type: "redact", patterns: [p] } }).ok, `redact ReDoS rejected: ${p}`);
+  }
+  // Legitimate patterns — including the common `\s*[class]+` and bounded forms —
+  // must still be ACCEPTED (no false positives that would silently drop rules).
+  const goodRegexes = ["failed login", "user=(\\w+)", "token[:=]\\s*[A-Za-z0-9._-]+", "\\b\\d{3}-\\d{2}-\\d{4}\\b", "password=\\S+", "(GET|POST) /\\S+", "key:\\s*[\\w.-]+"];
+  for (const p of goodRegexes) {
+    assert(validatePipelineRule({ id: "r", match: { messageRegex: p }, action: { type: "drop" } }).ok, `legit messageRegex accepted: ${p}`);
+    assert(validatePipelineRule({ id: "r", action: { type: "redact", patterns: [p] } }).ok, `legit redact pattern accepted: ${p}`);
+  }
+  // A stored rule carrying a ReDoS regex is SKIPPED by the assembler (never shipped).
+  {
+    const rows: any[] = [{ id: "evil", enabled: true, priority: 1, definition: { id: "evil", match: { messageRegex: "(a+)+$" }, action: { type: "drop" } } }];
+    assert(assembleLogPipelineBlock(rows).rules.length === 0, "assembler drops a stored rule whose regex is ReDoS-unsafe");
+  }
+
   // ── Config-pull assembly (ordered by priority, enabled-only, validated) ────
   section("assembleLogPipelineBlock");
   {

@@ -17,6 +17,7 @@
  */
 
 import type { LogPipelineRule } from "@shared/schema";
+import { isSafeRegex } from "./customParserEngine";
 
 // Must match agent/exsiem-logpipe.js.
 const MAX_MATCH_PATTERN_LEN = 4096;
@@ -42,7 +43,20 @@ function isPlainObject(v: any): v is Record<string, any> {
 function compilableRegex(src: any): string | null {
   if (typeof src !== "string" || src.length === 0) return "regex must be a non-empty string";
   if (src.length > MAX_MATCH_PATTERN_LEN) return "regex too long";
-  try { new RegExp(src); return null; } catch (e: any) { return `invalid regex — ${e.message}`; }
+  try { new RegExp(src); } catch (e: any) { return `invalid regex — ${e.message}`; }
+  // ReDoS guard. A pipeline rule's messageRegex / field.regex / redact patterns are
+  // pushed to agents and run synchronously (.test + global String.replace) against
+  // every event's message on the agent's single event loop with no per-match
+  // timeout — a catastrophic-backtracking pattern (nested `(a+)+`, adjacent
+  // overlap `\d+\d+`, or polynomial `.*a.*a.*b`) from an operator with pipeline
+  // write access freezes the whole tenant's fleet on one crafted log line. The
+  // server is the authoritative validator that gates what gets STORED and
+  // distributed, so it must reject these here (the agent has its own guard, but
+  // the server previously validated only compilability — a strictly weaker check
+  // that let a ReDoS rule persist and ship). Uses the same shape/degree/overlap
+  // guard the custom-parser hot path enforces.
+  if (!isSafeRegex(src)) return "regex risks catastrophic backtracking (ReDoS) — simplify nested/adjacent/greedy quantifiers";
+  return null;
 }
 
 // ── Pipeline-rule validation ──────────────────────────────────────────────────

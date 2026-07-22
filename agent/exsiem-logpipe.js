@@ -188,6 +188,19 @@ function compilableRegex(src) {
       || /\([^)]*\|[^)]*\)\s*[+*{]/.test(src)) {   // alternation-group quantifier, e.g. (a|a)+
     return "regex risks catastrophic backtracking (nested quantifier)";
   }
+  // Adjacent SAME-set unbounded quantifiers with no separating literal (\d+\d+,
+  // \w+\w+, \S+\S+, .*.*) — polynomial backtracking the checks above miss because
+  // an atom sits between the two quantifiers. Kept in lockstep with the server's
+  // stronger isSafeRegex guard (server/customParserEngine.ts).
+  if (/(\\[dwsSDW])[+*]\1[+*]/.test(src) || /\.[*+]\.[*+]/.test(src)
+      || /(\[[^\]]*\])[+*]\1[+*]/.test(src)) {   // identical adjacent class, e.g. [a-z]+[a-z]+
+    return "regex risks catastrophic backtracking (adjacent overlapping quantifiers)";
+  }
+  // Polynomial degree >=3: three or more broad greedy runs (.* .+ \S* \S+ [^..]*)
+  // give O(n^k) that no message-length cap tames (e.g. .*a.*a.*b).
+  if ((src.match(/(\.\s*[*+]|\\[SDW]\s*[*+]|\[\^[^\]]*\]\s*[*+])/g) || []).length >= 3) {
+    return "regex risks catastrophic backtracking (polynomial greedy degree)";
+  }
   try { new RegExp(src); return null; } catch (e) { return `invalid regex — ${e.message}`; }
 }
 

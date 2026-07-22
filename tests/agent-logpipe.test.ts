@@ -221,6 +221,27 @@ function main() {
     assert(validatePipelineRule({ id: "x", action: { type: "enrich", tags: { a: "b" } } }).ok, "validator accepts a good enrich rule");
     assert(!validatePipelineRule({ action: { type: "drop" } }).ok, "validator requires id");
   }
+  {
+    // ReDoS guard: a compilable but catastrophic pattern from a malicious/MITM
+    // server must be rejected at load (would freeze the agent's event loop),
+    // including the polynomial/overlap classes the earlier heuristic missed.
+    const p = createLogPipeline();
+    const evil = ["(a+)+$", "(\\d+)*$", ".*a.*a.*b", "\\d+\\d+\\d+x", "[a-z]+[a-z]+x", ".*.*.*z"];
+    for (const rx of evil) {
+      assert(!validatePipelineRule({ id: "e", match: { messageRegex: rx }, action: { type: "drop" } }).ok, `agent rejects ReDoS messageRegex: ${rx}`);
+      assert(!validatePipelineRule({ id: "e", action: { type: "redact", patterns: [rx] } }).ok, `agent rejects ReDoS redact pattern: ${rx}`);
+    }
+    // Legit patterns (incl. \s*[class]+) still load.
+    for (const rx of ["user=(\\w+)", "token[:=]\\s*[A-Za-z0-9._-]+", "password=\\S+"]) {
+      assert(validatePipelineRule({ id: "g", match: { messageRegex: rx }, action: { type: "drop" } }).ok, `agent accepts legit regex: ${rx}`);
+    }
+    // A ReDoS rule mixed into a load is skipped, valid siblings survive.
+    const summary = p.load({ logPipelineRules: [
+      { id: "redos", match: { messageRegex: "(a+)+$" }, action: { type: "drop" } },
+      { id: "fine", action: { type: "drop" }, match: { source: "nginx" } },
+    ] });
+    assert(summary.ruleCount === 1, "agent load skips the ReDoS rule, keeps the valid one");
+  }
 
   // ── Agent-own bypass ────────────────────────────────────────────────────────
   section("Agent-own-event bypass");

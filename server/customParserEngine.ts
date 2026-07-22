@@ -263,6 +263,51 @@ const _CC_SPACE = 4;  // whitespace
 const _CC_OTHER = 8;  // punctuation / everything else
 const _CC_ALL = _CC_DIGIT | _CC_ALPHA | _CC_SPACE | _CC_OTHER;
 
+// Which category a single literal character belongs to.
+function _bitForChar(ch: string | undefined): number {
+  if (ch === undefined || ch === "") return 0;
+  const code = ch.charCodeAt(0);
+  if (code >= 48 && code <= 57) return _CC_DIGIT;                                   // 0-9
+  if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122) || ch === "_") return _CC_ALPHA; // A-Za-z_
+  if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v") return _CC_SPACE;
+  return _CC_OTHER;
+}
+
+// PRECISE category mask for the body of a POSITIVE char class `[...]` (caller
+// handles the negated `[^...]` case, which matches near-everything → _CC_ALL).
+// Parsing the class contents instead of assuming _CC_ALL is what lets the overlap
+// detector see that `\s*[A-Za-z0-9._-]+` is DISJOINT (space vs word/punct) and
+// therefore linear — a very common redaction/field pattern — while still catching
+// genuinely overlapping `[a-z]+[a-z]+` / `[0-9]+[0-9]+`.
+function _classMask(body: string): number {
+  let mask = 0;
+  for (let j = 0; j < body.length; j++) {
+    const ch = body[j];
+    if (ch === "\\") {
+      const nx = body[j + 1]; j++;
+      if (nx === "d") mask |= _CC_DIGIT;
+      else if (nx === "w") mask |= _CC_DIGIT | _CC_ALPHA;
+      else if (nx === "s") mask |= _CC_SPACE;
+      else if (nx === "S") mask |= _CC_ALL & ~_CC_SPACE;
+      else if (nx === "D") mask |= _CC_ALL & ~_CC_DIGIT;
+      else if (nx === "W") mask |= _CC_ALL & ~(_CC_DIGIT | _CC_ALPHA);
+      else if (nx === "t" || nx === "n" || nx === "r" || nx === "f" || nx === "v") mask |= _CC_SPACE;
+      else mask |= _bitForChar(nx); // escaped literal: \. \- \/ \\ etc.
+      continue;
+    }
+    // Range a-z / 0-9 / A-Z (a '-' that is neither first nor last, with a following char).
+    if (body[j + 1] === "-" && j + 2 < body.length && body[j + 2] !== undefined) {
+      const lo = ch.charCodeAt(0), hi = body[j + 2].charCodeAt(0);
+      if (hi - lo > 300) { mask |= _CC_ALL; }
+      else { for (let cp = lo; cp <= hi; cp++) mask |= _bitForChar(String.fromCharCode(cp)); }
+      j += 2;
+      continue;
+    }
+    mask |= _bitForChar(ch);
+  }
+  return mask || _CC_OTHER;
+}
+
 // Detect adjacent greedy quantifiers over OVERLAPPING character sets — the
 // polynomial-backtracking shape broadUnboundedQuantifierCount misses because it
 // deliberately ignores positive shorthands/classes (safe ONLY when a separating
@@ -303,10 +348,17 @@ export function hasAdjacentOverlapQuantifiers(re: string): boolean {
       i += 2;
     } else if (c === ".") { mask = _CC_ALL; i++; }
     else if (c === "[") {
-      i++; if (i < n && re[i] === "^") i++; if (i < n && re[i] === "]") i++;
+      i++;
+      let negated = false;
+      if (i < n && re[i] === "^") { negated = true; i++; }
+      const bodyStart = i;
+      if (i < n && re[i] === "]") i++; // leading ] is a literal member, not the terminator
       while (i < n && re[i] !== "]") { if (re[i] === "\\") i++; i++; }
+      const body = re.slice(bodyStart, i);
       if (i < n) i++;
-      mask = _CC_ALL; // conservative — a class can match many chars
+      // A negated class matches near-everything; a positive class gets a PRECISE
+      // category mask so a disjoint pair like `\s*[\w.-]+` is not a false overlap.
+      mask = negated ? _CC_ALL : _classMask(body);
     } else { mask = 0; i++; }
     const unbounded = consumeQuant();
     if (mask && unbounded) {
