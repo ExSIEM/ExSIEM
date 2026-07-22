@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.432.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.433.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.432.0) — Round 288: cloud-side SSRF — outbound probes pinned via guardedFetch.**
+> **Latest (2.433.0) — Round 289: log-source edit no longer wipes stored cloud credentials.**
+> The log-source read paths omit the `pollCredentials` secret sub-fields, so an edit that resubmits `pollCredentials` to change a non-secret field sends the secrets back blank. `PATCH /api/siem/log-sources/:id` did a full-object replace — encrypting the blank secret and **overwriting the stored credential with nothing** (MEDIUM), so ingestion silently failed on the next poll. A new `mergePollCredentialSecrets()` restores any blank/masked secret sub-field (and custom-header secret) from the stored decrypted creds before re-encryption; a re-typed secret still replaces the old one (mirrors the EDR unmask round-trip). New test: `poll-credentials-merge` (8). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.432.0) — Round 288: cloud-side SSRF — outbound probes pinned via guardedFetch.**
 > An audit of the cloud metadata / outbound-fetch surface found the SSRF guard strong and nearly all fetchers already connect-time-pinned. Four admin-gated probes still on the "pre-flight check + raw `fetch()`" pattern (DNS-rebinding TOCTOU) are migrated to `guardedFetch` (checked IP == connected IP; refuses redirects) — all MEDIUM: the **CSV import** used only a **literal**-hostname check so a host resolving to an internal IP was a **direct SSRF** (now DNS-resolving + pinned); **testAiModel** and the **Okta/Duo** MFA tests re-resolved independently at connect; and **aiService**'s custom endpoint used a **weak inline private-range regex** (missed IPv6 ULA/CGNAT/octal) — now `guardedFetch`, private allowed only for trusted-local model hosts, metadata always blocked. New test: `ssrf-toctou-guardedfetch` (11). tsc + security + SSRF gates green. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.431.0) — Round 287: SSO account takeover via email-based id rebind (HIGH).**

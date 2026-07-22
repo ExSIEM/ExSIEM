@@ -2,6 +2,27 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.433.0] - 2026-07-22
+
+### Fixed (Round 289 — log-source edit no longer wipes stored cloud credentials)
+- **`pollCredentials` mask round-trip missing → config edit silently wiped the
+  cloud secret (MEDIUM).** The log-source read paths omit the `pollCredentials`
+  secret sub-fields (`token`/`apiKeyValue`/`password`) entirely, so an edit form
+  that resubmits `pollCredentials` to change a non-secret field (`apiEndpoint`,
+  `pollIntervalMinutes`, `eventsPath`) sends the secrets back blank. `PATCH
+  /api/siem/log-sources/:id` did a full-object replace —
+  `encryptPollCredentials(body.pollCredentials)` — encrypting the blank secret and
+  **overwriting the stored credential with nothing**, so `buildAuthHeaders` then
+  sent no auth and cloud ingestion **silently failed** (the source flips to `error`
+  on the next poll). A new `mergePollCredentialSecrets()` restores any
+  blank/absent/masked secret sub-field (and custom-header secret) from the stored
+  decrypted creds before re-encryption; a genuinely re-typed secret still replaces
+  the old one. Mirrors the EDR collector's unmask round-trip.
+- New gate: `tests/poll-credentials-merge.test.ts` (8, behavioral + source). This
+  clears the cloud-connector audit's residual finding; that audit otherwise
+  confirmed credential encryption at rest, secret masking on read, hashed ingest
+  tokens, connect-time-pinned SSRF, and tenant-scoped CRUD genuinely present.
+
 ## [2.432.0] - 2026-07-22
 
 ### Fixed (Round 288 — cloud-side SSRF: pin outbound probes via guardedFetch)
