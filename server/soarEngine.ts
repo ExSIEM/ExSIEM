@@ -40,8 +40,76 @@ function isAllowedSoarUrl(raw: string): Promise<boolean> {
 import { db } from "./db";
 import { soarPlaybooks, soarPlaybookSteps, soarPlaybookExecutions, alerts, offenses } from "@shared/schema";
 import { eq, and, ne, desc, sql, asc, inArray } from "drizzle-orm";
-import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendNotificationToAllIntegrations } from "./integrationService";
+import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendNotificationToAllIntegrations, isSensitiveHeaderName } from "./integrationService";
+import { encryptField, decryptField, isEncrypted } from "./security";
 import { storage } from "./storage";
+
+// ── Playbook-step action_config secret hygiene ───────────────────────────────
+// A step's action_config (jsonb) routinely carries live secrets — a ticketing/IdP
+// apiToken (disable_user → Authorization: Bearer), a Slack/Discord webhookUrl
+// (embeds an unguessable token), custom auth headers. Those were stored plaintext
+// and returned in cleartext by the playbook/steps GET routes to ANY authenticated
+// tenant user (incl. viewer). These helpers encrypt the secret sub-keys at rest,
+// decrypt them at the single execution read-point, redact them on read, and
+// restore blank/masked values on edit (so a config edit can't wipe a stored
+// secret). Mirrors the integration-connector and pollCredentials handling.
+const SOAR_SECRET_KEYS = ["apiToken", "apiKey", "authToken", "token", "secret", "apiSecret", "password", "authHeader", "botToken", "webhookUrl", "clientSecret", "routingKey"] as const;
+const SOAR_MASK = "••••••••";
+function _mapSensitiveHeaders(headers: any, fn: (v: string) => string): any {
+  if (!headers || typeof headers !== "object" || Array.isArray(headers)) return headers;
+  const out: Record<string, any> = { ...headers };
+  for (const k of Object.keys(out)) {
+    if (typeof out[k] === "string" && isSensitiveHeaderName(k)) out[k] = fn(out[k]);
+  }
+  return out;
+}
+export function encryptActionConfigSecrets(cfg: any): any {
+  if (!cfg || typeof cfg !== "object") return cfg;
+  const out: Record<string, any> = { ...cfg };
+  for (const k of SOAR_SECRET_KEYS) {
+    const v = out[k];
+    if (typeof v === "string" && v && v !== SOAR_MASK && !isEncrypted(v)) out[k] = encryptField(v);
+  }
+  if (out.headers) out.headers = _mapSensitiveHeaders(out.headers, (v) => (v && v !== SOAR_MASK && !isEncrypted(v)) ? encryptField(v) : v);
+  return out;
+}
+export function decryptActionConfigSecrets(cfg: any): any {
+  if (!cfg || typeof cfg !== "object") return cfg;
+  const out: Record<string, any> = { ...cfg };
+  for (const k of SOAR_SECRET_KEYS) {
+    const v = out[k];
+    if (typeof v === "string" && isEncrypted(v)) { try { out[k] = decryptField(v); } catch { /* leave */ } }
+  }
+  if (out.headers) out.headers = _mapSensitiveHeaders(out.headers, (v) => { if (!isEncrypted(v)) return v; try { return decryptField(v); } catch { return v; } });
+  return out;
+}
+export function redactActionConfigSecrets(cfg: any): any {
+  if (!cfg || typeof cfg !== "object") return cfg;
+  const out: Record<string, any> = { ...cfg };
+  for (const k of SOAR_SECRET_KEYS) {
+    if (typeof out[k] === "string" && out[k]) out[k] = SOAR_MASK;
+  }
+  if (out.headers) out.headers = _mapSensitiveHeaders(out.headers, () => SOAR_MASK);
+  return out;
+}
+export function mergeActionConfigSecrets(incoming: any, existingDecrypted: any): any {
+  if (!incoming || typeof incoming !== "object") return incoming;
+  if (!existingDecrypted || typeof existingDecrypted !== "object") return incoming;
+  const blank = (v: any) => v === undefined || v === null || v === "" || v === SOAR_MASK;
+  const out: Record<string, any> = { ...incoming };
+  for (const k of SOAR_SECRET_KEYS) {
+    if (blank(out[k]) && typeof existingDecrypted[k] === "string" && existingDecrypted[k]) out[k] = existingDecrypted[k];
+  }
+  if (out.headers && typeof out.headers === "object" && existingDecrypted.headers && typeof existingDecrypted.headers === "object") {
+    const eh = existingDecrypted.headers as Record<string, any>;
+    const oh: Record<string, any> = { ...out.headers };
+    for (const k of Object.keys(oh)) {
+      if (blank(oh[k]) && isSensitiveHeaderName(k) && typeof eh[k] === "string" && eh[k]) oh[k] = eh[k];
+    }
+    out.headers = oh;
+  }
+  return out;
+}
 
 interface StepResult {
   stepId: string;
@@ -201,7 +269,9 @@ export function evaluateConditionExpr(condition: string, context: Record<string,
 
 async function executeStep(step: any, context: Record<string, any>, signal?: AbortSignal): Promise<StepResult> {
   const t0 = Date.now();
-  const config = resolveConfig((step.actionConfig || {}) as Record<string, any>, context);
+  // Decrypt the step's at-rest secrets BEFORE interpolation so every action
+  // handler receives plaintext credentials (apiToken/webhookUrl/auth headers).
+  const config = resolveConfig(decryptActionConfigSecrets((step.actionConfig || {}) as Record<string, any>), context);
 
   try {
     let output: any;

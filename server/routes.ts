@@ -103,7 +103,10 @@ import { getClusterStats } from './cluster';
 import { gateRules, insertGateRuleSchema, offenseArtifacts, offenseActivities, offenseNotes as offenseNotesTable, logOffenseMapping } from '@shared/schema';
 import { TACTIC_META, tacticMeta, tacticsForTechniques, tacticForCategory } from './lib/killChain';
 import { investigate as agenticInvestigate, getAvailableActions } from './agenticAI';
-import { executePlaybook, checkPlaybookTriggers } from './soarEngine';
+import { executePlaybook, checkPlaybookTriggers, encryptActionConfigSecrets, decryptActionConfigSecrets, redactActionConfigSecrets, mergeActionConfigSecrets } from './soarEngine';
+// Redact each step's action_config secrets for a GET response so a webhook/API
+// token in a playbook step is never returned in cleartext to a tenant user.
+const _redactSteps = (steps: any[]): any[] => (Array.isArray(steps) ? steps.map(s => ({ ...s, actionConfig: redactActionConfigSecrets((s as any).actionConfig) })) : steps);
 import { seedDemoData, purgeDemoData, getDemoDataStatus } from './demoSeeder';
 import { runFullIntegrationSeed } from './fullIntegrationSeeder';
 import { alerts as alertsTable, uebaAnomalies, uebaRiskRules, uebaUserProfiles, credentialMonitoringDomains, credentialBreaches, darkWebMentions } from '@shared/schema';
@@ -15730,7 +15733,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
       if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
       const steps = await storage.getSoarPlaybookSteps(req.params.id);
-      res.json({ ...playbook, steps });
+      res.json({ ...playbook, steps: _redactSteps(steps) });
     } catch (error: any) {
       routeLog.error(`Error fetching playbook: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to fetch playbook" });
@@ -15815,7 +15818,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         await storage.createSoarPlaybookSteps(
           steps.map((step: any, i: number) => {
             const { params, ...rest } = step;
-            return { ...rest, actionConfig: step.actionConfig ?? params ?? {}, stepOrder: step.stepOrder ?? i + 1, playbookId: playbook.id };
+            return { ...rest, actionConfig: encryptActionConfigSecrets(step.actionConfig ?? params ?? {}), stepOrder: step.stepOrder ?? i + 1, playbookId: playbook.id };
           })
         );
       }
@@ -15892,7 +15895,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!playbook) return res.status(404).json({ message: "Playbook not found" });
       if (!assertTenantAccess(req, res, (playbook as any).tenantId, "Playbook")) return;
       const steps = await storage.getSoarPlaybookSteps(req.params.id);
-      res.json(steps);
+      res.json(_redactSteps(steps));
     } catch (error: any) {
       routeLog.error(`Error listing playbook steps: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to list playbook steps" });
@@ -15917,7 +15920,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         name: String(name).slice(0, 200),
         description: description ? String(description).slice(0, 2000) : null,
         actionType: String(actionType).slice(0, 50),
-        actionConfig: actionConfig ?? {},
+        actionConfig: encryptActionConfigSecrets(actionConfig ?? {}),
         stepOrder: Number.isFinite(stepOrder) ? Math.max(0, Math.min(10000, Number(stepOrder))) : 0,
         onSuccess: onSuccess ?? "continue",
         onFailure: onFailure ?? "stop",
@@ -15929,7 +15932,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         positionX: Number.isFinite(positionX) ? Math.max(-100000, Math.min(100000, Math.round(Number(positionX)))) : null,
         positionY: Number.isFinite(positionY) ? Math.max(-100000, Math.min(100000, Math.round(Number(positionY)))) : null,
       });
-      res.status(201).json(step);
+      res.status(201).json({ ...step, actionConfig: redactActionConfigSecrets((step as any).actionConfig) });
     } catch (error: any) {
       routeLog.error(`Error creating playbook step: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to create playbook step" });
@@ -15959,7 +15962,10 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (name !== undefined)               allowed.name = String(name).slice(0, 200);
       if (description !== undefined)        allowed.description = description === null ? null : String(description).slice(0, 2000);
       if (actionType !== undefined)         allowed.actionType = String(actionType).slice(0, 50);
-      if (actionConfig !== undefined)       allowed.actionConfig = actionConfig;
+      // Encrypt secrets at rest; restore any blank/masked secret sub-field from the
+      // stored (decrypted) config so an edit that doesn't re-type the token/webhook
+      // doesn't wipe it (reads return masks).
+      if (actionConfig !== undefined)       allowed.actionConfig = encryptActionConfigSecrets(mergeActionConfigSecrets(actionConfig, decryptActionConfigSecrets((existingStep as any).actionConfig)));
       if (stepOrder !== undefined && Number.isFinite(stepOrder))               allowed.stepOrder = Math.max(0, Math.min(10000, Number(stepOrder)));
       if (onSuccess !== undefined)          allowed.onSuccess = onSuccess;
       if (onFailure !== undefined)          allowed.onFailure = onFailure;
@@ -15973,7 +15979,7 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (positionX !== undefined && Number.isFinite(positionX)) allowed.positionX = Math.max(-100000, Math.min(100000, Math.round(Number(positionX))));
       if (positionY !== undefined && Number.isFinite(positionY)) allowed.positionY = Math.max(-100000, Math.min(100000, Math.round(Number(positionY))));
       const updated = await storage.updateSoarPlaybookStep(req.params.stepId, allowed);
-      res.json(updated);
+      res.json({ ...updated, actionConfig: redactActionConfigSecrets((updated as any).actionConfig) });
     } catch (error: any) {
       routeLog.error(`Error updating playbook step: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update playbook step" });
@@ -16397,7 +16403,9 @@ Be specific, actionable, and concise. Use security terminology.`;
           name: s.name,
           description: s.description,
           actionType: s.actionType,
-          actionConfig: s.actionConfig,
+          // Redact secrets in the exported (downloadable) file — the operator
+          // re-enters credentials on import, like exporting a connector.
+          actionConfig: redactActionConfigSecrets(s.actionConfig),
           stepOrder: s.stepOrder,
           // onSuccess/isParallel/conditionLogic were dropped, so a step with
           // onSuccess:"goto_step" or isParallel:true reverted to defaults on import.
@@ -16443,7 +16451,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         failureCount: 0,
       });
       if (Array.isArray(stepsData) && stepsData.length > 0) {
-        await storage.createSoarPlaybookSteps(stepsData.map((s: any, i: number) => ({ ...s, playbookId: newPlaybook.id, stepOrder: i + 1 })));
+        await storage.createSoarPlaybookSteps(stepsData.map((s: any, i: number) => ({ ...s, actionConfig: encryptActionConfigSecrets(s.actionConfig ?? {}), playbookId: newPlaybook.id, stepOrder: i + 1 })));
       }
       res.status(201).json({ message: "Playbook imported successfully", playbook: newPlaybook });
     } catch (error: any) {

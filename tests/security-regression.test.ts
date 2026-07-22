@@ -5923,7 +5923,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // accept `params` and the mapping must coerce actionConfig := actionConfig ?? params ?? {}.
   ok(/actionConfig: z\.any\(\)\.optional\(\),\s*\n\s*params: z\.any\(\)\.optional\(\),/.test(rt),
     "routes SOAR create: step schema must accept a legacy `params` alias (so Zod doesn't strip it)");
-  ok(/const \{ params, \.\.\.rest \} = step;\s*\n\s*return \{ \.\.\.rest, actionConfig: step\.actionConfig \?\? params \?\? \{\}/.test(rt),
+  // The coercion may be wrapped by encryptActionConfigSecrets(...) (step-secret
+  // encryption at rest) — the inner `actionConfig ?? params ?? {}` default is what
+  // this invariant guards (never insert NULL → no 500).
+  ok(/const \{ params, \.\.\.rest \} = step;\s*\n\s*return \{ \.\.\.rest, actionConfig: (?:encryptActionConfigSecrets\()?step\.actionConfig \?\? params \?\? \{\}/.test(rt),
     "routes SOAR create: step mapping must coerce params→actionConfig and default {} (never insert NULL → no 500)");
 }
 
