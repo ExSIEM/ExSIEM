@@ -1,0 +1,56 @@
+[
+  { "label": "abuseipdb-check-malicious", "line": "{\"data\":{\"ipAddress\":\"118.25.6.39\",\"abuseConfidenceScore\":100,\"countryCode\":\"CN\",\"isp\":\"Tencent Cloud Computing\",\"usageType\":\"Data Center/Web Hosting/Transit\",\"totalReports\":842,\"numDistinctUsers\":210,\"lastReportedAt\":\"2026-07-21T18:04:11+00:00\"}}", "wantSourceIp": "118.25.6.39", "wantFields": { "category": "*", "action": "block" } },
+  { "label": "abuseipdb-check-clean", "line": "{\"data\":{\"ipAddress\":\"8.8.8.8\",\"abuseConfidenceScore\":0,\"countryCode\":\"US\",\"isp\":\"Google LLC\",\"usageType\":\"Data Center/Web Hosting/Transit\",\"totalReports\":3,\"lastReportedAt\":\"2026-06-01T00:00:00+00:00\"}}", "wantSourceIp": "8.8.8.8", "wantFields": { "category": "*", "action": "allow" } },
+
+  { "label": "greynoise-malicious", "line": "{\"ip\":\"45.155.205.233\",\"noise\":true,\"riot\":false,\"classification\":\"malicious\",\"name\":\"Mirai\",\"link\":\"https://viz.greynoise.io/ip/45.155.205.233\",\"last_seen\":\"2026-07-21\",\"first_seen\":\"2026-01-02\"}", "wantSourceIp": "45.155.205.233", "wantFields": { "category": "*", "action": "block" } },
+  { "label": "greynoise-benign", "line": "{\"ip\":\"1.1.1.1\",\"noise\":true,\"riot\":true,\"classification\":\"benign\",\"name\":\"Cloudflare Public DNS\",\"last_seen\":\"2026-07-20\",\"first_seen\":\"2025-05-01\"}", "wantSourceIp": "1.1.1.1", "wantFields": { "category": "*", "action": "allow" } },
+
+  { "label": "recorded-future-ip-risk", "line": "{\"entity\":{\"type\":\"ip\",\"name\":\"89.248.165.74\"},\"risk\":{\"score\":89,\"rules\":[{\"rule\":\"Recent Botnet Traffic\",\"criticality\":4}]},\"timestamp\":\"2026-07-21T12:00:00Z\"}", "wantSourceIp": "89.248.165.74", "wantFields": { "category": "*", "action": "block" } },
+  { "label": "recorded-future-domain", "line": "{\"entity\":{\"type\":\"domain\",\"name\":\"evil-c2.example\"},\"risk\":{\"score\":65,\"rules\":[{\"rule\":\"Historically Reported C&C Server\",\"criticality\":3}]},\"timestamp\":\"2026-07-21T13:00:00Z\"}", "wantFields": { "category": "*", "action": "block" } },
+
+  { "label": "virustotal-file-malicious", "line": "{\"data\":{\"id\":\"275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f\",\"type\":\"file\",\"attributes\":{\"last_analysis_stats\":{\"malicious\":58,\"suspicious\":2,\"harmless\":0,\"undetected\":4},\"meaningful_name\":\"invoice_2026.exe\",\"last_analysis_date\":1753100000}}}", "wantFields": { "category": "*", "action": "block" } },
+
+  { "label": "alienvault-otx-ipv4", "line": "{\"indicator\":\"185.220.101.44\",\"type\":\"IPv4\",\"pulse_info\":{\"count\":7,\"pulses\":[{\"name\":\"Tor Exit Nodes\",\"tags\":[\"tor\"]}]},\"reputation\":-4}", "wantSourceIp": "185.220.101.44", "wantFields": { "category": "*", "action": "block" } },
+
+  { "label": "misp-event-emotet", "line": "{\"Event\":{\"id\":\"4521\",\"info\":\"OSINT - Emotet C2 IPs July 2026\",\"threat_level_id\":\"2\",\"date\":\"2026-07-20\",\"Attribute\":[{\"type\":\"ip-dst\",\"value\":\"91.240.118.168\"}]}}", "wantFields": { "category": "*" } },
+  { "label": "misp-event-low", "line": "{\"Event\":{\"id\":\"4599\",\"info\":\"Phishing kit domains\",\"threat_level_id\":\"3\",\"date\":\"2026-07-19\",\"Attribute\":[{\"type\":\"domain\",\"value\":\"login-secure.example\"}]}}", "wantFields": { "category": "*" } },
+
+  { "label": "threatconnect-address", "line": "{\"id\":\"TC-11223\",\"type\":\"Address\",\"summary\":\"192.0.2.66\",\"rating\":5,\"confidence\":85,\"owner\":{\"name\":\"MyOrg\"},\"dateAdded\":\"2026-07-19T10:00:00Z\"}", "wantSourceIp": "192.0.2.66", "wantFields": { "category": "*", "action": "block" } },
+
+  { "label": "anomali-threatstream-ip", "line": "{\"itype\":\"mal_ip\",\"value\":\"193.42.33.19\",\"confidence\":92,\"severity\":\"high\",\"tlp\":\"amber\",\"source\":\"Anomali Labs\",\"modified_ts\":\"2026-07-21T09:00:00Z\"}", "wantFields": { "category": "*" } },
+
+  { "label": "symantec-dlp-blocked", "line": "{\"policy_name\":\"PCI Credit Card Data\",\"incident_id\":\"INC-88213\",\"action\":\"Blocked\",\"severity\":\"High\",\"user\":\"jdoe\",\"endpoint\":\"LAPTOP-JD\",\"protocol\":\"HTTPS\",\"data_identifier\":\"CCN\",\"timestamp\":\"2026-07-21T14:00:00Z\"}", "wantFields": { "category": "dlp", "action": "block" } },
+  { "label": "symantec-dlp-detected", "line": "{\"policy_name\":\"Source Code Protection\",\"incident_id\":\"INC-88301\",\"action\":\"Detected\",\"severity\":\"Medium\",\"user\":\"asmith\",\"endpoint\":\"DEV-AS\",\"protocol\":\"SMTP\",\"data_identifier\":\"SRC\",\"timestamp\":\"2026-07-21T14:30:00Z\"}", "wantFields": { "category": "dlp", "action": "allow" } },
+
+  { "label": "digital-guardian-copy-block", "line": "{\"rule_name\":\"Sensitive_File_Copy_Block\",\"operation\":\"COPY\",\"classification\":\"PII\",\"user\":\"asmith\",\"src_host\":\"WKS-2231\",\"dst_device\":\"USB_Drive\",\"bytes\":204800,\"timestamp\":\"2026-07-21T13:00:00Z\"}", "wantFields": { "category": "dlp", "action": "block" } },
+  { "label": "digital-guardian-upload", "line": "{\"rule_name\":\"Cloud_Upload_Monitor\",\"operation\":\"UPLOAD\",\"classification\":\"CONFIDENTIAL\",\"user\":\"bwong\",\"src_host\":\"WKS-4410\",\"dst_device\":\"Web/Dropbox\",\"bytes\":1048576,\"timestamp\":\"2026-07-21T13:15:00Z\"}", "wantFields": { "category": "dlp", "action": "allow" } },
+
+  { "label": "nightfall-credit-card", "line": "{\"finding_id\":\"NF-67890\",\"detector\":\"CREDIT_CARD\",\"confidence\":\"VERY_LIKELY\",\"service\":\"Slack\",\"channel\":\"#finance\",\"user\":\"jdoe\",\"action\":\"REDACTED\",\"timestamp\":\"2026-07-21T11:00:00Z\"}", "wantFields": { "category": "dlp", "action": "block" } },
+
+  { "label": "code42-incydr-exfil", "line": "{\"type\":\"FileExfiltration\",\"riskScore\":88,\"user\":{\"email\":\"contractor@corp.com\"},\"file\":{\"fileName\":\"customer_list.xlsx\"},\"destination\":{\"name\":\"Personal Dropbox\"},\"eventTimestamp\":\"2026-07-21T15:00:00Z\"}", "wantFields": { "category": "dlp", "action": "block" } },
+
+  { "label": "wallarm-sqli-block", "line": "{\"type\":\"sqli\",\"attack_type\":\"sqli\",\"clientip\":\"203.0.113.88\",\"target\":\"/api/v2/users\",\"action\":\"blocked\",\"block_flag\":true,\"time\":\"2026-07-21T16:00:00Z\",\"response_code\":403}", "wantSourceIp": "203.0.113.88", "wantFields": { "category": "*" } },
+
+  { "label": "signal-sciences-block-sqli", "line": "{\"ServerHostname\":\"web-prod-3\",\"Timestamp\":\"2026-07-21T16:30:00Z\",\"Type\":\"BLOCK\",\"RemoteCountryCode\":\"RU\",\"RemoteAddr\":\"185.220.100.240:44122\",\"Tags\":[{\"Type\":\"SQLI\"}],\"Path\":\"/login\"}", "wantSourceIp": "185.220.100.240", "wantFields": { "category": "*", "hostname": "web-prod-3" } },
+
+  { "label": "imperva-securesphere-sqli", "line": "{\"product\":\"Imperva SecureSphere\",\"attack_type\":\"SQLi\",\"client_ip\":\"198.51.100.77\",\"url\":\"/search?q=1' OR '1'='1\",\"action\":\"block\",\"severity\":\"critical\",\"country\":\"US\",\"timestamp\":\"2026-07-21T17:00:00Z\"}", "wantSourceIp": "198.51.100.77", "wantFields": { "category": "*", "action": "block" } },
+
+  { "label": "cisco-stealthwatch-high-ci", "line": "{\"alarm_type_name\":\"High Concern Index\",\"severity\":\"HIGH\",\"source_ip\":\"10.10.20.55\",\"target_ip\":\"203.0.113.9\",\"host_group_name\":\"Desktops\",\"alarm_id\":\"ALM-4412\",\"alarm_time\":\"2026-07-21T18:00:00Z\",\"description\":\"Host exceeded concern index threshold\"}", "wantSourceIp": "10.10.20.55", "wantFields": { "category": "*", "destinationIp": "203.0.113.9" } },
+
+  { "label": "forcepoint-web-blocked", "line": "Jul 22 10:20:00 wcg1 forcepoint: user=jsmith url=malware.example.com/payload category=\"Malicious Web Sites\" action=blocked disposition=denied", "wantFields": { "category": "*", "action": "block", "user": "jsmith" } },
+  { "label": "websense-permitted", "line": "Jul 22 10:20:30 wcg2 WEBSENSE: user=bwong url=intranet.corp.com/home category=\"Business and Economy\" action=permitted", "wantFields": { "category": "*", "action": "allow", "user": "bwong" } },
+
+  { "label": "fastly-waf-block", "line": "Jul 22 10:15:30 edge-fw1 fastly: waf action=block src=203.0.113.45 severity=high msg=\"SQL injection blocked by rule 1010070\"", "wantSourceIp": "203.0.113.45", "wantFields": { "category": "*" } },
+
+  { "label": "imperva-cdn-ddos", "line": "Jul 22 10:16:00 waf-node imperva: incapsula cdn ddos mitigation src=198.51.100.23 severity=medium msg=\"DDoS attack mitigated at edge\"", "wantSourceIp": "198.51.100.23", "wantFields": { "category": "*" } },
+
+  { "label": "menlo-isolation-session", "line": "Jul 22 10:17:00 menlo-gw menlo: isolation session started browser threat src=10.20.30.40 severity=low msg=\"Risky site opened in isolation\"", "wantSourceIp": "10.20.30.40", "wantFields": { "category": "*" } },
+
+  { "label": "gigamon-app-metadata", "line": "Jul 22 10:18:00 gigamon-node gigamon: application metadata flow event src=10.50.1.2 severity=info msg=\"Application flow detected app=TLS\"", "wantSourceIp": "10.50.1.2", "wantFields": { "category": "*" } },
+
+  { "label": "broadcom-dlp-incident", "line": "Jul 22 10:19:00 dlp-mgr broadcom: dlp prevent data incident src=10.60.2.3 severity=high msg=\"Confidential document upload blocked\"", "wantSourceIp": "10.60.2.3", "wantFields": { "category": "*" } },
+
+  { "label": "recorded-future-ext-alert", "line": "Jul 22 10:22:00 ti-node recorded-future: alert intel ioc risk src=89.248.165.74 severity=high msg=\"Malicious IP risk score 89\"", "wantSourceIp": "89.248.165.74", "wantFields": { "category": "*" } },
+
+  { "label": "anomali-ext-match", "line": "Jul 22 10:23:00 ti-node anomali: match feed ioc intel src=193.42.33.19 severity=high msg=\"Indicator match against ThreatStream feed\"", "wantSourceIp": "193.42.33.19", "wantFields": { "category": "*" } }
+]
