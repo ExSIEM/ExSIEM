@@ -211,7 +211,7 @@ const _SYSLOG_TZ_OFFSET_MIN = (() => {
   const v = parseInt(process.env.SYSLOG_TZ_OFFSET_MINUTES ?? "0", 10);
   return Number.isFinite(v) && Math.abs(v) <= 14 * 60 ? v : 0;
 })();
-export function _parseRfc3164Utc(ts: string): Date | null {
+export function _parseRfc3164Utc(ts: string, tzOffsetMinutes?: number): Date | null {
   const m = ts.match(/^([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})/);
   if (!m) return null;
   const mon = _RFC3164_MONTHS[m[1]];
@@ -220,8 +220,12 @@ export function _parseRfc3164Utc(ts: string): Date | null {
   let year = now.getUTCFullYear();
   // December events arriving in January belong to the year that just ended.
   if (mon === 11 && now.getUTCMonth() === 0) year -= 1;
+  // Per-source override (Log Sources → parserConfig.timezoneOffsetMinutes) wins
+  // over the global env default — Splunk-props-style per-device timezones.
+  const offsetMin = tzOffsetMinutes !== undefined && Number.isFinite(tzOffsetMinutes) && Math.abs(tzOffsetMinutes) <= 14 * 60
+    ? tzOffsetMinutes : _SYSLOG_TZ_OFFSET_MIN;
   const t = Date.UTC(year, mon, parseInt(m[2], 10), parseInt(m[3], 10), parseInt(m[4], 10), parseInt(m[5], 10))
-          - _SYSLOG_TZ_OFFSET_MIN * 60_000;
+          - offsetMin * 60_000;
   const d = new Date(t);
   return isNaN(d.getTime()) ? null : d;
 }
@@ -98107,6 +98111,84 @@ export function parseLogLine(line: string, tenantId?: string, sourceKey?: string
 
 // ── Bulk parser for file uploads ─────────────────────────────────────────────
 
+// ── Headered-CSV context (file-level, cross-line) ────────────────────────────
+// Per-line parsing is stateless by design, so a generic CSV export whose schema
+// is declared ONCE in a header row used to parse as garbage: the header line
+// became a (nonsense) event and each data row hit whatever positional vendor
+// CSV parser happened to shape-match. parseLogFile now detects a header row and
+// binds its column names to every subsequent row — the file-level context a
+// stream can't have but a bulk upload does.
+const _CSV_FIELD_SYNONYMS: Record<string, string> = {
+  src: "sourceIp", srcip: "sourceIp", src_ip: "sourceIp", source_ip: "sourceIp", sourceip: "sourceIp", client_ip: "sourceIp", clientip: "sourceIp",
+  dst: "destinationIp", dstip: "destinationIp", dst_ip: "destinationIp", destination_ip: "destinationIp", dest_ip: "destinationIp", server_ip: "destinationIp",
+  user: "user", username: "user", user_name: "user", account: "user",
+  action: "action", verdict: "action", disposition: "action", outcome: "action",
+  port: "port", dst_port: "port", dport: "port", dest_port: "port",
+  protocol: "protocol", proto: "protocol",
+  host: "hostname", hostname: "hostname", device: "hostname", computer: "hostname",
+  message: "message", msg: "message", description: "message", event: "message",
+  timestamp: "timestamp", time: "timestamp", date: "timestamp", datetime: "timestamp", event_time: "timestamp", "@timestamp": "timestamp",
+  severity: "level", level: "level", priority: "level",
+};
+
+function _detectCsvHeader(first: string, second: string | undefined): string[] | null {
+  if (!first.includes(",") || first.length > 4096) return null;
+  const cols = parseCsvLine(first).map(c => c.trim());
+  if (cols.length < 3 || cols.length > 128) return null;
+  // Header columns are identifier-ish (letters/underscores/dots/@, no long digits)
+  // and at least one is a known field synonym — otherwise it's a data row.
+  const identifierish = cols.filter(c => /^[A-Za-z@_][\w .@/-]{0,63}$/.test(c) && !/\d{3,}/.test(c));
+  if (identifierish.length < cols.length - 1) return null;
+  const known = cols.filter(c => _CSV_FIELD_SYNONYMS[c.toLowerCase().replace(/\s+/g, "_")]).length;
+  if (known < 2) return null;
+  // The next row must agree on column count (±1 for ragged trailing commas).
+  if (second && second.includes(",")) {
+    const n = parseCsvLine(second).length;
+    if (Math.abs(n - cols.length) > 1) return null;
+  }
+  return cols;
+}
+
+function _parseCsvRowWithHeader(row: string, header: string[], rawLine: string): NormalizedLog | null {
+  const vals = parseCsvLine(row);
+  if (vals.length < 2) return null;
+  const out: Record<string, string> = {};
+  for (let i = 0; i < Math.min(vals.length, header.length); i++) {
+    const v = vals[i]?.trim();
+    if (v) out[header[i]] = v;
+  }
+  const get = (canon: string): string | undefined => {
+    for (const [col, val] of Object.entries(out)) {
+      if (_CSV_FIELD_SYNONYMS[col.toLowerCase().replace(/\s+/g, "_")] === canon) return val;
+    }
+    return undefined;
+  };
+  const tsRaw = get("timestamp");
+  const ts = tsRaw ? new Date(tsRaw) : null;
+  const levelRaw = (get("level") ?? "").toLowerCase();
+  const level = /crit|error|fatal|high/.test(levelRaw) ? "error"
+              : /warn|medium/.test(levelRaw) ? "warn"
+              : /debug|trace/.test(levelRaw) ? "debug" : "info";
+  const action = get("action");
+  const kvPairs = Object.entries(out).map(([k, v]) => `${k}=${v}`).join(" ");
+  return {
+    timestamp: ts && !isNaN(ts.getTime()) ? ts : new Date(),
+    source: get("hostname") ?? "csv",
+    level,
+    category: action && /deny|block|reject|drop/i.test(action) ? "firewall" : "general",
+    message: get("message") ?? kvPairs.slice(0, 2000),
+    sourceIp: get("sourceIp"),
+    destinationIp: get("destinationIp"),
+    user: get("user"),
+    action,
+    port: safePort(get("port")),
+    protocol: get("protocol"),
+    hostname: get("hostname"),
+    rawLine,
+    parserUsed: "csv-header",
+  } as NormalizedLog;
+}
+
 export function parseLogFile(content: string, tenantId?: string): NormalizedLog[] {
   // Defend against arbitrarily large uploads. 100 MB of raw text is well past
   // any reasonable interactive parse — caller should chunk before invoking us.
@@ -98117,7 +98199,16 @@ export function parseLogFile(content: string, tenantId?: string): NormalizedLog[
   if (content.length > MAX_BYTES) return [];
   const lines = content.split(/\r?\n/);
   const trimmedLines = lines.length > MAX_LINES ? lines.slice(0, MAX_LINES) : lines;
-  return trimmedLines.filter(l => l.trim()).map(l => parseLogLine(l, tenantId));
+  const nonEmpty = trimmedLines.filter(l => l.trim());
+  if (nonEmpty.length === 0) return [];
+
+  // Headered CSV: bind the header row's column names to every data row.
+  // Fall back to per-line dispatch for any row the header binding can't parse.
+  const header = _detectCsvHeader(nonEmpty[0], nonEmpty[1]);
+  if (header) {
+    return nonEmpty.slice(1).map(l => _parseCsvRowWithHeader(l, header, l) ?? parseLogLine(l, tenantId));
+  }
+  return nonEmpty.map(l => parseLogLine(l, tenantId));
 }
 
 // ── Parser registry for documentation ────────────────────────────────────────

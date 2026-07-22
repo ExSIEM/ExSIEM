@@ -28,6 +28,7 @@ import { StringDecoder } from "string_decoder";
 import { batchLogWriter } from "./batchLogWriter";
 import { gateLog, gateLogSync, getTenantRulesCached } from "./logGate";
 import { storage } from "./storage";
+import { lookupSourceConfig, startSourceConfigCache, getSourceConfigCacheStats } from "./sourceConfigCache";
 import Piscina from "piscina";
 import type { WorkerEntry } from "./syslogWorker";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
@@ -240,7 +241,122 @@ export function getSyslogFairnessStats() {
     fairEps: SYSLOG_FAIR_EPS,
     quarantinedNow: [..._quarantined.keys()],
     topShedSources: topShed,
+    // Per-source config enforcement (Log Sources rows matched by device IP/CIDR).
+    sourceEnforcement: { ...sourceEnforcementStats, cache: getSourceConfigCacheStats() },
   };
+}
+
+// ── Per-source config enforcement (Log Sources → runtime) ───────────────────
+// lookupSourceConfig resolves the device's Log Sources row by IP/CIDR; its
+// parserConfig/rate-limit fields — previously informational — are enforced here:
+// per-source EPS ceiling, per-source RFC3164 timezone (threaded to the worker),
+// multi-line event joining, and parser-pin validation (a pinned source whose
+// traffic stops matching its pin is counted + logged, feeding the drift story).
+export const sourceEnforcementStats = {
+  perSourceRateDropped: 0,   // lines over the source's own maxEventsPerSecond/burstLimit
+  pinMismatches: 0,          // parsed lines that violated the source's parserType pin
+  multilineJoins: 0,         // continuation lines folded into a previous event
+};
+const _pinWarned = new Set<string>();
+
+const _PIN_EXPECT: Record<string, RegExp> = {
+  syslog_rfc3164: /^syslog3164/,
+  syslog_rfc5424: /^syslog5424/,
+  json: /^json/,
+  cef: /^cef/,
+  leef: /^leef/,
+};
+
+function _validateParserPin(cfg: import("./sourceConfigCache").ResolvedSourceConfig, entries: WorkerEntry[], sourceIp: string): void {
+  const expect = _PIN_EXPECT[cfg.parserType];
+  if (!expect) return; // auto / csv / regex / grok pins are not validated here
+  let mismatches = 0;
+  for (const e of entries) {
+    if (e.parsedOk && e.parserUsed && !expect.test(e.parserUsed)) mismatches++;
+  }
+  if (mismatches > 0) {
+    sourceEnforcementStats.pinMismatches += mismatches;
+    if (!_pinWarned.has(cfg.id)) {
+      _pinWarned.add(cfg.id);
+      if (_pinWarned.size > 10_000) _pinWarned.clear();
+      sysLog.warn(`[Syslog] parser-pin mismatch: source "${cfg.name}" (${sourceIp}) is pinned to ${cfg.parserType} but traffic is parsing as something else — check the device format or the pin`);
+    }
+  }
+}
+
+// Multi-line joining (per source, opt-in via Log Sources parserConfig.multiline).
+// Default event-start heuristic: PRI, BSD timestamp, ISO timestamp, or JSON —
+// anything else is a continuation of the previous event (stack traces, wrapped
+// dumps). One pending event per source IP, force-completed at maxLines/maxBytes
+// and flushed by timer so a trailing fragment is never lost.
+const _ML_DEFAULT_START = /^(?:<\d{1,3}>|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}[T ]\d{2}:|\{)/;
+const _mlStartCache = new Map<string, RegExp>();
+const _mlPending = new Map<string, { lines: string[]; bytes: number; timer: NodeJS.Timeout }>();
+
+function _mlStartRe(cfg: import("./sourceConfigCache").ResolvedSourceConfig): RegExp {
+  const pat = cfg.multiline?.startPattern;
+  if (!pat) return _ML_DEFAULT_START;
+  let re = _mlStartCache.get(pat);
+  if (!re) {
+    try { re = new RegExp(pat.slice(0, 512)); } catch { re = _ML_DEFAULT_START; }
+    if (_mlStartCache.size > 1000) _mlStartCache.clear();
+    _mlStartCache.set(pat, re);
+  }
+  return re;
+}
+
+function _joinMultiline(rawLines: string[], cfg: import("./sourceConfigCache").ResolvedSourceConfig, sourceIp: string): string[] {
+  const ml = cfg.multiline!;
+  const startRe = _mlStartRe(cfg);
+  const maxLines = ml.maxLines ?? 50;
+  const maxBytes = ml.maxBytes ?? 32_768;
+  const out: string[] = [];
+  let pending = _mlPending.get(sourceIp);
+  if (pending) { clearTimeout(pending.timer); }
+  let cur: string[] = pending?.lines ?? [];
+  let curBytes = pending?.bytes ?? 0;
+  const complete = () => {
+    if (cur.length > 0) {
+      if (cur.length > 1) sourceEnforcementStats.multilineJoins += cur.length - 1;
+      out.push(cur.join("\n"));
+      cur = []; curBytes = 0;
+    }
+  };
+  for (const line of rawLines) {
+    if (startRe.test(line)) {
+      complete();
+      cur = [line]; curBytes = line.length;
+    } else if (cur.length > 0) {
+      cur.push(line); curBytes += line.length + 1;
+      if (cur.length >= maxLines || curBytes >= maxBytes) complete();
+    } else {
+      // Continuation with no open event (stream started mid-event) — emit as-is.
+      out.push(line);
+    }
+  }
+  // Hold the trailing (possibly incomplete) event; flush by timer so it is
+  // never lost if the source goes quiet.
+  if (cur.length > 0) {
+    if (_mlPending.size > 10_000 && !_mlPending.has(sourceIp)) {
+      // Bound the pending map — degrade to emitting immediately.
+      out.push(cur.join("\n"));
+    } else {
+      const held = cur;
+      const timer = setTimeout(() => {
+        const p = _mlPending.get(sourceIp);
+        if (p && p.lines === held) {
+          _mlPending.delete(sourceIp);
+          if (held.length > 1) sourceEnforcementStats.multilineJoins += held.length - 1;
+          processBatch([held.join("\n")], sourceIp).catch(() => {});
+        }
+      }, ml.flushMs ?? 1_500);
+      timer.unref();
+      _mlPending.set(sourceIp, { lines: held, bytes: curBytes, timer });
+    }
+  } else {
+    _mlPending.delete(sourceIp);
+  }
+  return out;
 }
 
 /** Test hook: reset fairness/quarantine state (per-process module singleton). */
@@ -340,10 +456,10 @@ setInterval(() => {
 // Distribute lines across all Piscina workers in parallel for large batches.
 // For small batches a single pool.run() is cheaper (avoids Promise.all overhead).
 // fastLane flag tells workers to skip noise/scoring/logParsers (~100x speedup).
-async function runWorkers(rawLines: string[], sourceIp: string, forceFastLane = false): Promise<WorkerEntry[]> {
+async function runWorkers(rawLines: string[], sourceIp: string, forceFastLane = false, srcTzOffsetMin?: number): Promise<WorkerEntry[]> {
   const fastLane = FAST_LANE || forceFastLane;
   if (rawLines.length <= 200 || WORKER_COUNT <= 1) {
-    return pool.run({ lines: rawLines, sourceIp, fastLane }) as Promise<WorkerEntry[]>;
+    return pool.run({ lines: rawLines, sourceIp, fastLane, srcTzOffsetMin }) as Promise<WorkerEntry[]>;
   }
   const chunkSize = Math.ceil(rawLines.length / WORKER_COUNT);
   const chunks: string[][] = [];
@@ -351,7 +467,7 @@ async function runWorkers(rawLines: string[], sourceIp: string, forceFastLane = 
     chunks.push(rawLines.slice(i, i + chunkSize));
   }
   const results = await Promise.all(
-    chunks.map(c => pool.run({ lines: c, sourceIp, fastLane }) as Promise<WorkerEntry[]>),
+    chunks.map(c => pool.run({ lines: c, sourceIp, fastLane, srcTzOffsetMin }) as Promise<WorkerEntry[]>),
   );
   return ([] as WorkerEntry[]).concat(...results);
 }
@@ -377,6 +493,26 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
       return;
     }
   }
+
+  // Per-source config enforcement (Log Sources row matched by device IP/CIDR):
+  // the source's OWN maxEventsPerSecond/burstLimit ceiling, then opt-in
+  // multi-line joining. Fail-open: no config row = no per-source overrides.
+  const srcCfg = lookupSourceConfig(sourceIp);
+  if (srcCfg) {
+    const limit = Math.max(srcCfg.maxEventsPerSecond ?? 0, srcCfg.burstLimit ?? 0);
+    if (limit > 0 && srcEps > limit) {
+      const overage = Math.min(rawLines.length, srcEps - limit);
+      if (overage > 0) {
+        sourceEnforcementStats.perSourceRateDropped += overage;
+        rawLines = rawLines.slice(0, rawLines.length - overage);
+        if (rawLines.length === 0) return;
+      }
+    }
+    if (srcCfg.multiline?.enabled) {
+      rawLines = _joinMultiline(rawLines, srcCfg, sourceIp);
+      if (rawLines.length === 0) return; // whole batch held as a pending event
+    }
+  }
   _dbgPending++;
   _dbgReceived += rawLines.length;
   try {
@@ -400,7 +536,7 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
     // Still need to parse syslog headers — do it in worker
     let entries: WorkerEntry[];
     try {
-      entries = await runWorkers(rawLines, sourceIp);
+      entries = await runWorkers(rawLines, sourceIp, false, srcCfg?.tzOffsetMinutes);
     } catch {
       syslogDropStats.tenantLookupFailed += rawLines.length;
       return;
@@ -440,13 +576,16 @@ async function processBatch(rawLinesIn: string[], sourceIp: string): Promise<voi
   let entries: WorkerEntry[];
   try {
     const _t0 = Date.now();
-    entries = await runWorkers(rawLines, sourceIp, _quar);
+    entries = await runWorkers(rawLines, sourceIp, _quar, srcCfg?.tzOffsetMinutes);
     const _dur = Date.now() - _t0;
     if (_quar) {
       syslogFairnessStats.quarantinedLines += rawLines.length;
     } else if (rawLines.length > 0 && _dur > POISON_MIN_BATCH_MS && _dur / rawLines.length > POISON_MS_PER_LINE) {
       _notePoisonBatch(sourceIp);
     }
+    // Parser-pin validation: a source pinned to a format whose traffic parses
+    // as something else is counted + warned (the drift alerts do the rest).
+    if (srcCfg) _validateParserPin(srcCfg, entries, sourceIp);
     _dbgWorkerOk += entries.length;
   } catch (err) {
     sysLog.error(`[Syslog] Worker error: ${(err as any)?.message}`);
@@ -685,6 +824,10 @@ let udpServer: dgram.Socket | null = null;
 let tcpServer: net.Server | null = null;
 
 export function startSyslogServer(): void {
+  // Per-source config (parser pins / timezones / rate limits / multi-line) from
+  // the Log Sources table — refreshed every 30s, matched by device IP/CIDR.
+  startSourceConfigCache();
+
   // ── UDP ──────────────────────────────────────────────────────────────────
   udpServer = dgram.createSocket({ type: "udp4", reuseAddr: true, reusePort: true } as any);
 

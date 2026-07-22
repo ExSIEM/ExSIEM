@@ -431,6 +431,12 @@ function loadConfig() {
     // hand-written config defaulted to rejectUnauthorized:false. Set to true only for
     // lab/self-signed use where pinning a serverFingerprint is not practical.
     tlsInsecure: getBool("TLS_INSECURE_SKIP_VERIFY", "tlsInsecure", false),
+    // Multi-line event joining for tailed files (stack traces, wrapped dumps):
+    // OFF by default — it changes event counts, so operators opt in per host or
+    // via remote config. multilineStartPattern overrides the built-in heuristic
+    // (a regex matching lines that START a new event).
+    multilineJoin: getBool("MULTILINE_JOIN", "multilineJoin", false),
+    multilineStartPattern: get("MULTILINE_START_PATTERN", "multilineStartPattern", null),
     // Cloud metadata / IMDS enrichment (see exsiem-cloudmeta.js). When on, the
     // agent probes the link-local Instance Metadata Service (AWS → GCP → Azure,
     // first responder wins), collects instance identity ONCE, stamps it onto
@@ -1177,6 +1183,9 @@ function processWindowsEvent(eventText) {
 }
 
 // ── File tail (log rotation-aware) ───────────────────────────────────────────
+// Multi-line event joining (opt-in: config.multilineJoin) — see exsiem-multiline.js.
+const { createMultilineJoiner } = require("./exsiem-multiline.js");
+
 function startFileTail(filePath, source, category) {
   if (fileWatchers.has(filePath)) return;
 
@@ -1185,6 +1194,24 @@ function startFileTail(filePath, source, category) {
   // Holds a trailing partial line (bytes consumed from the file but not yet
   // terminated by a newline) between reads — see the read handler below.
   let pending = "";
+
+  // Opt-in multi-line joining (stack traces etc.) — see createMultilineJoiner.
+  const emitEvent = (text) => {
+    const level = detectLogLevel(text);
+    enqueue({
+      message: text.slice(0, 8192),
+      source,
+      level,
+      category,
+      metadata: { file: filePath },
+    });
+    // Also evaluate against local log-target detection rules (first line carries
+    // the signature for line-oriented rules; the joined body preserves context).
+    feedDetectionLog(text, source);
+  };
+  const joiner = config.multilineJoin
+    ? createMultilineJoiner(emitEvent, config.multilineStartPattern)
+    : null;
 
   try {
     const stat = fs.statSync(filePath);
@@ -1240,17 +1267,13 @@ function startFileTail(filePath, source, category) {
 
       for (const line of segments) {
         if (!line.trim()) continue;
-        const level = detectLogLevel(line);
-        enqueue({
-          message: line.slice(0, 2048),
-          source,
-          level,
-          category,
-          metadata: { file: filePath },
-        });
-        // Also evaluate the raw line against local log-target detection rules
-        // (e.g. brute-force thresholds). Guarded against feedback loops.
-        feedDetectionLog(line, source);
+        if (joiner) {
+          // Multi-line mode: continuation lines fold into the previous event
+          // (emitEvent runs when the event completes or the flush timer fires).
+          joiner.push(line.slice(0, 8192));
+        } else {
+          emitEvent(line.slice(0, 2048));
+        }
       }
     } catch (err) {
       // File may have been deleted during rotation — retry next cycle

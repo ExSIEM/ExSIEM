@@ -6144,7 +6144,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "syslogServer: shed drops must be attributed per source (bounded top-N map)");
   ok(/_isQuarantined\(sourceIp\)/.test(ss) && /_dur \/ rawLines\.length > POISON_MS_PER_LINE/.test(ss),
     "syslogServer: poison quarantine must wall-clock batches per line and quarantine repeat offenders");
-  ok(/runWorkers\(rawLines, sourceIp, _quar\)/.test(ss) && /forceFastLane = false/.test(ss),
+  ok(/runWorkers\(rawLines, sourceIp, _quar/.test(ss) && /forceFastLane = false/.test(ss),
     "syslogServer: quarantined sources parse header-only (fast lane) — events keep flowing, CPU is protected");
 }
 
@@ -6170,7 +6170,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
      !/new Date\(`\$\{m\[1\]\} \$\{new Date\(\)\.getFullYear\(\)\}`\)/.test(lp),
     "logParsers: the legacy local-tz RFC3164 template parses must be gone (syslog3164 + auth paths)");
   const sw = read("server/syslogWorker.ts");
-  ok(/_parseRfc3164Utc\(m\[2\]\)/.test(sw),
+  ok(/_parseRfc3164Utc\(m\[2\]/.test(sw),
     "syslogWorker: the header parser must use the same deterministic UTC interpretation");
 }
 
@@ -6183,6 +6183,41 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logGate: promoted field rules must be generalized extraction regexes that self-verify on the sample");
   ok(!/fieldRules\.push\(\{ field: 'sourceIp',\s*value:/.test(lg),
     "logGate: the old static-value field rules (stamping every line with the sample's IP) must be gone");
+}
+
+// ── 519. Per-source config ENFORCED + multi-line + header-CSV (Round 277) ──
+{
+  // log_ingestion_sources.parserType/parserConfig/rate limits were schema/UI-only;
+  // the runtime now consults them (matched by device IP/CIDR), fail-open.
+  const scc = read("server/sourceConfigCache.ts");
+  ok(/export function lookupSourceConfig\(/.test(scc) && /MAX_CIDR_ENTRIES/.test(scc),
+    "sourceConfigCache: IP/CIDR device matching must exist with a bounded CIDR scan");
+  ok(/keep serving the previous snapshot/i.test(scc),
+    "sourceConfigCache: refresh failure must fail-open (never drop traffic over a config read)");
+  const ss = read("server/syslogServer.ts");
+  ok(/const srcCfg = lookupSourceConfig\(sourceIp\)/.test(ss) &&
+     /sourceEnforcementStats\.perSourceRateDropped/.test(ss),
+    "syslogServer: per-source maxEventsPerSecond/burstLimit must be enforced at ingest");
+  ok(/runWorkers\(rawLines, sourceIp, _quar, srcCfg\?\.tzOffsetMinutes\)/.test(ss),
+    "syslogServer: per-source timezone must be threaded to the worker header parse");
+  ok(/_validateParserPin\(srcCfg, entries, sourceIp\)/.test(ss),
+    "syslogServer: parser pins must be validated (mismatches counted + warned)");
+  ok(/_joinMultiline\(rawLines, srcCfg, sourceIp\)/.test(ss) && /flushMs/.test(ss),
+    "syslogServer: opt-in multi-line joining with a flush timer (trailing event never lost)");
+  // Per-source tz override in the shared RFC3164 parser, bounded.
+  const lp = read("server/logParsers.ts");
+  ok(/tzOffsetMinutes !== undefined && Number\.isFinite\(tzOffsetMinutes\) && Math\.abs\(tzOffsetMinutes\) <= 14 \* 60/.test(lp),
+    "logParsers: per-source tz override must be range-validated before use");
+  // Header-CSV: header row binds columns; refusal heuristics prevent data rows
+  // from being mistaken for headers.
+  ok(/_detectCsvHeader\(/.test(lp) && /parserUsed: "csv-header"/.test(lp) && /if \(known < 2\) return null;/.test(lp),
+    "logParsers: parseLogFile must bind headered CSVs with known-field + shape refusal heuristics");
+  // Agent joiner: bounded, flush-timed, opt-in.
+  const ml = read("agent/exsiem-multiline.js");
+  ok(/MULTILINE_MAX_LINES = 50/.test(ml) && /MULTILINE_MAX_BYTES/.test(ml) && /setTimeout\(complete, flushMs\)/.test(ml),
+    "agent multiline joiner: bounded (lines/bytes) with a flush timer");
+  ok(/multilineJoin: getBool\("MULTILINE_JOIN", "multilineJoin", false\)/.test(read("agent/exsiem-agent.js")),
+    "agent: multi-line joining is OPT-IN (changes event counts — never a silent default)");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

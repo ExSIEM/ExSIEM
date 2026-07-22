@@ -26,7 +26,7 @@ const FACILITY_CATEGORY: Record<number, string> = {
 const rfc5424 = /^<(\d{1,3})>(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+\S+\s+\S+\s*(?:\[.*?\]\s*)?(.*)$/;
 const rfc3164 = /^<(\d{1,3})>(\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+(\S+)\s+([^\s:]+)(?:\[\d+\])?:\s*(.*)$/s;
 
-function parseSyslogLine(raw: string) {
+function parseSyslogLine(raw: string, tzOffsetMinutes?: number) {
   const text = raw.trim();
   if (!text) return null;
 
@@ -52,7 +52,7 @@ function parseSyslogLine(raw: string) {
     // Dec-in-Jan year rollback is handled inside. A localized/garbage month
     // token yields null (never an Invalid Date whose .toISOString() would
     // escape the Piscina worker and drop the whole coalesced batch).
-    const d = _parseRfc3164Utc(m[2]);
+    const d = _parseRfc3164Utc(m[2], tzOffsetMinutes);
     return {
       pri, facility: Math.floor(pri / 8), severity: pri % 8,
       ts: (d ?? new Date()).toISOString(),
@@ -310,11 +310,13 @@ export interface WorkerEntry {
 // parse the syslog header (2 regexes). This cuts per-line cost from ~200µs to
 // ~2µs, enabling 500k+ EPS with 4 worker threads.
 
-export default function({ lines, sourceIp, fastLane }: { lines: string[]; sourceIp: string; fastLane?: boolean }): WorkerEntry[] {
+export default function({ lines, sourceIp, fastLane, srcTzOffsetMin }: { lines: string[]; sourceIp: string; fastLane?: boolean; srcTzOffsetMin?: number }): WorkerEntry[] {
   const results: WorkerEntry[] = [];
 
   for (const line of lines) {
-    const syslog = parseSyslogLine(line);
+    // srcTzOffsetMin: per-source RFC3164 timezone from Log Sources config
+    // (parserConfig.timezoneOffsetMinutes) — Splunk-props-style per-device TZ.
+    const syslog = parseSyslogLine(line, srcTzOffsetMin);
     if (!syslog) continue;
 
     const level    = (SEVERITY_LEVEL[syslog.severity] ?? "info") as WorkerEntry['level'];

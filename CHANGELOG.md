@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.421.0] - 2026-07-22
+
+### Added (Round 277 — per-source config enforcement, multi-line events, header-CSV)
+Closes the last three parsing gaps where Splunk-class tools still led.
+
+- **Per-source config is now ENFORCED, not informational** (new `server/sourceConfigCache.ts`, started with the syslog server). `log_ingestion_sources` rows are matched to traffic by device IP or CIDR (`sourceIp` — the schema's "future routing" field), refreshed every 30s, strictly fail-open. Enforced per source: **EPS ceiling** (`maxEventsPerSecond`/`burstLimit` — overage counted in `sourceEnforcement.perSourceRateDropped`), **RFC3164 timezone** (`parserConfig.timezoneOffsetMinutes`, threaded through the Piscina worker to `_parseRfc3164Utc` — per-device-fleet local time, Splunk-props-style, range-validated), **parser-pin validation** (a source pinned to `cef`/`json`/`leef`/`syslog_*` whose traffic parses as something else increments `pinMismatches` + warns once — complements the drift alerts), and **opt-in multi-line joining** (`parserConfig.multiline` — default event-start heuristic or custom `startPattern`, bounded lines/bytes, flush timer so a trailing event is never stranded; joined fragments counted in `multilineJoins`). All surfaced via `/api/metrics` `syslogFairness.sourceEnforcement`.
+- **Agent multi-line joiner** (new `agent/exsiem-multiline.js`, opt-in `multilineJoin` + optional `multilineStartPattern`): a Java stack trace or wrapped dump ships as ONE event (bounded 50 lines/16KB/1.5s flush; joined events keep up to 8KB) instead of N context-free fragments. Off by default — joining changes event counts, so operators opt in per host or via remote config.
+- **Header-CSV binding in bulk uploads** (`parseLogFile`): a generic CSV export whose schema is declared once in a header row used to parse as garbage (header became a nonsense event; rows hit whatever positional vendor parser shape-matched). The header row is now detected (identifier-shaped columns + ≥2 known field synonyms + column-count agreement — positional vendor CSVs like PAN-OS cannot false-positive) and its column names bind every data row to canonical fields (`sourceIp`/`destinationIp`/`user`/`action`/`port`/`timestamp`/`level`/`message`, `parserUsed:"csv-header"`), falling back to per-line dispatch for rows the binding can't parse.
+- Verified: `tsc` clean, agent `node --check` clean, security gate **874/874** (+#519; #515/#517 loosened to the new call shapes), parser suites green (corpus 397, completeness 195, parity 13, affinity 17, rfc3164-tz 6, universal-norm 19), smoke 13,882, new `tests/source-config-and-multiline.test.ts` **26/26** wired into CI.
+
 ## [2.420.0] - 2026-07-22
 
 ### Added (Round 276 — best-in-class parsing: universal normalization, parse-drift detection, queue fairness)
