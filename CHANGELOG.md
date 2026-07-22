@@ -2,6 +2,33 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.428.0] - 2026-07-22
+
+### Fixed (Round 284 — SAML assertion replay guard + deactivated-account rejection)
+Adversarial audit of the SAML SSO flow found the core cryptographic validation
+strong (response + assertion signature enforced, XSW-resistant, audience/freshness
+checked, role/tenant never taken from the assertion). Two residual gaps closed:
+
+- **IdP-initiated assertion replay window (MEDIUM).** `validateInResponseTo:
+  "ifPresent"` binds an SP-initiated Response to its outstanding AuthnRequest, but
+  an IdP-initiated (unsolicited) Response carries no `InResponseTo` and so bypasses
+  node-saml's request cache — a validly-signed assertion captured from a proxy /
+  TLS-terminator log could be POSTed to the ACS repeatedly within its `NotOnOrAfter`
+  window. Each assertion ID (from the parsed assertion) is now tracked once (per
+  process, 10-minute TTL, bounded map) and a replay is rejected in **both** verify
+  callbacks — preserving IdP-initiated SSO (unlike flipping `validateInResponseTo`
+  to `"always"`, which would break it).
+- **Deactivated account could complete SAML login (LOW→MEDIUM).** Unlike the native
+  and OIDC paths, the SAML verify callbacks never checked `isActive`, so a
+  de-provisioned user could still complete the handshake — minting a cookie and a
+  misleading `login_success` (the per-request `isAuthenticated` re-check blocks
+  actual route access, but the login itself should fail closed). Both callbacks now
+  reject `isActive === false`.
+
+New gate: `tests/saml-replay-deactivated.test.ts` (8, behavioral replay + source).
+Tracked SAML follow-ups: route SAML success/failure through `recordLoginEvent`
+(F4), per-tenant IdP mapping (F3), Single Logout (F5).
+
 ## [2.427.0] - 2026-07-22
 
 ### Added (Round 283 — the petabyte benchmark harness: reproducible receipts, zero-drop checked)
