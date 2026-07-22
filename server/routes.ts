@@ -8,7 +8,7 @@ import { safeDate } from "./lib/dates";
 import { createChildLogger } from "./logger";
 import { promoteAgentDetectionsToAlerts, AGENT_DETECTION_CATEGORIES } from "./agentDetectionAlerts";
 import { requireAdmin, requireContentDev, requireAnalyst, roleAtLeast } from "./rbac";
-import { setupAuth, isAuthenticated } from "./auth";
+import { setupAuth, isAuthenticated, recordLoginEvent } from "./auth";
 
 const routeLog = createChildLogger("routes");
 
@@ -13120,6 +13120,10 @@ Be specific, actionable, and concise. Use security terminology.`;
     passport.authenticate("saml", (err: any, user: any) => {
       if (err || !user) {
         routeLog.error(`SAML authentication failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+        // Record the failure in the login-event / anti-abuse pipeline (SAML logins
+        // were invisible to the SIEM's own new-IP / brute-force detection).
+        recordLoginEvent({ sub: undefined, email: undefined }, false, req, `saml: ${err?.message ?? "authentication failed"}`)
+          .catch((e: any) => routeLog.warn(`SAML failure login-event record failed: ${e?.message ?? String(e)}`));
         return res.redirect("/?error=saml_failed");
       }
       // Regenerate the session on login to prevent session fixation — a
@@ -13136,6 +13140,10 @@ Be specific, actionable, and concise. Use security terminology.`;
             return res.redirect("/?error=saml_session");
           }
           auditLog(SecurityEvents.LOGIN_SUCCESS, { method: "saml", userId: user.id }, req);
+          // Feed the login-event pipeline (login_events row + new-IP anomaly
+          // detection) with the DB-resolved identity — parity with native/OIDC.
+          recordLoginEvent({ sub: user.id, email: user.email, tenant_id: (user as any).tenantId }, true, req)
+            .catch((e: any) => routeLog.warn(`SAML success login-event record failed: ${e?.message ?? String(e)}`));
           res.redirect("/");
         });
       });

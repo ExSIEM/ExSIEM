@@ -74,7 +74,7 @@ async function resolveAuditTenantId(userId: string | undefined, claims: any): Pr
   return claims?.tenant_id || "";
 }
 
-async function recordLoginEvent(claims: any, success: boolean, req?: Request, failureReason?: string) {
+export async function recordLoginEvent(claims: any, success: boolean, req?: Request, failureReason?: string) {
   try {
     const userId = claims?.sub;
     const email = claims?.email;
@@ -240,6 +240,21 @@ function updateUserSession(
   user.expires_at = user.claims?.exp;
 }
 
+// JIT-provisioning policy for OIDC self-service logins.
+//  - OIDC_ALLOWED_EMAIL_DOMAINS: comma-separated allowlist. Default EMPTY = no
+//    restriction (unchanged behavior). When set, a login whose email domain isn't
+//    listed is refused — closing open self-provisioning by any account the IdP
+//    will authenticate (e.g. any Google account with the default issuer).
+//  - OIDC_DEFAULT_ROLE: role for a NEW JIT user. Default "viewer" (fail closed;
+//    an admin elevates after first login) instead of the schema default "analyst".
+//    Clamped to the low-privilege set so an env typo can't mass-provision admins.
+const OIDC_ALLOWED_EMAIL_DOMAINS = (process.env.OIDC_ALLOWED_EMAIL_DOMAINS || "")
+  .split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+const OIDC_DEFAULT_ROLE = (() => {
+  const r = (process.env.OIDC_DEFAULT_ROLE || "viewer").trim();
+  return new Set(["viewer", "analyst", "content_developer"]).has(r) ? r : "viewer";
+})();
+
 async function upsertUser(
   claims: any,
 ) {
@@ -255,6 +270,16 @@ async function upsertUser(
       new Error("OIDC login refused: the IdP reports this email as unverified"),
       { code: 'EMAIL_UNVERIFIED' },
     );
+  }
+  // Optional email-domain allowlist (closes open self-provisioning when set).
+  if (OIDC_ALLOWED_EMAIL_DOMAINS.length > 0) {
+    const domain = String(claims["email"] || "").split("@")[1]?.toLowerCase() || "";
+    if (!domain || !OIDC_ALLOWED_EMAIL_DOMAINS.includes(domain)) {
+      throw Object.assign(
+        new Error("OIDC login refused: email domain is not permitted"),
+        { code: 'DOMAIN_NOT_ALLOWED' },
+      );
+    }
   }
   const email = claims["email"] || `${userId}@user.local`;
   const userName = [claims["first_name"], claims["last_name"]].filter(Boolean).join(" ") || email || "User";
@@ -273,7 +298,7 @@ async function upsertUser(
     firstName: claims["first_name"],
     lastName: claims["last_name"],
     profileImageUrl: claims["profile_image_url"],
-  }, { emailVerified: claims["email_verified"] === true });
+  }, { emailVerified: claims["email_verified"] === true, defaultRole: OIDC_DEFAULT_ROLE });
 }
 
 export async function setupAuth(app: Express) {

@@ -294,7 +294,7 @@ export interface IStorage {
   getUser(id: string): Promise<UserWithRole | undefined>;
   getUsersByIds(ids: string[]): Promise<User[]>;
   getUserByEmail(email: string): Promise<UserWithRole | undefined>;
-  upsertUser(user: UpsertUser, opts?: { emailVerified?: boolean }): Promise<User>;
+  upsertUser(user: UpsertUser, opts?: { emailVerified?: boolean; defaultRole?: string }): Promise<User>;
   getAllUsers(tenantId?: string): Promise<User[]>;
   createUser(user: InsertUser): Promise<User>;
   updateUser(id: string, user: Partial<User>): Promise<User>;
@@ -981,7 +981,7 @@ export class DatabaseStorage implements IStorage {
     return result as any;
   }
 
-  async upsertUser(userData: UpsertUser, opts?: { emailVerified?: boolean }): Promise<User> {
+  async upsertUser(userData: UpsertUser, opts?: { emailVerified?: boolean; defaultRole?: string }): Promise<User> {
     // Honor an explicitly-provided tenantId (e.g. the bootstrap superadmin joins
     // the shared "default" tenant); otherwise fall back to a per-user tenant
     // (the MSSP auto-provision pattern for OIDC logins).
@@ -996,7 +996,13 @@ export class DatabaseStorage implements IStorage {
     const dataWithTenant = {
       ...userData,
       tenantId: resolvedTenant,
-    };
+      // Provisioning role for a NEW SSO user only. Applied to the INSERT values,
+      // NOT the onConflictDoUpdate set (which spreads userData) — so an existing
+      // user's role is never touched by a login (no downgrade), while a brand-new
+      // JIT-provisioned account gets the fail-closed default the caller chose
+      // (viewer) instead of the schema default (analyst). An admin elevates later.
+      ...(opts?.defaultRole ? { role: opts.defaultRole } : {}),
+    } as any;
 
     // First try upsert by id
     try {
