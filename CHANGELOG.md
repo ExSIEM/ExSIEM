@@ -2,6 +2,29 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.431.0] - 2026-07-22
+
+### Fixed (Round 287 — SSO account takeover via email-based id rebind)
+- **`upsertUser` rewrote `users.id` on an email conflict → SSO account takeover
+  (HIGH).** When an SSO upsert hit the `users_email_unique` constraint (a *different*
+  primary id already owns the email), the fallback did
+  `db.update(users).set({ ...userData })` with `userData.id` = the caller-supplied
+  OIDC `sub` — **rewriting the existing (SSO-managed) victim row's primary key** to
+  the attacker's sub while keeping the victim's role/tenant. So an OIDC login
+  presenting `sub=<attacker>` + `email=<victim>` at a permissive or rogue IdP (one
+  that omits `email_verified` — which the caller accepted, rejecting only an explicit
+  `false`) could take over the victim's account, inheriting their role and tenant
+  (cross-tenant reach if the victim sat in a shared/elevated tenant), bypassing
+  password/lockout/MFA. `upsertUser` now takes an `emailVerified` option and permits
+  the SSO-managed rebind **only when it is true**; `auth.ts` derives it from
+  `claims.email_verified === true`. The password-account refusal is unchanged. An
+  unverified/absent `email_verified` can no longer rebind an existing account by
+  email — an id/sub migration for such an IdP must be reconciled by an admin.
+- New gate: `tests/sso-email-rebind-guard.test.ts` (5, source-invariant). This
+  closes both HIGH findings from the OIDC audit (this + the `isActive` projection).
+  Tracked lower-severity OIDC follow-ups: default JIT role `viewer` not `analyst`
+  with a domain allowlist (F3); encrypt refresh tokens at rest in the session (F4).
+
 ## [2.430.0] - 2026-07-22
 
 ### Fixed (Round 286 — cross-tenant ingest-source creation via body.tenantId)

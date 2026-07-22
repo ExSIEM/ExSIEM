@@ -9,9 +9,12 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.430.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
+**Version 2.431.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks**
 
-> **Latest (2.430.0) — Round 286: cross-tenant ingest-source creation via body.tenantId (HIGH).**
+> **Latest (2.431.0) — Round 287: SSO account takeover via email-based id rebind (HIGH).**
+> `storage.upsertUser`'s email-conflict fallback did `db.update(users).set({ ...userData })` with `userData.id` = the OIDC `sub` — **rewriting an existing SSO-managed account's primary key** to the caller's sub while keeping its role/tenant. So a login presenting `sub=<attacker>` + `email=<victim>` at a permissive/rogue IdP (one omitting `email_verified`, which the caller accepted) could take over the victim's account, inheriting role and tenant. `upsertUser` now permits the rebind **only when the email is IdP-verified** (`auth.ts` passes `claims.email_verified === true`); the password-account refusal is unchanged. New test: `sso-email-rebind-guard` (5). Together with Round 285 this closes both HIGH findings from the OIDC audit. tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
+
+> **Previous (2.430.0) — Round 286: cross-tenant ingest-source creation via body.tenantId (HIGH).**
 > `POST /api/siem/log-sources` took its target tenant from `req.body.tenantId || req.tenantId` for **every** caller. `requireAdmin` admits an ordinary tenant admin, and `enforceTenantIsolation` evaluates `?tenantId OR body.tenantId` with the **query winning** — so a tenant-A admin could POST `?tenantId=<own>` (passing the isolation guard) with body `{tenantId:<victim>}`, creating an ingest source **owned by the victim tenant**. The response returns a valid webhook ingest **token** for it → cross-tenant log injection / data poisoning under the victim tenant. Only a superadmin's `body.tenantId` is now honored; a regular admin is pinned to their session tenant (mirroring the compliance/EDR routes). New test: `log-source-tenant-pin` (3). tsc + security gate green. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Previous (2.429.0) — Round 285: account deactivation was dead code on the SSO/API-key paths (HIGH).**
