@@ -33,10 +33,64 @@ import cluster from "cluster";
 import { createChildLogger } from "./logger";
 const clusterLog = createChildLogger("cluster");
 import os from "os";
+import v8 from "v8";
 import { getRegisteredGateStats } from "./gateStatsRegistry";
 
 const isPrimary = cluster.isPrimary;
 const WORKER_COUNT = resolveWorkerCount();
+
+// Distinct exit code a worker uses when it recycles ITSELF for memory pressure
+// (see startHeapGuard). The primary treats this as a planned rolling restart:
+// respawn immediately, with no crash-loop penalty — it is not a failure.
+const EXIT_HEAP_RECYCLE = 12;
+
+/**
+ * Per-worker heap watchdog (runs inside each worker). Node caps every worker's
+ * V8 old-space at ~2 GB regardless of how much RAM the host has, so ANY slow
+ * leak eventually crashes the worker with "JavaScript heap out of memory". If
+ * enough workers crash fast enough the primary gives up forking and the whole
+ * app goes blank. This turns that hard failure into a graceful rolling restart:
+ * when heapUsed crosses WORKER_HEAP_RECYCLE_PCT of the limit, the worker exits
+ * with EXIT_HEAP_RECYCLE so the primary spawns a fresh replacement — service
+ * continues on the other workers throughout. It is a safety net, not a licence
+ * to leak; real leaks still get fixed, but no unknown future leak can ever take
+ * the platform permanently offline. Disable with WORKER_HEAP_RECYCLE_PCT=0.
+ */
+function startHeapGuard(): void {
+  const pct = parseFloat(process.env.WORKER_HEAP_RECYCLE_PCT ?? "0.85");
+  if (!(pct > 0 && pct < 1)) return; // disabled / misconfigured → no guard
+  const limit = v8.getHeapStatistics().heap_size_limit;
+  if (!limit || limit <= 0) return;
+  const threshold = limit * pct;
+  const CHECK_MS = 30_000;
+  const MIN_UPTIME_S = 60; // never recycle a just-started worker
+  let recycling = false;
+  // Stagger checks across workers so a fleet-wide leak doesn't recycle every
+  // worker in the same instant (which would briefly drop all capacity at once).
+  const slot = Math.max(0, workerId() - 1);
+  const initialDelay = 5_000 + Math.round((CHECK_MS * slot) / Math.max(1, WORKER_COUNT));
+  const arm = () => {
+    const t = setInterval(() => {
+      if (recycling) return;
+      if (process.uptime() < MIN_UPTIME_S) return;
+      const used = process.memoryUsage().heapUsed;
+      if (used > threshold) {
+        recycling = true;
+        clusterLog.error(
+          `[Cluster] Worker ${workerId()} heap ${Math.round(used / 1048576)}MB exceeds ` +
+          `${Math.round(pct * 100)}% of the ${Math.round(limit / 1048576)}MB V8 limit — ` +
+          `recycling gracefully before OOM (planned restart, service stays up)`
+        );
+        clearInterval(t);
+        // Brief grace for in-flight requests, then exit; the OS routes new
+        // connections to the sibling workers and the primary respawns this slot.
+        setTimeout(() => process.exit(EXIT_HEAP_RECYCLE), 2_000);
+      }
+    }, CHECK_MS);
+    t.unref();
+  };
+  setTimeout(arm, initialDelay).unref();
+}
 
 function resolveWorkerCount(): number {
   const env = parseInt(process.env.CLUSTER_WORKERS ?? "0", 10);
@@ -109,11 +163,16 @@ export function startCluster(startServer: () => Promise<void>): void {
     // crash-loop accounting both key off the slot rather than the ever-changing
     // worker.id.
     const workerSlots = new Map<number, number>();
-    for (let i = 0; i < WORKER_COUNT; i++) {
-      const slot = i + 1;
+    const workerSpawnedAt = new Map<number, number>(); // worker.id → spawn ms
+    const spawnWorker = (slot: number): void => {
       const w = cluster.fork({ WORKER_INDEX: String(slot) });
       workerSlots.set(w.id, slot);
-      clusterLog.info(`[Cluster] Spawned worker ${w.id} (slot ${slot}, PID=${w.process.pid})`);
+      workerSpawnedAt.set(w.id, Date.now());
+    };
+    for (let i = 0; i < WORKER_COUNT; i++) {
+      const slot = i + 1;
+      spawnWorker(slot);
+      clusterLog.info(`[Cluster] Spawned slot ${slot}`);
     }
 
     // Track restart attempts per SLOT for exponential back-off. Keying by slot
@@ -122,11 +181,22 @@ export function startCluster(startServer: () => Promise<void>): void {
     // never trip — an infinitely respawning worker at the floor delay.
     const MAX_RESTARTS = 5;
     const RESTART_WINDOW_MS = 60_000; // 1 minute
+    // Above MAX_RESTARTS we STOP fast-respawning (a genuine startup crash-loop —
+    // bad config, DB unreachable, missing build — respawning faster won't help),
+    // but we NEVER permanently give up to zero workers: we keep retrying at this
+    // long interval so the fleet self-heals the moment the root cause clears
+    // (Postgres comes back, disk is freed) instead of staying blank until a
+    // human restarts it. The 2.454.0 outage went permanently blank precisely
+    // because the old code `return`ed here and left zero workers.
+    const GIVEUP_RETRY_MS = 30_000;
     const restartHistory = new Map<number, number[]>(); // slot → timestamps
 
     cluster.on("exit", (worker, code, signal) => {
       const slot = workerSlots.get(worker.id) ?? worker.id;
+      const spawnedAt = workerSpawnedAt.get(worker.id);
+      const aliveMs = spawnedAt ? Date.now() - spawnedAt : 0;
       workerSlots.delete(worker.id);
+      workerSpawnedAt.delete(worker.id);
       // Also evict the dead worker's stats. worker.id auto-increments on every
       // respawn, so without this the map leaks one entry per crash for the life
       // of the primary, and the dead worker's last EPS reading keeps inflating
@@ -141,27 +211,53 @@ export function startCluster(startServer: () => Promise<void>): void {
         return;
       }
 
+      // Planned memory recycle (startHeapGuard) — this is a healthy rolling
+      // restart, not a crash. Respawn immediately with NO crash-loop penalty.
+      if (code === EXIT_HEAP_RECYCLE) {
+        clusterLog.warn(`[Cluster] Slot ${slot} recycled for memory — respawning immediately (service stayed up on siblings)`);
+        spawnWorker(slot);
+        return;
+      }
+
+      // A worker that ran healthily for longer than the crash-loop window and
+      // THEN died (e.g. an occasional OOM after hours, or an unhandled error long
+      // into normal operation) is NOT a startup crash-loop. Clear its history so
+      // it respawns immediately at full speed — only genuinely fast, repeated
+      // startup failures should ever back off.
+      if (aliveMs >= RESTART_WINDOW_MS) {
+        restartHistory.delete(slot);
+      }
+
       const now = Date.now();
       const history = (restartHistory.get(slot) ?? []).filter(t => now - t < RESTART_WINDOW_MS);
       history.push(now);
       restartHistory.set(slot, history);
 
+      const respawn = (delayMs: number, note: string) => {
+        clusterLog.info(`[Cluster] Respawning slot ${slot} in ${delayMs}ms (${note})...`);
+        setTimeout(() => spawnWorker(slot), delayMs);
+      };
+
       if (history.length > MAX_RESTARTS) {
+        // Fast crash-loop: stop hammering, but DO NOT give up to zero. Keep
+        // retrying at a long interval so the platform self-heals when the
+        // underlying cause (bad config, DB down, disk full) is resolved.
+        const living = Object.keys(cluster.workers ?? {}).length;
         clusterLog.error(
-          `[Cluster] Slot ${slot} crashed ${history.length} times in ${RESTART_WINDOW_MS / 1000}s — ` +
-          `giving up to prevent crash loop. Reduce CLUSTER_WORKERS or fix the startup error.`
+          `[Cluster] Slot ${slot} crashed ${history.length} times in ${RESTART_WINDOW_MS / 1000}s ` +
+          `(${living} worker(s) still live) — backing off to a ${GIVEUP_RETRY_MS / 1000}s retry instead of ` +
+          `giving up, so the fleet never drops to zero. Check the startup error / CLUSTER_WORKERS.`
         );
+        // Reset the window so the next retry starts a fresh count (retry forever
+        // at the long interval, never permanently blank).
+        restartHistory.set(slot, []);
+        respawn(GIVEUP_RETRY_MS, "long-interval self-heal retry");
         return;
       }
 
       // Exponential back-off: 1s, 2s, 4s, 8s, 16s
       const delayMs = Math.min(1000 * Math.pow(2, history.length - 1), 16_000);
-      clusterLog.info(`[Cluster] Respawning slot ${slot} in ${delayMs}ms (attempt ${history.length}/${MAX_RESTARTS})...`);
-      setTimeout(() => {
-        const replacement = cluster.fork({ WORKER_INDEX: String(slot) });
-        workerSlots.set(replacement.id, slot);
-        clusterLog.info(`[Cluster] Replaced slot ${slot} with new worker ${replacement.id} (PID=${replacement.process.pid})`);
-      }, delayMs);
+      respawn(delayMs, `attempt ${history.length}/${MAX_RESTARTS}`);
     });
 
     cluster.on("online", (worker) => {
@@ -175,6 +271,7 @@ export function startCluster(startServer: () => Promise<void>): void {
 
   // Worker process
   clusterLog.info(`[Cluster] Worker ${cluster.worker!.id} (PID=${process.pid}) starting...`);
+  startHeapGuard(); // recycle this worker gracefully before any leak can hard-OOM it
   startServer().catch(err => {
     clusterLog.error(`[Cluster] Worker ${cluster.worker!.id} startup failed: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack });
     process.exit(1);

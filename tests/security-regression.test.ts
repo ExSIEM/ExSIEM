@@ -6686,6 +6686,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "aiStreamClassifier: getStats surfaces live queueDepth for backlog observability");
 }
 
+// ── 541. Cluster can never go permanently blank: heap-recycle + never-zero-workers (Round 311) ──
+{
+  // The catastrophic part of the outage was the SUPERVISOR: on a crash-loop it
+  // permanently `return`ed and left ZERO workers → blank forever. These
+  // invariants guarantee the platform can always recover on its own.
+  const cl = read("server/cluster.ts");
+  // (a) Proactive heap recycle before a leak can hard-OOM a worker.
+  ok(/function startHeapGuard\(\)/.test(cl) && /WORKER_HEAP_RECYCLE_PCT/.test(cl),
+    "cluster: startHeapGuard recycles a worker before it hits the V8 heap limit");
+  ok(/heap_size_limit/.test(cl) && /process\.exit\(EXIT_HEAP_RECYCLE\)/.test(cl),
+    "cluster: heap guard measures the real V8 limit and exits with the recycle code");
+  ok(/startHeapGuard\(\);/.test(cl),
+    "cluster: the heap guard is actually armed in the worker startup path");
+  // (b) A planned recycle respawns immediately with no crash-loop penalty.
+  ok(/if \(code === EXIT_HEAP_RECYCLE\)/.test(cl) && /respawning immediately/.test(cl),
+    "cluster: a memory recycle is treated as a healthy restart, not a crash");
+  // (c) A worker that ran healthily then died does not count as a startup crash-loop.
+  ok(/if \(aliveMs >= RESTART_WINDOW_MS\)/.test(cl) && /restartHistory\.delete\(slot\)/.test(cl),
+    "cluster: a long-lived worker that dies resets its restart history (OOM-after-hours != crash-loop)");
+  // (d) NEVER give up to zero — the old permanent `return` is gone; crash-loops
+  //     back off to a long retry that keeps trying.
+  ok(/GIVEUP_RETRY_MS/.test(cl) && /never drops to zero/.test(cl),
+    "cluster: a crash-loop backs off to a long self-heal retry instead of giving up to zero workers");
+  ok(!/giving up to prevent crash loop\.\s*Reduce CLUSTER_WORKERS or fix the startup error\.`\s*\);\s*return;/.test(cl),
+    "cluster: the old permanent give-up-to-zero path is removed");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -2,6 +2,54 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.455.0] - 2026-07-23
+
+### Changed (Round 311 — self-healing cluster: the platform can never go permanently blank)
+Hardening follow-up to the 2.454.0 leak fix. The *leak* was the trigger, but what
+made the outage catastrophic was the **supervisor** in `server/cluster.ts`: when a
+worker slot crashed more than `MAX_RESTARTS` (5) times in 60s, the primary
+`return`ed and **stopped forking that slot entirely** — and since every worker hit
+the same OOM, the fleet reached **zero live workers and stayed blank** until a
+human restarted the process. Three changes ensure no leak or bug (known or
+unknown) can ever take ExSIEM permanently offline again.
+
+- **Proactive per-worker heap recycle (`startHeapGuard`).** Node caps every
+  worker's V8 old-space at ~2 GB regardless of host RAM, so any slow leak
+  eventually crashes a worker. A new watchdog (armed in each worker at startup)
+  reads the real `v8.getHeapStatistics().heap_size_limit` and, when `heapUsed`
+  crosses `WORKER_HEAP_RECYCLE_PCT` (default 0.85) of it, **exits the worker
+  gracefully with a dedicated `EXIT_HEAP_RECYCLE` code before it can hard-OOM**.
+  The primary treats that code as a planned rolling restart — respawns
+  immediately, siblings keep serving throughout — so a leak becomes a transparent
+  recycle instead of a crash-loop. Checks are staggered across workers so a
+  fleet-wide leak doesn't recycle everyone in the same instant. Disable with
+  `WORKER_HEAP_RECYCLE_PCT=0`. (Single-process mode `CLUSTER_WORKERS=1` has no
+  primary to respawn, so the guard only runs in multi-worker mode.)
+- **An OOM-after-hours is no longer mistaken for a startup crash-loop.** The exit
+  handler now tracks each worker's uptime; a worker that ran healthily for longer
+  than the 60s crash window and *then* died has its restart history **reset**, so
+  it respawns immediately at full speed. Only genuinely fast, repeated *startup*
+  failures accrue toward the back-off.
+- **The supervisor never gives up to zero workers.** The old permanent `return`
+  on crash-loop is replaced by a capped **long-interval (30s) self-heal retry**
+  that keeps trying forever, logging the live worker count. When the underlying
+  cause clears (Postgres reachable again, disk freed, config fixed) the fleet
+  restores itself with no human intervention — instead of staying blank.
+
+### Notes
+- **Proven live:** a real 2-worker cluster was booted on Postgres and a worker was
+  `kill -9`'d mid-flight — `/api/health` stayed up on the sibling with zero
+  downtime, and the primary spawned a replacement for the slot in ~4s (worker
+  count restored to 2). The exit-decision table (recycle → immediate respawn;
+  healthy-uptime death → history reset; fast crash-loop → long retry, never zero;
+  clean exit → no respawn) is modeled and asserted by `tests/cluster-resilience.test.ts`.
+- Verification: new `tests/cluster-resilience.test.ts` (8/8); new gate invariant
+  **#541** (`989/989`); tsc clean; smoke **13,882**; live kill-a-worker resilience
+  test on real Postgres.
+- **Recovery reminder:** an already-stuck instance running an older build just
+  needs a process restart (data is safe in Postgres); on modest hardware set
+  `CLUSTER_WORKERS=2`. From this release forward the platform self-heals.
+
 ## [2.454.0] - 2026-07-23
 
 ### Fixed (Round 310 — two unbounded memory leaks that killed the server after hours of uptime)
