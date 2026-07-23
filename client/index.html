@@ -24,19 +24,10 @@
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
 
-    <!-- Service Worker registration -->
-    <script>
-      if ('serviceWorker' in navigator) {
-        window.addEventListener('load', function () {
-          navigator.serviceWorker.register('/sw.js', { scope: '/' })
-            .then(function (registration) {
-              console.log('[ExSIEM] Service Worker registered, scope:', registration.scope);
-            })
-            .catch(function (err) {
-              console.warn('[ExSIEM] Service Worker registration failed:', err);
-            });
-        });
-      }
-    </script>
+    <!-- Service Worker registration — EXTERNAL file, not inline: the app CSP is
+         `script-src 'self'` and blocks inline <script>, which silently killed SW
+         registration/updates on every page (stale-cache ChunkLoadErrors). It also
+         registers /sw.js?v=<bundle-hash> so each deploy purges the old cache. -->
+    <script src="/register-sw.js"></script>
   </body>
 </html>

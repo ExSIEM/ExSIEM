@@ -2,6 +2,49 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.457.0] - 2026-07-23
+
+### Fixed (Round 313 — app-wide UI defect: CSP-blocked service-worker registration → stale cached pages)
+A real, authenticated headless-browser crawl of **all 70 UI routes** (logged in as
+admin, capturing console errors, uncaught JS, and failed API calls per page) found
+the pages otherwise rendering cleanly — with **one systemic error on 100% of pages**.
+
+- **Service-worker registration was inline → refused by CSP on every page, and
+  un-versioned → served a stale cache.** `client/index.html` registered the service
+  worker from an **inline `<script>`**, but the app Content-Security-Policy is
+  `script-src 'self'` (no `unsafe-inline`, nonce, or hash) — so the browser refused
+  the script on **every** load (70/70 pages showed *"Refused to execute inline script
+  … violates … script-src 'self'"*). A browser that had a worker registered under an
+  older build could therefore never update it. Compounding it, the registration
+  targeted `/sw.js` **without the `?v=<version>` query** that `sw.js` uses to derive
+  `CACHE_NAME`, so the cache name was pinned to a constant and the cross-deploy
+  `activate` purge never fired — precisely the stale-cache trap `sw.js`'s own comment
+  documents: dead content-hashed chunks served indefinitely → **ChunkLoadErrors and
+  "new feature pages don't load"** across the whole UI.
+  - **Fix:** the registration moved to an external, same-origin file
+    (`client/public/register-sw.js`) referenced as `<script src="/register-sw.js">`,
+    which satisfies `script-src 'self'` and always runs. It registers
+    `/sw.js?v=<bundle-hash>` (the hash of the built `index-*.js`, which changes every
+    deploy), so each release installs a fresh worker whose `activate` **purges the
+    previous cache**; a one-time reload on `controllerchange` swaps already-open tabs
+    onto the correct, freshly-hashed assets. `sw.js`'s versioned-cache logic is
+    unchanged and now actually receives its version.
+  - **Proven live:** rebuilt and booted the full stack; a headless-Chromium check
+    confirmed `/register-sw.js` serves (200) and **CSP inline-script errors went from
+    70 → 0**. All 70 routes (including `/soc-command-center`, which had only been a
+    crawler `networkidle` artifact from its continuous polling) render clean with no
+    page errors and no failed API calls.
+
+### Notes
+- Verification: new gate invariant **#543** (`1001/1001`) locks in "no inline SW
+  registration (CSP-blocked), external file used, versioned `/sw.js?v=` query, and
+  `sw.js` cache name derived from it"; tsc clean; smoke **13,882**; live 70-route
+  authenticated browser crawl.
+- **For a browser already stuck on a stale worker/cache from an older build:** loading
+  the new build registers the versioned worker, which purges the old cache and reloads
+  once automatically. A manual hard-reload (or DevTools → Application → Service Workers
+  → Unregister) also clears it immediately.
+
 ## [2.456.0] - 2026-07-23
 
 ### Fixed (Round 312 — adversarial "dies-after-hours" reliability audit: five long-uptime failure modes)

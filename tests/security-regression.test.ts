@@ -6744,6 +6744,31 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "coldTierQuery: /tmp decrypted-segment cleanup runs in a finally (no /tmp fill on the error path)");
 }
 
+// ── 543. Service-worker registration must be CSP-compliant + version-busted (Round 313) ──
+{
+  // The app CSP is `script-src 'self'` (no unsafe-inline / nonce / hash), so an
+  // INLINE service-worker registration was refused on EVERY page load — a
+  // browser that had a worker registered under an older build could never update
+  // it, so a stale SW served dead content-hashed chunks (ChunkLoadErrors,
+  // "pages don't load") across the whole UI. The registration must be an
+  // external same-origin file, and must version the SW so each deploy purges the
+  // old cache.
+  const html = read("client/index.html");
+  ok(!/navigator\.serviceWorker\.register/.test(html),
+    "index.html: NO inline serviceWorker.register (would be CSP-blocked on every page)");
+  ok(/<script src="\/register-sw\.js">/.test(html),
+    "index.html: SW registration is loaded from an external same-origin file (CSP-compliant)");
+  const reg = read("client/public/register-sw.js");
+  ok(/navigator\.serviceWorker\s*\.register\('\/sw\.js\?v='/.test(reg),
+    "register-sw.js: registers /sw.js with a per-build version query (so CACHE_NAME changes per deploy)");
+  ok(/index-\(\[A-Za-z0-9_-\]\+\)\\\.js/.test(reg) || /index-.*\.js/.test(reg),
+    "register-sw.js: derives the version from the hashed main bundle (changes every build)");
+  // sw.js must keep deriving its cache name from that version and purging old caches.
+  const sw = read("client/public/sw.js");
+  ok(/searchParams\.get\("v"\)/.test(sw) && /CACHE_NAME = "exsiem-" \+ SW_VERSION/.test(sw),
+    "sw.js: CACHE_NAME is derived from the ?v= version (not a constant that never purges)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
