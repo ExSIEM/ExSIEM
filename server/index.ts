@@ -119,6 +119,12 @@ const RECOVERABLE_PATTERNS = [
   /Cannot find module.*syslogWorker/, // syslog worker resolution miss
   /piscina/i,                       // any Piscina internal that bubbled out
   /ECONNREFUSED.*5432/,             // PG hiccup during background refresh
+  // Transient client/network socket faults must NEVER kill a worker. A reset
+  // during a WS-upgrade auth window, a half-open agent/syslog socket, or a
+  // load-balancer health-check RST would otherwise reach uncaughtException and
+  // exit(1). Individual handlers already guard these (e.g. websocket upgrade),
+  // this is the belt-and-suspenders backstop so no unguarded emitter is fatal.
+  /\b(ECONNRESET|EPIPE|ECONNABORTED|ETIMEDOUT|ERR_STREAM)\b/,
 ];
 process.on('uncaughtException', (err: Error) => {
   errorLog(err, { event: 'uncaughtException' });
@@ -527,6 +533,21 @@ async function startServer(): Promise<void> {
   const port = parseInt(process.env.PORT || "5000", 10);
   const sessionStore = getSessionStore();
   wsManager.initialize(server, sessionStore, process.env.SESSION_SECRET);
+
+  // An http.Server 'error' with no listener reaches uncaughtException. EADDRINUSE
+  // during a rolling restart (old worker's port lingering) is the realistic case;
+  // retry the bind briefly instead of letting it become a fatal crash-loop. Any
+  // other listen error is logged; the process-level handler still governs exit.
+  let _bindRetries = 0;
+  server.on("error", (err: any) => {
+    if (err?.code === "EADDRINUSE" && _bindRetries < 5) {
+      _bindRetries++;
+      startLog.warn(`[startup] port ${port} busy (EADDRINUSE) — retry ${_bindRetries}/5 in 1s`);
+      setTimeout(() => { try { server.close(); } catch {} server.listen({ port, host: "0.0.0.0", reusePort: true }); }, 1000);
+      return;
+    }
+    startLog.error(`[startup] HTTP server error: ${err?.message ?? String(err)}`, { stack: err?.stack });
+  });
 
   server.listen({ port, host: "0.0.0.0", reusePort: true }, async () => {
     const wid = workerId();

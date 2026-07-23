@@ -72,6 +72,16 @@ class WebSocketManager {
     this.sessionSecret = sessionSecret || "";
     
     server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
+      // Guard the raw pre-handshake socket immediately. On 'upgrade' Node hands us
+      // an unmanaged socket with NO 'error' listener, and ws only attaches its own
+      // inside handleUpgrade — which runs AFTER the awaited checkSessionAuth() below.
+      // If the client resets the connection during that async auth window
+      // (ECONNRESET/EPIPE — a closed browser tab, a flaky mobile reconnect, an L4/L7
+      // health check), the socket would emit 'error' with no listener → Node throws
+      // → uncaughtException → the worker exits. Over hours of real client churn that
+      // is a statistical certainty. A no-op destroy guard makes it a non-event.
+      socket.on("error", () => { try { socket.destroy(); } catch { /* already gone */ } });
+
       const url = new URL(request.url || "", `http://${request.headers.host}`);
 
       if (url.pathname !== "/ws") {

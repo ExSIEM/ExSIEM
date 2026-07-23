@@ -2,6 +2,68 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.456.0] - 2026-07-23
+
+### Fixed (Round 312 — adversarial "dies-after-hours" reliability audit: five long-uptime failure modes)
+A three-front adversarial audit (Postgres layer, I/O/FD/disk, process-crash safety)
+swept every remaining way the platform could degrade or go blank over long uptime,
+beyond the memory leaks already fixed in 2.454.0. Five real, independent findings —
+each of which *alone* can produce "all pages fail/return zeros/blank after hours" —
+plus a process-level backstop. The audit also confirmed the ingest, detection, DB,
+syslog, WebSocket, SSE, and shutdown paths are otherwise comprehensively bounded.
+
+- **Session store opened its own uncounted Postgres pool → `max_connections` overflow (HIGH).**
+  `server/auth.ts` created the `connect-pg-simple` store with a `conString`, which
+  makes it spin up its **own `pg.Pool` at the pg default `max:10`, per worker** —
+  entirely invisible to the F-001 connection budget (`server/db.ts`) and its
+  reassuring "80 ≤ 100, OK" log. On the default 8-worker deployment that is up to
+  **80 extra, uncounted connections** on top of the ~80 counted → ~160 attempted vs
+  Postgres `max_connections=100`. Under sustained authenticated load over hours the
+  cluster crosses the limit; Postgres refuses new backends; session lookups and read
+  queries fail → pages return zeros / hang / 401. **Fix:** the session store now
+  reuses the shared, budget-clamped main `pool` (`import { pool } from "./db"`), so
+  every connection is inside the budget. Verified live: the `sessions` table is
+  created through the shared pool and login works.
+- **WebSocket-upgrade handler could crash a worker on a client reset during auth (HIGH).**
+  `server/websocket.ts` `server.on("upgrade", …)` `await`ed `checkSessionAuth()`
+  (an async DB/session lookup) before `ws.handleUpgrade` attached its socket error
+  handling — leaving the raw socket with **no `'error'` listener during the auth
+  window**. A TCP reset in that window (`ECONNRESET`/`EPIPE` — a closed browser tab,
+  a flaky mobile reconnect, an L4/L7 health-check RST) emits `'error'` with no
+  listener → `uncaughtException` → the worker exits. Over hours of real client churn
+  it is a statistical certainty, and correlated network blips drop several workers at
+  once. **Fix:** attach `socket.on("error", () => socket.destroy())` at the top of the
+  handler, before the await (the TCP syslog path already did this).
+- **File-descriptor leak on aborted object downloads → `EMFILE` (MEDIUM).**
+  `server/objectStorage.ts` `downloadObject()` piped a read stream to the response but
+  never destroyed the source when the **client** aborted (`pipe()` doesn't tear down
+  the source on premature destination close, and a client abort surfaces as `res`
+  `'close'`/`'error'`, not `stream` `'error'`). Each aborted download (navigated away,
+  cancelled export, proxy timeout) orphaned an FD until it timed out; over hours →
+  `EMFILE: too many open files` → new requests fail. **Fix:** destroy the source on
+  `res` `'close'`/`'error'`.
+- **`/tmp` fill + plaintext-at-rest on cold-tier decrypt error path (LOW-MEDIUM).**
+  `server/coldTierQuery.ts` wrote each decrypted encrypted-cold segment to
+  `os.tmpdir()` and cleaned it up **inline at the function tail**, so a throw in a
+  reader (corrupt segment, worker-pool error) skipped cleanup — a repeatedly-failing
+  query filled `/tmp` over time (→ Postgres + app both fail) and left decrypted
+  plaintext behind. **Fix:** the cleanup now runs in a `finally`.
+- **Process-level backstop (defense in depth).** `server/index.ts`:
+  transient socket faults (`ECONNRESET`/`EPIPE`/`ECONNABORTED`/`ETIMEDOUT`/`ERR_STREAM`)
+  are added to the `uncaughtException` recoverable-pattern set so no unguarded emitter
+  `'error'` can ever be fatal; and the HTTP server gets an `'error'` handler with an
+  `EADDRINUSE` bind-retry so a lingering port during a rolling restart can't become a
+  boot crash-loop.
+
+### Notes
+- Verification: new gate invariant **#542** (`996/996`); tsc clean; smoke **13,882**;
+  full stack rebuilt and booted on real Postgres in 2-worker cluster mode — health up,
+  no session/pool errors, `sessions` table created via the shared pool, login route
+  serving. The audit's "verified correctly-bounded" list (winston rotation caps, ingest
+  spool disk cap, syslog/WS/SSE connection caps, all `pool.connect()` releases in
+  `finally`, bounded transactions with `statement_timeout`, guarded emitter `'error'`
+  events, graceful shutdown) is recorded for operators.
+
 ## [2.455.0] - 2026-07-23
 
 ### Changed (Round 311 — self-healing cluster: the platform can never go permanently blank)

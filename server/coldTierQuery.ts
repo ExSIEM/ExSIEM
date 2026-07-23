@@ -219,6 +219,7 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
   let rows: ColdRow[] = [];
   let bytesRead = 0;
 
+  try {
   // ── 3a. Parquet reader — column-projected, bounded by limit ──────────
   if (parquetFiles.length > 0 && rows.length < limit) {
     const pq = await searchParquetFiles(parquetFiles, {
@@ -269,11 +270,16 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
     }
   }
 
-  // Wipe per-query decrypted plaintext from /tmp. Done last so the
-  // reader has had its time. Failure is non-fatal — OS will eventually
-  // reclaim the tmp dirs.
-  for (const d of tmpDecryptDirs) {
-    fs.rm(d, { recursive: true, force: true }).catch(() => {});
+  } finally {
+    // Wipe per-query decrypted plaintext from /tmp. In a `finally` so it ALWAYS
+    // runs — if a reader throws (corrupt segment, worker-pool error) the decrypted
+    // copies would otherwise be left behind, and a repeatedly-failing query would
+    // fill /tmp over hours (→ Postgres + app both fail) and leave plaintext at
+    // rest. Failure of the wipe itself is non-fatal. Done here (after the readers)
+    // so the reader has had its time.
+    for (const d of tmpDecryptDirs) {
+      fs.rm(d, { recursive: true, force: true }).catch(() => {});
+    }
   }
 
   return {

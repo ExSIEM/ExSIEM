@@ -8,6 +8,7 @@ import session from "express-session";
 import type { Express, RequestHandler, Request } from "express";
 import memoize from "memoizee";
 import connectPg from "connect-pg-simple";
+import { pool } from "./db";
 import { storage } from "./storage";
 import { auditLog, securityLog, performanceLog, errorLog } from "./logger";
 import { SecurityEvents, authLimiter } from "./security";
@@ -168,8 +169,19 @@ const getOidcConfig = memoize(
 
 const sessionTtl = 7 * 24 * 60 * 60 * 1000; // 1 week in ms
 const pgStore = connectPg(session);
+// Reuse the SHARED, budget-clamped main pool (server/db.ts) instead of passing
+// `conString` — with a conString, connect-pg-simple spins up its OWN pg.Pool at
+// the pg default max:10 PER WORKER, entirely invisible to the F-001 connection
+// budget. On the default 8-worker deployment that is up to 80 extra, uncounted
+// connections on top of the ~80 counted ones → ~160 attempted vs Postgres
+// max_connections=100. Under sustained authenticated load over hours the cluster
+// crosses max_connections; Postgres then refuses new backends, session lookups
+// and read queries fail, and pages return zeros / hang / 401 — while the db.ts
+// budget log still says "80 ≤ 100, OK". Sharing the pool keeps every connection
+// inside the budget. Every authenticated request already hits this pool for its
+// session, so there is no new contention — just correct accounting.
 const globalSessionStore = new pgStore({
-  conString: process.env.DATABASE_URL,
+  pool,
   createTableIfMissing: true,
   ttl: sessionTtl / 1000,        // connect-pg-simple expects seconds
   pruneSessionInterval: 3600,    // prune expired rows every hour (seconds)

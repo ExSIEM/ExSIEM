@@ -123,6 +123,17 @@ export class ObjectStorageService {
         }
       });
 
+      // Destroy the source read stream when the client goes away. pipe() does
+      // NOT tear down the source on premature destination close, and a client
+      // abort surfaces as res 'close'/'error' — not as a stream 'error' — so
+      // without this each aborted download (navigated away, cancelled export,
+      // proxy timeout) orphans the underlying read + its FD until it times out.
+      // Over hours of downloads that climbs to EMFILE ("too many open files")
+      // and new requests — including the UI — start failing.
+      const _cleanup = () => { if (!stream.destroyed) stream.destroy(); };
+      res.on("close", _cleanup);
+      res.on("error", _cleanup);
+
       stream.pipe(res);
     } catch (error) {
       objLog.error(`Error downloading file: ${(error as any)?.message ?? String((error as any))}`, { stack: (error as any)?.stack });

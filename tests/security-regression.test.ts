@@ -6713,6 +6713,37 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "cluster: the old permanent give-up-to-zero path is removed");
 }
 
+// ── 542. "Dies after hours" reliability audit fixes: pool budget, socket guards, FD/tmp cleanup (Round 312) ──
+{
+  // Five confirmed long-uptime failure modes found by an adversarial reliability
+  // audit, each of which independently produces "all pages fail/blank after hours".
+  // (A1) Session store must reuse the budgeted pool, not open its own uncounted one.
+  const au = read("server/auth.ts");
+  ok(/import \{ pool \} from "\.\/db";/.test(au),
+    "auth: imports the shared budgeted pool from db");
+  ok(/new pgStore\(\{\s*pool,/.test(au) && !/new pgStore\(\{\s*conString:/.test(au),
+    "auth: session store reuses the shared pool (no uncounted per-worker pg pool that overflows max_connections)");
+  // (C1) WebSocket upgrade must guard the raw socket BEFORE the async auth window.
+  const ws = read("server/websocket.ts");
+  ok(/socket\.on\("error", \(\) => \{ try \{ socket\.destroy\(\); \} catch/.test(ws)
+     && ws.indexOf('socket.on("error"') < ws.indexOf("checkSessionAuth(request)"),
+    "websocket: raw upgrade socket has an 'error' guard before the async checkSessionAuth (no worker crash on a reset during auth)");
+  // (C2 backstop) Transient socket faults are never fatal at process level.
+  const ix = read("server/index.ts");
+  ok(/ECONNRESET\|EPIPE\|ECONNABORTED/.test(ix),
+    "index: uncaughtException recoverable-patterns include transient socket errors (never kill a worker)");
+  ok(/server\.on\("error", \(err: any\) =>/.test(ix) && /EADDRINUSE/.test(ix),
+    "index: HTTP server has an 'error' handler with EADDRINUSE bind-retry (no boot crash-loop)");
+  // (B1) Aborted downloads must destroy the source stream (FD-leak → EMFILE).
+  const os2 = read("server/objectStorage.ts");
+  ok(/res\.on\("close", _cleanup\)/.test(os2) && /res\.on\("error", _cleanup\)/.test(os2),
+    "objectStorage: download destroys the source read stream on client abort (no FD leak → EMFILE)");
+  // (B2) Cold-tier decrypt tmp cleanup must run in a finally (disk + plaintext hygiene).
+  const ct = read("server/coldTierQuery.ts");
+  ok(/\} finally \{[\s\S]{0,600}fs\.rm\(d, \{ recursive: true, force: true \}\)/.test(ct),
+    "coldTierQuery: /tmp decrypted-segment cleanup runs in a finally (no /tmp fill on the error path)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
