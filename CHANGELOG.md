@@ -2,6 +2,33 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.468.0] - 2026-07-23
+
+### Fixed (Round 324 — causality timeline returned reverse-chronological for the fallback paths)
+Multi-agent audit of incident narrative/causality and data-export/forensics/backup. The
+export/forensics/backup lane traced clean (forensic-bundle HMAC binds the full custody
+envelope not just the evidence hash; verify uses timingSafeEqual after a length check;
+every export/backup query is tenant-scoped and unrecognized non-tenant tables fail
+closed; truncation is surfaced via headers/flags; CSV formula-injection is defanged and
+download filenames sanitized; all data-download routes carry auth + role + tenant
+gates). One ordering defect fixed:
+
+- **`causalityEngine.analyzeOffense` returned the incident timeline non-chronologically (MEDIUM).**
+  `collectEvents` builds the event set by concatenating three NEWEST-first blocks
+  (alerts `desc(createdAt)`, anomalies `desc(detectedAt)`, logs `desc(timestamp)`), so
+  the filtered `relevantEvents` inherit a reverse/non-chronological order. The
+  successful attack-chain return sorts ascending inside `buildChains`, but the two
+  early-return fallbacks — taken for the common small offense (`< MIN_EVENTS_FOR_CHAIN`
+  events, or no chain built) — returned that raw order directly into the API's
+  `timeline` field (`POST /api/causality/offense/:id`), listing later effects before
+  earlier causes (e.g. a 12:00 alert ahead of an 08:00 log). This violates the engine's
+  documented "reconstructs the chronological sequence of events" contract.
+  - **Fix:** sort `relevantEvents` ascending by `timestamp` once before the fallback
+    returns (the chain path re-sorts its own copy inside `buildChains`, so it's a no-op
+    there). Invariant **#561**.
+
+Gates: tsc `--noEmit` clean; security-regression **1,048/1,048** (invariant #561 added).
+
 ## [2.467.0] - 2026-07-23
 
 ### Fixed (Round 323 — SOAR executors could target an unresolved {{token}} literal and report success)

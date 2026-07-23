@@ -7039,6 +7039,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   }
 }
 
+// ── 561. Causality analyzeOffense returns the timeline in chronological order (Round 324) ──
+{
+  // collectEvents concatenates three newest-first blocks (alerts/anomalies/logs), so
+  // the filtered relevantEvents are non-chronological. The two early-return fallbacks
+  // (< MIN_EVENTS_FOR_CHAIN, or no chains) surfaced that raw order to the `timeline`
+  // API field — effects before causes. relevantEvents must be sorted ascending by
+  // timestamp before those returns (the chain path re-sorts inside buildChains).
+  const ce = stripComments(read("server/causalityEngine.ts"));
+  ok(/relevantEvents\.sort\(\(a, b\) => a\.timestamp\.getTime\(\) - b\.timestamp\.getTime\(\)\)/.test(ce),
+    "causalityEngine.ts: analyzeOffense must sort relevantEvents chronologically before the fallback timeline returns");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -672,6 +672,14 @@ export async function analyzeOffense(offenseId: string, tenantId: string): Promi
     (offense.source && (e.sourceIp === offense.source || e.hostname === offense.source))
   );
 
+  // Order the timeline CHRONOLOGICALLY. collectEvents concatenates three newest-first
+  // blocks (alerts, anomalies, logs), so relevantEvents inherits a non-chronological
+  // order — the two early-return fallbacks below surface it directly to the `timeline`
+  // API field, listing later effects before earlier causes. The successful-chain path
+  // sorts inside buildChains (which re-sorts its own copy, so this is a no-op there);
+  // sort ascending once here so every return path honors the "chronological" contract.
+  relevantEvents.sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
+
   if (relevantEvents.length < CONFIG.MIN_EVENTS_FOR_CHAIN) {
     return { chain: null, chainId: null, rootCause: null, timeline: relevantEvents, attackZone: offenseIps };
   }
