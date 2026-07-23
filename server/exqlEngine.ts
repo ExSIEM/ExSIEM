@@ -3655,6 +3655,41 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         const useDistinctOnDedup = dedupPipeAhead && dedupIsDbField && !eventstatsBeforeDedup;
         const dedupCol = useDistinctOnDedup ? (securityLogs as any)[dedupField!] : null;
 
+        // ── `tail N` end-selection fix (single-tier / non-fan-out path) ──────────
+        // A plain `... | tail N` (no head, not pooled, not aggregated) must return the
+        // OLDEST N rows — the opposite end from `head N`. The fetch below limits to N in
+        // the natural newest-first order, so the later `slice(-N)` (line ~3840) is a
+        // no-op on an N-length array and `tail N` silently returned the SAME newest N as
+        // `head N`. Reverse the DB fetch order so it returns the oldest N directly
+        // (bounded at N — no full-table scan); rows are restored to newest-first in
+        // memory after post-processing so output ordering matches head / the pooled-tail
+        // path (line ~3741). When the query is long-range enough to fan out to the
+        // ClickHouse / cold Parquet tiers, multi-tier tail reversal is NOT yet supported
+        // (those merges are head-oriented), so keep the existing behavior for that rare
+        // combination rather than mix tiers incorrectly — this guard also keeps the
+        // head/default and fan-out paths byte-identical.
+        let tailOnlyPlain = !needsPool && !aggPipe && !skipDbAgg
+          && parsed.pipes.some(p => p.type === "tail")
+          && !parsed.pipes.some(p => p.type === "head");
+        if (tailOnlyPlain && clickhouse.isEnabled && parsed.timeRange?.start) {
+          let boundaryDays = CH_FANOUT_DAYS;
+          try {
+            if (tenantId) {
+              const { getWarmRetentionDays } = await import("./storageTieringEngine");
+              boundaryDays = Math.min(CH_FANOUT_DAYS, await getWarmRetentionDays(tenantId));
+            }
+          } catch { /* keep CH_FANOUT_DAYS on error */ }
+          const longRange = (Date.now() - parsed.timeRange.start.getTime()) > boundaryDays * 86_400_000;
+          if (longRange || _CH_PRIMARY_ON) tailOnlyPlain = false; // fan-out would engage
+        }
+        const plainOrderCol = !tailOnlyPlain ? orderCol
+          : sortPipe?.type === "timeline" ? asc(securityLogs.timestamp)
+          : (sortPipe && sortFieldIsDB) ? (sortPipe.args.direction === "asc"
+              ? desc(sql.raw(`"${dbColName(sortField)}"`))
+              : asc(sql.raw(`"${dbColName(sortField)}"`)))
+          : asc(securityLogs.timestamp);
+        const plainTiebreak = tailOnlyPlain ? asc(securityLogs.id) : desc(securityLogs.id);
+
         // Count + data run in parallel — eliminates one full DB round-trip per query
         const dataQuery = dedupCol
           // Cap the DISTINCT ON scan: without this a `logs | dedup <field>` with no
@@ -3669,7 +3704,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // security logs routinely share a timestamp (same ms / bulk ingest) and
             // Postgres does not guarantee a deterministic order among equal sort keys,
             // so without this, page N and N+1 could skip or duplicate rows.
-            : db.select().from(securityLogs).where(where).orderBy(orderCol, desc(securityLogs.id)).limit(fetchLimit).offset(dbFetchOffset);
+            : db.select().from(securityLogs).where(where).orderBy(plainOrderCol, plainTiebreak).limit(fetchLimit).offset(dbFetchOffset);
 
         const [cntRows, fetchedRows] = await Promise.all([
           db.select({ count: sql<number>`count(*)::int` }).from(securityLogs).where(where),
@@ -3840,6 +3875,10 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           if (pipe.type === "head") rows = rows.slice(0, pipe.args.n);
           else if (pipe.type === "tail") rows = pipe.args.n > 0 ? rows.slice(-pipe.args.n) : [];
         }
+        // For the tail-only fetch we selected the oldest N by fetching oldest-first;
+        // restore newest-first ordering so output matches head / the pooled tail path.
+        // (Guarded to the non-fan-out path — see tailOnlyPlain above; fan-out never sets it.)
+        if (tailOnlyPlain) rows.reverse();
 
         // ── ClickHouse fan-out: query cold data for long-range queries ──────
         // Fan-out only applies to plain log row queries (not aggregations/timecharts,

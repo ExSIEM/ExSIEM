@@ -2,6 +2,58 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.459.0] - 2026-07-23
+
+### Fixed (Round 315 — SOAR cooldown race + ExQL `tail N` returned the wrong end)
+A multi-agent audit of the ExQL query engine, SOAR playbook execution, and
+auth/session/tenant-isolation middleware. The auth/tenant-isolation lane traced
+clean — every path fails closed (DB-backed role/tenant re-read per request,
+session regeneration on privilege transitions, mass-assignment whitelists, API
+keys hard-bound to their own tenant). Two verified defects were fixed:
+
+- **SOAR auto-trigger cooldown did not throttle under an alert storm (HIGH).**
+  In `checkPlaybookTriggers`, the cooldown check read
+  `MAX(created_at) FROM soar_playbook_executions` under only the **per-entity**
+  advisory lock (keyed on `entity.id`). Two alerts with **different** entity IDs
+  — precisely the alert storm cooldown exists to defend against — run in parallel
+  transactions that never serialize on that lock: under READ COMMITTED neither
+  sees the other's uncommitted `running` row, so both read the same stale "last
+  run", both pass the cooldown check, and both fire the playbook — **double-firing
+  containment actions** (block_ip / isolate_host / disable_user) despite a
+  configured `cooldownMinutes`. The code already fixed this exact race for the
+  concurrency `COUNT(*)` check by taking a playbook-level lock (`concLockKey`),
+  but that lock was acquired *after* the cooldown read and *only* when
+  `maxConcurrentExecutions > 0`.
+  - **Fix:** hoist the playbook-level `concLockKey` lock to run **unconditionally
+    and BEFORE** the cooldown read, so every entity of the playbook serializes on
+    the throttle regardless of whether a concurrency cap is set. Lock ordering
+    (`lockInt` then `concLockKey`) is consistent for all callers → no deadlock;
+    the redundant second acquisition inside the `maxConc > 0` branch was removed.
+  - Invariant **#545** asserts the lock is acquired before the cooldown read and
+    not inside the `if (maxConc > 0)` branch.
+
+- **ExQL `tail N` returned the NEWEST N (identical to `head N`), not the oldest (HIGH correctness).**
+  On the logs hot path, `tail N` used N as the DB fetch limit in the natural
+  newest-first order, then applied `rows.slice(-N)` — a no-op on an N-length
+  array. So `logs last 24h | tail 3` returned the same 3 newest rows as
+  `head 3`; an analyst asking for the oldest events in a window silently got the
+  newest.
+  - **Fix:** for a tail-only, non-pooled, non-aggregated query, reverse the DB
+    fetch order so it returns the oldest N directly (bounded at N — no full-table
+    scan), then restore newest-first ordering in memory so output matches `head` /
+    the pooled-tail path. The multi-tier ClickHouse/cold-Parquet fan-out path
+    (head-oriented merges) is explicitly guarded to keep its behavior
+    byte-identical; multi-tier `tail` and the entity-source `tail` sites
+    (offenses/alerts/anomalies/…) are triaged as backlog.
+  - **Runtime-proven** against live Postgres: with 10 logs at increasing
+    timestamps, `tail 3` → the 3 oldest (`log-3,2,1`), `head 3` → the 3 newest
+    (`log-10,9,8`), distinct — the pre-fix output was identical.
+  - Invariant **#546** asserts the tail-only end-selection branch, the tail-aware
+    order, and the in-memory reverse.
+
+Gates: tsc `--noEmit` clean; security-regression **1,019/1,019** (invariants
+#545, #546 added).
+
 ## [2.458.0] - 2026-07-23
 
 ### Fixed (Round 314 — /roles security controls were a dead mockup, now wired or honestly disabled)

@@ -1419,6 +1419,23 @@ export async function checkPlaybookTriggers(
           const lockRes = await tx.execute(sql`SELECT pg_try_advisory_xact_lock(${lockInt})`);
           if (!(lockRes as any).rows?.[0]?.pg_try_advisory_xact_lock) return; // another worker holds it
 
+          // Playbook-level serialization lock — acquire UNCONDITIONALLY and BEFORE the
+          // cooldown check. The per-entity lock above (lockInt) keys on entity.id, so two
+          // alerts with DIFFERENT entity ids run in parallel transactions that don't
+          // serialise on it — both would read the same pre-commit MAX(created_at) below,
+          // both pass the cooldown throttle, and both fire (double containment). This is
+          // the EXACT race the concurrency COUNT(*) check already had to defend against
+          // with this same lock; the cooldown read must sit under it too. Taking it here
+          // (not lazily inside the maxConc>0 branch) means every entity of this playbook
+          // serialises on the throttle regardless of whether a concurrency cap is set.
+          // Lock ordering is consistent (lockInt then concLockKey for every caller), so
+          // no deadlock; the first tx through inserts its 'running' row and commits,
+          // releasing the xact lock, and the next tx then sees that committed row.
+          const concLockKey = parseInt(
+            createHash("sha256").update(`soar:concurrent:${playbook.id}`).digest("hex").slice(0, 15), 16
+          ) % 9007199254740991;
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(${concLockKey})`);
+
           // Re-check cooldown from DB to handle burst triggers within same tick
           if (playbook.cooldownMinutes) {
             // Count EVERY run that occurred within the window, not just
@@ -1450,17 +1467,10 @@ export async function checkPlaybookTriggers(
           // — an action storm (block_ip/isolate_host/webhook).
           const maxConc = (playbook as any).maxConcurrentExecutions ?? 0;
           if (maxConc > 0) {
-            // The outer advisory lock is keyed per ENTITY (dedupKey includes
-            // entity.id), so two alerts with DIFFERENT entity ids run in parallel
-            // transactions that don't serialise on it — both would COUNT(*) the
-            // same running total, both see running<maxConc, and both insert,
-            // blowing past the cap. Take a SECOND lock keyed on the playbook only
-            // (same key executePlaybook uses) so every entity of this playbook
-            // serialises on the concurrency check itself.
-            const concLockKey = parseInt(
-              createHash("sha256").update(`soar:concurrent:${playbook.id}`).digest("hex").slice(0, 15), 16
-            ) % 9007199254740991;
-            await tx.execute(sql`SELECT pg_advisory_xact_lock(${concLockKey})`);
+            // The playbook-level concLockKey lock acquired above (before the cooldown
+            // read) already serialises every entity of this playbook, so the COUNT(*)
+            // running total below is consistent — two distinct-entity alerts can no
+            // longer both read the same total and blow past the cap.
             const runRes = await tx.execute(sql`
               SELECT COUNT(*)::int AS n FROM soar_playbook_executions
               WHERE playbook_id = ${playbook.id} AND status = 'running'

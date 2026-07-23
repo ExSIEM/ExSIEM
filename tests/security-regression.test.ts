@@ -6802,6 +6802,42 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "roles: the bare handler-less switch forms are removed");
 }
 
+// ── 545. SOAR cooldown throttle serializes across distinct entities (Round 315) ──
+{
+  // The auto-trigger cooldown check reads MAX(created_at) to decide whether the
+  // playbook already ran inside its cooldown window. The per-entity advisory lock
+  // (keyed on entity.id) does NOT serialize two alerts with DIFFERENT entity ids,
+  // so both read the same pre-commit MAX and both fire — double containment despite
+  // the cooldown. The playbook-level lock (concLockKey) must be acquired
+  // UNCONDITIONALLY and BEFORE the cooldown read (not lazily inside the
+  // maxConcurrentExecutions>0 branch, which is where it used to live) so every
+  // entity of the playbook serializes on the throttle.
+  const soar = stripComments(read("server/soarEngine.ts"));
+  const lockIdx = soar.indexOf("pg_advisory_xact_lock(${concLockKey})");
+  const coolIdx = soar.indexOf("MAX(created_at) AS last_exec");
+  const maxConcIdx = soar.indexOf("if (maxConc > 0)");
+  ok(lockIdx > 0 && coolIdx > 0 && lockIdx < coolIdx,
+    "soarEngine.ts: the playbook-level concLockKey lock must be acquired BEFORE the cooldown MAX(created_at) read");
+  // And it must be acquired unconditionally — not gated behind `if (maxConc > 0)`.
+  ok(lockIdx > 0 && maxConcIdx > 0 && lockIdx < maxConcIdx,
+    "soarEngine.ts: concLockKey acquisition must not sit inside the `if (maxConc > 0)` branch (cooldown must serialize even with no concurrency cap)");
+}
+
+// ── 546. ExQL `tail N` returns the OLDEST N (opposite end from head), not newest (Round 315) ──
+{
+  // The logs hot path fetched N rows in newest-first order then did rows.slice(-N),
+  // a no-op on an N-length array — so `tail N` silently returned the SAME newest N
+  // as `head N`. `tail` must select the OTHER end: reverse the fetch order so the DB
+  // returns the oldest N directly (bounded), then restore newest-first in memory.
+  const eq = stripComments(read("server/exqlEngine.ts"));
+  ok(/(let|const)\s+tailOnlyPlain\s*=/.test(eq),
+    "exqlEngine.ts: the tail-only-plain end-selection branch must exist");
+  ok(/orderBy\(plainOrderCol,\s*plainTiebreak\)/.test(eq),
+    "exqlEngine.ts: the plain logs fetch must use the tail-aware plainOrderCol/plainTiebreak");
+  ok(/if\s*\(tailOnlyPlain\)\s*rows\.reverse\(\)/.test(eq),
+    "exqlEngine.ts: the tail-only fetch must restore newest-first ordering after slicing");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
