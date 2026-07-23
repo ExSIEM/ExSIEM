@@ -7017,6 +7017,28 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "data-fields.tsx: the field list must render a capped slice (filteredFields from allFilteredFields), not the full set");
 }
 
+// ── 560. SOAR entity-targeting executors ignore unresolved {{token}} literals (Round 323) ──
+{
+  // The exec context isn't flattened, so a bare {{username}}/{{sourceIp}} in a step
+  // config survives as the literal string. `config.x || triggerData.y` then picks the
+  // truthy literal over the real entity — wrong-entity containment / garbage IOCs that
+  // report success. block_ip/isolate_host guard inline with !startsWith("{{"); the
+  // sibling executors must route their target through the shared resolvedTarget().
+  const soar = stripComments(read("server/soarEngine.ts"));
+  ok(/function resolvedTarget\(/.test(soar) && /!s\.startsWith\("\{\{"\)/.test(soar),
+    "soarEngine.ts: resolvedTarget must treat an unresolved {{token}} literal as absent");
+  for (const site of [
+    /const username = resolvedTarget\(config\.username\)/,          // disable_user
+    /const ioc = resolvedTarget\(config\.ioc\) \|\| context\.triggerData\?\.sourceIp/, // add_to_watchlist
+    /const target = resolvedTarget\(config\.target\)/,              // collect_evidence
+    /const ioc = resolvedTarget\(config\.ioc\) \|\| fieldTarget/,   // enrichment
+    /const entityId = resolvedTarget\(config\.entityId\)/,          // tag_entity
+    /const ip = resolvedTarget\(config\.ip\)/,                      // rate_limit
+  ]) {
+    ok(site.test(soar), `soarEngine.ts: an entity-targeting executor must route its target through resolvedTarget (${site})`);
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

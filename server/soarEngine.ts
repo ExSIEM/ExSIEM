@@ -162,6 +162,19 @@ function resolveConfig(config: Record<string, any>, context: Record<string, any>
   return resolveVars(config, context) as Record<string, any>;
 }
 
+// Treat an UNRESOLVED interpolation literal ("{{token}}") as ABSENT. The execution
+// context is NOT flattened, so a bare `{{username}}`/`{{sourceIp}}` in a step config
+// can't resolve and survives as the literal string. An entity-targeting executor that
+// does `config.x || triggerData.y` then picks the truthy literal over the fallback and
+// operates on a nonexistent entity while reporting success (wrong-entity containment,
+// garbage IOCs). block_ip/isolate_host guard against this inline with the same
+// `!startsWith("{{")` check; this shares it across the sibling executors.
+function resolvedTarget(v: any): string | undefined {
+  if (v == null) return undefined;
+  const s = String(v);
+  return s.length > 0 && !s.startsWith("{{") ? s : undefined;
+}
+
 // Reserved execution-context keys + prototype-pollution guards. Any playbook-authored key
 // that would write into the shared context object (set_variable name, storeAs alias) is
 // checked against this set so a name like __proto__/constructor/prototype can never touch
@@ -523,7 +536,7 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         // a "enrich the destination IP / CVE" step silently enriched triggerData
         // .sourceIp instead. `ioc` still wins for explicitly-authored steps.
         const fieldTarget = config.field ? context.triggerData?.[config.field] : undefined;
-        const ioc = config.ioc || fieldTarget || context.triggerData?.sourceIp || context.triggerData?.hostname;
+        const ioc = resolvedTarget(config.ioc) || fieldTarget || context.triggerData?.sourceIp || context.triggerData?.hostname;
         if (!ioc) throw new Error("No IOC specified for enrichment");
         // Query local IOC database for matching entries
         const iocRows = await db.execute(sql`
@@ -719,7 +732,7 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
       }
 
       case "disable_user": {
-        const username = config.username || context.triggerData?.user;
+        const username = resolvedTarget(config.username) || context.triggerData?.user;
         if (!username) throw new Error("No username specified for disable_user");
         if (config.apiUrl) {
           if (!(await isAllowedSoarUrl(config.apiUrl))) throw new Error("disable_user API URL is not allowed");
@@ -762,7 +775,7 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
       }
 
       case "add_to_watchlist": {
-        const ioc = config.ioc || context.triggerData?.sourceIp;
+        const ioc = resolvedTarget(config.ioc) || context.triggerData?.sourceIp;
         // ioc_entries.type is a mixed-case enum (IP/Domain/URL/Hash/Email/…) and the
         // hot-path matcher (refreshIocCache) filters type IN ('IP','Domain'), so a
         // lowercase "ip" would never match even once stored. Normalise to canonical
@@ -814,7 +827,7 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
       }
 
       case "collect_evidence": {
-        const target = config.target || context.triggerData?.sourceIp || context.triggerData?.hostname;
+        const target = resolvedTarget(config.target) || context.triggerData?.sourceIp || context.triggerData?.hostname;
         if (!target) throw new Error("No target specified for collect_evidence");
         const evidenceLogs = await storage.getSecurityLogsPaginated({
           tenantId: context.tenantId,
@@ -835,7 +848,7 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
 
       case "tag_entity": {
         const entityType = config.entityType || "alert";
-        const entityId = config.entityId || context.triggerData?.id || context.triggerEntityId;
+        const entityId = resolvedTarget(config.entityId) || context.triggerData?.id || context.triggerEntityId;
         const tag = config.tag || "soar-tagged";
         if (!entityId) throw new Error("No entityId specified for tag_entity");
         if (entityType === "alert") {
@@ -854,7 +867,7 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
       }
 
       case "rate_limit": {
-        const ip = config.ip || context.triggerData?.sourceIp;
+        const ip = resolvedTarget(config.ip) || context.triggerData?.sourceIp;
         if (!ip) throw new Error("No IP specified for rate_limit");
         const limitRps = config.requestsPerSecond || 10;
         const durationMin = config.durationMinutes || 60;

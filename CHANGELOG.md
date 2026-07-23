@@ -2,6 +2,36 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.467.0] - 2026-07-23
+
+### Fixed (Round 323 — SOAR executors could target an unresolved {{token}} literal and report success)
+Multi-agent audit of the SOAR action executors and provisioning/licensing/quota. The
+provisioning/licensing/quota lane traced clean (every quota/limit comparison uses the
+correct boundary and the correct source; no feature gate fails open; no expired license
+grants access). One verified executor-logic defect fixed:
+
+- **Entity-targeting executors operated on an unresolved `{{token}}` literal (wrong-entity containment, HIGH).**
+  The SOAR execution context (`{ playbookName, tenantId, triggerData, executionId }`)
+  is NOT flattened, so a bare `{{username}}` / `{{sourceIp}}` / `{{hostname}}` in a step
+  config cannot resolve and survives as the literal string (the shipped playbook pack
+  itself authors user/IP steps with exactly this `{{token}}` convention). `block_ip` and
+  `isolate_host` guard against this inline (`!String(x).startsWith("{{")`, falling back
+  to the trigger entity), but the sibling executors did `config.x || triggerData.y` —
+  and because the literal `"{{username}}"` is truthy it **won over the real entity**:
+  - `disable_user` reported a successful account-disable for a user literally named
+    `{{username}}`; the real account was never disabled or flagged.
+  - `add_to_watchlist` persisted a garbage IOC valued `"{{sourceIp}}"` into `ioc_entries`
+    (`persisted:true`), which then mis-feeds IOC enrichment ranking.
+  - `rate_limit`, `enrichment`, `tag_entity`, `collect_evidence` similarly acted on / raised
+    alerts for the literal token.
+  - **Fix:** added a shared `resolvedTarget()` helper (treats an unresolved `{{token}}`
+    as absent) and routed all six executors' target selection through it, so the
+    trigger-entity fallback wins — the same guarantee `block_ip`/`isolate_host` already
+    had. Logic-proven (7/7): unresolved literals fall back to the real entity, explicit
+    authored values still win, missing/empty configs fall back. Invariant **#560**.
+
+Gates: tsc `--noEmit` clean; security-regression **1,047/1,047** (invariant #560 added).
+
 ## [2.466.0] - 2026-07-23
 
 ### Fixed (Round 322 — UI hang: unbounded data-fields render)
