@@ -1126,35 +1126,48 @@ function startWindowsEventWatcher() {
       // Strict `>` (was `>=`) so the event sitting exactly on the cursor boundary
       // isn't re-fetched and re-emitted as a duplicate each poll.
       const timeFilter = `and TimeCreated[@SystemTime > '${lastWinEventTime}']`;
-      // /c cap raised 20 → 500: a busy host/DC produces far more than 20 logon
-      // events per 30s poll, and the cursor then advances past them — at /c:20
-      // every event beyond the newest 20 in an interval was permanently missed.
-      const cmd = `wevtutil qe Security "/q:*[System[(EventID=4624 or EventID=4625 or EventID=4634) ${timeFilter}]]" /f:text /rd:true /c:500 2>nul`;
-      // Capture the cursor BEFORE issuing the query. wevtutil snapshots the log at
-      // query time but the callback runs later (up to the 8s timeout on a busy
-      // DC); advancing the cursor to the callback wall-clock skipped every auth
-      // event written in that window — permanently missed by the next poll's
-      // `> cursor` filter (silent loss of 4624/4625/4634). Advancing to the
-      // pre-query time instead can only re-fetch events already inside this
-      // result's window (bounded duplicates during a slow poll), which for a
-      // security sensor is the correct trade — over-deliver rather than drop
-      // logon/failed-logon events. Strict `>` still de-dups the boundary event.
-      const polledAt = new Date().toISOString();
+      // Oldest-first (/rd:false) + XML output. Two properties matter here:
+      //   1. /rd:false — the /c cap keeps the OLDEST events in the window, not
+      //      the newest. With /rd:true a burst larger than /c (e.g. a 4625
+      //      password-spray producing thousands of failed logons in one 30s
+      //      poll) returned the newest /c and the cursor then jumped past the
+      //      rest, permanently dropping the START of the spray — the most
+      //      forensically important events. Oldest-first means the remainder
+      //      stays in `(cursor, now]` and drains on the following polls.
+      //   2. /f:xml — the rendered text `Date:` field is machine-LOCAL time,
+      //      but the cursor is compared as UTC `@SystemTime`. Advancing the
+      //      cursor from a local-time value would skew it by the TZ offset
+      //      (skipping or infinitely re-fetching events). The XML
+      //      `<TimeCreated SystemTime='…Z'/>` attribute is UTC ISO-8601, so we
+      //      can feed it straight back into the `> cursor` filter.
+      const cmd = `wevtutil qe Security "/q:*[System[(EventID=4624 or EventID=4625 or EventID=4634) ${timeFilter}]]" /f:xml /rd:false /c:500 2>nul`;
       exec(cmd, { encoding: "utf8", timeout: 8000 }, (err, stdout) => {
         if (err || !stdout) return; // don't advance the cursor on failure
-        lastWinEventTime = polledAt;
-        const lines = stdout.split("\n").filter((l) => l.trim());
-        let current = [];
-        for (const line of lines) {
-          if (line.startsWith("Event[")) {
-            if (current.length > 0) {
-              processWindowsEvent(current.join("\n"));
-              current = [];
-            }
+        // Each record is a self-contained `<Event …>…</Event>` element (no XML
+        // prolog, no wrapping root). Split on the top-level `<Event ` start tag
+        // — `\b` prevents matching `<EventID>`, `<EventData>`, `<EventRecordID>`
+        // (all followed by a word char, no boundary), so only the real element
+        // (followed by a space before `xmlns`) splits.
+        const blocks = stdout
+          .split(/(?=<Event\b)/)
+          .filter((b) => b.includes("</Event>"));
+        // Advance the cursor to the newest event ACTUALLY returned, not to
+        // wall-clock. When the batch is capped (burst > /c), the newest
+        // returned event is older than "now", so the next poll resumes
+        // mid-burst and drains the tail — no silent loss. When it isn't capped,
+        // the newest returned event is the last real event, so we never skip an
+        // event written after it but before the query snapshot.
+        let maxSystemTime = null;
+        for (const block of blocks) {
+          processWindowsEvent(block);
+          const tsMatch = block.match(/SystemTime=['"]([^'"]+)['"]/);
+          if (tsMatch && (maxSystemTime === null || tsMatch[1] > maxSystemTime)) {
+            maxSystemTime = tsMatch[1];
           }
-          current.push(line);
         }
-        if (current.length > 0) processWindowsEvent(current.join("\n"));
+        // Only advance on a parseable timestamp; otherwise keep the cursor and
+        // re-fetch next poll (bounded duplicates) rather than risk skipping.
+        if (maxSystemTime) lastWinEventTime = maxSystemTime;
       });
     } catch (err) {
       // Non-fatal — Windows may not have wevtutil
@@ -1166,10 +1179,19 @@ function startWindowsEventWatcher() {
 }
 
 function processWindowsEvent(eventText) {
-  const isFailure = eventText.includes("4625");
-  const isLogon = eventText.includes("4624");
-  const userMatch = eventText.match(/Account Name:\s*(\S+)/);
-  const username = userMatch ? userMatch[1] : "unknown";
+  // eventText is a single `<Event>…</Event>` XML block from `wevtutil … /f:xml`.
+  // Match the EventID element specifically — `includes("4625")` would false-fire
+  // on a record ID, SID, or timestamp digit that happens to contain the string.
+  const idMatch = eventText.match(/<EventID[^>]*>(\d+)<\/EventID>/);
+  const eventId = idMatch ? idMatch[1] : "";
+  const isFailure = eventId === "4625";
+  const isLogon = eventId === "4624";
+  // 4624/4625/4634 carry the account under the TargetUserName EventData field.
+  // Fall back to the rendered "Account Name:" line for any text-format input.
+  const userMatch =
+    eventText.match(/<Data Name=['"]TargetUserName['"]>([^<]*)<\/Data>/) ||
+    eventText.match(/Account Name:\s*(\S+)/);
+  const username = userMatch && userMatch[1] ? userMatch[1] : "unknown";
 
   enqueue({
     message: isFailure

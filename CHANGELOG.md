@@ -2,6 +2,46 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.470.0] - 2026-07-23
+
+### Fixed (Round 327 — Windows endpoint agent dropped the start of a logon burst)
+Multi-agent audit of the endpoint-agent collectors and the AI/ML model-routing/
+failover path. The AI lane traced clean (routing tiers correct; failover never
+retries the same provider; retry loops terminate; JSON validation returns
+`valid:false` rather than silent success; cache keys tenant-scoped). One data-loss
+defect fixed in the Windows auth-event watcher:
+
+- **`agent/exsiem-agent.js` `pollWindowsEvents` permanently dropped the oldest
+  events of any burst larger than the page cap (HIGH — silent auth-event loss).**
+  The watcher queried the Security log **newest-first (`/rd:true`) with a hard
+  `/c:500` cap** and then advanced its cursor to wall-clock (`polledAt`). When a
+  single 30-second poll produced more than 500 matching 4624/4625/4634 events —
+  exactly the shape of a **4625 password-spray or brute-force burst** — wevtutil
+  returned only the *newest* 500 and the cursor jumped past the remainder, so the
+  **oldest events (the onset of the attack) were never shipped**. This is the same
+  watermark/page-cap loss pattern fixed for the EDR pollers in Round 318, on the
+  agent side.
+  - Fixed by reading **oldest-first (`/rd:false`)** so the `/c` cap keeps the
+    *oldest* events in the window, and advancing the cursor to the **newest event
+    actually returned** — a burst larger than the cap now drains over successive
+    polls instead of losing its tail.
+  - Switched the query output to **`/f:xml`**: the rendered-text `Date:` field is
+    machine-**local** time, but the cursor is compared as UTC `@SystemTime`;
+    advancing from a local-time value would skew the cursor by the TZ offset
+    (skipping or infinitely re-fetching events). The XML
+    `<TimeCreated SystemTime='…Z'/>` attribute is UTC ISO-8601 and feeds straight
+    back into the `> cursor` filter.
+  - `processWindowsEvent` now parses the XML EventID (matching the specific
+    `<EventID>N</EventID>` element, not a bare `includes("4625")` substring that
+    could false-fire on a record ID/SID/timestamp digit) and the account from the
+    `TargetUserName` EventData field, with a text `Account Name:` fallback.
+  - **Logic-proven**: two concatenated XML records split correctly with no false
+    split on `<EventID>`/`<EventData>`/`<EventRecordID>`; EventID/username parse
+    correctly (4625→failure/alice, 4624→logon/bob); the cursor advances to the
+    newest returned `SystemTime` (`10:00:05`, not the older `10:00:01`).
+  - New invariant **#563** (oldest-first `/rd:false`, XML `SystemTime` cursor, no
+    wall-clock advance). Security gate **1,055/1,055**; tsc clean.
+
 ## [2.469.0] - 2026-07-23
 
 ### Fixed (Round 325 — /api/hunts 500 on unvalidated alertThreshold)

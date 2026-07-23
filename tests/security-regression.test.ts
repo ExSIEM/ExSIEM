@@ -7066,6 +7066,26 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "huntWorkbenchRoutes.ts: PUT /api/hunts (sanitizeHuntUpdates) must coerce alertThreshold before update");
 }
 
+// ── 563. Windows auth-event watcher drains bursts oldest-first, no tail/head drop (Round 327) ──
+{
+  // pollWindowsEvents queried /rd:true (newest-first) with a /c:500 cap and then
+  // advanced the cursor to wall-clock (polledAt). A burst larger than the cap
+  // (a 4625 password-spray) returned only the newest 500 and the cursor skipped
+  // the rest — permanently dropping the START of the spray. The fix reads
+  // oldest-first (/rd:false) so the cap keeps the oldest events, and advances the
+  // cursor to the newest event ACTUALLY returned (UTC SystemTime from /f:xml),
+  // so the remainder drains on the following polls instead of being lost.
+  const ag = stripComments(read("agent/exsiem-agent.js"));
+  ok(/\/rd:false/.test(ag) && !/\/rd:true/.test(ag),
+    "exsiem-agent.js: Windows event query must read oldest-first (/rd:false) so the /c cap keeps the oldest burst events");
+  ok(/\/f:xml/.test(ag),
+    "exsiem-agent.js: Windows event query must use /f:xml so the cursor advances from UTC SystemTime, not local-time text Date");
+  ok(/SystemTime=\['"\]/.test(ag) && /lastWinEventTime = maxSystemTime/.test(ag),
+    "exsiem-agent.js: cursor must advance to the newest returned event's SystemTime (drains bursts), not to wall-clock polledAt");
+  ok(!/lastWinEventTime = polledAt/.test(ag),
+    "exsiem-agent.js: must not advance the Windows event cursor to wall-clock (skips the un-returned tail of a capped burst)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
