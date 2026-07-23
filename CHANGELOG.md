@@ -2,6 +2,20 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.453.0] - 2026-07-23
+
+### Fixed (Round 309 — UI degrades over time: WebSocket provider re-render storm)
+Reported: "serious UI issues after time" — the app grows progressively sluggish/unresponsive the longer a tab stays open. Root cause is a re-render storm in the app-wide WebSocket provider (`client/src/hooks/use-websocket.tsx`):
+- `lastMessage` was React state updated via `setLastMessage()` on **every** inbound message (alerts, rule matches, live feed). Since `WebSocketProvider` wraps the entire app, each packet re-rendered the whole tree — continuously, on a live SOC dashboard. `lastMessage` has **no consumer** anywhere, so the churn bought nothing. Now backed by a ref (still exposed on the context for API compatibility), updated without `setState`; message delivery to components already flows through the `globalHandlers` `subscribe()` registry, independent of this value.
+- The context `value` object was rebuilt every render, so every consumer re-rendered and every `useEffect([…, ws])` (e.g. `useRealtimeUpdates`) tore down and re-established its subscriptions each render. Now memoized (`useMemo`) on the connection state + the `useCallback`-stable methods, so it changes only when the connection actually changes.
+- `useRealtimeUpdates` keyed its subscribe effect on the `channels` array identity; callers pass inline `[...]` literals (new ref each render), forcing a resubscribe every render. Now keyed on the channel **contents** (`channels.join`).
+
+Net effect: inbound WebSocket traffic no longer drives app-wide React renders, so a long-lived dashboard stays responsive instead of degrading over time.
+
+### Verified (Round 309)
+- `tests/websocket-rerender.test.ts` (7/7, source-invariant): no `setLastMessage` per message, ref-backed `lastMessage`, memoized context value depending on connection state + stable callbacks, and content-keyed channel subscriptions.
+- tsc clean; client `vite build` clean; security gate green.
+
 ## [2.452.0] - 2026-07-23
 
 ### Fixed (Round 308 — feature pages stop breaking after an update: stale-chunk self-heal)
