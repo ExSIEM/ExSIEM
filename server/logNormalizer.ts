@@ -542,6 +542,15 @@ const _NORM_FIELD_ALIASES: Record<string, string> = {
 // bulky text duplicates that would bloat winlog.event_data / IOC scans.
 const _NORM_SKIP_KEYS = new Set(["raw", "rawLine", "originalMessage", "message", "parserUsed", "gateReason"]);
 
+// Prototype-pollution guard. A log record can arrive as parsed JSON (JSON.parse
+// materializes an OWN enumerable `__proto__` key), and copying such a key into a
+// plain object via bracket assignment (`obj[k] = v`) triggers the `[[Set]]`
+// prototype trap — poisoning that object's prototype chain, which the alias-probe
+// reads (getNestedValue/pick) then surface as spoofed normalized fields (a fake
+// src_ip / user / action injected into the stored event). We never treat these
+// names as data keys, so skip them wherever attacker-controlled keys are copied.
+const _DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 // Keys already represented by first-class columns/sections — never duplicated
 // into labels by the residual harvest.
 const _RESIDUAL_SKIP = new Set([
@@ -566,7 +575,7 @@ export function normalizeParsedLine(
       const keys = Object.keys(extraRaw);
       if (keys.length <= 200) {
         for (const k of keys) {
-          if (!_NORM_SKIP_KEYS.has(k) && extraRaw[k] != null) flat[k] = extraRaw[k];
+          if (!_NORM_SKIP_KEYS.has(k) && !_DANGEROUS_KEYS.has(k) && extraRaw[k] != null) flat[k] = extraRaw[k];
         }
       }
     }
@@ -597,7 +606,7 @@ export function normalizeParsedLine(
       let m: RegExpExecArray | null;
       while (n < _RESIDUAL_MAX && (m = _RESIDUAL_KEY_RE.exec(rawText)) !== null) {
         const key = m[1].toLowerCase();
-        if (_RESIDUAL_SKIP.has(key)) continue;
+        if (_RESIDUAL_SKIP.has(key) || _DANGEROUS_KEYS.has(m[1])) continue;
         let v = m[2];
         if (v.startsWith('"') && v.endsWith('"')) v = v.slice(1, -1);
         if (!v) continue;
@@ -747,7 +756,7 @@ function doNormalize(raw: Record<string, unknown>, opts?: { skipIocScan?: boolea
 
   const eventData: Record<string, string> = {};
   for (const [k, v] of Object.entries(raw)) {
-    if (v !== null && v !== undefined && typeof v !== "object") {
+    if (v !== null && v !== undefined && typeof v !== "object" && !_DANGEROUS_KEYS.has(k)) {
       eventData[k] = String(v);
     }
   }

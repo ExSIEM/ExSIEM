@@ -69,6 +69,8 @@ jobs:
         run: npx tsx tests/parser-affinity.test.ts
       - name: Universal normalization (ECS tree on every ingest path + OCSF bridge)
         run: npx tsx tests/universal-normalization.test.ts
+      - name: Normalizer prototype-pollution guard (no __proto__ field injection on ingest)
+        run: npx tsx tests/normalizer-proto-pollution.test.ts
       - name: Parser health (per-source distribution, fallback rate, drift detection)
         run: npx tsx tests/parser-health.test.ts
       - name: RFC3164 timezone determinism (UTC interpretation, offset override)
