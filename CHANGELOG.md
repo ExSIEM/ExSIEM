@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.474.0] - 2026-07-23
+
+### Fixed (Round: button-audit closeout — 4 brittle regression tests, QA-001..QA-004)
+The 2.447.0 "every feature button" audit distilled 37 defects: 33 dead/deceptive UI controls (all already remediated in-tree — e.g. the `/roles` MFA/session/SSO panel) and 4 "PASS_WITH_STALE_TEST" QA items. The 4 were RED in CI: the underlying security fixes are present and correct, but each test asserted against exact source text / a fixed-size window that a later refactor shifted out of range. Repaired to track current behavior without loosening coverage:
+- **`tests/oidc-account-takeover.test.ts`** — matches the `passwordHash → SSO_LINK_REFUSED` guard against the whole `storage.ts` instead of a 1200-char slice anchored on a catch-block string that an added comment pushed the guard past.
+- **`tests/session-cookie-secret-hardening.test.ts`** — the cookie is served without Secure only in the `'auto'` case, which is exactly when the boot warning fires; assert on `cookieSecure === 'auto'` (implementation moved from static Secure to `secure: auto`) and widen the `getSession` window so `secure: cookieSecure` stays in range.
+- **`tests/sso-email-rebind-guard.test.ts`** — allow additional fields in the `upsertUser` opts object (the signature grew a `defaultRole` alongside `emailVerified`).
+- **`tests/notification-rate-cap.test.ts`** — widen the `dispatchAlertNotifications` head window past the newly-added simulated-alert guard so the `notificationRateExceeded` early-return is still matched.
+
+All four pass; tsc clean; security gate green. This closes the last open items from the button audit.
+
 ## [2.473.0] - 2026-07-23
 
 ### Fixed (Round 330 — ExQL long-range fan-out re-sorts the tier merge by the requested order)
