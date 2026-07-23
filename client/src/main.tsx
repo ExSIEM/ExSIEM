@@ -11,6 +11,11 @@ createRoot(document.getElementById("root")!).render(
 
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js").catch(() => {});
+    // Pass the build version so the SW's cache name changes each deploy — this is
+    // what lets its `activate` handler purge the previous build's cache instead of
+    // serving stale, content-hashed chunks that the new server no longer has (the
+    // cause of ChunkLoadErrors / feature pages that "don't load" after an update).
+    const v = typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "dev";
+    navigator.serviceWorker.register(`/sw.js?v=${encodeURIComponent(v)}`).catch(() => {});
   });
 }

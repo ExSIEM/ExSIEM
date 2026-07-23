@@ -5,8 +5,23 @@
  * - Background sync for queued failed API requests
  */
 
-const CACHE_NAME = "exsiem-v1";
-const SHELL_URLS = ["/", "/dashboard", "/siem-alerts", "/offenses"];
+// Cache name is derived from the build version passed at registration time
+// (`/sw.js?v=<appVersion>`). A constant name (the old "exsiem-v1") meant the
+// `activate` purge below NEVER fired across deploys, so old content-hashed chunks
+// and a stale index.html were served indefinitely — the running tab then asked
+// for chunk hashes the new server no longer has, producing ChunkLoadErrors and
+// "new feature pages don't load." Versioning the cache makes each deploy install
+// a fresh SW that purges the previous cache.
+const SW_VERSION = new URL(self.location.href).searchParams.get("v") || "1";
+const CACHE_NAME = "exsiem-" + SW_VERSION;
+// Only precache the app entry. Do NOT precache route HTML (/dashboard, …): those
+// documents embed the current chunk hashes, so a stale copy would reference dead
+// chunks. Navigations are network-first (see below) and only fall back to cache
+// when genuinely offline.
+const SHELL_URLS = ["/"];
+// Content-hashed immutable assets (a given filename always maps to the same
+// bytes) are safe to cache-first. NOTE: navigation documents (index.html / route
+// HTML) are deliberately handled network-first, never cache-first.
 const STATIC_EXTENSIONS = [".js", ".css", ".png", ".jpg", ".svg", ".ico", ".woff2", ".woff", ".ttf"];
 
 // ── Install: pre-cache shell pages ──────────────────────────────────────────
