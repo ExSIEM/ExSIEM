@@ -2,6 +2,36 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.473.0] - 2026-07-23
+
+### Fixed (Round 330 — ExQL long-range fan-out re-sorts the tier merge by the requested order)
+Closes the ExQL tier-fan-out correctness cluster started in Round 329. A long-range
+query fetches Postgres (hot/warm) and ClickHouse/cold rows independently — PG by the
+requested `orderBy`, the historical tier always `timestamp DESC` — then concatenates
+and slices with NO re-sort. Two ordering defects (MEDIUM-HIGH):
+
+- **Any non-default sort was violated across the tier seam.** `logs | sort
+  threatScore desc last 90d` returned a score-5 recent PG row ahead of a score-100
+  cold row, because the concat appends every cold row after the PG page and nothing
+  re-orders the result before it's returned.
+- **`sort timestamp asc` silently dropped the genuinely-oldest rows.** CH was fetched
+  newest-first (`timestamp DESC`) and PG filled the page, so `concat().slice(limit)`
+  cut off the far (oldest) end of the range that `asc` is supposed to surface first.
+
+Fixed by re-sorting the merged result by the requested DB sort field before every
+slice — all three merge sites (CH fan-out, cold-gap-fill after CH, Parquet-cold) via
+a shared `sortMergedTierRows` — and fetching ClickHouse **oldest-first** when the
+effective sort is `timestamp asc` (`orderDir` is a typed `"ASC" | "DESC"`, safely
+whitelisted in `clickhouseClient.ts`). Default `timestamp desc` is unchanged (the
+re-sort is a no-op on already-ordered rows); computed-field sorts (already applied
+before fan-out, and the tier rows don't carry the field) are left untouched; null
+sort values sink to the end in both directions.
+
+- **Logic-proven** (5/5): threatScore-desc orders 100 before 5 across tiers;
+  timestamp-asc puts the older cold row first; default keeps newest-first;
+  computed-field order preserved; null sort values sink to the end. New invariant
+  **#567**; security gate **1,075/1,075**; tsc clean.
+
 ## [2.472.0] - 2026-07-23
 
 ### Fixed (Round 329 — ExQL long-range fan-out IP-filter correctness + webhook drop accounting)

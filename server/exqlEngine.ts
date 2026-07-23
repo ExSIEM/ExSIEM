@@ -3610,6 +3610,37 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         const orderCol = sortPipe?.type === "timeline" ? desc(securityLogs.timestamp) :
           (sortPipe && sortFieldIsDB) ? (sortPipe.args.direction === "asc" ? asc(sql.raw(`"${dbColName(sortField)}"`)) : desc(sql.raw(`"${dbColName(sortField)}"`))) :
           desc(securityLogs.timestamp);
+        // Direction of the effective tier sort (timeline forces newest-first).
+        const tierSortAsc = sortPipe?.type !== "timeline" && sortPipe?.args?.direction === "asc";
+        // Re-sort the PG + historical-tier merge by the requested order before the
+        // final slice. The tiers are fetched independently (PG by orderCol, CH/cold
+        // by timestamp), so a plain concat interleaves them wrong: e.g. `sort
+        // threatScore desc` put a score-5 PG row ahead of a score-100 cold row, and
+        // `sort timestamp asc` cut the genuinely-oldest rows at the slice boundary.
+        // Only for DB sort fields — a computed-field sort was already applied before
+        // fan-out and the tier rows don't carry the field. Default (no sort) re-sorts
+        // to timestamp desc, which is already the merged order, so it's a no-op.
+        const sortMergedTierRows = (arr: any[]): any[] => {
+          if (sortPipe && !sortFieldIsDB && rawSortField) return arr;
+          const col = sortField; // a SECURITY_LOG_DB_FIELDS name, or "timestamp"
+          arr.sort((a, b) => {
+            const av = a[col], bv = b[col];
+            if (av == null && bv == null) return 0;
+            if (av == null) return 1;
+            if (bv == null) return -1;
+            let diff: number;
+            if (col === "timestamp") {
+              diff = new Date(av).getTime() - new Date(bv).getTime();
+            } else if (typeof av === "number" && typeof bv === "number") {
+              diff = av - bv;
+            } else {
+              const an = Number(av), bn = Number(bv);
+              diff = (!Number.isNaN(an) && !Number.isNaN(bn)) ? an - bn : String(av).localeCompare(String(bv));
+            }
+            return tierSortAsc ? diff : -diff;
+          });
+          return arr;
+        };
 
         // Limit — expand fetch pool when post-query filtering (dedup, ioclookup, computed where) is active
         const headPipe = parsed.pipes.find(p => p.type === "head" || p.type === "tail");
@@ -3967,7 +3998,10 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 limit: Math.min(queryLimit, 5000),
                 offset: 0,
                 orderBy: "timestamp",
-                orderDir: "DESC",
+                // Fetch oldest-first when the effective sort is `timestamp asc`, so
+                // the genuinely-oldest cold rows are retrieved (not the newest N that
+                // a fixed DESC would return and the asc re-sort could never recover).
+                orderDir: (tierSortAsc && sortField === "timestamp") ? "ASC" : "DESC",
               }),
             ]);
 
@@ -4020,7 +4054,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // in memory — CH only received level/source/sourceIp/search, so without this
             // a long-range `action:denied` returned every historical row unfiltered.
             const chFiltered = filterTierRows(chFresh, tierResidualFilters);
-            rows = rows.concat(chFiltered).slice(0, queryLimit);
+            rows = sortMergedTierRows(rows.concat(chFiltered)).slice(0, queryLimit);
             // CH's count() only applied the pushed-down predicates (level/source/
             // sourceIp/search), so when residual filters are present (action/port/
             // user/protocol/`| where`) chTotal counts the UNFILTERED window — grossly
@@ -4100,7 +4134,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                   }));
                 const gapFiltered = filterTierRows(gapNorm, tierResidualFilters);
                 if (gapFiltered.length > 0) {
-                  rows = rows.concat(gapFiltered).slice(0, requestedLimit);
+                  rows = sortMergedTierRows(rows.concat(gapFiltered)).slice(0, requestedLimit);
                   totalCount += gapFiltered.length;
                   (fanoutMeta as any) = {
                     ...(fanoutMeta as any),
@@ -4182,7 +4216,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               const pgIds = new Set(rows.map((r: any) => r.id).filter((v: any) => v != null));
               const coldDeduped = coldFiltered.filter((r: any) => r.id == null || !pgIds.has(r.id));
               // concat instead of spread — see fanout merge above for rationale.
-              rows = rows.concat(coldDeduped).slice(0, requestedLimit);
+              rows = sortMergedTierRows(rows.concat(coldDeduped)).slice(0, requestedLimit);
               totalCount += coldDeduped.length;
               fanoutMeta = {
                 enabled: true,

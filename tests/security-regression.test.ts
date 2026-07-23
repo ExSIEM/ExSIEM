@@ -7156,6 +7156,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "productionSiem.ts: BOTH handlers must flip source status to 'error' when the writer sheds every event");
 }
 
+// ── 567. ExQL long-range fan-out re-sorts the tier merge by the requested order (Round 330) ──
+{
+  // The fan-out concatenates PG rows (sorted by orderCol) with CH/cold rows (always
+  // fetched timestamp DESC) then slices — WITHOUT re-sorting. So `sort threatScore
+  // desc` put a score-5 PG row ahead of a score-100 cold row, and `sort timestamp
+  // asc` cut the genuinely-oldest rows at the slice boundary (CH fetched newest-first
+  // while PG filled the page). Fix: re-sort the merge by the requested DB sort field
+  // before every slice, and fetch CH oldest-first when the sort is `timestamp asc`.
+  const eq = stripComments(read("server/exqlEngine.ts"));
+  ok(/const sortMergedTierRows = \(arr: any\[\]\): any\[\] =>/.test(eq),
+    "exqlEngine.ts: must define sortMergedTierRows to re-order the PG+tier merge");
+  ok((eq.match(/sortMergedTierRows\(rows\.concat\(/g) || []).length >= 3,
+    "exqlEngine.ts: all three tier merge sites (CH, gap-fill, cold) must re-sort before slicing");
+  ok(/orderDir: \(tierSortAsc && sortField === "timestamp"\) \? "ASC" : "DESC"/.test(eq),
+    "exqlEngine.ts: CH fan-out must fetch oldest-first for a timestamp-ascending sort");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
