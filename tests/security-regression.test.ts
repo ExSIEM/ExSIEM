@@ -7114,6 +7114,48 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "agents: View Activity opens the agent live-query dialog");
 }
 
+// ── 565. ExQL long-range fan-out honors ip:/net:/cidr: IP filters on historical tiers (Round 329) ──
+{
+  // The tier fan-out (CH/cold) only pushes a few equality fields down and re-applies
+  // the rest in memory via filterTierRows. Two IP-filter defects lived there:
+  //  (1) `ip:X` pushes a sourceIp==X AND destinationIp==X *pair* (means "X as source
+  //      OR destination"). Residual AND dropped every historical row where X was only
+  //      one side, and pushing sourceIp=X to CH fetched ONLY source-side matches — so
+  //      a long-range `ip:X` hunt returned nothing from the historical tiers (silent
+  //      false-negative / missed detection).
+  //  (2) `_cidr` (net:/cidr:/ip:X/N) was never applied to tier rows (not a safe field,
+  //      never pushed down) — a long-range `net:10.0.0.0/24` returned EVERY historical
+  //      row regardless of subnet (false positives + inflated totals).
+  const eq = stripComments(read("server/exqlEngine.ts"));
+  // In-memory CIDR containment helper exists and filterTierRows applies _cidr + the ip pair.
+  ok(/function ipInCidr\(/.test(eq),
+    "exqlEngine.ts: must have an in-memory ipInCidr() to re-apply CIDR filters to historical-tier rows");
+  ok(/const cidrFilters = filters\.filter\(f => f\.field === "_cidr"\)/.test(eq),
+    "exqlEngine.ts: filterTierRows must collect and apply _cidr filters (net:/cidr:/ip:X/N)");
+  ok(/const srcIdx = safe\.findIndex\(f => f\.field === "sourceIp"/.test(eq) &&
+     /String\(r\.destinationIp \?\? ""\)\.toLowerCase\(\) !== ipEither/.test(eq),
+    "exqlEngine.ts: filterTierRows must OR the ip:X source/dest pair (not AND) on tier rows");
+  // The source_ip push-down must be suppressed for the ip:X pair (else dest-side matches never fetched).
+  ok(/const _ipEitherPair = !!_srcIpEq && !!_dstIpEq && _srcIpEq\.value === _dstIpEq\.value/.test(eq),
+    "exqlEngine.ts: must detect the ip:X either-side pair before tier push-down");
+  ok((eq.match(/_ipEitherPair \? undefined : parsed\.filters\.find\(f => f\.field === "sourceIp"/g) || []).length >= 3,
+    "exqlEngine.ts: all three tier push-down sites (CH, gap-fill, cold) must suppress source_ip for the ip:X pair");
+}
+
+// ── 566. Webhook ingest records dropped events + error status on writer saturation (Round 329) ──
+{
+  // POST /api/siem/log-sources/:id/webhook guarded its source-health UPDATE on
+  // `accepted > 0` and never wrote eventsDropped, so a saturated webhook source read
+  // as healthy with zero drops in GET /log-sources[/health] — diverging from the
+  // sibling /ingest handler. Mirror it: update on accepted OR dropped, record drops,
+  // flip to 'error' when fully shed.
+  const ps = stripComments(read("server/routes/productionSiem.ts"));
+  ok((ps.match(/eventsDropped: dropped > 0\s*\?\s*sql`COALESCE\(\$\{logIngestionSources\.eventsDropped\}, 0\) \+ \$\{dropped\}`/g) || []).length >= 2,
+    "productionSiem.ts: BOTH the webhook and /ingest handlers must record eventsDropped on writer saturation");
+  ok((ps.match(/dropped > 0 && accepted === 0 \? 'error' : 'active'/g) || []).length >= 2,
+    "productionSiem.ts: BOTH handlers must flip source status to 'error' when the writer sheds every event");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

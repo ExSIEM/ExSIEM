@@ -780,20 +780,31 @@ router.post("/log-sources/:id/webhook", apiLimiter, async (req: Request, res: Re
     const { accepted, dropped } = batchLogWriter.enqueueMany(entries);
 
     // Immediately update health counters (batchLogWriter also updates on flush
-    // via sourceType match, but we update here too for instant UI feedback)
-    if (accepted > 0) {
+    // via sourceType match, but we update here too for instant UI feedback).
+    // Mirror the /ingest handler: also record drops and flip to 'error' on full
+    // saturation. Guarding on `accepted > 0` alone left `eventsDropped` at 0 for
+    // a webhook source no matter how many events the writer shed, so a saturated
+    // source read as healthy with zero drops in GET /log-sources[/health] — a
+    // divergence from every other ingest surface, which the response already
+    // reports via `dropped`.
+    if (accepted > 0 || dropped > 0) {
       const windowStart = source.hourlyWindowStart;
       const windowAge = windowStart ? now.getTime() - new Date(windowStart).getTime() : Infinity;
       const resetHourly = windowAge > 3600_000; // reset rolling window every hour
       await db.update(logIngestionSources)
         .set({
-          lastEventAt: now,
-          eventsReceived: sql`COALESCE(${logIngestionSources.eventsReceived}, 0) + ${accepted}`,
-          eventsLastHour: resetHourly
-            ? accepted
-            : sql`COALESCE(${logIngestionSources.eventsLastHour}, 0) + ${accepted}`,
-          hourlyWindowStart: resetHourly ? now : (source.hourlyWindowStart ?? now),
-          status: 'active',
+          lastEventAt: accepted > 0 ? now : undefined,
+          eventsReceived: accepted > 0
+            ? sql`COALESCE(${logIngestionSources.eventsReceived}, 0) + ${accepted}`
+            : undefined,
+          eventsLastHour: accepted > 0
+            ? (resetHourly ? accepted : sql`COALESCE(${logIngestionSources.eventsLastHour}, 0) + ${accepted}`)
+            : undefined,
+          hourlyWindowStart: accepted > 0 ? (resetHourly ? now : (source.hourlyWindowStart ?? now)) : undefined,
+          eventsDropped: dropped > 0
+            ? sql`COALESCE(${logIngestionSources.eventsDropped}, 0) + ${dropped}`
+            : undefined,
+          status: dropped > 0 && accepted === 0 ? 'error' : 'active',
           updatedAt: now,
         })
         .where(and(eq(logIngestionSources.id, sourceId), eq(logIngestionSources.tenantId, source.tenantId)));

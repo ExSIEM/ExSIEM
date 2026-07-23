@@ -2,6 +2,46 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.472.0] - 2026-07-23
+
+### Fixed (Round 329 — ExQL long-range fan-out IP-filter correctness + webhook drop accounting)
+Multi-agent audit of the ExQL engine + ClickHouse/cold-tier read path and the
+ingest/batch-writer/quota lane. The ingest lane traced clean (dual-write
+partial-failure accounting via `_pgOnly` retry-before-success, backpressure/drop
+signalling honored on every ingest surface, EPS sliding-window arithmetic, durable
+ingest-queue exactly-once via atomic CTE + ON CONFLICT, per-entry tenant scoping).
+Two HIGH IP-filter defects in the tier fan-out plus one LOW ingest stat divergence:
+
+- **`ip:X` returned nothing from the historical tiers on any long-range query
+  (HIGH — silent false-negative / missed detection).**
+  The `ip:X` shortcut pushes a `sourceIp==X` AND `destinationIp==X` pair meaning
+  "X as source OR destination" (the hot/warm SQL path OR-joins it at
+  `exqlEngine.ts` ~3386). But the fan-out pushed `sourceIp=X` down to ClickHouse
+  (fetching ONLY source-side rows) and `filterTierRows` re-applied both filters
+  with AND, so any cold/CH row where X was only one side was dropped. Fixed by
+  suppressing the `source_ip` push-down for the detected `ip:X` pair at all three
+  fan-out sites (CH, gap-fill, cold) and OR-ing the pair in `filterTierRows`.
+- **`net:`/`cidr:`/`ip:X/N` returned EVERY historical row regardless of subnet
+  (HIGH — false-positives + inflated totalCount).**
+  The `_cidr` filter was neither pushed down to CH/cold nor in
+  `SAFE_TIER_FILTER_FIELDS`, so `filterTierRows` skipped it entirely and every
+  historical row passed. Fixed with an in-memory IPv4 (uint32 mask) / IPv6 (BigInt
+  mask on the expanded 128-bit address) CIDR-containment matcher — mirroring the
+  hot/warm SQL `<<=` (contained-or-equal), cross-family never contained — applied
+  as an OR over source/destination to every `_cidr` residual.
+- **Webhook ingest never recorded dropped events on writer saturation (LOW —
+  health-stat undercount).** `POST /api/siem/log-sources/:id/webhook` guarded its
+  source-health UPDATE on `accepted > 0` and never wrote `eventsDropped`, so a
+  saturated webhook source read as healthy with zero drops in
+  `GET /log-sources[/health]` — diverging from the `/ingest` handler. Now mirrors
+  it: updates on `accepted || dropped`, records drops, flips status to `error`
+  when the writer sheds every event.
+- **Logic-proven** (18/18): IPv4/IPv6 containment incl. exact `/32`, `/0`,
+  cross-family and malformed inputs; `ip:X` returns both source- and dest-side
+  matches; `net:/24` keeps only in-subnet rows. New invariants **#565/#566**;
+  security gate **1,072/1,072**; tsc clean. Reconciled against concurrent `main`
+  (2.471.0 — Round 328 dead-UI-control audit).
+
 ## [2.471.0] - 2026-07-23
 
 ### Fixed (Round 328 — dead-UI-control audit follow-up: wire the remaining handler-less buttons across 14 pages)

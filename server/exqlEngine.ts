@@ -3925,13 +3925,22 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             ...parsed.filters,
             ...parsed.pipes.filter(p => p.type === "where").map(p => p.args as unknown as Filter),
           ];
+          // `ip:X` (single address) pushes an equal-valued sourceIp/destinationIp
+          // PAIR meaning "X as source OR destination". The historical tiers accept
+          // only a single source_ip push-down, so forwarding sourceIp=X there would
+          // fetch ONLY source-side matches and permanently miss dest-side matches
+          // (source≠X, dest=X). Detect the pair and suppress the source_ip push-down
+          // for it — filterTierRows re-applies the OR in memory over the broader set.
+          const _srcIpEq = parsed.filters.find(f => f.field === "sourceIp" && f.operator === "=");
+          const _dstIpEq = parsed.filters.find(f => f.field === "destinationIp" && f.operator === "=");
+          const _ipEitherPair = !!_srcIpEq && !!_dstIpEq && _srcIpEq.value === _dstIpEq.value;
           if (useFanout) {
             // Extract simple filter values that ClickHouse understands
             const _levelPipe = parsed.pipes.find(p => p.type === "where" && (p.args as any).field === "level" && (p.args as any).operator === "=");
             const levelFilter = parsed.filters.find(f => f.field === "level" && f.operator === "=")?.value
               ?? (_levelPipe ? (_levelPipe.args as any)?.value : undefined);
             const sourceFilter = parsed.filters.find(f => f.field === "source" && f.operator === "=")?.value;
-            const sourceIpFilter = parsed.filters.find(f => f.field === "sourceIp" && f.operator === "=")?.value;
+            const sourceIpFilter = _ipEitherPair ? undefined : parsed.filters.find(f => f.field === "sourceIp" && f.operator === "=")?.value;
             const searchFilter = parsed.filters.find(f => f.field === "message" && f.operator === "contains")?.value
               ?? parsed.pipes.find(p => p.type === "search")?.args?.term as string | undefined;
             const queryLimit = requestedLimit;
@@ -4051,7 +4060,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 const coldEnd = qEnd && qEnd < chHorizon ? qEnd : chHorizon;
                 const gLevel = parsed.filters.find(f => f.field === "level" && f.operator === "=")?.value;
                 const gSource = parsed.filters.find(f => f.field === "source" && f.operator === "=")?.value;
-                const gSourceIp = parsed.filters.find(f => f.field === "sourceIp" && f.operator === "=")?.value;
+                const gSourceIp = _ipEitherPair ? undefined : parsed.filters.find(f => f.field === "sourceIp" && f.operator === "=")?.value;
                 const gCategory = parsed.filters.find(f => f.field === "category" && f.operator === "=")?.value;
                 const gSearch = parsed.filters.find(f => f.field === "message" && f.operator === "contains")?.value
                   ?? parsed.pipes.find(p => p.type === "search")?.args?.term as string | undefined;
@@ -4120,7 +4129,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               const { searchColdTier } = await import("./coldTierQuery");
               const levelFilter = parsed.filters.find(f => f.field === "level" && f.operator === "=")?.value;
               const sourceFilter = parsed.filters.find(f => f.field === "source" && f.operator === "=")?.value;
-              const sourceIpFilter = parsed.filters.find(f => f.field === "sourceIp" && f.operator === "=")?.value;
+              const sourceIpFilter = _ipEitherPair ? undefined : parsed.filters.find(f => f.field === "sourceIp" && f.operator === "=")?.value;
               const categoryFilter = parsed.filters.find(f => f.field === "category" && f.operator === "=")?.value;
               const searchFilter = parsed.filters.find(f => f.field === "message" && f.operator === "contains")?.value
                 ?? parsed.pipes.find(p => p.type === "search")?.args?.term as string | undefined;
@@ -6763,15 +6772,104 @@ const SAFE_TIER_FILTER_FIELDS = new Set([
   "protocol", "port", "user", "message", "threatScore", "hostname", "application",
 ]);
 
+// In-memory CIDR containment mirroring the hot/warm SQL `<<=` (contained-by-or-
+// equal). Returns true iff `ip` is inside `cidr`. IPv4 via a uint32 mask, IPv6 via
+// a BigInt mask on the expanded 128-bit address. Cross-family (v4 ip vs v6 cidr, or
+// vice-versa) is never contained. Used to re-apply net:/cidr:/ip:X/N shortcuts to
+// historical-tier rows — the fan-out can't push a CIDR predicate down to CH/cold.
+function ipv4ToUint32(ip: string): number | null {
+  const m = ip.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return null;
+  const o = [m[1], m[2], m[3], m[4]].map(Number);
+  if (o.some(x => x > 255)) return null;
+  return ((o[0] * 0x1000000) + (o[1] << 16) + (o[2] << 8) + o[3]) >>> 0;
+}
+function ipv6ToBigInt(ip: string): bigint | null {
+  if (!ip.includes(":")) return null;
+  const halves = ip.split("::");
+  if (halves.length > 2) return null; // at most one "::"
+  const head = halves[0] ? halves[0].split(":") : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  let groups: string[];
+  if (halves.length === 2) {
+    const missing = 8 - (head.length + tail.length);
+    if (missing < 1) return null; // "::" must stand for ≥1 zero group
+    groups = [...head, ...Array(missing).fill("0"), ...tail];
+  } else {
+    groups = head;
+  }
+  if (groups.length !== 8) return null;
+  let v = 0n;
+  for (const g of groups) {
+    if (!/^[0-9a-fA-F]{1,4}$/.test(g)) return null;
+    v = (v << 16n) | BigInt(parseInt(g, 16));
+  }
+  return v;
+}
+function ipInCidr(ip: string, cidr: string): boolean {
+  const slash = cidr.lastIndexOf("/");
+  if (slash < 0) return false;
+  const net = cidr.slice(0, slash);
+  const prefix = parseInt(cidr.slice(slash + 1), 10);
+  if (!Number.isFinite(prefix) || prefix < 0) return false;
+  if (ip.includes(":") || net.includes(":")) {
+    // IPv6: both sides must be v6 (a v4 address is never inside a v6 subnet).
+    if (prefix > 128 || ip.includes(":") !== net.includes(":")) return false;
+    const a = ipv6ToBigInt(ip), n = ipv6ToBigInt(net);
+    if (a === null || n === null) return false;
+    if (prefix === 0) return true;
+    const mask = (~0n << BigInt(128 - prefix)) & ((1n << 128n) - 1n);
+    return (a & mask) === (n & mask);
+  }
+  if (prefix > 32) return false;
+  const a = ipv4ToUint32(ip), n = ipv4ToUint32(net);
+  if (a === null || n === null) return false;
+  if (prefix === 0) return true;
+  const mask = (0xffffffff << (32 - prefix)) >>> 0;
+  return ((a & mask) >>> 0) === ((n & mask) >>> 0);
+}
+
 // Re-apply the query's filters to cold/CH tier rows in memory. The fan-out only
 // pushes a handful of equality fields (level/source/sourceIp/category/search) down
 // to the historical tier, so without this a long-range query like
 // `logs last 90d action:denied` (or port:/user:/protocol:) returned EVERY historical
 // row regardless of the filter — over-inclusive, wrong results, inflated totals.
 function filterTierRows(rows: any[], filters: Filter[]): any[] {
-  const residual = filters.filter(f => SAFE_TIER_FILTER_FIELDS.has(f.field));
-  if (residual.length === 0) return rows;
-  return rows.filter(r => residual.every(f => applyInMemoryFilter(r, f)));
+  // `_cidr` (net:/cidr:/ip:X/N) isn't a verbatim row field — applied below as an
+  // in-memory subnet containment over either IP. Without this a long-range
+  // `net:10.0.0.0/24` returned every historical row regardless of subnet.
+  const cidrFilters = filters.filter(f => f.field === "_cidr");
+  const safe = filters.filter(f => SAFE_TIER_FILTER_FIELDS.has(f.field));
+  if (safe.length === 0 && cidrFilters.length === 0) return rows;
+
+  // The `ip:X` shortcut pushes an equal-valued sourceIp/destinationIp PAIR meaning
+  // "X as source OR destination" — the hot/warm SQL path OR-joins it. Applied as a
+  // residual AND it would drop every historical row where X is only one side (a
+  // silent false-negative), so detect the pair and OR it in memory instead.
+  const srcIdx = safe.findIndex(f => f.field === "sourceIp" && f.operator === "=");
+  const dstIdx = safe.findIndex(f => f.field === "destinationIp" && f.operator === "=");
+  let ipEither: string | null = null;
+  let andFilters = safe;
+  if (srcIdx !== -1 && dstIdx !== -1 && safe[srcIdx].value === safe[dstIdx].value) {
+    ipEither = String(safe[srcIdx].value).toLowerCase();
+    andFilters = safe.filter((_, i) => i !== srcIdx && i !== dstIdx);
+  }
+
+  return rows.filter(r => {
+    if (!andFilters.every(f => applyInMemoryFilter(r, f))) return false;
+    if (ipEither !== null &&
+        String(r.sourceIp ?? "").toLowerCase() !== ipEither &&
+        String(r.destinationIp ?? "").toLowerCase() !== ipEither) return false;
+    // Each _cidr filter must contain the source OR destination IP (mirrors the
+    // hot/warm SQL `<<=` OR); multiple CIDR filters AND together.
+    for (const cf of cidrFilters) {
+      const cidr = String(cf.value);
+      const s = r.sourceIp != null && ipInCidr(String(r.sourceIp), cidr);
+      const d = r.destinationIp != null && ipInCidr(String(r.destinationIp), cidr);
+      if (!s && !d) return false;
+    }
+    return true;
+  });
 }
 
 async function applyIOCLookup(rows: any[], field: string, tenantId: string | null): Promise<any[]> {
