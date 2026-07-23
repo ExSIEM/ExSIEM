@@ -63,6 +63,11 @@ function relativeTime(dateStr: string): string {
   return `${Math.floor(diff / 86400)} days ago`;
 }
 
+// Bound the live update-log terminal buffer. It renders every line unvirtualized
+// and smooth-scrolls on each change, so an unbounded append during a long/chatty
+// cluster update froze the tab. 2000 lines is ample scrollback for an update run.
+const MAX_UPDATE_LOG_LINES = 2000;
+
 function nowHHMMSS(): string {
   return new Date().toLocaleTimeString("en-US", {
     hour: "2-digit",
@@ -467,7 +472,12 @@ export default function UpdateCenter() {
       }
 
       const timestamp = nowHHMMSS();
-      setUpdateLog((prev) => [...prev, `[${timestamp}] ${raw}`]);
+      // Cap the live buffer: this terminal renders every line unvirtualized and
+      // smooth-scrolls on each change, so a long/chatty cluster update (thousands
+      // of lines) grew the array + DOM without bound and froze the tab. Keep the
+      // last MAX_UPDATE_LOG_LINES, matching the slice(-N) convention used across
+      // the live client (use-websocket slice(-49), live-logs slice(-maxLogs)).
+      setUpdateLog((prev) => [...prev, `[${timestamp}] ${raw}`].slice(-MAX_UPDATE_LOG_LINES));
     };
 
     es.onerror = () => {
@@ -475,7 +485,7 @@ export default function UpdateCenter() {
       setUpdateLog((prev) => [
         ...prev,
         `[${timestamp}] Connection to update stream lost.`,
-      ]);
+      ].slice(-MAX_UPDATE_LOG_LINES));
       es.close();
     };
 

@@ -415,21 +415,37 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
     setEdges(freshEdges);
   }, [steps, playbook.triggerType, handleDeleteNode, setNodes, setEdges]);
 
-  // Sync node position changes back to steps
+  // Sync node position changes back to steps — ONLY on a settled (drag-end) move.
+  // ReactFlow fires `dimensions` changes right after every setNodes (node
+  // measurement). The previous code wrote steps back on EVERY change, producing a
+  // brand-new steps array each time; that changed the `steps` prop identity, which
+  // re-ran the rebuild effect above, which called setNodes with fresh un-measured
+  // nodes, which triggered another `dimensions` change — an infinite render loop
+  // that pegged a CPU core and froze the Visual Builder the moment it opened (even
+  // with zero steps, since the trigger/end nodes always measure). Ignore
+  // dimensions/select and mid-drag updates; persist once when the drag settles, and
+  // only if a position actually changed (no-op writes would re-arm the loop).
   const handleNodesChange = useCallback(
     (changes: Parameters<typeof onNodesChange>[0]) => {
       onNodesChange(changes);
-      // Persist position changes to steps
+      const settled = changes.filter(
+        (c): c is Extract<typeof c, { type: "position" }> =>
+          c.type === "position" && c.dragging === false && !!c.position,
+      );
+      if (settled.length === 0) return;
+      const posById = new Map(settled.map((c) => [c.id, c.position!]));
+      let changed = false;
       const updatedSteps = steps.map((step) => {
-        const node = nodes.find((n) => n.id === `step-${step.id}`);
-        if (node) {
-          return { ...step, position: { x: node.position.x, y: node.position.y } };
+        const p = posById.get(`step-${step.id}`);
+        if (p && (p.x !== step.position?.x || p.y !== step.position?.y)) {
+          changed = true;
+          return { ...step, position: { x: p.x, y: p.y } };
         }
         return step;
       });
-      onStepsChange(updatedSteps);
+      if (changed) onStepsChange(updatedSteps);
     },
-    [onNodesChange, nodes, steps, onStepsChange],
+    [onNodesChange, steps, onStepsChange],
   );
 
   const handleNodeClick = useCallback(

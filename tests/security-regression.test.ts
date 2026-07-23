@@ -6951,6 +6951,30 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "realtimePipeline.ts: refreshIocCache must index IP IOCs under all canonical variants");
 }
 
+// ── 555. SOAR Visual Builder must not loop node-change → steps → rebuild (Round 320, UI hang) ──
+{
+  // The rebuild effect sets fresh un-measured ReactFlow nodes; ReactFlow then fires
+  // `dimensions` changes on measurement. The node-change handler must NOT write those
+  // back to steps (a new array identity re-runs the rebuild → re-measure → forever,
+  // freezing the tab on open). Sync to steps ONLY on a settled drag-end position move.
+  const sp = read("client/src/pages/soar-playbooks.tsx");
+  ok(/c\.type === "position" && c\.dragging === false && !!c\.position/.test(sp),
+    "soar-playbooks.tsx: handleNodesChange must persist to steps only on a settled (drag-end) position change");
+  ok(!/onNodesChange\(changes\);\s*\n\s*\/\/ Persist position changes to steps\s*\n\s*const updatedSteps = steps\.map/.test(sp),
+    "soar-playbooks.tsx: the unconditional write-back-to-steps that caused the render loop must be gone");
+}
+
+// ── 556. Update-center live log buffer is bounded (Round 320, UI hang) ──
+{
+  // The SSE update terminal renders every line unvirtualized and smooth-scrolls on
+  // each change; an unbounded append during a long/chatty cluster update froze the
+  // tab. The buffer must be capped (matching the slice(-N) convention).
+  const uc = read("client/src/pages/update-center.tsx");
+  ok(/const MAX_UPDATE_LOG_LINES = \d+/.test(uc) &&
+     (uc.match(/\.slice\(-MAX_UPDATE_LOG_LINES\)/g) || []).length >= 2,
+    "update-center.tsx: the SSE updateLog buffer must be capped at MAX_UPDATE_LOG_LINES on every append");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

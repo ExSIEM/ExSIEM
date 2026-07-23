@@ -2,6 +2,43 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.464.0] - 2026-07-23
+
+### Fixed (Round 320 — UI hangs: SOAR Visual Builder freeze + unbounded update terminal)
+Focused front-end audit for freezes/lockups across the freeze categories (live-stream
+buffering, render loops, main-thread compute, refetch storms). The live client is
+overwhelmingly hardened — every WebSocket/EventSource consumer already caps its buffer
+(`slice(-N)`), writes inbound packets to refs (not state) where appropriate, and uses
+capped exponential reconnect backoff; `refetchInterval`s are sane and query keys are
+stable. Two real hang vectors were fixed:
+
+- **SOAR Playbook Visual Builder infinite render loop froze the tab on open (HIGH).**
+  `client/src/pages/soar-playbooks.tsx`: the effect that rebuilds the ReactFlow graph
+  from `steps` calls `setNodes(freshNodes)` with brand-new, un-measured node objects.
+  ReactFlow measures them and fires `onNodesChange` with `dimensions` changes;
+  `handleNodesChange` then wrote the node positions back to `steps` on EVERY change —
+  producing a new `steps` array identity, which re-ran the rebuild effect, which set
+  fresh un-measured nodes again, which re-fired `dimensions`… an unbounded loop with no
+  fixed point. It pegged a CPU core and locked the tab the moment the builder opened
+  (even with zero steps, since the trigger/end nodes always measure).
+  - **Fix:** persist positions back to `steps` ONLY on a settled drag-end position
+    change (`c.type === "position" && c.dragging === false`), ignoring `dimensions`/
+    `select` churn, and only when a coordinate actually differs (no-op writes would
+    re-arm the loop). Sibling graphs (`AttackPathGraph`, `offense-detail`) that don't
+    write back were confirmed loop-free. Invariant **#555**.
+
+- **Update-center cluster-update terminal grew an unbounded buffer (LOW).**
+  `client/src/pages/update-center.tsx`: the `/api/system/update/stream` SSE handler
+  appended every streamed line to `updateLog` with no cap, and the terminal renders
+  each line unvirtualized with a per-line smooth `scrollIntoView`. A long/chatty update
+  (thousands of lines) grew the array + DOM without bound and janked the tab.
+  - **Fix:** cap the buffer at `MAX_UPDATE_LOG_LINES` (2000) via `slice(-N)` on every
+    append, matching the live-client convention (`use-websocket` slice(-49), `live-logs`
+    slice(-maxLogs)). Invariant **#556**.
+
+Gates: tsc `--noEmit` clean; `vite build` clean; security-regression **1,035/1,035**
+(invariants #555, #556 added).
+
 ## [2.463.0] - 2026-07-23
 
 ### Fixed (Round 319 — live IOC matcher silently missed IPv6 indicators)
