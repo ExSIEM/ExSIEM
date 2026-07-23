@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.449.0] - 2026-07-23
+
+### Fixed (Round 305 — ingest log normalizer hardened against prototype-pollution field injection)
+A log record can arrive as parsed JSON, and `JSON.parse('{"__proto__":{…}}')` materializes an **OWN enumerable** `__proto__` key. In `normalizeParsedLine`, the caller-supplied raw record is copied key-by-key into a fresh object with bracket assignment (`flat[k] = extraRaw[k]`); for `k="__proto__"` with an object value that triggers the `[[Set]]` prototype trap, **poisoning `flat`'s prototype chain**. The normalizer then reads fields by probing alias keys (`getNestedValue`/`pick`), which traverse the chain — so an attacker-controlled `__proto__` (or `constructor`) member surfaces as **spoofed normalized fields** (a fake `src_ip` / `user` / `action` written into the stored, searchable event). No global `Object.prototype` pollution occurs, but it is a real ingest data-integrity/injection vector, and a latent footgun for any future caller that wires a JSON ingest body into `extraRaw`.
+
+- **`server/logNormalizer.ts`** — adds a `_DANGEROUS_KEYS` guard (`{__proto__, constructor, prototype}`) applied at every point attacker-controlled keys are copied: the `extraRaw` copy loop (the exploitable path), the residual-label harvest, and `doNormalize`'s `event_data` copy (defense-in-depth). Legitimate fields are unaffected.
+
+### Verified (Round 305)
+- `tests/normalizer-proto-pollution.test.ts` (13/13, registered in CI): no global pollution; with a benign field present so the result is non-vacuous, `src_ip`/`user`/`action` from a `__proto__`/`constructor` member are NOT injected, while legitimate `src_ip`/`user`/`action` still normalize. Verified the test **fails without** the guard (3 injection assertions) and **passes with** it.
+- `tests/universal-normalization.test.ts` still green (no normalization regression); tsc clean; security gate green.
+
 ## [2.448.0] - 2026-07-22
 
 ### Fixed (Round 304 — log-pipeline rule regexes: ReDoS rejected at the authoritative server validator + agent-guard gaps closed, MEDIUM)
