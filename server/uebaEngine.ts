@@ -196,6 +196,12 @@ const CONFIG = {
                                             // samples a periodicity test needs inside 10min, so
                                             // slow beacons were structurally invisible. Runs over
                                             // the last 4h of the already-in-memory baseline logs.
+  TRAVEL_WINDOW_MINUTES: 60,                // Impossible-travel compares two logins for the same
+                                            // user up to 30min apart (see detectImpossibleTravel),
+                                            // but the 10min analysis window can never hold a pair
+                                            // >10min apart — the 11-30min band was structurally
+                                            // invisible. Feed it the last 60min of baseline logs
+                                            // (covers the 30min gap plus 5min cycle jitter).
   MAX_ANOMALIES_PER_CYCLE: 50,              // Cap per cycle to prevent alert storms
   RISK_SCORE_DECAY_RATE: 0.95,              // Risk decays 5% per cycle if no new anomalies
   // Cold-start absolute floors: recon from a fresh/rarely-seen host has NO
@@ -2117,10 +2123,19 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
         ? baselineLogs.filter(l => new Date(l.timestamp).getTime() >= beaconWindowStart).slice(-20000)
         : recentLogs;
 
+      // Impossible-travel needs a wider window than the 10-min analysis window too:
+      // its own logic compares two logins up to 30min apart, unreachable inside 10min.
+      // Reuse the in-memory baseline logs (no extra query): last TRAVEL_WINDOW.
+      const travelWindowStart = Date.now() - CONFIG.TRAVEL_WINDOW_MINUTES * 60 * 1000;
+      const travelLogs: BladeLog[] = baselineLogs.length > 0
+        ? baselineLogs.filter(l => new Date(l.timestamp).getTime() >= travelWindowStart).slice(-20000)
+        : recentLogs;
+
       for (const detector of DETECTORS) {
         try {
-          const anomalies = detector.name === "beaconing"
-            ? detector.fn(tenantId, beaconLogs)
+          const anomalies =
+            detector.name === "beaconing"         ? detector.fn(tenantId, beaconLogs)
+            : detector.name === "impossible_travel" ? detector.fn(tenantId, travelLogs)
             : detector.fn(tenantId, recentLogs);
           allAnomalies.push(...anomalies);
           detectorsRun++;

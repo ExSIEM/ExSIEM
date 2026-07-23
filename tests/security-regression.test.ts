@@ -6586,6 +6586,44 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "realtimePipeline: dispatchAlertNotifications has a defense-in-depth simulated-tag short-circuit");
 }
 
+// ── 537. SmartScore never re-scores a self-scoring engine offense (Round 306) ──
+{
+  // BLADE/UEBA create offenses directly with an authoritative riskScore (90/70,
+  // source "blade_engine"). The F-002 hardening made BLADE link its single
+  // behavioral alert to the offense, which defeated the old alert-less skip-guard
+  // (relatedAlerts.length===0), so the 5-min SmartScore rescore recomputed from
+  // that one alert and clobbered 90 → ~35, mis-prioritizing critical behavioral
+  // incidents. The guard must be by SOURCE, and must sit BEFORE the alert-less
+  // skip and the recompute.
+  const as = stripComments(read("server/alertStitchingEngine.ts"));
+  ok(/if \(offense\.source === "blade_engine"\) \{ scored\+\+; continue; \}/.test(as),
+    "alertStitchingEngine: SmartScore skips blade_engine (self-scoring engine) offenses");
+  const idxSrcGuard = as.indexOf('offense.source === "blade_engine"');
+  const idxAlertless = as.indexOf("relatedAlerts.length === 0");
+  const idxRecompute = as.indexOf("const score = calculateSmartScore");
+  ok(idxSrcGuard > 0 && idxAlertless > idxSrcGuard,
+    "alertStitchingEngine: source guard runs before the alert-less skip");
+  ok(idxRecompute > idxSrcGuard,
+    "alertStitchingEngine: source guard runs before the SmartScore recompute");
+}
+
+// ── 538. Impossible-travel detector gets a window wide enough for its own gap logic (Round 306) ──
+{
+  // detectImpossibleTravel compares two logins up to 30 min apart, but the 10-min
+  // analysis window can never hold a pair >10 min apart — the 11-30 min band was
+  // structurally invisible (a real NYC→Tokyo pair 20 min apart was silently
+  // missed). Like beaconing, it must be dispatched with a wider window built from
+  // the in-memory baseline logs.
+  const ue = stripComments(read("server/uebaEngine.ts"));
+  ok(/TRAVEL_WINDOW_MINUTES:\s*60/.test(ue),
+    "uebaEngine: a dedicated TRAVEL_WINDOW_MINUTES (60) covers the 30-min gap + cycle jitter");
+  ok(/const travelLogs[\s\S]{0,200}CONFIG\.TRAVEL_WINDOW_MINUTES/.test(ue)
+     || /travelWindowStart = Date\.now\(\) - CONFIG\.TRAVEL_WINDOW_MINUTES/.test(ue),
+    "uebaEngine: travelLogs is built over the travel window from baseline logs");
+  ok(/detector\.name === "impossible_travel"\s*\?\s*detector\.fn\(tenantId, travelLogs\)/.test(ue),
+    "uebaEngine: impossible_travel is dispatched with travelLogs (not the 10-min recentLogs)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

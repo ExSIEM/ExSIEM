@@ -2,6 +2,55 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.450.0] - 2026-07-23
+
+### Fixed (Round 306 — two behavioral-detection defects from conflicting hardening rounds)
+- **SmartScore clobbered engine-authored riskScore on BLADE/UEBA offenses (HIGH).**
+  `updateSmartScores` (`server/alertStitchingEngine.ts`) re-scores stitched
+  offenses every 5 min. It guarded against re-scoring engine-authored offenses
+  only by an alert-less check (`relatedAlerts.length === 0`), on the premise
+  (stated in the code comment) that BLADE "never [sets] alerts.offenseId". The
+  **F-002** hardening invalidated that premise: `createBladeOffense`
+  (`server/uebaEngine.ts`) now `linkAlert()`s its single behavioral alert to the
+  offense (`alerts.offense_id`). So a BLADE offense (`source:"blade_engine"`,
+  self-assigned `riskScore` 90/70) has exactly one linked alert, skips the guard,
+  and gets recomputed from that lone alert — collapsing every data factor
+  (`correlationRuleId` null → uniqueSources 0, iocCount 0, single technique) and
+  overwriting **90 → ~35**, silently downgrading genuine critical behavioral
+  incidents in every riskScore-sorted view.
+  - **Fix:** guard by SOURCE, not alert count — `if (offense.source ===
+    "blade_engine") { scored++; continue; }` before the alert-less skip and the
+    recompute. Stitched/correlation offenses still rescore normally.
+- **Impossible-travel detector was starved of the window its own logic needs (HIGH).**
+  `detectImpossibleTravel` compares two logins for the same user up to **30 min**
+  apart, but the UEBA cycle only feeds it `recentLogs` (the last
+  `ANALYSIS_WINDOW_MINUTES` = **10 min**). A login pair 11–30 min apart can never
+  both be in the input, so the `gapMinutes <= 30` branch was unreachable — a
+  classic impossible-travel attack (e.g. NYC then Tokyo 20 min later) was
+  silently missed. This is the same class of bug already fixed for `beaconing`
+  (given a dedicated wide window); impossible-travel was left out.
+  - **Fix:** add `TRAVEL_WINDOW_MINUTES: 60` and build `travelLogs` from the
+    in-memory baseline logs (no extra query), dispatching impossible_travel with
+    it — covering the 30-min gap plus 5-min cycle jitter.
+  - **Both runtime-proved** against live Postgres + the real engines: a
+    `blade_engine` offense keeps `riskScore` 90 while a `alert_stitching` offense
+    still rescores (0→42); impossible_travel fires on a 19-min-apart login pair
+    (only reachable via the 60-min window — the older login is outside the 10-min
+    `recentLogs`).
+  - Regression locks: security-regression invariants **#537** (SmartScore source
+    guard ordering) and **#538** (impossible-travel travel window + dispatch).
+    Gate 964/964, tsc clean, smoke 13,882, blade-detectors 44, ueba-detectors 41.
+  - Files: `server/alertStitchingEngine.ts`, `server/uebaEngine.ts`,
+    `tests/security-regression.test.ts`.
+
+### Audited clean / LOW-only (multi-agent hunt, not fixed this round)
+- SOAR executors/playbook engine, compliance evaluation/reporting, and offense/
+  case lifecycle are heavily hardened; only LOW items remain (SOAR cancel-path
+  success/failure metric divergence; `isParallel` unread; `/check-triggers`
+  cooldown bypass; alert-trends day-series vs summary undercount; UEBA
+  lateral-hopping/abnormal-remote-access same-behavior double-count;
+  login-hours 0.5h stddev floor noise). Tracked, not shipped.
+
 ## [2.449.0] - 2026-07-23
 
 ### Fixed (Round 305 — ingest log normalizer hardened against prototype-pollution field injection)

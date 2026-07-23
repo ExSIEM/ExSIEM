@@ -608,16 +608,23 @@ async function updateSmartScores(): Promise<number> {
     for (const offense of recentOffenses) {
       const relatedAlerts = (alertsByOffense.get(offense.id) ?? []).slice(0, MAX_ALERTS_PER_OFFENSE);
 
+      // Source engines that create offenses directly and self-assign an authoritative
+      // riskScore must NOT be re-scored by SmartScore. BLADE/UEBA (createBladeOffense,
+      // source "blade_engine") self-assigns riskScore 90/70 for behavioral anomalies.
+      // It used to leave its alert unlinked (relying on the alert-less guard below to
+      // skip it), but the F-002 hardening now LINKS the single BLADE alert to the
+      // offense (uebaEngine.linkAlert → alerts.offense_id) so the offense is no longer
+      // alert-less. Recomputing from that one behavioral alert collapses every
+      // data-driven factor (no correlationRuleId → uniqueSources 0, iocCount 0, etc.)
+      // and clobbers the engine score downward (90 → ~35), mis-prioritizing genuine
+      // critical behavioral incidents. Guard by SOURCE, not by alert count.
+      if (offense.source === "blade_engine") { scored++; continue; }
+
       // SmartScore is a stitched-offense metric: it recomputes risk from the alerts
       // that were correlated into the offense. When an offense has NO linked alerts,
       // every data-driven factor collapses to zero and only the base severity term
-      // survives (critical → 0.30*100 ≈ 30, high → ≈ 23). Source engines that create
-      // offenses directly and link evidence via other tables — BLADE/UEBA
-      // (createBladeOffense links logs through logOffenseMapping, never alerts.offenseId,
-      // and self-assigns riskScore 90/70) and the AI-batch path — would then have their
-      // engine-assigned score permanently clobbered downward on the very next 5-min
-      // rescore cycle, mis-prioritizing genuine critical behavioral incidents as
-      // low/medium. Skip alert-less offenses: SmartScore has no data to recompute them.
+      // survives (critical → 0.30*100 ≈ 30, high → ≈ 23). Skip alert-less offenses:
+      // SmartScore has no data to recompute them.
       if (relatedAlerts.length === 0) { scored++; continue; }
 
       // Gather scoring factors
