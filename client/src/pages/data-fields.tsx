@@ -309,7 +309,7 @@ export default function DataFields() {
     setTimeout(() => setCopiedField(null), 2000);
   };
 
-  const filteredFields = fields.filter(field => {
+  const allFilteredFields = fields.filter(field => {
     const matchesSearch = field.fieldName.toLowerCase().includes(searchQuery.toLowerCase()) ||
                          field.displayName.toLowerCase().includes(searchQuery.toLowerCase()) ||
                          (field.description?.toLowerCase().includes(searchQuery.toLowerCase()));
@@ -317,6 +317,16 @@ export default function DataFields() {
     const matchesDataType = selectedDataType === "all" || field.dataType === selectedDataType;
     return matchesSearch && matchesCategory && matchesDataType;
   });
+
+  // Cap what we render to the DOM. The /api/siem/data-fields endpoint returns up to
+  // 2,000 rows and each field renders as a heavy Radix row (a controlled Switch, three
+  // Buttons, several Badges) — mounting the full set in one synchronous commit is
+  // ~50k DOM nodes and blocked the main thread for seconds on open. Render the first N
+  // (search/category/type filters narrow the set to see the rest); same pattern as the
+  // ioc-management list cap.
+  const MAX_RENDERED_FIELDS = 250;
+  const filteredFields = allFilteredFields.slice(0, MAX_RENDERED_FIELDS);
+  const fieldsTruncated = allFilteredFields.length > filteredFields.length;
 
   const groupedFields = filteredFields.reduce((acc, field) => {
     if (!acc[field.category]) {
@@ -509,6 +519,11 @@ export default function DataFields() {
           </Card>
         ) : (
           <div className="space-y-6">
+            {fieldsTruncated && (
+              <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-400">
+                Showing the first {filteredFields.length} of {allFilteredFields.length} fields. Use search or the category / type filters to narrow the list.
+              </div>
+            )}
             {Object.entries(groupedFields).sort(([a], [b]) => a.localeCompare(b)).map(([category, categoryFields]) => (
               <Card key={category} className="bg-slate-900 border-slate-800">
                 <CardHeader className="pb-3">

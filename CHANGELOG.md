@@ -2,6 +2,37 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.466.0] - 2026-07-23
+
+### Fixed (Round 322 — UI hang: unbounded data-fields render)
+Final targeted UI-hang sweep (data-fields grid, dashboard widget counts, per-keystroke
+editors, remaining `useNodesState`/`useEdgesState` graphs, O(n²) maps / large
+`JSON.stringify`). All bounded except one:
+
+- **Data-fields list rendered up to 2,000 heavy Radix rows in one commit (HIGH).**
+  `client/src/pages/data-fields.tsx` mapped EVERY row of `/api/siem/data-fields`
+  (server-capped at 2,000; `productionSiem.ts:4613`) into a heavy row — a controlled
+  Radix `Switch`, three `Button`s, several `Badge`s, a `code` block — with no client
+  cap or virtualization. A tenant whose field set approaches the cap (fields are
+  auto-created from log sources by AI detection, plus seeded + manual) mounted ~2,000
+  Switches + ~6,000 Buttons + ~8,000 Badges ≈ 50k DOM nodes synchronously, blocking
+  the main thread for seconds on open; the search/category/type filters only help
+  after that initial full render.
+  - **Fix:** render `filteredFields = allFilteredFields.slice(0, MAX_RENDERED_FIELDS)`
+    (250) before grouping, with a "showing the first N of M — narrow the filter"
+    notice — same pattern as the ioc-management list cap (Round 321). Invariant **#559**.
+
+Verified bounded (not changed): dashboards are constrained by the fixed 12×20 grid with
+async-only React Query widget polling (no main-thread block); `detection-rules`,
+`RuleTesterDialog`, and the ExQL editor gate expensive regex/scan work behind a Test
+button (no per-keystroke cost); the only three graph components
+(`soar-playbooks`/`AttackPathGraph`/`offense-detail`) are all fixed or verified
+loop-free; every large-collection `JSON.stringify` into a `<pre>` is already sliced.
+This closes the UI-hang sweep — five freeze vectors fixed across Rounds 320–322.
+
+Gates: tsc `--noEmit` clean; `vite build` clean; security-regression **1,040/1,040**
+(invariant #559 added).
+
 ## [2.465.0] - 2026-07-23
 
 ### Fixed (Round 321 — UI hangs: uncapped attack-path graph + 5,000-card IOC list)

@@ -7005,6 +7005,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "ioc-management.tsx: the IOC list must render a capped slice (visibleIOCs), not all filteredIOCs");
 }
 
+// ── 559. Data-fields list is render-capped (Round 322, UI hang) ──
+{
+  // /api/siem/data-fields returns up to 2,000 rows and each renders as a heavy Radix
+  // row (controlled Switch + 3 Buttons + Badges) — mounting the whole set in one
+  // commit is ~50k DOM nodes and blocked the main thread on open. Render a capped
+  // slice before grouping, with a "showing N of M" notice.
+  const df = read("client/src/pages/data-fields.tsx");
+  ok(/const MAX_RENDERED_FIELDS = \d+/.test(df) &&
+     /const filteredFields = allFilteredFields\.slice\(0, MAX_RENDERED_FIELDS\)/.test(df),
+    "data-fields.tsx: the field list must render a capped slice (filteredFields from allFilteredFields), not the full set");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
