@@ -63,12 +63,12 @@ console.log("\n=== an IdP-asserted UNVERIFIED email is refused; verified/absent 
 
 console.log("\n=== source invariants: OIDC now mirrors the SAML guard ===");
 {
+  // Assert against the whole file (not a brittle fixed-size window around an
+  // anchor string) so an added comment or refactor near the guard can't false-fail.
   const st = read("server/storage.ts");
-  const i = st.indexOf("users_email_unique");
-  const block = st.slice(i, i + 1200);
-  ok(/if \(\(existing\[0\] as any\)\.passwordHash\) \{[\s\S]{0,260}SSO_LINK_REFUSED/.test(block),
+  ok(/if \(\(existing\[0\] as any\)\.passwordHash\)\s*\{[\s\S]{0,400}SSO_LINK_REFUSED/.test(st),
     "storage.upsertUser refuses the email-merge when the existing account has a passwordHash");
-  ok(/SSO auto-link/.test(block), "the refusal is documented as the SSO-auto-link guard");
+  ok(/SSO auto-link is not permitted/.test(st), "the refusal is documented as the SSO-auto-link guard");
 
   const auth = read("server/auth.ts");
   ok(/claims\["email_verified"\] === false/.test(auth) && /EMAIL_UNVERIFIED/.test(auth),

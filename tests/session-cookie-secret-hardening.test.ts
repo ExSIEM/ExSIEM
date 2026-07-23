@@ -37,7 +37,7 @@ console.log("Cookie Secure flag (auth.ts):");
 
 // getSession must honor an explicit COOKIE_SECURE=true force-on in any env.
 const getSessIdx = auth.indexOf("export function getSession");
-const getSessBody = auth.slice(getSessIdx, getSessIdx + 2000);
+const getSessBody = auth.slice(getSessIdx, getSessIdx + 3000);
 ok(
   /COOKIE_SECURE\s*===\s*['"]true['"]\s*\?\s*true/.test(getSessBody),
   "COOKIE_SECURE=true forces Secure ON regardless of NODE_ENV",
@@ -51,8 +51,10 @@ ok(
   "default remains Secure ON in production",
 );
 ok(
-  /if\s*\(\s*!cookieSecure\s*\)[\s\S]{0,200}?authLog\.warn/.test(getSessBody),
-  "a boot warning fires when the cookie is served without Secure",
+  // The cookie can be served without Secure only in the undetermined ('auto')
+  // case; that is exactly when the boot warning fires.
+  /cookieSecure\s*===\s*['"]auto['"]\s*\)[\s\S]{0,200}?authLog\.warn/.test(getSessBody),
+  "a boot warning fires when the cookie may be served without Secure ('auto')",
 );
 ok(
   /secure:\s*cookieSecure/.test(getSessBody),

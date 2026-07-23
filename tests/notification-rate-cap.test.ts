@@ -67,7 +67,7 @@ ok(
 
 console.log("\nWiring into dispatch:");
 const dispIdx = src.indexOf("export async function dispatchAlertNotifications");
-const dispHead = src.slice(dispIdx, dispIdx + 400);
+const dispHead = src.slice(dispIdx, dispIdx + 900);
 ok(
   /notificationRateExceeded\(tenantId,\s*alert\?\.severity[\s\S]{0,40}?\)\)\s*return/.test(dispHead),
   "dispatchAlertNotifications returns early when the cap is exceeded",

@@ -35,7 +35,7 @@ const auth = readFileSync(join(__dirname, "..", "server", "auth.ts"), "utf8");
 
 console.log("storage.upsertUser gates the email rebind (storage.ts):");
 ok(
-  /async upsertUser\(userData: UpsertUser,\s*opts\?:\s*\{\s*emailVerified\?:\s*boolean\s*\}\)/.test(storage),
+  /async upsertUser\(userData: UpsertUser,\s*opts\?:\s*\{[^}]*\bemailVerified\?:\s*boolean\b/.test(storage),
   "upsertUser accepts an emailVerified option",
 );
 
