@@ -33,6 +33,15 @@ const HUNT_FIELD_CAPS = { name: 200, description: 5000, query: 10000, tag: 100 }
 function cleanHuntText(v: unknown, maxLen: number): string {
   return String(v ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, maxLen);
 }
+// alertThreshold is a NOT-NULL int4 column (schema: integer, default 1). A raw
+// string/float/overflow value from the request body binds straight to the int
+// parameter and Postgres 500s ("invalid input syntax for type integer" / "value out
+// of range"). Coerce to a bounded positive integer — mirrors the sibling
+// saved-searches clamp on alertMinResults.
+function coerceAlertThreshold(v: any): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(1, Math.min(1_000_000, Math.floor(n))) : 1;
+}
 function sanitizeHuntUpdates(updates: Record<string, any>): void {
   if ("name" in updates) updates.name = cleanHuntText(updates.name, HUNT_FIELD_CAPS.name);
   if ("description" in updates) updates.description = updates.description == null ? null : cleanHuntText(updates.description, HUNT_FIELD_CAPS.description);
@@ -42,6 +51,10 @@ function sanitizeHuntUpdates(updates: Record<string, any>): void {
       ? updates.tags.slice(0, 50).map((t: unknown) => cleanHuntText(t, HUNT_FIELD_CAPS.tag))
       : [];
   }
+  // Coerce the numeric/boolean columns so an unvalidated body can't 500 the DB write.
+  if ("alertThreshold" in updates) updates.alertThreshold = coerceAlertThreshold(updates.alertThreshold);
+  if ("alertOnResults" in updates) updates.alertOnResults = updates.alertOnResults === true || updates.alertOnResults === "true";
+  if ("isActive" in updates) updates.isActive = updates.isActive === true || updates.isActive === "true";
 }
 
 // ── Schedule intervals in milliseconds ───────────────────────────────────────
@@ -226,8 +239,8 @@ export function registerHuntWorkbenchRoutes(app: any) {
         query: clean.query,
         tags: clean.tags,
         schedule: schedule || null,
-        alertOnResults: alertOnResults ?? false,
-        alertThreshold: alertThreshold ?? 1,
+        alertOnResults: alertOnResults === true || alertOnResults === "true",
+        alertThreshold: coerceAlertThreshold(alertThreshold),
         createdBy: userId ?? null,
         isActive: true,
       });

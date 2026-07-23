@@ -7051,6 +7051,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "causalityEngine.ts: analyzeOffense must sort relevantEvents chronologically before the fallback timeline returns");
 }
 
+// ── 562. /api/hunts coerces alertThreshold before the NOT-NULL int write (Round 325) ──
+{
+  // alertThreshold is an integer NOT-NULL column; a raw string/float/overflow from the
+  // request body binds straight to the int param and 500s the write (invalid syntax /
+  // out of range). Both POST and PUT must coerce it to a bounded positive integer.
+  const hw = stripComments(read("server/huntWorkbenchRoutes.ts"));
+  ok(/function coerceAlertThreshold\(/.test(hw) &&
+     /Number\.isFinite\(n\) \? Math\.max\(1, Math\.min\(1_000_000, Math\.floor\(n\)\)\) : 1/.test(hw),
+    "huntWorkbenchRoutes.ts: coerceAlertThreshold must bound alertThreshold to a positive int");
+  ok(/alertThreshold: coerceAlertThreshold\(alertThreshold\)/.test(hw),
+    "huntWorkbenchRoutes.ts: POST /api/hunts must coerce alertThreshold before insert");
+  ok(/"alertThreshold" in updates\) updates\.alertThreshold = coerceAlertThreshold/.test(hw),
+    "huntWorkbenchRoutes.ts: PUT /api/hunts (sanitizeHuntUpdates) must coerce alertThreshold before update");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

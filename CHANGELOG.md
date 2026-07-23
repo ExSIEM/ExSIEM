@@ -2,6 +2,33 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.469.0] - 2026-07-23
+
+### Fixed (Round 325 — /api/hunts 500 on unvalidated alertThreshold)
+Multi-agent audit of REST input-validation/schema-consistency and reference-sets/
+suppression/saved-searches. The ref-set/suppression/saved-search lane traced clean
+(membership case-folding + per-tenant partitioning, suppression AND-logic + expiry +
+fail-toward-alerting, tenant-scoped saved-search and hunt execution). One
+client-triggerable write defect fixed:
+
+- **`POST /api/hunts` and `PUT /api/hunts/:id` wrote an unvalidated `alertThreshold`
+  into a NOT-NULL integer column → HTTP 500 (MEDIUM).**
+  `huntWorkbenchRoutes.ts` copied `req.body.alertThreshold` straight into the
+  `savedHunts` insert/update (`alertThreshold: alertThreshold ?? 1` — the `?? 1` only
+  catches null/undefined). The column is `integer("alert_threshold").default(1).notNull()`
+  (`shared/schema.ts:4241`). A body `{"alertThreshold":"abc"}` (or `1.5`, or
+  `3000000000` > int4 max 2147483647) bound the raw value to the int parameter and
+  Postgres rejected it (`invalid input syntax for type integer` / `value out of range`),
+  so the handler's catch returned 500 instead of a clean result. The sibling
+  saved-searches route already clamps the equivalent `alertMinResults`; the hunt route
+  was the one omitting it.
+  - **Fix:** added `coerceAlertThreshold()` (bounds to a positive integer 1…1,000,000
+    via `Number.isFinite` + `Math.floor`/clamp) and applied it on both POST (inline) and
+    PUT (in `sanitizeHuntUpdates`); also coerce `alertOnResults`/`isActive` to real
+    booleans. Logic-proven 9/9. Invariant **#562**.
+
+Gates: tsc `--noEmit` clean; security-regression **1,049/1,049** (invariant #562 added).
+
 ## [2.468.0] - 2026-07-23
 
 ### Fixed (Round 324 — causality timeline returned reverse-chronological for the fallback paths)
