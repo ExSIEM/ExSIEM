@@ -2,6 +2,37 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.463.0] - 2026-07-23
+
+### Fixed (Round 319 — live IOC matcher silently missed IPv6 indicators)
+Multi-agent audit of threat-intel/IOC enrichment, vuln/asset/CVSS, and client React
+data contracts. The vuln/CVSS lane traced clean (the v3.0/v3.1 base-score formula
+reproduces first.org reference vectors exactly — 9.8 / 9.7 scope-changed, the R77 fix
+intact); the client React lane traced clean (~20 render surfaces plus all query-key
+wiring consistent with their server routes). One verified defect fixed:
+
+- **Real-time IOC matcher never canonicalized IPv6, so an IPv6 IOC silently failed to match (MEDIUM-HIGH).**
+  `realtimePipeline.refreshIocCache` indexed each IP indicator under exactly one
+  lowercased textual form, and the hot-path `lookupIoc` does a byte-exact `Map.get`
+  on the log's `sourceIp`/`destinationIp`. IPv6 has many equal-value spellings
+  (`2001:db8::1` compressed, `2001:db8:0:0:0:0:0:1` expanded, the fully-padded form),
+  so an IPv6 IOC stored in one form did NOT match a log that recorded the same
+  address in another — no `IOC Match` alert fired and `detection_count`/`last_seen`
+  never bumped, even though the log's IP was the active malicious indicator. The
+  sibling `threatIntelHub` backfill matcher already solved this with
+  `canonicalIpVariants()`, so backfill correlation caught these while live matching
+  dropped them. IPv4 (a single textual form) was unaffected.
+  - **Fix:** index every IP IOC under all canonical IPv6 forms at cache-build time
+    (reusing `canonicalIpVariants`), so the byte-exact lookup hits regardless of the
+    log's spelling — zero added hot-path cost, and a no-op for IPv4. Domains keep
+    their single lowercased key.
+  - **Runtime-proven** (7/7): an expanded-form IOC matches a compressed-form log and
+    vice-versa (incl. fully-padded), a distinct IPv6 does not match, IPv4 still
+    matches exactly, and domains behave unchanged.
+  - Invariant **#554**.
+
+Gates: tsc `--noEmit` clean; security-regression **1,032/1,032** (invariant #554 added).
+
 ## [2.462.0] - 2026-07-23
 
 ### Fixed (Round 318 — EDR poller watermark data-loss + self-contradictory ISO compliance row)

@@ -40,6 +40,7 @@ import { recordOffenseLogMappings, drainPendingOffenseMappings } from "./offense
 import { sendNotificationToAllIntegrations, sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, sendEmailNotification } from "./integrationService";
 import { safeFetchJson } from "./lib/ssrfGuard";
 import { isSafeRegexShape } from "./customParserEngine";
+import { canonicalIpVariants } from "./threatIntelHub";
 
 const plog = createChildLogger("pipeline");
 
@@ -514,13 +515,19 @@ async function refreshIocCache(): Promise<void> {
         description: r.description,
         tenantId: r.tenantId || "",
       };
-      if (entry.tenantId) {
-        let t = byTenant.get(entry.tenantId);
-        if (!t) { t = new Map(); byTenant.set(entry.tenantId, t); }
-        t.set(v, entry);
-      } else {
-        global.set(v, entry);
-      }
+      // Index IP IOCs under EVERY canonical textual form (compressed / expanded /
+      // fixed-length) so an IPv6 IOC matches a log regardless of how the log stored
+      // the address — the hot-path lookup is a byte-exact Map.get, and IPv6 has many
+      // equal-value spellings (2001:db8::1 vs 2001:db8:0:0:0:0:0:1). Without this the
+      // live matcher silently missed IPv6 indicators that the threatIntelHub backfill
+      // matcher (which already expands variants via canonicalIpVariants) still caught.
+      // IPv4 has a single canonical form so this is a no-op for the common case;
+      // Domains keep their single lowercased key.
+      const keys = r.type === "IP" ? canonicalIpVariants(v) : [v];
+      const target = entry.tenantId
+        ? (byTenant.get(entry.tenantId) ?? byTenant.set(entry.tenantId, new Map()).get(entry.tenantId)!)
+        : global;
+      for (const k of (keys.length ? keys : [v])) target.set(k.toLowerCase(), entry);
     }
     iocCacheByTenant = byTenant;
     iocCacheGlobal = global;

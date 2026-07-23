@@ -6936,6 +6936,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "productionSiem.ts: ISO A.12.4.1 status must be keyed on logEvents90d (partial/fail), consistent with its 90-day evidence");
 }
 
+// ── 554. Live IOC cache indexes IP indicators under all canonical IPv6 forms (Round 319) ──
+{
+  // The hot-path IOC matcher does a byte-exact Map.get on the log's IP, but an IPv6
+  // address has many equal-value spellings (2001:db8::1 vs 2001:db8:0:0:0:0:0:1).
+  // Indexing each IP IOC under only one textual form meant an IPv6 IOC silently
+  // missed a log that stored the same address differently — while the threatIntelHub
+  // backfill matcher (canonicalIpVariants) caught it. Build the live cache under
+  // every canonical form too.
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  ok(/import \{ canonicalIpVariants \} from "\.\/threatIntelHub"/.test(rp),
+    "realtimePipeline.ts: must import canonicalIpVariants for IPv6 IOC canonicalization");
+  ok(/r\.type === "IP" \? canonicalIpVariants\(v\) : \[v\]/.test(rp),
+    "realtimePipeline.ts: refreshIocCache must index IP IOCs under all canonical variants");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
