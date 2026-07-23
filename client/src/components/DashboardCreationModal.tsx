@@ -211,7 +211,7 @@ export function DashboardCreationModal({
       toast({
         title: "Dashboard Preview Ready",
         description: "AI has created your dashboard preview. Review and save when ready.",
-        action: <Button size="sm">View Preview</Button>,
+        action: <Button size="sm" onClick={() => onOpenChange(true)}>View Preview</Button>,
       });
     },
     onError: (error: any) => {

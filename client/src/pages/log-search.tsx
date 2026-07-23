@@ -11,7 +11,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { useToast } from "@/hooks/use-toast";
 import { apiJson, apiRequest } from "@/lib/queryClient";
 import { Search, ArrowLeft, Database, Clock, AlertTriangle, Filter, Download, Loader2, Brain, Shield, Eye, FileText, ExternalLink, Plus, Link2, Trash2, Sparkles } from "lucide-react";
-import { Link } from "wouter";
+import { Link, useLocation } from "wouter";
 import SIEMNavigation from "@/components/SIEMNavigation";
 
 interface LogEntry {
@@ -132,6 +132,7 @@ export default function LogSearchPage() {
   const [queryHistory, setQueryHistory] = useState<string[]>([]);
   const [savedSearches, setSavedSearches] = useState<{ name: string; query: string; filters: any }[]>([]);
   const { toast } = useToast();
+  const [, setLocation] = useLocation();
   const queryClient = useQueryClient();
 
   const loadSavedData = () => {
@@ -1204,7 +1205,7 @@ export default function LogSearchPage() {
                           Create Offense
                         </Button>
                       )}
-                      <Button variant="outline">
+                      <Button variant="outline" onClick={() => setLocation("/offenses")}>
                         <Link2 className="h-4 w-4 mr-2" />
                         Link to Existing Offense
                       </Button>
@@ -1284,11 +1285,11 @@ export default function LogSearchPage() {
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <Button>
+                    <Button onClick={() => setLocation(`/offenses/${selectedOffense.id}`)}>
                       <ExternalLink className="h-4 w-4 mr-2" />
                       View Full Offense
                     </Button>
-                    <Button variant="outline">
+                    <Button variant="outline" onClick={() => setLocation(`/offenses/${selectedOffense.id}`)}>
                       <FileText className="h-4 w-4 mr-2" />
                       View Timeline
                     </Button>

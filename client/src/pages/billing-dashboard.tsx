@@ -170,6 +170,68 @@ export default function BillingDashboard() {
     return n.toString();
   };
 
+  const downloadFile = (content: string, filename: string, mime: string) => {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    URL.revokeObjectURL(url);
+  };
+
+  const csvCell = (value: unknown) => {
+    const s = value == null ? "" : String(value);
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+
+  const handleExportReport = () => {
+    try {
+      const rows: string[][] = [["Section", "Metric", "Value"]];
+      rows.push(["Billing", "Plan", billingInfo?.planName ?? billingInfo?.plan ?? billingInfo?.currentPlan ?? ""]);
+      rows.push(["Billing", "Billing Cycle", billingInfo?.billingCycle ?? ""]);
+      rows.push(["Billing", "Current Charges", String(billingInfo?.pricePerMonth ?? billingInfo?.currentCharges ?? 0)]);
+      rows.push(["Billing", "Status", billingInfo?.status ?? ""]);
+      if (usageMetrics) {
+        rows.push(["Usage", "Logs Processed", String(usageMetrics.logsProcessed)]);
+        rows.push(["Usage", "Storage Used (GB)", String(usageMetrics.storageUsedGb)]);
+        rows.push(["Usage", "AI Queries Used", String(usageMetrics.aiQueriesUsed)]);
+        rows.push(["Usage", "Active Users", String(usageMetrics.activeUsers)]);
+        rows.push(["Usage", "Alerts Generated", String(usageMetrics.alertsGenerated)]);
+        rows.push(["Usage", "Reports Generated", String(usageMetrics.reportsGenerated)]);
+      }
+      invoices.forEach((inv) => {
+        rows.push(["Invoice", inv.id, `${inv.status} — ${formatCurrency(inv.amount)} — ${inv.date}`]);
+      });
+      const csv = rows.map((r) => r.map(csvCell).join(",")).join("\n");
+      downloadFile(csv, `billing-report-${selectedPeriod}-${new Date().toISOString().slice(0, 10)}.csv`, "text/csv;charset=utf-8");
+      toast({ title: "Report exported", description: "Billing report downloaded as CSV." });
+    } catch (err: any) {
+      toast({ title: "Export failed", description: err?.message || "Could not export report.", variant: "destructive" });
+    }
+  };
+
+  const handleDownloadInvoice = (invoice: Invoice) => {
+    try {
+      const rows: string[][] = [
+        ["Field", "Value"],
+        ["Invoice ID", invoice.id],
+        ["Description", invoice.description],
+        ["Period", invoice.period],
+        ["Date", invoice.date],
+        ["Amount", formatCurrency(invoice.amount)],
+        ["Status", invoice.status],
+      ];
+      const csv = rows.map((r) => r.map(csvCell).join(",")).join("\n");
+      downloadFile(csv, `invoice-${invoice.id}.csv`, "text/csv;charset=utf-8");
+      toast({ title: "Invoice downloaded", description: `Invoice ${invoice.id} downloaded as CSV.` });
+    } catch (err: any) {
+      toast({ title: "Download failed", description: err?.message || "Could not download invoice.", variant: "destructive" });
+    }
+  };
+
   if (billingInfoError || usageMetricsError || invoicesError || tenantUsageError) return (
     <div className="p-6">
       <div className="bg-red-900/20 border border-red-500/30 rounded-lg p-4 text-red-400">
@@ -201,7 +263,7 @@ export default function BillingDashboard() {
                 <SelectItem value="year">This Year</SelectItem>
               </SelectContent>
             </Select>
-            <Button variant="outline" className="border-gray-300 dark:border-gray-700 text-gray-600 dark:text-gray-300">
+            <Button variant="outline" className="border-gray-300 dark:border-gray-700 text-gray-600 dark:text-gray-300" onClick={handleExportReport}>
               <Download className="h-4 w-4 mr-2" />
               Export Report
             </Button>
@@ -647,7 +709,7 @@ export default function BillingDashboard() {
                             <><Clock className="h-3 w-3 mr-1" /> Pending</>
                           )}
                         </Badge>
-                        <Button variant="ghost" size="sm" className="text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white" aria-label="Download invoice" title="Download invoice">
+                        <Button variant="ghost" size="sm" className="text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white" aria-label="Download invoice" title="Download invoice" onClick={() => handleDownloadInvoice(invoice)}>
                           <Download className="h-4 w-4" />
                         </Button>
                       </div>

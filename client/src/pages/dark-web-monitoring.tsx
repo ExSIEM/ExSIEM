@@ -321,7 +321,17 @@ export default function DarkWebMonitoringPage() {
                               <p className="text-xs text-muted-foreground">Breaches</p>
                             </div>
                             <div className="flex gap-2">
-                              <Button variant="outline" size="sm" aria-label="Refresh breach data" title="Refresh breach data">
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                aria-label="Refresh breach data"
+                                title="Refresh breach data"
+                                onClick={() => {
+                                  queryClient.invalidateQueries({ queryKey: ["/api/credential-breaches"] });
+                                  queryClient.invalidateQueries({ queryKey: ["/api/credential-monitoring/domains"] });
+                                  toast({ title: "Refreshing breach data", description: `Checking latest breaches for ${domain.domain}` });
+                                }}
+                              >
                                 <RefreshCw className="h-4 w-4" />
                               </Button>
                               <AdminOnly>
@@ -482,7 +492,16 @@ export default function DarkWebMonitoringPage() {
                               </div>
                             )}
                           </div>
-                          <Button variant="outline" size="sm">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() =>
+                              toast({
+                                title: `${mention.mentionType} — ${mention.threatLevel} threat`,
+                                description: `Source: ${mention.sourceName || "Unknown"} (${mention.sourceType}) • Status: ${mention.status}${mention.assignedTo ? ` • Assigned to ${mention.assignedTo}` : ""}\n${mention.content}`,
+                              })
+                            }
+                          >
                             <ExternalLink className="h-4 w-4 mr-1" />
                             Details
                           </Button>

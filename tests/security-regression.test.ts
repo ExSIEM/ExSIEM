@@ -7086,6 +7086,34 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "exsiem-agent.js: must not advance the Windows event cursor to wall-clock (skips the un-returned tail of a capped burst)");
 }
 
+// ── 564. Dead-UI-control audit: previously handler-less buttons across 14 pages are now wired (Round 314) ──
+{
+  // An external feature/button audit found rendered controls with NO click
+  // handler (dead/deceptive buttons). The /roles cluster is handled separately;
+  // these lock the fixes across the other pages so they can't silently regress.
+  const has = (file: string, re: RegExp, msg: string) => ok(re.test(read(file)), msg);
+  has("client/src/pages/dashboard.tsx", /navigate\("\/notifications"\)/,
+    "dashboard: Notifications button navigates to /notifications");
+  has("client/src/pages/breach-calculator.tsx", /setLocation\("\/cases"\)/,
+    "breach-calculator: Create Compliance Case navigates to /cases");
+  has("client/src/pages/breach-calculator.tsx", /onClick=\{handleExportPdf\}/,
+    "breach-calculator: Export as PDF is wired");
+  has("client/src/pages/billing-dashboard.tsx", /onClick=\{handleExportReport\}/,
+    "billing: Export Report is wired");
+  has("client/src/pages/billing-dashboard.tsx", /handleDownloadInvoice\(/,
+    "billing: per-row Download invoice is wired");
+  has("client/src/pages/log-search.tsx", /setLocation\(`\/offenses\/\$\{selectedOffense\.id\}`\)/,
+    "log-search: View Full Offense navigates to the offense");
+  has("client/src/pages/dark-web-monitoring.tsx", /invalidateQueries\(\{ queryKey: \["\/api\/credential-breaches"\]/,
+    "dark-web-monitoring: Refresh breach data refetches");
+  has("client/src/pages/attack-chains.tsx", /setLocation\(`\/offenses\/\$\{chain\.offenseId\}`\)/,
+    "attack-chains: View Offense navigates to the chain's offense");
+  has("client/src/pages/soar-playbooks.tsx", /onClick=\{\(\) => \{ setNewPlaybook\(\{ name: template\.name/,
+    "soar-playbooks: Use Template prefills + opens the create dialog");
+  has("client/src/pages/agents.tsx", /onClick=\{\(\) => openLiveQueryDialog\(agent\)\}/,
+    "agents: View Activity opens the agent live-query dialog");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

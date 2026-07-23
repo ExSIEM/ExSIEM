@@ -347,6 +347,7 @@ export default function BrandingPage() {
                     <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
+                        onClick={() => toast({ title: "Preview only", description: "Live preview of your primary color — nothing is saved." })}
                         className="px-3 py-1.5 rounded text-xs font-medium text-white transition-opacity"
                         style={{ backgroundColor: form.primaryColor ?? "#3b82f6" }}
                       >
@@ -354,6 +355,7 @@ export default function BrandingPage() {
                       </button>
                       <button
                         type="button"
+                        onClick={() => toast({ title: "Preview only", description: "Live preview of your accent color — nothing is saved." })}
                         className="px-3 py-1.5 rounded text-xs font-medium text-white transition-opacity"
                         style={{ backgroundColor: form.accentColor ?? "#10b981" }}
                       >

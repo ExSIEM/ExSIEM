@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useLocation } from "wouter";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import {
@@ -465,6 +466,7 @@ function NodeCard({ node }: { node: FleetNode }) {
 // ─── Alert Feed ───────────────────────────────────────────────────────────────
 
 function AlertFeed({ alerts }: { alerts: FleetAlert[] | undefined }) {
+  const [, setLocation] = useLocation();
   const displayed = alerts ? alerts.slice(0, 50) : [];
 
   if (!alerts) {
@@ -533,7 +535,7 @@ function AlertFeed({ alerts }: { alerts: FleetAlert[] | undefined }) {
       {alerts.length > 50 && (
         <div className="py-3 text-center text-xs text-gray-500 dark:text-gray-400">
           Showing 50 of {alerts.length} alerts.{" "}
-          <button className="text-cyan-400 hover:underline">View All</button>
+          <button onClick={() => setLocation("/siem-alerts")} className="text-cyan-400 hover:underline">View All</button>
         </div>
       )}
     </div>

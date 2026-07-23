@@ -1,4 +1,5 @@
 import { useState, useMemo } from "react";
+import { useLocation } from "wouter";
 import { RoleGuard } from "@/components/RoleGuard";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -494,6 +495,46 @@ function StepExposureReport({ assessment }: { assessment: BreachAssessment & { e
   }
 
   const appliedRegs = Object.values(exposure.regulations).filter(r => r.applies);
+  const { toast } = useToast();
+  const [, setLocation] = useLocation();
+
+  const handleExportPdf = () => {
+    try {
+      const csvCell = (value: unknown) => {
+        const s = value == null ? "" : String(value);
+        return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+      };
+      const rows: string[][] = [["Field", "Value"]];
+      rows.push(["Assessment", assessment.assessmentName || "Untitled"]);
+      rows.push(["Estimated Total Regulatory Exposure (USD)", String(exposure.totalLikelyFineUSD)]);
+      rows.push(["Minimum (USD)", String(exposure.totalMinFineUSD)]);
+      rows.push(["Maximum (USD)", String(exposure.totalMaxFineUSD)]);
+      rows.push(["Reputation Damage Score", `${exposure.reputationScore}/100`]);
+      rows.push([]);
+      rows.push(["Regulation", "Jurisdiction", "Likely Fine (USD)", "Min (USD)", "Max (USD)"]);
+      appliedRegs.forEach(reg => {
+        rows.push([reg.regulation, reg.jurisdiction, String(reg.usdLikelyFine), String(reg.usdMinFine), String(reg.usdMaxFine)]);
+      });
+      const csv = rows.map(r => r.map(csvCell).join(",")).join("\n");
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `breach-exposure-${(assessment.assessmentName || "report").replace(/\s+/g, "-").toLowerCase()}-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      URL.revokeObjectURL(url);
+      toast({ title: "Report exported", description: "Regulatory exposure report downloaded as CSV." });
+    } catch (err: any) {
+      toast({ title: "Export failed", description: err?.message || "Could not export report.", variant: "destructive" });
+    }
+  };
+
+  const handleCreateComplianceCase = () => {
+    toast({ title: "Opening Case Management", description: "Create a compliance case from the exposure assessment." });
+    setLocation("/cases");
+  };
 
   return (
     <div className="space-y-6">
@@ -670,11 +711,11 @@ function StepExposureReport({ assessment }: { assessment: BreachAssessment & { e
 
       {/* Action buttons */}
       <div className="flex gap-3 pt-2">
-        <Button variant="outline" className="border-gray-600 text-gray-300 hover:bg-gray-700 gap-2">
+        <Button variant="outline" className="border-gray-600 text-gray-300 hover:bg-gray-700 gap-2" onClick={handleExportPdf}>
           <FileText className="w-4 h-4" />
           Export as PDF
         </Button>
-        <Button className="bg-blue-600 hover:bg-blue-700 gap-2">
+        <Button className="bg-blue-600 hover:bg-blue-700 gap-2" onClick={handleCreateComplianceCase}>
           <Shield className="w-4 h-4" />
           Create Compliance Case
         </Button>

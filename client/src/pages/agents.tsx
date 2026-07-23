@@ -1864,7 +1864,7 @@ service:
                         <Settings2 className="w-4 h-4 mr-2" />
                         Configure
                       </Button>
-                      <Button variant="outline" size="sm">
+                      <Button variant="outline" size="sm" onClick={() => openLiveQueryDialog(agent)}>
                         <Activity className="w-4 h-4 mr-2" />
                         View Activity
                       </Button>

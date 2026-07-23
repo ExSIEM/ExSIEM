@@ -1738,6 +1738,14 @@ export default function OffenseDetail() {
                     size="sm"
                     variant="outline"
                     className="border-gray-700 text-gray-300 hover:text-white hover:border-gray-500 text-xs"
+                    onClick={() =>
+                      toast({
+                        title: "Assign Offense",
+                        description: offense.assignedTo
+                          ? `This offense is currently assigned to ${offense.assignedTo}. Reassign it from the Offenses list.`
+                          : "This offense is unassigned. Open the Offenses list to assign an analyst to take ownership.",
+                      })
+                    }
                   >
                     <UserPlus className="h-3 w-3 mr-1" />
                     Assign

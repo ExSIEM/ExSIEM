@@ -1599,7 +1599,7 @@ export default function SoarPlaybooksPage() {
                     </Badge>
                     <h3 className="font-semibold mt-3 mb-2">{template.name}</h3>
                     <p className="text-sm text-muted-foreground mb-4">{template.description}</p>
-                    <Button variant="outline" size="sm" className="w-full">
+                    <Button variant="outline" size="sm" className="w-full" onClick={() => { setNewPlaybook({ name: template.name, description: template.description, category: template.category, triggerType: "manual", isEnabled: true, requiresApproval: false, priority: 5, tags: [] }); setIsCreateOpen(true); }}>
                       <Copy className="h-4 w-4 mr-2" />
                       Use Template
                     </Button>

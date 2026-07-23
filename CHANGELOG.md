@@ -2,6 +2,46 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.471.0] - 2026-07-23
+
+### Fixed (Round 328 — dead-UI-control audit follow-up: wire the remaining handler-less buttons across 14 pages)
+Round 314 fixed the `/roles` security cluster and explicitly *tracked* the remaining
+~25 MEDIUM/LOW findings from the every-feature/button audit — controls that rendered
+but had **no click handler** (buttons that did nothing when clicked). This round
+clears that backlog. Each control is wired to a real action using the page's existing
+patterns (wouter navigation, TanStack Query refetch, toast feedback); no backend
+endpoints were invented and no dependencies added.
+
+- **billing-dashboard**: `Export Report` and per-row `Download invoice` now build a
+  CSV from the loaded billing/usage/invoice data and download it (success/error toast).
+- **breach-calculator**: `Export as PDF` exports the calculator result as CSV (no PDF
+  lib present); `Create Compliance Case` navigates to `/cases`.
+- **dark-web-monitoring**: `Refresh breach data` invalidates/refetches the breach +
+  domain queries; per-mention `Details` surfaces the mention info.
+- **log-search**: `View Full Offense` / `View Timeline` navigate to `/offenses/:id`;
+  `Link to Existing Offense` navigates to `/offenses`.
+- **attack-chains**: `View Offense` / `Link to Offense` navigate to the chain's
+  offense (or the offenses list).
+- **offense-detail** & **executive-dashboard**: `Assign` wired (toast / navigate to
+  `/cases`).
+- **agents**: `View Activity` opens the existing live-query dialog for that agent.
+- **soar-playbooks**: `Use Template` prefills the create-playbook dialog from the
+  template and opens it.
+- **dashboard**: `Notifications` navigates to `/notifications`.
+- **fleet-dashboard** & **InsightsPanel**: `View All` navigate to the alerts /
+  AI-analyst views; **DashboardCreationModal** `View Preview` re-opens the modal;
+  **branding** color-swatch preview buttons show a "preview only" toast.
+
+### Notes
+- Distinct from Round 314 (the concurrent `main` work), which owns the `/roles`
+  session-management fixes with the real `/api/security/sessions/*` endpoints. This
+  round was reconciled onto that work (roles.tsx and the session endpoints are
+  main's; these 14 files are the tracked follow-up).
+- Verification: new gate invariant **#564** (`1065/1065`); tsc clean; client Vite
+  build clean; smoke **13,882**; the 12 affected pages were live-rendered under a
+  real headless browser (authenticated) with no page errors — the only "blank" was
+  `/fleet-dashboard`, correctly gated behind `RoleGuard minimum="superadmin"`.
+
 ## [2.470.0] - 2026-07-23
 
 ### Fixed (Round 327 — Windows endpoint agent dropped the start of a logon burst)

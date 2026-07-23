@@ -4,6 +4,7 @@ import { RoleGuard } from "@/components/RoleGuard";
 import { ExecutiveReportButton } from "@/components/ExecutiveReportButton";
 
 import { useState } from "react";
+import { useLocation } from "wouter";
 import { useQuery } from "@tanstack/react-query";
 import {
   RadialBarChart,
@@ -392,6 +393,7 @@ function BoardReportModal({
 
 export default function ExecutiveDashboard() {
   const [showReport, setShowReport] = useState(false);
+  const [, setLocation] = useLocation();
 
   const {
     data,
@@ -662,6 +664,7 @@ export default function ExecutiveDashboard() {
                         variant="outline"
                         size="sm"
                         className="shrink-0 h-8 text-xs border-[#1e3a5f] hover:border-cyan-500/50 hover:text-cyan-400"
+                        onClick={() => setLocation("/cases")}
                       >
                         <Users className="h-3 w-3 mr-1" />
                         Assign

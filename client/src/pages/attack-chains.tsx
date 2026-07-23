@@ -8,6 +8,7 @@ import { Progress } from "@/components/ui/progress";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
+import { useLocation } from "wouter";
 import { apiJson } from "@/lib/queryClient";
 import SIEMNavigation from "@/components/SIEMNavigation";
 import {
@@ -305,6 +306,7 @@ function ChainDetailDialog({ chain, open, onClose }: {
   onClose: () => void;
 }) {
   const { toast } = useToast();
+  const [, setLocation] = useLocation();
   const queryClient = useQueryClient();
 
   const dismissMutation = useMutation({
@@ -470,12 +472,28 @@ function ChainDetailDialog({ chain, open, onClose }: {
 
             <div className="flex gap-2 mt-2">
               {chain.offenseId ? (
-                <Button size="sm" variant="outline" className="gap-1">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="gap-1"
+                  onClick={() => {
+                    onClose();
+                    setLocation(`/offenses/${chain.offenseId}`);
+                  }}
+                >
                   <Link2 className="h-3.5 w-3.5" />
                   View Offense
                 </Button>
               ) : (
-                <Button size="sm" variant="outline" className="gap-1">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="gap-1"
+                  onClick={() => {
+                    onClose();
+                    setLocation("/offenses");
+                  }}
+                >
                   <Link2 className="h-3.5 w-3.5" />
                   Link to Offense
                 </Button>

@@ -1,3 +1,4 @@
+import { useLocation } from "wouter";
 import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -5,6 +6,7 @@ import { Lightbulb, Settings, Users, Brain, Clock, TrendingUp } from "lucide-rea
 import type { AiInsight } from "@shared/schema";
 
 export default function InsightsPanel() {
+  const [, setLocation] = useLocation();
   const { data: insights = [] } = useQuery<AiInsight[]>({
     queryKey: ["/api/insights"],
   });
@@ -66,7 +68,7 @@ export default function InsightsPanel() {
       <CardHeader>
         <div className="flex items-center justify-between">
           <CardTitle>Recent Threat Insights</CardTitle>
-          <button className="text-sm text-primary hover:text-primary/80">View All</button>
+          <button onClick={() => setLocation("/ai-analyst")} className="text-sm text-primary hover:text-primary/80">View All</button>
         </div>
       </CardHeader>
       <CardContent>
