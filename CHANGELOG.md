@@ -2,6 +2,24 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.452.0] - 2026-07-23
+
+### Fixed (Round 308 — feature pages stop breaking after an update: stale-chunk self-heal)
+Reported: "half the buttons on the new-feature pages don't work / pages don't load at all, with red console errors." Root cause is stale content-hashed JS chunks served across a deploy:
+- **`client/public/sw.js`** used a CONSTANT cache name (`exsiem-v1`), so its `activate` cache-purge never fired on a new build — old chunks and a stale `index.html` were served indefinitely.
+- All page bundles are content-hashed and lazy-loaded. A tab open across a deploy (or served a stale `index.html`) requests an OLD chunk hash the new server no longer has → the dynamic import 404s with a **ChunkLoadError**, so that lazy page never mounts ("doesn't load at all") and its buttons/dialogs are dead, while already-cached pages keep working — i.e. "half the features are broken." `skipWaiting()`+`clients.claim()` kept the stale tab from ever reloading itself.
+
+Fixes:
+- **`client/src/lib/lazyWithReload.ts`** — drop-in `React.lazy` replacement: on a failed dynamic import it reloads ONCE (fetching the fresh `index.html` + new hashes), guarded by `sessionStorage` so a genuinely-missing chunk surfaces to the ErrorBoundary instead of reload-looping; a clean load clears the guard.
+- **`client/src/App.tsx`** — all 91 lazy page imports now use `lazyWithReload`.
+- **`client/public/sw.js`** — cache name is derived from the build version (`/sw.js?v=<appVersion>`), so each deploy installs a fresh SW that purges the previous cache; route HTML is no longer precached (only `/`), so a stale document can't reference dead chunks (navigations stay network-first).
+- **`client/src/main.tsx`** — registers the SW with the build-version query.
+
+### Verified (Round 308)
+- `tests/chunk-reload.test.ts` (7/7): success clears the guard and never reloads; the first failure reloads exactly once and hangs pending (no error flashed before navigation); a persistent failure after one reload rethrows and never loops.
+- tsc clean; client `vite build` clean (sw.js ships); security gate green.
+- Note: to escape a currently-cached stale worker immediately, hard-refresh once (Ctrl/Cmd+Shift+R); it self-heals on subsequent deploys.
+
 ## [2.451.0] - 2026-07-23
 
 ### Added (Round 307 — ClickHouse S3 cold tiering: the $/PB storage lever)
