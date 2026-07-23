@@ -214,6 +214,25 @@ const CONFIG = {
   COLD_START_DESTS_FLOOR: 50,               // distinct dst hosts from one src, no baseline → sweep
 };
 
+// The "one anomaly per (entity, detector) per window" dedup lookback MUST be at
+// least as wide as that detector's SOURCE-log window. Ordinary detectors scan
+// ANALYSIS_WINDOW_MINUTES (10m) so a 10m dedup covers them exactly — once the
+// triggering log ages past 10m the detector stops seeing it. But beaconing scans
+// BEACON_WINDOW_MINUTES (240m) and impossible_travel scans TRAVEL_WINDOW_MINUTES
+// (60m): they keep seeing the SAME source events long after a 10m dedup record
+// expires, so a flat 10m lookback let them re-emit the identical anomaly every
+// ~3rd cycle (~4/hour) — duplicate anomalies, an alert row per re-fire, and risk
+// that re-increments inside every decay-exclusion window (pinned at 100, never
+// decays). Dedup each type against its own window instead.
+function dedupWindowMinutesFor(anomalyType: string): number {
+  if (anomalyType === "beaconing") return CONFIG.BEACON_WINDOW_MINUTES;
+  if (anomalyType === "impossible_travel") return CONFIG.TRAVEL_WINDOW_MINUTES;
+  return CONFIG.ANALYSIS_WINDOW_MINUTES;
+}
+const MAX_DEDUP_WINDOW_MINUTES = Math.max(
+  CONFIG.ANALYSIS_WINDOW_MINUTES, CONFIG.BEACON_WINDOW_MINUTES, CONFIG.TRAVEL_WINDOW_MINUTES,
+);
+
 // ── Types ────────────────────────────────────────────────────────────────────
 
 interface Baseline {
@@ -2236,9 +2255,13 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
             // Steps 4b–4c: Build the dedup set keyed on (entity, anomalyType) —
             // NOT profileId — so one anomaly per entity per detector per analysis
             // window holds even if legacy duplicate profiles exist for an entity.
-            const cycleStart = new Date(Date.now() - CONFIG.ANALYSIS_WINDOW_MINUTES * 60 * 1000);
+            // Read the WIDEST detector window, then keep each row only if it falls
+            // inside its OWN type's dedup window (beaconing 240m / travel 60m /
+            // rest 10m) — a flat 10m lookback re-emitted the wide-window detectors.
+            const cycleStart = new Date(Date.now() - MAX_DEDUP_WINDOW_MINUTES * 60 * 1000);
+            const now = Date.now();
             const recentAnomalies = uniqueUsernames.length > 0
-              ? await tx.select({ username: uebaUserProfiles.username, type: uebaAnomalies.anomalyType })
+              ? await tx.select({ username: uebaUserProfiles.username, type: uebaAnomalies.anomalyType, detectedAt: uebaAnomalies.detectedAt })
                   .from(uebaAnomalies)
                   .innerJoin(uebaUserProfiles, eq(uebaAnomalies.userProfileId, uebaUserProfiles.id))
                   .where(and(
@@ -2247,7 +2270,9 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
                     gte(uebaAnomalies.detectedAt as any, cycleStart),
                   ))
               : [];
-            dupSet = new Set(recentAnomalies.map((r: any) => `${r.username}:${r.type}`));
+            dupSet = new Set(recentAnomalies
+              .filter((r: any) => now - new Date(r.detectedAt).getTime() <= dedupWindowMinutesFor(r.type) * 60 * 1000)
+              .map((r: any) => `${r.username}:${r.type}`));
           });
 
           // Step 4d: Build and filter anomaly rows. The dupSet read above is a
@@ -2335,10 +2360,14 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
           await db.transaction(async (tx: any) => {
             await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantLockKey})`);
 
-            const cycleStart = new Date(Date.now() - CONFIG.ANALYSIS_WINDOW_MINUTES * 60 * 1000);
+            // Widest detector window, then per-type window filter (see the pre-filter
+            // read above and dedupWindowMinutesFor): beaconing/impossible_travel must
+            // dedup against their own wide source windows, not a flat 10m lookback.
+            const cycleStart = new Date(Date.now() - MAX_DEDUP_WINDOW_MINUTES * 60 * 1000);
+            const nowAuth = Date.now();
             const profileIds = [...new Set(anomalyRows.map(r => r.userProfileId))];
             const committed = profileIds.length > 0
-              ? await tx.select({ pid: uebaAnomalies.userProfileId, type: uebaAnomalies.anomalyType })
+              ? await tx.select({ pid: uebaAnomalies.userProfileId, type: uebaAnomalies.anomalyType, detectedAt: uebaAnomalies.detectedAt })
                   .from(uebaAnomalies)
                   .where(and(
                     eq(uebaAnomalies.tenantId, tenantId),
@@ -2346,7 +2375,9 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
                     gte(uebaAnomalies.detectedAt as any, cycleStart),
                   ))
               : [];
-            const committedKeys = new Set(committed.map((r: any) => `${r.pid}:${r.type}`));
+            const committedKeys = new Set(committed
+              .filter((r: any) => nowAuth - new Date(r.detectedAt).getTime() <= dedupWindowMinutesFor(r.type) * 60 * 1000)
+              .map((r: any) => `${r.pid}:${r.type}`));
 
             insertedRows = anomalyRows.filter((r) => {
               const k = `${r.userProfileId}:${r.anomalyType}`;

@@ -2,6 +2,57 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.460.0] - 2026-07-23
+
+### Fixed (Round 316 — missed ransomware detection, silent batch-ingest loss, UEBA re-fire storms)
+Multi-agent audit of the correlation/Sigma engine, ingest/batch-writer/quota, and
+UEBA/BLADE. Three verified defects fixed:
+
+- **Batch threshold dedup collapsed all payload-grouped rules to one group → missed critical detections (HIGH).**
+  `realtimePipeline.ts` computes the per-batch dedup group with a flat
+  `m.log[groupByField]` read, but the authoritative grouping in
+  `fireIfThresholdMet` resolves it with `resolveEntryField` (ECS payload paths via
+  `PAYLOAD_FIELD_PATHS`, e.g. `host`→`host.name`). Payload-only group fields
+  (`host`/`hostname`/`url`/`dst_host`/…) are `undefined` as flat properties, so
+  every match in a flush batch collapsed to the single key `"<ruleId>|"`; the dedup
+  then kept only the newest-timestamp match and every other group was dropped before
+  its threshold check. The shipped **"Ransomware File Extension Mass Rename"** and
+  **"Ransomware Ransom Note Created"** rules (both `groupBy: host`), plus other
+  host/url/hostname-grouped rules, silently missed a second host's qualifying burst
+  whenever it shared a batch with a newer matching event. Column-grouped rules
+  (`sourceIp`/`user`/`source`) were unaffected (those are flat fields).
+  - **Fix:** resolve the dedup group with the same `resolveEntryField(m.log,
+    rule.groupByField)` the count uses. Invariant **#547**.
+
+- **`/api/logs/ingest/batch` reported dropped logs as accepted → silent data loss (HIGH).**
+  `routes/socOperations.ts` discarded `batchLogWriter.enqueue()`'s boolean return.
+  `enqueue()` returns `false` when the ingest lane is saturated AND the durable spool
+  is off (the default, `INGEST_SPOOL_ENABLED` unset) — the event is genuinely
+  dropped. The handler tallied every gated-through entry as `accepted`, so a
+  saturated-lane batch returned `{accepted:N, dropped:0}` while storing 0 rows. The
+  shipper (Fluentbit/Bindplane/OTLP) is told the batch fully succeeded, never
+  retries, and the events are permanently lost.
+  - **Fix:** honor the return — count writer drops into `dropped` so the source
+    signals backpressure and retries (writes are idempotent by id, `ON CONFLICT`).
+    Matches `routes.ts`, `productionSiem.ts`, and `syslogServer.ts`. Invariant **#548**.
+
+- **UEBA beaconing / impossible-travel re-fired every ~15 min → duplicate anomalies, alert storms, pinned risk (MEDIUM).**
+  The "one anomaly per (entity, detector) per window" dedup used a flat
+  `ANALYSIS_WINDOW_MINUTES` (10-min) lookback for ALL detectors. But beaconing scans
+  a 240-min source window and impossible_travel a 60-min window, so they keep seeing
+  the same source events long after the 10-min dedup record expires — re-emitting the
+  identical anomaly every ~3rd cycle (~4/hour). Each re-fire inserts a new anomaly +
+  alert row and re-adds risk inside the 10-min decay-exclusion window, pinning the
+  entity at `risk_score = 100` so it never decays.
+  - **Fix:** dedup each anomaly type against its OWN detector window
+    (`dedupWindowMinutesFor`: beaconing 240m / impossible_travel 60m / rest 10m),
+    applied to both the pre-filter and the authoritative under-lock dedup reads.
+    Invariant **#549**.
+
+Gates: tsc `--noEmit` clean; security-regression **1,024/1,024** (invariants
+#547, #548, #549 added; also restored the README `**Version**` banner to match
+VERSION — Round 315 bumped VERSION without the banner).
+
 ## [2.459.0] - 2026-07-23
 
 ### Fixed (Round 315 — SOAR cooldown race + ExQL `tail N` returned the wrong end)

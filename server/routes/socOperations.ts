@@ -285,7 +285,7 @@ router.post("/logs/ingest/batch", isAuthenticated, requireAnalyst, enforceTenant
       const gate = await gateLog(raw, entry.source || "api-batch", lvl, entry.category || "general", tenantId);
       if (gate.action === 'drop') return 'drop';
       const rp = { ...entry, parserUsed: gate.parserUsed, gateReason: gate.reason, originalMessage: (gate.message && raw && gate.message !== raw) ? raw : undefined };
-      batchLogWriter.enqueue({
+      const stored = batchLogWriter.enqueue({
         tenantId,
         source:        entry.source || "api-batch",
         level:         gate.level,
@@ -307,7 +307,14 @@ router.post("/logs/ingest/batch", isAuthenticated, requireAnalyst, enforceTenant
           application: gate.parsedFields.application ?? entry.application,
         },
       } as any);
-      return 'store';
+      // Honor the writer's backpressure signal: enqueue() returns false when the
+      // ingest lane is saturated AND the durable spool is off (default) — the event
+      // was NOT held. Report it as dropped (not accepted) so the shipper
+      // (Fluentbit/Bindplane/OTLP) retries instead of being told the batch fully
+      // succeeded and silently losing the events. Matches routes.ts / productionSiem
+      // / syslogServer, which all honor this signal. Writes are idempotent by id
+      // (ON CONFLICT), so a retry re-delivers without duplicating.
+      return stored ? 'store' : 'writer_drop';
     }));
 
     // Single-pass tally — was two filter().length passes over the same
@@ -316,7 +323,7 @@ router.post("/logs/ingest/batch", isAuthenticated, requireAnalyst, enforceTenant
     let accepted = 0, dropped = 0;
     for (const r of results) {
       if (r === 'store') accepted++;
-      else if (r === 'drop') dropped++;
+      else if (r === 'drop' || r === 'writer_drop') dropped++;
     }
     res.json({ success: true, accepted, dropped, total: logs.length });
   } catch (error: any) {

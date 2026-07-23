@@ -1370,7 +1370,16 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
       const dedup = new Map<string, { rule: CompiledRule; log: BatchLogEntry }>();
       const ts = (m: { log: BatchLogEntry }) => new Date((m.log as any).timestamp ?? 0).getTime() || 0;
       for (const m of ruleMatches) {
-        const groupVal = m.rule.groupByField ? String((m.log as any)[m.rule.groupByField] ?? "") : "";
+        // Resolve the group with the SAME resolver fireIfThresholdMet uses (ECS
+        // payload paths via PAYLOAD_FIELD_PATHS, e.g. host→host.name), NOT a flat
+        // m.log[field] read. A payload-only group field (host/hostname/url/…) is
+        // undefined as a flat property, so the flat read collapsed EVERY match in
+        // the batch to key "<ruleId>|" — dedup then kept only the newest-timestamp
+        // group and every other group was dropped before its threshold check, so a
+        // second host's qualifying burst in the same flush (e.g. the ransomware
+        // mass-rename rule, groupBy:host) produced NO alert. Column-grouped rules
+        // (sourceIp/user/source) were unaffected because those are flat fields.
+        const groupVal = m.rule.groupByField ? resolveEntryField(m.log, m.rule.groupByField) : "";
         const key = `${m.rule.id}|${groupVal}`;
         const prev = dedup.get(key);
         if (!prev || ts(m) > ts(prev)) dedup.set(key, m);

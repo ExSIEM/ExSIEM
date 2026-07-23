@@ -6838,6 +6838,51 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "exqlEngine.ts: the tail-only fetch must restore newest-first ordering after slicing");
 }
 
+// ── 547. Batch threshold dedup resolves the group with the SAME resolver as the count (Round 316) ──
+{
+  // The per-batch dedup that decides which matches get a fireIfThresholdMet call
+  // must key on the group value resolved by resolveEntryField (ECS payload paths,
+  // e.g. host→host.name) — the SAME resolver fireIfThresholdMet uses. A flat
+  // m.log[groupByField] read returns undefined for payload-only group fields
+  // (host/hostname/url/…), collapsing every match in the batch to one key so only
+  // the newest-timestamp group survives — a second host's ransomware burst in the
+  // same flush produced NO alert.
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  ok(/groupVal = m\.rule\.groupByField \? resolveEntryField\(m\.log, m\.rule\.groupByField\)/.test(rp),
+    "realtimePipeline.ts: batch threshold dedup must resolve the group via resolveEntryField, not a flat m.log[field] read");
+}
+
+// ── 548. Batch ingest honors the writer's backpressure/drop signal (Round 316) ──
+{
+  // The /api/logs/ingest/batch handler must inspect batchLogWriter.enqueue()'s
+  // boolean return: false = lane saturated + spool off = the event was DROPPED. It
+  // must be counted as `dropped` (not `accepted`) so the shipper retries instead of
+  // being told the batch fully succeeded and silently losing the events (matches the
+  // routes.ts / productionSiem / syslogServer ingest paths).
+  const so = stripComments(read("server/routes/socOperations.ts"));
+  ok(/const stored = batchLogWriter\.enqueue\(/.test(so) && /return stored \? 'store' : 'writer_drop'/.test(so),
+    "socOperations.ts: batch ingest must honor enqueue()'s return (writer_drop), not always report 'store'");
+  ok(/r === 'drop' \|\| r === 'writer_drop'/.test(so),
+    "socOperations.ts: writer_drop entries must be tallied into `dropped`");
+}
+
+// ── 549. UEBA dedup lookback is per-detector-window, not a flat 10min (Round 316) ──
+{
+  // Beaconing (240m window) and impossible_travel (60m window) keep seeing the same
+  // source events long after a flat ANALYSIS_WINDOW (10m) dedup record expires, so a
+  // 10m lookback let them re-emit the identical anomaly every ~3rd cycle (dup
+  // anomalies, an alert per re-fire, pinned/never-decaying risk). Each anomalyType
+  // must dedup against its OWN detector window.
+  const ue = stripComments(read("server/uebaEngine.ts"));
+  ok(/function dedupWindowMinutesFor\(/.test(ue) &&
+     /anomalyType === "beaconing"\) return CONFIG\.BEACON_WINDOW_MINUTES/.test(ue) &&
+     /anomalyType === "impossible_travel"\) return CONFIG\.TRAVEL_WINDOW_MINUTES/.test(ue),
+    "uebaEngine.ts: dedupWindowMinutesFor must widen the lookback for beaconing/impossible_travel");
+  // Both dedup reads (pre-filter + authoritative) must apply the per-type window filter.
+  ok((ue.match(/dedupWindowMinutesFor\(r\.type\) \* 60 \* 1000/g) || []).length >= 2,
+    "uebaEngine.ts: both the pre-filter and authoritative dedup reads must filter by the per-type dedup window");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
