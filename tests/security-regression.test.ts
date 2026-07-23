@@ -4082,8 +4082,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "clickhouseClient: CH_RAW_TTL_DAYS must be a single exported constant (the CH horizon source of truth)");
   ok(/TTL toDateTime\(timestamp\) \+ INTERVAL \$\{CH_RAW_TTL_DAYS\} DAY/.test(cc),
     "clickhouseClient: the security_logs DDL TTL must be driven by CH_RAW_TTL_DAYS, not a bare literal");
-  ok(/ALTER TABLE security_logs MODIFY TTL toDateTime\(timestamp\) \+ INTERVAL \$\{CH_RAW_TTL_DAYS\} DAY SETTINGS materialize_ttl_after_modify = 0/.test(cc),
-    "clickhouseClient: initSchema must reconcile an existing table's TTL to CH_RAW_TTL_DAYS (CREATE TABLE IF NOT EXISTS won't)");
+  ok(/ALTER TABLE security_logs MODIFY \$\{_chTtlClause\(\)\} SETTINGS materialize_ttl_after_modify = 0/.test(cc),
+    "clickhouseClient: initSchema must reconcile an existing table's TTL via _chTtlClause() (CREATE TABLE IF NOT EXISTS won't)");
+  ok(/return `TTL toDateTime\(timestamp\) \+ INTERVAL \$\{CH_RAW_TTL_DAYS\} DAY`;/.test(cc),
+    "clickhouseClient: _chTtlClause() bottoms out at the CH_RAW_TTL_DAYS single-DELETE TTL (S3 tiering off)");
 }
 
 // ── 360. ExQL fan-out must gap-fill the (CH_RAW_TTL_DAYS, retention] window from cold tier ─
@@ -6622,6 +6624,39 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "uebaEngine: travelLogs is built over the travel window from baseline logs");
   ok(/detector\.name === "impossible_travel"\s*\?\s*detector\.fn\(tenantId, travelLogs\)/.test(ue),
     "uebaEngine: impossible_travel is dispatched with travelLogs (not the 10-min recentLogs)");
+}
+
+// ── 539. ClickHouse S3 cold tiering: opt-in, off-path unchanged, tenant-safe ──
+{
+  // CH_S3_TIER=on ages parts to an S3 volume via a two-expression TTL while the
+  // OFF path must emit the exact same single-DELETE TTL and no storage_policy —
+  // so single-node / chdb deployments are byte-for-byte unchanged. The move
+  // helpers must be gated on the flag and the force-move route admin-gated.
+  const ch = read("server/clickhouseClient.ts");
+  // Off path: plain single-DELETE TTL, no storage_policy setting appended.
+  ok(/if \(_CH_S3_TIER && _CH_S3_TIER_DAYS < CH_RAW_TTL_DAYS\)/.test(ch),
+    "clickhouseClient: TTL move-clause only when S3 tiering on AND move horizon < delete horizon");
+  ok(/return `TTL toDateTime\(timestamp\) \+ INTERVAL \$\{CH_RAW_TTL_DAYS\} DAY`;/.test(ch),
+    "clickhouseClient: OFF path emits the unchanged single-DELETE TTL");
+  ok(/const _chStorageSetting = _CH_S3_TIER \? `, storage_policy = '\$\{_CH_STORAGE_POLICY\}'` : "";/.test(ch),
+    "clickhouseClient: storage_policy only appended when S3 tiering on (off = empty)");
+  ok(/TO VOLUME '\$\{_CH_S3_VOLUME\}'/.test(ch),
+    "clickhouseClient: ON path installs the TO VOLUME move rule");
+  // moveColdPartitionsToS3 must no-op when the flag is off (never issue a MOVE).
+  ok(/if \(!this\.client \|\| !_CH_S3_TIER\) return \{ moved: \[\] \};/.test(ch),
+    "clickhouseClient: moveColdPartitionsToS3 no-ops unless CH_S3_TIER=on");
+  ok(/ALTER TABLE security_logs MOVE PARTITION '\$\{p\}' TO VOLUME '\$\{_CH_S3_VOLUME\}'/.test(ch),
+    "clickhouseClient: force-move issues MOVE PARTITION TO VOLUME");
+  // Storage-tier breakdown reads system.parts per disk (the $/PB observability).
+  ok(/FROM system\.parts WHERE table = 'security_logs' AND active/.test(ch),
+    "clickhouseClient: getStorageTierBreakdown reads active parts from system.parts per disk");
+  const rt = read("server/routes.ts");
+  ok(/app\.get\("\/api\/clickhouse\/storage-tiers", apiLimiter, isAuthenticated, requireAdmin/.test(rt),
+    "routes: /api/clickhouse/storage-tiers is admin-gated");
+  ok(/app\.post\("\/api\/clickhouse\/move-cold", apiLimiter, isAuthenticated, requireAdmin/.test(rt),
+    "routes: /api/clickhouse/move-cold is admin-gated");
+  ok(/CH_S3_TIER=on required/.test(rt) && /action: "clickhouse_move_cold"/.test(rt),
+    "routes: move-cold rejects when tiering off AND audits the force-move");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

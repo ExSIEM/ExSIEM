@@ -1,0 +1,52 @@
+<?xml version="1.0"?>
+<!--
+  ClickHouse storage configuration for the S3 cold-tiering benchmark.
+  Mounted at /etc/clickhouse-server/config.d/storage.xml so it merges into the
+  server config. Defines an `s3` disk (backed by MinIO, S3-API compatible) and a
+  `hot_cold` policy with two volumes: `default` (local NVMe, hot) and `s3` (cold
+  object storage). server/clickhouseClient.ts references the policy by name when
+  CH_S3_TIER=on; the TTL `TO VOLUME 's3'` rule ages parts onto the cold volume.
+
+  MinIO credentials/endpoint below match docker-compose.s3.yml. For a real
+  deployment point <endpoint> at your bucket and inject the keys via
+  environment/secret, never inline.
+-->
+<clickhouse>
+  <storage_configuration>
+    <disks>
+      <s3>
+        <type>s3</type>
+        <endpoint>http://minio:9000/exsiem-cold/security_logs/</endpoint>
+        <access_key_id>exsiem</access_key_id>
+        <secret_access_key>exsiem-secret</secret_access_key>
+        <!-- Local read-through cache so cold-tier queries don't round-trip to
+             S3 for every granule; sized small for the bench. -->
+        <metadata_type>local</metadata_type>
+      </s3>
+      <s3_cache>
+        <type>cache</type>
+        <disk>s3</disk>
+        <path>/var/lib/clickhouse/s3_cache/</path>
+        <max_size>10Gi</max_size>
+      </s3_cache>
+    </disks>
+    <policies>
+      <hot_cold>
+        <volumes>
+          <default>
+            <disk>default</disk>
+          </default>
+          <s3>
+            <disk>s3_cache</disk>
+            <!-- prefer_not_to_merge keeps cold parts from being rewritten on S3
+                 (merges there are expensive); they are already aged/immutable. -->
+            <prefer_not_to_merge>true</prefer_not_to_merge>
+          </s3>
+        </volumes>
+        <!-- move_factor 0: rely on TTL TO VOLUME for tiering, not free-space
+             pressure, so the bench is deterministic. -->
+        <move_factor>0</move_factor>
+      </hot_cold>
+    </policies>
+  </storage_configuration>
+</clickhouse>

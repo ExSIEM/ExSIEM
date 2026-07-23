@@ -40,6 +40,33 @@ const _CH_ENGINE = _CH_REPLICATED
   ? "ReplicatedMergeTree('/clickhouse/tables/{shard}/security_logs', '{replica}')"
   : "MergeTree()";
 
+// CH_S3_TIER=on enables ClickHouse-native cold tiering to object storage: parts
+// older than CH_S3_TIER_DAYS are MOVED (by TTL) to the `s3` volume of a
+// storage policy (default name `hot_cold`) while staying fully queryable, then
+// DELETEd at CH_RAW_TTL_DAYS. This is the biggest $/PB lever after the codecs —
+// hot NVMe holds only the recent window; the long tail lives on S3-class
+// storage at a fraction of the cost, with no query federation seam (one engine,
+// one query language). The policy + s3 disk are defined in the ClickHouse SERVER
+// config (see bench/pb-harness/ch-s3-config/storage.xml) — the app only
+// references the policy by name, so this is opt-in and requires the operator to
+// provision the disk first. Off by default: single-node deployments and the
+// chdb dev server (no multi-disk config) keep the plain single-DELETE TTL.
+const _CH_S3_TIER = /^(1|on|true)$/i.test(process.env.CH_S3_TIER ?? "");
+const _CH_S3_TIER_DAYS = parseInt(process.env.CH_S3_TIER_DAYS ?? "30", 10);
+const _CH_STORAGE_POLICY = process.env.CH_STORAGE_POLICY ?? "hot_cold";
+const _CH_S3_VOLUME = process.env.CH_S3_VOLUME ?? "s3";
+
+// TTL clause: when S3 tiering is on, a two-expression TTL that MOVEs to the
+// cold volume then DELETEs; otherwise the plain single-DELETE TTL. The move
+// horizon must be < the delete horizon (clamped) or CH rejects the TTL.
+function _chTtlClause(): string {
+  if (_CH_S3_TIER && _CH_S3_TIER_DAYS < CH_RAW_TTL_DAYS) {
+    return `TTL toDateTime(timestamp) + INTERVAL ${_CH_S3_TIER_DAYS} DAY TO VOLUME '${_CH_S3_VOLUME}',\n              toDateTime(timestamp) + INTERVAL ${CH_RAW_TTL_DAYS} DAY DELETE`;
+  }
+  return `TTL toDateTime(timestamp) + INTERVAL ${CH_RAW_TTL_DAYS} DAY`;
+}
+const _chStorageSetting = _CH_S3_TIER ? `, storage_policy = '${_CH_STORAGE_POLICY}'` : "";
+
 // CH_PIVOT_PROJECTIONS=off disables the alternate-sort-order projections
 // (below). Default ON: entity pivots ("everything from IP X / user Y over 90
 // days") are the second-most-common SOC query shape after time ranges, and
@@ -551,6 +578,58 @@ class ClickHouseService {
     });
   }
 
+  // ── S3 cold tiering (observability + operator move) ────────────────────────
+  // Bytes stored per disk for security_logs, from system.parts. Lets an
+  // operator (and the storage-tier stats UI) see how much of the raw store has
+  // aged onto S3-class storage vs hot NVMe. Empty when disabled / no S3 tier.
+  async getStorageTierBreakdown(): Promise<Array<{ disk: string; bytes: number; parts: number; rows: number }>> {
+    if (!this.client) return [];
+    try {
+      const r = await this.client.query({
+        query: `SELECT disk_name AS disk, sum(bytes_on_disk) AS bytes, count() AS parts, sum(rows) AS rows
+                FROM system.parts WHERE table = 'security_logs' AND active
+                GROUP BY disk_name ORDER BY bytes DESC`,
+        format: "JSONEachRow",
+      });
+      const rows = (await r.json<any>()) as any[];
+      return rows.map((x) => ({ disk: String(x.disk ?? ""), bytes: Number(x.bytes ?? 0), parts: Number(x.parts ?? 0), rows: Number(x.rows ?? 0) }));
+    } catch (err: any) {
+      chLog.warn(`getStorageTierBreakdown failed: ${err?.message ?? String(err)}`);
+      return [];
+    }
+  }
+
+  // Force-move partitions older than `olderThanDays` onto the S3 volume NOW
+  // (rather than waiting for the TTL merge). Operator-triggered; requires the
+  // storage policy to define the volume. Returns the partitions moved.
+  async moveColdPartitionsToS3(olderThanDays: number): Promise<{ moved: string[] }> {
+    if (!this.client || !_CH_S3_TIER) return { moved: [] };
+    const cutoffYYYYMM = new Date(Date.now() - olderThanDays * 86_400_000);
+    const cutoffPart = cutoffYYYYMM.getUTCFullYear() * 100 + (cutoffYYYYMM.getUTCMonth() + 1);
+    // Partitions are toYYYYMM(timestamp); find active parts still on the hot
+    // (default) disk whose partition is older than the cutoff month.
+    const r = await this.client.query({
+      query: `SELECT DISTINCT partition FROM system.parts
+              WHERE table = 'security_logs' AND active AND disk_name = 'default'
+                AND toInt32(partition) < {cutoff:Int32}`,
+      query_params: { cutoff: cutoffPart }, format: "JSONEachRow",
+    });
+    const parts = ((await r.json<any>()) as any[]).map((x) => String(x.partition));
+    const moved: string[] = [];
+    for (const p of parts) {
+      try {
+        await this.client.command({ query: `ALTER TABLE security_logs MOVE PARTITION '${p}' TO VOLUME '${_CH_S3_VOLUME}'` });
+        moved.push(p);
+      } catch (err: any) {
+        chLog.warn(`MOVE PARTITION ${p} to ${_CH_S3_VOLUME} failed: ${err?.message ?? String(err)}`);
+      }
+    }
+    if (moved.length) chLog.info(`Moved ${moved.length} partition(s) to ${_CH_S3_VOLUME}: ${moved.join(", ")}`);
+    return { moved };
+  }
+
+  get s3TierEnabled(): boolean { return _CH_S3_TIER; }
+
   // Delete a tenant's logs older than `cutoff` from the ClickHouse mirror.
   // security_logs is dual-written at ingest (batchLogWriter) and read back for
   // long-range queries (exqlEngine fan-out), but the table's only lifecycle
@@ -616,8 +695,8 @@ class ClickHouseService {
           ) ENGINE = ${_CH_ENGINE}
           PARTITION BY toYYYYMM(timestamp)
           ORDER BY (tenant_id, timestamp, source)
-          TTL toDateTime(timestamp) + INTERVAL ${CH_RAW_TTL_DAYS} DAY
-          SETTINGS index_granularity = 8192
+          ${_chTtlClause()}
+          SETTINGS index_granularity = 8192${_chStorageSetting}
         `,
       });
 
@@ -651,9 +730,15 @@ class ClickHouseService {
       // a cheap metadata update; `materialize_ttl_after_modify = 0` avoids a costly
       // full-table rewrite — existing parts pick up the new TTL lazily on their next
       // merge, new parts immediately. Best-effort: never block init on it.
+      // When S3 tiering is on the reconcile also installs the TO VOLUME move
+      // rule (same two-expression TTL as the DDL). A storage_policy change on an
+      // existing table is NOT applied here — moving to a policy with a different
+      // disk set is an operator action (ALTER TABLE … MODIFY SETTING
+      // storage_policy=…, only valid when the new policy is a superset) so a
+      // reconcile can't accidentally orphan data on a disk the new policy drops.
       try {
         await this.client.command({
-          query: `ALTER TABLE security_logs MODIFY TTL toDateTime(timestamp) + INTERVAL ${CH_RAW_TTL_DAYS} DAY SETTINGS materialize_ttl_after_modify = 0`,
+          query: `ALTER TABLE security_logs MODIFY ${_chTtlClause()} SETTINGS materialize_ttl_after_modify = 0`,
         });
       } catch (ttlErr) {
         chLog.warn(`security_logs MODIFY TTL reconcile skipped: ${(ttlErr as any)?.message ?? String(ttlErr)}`);

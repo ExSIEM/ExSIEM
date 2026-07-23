@@ -2,6 +2,61 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.451.0] - 2026-07-23
+
+### Added (Round 307 — ClickHouse S3 cold tiering: the $/PB storage lever)
+- **Opt-in native cold tiering to object storage (`CH_S3_TIER=on`).** After the
+  DoubleDelta/ZSTD codecs, the biggest cost-per-petabyte lever is *where* the
+  long tail of data lives. `server/clickhouseClient.ts` can now age
+  `security_logs` parts off hot NVMe onto an S3-class volume while they stay
+  **fully queryable through the same engine** — no query-federation seam, one
+  query language, one table.
+  - **Two-expression TTL.** `_chTtlClause()` emits
+    `TTL toDateTime(timestamp) + INTERVAL {CH_S3_TIER_DAYS} DAY TO VOLUME 's3',
+    toDateTime(timestamp) + INTERVAL {CH_RAW_TTL_DAYS} DAY DELETE` when tiering
+    is on **and** the move horizon (default 30d) is < the delete horizon
+    (default 90d); otherwise the unchanged single-DELETE TTL. Wired into both
+    the `initSchema` CREATE TABLE and the `MODIFY TTL` reconcile (so an existing
+    table picks up the move rule lazily on its next merge).
+  - **Storage policy by name only.** When on, the DDL appends
+    `, storage_policy = '{CH_STORAGE_POLICY}'` (default `hot_cold`). The app
+    never provisions the disk — the `s3` disk + `hot_cold` policy live in the
+    ClickHouse **server** config, so this is inert unless an operator has stood
+    the volume up. A `storage_policy` change on an *existing* table is
+    deliberately NOT auto-applied (moving to a policy with a different disk set
+    is an operator action that could orphan data).
+  - **Operator observability + force-move.**
+    `getStorageTierBreakdown()` reports bytes/parts/rows per physical disk from
+    `system.parts` (hot NVMe vs S3 cold); `moveColdPartitionsToS3(days)` issues
+    `ALTER TABLE … MOVE PARTITION … TO VOLUME 's3'` for partitions older than the
+    cutoff, rather than waiting for the TTL merge. Both no-op unless
+    `CH_S3_TIER=on`.
+  - **Routes (admin-gated, audited).** `GET /api/clickhouse/storage-tiers`
+    returns the per-disk breakdown; `POST /api/clickhouse/move-cold` triggers the
+    force-move (rejects with 400 unless tiering is enabled) and audits it as
+    `clickhouse_move_cold`.
+- **Reproducible S3-tiering benchmark harness.**
+  `bench/pb-harness/docker-compose.s3.yml` runs the same firehose
+  (loadgen → Redpanda → go-processor → ClickHouse) into a ClickHouse configured
+  with the `hot_cold` policy (`ch-s3-config/storage.xml`) backed by a local
+  **MinIO** (S3-API) — proving the tiering end to end **without a cloud
+  account**. `clickhouse-init-s3/01-schema.sql` mirrors the production DDL with
+  the two-expression TTL + policy. README documents inspecting the per-disk split
+  and force-moving a partition.
+
+### Notes
+- **Off by default; default path provably unchanged.** With `CH_S3_TIER` unset,
+  the emitted DDL/TTL is byte-for-byte what it was — verified live against the
+  chdb dev engine (`tests/clickhouse-live.test.ts` 19/19: schema idempotent,
+  dual-write, tenant isolation, retention). The full S3 *move* path needs a real
+  `clickhouse-server` + object storage (the embedded chdb engine has no
+  multi-disk config); the compose harness provides that path, and the ON-path
+  DDL shape is locked by gate invariant **#539** + config-validated
+  compose/`storage.xml`.
+- Verification: tsc clean; security-regression gate **975/975** (new **#539**);
+  smoke **13,882**; CH live suite 19/19 (flag off); `docker compose config` +
+  `xmllint` clean on the new harness files.
+
 ## [2.450.0] - 2026-07-23
 
 ### Fixed (Round 306 — two behavioral-detection defects from conflicting hardening rounds)

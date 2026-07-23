@@ -45,6 +45,38 @@ Measured on the dev container (4-core Xeon @2.10GHz, realistic traffic mix —
 not the bottleneck; Kafka partitioning and ClickHouse insert batching set the
 end-to-end ceiling, which is exactly what the compose harness measures.
 
+## S3 cold-tiering mode (the $/PB storage lever)
+
+`docker-compose.s3.yml` runs the same firehose into a ClickHouse configured
+with a `hot_cold` storage policy (`ch-s3-config/storage.xml`) backed by a local
+MinIO (S3-API). Parts age off hot NVMe onto the S3 volume via a two-expression
+TTL — `TO VOLUME 's3'` at 30 days, `DELETE` at 90 — while staying fully
+queryable through the same engine (no query-federation seam). This mirrors
+`server/clickhouseClient.ts` with `CH_S3_TIER=on`.
+
+```bash
+cd bench/pb-harness
+docker compose -f docker-compose.s3.yml up -d minio minio-init clickhouse
+docker compose -f docker-compose.s3.yml up -d redpanda processor
+docker compose -f docker-compose.s3.yml run --rm loadgen -mode=kafka -eps 200000 -duration 60s -workers 8
+
+# see bytes per physical disk (hot NVMe vs S3 cold):
+docker compose -f docker-compose.s3.yml exec clickhouse clickhouse-client --query \
+  "SELECT disk_name, formatReadableSize(sum(bytes_on_disk)), count() FROM system.parts \
+   WHERE table='security_logs' AND active GROUP BY disk_name"
+
+# force-move an old partition now instead of waiting for the TTL merge:
+docker compose -f docker-compose.s3.yml exec clickhouse clickhouse-client --query \
+  "ALTER TABLE exsiem.security_logs MOVE PARTITION '202401' TO VOLUME 's3'"
+```
+
+The app itself never talks to S3 — it references the policy by name, so the
+disk is an operator-provisioned server concern. In production point
+`<endpoint>` at your bucket and inject the keys as secrets, never inline. The
+same `system.parts`-per-disk breakdown is exposed at
+`GET /api/clickhouse/storage-tiers`, and `POST /api/clickhouse/move-cold`
+triggers the force-move.
+
 ## What the numbers mean (honesty notes)
 
 - **Zero-drop is checked**: loadgen counts every event Kafka ACKed;

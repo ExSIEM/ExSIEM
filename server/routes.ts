@@ -1923,6 +1923,42 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // GET /api/clickhouse/storage-tiers — bytes/parts/rows per physical disk for
+  // the raw store, so an operator can see how much of the corpus has aged from
+  // hot NVMe onto S3-class cold storage. Admin-only (platform-level). Returns
+  // { enabled, s3Tier, tiers: [{disk,bytes,parts,rows}] }.
+  app.get("/api/clickhouse/storage-tiers", apiLimiter, isAuthenticated, requireAdmin, async (_req, res) => {
+    try {
+      if (!clickhouse.isEnabled) return res.json({ enabled: false, s3Tier: false, tiers: [] });
+      const tiers = await clickhouse.getStorageTierBreakdown();
+      res.json({ enabled: true, s3Tier: clickhouse.s3TierEnabled, tiers });
+    } catch (err: any) {
+      res.status(500).json({ error: "storage-tiers query failed" });
+    }
+  });
+
+  // POST /api/clickhouse/move-cold — force-move partitions older than
+  // `olderThanDays` (default = CH_S3_TIER_DAYS) onto the S3 volume NOW instead
+  // of waiting for the TTL merge. No-op unless CH_S3_TIER=on. Admin-only,
+  // audited. Body: { olderThanDays? }.
+  app.post("/api/clickhouse/move-cold", apiLimiter, isAuthenticated, requireAdmin, async (req: any, res) => {
+    try {
+      if (!clickhouse.isEnabled || !clickhouse.s3TierEnabled) {
+        return res.status(400).json({ error: "ClickHouse S3 tiering not enabled (CH_S3_TIER=on required)" });
+      }
+      const raw = req.body?.olderThanDays;
+      const olderThanDays = typeof raw === "number" && raw > 0 ? raw : 30;
+      const result = await clickhouse.moveColdPartitionsToS3(olderThanDays);
+      auditLog(SecurityEvents.CONFIG_CHANGED, {
+        action: "clickhouse_move_cold", olderThanDays, moved: result.moved.length, partitions: result.moved,
+      }, req);
+      res.json(result);
+    } catch (err: any) {
+      routeLog.error(`POST /api/clickhouse/move-cold failed: ${err?.message ?? String(err)}`, { stack: err?.stack });
+      res.status(500).json({ error: "move-cold failed" });
+    }
+  });
+
   // ── Maintenance / operational health alerts ──────────────────────────────
   // Open + recently-resolved platform maintenance alerts (disk, DB, ClickHouse,
   // ingestion, …). Admin-only; alerts are platform-level, not per-tenant.
