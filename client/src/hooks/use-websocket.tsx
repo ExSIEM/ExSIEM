@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback, createContext, useContext } from "react";
+import { useEffect, useMemo, useRef, useState, useCallback, createContext, useContext } from "react";
 import type { ReactNode } from "react";
 
 type MessageHandler = (data: any) => void;
@@ -39,7 +39,16 @@ export function WebSocketProvider({ children, userId, tenantId }: {
   tenantId?: string;
 }) {
   const [isConnected, setIsConnected] = useState(connectionState.isConnected);
-  const [lastMessage, setLastMessage] = useState<WebSocketMessage | null>(null);
+  // lastMessage is exposed on the context for API compatibility but is NOT React
+  // state: this Provider wraps the whole app, so calling setState on every inbound
+  // WebSocket message (alerts, rule matches, live feed) re-rendered the ENTIRE
+  // tree per message. On a live SOC dashboard left open for hours that is a
+  // continuous re-render storm that makes the UI progressively sluggish and
+  // unresponsive ("serious UI issues after time"). Message delivery to interested
+  // components already flows through the globalHandlers registry (subscribe()),
+  // which does not depend on this value, so a ref keeps the field available
+  // without dragging the whole app through a render on every packet.
+  const lastMessageRef = useRef<WebSocketMessage | null>(null);
   const [connectionError, setConnectionError] = useState<string | null>(connectionState.error);
   const reconnectAttemptsRef = useRef(0);
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -67,7 +76,7 @@ export function WebSocketProvider({ children, userId, tenantId }: {
       ws.onmessage = (event) => {
         try {
           const message: WebSocketMessage = JSON.parse(event.data);
-          setLastMessage(message);
+          lastMessageRef.current = message; // no setState → no per-message app-wide re-render
 
           if (message.type === "authenticated") {
             connectionState.isConnected = true;
@@ -197,15 +206,21 @@ export function WebSocketProvider({ children, userId, tenantId }: {
     }
   }, []);
 
-  const value: WebSocketContextValue = {
+  // Memoize the context value so its identity is stable across Provider re-renders.
+  // Without this, `value` was a fresh object every render, so every consumer
+  // re-rendered and every `useEffect([..., ws])` (e.g. useRealtimeUpdates)
+  // re-ran — tearing down and re-establishing all subscriptions — on each render.
+  // The callbacks are useCallback-stable, so this only changes when the connection
+  // state actually changes (rare), not on every inbound message.
+  const value = useMemo<WebSocketContextValue>(() => ({
     isConnected,
-    lastMessage,
+    lastMessage: lastMessageRef.current,
     connectionError,
     subscribe,
     subscribeToChannel,
     unsubscribeFromChannel,
     send,
-  };
+  }), [isConnected, connectionError, subscribe, subscribeToChannel, unsubscribeFromChannel, send]);
 
   return (
     <WebSocketContext.Provider value={value}>
@@ -236,6 +251,10 @@ export function useRealtimeUpdates(channels: string[] = []) {
   const ws = useWebSocket();
   const [updates, setUpdates] = useState<WebSocketMessage[]>([]);
 
+  // Key on the channel CONTENTS, not the array identity — callers routinely pass
+  // an inline `["a","b"]` literal (new reference every render), which would
+  // otherwise unsubscribe+resubscribe every single render.
+  const channelKey = channels.join(",");
   useEffect(() => {
     channels.forEach((channel) => {
       ws.subscribeToChannel(channel);
@@ -246,7 +265,8 @@ export function useRealtimeUpdates(channels: string[] = []) {
         ws.unsubscribeFromChannel(channel);
       });
     };
-  }, [channels, ws]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [channelKey, ws]);
 
   useEffect(() => {
     const unsubscribers = [
