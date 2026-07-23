@@ -2,6 +2,42 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.458.0] - 2026-07-23
+
+### Fixed (Round 314 — /roles security controls were a dead mockup, now wired or honestly disabled)
+- **Deceptive security UI: the entire `/roles` MFA · Sessions · Audit tab did nothing (HIGH).**
+  An uploaded feature/button audit (v2.447.0 matrix + report) flagged 33 dead
+  UI controls; the critical cluster was the `/roles` security tab, verified real
+  against current source: `<Switch defaultChecked>` with no `onCheckedChange`,
+  `<Button>` with no `onClick`. A security admin who toggled "Require MFA for all
+  users", clicked "Terminate session", "Save Session Settings", "Export Log", or
+  a provider "Configure" button believed a security action applied when **nothing
+  happened** — the worst failure mode for a security product's admin surface.
+  - **Wired to real backends/actions:**
+    - "Require MFA for all users" switch → `GET/POST /api/admin/mfa-policy`
+      (reflects the real tenant `mfaRequired` flag; the "admins" switch now
+      read-only-reflects it, since the backend is a single flag).
+    - **Active Sessions** table now renders the REAL tenant session list
+      (`GET /api/security/sessions/tenant`) instead of a `users` placeholder;
+      **Terminate** revokes the actual session (`POST /api/security/sessions/
+      :sessionId/revoke`, admin-scoped); **Refresh** re-fetches.
+    - **Export Log** performs a real client-side CSV export of the already-loaded
+      audit events (no backend needed).
+  - **Honestly disabled (no backend exists → no longer deceptive):** SSO
+    Okta/Duo/Azure "Configure" buttons, session timeout/max/IP-binding "Save
+    Session Settings", backup-codes toggle, org-wide TOTP toggle — each rendered
+    `disabled` with an explanatory `title` tooltip.
+  - Verification: tsc clean, `vite build` clean (roles chunk compiles), new
+    security-regression invariant **#544** (asserts each flagged control is wired
+    or disabled and the bare handler-less forms are gone). Gate 1,014/1,014.
+  - Files: `client/src/pages/roles.tsx`, `tests/security-regression.test.ts`.
+- Triaged (tracked, not in this round): the audit's remaining ~25 MEDIUM/LOW
+  dead-control findings across other pages (dashboard, log-search, agents,
+  offense-detail, soar-playbooks, dark-web, billing, attack-chains,
+  breach-calculator, executive/fleet dashboards, branding, shared components) and
+  4 stale-test findings (QA-001..004) where the runtime guard is present but the
+  test assertion is brittle.
+
 ## [2.457.0] - 2026-07-23
 
 ### Fixed (Round 313 — app-wide UI defect: CSP-blocked service-worker registration → stale cached pages)

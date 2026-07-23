@@ -6713,7 +6713,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "cluster: the old permanent give-up-to-zero path is removed");
 }
 
-// ── 542. "Dies after hours" reliability audit fixes: pool budget, socket guards, FD/tmp cleanup (Round 312) ──
+// ── 542. "Dies after hours" reliability audit fixes: pool budget, socket guards, FD/tmp cleanup (Round 314) ──
 {
   // Five confirmed long-uptime failure modes found by an adversarial reliability
   // audit, each of which independently produces "all pages fail/blank after hours".
@@ -6767,6 +6767,39 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const sw = read("client/public/sw.js");
   ok(/searchParams\.get\("v"\)/.test(sw) && /CACHE_NAME = "exsiem-" \+ SW_VERSION/.test(sw),
     "sw.js: CACHE_NAME is derived from the ?v= version (not a constant that never purges)");
+}
+
+// ── 544. /roles security controls are wired or honestly disabled — never dead (Round 314) ──
+{
+  // A UI/button audit found the entire /roles MFA/Sessions/Audit tab was a static
+  // mockup: switches with defaultChecked and no onCheckedChange, buttons with no
+  // onClick. For a SECURITY product that is deceptive — an admin toggling "Require
+  // MFA for all users" or clicking "Terminate session" believed a control applied
+  // when nothing happened. Every flagged control must now either invoke a real
+  // action (backend exists) or be rendered disabled (honest) — never a bare,
+  // handler-less interactive control.
+  const rp = read("client/src/pages/roles.tsx");
+  // Wired to real backends / actions:
+  ok(/onCheckedChange=\{\(v\) => mfaPolicyMutation\.mutate\(v\)\}[\s\S]{0,90}switch-mfa-all-users/.test(rp),
+    "roles: MFA-required switch calls /api/admin/mfa-policy");
+  ok(/onClick=\{exportAuditCsv\}[\s\S]{0,40}button-export-audit/.test(rp) && /const exportAuditCsv =/.test(rp),
+    "roles: Export Log runs a real client-side CSV export");
+  ok(/onClick=\{refreshSessions\}[\s\S]{0,40}button-refresh-sessions/.test(rp),
+    "roles: Refresh re-fetches the sessions query");
+  ok(/onClick=\{\(\) => revokeSessionMutation\.mutate\(session\.sessionId\)\}/.test(rp)
+     && /api\/security\/sessions\/\$\{sessionId\}\/revoke/.test(rp),
+    "roles: Terminate revokes the real session via /api/security/sessions/:id/revoke");
+  ok(/queryKey: \["\/api\/security\/sessions\/tenant"\]/.test(rp)
+     && /\(activeSessions as any\[\]\)\.map/.test(rp),
+    "roles: Active Sessions table renders the REAL tenant session list, not a users placeholder");
+  // Honestly disabled where no backend exists (no longer deceptive):
+  for (const t of ["switch-ip-binding", "button-save-session-settings", "button-configure-okta", "button-configure-duo", "button-configure-azure", "switch-backup-codes", "switch-totp-enabled"]) {
+    ok(new RegExp(`disabled[\\s\\S]{0,120}${t.replace(/[-]/g, "\\-")}`).test(rp) || new RegExp(`${t}[\\s\\S]{0,4}disabled`).test(rp),
+      `roles: ${t} is honestly disabled (no backend) rather than a dead control`);
+  }
+  // The old dead forms are gone.
+  ok(!/<Switch data-testid="switch-mfa-all-users" \/>/.test(rp) && !/<Switch defaultChecked data-testid="switch-totp-enabled" \/>/.test(rp),
+    "roles: the bare handler-less switch forms are removed");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

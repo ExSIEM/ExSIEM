@@ -132,6 +132,63 @@ export default function RolesPage() {
     retry: false,
   });
 
+  // Org-wide MFA policy (real backend: a single tenant `mfaRequired` flag).
+  const { data: mfaPolicy } = useQuery<{ mfaRequired: boolean }>({
+    queryKey: ["/api/admin/mfa-policy"],
+    retry: false,
+  });
+  const mfaPolicyMutation = useMutation({
+    mutationFn: async (mfaRequired: boolean) => apiJson("/api/admin/mfa-policy", "POST", { mfaRequired }),
+    onSuccess: (_d, mfaRequired) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/mfa-policy"] });
+      toast({ title: mfaRequired ? "MFA is now required for all users" : "Org-wide MFA requirement disabled" });
+    },
+    onError: (e: any) => toast({ title: "Failed to update MFA policy", description: e?.message ?? String(e), variant: "destructive" }),
+  });
+
+  // Active sessions across the tenant (real backend, admin-scoped).
+  const { data: activeSessions = [], isLoading: sessionsLoading } = useQuery<any[]>({
+    queryKey: ["/api/security/sessions/tenant"],
+    retry: false,
+  });
+  const revokeSessionMutation = useMutation({
+    mutationFn: async (sessionId: string) => apiJson(`/api/security/sessions/${sessionId}/revoke`, "POST", { reason: "Terminated from Session Management" }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/security/sessions/tenant"] });
+      toast({ title: "Session terminated" });
+    },
+    onError: (e: any) => toast({ title: "Could not terminate session", description: e?.message ?? String(e), variant: "destructive" }),
+  });
+
+  const refreshSessions = () => {
+    queryClient.invalidateQueries({ queryKey: ["/api/security/sessions/tenant"] });
+    queryClient.invalidateQueries({ queryKey: ["/api/users"] });
+  };
+  const userNameById = (id: string) => {
+    const u = (users as User[]).find((x) => x.id === id);
+    return u ? `${u.firstName ?? ""} ${u.lastName ?? ""}`.trim() || (u as any).email || id : id;
+  };
+
+  // Export the already-loaded security audit events as CSV — fully client-side.
+  const exportAuditCsv = () => {
+    const rows = (securityLogs as any[]) ?? [];
+    if (!rows.length) { toast({ title: "No audit events to export", variant: "destructive" }); return; }
+    const cols = Array.from(new Set(rows.flatMap((r) => Object.keys(r))))
+      .filter((k) => rows.every((r) => typeof r[k] !== "object" || r[k] == null));
+    const esc = (v: any) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const csv = [cols.join(",")]
+      .concat(rows.map((r) => cols.map((c) => esc(r[c])).join(",")))
+      .join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `security-audit-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a); a.click(); a.remove();
+    URL.revokeObjectURL(url);
+    toast({ title: `Exported ${rows.length} audit events` });
+  };
+
   // Role form
   const roleForm = useForm<CreateRoleForm>({
     resolver: zodResolver(createRoleSchema),
@@ -763,7 +820,7 @@ export default function RolesPage() {
                 <CardContent className="space-y-4">
                   <div className="flex items-center justify-between">
                     <span>Enabled for all users</span>
-                    <Switch defaultChecked data-testid="switch-totp-enabled" />
+                    <Switch defaultChecked disabled title="TOTP is enrolled per-user via Configure TOTP Settings" data-testid="switch-totp-enabled" />
                   </div>
                   <Button variant="outline" className="w-full" onClick={() => setLocation('/mfa-setup')} data-testid="button-configure-totp">
                     <Settings className="h-4 w-4 mr-2" />
@@ -788,7 +845,7 @@ export default function RolesPage() {
                       Not Configured
                     </Badge>
                   </div>
-                  <Button variant="outline" className="w-full" data-testid="button-configure-okta">
+                  <Button variant="outline" className="w-full" disabled title="Okta integration setup is not yet available" data-testid="button-configure-okta">
                     <Settings className="h-4 w-4 mr-2" />
                     Configure Okta
                   </Button>
@@ -811,7 +868,7 @@ export default function RolesPage() {
                       Not Configured
                     </Badge>
                   </div>
-                  <Button variant="outline" className="w-full" data-testid="button-configure-duo">
+                  <Button variant="outline" className="w-full" disabled title="Duo integration setup is not yet available" data-testid="button-configure-duo">
                     <Settings className="h-4 w-4 mr-2" />
                     Configure Duo
                   </Button>
@@ -834,7 +891,7 @@ export default function RolesPage() {
                       Not Configured
                     </Badge>
                   </div>
-                  <Button variant="outline" className="w-full" data-testid="button-configure-azure">
+                  <Button variant="outline" className="w-full" disabled title="Azure AD integration setup is not yet available" data-testid="button-configure-azure">
                     <Settings className="h-4 w-4 mr-2" />
                     Configure Azure AD
                   </Button>
@@ -853,21 +910,21 @@ export default function RolesPage() {
                     <p className="font-medium">Require MFA for all administrators</p>
                     <p className="text-sm text-muted-foreground">Admins must use MFA to access the platform</p>
                   </div>
-                  <Switch defaultChecked data-testid="switch-mfa-admins" />
+                  <Switch checked={!!mfaPolicy?.mfaRequired} disabled title="Reflects the org-wide MFA requirement below" data-testid="switch-mfa-admins" />
                 </div>
                 <div className="flex items-center justify-between py-2 border-b">
                   <div>
                     <p className="font-medium">Require MFA for all users</p>
                     <p className="text-sm text-muted-foreground">All users must enable MFA on their accounts</p>
                   </div>
-                  <Switch data-testid="switch-mfa-all-users" />
+                  <Switch checked={!!mfaPolicy?.mfaRequired} onCheckedChange={(v) => mfaPolicyMutation.mutate(v)} disabled={mfaPolicyMutation.isPending} data-testid="switch-mfa-all-users" />
                 </div>
                 <div className="flex items-center justify-between py-2">
                   <div>
                     <p className="font-medium">Allow backup codes</p>
                     <p className="text-sm text-muted-foreground">Users can generate one-time backup codes</p>
                   </div>
-                  <Switch defaultChecked data-testid="switch-backup-codes" />
+                  <Switch defaultChecked disabled title="Backup-code policy is not yet configurable" data-testid="switch-backup-codes" />
                 </div>
               </CardContent>
             </Card>
@@ -880,7 +937,7 @@ export default function RolesPage() {
                 <h2 className="text-2xl font-bold">Session Management</h2>
                 <p className="text-muted-foreground">Monitor and manage active user sessions</p>
               </div>
-              <Button variant="outline" data-testid="button-refresh-sessions">
+              <Button variant="outline" onClick={refreshSessions} data-testid="button-refresh-sessions">
                 <RefreshCw className="h-4 w-4 mr-2" />
                 Refresh
               </Button>
@@ -892,7 +949,7 @@ export default function RolesPage() {
                   <CardTitle className="text-sm font-medium text-muted-foreground">Active Sessions</CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <div className="text-3xl font-bold">{users.length}</div>
+                  <div className="text-3xl font-bold">{(activeSessions as any[]).length}</div>
                 </CardContent>
               </Card>
               <Card>
@@ -930,21 +987,25 @@ export default function RolesPage() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {users.slice(0, 5).map((user: User, index) => (
-                      <TableRow key={user.id} data-testid={`row-session-${user.id}`}>
+                    {sessionsLoading ? (
+                      <TableRow><TableCell colSpan={5} className="text-center text-muted-foreground py-6">Loading sessions…</TableCell></TableRow>
+                    ) : (activeSessions as any[]).length === 0 ? (
+                      <TableRow><TableCell colSpan={5} className="text-center text-muted-foreground py-6" data-testid="text-no-sessions">No active sessions</TableCell></TableRow>
+                    ) : (activeSessions as any[]).map((session) => (
+                      <TableRow key={session.id} data-testid={`row-session-${session.id}`}>
                         <TableCell className="font-medium">
                           <div className="flex items-center gap-2">
                             <div className="h-8 w-8 rounded-full bg-green-100 dark:bg-green-900/20 flex items-center justify-center">
                               <CheckCircle className="h-4 w-4 text-green-600" />
                             </div>
-                            {user.firstName} {user.lastName}
+                            {userNameById(session.userId)}
                           </div>
                         </TableCell>
-                        <TableCell>{(user as any).lastIpAddress || "—"}</TableCell>
-                        <TableCell>{user.lastLoginAt && !isNaN(new Date(user.lastLoginAt).getTime()) ? new Date(user.lastLoginAt).toLocaleString() : "N/A"}</TableCell>
-                        <TableCell>{user.lastLoginAt && !isNaN(new Date(user.lastLoginAt).getTime()) ? `${Math.floor((Date.now() - new Date(user.lastLoginAt).getTime()) / 60000)} min ago` : "N/A"}</TableCell>
+                        <TableCell>{session.ipAddress || "—"}</TableCell>
+                        <TableCell>{session.createdAt && !isNaN(new Date(session.createdAt).getTime()) ? new Date(session.createdAt).toLocaleString() : "N/A"}</TableCell>
+                        <TableCell>{session.lastSeenAt && !isNaN(new Date(session.lastSeenAt).getTime()) ? `${Math.floor((Date.now() - new Date(session.lastSeenAt).getTime()) / 60000)} min ago` : "N/A"}</TableCell>
                         <TableCell className="text-right">
-                          <Button variant="ghost" size="sm" className="text-destructive" data-testid={`button-terminate-session-${user.id}`}>
+                          <Button variant="ghost" size="sm" className="text-destructive" disabled={revokeSessionMutation.isPending} onClick={() => revokeSessionMutation.mutate(session.sessionId)} data-testid={`button-terminate-session-${session.id}`}>
                             <LogOut className="h-4 w-4 mr-1" />
                             Terminate
                           </Button>
@@ -977,9 +1038,9 @@ export default function RolesPage() {
                     <p className="font-medium">Enforce session IP binding</p>
                     <p className="text-sm text-muted-foreground">Sessions are locked to the originating IP</p>
                   </div>
-                  <Switch data-testid="switch-ip-binding" />
+                  <Switch disabled title="Session-policy configuration is not yet available" data-testid="switch-ip-binding" />
                 </div>
-                <Button className="w-full" data-testid="button-save-session-settings">Save Session Settings</Button>
+                <Button className="w-full" disabled title="Session-policy configuration is not yet available" data-testid="button-save-session-settings">Save Session Settings</Button>
               </CardContent>
             </Card>
           </TabsContent>
@@ -991,7 +1052,7 @@ export default function RolesPage() {
                 <h2 className="text-2xl font-bold">Security Audit Log</h2>
                 <p className="text-muted-foreground">Review security-related events and user activities</p>
               </div>
-              <Button variant="outline" data-testid="button-export-audit">
+              <Button variant="outline" onClick={exportAuditCsv} data-testid="button-export-audit">
                 <FileText className="h-4 w-4 mr-2" />
                 Export Log
               </Button>
