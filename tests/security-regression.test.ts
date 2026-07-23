@@ -6659,6 +6659,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes: move-cold rejects when tiering off AND audits the force-move");
 }
 
+// ── 540. Long-uptime memory bounds: no unbounded per-request / per-event maps (Round 308) ──
+{
+  // Root cause of the "runs for hours then every page blanks" outage: a worker's
+  // heap slowly climbs to the ~2GB V8 cap, OOM-crashes, respawns, crashes again,
+  // and the cluster supervisor gives up forking. Two structures grew without
+  // bound and must stay capped forever.
+  const pm = read("server/middleware/performance-monitoring.ts");
+  // (a) apiMetrics key-space: unmatched routes bucket into one key (not raw
+  // req.path), and the Map is LRU-capped.
+  ok(/MAX_TRACKED_ENDPOINTS\s*=\s*\d+/.test(pm),
+    "performance-monitoring: apiMetrics has an explicit MAX_TRACKED_ENDPOINTS cap");
+  ok(/`\$\{req\.method\} <unmatched>`/.test(pm),
+    "performance-monitoring: unmatched routes bucket into a single <unmatched> key (no high-cardinality req.path keys)");
+  ok(/this\.apiMetrics\.size >= this\.MAX_TRACKED_ENDPOINTS/.test(pm) && /this\.apiMetrics\.delete\(oldest\)/.test(pm),
+    "performance-monitoring: recordAPIMetrics evicts the LRU endpoint at the cap");
+  ok(!/this\.normalizeRoute\(req\.route\?\.path \|\| req\.path\)/.test(pm),
+    "performance-monitoring: the old unbounded `req.route?.path || req.path` key is gone");
+  // (b) AI classifier queue: capped with shed-to-heuristic backpressure.
+  const ai = read("server/aiStreamClassifier.ts");
+  ok(/private readonly maxQueue\s*=/.test(ai),
+    "aiStreamClassifier: pending-enrichment queue has a maxQueue cap");
+  ok(/if \(this\.queue\.length >= this\.maxQueue\)/.test(ai) && /this\.stats\.dropped\+\+/.test(ai),
+    "aiStreamClassifier: enqueue paths shed (drop + count) at the cap instead of growing memory");
+  ok(/queueDepth: this\.queue\.length/.test(ai),
+    "aiStreamClassifier: getStats surfaces live queueDepth for backlog observability");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

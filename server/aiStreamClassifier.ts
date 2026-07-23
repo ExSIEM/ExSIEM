@@ -203,10 +203,25 @@ class AIStreamClassifier {
   private circuitOpen = false;
   private circuitResetAt = 0;
   private readonly circuitCooldownMs = 30_000;
-  private stats = { processed: 0, aiCalls: 0, heuristicOnly: 0, errors: 0 };
+  // Hard cap on the pending-enrichment queue. When AI (Ollama) is slower than
+  // the ingest rate, `flush` drains only `batchSize` per call, so without this
+  // the queue — and the co-growing pendingResolvers Map and in-flight closures —
+  // would grow without bound over hours until the worker OOMs. At the cap we
+  // shed AI enrichment (the heuristic result is still produced) rather than
+  // grow memory. Tunable via AI_CLASSIFY_MAX_QUEUE.
+  private readonly maxQueue = Math.max(this.batchSize, parseInt(process.env.AI_CLASSIFY_MAX_QUEUE ?? "50000", 10) || 50000);
+  private stats = { processed: 0, aiCalls: 0, heuristicOnly: 0, errors: 0, dropped: 0 };
 
   enqueue(log: LogForClassification): Promise<ClassificationResult> {
     return new Promise((resolve, reject) => {
+      if (this.queue.length >= this.maxQueue) {
+        // Backpressure: don't grow past the cap. Return an immediate heuristic
+        // classification so the caller still gets a bounded, resolved result.
+        this.stats.dropped++;
+        const heuristic = heuristicClassify(log.message, log.level);
+        resolve({ logId: log.id, tenantId: log.tenantId, aiUsed: false, ...heuristic });
+        return;
+      }
       this.pendingResolvers.set(log.id, { resolve, reject });
       this.queue.push(log);
       if (this.queue.length >= this.batchSize) {
@@ -227,7 +242,13 @@ class AIStreamClassifier {
       ...heuristic,
     }, { provisional: true });
 
-    // Queue for AI enrichment async
+    // Queue for AI enrichment async — but never past the cap: if the AI
+    // downstream is the bottleneck, shed the enrichment (the provisional
+    // heuristic result above already stands) instead of leaking memory.
+    if (this.queue.length >= this.maxQueue) {
+      this.stats.dropped++;
+      return;
+    }
     this.queue.push(log);
     if (this.queue.length >= this.batchSize) {
       setImmediate(() => this.flush());
@@ -366,7 +387,7 @@ class AIStreamClassifier {
     return heuristicClassify(message, level);
   }
 
-  getStats() { return { ...this.stats, circuitOpen: this.circuitOpen }; }
+  getStats() { return { ...this.stats, circuitOpen: this.circuitOpen, queueDepth: this.queue.length, maxQueue: this.maxQueue }; }
 }
 
 export const aiClassifier = new AIStreamClassifier();

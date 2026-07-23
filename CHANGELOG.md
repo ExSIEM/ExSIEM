@@ -2,6 +2,63 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.454.0] - 2026-07-23
+
+### Fixed (Round 310 — two unbounded memory leaks that killed the server after hours of uptime)
+Reported from a live 16-core / 32 GB laptop: after a few hours **every page went
+blank**. This was not RAM exhaustion (32 GB was nearly free) — it was two
+module-level structures growing without bound until a **single cluster worker hit
+its ~2 GB V8 heap ceiling**, threw "JavaScript heap out of memory", crashed,
+respawned, crashed again, and the cluster supervisor logged *"crashed 6 times in
+60s — giving up to prevent crash loop"* and **stopped forking** (`server/cluster.ts`).
+With no workers left, nothing served → blank page. A read-only leak sweep of the
+whole ingestion/detection path — which is otherwise heavily capped (syslog
+fairness maps, batch-writer lanes, dedup LRU, UEBA/BLADE caches, netflow
+trackers, alert-stitch index, etc. all already bounded) — isolated the two
+uncapped structures.
+
+- **`PerformanceMonitor.apiMetrics` grew without bound on the HTTP hot path (root cause).**
+  `server/middleware/performance-monitoring.ts` is mounted on **every** request
+  and records response times into a static `Map<endpoint, number[]>`. The
+  per-endpoint array was capped at 1000, but **`apiMetrics.size` was never
+  bounded and keys were never evicted**. The endpoint key was
+  `` `${method} ${normalizeRoute(req.route?.path || req.path)}` `` — and for
+  *unmatched* routes (404s, vuln scanners, path-probing, malformed webhook/agent
+  URLs) `req.route` is undefined, so it fell back to the raw, attacker-controlled
+  `req.path`. `normalizeRoute` only collapses numeric / 32- / 36-char-hex
+  segments, so any other high-cardinality path minted a **permanent new key**,
+  each eventually holding 1000 doubles. A SIEM sees continuous scan/404 traffic,
+  so the Map grew monotonically for hours.
+  - **Fix:** (a) unmatched routes now bucket into a single `` `${method} <unmatched>` ``
+    key instead of the raw path — the key-space is bounded by the finite set of
+    real Express route patterns; (b) `recordAPIMetrics` LRU-caps the Map at
+    `MAX_TRACKED_ENDPOINTS` (2000), evicting the least-recently-recorded endpoint.
+  - **Proven live:** the rebuilt server was flooded with **4,000 unique junk
+    paths**; worker RSS stayed flat at ~370 MB (pre-fix that added 4,000 permanent
+    keys), and routing stayed correct (401 on the real API, SPA served the rest).
+- **`AIStreamClassifier.queue` grew without bound when AI enrichment fell behind.**
+  `server/aiStreamClassifier.ts` pushed every log onto an in-memory `queue` with
+  no cap; `flush()` drains only `batchSize` (100) per call. When AI
+  classification is enabled (`OLLAMA_BASE_URL` set) and Ollama is slower than the
+  ingest rate, the queue — and the co-growing `pendingResolvers` Map and
+  in-flight fetch closures — grew without bound.
+  - **Fix:** capped at `maxQueue` (default 50 000, tunable via
+    `AI_CLASSIFY_MAX_QUEUE`) with **shed-to-heuristic backpressure** — at the cap
+    the awaited path resolves with an immediate heuristic classification and the
+    fire-and-forget path drops the AI enrichment (the provisional heuristic result
+    already stands), counting `dropped`. `getStats()` now also surfaces live
+    `queueDepth` / `maxQueue` for backlog observability.
+
+### Notes
+- **Recovery for a stuck instance:** just restart the process — all data lives in
+  Postgres and is never lost when a worker dies. On modest hardware, set
+  `CLUSTER_WORKERS=2` to cap the worker count (each worker is ~360 MB).
+- Verification: new `tests/memory-bounds.test.ts` (7/7) drives both structures
+  past their caps and asserts they stay bounded; new gate invariant **#540**
+  (`982/982`); tsc clean; smoke **13,882**; full stack rebuilt and booted on real
+  Postgres + the chdb ClickHouse dev engine, then the apiMetrics fix flood-tested
+  end-to-end.
+
 ## [2.453.0] - 2026-07-23
 
 ### Fixed (Round 309 — UI degrades over time: WebSocket provider re-render storm)

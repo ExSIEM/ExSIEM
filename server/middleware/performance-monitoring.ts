@@ -90,6 +90,11 @@ export interface PerformanceAlert {
  */
 export class PerformanceMonitor {
   private static apiMetrics = new Map<string, number[]>(); // Store response times
+  // Hard cap on the number of distinct endpoint keys apiMetrics may hold. Real
+  // Express route patterns number in the low hundreds; this cap only ever bites
+  // on an unmatched-route flood, and evicts the least-recently-recorded key so
+  // the Map can never be the source of a slow multi-hour heap leak.
+  private static readonly MAX_TRACKED_ENDPOINTS = 2000;
   private static systemMetricsHistory: SystemMetrics[] = [];
   private static performanceAlerts: PerformanceAlert[] = [];
   private static alertCallbacks: ((alert: PerformanceAlert) => void)[] = [];
@@ -125,7 +130,18 @@ export class PerformanceMonitor {
         const endMemory = process.memoryUsage();
         const duration = Number(endTime - startTime) / 1000000; // Convert to milliseconds
         
-        const endpoint = `${req.method} ${this.normalizeRoute(req.route?.path || req.path)}`;
+        // Key the metric by the MATCHED Express route pattern (already low-
+        // cardinality: `/api/offenses/:id`). When no route matched (404s, vuln
+        // scanners, path-probing, malformed agent/webhook URLs), `req.route` is
+        // undefined and `req.path` is attacker-controlled high-cardinality text
+        // that normalizeRoute cannot fully collapse — bucketing those into a
+        // single `<unmatched>` key is what stops apiMetrics from growing without
+        // bound over hours and OOMing a worker (the recordAPIMetrics LRU cap is
+        // the second line of defense).
+        const matchedRoute = (req as any).route?.path;
+        const endpoint = matchedRoute
+          ? `${req.method} ${this.normalizeRoute(matchedRoute)}`
+          : `${req.method} <unmatched>`;
         const user = (req as any).user;
         const tenantId = (req as any).tenantId;
         
@@ -547,13 +563,26 @@ export class PerformanceMonitor {
    * Private helper methods
    */
   private static recordAPIMetrics(endpoint: string, duration: number, statusCode: number): void {
-    if (!this.apiMetrics.has(endpoint)) {
-      this.apiMetrics.set(endpoint, []);
+    let metrics = this.apiMetrics.get(endpoint);
+    if (metrics === undefined) {
+      // New endpoint key. Bound the key-space before inserting: if we're at the
+      // cap, evict the least-recently-used endpoint (Map preserves insertion
+      // order, and we re-insert on every record below, so the first key is the
+      // stalest). This makes an unmatched-route flood impossible to leak.
+      if (this.apiMetrics.size >= this.MAX_TRACKED_ENDPOINTS) {
+        const oldest = this.apiMetrics.keys().next().value;
+        if (oldest !== undefined) this.apiMetrics.delete(oldest);
+      }
+      metrics = [];
+      this.apiMetrics.set(endpoint, metrics);
+    } else {
+      // Refresh LRU recency: delete + re-set moves this key to the newest slot.
+      this.apiMetrics.delete(endpoint);
+      this.apiMetrics.set(endpoint, metrics);
     }
-    
-    const metrics = this.apiMetrics.get(endpoint)!;
+
     metrics.push(duration);
-    
+
     // Keep only last 1000 measurements per endpoint
     if (metrics.length > 1000) {
       metrics.shift();
