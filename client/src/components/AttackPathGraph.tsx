@@ -129,22 +129,48 @@ const nodeTypes = {
   custom: CustomNode,
 };
 
+// Bound what ReactFlow renders. A noisy tenant's attack path can carry hundreds of
+// nodes and up to the engine's ~500-event edge count; ReactFlow lays out and
+// measures every node synchronously and re-renders every ANIMATED edge each frame,
+// plus the MiniMap redraws on each viewport change — so an uncapped path locked the
+// tab on open. Cap node/edge volume, and disable per-edge animation once the graph
+// is large enough that animating it would jank.
+const MAX_GRAPH_NODES = 150;
+const MAX_GRAPH_EDGES = 300;
+const MAX_ANIMATED_EDGES = 60;
+
 export default function AttackPathGraph({ nodes: pathNodes, edges: pathEdges, onNodeClick }: AttackPathGraphProps) {
-  const flowNodes: Node[] = useMemo(() => 
-    pathNodes.map((node, idx) => ({
+  const { cappedNodes, cappedEdges, truncated } = useMemo(() => {
+    const cNodes = pathNodes.slice(0, MAX_GRAPH_NODES);
+    const keep = new Set(cNodes.map((n) => n.id));
+    // Only keep edges whose BOTH endpoints survived the node cap (a dangling edge
+    // renders nothing useful and still costs layout), then cap the edge count.
+    const cEdges = pathEdges
+      .filter((e) => keep.has(e.sourceNodeId) && keep.has(e.targetNodeId))
+      .slice(0, MAX_GRAPH_EDGES);
+    return {
+      cappedNodes: cNodes,
+      cappedEdges: cEdges,
+      truncated: pathNodes.length > cNodes.length || pathEdges.length > cEdges.length,
+    };
+  }, [pathNodes, pathEdges]);
+  const animateEdges = cappedEdges.length <= MAX_ANIMATED_EDGES;
+
+  const flowNodes: Node[] = useMemo(() =>
+    cappedNodes.map((node, idx) => ({
       id: node.id,
       type: 'custom',
-      position: { 
-        x: node.positionX || idx * 250 + 50, 
-        y: node.positionY || Math.sin(idx * 0.5) * 100 + 150 
+      position: {
+        x: node.positionX || idx * 250 + 50,
+        y: node.positionY || Math.sin(idx * 0.5) * 100 + 150
       },
       data: { ...node },
     })),
-    [pathNodes]
+    [cappedNodes]
   );
 
   const flowEdges: Edge[] = useMemo(() =>
-    pathEdges.map((edge) => {
+    cappedEdges.map((edge) => {
       // The DB stores confidence as a 0-1 float; normalise to 0-100 for
       // threshold comparisons so the colour/animation logic is readable.
       const confidencePct = (edge.confidence ?? 0) * 100;
@@ -154,7 +180,7 @@ export default function AttackPathGraph({ nodes: pathNodes, edges: pathEdges, on
         target: edge.targetNodeId,
         label: edge.edgeLabel || edge.technique,
         type: 'smoothstep',
-        animated: confidencePct > 70,
+        animated: animateEdges && confidencePct > 70,
         style: {
           stroke: confidencePct > 70 ? '#ef4444' : confidencePct > 40 ? '#f59e0b' : '#3b82f6',
           strokeWidth: 2,
@@ -213,7 +239,12 @@ export default function AttackPathGraph({ nodes: pathNodes, edges: pathEdges, on
   }
 
   return (
-    <div className="h-[500px] rounded-lg overflow-hidden border border-gray-200 dark:border-gray-700">
+    <div className="relative h-[500px] rounded-lg overflow-hidden border border-gray-200 dark:border-gray-700">
+      {truncated && (
+        <div className="absolute top-2 left-2 z-10 rounded bg-amber-500/90 px-2 py-1 text-xs font-medium text-white shadow">
+          Showing {cappedNodes.length} of {pathNodes.length} nodes · {cappedEdges.length} of {pathEdges.length} edges (capped for performance)
+        </div>
+      )}
       <ReactFlow
         nodes={nodes}
         edges={edges}

@@ -4599,7 +4599,9 @@ export class DatabaseStorage implements IStorage {
 
 
   async getAttackPathNodes(attackPathId: string): Promise<AttackPathNode[]> {
-    return await db.select().from(attackPathNodes).where(eq(attackPathNodes.attackPathId, attackPathId));
+    // Bound the payload — the client graph (AttackPathGraph) caps what it renders,
+    // so a huge path shouldn't ship megabytes of rows the UI will only truncate.
+    return await db.select().from(attackPathNodes).where(eq(attackPathNodes.attackPathId, attackPathId)).limit(1000);
   }
 
 
@@ -4621,7 +4623,8 @@ export class DatabaseStorage implements IStorage {
 
 
   async getAttackPathEdges(attackPathId: string): Promise<AttackPathEdge[]> {
-    return await db.select().from(attackPathEdges).where(eq(attackPathEdges.attackPathId, attackPathId));
+    // Bound the payload (see getAttackPathNodes) — the client graph caps rendering.
+    return await db.select().from(attackPathEdges).where(eq(attackPathEdges.attackPathId, attackPathId)).limit(1000);
   }
 
 
@@ -6981,7 +6984,9 @@ export class MemStorage implements IStorage {
   }
 
   async getAttackPathNodes(attackPathId: string): Promise<AttackPathNode[]> {
-    return await db.select().from(attackPathNodes).where(eq(attackPathNodes.attackPathId, attackPathId));
+    // Bound the payload — the client graph (AttackPathGraph) caps what it renders,
+    // so a huge path shouldn't ship megabytes of rows the UI will only truncate.
+    return await db.select().from(attackPathNodes).where(eq(attackPathNodes.attackPathId, attackPathId)).limit(1000);
   }
 
   async updateAttackPathNode(id: string, node: Partial<AttackPathNode>): Promise<AttackPathNode> {
@@ -6999,7 +7004,8 @@ export class MemStorage implements IStorage {
   }
 
   async getAttackPathEdges(attackPathId: string): Promise<AttackPathEdge[]> {
-    return await db.select().from(attackPathEdges).where(eq(attackPathEdges.attackPathId, attackPathId));
+    // Bound the payload (see getAttackPathNodes) — the client graph caps rendering.
+    return await db.select().from(attackPathEdges).where(eq(attackPathEdges.attackPathId, attackPathId)).limit(1000);
   }
 
   async deleteAttackPathEdge(id: string): Promise<void> {

@@ -326,6 +326,14 @@ export default function IOCManagement() {
     return matchesSearch && matchesType && matchesThreatLevel;
   });
 
+  // Cap what we render to the DOM. The /api/iocs endpoint returns up to 5,000 rows
+  // (2,000 on the search path) and each IOC renders as a heavy <Card> (multiple
+  // badges, a tag sub-map, action buttons); mapping thousands of them at once with
+  // no virtualization froze the page on a feed-heavy tenant. Render the first N and
+  // tell the user to narrow the filter to see the rest.
+  const MAX_RENDERED_IOCS = 100;
+  const visibleIOCs = filteredIOCs.slice(0, MAX_RENDERED_IOCS);
+
   const addIOC = () => {
     // The dialog only writes fields the user actually edits into `newIOC`; the rest
     // display from `editingIOC`. Merge so an edit that changes one field keeps the
@@ -668,7 +676,12 @@ export default function IOCManagement() {
               ) : iocsLoading ? (
                 <div className="text-center py-8 text-muted-foreground">Loading indicators...</div>
               ) : null}
-              {!iocsLoading && !iocsError && filteredIOCs.map((ioc) => (
+              {!iocsLoading && !iocsError && filteredIOCs.length > visibleIOCs.length && (
+                <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-400">
+                  Showing the first {visibleIOCs.length} of {filteredIOCs.length} indicators. Use search or the type / threat-level filters to narrow the list.
+                </div>
+              )}
+              {!iocsLoading && !iocsError && visibleIOCs.map((ioc) => (
                 <Card key={ioc.id} className="hover:shadow-md transition-shadow">
                   <CardContent className="p-6">
                     <div className="flex items-start justify-between">

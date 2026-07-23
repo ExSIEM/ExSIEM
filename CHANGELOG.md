@@ -2,6 +2,41 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.465.0] - 2026-07-23
+
+### Fixed (Round 321 — UI hangs: uncapped attack-path graph + 5,000-card IOC list)
+Second front-end freeze sweep (large lists/tables + heavy visualizations). The client
+is otherwise well-bounded — ~20 large lists verified server-paginated (≤1,000, or
+200/500) or client-sliced/paginated, all other ReactFlow graphs confirmed loop-free
+and capped. Two real volume hangs fixed:
+
+- **Attack-path graph rendered an uncapped node/edge count (MEDIUM-HIGH).**
+  `client/src/components/AttackPathGraph.tsx` handed ReactFlow `pathNodes`/`pathEdges`
+  straight from the query. A noisy tenant's "Discover Chains" run yields up to hundreds
+  of nodes and ~500 animated `smoothstep` edges (edges scale 1:1 with correlated
+  events, bounded only by the engine's 500-event window) plus a live MiniMap. ReactFlow
+  lays out/measures every node synchronously and re-renders every animated edge each
+  frame, so the tab locked on open; the storage reads had no `LIMIT` either.
+  - **Fix:** cap to `MAX_GRAPH_NODES` (150) / `MAX_GRAPH_EDGES` (300), drop edges whose
+    endpoints didn't survive the node cap, disable per-edge animation past
+    `MAX_ANIMATED_EDGES` (60), and show a "showing N of M (capped for performance)"
+    notice. Added `LIMIT 1000` to `getAttackPathNodes`/`getAttackPathEdges` in
+    `server/storage.ts`. The graph's `onNodesChange` is the plain `useNodesState`
+    setter (no prop write-back) — confirmed free of the soar-playbooks rebuild loop.
+    Invariant **#557**.
+
+- **IOC management rendered up to 5,000 heavy cards with no cap (HIGH).**
+  `client/src/pages/ioc-management.tsx` mapped EVERY row of `/api/iocs` (defaults to
+  5,000; 2,000 on the search path) into a full `<Card>` (multiple badges, a tag
+  sub-map, action buttons) with no client cap, virtualization, or pagination UI. A
+  feed-heavy tenant (tens of thousands of IOCs from a MISP/threat feed) froze the page
+  on open and janked on scroll.
+  - **Fix:** render `visibleIOCs = filteredIOCs.slice(0, MAX_RENDERED_IOCS)` (100) with
+    a "showing the first N of M — narrow the filter" notice. Invariant **#558**.
+
+Gates: tsc `--noEmit` clean; `vite build` clean; security-regression **1,039/1,039**
+(invariants #557, #558 added).
+
 ## [2.464.0] - 2026-07-23
 
 ### Fixed (Round 320 — UI hangs: SOAR Visual Builder freeze + unbounded update terminal)

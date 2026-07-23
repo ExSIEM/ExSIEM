@@ -6975,6 +6975,36 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "update-center.tsx: the SSE updateLog buffer must be capped at MAX_UPDATE_LOG_LINES on every append");
 }
 
+// ── 557. Attack-path graph caps node/edge volume before ReactFlow (Round 321, UI hang) ──
+{
+  // A noisy tenant's attack path can carry hundreds of nodes and ~500 edges;
+  // ReactFlow lays out every node synchronously and re-renders every animated edge
+  // per frame + a live MiniMap, so an uncapped path locked the tab. Cap volume and
+  // disable per-edge animation past a threshold; bound the payload server-side too.
+  const ap = read("client/src/components/AttackPathGraph.tsx");
+  ok(/const MAX_GRAPH_NODES = \d+/.test(ap) && /const MAX_GRAPH_EDGES = \d+/.test(ap) &&
+     /cappedNodes\.map\(/.test(ap) && /cappedEdges\.map\(/.test(ap),
+    "AttackPathGraph.tsx: must build ReactFlow nodes/edges from capped arrays, not the raw props");
+  ok(/animated: animateEdges && confidencePct > 70/.test(ap),
+    "AttackPathGraph.tsx: edge animation must be gated on a bounded edge count");
+  const st = stripComments(read("server/storage.ts"));
+  ok((st.match(/from\(attackPathNodes\)[\s\S]{0,120}\.limit\(\d+\)/g) || []).length >= 1 &&
+     (st.match(/from\(attackPathEdges\)[\s\S]{0,120}\.limit\(\d+\)/g) || []).length >= 1,
+    "storage.ts: getAttackPath{Nodes,Edges} must LIMIT the payload");
+}
+
+// ── 558. IOC management list is render-capped (Round 321, UI hang) ──
+{
+  // /api/iocs returns up to 5,000 rows (2,000 on search) and each IOC renders as a
+  // heavy Card; mapping thousands at once with no virtualization froze the page.
+  // Render a capped slice with a "showing N of M" notice.
+  const ioc = read("client/src/pages/ioc-management.tsx");
+  ok(/const MAX_RENDERED_IOCS = \d+/.test(ioc) &&
+     /const visibleIOCs = filteredIOCs\.slice\(0, MAX_RENDERED_IOCS\)/.test(ioc) &&
+     /visibleIOCs\.map\(/.test(ioc),
+    "ioc-management.tsx: the IOC list must render a capped slice (visibleIOCs), not all filteredIOCs");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
