@@ -6883,6 +6883,32 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "uebaEngine.ts: both the pre-filter and authoritative dedup reads must filter by the per-type dedup window");
 }
 
+// ── 550. Go Kafka producer routes per-message (no writer-level Topic) (Round 317) ──
+{
+  // The shared kafka.Writer serves TWO topics — detections and the punt lane — and
+  // every message sets its own msg.Topic. kafka-go v0.4.47 REJECTS a message when
+  // BOTH Writer.Topic and msg.Topic are set, so a writer-level Topic made BOTH
+  // WriteMessages calls fail synchronously: detections dropped and every punt fell
+  // through to a silent raw store (statPunted never incremented, no forward to the
+  // Node full-parse lane).
+  const go = stripComments(read("go-processor/main.go"));
+  ok(!/kafka\.Writer\{[^}]*Topic:/.test(go),
+    "go-processor/main.go: the shared kafka.Writer must NOT set a writer-level Topic (per-message routing only)");
+  ok(/Topic:\s*p\.cfg\.PuntTopic/.test(go) && /Topic:\s*"exsiem\.detections"/.test(go),
+    "go-processor/main.go: punt and publishDetection must each set msg.Topic");
+}
+
+// ── 551. Notification-channel dispatch inspects the sender result (Round 317) ──
+{
+  // The channel senders return {success:false}/{ok:false} WITHOUT throwing, so the
+  // dispatch loop's try/catch never saw a non-2xx / revoked-webhook failure — a
+  // dropped security alert with zero trace. The outcome must be inspected after the
+  // switch and a failure logged.
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  ok(/chResult && \(chResult\.success === false \|\| chResult\.ok === false\)/.test(rp),
+    "realtimePipeline.ts: notification-channel dispatch must inspect the sender result (success/ok) and log failures");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

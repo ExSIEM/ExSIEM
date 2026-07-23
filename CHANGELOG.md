@@ -2,6 +2,56 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.461.0] - 2026-07-23
+
+### Fixed (Round 317 — Go punt lane 100% broken + swallowed notification delivery failures)
+Multi-agent audit of the Go log-processor, storage-tiering/retention/cold-tier, and
+notification/integration delivery. The cold-tier lane traced exceptionally clean
+(retention windows, tier cutovers, AAD-bound encryption, bloom filter, warm-boundary
+fan-out all correct); its one gap (remote-backend cold reads) is verified and tracked
+as backlog. Two verified defects fixed:
+
+- **Go log-processor punt lane failed unconditionally the moment it was enabled (HIGH).**
+  `go-processor/main.go` created the shared `kafka.Writer` with a writer-level
+  `Topic: "exsiem.detections"`, but both `punt()` (`Topic: PuntTopic`) and
+  `publishDetection()` (`Topic: "exsiem.detections"`) also set `msg.Topic`.
+  kafka-go v0.4.47's `chooseTopic` rejects a message when BOTH `Writer.Topic` and
+  `msg.Topic` are set ("Topic must not be specified for both Writer and Message"),
+  so every `WriteMessages` returned that error synchronously. Detections were
+  dropped and every line the Go parsers couldn't claim fell through to a silent raw
+  ClickHouse store instead of being forwarded to the Node full-fidelity parse lane —
+  `statPunted` never incremented, no log on the punt-error path. Reproduced against
+  the pinned module.
+  - **Fix:** remove the writer-level `Topic` so the one writer serves both topics and
+    each message routes by its own `msg.Topic` (both call sites already set it).
+    Invariant **#550**.
+
+- **`dispatchAlertNotifications` swallowed every non-exception channel delivery failure (HIGH).**
+  `realtimePipeline.ts`'s legacy `notification_channels` loop called the
+  Slack/Discord/Teams/Telegram/email senders (which return `{success:false,error}`
+  without throwing) and `safeFetchJson` for webhooks (returns `{ok:false}` on 4xx/5xx
+  without throwing), but discarded the return value. The surrounding `catch` only
+  fires on a thrown exception, so a revoked Slack webhook (404) or a webhook endpoint
+  returning 500 dropped a security alert with **no log, no counter, no lastError** —
+  a channel that passed its "Test" and then began failing in production went silently
+  dark. (The parallel integration-connector path already records `!result.success`;
+  only the channel dispatch ignored it.)
+  - **Fix:** capture each sender's result and log a warning when
+    `success === false` / `ok === false`; also upgraded the thrown-path log from
+    debug to warn. Invariant **#551**.
+
+### Known / tracked (not fixed this release)
+- **Remote-backend (S3/GCS/MinIO) cold objects are write-only for the query path.**
+  `transitionWarmToCold` exports to a remote cold bucket and hard-deletes the PG
+  source rows, but `coldTierQuery.ts` skips all non-local refs ("remote read not
+  wired yet"), so long-range ExQL over a remote cold tier silently under-counts. The
+  read capability (`getRawObject`) exists; wiring it into the search facade (plus a
+  partial-coverage warning until then) is tracked as high-priority backlog. Most
+  installs use the local/`COLD_EXPORT_DIR` cold backend, whose read path is complete.
+
+Gates: tsc `--noEmit` clean; `go build ./...` clean; security-regression
+**1,027/1,027** (invariants #550, #551 added).
+
 ## [2.460.0] - 2026-07-23
 
 ### Fixed (Round 316 — missed ransomware detection, silent batch-ingest loss, UEBA re-fire storms)

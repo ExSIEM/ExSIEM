@@ -291,10 +291,16 @@ func main() {
 	}
 	defer chWriter.Close()
 
-	// Kafka producer (for detections topic)
+	// Kafka producer. Deliberately NO writer-level Topic: this one writer serves
+	// TWO topics — detections (publishDetection) and the punt lane (punt → PuntTopic)
+	// — and every message sets its own msg.Topic. kafka-go v0.4.47's chooseTopic
+	// REJECTS a message when BOTH Writer.Topic and msg.Topic are set
+	// ("Topic must not be specified for both Writer and Message"), so a writer-level
+	// Topic here made BOTH WriteMessages calls fail synchronously — detections were
+	// dropped and every punt fell through to a silent raw store (statPunted never
+	// incremented, no forward to the Node full-parse lane). Route per-message instead.
 	producer := &kafka.Writer{
 		Addr:                   kafka.TCP(cfg.KafkaBrokers...),
-		Topic:                  "exsiem.detections",
 		Balancer:               &kafka.Hash{},
 		BatchSize:              1000,
 		BatchTimeout:           50 * time.Millisecond,

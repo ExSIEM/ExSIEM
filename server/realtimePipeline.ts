@@ -2155,22 +2155,29 @@ export async function dispatchAlertNotifications(alert: any, tenantId: string): 
       const channelType = ((channel as any).type || (channel as any).channelType || "").toLowerCase();
 
       try {
+        // Capture each sender's result: the senders return {success:false,error}
+        // and safeFetchJson returns {ok:false} WITHOUT throwing, so a revoked Slack
+        // webhook (404) or a webhook endpoint returning 5xx used to be swallowed
+        // entirely here — no log, no counter — silently dropping a security alert
+        // that passed its "Test". Inspect the outcome after the switch (mirrors the
+        // integration-connector path, which records !result.success).
+        let chResult: any = null;
         switch (channelType) {
           case "slack": {
-            await sendSlackNotification(config.webhookUrl || (channel as any).webhookUrl, payload as any);
+            chResult = await sendSlackNotification(config.webhookUrl || (channel as any).webhookUrl, payload as any);
             break;
           }
           case "discord": {
-            await sendDiscordNotification(config.webhookUrl || (channel as any).webhookUrl, payload as any);
+            chResult = await sendDiscordNotification(config.webhookUrl || (channel as any).webhookUrl, payload as any);
             break;
           }
           case "teams":
           case "microsoft_teams": {
-            await sendTeamsNotification(config.webhookUrl || (channel as any).webhookUrl, payload as any);
+            chResult = await sendTeamsNotification(config.webhookUrl || (channel as any).webhookUrl, payload as any);
             break;
           }
           case "telegram": {
-            await sendTelegramNotification(config.botToken, config.chatId, payload as any);
+            chResult = await sendTelegramNotification(config.botToken, config.chatId, payload as any);
             break;
           }
           case "email": {
@@ -2184,7 +2191,7 @@ export async function dispatchAlertNotifications(alert: any, tenantId: string): 
               // ingested log line (attacker-controlled). An attacker who can land
               // a log in the tenant could inject a phishing <a>/tracking <img>
               // into an email the SOC inherently trusts.
-              await sendEmailNotification(
+              chResult = await sendEmailNotification(
                 { from: config.from || process.env.EMAIL_FROM || "alerts@exsiem.local", to },
                 payload as any,
               );
@@ -2202,7 +2209,7 @@ export async function dispatchAlertNotifications(alert: any, tenantId: string): 
             // refuses redirects and caps the body. Mirrors every other
             // notification sender (integrationService) and the SOAR engine.
             if (url) {
-              await safeFetchJson(url, {
+              chResult = await safeFetchJson(url, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(payload),
@@ -2212,8 +2219,13 @@ export async function dispatchAlertNotifications(alert: any, tenantId: string): 
             break;
           }
         }
+        // Non-throwing failure: sender returned {success:false} or safeFetchJson
+        // returned {ok:false}. Without this the alert delivery failed with zero trace.
+        if (chResult && (chResult.success === false || chResult.ok === false)) {
+          plog.warn(`Notification channel ${channelType} delivery failed: ${chResult.error ?? chResult.status ?? "non-ok response"}`);
+        }
       } catch (chErr: any) {
-        plog.debug(`Notification channel ${channelType} delivery failed: ${chErr?.message ?? String(chErr)}`);
+        plog.warn(`Notification channel ${channelType} delivery threw: ${chErr?.message ?? String(chErr)}`);
       }
     }
   } catch (err: any) {
