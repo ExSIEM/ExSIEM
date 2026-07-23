@@ -6909,6 +6909,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "realtimePipeline.ts: notification-channel dispatch must inspect the sender result (success/ok) and log failures");
 }
 
+// ── 552. Page-capped EDR pollers must not silently lose the window tail (Round 318) ──
+{
+  // Pollers that watermark to max(event ts) over [cursor, now] with a hard page cap
+  // skip un-returned older events forever UNLESS the API returns ascending order.
+  // Splunk's default search must sort ascending by _time (not head, which is
+  // newest-first); and all three page-capped pollers with no ascending guarantee
+  // (Splunk custom, Umbrella, Cloudflare) must surface an overflow warning so the
+  // loss is never silent.
+  const edr = stripComments(read("server/edrCollectors.ts"));
+  ok(/splunkSearch \?\? "search index=main earliest=-5m \| sort 200 _time"/.test(edr),
+    "edrCollectors.ts: Splunk default search must sort ascending by _time (not `| head 200`)");
+  ok((edr.match(/hit the \d+.*page cap/g) || []).length >= 3,
+    "edrCollectors.ts: Splunk, Umbrella, and Cloudflare must warn when the page cap is hit (non-silent watermark loss)");
+}
+
+// ── 553. ISO A.12.4.1 compliance status matches the window its evidence cites (Round 318) ──
+{
+  // The control keyed status on hasLogs() (a 30-day check) while its evidence and
+  // recommendation describe the 90-day window — a self-contradictory report row
+  // (status="fail" beside "N events logged in the last 90 days (event logging
+  // active)"). Key status on logEvents90d and return "partial" for logs-present
+  // (collection verified, retention unverified — matching hardened HIPAA §164.312(b)).
+  const ps = stripComments(read("server/routes/productionSiem.ts"));
+  ok(/controlId: "A\.12\.4\.1"[\s\S]{0,400}status: evidence\.logEvents90d > 0 \? "partial" : "fail"/.test(ps),
+    "productionSiem.ts: ISO A.12.4.1 status must be keyed on logEvents90d (partial/fail), consistent with its 90-day evidence");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

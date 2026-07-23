@@ -925,6 +925,14 @@ export async function pollCloudflare(c: EdrCollector): Promise<{ events: BatchLo
   const text = await res.text();
   const lines = text.trim().split("\n").filter(Boolean);
   if (lines.length === 0) return { events: [], cursor: cursor(c) }; // keep the watermark; advancing to now() drops late-arriving events
+  if (lines.length >= 100) {
+    // Page cap hit. Cloudflare Logpull does not return records ascending by
+    // EdgeStartTimestamp, so the watermark below (max ts) can jump past older
+    // un-returned events in the window — silent loss. Correct fix (drain the
+    // window / verify the endpoint's ordering + paging) is tracked as backlog;
+    // until then, surface it so the loss is never invisible.
+    log.warn(`Cloudflare poll for collector ${c.id} hit the 100-record page cap — window overflowed; older events in this window may be skipped. Shorten the poll interval (windowed drain pending).`);
+  }
 
   let newCursor = cur;
   const normalizedEvents: BatchLogEntry[] = lines.map((line) => {
@@ -1179,7 +1187,15 @@ export async function pollPaloAlto(c: EdrCollector): Promise<{ events: BatchLogE
 export async function pollSplunk(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
   const baseUrl  = c.baseUrl ?? "https://localhost:8089";
   const token    = c.apiToken ?? "";
-  const search   = c.extraConfig?.splunkSearch ?? "search index=main earliest=-5m | head 200";
+  // Order ASCENDING by _time (`| sort 200 _time`), NOT `| head 200`. A raw Splunk
+  // search returns newest-first, so `head 200` kept the NEWEST 200 of the window;
+  // the watermark below (max _time) then jumped to ~now and the next poll's
+  // earliest_time skipped every older event beyond the 200 cap — permanent silent
+  // loss whenever a poll window held >200 matches. Ascending order makes the cap
+  // return the OLDEST 200 so the watermark = the 200th-oldest and the window drains
+  // over successive polls with no gap. (A user-supplied splunkSearch that is
+  // newest-first is still lossy — see the >=count overflow warning below.)
+  const search   = c.extraConfig?.splunkSearch ?? "search index=main earliest=-5m | sort 200 _time";
   const cur      = cursor(c);
 
   // Create a one-shot search job
@@ -1204,6 +1220,12 @@ export async function pollSplunk(c: EdrCollector): Promise<{ events: BatchLogEnt
   const jobData = await jobRes.json() as { results?: Record<string, unknown>[] };
   const results = jobData.results ?? [];
   if (results.length === 0) return { events: [], cursor: cursor(c) }; // keep the watermark; advancing to now() drops late-arriving events
+  if (results.length >= 200) {
+    // Page cap hit: the window held ≥200 matches. With the default ascending sort
+    // this just drains over successive polls, but a newest-first custom splunkSearch
+    // would silently skip the tail. Surface it so the loss is never invisible.
+    log.warn(`Splunk poll for collector ${c.id} hit the 200-result page cap — ensure the search is ascending by _time or shorten the poll interval to avoid skipping events`);
+  }
 
   let newCursor = cur;
   const events: BatchLogEntry[] = results.map((hit) => {
@@ -1848,6 +1870,15 @@ export async function pollCiscoUmbrella(c: EdrCollector): Promise<{ events: Batc
   const data = await res.json() as { data?: Record<string, unknown>[] };
   const items = data.data ?? [];
   if (items.length === 0) return { events: [], cursor: cursor(c) }; // keep watermark; toMs is now(), advancing drops late events
+  if (items.length >= 1000) {
+    // Page cap hit. The Umbrella Reporting v2 /activity endpoint returns records
+    // NEWEST-first and offers no ascending sort, so the watermark below (max ts)
+    // jumps to ~now and the ~older events beyond this 1000-cap page are skipped on
+    // the next poll — silent loss on high-volume DNS. The correct fix is to page
+    // through the window via offset before advancing (tracked as backlog); until
+    // then, surface it so the loss is never invisible.
+    log.warn(`Cisco Umbrella poll for collector ${c.id} hit the 1000-record page cap — window overflowed; older events in this window may be skipped. Shorten the poll interval (offset pagination pending).`);
+  }
 
   let newCursorMs = fromMs;
   const events: BatchLogEntry[] = items.map((act: Record<string, unknown>) => {

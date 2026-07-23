@@ -2,6 +2,48 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.462.0] - 2026-07-23
+
+### Fixed (Round 318 — EDR poller watermark data-loss + self-contradictory ISO compliance row)
+Multi-agent audit of the offense/incident/case lifecycle (traced clean — the R94/
+R137/R306 SmartScore fixes are intact), cloud/EDR connector pollers, and compliance
+evaluation/reporting. Two verified defects fixed:
+
+- **Page-capped EDR pollers silently lost the tail of an over-full window (HIGH).**
+  Three pollers — Splunk (`edrCollectors.ts:~1182`), Cisco Umbrella (`~1840`), and
+  Cloudflare (`~903`) — watermark to `max(event ts)` over a `[cursor, now]` window
+  with a hard page cap but do NOT enforce an ascending sort. When the window holds
+  more events than the cap, the API returns the NEWEST N, the watermark jumps to
+  ~now, and the older un-returned events are skipped on the next poll — permanent
+  silent loss every steady-state cycle (high-volume DNS via Umbrella is the worst
+  case). The other 14 EDR pollers are safe because they pin an ascending sort on
+  their watermark field. (Umbrella + Splunk were the long-standing backlog item;
+  Cloudflare shares the identical shape and was newly found.)
+  - **Fix (Splunk):** the default search now sorts ascending by `_time`
+    (`| sort 200 _time`, was `| head 200`), so the cap returns the OLDEST 200 and the
+    window drains over successive polls with no gap.
+  - **Fix (all three, non-silent):** each poller now logs a page-cap overflow warning
+    when the window overflows, so the loss is surfaced instead of invisible. The full
+    windowed-drain (offset pagination for Umbrella, whose API offers no ascending
+    sort; endpoint-contract verification for Cloudflare's non-standard Logpull body;
+    newest-first custom Splunk searches) is tracked as backlog.
+  - Invariant **#552**.
+
+- **ISO 27001 A.12.4.1 "Event Logging" produced a self-contradictory report row (MEDIUM).**
+  `productionSiem.ts` keyed the control's status on `hasLogs()` (a 30-day check) while
+  its evidence and recommendation cite the 90-day window. A tenant with logs 31–90
+  days ago but none in the last 30 rendered **status="fail"** beside evidence reading
+  "N events logged in the last 90 days (event logging active)" and a retention-tweak
+  recommendation — an internally inconsistent attestation.
+  - **Fix:** key status on `logEvents90d` and return **"partial"** for logs-present
+    (collection verified, retention unverified) — matching the hardened HIPAA
+    §164.312(b) control, whose comment warns that a "pass" from a recency row-count is
+    a false attestation. Status, evidence, and recommendation now agree on the 90-day
+    window. Invariant **#553**.
+
+Gates: tsc `--noEmit` clean; security-regression **1,030/1,030** (invariants #552,
+#553 added).
+
 ## [2.461.0] - 2026-07-23
 
 ### Fixed (Round 317 — Go punt lane 100% broken + swallowed notification delivery failures)

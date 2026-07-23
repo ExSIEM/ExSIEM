@@ -5586,7 +5586,16 @@ router.post("/compliance/report", isAuthenticated, requireAnalyst, enforceTenant
         {
           controlId: "A.12.4.1",
           controlName: "Event Logging",
-          status: hasLogs(),
+          // Key status on the SAME 90-day window the evidence + recommendation cite
+          // (was hasLogs(), a 30-day check — a tenant with logs 31–90d ago but none in
+          // the last 30d rendered status="fail" beside evidence attesting "N events
+          // logged in the last 90 days (event logging active)" and a retention-tweak
+          // recommendation, a self-contradictory row). Return "partial" (not "pass")
+          // for logs-present: this row measures only that events are COLLECTED, not
+          // that retention spans the required period — matching the hardened HIPAA
+          // §164.312(b) control, whose comment warns that a "pass" from a recency
+          // row-count is a false attestation.
+          status: evidence.logEvents90d > 0 ? "partial" : "fail",
           evidence: `${evidence.logEvents90d} events logged in the last 90 days (event logging active; retention span not verified by this check).`,
           recommendation: evidence.logEvents90d === 0 ? "Enable event logging immediately." : "Verify the retention policy enforces the required log-retention period.",
         },
