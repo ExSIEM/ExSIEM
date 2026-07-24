@@ -2466,7 +2466,13 @@ function normalizeField(field: string): string {
     message: "message", msg: "message", log: "message", description: "message",
     timestamp: "timestamp", time: "timestamp", ts: "timestamp", datetime: "timestamp",
     status: "status", state: "status",
-    entity: "username",
+    // `entity` resolves to the real `user` column (mirrors username/account/uname).
+    // It previously mapped to "username", which is NOT a column on security_logs —
+    // so `logs entity="admin"` emitted `WHERE "username" = 'admin'` and the query
+    // FAILED with `column "username" does not exist`. The UEBA blade:profiles/
+    // anomalies branches match f.field === "user" too, so they keep resolving to
+    // ueba_user_profiles.username correctly.
+    entity: "user",
     protocol: "protocol", proto: "protocol",
     port: "port",
     riskscore: "riskScore", threatscore: "threatScore",

@@ -2,6 +2,30 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.482.0] - 2026-07-24
+
+### Fixed (Round 339 — ExQL `entity:` searches failed with a SQL column error)
+Re-verification of a deferred ExQL backlog against current source.
+
+- **Every ExQL `entity:` filter broke the whole query (HIGH — query-breaking).**
+  `normalizeField` mapped the `entity` token to the column name `"username"`, but
+  `security_logs` has no `username` column — the real column is `user`, and
+  `username`/`account`/`uname` all correctly alias to it. So a generic
+  `logs entity="admin"` (and every virtual-source alias, e.g. `firewall entity=…`,
+  `iam entity=…`) emitted `WHERE "username" = 'admin'` and failed outright with
+  `column "username" does not exist`, erroring the entire query. Fixed by mapping
+  `entity` → `user`. The UEBA `blade:anomalies`/`blade:profiles` sources already
+  matched `f.field === "user"` (resolving to `ueba_user_profiles.username`) and keep
+  working, since the normalized field is now `user`.
+  - **Runtime-proven** against live Postgres (2/2): `logs entity="admin"` and
+    `logs user="admin"` both execute cleanly; the entity form previously threw the
+    missing-column error. New invariant **#575**; security gate **1,092/1,092**;
+    tsc clean.
+- The sibling backlog item — multi-tier `tail` returning the newest N instead of the
+  oldest N across the warm-retention fan-out (Round 330's re-sort orders the merge
+  newest-first and slices the front) — is confirmed still open and is being handled
+  in a dedicated follow-up round rather than rushed alongside this one-line fix.
+
 ## [2.481.0] - 2026-07-24
 
 ### Fixed (Round 338 — cloud-connector backlog: Splunk custom-search drain + cloud_api numeric severity)

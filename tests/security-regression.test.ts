@@ -7283,6 +7283,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "cloudApiPoller.ts: numeric severity 0 must be preserved (not dropped by ||), falling through only when truly absent");
 }
 
+// ── 575. ExQL `entity` field resolves to the real `user` column, not a phantom `username` (Round 339) ──
+{
+  // normalizeField mapped `entity` → "username", which is NOT a column on
+  // security_logs (username/account/uname all map to the real column "user"). So a
+  // generic `logs entity="admin"` emitted `WHERE "username" = 'admin'` and the query
+  // FAILED (`column "username" does not exist`). Map `entity` → "user" like its
+  // siblings; the UEBA blade branches match f.field === "user" so they still resolve.
+  const eq = stripComments(read("server/exqlEngine.ts"));
+  ok(/\bentity: "user",/.test(eq) && !/\bentity: "username",/.test(eq),
+    "exqlEngine.ts: normalizeField must map `entity` to the real `user` column, not the phantom `username`");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
