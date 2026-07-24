@@ -2,6 +2,15 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.513.0] - 2026-07-24
+
+### Fixed — Round 372: UI-created Slack notification channels never delivered + leaked their webhook in cleartext (HIGH delivery break + MED secret exposure)
+- **`client/src/pages/notifications.tsx` ↔ `server/realtimePipeline.ts` / `server/routes.ts` — client/server key mismatch on the Slack webhook.** The notifications UI Slack form writes the webhook URL under `configuration.slackWebhook`; `POST /api/notification-channels` maps the `configuration` key to the DB `config` column **without renaming inner fields**, so the stored `config` is `{ slackWebhook: … }`. But every Slack sender reads `config.webhookUrl` — `realtimePipeline.ts` (real alert delivery, slack case) and `routes.ts` (the "Send Test" button) — and `grep slackWebhook server/` returned zero reads. So a Slack channel created through the UI resolved to `sendSlackNotification(undefined, …)` and silently delivered nothing on every correlation alert (and the test button always failed). Email (`config.email`) and the generic webhook (`config.webhookUrl`) already matched their form keys, so only Slack — the one implemented channel whose form key diverged — was affected. **Fix:** both senders now accept `config.webhookUrl || config.slackWebhook`.
+- **`server/routes.ts` (`maskChannelSecrets`) — the Slack webhook was returned in cleartext (MED).** The `SENSITIVE` list masked `webhookUrl` but not `slackWebhook`, and `GET /api/notification-channels` is `isAuthenticated` (not admin-gated), so a stored Slack incoming-webhook URL — a bearer credential anyone can post to the channel with — was returned in cleartext to any authenticated tenant user (the generic `webhookUrl` was masked). **Fix:** added `slackWebhook` to the `SENSITIVE` mask list.
+- **Proven:** a UI-created Slack channel (`config = { slackWebhook }`) resolves to `undefined` at delivery pre-fix (no delivery) and to its webhook URL post-fix (delivers); the webhook is returned in cleartext on GET pre-fix and masked post-fix; the generic-webhook path resolves + masks via `webhookUrl` unchanged.
+- **Security regression invariant #613** added. Security gate: **1,188 passed, 0 failed**; `tsc --noEmit` clean.
+- The rest of Lane B (~20 subsystems: cases/offenses/vuln/supply-chain/netflow/IOC/correlation-rules/suppression/sla-config/scheduled-reports/deception/UEBA/log-sources/EDR/entity-profiling/SOAR/roles) traced clean. The unimplemented SMS/mobile-push channel types (no server delivery case) are a separate feature-completeness item, not a regression.
+
 ## [2.512.0] - 2026-07-24
 
 ### Fixed — Round 371: single-alert close never stamped resolvedAt, dropping it from MTTR and over-counting SLA breaches (MEDIUM, metrics/SLA integrity)

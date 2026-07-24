@@ -8497,7 +8497,12 @@ Be specific, actionable, and concise. Use security terminology.`;
   // user. webhookUrl is masked in full because the token is embedded in it.
   function maskChannelSecrets(ch: any): any {
     if (!ch || typeof ch !== 'object') return ch;
-    const SENSITIVE = ["password", "botToken", "authHeader", "apiKey", "apiToken", "token", "secret", "webhookUrl", "smtpPassword", "credentials"];
+    // `slackWebhook` is the UI's key for the Slack incoming-webhook URL (a bearer
+    // credential anyone can post to the channel with). It was NOT masked while the
+    // equivalent generic `webhookUrl` was, so GET /api/notification-channels
+    // (isAuthenticated, not admin) returned a stored Slack webhook in cleartext to any
+    // tenant user. Mask it like webhookUrl.
+    const SENSITIVE = ["password", "botToken", "authHeader", "apiKey", "apiToken", "token", "secret", "webhookUrl", "slackWebhook", "smtpPassword", "credentials"];
     const maskObj = (o: any) => {
       if (!o || typeof o !== 'object') return o;
       const m = { ...o };
@@ -8640,7 +8645,9 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       switch (channelType) {
         case "slack":
-          result = await sendSlackNotification(config.webhookUrl || (channel as any).webhookUrl, testPayload);
+          // Accept the UI's config.slackWebhook key (see realtimePipeline slack case) —
+          // otherwise "Send Test" always failed on a UI-created Slack channel.
+          result = await sendSlackNotification(config.webhookUrl || config.slackWebhook || (channel as any).webhookUrl, testPayload);
           break;
         case "discord":
           result = await sendDiscordNotification(config.webhookUrl || (channel as any).webhookUrl, testPayload);

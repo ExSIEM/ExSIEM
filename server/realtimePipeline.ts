@@ -2191,7 +2191,12 @@ export async function dispatchAlertNotifications(alert: any, tenantId: string): 
         let chResult: any = null;
         switch (channelType) {
           case "slack": {
-            chResult = await sendSlackNotification(config.webhookUrl || (channel as any).webhookUrl, payload as any);
+            // Accept `slackWebhook` too: the notifications UI's Slack form writes the
+            // URL under config.slackWebhook, but every sender read only config.webhookUrl
+            // — so a Slack channel created via the UI resolved to `undefined` and
+            // silently delivered NOTHING (the SOC believed alerts routed to Slack). Read
+            // both keys. (Email/generic-webhook already matched their form keys.)
+            chResult = await sendSlackNotification(config.webhookUrl || config.slackWebhook || (channel as any).webhookUrl, payload as any);
             break;
           }
           case "discord": {

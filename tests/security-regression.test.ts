@@ -7980,6 +7980,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "productionSiem.ts: single-alert PATCH must stamp resolvedAt on resolve OR close, preserving the first resolution (COALESCE)");
 }
 
+// ── 613. Slack notification channels deliver (webhook key) and their webhook is masked (Round 372) ──
+{
+  // The notifications UI Slack form writes the webhook under config.slackWebhook, but
+  // every server sender read only config.webhookUrl → a UI-created Slack channel
+  // resolved to undefined and silently delivered NOTHING (HIGH), and maskChannelSecrets
+  // masked webhookUrl but not slackWebhook, so GET /api/notification-channels
+  // (isAuthenticated, not admin) leaked the Slack webhook — a bearer credential — in
+  // cleartext (MED). Both senders must accept config.slackWebhook, and it must be masked.
+  const rt = stripComments(read("server/realtimePipeline.ts"));
+  ok(/sendSlackNotification\(config\.webhookUrl \|\| config\.slackWebhook \|\|/.test(rt),
+    "realtimePipeline.ts: the slack sender must accept the UI's config.slackWebhook key (else UI Slack channels never deliver)");
+  const rr = stripComments(read("server/routes.ts"));
+  ok(/sendSlackNotification\(config\.webhookUrl \|\| config\.slackWebhook \|\|/.test(rr),
+    "routes.ts: the Slack test-send must accept config.slackWebhook");
+  ok(/const SENSITIVE = \[[^\]]*"slackWebhook"[^\]]*\]/.test(rr),
+    "routes.ts: maskChannelSecrets must mask slackWebhook (a bearer credential leaked in cleartext on GET)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
