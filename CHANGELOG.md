@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.478.0] - 2026-07-23
+
+### Fixed (cold-start DDL race — the two 500s the UI click-through E2E caught)
+The runtime UI click-through (2.475.0) flagged two pages that 500 on a cold boot (both 200 once warm): `/backup-dashboard` → `500 /api/backups` and `/community-intel` → `500 /api/community/stats`. Root cause: both endpoints create their tables lazily on first use (`ensureBackupTable`, community `ensureTables`), guarded only by a boolean flag. When several browser requests arrive during the boot window, N callers run `CREATE TABLE/INDEX IF NOT EXISTS` **concurrently** — which Postgres can still reject (`duplicate key … pg_type`, tuple concurrently updated) — and a raced/swallowed failure left a table half-created, so the follow-up SELECT 500'd.
+- **`server/backupService.ts`** (`ensureBackupTable`) and **`server/communityThreatNetwork.ts`** (`ensureTables`): cache the in-flight init promise so concurrent callers await the SAME creation (in-process serialization), and wrap the DDL in a `pg_advisory_xact_lock`'d transaction so two cluster workers can't race it either (the pattern `causalityEngine` already uses). On failure the cached promise is reset so a later call retries.
+
+### Verified
+- **`tests/cold-start-ddl-race.test.ts`** (3/3, DB-backed, added to the `db-simulation` CI job): fires a 50-way concurrent stampede of both lazy inits against a fresh database and asserts none reject and the follow-up SELECTs both handlers run succeed. Validated live — before, concurrent inits raced; after, 0 rejections and both endpoints' queries succeed.
+- tsc clean; security gate green.
+
 ## [2.477.0] - 2026-07-24
 
 ### Fixed (Round 332 — live IOC matcher attributes IPv6 hits to the matched address and bumps the right indicator)
