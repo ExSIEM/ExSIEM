@@ -1097,13 +1097,20 @@ export async function executePlaybook(
     // Per-step timeout: default 30 seconds, max 10 minutes
     let stepTimeoutMs = Math.min((step.timeoutSeconds || 30) * 1000, 600_000);
 
-    // A `wait` step's duration is an INTENTIONAL pause, not a hang, so the generic
-    // 30s default action-timeout must not cut it short — otherwise a shipped
-    // "Wait 15 min for the IR team" step (no explicit timeoutSeconds) times out at
-    // 30s and is marked failed. When the author set NO explicit timeout, floor the
-    // step timeout at the wait's (capped) duration plus a small margin so the wait
-    // can actually elapse. An explicit timeoutSeconds is always respected as-is.
-    if (step.actionType === "wait" && !step.timeoutSeconds) {
+    // A `wait` step's duration is an INTENTIONAL pause, not a hang, so the step
+    // timeout must not cut it short — otherwise a shipped "Wait 15 min for the IR
+    // team" step times out and is marked failed. Floor the step timeout at the
+    // wait's (capped) duration plus a small margin so the wait can actually elapse.
+    // This applies to EVERY wait step, not only those with no explicit timeout: the
+    // seeder writes `timeoutSeconds = step.timeoutSeconds || 300` for steps that omit
+    // it, so the shipped Malware/Ransomware IR "wait" steps (durationSeconds 900/600,
+    // no timeoutSeconds) got timeoutSeconds=300 in the DB — exactly MAX_WAIT_MS/1000,
+    // so the wait (capped to 300s) and the 300s step-timeout race and the timeout,
+    // registered first, deterministically wins → the intentional pause is recorded as
+    // a failed step / completed_with_errors run. Because the wait is already bounded
+    // by MAX_WAIT_MS (5 min), flooring is safe (no runaway), and `Math.max` still
+    // respects an explicit timeout that is LARGER than the wait.
+    if (step.actionType === "wait") {
       // The duration may be a {{...}} template (resolved at execute time), so the
       // raw config value here can be a non-numeric string → NaN → NaN timeout →
       // setTimeout coerces to 0 → the wait is skipped entirely. Coerce, and when

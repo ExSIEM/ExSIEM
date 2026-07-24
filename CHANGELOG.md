@@ -2,6 +2,15 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.510.0] - 2026-07-24
+
+### Fixed — Round 368: SOAR wait-step timeout floor was defeated by the seeder, so IR "wait" steps failed every run (MEDIUM, execution-integrity / false failure)
+- **`server/soarEngine.ts` — the wait-step timeout floor was gated on `!step.timeoutSeconds`, which the seeder erases.** A `wait` step's `durationSeconds` is an intentional pause, so the engine floors `stepTimeoutMs` at the wait's (capped) duration plus a margin (`Math.max(stepTimeoutMs, waitMs + 5_000)`) so it can elapse — but only `if (step.actionType === "wait" && !step.timeoutSeconds)`. The seeder (`outOfBoxPlaybooks.ts`) writes `timeoutSeconds = step.timeoutSeconds || 300` for steps that omit it, so the two shipped incident-response wait steps — "Wait for IR Team Acknowledgment" (Malware IR, `durationSeconds: 900`) and "Wait for IR Team Activation" (Ransomware Rapid Response, `durationSeconds: 600`), neither with a `timeoutSeconds` — were persisted with `timeoutSeconds = 300`, exactly `MAX_WAIT_MS/1000`. The floor guard is then false; `stepTimeoutMs = min(300*1000, 600000) = 300000`, and the wait executor caps `waitMs = min(duration*1000, MAX_WAIT_MS) = 300000`. The step-timeout timer (armed inside the `Promise.race` `new Promise` executor, **before** `executeStep` arms the wait timer) fires first on the equal delay → `timedOut = true` → the step resolves **failed**, `stepsFailed++`, the run is `completed_with_errors`, and `soar_playbooks.failure_count` is incremented. A deterministic false failure on the core malware/ransomware runbooks every execution, and the engine's own wait-protection was silently nullified.
+- **Fix:** apply the wait-timeout floor to **every** wait step (drop the `&& !step.timeoutSeconds` condition). `Math.max` still respects an explicit timeout that is *larger* than the wait, and the wait is already bounded by `MAX_WAIT_MS` (5 min) so flooring introduces no runaway. This repairs already-seeded playbooks (DB rows carry `timeoutSeconds=300`) with no re-seed — an engine-only fix, unlike a seeder-only change which would not help existing rows.
+- **Proven** by reproducing the engine's exact timer-race (step-timeout timer armed before the wait timer, equal delays): pre-fix `stepTimeout == wait == 300000ms` → the step resolves **failed** (timedOut); post-fix `stepTimeout=305000 > wait=300000` → the wait elapses and the step **succeeds**.
+- **Security regression invariant #610** added. Security gate: **1,181 passed, 0 failed**; `tsc --noEmit` clean.
+- The rest of Lane A (all executors' {{token}}/`resolvedTarget` guards, condition DSL, approval-gate + separation-of-duties CAS resume, concurrency/cooldown/dedup locks, per-step abort/retry non-idempotency, run_script allowlist, SSRF, tenant scoping; provisioning/quota/licensing) and all of Lane B (CVSS v3.1 math, asset-risk, netflow parsing/clamps, rollup/MTTR aggregation) traced clean.
+
 ## [2.509.0] - 2026-07-24
 
 ### Fixed — Round 367: honey-token PATCH stored the value untrimmed, silently breaking canary detection (MEDIUM, silent detection-control failure)

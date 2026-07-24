@@ -7921,6 +7921,25 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "deceptionRoutes.ts: PATCH must trim tokenValue (mirror createHoneypot) so the scanned/confirmed values agree");
 }
 
+// ── 610. SOAR wait-step timeout is floored for EVERY wait step so an IR pause can elapse (Round 368) ──
+{
+  // A `wait` step's duration is an intentional pause. The step-timeout floor
+  // (stepTimeoutMs = max(stepTimeoutMs, waitMs + margin)) let it elapse, but it was
+  // gated on `!step.timeoutSeconds` — and the seeder writes `timeoutSeconds ||
+  // 300` for steps that omit it, so the shipped Malware/Ransomware IR wait steps
+  // (durationSeconds 900/600, no timeoutSeconds) got timeoutSeconds=300 = MAX_WAIT_MS/1000.
+  // The wait (capped to 300s) and the 300s step-timeout then race; the timeout,
+  // armed first, wins → the intentional pause is recorded as a FAILED step and the
+  // run as completed_with_errors. Fix: apply the floor to every wait step (Math.max
+  // still respects a larger explicit timeout; the wait is bounded by MAX_WAIT_MS).
+  const se = stripComments(read("server/soarEngine.ts"));
+  ok(/if \(step\.actionType === "wait"\) \{/.test(se) &&
+     !/step\.actionType === "wait" && !step\.timeoutSeconds/.test(se),
+    "soarEngine.ts: the wait-step timeout floor must apply to EVERY wait step (not only those lacking an explicit timeout)");
+  ok(/stepTimeoutMs = Math\.max\(stepTimeoutMs, waitMs \+ 5_000\)/.test(se),
+    "soarEngine.ts: a wait step's timeout must be floored at its (capped) duration + margin so the pause can elapse");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
