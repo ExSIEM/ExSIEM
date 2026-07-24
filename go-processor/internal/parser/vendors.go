@@ -258,8 +258,17 @@ func parseFortiGateKV(line string) *ParsedLog {
 		}
 		kv[f[1]] = v
 	}
+	// Mirror the Node reference (parseFortiGateSyslog, logParsers.ts): warn when
+	// /deny|block|drop|virus|attack/ matches action+subtype. The old exact-string
+	// set (deny/block/blocked/type==utm) missed `drop`/`dropped` (a dropped packet
+	// on a non-UTM policy → info in Go vs warn in Node) and gated virus/attack on
+	// type==utm instead of the subtype, so the SAME raw line got a different level
+	// depending on which pipeline ingested it (Go under-alerting on level-keyed
+	// gates). Substring match on the lowercased action+subtype matches Node exactly.
 	level := "info"
-	if a := kv["action"]; a == "deny" || a == "block" || a == "blocked" || kv["type"] == "utm" {
+	as := strings.ToLower(kv["action"]) + strings.ToLower(kv["subtype"])
+	if strings.Contains(as, "deny") || strings.Contains(as, "block") || strings.Contains(as, "drop") ||
+		strings.Contains(as, "virus") || strings.Contains(as, "attack") {
 		level = "warn"
 	}
 	p := &ParsedLog{
@@ -299,9 +308,18 @@ func parseSonicWallKV(line string) *ParsedLog {
 	}
 	srcIP, srcPort := ipOf(kv["src"])
 	dstIP, dstPort := ipOf(kv["dst"])
+	// SonicWall carries a bare 0-7 `pri=` severity. The old code hardcoded
+	// level:"info", so a pri=1 "Ping of death blocked" and a pri=4 web-filter block
+	// were leveled info in the Go firehose vs error/warn in the Node lane
+	// (parseSonicWall → parseSeverityFromPRI) — under-alerting on level-keyed gates.
+	// priToLevel(pri%8) matches parseSeverityFromPRI(pri&7) exactly.
+	level := "info"
+	if pr, err := strconv.Atoi(kv["pri"]); err == nil {
+		level = priToLevel(pr)
+	}
 	p := &ParsedLog{
 		Timestamp: time.Now().UTC(), Source: "sonicwall",
-		Level: "info", Category: "firewall", Message: kv["msg"],
+		Level: level, Category: "firewall", Message: kv["msg"],
 		SourceIP: srcIP, DestIP: dstIP,
 		Protocol:   strings.Split(kv["proto"], "/")[0],
 		ParserUsed: "sonicwall", RawLine: line,

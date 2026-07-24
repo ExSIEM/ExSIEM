@@ -756,6 +756,12 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
   // user:name — supports multiple via OR: user:root OR user:admin → in filter
   // user:* matches any non-null user; user:adm* supports trailing wildcards
   const userShortcutAll = [...baseSegment.matchAll(/\buser:([^\s()]+)/g)];
+  // `NOT user:svc` must EXCLUDE that user (like every sibling shortcut — port/proto/
+  // sev/category/level all detect the NOT prefix and flip to a negated operator).
+  // Without this the block pushed a POSITIVE filter and the trailing NOT token was
+  // stripped un-applied, so `NOT user:svc` returned ONLY svc's rows — a full
+  // inversion / detection-evasion gap, not a no-op.
+  const userNegated = /\bNOT\s+user:/i.test(baseSegment);
   if (userShortcutAll.length >= 1) {
     const userVals = [...new Set(
       userShortcutAll.flatMap(m => m[1].split(",").map(v => v.trim()).filter(Boolean))
@@ -763,16 +769,16 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     if (userVals.length === 1) {
       const uv = userVals[0];
       if (uv === "*") {
-        // user:* → any non-null, non-empty user
-        filters.push({ field: "user", operator: "is_not_null", value: "" });
+        // user:* → any non-null, non-empty user; NOT user:* → null/absent user
+        filters.push({ field: "user", operator: userNegated ? "is_null" : "is_not_null", value: "" });
       } else if (uv.includes("*") || uv.includes("%") || uv.includes("?")) {
-        // Wildcard: user:adm* → ilike 'adm%'
-        filters.push({ field: "user", operator: "ilike", value: uv.replace(/\*/g, "%").replace(/\?/g, "_") });
+        // Wildcard: user:adm* → ilike 'adm%' (NOT → not_ilike)
+        filters.push({ field: "user", operator: userNegated ? "not_ilike" : "ilike", value: uv.replace(/\*/g, "%").replace(/\?/g, "_") });
       } else {
-        filters.push({ field: "user", operator: "=", value: uv });
+        filters.push({ field: "user", operator: userNegated ? "!=" : "=", value: uv });
       }
     } else if (userVals.length > 1) {
-      filters.push({ field: "user", operator: "in", value: userVals.join(",") });
+      filters.push({ field: "user", operator: userNegated ? "not_in" : "in", value: userVals.join(",") });
     }
   }
 
@@ -915,15 +921,19 @@ function _parseExQLRaw(rawQuery: string): ParsedQuery {
     logon_failed: "login_failed",
   };
   const actionShortcutAll = [...baseSegment.matchAll(/\baction:(block(?:ed)?|allow(?:ed)?|deny|denied|permit(?:ted)?|drop(?:ped)?|pass(?:ed)?|reject(?:ed)?|login(?:_failed)?|logon(?:_failed)?|logoff|connect(?:ed)?|disconnect(?:ed)?|accept(?:ed)?|create(?:d)?|delete(?:d)?|modify|read|write|execute(?:d)?|scan|probe|quarantine(?:d)?|fail(?:ed)?|success(?:ful)?)\b/gi)];
+  // `NOT action:allow` must EXCLUDE the allowed traffic (return the blocks/denies) —
+  // same negation-omission bug as the user: shortcut above. Without this it pushed a
+  // positive filter and returned ONLY the allowed rows.
+  const actionNegated = /\bNOT\s+action:/i.test(baseSegment);
   if (actionShortcutAll.length === 1) {
     const rawAct = actionShortcutAll[0][1].toLowerCase();
-    filters.push({ field: "action", operator: "=", value: _actionNorm[rawAct] ?? rawAct });
+    filters.push({ field: "action", operator: actionNegated ? "!=" : "=", value: _actionNorm[rawAct] ?? rawAct });
   } else if (actionShortcutAll.length > 1) {
     const actVals = [...new Set(actionShortcutAll.map(m => {
       const v = m[1].toLowerCase();
       return _actionNorm[v] ?? v;
     }))];
-    filters.push({ field: "action", operator: "in", value: actVals.join(",") });
+    filters.push({ field: "action", operator: actionNegated ? "not_in" : "in", value: actVals.join(",") });
   }
 
   // app:nginx/apache/sshd — matches source field

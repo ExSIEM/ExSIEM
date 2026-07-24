@@ -7719,6 +7719,40 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "cloudApiPoller.ts: cloud_api error-tier word map must include err/crit/fatal/alert/emergency/emerg (not just critical/high/error)");
 }
 
+// ── 600. ExQL user:/action: field shortcuts honor a NOT prefix (Round 358) ──
+{
+  // Every field shortcut (port/proto/sev/category/level) detects a leading NOT and
+  // flips to a negated operator, but the user: and action: shortcuts had NO negation
+  // check — they pushed a POSITIVE filter and the trailing NOT token was stripped
+  // un-applied. So `NOT user:svc` returned ONLY svc's rows and `NOT action:allow`
+  // returned ONLY the allowed traffic — a full inversion / detection-evasion gap.
+  // Runtime-proven vs live Postgres: NOT user:alice → the bob rows (not alice);
+  // NOT action:allow → the deny/block rows (not allow); positive forms unaffected.
+  const eng = stripComments(read("server/exqlEngine.ts"));
+  ok(/const userNegated = \/\\bNOT\\s\+user:\/i\.test\(baseSegment\)/.test(eng) &&
+     /operator: userNegated \? "!=" : "="/.test(eng) &&
+     /operator: userNegated \? "not_in" : "in"/.test(eng),
+    "exqlEngine.ts: user: shortcut must flip to negated operators under a NOT prefix");
+  ok(/const actionNegated = \/\\bNOT\\s\+action:\/i\.test\(baseSegment\)/.test(eng) &&
+     /operator: actionNegated \? "!=" : "="/.test(eng) &&
+     /operator: actionNegated \? "not_in" : "in"/.test(eng),
+    "exqlEngine.ts: action: shortcut must flip to negated operators under a NOT prefix");
+}
+
+// ── 601. Go firewall parsers derive level (not hardcoded/incomplete) — Node parity (Round 358) ──
+{
+  // FortiGate: the level test omitted `drop`/`dropped` and gated virus/attack on
+  // type==utm instead of subtype, so a dropped non-UTM packet was info in Go vs warn
+  // in Node. SonicWall: level was hardcoded "info", ignoring the bare 0-7 `pri=`, so
+  // a pri=1 "Ping of death blocked" was info in Go vs error in Node. Both are Go↔Node
+  // level mis-claims (same raw line, different level per pipeline). Proven via go test.
+  const v = read("go-processor/internal/parser/vendors.go");
+  ok(/strings\.Contains\(as, "drop"\)/.test(v) && /strings\.ToLower\(kv\["action"\]\) \+ strings\.ToLower\(kv\["subtype"\]\)/.test(v),
+    "vendors.go: FortiGate level must test action+subtype for deny/block/drop/virus/attack (Node parity)");
+  ok(/if pr, err := strconv\.Atoi\(kv\["pri"\]\); err == nil \{\s*level = priToLevel\(pr\)/.test(v),
+    "vendors.go: SonicWall level must derive from pri= via priToLevel (not hardcoded info)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

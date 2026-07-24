@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.501.0] - 2026-07-24
+
+### Fixed — Round 358: ExQL `NOT user:`/`NOT action:` inverted (HIGH) + two Go firewall level mis-claims (MEDIUM/LOW)
+- **`server/exqlEngine.ts` — the `user:` and `action:` field shortcuts ignored a leading `NOT`, returning the exact rows they should exclude.** Every sibling shortcut (`port`→`portNegated`, `proto`→`protoNegated`, `sev`→`sevNegated`, `category`→`catNegated`, `level`→`levelNegated`) detects `NOT <field>:` and flips to a negated operator. The `user:` and `action:` blocks had no such check: they unconditionally pushed a positive `=`/`in`/`ilike` filter, and the trailing `NOT` token was stripped later without ever negating anything. So `NOT user:svc_backup` returned ONLY svc_backup's rows (hiding all other activity — a detection-evasion inversion, not a no-op), and `NOT action:allow` returned ONLY the allowed traffic (hiding every block/deny).
+  - **Fix:** added `userNegated`/`actionNegated` (`/\bNOT\s+user:/i` / `/\bNOT\s+action:/i`) and flip to negated operators — `!=`/`not_in` for equality/list, plus `not_ilike` (user wildcard) and `is_null` (`NOT user:*`) — mirroring the sibling shortcuts.
+  - **Runtime-proven vs live Postgres** (5 seeded rows): `NOT user:alice` → the 2 bob rows (pre-fix returned the 3 alice rows); `NOT action:allow` → the 3 deny/block rows (pre-fix returned the 2 allow rows); positive `user:alice` still returns 3.
+- **`go-processor/internal/parser/vendors.go` — two firewall parsers mis-leveled events vs the Node reference (Go↔Node level parity).** `parseSonicWallKV` hardcoded `level:"info"` and never read the bare 0–7 `pri=` severity, so a `pri=1` "Ping of death blocked" was `info` in Go vs `error` in Node (`parseSonicWall` → `parseSeverityFromPRI`). `parseFortiGateKV`'s level test used an exact-string set (`deny`/`block`/`blocked`/`type==utm`) that omitted `drop`/`dropped` and gated virus/attack on `type==utm` rather than the subtype, so a dropped non-UTM packet was `info` in Go vs `warn` in Node (`/deny|block|drop|virus|attack/i` on `action+subtype`). Same raw line → different level per pipeline, under-alerting on level-keyed gates.
+  - **Fix:** SonicWall now derives level from `pri=` via `priToLevel(pri)` (== `parseSeverityFromPRI(pri&7)`); FortiGate now substring-tests the lowercased `action+subtype` for `deny`/`block`/`drop`/`virus`/`attack`, mirroring Node exactly.
+  - **Proven (`go test`):** FortiGate `action=drop` non-UTM → `warn` (deny still warn, accept → info); SonicWall `pri=1` → `error`, `pri=4` → `warn`, `pri=6` → `info`.
+- **Security regression invariants #600 (ExQL NOT user:/action:) and #601 (Go FortiGate/SonicWall level parity)** added. Security gate: **1,154 passed, 0 failed**. `go build ./...` + `go test ./internal/parser/` green; `tsc --noEmit` clean.
+- The ExQL stats/eval/rex/dedup/filter-operator paths and the SOAR engine + ClickHouse writer traced clean this round.
+
 ## [2.500.0] - 2026-07-24
 
 ### Fixed — Round 357: cloud_api connector collapsed fatal/alert/emergency severities to the low lane (MEDIUM, mis-severity)
