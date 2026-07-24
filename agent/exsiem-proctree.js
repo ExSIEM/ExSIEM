@@ -301,6 +301,7 @@ function createProcTree(options = {}) {
     openSync: options.openSync || ((p, flags) => fs.openSync(p, flags)),
     readSync: options.readSync || ((fd, buf, off, len, pos) => fs.readSync(fd, buf, off, len, pos)),
     closeSync: options.closeSync || ((fd) => fs.closeSync(fd)),
+    fstatSync: options.fstatSync || ((fd) => fs.fstatSync(fd)),
   };
 
   // ── State ──
@@ -311,6 +312,7 @@ function createProcTree(options = {}) {
   let tailPos = 0;
   let tailIno = null;
   let tailCarry = "";
+  let tailFd = null;            // held fd bound to the inode being drained (rotation-safe)
   const groups = new Map();     // eventId -> record group
   let knownPids = null;         // Set of pids seen last diff (null = unseeded)
   let passwdCache = null;
@@ -560,28 +562,51 @@ function createProcTree(options = {}) {
     ourRule = false;
   }
 
+  function closeTailFd() {
+    if (tailFd !== null) { try { deps.closeSync(tailFd); } catch {} tailFd = null; }
+  }
+
   // ── Rotation-aware audit.log tail (feeds ingestLine) ──
+  // HOLDS an fd across ticks and drains the HELD inode via fstat(fd) — after a
+  // rename-rotation (auditd's default max_log_file_action=ROTATE renames audit.log→
+  // audit.log.1 and creates a new-inode audit.log) the held fd still points at the
+  // OLD file, so its un-read tail is recovered before switching. The old code opened
+  // the PATH fresh each tick and reset tailPos=0 on inode change, silently dropping
+  // the rotated-away file's tail — the exact R333 class (see exsiem-agent.js
+  // startFileTail). The MAX_TAIL_READ_BYTES per-tick cap is preserved: the switch to
+  // a rotated inode happens ONLY once the held inode is fully drained, so a burst
+  // just delays the switch — it never abandons bytes.
   function pollTail() {
     try {
-      let st;
-      try { st = deps.statSync(auditLogPath); } catch { return; }
-      if (tailIno !== null && (st.ino !== tailIno || st.size < tailPos)) {
-        tailPos = 0; tailCarry = "";
+      if (tailFd === null) {
+        let st0;
+        try { st0 = deps.statSync(auditLogPath); } catch { return; }
+        try { tailFd = deps.openSync(auditLogPath, "r"); } catch { return; }
+        tailIno = st0.ino;
       }
-      tailIno = st.ino;
-      if (st.size > tailPos) {
-        const fd = deps.openSync(auditLogPath, "r");
-        try {
-          const want = Math.min(st.size - tailPos, MAX_TAIL_READ_BYTES);
-          const buf = Buffer.alloc(want);
-          const n = deps.readSync(fd, buf, 0, want, tailPos);
+      let heldSize;
+      try { heldSize = deps.fstatSync(tailFd).size; } catch { closeTailFd(); return; }
+      if (heldSize < tailPos) { tailPos = 0; tailCarry = ""; } // in-place truncation
+      if (heldSize > tailPos) {
+        const want = Math.min(heldSize - tailPos, MAX_TAIL_READ_BYTES);
+        const buf = Buffer.alloc(want);
+        const n = deps.readSync(tailFd, buf, 0, want, tailPos);
+        if (n > 0) {
           tailPos += n;
           const text = tailCarry + buf.slice(0, n).toString("utf8");
           const lines = text.split("\n");
           tailCarry = lines.pop() || "";
           for (const line of lines) ingestLine(line);
-        } finally {
-          deps.closeSync(fd);
+        }
+      }
+      // Switch to a rename-rotated new inode ONLY after the held inode is drained.
+      if (tailPos >= heldSize) {
+        let st;
+        try { st = deps.statSync(auditLogPath); } catch { st = null; }
+        if (st && st.ino !== tailIno) {
+          closeTailFd();
+          try { tailFd = deps.openSync(auditLogPath, "r"); } catch { tailFd = null; return; }
+          tailIno = st.ino; tailPos = 0; tailCarry = "";
         }
       }
       finalizeStale(false);
@@ -828,6 +853,7 @@ function createProcTree(options = {}) {
     try {
       if (tailTimer) { clearInterval(tailTimer); tailTimer = null; }
       if (winTimer) { clearInterval(winTimer); winTimer = null; }
+      closeTailFd();
       removeExecRule();
       groups.clear();
       knownPids = null;

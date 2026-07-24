@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.505.0] - 2026-07-24
+
+### Fixed — Round 363: endpoint proctree/credguard audit tailers lost events on log rotation (HIGH, detection data-loss)
+The two auditd-backed endpoint collectors tail `/var/log/audit/audit.log` on a timer. Both had reintroduced the Round-333 file-tail rotation bug — a regression against the fix already shipped for `agent/exsiem-agent.js`.
+- **`agent/exsiem-proctree.js` + `agent/exsiem-credguard.js` (`pollTail`) — re-opened the log by path each tick and reset `tailPos=0` on inode change.** The tailer called `statSync(auditLogPath)` + `openSync(auditLogPath)` every tick and, whenever the inode differed from the last-seen one, reset `tailPos=0`/`tailCarry=""` and read the **new** file from the top. On auditd's default rename-rotation (`max_log_file_action = ROTATE` renames `audit.log`→`audit.log.1` and creates a fresh `audit.log`), the bytes appended to the OLD inode since the last read-to-EOF — its trailing `[tailPos, EOF)` — were on the rotated-away inode the path no longer names, so they were **never read**: silent detection loss on essentially every rotation. For credguard those lost lines are T1003 credential-dumping records (ptrace / `process_vm_readv` / `/etc/shadow` reads); for proctree they are process-exec records. An attacker who times a `ptrace` of another process near a rotation boundary evades detection.
+- **Fix (both files):** mirror the R333 `exsiem-agent.js` remedy — hold a persistent `tailFd` across ticks (new `closeTailFd()` helper + `fstatSync` dep), size the **held** inode via `fstat(tailFd)` rather than stat-by-path, drain it (still capped at `MAX_TAIL_READ_BYTES` per tick so a flood can't monopolize a tick), and switch to a rename-rotated new inode **only** once `tailPos >= heldSize` (held inode fully drained). The held fd is closed in `stop()` (no fd leak) and on any `fstat` failure.
+- **Proven** with an injected-fs harness (fake `statSync`/`openSync`/`readSync`/`closeSync`/`fstatSync`) simulating a rename-rotation where the finalizing `EOE` line of a `ptrace` credential-dumping event lands on the rotated-away inode: the held-fd tailer recovers and emits the `T1003.007` finding (1), while a faithful replica of the pre-fix path-reopen tailer drops it (0).
+- **Security regression invariant #605** added (both files hold a `tailFd`, size the held inode via `fstat(tailFd)`, switch inode only after full drain, and close the fd on teardown). Security gate: **1,169 passed, 0 failed**; `node --check` on both agents; `tsc --noEmit` clean.
+- The other hunt lane (realtime WS/SSE delivery, cross-node schedulers, tenant provisioning/quota) traced clean this round.
+
 ## [2.504.0] - 2026-07-24
 
 ### Fixed — Round 361: four Go firehose parsers under-leveled events vs the Node lane (HIGH/MED, Go↔Node level parity)

@@ -7815,6 +7815,28 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "vendors.go: Meraki must set category=ids/level=warn on an IDS/security event (Node parity)");
 }
 
+// ── 605. proctree/credguard audit.log tailers hold an fd and drain the old inode on rotation (Round 363) ──
+{
+  // Both collectors tailed /var/log/audit.log by re-open-by-PATH each tick and reset
+  // tailPos=0 on inode change — the R333 class, reintroduced. On auditd's default
+  // rename-rotation (max_log_file_action=ROTATE) the un-read tail of the rotated-away
+  // inode — including T1003 credential-dumping records (ptrace/process_vm_readv/etc-shadow
+  // for credguard, exec records for proctree) — was silently dropped. Fix mirrors
+  // exsiem-agent.js (R333): hold a tailFd across ticks, fstat the HELD fd, drain the held
+  // inode (capped per tick), and switch to a rotated inode ONLY once tailPos >= heldSize.
+  for (const f of ["agent/exsiem-proctree.js", "agent/exsiem-credguard.js"]) {
+    const s = stripComments(read(f));
+    ok(/let tailFd = null;/.test(s),
+      `${f}: audit tailer must hold a persistent fd (tailFd) across ticks`);
+    ok(/heldSize = deps\.fstatSync\(tailFd\)\.size/.test(s),
+      `${f}: audit tailer must size the HELD inode via fstat(tailFd), not stat-by-path`);
+    ok(/if \(tailPos >= heldSize\) \{[\s\S]{0,220}st\.ino !== tailIno[\s\S]{0,160}tailPos = 0;/.test(s),
+      `${f}: audit tailer must switch to a rotated inode ONLY after the held inode is fully drained`);
+    ok(/function closeTailFd\(\)/.test(s) && (s.match(/closeTailFd\(\);/g) || []).length >= 2,
+      `${f}: audit tailer must define closeTailFd and call it (drain-guard + teardown, no fd leak)`);
+  }
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

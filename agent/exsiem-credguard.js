@@ -367,6 +367,7 @@ function createCredGuard(options = {}) {
     openSync: options.openSync || ((p, flags) => fs.openSync(p, flags)),
     readSync: options.readSync || ((fd, buf, off, len, pos) => fs.readSync(fd, buf, off, len, pos)),
     closeSync: options.closeSync || ((fd) => fs.closeSync(fd)),
+    fstatSync: options.fstatSync || ((fd) => fs.fstatSync(fd)),
   };
 
   // Compile the signature set (built-ins first, then merged additions).
@@ -384,6 +385,7 @@ function createCredGuard(options = {}) {
   let tailPos = 0;
   let tailIno = null;
   let tailCarry = "";
+  let tailFd = null;            // held fd bound to the inode being drained (rotation-safe)
   const groups = new Map();
   let knownPids = null;
   let passwdCache = null;
@@ -792,26 +794,50 @@ function createCredGuard(options = {}) {
     }
   }
 
+  function closeTailFd() {
+    if (tailFd !== null) { try { deps.closeSync(tailFd); } catch {} tailFd = null; }
+  }
+
   // ── Rotation-aware audit.log tail ──
+  // HOLDS an fd across ticks and drains the HELD inode via fstat(fd) — after a
+  // rename-rotation (auditd's default max_log_file_action=ROTATE) the held fd still
+  // points at the OLD file, so its un-read tail (T1003 credential-dumping records:
+  // ptrace/process_vm_readv/etc/shadow) is recovered before switching. The old code
+  // opened the PATH fresh each tick and reset tailPos=0 on inode change, silently
+  // dropping the rotated-away file's tail — the R333 class. The MAX_TAIL_READ_BYTES
+  // per-tick cap is preserved: the switch to a rotated inode happens ONLY once the
+  // held inode is fully drained, so a credential-dumper flood just delays the switch.
   function pollTail() {
     try {
-      let st;
-      try { st = deps.statSync(auditLogPath); } catch { return; }
-      if (tailIno !== null && (st.ino !== tailIno || st.size < tailPos)) { tailPos = 0; tailCarry = ""; }
-      tailIno = st.ino;
-      if (st.size > tailPos) {
-        const fd = deps.openSync(auditLogPath, "r");
-        try {
-          const want = Math.min(st.size - tailPos, MAX_TAIL_READ_BYTES);
-          const buf = Buffer.alloc(want);
-          const n = deps.readSync(fd, buf, 0, want, tailPos);
+      if (tailFd === null) {
+        let st0;
+        try { st0 = deps.statSync(auditLogPath); } catch { return; }
+        try { tailFd = deps.openSync(auditLogPath, "r"); } catch { return; }
+        tailIno = st0.ino;
+      }
+      let heldSize;
+      try { heldSize = deps.fstatSync(tailFd).size; } catch { closeTailFd(); return; }
+      if (heldSize < tailPos) { tailPos = 0; tailCarry = ""; } // in-place truncation
+      if (heldSize > tailPos) {
+        const want = Math.min(heldSize - tailPos, MAX_TAIL_READ_BYTES);
+        const buf = Buffer.alloc(want);
+        const n = deps.readSync(tailFd, buf, 0, want, tailPos);
+        if (n > 0) {
           tailPos += n;
           const text = tailCarry + buf.slice(0, n).toString("utf8");
           const lines = text.split("\n");
           tailCarry = lines.pop() || "";
           for (const line of lines) ingestLine(line);
-        } finally {
-          deps.closeSync(fd);
+        }
+      }
+      // Switch to a rename-rotated new inode ONLY after the held inode is drained.
+      if (tailPos >= heldSize) {
+        let st;
+        try { st = deps.statSync(auditLogPath); } catch { st = null; }
+        if (st && st.ino !== tailIno) {
+          closeTailFd();
+          try { tailFd = deps.openSync(auditLogPath, "r"); } catch { tailFd = null; return; }
+          tailIno = st.ino; tailPos = 0; tailCarry = "";
         }
       }
       finalizeStale(false);
@@ -991,6 +1017,7 @@ function createCredGuard(options = {}) {
     try {
       if (tailTimer) { clearInterval(tailTimer); tailTimer = null; }
       if (winTimer) { clearInterval(winTimer); winTimer = null; }
+      closeTailFd();
       removeCredRules();
       groups.clear();
       knownPids = null;
