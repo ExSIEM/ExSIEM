@@ -144,19 +144,38 @@ function decodeProcCmdline(raw) {
  * Command line is present ONLY when the "Include command line in process
  * creation events" audit policy is enabled.
  */
+// Undo the five predefined XML entities wevtutil /f:xml emits inside <Data>
+// values (command lines routinely contain & < > " '). Replace &amp; LAST so a
+// "&" already decoded from another entity isn't re-processed.
+function unescapeXml(s) {
+  if (s == null) return s;
+  return String(s)
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
 function parseWindows4688(text) {
   const t = String(text || "");
   if (!/\b4688\b/.test(t)) return null;
-  const field = (label) => {
+  // Accept BOTH wevtutil render formats: /f:xml `<Data Name='X'>v</Data>` and the
+  // legacy /f:text `Label : v`. The Windows pollers request /f:xml (Round 342 —
+  // the /f:text `Date:` is machine-local and can't serve as a UTC cursor), so the
+  // XML branch is the live path; the text branch stays for any text-format input.
+  const field = (label, xmlName) => {
+    if (xmlName) {
+      const xm = t.match(new RegExp("<Data Name=['\"]" + xmlName + "['\"]\\s*>([^<]*)</Data>"));
+      if (xm) { const v = unescapeXml(xm[1]).trim(); return v ? v : null; }
+    }
     const m = t.match(new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*:\\s*(.+)"));
     return m ? m[1].trim() : null;
   };
-  const newProc = field("New Process Name");
-  const newPidHex = field("New Process ID");
-  const parentProc = field("Creator Process Name");
-  const parentPidHex = field("Creator Process ID");
-  const cmdline = field("Process Command Line");
-  const user = field("Account Name");
+  const newProc = field("New Process Name", "NewProcessName");
+  const newPidHex = field("New Process ID", "NewProcessId");
+  const parentProc = field("Creator Process Name", "ParentProcessName");
+  const parentPidHex = field("Creator Process ID", "ProcessId");
+  const cmdline = field("Process Command Line", "CommandLine");
+  const user = field("Account Name", "SubjectUserName");
   const hexToInt = (h) => {
     if (!h) return null;
     const n = parseInt(String(h).replace(/^0x/i, ""), 16);
@@ -189,7 +208,12 @@ function parseSysmon1(text) {
     // Still accept an explicit EventID 1 Sysmon-shaped block.
     if (!/ProcessGuid|\bImage\s*:/.test(t)) return null;
   }
-  const field = (label) => {
+  // Sysmon EventData field names equal the rendered text labels, so the default
+  // xmlName = label works for both /f:xml `<Data Name='X'>v</Data>` and /f:text
+  // `Label : v`. See parseWindows4688 for why the pollers now request /f:xml.
+  const field = (label, xmlName = label) => {
+    const xm = t.match(new RegExp("<Data Name=['\"]" + xmlName + "['\"]\\s*>([^<]*)</Data>"));
+    if (xm) { const v = unescapeXml(xm[1]).trim(); return v ? v : null; }
     const m = t.match(new RegExp("\\b" + label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*:\\s*(.+)"));
     return m ? m[1].trim() : null;
   };
@@ -291,7 +315,7 @@ function createProcTree(options = {}) {
   let knownPids = null;         // Set of pids seen last diff (null = unseeded)
   let passwdCache = null;
   let passwdCacheAt = 0;
-  let lastWinEventTime = null;
+  const winCursors = new Map(); // per channel+query → newest SystemTime processed
 
   // Rate-limit state
   let rateWindowStart = now();
@@ -681,24 +705,59 @@ function createProcTree(options = {}) {
   function pollWindows() {
     const scan = (channel, query) => {
       try {
-        const timeFilter = lastWinEventTime ? ` and TimeCreated[@SystemTime >= '${lastWinEventTime}']` : "";
-        const cmd = `wevtutil qe ${channel} "/q:*[System[(${query})${timeFilter}]]" /f:text /rd:true /c:40 2>nul`;
+        const scanKey = `${channel}|${query}`;
+        const cursor = winCursors.get(scanKey);
+        // Seed silently on first sighting of a channel: record the cursor and
+        // process nothing. The old empty time filter shipped up to /c
+        // arbitrarily-old historical events on startup as if they had just
+        // occurred.
+        if (cursor === undefined) {
+          winCursors.set(scanKey, new Date(now()).toISOString());
+          return;
+        }
+        // Strict `>` (was `>=`) so the event sitting exactly on the cursor
+        // boundary isn't re-fetched and re-emitted each poll.
+        const timeFilter = ` and TimeCreated[@SystemTime > '${cursor}']`;
+        // Oldest-first (/rd:false) + XML (/f:xml) — mirrors the Round 327
+        // startWindowsEventWatcher fix. Two properties matter:
+        //   1. /rd:false — the /c cap keeps the OLDEST events in the window. With
+        //      /rd:true a burst larger than /c (a process-spawn storm producing
+        //      >/c 4688/Sysmon-1 events in one 30s poll) returned only the newest
+        //      /c, and the cursor then jumped to wall-clock now(), PERMANENTLY
+        //      dropping the START of the burst. Oldest-first leaves the remainder
+        //      in `(cursor, now]` to drain on the following polls.
+        //   2. /f:xml — the rendered text `Date:` is machine-LOCAL, but the
+        //      cursor compares UTC `@SystemTime`. The XML
+        //      `<TimeCreated SystemTime='…Z'/>` attribute is UTC ISO-8601, safe
+        //      to feed straight back into the `> cursor` filter.
+        const cmd = `wevtutil qe ${channel} "/q:*[System[(${query})${timeFilter}]]" /f:xml /rd:false /c:200 2>nul`;
         const out = String(deps.exec(cmd) || "");
         if (!out.trim()) return;
-        let current = [];
-        for (const line of out.split("\n")) {
-          if (line.startsWith("Event[")) {
-            if (current.length) { handleWindowsEvent(current.join("\n")); current = []; }
+        // Each record is a self-contained `<Event …>…</Event>` element (no XML
+        // prolog, no wrapping root). `\b` after `<Event` avoids splitting on
+        // `<EventID>`, `<EventData>`, `<EventRecordID>`.
+        const blocks = out.split(/(?=<Event\b)/).filter((b) => b.includes("</Event>"));
+        // Advance the cursor to the newest event ACTUALLY returned, not wall-clock
+        // now(). A capped burst leaves its newest-returned event older than now(),
+        // so the next poll resumes mid-burst and drains the tail — no silent loss.
+        // Per-channel cursor (keyed by channel+query) so a busier channel's higher
+        // watermark can't skip an un-returned tail on a quieter one.
+        let maxSystemTime = null;
+        for (const block of blocks) {
+          handleWindowsEvent(block);
+          const tsMatch = block.match(/SystemTime=['"]([^'"]+)['"]/);
+          if (tsMatch && (maxSystemTime === null || tsMatch[1] > maxSystemTime)) {
+            maxSystemTime = tsMatch[1];
           }
-          current.push(line);
         }
-        if (current.length) handleWindowsEvent(current.join("\n"));
+        // Only advance on a parseable timestamp; otherwise keep the cursor and
+        // re-fetch next poll (bounded duplicates) rather than risk skipping.
+        if (maxSystemTime) winCursors.set(scanKey, maxSystemTime);
       } catch (e) { warnOnce(`win-scan ${channel}`, e); }
     };
     scan("Security", "EventID=4688");
     // Sysmon operational channel — present only if Sysmon is installed.
     scan("Microsoft-Windows-Sysmon/Operational", "EventID=1");
-    lastWinEventTime = new Date(now()).toISOString();
     maybeEmitDropSummary();
   }
 

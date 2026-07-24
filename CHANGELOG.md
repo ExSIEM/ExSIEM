@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.485.0] - 2026-07-24
+
+### Fixed — Round 342: endpoint-agent Windows event pollers dropped the start of every telemetry burst (HIGH, data-loss)
+- **`agent/exsiem-proctree.js` and `agent/exsiem-credguard.js` — burst data-loss in the Windows event pollers.** Both sibling pollers (proctree: process-creation lineage via Security 4688 / Sysmon 1; credguard: LSASS/credential-access via Sysmon 10 / Security 4656·4663 / 4688) queried `wevtutil … /f:text /rd:true /c:40` — **newest-first**, capped at 40 events — and then advanced the poll cursor to **wall-clock `now()`**. When a single 30s poll produced more than 40 matching events (a process-spawn storm, or an LSASS-dumping burst amid normal object-access noise), the poller kept only the **newest 40** and the cursor jumped past the rest, so the **oldest** events — the *start* of the attack, the most forensically important — were **never fetched and never re-queried**. This is the identical defect Round 327 fixed in the main agent's auth-event watcher, left unfixed in these two siblings; at 4688's steady-state rate it drops process-creation telemetry continuously, not only under spikes.
+  - **Fix (mirrors Round 327):** `/rd:false` (**oldest-first**) so the `/c` cap keeps the oldest events and the remainder drains across subsequent polls; `/f:xml` so the cursor advances on the UTC `SystemTime` attribute (the text `Date:` field is machine-**local** and would skew the cursor by the timezone offset); and the cursor advances to the **newest event actually returned, per channel** (keyed by channel+query — a single shared cursor would let a busy channel's watermark skip a quieter channel's un-returned tail). Strict `>` on the cursor (was `>=`) avoids re-emitting the boundary event; first sighting of a channel seeds the cursor silently instead of replaying arbitrarily-old history.
+  - The field parsers now read wevtutil's XML `<Data Name='…'>` elements (with XML-entity unescaping) in addition to the legacy `Label : value` text render, so no field comes back null under `/f:xml`. The 4656/4663 handle-access parser combines the readable `AccessList` with the hex `AccessMask` so the `PROCESS_VM_READ` right still reaches the danger check when `AccessList` renders as opaque `%%NNNN` codes in XML.
+  - **Runtime-proven (28/28):** XML parsing of all four event types, entity unescaping, text-format backward-compat, the hex-mask-reachable access combine, and a burst simulation showing 100 events fully drained over 3 polls with **zero loss** (vs the old newest-first path dropping the oldest 60). Existing agent suites remain green (proctree 108, credguard 110).
+- **Security regression invariants #580/#581** added (oldest-first XML poll shape + no wall-clock cursor jump; XML `<Data Name>` extraction + AccessList/AccessMask combine). Security gate: **1,112 passed, 0 failed**. `tsc --noEmit` clean.
+- The storage/retention/cold-tier + metrics/cost lane traced fully clean this round (no defect shipped for it).
+
 ## [2.484.0] - 2026-07-24
 
 ### Fixed (Round 341 — two inert Azure detection rules + parseAzureLog audit enrichment)

@@ -7347,6 +7347,48 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "outOfBoxRules.ts: CA-policy-disabled rule must guard on source 'azure', not the inert 'azure-ad'");
 }
 
+// ── 580. proctree/credguard Windows pollers use oldest-first XML (no burst data-loss) (Round 342) ──
+{
+  // The two sibling Windows event pollers used /f:text /rd:true /c:40 and advanced
+  // the cursor to wall-clock now(): a burst larger than the cap returned only the
+  // NEWEST /c and the cursor jumped past the rest, PERMANENTLY dropping the oldest
+  // (start-of-attack) events. Mirror the Round 327 startWindowsEventWatcher fix:
+  // /rd:false oldest-first so the cap drains across polls, + /f:xml for the UTC
+  // SystemTime cursor, advancing to the newest event ACTUALLY returned.
+  for (const f of ["agent/exsiem-proctree.js", "agent/exsiem-credguard.js"]) {
+    const s = stripComments(read(f));
+    ok(/\/f:xml \/rd:false \/c:200/.test(s),
+      `${f}: Windows poll must request /f:xml /rd:false (oldest-first) so a burst > /c drains across polls`);
+    ok(!/\/f:text \/rd:true/.test(s),
+      `${f}: Windows poll must not use the data-losing /f:text /rd:true form`);
+    ok(/@SystemTime > '\$\{cursor\}'/.test(s),
+      `${f}: Windows poll must filter strict > on the per-channel cursor`);
+    ok(/if \(maxSystemTime\) winCursors\.set\(scanKey, maxSystemTime\)/.test(s),
+      `${f}: cursor must advance to the newest event actually returned, per channel (not wall-clock now())`);
+    ok(!/lastWinEventTime = new Date\(now\(\)\)\.toISOString\(\);\s*$/m.test(s),
+      `${f}: cursor must not blanket-advance to wall-clock now() after scanning`);
+  }
+}
+
+// ── 581. proctree/credguard event parsers accept wevtutil /f:xml <Data Name> fields (Round 342) ──
+{
+  // Switching the pollers to /f:xml means the field extractors must read
+  // `<Data Name='X'>v</Data>` (and unescape XML entities) — not only the legacy
+  // `Label : v` text render — or every parsed field would come back null and the
+  // events would be silently dropped despite being fetched.
+  const pt = stripComments(read("agent/exsiem-proctree.js"));
+  ok(/<Data Name=/.test(pt) && /function unescapeXml/.test(pt),
+    "exsiem-proctree.js: parsers must extract XML <Data Name> fields and unescape entities");
+  const cg = stripComments(read("agent/exsiem-credguard.js"));
+  ok(/<Data Name=/.test(cg) && /function unescapeXml/.test(cg),
+    "exsiem-credguard.js: makeFieldGetter must extract XML <Data Name> fields and unescape entities");
+  // The 4656/4663 handle-access parser must COMBINE the readable AccessList and the
+  // hex AccessMask (not `||`-shortcircuit) so the VM_READ hex reaches the danger check
+  // under /f:xml, where AccessList renders as opaque %%NNNN codes.
+  ok(/field\("Access Mask", "AccessMask"\)/.test(cg) && /\.filter\(Boolean\)\.join\(" "\)/.test(cg),
+    "exsiem-credguard.js: parseLsassHandleAccess must combine AccessList + hex AccessMask for the read-access check");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

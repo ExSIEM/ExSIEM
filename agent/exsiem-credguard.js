@@ -132,9 +132,29 @@ function handleAccessDangerous(accesses) {
 }
 
 // ── Windows event parsers (exported for tests) ────────────────────────────────
+// Undo the five predefined XML entities wevtutil /f:xml emits inside <Data>
+// values. Replace &amp; LAST so a "&" decoded from another entity isn't
+// re-processed.
+function unescapeXml(s) {
+  if (s == null) return s;
+  return String(s)
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
 function makeFieldGetter(text) {
   const t = String(text || "");
-  return (label) => {
+  // Accept BOTH wevtutil formats: /f:xml `<Data Name='X'>v</Data>` (the live path
+  // — the Windows poller requests /f:xml, Round 342) and legacy /f:text
+  // `Label : v`. xmlName defaults to the label with spaces stripped (correct for
+  // Sysmon fields whose Data Name equals the label); pass it explicitly where the
+  // friendly text label differs from the XML Data Name (e.g. "Account Name" →
+  // "SubjectUserName").
+  return (label, xmlName) => {
+    const xn = (xmlName || label.replace(/\s+/g, "")).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const xm = t.match(new RegExp("<Data Name=['\"]" + xn + "['\"]\\s*>([^<]*)</Data>"));
+    if (xm) { const v = unescapeXml(xm[1]).trim(); return v ? v : null; }
     const re = new RegExp("\\b" + label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*:\\s*(.+)");
     const m = t.match(re);
     return m ? m[1].trim() : null;
@@ -177,12 +197,19 @@ function parseLsassHandleAccess(text) {
   if (!/\b(4656|4663)\b/.test(t)) return null;
   if (!/lsass\.exe/i.test(t)) return null;
   const field = makeFieldGetter(t);
-  const accesses = field("Accesses") || field("Access Mask") || field("Access Request Information") || "";
+  // Combine (not `||`-shortcircuit) the readable access list AND the hex mask: in
+  // /f:xml the AccessList Data is opaque `%%NNNN` codes while AccessMask carries
+  // the hex right (0x10 = PROCESS_VM_READ), so both must reach handleAccessDangerous.
+  const accesses = [
+    field("Accesses", "AccessList"),
+    field("Access Mask", "AccessMask"),
+    field("Access Request Information"),
+  ].filter(Boolean).join(" ");
   return {
-    processName: field("Process Name"),
-    processId: field("Process ID"),
-    user: field("Account Name"),
-    objectName: field("Object Name"),
+    processName: field("Process Name", "ProcessName"),
+    processId: field("Process ID", "ProcessId"),
+    user: field("Account Name", "SubjectUserName"),
+    objectName: field("Object Name", "ObjectName"),
     accesses,
   };
 }
@@ -361,7 +388,7 @@ function createCredGuard(options = {}) {
   let knownPids = null;
   let passwdCache = null;
   let passwdCacheAt = 0;
-  let lastWinEventTime = null;
+  const winCursors = new Map(); // per channel+query → newest SystemTime processed
 
   // audit rule bookkeeping (add/remove ONLY ours; never `auditctl -D`).
   const ourSyscallRules = new Set(); // "arch:syscall"
@@ -857,25 +884,48 @@ function createCredGuard(options = {}) {
   function pollWindows() {
     const scan = (channel, query) => {
       try {
-        const timeFilter = lastWinEventTime ? ` and TimeCreated[@SystemTime >= '${lastWinEventTime}']` : "";
-        const cmd = `wevtutil qe ${channel} "/q:*[System[(${query})${timeFilter}]]" /f:text /rd:true /c:40 2>nul`;
+        const scanKey = `${channel}|${query}`;
+        const cursor = winCursors.get(scanKey);
+        // Seed silently on first sighting of a channel (see proctree pollWindows):
+        // record the cursor and process nothing, so startup doesn't replay
+        // arbitrarily-old history as if it just happened.
+        if (cursor === undefined) {
+          winCursors.set(scanKey, new Date(now()).toISOString());
+          return;
+        }
+        // Strict `>` (was `>=`) so the boundary event isn't re-emitted each poll.
+        const timeFilter = ` and TimeCreated[@SystemTime > '${cursor}']`;
+        // Oldest-first (/rd:false) + XML (/f:xml) — Round 342, mirroring the Round
+        // 327 startWindowsEventWatcher fix. /rd:false makes the /c cap keep the
+        // OLDEST events so a credential-access burst > /c (e.g. an LSASS
+        // handle-access storm amid normal object-access noise) drains across polls
+        // instead of dropping its START — the most forensically important events.
+        // /f:xml yields the UTC `SystemTime` the cursor compares against (the text
+        // `Date:` field is machine-LOCAL and would skew the cursor by the TZ offset).
+        const cmd = `wevtutil qe ${channel} "/q:*[System[(${query})${timeFilter}]]" /f:xml /rd:false /c:200 2>nul`;
         const out = String(deps.exec(cmd) || "");
         if (!out.trim()) return;
-        let current = [];
-        for (const line of out.split("\n")) {
-          if (line.startsWith("Event[")) {
-            if (current.length) { handleWindowsEvent(current.join("\n")); current = []; }
+        // Each record is a self-contained `<Event …>…</Event>` element.
+        const blocks = out.split(/(?=<Event\b)/).filter((b) => b.includes("</Event>"));
+        // Advance the per-channel cursor to the newest event ACTUALLY returned,
+        // not wall-clock now() — a capped burst resumes mid-burst next poll and
+        // drains the tail. Per-channel (keyed by channel+query) so a busier
+        // channel's higher watermark can't skip an un-returned tail on a quieter one.
+        let maxSystemTime = null;
+        for (const block of blocks) {
+          handleWindowsEvent(block);
+          const tsMatch = block.match(/SystemTime=['"]([^'"]+)['"]/);
+          if (tsMatch && (maxSystemTime === null || tsMatch[1] > maxSystemTime)) {
+            maxSystemTime = tsMatch[1];
           }
-          current.push(line);
         }
-        if (current.length) handleWindowsEvent(current.join("\n"));
+        if (maxSystemTime) winCursors.set(scanKey, maxSystemTime);
       } catch (e) { warnOnce(`win-scan ${channel}`, e); }
     };
     scan("Microsoft-Windows-Sysmon/Operational", "EventID=10");
     scan("Microsoft-Windows-Sysmon/Operational", "EventID=1");
     scan("Security", "EventID=4656 or EventID=4663");
     scan("Security", "EventID=4688");
-    lastWinEventTime = new Date(now()).toISOString();
     maybeEmitDropSummary();
   }
 
