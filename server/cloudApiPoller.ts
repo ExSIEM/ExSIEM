@@ -342,12 +342,19 @@ async function pollSource(source: any): Promise<void> {
     // 4|5|6|7→warn, 0|1→debug, 2|3→info). The word vocabulary is kept AS-IS — cloud
     // "high" = error here (unlike syslog "high" = warn), which is intentional.
     const numSev = /^(\d|10)$/.test(rawSeverity) ? Number(rawSeverity) : NaN;
+    // Error-tier word vocabulary aligned with the platform's canonical normalizeLevel
+    // (autoLogNormalizer.ts): ERROR/ERR/ALERT/EMERGENCY/EMERG/CRIT/CRITICAL/FATAL → error.
+    // The old branch only recognized critical/high/error, so fatal (log4j/logback top
+    // level), alert (security-webhook), and the RFC5424 synonyms err/crit/emerg/
+    // emergency all fell through to "info" — collapsing the HIGHEST severity band to
+    // the LOW lane (cloud_api writes level authoritatively, no downstream
+    // re-normalization). `high` stays error (intentional, unlike syslog high=warn).
     const level: "error" | "warn" | "info" | "debug" =
       !Number.isNaN(numSev)
         ? (numSev >= 8 ? "error" : numSev >= 4 ? "warn" : numSev <= 1 ? "debug" : "info")
-      : rawSeverity === "critical" || rawSeverity === "high" || rawSeverity === "error" ? "error"
+      : ["critical", "high", "error", "err", "crit", "fatal", "alert", "emergency", "emerg"].includes(rawSeverity) ? "error"
       : rawSeverity === "medium" || rawSeverity === "warn" || rawSeverity === "warning" ? "warn"
-      : rawSeverity === "debug" ? "debug"
+      : rawSeverity === "debug" || rawSeverity === "trace" || rawSeverity === "verbose" ? "debug"
       : "info";
 
     const VALID_CATEGORIES = new Set(["auth", "network", "system", "malware", "web", "cloud", "endpoint", "general"]);

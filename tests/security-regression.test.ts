@@ -7703,6 +7703,22 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers.ts: parseSnort fast.log timestamp must fall back to extractTimestamp on parse failure");
 }
 
+// ── 599. cloud_api word-severity map covers the full error-tier vocabulary (Round 357) ──
+{
+  // The cloud_api poller writes `level` authoritatively (no downstream re-normalize).
+  // Its word-severity branch recognized only critical/high/error → error, so `fatal`
+  // (log4j top level), `alert` (security webhooks), and the RFC5424 synonyms
+  // err/crit/emerg/emergency all fell through to "info" — collapsing the HIGHEST
+  // severity band to the LOW lane. The canonical normalizeLevel (autoLogNormalizer.ts)
+  // maps ERROR/ERR/ALERT/EMERGENCY/EMERG/CRIT/CRITICAL/FATAL → error; the cloud_api
+  // error branch must include the same synonyms (keeping the intentional cloud
+  // `high` = error). Logic-proven: fatal/alert/emergency/emerg/err/crit → error
+  // post-fix (pre-fix info); numeric + medium/warn mappings unchanged.
+  const cap = read("server/cloudApiPoller.ts");
+  ok(/\["critical", "high", "error", "err", "crit", "fatal", "alert", "emergency", "emerg"\]\.includes\(rawSeverity\) \? "error"/.test(cap),
+    "cloudApiPoller.ts: cloud_api error-tier word map must include err/crit/fatal/alert/emergency/emerg (not just critical/high/error)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

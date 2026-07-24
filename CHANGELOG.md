@@ -2,6 +2,15 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.500.0] - 2026-07-24
+
+### Fixed — Round 357: cloud_api connector collapsed fatal/alert/emergency severities to the low lane (MEDIUM, mis-severity)
+- **`server/cloudApiPoller.ts` — the `cloud_api` word-severity map recognized only `critical`/`high`/`error` as the error tier.** The generic cloud-API connector writes `level` authoritatively to `security_logs.level` (no downstream re-normalization — documented at the fix site). Its severity ternary handled a numeric 0–10 scale (Round 338) and the words `critical`/`high`/`error` → error, `medium`/`warn`/`warning` → warn, `debug` → debug, else info. So an event whose `severity`/`level` was `fatal` (log4j/logback top level), `alert` (security-product webhooks), or the RFC5424 synonyms `err`/`crit`/`emerg`/`emergency` matched no branch and collapsed to `info` — demoting the highest-severity band from the critical detection lane (`batchLogWriter.classifyPriority`) to the medium lane, and reading as low severity in the threat map, level-based correlation rules, and dashboards. The platform's canonical `normalizeLevel` (`autoLogNormalizer.ts`) maps `ERROR/ERR/ALERT/EMERGENCY/EMERG/CRIT/CRITICAL/FATAL → error`, so the cloud_api vocabulary was a strict, internally-inconsistent subset.
+  - **Fix:** the error branch now matches `["critical","high","error","err","crit","fatal","alert","emergency","emerg"]`, and the debug branch adds `trace`/`verbose`, aligning with `normalizeLevel` while preserving the intentional cloud `high` = error (unlike syslog `high` = warn) and the numeric-scale mapping.
+  - **Logic-proven:** `fatal`/`FATAL`/`alert`/`emergency`/`emerg`/`err`/`crit` now map to `error` (pre-fix build returned `info` for each); the numeric 0–10 mappings and `medium`/`warn` word mappings are unchanged.
+- **Security regression invariant #599** added. Security gate: **1,150 passed, 0 failed**. `tsc --noEmit` clean.
+- The compliance/reporting + data-export/forensics/backup lane traced fully clean this round (compliance control pass-direction + scoring, MITRE coverage overflow guard, SLA % window, forensic-bundle HMAC + truncation surfacing, tenant-scoped backup round-trip, scheduler atomic-claim double-fire prevention — no defect shipped). The EDR word-severity maps for all 17 platforms, watermark advancement, SSE/WS teardown, and cross-node scheduler claims also traced clean.
+
 ## [2.499.0] - 2026-07-24
 
 ### Fixed — Round 356: two Azure AAD-audit rules missed the canonical audit stream (HIGH) + Snort fast.log timestamp lost (MEDIUM)
