@@ -211,6 +211,21 @@ router.patch('/:id', isAuthenticated, requireAdmin, async (req: Request, res: Re
       return res.status(404).json({ error: 'Integration not found' });
     }
 
+    const existingCfg = ((existing as any)?.config ?? {}) as Record<string, any>;
+
+    // A resubmitted masked webhookUrl / apiEndpoint ("••••••••") echoed from a GET
+    // means "unchanged" — restore the stored value BEFORE the SSRF check, else the
+    // round-trip 400s (the sentinel is not a public URL) or persists the placeholder.
+    // Unlike the secret sub-keys, webhookUrl/apiEndpoint are URLs (not in
+    // INTEGRATION_SECRET_KEYS), so encryptConfigSecrets does not restore them.
+    if (validation.data.config && (validation.data.config as any).webhookUrl === '••••••••') {
+      if (existingCfg.webhookUrl !== undefined) (validation.data.config as any).webhookUrl = existingCfg.webhookUrl;
+      else delete (validation.data.config as any).webhookUrl;
+    }
+    if (validation.data.apiEndpoint === '••••••••') {
+      validation.data.apiEndpoint = (existing as any)?.apiEndpoint;
+    }
+
     // Validate any webhook URL / apiEndpoint stored at write time
     const patchWebhookUrl = (validation.data.config as any)?.webhookUrl;
     if (patchWebhookUrl && !isAllowedWebhookUrl(String(patchWebhookUrl))) {
@@ -220,11 +235,15 @@ router.patch('/:id', isAuthenticated, requireAdmin, async (req: Request, res: Re
       return res.status(400).json({ error: 'apiEndpoint URL is not allowed (private/loopback addresses blocked)' });
     }
 
-    // Encrypt credential sub-keys before persisting (if a new config was supplied).
-    // Pass the existing stored config so a resubmitted masked secret ("••••••••")
-    // is restored to its real value instead of overwriting it with the sentinel.
+    // MERGE the config jsonb over the stored one — never full-replace it. A blind
+    // .set({ config }) overwrites the whole column, silently wiping any key the
+    // caller didn't resend on a partial PATCH (webhookUrl/channel/…) — the connector
+    // then fails all delivery while still showing status:'active'. Encrypt the
+    // incoming secret sub-keys (restoring resubmitted masked sentinels from the
+    // stored config), then layer them over the existing config. Mirrors the
+    // productionSiem /api/siem/integrations PATCH, which was fixed for exactly this.
     if (validation.data.config) {
-      validation.data.config = encryptConfigSecrets(validation.data.config, (existing as any)?.config) as any;
+      validation.data.config = { ...existingCfg, ...(encryptConfigSecrets(validation.data.config, existingCfg) as any) } as any;
     }
     const [updated] = await db.update(integrationConnectors)
       .set({

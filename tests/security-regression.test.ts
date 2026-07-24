@@ -828,9 +828,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/function encryptConfigSecrets/.test(ir) &&
      /config: encryptConfigSecrets\(data\.config\)/.test(ir) &&
      // PATCH passes the existing config as a 2nd arg so a resubmitted mask
-     // sentinel restores the stored secret instead of overwriting it — allow
-     // the extra argument while still requiring the update-side encryption call.
-     /validation\.data\.config = encryptConfigSecrets\(validation\.data\.config/.test(ir),
+     // sentinel restores the stored secret instead of overwriting it, and the
+     // result is MERGED over the stored config (Round 364) rather than
+     // full-replacing it — require the update-side encryption call in that form.
+     /encryptConfigSecrets\(validation\.data\.config, existingCfg\)/.test(ir),
     "integrationRoutes.ts: connector config secrets must be encrypted on create AND update");
 }
 
@@ -7835,6 +7836,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     ok(/function closeTailFd\(\)/.test(s) && (s.match(/closeTailFd\(\);/g) || []).length >= 2,
       `${f}: audit tailer must define closeTailFd and call it (drain-guard + teardown, no fd leak)`);
   }
+}
+
+// ── 606. PATCH /api/integrations/:id MERGES the config jsonb, not full-replace (Round 364) ──
+{
+  // The API-key surface `/api/integrations/:id` PATCH did a blind `.set({ config })`,
+  // full-replacing the jsonb column. A partial PATCH that omitted webhookUrl (masked
+  // on read, but NOT in INTEGRATION_SECRET_KEYS so encryptConfigSecrets never restores
+  // it) silently WIPED the stored delivery URL — the connector then failed all
+  // notification delivery while still showing status:'active'. The sibling
+  // productionSiem /api/siem/integrations PATCH was already fixed to merge; this one
+  // was not. Fix: layer the encrypted incoming config over the existing config, and
+  // restore a resubmitted masked webhookUrl/apiEndpoint sentinel before the SSRF check.
+  const ir = stripComments(read("server/integrationRoutes.ts"));
+  ok(/\{\s*\.\.\.existingCfg,\s*\.\.\.\(encryptConfigSecrets\(validation\.data\.config, existingCfg\) as any\)\s*\}/.test(ir),
+    "integrationRoutes.ts: PATCH must merge incoming config over the stored config (no blind full-replace)");
+  ok(/\(validation\.data\.config as any\)\.webhookUrl === ['“]?•{8}['”]?/.test(ir) &&
+     /validation\.data\.apiEndpoint === ['“]?•{8}['”]?/.test(ir),
+    "integrationRoutes.ts: PATCH must restore a resubmitted masked webhookUrl/apiEndpoint sentinel from the stored row");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

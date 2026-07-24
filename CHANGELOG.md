@@ -2,6 +2,15 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.506.0] - 2026-07-24
+
+### Fixed — Round 364: integration-config PATCH full-replaced the config jsonb, silently wiping the stored webhook URL (MEDIUM, notification delivery loss)
+- **`server/integrationRoutes.ts` (`PATCH /api/integrations/:id`) — blind `.set({ config })` full-replaced the JSONB column.** This is the authorized `manage:config` API-key surface (mounted at `routes.ts:2463`), distinct from the bundled-UI's `/api/siem/integrations` path. `encryptConfigSecrets` restores only masked *secret* keys (`botToken`/`apiKey`/… resubmitted as the `••••••••` sentinel) — it does not merge, and `webhookUrl` is masked on read (`sanitizeConfig`) but deliberately **not** in `INTEGRATION_SECRET_KEYS`. So a normal partial `PATCH {config:{channel:"#soc-2"}}` destroyed the stored `webhookUrl`; the next dispatch called `sendSlackNotification(undefined)` → the SSRF guard throws → the security alert was **silently dropped** (only `errorCount++`, a warn log) while the connector still showed `status:'active'`. Second failure mode: a full round-trip resubmitting the masked `webhookUrl`/`apiEndpoint` sentinel tripped the write-time SSRF check and **400-rejected** the whole edit (the sentinel is not a public URL, and neither field is sentinel-restored).
+- **Fix:** mirror the sibling `productionSiem` PATCH (fixed for exactly this in Round 124, with a comment describing the wipe). MERGE the encrypted incoming config over the stored config — `validation.data.config = { ...existingCfg, ...encryptConfigSecrets(validation.data.config, existingCfg) }` — and restore a resubmitted masked `webhookUrl`/`apiEndpoint` sentinel from the stored row (`existing.config.webhookUrl` / `existing.apiEndpoint`) **before** the SSRF check, so the round-trip neither 400s nor persists the placeholder.
+- **Proven** with the real `encryptConfigSecrets` export: a partial `{channel}` PATCH preserves the stored `webhookUrl` post-fix (pre-fix returned `undefined` — the wipe), the new channel applies, and the stored `botToken` is untouched; a full round-trip with masked `webhookUrl`+`botToken` resolves both to their stored values (no 400, no sentinel persisted).
+- **Security regression invariant #606** added (PATCH merges config, and restores the masked webhookUrl/apiEndpoint sentinel); **#85** updated to the merge form. Security gate: **1,171 passed, 0 failed**; `tsc --noEmit` clean.
+- The rest of Lane B (SOAR `{{token}}` resolution + all 15 executors, goto/branch wiring, concurrency/circuit-breaker locks, approval-gate scoping, per-provider SSRF/escaping/dedup, delivery accounting, the productionSiem PATCH) and all of Lane A (retention/tiering/cold-tier lifecycle, batch-writer dual-write dedup, ingest spool/queue, tenant quota accounting) traced clean.
+
 ## [2.505.0] - 2026-07-24
 
 ### Fixed — Round 363: endpoint proctree/credguard audit tailers lost events on log rotation (HIGH, detection data-loss)
