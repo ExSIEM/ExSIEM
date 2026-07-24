@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.515.0] - 2026-07-23
+
+### Fixed (HTTP resilience timeouts — self-healing harness, continued)
+Following the hung-worker liveness watchdog (2.496.0), the HTTP server set no timeouts, leaving a long-lived ingest server on Node's defaults:
+- **`keepAliveTimeout` defaults to 5 s** — shorter than a typical load balancer's ~60 s idle, so the LB races to reuse a socket the server just closed and the client gets a spurious **502**. Now set above the LB idle (default 65 s, `KEEPALIVE_TIMEOUT_MS`).
+- **No headers/request bound** — a slow or stuck client (slowloris) or a wedged handler pins a socket slot indefinitely. `headersTimeout` (default 66 s, `HEADERS_TIMEOUT_MS`) and `requestTimeout` (default 5 min, `REQUEST_TIMEOUT_MS`, `0` disables) now bound them so a connection self-heals instead of holding a slot forever.
+
+The one correctness constraint — Node requires `headersTimeout > keepAliveTimeout` or it can close a live keep-alive connection mid-request — is enforced by computing `headersTimeout = max(keepAlive + 1s, env)`, so even an operator who sets `HEADERS_TIMEOUT_MS` below keep-alive can't break it. `requestTimeout` stays generous so legitimate long requests (large exports, backups, PDF generation) are not cut off.
+
+### Verified
+- **`tests/http-timeouts.test.ts`** (7/7): the timeouts are wired + configurable, and the `headers > keep-alive` ordering, the keep-alive floor, and `REQUEST_TIMEOUT_MS=0` disable invariants hold for every env combination (replaying the exact computation). tsc clean; security gate green.
+
 ## [2.514.0] - 2026-07-24
 
 ### Fixed — Round 373: secure full-tenant backup create/delete emitted no audit event (MED, egress accountability / chain-of-custody)
