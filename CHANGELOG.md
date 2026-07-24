@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.499.0] - 2026-07-24
+
+### Fixed — Round 356: two Azure AAD-audit rules missed the canonical audit stream (HIGH) + Snort fast.log timestamp lost (MEDIUM)
+- **`server/outOfBoxRules.ts` ("Azure Suspicious OAuth Application Consent", "Azure AD Conditional Access Policy Disabled") — the `source contains "azure"` gate was unsatisfiable for the canonical AAD audit ingestion path.** `parseAzureLog` sets `source = obj.resourceId || "azure"`, and AAD audit logs routed through Azure Monitor diagnostic settings **always carry a resourceId** (`/tenants/.../providers/Microsoft.aadiam`), which contains no `"azure"` substring. So both rules — AND-gated on `source contains "azure"` plus a message regex — fired only for the rarer resourceId-less export shape and silently never triggered on the Monitor-diagnostic AAD audit stream, reporting as enabled T1528 (consent phishing) / T1556.006 (MFA/CA tamper) coverage while missing the common path. (Round 341 had switched the gate token from `"azure-ad"` to `"azure"` believing the parser emitted `source="azure"`, but it emits the resourceId when one is present.)
+  - **Fix:** re-gated both rules on `category contains "AuditLogs"`. The parser sets category from `obj.category`, which is `"AuditLogs"` for both consent and conditional-access events across **both** export shapes (with and without resourceId); the specific message regex remains the discriminator.
+  - **Runtime-proven:** both rules now fire on a resourceId-bearing (`Microsoft.aadiam`) consent and CA-disable log; the old `source contains "azure"` gate was confirmed to block those (source = the resourceId).
+- **`server/logParsers.ts` (`parseSnort`) — Snort/Suricata fast.log alerts were stamped at ingest time.** `parseSnort` called `extractTimestamp(line)`, whose ISO/RFC3164/epoch matchers have no branch for Snort's yearless `MM/DD-HH:MM:SS.ffffff` fast.log timestamp, so a directly-ingested fast.log alert fell through to `new Date()` (ingest time). Every such alert was time-stamped at arrival, breaking chronological ordering and correlation-window matching for batch or delayed ingestion.
+  - **Fix:** parse the leading fast.log `MM/DD-HH:MM:SS.ffffff` timestamp locally in `parseSnort` (year inferred, UTC — the same deterministic approach as the RFC3164 path), falling back to `extractTimestamp` for the syslog-wrapped shape and any non-matching line. Localized to the Snort parser so no other parser's timestamp handling changes.
+  - **Runtime-proven:** `07/20-10:15:30.123456 [**] ...` now parses to event time `2026-07-20T10:15:30.123Z` (pre-fix: ingest time).
+- **Security regression invariant #598** added (and #579 updated to the category-gate form). Security gate: **1,149 passed, 0 failed**. `tsc --noEmit` clean.
+- The threat-intel/IOC + vuln/CVSS + netflow/DNS lane traced fully clean this round (CVSS v3.0/v3.1 formula verified spec-correct by hand, IOC IPv6/case canonicalization, vuln→asset evasion guards, netflow/DNS detector thresholds — no defect shipped). The rest of the parser corpus and cloud detection-rule content (AWS/GCP `source`/`equals` rules, CEF/LEEF/syslog/Fortinet/Cisco/Suricata/Zeek extraction) also traced clean.
+
 ## [2.498.0] - 2026-07-24
 
 ### Fixed — Round 355: bulk offense/alert close overwrote the first resolution timestamp (MEDIUM, MTTR/SLA integrity)

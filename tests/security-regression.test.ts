@@ -7337,17 +7337,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers.ts: parseAzureLog must fold modifiedProperties (changed values) into the normalized message");
 }
 
-// ── 579. Azure OAuth-consent + CA-policy rules guard on source "azure" (not the inert "azure-ad") (Round 341) ──
+// ── 579. Azure OAuth-consent + CA-policy rules gate on category "AuditLogs" (Round 341 → 356) ──
 {
-  // These two rules AND-guarded on `source contains "azure-ad"`, but their target
-  // events normalize via parseAzureLog → source="azure" — mutually exclusive with the
-  // message regex, so the rules were inert. They must guard on "azure" like the
-  // working sibling Azure audit rules.
+  // Round 341 switched these two rules from the inert `source contains "azure-ad"` to
+  // `source contains "azure"`, but that was still wrong: parseAzureLog sets source =
+  // `obj.resourceId || "azure"`, and AAD audit logs via Azure Monitor diagnostics carry
+  // a resourceId (`/tenants/.../Microsoft.aadiam`) that contains no "azure" — so the
+  // rules fired only for the rarer resourceId-less shape. Round 356 re-gated both on
+  // `category contains "AuditLogs"`, which the parser emits for consent AND
+  // conditional-access events across both export shapes. Runtime-proven: both rules
+  // fire on a resourceId-bearing consent/CA log.
   const ob = stripComments(read("server/outOfBoxRules.ts"));
-  ok(/name: "Azure Suspicious OAuth Application Consent"[\s\S]{0,400}field: "source", operator: "contains", value: "azure" \}/.test(ob),
-    "outOfBoxRules.ts: OAuth-consent rule must guard on source 'azure', not the inert 'azure-ad'");
-  ok(/name: "Azure AD Conditional Access Policy Disabled"[\s\S]{0,400}field: "source", operator: "contains", value: "azure" \}/.test(ob),
-    "outOfBoxRules.ts: CA-policy-disabled rule must guard on source 'azure', not the inert 'azure-ad'");
+  ok(/name: "Azure Suspicious OAuth Application Consent"[\s\S]{0,700}field: "category", operator: "contains", value: "AuditLogs" \}/.test(ob),
+    "outOfBoxRules.ts: OAuth-consent rule must gate on category 'AuditLogs' (not the broken source 'azure')");
+  ok(/name: "Azure AD Conditional Access Policy Disabled"[\s\S]{0,700}field: "category", operator: "contains", value: "AuditLogs" \}/.test(ob),
+    "outOfBoxRules.ts: CA-policy-disabled rule must gate on category 'AuditLogs' (not the broken source 'azure')");
 }
 
 // ── 580. proctree/credguard Windows pollers use oldest-first XML (no burst data-loss) (Round 342) ──
@@ -7682,6 +7686,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes.ts: bulkUpdateOffenses must COALESCE(resolvedAt, now()) on resolve/close (preserve first resolution)");
   ok(/resolvedAt: \(status === "resolved" \|\| status === "closed"\) \? sql`COALESCE\(\$\{alertsTable\.resolvedAt\}, now\(\)\)` : null/.test(rt),
     "routes.ts: bulkUpdateAlerts must COALESCE(resolvedAt, now()) on resolve/close (preserve first resolution)");
+}
+
+// ── 598. Snort fast.log timestamp is parsed as event time, not ingest time (Round 356) ──
+{
+  // parseSnort called extractTimestamp(line), which has no branch for Snort's yearless
+  // `MM/DD-HH:MM:SS.ffffff` fast.log timestamp, so a directly-ingested alert fell
+  // through to new Date() (ingest time), breaking time-ordering/correlation windows.
+  // parseSnort must parse the leading fast.log timestamp locally (UTC, year inferred),
+  // falling back to extractTimestamp. Runtime-proven: `07/20-10:15:30.123456` → event
+  // time 2026-07-20T10:15:30.123Z (not ingest time).
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(/const fastTs = line\.match\(\/\^\(\\d\{2\}\)\\\/\(\\d\{2\}\)-/.test(lp),
+    "logParsers.ts: parseSnort must parse the fast.log MM/DD-HH:MM:SS timestamp locally");
+  ok(/timestamp = isNaN\(d\.getTime\(\)\) \? extractTimestamp\(line\) : d\.toISOString\(\)/.test(lp),
+    "logParsers.ts: parseSnort fast.log timestamp must fall back to extractTimestamp on parse failure");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

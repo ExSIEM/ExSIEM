@@ -1635,12 +1635,17 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects when users consent to OAuth applications requesting high-risk permissions such as Mail.Read, Files.ReadWrite, or full_access.",
     ruleType: "pattern_match",
     conditions: [
-      // `source contains "azure"` (not "azure-ad"): AAD audit-log events (consent,
-      // OAuth grants) are normalized by parseAzureLog → source="azure", NOT by an
-      // "azure-ad" sign-in parser. The old "azure-ad" guard was mutually exclusive
-      // with this message regex, so the rule could never fire (matches the working
-      // sibling audit rules, e.g. the Blob-public rule's `source contains "Azure"`).
-      { field: "source", operator: "contains", value: "azure" },
+      // Gate on `category contains "AuditLogs"`, NOT `source`. parseAzureLog sets
+      // source = `obj.resourceId || "azure"`, and AAD audit logs routed through Azure
+      // Monitor diagnostic settings ALWAYS carry a resourceId (e.g.
+      // `/tenants/.../providers/Microsoft.aadiam`), so source is the resourceId — which
+      // contains no "azure" substring. The prior `source contains "azure"` therefore
+      // fired only for the (rarer) resourceId-less export shape and silently missed the
+      // canonical Monitor-diagnostic AAD audit stream. The parser sets category from
+      // obj.category, which is "AuditLogs" for both consent and conditional-access
+      // events across both export shapes (verified), so this gate is reliable and still
+      // Azure-audit-scoped; the specific message regex is the real discriminator.
+      { field: "category", operator: "contains", value: "AuditLogs" },
       { field: "message", operator: "regex", value: "(?i)(Consent to application|Add OAuth2PermissionGrant).*(Mail\\.Read|Files\\.ReadWrite\\.All|full_access_as_user|Directory\\.ReadWrite\\.All)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -1656,10 +1661,13 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects modification or disabling of Azure AD Conditional Access policies, which could weaken MFA and access controls.",
     ruleType: "pattern_match",
     conditions: [
-      // `source contains "azure"` (not "azure-ad"): conditional-access audit events
-      // normalize via parseAzureLog → source="azure". The "azure-ad" guard made this
-      // rule inert (mutually exclusive with the operation-text regex below).
-      { field: "source", operator: "contains", value: "azure" },
+      // Gate on `category contains "AuditLogs"`, NOT `source` — see the OAuth-consent
+      // rule above. parseAzureLog sets source = resourceId for Monitor-diagnostic AAD
+      // audit logs (`/tenants/.../Microsoft.aadiam`), which contains no "azure", so the
+      // prior `source contains "azure"` missed the canonical AAD audit stream.
+      // Conditional-access audit events carry category "AuditLogs" in both export
+      // shapes (verified), and the operation-text regex is the real discriminator.
+      { field: "category", operator: "contains", value: "AuditLogs" },
       { field: "message", operator: "regex", value: "(?i)(Update conditional access policy|Delete conditional access policy).*(disabled|deleted)" },
     ],
     ruleLogic: { threshold: 1 },

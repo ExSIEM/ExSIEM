@@ -2829,8 +2829,28 @@ function parseSnort(line: string): NormalizedLog | null {
   // so analysts don't have to grep the message field for the alert taxonomy.
   const classification = line.match(/\[Classification:\s*([^\]]+?)\s*\]/)?.[1];
 
+  // Snort/Suricata fast.log lines lead with a yearless `MM/DD-HH:MM:SS.ffffff`
+  // timestamp. extractTimestamp has no branch for it (its ISO/RFC3164/epoch matchers
+  // all miss), so a directly-ingested fast.log alert fell through to new Date() —
+  // stamping EVERY such alert at ingest time and breaking time-ordering/correlation
+  // windows for batch or delayed ingestion. Parse it here (year inferred, UTC — the
+  // same deterministic approach as the RFC3164 path), localized to the Snort parser
+  // so no other parser's timestamp handling is affected. Falls back to
+  // extractTimestamp for the syslog-wrapped shape (whose envelope timestamp it
+  // catches upstream) and any non-matching line.
+  const fastTs = line.match(/^(\d{2})\/(\d{2})-(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?/);
+  let timestamp: string;
+  if (fastTs) {
+    const [, mo, dd, hh, mi, ss, frac] = fastTs;
+    const ms = frac ? Math.round(Number(`0.${frac}`) * 1000) : 0;
+    const d = new Date(Date.UTC(new Date().getUTCFullYear(), Number(mo) - 1, Number(dd), Number(hh), Number(mi), Number(ss), ms));
+    timestamp = isNaN(d.getTime()) ? extractTimestamp(line) : d.toISOString();
+  } else {
+    timestamp = extractTimestamp(line);
+  }
+
   return {
-    timestamp: extractTimestamp(line),
+    timestamp,
     source: "snort",
     level: priority === "1" ? "error" : priority === "2" ? "warn" : "info",
     category: "ids",
