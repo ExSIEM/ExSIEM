@@ -7808,7 +7808,9 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "parser.go: CloudTrail must require eventName + AWS corroboration (not eventSource present-as-string)");
   ok(/if errCode != "" \|\| cloudTrailConsoleLoginFailed\(obj\)\s*\{\s*level = "warn"/.test(pg),
     "parser.go: CloudTrail level must be warn on an errorCode / failed ConsoleLogin (Node parity)");
-  ok(/case "1102", "4649", "4740":/.test(pg) && /case "4625", "4648", "4771", "4776", "4672":/.test(pg),
+  // 4740 (lockout) → error and 4672 (privileges) → warn. R366 moved 4771 into the
+  // error case and dropped 4688/4776 from warn, so match the current tiering.
+  ok(/case "1102", "4649", "4740", "4771":/.test(pg) && /case "4625", "4648", "4672", "4720", "4728", "4732", "4756":/.test(pg),
     "parser.go: eventIDToLevel must map 4740→error (lockout) and 4672→warn (privileges)");
   const v = read("go-processor/internal/parser/vendors.go");
   ok(/strings\.Contains\(line, "ids-alerts"\) \|\| strings\.Contains\(line, "security_event"\) \|\| strings\.Contains\(line, "air_marshal"\)/.test(v) &&
@@ -7880,6 +7882,30 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(body.indexOf("isReadViaPostSearchPath(p)") !== -1 &&
      body.indexOf("isReadViaPostSearchPath(p)") < body.indexOf("for (const rule of WRITE_PATH_RULES)"),
     "apiKeyService.ts: the read-via-POST search carve-out must precede the write-path rules (else /api/logs captures the search path)");
+}
+
+// ── 608. Go Windows level (4771/4688/4776) + FortiGate/SonicWall category parity vs Node (Round 366) ──
+{
+  // Go actively mis-claimed level/category vs the Node reference on lines it claims
+  // (parity CI checks only identity fields, so these were uncaught): (1) eventIDToLevel
+  // had 4771 (Kerberos pre-auth failed → error, a brute-force indicator) in the warn
+  // case (under-alert), and 4688 (new process — highest-volume event) + 4776 (DC NTLM
+  // validation) in warn but Node maps both to info (over-alert); (2) parseFortiGateKV
+  // hardcoded category "firewall" vs Node FORTINET_CATEGORIES[subtype||type] (ips→ids,
+  // virus→malware, …); (3) parseSonicWallKV hardcoded "firewall" vs Node's id=sslvpn→vpn.
+  const pg = read("go-processor/internal/parser/parser.go");
+  ok(/case "1102", "4649", "4740", "4771":\s*\n\s*return "error"/.test(pg),
+    "parser.go: eventIDToLevel must map 4771 (Kerberos pre-auth failed) to error (Node parity)");
+  ok(!/"4688"/.test(pg.slice(pg.indexOf("func eventIDToLevel"), pg.indexOf("func eventIDToLevel") + 700)) &&
+     !/"4776"/.test(pg.slice(pg.indexOf("func eventIDToLevel"), pg.indexOf("func eventIDToLevel") + 700)),
+    "parser.go: eventIDToLevel must NOT warn-tier 4688/4776 (Node maps both to info)");
+  const vg = read("go-processor/internal/parser/vendors.go");
+  ok(/fortinetCategories = map\[string\]string\{/.test(vg) &&
+     /"ips": "ids"/.test(vg) && /"virus": "malware"/.test(vg) &&
+     /fortinetCategories\[strings\.ToLower\(kv\["subtype"\]\)\]/.test(vg),
+    "vendors.go: FortiGate category must derive from FORTINET_CATEGORIES[subtype||type] (Node parity)");
+  ok(/if kv\["id"\] == "sslvpn" \{\s*\n\s*category = "vpn"/.test(vg),
+    "vendors.go: SonicWall category must be vpn for id=sslvpn (Node parity)");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

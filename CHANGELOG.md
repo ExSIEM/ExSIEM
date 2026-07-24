@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.508.0] - 2026-07-24
+
+### Fixed — Round 366: three Go firehose parsers mis-claimed level/category vs the Node lane (HIGH/MED, Go↔Node parity)
+The Go log-processor writes `level`/`category` authoritatively; the parity CI (`tools/parity-go-node.mjs`) enforces only identity fields, so level/category divergences on lines Go actively claims are uncaught. Three confirmed mis-claims:
+- **`go-processor/internal/parser/parser.go` (`eventIDToLevel`) — three Windows Event IDs contradicted `WIN_EVENT_MAP`.** **4771** (Kerberos pre-authentication failed — a password-spray/brute-force indicator) was in the `warn` case vs Node `error` → under-alert of a failed-auth signal. **4688** (new process created — the single highest-volume Windows security event) and **4776** (DC validated NTLM credentials) were warn-tiered but are `info` in Node → over-alert of the firehose. **Fix:** moved 4771 into the `error` case; dropped 4688/4776 from the warn case so they fall through to the `info` default. The other 7 Go-mapped IDs (4625/4648/4672/4720/4728/4732/4756 → warn; 1102/4649/4740 → error) already matched `WIN_EVENT_MAP`.
+- **`go-processor/internal/parser/vendors.go` (`parseFortiGateKV`) — hardcoded `category="firewall"`.** Node `parseFortinet` derives category from `FORTINET_CATEGORIES[subtype] || FORTINET_CATEGORIES[type] || "firewall"`, so a `subtype=ips` IPS hit was `firewall` in Go vs `ids` in Node (and `virus`→`malware`, `webfilter`→`web_filtering`, `dlp`→`data_loss_prevention`, `anomaly`→`ids`, …) — silently missing any detection/retention gate keyed on those categories. **Fix:** ported `FORTINET_CATEGORIES` to Go (`fortinetCategories`) and derive category from `subtype`→`type`→`"firewall"`.
+- **`vendors.go` (`parseSonicWallKV`) — hardcoded `category="firewall"`.** Node `parseSonicWall` sets `category = id === "sslvpn" ? "vpn" : "firewall"`, so an SSL-VPN login (`id=sslvpn`) was `firewall` in Go vs `vpn` in Node. **Fix:** set `category="vpn"` when `id=sslvpn`.
+- Category parity is a stated goal in `vendors.go` — `parsePaloAltoCSV` and `parseMerakiLine` already match Node's categories; these three parsers were missed. (The secondary FortiGate `Source` divergence — Go hardcodes `"fortigate"` vs Node's per-product identification `fortiweb`/`fortimail`/… — is deferred; it is a 14-branch port on the lower-signal `source` label.)
+- **Proven via `go test`:** `eventIDToLevel("4771")=error`, `("4688")=info`, `("4776")=info`; FortiGate `subtype=ips`→`ids`/`level=alert`→error, `subtype=virus`→`malware`, `subtype=forward`→`firewall`; SonicWall `id=sslvpn`→`vpn`, `id=firewall`→`firewall`; all matching the Node reference.
+- **Security regression invariant #608** added (and #604 updated to the new eventIDToLevel tiering). Security gate: **1,178 passed, 0 failed**; `go build ./...` + `go test ./internal/parser/` green; `tsc --noEmit` clean.
+- The Node parser corpus (vendor parsers, timestamp/severity helpers) and the client-React/REST-validation lane traced clean this round; the divergences were all Go-side.
+
 ## [2.507.0] - 2026-07-24
 
 ### Fixed — Round 365: API-key search reads were governed by the write floor (MEDIUM, broken read scopes + ingest-key log-read over-grant)

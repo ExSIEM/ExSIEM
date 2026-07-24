@@ -238,6 +238,24 @@ func parsePaloAltoCSV(line string) *ParsedLog {
 	return p
 }
 
+// fortinetCategories mirrors FORTINET_CATEGORIES in the Node reference
+// (logParsers.ts parseFortinet). Category is derived from subtype, then type,
+// then defaults to "firewall" — the Go port previously hardcoded "firewall", so
+// a subtype=ips IPS hit was category=firewall in the firehose vs ids in Node
+// (and virus→malware, webfilter→web_filtering, dlp→data_loss_prevention, …),
+// silently missing any detection/retention gate keyed on those categories.
+var fortinetCategories = map[string]string{
+	"traffic": "firewall", "utm": "threat", "event": "system", "anomaly": "ids",
+	"virus": "malware", "webfilter": "web_filtering", "ips": "ids", "appctrl": "application_control",
+	"dlp": "data_loss_prevention", "emailfilter": "email_security", "waf": "waf",
+	"dns": "dns_security", "ssh": "encrypted_traffic", "ssl": "encrypted_traffic",
+	"voip": "voip", "gtp": "mobile_security", "icap": "content_inspection",
+	"attack": "waf", "spam": "email_security",
+	"history": "email_security", "encrypt": "email_security",
+	"malware": "malware", "sandbox": "sandbox", "filefilter": "file_security",
+	"authentication": "authentication", "endpoint": "edr",
+}
+
 // ── FortiGate kv (devname=/logid= + srcip=/dstip=) ───────────────────────────
 func parseFortiGateKV(line string) *ParsedLog {
 	if !strings.Contains(line, "devname=") && !strings.Contains(line, "logid=") {
@@ -278,9 +296,16 @@ func parseFortiGateKV(line string) *ParsedLog {
 		sev = "notice"
 	}
 	level := normalizeLevel(sev)
+	// Category from subtype→type→"firewall", mirroring Node parseFortinet.
+	category := "firewall"
+	if c, ok := fortinetCategories[strings.ToLower(kv["subtype"])]; ok {
+		category = c
+	} else if c, ok := fortinetCategories[strings.ToLower(kv["type"])]; ok {
+		category = c
+	}
 	p := &ParsedLog{
 		Timestamp: time.Now().UTC(), Source: "fortigate", Hostname: kv["devname"],
-		Level: level, Category: "firewall", Message: line,
+		Level: level, Category: category, Message: line,
 		SourceIP: kv["srcip"], DestIP: kv["dstip"], User: kv["user"],
 		Action: kv["action"], ParserUsed: "fortigate", RawLine: line,
 	}
@@ -324,9 +349,16 @@ func parseSonicWallKV(line string) *ParsedLog {
 	if pr, err := strconv.Atoi(kv["pri"]); err == nil {
 		level = priToLevel(pr)
 	}
+	// Category mirrors Node parseSonicWall: an SSL-VPN record (id=sslvpn) is
+	// category "vpn", everything else "firewall". The Go port hardcoded "firewall",
+	// so an SSL-VPN login was category=firewall in the firehose vs vpn in Node.
+	category := "firewall"
+	if kv["id"] == "sslvpn" {
+		category = "vpn"
+	}
 	p := &ParsedLog{
 		Timestamp: time.Now().UTC(), Source: "sonicwall",
-		Level: level, Category: "firewall", Message: kv["msg"],
+		Level: level, Category: category, Message: kv["msg"],
 		SourceIP: srcIP, DestIP: dstIP,
 		Protocol:   strings.Split(kv["proto"], "/")[0],
 		ParserUsed: "sonicwall", RawLine: line,

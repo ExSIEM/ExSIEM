@@ -798,15 +798,19 @@ func cloudTrailConsoleLoginFailed(obj map[string]interface{}) bool {
 
 func eventIDToLevel(id string) string {
 	switch id {
-	// audit log cleared / replay attack detected / account lockout — error tier.
-	// 4740 (lockout) was missing → an account-lockout event was under-leveled to
-	// info in the Go firehose vs error in the Node windows parser.
-	case "1102", "4649", "4740":
+	// audit log cleared / replay attack detected / account lockout / Kerberos
+	// pre-auth failed — error tier. 4740 (lockout) was missing → under-leveled to
+	// info vs the Node windows parser. 4771 (Kerberos pre-authentication failed —
+	// a brute-force / password-spray indicator) was in the warn case → under-alert
+	// vs Node WIN_EVENT_MAP (error).
+	case "1102", "4649", "4740", "4771":
 		return "error"
-	// 4672 (special privileges assigned) was missing → info vs Node warn.
-	case "4625", "4648", "4771", "4776", "4672":
-		return "warn"
-	case "4688", "4720", "4728", "4732", "4756":
+	// Failed logon / explicit-credential logon / special privileges / account &
+	// group management — warn tier, matching WIN_EVENT_MAP. 4776 (DC validated
+	// NTLM credentials) and 4688 (new process created — the single highest-volume
+	// Windows security event) are Node `info`, so they are NOT listed here and fall
+	// through to the info default; keeping them in warn over-alerted the firehose.
+	case "4625", "4648", "4672", "4720", "4728", "4732", "4756":
 		return "warn"
 	default:
 		return "info"
