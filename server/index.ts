@@ -549,6 +549,23 @@ async function startServer(): Promise<void> {
     startLog.error(`[startup] HTTP server error: ${err?.message ?? String(err)}`, { stack: err?.stack });
   });
 
+  // ── HTTP resilience timeouts ────────────────────────────────────────────────
+  // Node's defaults leave two gaps for a long-lived ingest server:
+  //  • keepAliveTimeout defaults to 5s — SHORTER than a typical load balancer's
+  //    ~60s idle, so the LB races to reuse a socket the server just closed and the
+  //    client gets a spurious 502. Set it ABOVE the LB idle (default 65s).
+  //  • headersTimeout / requestTimeout bound a slow or stuck client (slowloris) and
+  //    a wedged handler so a connection self-heals instead of pinning a socket slot
+  //    forever. requestTimeout is generous (5 min) so legitimate long requests —
+  //    large exports, backups, PDF generation — are not cut off; set REQUEST_TIMEOUT
+  //    _MS=0 to disable, or lower it behind an LB that enforces its own cap.
+  server.keepAliveTimeout = Math.max(1_000, Number(process.env.KEEPALIVE_TIMEOUT_MS) || 65_000);
+  // Node requires headersTimeout > keepAliveTimeout, else it can close a live
+  // keep-alive connection mid-request; keep a small margin above it.
+  server.headersTimeout = Math.max(server.keepAliveTimeout + 1_000, Number(process.env.HEADERS_TIMEOUT_MS) || 66_000);
+  const _reqTimeout = process.env.REQUEST_TIMEOUT_MS !== undefined ? Number(process.env.REQUEST_TIMEOUT_MS) : 300_000;
+  if (Number.isFinite(_reqTimeout) && _reqTimeout >= 0) server.requestTimeout = _reqTimeout; // 0 disables
+
   server.listen({ port, host: "0.0.0.0", reusePort: true }, async () => {
     const wid = workerId();
     const label = wid ? `Worker ${wid}` : "Server";
