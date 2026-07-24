@@ -7563,6 +7563,46 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "edrCollectors.ts: Splunk poller must not use the case-sensitive uppercase-exact severity compare");
 }
 
+// ── 592. ExQL eventstats/streamstats route every fn through computeStatValue (Round 352) ──
+{
+  // eventstats and streamstats each carried their OWN inline switch that implemented
+  // only sum/avg/min/max and fell through `default` to the group/running ROW COUNT —
+  // so dc/median/stddev/variance/pN/values/list/mode silently returned a count (a
+  // median masquerading as a count), the exact class the maintainers already fixed
+  // everywhere else (multistats, in-memory single-stats, deferred-ioclookup) by
+  // routing through the shared computeStatValue. Both inline switches also collected
+  // only NUMERIC values, so `dc(sourceIp)` over a string field returned the row count
+  // too. Both must route through computeStatValue over RAW field values.
+  // Runtime-proven vs live Postgres: eventstats/streamstats dc(destination_ip)=5,
+  // median(threat_score)=30, stddev=14.1421 (pre-fix all returned the row count 5).
+  const eng = stripComments(read("server/exqlEngine.ts"));
+  const esIdx = eng.indexOf('"eventstats" && !preAppliedPipes.has(pipe)');
+  const esRegion = eng.slice(esIdx, esIdx + 900);
+  ok(/computeStatValue\(fn \|\| "count", vals\)/.test(esRegion),
+    "exqlEngine.ts: eventstats must route through computeStatValue (not an inline sum/avg/min/max-only switch)");
+  ok(!/case "sum":\s+stat = vals\.reduce/.test(esRegion),
+    "exqlEngine.ts: eventstats must not carry the old inline switch that fell through to the group row count");
+  const ssIdx = eng.indexOf('(pipe.type as string) === "streamstats"');
+  const ssRegion = eng.slice(ssIdx, ssIdx + 900);
+  ok(/computeStatValue\(fn \|\| "count", arr\)/.test(ssRegion),
+    "exqlEngine.ts: streamstats must route through computeStatValue over the running raw-value window");
+  ok(!/case "sum":\s+stat = next\.sum/.test(ssRegion),
+    "exqlEngine.ts: streamstats must not carry the old inline switch that fell through to the running row count");
+}
+
+// ── 593. false_positive offenses are treated as a terminal SLA state in the client (Round 352) ──
+{
+  // SLACountdown's terminal-state branch listed only resolved/closed, but
+  // `false_positive` is ALSO terminal server-side (routes.ts treats
+  // ["closed","false_positive"] as terminal). A dismissed offense (resolvedAt=null)
+  // fell through to the live `now - createdAt` clock and rendered a spurious red
+  // "SLA Breached" badge on an offense whose clock had already stopped. The terminal
+  // branch must include false_positive so it renders "SLA Met" instead.
+  const od = read("client/src/pages/offense-detail.tsx");
+  ok(/offense\.status === "resolved" \|\| offense\.status === "closed" \|\| offense\.status === "false_positive"/.test(od),
+    "offense-detail.tsx: SLACountdown terminal-state branch must include false_positive");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

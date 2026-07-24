@@ -5070,31 +5070,24 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
     if ((pipe.type as string) === "eventstats" && !preAppliedPipes.has(pipe)) {
       preAppliedPipes.add(pipe);
       const { fn, fnField, as: asName, byField } = pipe.args;
-      // Groups map: key → array of non-null numeric values (for numeric fns) or count (for count)
-      const groups = new Map<string, { vals: number[]; total: number }>();
+      // Group key → RAW field values. Route through the shared computeStatValue so
+      // dc/median/stddev/variance/pN/values/list/mode compute the REAL statistic.
+      // The old switch implemented only sum/avg/min/max and fell through `default`
+      // to the group ROW COUNT (a `dc`/median silently masquerading as a count),
+      // and it collected only numeric values, so `dc(sourceIp)` over a string field
+      // saw an empty vals array and returned the row count too. Mirrors the
+      // in-memory `stats` path exactly.
+      const groups = new Map<string, any[]>();
       for (const r of result) {
         const key = byField ? String(r[byField] ?? "_") : "_all";
-        const grp = groups.get(key) ?? { vals: [], total: 0 };
-        grp.total++;
-        if (fnField !== undefined) {
-          const raw = r[fnField];
-          if (raw !== null && raw !== undefined && !isNaN(Number(raw))) grp.vals.push(Number(raw));
-        } else {
-          grp.vals.push(1);
-        }
+        const grp = groups.get(key) ?? [];
+        grp.push(fnField !== undefined ? r[fnField] : r);
         groups.set(key, grp);
       }
-      const aggByKey = new Map<string, number>();
-      for (const [key, { vals, total }] of groups) {
-        let stat: number;
-        switch (fn) {
-          case "sum":   stat = vals.reduce((a, b) => a + b, 0); break;
-          case "avg":   stat = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0; break;
-          case "min":   stat = vals.length ? vals.reduce((a, b) => a < b ? a : b, Infinity) : 0; break;
-          case "max":   stat = vals.length ? vals.reduce((a, b) => a > b ? a : b, -Infinity) : 0; break;
-          default:      stat = total; break;
-        }
-        aggByKey.set(key, parseFloat(stat.toFixed(4)));
+      const aggByKey = new Map<string, number | string | null>();
+      for (const [key, vals] of groups) {
+        const v = computeStatValue(fn || "count", vals);
+        aggByKey.set(key, typeof v === "number" ? parseFloat(v.toFixed(4)) : v);
       }
       result = result.map(r => {
         const key = byField ? String(r[byField] ?? "_") : "_all";
@@ -5369,35 +5362,21 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
   for (const pipe of pipes) {
     if ((pipe.type as string) === "streamstats") {
       const { fn, fnField, as: asName, byField } = pipe.args;
-      const running = new Map<string, { sum: number; count: number; min: number; max: number; total: number }>();
+      // Running WINDOW of raw values per group. Route through the shared
+      // computeStatValue at each row so dc/median/stddev/variance/pN/values/list/
+      // mode compute the real running statistic. The old switch handled only
+      // sum/avg/min/max and fell through to the running ROW COUNT for everything
+      // else (a running `dc`/median masquerading as a count). computeStatValue's
+      // internal numeric filter preserves the prior null-handling (nulls excluded
+      // from sum/avg/min/max) for those four fns.
+      const running = new Map<string, any[]>();
       result = result.map(r => {
         const key = byField ? String(r[byField] ?? "_") : "_all";
-        const prev = running.get(key) ?? { sum: 0, count: 0, min: Infinity, max: -Infinity, total: 0 };
-        // `total` counts every row (for the count fn). Numeric stats fold in only
-        // non-null/numeric values — matching eventstats. Previously a null field
-        // became Number(null)||0 = 0 and was counted, dragging the running avg
-        // toward 0 and letting a null reset min to 0.
-        const next = { ...prev, total: prev.total + 1 };
-        if (fnField !== undefined) {
-          const raw = r[fnField];
-          if (raw !== null && raw !== undefined && !isNaN(Number(raw))) {
-            const val = Number(raw);
-            next.sum = prev.sum + val;
-            next.count = prev.count + 1;
-            next.min = Math.min(prev.min, val);
-            next.max = Math.max(prev.max, val);
-          }
-        }
-        running.set(key, next);
-        let stat: number;
-        switch (fn) {
-          case "sum":   stat = next.sum; break;
-          case "avg":   stat = next.count > 0 ? next.sum / next.count : 0; break;
-          case "min":   stat = next.min === Infinity ? 0 : next.min; break;
-          case "max":   stat = next.max === -Infinity ? 0 : next.max; break;
-          default:      stat = next.total; break;
-        }
-        return { ...r, [asName]: parseFloat(stat.toFixed(4)) };
+        const arr = running.get(key) ?? [];
+        arr.push(fnField !== undefined ? r[fnField] : r);
+        running.set(key, arr);
+        const v = computeStatValue(fn || "count", arr);
+        return { ...r, [asName]: typeof v === "number" ? parseFloat(v.toFixed(4)) : v };
       });
     }
   }

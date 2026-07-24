@@ -324,7 +324,13 @@ function SLACountdown({ offense }: { offense: Offense }) {
   // "SLA Breached" (as before) falsely flagged offenses closed well within their
   // window. Breached only if it closed after the deadline (or, lacking a
   // resolvedAt, don't alarm — show "SLA Met").
-  if (offense.status === "resolved" || offense.status === "closed") {
+  if (offense.status === "resolved" || offense.status === "closed" || offense.status === "false_positive") {
+    // `false_positive` is a TERMINAL status server-side (routes.ts lists
+    // ["closed","false_positive"] as terminal) — the SLA clock stopped when the
+    // offense was dismissed. Omitting it here let a dismissed offense fall through
+    // to the live-clock branch and show a spurious red "SLA Breached" badge (its
+    // resolvedAt is null, so `now - createdAt` alone drove the verdict). It has no
+    // resolvedAt, so the branch below correctly renders "SLA Met".
     const resolvedMs = (offense as any).resolvedAt ? new Date((offense as any).resolvedAt).getTime() : null;
     const breached = resolvedMs != null ? resolvedMs > deadline : false;
     return (
