@@ -431,6 +431,10 @@ jobs:
         run: npx tsx tests/no-license-wall.test.ts
       - name: OpenTelemetry (OTLP) log ingestion transform
         run: npx tsx tests/otlp-ingest.test.ts
+      - name: OTLP embedded agent receiver (parity with server flatten/decode + HTTP behavior)
+        run: npx tsx tests/otlp-agent-parity.test.ts
+      - name: OTLP/gRPC receiver (:4317 unary Export, framing/trailers, auth, status mapping)
+        run: npx tsx tests/otlp-grpc.test.ts
       - name: Recent-fixes regression guards (installer TLS, parser, IOC gate, groupBy, redaction)
         run: npx tsx tests/recent-fixes-regression.test.ts
       - name: Round-48 regression guards (rule-regex cap, non-cached negation, SOAR condition DSL)

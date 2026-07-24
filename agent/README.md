@@ -70,6 +70,10 @@ Configuration is read from **environment variables** first, then from `agent-con
 | `LOG_SOURCES` | No | `[]` | JSON array of extra log paths to watch |
 | `ENABLE_SYSLOG` | No | `false` | Set `true` to enable UDP syslog listener |
 | `SYSLOG_PORT` | No | `514` | UDP syslog port |
+| `ENABLE_OTLP` | No | `false` | Set `true` to embed an OpenTelemetry (OTLP/HTTP) receiver — apps/SDKs on this host POST native OTLP (JSON or protobuf) to `/v1/{logs,metrics,traces}` and it rides the agent's spool→server path |
+| `OTLP_PORT` | No | `4318` | OTLP/HTTP port (the OTLP standard) |
+| `OTLP_BIND` | No | `127.0.0.1` | Bind address for the OTLP receiver. Loopback by default; a non-loopback bind exposes the port off-host and is warned at boot |
+| `OTLP_MAX_BODY_MB` | No | `16` | Max size of a single OTLP request body (larger → 413) |
 | `ENABLE_PROCESS_MONITOR` | No | `true` | Set `false` to disable process monitoring |
 | `ENABLE_PROCESS_EXEC` | No | `false` | Set `true` to stream process-execution telemetry + lineage (auditd/`/proc`/4688/Sysmon/`ps`) |
 | `PROC_EXEC_POLL_SECS` | No | `5` | Poll interval for the `/proc` + `ps` exec fallbacks (minimum 2; auditd/eventlog self-drive) |

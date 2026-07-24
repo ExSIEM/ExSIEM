@@ -50,6 +50,7 @@ const { createKmod } = require("./exsiem-kmod");
 const { createDnsMon } = require("./exsiem-dnsmon");
 const { createCryptoMine } = require("./exsiem-cryptomine");
 const { createKTelemetry } = require("./exsiem-ktelemetry");
+const { createOtlpReceiver } = require("./exsiem-otlp");
 const dns = require("dns");
 
 // ── Version ───────────────────────────────────────────────────────────────────
@@ -137,6 +138,18 @@ function loadConfig() {
     logSources,
     syslogPort: parseInt(get("SYSLOG_PORT", "syslogPort", "514"), 10),
     enableSyslog: getBool("ENABLE_SYSLOG", "enableSyslog", false),
+    // Embedded OpenTelemetry (OTLP/HTTP) receiver (see exsiem-otlp.js). Turns the
+    // agent into a local OTLP collector: apps/SDKs on this host POST native OTLP
+    // (JSON or protobuf) to /v1/{logs,metrics,traces} and it rides the agent's
+    // durable spool → /api/agents/logs like every other collected event. OFF BY
+    // DEFAULT — opt-in. Binds LOOPBACK by default (otlpBind); a non-loopback bind
+    // exposes the port off-host and is warned at boot. otlpPort floors at 1 and
+    // the default 4318 is the OTLP/HTTP standard. otlpMaxBodyMb caps a single
+    // request (matches the server's 16 MB OTLP limit).
+    enableOtlp: getBool("ENABLE_OTLP", "enableOtlp", false),
+    otlpPort: Math.max(1, parseInt(get("OTLP_PORT", "otlpPort", "4318"), 10) || 4318),
+    otlpBind: get("OTLP_BIND", "otlpBind", "127.0.0.1"),
+    otlpMaxBodyMb: Math.max(1, parseInt(get("OTLP_MAX_BODY_MB", "otlpMaxBodyMb", "16"), 10) || 16),
     enableProcessMonitor: getBool("ENABLE_PROCESS_MONITOR", "enableProcessMonitor", true),
     // Process-EXECUTION telemetry + process-tree lineage (see exsiem-proctree.js).
     // Unlike enableProcessMonitor (which SAMPLES the live process list on the
@@ -485,6 +498,7 @@ let mtls = null;
 const REMOTE_CONFIG_KEYS = [
   "fimPaths", "fimIntervalSecs", "enableFim", "intervalSecs", "logSources",
   "enableSyslog", "syslogPort", "enableProcessMonitor",
+  "enableOtlp", "otlpPort", "otlpBind", "otlpMaxBodyMb",
   "enableProcessExec", "procExecPollSecs",
   "enableCredentialGuard", "credGuardPollSecs", "credSignatures", "credLsassWhitelist",
   "enablePersistence", "persistPollSecs",
@@ -1414,6 +1428,24 @@ function startSyslogForwarder() {
   syslogServer.bind(config.syslogPort, "127.0.0.1", () => {
     console.log(`[syslog] UDP listener on localhost:${config.syslogPort}`);
   });
+}
+
+// ── Embedded OTLP/HTTP receiver ───────────────────────────────────────────────
+// Native OpenTelemetry ingest on the endpoint (see exsiem-otlp.js). Flattened
+// records ride the SAME enqueue()/spool path as the syslog forwarder, and OTLP
+// log lines are fed to local detection for parity. OFF BY DEFAULT.
+let otlpReceiver = null;
+function startOtlpReceiver() {
+  if (!config.enableOtlp) return;
+  otlpReceiver = createOtlpReceiver({
+    enqueue,
+    feedDetectionLog,
+    log: (m) => console.log("[otlp] " + m),
+    port: config.otlpPort,
+    bind: config.otlpBind,
+    maxBodyBytes: config.otlpMaxBodyMb * 1024 * 1024,
+  });
+  otlpReceiver.start();
 }
 
 function parseSyslogMessage(raw) {
@@ -3267,6 +3299,7 @@ async function register() {
     if (config.enableCryptominerMonitor) capabilities.push("cryptominer-monitor");
     if (config.enableKernelTelemetry) capabilities.push("kernel-telemetry");
     if (config.enableSyslog) capabilities.push("syslog-forward");
+    if (config.enableOtlp) capabilities.push("otlp-receiver");
     if (config.logSources.length > 0) capabilities.push("custom-logs");
     if (config.enableFim && config.fimPaths.length > 0) capabilities.push("file-integrity");
     if (config.enableSca && config.scaPolicies.length > 0) capabilities.push("compliance-sca");
@@ -3591,6 +3624,14 @@ async function pullRemoteConfig() {
     if (changedKeys.some((k) => ["enableSyslog", "syslogPort", "logSources"].includes(k))) {
       console.log("[config] Log source / syslog changes require an agent restart to take effect.");
     }
+    // OTLP receiver hot-reload: an HTTP listener can be closed/rebound live
+    // (unlike the syslog restart note above), so apply enable/port/bind/cap
+    // changes in place without a full agent restart.
+    if (changedKeys.some((k) => ["enableOtlp", "otlpPort", "otlpBind", "otlpMaxBodyMb"].includes(k))) {
+      if (otlpReceiver) { otlpReceiver.stop(); otlpReceiver = null; }
+      startOtlpReceiver();
+      console.log(`[config] OTLP receiver ${config.enableOtlp ? `restarted on ${config.otlpBind}:${config.otlpPort}` : "stopped"}.`);
+    }
   } catch {
     // Non-fatal — keep running on the last-known config
   }
@@ -3651,6 +3692,12 @@ async function shutdown(signal) {
   // Close syslog server
   if (syslogServer) {
     try { syslogServer.close(); } catch {}
+  }
+
+  // Close the embedded OTLP/HTTP receiver
+  if (otlpReceiver) {
+    try { otlpReceiver.stop(); } catch {}
+    otlpReceiver = null;
   }
 
   // If a flush is already in progress it holds a batch it spliced out of logQueue
@@ -3835,6 +3882,7 @@ async function main() {
   console.log(`  Server   : ${config.url}`);
   console.log(`  Interval : ${config.intervalSecs}s`);
   console.log(`  Syslog   : ${config.enableSyslog ? `enabled (UDP :${config.syslogPort})` : "disabled"}`);
+  console.log(`  OTLP     : ${config.enableOtlp ? `enabled (HTTP ${config.otlpBind}:${config.otlpPort})` : "disabled"}`);
   console.log(`  Log files: ${config.logSources.length > 0 ? config.logSources.join(", ") : "none"}`);
   console.log(`  FIM      : ${config.enableFim && config.fimPaths.length > 0 ? `enabled (${config.fimPaths.length} paths, every ${config.fimIntervalSecs}s)` : "disabled"}`);
   console.log(`  Whodata  : ${PLATFORM === "linux" && config.enableFim && config.enableWhodata ? "enabled (auditd attribution, key exsiem_fim)" : "disabled"}`);
@@ -3903,6 +3951,7 @@ async function main() {
   watchAuthLogs();
   startCustomLogWatchers();
   startSyslogForwarder();
+  startOtlpReceiver();
 
   // Establish FIM baseline (no events on the very first scan). Whodata
   // rules/tail come up first so changes during the run are attributable;

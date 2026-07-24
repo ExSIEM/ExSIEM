@@ -1,0 +1,238 @@
+/**
+ * OpenTelemetry (OTLP/gRPC) receiver — the `:4317` half of native OTEL ingest.
+ *
+ * A real OTel SDK or Collector `otlp` exporter (as opposed to `otlphttp`) speaks
+ * **gRPC** — HTTP/2 framing carrying the *same* protobuf messages the HTTP
+ * receivers already decode. This module stands up a gRPC server on `:4317` that
+ * reuses the existing decoders (`./otlpProtobuf`), flatteners (`./otlpIngest`),
+ * and the shared machine-ingest path (`processIngestedLogs`, injected), so gRPC
+ * ingest lands in the identical gate→write→correlate→AI pipeline as `/v1/logs`.
+ *
+ * LICENSE-CLEAN, DEPENDENCY-FREE. gRPC is implemented directly on Node's built-in
+ * `http2` — **no `@grpc/grpc-js`** (Apache-2.0, FSF-incompatible with this
+ * project's GPL-2.0-only license, so nothing Apache-licensed is shipped). The
+ * gRPC wire contract used here is small and stable:
+ *   - unary call: HTTP/2 POST to `/<package>.<Service>/Export`, `content-type:
+ *     application/grpc(+proto)`, body = one length-prefixed message
+ *     (`[1-byte compressed-flag][4-byte big-endian length][protobuf bytes]`).
+ *   - response: HTTP status is always 200; the real status rides in the HTTP/2
+ *     **trailer** `grpc-status` (0 = OK). Body (for OK) is one length-prefixed
+ *     `Export*ServiceResponse` — empty message = full success, or a
+ *     `partial_success{ rejected_*, error_message }` when the noise filter drops.
+ *
+ * TRANSPORT NOTE: this binds **h2c** (cleartext HTTP/2), matching how ExSIEM's
+ * other ingest listeners run behind a TLS-terminating proxy/load-balancer. Point
+ * an exporter at it with `tls: { insecure: true }` (or terminate TLS upstream).
+ *
+ * OPT-IN: a new listening port is off by default. Enable with `ENABLE_OTLP_GRPC=
+ * true` (`OTLP_GRPC_PORT` 4317, `OTLP_GRPC_BIND` 0.0.0.0, `OTLP_GRPC_MAX_BODY_MB`
+ * 16). Auth is identical to the HTTP path — Bearer agent token or `x-api-key`
+ * gRPC metadata; no anonymous ingest.
+ */
+import http2 from "http2";
+import zlib from "zlib";
+import { randomUUID } from "crypto";
+import { createChildLogger } from "./logger";
+import {
+  otlpLogsToEntries, countOtlpLogRecords,
+  otlpMetricsToEntries, countOtlpMetricDataPoints,
+  otlpTracesToEntries, countOtlpSpans,
+} from "./otlpIngest";
+import { decodeOtlpLogs, decodeOtlpMetrics, decodeOtlpTraces } from "./otlpProtobuf";
+
+const grpcLog = createChildLogger("otlp-grpc");
+
+// gRPC status codes (subset used here) — https://grpc.io/docs/guides/status-codes/
+const GRPC = {
+  OK: 0, INVALID_ARGUMENT: 3, RESOURCE_EXHAUSTED: 8,
+  UNIMPLEMENTED: 12, INTERNAL: 13, UNAUTHENTICATED: 16,
+} as const;
+
+const MAX_RECORDS_PER_REQUEST = 10_000;
+
+// ── injected dependencies (routes.ts internals kept private) ────────────────────
+type IngestFn = (entries: any[], tenantId: string, batchId: string, source: string) => Promise<{ dropped: number; accepted?: number }>;
+type ResolveTenantFn = (req: any) => Promise<string | null>;
+
+interface OtlpGrpcDeps {
+  resolveTenant: ResolveTenantFn;
+  ingest: IngestFn;
+}
+
+// Each OTLP signal → its gRPC method path + decode/flatten/count triplet. The
+// rejected-count field inside every partial_success submessage is field 1, and
+// error_message is field 2, so one response encoder covers all three.
+const SERVICES: Record<string, {
+  decode: (b: Buffer) => any; flatten: (b: any) => any[]; count: (b: any) => number; source: string;
+}> = {
+  "/opentelemetry.proto.collector.logs.v1.LogsService/Export":
+    { decode: decodeOtlpLogs, flatten: otlpLogsToEntries, count: countOtlpLogRecords, source: "logs" },
+  "/opentelemetry.proto.collector.metrics.v1.MetricsService/Export":
+    { decode: decodeOtlpMetrics, flatten: otlpMetricsToEntries, count: countOtlpMetricDataPoints, source: "metrics" },
+  "/opentelemetry.proto.collector.trace.v1.TraceService/Export":
+    { decode: decodeOtlpTraces, flatten: otlpTracesToEntries, count: countOtlpSpans, source: "traces" },
+};
+
+// ── minimal protobuf encoder for the Export*ServiceResponse ─────────────────────
+function varint(n: number): Buffer {
+  const out: number[] = [];
+  let v = n;
+  while (v > 0x7f) { out.push((v & 0x7f) | 0x80); v = Math.floor(v / 128); }
+  out.push(v & 0x7f);
+  return Buffer.from(out);
+}
+const tag = (field: number, wire: number) => varint((field << 3) | wire);
+
+// Empty message = full success. With drops, encode partial_success (field 1) →
+// { rejected_* = 1 (varint), error_message = 2 (string) }.
+function encodeResponse(rejected: number): Buffer {
+  if (!rejected || rejected <= 0) return Buffer.alloc(0);
+  const msg = Buffer.from("records dropped by ExSIEM noise filter", "utf8");
+  const sub = Buffer.concat([
+    tag(1, 0), varint(rejected),
+    tag(2, 2), varint(msg.length), msg,
+  ]);
+  return Buffer.concat([tag(1, 2), varint(sub.length), sub]);
+}
+
+// Wrap a protobuf message in one gRPC length-prefixed frame (identity encoding).
+function grpcFrame(msg: Buffer): Buffer {
+  const header = Buffer.alloc(5);
+  header[0] = 0; // not compressed
+  header.writeUInt32BE(msg.length, 1);
+  return Buffer.concat([header, msg]);
+}
+
+// ── server singleton ────────────────────────────────────────────────────────────
+let server: http2.Http2Server | null = null;
+
+/**
+ * Start the OTLP/gRPC listener (no-op unless ENABLE_OTLP_GRPC=true).
+ * Reuses the injected tenant resolver + ingest path so gRPC behaves identically
+ * to the HTTP OTLP endpoints. Idempotent.
+ */
+export function startOtlpGrpcServer(deps: OtlpGrpcDeps): void {
+  if (server) return; // idempotent double-start guard
+  if (process.env.ENABLE_OTLP_GRPC !== "true") return;
+
+  const port = parseInt(process.env.OTLP_GRPC_PORT ?? "4317", 10) || 4317;
+  const bind = process.env.OTLP_GRPC_BIND ?? "0.0.0.0";
+  const maxBody = Math.max(1, parseInt(process.env.OTLP_GRPC_MAX_BODY_MB ?? "16", 10) || 16) * 1024 * 1024;
+
+  const srv = http2.createServer();
+
+  // Reply on a stream with a gRPC status; body frame only for OK. Uses HTTP/2
+  // trailers (waitForTrailers) so grpc-status lands after the (optional) DATA.
+  function reply(stream: http2.ServerHttp2Stream, status: number, message?: string, body?: Buffer): void {
+    if (stream.destroyed || stream.closed) return;
+    try {
+      stream.respond({ ":status": 200, "content-type": "application/grpc" }, { waitForTrailers: true });
+      stream.once("wantTrailers", () => {
+        const trailers: Record<string, string> = { "grpc-status": String(status) };
+        // grpc-message must be percent-encoded (it rides in an HTTP/2 header).
+        if (message) trailers["grpc-message"] = encodeURIComponent(message);
+        try { stream.sendTrailers(trailers); } catch { /* stream gone */ }
+      });
+      if (status === GRPC.OK && body) stream.end(grpcFrame(body));
+      else stream.end();
+    } catch {
+      try { stream.destroy(); } catch { /* ignore */ }
+    }
+  }
+
+  srv.on("stream", (stream, headers) => {
+    stream.on("error", () => { /* client reset / broken pipe — nothing to do */ });
+
+    const path = String(headers[":path"] || "");
+    const method = String(headers[":method"] || "");
+    const ctype = String(headers["content-type"] || "").toLowerCase();
+
+    if (method !== "POST") { reply(stream, GRPC.UNIMPLEMENTED, "gRPC requires POST"); return; }
+    if (!ctype.startsWith("application/grpc")) { reply(stream, GRPC.INVALID_ARGUMENT, "expected content-type application/grpc"); return; }
+    if (ctype.includes("+json")) { reply(stream, GRPC.UNIMPLEMENTED, "only application/grpc+proto is supported"); return; }
+    const svc = SERVICES[path];
+    if (!svc) { reply(stream, GRPC.UNIMPLEMENTED, `unknown gRPC method: ${path}`); return; }
+
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let aborted = false;
+    stream.on("data", (c: Buffer) => {
+      if (aborted) return;
+      size += c.length;
+      if (size > maxBody + 5) { aborted = true; reply(stream, GRPC.RESOURCE_EXHAUSTED, "OTLP gRPC message too large"); }
+      else chunks.push(c);
+    });
+
+    stream.on("end", async () => {
+      if (aborted) return;
+      try {
+        const raw = Buffer.concat(chunks, size);
+        // One length-prefixed frame: [flag][uint32 BE len][message].
+        if (raw.length < 5) { reply(stream, GRPC.INVALID_ARGUMENT, "truncated gRPC frame"); return; }
+        const compressed = raw[0] === 1;
+        const len = raw.readUInt32BE(1);
+        if (5 + len > raw.length) { reply(stream, GRPC.INVALID_ARGUMENT, "gRPC frame length exceeds payload"); return; }
+        let message = raw.subarray(5, 5 + len);
+        if (compressed) {
+          // Flag=1 → the message-encoding named in grpc-encoding (gzip is the
+          // only widely-used one); decompress before decoding.
+          try { message = zlib.gunzipSync(message); }
+          catch { reply(stream, GRPC.UNIMPLEMENTED, "unsupported gRPC compression (only gzip)"); return; }
+          if (message.length > maxBody) { reply(stream, GRPC.RESOURCE_EXHAUSTED, "decompressed OTLP message too large"); return; }
+        }
+
+        let body: any;
+        try { body = svc.decode(message); }
+        catch (e: any) { reply(stream, GRPC.INVALID_ARGUMENT, `malformed OTLP protobuf: ${e?.message ?? String(e)}`); return; }
+
+        // Auth: build a minimal req the shared resolver understands (it reads
+        // headers.authorization / headers['x-api-key'] and req.ip only). gRPC
+        // metadata IS HTTP/2 headers, already lowercased.
+        const remoteIp = String((stream.session?.socket as any)?.remoteAddress || "").replace(/^::ffff:/, "");
+        const pseudoReq = { headers, ip: remoteIp, socket: { remoteAddress: remoteIp } };
+        const tenantId = await deps.resolveTenant(pseudoReq);
+        if (!tenantId) { reply(stream, GRPC.UNAUTHENTICATED, "valid agent token (Bearer) or x-api-key metadata required"); return; }
+
+        const total = svc.count(body);
+        if (total > MAX_RECORDS_PER_REQUEST) {
+          reply(stream, GRPC.RESOURCE_EXHAUSTED, `too many records (${total}); cap is ${MAX_RECORDS_PER_REQUEST} per request`);
+          return;
+        }
+
+        let entries: any[];
+        try { entries = svc.flatten(body); }
+        catch (e: any) { reply(stream, GRPC.INVALID_ARGUMENT, `malformed OTLP payload: ${e?.message ?? String(e)}`); return; }
+
+        if (entries.length === 0) { reply(stream, GRPC.OK, undefined, encodeResponse(0)); return; }
+
+        const batchId = randomUUID();
+        const withIp = entries.map((e) => ({ ...e, sourceIp: e.sourceIp ?? remoteIp }));
+        const result = await deps.ingest(withIp, tenantId, batchId, "otlp");
+        reply(stream, GRPC.OK, undefined, encodeResponse(result?.dropped ?? 0));
+      } catch (e: any) {
+        grpcLog.error(`[OTLP/gRPC] ingestion error: ${e?.message ?? String(e)}`, { stack: e?.stack });
+        reply(stream, GRPC.INTERNAL, "OTLP gRPC ingestion failed");
+      }
+    });
+  });
+
+  srv.on("session", (session) => { session.on("error", () => { /* transport reset */ }); });
+  srv.on("error", (err) => {
+    grpcLog.error(`[OTLP/gRPC] server error: ${err.message}`);
+    try { srv.close(); } catch { /* ignore */ }
+    if (server === srv) server = null;
+  });
+
+  // reusePort so every cluster worker can bind :4317 (matches the main server).
+  srv.listen({ port, host: bind, reusePort: true }, () => {
+    grpcLog.info(`OTLP/gRPC receiver on ${bind}:${port} (h2c — terminate TLS upstream or use exporter tls.insecure)`);
+  });
+  server = srv;
+}
+
+/** Stop the OTLP/gRPC listener (no-op if not running). */
+export function stopOtlpGrpcServer(): void {
+  if (!server) return;
+  try { server.close(); } catch { /* ignore */ }
+  server = null;
+}

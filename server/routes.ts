@@ -121,6 +121,7 @@ import { ingestQueueEnabled, enqueueToIngestQueue } from './ingestQueue';
 import { toOcsf, fromOcsf, isOcsfEvent, OCSF_VERSION } from './ocsf';
 import { otlpLogsToEntries, countOtlpLogRecords, otlpMetricsToEntries, countOtlpMetricDataPoints, otlpTracesToEntries, countOtlpSpans } from './otlpIngest';
 import { decodeOtlpLogs, decodeOtlpMetrics, decodeOtlpTraces } from './otlpProtobuf';
+import { startOtlpGrpcServer } from './otlpGrpc';
 import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig } from './samlAuth';
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
 import { detectionRules, correlationRules } from '@shared/schema';
@@ -18135,6 +18136,13 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
     },
   );
+
+  // ── OpenTelemetry (OTLP/gRPC) — the :4317 half of native OTEL ingest ────────
+  // Off by default (ENABLE_OTLP_GRPC=true to bind). Reuses this file's private
+  // resolveIngestTenant + processIngestedLogs so gRPC ingest is byte-for-byte
+  // equivalent to the /v1/* HTTP endpoints (same decoders, flatteners, caps, and
+  // tenant auth). No @grpc dependency — see server/otlpGrpc.ts.
+  startOtlpGrpcServer({ resolveTenant: resolveIngestTenant, ingest: processIngestedLogs });
 
   // ── Hardware Info ──────────────────────────────────────────────────────────
   // Returns CPU model, GPU(s) with VRAM, RAM, and recommended AI backend.

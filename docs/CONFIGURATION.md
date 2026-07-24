@@ -55,6 +55,10 @@ effective_cache_size = 12GB    # 75% of RAM
 | Variable | Default | Description |
 |---|---|---|
 | `SYSLOG_PORT` | `5514` | UDP and TCP port for syslog ingestion. Note: ports below 1024 require root. Default 5514 works without root. |
+| `ENABLE_OTLP_GRPC` | `false` | Set `true` to bind the OTLP/gRPC receiver (native OpenTelemetry `otlp` exporter). OTLP/HTTP (`/v1/logs`, `/v1/metrics`, `/v1/traces`) is always available on the main port; this is the separate gRPC listener. |
+| `OTLP_GRPC_PORT` | `4317` | Port for the OTLP/gRPC receiver (the OTLP gRPC standard). |
+| `OTLP_GRPC_BIND` | `0.0.0.0` | Bind address for the OTLP/gRPC receiver. |
+| `OTLP_GRPC_MAX_BODY_MB` | `16` | Max decoded size of a single OTLP/gRPC message. Binds **h2c** (cleartext HTTP/2) — terminate TLS at a proxy or use the exporter's `tls.insecure: true`. |
 
 To receive on the standard syslog port 514 on Ubuntu, either:
 1. Run ExSIEM as root (not recommended), or

@@ -1002,6 +1002,10 @@ async function startServer(): Promise<void> {
         const { stopSyslogServer } = await import("./syslogServer");
         stopSyslogServer();
       } catch (e: any) { log(`syslogServer stop failed: ${e?.message}`); }
+      try {
+        const { stopOtlpGrpcServer } = await import("./otlpGrpc");
+        stopOtlpGrpcServer();
+      } catch (e: any) { log(`otlpGrpc stop failed: ${e?.message}`); }
 
       // Stop WebSocket server and ingest forwarder before log writer
       try { wsManager.shutdown(); } catch (e: any) { log(`wsManager shutdown failed: ${e?.message}`); }
