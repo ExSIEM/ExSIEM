@@ -119,7 +119,7 @@ import { aiLoadBalancer, invalidateAiModelCache } from './aiLoadBalancer';
 import { shouldForwardLogs, forwardLogsToManager } from './ingestForwarder';
 import { ingestQueueEnabled, enqueueToIngestQueue } from './ingestQueue';
 import { toOcsf, fromOcsf, isOcsfEvent, OCSF_VERSION } from './ocsf';
-import { otlpLogsToEntries, countOtlpLogRecords } from './otlpIngest';
+import { otlpLogsToEntries, countOtlpLogRecords, otlpMetricsToEntries, countOtlpMetricDataPoints, otlpTracesToEntries, countOtlpSpans } from './otlpIngest';
 import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig } from './samlAuth';
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
 import { detectionRules, correlationRules } from '@shared/schema';
@@ -18024,6 +18024,99 @@ Be specific, actionable, and concise. Use security terminology.`;
       } catch (error: any) {
         routeLog.error(`[OTLP] log ingestion error: ${error?.message ?? String(error)}`, { stack: error?.stack });
         res.status(500).json({ message: "OTLP log ingestion failed" });
+      }
+    },
+  );
+
+  // ── OpenTelemetry (OTLP/HTTP JSON) metrics ingestion ───────────────────────
+  // Native OTLP metrics endpoint. Point an `otlphttp` exporter (encoding: json)
+  // at <host>/v1/metrics. Every data point across gauge/sum/histogram/summary is
+  // flattened to a normalized entry (source=service.name, labels preserved) so
+  // security-relevant counters — auth failures, dropped packets, egress bytes,
+  // process spawns — are searchable and correlatable alongside logs.
+  // Returns the OTLP ExportMetricsServiceResponse shape (empty partialSuccess = OK).
+  app.post(
+    ["/v1/metrics", "/api/v1/metrics", "/api/otlp/v1/metrics"],
+    apiLimiter,
+    express.json({ limit: "16mb" }),
+    async (req: any, res) => {
+      try {
+        const ct = String(req.headers["content-type"] ?? "");
+        if (ct.includes("protobuf")) {
+          return res.status(415).json({ message: "OTLP/HTTP protobuf is not supported. Configure the exporter with `encoding: json` so the body is application/json." });
+        }
+        const tenantId = await resolveIngestTenant(req);
+        if (!tenantId) {
+          return res.status(401).json({ message: "Valid agent token (Bearer) or X-API-Key required. Create one in ExSIEM Settings → Log Sources." });
+        }
+        const total = countOtlpMetricDataPoints(req.body);
+        const MAX_POINTS_PER_REQUEST = 10_000;
+        if (total > MAX_POINTS_PER_REQUEST) {
+          return res.status(413).json({ message: `Too many metric data points (${total}); cap is ${MAX_POINTS_PER_REQUEST} per request. Split into smaller exports.` });
+        }
+        let entries;
+        try { entries = otlpMetricsToEntries(req.body); }
+        catch (e: any) { return res.status(400).json({ message: `Malformed OTLP metrics payload: ${e?.message ?? String(e)}` }); }
+
+        if (entries.length === 0) {
+          return res.status(200).json({ partialSuccess: {} });
+        }
+        const batchId = randomUUID();
+        const withIp = entries.map((e) => ({ ...e, sourceIp: e.sourceIp ?? req.ip }));
+        const result = await processIngestedLogs(withIp, tenantId, batchId, "otlp");
+        const partialSuccess = result.dropped > 0
+          ? { rejectedDataPoints: String(result.dropped), errorMessage: "data points dropped by ExSIEM noise filter" }
+          : {};
+        return res.status(200).json({ partialSuccess });
+      } catch (error: any) {
+        routeLog.error(`[OTLP] metrics ingestion error: ${error?.message ?? String(error)}`, { stack: error?.stack });
+        res.status(500).json({ message: "OTLP metrics ingestion failed" });
+      }
+    },
+  );
+
+  // ── OpenTelemetry (OTLP/HTTP JSON) traces ingestion ────────────────────────
+  // Native OTLP traces endpoint. Point an `otlphttp` exporter (encoding: json)
+  // at <host>/v1/traces. Every span becomes a normalized entry — an ERROR status
+  // surfaces as level=error, and traceId/spanId/parentSpanId are preserved so
+  // spans stitch back into their trace for causality and attack-path analysis.
+  // Returns the OTLP ExportTraceServiceResponse shape (empty partialSuccess = OK).
+  app.post(
+    ["/v1/traces", "/api/v1/traces", "/api/otlp/v1/traces"],
+    apiLimiter,
+    express.json({ limit: "16mb" }),
+    async (req: any, res) => {
+      try {
+        const ct = String(req.headers["content-type"] ?? "");
+        if (ct.includes("protobuf")) {
+          return res.status(415).json({ message: "OTLP/HTTP protobuf is not supported. Configure the exporter with `encoding: json` so the body is application/json." });
+        }
+        const tenantId = await resolveIngestTenant(req);
+        if (!tenantId) {
+          return res.status(401).json({ message: "Valid agent token (Bearer) or X-API-Key required. Create one in ExSIEM Settings → Log Sources." });
+        }
+        const total = countOtlpSpans(req.body);
+        const MAX_SPANS_PER_REQUEST = 10_000;
+        if (total > MAX_SPANS_PER_REQUEST) {
+          return res.status(413).json({ message: `Too many spans (${total}); cap is ${MAX_SPANS_PER_REQUEST} per request. Split into smaller exports.` });
+        }
+        let entries;
+        try { entries = otlpTracesToEntries(req.body); }
+        catch (e: any) { return res.status(400).json({ message: `Malformed OTLP traces payload: ${e?.message ?? String(e)}` }); }
+
+        if (entries.length === 0) {
+          return res.status(200).json({ partialSuccess: {} });
+        }
+        const batchId = randomUUID();
+        const withIp = entries.map((e) => ({ ...e, sourceIp: e.sourceIp ?? req.ip }));
+        const result = await processIngestedLogs(withIp, tenantId, batchId, "otlp");
+        const partialSuccess = result.dropped > 0
+          ? { rejectedSpans: String(result.dropped), errorMessage: "spans dropped by ExSIEM noise filter" }
+          : {};
+        return res.status(200).json({ partialSuccess });
+      } catch (error: any) {
+        routeLog.error(`[OTLP] traces ingestion error: ${error?.message ?? String(error)}`, { stack: error?.stack });
+        res.status(500).json({ message: "OTLP traces ingestion failed" });
       }
     },
   );

@@ -153,3 +153,246 @@ export function countOtlpLogRecords(body: any): number {
   }
   return n;
 }
+
+// ── OTLP metrics → ExSIEM entries ──────────────────────────────────────────────
+// An OTLP metrics payload is resourceMetrics→scopeMetrics→metrics, where each
+// metric carries exactly one of gauge / sum / histogram / exponentialHistogram /
+// summary, and each of those carries a dataPoints[] array. We flatten every data
+// point to one entry so security-relevant counters (auth failures, dropped packets,
+// process spawns, egress bytes, …) land as searchable rows with their labels intact.
+const METRIC_TYPES: Array<{ key: string; snake: string; type: string }> = [
+  { key: "gauge", snake: "gauge", type: "gauge" },
+  { key: "sum", snake: "sum", type: "sum" },
+  { key: "histogram", snake: "histogram", type: "histogram" },
+  { key: "exponentialHistogram", snake: "exponential_histogram", type: "exponentialHistogram" },
+  { key: "summary", snake: "summary", type: "summary" },
+];
+
+// Numeric value of a NumberDataPoint (gauge/sum). asInt arrives as a string to
+// avoid 53-bit loss; keep the number for the message but the raw string in rawPayload.
+function numberDataPointValue(dp: any): number | undefined {
+  const d = dp?.asDouble ?? dp?.as_double;
+  if (typeof d === "number") return d;
+  const i = dp?.asInt ?? dp?.as_int;
+  if (i != null) return typeof i === "string" ? Number(i) : i;
+  return undefined;
+}
+
+// One-line human summary of any data-point kind, for the entry message.
+function metricPointMessage(name: string, unit: string, type: string, dp: any): string {
+  const u = unit ? ` ${unit}` : "";
+  if (type === "gauge" || type === "sum") {
+    const v = numberDataPointValue(dp);
+    return `${name} = ${v ?? "?"}${u}`;
+  }
+  // histogram / exponentialHistogram / summary all expose count (+ optional sum).
+  const count = dp?.count != null ? (typeof dp.count === "string" ? dp.count : String(dp.count)) : "?";
+  const sum = dp?.sum;
+  return sum != null ? `${name} count=${count} sum=${sum}${u}` : `${name} count=${count}${u}`;
+}
+
+/** Flatten an OTLP metrics payload into normalized ExSIEM entries (one per data point). */
+export function otlpMetricsToEntries(body: any): OtlpLogEntry[] {
+  const out: OtlpLogEntry[] = [];
+  const resourceMetrics = body?.resourceMetrics ?? body?.resource_metrics ?? [];
+  if (!Array.isArray(resourceMetrics)) return out;
+
+  for (const rm of resourceMetrics) {
+    const resourceAttrs = attrsToObject(rm?.resource?.attributes ?? []);
+    const source = first(resourceAttrs, ["service.name", "host.name", "host.hostname", "k8s.pod.name"]) ?? "otlp";
+    const scopeMetrics = rm?.scopeMetrics ?? rm?.scope_metrics ?? [];
+    if (!Array.isArray(scopeMetrics)) continue;
+
+    for (const sm of scopeMetrics) {
+      const scopeName = sm?.scope?.name;
+      const metrics = sm?.metrics ?? [];
+      if (!Array.isArray(metrics)) continue;
+
+      for (const m of metrics) {
+        const name = String(m?.name ?? "").slice(0, 255);
+        const unit = String(m?.unit ?? "");
+        const desc = m?.description;
+        const spec = METRIC_TYPES.find((t) => m?.[t.key] != null || m?.[t.snake] != null);
+        if (!spec) continue;
+        const data = m[spec.key] ?? m[spec.snake];
+        const points = data?.dataPoints ?? data?.data_points ?? [];
+        if (!Array.isArray(points)) continue;
+
+        // aggregationTemporality / isMonotonic are what tell a rate from a running
+        // total downstream — preserve them so a Sum isn't misread as a Gauge.
+        const temporality = data?.aggregationTemporality ?? data?.aggregation_temporality;
+        const isMonotonic = data?.isMonotonic ?? data?.is_monotonic;
+
+        for (const dp of points) {
+          const attrs = attrsToObject(dp?.attributes ?? []);
+          const merged = { ...resourceAttrs, ...attrs };
+          const sourceIp = first(merged, ["client.address", "source.address", "source.ip", "net.peer.ip", "net.sock.peer.addr", "server.address"]);
+          const user = first(merged, ["enduser.id", "user.name", "user.id"]);
+
+          out.push({
+            timestamp: nanoToDate(dp?.timeUnixNano ?? dp?.time_unix_nano ?? dp?.startTimeUnixNano ?? dp?.start_time_unix_nano),
+            source: String(source).slice(0, 255),
+            level: "info", // metric data points carry no severity of their own
+            category: scopeName ? String(scopeName).slice(0, 255) : "otlp.metric",
+            message: metricPointMessage(name, unit, spec.type, dp),
+            sourceIp: sourceIp != null ? String(sourceIp) : undefined,
+            user: user != null ? String(user) : undefined,
+            rawPayload: {
+              otlp: true,
+              signal: "metric",
+              metricType: spec.type,
+              name,
+              ...(unit ? { unit } : {}),
+              ...(desc ? { description: desc } : {}),
+              ...(spec.type === "gauge" || spec.type === "sum" ? { value: numberDataPointValue(dp) } : {}),
+              ...(dp?.count != null ? { count: dp.count } : {}),
+              ...(dp?.sum != null ? { sum: dp.sum } : {}),
+              ...(dp?.bucketCounts ?? dp?.bucket_counts ? { bucketCounts: dp.bucketCounts ?? dp.bucket_counts } : {}),
+              ...(dp?.explicitBounds ?? dp?.explicit_bounds ? { explicitBounds: dp.explicitBounds ?? dp.explicit_bounds } : {}),
+              ...(dp?.quantileValues ?? dp?.quantile_values ? { quantileValues: dp.quantileValues ?? dp.quantile_values } : {}),
+              ...(temporality != null ? { aggregationTemporality: temporality } : {}),
+              ...(isMonotonic != null ? { isMonotonic } : {}),
+              resource: resourceAttrs,
+              attributes: attrs,
+              ...(scopeName ? { scope: scopeName } : {}),
+            },
+          });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** Count of metric data points in an OTLP payload (without full transform). */
+export function countOtlpMetricDataPoints(body: any): number {
+  let n = 0;
+  const resourceMetrics = body?.resourceMetrics ?? body?.resource_metrics ?? [];
+  if (!Array.isArray(resourceMetrics)) return 0;
+  for (const rm of resourceMetrics) {
+    const scopeMetrics = rm?.scopeMetrics ?? rm?.scope_metrics ?? [];
+    if (!Array.isArray(scopeMetrics)) continue;
+    for (const sm of scopeMetrics) {
+      const metrics = sm?.metrics ?? [];
+      if (!Array.isArray(metrics)) continue;
+      for (const m of metrics) {
+        const spec = METRIC_TYPES.find((t) => m?.[t.key] != null || m?.[t.snake] != null);
+        if (!spec) continue;
+        const data = m[spec.key] ?? m[spec.snake];
+        const points = data?.dataPoints ?? data?.data_points ?? [];
+        if (Array.isArray(points)) n += points.length;
+      }
+    }
+  }
+  return n;
+}
+
+// ── OTLP traces → ExSIEM entries ────────────────────────────────────────────────
+// An OTLP traces payload is resourceSpans→scopeSpans→spans. Each span becomes one
+// entry: an ERROR status (code 2) surfaces as level=error so failed calls light up
+// the way a log line would, and traceId/spanId/parentSpanId are preserved so spans
+// stitch back into their trace for causality/attack-path work.
+const SPAN_KINDS: Record<number, string> = {
+  0: "unspecified", 1: "internal", 2: "server", 3: "client", 4: "producer", 5: "consumer",
+};
+
+function spanKindName(kind: any): string | undefined {
+  if (kind == null) return undefined;
+  if (typeof kind === "number") return SPAN_KINDS[kind] ?? String(kind);
+  // proto-JSON may emit the enum name string (e.g. "SPAN_KIND_SERVER").
+  const s = String(kind).replace(/^SPAN_KIND_/, "").toLowerCase();
+  return s || undefined;
+}
+
+// status.code: 0 UNSET, 1 OK, 2 ERROR — proto-JSON may send the enum name instead.
+function spanIsError(status: any): boolean {
+  const c = status?.code;
+  if (c === 2 || c === "2") return true;
+  return typeof c === "string" && /error/i.test(c);
+}
+
+/** Flatten an OTLP traces payload into normalized ExSIEM entries (one per span). */
+export function otlpTracesToEntries(body: any): OtlpLogEntry[] {
+  const out: OtlpLogEntry[] = [];
+  const resourceSpans = body?.resourceSpans ?? body?.resource_spans ?? [];
+  if (!Array.isArray(resourceSpans)) return out;
+
+  for (const rs of resourceSpans) {
+    const resourceAttrs = attrsToObject(rs?.resource?.attributes ?? []);
+    const source = first(resourceAttrs, ["service.name", "host.name", "host.hostname", "k8s.pod.name"]) ?? "otlp";
+    const scopeSpans = rs?.scopeSpans ?? rs?.scope_spans ?? [];
+    if (!Array.isArray(scopeSpans)) continue;
+
+    for (const ss of scopeSpans) {
+      const scopeName = ss?.scope?.name;
+      const spans = ss?.spans ?? [];
+      if (!Array.isArray(spans)) continue;
+
+      for (const sp of spans) {
+        const attrs = attrsToObject(sp?.attributes ?? []);
+        const merged = { ...resourceAttrs, ...attrs };
+        const sourceIp = first(merged, ["client.address", "source.address", "source.ip", "net.peer.ip", "net.sock.peer.addr", "server.address"]);
+        const user = first(merged, ["enduser.id", "user.name", "user.id"]);
+        const status = sp?.status;
+        const isError = spanIsError(status);
+        const name = String(sp?.name ?? "span");
+        const statusMsg = status?.message ? ` — ${status.message}` : "";
+        const start = sp?.startTimeUnixNano ?? sp?.start_time_unix_nano;
+        const end = sp?.endTimeUnixNano ?? sp?.end_time_unix_nano;
+        // Duration in ms. Nanosecond epochs exceed 2^53, so a Number subtraction
+        // rounds (a 250 ms span reads as 249 ms). Subtract as BigInt to keep the
+        // full-precision nanosecond delta, then reduce to ms.
+        let durationMs: number | undefined;
+        if (start != null && end != null) {
+          try {
+            const s = BigInt(typeof start === "string" ? start : Math.trunc(Number(start)));
+            const e = BigInt(typeof end === "string" ? end : Math.trunc(Number(end)));
+            if (e >= s) durationMs = Number((e - s) / 1000000n);
+          } catch { /* non-integer bound → leave duration unset */ }
+        }
+        const kind = spanKindName(sp?.kind);
+
+        out.push({
+          timestamp: nanoToDate(start ?? end),
+          source: String(source).slice(0, 255),
+          level: isError ? "error" : "info",
+          category: scopeName ? String(scopeName).slice(0, 255) : "otlp.trace",
+          message: `${name}${isError ? " [ERROR]" : ""}${statusMsg}`,
+          sourceIp: sourceIp != null ? String(sourceIp) : undefined,
+          user: user != null ? String(user) : undefined,
+          rawPayload: {
+            otlp: true,
+            signal: "trace",
+            name,
+            ...(sp?.traceId ?? sp?.trace_id ? { traceId: sp.traceId ?? sp.trace_id } : {}),
+            ...(sp?.spanId ?? sp?.span_id ? { spanId: sp.spanId ?? sp.span_id } : {}),
+            ...(sp?.parentSpanId ?? sp?.parent_span_id ? { parentSpanId: sp.parentSpanId ?? sp.parent_span_id } : {}),
+            ...(kind ? { kind } : {}),
+            ...(durationMs != null ? { durationMs } : {}),
+            ...(status != null ? { status: { code: status?.code, ...(status?.message ? { message: status.message } : {}) } } : {}),
+            resource: resourceAttrs,
+            attributes: attrs,
+            ...(scopeName ? { scope: scopeName } : {}),
+          },
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/** Count of spans in an OTLP payload (without full transform). */
+export function countOtlpSpans(body: any): number {
+  let n = 0;
+  const resourceSpans = body?.resourceSpans ?? body?.resource_spans ?? [];
+  if (!Array.isArray(resourceSpans)) return 0;
+  for (const rs of resourceSpans) {
+    const scopeSpans = rs?.scopeSpans ?? rs?.scope_spans ?? [];
+    if (!Array.isArray(scopeSpans)) continue;
+    for (const ss of scopeSpans) {
+      const spans = ss?.spans ?? [];
+      if (Array.isArray(spans)) n += spans.length;
+    }
+  }
+  return n;
+}

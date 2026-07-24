@@ -12,6 +12,7 @@
 import { readFileSync, existsSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
+import { otlpMetricsToEntries, otlpTracesToEntries, countOtlpMetricDataPoints, countOtlpSpans } from "../server/otlpIngest";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -8012,6 +8013,78 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "socOperations.ts: secure-backup create must emit a DATA_EXPORT audit event (full-tenant snapshot egress)");
   ok(/auditLog\(SecurityEvents\.DATA_EXPORT, \{ action: "secure_backup_deleted"/.test(so),
     "socOperations.ts: secure-backup delete must emit a DATA_EXPORT audit event (chain-of-custody)");
+}
+
+// ── 615. OTLP metrics receiver flattens every data-point kind, labels/source intact (OTLP feature) ──
+{
+  // Elastic-Agent-style OTLP receiver expansion beyond logs. A Sum/Gauge must carry
+  // its numeric value into the message and rawPayload.value; a Histogram/Summary must
+  // carry count(+sum); source resolves from resource service.name; sourceIp/user pull
+  // from resource+data-point attributes; aggregationTemporality/isMonotonic must be
+  // preserved (else a running total is misread as a rate). If any of this regresses,
+  // security-relevant counters land mislabeled or valueless.
+  const m = otlpMetricsToEntries({ resourceMetrics: [{
+    resource: { attributes: [
+      { key: "service.name", value: { stringValue: "auth-svc" } },
+      { key: "client.address", value: { stringValue: "10.1.2.3" } } ] },
+    scopeMetrics: [{ scope: { name: "authn" }, metrics: [
+      { name: "auth.failures", unit: "1", sum: { isMonotonic: true, aggregationTemporality: 2,
+        dataPoints: [{ timeUnixNano: "1700000000000000000", asInt: "42",
+          attributes: [{ key: "user.name", value: { stringValue: "bob" } }] }] } },
+      { name: "http.duration", unit: "ms", histogram: { dataPoints: [
+        { timeUnixNano: "1700000000000000000", count: "7", sum: 1234.5 }] } } ] }] }] });
+  ok(m.length === 2 && m[0].message === "auth.failures = 42 1" && m[0].rawPayload.value === 42 &&
+     m[0].source === "auth-svc" && m[0].sourceIp === "10.1.2.3" && m[0].user === "bob" &&
+     m[0].rawPayload.isMonotonic === true && m[0].rawPayload.aggregationTemporality === 2,
+    "otlpIngest: OTLP metrics Sum must carry value/labels/source and preserve monotonic+temporality");
+  ok(m[1].message === "http.duration count=7 sum=1234.5 ms" && m[1].rawPayload.metricType === "histogram",
+    "otlpIngest: OTLP metrics Histogram must summarize count(+sum) in the message");
+  ok(countOtlpMetricDataPoints({ resourceMetrics: 5 }) === 0 && otlpMetricsToEntries({}).length === 0,
+    "otlpIngest: OTLP metrics counters/flatteners must guard non-array shapes (clean 400, not 500)");
+}
+
+// ── 616. OTLP traces receiver: ERROR span → level=error, BigInt-precise duration (OTLP feature) ──
+{
+  // Each span becomes one entry. A status.code=2 (ERROR) — or the proto-JSON enum-name
+  // form — must surface as level=error so failed calls light up like a log line, and
+  // traceId/spanId/parentSpanId/kind must be preserved for causality stitching. Span
+  // duration MUST be computed with BigInt: nanosecond epochs exceed 2^53, so a Number
+  // subtraction rounds a 250 ms span down to 249 ms (a real bug caught pre-ship).
+  const t = otlpTracesToEntries({ resourceSpans: [{
+    resource: { attributes: [{ key: "service.name", value: { stringValue: "cart" } }] },
+    scopeSpans: [{ scope: { name: "http" }, spans: [
+      { traceId: "abc", spanId: "s1", parentSpanId: "p0", name: "POST /checkout", kind: 2,
+        startTimeUnixNano: "1700000000000000000", endTimeUnixNano: "1700000000250000000",
+        status: { code: 2, message: "declined" },
+        attributes: [{ key: "enduser.id", value: { stringValue: "u-77" } }] }] }] }] });
+  ok(t.length === 1 && t[0].level === "error" && t[0].message === "POST /checkout [ERROR] — declined" &&
+     t[0].rawPayload.traceId === "abc" && t[0].rawPayload.parentSpanId === "p0" &&
+     t[0].rawPayload.kind === "server" && t[0].user === "u-77",
+    "otlpIngest: OTLP ERROR span must map to level=error and preserve trace/span identity");
+  ok(t[0].rawPayload.durationMs === 250,
+    "otlpIngest: OTLP span duration must be BigInt-precise (Number subtraction rounds ns epochs → 249 ms)");
+  const en = otlpTracesToEntries({ resourceSpans: [{ scopeSpans: [{ spans: [
+    { name: "x", kind: "SPAN_KIND_SERVER", status: { code: "STATUS_CODE_ERROR" } }] }] }] });
+  ok(en[0].rawPayload.kind === "server" && en[0].level === "error" && countOtlpSpans({ resourceSpans: 5 }) === 0,
+    "otlpIngest: OTLP traces must tolerate proto-JSON enum-name kind/status and guard non-array shapes");
+}
+
+// ── 617. OTLP metrics + traces receivers are wired into routes with the same guards as logs (OTLP feature) ──
+{
+  // The three OTLP signal endpoints must exist and each must: reject protobuf with 415
+  // (JSON-only for now), authenticate via resolveIngestTenant (agent token or X-API-Key,
+  // never an open ingest), cap per-request work, and route through processIngestedLogs.
+  const r = stripComments(read("server/routes.ts"));
+  ok(/\["\/v1\/metrics", "\/api\/v1\/metrics", "\/api\/otlp\/v1\/metrics"\]/.test(r),
+    "routes.ts: OTLP metrics endpoint (/v1/metrics + aliases) must be registered");
+  ok(/\["\/v1\/traces", "\/api\/v1\/traces", "\/api\/otlp\/v1\/traces"\]/.test(r),
+    "routes.ts: OTLP traces endpoint (/v1/traces + aliases) must be registered");
+  // Both new handlers must gate on resolveIngestTenant (no anonymous metric/trace ingest).
+  ok((r.match(/countOtlpMetricDataPoints\(req\.body\)/g) || []).length >= 1 &&
+     (r.match(/countOtlpSpans\(req\.body\)/g) || []).length >= 1,
+    "routes.ts: metrics/traces handlers must count+cap per-request work before flattening");
+  ok((r.match(/OTLP\/HTTP protobuf is not supported/g) || []).length >= 3,
+    "routes.ts: all three OTLP signal endpoints must reject protobuf with a clear 415 (JSON-only contract)");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

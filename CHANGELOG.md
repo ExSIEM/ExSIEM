@@ -2,6 +2,22 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.520.0] - 2026-07-24
+
+### Added — OTLP receivers expanded to metrics and traces (Elastic-Agent-style OTEL ingest, increment 1 of N)
+- **Feature request:** "add OTLP receivers like Elastic Agent does for OTEL, and into our ExSIEM agent." ExSIEM's native OpenTelemetry ingest was previously **logs-only** (`server/otlpIngest.ts` → `/v1/logs`). This increment adds server-side **metrics** and **traces** receivers over OTLP/HTTP JSON; protobuf, gRPC, and the agent-embedded receiver follow as their own verified increments (see scope note).
+- **`server/otlpIngest.ts` — new pure, dependency-free flatteners** reusing the existing OTLP AnyValue/KeyValue/severity/timestamp primitives:
+  - `otlpMetricsToEntries(body)` / `countOtlpMetricDataPoints(body)` — walk `resourceMetrics→scopeMetrics→metrics`, and for each metric's single populated kind (Gauge, Sum, Histogram, ExponentialHistogram, Summary) emit **one entry per data point**. Source resolves from resource `service.name`/`host.name`; `sourceIp`/`user` pull from merged resource+data-point attributes; a Gauge/Sum carries its numeric value into both the message (`auth.failures = 42`) and `rawPayload.value`; a Histogram/Summary summarizes `count`(+`sum`). `aggregationTemporality` and `isMonotonic` are preserved so a running total is not downstream-misread as a rate. Metric points carry no severity of their own → `level="info"`.
+  - `otlpTracesToEntries(body)` / `countOtlpSpans(body)` — walk `resourceSpans→scopeSpans→spans`, **one entry per span**. A `status.code=2` (ERROR) — or the proto-JSON `STATUS_CODE_ERROR` enum-name form — maps to `level="error"` so failed calls surface like a log line; `traceId`/`spanId`/`parentSpanId`/`kind`/`durationMs` are preserved in `rawPayload` for causality and attack-path stitching. `SpanKind` accepts both the numeric enum and the `SPAN_KIND_*` string form.
+  - **Bug caught pre-ship:** span duration computed as `Number(end) − Number(start)` **rounds** — nanosecond epochs exceed 2^53, so a 250 ms span read as 249 ms. Fixed to subtract as **BigInt** (`(BigInt(end) − BigInt(start)) / 1_000_000n`), with a try/catch that leaves duration unset on a non-integer bound.
+- **`server/routes.ts` — two new endpoint groups** wired identically to the logs receiver:
+  - `POST /v1/metrics` (+ `/api/v1/metrics`, `/api/otlp/v1/metrics`) → `otlpMetricsToEntries` → `processIngestedLogs(..., "otlp")`, OTLP `ExportMetricsServiceResponse` shape.
+  - `POST /v1/traces` (+ `/api/v1/traces`, `/api/otlp/v1/traces`) → `otlpTracesToEntries` → same pipeline, `ExportTraceServiceResponse` shape.
+  - Both reuse the logs guards: **415** on `application/x-protobuf` (JSON-only for this increment), tenant via `resolveIngestTenant` (agent Bearer token or `X-API-Key` — no anonymous ingest), a **10k** per-request data-point/span cap, `req.ip` fallback for `sourceIp`, and a clean **400** on a malformed (non-array) payload rather than a 500.
+- **Runtime-proven:** a Sum data point flattens to `auth.failures = 42 1` with `service.name` source, resource+dp attributes (`client.address`/`user.name`), and monotonic+temporality intact; a Histogram to `http.duration count=7 sum=1234.5 ms`; an ERROR server span to `level=error`, `POST /checkout [ERROR] — declined`, `kind=server`, BigInt-precise `durationMs=250`; the proto-JSON enum-name forms resolve; counters/flatteners guard non-array shapes.
+- **Security regression invariants #615–#617** added (behavioral flatten assertions + route-wiring/protobuf-415 assertions). Security gate: **1,200 passed, 0 failed**; `tsc --noEmit` clean.
+- **Scope note (remaining increments):** OTLP **protobuf** decoding (`application/x-protobuf` for all three signals), an **OTLP/gRPC** endpoint (`:4317`, HTTP/2 + gRPC framing over the same protobuf messages), and an **embedded OTLP/HTTP receiver in the ExSIEM endpoint agent** — mirroring the agent's existing local syslog UDP listener (`startSyslogForwarder`) → `enqueue` → spool → `POST /api/agents/logs` path — ship as their own increments so each lands runtime-verified rather than as vendor-API guesswork.
+
 ## [2.519.0] - 2026-07-24
 
 ### Fixed (outbound-integration resilience audit — bound the one un-timed external call)
