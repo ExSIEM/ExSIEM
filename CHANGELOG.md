@@ -2,6 +2,37 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.479.0] - 2026-07-24
+
+### Fixed (Round 333 — endpoint agent file-tail lost a log file's trailing lines on every rotation)
+Multi-agent audit of the Go log-processor and the endpoint agents. The Go side
+traced clean (ClickHouse DSN parsing, PRI/CEF/LEEF level normalization, CEF/LEEF/
+iptables/web-log parser dispatch ordering, batch flush + double-flush on close, mitre
+severity dedup). The one at-least-once gap — Kafka offset auto-commit is decoupled
+from durable ClickHouse persistence (`async_insert` + `wait_for_async_insert=0`), so
+a crash between commit and durable insert loses those rows — is a **known,
+in-source-documented** deferred consume-loop change (`clickhouse.go` comments), not a
+hidden regression, so it is left as-is. One unacknowledged agent defect:
+
+- **`startFileTail` silently dropped the trailing lines of a log file on essentially
+  every rotation (MEDIUM-HIGH — telemetry loss).**
+  The tailer re-`open`ed the watched path every 2s tick and, on detecting a rotation
+  (inode change / shrink), reset `position=0` on the **new** file. The bytes written
+  to the **old** file since the last read-to-EOF (its trailing ≤2s of lines) were
+  never read: with logrotate's default rename (`access.log`→`access.log.1` + fresh
+  `access.log`), and rotation rarely coinciding with the poller being exactly at EOF,
+  every rotation lost that file's tail.
+  - Fixed by holding **one descriptor open across ticks**, bound to the inode being
+    drained. Each tick reads the held inode to *its own* `fstat` EOF — recovering the
+    old file's final lines even after the path already points at the replacement — and
+    only **then** switches to the rotated inode (`position=0`, fresh fd). Added
+    in-place-truncation (`copytruncate`) handling (held `fstat` size < position →
+    resume from 0) and fd-close on watcher shutdown (no descriptor leak).
+  - **Runtime-proven** against real filesystem rotation (2/2): the old poll-by-path
+    tailer captured only the post-rotation lines `[C,D]` and dropped `[A,B]`; the
+    persistent-fd tailer captures all four `[A,B,C,D]`. New invariant **#570**;
+    security gate **1,084/1,084**; `node --check` + tsc clean.
+
 ## [2.478.0] - 2026-07-23
 
 ### Fixed (cold-start DDL race — the two 500s the UI click-through E2E caught)

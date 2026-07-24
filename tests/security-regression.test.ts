@@ -7212,6 +7212,23 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "realtimePipeline.ts: detection_count UPDATE must key on matchedIoc.value (the stored spelling), not the log's variant hitValue");
 }
 
+// ── 570. Agent file-tail drains the old inode on rotation (no lost trailing lines) (Round 333) ──
+{
+  // startFileTail re-opened `filePath` every 2s tick and reset position=0 on inode
+  // change, so on a rename-rotation (logrotate default) the bytes written to the OLD
+  // file since the last read-to-EOF — its trailing ≤2s of lines — were never read:
+  // silent loss on essentially every rotation. Fix: hold one fd across ticks, drain
+  // the held inode to ITS fstat EOF, and only THEN switch to the rotated path.
+  const ag = stripComments(read("agent/exsiem-agent.js"));
+  ok(/const drainTo = \(endSize\) => \{/.test(ag) &&
+     /let heldSize;[\s\S]{0,80}fs\.fstatSync\(fd\)\.size/.test(ag),
+    "exsiem-agent.js: file-tail must drain the held inode to its fstat EOF each tick (persistent fd)");
+  ok(/if \(pathStat\.ino !== inode\) \{[\s\S]{0,220}position = 0;[\s\S]{0,80}pending = "";/.test(ag),
+    "exsiem-agent.js: file-tail must switch to the rotated inode only AFTER draining the old one");
+  ok(/const closeFd = \(\) =>/.test(ag) && /if \(watcher\.close\) watcher\.close\(\)/.test(ag),
+    "exsiem-agent.js: file-tail must close its held descriptor on watcher shutdown (no fd leak)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

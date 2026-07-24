@@ -1235,74 +1235,100 @@ function startFileTail(filePath, source, category) {
     ? createMultilineJoiner(emitEvent, config.multilineStartPattern)
     : null;
 
+  // Hold ONE descriptor open across ticks, bound to the inode we're draining.
+  // A poll-by-path tailer that re-opened `filePath` every tick lost data on every
+  // rotation: after logrotate renames access.log→access.log.1 and creates a fresh
+  // access.log, re-statting the path saw the NEW inode, so the loop reset
+  // position=0 and the bytes written to the OLD file since the last read-to-EOF
+  // (its trailing ≤ poll-interval of lines) were never read — silent loss on
+  // essentially every rotation. Keeping the fd lets us drain the old inode to its
+  // real EOF before switching to the rotated file.
+  let fd = null;
+  const closeFd = () => { if (fd !== null) { try { fs.closeSync(fd); } catch {} fd = null; } };
+
   try {
-    const stat = fs.statSync(filePath);
-    position = stat.size; // start from end
-    inode = stat.ino;
+    fd = fs.openSync(filePath, "r");
+    const st = fs.fstatSync(fd);
+    position = st.size; // start from end — skip pre-existing history
+    inode = st.ino;
   } catch {
     return;
   }
 
   console.log(`[tail] Watching: ${filePath}`);
 
-  const interval = setInterval(() => {
-    try {
-      const stat = fs.statSync(filePath);
-
-      // Detect log rotation: inode changed or file shrank
-      if (stat.ino !== inode || stat.size < position) {
-        console.log(`[tail] Log rotation detected: ${filePath}`);
-        position = 0;
-        inode = stat.ino;
-        pending = ""; // the old file's partial tail can't continue into the new file
-      }
-
-      if (stat.size === position) return;
-
-      const fd = fs.openSync(filePath, "r");
-      const readSize = stat.size - position;
-      const buf = Buffer.alloc(Math.min(readSize, 64 * 1024)); // read up to 64KB at once
-      // finally-close: if readSync throws, the outer catch used to swallow it and
-      // the fd was never closed — leaking one descriptor every failing 2s tick.
+  // Read [position, endSize) from the currently-held fd, emitting complete lines
+  // and holding a trailing partial line in `pending` until its newline arrives, so
+  // a read that lands mid-line (file written mid-poll, or the 64 KB cap splitting a
+  // line) can't ship one log line as two events — which would corrupt the message
+  // and can defeat downstream regex/threshold detections (feedDetectionLog).
+  const drainTo = (endSize) => {
+    while (position < endSize) {
+      const buf = Buffer.alloc(Math.min(endSize - position, 64 * 1024));
       let bytesRead;
-      try {
-        bytesRead = fs.readSync(fd, buf, 0, buf.length, position);
-      } finally {
-        fs.closeSync(fd);
-      }
+      try { bytesRead = fs.readSync(fd, buf, 0, buf.length, position); }
+      catch { break; }
+      if (bytesRead <= 0) break;
       position += bytesRead;
-
-      // Hold back a trailing partial line (bytes consumed but not yet terminated
-      // by a newline) until its newline arrives, so a read that lands mid-line —
-      // either the file being written mid-poll or the 64KB read cap splitting a
-      // line — can't ship one log line as two events. Splitting corrupts the
-      // message and can defeat downstream regex/threshold detections (e.g.
-      // brute-force rules via feedDetectionLog). The tail lives in `pending` and
-      // is prepended to the next read.
       const combined = pending + buf.slice(0, bytesRead).toString("utf8");
       const segments = combined.split("\n");
-      pending = segments.pop() ?? ""; // last element is the (possibly empty) unterminated tail
-      // Bound `pending` against a source that never emits a newline / a single
-      // pathologically long line — flush it as a line past 1 MB rather than grow
-      // memory without limit.
+      pending = segments.pop() ?? ""; // (possibly empty) unterminated tail
+      // Bound `pending` against a source that never emits a newline / one
+      // pathologically long line — flush past 1 MB rather than grow unbounded.
       if (pending.length > 1024 * 1024) { segments.push(pending); pending = ""; }
-
       for (const line of segments) {
         if (!line.trim()) continue;
-        if (joiner) {
-          // Multi-line mode: continuation lines fold into the previous event
-          // (emitEvent runs when the event completes or the flush timer fires).
-          joiner.push(line.slice(0, 8192));
-        } else {
-          emitEvent(line.slice(0, 2048));
-        }
+        if (joiner) joiner.push(line.slice(0, 8192)); // multi-line fold
+        else emitEvent(line.slice(0, 2048));
+      }
+    }
+  };
+
+  const interval = setInterval(() => {
+    try {
+      if (fd === null) {
+        // Re-acquire after a rotation where the replacement path didn't exist yet.
+        try {
+          fd = fs.openSync(filePath, "r");
+          const st = fs.fstatSync(fd);
+          position = 0; inode = st.ino; pending = "";
+        } catch { return; }
+      }
+
+      // 1) Drain the inode we currently hold to ITS EOF. After a rename-rotation the
+      //    held fd still points at the OLD file, so this recovers the lines written
+      //    to it since the last read (previously dropped when the loop jumped to the
+      //    new inode). fstat the fd — not the path — to size the inode we hold.
+      let heldSize;
+      try { heldSize = fs.fstatSync(fd).size; } catch { closeFd(); return; }
+      if (heldSize < position) {
+        // In-place truncation (copytruncate) of the held inode — the pre-truncate
+        // bytes are already gone from this inode; resume from the new start.
+        position = 0; pending = "";
+      }
+      drainTo(heldSize);
+
+      // 2) Has the PATH been replaced by a new inode (rename-based rotation)? Switch
+      //    only now that the old inode is fully drained.
+      let pathStat;
+      try { pathStat = fs.statSync(filePath); } catch { return; }
+      if (pathStat.ino !== inode) {
+        console.log(`[tail] Log rotation detected: ${filePath}`);
+        closeFd();
+        try {
+          fd = fs.openSync(filePath, "r");
+          inode = pathStat.ino;
+          position = 0;  // new file — read from the beginning
+          pending = "";  // the old file's partial tail cannot continue
+        } catch { fd = null; return; }
+        try { drainTo(fs.fstatSync(fd).size); } catch {}
       }
     } catch (err) {
-      // File may have been deleted during rotation — retry next cycle
+      // Transient (file briefly absent mid-rotation) — retry next cycle.
     }
   }, 2000);
 
-  fileWatchers.set(filePath, { interval, get position() { return position; } });
+  fileWatchers.set(filePath, { interval, close: closeFd, get position() { return position; } });
 }
 
 function detectLogLevel(line) {
@@ -3601,9 +3627,10 @@ async function shutdown(signal) {
     } catch {}
   }
 
-  // Stop file watchers
+  // Stop file watchers (clear the poll timer and close the held descriptor)
   for (const [, watcher] of fileWatchers) {
     clearInterval(watcher.interval);
+    if (watcher.close) watcher.close();
   }
 
   // Stop Windows event watcher
