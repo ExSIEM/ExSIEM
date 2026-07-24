@@ -2,6 +2,15 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.493.0] - 2026-07-24
+
+### Fixed — Round 351: Splunk EDR poller downgraded critical/high notables to `info` (HIGH, mis-severity)
+- **`server/edrCollectors.ts` (`pollSplunk`) — case-sensitive, uppercase-only severity map dropped the entire CIM vocabulary to `info`.** The poller mapped the incoming `severity` field with an exact-case compare against uppercase literals only (`rawLevel === "ERROR" || rawLevel === "CRITICAL"` → error; `"WARN" || "WARNING"` → warn) and never mapped `high`/`medium`. But Splunk's **Common Information Model** defines `severity` with **lowercase** values (`critical`/`high`/`medium`/`low`/`informational`), so every CIM-normalized result — including `critical` and `high` — matched no branch and collapsed to `level:"info"`. EDR-poller levels are authoritative (no downstream `normalizeLevel`, unlike `parseLogLine`), so a **critical Splunk notable** (e.g. a privileged-account brute-force) was persisted as `info` and routed to the low-priority lane. Same case-sensitivity class as the Round 344 Duo fix; the sibling Elastic poller already used a case-insensitive regex (`/error|crit/i`), making Splunk the outlier.
+  - **Fix:** map case-insensitively over the CIM vocabulary — `critical`/`high`/`error`/`fatal`/`emerg`/`alert` → `error`, `medium`/`warn`/`warning` → `warn`, else `info` — via `/crit|high|error|fatal|emerg|alert/i` and `/warn|medium/i`, mirroring the Elastic poller.
+  - **Runtime-proven (15/15):** the fixed regexes (read from source) map the full CIM vocabulary correctly (critical/high → error, medium → warn, low/informational/info/debug → info; uppercase ERROR/WARN still work); the pre-fix exact-uppercase logic collapsed lowercase `critical`/`high`/`medium` to `info`.
+- **Security regression invariant #591** added. Security gate: **1,132 passed, 0 failed**. `tsc --noEmit` clean.
+- The UEBA/BLADE + AI/ML pipeline lane traced fully clean this round (per-hour scaling, z-score high-side guards, baseline↔detector lockstep, dedup windows, cross-tenant cache isolation, token accounting — no defect shipped).
+
 ## [2.492.0] - 2026-07-24
 
 ### Fixed — Round 350: two bulk data-egress endpoints emitted no DATA_EXPORT audit event (MEDIUM, audit-trail gap)

@@ -7543,6 +7543,26 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes.ts: /api/reports/:id/download must emit a DATA_EXPORT audit event");
 }
 
+// ── 591. Splunk EDR poller severity map is case-insensitive + covers CIM high/medium (Round 351) ──
+{
+  // Splunk's CIM `severity` field is LOWERCASE (critical/high/medium/low/
+  // informational). pollSplunk compared it exact-uppercase (== "ERROR"/"CRITICAL"/…)
+  // and never mapped high/medium, so the ENTIRE CIM vocabulary — incl. critical/high
+  // — collapsed to "info", persisting a critical Splunk notable to the LOW lane (EDR
+  // poller levels are authoritative, no downstream normalizeLevel). Must be
+  // case-insensitive and include the CIM tiers, like the sibling Elastic poller.
+  // Runtime-proven (15/15): critical/high→error, medium→warn, low/informational→info.
+  const edr = stripComments(read("server/edrCollectors.ts"));
+  const si = edr.indexOf('source:    "splunk"');
+  const region = edr.slice(Math.max(0, si - 900), si);
+  ok(/\/crit\|high\|error\|fatal\|emerg\|alert\/i\.test\(rawLevel\)/.test(region),
+    "edrCollectors.ts: Splunk poller must map critical/high (CIM) case-insensitively to error");
+  ok(/\/warn\|medium\/i\.test\(rawLevel\)/.test(region),
+    "edrCollectors.ts: Splunk poller must map medium/warn (CIM) case-insensitively to warn");
+  ok(!/rawLevel === "CRITICAL"/.test(region),
+    "edrCollectors.ts: Splunk poller must not use the case-sensitive uppercase-exact severity compare");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -1233,9 +1233,17 @@ export async function pollSplunk(c: EdrCollector): Promise<{ events: BatchLogEnt
   const events: BatchLogEntry[] = results.map((hit) => {
     const ts = (hit._time as string | undefined) ?? new Date().toISOString();
     if (ts > newCursor) newCursor = ts;
-    const rawLevel = (hit.severity ?? hit.log_level ?? "info") as string;
-    const level = rawLevel === "ERROR" || rawLevel === "CRITICAL" ? "error"
-                : rawLevel === "WARN"  || rawLevel === "WARNING"  ? "warn"
+    const rawLevel = String(hit.severity ?? hit.log_level ?? "info");
+    // Case-insensitive + Splunk CIM vocabulary. Splunk's CIM `severity` field is
+    // LOWERCASE (critical/high/medium/low/informational), while `log_level` may be
+    // ERROR/WARN etc. The old exact-uppercase compare (== "ERROR"/"CRITICAL"/…)
+    // matched none of the CIM values AND never mapped high/medium, so the ENTIRE CIM
+    // vocabulary — including `critical`/`high` — collapsed to "info". EDR poller
+    // levels are authoritative (no downstream normalizeLevel), so a critical Splunk
+    // notable was persisted to the LOW-priority lane. Mirror the sibling Elastic
+    // poller's case-insensitive test, extended to the CIM high/medium tiers.
+    const level = /crit|high|error|fatal|emerg|alert/i.test(rawLevel) ? "error"
+                : /warn|medium/i.test(rawLevel) ? "warn"
                 : "info";
     return toNormalizedLog(c.tenantId, {
       source:    "splunk",
