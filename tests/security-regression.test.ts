@@ -3421,7 +3421,12 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Flattening a list-of-maps selection AND'd the alternatives, so a rule like
   // `- Image|endswith: \net.exe` / `- Image|endswith: \net1.exe` required BOTH
   // strings in one event and never fired. Route through the OR combinator.
-  ok(/\.map\(\(item\) => parseSelectionBlock\(item as Record<string, unknown>\)\);\s*\n\s*selections\[key\] = combineOrBranches\(branches\);/.test(si),
+  // Round 359 extended the branch to also map bare-string list-items to keyword
+  // conditions, but object items still route through parseSelectionBlock and the
+  // whole list still goes through combineOrBranches (never a flat AND).
+  ok(/parseSelectionBlock\(item as Record<string, unknown>\)/.test(si) &&
+     /selections\[key\] = combineOrBranches\(branches\);/.test(si) &&
+     !/const branches = value\s*\n\s*\.filter\(\(item\) => typeof item === 'object'/.test(si),
     "sigmaImporter.ts: list-of-maps selection must route through combineOrBranches (OR), not flatten into an AND");
 }
 
@@ -7751,6 +7756,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "vendors.go: FortiGate level must test action+subtype for deny/block/drop/virus/attack (Node parity)");
   ok(/if pr, err := strconv\.Atoi\(kv\["pri"\]\); err == nil \{\s*level = priToLevel\(pr\)/.test(v),
     "vendors.go: SonicWall level must derive from pri= via priToLevel (not hardcoded info)");
+}
+
+// ── 602. Sigma importer accepts keyword string-lists + single-selection `1 of` (Round 359) ──
+{
+  // Two representable Sigma rules were rejected on import (thrown into errors[], rule
+  // never deployed — a detection-coverage loss). (a) A top-level list-valued
+  // identifier of bare strings (`keywords: ['mimikatz','password dump']` /
+  // `condition: keywords`) had its string elements filtered out (objects-only), so it
+  // resolved to zero conditions and threw. (b) `1 of them` / `1 of sel` where only ONE
+  // multi-condition selection matches is a plain AND, but combineOrBranches fell
+  // through to the same-field-collapse guard and threw. Runtime-proven: the keyword
+  // list imports as a message regex; the single-selection `1 of them` imports as the
+  // two ANDed conditions (both threw pre-fix).
+  const si = stripComments(read("server/sigmaImporter.ts"));
+  ok(/if \(nonEmpty\.length === 1\) return nonEmpty\[0\];/.test(si),
+    "sigmaImporter.ts: combineOrBranches must return a lone branch as-is (single-selection `1 of` = plain AND)");
+  ok(/\[\{ field: 'message', operator: 'contains', value: String\(item\) \}\]/.test(si),
+    "sigmaImporter.ts: a bare string list-item must become a message keyword condition (not be dropped)");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

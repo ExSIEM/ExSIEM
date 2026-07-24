@@ -365,6 +365,13 @@ export function orCollapseToRegex(field: string, conds: ParsedCondition[]): Pars
  */
 function combineOrBranches(branches: ParsedCondition[][]): ParsedCondition[] {
   const nonEmpty = branches.filter((b) => b.length > 0);
+  // A SINGLE branch is not an OR at all — it is that selection's plain AND. This is
+  // the `1 of them` / `1 of sel` case where only ONE selection matches: `1 of them`
+  // ≡ `all of them` ≡ `selection`, all of which the flat-AND engine represents. The
+  // old code fell through to the `everyBranchSingle && fields.size===1` guard, which
+  // a multi-condition lone branch fails, and threw — rejecting a representable rule
+  // that the parallel `all of` path imports fine. Return the branch's conditions.
+  if (nonEmpty.length === 1) return nonEmpty[0];
   const flat = nonEmpty.flat();
   if (flat.length <= 1) return flat;
   const everyBranchSingle = nonEmpty.every((b) => b.length === 1);
@@ -515,9 +522,23 @@ function parseDetection(detection: Record<string, unknown>): ParsedCondition[] {
       // combinator the value-list / `sel_a or sel_b` paths use: same-field
       // alternatives collapse to one regex; cross-field alternatives fail loud
       // into errors[] (this file's philosophy) rather than import a wrong rule.
+      // A bare string/scalar list-item is a keyword search on `message` — the
+      // SigmaHQ `keywords:` idiom spelled as a top-level LIST-valued identifier
+      // (`keywords: ['mimikatz', 'password dump']` / `condition: keywords`), an OR of
+      // substrings. The old code `filter`ed to objects only, DROPPING every string —
+      // so a pure keyword list produced zero branches and the rule threw "resolved to
+      // no matchable conditions" (a representable rule rejected on import), and a
+      // MIXED string+map list silently lost the string alternatives. Map strings to a
+      // `message contains` condition (mirroring parseSelectionBlock's keyword path)
+      // so combineOrBranches OR-collapses same-field alternatives to one regex.
       const branches = value
-        .filter((item) => typeof item === 'object' && item !== null)
-        .map((item) => parseSelectionBlock(item as Record<string, unknown>));
+        .map((item): ParsedCondition[] =>
+          typeof item === 'object' && item !== null
+            ? parseSelectionBlock(item as Record<string, unknown>)
+            : (item === null || item === undefined)
+              ? []
+              : [{ field: 'message', operator: 'contains', value: String(item) }])
+        .filter((b) => b.length > 0);
       selections[key] = combineOrBranches(branches);
     }
   }

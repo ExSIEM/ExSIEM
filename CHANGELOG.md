@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.502.0] - 2026-07-24
+
+### Fixed — Round 359: two mainstream Sigma rule forms silently rejected on import (MEDIUM/LOW, detection-coverage loss)
+- **`server/sigmaImporter.ts` (`parseDetection` array branch) — a top-level keyword string-list was dropped, throwing the rule out.** The SigmaHQ `keywords:` idiom spelled as a top-level list-valued identifier (`keywords: ['mimikatz','password dump']` / `condition: keywords`) is common in linux/builtin/proxy packs. The array branch did `value.filter(item => typeof item === 'object' && item !== null).map(parseSelectionBlock)`, dropping every string element — so `branches` was `[]`, `combineOrBranches([])` returned `[]`, and `parseDetection` threw `Sigma condition "keywords" resolved to no matchable conditions`; `importSigmaRules` recorded it in `errors[]` and never deployed the rule. A MIXED string+map list was worse — it imported *enabled* but silently lost the string OR-alternatives.
+  - **Fix:** map a bare string/scalar list-item to `{ field:'message', operator:'contains', value: String(item) }` (mirroring `parseSelectionBlock`'s nested `keywords:` handler), so `combineOrBranches` OR-collapses same-field alternatives to one alternation regex. Object items still route through `parseSelectionBlock`; the list still goes through `combineOrBranches` (never a flat AND).
+- **`server/sigmaImporter.ts` (`combineOrBranches`) — `1 of them` / `1 of sel` over a single multi-condition selection was wrongly rejected.** With only one selection matching, `1 of them` ≡ `all of them` ≡ `selection` — a plain AND the flat-AND engine represents. But `combineOrBranches([[c1,c2]])` has `flat.length===2` and `everyBranchSingle===false` (the lone branch has 2 conditions), so it skipped the same-field-collapse guard and threw the "OR cannot be represented" error — while the parallel `all of` path imported the identical rule fine.
+  - **Fix:** short-circuit `if (nonEmpty.length === 1) return nonEmpty[0];` — a single branch is never an OR, it is that selection's AND.
+  - **Runtime-proven:** the keyword list imports as `{field:'message', operator:'regex', value:'(?i)(?:password dump|mimikatz)'}`; the single-selection `1 of them` imports as its two ANDed `message contains` conditions. Both threw on the pre-fix build (git-stashed).
+- **Security regression invariant #602** added (and #296 updated to the new array-branch shape). Security gate: **1,156 passed, 0 failed**. `tsc --noEmit` clean.
+- The client React contracts (status/enum vocab, query keys, role guards, list caps) + REST input validation lane traced fully clean this round, as did the correlation compile-vs-interpret operator parity, threshold/window logic, Sigma condition compilation, and the full UEBA baseline/z-score/dedup/risk-decay math.
+
 ## [2.501.0] - 2026-07-24
 
 ### Fixed — Round 358: ExQL `NOT user:`/`NOT action:` inverted (HIGH) + two Go firewall level mis-claims (MEDIUM/LOW)
