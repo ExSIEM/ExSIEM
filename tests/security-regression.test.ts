@@ -7940,6 +7940,31 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "soarEngine.ts: a wait step's timeout must be floored at its (capped) duration + margin so the pause can elapse");
 }
 
+// ── 611. Go auditd/Cisco/web-log category+level+source parity vs Node (Round 370) ──
+{
+  // Three more Go firehose parsers actively mis-claimed category/level/source vs the
+  // Node reference on lines they claim (parity CI checks only identity fields):
+  // (1) parseAuditd hardcoded category "audit" + inferred level from the body → auth/
+  // exec records filed as generic "audit" and AVC/USER_ERR downgraded to info;
+  // (2) parseCiscoIOS left category "network" and only flipped to firewall on a keyword
+  // → SEC/AAA auth, BGP/OSPF routing, LINK link-state all "network", and Built/permit
+  // over-claimed as firewall; (3) parseWebLog emitted source "web"/category "web" for
+  // every line → 401/403 auth failures not category "authentication", source ≠ webserver.
+  const pg = read("go-processor/internal/parser/parser.go");
+  ok(/reAuditAuthType = regexp\.MustCompile\(`USER_AUTH\|USER_LOGIN\|USER_ACCT\|CRED_ACQ\|USER_ERR`\)/.test(pg) &&
+     /reAuditWarnType = regexp\.MustCompile\(`USER_ERR\|ANOM\|AVC\|SELINUX_ERR`\)/.test(pg) &&
+     /category = "authentication"[\s\S]{0,120}category = "process"/.test(pg),
+    "parser.go: parseAuditd must derive category/level from the record type (Node parity)");
+  ok(/if status == 401 \|\| status == 403 \{\s*\n\s*category = "authentication"/.test(pg) &&
+     /Source:     "webserver"/.test(pg),
+    "parser.go: parseWebLog must set category=authentication for 401/403 and source=webserver (Node parity)");
+  const vg = read("go-processor/internal/parser/vendors.go");
+  ok(/reCiscoAuthFac  = regexp\.MustCompile\(`\^\(SEC\|AAA\|AUTH\|LOGIN\|SSH\)`\)/.test(vg) &&
+     /reCiscoRouteFac = regexp\.MustCompile\(`\^\(BGP\|OSPF\|EIGRP\|ISIS\|RIP\)`\)/.test(vg) &&
+     /case reCiscoRouteFac\.MatchString\(facUp\):\s*\n\s*category = "routing"/.test(vg),
+    "vendors.go: parseCiscoIOS must derive category from facility/mnemonic family (auth/routing/network_link) — Node parity");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

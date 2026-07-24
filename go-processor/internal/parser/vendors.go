@@ -18,6 +18,16 @@ import (
 
 var (
 	reCiscoFac   = regexp.MustCompile(`%(\w+)-(\d)-([\w_]+):\s*(.*)`)
+	// Cisco category by facility/mnemonic family, mirroring Node parseCiscoSyslog.
+	// The Go port left category "network" and only ever flipped to "firewall" on a
+	// keyword, so SEC/AAA auth, BGP/OSPF routing and LINK link-state events were all
+	// filed as generic "network", and "Built"/"permit" lines were over-claimed as
+	// firewall (Node keeps their facility category; firewall is deny/drop/teardown only).
+	reCiscoAuthFac  = regexp.MustCompile(`^(SEC|AAA|AUTH|LOGIN|SSH)`)
+	reCiscoAuthMnem = regexp.MustCompile(`AUTH|LOGIN|PASSWORD`)
+	reCiscoRouteFac = regexp.MustCompile(`^(BGP|OSPF|EIGRP|ISIS|RIP)`)
+	reCiscoLinkFac  = regexp.MustCompile(`^(LINK|LINE|ETHER|IF|PORT)`)
+	reCiscoFwMsg    = regexp.MustCompile(`(?i)deny|drop|teardown`)
 	reAsaConn    = regexp.MustCompile(`\bfor\s+\w+:([\d.]+)/(\d+).*?\bto\s+\w+:([\d.]+)/(\d+)`)
 	reFtdKV      = regexp.MustCompile(`\b(SrcIP|DstIP|SrcPort|DstPort|Protocol):\s*([^,\s]+)`)
 	reCiscoUser  = regexp.MustCompile(`\bUser\s*<([^>]+)>|\[user:\s*([^\]]+)\]|\buser\s*=\s*([\w.@\\-]+)`)
@@ -75,7 +85,7 @@ func parseCiscoIOS(line string) *ParsedLog {
 	if m == nil {
 		return nil
 	}
-	facility, sevStr, msg := m[1], m[2], m[4]
+	facility, sevStr, mnemonic, msg := m[1], m[2], m[3], m[4]
 	sev, _ := strconv.Atoi(sevStr)
 	level := "info"
 	if sev <= 3 {
@@ -83,9 +93,23 @@ func parseCiscoIOS(line string) *ParsedLog {
 	} else if sev <= 5 {
 		level = "warn"
 	}
+	// Category from facility/mnemonic family (Node parity), derived BEFORE any
+	// firewall keyword check; firewall is deny/drop/teardown only.
+	facUp := strings.ToUpper(facility)
+	category := "network"
+	switch {
+	case reCiscoAuthFac.MatchString(facUp) || reCiscoAuthMnem.MatchString(strings.ToUpper(mnemonic)):
+		category = "authentication"
+	case reCiscoRouteFac.MatchString(facUp):
+		category = "routing"
+	case reCiscoLinkFac.MatchString(facUp):
+		category = "network_link"
+	case reCiscoFwMsg.MatchString(msg):
+		category = "firewall"
+	}
 	p := &ParsedLog{
 		Timestamp: time.Now().UTC(), Source: "cisco-" + strings.ToLower(facility),
-		Level: level, Category: "network", Message: msg,
+		Level: level, Category: category, Message: msg,
 		ParserUsed: "cisco", RawLine: line,
 	}
 	// ASA connection lines: directional "for outside:IP/port to inside:IP/port"
@@ -132,17 +156,17 @@ func parseCiscoIOS(line string) *ParsedLog {
 			}
 		}
 	}
+	// Action is informational (not a parity-checked field) and is set independently
+	// of category: a "permit"/"Built" line records action=allowed but keeps its
+	// facility category (Node does not reclassify those as firewall).
 	switch {
 	case strings.Contains(strings.ToLower(msg), "deny"), strings.Contains(strings.ToLower(msg), "denied"),
 		strings.Contains(strings.ToLower(msg), "drop"), strings.Contains(strings.ToLower(msg), "block"):
 		p.Action = "blocked"
-		p.Category = "firewall"
 	case strings.Contains(msg, "Teardown"):
 		p.Action = "teardown"
-		p.Category = "firewall"
 	case strings.Contains(msg, "Built"), strings.Contains(strings.ToLower(msg), "permit"):
 		p.Action = "allowed"
-		p.Category = "firewall"
 	}
 	return p
 }

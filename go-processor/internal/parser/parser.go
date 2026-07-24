@@ -70,6 +70,14 @@ var (
 	reWebLog = regexp.MustCompile(`^(\S+)\s+\S+\s+(\S+)\s+\[([^\]]+)\]\s+"([^"]+)"\s+(\d{3})\s+(\d+|-)`)
 	// Auditd
 	reAudit = regexp.MustCompile(`^type=(\w+)\s+msg=audit\([\d.]+:\d+\):\s+(.*)$`)
+	// auditd category/level derive from the record TYPE (m[1]), mirroring Node
+	// parseAuditd: USER_AUTH/… → authentication, EXECVE/SYSCALL/PROCTITLE → process,
+	// and USER_ERR/ANOM/AVC/SELINUX_ERR → warn. The Go port hardcoded category
+	// "audit" and inferred level from the message body, so every auth/exec record was
+	// filed under generic "audit" and AVC/USER_ERR denials were downgraded to info.
+	reAuditAuthType = regexp.MustCompile(`USER_AUTH|USER_LOGIN|USER_ACCT|CRED_ACQ|USER_ERR`)
+	reAuditExecType = regexp.MustCompile(`EXECVE|SYSCALL|PROCTITLE`)
+	reAuditWarnType = regexp.MustCompile(`USER_ERR|ANOM|AVC|SELINUX_ERR`)
 	// Windows Event (text)
 	reWinText = regexp.MustCompile(`EventID:(\d+)`)
 	// Windows Event (XML)
@@ -365,11 +373,20 @@ func parseWebLog(line string) *ParsedLog {
 	if user == "-" { // access-log ident/auth "-" means no user, not a literal username
 		user = ""
 	}
+	// Mirror Node parseWebAccessLog: a 401/403 access-log entry is an auth failure /
+	// forbidden, category "authentication" (not "web"), and the source is "webserver".
+	// The Go port emitted source "web" / category "web" for every line, so a brute-force
+	// / authz detection keyed on category=authentication or source=webserver missed
+	// Go-ingested 401/403s.
+	category := "web"
+	if status == 401 || status == 403 {
+		category = "authentication"
+	}
 	return &ParsedLog{
 		Timestamp:  time.Now().UTC(),
-		Source:     "web",
+		Source:     "webserver",
 		Level:      level,
-		Category:   "web",
+		Category:   category,
 		Message:    m[4],
 		SourceIP:   m[1],
 		User:       user,
@@ -389,11 +406,23 @@ func parseAuditd(line string) *ParsedLog {
 	if user == "" {
 		user = kv["uid"]
 	}
+	// Category + level from the record type (Node parity), not the message body.
+	auditType := m[1]
+	category := "audit"
+	if reAuditAuthType.MatchString(auditType) {
+		category = "authentication"
+	} else if reAuditExecType.MatchString(auditType) {
+		category = "process"
+	}
+	level := "info"
+	if reAuditWarnType.MatchString(auditType) {
+		level = "warn"
+	}
 	return &ParsedLog{
 		Timestamp:  time.Now().UTC(),
 		Source:     "auditd",
-		Level:      inferLevel(m[2]),
-		Category:   "audit",
+		Level:      level,
+		Category:   category,
 		Message:    m[2],
 		User:       user,
 		Action:     kv["op"],

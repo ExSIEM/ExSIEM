@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.511.0] - 2026-07-24
+
+### Fixed — Round 370: three more Go firehose parsers mis-claimed category/level/source vs the Node lane (MED, Go↔Node parity)
+The Go log-processor writes `level`/`category`/`source` authoritatively; the parity CI enforces only identity fields, so divergences on lines Go actively claims are uncaught. Three confirmed mis-claims (none in the previously-fixed set):
+- **`go-processor/internal/parser/parser.go` (`parseAuditd`) — category hardcoded `"audit"`, level inferred from the message body.** Node `parseAuditd` (`logParsers.ts`) derives category from the audit record **type** (`USER_AUTH`/`USER_LOGIN`/`USER_ACCT`/`CRED_ACQ`/`USER_ERR`→`authentication`; `EXECVE`/`SYSCALL`/`PROCTITLE`→`process`; else `audit`) and level from the type (`USER_ERR`/`ANOM`/`AVC`/`SELINUX_ERR`→`warn`, else `info`). So every auditd authentication and process-exec event was filed under generic `audit` in the Go firehose, and SELinux AVC / USER_ERR records were downgraded to `info`. **Fix:** extract the type from `reAudit` group 1 and mirror Node (new `reAuditAuthType`/`reAuditExecType`/`reAuditWarnType`).
+- **`go-processor/internal/parser/vendors.go` (`parseCiscoIOS`) — category left `"network"`, only flipped to `"firewall"` on a keyword.** Node `parseCiscoSyslog` derives category from the facility/mnemonic family: `^(SEC|AAA|AUTH|LOGIN|SSH)` (or mnemonic `AUTH|LOGIN|PASSWORD`)→`authentication`, `^(BGP|OSPF|EIGRP|ISIS|RIP)`→`routing`, `^(LINK|LINE|ETHER|IF|PORT)`→`network_link`, and `firewall` only on `deny|drop|teardown`. So a `%SEC-6-IPACCESSLOGP`, `%OSPF-5-ADJCHG`, or `%LINK-3-UPDOWN` was `network` in Go vs authentication/routing/network_link in Node, and a `Built`/`permit` line was over-claimed as `firewall` (Node keeps its facility category). **Fix:** ported the family heuristics (derived before any firewall check; the trailing keyword switch now sets only the informational `Action`, not category).
+- **`parser.go` (`parseWebLog`) — source `"web"`, category `"web"` for every line.** Node `parseWebAccessLog` uses `source="webserver"` and reclassifies a `401`/`403` as `category="authentication"`. So a brute-force / authz detection keyed on `category=authentication` or `source=webserver` missed Go-ingested 401/403s. **Fix:** `category="authentication"` for status 401/403, and `source="webserver"`.
+- **Proven via `go test`:** auditd `USER_AUTH`→authentication/info, `SYSCALL`→process/info, `AVC`→audit/warn; Cisco `%OSPF`→routing, `%SEC`+permit→authentication (not firewall), `%LINK`→network_link, `%ASA` deny→firewall, `%ASA` Built→network (not firewall); web `403`→authentication/webserver, `200`→web/webserver — all matching the Node reference.
+- **Security regression invariant #611** added. Security gate: **1,184 passed, 0 failed**; `go build ./...` + `go test ./internal/parser/` green; `tsc --noEmit` clean.
+- The ExQL engine (operator semantics, aggregation parity, tier fan-out/merge, date functions), the hunt/search endpoints, and the ingest/batch-writer/quota path traced clean this round; the divergences were all Go-side.
+
 ## [2.510.0] - 2026-07-24
 
 ### Fixed — Round 368: SOAR wait-step timeout floor was defeated by the seeder, so IR "wait" steps failed every run (MEDIUM, execution-integrity / false failure)
