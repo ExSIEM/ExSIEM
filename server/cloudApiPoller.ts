@@ -330,9 +330,22 @@ async function pollSource(source: any): Promise<void> {
     // cloud-API event persisted with level defaulted to "info" and routed to the
     // LOW priority lane regardless of its true severity, and the raw event body
     // was dropped. Map the cloud severity vocabulary into the level enum.
-    const rawSeverity = String(evt.severity || evt.level || "info").toLowerCase();
+    // Prefer `severity`, falling through to `level` only when severity is truly
+    // absent (null/undefined/"") — NOT when it's the number 0, which `|| ` would
+    // wrongly drop (0 = debug on the 0–10 scale below).
+    const sevRaw = (evt.severity ?? "") !== "" ? evt.severity : (evt.level ?? "info");
+    const rawSeverity = String(sevRaw).toLowerCase();
+    // A NUMERIC severity (e.g. severity: 9) stringifies to "9", matched none of the
+    // word branches below, and silently collapsed to "info" — misrouting the entire
+    // warn/error band to the LOW-priority lane. Map 0–10 numerics on the same
+    // higher-worse scale the generic-JSON parser's normalizeLevel uses (8|9|10→error,
+    // 4|5|6|7→warn, 0|1→debug, 2|3→info). The word vocabulary is kept AS-IS — cloud
+    // "high" = error here (unlike syslog "high" = warn), which is intentional.
+    const numSev = /^(\d|10)$/.test(rawSeverity) ? Number(rawSeverity) : NaN;
     const level: "error" | "warn" | "info" | "debug" =
-      rawSeverity === "critical" || rawSeverity === "high" || rawSeverity === "error" ? "error"
+      !Number.isNaN(numSev)
+        ? (numSev >= 8 ? "error" : numSev >= 4 ? "warn" : numSev <= 1 ? "debug" : "info")
+      : rawSeverity === "critical" || rawSeverity === "high" || rawSeverity === "error" ? "error"
       : rawSeverity === "medium" || rawSeverity === "warn" || rawSeverity === "warning" ? "warn"
       : rawSeverity === "debug" ? "debug"
       : "info";

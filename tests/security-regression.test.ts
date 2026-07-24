@@ -6918,8 +6918,9 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // (Splunk custom, Umbrella, Cloudflare) must surface an overflow warning so the
   // loss is never silent.
   const edr = stripComments(read("server/edrCollectors.ts"));
-  ok(/splunkSearch \?\? "search index=main earliest=-5m \| sort 200 _time"/.test(edr),
-    "edrCollectors.ts: Splunk default search must sort ascending by _time (not `| head 200`)");
+  ok(/splunkSearch \?\? "search index=main earliest=-5m";/.test(edr) &&
+     /const search   = `\$\{rawSearch\} \| sort 200 _time`;/.test(edr),
+    "edrCollectors.ts: Splunk search must sort ascending by _time (default AND custom, not `| head 200`)");
   ok((edr.match(/hit the \d+.*page cap/g) || []).length >= 3,
     "edrCollectors.ts: Splunk, Umbrella, and Cloudflare must warn when the page cap is hit (non-silent watermark loss)");
 }
@@ -7253,6 +7254,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const pb = stripComments(read("server/outOfBoxPlaybooks.ts"));
   ok(/name: "Block Destination IP"[\s\S]{0,320}field: "destinationIp"/.test(pb),
     "outOfBoxPlaybooks.ts: Data-Exfiltration 'Block Destination IP' step must target field:'destinationIp' (not fall through to sourceIp)");
+}
+
+// ── 573. Splunk poller forces ascending _time on custom searches too (no burst loss) (Round 338) ──
+{
+  // The default search carried `| sort 200 _time` (ascending → cap keeps oldest →
+  // watermark drains), but a user-supplied `splunkSearch` was sent verbatim. A
+  // newest-first custom search returned the NEWEST 200 and the watermark jumped to
+  // ~now, permanently skipping the older tail of any >200 window. Force the ascending
+  // sort on EVERY search by appending it to the raw search.
+  const ec = stripComments(read("server/edrCollectors.ts"));
+  ok(/const rawSearch = c\.extraConfig\?\.splunkSearch \?\? "search index=main earliest=-5m";/.test(ec) &&
+     /const search   = `\$\{rawSearch\} \| sort 200 _time`;/.test(ec),
+    "edrCollectors.ts: pollSplunk must append `| sort <cap> _time` to the custom splunkSearch (ascending drain), not send it verbatim");
+}
+
+// ── 574. cloud_api poller maps NUMERIC severity (not just words) to the level enum (Round 338) ──
+{
+  // A numeric severity (severity: 9) stringified to "9", matched no word branch, and
+  // silently became "info" — misrouting the whole warn/error band to the LOW lane.
+  // Map numerics on the 0–10 higher-worse scale (like the generic-JSON normalizeLevel),
+  // and don't let a falsy numeric 0 be dropped by `||`.
+  const cp = stripComments(read("server/cloudApiPoller.ts"));
+  ok(/const numSev = \/\^\(\\d\|10\)\$\/\.test\(rawSeverity\) \? Number\(rawSeverity\) : NaN;/.test(cp) &&
+     /numSev >= 8 \? "error" : numSev >= 4 \? "warn" : numSev <= 1 \? "debug" : "info"/.test(cp),
+    "cloudApiPoller.ts: numeric severity must map on the 0–10 scale, not collapse to info");
+  ok(/const sevRaw = \(evt\.severity \?\? ""\) !== "" \? evt\.severity : \(evt\.level \?\? "info"\);/.test(cp),
+    "cloudApiPoller.ts: numeric severity 0 must be preserved (not dropped by ||), falling through only when truly absent");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

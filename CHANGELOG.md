@@ -2,6 +2,40 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.481.0] - 2026-07-24
+
+### Fixed (Round 338 — cloud-connector backlog: Splunk custom-search drain + cloud_api numeric severity)
+Targeted re-verification of a deferred cloud-connector backlog against current
+source: two still-real defects fixed, two honestly-deferred.
+
+- **Splunk custom-search dropped the older tail of any >page-cap window (MEDIUM-HIGH
+  — silent data loss).** The Round-318 fix made the DEFAULT poll search
+  ascending-by-`_time` (`| sort 200 _time`) so its 200-result cap returns the oldest
+  200 and the watermark drains. But a user-supplied `extraConfig.splunkSearch` was
+  sent verbatim; a raw Splunk search is newest-first, so a window with >200 matches
+  returned the newest 200 and advanced the watermark to ~now, permanently skipping
+  the rest (only a warning was logged). Fixed by appending `| sort 200 _time`
+  (standard SPL, idempotent) to EVERY search — custom included — so the cap always
+  returns the oldest N and the window drains over successive polls
+  (`edrCollectors.ts` pollSplunk).
+- **cloud_api numeric severity collapsed to `info` (MEDIUM).** `cloudApiPoller.ts`
+  mapped severity with a word-only vocabulary, so a numeric `severity: 9` stringified
+  to `"9"`, matched nothing, and became `info` — routing the entire warn/error band
+  to the LOW-priority lane. Fixed with a numeric branch on the same 0–10 higher-worse
+  scale the generic-JSON parser's `normalizeLevel` uses (`8|9|10→error`, `4–7→warn`,
+  `0|1→debug`, `2|3→info`), keeping the cloud word vocab as-is (cloud `high` = error,
+  intentionally unlike syslog `high` = warn) and preserving a falsy numeric `0` that
+  `||` used to drop (falls through to `level` only when severity is truly absent).
+- **Umbrella and Cloudflare pollers** share the same cap-and-advance shape, but a
+  provably-correct drain requires undocumented vendor pagination/ordering semantics
+  (Umbrella `/activity` offset behavior; Cloudflare Logpull's unspecified order).
+  They are already honestly mitigated (overflow `log.warn` + shorten-interval advice)
+  and are left deferred rather than fixed by guessing a vendor API.
+- **Logic-proven** (18/18: numeric 0–10 parity with `normalizeLevel`, numeric 0
+  preserved, empty-severity fall-through to `level`, cloud word vocab intact, Splunk
+  ascending sort appended to custom searches). New invariants **#573/#574**; security
+  gate **1,091/1,091**; tsc clean.
+
 ## [2.480.0] - 2026-07-24
 
 ### Fixed (Round 336 — close backlog: SOAR data-exfil wrong-target + ExQL dateadd/datediff month/year)

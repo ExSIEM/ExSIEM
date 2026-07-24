@@ -1187,15 +1187,17 @@ export async function pollPaloAlto(c: EdrCollector): Promise<{ events: BatchLogE
 export async function pollSplunk(c: EdrCollector): Promise<{ events: BatchLogEntry[]; cursor: string }> {
   const baseUrl  = c.baseUrl ?? "https://localhost:8089";
   const token    = c.apiToken ?? "";
-  // Order ASCENDING by _time (`| sort 200 _time`), NOT `| head 200`. A raw Splunk
-  // search returns newest-first, so `head 200` kept the NEWEST 200 of the window;
-  // the watermark below (max _time) then jumped to ~now and the next poll's
-  // earliest_time skipped every older event beyond the 200 cap — permanent silent
-  // loss whenever a poll window held >200 matches. Ascending order makes the cap
-  // return the OLDEST 200 so the watermark = the 200th-oldest and the window drains
-  // over successive polls with no gap. (A user-supplied splunkSearch that is
-  // newest-first is still lossy — see the >=count overflow warning below.)
-  const search   = c.extraConfig?.splunkSearch ?? "search index=main earliest=-5m | sort 200 _time";
+  // Force ASCENDING-by-_time order (`| sort 200 _time`) on EVERY search — the default
+  // AND a user-supplied splunkSearch. A raw Splunk search returns newest-first, so at
+  // the 200 page cap it kept the NEWEST 200 of the window; the watermark below
+  // (max _time) then jumped to ~now and the next poll's earliest_time skipped every
+  // older event beyond the cap — permanent silent loss whenever a window held >200
+  // matches. Previously only the default literal carried the sort, so a custom
+  // splunkSearch stayed lossy. Appending `| sort 200 _time` (standard SPL, idempotent
+  // if the search already sorts) makes the cap return the OLDEST 200 so the watermark
+  // = the 200th-oldest and the window drains over successive polls with no gap.
+  const rawSearch = c.extraConfig?.splunkSearch ?? "search index=main earliest=-5m";
+  const search   = `${rawSearch} | sort 200 _time`;
   const cur      = cursor(c);
 
   // Create a one-shot search job
