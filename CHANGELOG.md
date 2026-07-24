@@ -2,6 +2,15 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.514.0] - 2026-07-24
+
+### Fixed — Round 373: secure full-tenant backup create/delete emitted no audit event (MED, egress accountability / chain-of-custody)
+- **`server/routes/socOperations.ts` (`POST /api/soc/backups/secure/create`, `DELETE /api/soc/backups/secure/:id`) — the most sensitive data-egress path left no queryable audit trail.** The create route writes the tenant's **entire** dataset — including encrypted credential material (`users.passwordHash`/`mfaSecret`/`backupCodes`, `apiKeys.keyHash`, `integrationConnectors.config`) plus offenses/alerts/login/audit-events — to an encrypted file via `createSecureBackup`, and the delete route destroys that artifact. Neither emitted a `DATA_EXPORT` (or any) audit event; the only trace was a winston line, which is not the queryable `security_audit_events` trail the audit UI / compliance queries read. Every sibling egress path already audits: `backupRoutes.ts` (`backup_created`/`backup_downloaded`/`table_exported`, with a comment that "bulk export/snapshot must leave a record"), the forensic-bundle and report-download routes, and `socOperations.ts`'s own `iocs_exported`/`offense_evidence_exported`. An admin could repeatedly snapshot the whole tenant to disk with zero accountability record.
+- **Fix:** emit `auditLog(SecurityEvents.DATA_EXPORT, { action: "secure_backup_created", backupId, totalRecords, sizeBytes, tenantId }, req)` after a successful create, and `secure_backup_deleted` on the delete route, mirroring `backupRoutes.ts`. `data_export` is in `DURABLE_AUDIT_EVENTS`, so it dual-writes to the queryable `security_audit_events` table.
+- **Runtime-proven vs live Postgres:** invoking the real `auditLog` with the create route's payload lands a queryable `security_audit_events` row (`event_type=data_export`, `details.action=secure_backup_created`) — not just a winston line.
+- **Security regression invariant #614** added. Security gate: **1,190 passed, 0 failed**; `tsc --noEmit` clean.
+- The rest of Lane B (compliance run evaluation + evidence-based framework report, reportGenerator metrics/MTTR, forensic bundle HMAC/chain-of-custody/verify, export truncation surfacing, tenant scoping across backup/export routes) and all of Lane A (IOC IPv4/IPv6 canonicalization, domain boundary matching, detection_count keying, fingerprint dedup, offense stitch locking, threshold recount) traced clean. A LOW item — full-backup row truncation surfaced only inside the downloaded file, not the API/history response, despite a comment claiming otherwise — was deferred to backlog.
+
 ## [2.513.0] - 2026-07-24
 
 ### Fixed — Round 372: UI-created Slack notification channels never delivered + leaked their webhook in cleartext (HIGH delivery break + MED secret exposure)

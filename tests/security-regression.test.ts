@@ -7998,6 +7998,22 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes.ts: maskChannelSecrets must mask slackWebhook (a bearer credential leaked in cleartext on GET)");
 }
 
+// ── 614. Secure-backup create/delete emit a DATA_EXPORT audit event (Round 373) ──
+{
+  // The secure-backup routes write the tenant's ENTIRE dataset — incl. encrypted
+  // credential material (users.passwordHash/mfaSecret, apiKeys.keyHash,
+  // integrationConnectors.config) — to disk, but emitted NO queryable audit event,
+  // unlike every sibling egress path (plain backup, forensic bundle, IOC/offense
+  // export). An admin could repeatedly dump the whole tenant with only a winston line
+  // (not the audit trail). Both routes must emit SecurityEvents.DATA_EXPORT (a durable
+  // event → security_audit_events), mirroring backupRoutes.ts.
+  const so = stripComments(read("server/routes/socOperations.ts"));
+  ok(/auditLog\(SecurityEvents\.DATA_EXPORT, \{ action: "secure_backup_created"/.test(so),
+    "socOperations.ts: secure-backup create must emit a DATA_EXPORT audit event (full-tenant snapshot egress)");
+  ok(/auditLog\(SecurityEvents\.DATA_EXPORT, \{ action: "secure_backup_deleted"/.test(so),
+    "socOperations.ts: secure-backup delete must emit a DATA_EXPORT audit event (chain-of-custody)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

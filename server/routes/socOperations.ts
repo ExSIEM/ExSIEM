@@ -1113,6 +1113,15 @@ router.post("/backups/secure/create", isAuthenticated, enforceTenantIsolation, a
       (req as any).tenantId,
     );
 
+    // Audit: a secure backup writes the tenant's ENTIRE dataset — including encrypted
+    // credential material (users.passwordHash/mfaSecret/backupCodes, apiKeys.keyHash,
+    // integrationConnectors.config) plus offenses/alerts/audit-events — to disk. Bulk
+    // data egress is audit-critical everywhere else (the plain-backup, forensic, and
+    // IOC/offense-export routes all emit DATA_EXPORT); this, the MOST sensitive
+    // snapshot path, was the one privileged egress with no queryable audit record (a
+    // winston line is not the audit trail). Mirror backupRoutes.ts.
+    auditLog(SecurityEvents.DATA_EXPORT, { action: "secure_backup_created", backupId: metadata.id, totalRecords: metadata.totalRecords, sizeBytes: metadata.sizeBytes, tenantId: (req as any).tenantId }, req);
+
     // Never return the passphrase
     res.json({
       success: metadata.status === "completed",
@@ -1197,6 +1206,8 @@ router.delete("/backups/secure/:id", isAuthenticated, enforceTenantIsolation, as
     const { deleteSecureBackup } = await import("../secureBackupService");
     const deleted = await deleteSecureBackup(req.params.id, (req as any).tenantId);
     if (!deleted) return res.status(404).json({ error: "Backup not found" });
+    // Destroying a full-tenant snapshot artifact is a chain-of-custody event — record it.
+    auditLog(SecurityEvents.DATA_EXPORT, { action: "secure_backup_deleted", backupId: req.params.id, tenantId: (req as any).tenantId }, req);
     res.json({ success: true });
   } catch (error: any) {
     log.error(`Backup deletion failed: ${(error as any)?.message ?? String(error)}`, { stack: (error as any)?.stack });
