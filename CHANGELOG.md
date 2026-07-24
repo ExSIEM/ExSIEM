@@ -2,6 +2,15 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.487.0] - 2026-07-24
+
+### Fixed — Round 344: failed/denied/fraudulent Duo v2 MFA authentications silently downgraded to `info` (HIGH, inert detection)
+- **`server/logParsers.ts` — `parseDuo` severity mis-map (case + missing `denied`).** `parseDuo` reads Duo **Admin API v2**-shaped records (nested `user.name` / `access_device.ip`, epoch-seconds `timestamp`), and Duo v2 emits the `result` verdict **lowercase** (`success`/`failure`/`denied`/`fraud`/`error`) — as the codebase's own v2 poller (`edrCollectors.ts:1005`, "all lowercase in v2") normalizes and as `parseDuo`'s own comment states. But the level check compared **uppercase** (`obj.result === "FAILURE" || obj.result === "FRAUD"`) and **omitted `denied`**, so the fail branch never fired for real v2 input. Every failed, denied, or fraudulent MFA authentication was tagged `level:"info"` — identical to a routine success — sinking it below the `warn` floor that MFA-fraud / auth-failure / brute-force detection rules and dashboards key on. A user-reported *fraud* push (T1621 MFA abuse / account-compromise signal) was routed to the low-priority lane.
+  - **Fix:** lowercase-fold the verdict (`String(obj.result||"").toLowerCase()`, robust to either casing) and warn on `failure`/`denied`/`fraud`, matching the sibling poller. (The nearby `parseOkta` uppercase compare is correct — Okta system-log `outcome.result` *is* uppercase — and is left unchanged.)
+  - **Runtime-proven end-to-end via `parseLogLine` (12/12):** lowercase `fraud`/`failure`/`denied` → `warn`; `success`/`error` → `info`; uppercase `FRAUD` still folds to `warn` (no regression for any legacy uppercase producer). The un-patched parser mapped the three lowercase fail verdicts to `info`, confirmed by re-running the same proof against the stashed original.
+- **Security regression invariant #583** added. Security gate: **1,117 passed, 0 failed**. `tsc --noEmit` clean.
+- The incident/offense/case + UEBA/BLADE lane traced fully clean this round (scoring formulas, baseline windows, dedup, MTTR/status transitions, evidence mapping — no defect shipped).
+
 ## [2.486.0] - 2026-07-24
 
 ### Fixed — Round 343: ExQL `tail N | head M` returned the newest M rows instead of the oldest-region rows (HIGH, wrong results)

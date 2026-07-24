@@ -2976,9 +2976,17 @@ function parseDuo(obj: any): NormalizedLog | null {
     && /^(push|sms|phone|passcode|duo_mobile_passcode|U2F|webauthn|hardware)/i.test(obj.factor);
   if (!hasDuoFactor && !obj.integration && !obj.access_device && !obj.auth_device && obj.event_type === undefined) return null;
   if (!obj.result && !obj.factor && !obj.integration) return null;
+  // Duo Admin API v2 emits `result` LOWERCASE (success/failure/denied/fraud/error)
+  // — see the sibling v2 poller in edrCollectors.ts. The old uppercase compare
+  // ("FAILURE"/"FRAUD") never matched real v2 input AND omitted `denied`, so every
+  // failed / denied / fraudulent MFA auth was tagged `info` like a routine success,
+  // sinking it below the `warn` floor that MFA-fraud / auth-failure / brute-force
+  // detection and dashboards key on. Lowercase-fold (robust to either casing) and
+  // include `denied`.
+  const resultLc = String(obj.result || "").toLowerCase();
   return {
     timestamp: obj.timestamp ? new Date(obj.timestamp * 1000) : new Date(),
-    source: "duo", level: obj.result === "FAILURE" || obj.result === "FRAUD" ? "warn" : "info",
+    source: "duo", level: resultLc === "failure" || resultLc === "fraud" || resultLc === "denied" ? "warn" : "info",
     category: "authentication", message: `Duo ${obj.result || ""}: ${obj.reason || ""} via ${obj.factor || ""}`,
     sourceIp: obj.access_device?.ip, user: obj.user?.name || obj.email,
     // result is Duo's auth verdict (success/denied/fraud); event_type

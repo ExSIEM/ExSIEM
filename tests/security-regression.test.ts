@@ -7412,6 +7412,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "exqlEngine.ts: tailOnlyPlain reverse must precede the head/tail application loop");
 }
 
+// ── 583. parseDuo severity-maps Duo v2 lowercase result (failure/denied/fraud → warn) (Round 344) ──
+{
+  // Duo Admin API v2 emits `result` LOWERCASE (success/failure/denied/fraud/error),
+  // as the sibling v2 poller in edrCollectors.ts already normalizes. parseDuo used
+  // an uppercase compare ("FAILURE"/"FRAUD") that never matched real v2 input AND
+  // omitted `denied`, so failed/denied/fraudulent MFA auths were tagged `info` like a
+  // routine success — below the `warn` floor MFA-fraud / auth-failure detection keys
+  // on. Must lowercase-fold and include denied/failure/fraud. Runtime-proven via
+  // parseLogLine (12/12): lowercase fraud/failure/denied → warn, success/error → info.
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(/const resultLc = String\(obj\.result \|\| ""\)\.toLowerCase\(\);/.test(lp) &&
+     /resultLc === "failure" \|\| resultLc === "fraud" \|\| resultLc === "denied" \? "warn" : "info"/.test(lp),
+    "logParsers.ts: parseDuo must lowercase-fold Duo v2 result and warn on failure/denied/fraud");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
