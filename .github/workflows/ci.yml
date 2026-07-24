@@ -465,6 +465,8 @@ jobs:
         run: npx drizzle-kit push --force
       - name: Full install simulation (enterprise GPU scenario)
         run: npx tsx tests/full-install-simulation.ts
+      - name: Cold-start DDL race (concurrent lazy-init of /api/backups + /api/community/stats tables — no boot 500)
+        run: npx tsx tests/cold-start-ddl-race.test.ts
       - name: Offense stitch + evidence (v13 F-002/F-003 — one log→one offense, offense has source-log mapping)
         run: npx tsx tests/offense-stitch-and-evidence.test.ts
       - name: Fresh-boot detection gate (v14 F-001 — not-ready until correlation rules loaded)

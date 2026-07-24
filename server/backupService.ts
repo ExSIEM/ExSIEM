@@ -82,30 +82,45 @@ export interface BackupMetadata {
 // pattern. Rows are shared across `plain` (backupService) and `secure`
 // (secureBackupService) backups via the `kind` discriminator.
 let _backupTableReady = false;
+// Cache the in-flight init so concurrent callers (several browser requests hit
+// /api/backups the instant the page mounts, right after boot) await the SAME
+// creation instead of each firing DDL — bare `CREATE TABLE/INDEX IF NOT EXISTS`
+// run concurrently can still error in Postgres (duplicate pg_type key / tuple
+// concurrently updated), and a swallowed failure left the table half-made so the
+// follow-up SELECT 500'd. This was the cold-start 500 the UI click-through caught.
+let _backupTableInit: Promise<void> | null = null;
 export async function ensureBackupTable(): Promise<void> {
   if (_backupTableReady) return;
-  await db.execute(sql`
-    CREATE TABLE IF NOT EXISTS backup_records (
-      id TEXT PRIMARY KEY,
-      tenant_id TEXT NOT NULL,
-      kind TEXT NOT NULL DEFAULT 'plain',
-      status TEXT NOT NULL DEFAULT 'running',
-      tables JSONB NOT NULL DEFAULT '[]'::jsonb,
-      total_records INTEGER NOT NULL DEFAULT 0,
-      size_bytes BIGINT NOT NULL DEFAULT 0,
-      storage_path TEXT,
-      error TEXT,
-      created_by TEXT,
-      format_version TEXT,
-      sensitive_records INTEGER NOT NULL DEFAULT 0,
-      salt TEXT,
-      verification_hash TEXT,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-    )
-  `);
-  await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_backup_records_tenant_created ON backup_records (tenant_id, created_at DESC)`);
-  _backupTableReady = true;
+  if (!_backupTableInit) {
+    _backupTableInit = db.transaction(async (tx: typeof db) => {
+      // Serialize the DDL across cluster workers too: whoever holds the lock
+      // creates it; everyone else runs a genuine no-op after it already exists.
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('exsiem:backup_records'))`);
+      await tx.execute(sql`
+        CREATE TABLE IF NOT EXISTS backup_records (
+          id TEXT PRIMARY KEY,
+          tenant_id TEXT NOT NULL,
+          kind TEXT NOT NULL DEFAULT 'plain',
+          status TEXT NOT NULL DEFAULT 'running',
+          tables JSONB NOT NULL DEFAULT '[]'::jsonb,
+          total_records INTEGER NOT NULL DEFAULT 0,
+          size_bytes BIGINT NOT NULL DEFAULT 0,
+          storage_path TEXT,
+          error TEXT,
+          created_by TEXT,
+          format_version TEXT,
+          sensitive_records INTEGER NOT NULL DEFAULT 0,
+          salt TEXT,
+          verification_hash TEXT,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )
+      `);
+      await tx.execute(sql`CREATE INDEX IF NOT EXISTS idx_backup_records_tenant_created ON backup_records (tenant_id, created_at DESC)`);
+    }).then(() => { _backupTableReady = true; })
+      .catch((e: any) => { _backupTableInit = null; throw e; }); // reset so a transient failure can retry
+  }
+  await _backupTableInit;
 }
 
 function rowToPlainMeta(r: any): BackupMetadata {

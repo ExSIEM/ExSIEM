@@ -385,9 +385,29 @@ function buildSeedData(): SeedIOC[] {
 
 // ── Ensure tables exist ───────────────────────────────────────────────────────
 
+let _communityTablesReady = false;
+// Cache the in-flight DDL and serialize it with an advisory lock. On a cold boot
+// several requests hit the community endpoints at once; without this each ran the
+// CREATE TABLE/INDEX block concurrently, and a raced/caught DDL error left a table
+// or index half-created so the follow-up SELECT in /api/community/stats 500'd
+// (the cold-start 500 the UI click-through caught). Whoever holds the lock creates
+// everything; the rest run genuine no-ops after it exists.
+let _communityTablesInit: Promise<void> | null = null;
 async function ensureTables(): Promise<void> {
+  if (_communityTablesReady) return;
+  if (!_communityTablesInit) {
+    _communityTablesInit = ensureTablesOnce()
+      .then(() => { _communityTablesReady = true; })
+      .catch((e: any) => { _communityTablesInit = null; throw e; });
+  }
+  await _communityTablesInit;
+}
+
+async function ensureTablesOnce(): Promise<void> {
   try {
-    await db.execute(sql`
+    await db.transaction(async (tx: typeof db) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('exsiem:community_tables'))`);
+    await tx.execute(sql`
       CREATE TABLE IF NOT EXISTS community_shares (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         tenant_id TEXT NOT NULL,
@@ -410,12 +430,12 @@ async function ensureTables(): Promise<void> {
       )
     `);
     // Existing installs pre-date the honesty marker — add it idempotently.
-    await db.execute(sql`
+    await tx.execute(sql`
       ALTER TABLE community_shares
       ADD COLUMN IF NOT EXISTS is_simulated BOOLEAN DEFAULT FALSE
     `);
 
-    await db.execute(sql`
+    await tx.execute(sql`
       CREATE TABLE IF NOT EXISTS community_feed_config (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         tenant_id TEXT NOT NULL UNIQUE,
@@ -432,20 +452,22 @@ async function ensureTables(): Promise<void> {
     `);
 
     // Index for fast lookups
-    await db.execute(sql`
+    await tx.execute(sql`
       CREATE INDEX IF NOT EXISTS idx_community_shares_tenant
         ON community_shares (tenant_id)
     `);
-    await db.execute(sql`
+    await tx.execute(sql`
       CREATE INDEX IF NOT EXISTS idx_community_shares_hash
         ON community_shares (ioc_value_hash)
     `);
-    await db.execute(sql`
+    await tx.execute(sql`
       CREATE INDEX IF NOT EXISTS idx_community_shares_received
         ON community_shares (tenant_id, is_received)
     `);
+    });
   } catch (err: any) {
     log.warn(`ensureTables partial error (likely already exists): ${err?.message ?? String(err)}`, { stack: err?.stack });
+    throw err; // let ensureTables() reset its promise cache so a later call retries
   }
 }
 
