@@ -7603,6 +7603,42 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "offense-detail.tsx: SLACountdown terminal-state branch must include false_positive");
 }
 
+// ── 594. Go Suricata gate requires a corroborating field, not event_type alone (Round 353) ──
+{
+  // Go's parseJSON claimed ANY JSON with an `event_type` string as Suricata EVE,
+  // but Duo/Box/Malwarebytes/PingFederate/JumpCloud also emit `event_type` — so
+  // those vendor lines were mis-claimed source=suricata / category=ids / level=info
+  // (parserUsed="suricata" ⇒ stored, not punted), and any filter/retention gate
+  // keyed on source/category/level saw the wrong value. The Node reference
+  // (parseSuricataEVE) already guards with `event_type AND (src_ip|dest_ip|alert|
+  // proto|flow_id)`; the Go port dropped the second condition. Go must mirror it.
+  // Proven: a Duo auth-denied JSON no longer claims suricata; a real Suricata
+  // alert/flow still does.
+  const gp = read("go-processor/internal/parser/parser.go");
+  ok(/func suricataCorroborated\(obj map\[string\]interface\{\}\) bool/.test(gp),
+    "parser.go: must define suricataCorroborated mirroring the Node parseSuricataEVE guard");
+  ok(/obj\["event_type"\]\.\(string\); ok && suricataCorroborated\(obj\)/.test(gp),
+    "parser.go: Suricata gate must require event_type AND a corroborating field (not event_type alone)");
+  ok(/obj\["flow_id"\]/.test(gp) && /obj\["proto"\]/.test(gp) && /obj\["alert"\]/.test(gp),
+    "parser.go: suricataCorroborated must check the Suricata-specific fields (alert/proto/flow_id)");
+}
+
+// ── 595. normalizeLevel maps `very-high` to warn in BOTH Go and Node (Round 353) ──
+{
+  // `very-high` is the TOP CEF/ArcSight string severity. Go's normalizeLevel mapped
+  // it → warn, but Node's normalizeLevel regex omitted it, so it fell through to the
+  // default "info" — a Very-High CEF/LEEF line was `warn` in the Go firehose but
+  // `info` in the Node lane (a top-severity collapse, the exact class Node's own
+  // comment guards against). The two functions are meant to be in lockstep.
+  // Runtime-proven: a "Very-High" CEF line now parses to level=warn (pre-fix info).
+  const lp = read("server/logParsers.ts");
+  ok(/\/\^\(warn\|warning\|notice\|notification\|high\|very-high\|7\|6\|5\|4\)\$\//.test(lp),
+    "logParsers.ts: normalizeLevel warn-tier regex must include very-high (lockstep with Go)");
+  const gp2 = read("go-processor/internal/parser/parser.go");
+  ok(/case "warn", "warning", "notice", "high", "very-high":/.test(gp2),
+    "parser.go: normalizeLevel must map very-high to warn");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

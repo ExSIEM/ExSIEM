@@ -445,14 +445,42 @@ func parseIPTables(line string) *ParsedLog {
 	}
 }
 
+// suricataCorroborated mirrors the Node parseSuricataEVE guard (logParsers.ts):
+// `event_type` alone is insufficient to claim a line as Suricata — Duo, Box,
+// Malwarebytes, PingFederate, JumpCloud and other vendors also emit an
+// `event_type` field. Require at least one Suricata-specific corroborating field
+// (src_ip / dest_ip / alert / proto / flow_id). Without this, those vendor JSON
+// lines were mis-claimed as source=suricata / category=ids / level=info instead
+// of falling through to the honest generic-JSON classification, so any filter or
+// retention gate keyed on source/category/level saw the wrong values.
+func suricataCorroborated(obj map[string]interface{}) bool {
+	if s, _ := obj["src_ip"].(string); s != "" {
+		return true
+	}
+	if s, _ := obj["dest_ip"].(string); s != "" {
+		return true
+	}
+	if _, ok := obj["alert"]; ok {
+		return true
+	}
+	if _, ok := obj["proto"]; ok {
+		return true
+	}
+	if _, ok := obj["flow_id"]; ok {
+		return true
+	}
+	return false
+}
+
 func parseJSON(line string) *ParsedLog {
 	var obj map[string]interface{}
 	if err := json.Unmarshal([]byte(line), &obj); err != nil {
 		return nil
 	}
 
-	// Suricata EVE JSON
-	if et, ok := obj["event_type"].(string); ok {
+	// Suricata EVE JSON — event_type AND a corroborating Suricata field (see
+	// suricataCorroborated); event_type alone is claimed by other vendors too.
+	if et, ok := obj["event_type"].(string); ok && suricataCorroborated(obj) {
 		srcIP, _ := obj["src_ip"].(string)
 		dstIP, _ := obj["dest_ip"].(string)
 		msg := et

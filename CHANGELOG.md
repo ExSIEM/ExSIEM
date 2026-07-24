@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.495.0] - 2026-07-24
+
+### Fixed — Round 353: two Go↔Node parser-parity defects (HIGH source/category mislabel + MEDIUM top-severity collapse)
+- **`go-processor/internal/parser/parser.go` (`parseJSON`) — Go mis-claimed any JSON with an `event_type` string as Suricata EVE.** The Suricata gate was `if et, ok := obj["event_type"].(string); ok` — `event_type` presence *alone*. But Duo, Box, Malwarebytes, PingFederate, and JumpCloud all emit an `event_type` field, so their JSON was claimed as `source=suricata / category=ids / level=info` with `parserUsed="suricata"` (⇒ stored, not punted to the Node full-parse lane). Any detection/dashboard filter or retention gate keyed on `source`, `category`, or `level` therefore saw the wrong value — a Malwarebytes malware detection or a Duo/PingFederate auth *failure* looked like an `info`-level Suricata IDS event. The Node reference (`parseSuricataEVE`, logParsers.ts) already guards this: `if (!obj.event_type) return null; if (!obj.src_ip && !obj.dest_ip && !obj.alert && !obj.proto && !obj.flow_id) return null;` (comment: "event_type alone is insufficient since other vendors use it too"). The Go port had dropped the second condition.
+  - **Fix:** added `suricataCorroborated(obj)` mirroring the Node guard (require at least one of `src_ip`/`dest_ip`/`alert`/`proto`/`flow_id`) and gated the Suricata branch on `ok && suricataCorroborated(obj)`. Mis-matching vendor JSON now falls through to the honest generic-JSON classification instead of being mislabeled `suricata`/`ids`.
+  - **Proven (`go test`):** a Duo auth-denied JSON (`event_type:"authentication"`, no corroborating field) no longer claims `suricata`/`ids`; a real Suricata `alert` (src_ip+alert) and a `flow` event (src_ip+proto+flow_id) are still claimed as `suricata`.
+- **`server/logParsers.ts` (`normalizeLevel`) — the top CEF/ArcSight string severity `Very-High` collapsed to `info` in the Node lane.** The Go and Node `normalizeLevel` functions are documented to be kept in lockstep; Go maps `very-high` → `warn`, but Node's warn-tier regex `^(warn|warning|notice|notification|high|7|6|5|4)$` omitted `very-high`, so the highest string severity fell through to the default `info` — a `Very-High` CEF/LEEF line was `warn` in the Go firehose but `info` in Node, the exact top-severity collapse Node's own comment guards against.
+  - **Fix:** added `very-high` to Node's warn-tier regex, restoring lockstep with Go.
+  - **Runtime-proven:** a `Very-High` CEF line (`CEF:0|Imperva|SecureSphere|12|sig|Some Attack|Very-High|...`) now parses to `level=warn`; the pre-fix build (git-stashed) returned `info`.
+- **Security regression invariants #594 (Go Suricata corroboration guard) and #595 (very-high → warn lockstep in both `normalizeLevel`s)** added. Security gate: **1,142 passed, 0 failed**. `go build ./...` + `go test ./internal/parser/` green; `tsc --noEmit` clean.
+- The notification/integration-delivery + SOAR-executor lane traced fully clean this round (all 16 senders' escaping, retry/timeout/dedup/cooldown/concurrency, secret encrypt/mask round-trip, condition/branch evaluation — no defect shipped; the only residual items are the already-documented, deferred SOAR seed-contract mismatches).
+
 ## [2.494.0] - 2026-07-24
 
 ### Fixed — Round 352: ExQL `eventstats`/`streamstats` returned a row count instead of the statistic (HIGH, aggregation parity)
