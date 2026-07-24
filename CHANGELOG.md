@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.504.0] - 2026-07-24
+
+### Fixed — Round 361: four Go firehose parsers under-leveled events vs the Node lane (HIGH/MED, Go↔Node level parity)
+The Go log-processor writes `level` authoritatively; the parity CI (`tools/parity-go-node.mjs`) enforces only identity fields, so level/category divergences on lines Go actively claims are uncaught. Four confirmed active mis-claims:
+- **`go-processor/internal/parser/parser.go` (CloudTrail) — hardcoded `level:"info"` + over-broad gate.** Every denied/failed AWS API call (`AccessDenied`, `UnauthorizedOperation`, failed `ConsoleLogin`) — the security-relevant events — was `info` in Go vs `warn` in Node (`parseCloudTrail`, `isError = !!errorCode || consoleLoginFailed`). The gate (`eventSource` present-as-string, incl. `""`) also claimed non-AWS audit records (a Jira Cloud line carries `eventSource:""` and no AWS shape). **Fix:** require `eventName` + an AWS-distinctive corroborating field (`cloudTrailCorroborated`), set `level=warn` on an `errorCode` or a failed `ConsoleLogin`, and `category=authentication` for security events (`reCloudTrailSecurity`) — mirroring Node.
+- **`parser.go` (`eventIDToLevel`) — missing Windows 4740/4672.** Account lockout (**4740** → `error`) and special-privileges-assigned (**4672** → `warn`) fell through to `info` in the Go firehose vs the Node windows parser's mapping. **Fix:** added 4740 to the error case, 4672 to the warn case.
+- **`go-processor/internal/parser/vendors.go` (FortiGate) — read action keywords, not the explicit `level=` field.** Round 358 mirrored `parseFortiGateSyslog`, but the LIVE Node reference is `parseFortinet` (dispatched before it for any `logid=`/`devname=`/`devid=` line — i.e. every real FortiGate syslog line), which derives level from `level`→`severity`→`pri` (default `notice`→warn). So a `level=alert action=dropped` IPS hit was `warn` in Go vs `error` in Node, and a `level=notice action=accept` line was `info` vs `warn`. **Fix:** read the explicit severity field (`normalizeLevel(level||severity||pri||"notice")`), mirroring `parseFortinet`.
+- **`vendors.go` (Meraki) — no IDS branch.** A Meraki `security_event`/`ids-alerts`/`air_marshal` event was `info`/`firewall` in Go vs `warn`/`ids` in Node (`parseMeraki`, `isIDS ? warn/ids : info/firewall`). **Fix:** added the IDS branch (category=ids/level=warn) and dropped the deny/block→warn over-claim (Node records action=block but keeps level=info for a non-IDS flow deny).
+- **Proven via `go test`:** denied CloudTrail → warn/authentication (Jira no longer claimed as cloudtrail; successful call → info); `eventIDToLevel("4740")=error`, `("4672")=warn`; FortiGate `level=alert`→error, `level=notice`→warn; Meraki `security_event`→warn/ids.
+- **Security regression invariant #604** added (and #601 updated to the FortiGate `level=` form). Security gate: **1,161 passed, 0 failed**. `go build ./...` + `go test ./internal/parser/` green; `tsc --noEmit` clean.
+- The Node parser corpus (mid-tier + long-tail vendor parsers, timestamp helpers) traced clean this round; the divergences were all Go-side.
+
 ## [2.503.0] - 2026-07-24
 
 ### Fixed — Round 360: honeypot reactivation bypassed the cross-tenant path-collision guard (MEDIUM, tenant isolation)

@@ -501,18 +501,36 @@ func parseJSON(line string) *ParsedLog {
 		}
 	}
 
-	// CloudTrail
-	if src, ok := obj["eventSource"].(string); ok {
+	// CloudTrail — require eventName AND an AWS-distinctive corroborating field, and
+	// derive level from errorCode / a failed ConsoleLogin (mirrors Node parseCloudTrail).
+	// The old gate (`eventSource` present-as-string, incl. "") claimed non-AWS audit
+	// records — e.g. a Jira Cloud audit line carries eventSource:"" and no AWS shape —
+	// and hardcoded level:"info", so every AccessDenied / UnauthorizedOperation / failed
+	// ConsoleLogin (the security-relevant events) dropped to info in the firehose.
+	if name, ok := obj["eventName"].(string); ok && name != "" && cloudTrailCorroborated(obj) {
+		src, _ := obj["eventSource"].(string)
 		ts := parseTimestamp(obj)
 		uid := ""
 		if identity, ok := obj["userIdentity"].(map[string]interface{}); ok {
 			uid, _ = identity["userName"].(string)
 		}
 		ip, _ := obj["sourceIPAddress"].(string)
-		name, _ := obj["eventName"].(string)
+		errCode, _ := obj["errorCode"].(string)
+		level := "info"
+		if errCode != "" || cloudTrailConsoleLoginFailed(obj) {
+			level = "warn"
+		}
+		category := "cloud"
+		if reCloudTrailSecurity.MatchString(src + " " + name + " " + errCode) {
+			category = "authentication"
+		}
+		source := src
+		if source == "" {
+			source = "cloudtrail"
+		}
 		return &ParsedLog{
-			Timestamp: ts, Source: src, Level: "info",
-			Category: "cloud", Message: name,
+			Timestamp: ts, Source: source, Level: level,
+			Category: category, Message: name,
 			SourceIP: ip, User: uid, ParserUsed: "cloudtrail", RawLine: line,
 		}
 	}
@@ -734,11 +752,59 @@ func statusToLevel(code int) string {
 	}
 }
 
+// reCloudTrailSecurity mirrors the Node parseCloudTrail isSecurity test — a security-
+// relevant AWS API call (IAM/STS/auth/login/console/access/key/policy) → authentication.
+var reCloudTrailSecurity = regexp.MustCompile("(?i)IAM|STS|Auth|Login|Console|Access|Key|Policy|Security")
+
+// cloudTrailCorroborated mirrors the Node parseCloudTrail `looksAws` gate — eventName
+// alone is insufficient (other audit vendors emit it); require an AWS-distinctive field.
+func cloudTrailCorroborated(obj map[string]interface{}) bool {
+	if s, _ := obj["eventSource"].(string); strings.HasSuffix(s, "amazonaws.com") {
+		return true
+	}
+	if _, ok := obj["eventVersion"]; ok {
+		return true
+	}
+	if id, ok := obj["userIdentity"].(map[string]interface{}); ok {
+		if _, ok := id["arn"]; ok {
+			return true
+		}
+		if _, ok := id["type"]; ok {
+			return true
+		}
+	}
+	if _, ok := obj["requestParameters"]; ok {
+		return true
+	}
+	if _, ok := obj["recipientAccountId"]; ok {
+		return true
+	}
+	_, hasTime := obj["eventTime"]
+	_, hasIP := obj["sourceIPAddress"]
+	_, hasID := obj["userIdentity"]
+	return hasTime && hasIP && hasID
+}
+
+// cloudTrailConsoleLoginFailed mirrors Node: responseElements.ConsoleLogin == "Failure"
+// (a failed console login carries no errorCode, so level must key on this too).
+func cloudTrailConsoleLoginFailed(obj map[string]interface{}) bool {
+	if re, ok := obj["responseElements"].(map[string]interface{}); ok {
+		if cl, ok := re["ConsoleLogin"].(string); ok {
+			return strings.EqualFold(cl, "failure")
+		}
+	}
+	return false
+}
+
 func eventIDToLevel(id string) string {
 	switch id {
-	case "1102", "4649": // audit log cleared / replay attack detected — error tier
+	// audit log cleared / replay attack detected / account lockout — error tier.
+	// 4740 (lockout) was missing → an account-lockout event was under-leveled to
+	// info in the Go firehose vs error in the Node windows parser.
+	case "1102", "4649", "4740":
 		return "error"
-	case "4625", "4648", "4771", "4776":
+	// 4672 (special privileges assigned) was missing → info vs Node warn.
+	case "4625", "4648", "4771", "4776", "4672":
 		return "warn"
 	case "4688", "4720", "4728", "4732", "4756":
 		return "warn"

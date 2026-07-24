@@ -7744,16 +7744,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "exqlEngine.ts: action: shortcut must flip to negated operators under a NOT prefix");
 }
 
-// ── 601. Go firewall parsers derive level (not hardcoded/incomplete) — Node parity (Round 358) ──
+// ── 601. Go firewall parsers derive level from the explicit severity field — Node parity (Round 358→361) ──
 {
-  // FortiGate: the level test omitted `drop`/`dropped` and gated virus/attack on
-  // type==utm instead of subtype, so a dropped non-UTM packet was info in Go vs warn
-  // in Node. SonicWall: level was hardcoded "info", ignoring the bare 0-7 `pri=`, so
-  // a pri=1 "Ping of death blocked" was info in Go vs error in Node. Both are Go↔Node
-  // level mis-claims (same raw line, different level per pipeline). Proven via go test.
+  // SonicWall: level was hardcoded "info", ignoring the bare 0-7 `pri=` (Round 358).
+  // FortiGate: Round 358 mirrored parseFortiGateSyslog (action+subtype keywords), but
+  // the LIVE Node reference is parseFortinet (dispatched first for logid=/devname=
+  // lines), which reads the explicit `level`/`severity`/`pri` field — so a
+  // `level=alert` IPS hit was warn in Go but error in Node. Round 361 reads the
+  // explicit severity (level→severity→pri, default "notice"), mirroring parseFortinet.
+  // Both are Go↔Node level parity fixes, proven via go test.
   const v = read("go-processor/internal/parser/vendors.go");
-  ok(/strings\.Contains\(as, "drop"\)/.test(v) && /strings\.ToLower\(kv\["action"\]\) \+ strings\.ToLower\(kv\["subtype"\]\)/.test(v),
-    "vendors.go: FortiGate level must test action+subtype for deny/block/drop/virus/attack (Node parity)");
+  ok(/sev := kv\["level"\][\s\S]{0,200}sev = kv\["severity"\][\s\S]{0,120}sev = kv\["pri"\][\s\S]{0,120}level := normalizeLevel\(sev\)/.test(v),
+    "vendors.go: FortiGate level must derive from the explicit level/severity/pri field (parseFortinet parity), not action keywords");
   ok(/if pr, err := strconv\.Atoi\(kv\["pri"\]\); err == nil \{\s*level = priToLevel\(pr\)/.test(v),
     "vendors.go: SonicWall level must derive from pri= via priToLevel (not hardcoded info)");
 }
@@ -7790,6 +7792,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/const willBeActive = body\.isActive !== false;/.test(dr) &&
      /if \(body\.path !== undefined \|\| willBeActive\) \{\s*await assertHoneypotPathAvailable\(effectivePath, tenantId\);/.test(dr),
     "deceptionRoutes.ts: PATCH must re-run assertHoneypotPathAvailable whenever the honeypot will be active (reactivation), not only on path change");
+}
+
+// ── 604. Go CloudTrail/Windows/Meraki parsers derive level from event content — Node parity (Round 361) ──
+{
+  // CloudTrail: hardcoded level:"info" (a denied/failed AWS API call was info in Go vs
+  // warn in Node) and gated on `eventSource` present-as-string (claimed non-AWS records
+  // like Jira Cloud with eventSource:""). Windows eventIDToLevel omitted 4740 (account
+  // lockout → error) and 4672 (privileges → warn). Meraki had no IDS branch (a
+  // security_event/ids-alert was info/firewall vs warn/ids in Node). All Go↔Node level
+  // parity fixes; proven via go test.
+  const pg = read("go-processor/internal/parser/parser.go");
+  ok(/obj\["eventName"\]\.\(string\); ok && name != "" && cloudTrailCorroborated\(obj\)/.test(pg),
+    "parser.go: CloudTrail must require eventName + AWS corroboration (not eventSource present-as-string)");
+  ok(/if errCode != "" \|\| cloudTrailConsoleLoginFailed\(obj\)\s*\{\s*level = "warn"/.test(pg),
+    "parser.go: CloudTrail level must be warn on an errorCode / failed ConsoleLogin (Node parity)");
+  ok(/case "1102", "4649", "4740":/.test(pg) && /case "4625", "4648", "4771", "4776", "4672":/.test(pg),
+    "parser.go: eventIDToLevel must map 4740→error (lockout) and 4672→warn (privileges)");
+  const v = read("go-processor/internal/parser/vendors.go");
+  ok(/strings\.Contains\(line, "ids-alerts"\) \|\| strings\.Contains\(line, "security_event"\) \|\| strings\.Contains\(line, "air_marshal"\)/.test(v) &&
+     /p\.Category = "ids"\s*\n\s*p\.Level = "warn"/.test(v),
+    "vendors.go: Meraki must set category=ids/level=warn on an IDS/security event (Node parity)");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

@@ -258,19 +258,26 @@ func parseFortiGateKV(line string) *ParsedLog {
 		}
 		kv[f[1]] = v
 	}
-	// Mirror the Node reference (parseFortiGateSyslog, logParsers.ts): warn when
-	// /deny|block|drop|virus|attack/ matches action+subtype. The old exact-string
-	// set (deny/block/blocked/type==utm) missed `drop`/`dropped` (a dropped packet
-	// on a non-UTM policy → info in Go vs warn in Node) and gated virus/attack on
-	// type==utm instead of the subtype, so the SAME raw line got a different level
-	// depending on which pipeline ingested it (Go under-alerting on level-keyed
-	// gates). Substring match on the lowercased action+subtype matches Node exactly.
-	level := "info"
-	as := strings.ToLower(kv["action"]) + strings.ToLower(kv["subtype"])
-	if strings.Contains(as, "deny") || strings.Contains(as, "block") || strings.Contains(as, "drop") ||
-		strings.Contains(as, "virus") || strings.Contains(as, "attack") {
-		level = "warn"
+	// Level mirrors the LIVE Node reference `parseFortinet` (logParsers.ts), which is
+	// dispatched BEFORE parseFortiGateSyslog for any line carrying logid=/devname=/
+	// devid= — i.e. every real FortiGate syslog line. It derives level from the explicit
+	// severity field (level → severity → pri), defaulting to "notice" (→ warn) when all
+	// are absent, and does NOT use action keywords. The Round-358 action+subtype
+	// heuristic mirrored parseFortiGateSyslog, a SHADOWED function, so e.g. a
+	// `level=alert action=dropped` IPS hit was warn in Go but error in Node, and a
+	// `level=notice action=accept` line was info in Go but warn in Node. Read the
+	// explicit severity so the same raw line gets the same level in both pipelines.
+	sev := kv["level"]
+	if sev == "" {
+		sev = kv["severity"]
 	}
+	if sev == "" {
+		sev = kv["pri"]
+	}
+	if sev == "" {
+		sev = "notice"
+	}
+	level := normalizeLevel(sev)
 	p := &ParsedLog{
 		Timestamp: time.Now().UTC(), Source: "fortigate", Hostname: kv["devname"],
 		Level: level, Category: "firewall", Message: line,
@@ -399,9 +406,18 @@ func parseMerakiLine(line string) *ParsedLog {
 	if n, err := strconv.Atoi(m[4]); err == nil && n > 0 && n < 65536 {
 		p.Port = n
 	}
+	// Mirror Node parseMeraki: an IDS / security event (ids-alerts | security_event |
+	// air_marshal) is category=ids / level=warn; everything else stays firewall/info.
+	// The old code had NO IDS branch, so a Meraki IPS signature hit ("security_event
+	// ids_alerted") was silently info/firewall in Go vs warn/ids in Node. It also set
+	// level=warn on any deny/block — an over-claim Node does NOT make (Node records
+	// action=block but keeps level=info for a non-IDS flow deny).
+	if strings.Contains(line, "ids-alerts") || strings.Contains(line, "security_event") || strings.Contains(line, "air_marshal") {
+		p.Category = "ids"
+		p.Level = "warn"
+	}
 	if strings.Contains(line, "deny") || strings.Contains(line, "block") {
 		p.Action = "blocked"
-		p.Level = "warn"
 	}
 	return p
 }
