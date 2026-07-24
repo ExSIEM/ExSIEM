@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.517.0] - 2026-07-24
+
+### Added (crash-time ingest durability — drain in-memory batches to the spool on a fatal crash)
+The durable ingest spool (`INGEST_SPOOL_ENABLED`) already made a *graceful* shutdown zero-drop — the shutdown path drains every in-memory lane to disk. But a **fatal `uncaughtException`** took a different exit: after the recoverable-error early-return it called `process.exit(1)` directly, so any batch still buffered in the four priority lanes (enqueued but not yet flushed) was lost — the exact tail that zero-drop is meant to protect.
+- **`server/batchLogWriter.ts`**: new `spillPendingToSpoolSync(maxEvents = 500_000)` — a guarded, synchronous best-effort drain that splices every priority lane's in-memory buffer, resets its queue-depth stat, and hands the events to the existing private `spill()` (synchronous `appendFileSync`/`fsync`, so it completes *before* `exit`). A no-op returning `0` when the spool is disabled or nothing is pending; never throws.
+- **`server/index.ts`**: the fatal `uncaughtException` path now calls `spillPendingToSpoolSync()` after the recoverable-pattern early-return and before the `exit(1)` timer, logging how many events it captured. Those events replay on the next boot instead of dying with the process.
+
+### Verified
+- **`tests/crash-drain-spool.test.ts`** (5/5): 250 events enqueued into the in-memory lanes are durably captured by the synchronous drain, the lanes are cleared afterward, the spooled events read back for replay, and a drain with nothing pending returns `0` without throwing. tsc clean; security gate green.
+
 ## [2.516.0] - 2026-07-23
 
 ### Added (self-healing observability — worker-recycle counters on /metrics)
