@@ -144,6 +144,35 @@ class BatchLogWriter {
     return false;
   }
 
+  /**
+   * Best-effort SYNCHRONOUS drain of every in-memory lane to the durable spool.
+   * Called from the fatal uncaughtException path (index.ts) so a worker that is
+   * about to exit(1) doesn't take its un-flushed, un-spilled batches down with it —
+   * they replay on the next boot. The spool append is synchronous (appendFileSync),
+   * so this completes before the process dies. No-op (returns 0) when the spool is
+   * disabled — without it, in-memory data is inherently volatile by design.
+   * Bounded and fully guarded: a crash handler must never itself throw or hang, so
+   * it caps how much it writes and swallows any error.
+   */
+  spillPendingToSpoolSync(maxEvents = 500_000): number {
+    try {
+      if (!SPOOL_ENABLED) return 0;
+      const pending: BatchLogEntry[] = [];
+      for (const [priority, lane] of Object.entries(this.lanes) as [LogPriority, PriorityLane][]) {
+        if (lane.buffer.length) {
+          pending.push(...lane.buffer.splice(0));
+          this.stats.queueDepths[priority] = 0; // keep the depth stat honest after the drain
+        }
+        if (pending.length >= maxEvents) break;
+      }
+      if (!pending.length) return 0;
+      const slice = pending.length > maxEvents ? pending.slice(0, maxEvents) : pending;
+      return this.spill(slice) ? slice.length : 0;
+    } catch {
+      return 0; // a crash handler must never throw
+    }
+  }
+
   // Sliding-window EPS counter (last 60 buckets × 1 s each)
   private epsBuckets: number[] = new Array(60).fill(0);
   private currentBucket = 0;

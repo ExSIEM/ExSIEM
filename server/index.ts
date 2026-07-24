@@ -134,6 +134,14 @@ process.on('uncaughtException', (err: Error) => {
     // is degraded. Operator sees the error in the log and via /api/health.
     return;
   }
+  // Best-effort: drain in-memory ingest batches to the durable spool BEFORE we
+  // exit, so a fatal crash doesn't lose the un-flushed tail (it replays on the
+  // next boot). Synchronous + fully guarded so it can't itself throw/hang the
+  // crash path; a no-op when the spool is disabled.
+  try {
+    const spilled = batchLogWriter.spillPendingToSpoolSync();
+    if (spilled > 0) errorLog(new Error(`crash-drain: spilled ${spilled} pending ingest events to the spool before exit`), { event: 'uncaughtException.spill' });
+  } catch { /* never let the crash handler crash */ }
   // Give logger time to flush, then exit — cluster will restart the worker
   setTimeout(() => process.exit(1), 500);
 });
