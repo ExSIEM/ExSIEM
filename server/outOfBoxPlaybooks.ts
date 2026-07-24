@@ -390,7 +390,11 @@ const OUT_OF_BOX_PLAYBOOKS: SeedPlaybook[] = [
         name: "Block Destination IP",
         description: "Block outbound connections to the exfiltration destination",
         actionType: "block_ip",
-        actionConfig: { direction: "outbound", reason: "Data exfiltration destination", duration: "permanent" },
+        // `field: "destinationIp"` points block_ip at the exfil DESTINATION
+        // (context.triggerData.destinationIp). Without a target key, block_ip falls
+        // through to context.sourceIp — blocking the internal victim host while the
+        // real exfil endpoint stays reachable, yet the step still reports success.
+        actionConfig: { direction: "outbound", field: "destinationIp", reason: "Data exfiltration destination", duration: "permanent" },
         onSuccess: "continue",
         onFailure: "continue",
       },

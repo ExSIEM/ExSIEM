@@ -2,6 +2,41 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.480.0] - 2026-07-24
+
+### Fixed (Round 336 — close backlog: SOAR data-exfil wrong-target + ExQL dateadd/datediff month/year)
+Targeted re-verification of a long-standing backlog (three deferred candidates,
+checked against the current source): two still-real, one correct-by-design.
+
+- **SOAR "Data Exfiltration Response" blocked the internal victim, not the exfil
+  destination (HIGH — wrong containment target).** The seeded "Block Destination IP"
+  step supplied `actionConfig: {direction, reason, duration}` — no `ip`/`target`/
+  `field`/`source`/`ipList`. The hardened `block_ip` executor therefore fell through
+  its resolution chain to `context.sourceIp` (the internal victim host), blocking it
+  while the actual exfil endpoint stayed reachable — and still reported success.
+  Fixed by pointing the step at `field: "destinationIp"` (the destination its own
+  step 1 enriches), so `block_ip` resolves `context.triggerData.destinationIp`,
+  mirroring how the C2 playbook targets its enriched IOC via `source:
+  "enrichment_result"`.
+- **ExQL `dateadd`/`datediff` treated month & year as minutes (MEDIUM).** Both
+  blanket-`toLowerCase()`d the unit and indexed by `unit[0]`, collapsing `'M'`/
+  `"month"` onto `'m'` = minute, with no month/year map entry. So
+  `dateadd("month",1,"2024-01-15")` returned `2024-01-15T00:01:00Z` (one minute),
+  `dateadd("year",1,…)` was a silent no-op, and `datediff("month",…)` returned a
+  count in minutes. Fixed to resolve month/year explicitly — calendar-aware add via
+  `setUTCMonth`/`setUTCFullYear` (honoring month lengths + year boundaries),
+  month-boundary-crossing count for the diff — preserving `'M'`≠`'m'` exactly as the
+  `bin`/`bucket` span parser already does.
+- The third candidate (generic-JSON numeric severity) was verified **correct by
+  design**: `normalizeLevel` uses a self-consistent 0–10 higher-worse scale, and the
+  inverted syslog severity scale is deliberately routed through
+  `parseSeverityFromPRI` instead — no constructible wrong-output. The fourth
+  candidate (Sigma single-backslash glob) was already confirmed correct in the
+  Round-333 parser audit. This **closes the backlog item**.
+- **Logic-proven** (15/15 date cases: month-length normalization e.g. Jan 31 +1M,
+  year boundaries, negative offsets, and minute/day/hour left unchanged). New
+  invariants **#571/#572**; security gate **1,088/1,088**; tsc clean.
+
 ## [2.479.0] - 2026-07-24
 
 ### Fixed (Round 333 — endpoint agent file-tail lost a log file's trailing lines on every rotation)

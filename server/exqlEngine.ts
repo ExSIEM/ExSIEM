@@ -6450,17 +6450,40 @@ function exprFunction(name: string, args: any[], row: Record<string, any>): any 
     }
     case 'dateadd': {
       const ts = new Date(args[2] ?? Date.now());
-      const unit = String(args[0]).toLowerCase();
       const n = Number(args[1]) || 0;
+      // Unit case is significant (mirrors the bin/bucket span parser): 'M' = month,
+      // 'm' = minute. The old `String(unit).toLowerCase()` + `unit[0]` collapsed
+      // 'M'/"month" onto 'm' → a 1-MINUTE add, and had no month/year entry at all
+      // ('y'/"year" fell through to a silent no-op). Resolve month/year calendar-aware
+      // (honoring month lengths + year boundaries via Date normalization); the rest
+      // stay fixed spans.
+      const rawUnit = String(args[0] ?? "");
+      const lu = rawUnit.toLowerCase();
+      if (rawUnit === "M" || lu === "month" || lu === "months") {
+        const d = new Date(ts.getTime()); d.setUTCMonth(d.getUTCMonth() + n); return d.toISOString();
+      }
+      if (lu === "y" || lu === "year" || lu === "years") {
+        const d = new Date(ts.getTime()); d.setUTCFullYear(d.getUTCFullYear() + n); return d.toISOString();
+      }
       const ms: Record<string, number> = { s: 1000, m: 60000, h: 3600000, d: 86400000, w: 604800000 };
-      return new Date(ts.getTime() + (ms[unit[0]] ?? 0) * n).toISOString();
+      return new Date(ts.getTime() + (ms[lu[0]] ?? 0) * n).toISOString();
     }
     case 'datediff': {
       const d1 = new Date(args[2] ?? Date.now()), d2 = new Date(args[1]);
-      const unit = String(args[0]).toLowerCase();
+      // Same 'M'=month / 'm'=minute case-sensitivity as dateadd. Month/year diffs are
+      // month-boundary-crossing counts (T-SQL DATEDIFF semantics), not ms/60/…; the
+      // old code returned `datediff("month", …)` in MINUTES.
+      const rawUnit = String(args[0] ?? "");
+      const lu = rawUnit.toLowerCase();
+      if (rawUnit === "M" || lu === "month" || lu === "months") {
+        return (d1.getUTCFullYear() * 12 + d1.getUTCMonth()) - (d2.getUTCFullYear() * 12 + d2.getUTCMonth());
+      }
+      if (lu === "y" || lu === "year" || lu === "years") {
+        return d1.getUTCFullYear() - d2.getUTCFullYear();
+      }
       const diff = (d1.getTime() - d2.getTime()) / 1000;
       const divs: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400, w: 604800 };
-      return Math.round(diff / (divs[unit[0]] ?? 1));
+      return Math.round(diff / (divs[lu[0]] ?? 1));
     }
     case 'startofday': {
       const d = new Date(args[0] ?? Date.now());

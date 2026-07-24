@@ -7229,6 +7229,32 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "exsiem-agent.js: file-tail must close its held descriptor on watcher shutdown (no fd leak)");
 }
 
+// ── 571. ExQL dateadd/datediff handle month ('M') and year units (Round 336) ──
+{
+  // dateadd/datediff blanket-lowercased the unit and took unit[0], collapsing
+  // 'M'/"month" onto 'm' (minute) and having no month/year entry — so
+  // dateadd("month",1,…) added ONE MINUTE and datediff("month",…) returned MINUTES.
+  // Resolve month/year explicitly (calendar-aware add; boundary-crossing diff),
+  // preserving 'M'≠'m' like the bin/bucket span parser already does.
+  const eq = stripComments(read("server/exqlEngine.ts"));
+  ok(/rawUnit === "M" \|\| lu === "month" \|\| lu === "months"/.test(eq),
+    "exqlEngine.ts: dateadd/datediff must resolve month ('M'/'month') distinctly from minute ('m')");
+  ok(/d\.setUTCMonth\(d\.getUTCMonth\(\) \+ n\)/.test(eq),
+    "exqlEngine.ts: dateadd month must be calendar-aware (setUTCMonth), not a fixed-minute add");
+  ok(/\(d1\.getUTCFullYear\(\) \* 12 \+ d1\.getUTCMonth\(\)\) - \(d2\.getUTCFullYear\(\) \* 12 \+ d2\.getUTCMonth\(\)\)/.test(eq),
+    "exqlEngine.ts: datediff month must count month-boundary crossings, not minutes");
+}
+
+// ── 572. SOAR Data-Exfiltration playbook blocks the DESTINATION, not the victim source (Round 336) ──
+{
+  // The seeded "Block Destination IP" step supplied no target key, so block_ip fell
+  // through to context.sourceIp — blocking the internal victim host while the exfil
+  // endpoint stayed reachable, yet reported success. It must carry field:"destinationIp".
+  const pb = stripComments(read("server/outOfBoxPlaybooks.ts"));
+  ok(/name: "Block Destination IP"[\s\S]{0,320}field: "destinationIp"/.test(pb),
+    "outOfBoxPlaybooks.ts: Data-Exfiltration 'Block Destination IP' step must target field:'destinationIp' (not fall through to sourceIp)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
