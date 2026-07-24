@@ -2133,7 +2133,18 @@ function parseAzureLog(obj: any): NormalizedLog | null {
     // diagnostic exports omit it).
     level: normalizeLevel(obj.level || (obj.resultType === "Failure" || obj.properties?.result === "failure" ? "warn" : "info")),
     category: obj.category || "cloud",
-    message: `${obj.operationName || ""} ${obj.resultDescription || obj.resultType || obj.properties?.result || ""}`,
+    // Surface AAD audit `modifiedProperties` (the changed values — consent scopes,
+    // conditional-access state, role names, etc.) into the message. They carry the
+    // actual security signal (e.g. which OAuth permissions were granted, whether a CA
+    // policy was disabled), and detection rules regex the message; without them the
+    // operationName alone ("Consent to application success") can't distinguish a
+    // high-risk Mail.Read grant from a benign one, leaving those rules inert.
+    message: `${obj.operationName || ""} ${obj.resultDescription || obj.resultType || obj.properties?.result || ""} ${
+      (Array.isArray(obj.properties?.targetResources) ? obj.properties.targetResources : [])
+        .flatMap((tr: any) => Array.isArray(tr?.modifiedProperties) ? tr.modifiedProperties : [])
+        .map((mp: any) => `${mp?.displayName ?? ""}=${mp?.newValue ?? mp?.oldValue ?? ""}`)
+        .join(" ")
+    }`.replace(/\s+/g, " ").trim(),
     // SignInLogs / AuditLogs diagnostic exports carry the client address in
     // properties.ipAddress rather than callerIpAddress.
     sourceIp: obj.callerIpAddress || obj.properties?.clientIpAddress || obj.properties?.callerIpAddress

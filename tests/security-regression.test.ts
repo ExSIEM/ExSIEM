@@ -7322,6 +7322,31 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "socOperations.ts: GET /offenses/:id/export must emit a DATA_EXPORT audit event");
 }
 
+// ── 578. parseAzureLog surfaces AAD audit modifiedProperties into the message (Round 341) ──
+{
+  // AAD audit events (consent scopes, conditional-access state, role names) carry the
+  // security signal in properties.targetResources[].modifiedProperties — but the
+  // normalized message was only "<operationName> <result>", so content rules that
+  // regex for a granted scope / disabled state could never match. Surface them.
+  const lp = stripComments(read("server/logParsers.ts"));
+  ok(/modifiedProperties\) \? tr\.modifiedProperties : \[\]\)/.test(lp) &&
+     /\$\{mp\?\.displayName \?\? ""\}=\$\{mp\?\.newValue \?\? mp\?\.oldValue \?\? ""\}/.test(lp),
+    "logParsers.ts: parseAzureLog must fold modifiedProperties (changed values) into the normalized message");
+}
+
+// ── 579. Azure OAuth-consent + CA-policy rules guard on source "azure" (not the inert "azure-ad") (Round 341) ──
+{
+  // These two rules AND-guarded on `source contains "azure-ad"`, but their target
+  // events normalize via parseAzureLog → source="azure" — mutually exclusive with the
+  // message regex, so the rules were inert. They must guard on "azure" like the
+  // working sibling Azure audit rules.
+  const ob = stripComments(read("server/outOfBoxRules.ts"));
+  ok(/name: "Azure Suspicious OAuth Application Consent"[\s\S]{0,400}field: "source", operator: "contains", value: "azure" \}/.test(ob),
+    "outOfBoxRules.ts: OAuth-consent rule must guard on source 'azure', not the inert 'azure-ad'");
+  ok(/name: "Azure AD Conditional Access Policy Disabled"[\s\S]{0,400}field: "source", operator: "contains", value: "azure" \}/.test(ob),
+    "outOfBoxRules.ts: CA-policy-disabled rule must guard on source 'azure', not the inert 'azure-ad'");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

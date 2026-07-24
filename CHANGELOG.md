@@ -2,6 +2,36 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.484.0] - 2026-07-24
+
+### Fixed (Round 341 — two inert Azure detection rules + parseAzureLog audit enrichment)
+Detection-content audit of the seeded rule packs (1,802 out-of-box + 50 cloud rules,
+cross-checked against parsers + the operator evaluator; the AWS/GCP/Azure cloud pack
+and the auth/RBAC lane traced clean). Two Azure AD rules were inert for TWO
+compounding reasons, both requiring a fix:
+
+- **"Azure Suspicious OAuth Application Consent"** (`outOfBoxRules.ts`) and
+  **"Azure AD Conditional Access Policy Disabled"** could never fire:
+  - **(a)** both AND-guarded on `source contains "azure-ad"`, but the AAD audit events
+    they target (consent grants, CA-policy edits) normalize via `parseAzureLog` to
+    `source="azure"` — only sign-in/PIM sources contain the `azure-ad` substring — so
+    the source condition was mutually exclusive with the rule. Fixed to
+    `source contains "azure"` (matching the working sibling audit rules).
+  - **(b)** even with the source fixed, the message regexes require the granted scopes
+    (`Mail.Read`, `Files.ReadWrite.All`) / the policy state (`disabled`/`deleted`), but
+    `parseAzureLog` emitted only `"<operationName> <result>"`, dropping the
+    `modifiedProperties` where those values live. Fixed by folding
+    `properties.targetResources[].modifiedProperties` (the changed values) into the
+    normalized message — which also improves audit-event detail for every Azure rule.
+  - **Runtime-proven end-to-end** (7/7): real consent + CA-delete AAD JSON now parse to
+    `source="azure"` with scopes/state in the message, and both rules fire via the
+    actual `parseLogLine` + rule-condition evaluation; with the old scope-less message
+    the OAuth rule still would not fire (confirming the parser enrichment was required).
+- A third candidate (a "Badge Access" physical-security rule keyed on a `category`
+  value no parser emits) is aspirational — no physical-access ingest path exists — so
+  it is left deferred rather than given a no-op change.
+- New invariants **#578/#579**; security gate **1,099/1,099**; tsc clean.
+
 ## [2.483.0] - 2026-07-24
 
 ### Fixed (Round 340 — report-export truncation surfacing + bulk-export audit events)

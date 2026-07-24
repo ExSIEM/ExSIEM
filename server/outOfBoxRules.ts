@@ -1635,7 +1635,12 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects when users consent to OAuth applications requesting high-risk permissions such as Mail.Read, Files.ReadWrite, or full_access.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "azure-ad" },
+      // `source contains "azure"` (not "azure-ad"): AAD audit-log events (consent,
+      // OAuth grants) are normalized by parseAzureLog → source="azure", NOT by an
+      // "azure-ad" sign-in parser. The old "azure-ad" guard was mutually exclusive
+      // with this message regex, so the rule could never fire (matches the working
+      // sibling audit rules, e.g. the Blob-public rule's `source contains "Azure"`).
+      { field: "source", operator: "contains", value: "azure" },
       { field: "message", operator: "regex", value: "(?i)(Consent to application|Add OAuth2PermissionGrant).*(Mail\\.Read|Files\\.ReadWrite\\.All|full_access_as_user|Directory\\.ReadWrite\\.All)" },
     ],
     ruleLogic: { threshold: 1 },
@@ -1651,7 +1656,10 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects modification or disabling of Azure AD Conditional Access policies, which could weaken MFA and access controls.",
     ruleType: "pattern_match",
     conditions: [
-      { field: "source", operator: "contains", value: "azure-ad" },
+      // `source contains "azure"` (not "azure-ad"): conditional-access audit events
+      // normalize via parseAzureLog → source="azure". The "azure-ad" guard made this
+      // rule inert (mutually exclusive with the operation-text regex below).
+      { field: "source", operator: "contains", value: "azure" },
       { field: "message", operator: "regex", value: "(?i)(Update conditional access policy|Delete conditional access policy).*(disabled|deleted)" },
     ],
     ruleLogic: { threshold: 1 },
