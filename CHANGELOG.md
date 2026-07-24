@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.519.0] - 2026-07-24
+
+### Fixed (outbound-integration resilience audit — bound the one un-timed external call)
+A full audit of every outbound network call in the server (all notification webhooks, cloud/EDR pollers, threat-intel feeds, log forwarders, AI inference, SSO, object storage) confirmed that **all notification webhooks and cloud pollers already carry per-request timeouts** — Slack/Teams/PagerDuty/Jira/ServiceNow/Twilio/Splunk-HEC and the rest go through `safeFetchJson` (10–30s), EDR/cloud pollers use `AbortSignal.timeout`, and the AI paths add circuit breakers (`aiLoadBalancer`, `aiStreamClassifier`) on top. The audit surfaced exactly **one** external call with no timeout of any kind:
+- **`server/objectStorage.ts` (`signObjectURL`)** — the object-storage control-plane call behind every upload / download / delete — was a **bare `fetch()` with no `signal`**. The default target is the local sidecar (`127.0.0.1:1106`), but `OBJECT_STORAGE_ENDPOINT` is env-overridable to a remote host, at which point a stalled endpoint would hang the request (and its handler's socket) **indefinitely**. Now the fetch carries a finite `AbortSignal.timeout` (`OBJECT_STORAGE_TIMEOUT_MS`, default 15s, `0` disables), so a stuck endpoint self-heals into a clear timeout error the callers already handle instead of pinning a socket forever. With this, **every** server outbound call is bounded.
+
+### Verified
+- **`tests/object-storage-timeout.test.ts`** (3/3): a stalled endpoint (accepts the socket, never answers) rejects with a timeout error and fails fast (~600ms bound) rather than hanging; a reachable endpoint still returns a signed URL, so the timeout is not a false positive. tsc clean; security gate 1,190/1,190.
+
+### Notes
+- Circuit-breaker coverage remains partial by design: the AI paths, HIBP (`darkWebMonitor`), and SOAR auto-response have breakers; the notification/poller senders are timeout-bounded but not yet breaker-wrapped (a persistently-failing third party is re-hit each cycle, every call still bounded). Broad breaker coverage is tracked as a follow-up — this round closes the one hard hang.
+
 ## [2.518.0] - 2026-07-24
 
 ### Added (single-process supervision advisory — warn at boot when a crash would go un-restarted)
