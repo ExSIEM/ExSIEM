@@ -307,6 +307,18 @@ interface WorkerStats {
 
 const workerStats = new Map<number, WorkerStats>();
 
+/**
+ * Liveness decision for the hung-worker watchdog (pure, unit-testable).
+ * A worker is "hung" only if it has heartbeated at least once (lastSeen defined —
+ * proving it cleared the loop-busy startup) and has then been silent longer than
+ * the timeout. A worker that has never reported is still starting up and is never
+ * judged, so a slow boot can't be mistaken for a hang.
+ */
+export function isWorkerHung(opts: { lastSeen: number | undefined; now: number; timeoutMs: number }): boolean {
+  if (opts.lastSeen === undefined) return false;
+  return opts.now - opts.lastSeen > opts.timeoutMs;
+}
+
 // getClusterStats() runs only in WORKERS (the primary has no HTTP server), but
 // workerStats is populated only in the PRIMARY — so in a worker the map is
 // always empty and the cluster-stats API returned all zeros in multi-worker
@@ -392,6 +404,46 @@ function setupPrimaryMetrics(): void {
   }, 10_000);
   // Unref so this timer does not prevent Node from exiting during tests.
   _statsTimer.unref();
+
+  // ── Liveness watchdog: recycle a HUNG worker ────────────────────────────────
+  // cluster.on("exit") only fires when a worker CRASHES (the process exits). A
+  // worker whose event loop is BLOCKED — a runaway sync operation, a pathological
+  // regex, a deadlocked await — stays alive to the OS, keeps its SO_REUSEPORT
+  // socket, and black-holes its share of incoming connections, but never emits
+  // "exit" so it is never respawned. The 5 s WORKER_STATS heartbeat (reportWorker
+  // Stats) is the liveness signal: an event loop that can't fire its own 5 s
+  // setInterval is, by definition, wedged. If a worker that has ALREADY reported
+  // at least once (so it is past startup) then goes silent past the timeout, kill
+  // it with SIGKILL — a blocked loop can't run a SIGTERM handler — which triggers
+  // the exit→respawn path above. Turning a silent hang into an automatic recycle
+  // is the difference between "self-healing on crash" and "self-healing, period".
+  const LIVENESS_ON = !/^(off|0|false)$/i.test(process.env.WORKER_LIVENESS_WATCHDOG ?? "");
+  const LIVENESS_TIMEOUT_MS = Math.max(20_000, Number(process.env.WORKER_LIVENESS_TIMEOUT_MS) || 60_000);
+  if (LIVENESS_ON) {
+    const _livenessTimer = setInterval(() => {
+      const now = Date.now();
+      for (const id in cluster.workers) {
+        const w = cluster.workers[id];
+        if (!w || w.isDead()) continue;
+        const st = workerStats.get(w.id);
+        // Only judge workers that have heartbeated at least once (proves they got
+        // past the heavy, loop-busy startup) and have since gone silent.
+        if (!isWorkerHung({ lastSeen: st?.lastSeen, now, timeoutMs: LIVENESS_TIMEOUT_MS })) continue;
+        const silentFor = now - (st as WorkerStats).lastSeen;
+        {
+          clusterLog.error(
+            `[Cluster] Worker ${w.id} (PID=${w.process.pid}) unresponsive — ` +
+            `no heartbeat for ${Math.round(silentFor / 1000)}s (event loop wedged). SIGKILL + respawn.`,
+          );
+          // Drop its stale stats immediately so it stops counting toward the fleet,
+          // then hard-kill; cluster.on("exit") respawns the slot.
+          workerStats.delete(w.id);
+          try { w.process.kill("SIGKILL"); } catch { /* already gone */ }
+        }
+      }
+    }, 15_000);
+    _livenessTimer.unref();
+  }
 }
 
 /**
