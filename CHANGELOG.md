@@ -2,6 +2,15 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.492.0] - 2026-07-24
+
+### Fixed — Round 350: two bulk data-egress endpoints emitted no DATA_EXPORT audit event (MEDIUM, audit-trail gap)
+- **`server/routes.ts` — `GET /api/logs/export` and `GET /api/reports/:id/download[.csv|.json]` left no accountability record of a bulk data pull.** Both are `requireAnalyst` data-exfiltration surfaces: `/api/logs/export` returns up to **10,000 raw security logs** (message + source/dest IPs + threat score) as CSV/JSON, and `/api/reports/:id/download` materializes a tenant's offenses/alerts/logs/IOCs. Neither wrote a row to `security_audit_events` — unlike every sibling export path (forensic-bundle export, tenant-wide IOC export, offense-evidence export, backup create/download), all of which the code explicitly comments as bulk-egress points that "must leave a record." So an analyst (or a stolen analyst session) could dump the tenant's logs or a full report with nothing queryable in the audit trail — a compliance/accountability gap of exactly the class Round 340 closed for the IOC/offense bulk exports.
+  - **Fix:** emit a `DATA_EXPORT` audit event on both routes (actor via the standard server-stamped `req.user`, plus format, row count, and report id / time range), matching the established `auditLog(SecurityEvents.DATA_EXPORT, {…}, req)` precedent. `data_export` is already a `DURABLE_AUDIT_EVENTS` member, so both persist to `security_audit_events`.
+  - **Runtime-proven against live Postgres:** the two exact export events the routes now emit both persist as `event_type = data_export` with `logs_export` / `report_download` discriminators.
+- **Security regression invariant #590** added. Security gate: **1,129 passed, 0 failed**. `tsc --noEmit` clean.
+- The storage/retention/cold-tier + metrics/cost/SLA lane traced fully clean this round (retention ordering, tier boundaries, cold-tier read overlap, rollup bucketing, byte/unit conversions, EPS/SLA math — no defect shipped).
+
 ## [2.491.0] - 2026-07-24
 
 ### Fixed — Round 349: closing an already-resolved offense overwrote resolvedAt, inflating MTTR (MEDIUM, metrics integrity)

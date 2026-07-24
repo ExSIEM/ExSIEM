@@ -6495,6 +6495,18 @@ Be specific, actionable, and concise. Use security terminology.`;
         category: log.category
       }));
 
+      // Bulk data egress — up to 10k raw security logs (message + source/dest IPs +
+      // threat score). Record WHO exported, in what format, how many rows, in the
+      // queryable audit trail, exactly like every sibling export path (forensic
+      // bundle L2489, IOC export, offense-evidence export). Previously this left no
+      // audit record of a bulk log pull.
+      auditLog(SecurityEvents.DATA_EXPORT, {
+        export: "logs_export",
+        format,
+        rowCount: exportLogs.length,
+        timeRange,
+      }, req);
+
       if (format === 'csv') {
         const csv = convertLogsToCSV(exportLogs);
         res.setHeader('Content-Type', 'text/csv');
@@ -8239,6 +8251,18 @@ Be specific, actionable, and concise. Use security terminology.`;
       // capped export can never masquerade as the complete evidence set.
       res.setHeader("X-Export-Truncated", String(truncated));
       res.setHeader("X-Export-Row-Count", String(rows.length));
+
+      // Bulk data egress — a report materializes tenant offenses/alerts/logs/IOCs.
+      // Record WHO downloaded WHICH report, in what format and row count, in the
+      // queryable audit trail (mirrors the forensic-bundle / IOC / offense-evidence
+      // export paths); previously a full report pull left no accountability record.
+      auditLog(SecurityEvents.DATA_EXPORT, {
+        reportId: id,
+        export: "report_download",
+        format: ext,
+        rowCount: rows.length,
+        truncated,
+      }, req);
 
       if (ext === "json") {
         // Project each row to the SAME explicit `columns` the CSV branch emits, so

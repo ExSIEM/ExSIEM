@@ -7527,6 +7527,22 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "socOperations.ts: bulk resolve/close must COALESCE(resolved_at, now()) to preserve the first resolution");
 }
 
+// ── 590. Bulk log/report exports emit a DATA_EXPORT audit event (Round 350) ──
+{
+  // GET /api/logs/export (up to 10k raw security logs) and GET /api/reports/:id/
+  // download (materialized tenant offenses/alerts/logs/IOCs) are bulk data-egress
+  // points, but — unlike every sibling export (forensic bundle, IOC export,
+  // offense-evidence export) — they emitted NO DATA_EXPORT audit event, so a full
+  // log/report pull left no queryable accountability record. Both must audit.
+  // Runtime-proven: both events persist to security_audit_events as `data_export`.
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/auditLog\(SecurityEvents\.DATA_EXPORT, \{\s*export: "logs_export"/.test(rt),
+    "routes.ts: /api/logs/export must emit a DATA_EXPORT audit event");
+  ok(/export: "report_download"/.test(rt) &&
+     /auditLog\(SecurityEvents\.DATA_EXPORT, \{[\s\S]{0,120}export: "report_download"/.test(rt),
+    "routes.ts: /api/reports/:id/download must emit a DATA_EXPORT audit event");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
