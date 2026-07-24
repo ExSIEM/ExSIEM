@@ -18,6 +18,7 @@ import { getIngestQueueStats } from "../ingestQueue";
 import { getIngestQueueDrainStats } from "../ingestQueueDrain";
 import { isReplicaConfigured, isReplicaHealthy } from "../db";
 import { getDurableAuditWriteFailures } from "../security";
+import { getWorkerRecycles } from "../cluster";
 
 export function metricsEnabled(): boolean {
   return process.env.METRICS_ENABLED === "true";
@@ -68,6 +69,18 @@ export function renderPrometheus(): string {
   out += line("exsiem_ingest_spooled_total", "Total events durably spilled to disk (not dropped).", "counter", bw.totalSpooled);
   out += line("exsiem_ingest_queue_enqueued_total", "Total rows enqueued to the durable queue.", "counter", q.enqueuedTotal);
   out += line("exsiem_ingest_queue_drained_total", "Total rows drained from the queue into storage.", "counter", d.drainedTotal);
+
+  // ── Self-healing harness: worker recycles by reason ──────────────────────
+  // The cluster respawns crashed workers, recycles them before OOM, and SIGKILLs
+  // any that wedge (event loop blocked). Each is counted so the harness is
+  // observable — a rising hang/crash rate is a real bug to alert on; heap_recycle
+  // is healthy background hygiene.
+  const rc = getWorkerRecycles();
+  const RECYCLE_HELP = "Worker recycles by reason (self-healing). crash=respawned after an abnormal exit; heap_recycle=planned pre-OOM restart; hang=SIGKILL'd for a wedged event loop.";
+  out += `# HELP exsiem_worker_recycles_total ${RECYCLE_HELP}\n# TYPE exsiem_worker_recycles_total counter\n`;
+  out += `exsiem_worker_recycles_total{reason="crash"} ${rc.crash}\n`;
+  out += `exsiem_worker_recycles_total{reason="heap_recycle"} ${rc.heapRecycle}\n`;
+  out += `exsiem_worker_recycles_total{reason="hang"} ${rc.hangKill}\n`;
 
   // ── Capacity state (one series per state, active = 1) ────────────────────
   const state = getCapacityState();

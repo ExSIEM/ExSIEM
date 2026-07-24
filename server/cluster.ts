@@ -214,10 +214,16 @@ export function startCluster(startServer: () => Promise<void>): void {
       // Planned memory recycle (startHeapGuard) — this is a healthy rolling
       // restart, not a crash. Respawn immediately with NO crash-loop penalty.
       if (code === EXIT_HEAP_RECYCLE) {
+        workerRecycles.heapRecycle++;
         clusterLog.warn(`[Cluster] Slot ${slot} recycled for memory — respawning immediately (service stayed up on siblings)`);
         spawnWorker(slot);
         return;
       }
+
+      // Attribute this recycle: a worker the watchdog SIGKILL'd for a hang exits
+      // here too (SIGKILL ≠ SIGTERM/heap), so distinguish it from a real crash.
+      if (_hangKilling.delete(worker.id)) workerRecycles.hangKill++;
+      else workerRecycles.crash++;
 
       // A worker that ran healthily for longer than the crash-loop window and
       // THEN died (e.g. an occasional OOM after hours, or an unhandled error long
@@ -319,6 +325,19 @@ export function isWorkerHung(opts: { lastSeen: number | undefined; now: number; 
   return opts.now - opts.lastSeen > opts.timeoutMs;
 }
 
+// ── Self-healing observability ──────────────────────────────────────────────
+// Primary-side counters of WHY workers were recycled, so the harness is VISIBLE:
+// operators (and /metrics scrapers) can see it working and alert when it fires
+// too often (a rising hang/crash count is a real bug to chase). Broadcast to
+// workers on the stats snapshot — a worker reads the cached copy, the primary its
+// own live counter.
+interface RecycleCounts { crash: number; heapRecycle: number; hangKill: number }
+const workerRecycles: RecycleCounts = { crash: 0, heapRecycle: 0, hangKill: 0 };
+let cachedRecycles: RecycleCounts = { crash: 0, heapRecycle: 0, hangKill: 0 };
+// Worker ids the liveness watchdog is killing, so the exit handler attributes the
+// resulting SIGKILL to "hang" instead of double-counting it as a crash.
+const _hangKilling = new Set<number>();
+
 // getClusterStats() runs only in WORKERS (the primary has no HTTP server), but
 // workerStats is populated only in the PRIMARY — so in a worker the map is
 // always empty and the cluster-stats API returned all zeros in multi-worker
@@ -333,6 +352,7 @@ function ensureWorkerStatsReceiver(): void {
   process.on("message", (msg: any) => {
     if (msg?.type === "CLUSTER_STATS_SNAPSHOT" && Array.isArray(msg.snapshot)) {
       workerCachedSnapshot = msg.snapshot as WorkerStats[];
+      if (msg.recycles) cachedRecycles = msg.recycles as RecycleCounts;
     }
   });
 }
@@ -387,7 +407,7 @@ function setupPrimaryMetrics(): void {
     // send the raw map.
     const snapshot = Array.from(workerStats.values());
     for (const id in cluster.workers) {
-      try { cluster.workers[id]?.send({ type: "CLUSTER_STATS_SNAPSHOT", snapshot }); } catch { /* worker dying */ }
+      try { cluster.workers[id]?.send({ type: "CLUSTER_STATS_SNAPSHOT", snapshot, recycles: workerRecycles }); } catch { /* worker dying */ }
     }
     // Apply the same staleness filter as getClusterStats() so a worker that died
     // between heartbeats can't keep contributing its last EPS to the total.
@@ -436,8 +456,10 @@ function setupPrimaryMetrics(): void {
             `no heartbeat for ${Math.round(silentFor / 1000)}s (event loop wedged). SIGKILL + respawn.`,
           );
           // Drop its stale stats immediately so it stops counting toward the fleet,
-          // then hard-kill; cluster.on("exit") respawns the slot.
+          // mark it so the exit handler counts a hang (not a crash), then hard-kill;
+          // cluster.on("exit") respawns the slot.
           workerStats.delete(w.id);
+          _hangKilling.add(w.id);
           try { w.process.kill("SIGKILL"); } catch { /* already gone */ }
         }
       }
@@ -521,4 +543,14 @@ export function getClusterStats(): {
       aiClassified:       sum('gateAiClassified'),
     },
   };
+}
+
+/**
+ * Self-healing recycle counters (crash / heap-recycle / hang-kill), fleet-wide.
+ * In a worker returns the primary's last broadcast; in the primary/single-process
+ * the live counters. Surfaced on /metrics so the harness is observable and an
+ * operator can alert on a rising rate.
+ */
+export function getWorkerRecycles(): RecycleCounts {
+  return cluster.worker ? { ...cachedRecycles } : { ...workerRecycles };
 }
