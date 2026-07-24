@@ -10668,7 +10668,13 @@ Be specific, actionable, and concise. Use security terminology.`;
         const canonicalStatus = status === "in_progress" ? "investigating" : status;
         updateData.status = canonicalStatus;
         if (canonicalStatus === "resolved" || canonicalStatus === "closed") {
-          updateData.resolvedAt = new Date();
+          // Stamp resolvedAt only on the FIRST resolution and PRESERVE it across a
+          // later resolved→closed transition. MTTR = resolvedAt − createdAt
+          // measures time to *resolve*; overwriting it when an already-resolved
+          // offense is closed hours later inflated the sample (resolved@10:30 then
+          // closed@14:00 read as 240min instead of 30min). Only stamp when the
+          // offense isn't already resolved (direct open/investigating → closed).
+          updateData.resolvedAt = existingOffense.resolvedAt ?? new Date();
         } else {
           // Reopening a resolved offense must CLEAR resolvedAt. MTTR keys on
           // resolvedAt presence (not status), so a reopened offense would keep

@@ -7509,6 +7509,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "vendors.go: parsePaloAltoCSV must map THREAT → level error / category threat (Node parity)");
 }
 
+// ── 589. Offense resolvedAt preserved across resolved→closed (no MTTR inflation) (Round 349) ──
+{
+  // MTTR = resolvedAt − createdAt measures time to *resolve*. Both status write
+  // paths stamped resolvedAt = now() for BOTH the resolved AND closed
+  // transitions, so closing an already-resolved offense hours later overwrote the
+  // original resolution time and inflated the MTTR sample (resolved@10:30 then
+  // closed@14:00 read as 240min instead of 30min). The first resolution must be
+  // preserved: single-item PATCH stamps `existingOffense.resolvedAt ?? new Date()`;
+  // the bulk path uses `COALESCE(resolved_at, now())` per row. Runtime-proven
+  // against live Postgres (7/7).
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/updateData\.resolvedAt = existingOffense\.resolvedAt \?\? new Date\(\)/.test(rt),
+    "routes.ts: single-item resolve/close must preserve an existing resolvedAt (first resolution)");
+  const soc = stripComments(read("server/routes/socOperations.ts"));
+  ok(/updates\.resolvedAt =[\s\S]{0,120}COALESCE\(\$\{offenses\.resolvedAt\}, now\(\)\)/.test(soc),
+    "socOperations.ts: bulk resolve/close must COALESCE(resolved_at, now()) to preserve the first resolution");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

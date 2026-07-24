@@ -2,6 +2,15 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.491.0] - 2026-07-24
+
+### Fixed — Round 349: closing an already-resolved offense overwrote resolvedAt, inflating MTTR (MEDIUM, metrics integrity)
+- **`server/routes.ts` (PATCH /api/offenses/:id) and `server/routes/socOperations.ts` (bulk update) — `resolvedAt` overwritten on a `resolved → closed` transition.** The offenses table has only `resolvedAt` (no separate `closedAt`), and offense MTTR is computed as `resolvedAt − createdAt` (in `routes.ts`, `reportGenerator.ts`, `executiveRiskRoutes.ts`). Both status write paths stamped `resolvedAt = new Date()` for **both** the `resolved` and `closed` transitions, so closing an already-resolved offense hours later overwrote the original resolution timestamp. An offense created 10:00, resolved 10:30 (a correct 30-min MTTR sample), then closed 14:00 was thereafter read as a **240-min** response — an 8× inflation across every MTTR aggregation. This contradicts the standard MTTR definition and the sibling reopen-clears-`resolvedAt` consistency fix directly beside it.
+  - **Fix:** preserve the FIRST resolution. Single-item PATCH stamps `existingOffense.resolvedAt ?? new Date()`; the bulk path stamps `COALESCE(resolved_at, now())` per row. A direct `open → closed` (resolvedAt currently null) still stamps now() so the MTTR sample isn't dropped, and reopening still clears `resolvedAt` (unchanged).
+  - **Runtime-proven against live Postgres (7/7):** `resolved → closed` preserves `resolvedAt` on both the single-item (`?? new Date()`) and bulk (`COALESCE`) paths so MTTR reads 30 min (not 240); direct `open → closed` stamps a fresh resolvedAt; reopen clears it.
+- **Security regression invariant #589** added. Security gate: **1,127 passed, 0 failed**. `tsc --noEmit` clean.
+- The SOAR + correlation/Sigma lane traced fully clean this round (executor token/target resolution, branch conditions, compiled-vs-interpreted operator parity, correlation windows, dedup, retry non-duplication — no defect shipped). A LOW/arguable observation (dst-IP IOC `detection_count` not incremented when the src IP is also an IOC — one-alert-per-log is intentional) was noted for the backlog rather than changed.
+
 ## [2.490.0] - 2026-07-24
 
 ### Fixed — Round 348: threat-map SSE per-tenant slot leak (DoS) + Go PAN-OS THREAT under-leveling

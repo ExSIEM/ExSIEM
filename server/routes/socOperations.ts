@@ -83,7 +83,12 @@ router.post("/offenses/bulk/update", isAuthenticated, requireAnalyst, enforceTen
       // Maintain resolvedAt like every other status write path — MTTR keys on its
       // presence, not on status. Closing without setting it drops the MTTR sample;
       // reopening (resolved→active) without clearing it leaves a phantom sample.
-      updates.resolvedAt = (canonical === "resolved" || canonical === "closed") ? new Date() : null;
+      // COALESCE(resolved_at, now()) PER ROW so a bulk resolved→closed preserves
+      // each offense's FIRST resolution time — MTTR = resolvedAt − createdAt
+      // measures time to resolve, and overwriting it on close inflates the sample.
+      updates.resolvedAt = (canonical === "resolved" || canonical === "closed")
+        ? sql`COALESCE(${offenses.resolvedAt}, now())`
+        : null;
     }
     if (severity) updates.severity = severity;
     if (assignedTo) {
