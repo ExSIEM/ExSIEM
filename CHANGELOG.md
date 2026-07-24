@@ -2,6 +2,15 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.509.0] - 2026-07-24
+
+### Fixed — Round 367: honey-token PATCH stored the value untrimmed, silently breaking canary detection (MEDIUM, silent detection-control failure)
+- **`server/deceptionRoutes.ts` (`PATCH /api/deception/honeypots/:id`) — wrote `tokenValue` verbatim, violating the create-path trim invariant.** `createHoneypot` (`deceptionEngine.ts`) trims `tokenValue` at write time — with a comment documenting the hazard — because the scanner cache trims (`refreshHoneyTokenCache` → `String(r.tokenValue ?? "").trim()`) but `checkHoneyToken` confirms a hit with an **exact** DB match (`eq(honeypots.tokenValue, tokenValue)`, where `tokenValue` is the trimmed cache value). So a token stored with surrounding whitespace is scanned in its trimmed form yet never confirms. The PATCH route bypassed `createHoneypot` and wrote `body.tokenValue` through `updateHoneypotSchema` (`z.string().optional()`, no trim) verbatim, reintroducing the hazard on update: a honey token created clean but later edited (or first set) via PATCH with whitespace — realistic copy-paste input — became a tripwire that fires nothing when tripped (`scanLogForHoneyTokens` matches, but the exact-match confirmation returns 0 rows → `false` → no deception event, no alert). A silently inert canary, persistent until the value is rewritten.
+- **Fix:** trim `tokenValue` in the PATCH handler before `.set(...)` (`if (typeof body.tokenValue === "string") body.tokenValue = body.tokenValue.trim();`), mirroring `createHoneypot`'s write-time normalization so the scanned and confirmed values agree.
+- **Runtime-proven vs live Postgres:** with the token stored **untrimmed** (pre-fix PATCH) `checkHoneyToken` returns `false` for the scanned (trimmed) value — the silent canary; with it stored **trimmed** (post-fix) it returns `true` and fires.
+- **Security regression invariant #609** added. Security gate: **1,179 passed, 0 failed**; `tsc --noEmit` clean.
+- Lane A (UEBA/BLADE baseline/z-score/dedup/risk-decay math + anomaly→alert wiring, AI token-accounting/cache-isolation/ACL/SSRF) and the rest of Lane B (compliance evaluation + coverage math, report scoping, zero-trust scoring, supply-chain detection/attribution) traced clean.
+
 ## [2.508.0] - 2026-07-24
 
 ### Fixed — Round 366: three Go firehose parsers mis-claimed level/category vs the Node lane (HIGH/MED, Go↔Node parity)

@@ -216,6 +216,14 @@ export function registerDeceptionRoutes(app: Express): void {
       const { id } = req.params;
       const body = updateHoneypotSchema.parse(req.body);
 
+      // Normalize the honey-token value on update, mirroring createHoneypot's
+      // write-time trim (deceptionEngine.ts). The scanner cache trims tokenValue
+      // (refreshHoneyTokenCache) but checkHoneyToken confirms with an EXACT DB match,
+      // so a value PATCHed with surrounding whitespace (realistic copy-paste) would be
+      // scanned as its trimmed form yet never confirm — a tripped canary that silently
+      // fires no alert. Trim here so both paths see the same value on update too.
+      if (typeof body.tokenValue === "string") body.tokenValue = body.tokenValue.trim();
+
       // A honeypot (re)ENTERING activeRoutes — a path change OR a reactivation
       // (isActive:true) OR any update that leaves it active and gets re-registered —
       // must pass the same cross-tenant collision guard as create. Previously the

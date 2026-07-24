@@ -7908,6 +7908,19 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "vendors.go: SonicWall category must be vpn for id=sslvpn (Node parity)");
 }
 
+// ── 609. Honey-token PATCH trims tokenValue so the tripped canary confirms (Round 367) ──
+{
+  // createHoneypot trims tokenValue at write time because the scanner cache trims
+  // (refreshHoneyTokenCache) but checkHoneyToken confirms with an EXACT DB match — so a
+  // value stored with surrounding whitespace is scanned in its trimmed form yet never
+  // confirms: a tripped canary that silently fires no alert. The PATCH route bypassed
+  // createHoneypot and wrote body.tokenValue verbatim (schema is z.string(), no trim),
+  // reintroducing that hazard on update. The handler must trim tokenValue before .set().
+  const dr = stripComments(read("server/deceptionRoutes.ts"));
+  ok(/if \(typeof body\.tokenValue === "string"\) body\.tokenValue = body\.tokenValue\.trim\(\);/.test(dr),
+    "deceptionRoutes.ts: PATCH must trim tokenValue (mirror createHoneypot) so the scanned/confirmed values agree");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
