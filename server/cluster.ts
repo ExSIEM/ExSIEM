@@ -137,6 +137,61 @@ export function workerId(): number {
 }
 
 /**
+ * Supervision advisory (pure — exported for tests).
+ *
+ * The in-process self-healing harness (crash-respawn, heap recycle, hung-worker
+ * watchdog) lives in the CLUSTER PRIMARY and only exists when WORKER_COUNT > 1.
+ * In single-process mode there is no supervisor at all: a fatal crash exits the
+ * one process and nothing brings it back — so self-healing depends entirely on
+ * an EXTERNAL supervisor (systemd `Restart=always`, a Kubernetes liveness probe
+ * / restartPolicy, `docker run --restart`, pm2, ...). A production single-process
+ * deploy launched bare (`node dist/index.js`) with no supervisor turns any crash
+ * into permanent downtime, silently — the operator believes the platform
+ * self-heals because it does under clustering.
+ *
+ * This detects the common supervisor signals and, when none is present in a
+ * production single-process run, returns a loud actionable warning so the gap is
+ * visible at boot. It is advisory only (never blocks startup) and can be silenced
+ * with SUPERVISION_ADVISORY=off. Detecting a supervisor is best-effort: absence
+ * of a signal (e.g. `docker run --restart` leaves no env marker) only downgrades
+ * to the warning, never a hard failure.
+ */
+export interface SupervisionAdvisory {
+  supervisor: string | null; // detected external supervisor, or null
+  shouldWarn: boolean;       // production + single-process + no supervisor + not silenced
+  message: string | null;    // warning text when shouldWarn, else null
+}
+
+export function assessSupervision(opts: { env: NodeJS.ProcessEnv; workerCount: number }): SupervisionAdvisory {
+  const { env, workerCount } = opts;
+  // Best-effort external-supervisor detection (first match wins).
+  let supervisor: string | null = null;
+  if (env.NOTIFY_SOCKET || env.INVOCATION_ID || env.JOURNAL_STREAM) supervisor = "systemd";
+  else if (env.KUBERNETES_SERVICE_HOST) supervisor = "kubernetes";
+  else if (env.PM2_HOME || env.pm_id !== undefined) supervisor = "pm2";
+  else if (env.NOMAD_ALLOC_ID) supervisor = "nomad";
+  else if (env.SUPERVISOR_ENABLED) supervisor = "supervisord";
+
+  const silenced = /^(off|0|false|no)$/i.test(env.SUPERVISION_ADVISORY ?? "");
+  const singleProcess = workerCount <= 1;
+  const production = env.NODE_ENV === "production";
+  const shouldWarn = !silenced && singleProcess && production && supervisor === null;
+
+  const message = shouldWarn
+    ? "[Cluster] UNSUPERVISED single-process production run — the in-process self-healing " +
+      "harness (crash-respawn / heap-recycle / hung-worker watchdog) is INACTIVE in this mode, " +
+      "and no external supervisor (systemd / kubernetes / docker --restart / pm2) was detected. " +
+      "A fatal crash will NOT be restarted and the platform will stay down until a human intervenes. " +
+      "Fix ONE of: run under a supervisor that restarts on exit (systemd `Restart=always`, a k8s " +
+      "liveness probe + `restartPolicy: Always`, `docker run --restart=always`), OR set " +
+      "CLUSTER_WORKERS>1 so the cluster primary supervises and respawns crashed workers. " +
+      "Silence this notice with SUPERVISION_ADVISORY=off once external supervision is confirmed."
+    : null;
+
+  return { supervisor, shouldWarn, message };
+}
+
+/**
  * Start the cluster.
  *
  * If WORKER_COUNT === 1 the callback is called directly in this process.
@@ -147,6 +202,10 @@ export function startCluster(startServer: () => Promise<void>): void {
   if (WORKER_COUNT <= 1) {
     // Single-process mode — run directly
     clusterLog.info("[Cluster] Single-process mode (CLUSTER_WORKERS=1)");
+    // Loudly flag the self-healing gap when nothing will restart a crash.
+    const advisory = assessSupervision({ env: process.env, workerCount: WORKER_COUNT });
+    if (advisory.shouldWarn && advisory.message) clusterLog.warn(advisory.message);
+    else if (advisory.supervisor) clusterLog.info(`[Cluster] External supervisor detected (${advisory.supervisor}) — crash-restart delegated to it`);
     startServer().catch(err => {
       clusterLog.error(`[Cluster] Server startup failed: ${(err as any)?.message ?? String((err as any))}`, { stack: (err as any)?.stack });
       process.exit(1);
