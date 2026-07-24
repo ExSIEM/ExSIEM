@@ -4816,8 +4816,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // FIND (IOC): ioc_entries.detection_count was never incremented on a match, so
   // the IOC UI always showed "Detections: 0" even for indicators that fired alerts.
   const rp = read("server/realtimePipeline.ts");
-  ok(/UPDATE ioc_entries[\s\S]{0,120}detection_count = COALESCE\(detection_count, 0\) \+ 1[\s\S]{0,200}lower\(value\) = \$\{hitValue\.toLowerCase\(\)\} AND is_active = true/.test(rp),
-    "realtimePipeline fireIocAlert must increment ioc_entries.detection_count on a match (tenant- + active-scoped)");
+  ok(/UPDATE ioc_entries[\s\S]{0,120}detection_count = COALESCE\(detection_count, 0\) \+ 1[\s\S]{0,240}lower\(value\) = \$\{\(matchedIoc\.value \|\| ""\)\.toLowerCase\(\)\} AND is_active = true/.test(rp),
+    "realtimePipeline fireIocAlert must increment ioc_entries.detection_count on a match (keyed on the matched IOC's stored value, tenant- + active-scoped)");
   // FIND (TLS): a set-but-missing SSL_CERT_PATH returned status 'ok' (probe skipped),
   // a false-OK that hid a broken TLS config. ENOENT must be critical.
   const mm = read("server/maintenanceMonitor.ts");
@@ -7190,6 +7190,26 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "realtimePipeline.ts: evaluateCondition must NOT fall back to log.message for an absent field");
   ok(/case "gt":\s*\{ const a = Number\(raw\), b = Number\(cond\.value\)/.test(rp),
     "realtimePipeline.ts: evaluateCondition numeric ops must read Number(raw) so an absent field is NaN, not 0");
+}
+
+// ── 569. Live IOC matcher attributes the hit to the matched address + bumps the right row (Round 332) ──
+{
+  // refreshIocCache indexes an IP IOC under ALL canonical variants but stores a single
+  // spelling in `.value`. The attribution ternary `srcIp === ipIoc.value ? srcIp : dstIp`
+  // therefore mis-fired for IPv6: a source hit on a variant key (log spelled differently
+  // than the stored IOC) fell through to the DESTINATION (a benign IP, or "" when the log
+  // had only a source). And the detection_count UPDATE keyed on that log spelling, which
+  // for an IPv6 variant matched no row → the counter stayed 0. Fix: attribute by WHICH
+  // lookup hit (srcIoc), and key the UPDATE on the matched IOC's own stored value.
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  ok(/const srcIoc = lookupIoc\(tenantId, srcIp\);/.test(rp) &&
+     /const ipIoc = srcIoc \|\| lookupIoc\(tenantId, dstIp\);/.test(rp) &&
+     /fireIocAlert\(log, tenantId, srcIoc \? srcIp : dstIp, "IP", ipIoc\)/.test(rp),
+    "realtimePipeline.ts: IOC hit must be attributed by which lookup matched (srcIoc), not srcIp === ipIoc.value");
+  ok(!/srcIp === ipIoc\.value \? srcIp : dstIp/.test(rp),
+    "realtimePipeline.ts: must not attribute the IOC hit via string-equality against the single stored spelling");
+  ok(/lower\(value\) = \$\{\(matchedIoc\.value \|\| ""\)\.toLowerCase\(\)\}/.test(rp),
+    "realtimePipeline.ts: detection_count UPDATE must key on matchedIoc.value (the stored spelling), not the log's variant hitValue");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

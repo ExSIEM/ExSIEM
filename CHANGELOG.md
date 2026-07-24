@@ -2,6 +2,38 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.477.0] - 2026-07-24
+
+### Fixed (Round 332 — live IOC matcher attributes IPv6 hits to the matched address and bumps the right indicator)
+Multi-agent audit of threat-intel/IOC enrichment + vuln/asset/CVSS + netflow/DNS.
+The rest of the lane traced clean (CVSS v3.0/3.1 scope-changed impact + roundup,
+severity bucket boundaries, netflow v5/v9/IPFIX field offsets + flow direction,
+top-talker aggregation, DNS entropy/beacon thresholds, asset-vuln joins with no
+cross-tenant/double-count, feed dedup + confidence→threatLevel mapping). One
+detection-attribution defect, a follow-on to the Round-319 IPv6 IOC-cache fix:
+
+- **An IPv6 IOC hit on `sourceIp` was mis-attributed to `destinationIp` and never
+  incremented the indicator's `detection_count` (MEDIUM-HIGH).**
+  `refreshIocCache` indexes each IP IOC under **all** canonical IPv6 spellings (so a
+  log stored `2001:db8:0:0:0:0:0:1` matches an IOC stored `2001:db8::1`), but the
+  cache entry keeps a single spelling in `.value`. Two spots still assumed that
+  spelling equaled the log's:
+  - The attribution ternary `srcIp === ipIoc.value ? srcIp : dstIp` (realtimePipeline
+    ~1431): an IPv6 **source** hit matched on a variant key yet the equality was
+    false, so the alert was reported as the **destination** (a benign IP) — or `""`
+    when the log had only a source. Alerts read *"IOC Match: 8.8.8.8"* / *"IOC Match:
+    "* for a malicious IPv6 source. Fixed by attributing to **which lookup matched**:
+    `const srcIoc = lookupIoc(tenantId, srcIp); ... srcIoc ? srcIp : dstIp`.
+  - `fireIocAlert`'s `detection_count` UPDATE keyed on `lower(value) = hitValue` (the
+    log's spelling); for an IPv6 variant that matched **no** ioc_entries row, so the
+    counter stayed 0 in the UI even as alerts fired. Fixed by keying on the matched
+    IOC's own stored value: `lower(value) = (matchedIoc.value || "").toLowerCase()`.
+  - IPv4 (single canonical form) was always correct and is unchanged.
+  - **Runtime-proven** against live Postgres (4/4): an IPv6 IOC stored compressed now
+    increments `detection_count` 0 → 1 on a hit logged in expanded form, and the
+    attribution reports the matched source. Updated the Round-319 detection-count
+    invariant + new invariant **#569**; security gate **1,081/1,081**; tsc clean.
+
 ## [2.476.0] - 2026-07-23
 
 ### Fixed (Round 331 — correlation threshold recount matches the compiled trigger on absent fields)

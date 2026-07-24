@@ -472,14 +472,16 @@ export function fireIocAlert(log: any, tenantId: string, hitValue: string, kind:
     .catch((err: any) => plog.debug(`IOC alert creation failed: ${err?.message ?? String(err)}`));
 
   // Bump the matched indicator's detection counter + last_seen so the IOC UI
-  // reflects real hits. The `detection_count` column existed and the IOC page
-  // read it, but nothing ever incremented it on a match — so every indicator
-  // showed "Detections: 0" even after firing alerts. Fire-and-forget, tenant- and
-  // active-scoped; match on lower(value) (domains are cached lower-cased).
+  // reflects real hits. Key the UPDATE on the MATCHED IOC's stored value
+  // (matchedIoc.value), NOT hitValue: hitValue is the address as it appeared in the
+  // LOG, which for an IPv6 indicator may be a canonical variant that differs from the
+  // stored spelling — `lower(value) = <log-variant>` would then match no row and the
+  // counter would silently stay 0. matchedIoc.value is the row's own (lowercased)
+  // spelling, so it always resolves the indicator. Fire-and-forget, tenant/active-scoped.
   db.execute(sql`
     UPDATE ioc_entries
     SET detection_count = COALESCE(detection_count, 0) + 1, last_seen = NOW()
-    WHERE tenant_id = ${tenantId} AND lower(value) = ${hitValue.toLowerCase()} AND is_active = true
+    WHERE tenant_id = ${tenantId} AND lower(value) = ${(matchedIoc.value || "").toLowerCase()} AND is_active = true
   `).catch((err: any) => plog.debug(`IOC detection_count bump failed: ${err?.message ?? String(err)}`));
 }
 
@@ -1426,9 +1428,16 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
       const tenantId = log.tenantId || "";
       const srcIp  = ((log as any).sourceIp      || "").toLowerCase();
       const dstIp  = ((log as any).destinationIp || "").toLowerCase();
-      const ipIoc = lookupIoc(tenantId, srcIp) || lookupIoc(tenantId, dstIp);
+      // Attribute the hit to WHICH lookup matched — not `srcIp === ipIoc.value`.
+      // The cache indexes an IP IOC under ALL canonical variants but stores a single
+      // spelling in `.value`, so for IPv6 the log's equal-but-differently-spelled
+      // address (e.g. 2001:db8:0:0:0:0:0:1 vs stored 2001:db8::1) matched on a variant
+      // key yet `srcIp === ipIoc.value` was false — mis-reporting the alert as the
+      // DESTINATION (a benign IP), or "" when the log carried only a source.
+      const srcIoc = lookupIoc(tenantId, srcIp);
+      const ipIoc = srcIoc || lookupIoc(tenantId, dstIp);
       if (ipIoc) {
-        fireIocAlert(log, tenantId, srcIp === ipIoc.value ? srcIp : dstIp, "IP", ipIoc);
+        fireIocAlert(log, tenantId, srcIoc ? srcIp : dstIp, "IP", ipIoc);
       }
       // Domain IOC matching (only when the cache actually holds domains).
       if (iocCacheHasDomains) {
