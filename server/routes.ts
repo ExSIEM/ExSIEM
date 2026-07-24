@@ -18366,10 +18366,13 @@ Be specific, actionable, and concise. Use security terminology.`;
     const result = await db.update(alertsTable)
       // Set resolvedAt on resolve/close and CLEAR it otherwise. Bulk-acknowledging or
       // -escalating a previously-resolved alert must drop resolvedAt (mirrors the single
-      // PATCH and bulkUpdateOffenses) — the MTTR / SLA-compliance aggregation keys purely
-      // on `resolvedAt IS NOT NULL`, so leaving it set counted a re-opened alert as still
-      // resolved-within-SLA.
-      .set({ status: status as any, ...(status === "acknowledged" ? { acknowledgedAt: new Date() } : {}), resolvedAt: (status === "resolved" || status === "closed") ? new Date() : null })
+      // PATCH and bulkUpdateOffenses). PRESERVE an existing first-resolution timestamp
+      // via COALESCE on resolve/close: the alert SLA aggregation does NOT key purely on
+      // `resolvedAt IS NOT NULL` — productionSiem.ts computes avgResMin and per-severity
+      // resCompliant from `resolvedAt − createdAt`, so bulk-closing an already-resolved
+      // alert after its SLA window both inflated avgResMin and could flip a genuinely
+      // compliant alert to non-compliant. COALESCE keeps the first resolution time.
+      .set({ status: status as any, ...(status === "acknowledged" ? { acknowledgedAt: new Date() } : {}), resolvedAt: (status === "resolved" || status === "closed") ? sql`COALESCE(${alertsTable.resolvedAt}, now())` : null })
       .where(and(inArray(alertsTable.id, alertIds), eq(alertsTable.tenantId, tenantId)));
     return (result as any)?.rowCount ?? alertIds.length;
   }
@@ -18435,10 +18438,14 @@ Be specific, actionable, and concise. Use security terminology.`;
     const result = await db.update(offensesTable)
       // Set resolvedAt when moving to a terminal-ish state, and CLEAR it when
       // moving back to an active one (e.g. bulk/acknowledge → investigating on a
-      // previously-resolved offense). MTTR keys on resolvedAt presence, not status,
-      // so leaving a stale resolvedAt on a reopened offense kept a phantom MTTR
-      // sample. Mirrors the single-item PATCH and the SOC bulk path.
-      .set({ status: status as any, resolvedAt: (status === "resolved" || status === "closed") ? new Date() : null })
+      // previously-resolved offense). PRESERVE an existing first-resolution
+      // timestamp via COALESCE — a bulk-close of an already-`resolved` offense
+      // (which the WHERE below admits, since `resolved` is non-terminal) must NOT
+      // overwrite resolvedAt with now(): every offense-MTTR consumer (ROI dashboard,
+      // reportGenerator, executiveRiskRoutes) reads `resolved_at − created_at`, so
+      // overwriting a 10:30 resolution to a 14:00 close inflated MTTR from 30m to
+      // 240m. Now mirrors the single-item PATCH and the SOC bulk path for real.
+      .set({ status: status as any, resolvedAt: (status === "resolved" || status === "closed") ? sql`COALESCE(${offensesTable.resolvedAt}, now())` : null })
       .where(and(
         inArray(offensesTable.id, offenseIds),
         eq(offensesTable.tenantId, tenantId),

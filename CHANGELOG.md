@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.498.0] - 2026-07-24
+
+### Fixed — Round 355: bulk offense/alert close overwrote the first resolution timestamp (MEDIUM, MTTR/SLA integrity)
+- **`server/routes.ts` (`bulkUpdateOffenses` + `bulkUpdateAlerts`) — the bulk close/resolve path set `resolvedAt` to `new Date()` unconditionally, clobbering an existing first-resolution timestamp.** Both bulk helpers used `resolvedAt: (status === "resolved" || status === "closed") ? new Date() : null`, and their WHERE clauses admit already-`resolved` rows (the offense guard is `status NOT IN ('closed','false_positive')`, which `resolved` satisfies; the alert helper has no terminal guard at all). So an analyst who bulk-selects resolved offenses/alerts and clicks "close" hours later resets `resolved_at` to *now*. The single-item PATCH (`routes.ts`) and the SOC bulk path (`socOperations.ts`) already preserve the first resolution via `COALESCE(resolved_at, now())` (Round 349) — these two bulk helpers were the missed siblings, and their own comments falsely claimed to mirror them.
+  - **Impact:** every MTTR consumer that reads `resolved_at − created_at` was inflated — the ROI dashboard `meanTimeToRespondMinutes`, `reportGenerator` (`AVG(EXTRACT(EPOCH FROM (resolved_at - created_at)))`), and `executiveRiskRoutes` `respond_seconds` for offenses; and for alerts, `productionSiem`'s `avgResMin` **and** the per-severity `resCompliant` SLA-compliance count (both computed from `resolved_at − created_at`, contradicting the stale "keys purely on `resolvedAt IS NOT NULL`" comment). A genuine 30-minute resolution reported as 240 minutes, and a within-SLA alert could flip to non-compliant.
+  - **Fix:** both bulk helpers now use `sql\`COALESCE(${offensesTable/alertsTable.resolvedAt}, now())\`` on resolve/close, preserving the first resolution; the `: null` reopen-clears-it branch is unchanged.
+  - **Runtime-proven vs live Postgres:** a resolved-at-10:30 offense bulk-closed at 14:00 keeps `resolved_at = 10:30` (MTTR 30 min) under `COALESCE` vs `14:00` (MTTR 240 min) under the old bare `now()`.
+- **Security regression invariant #597** added (and #279 updated to the new COALESCE form). Security gate: **1,147 passed, 0 failed**. `tsc --noEmit` clean.
+- The storage/retention/cold-tier + ingest/batch-writer/quota lane traced fully clean this round (retention boundary clamps, tier-transition atomicity, batch-writer partial-failure accounting, quota/EPS metering, cursor/watermark handling — no defect shipped). The correlation/Sigma engine, offense dedup/stitch, SmartScore, and case-SLA paths also traced clean.
+
 ## [2.497.0] - 2026-07-24
 
 ### Fixed — Round 354: Anthropic fallback token estimate dropped the user-message input (LOW, budget under-count)

@@ -3234,7 +3234,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // resolvedAt on ack/escalate, so a re-opened alert stayed "resolved-within-SLA".
   ok(/FILTER \(WHERE o\.status IN \('open','investigating'\)\)\s+AS open_offenses/.test(rt),
     "routes.ts /tenants/health: open/critical offense counts must include 'investigating', not only 'open'");
-  ok(/resolvedAt: \(status === "resolved" \|\| status === "closed"\) \? new Date\(\) : null/.test(rt),
+  // Round 355 changed the resolve/close branch from `new Date()` to
+  // COALESCE(resolvedAt, now()) to preserve the FIRST resolution (MTTR integrity);
+  // the `: null` clear-on-reopen branch this invariant guards is unchanged.
+  ok(/resolvedAt: \(status === "resolved" \|\| status === "closed"\) \? sql`COALESCE\(\$\{alertsTable\.resolvedAt\}, now\(\)\)` : null/.test(rt),
     "routes.ts bulkUpdateAlerts: resolvedAt must be cleared (null) on non-resolve/close statuses so MTTR/SLA doesn't count a re-opened alert as resolved");
 }
 
@@ -7658,6 +7661,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "aiModelProvider.ts: invokeOnce Anthropic fallback must estimate over the full finalMessages array");
   ok(/used \|\| estimateTokens\(JSON\.stringify\(lockedMessages\)\) \+ estimateTokens\(content\)/.test(amp),
     "aiModelProvider.ts: chatWithModel Anthropic fallback must estimate over the full lockedMessages array");
+}
+
+// ── 597. Bulk offense/alert close preserves the first resolvedAt (MTTR integrity) (Round 355) ──
+{
+  // The single-item PATCH (routes.ts) and the SOC bulk path (socOperations.ts) both
+  // preserve an existing first-resolution timestamp on resolve/close via COALESCE —
+  // but the two routes.ts bulk helpers (bulkUpdateOffenses / bulkUpdateAlerts) set
+  // `resolvedAt: … ? new Date() : null`, OVERWRITING it. Their WHERE clauses admit
+  // already-`resolved` rows, so a bulk-close of a resolved offense/alert after its
+  // SLA window overwrote resolvedAt with now() — inflating every MTTR consumer that
+  // reads `resolved_at − created_at` (ROI dashboard, reportGenerator,
+  // executiveRiskRoutes for offenses; productionSiem avgResMin + per-severity
+  // resCompliant for alerts, which do NOT key purely on `resolvedAt IS NOT NULL`).
+  // Both bulk helpers must COALESCE to keep the first resolution.
+  // Runtime-proven vs live Postgres: a resolved-at-10:30 offense bulk-closed at 14:00
+  // keeps 10:30 (MTTR 30m) under COALESCE vs 14:00 (MTTR 240m) under the old now().
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/resolvedAt: \(status === "resolved" \|\| status === "closed"\) \? sql`COALESCE\(\$\{offensesTable\.resolvedAt\}, now\(\)\)` : null/.test(rt),
+    "routes.ts: bulkUpdateOffenses must COALESCE(resolvedAt, now()) on resolve/close (preserve first resolution)");
+  ok(/resolvedAt: \(status === "resolved" \|\| status === "closed"\) \? sql`COALESCE\(\$\{alertsTable\.resolvedAt\}, now\(\)\)` : null/.test(rt),
+    "routes.ts: bulkUpdateAlerts must COALESCE(resolvedAt, now()) on resolve/close (preserve first resolution)");
 }
 
 console.log("\n═══════════════════════════════════════════════════");
