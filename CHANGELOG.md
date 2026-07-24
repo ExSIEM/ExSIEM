@@ -2,6 +2,41 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.476.0] - 2026-07-23
+
+### Fixed (Round 331 — correlation threshold recount matches the compiled trigger on absent fields)
+Multi-agent audit of the correlation/Sigma engine + offense/case lifecycle. The rest
+of the lane traced clean (Sigma modifiers hard-throw rather than mis-compile; offense
+stitch/dedup keys are tenant-prefixed and severity only rolls up; SmartScore terms are
+bounded; evidence `log_count` bumps only on rows that actually insert). One
+high-confidence detection-integrity defect:
+
+- **A count-threshold rule's window recount disagreed with the compiled trigger on
+  any absent non-message field (MEDIUM-HIGH — dropped detections AND spurious
+  offenses).** The live trigger uses the compiled matcher (`compileRule.lcVal`, which
+  resolves an absent field to `""`); the follow-up threshold recount
+  (`fireIfThresholdMet` → `evaluateRule` → `evaluateCondition`) fell back to
+  `log.message` for an absent field (`String(raw ?? log.message ?? "")`). On the same
+  candidate rows the two diverged whenever a condition targeted a sometimes-NULL
+  non-message field (`user`, `action`, `sourceIp`, …):
+  - a **negation** op (`not_contains`/`not_in`) **under-counted** — e.g. a rule
+    `user not_contains "admin"`, threshold 3, against 4 NULL-`user` events whose
+    message text contains "admin": the compiled trigger fires (`!"".includes("admin")`
+    = true) but the recount saw the message → `not_contains` false → count 0 → the
+    offense was **silently dropped**.
+  - a **positive** op (`contains`/`in`) **over-counted** — NULL-field rows whose
+    message matched inflated the count past threshold, firing a **spurious offense**
+    and writing those unrelated rows as **evidence** (`survivorIds` →
+    `contributingLogIds`).
+  - Fixed by resolving `String(raw ?? "")` in `evaluateCondition` (no message
+    fallback, matching `compileRule`) and reading numeric ops from `Number(raw)` so an
+    absent field is `NaN` (→ no match), not `Number("")===0`. A `field:"message"` rule
+    is unaffected (it already reads message via `raw`).
+  - **Logic-proven** (11/11), including a 180-case randomized cross-check
+    (10 operators × 6 null/value combos × 3 messages) with **0 divergences** between
+    the compiled trigger and the fixed recount. New invariant **#568**; security gate
+    **1,078/1,078**; tsc clean. Closes the Round-316 backlog item.
+
 ## [2.475.0] - 2026-07-23
 
 ### Added (runtime UI click-through E2E — the counterpart to the static button audit)

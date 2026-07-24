@@ -1107,9 +1107,18 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
 }
 
 function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][0]): boolean {
-  // Resolve the field value; fall back to message so "message"-field rules always have data
+  // Resolve the field value. Do NOT fall back to log.message: the authoritative
+  // compiled matcher (compileRule.lcVal) resolves an absent field to "", and this
+  // interpreted path — used for the threshold-window recount (fireIfThresholdMet)
+  // and as the fallback matcher when rule.match is absent — MUST agree with it.
+  // Falling back to message made a condition on an absent NON-message field
+  // (e.g. `user` NULL) evaluate against the message text, so the recount count
+  // diverged from the compiled trigger: negation ops (not_contains/not_in)
+  // under-counted → dropped detections, and positive ops (contains/in) over-counted
+  // → spurious offenses with unrelated rows written as evidence. A field:"message"
+  // rule already reads message via raw, so removing the fallback is a no-op for it.
   const raw = (log as any)[cond.field];
-  const fieldValue = String(raw ?? log.message ?? "");
+  const fieldValue = String(raw ?? "");
   const lower = fieldValue.toLowerCase();
   const condLower = cond.value.toLowerCase();
   switch (cond.operator) {
@@ -1126,10 +1135,12 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
     // systemic ReDoS mitigation for the rule engine (regex shape is left untouched).
     case "regex":         return cond.regex?.test(fieldValue.length > 4096 ? fieldValue.slice(0, 4096) : fieldValue) ?? false;
     case "not_regex":     return !(cond.regex?.test(fieldValue.length > 4096 ? fieldValue.slice(0, 4096) : fieldValue) ?? false);
-    case "gt":  { const a = Number(fieldValue), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a > b; }
-    case "lt":  { const a = Number(fieldValue), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a < b; }
-    case "gte": { const a = Number(fieldValue), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a >= b; }
-    case "lte": { const a = Number(fieldValue), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a <= b; }
+    // Numeric ops read `raw` directly (matching compileRule's `Number(log[field])`),
+    // NOT `fieldValue` — an absent field must be NaN (→ no match), not Number("")===0.
+    case "gt":  { const a = Number(raw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a > b; }
+    case "lt":  { const a = Number(raw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a < b; }
+    case "gte": { const a = Number(raw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a >= b; }
+    case "lte": { const a = Number(raw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a <= b; }
     case "in":            return cond.value.split(",").map(v => v.trim().toLowerCase()).includes(lower);
     case "not_in":        return !cond.value.split(",").map(v => v.trim().toLowerCase()).includes(lower);
     case "contains_any":        return parseAnyList(cond.value).some(n => lower.includes(n));

@@ -7173,6 +7173,25 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "exqlEngine.ts: CH fan-out must fetch oldest-first for a timestamp-ascending sort");
 }
 
+// ── 568. Correlation threshold recount matches the compiled trigger on absent fields (Round 331) ──
+{
+  // The live trigger uses the compiled matcher (compileRule.lcVal: an absent field
+  // resolves to ""). The threshold-window recount uses the interpreted
+  // evaluateCondition, which fell back to log.message for an absent field — so a
+  // condition on a sometimes-NULL non-message field (e.g. `user`) diverged: negation
+  // ops under-counted (dropped detections) and positive ops over-counted (spurious
+  // offenses + unrelated evidence). evaluateCondition must resolve `String(raw ?? "")`
+  // (no message fallback), and numeric ops must read `Number(raw)` (absent → NaN, not
+  // Number("")===0) to match compileRule.
+  const rp = stripComments(read("server/realtimePipeline.ts"));
+  ok(/const fieldValue = String\(raw \?\? ""\);/.test(rp),
+    "realtimePipeline.ts: evaluateCondition must resolve String(raw ?? '') — no log.message fallback (matches compileRule)");
+  ok(!/String\(raw \?\? log\.message \?\? ""\)/.test(rp),
+    "realtimePipeline.ts: evaluateCondition must NOT fall back to log.message for an absent field");
+  ok(/case "gt":\s*\{ const a = Number\(raw\), b = Number\(cond\.value\)/.test(rp),
+    "realtimePipeline.ts: evaluateCondition numeric ops must read Number(raw) so an absent field is NaN, not 0");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
