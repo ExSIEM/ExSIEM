@@ -12,7 +12,8 @@
 import { readFileSync, existsSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
-import { otlpMetricsToEntries, otlpTracesToEntries, countOtlpMetricDataPoints, countOtlpSpans } from "../server/otlpIngest";
+import { otlpLogsToEntries, otlpMetricsToEntries, otlpTracesToEntries, countOtlpMetricDataPoints, countOtlpSpans } from "../server/otlpIngest";
+import { decodeOtlpLogs, decodeOtlpMetrics, decodeOtlpTraces } from "../server/otlpProtobuf";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -8079,12 +8080,80 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes.ts: OTLP metrics endpoint (/v1/metrics + aliases) must be registered");
   ok(/\["\/v1\/traces", "\/api\/v1\/traces", "\/api\/otlp\/v1\/traces"\]/.test(r),
     "routes.ts: OTLP traces endpoint (/v1/traces + aliases) must be registered");
-  // Both new handlers must gate on resolveIngestTenant (no anonymous metric/trace ingest).
-  ok((r.match(/countOtlpMetricDataPoints\(req\.body\)/g) || []).length >= 1 &&
-     (r.match(/countOtlpSpans\(req\.body\)/g) || []).length >= 1,
+  // Both new handlers must count+cap per-request work before flattening (the count
+  // runs over the resolved `body`, which is JSON or protobuf-decoded — see #620).
+  ok((r.match(/countOtlpMetricDataPoints\(body\)/g) || []).length >= 1 &&
+     (r.match(/countOtlpSpans\(body\)/g) || []).length >= 1,
     "routes.ts: metrics/traces handlers must count+cap per-request work before flattening");
-  ok((r.match(/OTLP\/HTTP protobuf is not supported/g) || []).length >= 3,
-    "routes.ts: all three OTLP signal endpoints must reject protobuf with a clear 415 (JSON-only contract)");
+}
+
+// ── 618. OTLP protobuf decoder round-trips real OTel-serialized bytes (OTLP feature) ──
+{
+  // The three OTLP endpoints accept application/x-protobuf (the OTel exporter
+  // DEFAULT wire form) in addition to JSON. otlpProtobuf.ts is a dependency-free,
+  // GPL-clean protobuf reader (the upstream opentelemetry-proto is Apache-2.0, which
+  // is FSF-incompatible with this repo's GPL-2.0-only license, so it is NOT vendored).
+  // These fixtures were serialized by the OFFICIAL @opentelemetry/otlp-transformer
+  // ProtobufSerializer (used as a dev-only oracle, not a runtime/committed dependency)
+  // and captured as base64. The decoder must reproduce the same entries the JSON path
+  // produces — a regression here means a real OTLP exporter's protobuf export decodes
+  // wrong (mis-typed value, dropped attribute, truncated 64-bit timestamp).
+  const TRACES_PB = "CsoBChoKFgoMc2VydmljZS5uYW1lEgYKBGNhcnQQABKrAQoLCgRodHRwEgMxLjASmwEKEAr3ZRkWzUPdhEjrIRyAMZwSCLeta3FpIDMxIgiqqqqqqqqqqioOUE9TVCAvY2hlY2tvdXQwAjkAACo2/pyXF0GAshBF/pyXF0oUCgplbmR1c2VyLmlkEgYKBHUtNzdKHwoOY2xpZW50LmFkZHJlc3MSDQoLMjAzLjAuMTEzLjlQAGAAcAB6DBIIZGVjbGluZWQYAoUBAQEAAA==";
+  const LOGS_PB = "CpgBChoKFgoMc2VydmljZS5uYW1lEgYKBGNhcnQQABJ6CgsKBGh0dHASAzEuMBJrCQAAKjb+nJcXEBEaBUVSUk9SKhoKGGRpc2sgZmFpbHVyZSBvbiAvZGV2L3NkYTISCgl1c2VyLm5hbWUSBQoDYm9iMhwKDmNsaWVudC5hZGRyZXNzEgoKCDEwLjkuOS45OABZAAAqNv6clxc=";
+  const METRICS_PB = "CvQBChoKFgoMc2VydmljZS5uYW1lEgYKBGNhcnQQABLVAQoLCgRodHRwEgMxLjASSQoNYXV0aC5mYWlsdXJlcxoBMTo1Ci8RAAAqNv6clxcZgLIQRf6clxcxKgAAAAAAAAA6EgoJdXNlci5uYW1lEgUKA2JvYhACGAESewoNaHR0cC5kdXJhdGlvbhoCbXNKZgpiEQAAKjb+nJcXGYCyEEX+nJcXIQcAAAAAAAAAKQAAAAAASpNAMhgBAAAAAAAAAAIAAAAAAAAABAAAAAAAAAA6EAAAAAAAAFlAAAAAAABAf0BZAAAAAAAA8D9hAAAAAAAgjEAQAg==";
+  const b = (s: string) => Buffer.from(s, "base64");
+
+  const te = otlpTracesToEntries(decodeOtlpTraces(b(TRACES_PB)));
+  ok(te.length === 1 && te[0].level === "error" && te[0].message === "POST /checkout [ERROR] — declined" &&
+     te[0].source === "cart" && te[0].sourceIp === "203.0.113.9" && te[0].user === "u-77" &&
+     te[0].rawPayload.traceId === "0af7651916cd43dd8448eb211c80319c" &&
+     te[0].rawPayload.parentSpanId === "aaaaaaaaaaaaaaaa" && te[0].rawPayload.kind === "server" &&
+     te[0].rawPayload.durationMs === 250,
+    "otlpProtobuf: an OTel-serialized ERROR span (protobuf) must decode+flatten identically to the JSON path");
+
+  const le = otlpLogsToEntries(decodeOtlpLogs(b(LOGS_PB)));
+  ok(le.length === 1 && le[0].level === "error" && le[0].message === "disk failure on /dev/sda" &&
+     le[0].source === "cart" && le[0].user === "bob" && le[0].sourceIp === "10.9.9.9" &&
+     le[0].rawPayload.severityNumber === 17,
+    "otlpProtobuf: an OTel-serialized error LogRecord (protobuf) must decode+flatten with severity/attrs intact");
+
+  const me = otlpMetricsToEntries(decodeOtlpMetrics(b(METRICS_PB)));
+  ok(me.length === 2 && me[0].message === "auth.failures = 42 1" && me[0].rawPayload.value === 42 &&
+     me[0].source === "cart" && me[0].user === "bob" && me[0].rawPayload.isMonotonic === true &&
+     me[0].rawPayload.aggregationTemporality === 2 &&
+     me[1].message === "http.duration count=7 sum=1234.5 ms" &&
+     JSON.stringify(me[1].rawPayload.bucketCounts) === JSON.stringify(["1", "2", "4"]),
+    "otlpProtobuf: an OTel-serialized Sum+Histogram (protobuf) must decode with value/monotonic/buckets intact");
+}
+
+// ── 619. A truncated/hostile OTLP protobuf body throws (→ 400), never loops (OTLP feature) ──
+{
+  // The reader guards every varint/fixed/length read against running off the buffer,
+  // so a truncated or adversarial body raises rather than spinning or reading OOB.
+  // The route handler catches this and returns a clean 400, not a 500 or a hang.
+  let threw = false;
+  try { decodeOtlpTraces(Buffer.from([0x0a, 0xff, 0xff, 0xff, 0xff, 0x7f])); } catch { threw = true; }
+  ok(threw, "otlpProtobuf: a length-prefix that overruns the buffer must throw (handler → 400), not read OOB");
+  // A valid-but-empty message decodes to an empty signal set (no throw).
+  ok(decodeOtlpTraces(Buffer.alloc(0)).resourceSpans.length === 0,
+    "otlpProtobuf: an empty body decodes to zero spans (clean full-success, not an error)");
+}
+
+// ── 620. OTLP routes accept protobuf (raw body) alongside JSON (OTLP feature) ──
+{
+  // Each of the three OTLP endpoints must register express.raw for the protobuf
+  // content-types BEFORE express.json, and branch on Buffer.isBuffer(body) to decode.
+  // If the raw parser or the Buffer branch is dropped, protobuf bodies arrive as {} and
+  // silently ingest nothing — the exact failure the JSON-only version had.
+  const r = stripComments(read("server/routes.ts"));
+  ok(/OTLP_PROTOBUF_TYPES = \["application\/x-protobuf", "application\/protobuf", "application\/octet-stream"\]/.test(r),
+    "routes.ts: OTLP protobuf content-types (x-protobuf/protobuf/octet-stream) must be captured as raw");
+  ok((r.match(/express\.raw\(\{ type: OTLP_PROTOBUF_TYPES/g) || []).length >= 3,
+    "routes.ts: all three OTLP endpoints must register express.raw(OTLP_PROTOBUF_TYPES) for protobuf bodies");
+  ok(/Buffer\.isBuffer\(body\)[\s\S]*?decodeOtlpLogs\(body\)/.test(r) &&
+     /Buffer\.isBuffer\(body\)[\s\S]*?decodeOtlpMetrics\(body\)/.test(r) &&
+     /Buffer\.isBuffer\(body\)[\s\S]*?decodeOtlpTraces\(body\)/.test(r),
+    "routes.ts: each OTLP handler must decode a Buffer body via the matching decoder before flattening");
 }
 
 console.log("\n═══════════════════════════════════════════════════");

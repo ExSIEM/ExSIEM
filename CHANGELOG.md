@@ -2,6 +2,20 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.521.0] - 2026-07-24
+
+### Added — OTLP receivers accept protobuf (the OTel exporter default wire form) — Elastic-Agent-style OTEL ingest, increment 2 of N
+- **Why:** increment 1 (2.520.0) added JSON metrics+traces receivers, but a real OpenTelemetry SDK / Collector `otlphttp` exporter defaults to **`application/x-protobuf`**. JSON-only meant most exporters couldn't reach ExSIEM without an explicit `encoding: json`. All three OTLP endpoints now accept **both** protobuf and JSON.
+- **`server/otlpProtobuf.ts` (new) — a small, self-contained, dependency-free protobuf reader.** Written directly from the OTLP wire protocol (field numbers/wire types of `opentelemetry.proto.{logs,metrics,trace,common,resource}.v1`). **No runtime dependency, no generated code, and no vendored `.proto`:** upstream `opentelemetry-proto` is Apache-2.0, which the FSF treats as incompatible with this project's `GPL-2.0-only` license, so nothing Apache-licensed is shipped or committed. Decodes the full OTLP type tree into the same proto-JSON object shape the existing flatteners consume:
+  - `decodeOtlpLogs` / `decodeOtlpMetrics` / `decodeOtlpTraces` → `{ resourceLogs }` / `{ resourceMetrics }` / `{ resourceSpans }`.
+  - AnyValue → `{ stringValue }`/`{ intValue }`/`{ doubleValue }`/`{ boolValue }`/`{ bytesValue }`/`{ arrayValue }`/`{ kvlistValue }`; KeyValue → `{ key, value }`; trace/span ids as lowercase hex; 64-bit unix-nano timestamps as decimal strings (precision past 2^53); every metric kind (Gauge/Sum/Histogram/ExponentialHistogram/Summary) incl. packed `bucket_counts`/`explicit_bounds` and `sfixed64` `as_int`.
+  - Every read is bounds-checked, so a truncated or adversarial body **throws** (→ handler returns a clean 400) rather than reading out of bounds or looping.
+- **`server/routes.ts` — all three OTLP endpoints now accept protobuf.** Each registers `express.raw({ type: OTLP_PROTOBUF_TYPES })` (`application/x-protobuf`, `application/protobuf`, `application/octet-stream`) **before** `express.json`, then branches on `Buffer.isBuffer(body)` to decode via the matching decoder before the existing count/cap/flatten path. The prior `415 "protobuf not supported"` rejection is removed.
+- **Verified against the authoritative library (dev-only oracle).** The official `@opentelemetry/otlp-transformer` `Protobuf{Trace,Logs,Metrics}Serializer` — used only as a **dev/test oracle**, never a runtime or committed dependency — serialized real payloads whose bytes are captured as base64 fixtures in the regression test. The decoder reproduces the exact entries the JSON path produces: an ERROR span (`level=error`, hex `traceId`/`parentSpanId`, `kind=server`, BigInt-precise `durationMs=250`), an error LogRecord (`severityNumber=17`, attributes intact), and a monotonic INT Sum (`auth.failures = 42`, `isMonotonic`, proto `aggregationTemporality=2`) + a Histogram (`count=7 sum=1234.5`, packed `bucketCounts`/`explicitBounds`).
+- **End-to-end HTTP-proven** with a live express app on the exact middleware chain: a protobuf POST decodes to the right entry (`wasBuffer=true`), a JSON POST still parses (`wasBuffer=false`), and a truncated protobuf body returns **400** (not 500/hang).
+- **Security regression invariants #618–#620** added (fixture-based decoder round-trip, bounds-check/empty-body behavior, route protobuf-wiring). Security gate: **1,207 passed, 0 failed**; `tsc --noEmit` clean. (Invariant #617's obsolete "reject protobuf with 415" clause was removed.)
+- **Scope note (remaining increments):** an **OTLP/gRPC** endpoint (`:4317`, HTTP/2 + gRPC framing over the same protobuf messages) and an **embedded OTLP/HTTP receiver in the ExSIEM endpoint agent** (mirroring the agent's local syslog UDP listener → spool → `POST /api/agents/logs` path) ship as their own verified increments.
+
 ## [2.520.0] - 2026-07-24
 
 ### Added — OTLP receivers expanded to metrics and traces (Elastic-Agent-style OTEL ingest, increment 1 of N)

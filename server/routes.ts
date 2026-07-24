@@ -120,6 +120,7 @@ import { shouldForwardLogs, forwardLogsToManager } from './ingestForwarder';
 import { ingestQueueEnabled, enqueueToIngestQueue } from './ingestQueue';
 import { toOcsf, fromOcsf, isOcsfEvent, OCSF_VERSION } from './ocsf';
 import { otlpLogsToEntries, countOtlpLogRecords, otlpMetricsToEntries, countOtlpMetricDataPoints, otlpTracesToEntries, countOtlpSpans } from './otlpIngest';
+import { decodeOtlpLogs, decodeOtlpMetrics, decodeOtlpTraces } from './otlpProtobuf';
 import { registerSamlStrategy, isSamlEnabled, getSamlMetadata, getSamlConfig } from './samlAuth';
 import { testLdapConnection, syncLdapUsers } from './ldapSync';
 import { detectionRules, correlationRules } from '@shared/schema';
@@ -17972,13 +17973,20 @@ Be specific, actionable, and concise. Use security terminology.`;
     }
   });
 
-  // ── OpenTelemetry (OTLP/HTTP JSON) log ingestion ───────────────────────────
-  // Native OTLP logs endpoint for OpenTelemetry Collectors and SDKs. Point an
-  // `otlphttp` exporter (encoding: json) at <host>/v1/logs with an API key:
+  // Content-types express.raw() captures as a Buffer so the OTLP protobuf decoder
+  // can read them; anything else (application/json) falls through to express.json.
+  // Includes application/octet-stream — some exporters/proxies send protobuf as
+  // octet-stream — decoded the same way (the payload is still OTLP protobuf).
+  const OTLP_PROTOBUF_TYPES = ["application/x-protobuf", "application/protobuf", "application/octet-stream"];
+
+  // ── OpenTelemetry (OTLP/HTTP) log ingestion ────────────────────────────────
+  // Native OTLP logs endpoint for OpenTelemetry Collectors and SDKs. Accepts both
+  // JSON (application/json) and protobuf (application/x-protobuf — the OTel
+  // exporter default), so point an `otlphttp` exporter at <host>/v1/logs with no
+  // special encoding needed:
   //   exporters:
   //     otlphttp:
   //       logs_endpoint: https://exsiem.example.com/v1/logs
-  //       encoding: json
   //       headers: { "X-API-Key": "<key from Settings → Log Sources>" }
   // Authenticates by agent token (Bearer) or X-API-Key, flattens resourceLogs/
   // scopeLogs/logRecords, and runs them through the same gate→write→AI pipeline.
@@ -17986,26 +17994,29 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post(
     ["/v1/logs", "/api/v1/logs", "/api/otlp/v1/logs"],
     apiLimiter,
+    express.raw({ type: OTLP_PROTOBUF_TYPES, limit: "16mb" }),
     express.json({ limit: "16mb" }),
     async (req: any, res) => {
       try {
-        const ct = String(req.headers["content-type"] ?? "");
-        if (ct.includes("protobuf")) {
-          // OTLP/HTTP protobuf needs the proto runtime; we accept JSON only.
-          return res.status(415).json({ message: "OTLP/HTTP protobuf is not supported. Configure the exporter with `encoding: json` so the body is application/json." });
+        // Body is JSON (object) or protobuf (Buffer, from express.raw). Decode
+        // protobuf into the same proto-JSON shape the flatteners consume.
+        let body: any = req.body;
+        if (Buffer.isBuffer(body)) {
+          try { body = decodeOtlpLogs(body); }
+          catch (e: any) { return res.status(400).json({ message: `Malformed OTLP protobuf logs payload: ${e?.message ?? String(e)}` }); }
         }
         const tenantId = await resolveIngestTenant(req);
         if (!tenantId) {
           return res.status(401).json({ message: "Valid agent token (Bearer) or X-API-Key required. Create one in ExSIEM Settings → Log Sources." });
         }
-        const total = countOtlpLogRecords(req.body);
+        const total = countOtlpLogRecords(body);
         // Bound per-request work — key-authenticated, no session.
         const MAX_LOGS_PER_REQUEST = 10_000;
         if (total > MAX_LOGS_PER_REQUEST) {
           return res.status(413).json({ message: `Too many log records (${total}); cap is ${MAX_LOGS_PER_REQUEST} per request. Split into smaller exports.` });
         }
         let entries;
-        try { entries = otlpLogsToEntries(req.body); }
+        try { entries = otlpLogsToEntries(body); }
         catch (e: any) { return res.status(400).json({ message: `Malformed OTLP logs payload: ${e?.message ?? String(e)}` }); }
 
         if (entries.length === 0) {
@@ -18038,24 +18049,26 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post(
     ["/v1/metrics", "/api/v1/metrics", "/api/otlp/v1/metrics"],
     apiLimiter,
+    express.raw({ type: OTLP_PROTOBUF_TYPES, limit: "16mb" }),
     express.json({ limit: "16mb" }),
     async (req: any, res) => {
       try {
-        const ct = String(req.headers["content-type"] ?? "");
-        if (ct.includes("protobuf")) {
-          return res.status(415).json({ message: "OTLP/HTTP protobuf is not supported. Configure the exporter with `encoding: json` so the body is application/json." });
+        let body: any = req.body;
+        if (Buffer.isBuffer(body)) {
+          try { body = decodeOtlpMetrics(body); }
+          catch (e: any) { return res.status(400).json({ message: `Malformed OTLP protobuf metrics payload: ${e?.message ?? String(e)}` }); }
         }
         const tenantId = await resolveIngestTenant(req);
         if (!tenantId) {
           return res.status(401).json({ message: "Valid agent token (Bearer) or X-API-Key required. Create one in ExSIEM Settings → Log Sources." });
         }
-        const total = countOtlpMetricDataPoints(req.body);
+        const total = countOtlpMetricDataPoints(body);
         const MAX_POINTS_PER_REQUEST = 10_000;
         if (total > MAX_POINTS_PER_REQUEST) {
           return res.status(413).json({ message: `Too many metric data points (${total}); cap is ${MAX_POINTS_PER_REQUEST} per request. Split into smaller exports.` });
         }
         let entries;
-        try { entries = otlpMetricsToEntries(req.body); }
+        try { entries = otlpMetricsToEntries(body); }
         catch (e: any) { return res.status(400).json({ message: `Malformed OTLP metrics payload: ${e?.message ?? String(e)}` }); }
 
         if (entries.length === 0) {
@@ -18084,24 +18097,26 @@ Be specific, actionable, and concise. Use security terminology.`;
   app.post(
     ["/v1/traces", "/api/v1/traces", "/api/otlp/v1/traces"],
     apiLimiter,
+    express.raw({ type: OTLP_PROTOBUF_TYPES, limit: "16mb" }),
     express.json({ limit: "16mb" }),
     async (req: any, res) => {
       try {
-        const ct = String(req.headers["content-type"] ?? "");
-        if (ct.includes("protobuf")) {
-          return res.status(415).json({ message: "OTLP/HTTP protobuf is not supported. Configure the exporter with `encoding: json` so the body is application/json." });
+        let body: any = req.body;
+        if (Buffer.isBuffer(body)) {
+          try { body = decodeOtlpTraces(body); }
+          catch (e: any) { return res.status(400).json({ message: `Malformed OTLP protobuf traces payload: ${e?.message ?? String(e)}` }); }
         }
         const tenantId = await resolveIngestTenant(req);
         if (!tenantId) {
           return res.status(401).json({ message: "Valid agent token (Bearer) or X-API-Key required. Create one in ExSIEM Settings → Log Sources." });
         }
-        const total = countOtlpSpans(req.body);
+        const total = countOtlpSpans(body);
         const MAX_SPANS_PER_REQUEST = 10_000;
         if (total > MAX_SPANS_PER_REQUEST) {
           return res.status(413).json({ message: `Too many spans (${total}); cap is ${MAX_SPANS_PER_REQUEST} per request. Split into smaller exports.` });
         }
         let entries;
-        try { entries = otlpTracesToEntries(req.body); }
+        try { entries = otlpTracesToEntries(body); }
         catch (e: any) { return res.status(400).json({ message: `Malformed OTLP traces payload: ${e?.message ?? String(e)}` }); }
 
         if (entries.length === 0) {
