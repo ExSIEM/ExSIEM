@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.516.0] - 2026-07-23
+
+### Added (self-healing observability — worker-recycle counters on /metrics)
+The cluster respawns crashed workers, recycles them before OOM, and (2.496.0) SIGKILLs a wedged one — but those events were log-only, so there was no way to answer "is self-healing firing, and how often?" without grepping logs.
+- **`server/cluster.ts`**: primary-side `RecycleCounts` (crash / heapRecycle / hangKill), incremented in the exit handler and the liveness watchdog. A worker the watchdog SIGKILLs also reaches the exit handler, so a `_hangKilling` set attributes it to `hang` instead of double-counting a crash. Counts ride the existing `CLUSTER_STATS_SNAPSHOT` broadcast; `getWorkerRecycles()` returns a copy (primary live counts, or a worker's cached broadcast).
+- **`server/routes/metrics.ts`**: emit `exsiem_worker_recycles_total{reason="crash|heap_recycle|hang"}` so an operator can graph the harness and alert on a rising crash/hang rate (`heap_recycle` is healthy background hygiene).
+
+### Verified
+- **`tests/self-healing-observability.test.ts`** (11/11): accessor shape + immutable copy; the Prometheus counter is declared and emits all three reasons; the primary-side attribution (hang vs crash, no double-count) and snapshot broadcast are wired. tsc clean; security gate green.
+
 ## [2.515.0] - 2026-07-23
 
 ### Fixed (HTTP resilience timeouts — self-healing harness, continued)
