@@ -7776,6 +7776,22 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "sigmaImporter.ts: a bare string list-item must become a message keyword condition (not be dropped)");
 }
 
+// ── 603. Honeypot PATCH re-runs the cross-tenant path guard on reactivation (Round 360) ──
+{
+  // assertHoneypotPathAvailable stops two tenants owning an active custom decoy on the
+  // same global path (else honeypotDispatch attributes ALL hits to the lexicographically
+  // -smallest tenantId — cross-tenant hit mis-attribution). The PATCH handler ran it
+  // ONLY when `body.path` was present, so a PATCH {isActive:true} with no `path`
+  // reactivated a decoy onto a path another tenant had since taken, bypassing the guard.
+  // The guard must run whenever the honeypot will be active after the update, on the
+  // effective (new-or-current) path. Runtime-proven: the guard throws
+  // HONEYPOT_PATH_TAKEN on a reactivation colliding with another tenant's active decoy.
+  const dr = stripComments(read("server/deceptionRoutes.ts"));
+  ok(/const willBeActive = body\.isActive !== false;/.test(dr) &&
+     /if \(body\.path !== undefined \|\| willBeActive\) \{\s*await assertHoneypotPathAvailable\(effectivePath, tenantId\);/.test(dr),
+    "deceptionRoutes.ts: PATCH must re-run assertHoneypotPathAvailable whenever the honeypot will be active (reactivation), not only on path change");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

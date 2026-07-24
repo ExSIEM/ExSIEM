@@ -2,6 +2,15 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.503.0] - 2026-07-24
+
+### Fixed — Round 360: honeypot reactivation bypassed the cross-tenant path-collision guard (MEDIUM, tenant isolation)
+- **`server/deceptionRoutes.ts` (`PATCH /api/deception/honeypots/:id`) — the cross-tenant path guard ran only on a `path` change, not on reactivation.** `assertHoneypotPathAvailable` prevents two tenants from owning an *active* custom decoy on the same global `activeRoutes` path (there is no DB UNIQUE constraint on `honeypots.path`, only an index). The PATCH handler invoked it solely when `body.path !== undefined`, so a `PATCH {isActive:true}` with no `path` skipped it and `reconcileHoneypotRoute` re-registered the decoy with no cross-tenant check. Sequence: tenant A creates `/decoy` (active, guard passes) → A deactivates it → tenant B creates `/decoy` (A inactive, so guard finds no conflict) → A reactivates with `PATCH {isActive:true}` (guard skipped) → both A and B active on `/decoy`. `honeypotDispatch` → `selectAttributionHoneypot` then attributes ALL hits to the lexicographically-smallest tenantId and serves that tenant's `responseTemplate` to probes of the other tenant's decoy — the exact cross-tenant hit mis-attribution the guard exists to prevent.
+  - **Fix:** run `assertHoneypotPathAvailable` whenever the honeypot will be **active** after the update (`body.isActive !== false`), on the effective post-update path (the new `path` if supplied, else the current row's), BEFORE the write — so a rejection leaves no active-but-unregistered row. Confined to deception decoys (no real tenant data crosses over), hence MEDIUM.
+  - **Runtime-proven vs live Postgres:** with tenant B holding `/decoy` active and tenant A inactive, `assertHoneypotPathAvailable('/decoy','tenantA')` throws `HONEYPOT_PATH_TAKEN` (the reactivation the fixed handler now guards), while `assertHoneypotPathAvailable('/decoy','tenantB')` (the owner) does not throw.
+- **Security regression invariant #603** added. Security gate: **1,157 passed, 0 failed**. `tsc --noEmit` clean.
+- The zero-trust engine, supply-chain risk scoring, tenant quota counting, tenant isolation, tenant-creation gating, and the GPLv2 licensing pass-through all traced clean this round.
+
 ## [2.502.0] - 2026-07-24
 
 ### Fixed — Round 359: two mainstream Sigma rule forms silently rejected on import (MEDIUM/LOW, detection-coverage loss)

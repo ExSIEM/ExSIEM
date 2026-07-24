@@ -216,11 +216,28 @@ export function registerDeceptionRoutes(app: Express): void {
       const { id } = req.params;
       const body = updateHoneypotSchema.parse(req.body);
 
-      // A path change must pass the same cross-tenant collision guard as create —
-      // otherwise PATCH would be a bypass for moving a decoy onto another tenant's
-      // custom path.
-      if (body.path !== undefined) {
-        await assertHoneypotPathAvailable(body.path, tenantId);
+      // A honeypot (re)ENTERING activeRoutes — a path change OR a reactivation
+      // (isActive:true) OR any update that leaves it active and gets re-registered —
+      // must pass the same cross-tenant collision guard as create. Previously the
+      // guard ran ONLY when `body.path` was present, so a PATCH {isActive:true} with
+      // no `path` reactivated a decoy onto a global path another tenant had since
+      // taken — two tenants active on one path, and honeypotDispatch attributes ALL
+      // hits to the lexicographically-smallest tenantId (cross-tenant hit
+      // mis-attribution, the exact thing this guard exists to prevent). Guard on the
+      // EFFECTIVE post-update path (the new path if supplied, else the current row's)
+      // BEFORE the write, so a rejection leaves no active-but-unregistered row.
+      const willBeActive = body.isActive !== false;
+      let effectivePath = body.path;
+      if (effectivePath === undefined && willBeActive) {
+        const [existing] = await db
+          .select({ path: honeypots.path })
+          .from(honeypots)
+          .where(and(eq(honeypots.id, id), eq(honeypots.tenantId, tenantId)))
+          .limit(1);
+        effectivePath = existing?.path ?? undefined;
+      }
+      if (body.path !== undefined || willBeActive) {
+        await assertHoneypotPathAvailable(effectivePath, tenantId);
       }
 
       const [updated] = await db
