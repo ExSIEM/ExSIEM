@@ -2,6 +2,15 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.486.0] - 2026-07-24
+
+### Fixed — Round 343: ExQL `tail N | head M` returned the newest M rows instead of the oldest-region rows (HIGH, wrong results)
+- **`server/exqlEngine.ts` — `tail`-before-`head` under-fetched and mis-selected.** On the single-tier (pure-Postgres) plain path, the DB fetch cap is `requestedLimit`, taken from the **first** head-or-tail pipe (`parsed.pipes.find(p => head||tail)`), and the oldest-first optimization `tailOnlyPlain` was disabled whenever **any** `head` pipe existed. So `logs … | tail 20 | head 5` set `requestedLimit = 20`, fetched only the **20 newest** rows in newest-first order, then applied the pipes in order: `tail 20` (a no-op on a 20-row array) then `head 5` → the **5 globally-newest** rows. The correct semantics: `tail 20` selects the oldest 20 of the full result, and `head 5` then takes the newest 5 of *those* — i.e. rows from the old region, not the newest 5.
+  - **Fix:** (a) `tailOnlyPlain` now engages when a `head` **follows** the `tail` — only a `head` appearing *before* the tail keeps the display-order path (`head M | tail N` already fetches the correct newest-M pool), so `tail N | head M` fetches the oldest N ascending; (b) the oldest-first fetch is reversed to display (newest-first) order **before** the head/tail application loop, so `head` selects within the correct ordering. Plain `tail N` is byte-identical (reversing an N-row array before vs after a `tail N` no-op is the same). The multi-tier ClickHouse fan-out `tail` case is untouched and remains a separately-tracked backlog item.
+  - **Runtime-proven end-to-end against live Postgres (6/6)** over a 100-row fixture (NNN 000=oldest … 099=newest): `tail 20 | head 5` → `[19,18,17,16,15]` (newest-5 of oldest-20); the un-patched engine returned `[99,98,97,96,95]`, confirmed by re-running the same proof against the stashed original. Sibling orders unchanged: `head 5 | tail 20` → `[99..95]`, `head 50 | tail 20 | head 5` → `[69..65]`.
+- **Security regression invariant #582** added (tail-first index keying + head-before-tail guard + pre-loop reverse). Security gate: **1,116 passed, 0 failed**. `tsc --noEmit` clean.
+- The correlation/Sigma engine + SOAR executor lane traced fully clean this round (operator consistency across the compiled/interpreted/SQL matchers, correlation window boundaries, dedup, SOAR token substitution and branching, Sigma compilation — no defect shipped).
+
 ## [2.485.0] - 2026-07-24
 
 ### Fixed — Round 342: endpoint-agent Windows event pollers dropped the start of every telemetry burst (HIGH, data-loss)

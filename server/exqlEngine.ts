@@ -3705,9 +3705,19 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // (those merges are head-oriented), so keep the existing behavior for that rare
         // combination rather than mix tiers incorrectly — this guard also keeps the
         // head/default and fan-out paths byte-identical.
+        // Allow a `tail` optionally FOLLOWED by head/tail pipes (e.g. `tail N | head M`).
+        // Only a `head` BEFORE the tail forces the display-order path: that case
+        // (`head M | tail N`) already fetches the correct newest-M pool. Without this,
+        // `tail N | head M` fell through to the display path, whose fetch caps at the
+        // tail's N *newest* rows (`requestedLimit` = the first head/tail pipe's n) — so
+        // the query returned the M globally-newest rows instead of the newest-M of the
+        // oldest-N region that `tail N` selects.
+        const firstTailIdx = parsed.pipes.findIndex(p => p.type === "tail");
+        const headBeforeTail = firstTailIdx >= 0 &&
+          parsed.pipes.some((p, i) => p.type === "head" && i < firstTailIdx);
         let tailOnlyPlain = !needsPool && !aggPipe && !skipDbAgg
-          && parsed.pipes.some(p => p.type === "tail")
-          && !parsed.pipes.some(p => p.type === "head");
+          && firstTailIdx >= 0
+          && !headBeforeTail;
         if (tailOnlyPlain && clickhouse.isEnabled && parsed.timeRange?.start) {
           let boundaryDays = CH_FANOUT_DAYS;
           try {
@@ -3907,15 +3917,19 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           totalCount = rows.length;
           rows = rows.slice(0, aggPipe.args.n || requestedLimit);
         }
+        // The tailOnlyPlain fetch selected the oldest N by fetching oldest-first;
+        // restore newest-first (display) order BEFORE applying head/tail so the pipes
+        // operate on the same ordering as the default path. This is what makes
+        // `tail N | head M` return the newest-M of the oldest-N region (not the M
+        // globally-newest rows), while leaving plain `tail N` byte-identical (reversing
+        // an N-row array before vs after a `tail N` no-op yields the same result).
+        // (Guarded to the non-fan-out path — see tailOnlyPlain above; fan-out never sets it.)
+        if (tailOnlyPlain) rows.reverse();
         // Apply head/tail pipes in pipe order (supports chaining: | head 50 | tail 20)
         for (const pipe of parsed.pipes) {
           if (pipe.type === "head") rows = rows.slice(0, pipe.args.n);
           else if (pipe.type === "tail") rows = pipe.args.n > 0 ? rows.slice(-pipe.args.n) : [];
         }
-        // For the tail-only fetch we selected the oldest N by fetching oldest-first;
-        // restore newest-first ordering so output matches head / the pooled tail path.
-        // (Guarded to the non-fan-out path — see tailOnlyPlain above; fan-out never sets it.)
-        if (tailOnlyPlain) rows.reverse();
 
         // ── ClickHouse fan-out: query cold data for long-range queries ──────
         // Fan-out only applies to plain log row queries (not aggregations/timecharts,

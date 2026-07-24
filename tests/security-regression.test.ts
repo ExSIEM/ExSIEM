@@ -7389,6 +7389,29 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "exsiem-credguard.js: parseLsassHandleAccess must combine AccessList + hex AccessMask for the read-access check");
 }
 
+// ── 582. ExQL `tail N | head M` selects the oldest-N region, not the newest N (Round 343) ──
+{
+  // A `tail`-before-`head` chain must engage the oldest-first fetch (tailOnlyPlain).
+  // Previously tailOnlyPlain was disabled whenever ANY head pipe existed, so
+  // `tail N | head M` fell to the display path — which caps the DB fetch at the
+  // tail's N *newest* rows and returned the M globally-newest rows instead of the
+  // newest-M of the oldest-N region. Only a head BEFORE the tail may force the
+  // display path. Verified end-to-end against live Postgres (100 rows):
+  // `tail 20 | head 5` → the newest 5 of the oldest 20 (not the 5 globally-newest).
+  const eng = stripComments(read("server/exqlEngine.ts"));
+  ok(/const firstTailIdx = parsed\.pipes\.findIndex\(p => p\.type === "tail"\)/.test(eng),
+    "exqlEngine.ts: tail-selection must key off the first tail pipe index");
+  ok(/const headBeforeTail = firstTailIdx >= 0 &&/.test(eng) &&
+     /p\.type === "head" && i < firstTailIdx/.test(eng),
+    "exqlEngine.ts: only a head BEFORE the tail may force the display-order path");
+  ok(/tailOnlyPlain = !needsPool && !aggPipe && !skipDbAgg\s*&&\s*firstTailIdx >= 0\s*&&\s*!headBeforeTail/.test(eng),
+    "exqlEngine.ts: tailOnlyPlain must allow a tail followed by head (tail N | head M)");
+  // The oldest-first fetch must be reversed to display order BEFORE the head/tail
+  // loop, so `tail N | head M` head-selects within the correct (display) order.
+  ok(/if \(tailOnlyPlain\) rows\.reverse\(\);\s*for \(const pipe of parsed\.pipes\) \{\s*if \(pipe\.type === "head"\)/.test(eng),
+    "exqlEngine.ts: tailOnlyPlain reverse must precede the head/tail application loop");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
