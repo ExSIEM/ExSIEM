@@ -4,12 +4,29 @@
  * Usage: node tools/page-crash-scan.mjs <email> <password> <baseUrl>
  */
 import puppeteer from "puppeteer";
+import { readFileSync } from "node:fs";
 
 const EMAIL = process.argv[2] ?? "ui@test.com";
 const PASSWORD = process.argv[3] ?? "Sup3r!Pass23";
 const BASE = process.argv[4] ?? "http://localhost:5060";
 
-const ROUTES = process.env.ROUTES ? process.env.ROUTES.split(",") : [
+// Derive the route list straight from App.tsx so the scan can NEVER drift behind
+// the app: a page added without updating a hardcoded list would otherwise go
+// unscanned forever. Falls back to the curated list below if App.tsx can't be read.
+function routesFromApp() {
+  try {
+    const src = readFileSync(new URL("../client/src/App.tsx", import.meta.url), "utf8");
+    const out = new Set();
+    for (const m of src.matchAll(/<Route\s+path=["'`]([^"'`]+)["'`]/g)) {
+      const p = m[1];
+      if (p.includes(":") || p.includes("*")) continue; // skip param/wildcard routes (no valid id)
+      out.add(p);
+    }
+    return [...out];
+  } catch { return []; }
+}
+
+const FALLBACK_ROUTES = [
 "/dashboard","/offenses","/siem-alerts","/attack-chains","/attack-path","/cases",
 "/threat-hunting","/hunt-workbench","/log-search","/live-logs","/log-sources","/log-management",
 "/ioc-management","/ioc-enrichment","/threat-intel","/community-intel","/dark-web-monitoring",
@@ -25,6 +42,16 @@ const ROUTES = process.env.ROUTES ? process.env.ROUTES.split(",") : [
 "/storage-settings","/data-export","/data-fields","/cluster-management","/update-center","/license",
 "/mobile","/mobile-app","/api-documentation","/support",
 ];
+
+// Precedence: explicit ROUTES env → live routes from App.tsx → curated fallback.
+// The App-derived set is unioned with the fallback so nothing already covered is
+// lost, and any newly-added page is picked up automatically.
+const ROUTES = process.env.ROUTES
+  ? process.env.ROUTES.split(",")
+  : (() => {
+      const derived = routesFromApp();
+      return derived.length ? [...new Set([...derived, ...FALLBACK_ROUTES])].sort() : FALLBACK_ROUTES;
+    })();
 
 const results = [];
 
