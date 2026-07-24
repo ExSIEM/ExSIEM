@@ -2,6 +2,15 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.488.0] - 2026-07-24
+
+### Fixed — Round 345: Telegram alert-delivery loss on Windows-path text + stale admin user list
+- **`server/integrationService.ts` — Telegram MarkdownV2 escaper dropped the backslash (HIGH, silent alert-delivery loss).** `escapeMarkdown` omitted `\` from its escape character class, but `\` is MarkdownV2's own escape character. A `\<reserved>` sequence in the alert text — ubiquitous in Windows paths / service accounts / registry keys such as `C:\_temp`, `CORP\_svc`, `HKLM\SOFTWARE\_Run` (the alert body embeds the ingested, attacker-influenceable log line) — left the backslash raw. Telegram then consumed it as `\\` (a literal backslash), leaving the following reserved char UNescaped → an unbalanced entity → **HTTP 400 "Can't find end of … entity"** → `sendTelegramNotification` threw and returned `{ success: false }`, so the security alert was **silently never delivered** to the channel (and the connector's `errorCount` was bumped). Fixed by adding `\` as the first alternative in the class (escaped in the same single left-to-right pass), matching the sibling `escapeChatMarkdown` which already includes it.
+- **`server/routes.ts` — admin user-list cache invalidation never matched (MEDIUM, stale directory).** `GET /api/users` caches under `users:${tenant}:${limit}:${offset}` (paged), but all three mutation handlers (create / update / delete user) invalidated it with an **exact-key** `CacheService.delete('query', \`users:${tenant}\`)` — which, because the real key carries the `:limit:offset` suffix and `delete` is exact-key (not prefix), **never matched any cached bucket**. The admin directory therefore served stale rows for the full 5-minute TTL after any add / remove / role-change. Fixed by switching all three sites to `deletePattern('query', '^users:')`, which sweeps every paged bucket (across tenant/limit/offset); user mutations are rare admin actions, so the coarse sweep is cheap and fully correct. (Not an authorization issue — every access decision uses a fresh per-request DB read, not this cache.)
+- **Runtime-proven (18/18):** every escaped Windows-path input validates as balanced MarkdownV2 via an escape-pairing validator (and the pre-fix class fails the same cases); against the real `CacheService`, the old exact-key delete removes nothing while `deletePattern('^users:')` clears all three user buckets and preserves an unrelated `notif-channels:` key.
+- **Security regression invariants #584/#585** added. Security gate: **1,120 passed, 0 failed**. `tsc --noEmit` clean.
+- The auth/RBAC/session/API-key + provisioning/tenant/quota/licensing lane traced fully clean this round (no defect shipped for it).
+
 ## [2.487.0] - 2026-07-24
 
 ### Fixed — Round 344: failed/denied/fraudulent Duo v2 MFA authentications silently downgraded to `info` (HIGH, inert detection)

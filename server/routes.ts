@@ -3036,7 +3036,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const user = await storage.createUser(userData);
       auditLog(SecurityEvents.USER_CREATED, { userId: user.id, email: user.email }, req);
-      CacheService.getInstance().delete('query', `users:${(req as any).tenantId ?? user.tenantId}`);
+      // See below: the paged users-list cache key carries a :limit:offset suffix,
+      // so the old exact-key delete never matched. Sweep all users-list buckets.
+      CacheService.getInstance().deletePattern('query', '^users:');
       // Strip sensitive fields from created user response
       const { passwordHash: _ph, mfaSecret: _ms, backupCodes: _bc, ...safeUser } = user as any;
       res.status(201).json(safeUser);
@@ -3135,7 +3137,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       const user = await storage.updateUser(id, updateData);
       auditLog(SecurityEvents.USER_UPDATED, { userId: id, changes: Object.keys(updateData) }, req);
-      CacheService.getInstance().delete('query', `users:${(req as any).tenantId}`);
+      // Invalidate ALL users-list cache buckets. The list is cached under
+      // `users:${tenant}:${limit}:${offset}` (paged), but the old exact-key
+      // delete('query', `users:${tenant}`) never matched any real key, so the
+      // admin directory served stale rows for the full 5-min TTL after any
+      // add/remove/role-change. deletePattern clears every bucket (across
+      // tenant/limit/offset) — user mutations are rare admin actions, so the
+      // coarse sweep is cheap and fully correct.
+      CacheService.getInstance().deletePattern('query', '^users:');
 
       // Revoke the target's existing sessions when their role changes or they are
       // deactivated. OIDC/SSO sessions cache role at login and are NOT re-read per
@@ -3395,7 +3404,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         routeLog.warn(`Could not revoke sessions on user delete: ${revokeErr?.message ?? String(revokeErr)}`);
       }
       auditLog(SecurityEvents.USER_DELETED, { userId: id, lockdownContext: isLockdownMode }, req);
-      CacheService.getInstance().delete('query', `users:${(req as any).tenantId}`);
+      // Invalidate ALL users-list cache buckets. The list is cached under
+      // `users:${tenant}:${limit}:${offset}` (paged), but the old exact-key
+      // delete('query', `users:${tenant}`) never matched any real key, so the
+      // admin directory served stale rows for the full 5-min TTL after any
+      // add/remove/role-change. deletePattern clears every bucket (across
+      // tenant/limit/offset) — user mutations are rare admin actions, so the
+      // coarse sweep is cheap and fully correct.
+      CacheService.getInstance().deletePattern('query', '^users:');
       res.status(204).send();
     } catch (error: any) {
       // Surface FK-blocker details so the operator knows what to reassign /

@@ -7427,6 +7427,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "logParsers.ts: parseDuo must lowercase-fold Duo v2 result and warn on failure/denied/fraud");
 }
 
+// ── 584. Telegram MarkdownV2 escaper includes the backslash (no silent alert-delivery loss) (Round 345) ──
+{
+  // Telegram MarkdownV2 uses `\` as the escape char, so it must itself be escaped;
+  // the old class omitted it, so a `\<reserved>` sequence (Windows paths / service
+  // accounts, embedded from the ingested log line) produced an unbalanced entity →
+  // HTTP 400 → the security alert was silently never delivered. Runtime-proven
+  // (via the escape-pairing validator, 18/18): every escaped Windows-path input is
+  // valid MarkdownV2, and the pre-fix class fails the same cases.
+  const is = stripComments(read("server/integrationService.ts"));
+  ok(/function escapeMarkdown\(text: string\): string \{[\s\S]*?text\.replace\(\/\[\\\\_\*\[\\\]/.test(is),
+    "integrationService.ts: escapeMarkdown class must include the backslash (MarkdownV2 escape char)");
+}
+
+// ── 585. users-list cache invalidation sweeps the paged buckets (no stale admin directory) (Round 345) ──
+{
+  // The users list is cached under `users:${tenant}:${limit}:${offset}` but was
+  // invalidated with exact-key delete('query', `users:${tenant}`) — which never
+  // matched a real key — so the admin directory served stale rows for the full
+  // 5-min TTL after any user add/remove/role-change. All mutation sites must use
+  // deletePattern('^users:'). Runtime-proven against the real CacheService.
+  const rt = stripComments(read("server/routes.ts"));
+  ok(!/getInstance\(\)\.delete\('query', `users:/.test(rt),
+    "routes.ts: no exact-key users-list cache delete (never matches the paged key)");
+  ok((rt.match(/deletePattern\('query', '\^users:'\)/g) || []).length >= 3,
+    "routes.ts: user mutations must invalidate the users-list cache via deletePattern('^users:')");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

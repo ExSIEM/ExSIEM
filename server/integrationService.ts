@@ -411,7 +411,16 @@ ${escapeMarkdown(payload.message)}
 }
 
 function escapeMarkdown(text: string): string {
-  return text.replace(/[_*[\]()~`>#+=|{}.!-]/g, '\\$&');
+  // Telegram MarkdownV2 escape set. The backslash MUST be included (and, being
+  // first in the class, is escaped in the same single left-to-right pass): `\` is
+  // itself MarkdownV2's escape char, so a `\<reserved>` sequence in the input —
+  // ubiquitous in Windows paths / service accounts / registry keys like `C:\_temp`
+  // or `CORP\_svc` (payload.message embeds the ingested log line) — otherwise left
+  // the backslash raw. Telegram then consumed it as `\\` (a literal backslash),
+  // leaving the following reserved char UNescaped → an unbalanced entity → HTTP 400
+  // "Can't find end of … entity" → the alert was silently never delivered. The
+  // sibling escapeChatMarkdown already includes `\\`.
+  return text.replace(/[\\_*[\]()~`>#+=|{}.!-]/g, '\\$&');
 }
 
 export async function sendMattermostNotification(
