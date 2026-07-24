@@ -2822,25 +2822,37 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
     };
 
-    // Send immediately, then every 3 seconds. Multiple cleanup paths so an
-    // ungraceful disconnect (TCP RST, browser crash, proxy timeout) still
-    // stops the interval — req.on('close') alone has been observed to miss
-    // some edge cases behind nginx, leaving zombie intervals running.
-    await sendEvents();
-    const interval = setInterval(sendEvents, 3000);
+    // Multiple cleanup paths so an ungraceful disconnect (TCP RST, browser
+    // crash, proxy timeout) still releases the slot + stops the interval —
+    // req.on('close') alone has been observed to miss some edge cases behind
+    // nginx, leaving zombie intervals running.
+    let interval: ReturnType<typeof setInterval> | null = null;
     let cleaned = false;
     const cleanup = () => {
       if (cleaned) return;
       cleaned = true;
-      clearInterval(interval);
+      if (interval) clearInterval(interval);
       // Release the per-tenant stream slot (once, guarded by `cleaned`).
       const _n = (threatMapSseByTenant.get(tenantId) ?? 1) - 1;
       if (_n <= 0) threatMapSseByTenant.delete(tenantId); else threatMapSseByTenant.set(tenantId, _n);
     };
+    // Register teardown BEFORE the first (awaited) frame. sendEvents() runs a
+    // GROUP BY over security_logs plus up to 100 reputation lookups and can take
+    // seconds; a disconnect during that window would otherwise fire close/error
+    // before any listener existed (EventEmitter does not buffer 'close' for late
+    // listeners), leaking the per-tenant slot PERMANENTLY — after
+    // THREAT_MAP_MAX_SSE such leaks every threat-map stream for the tenant 429s
+    // until restart — plus a zombie 3s interval.
     req.on("close", cleanup);
     req.on("end", cleanup);
     res.on("close", cleanup);
     res.on("error", cleanup);
+
+    // Send immediately, then every 3 seconds. If the client already went away
+    // during the first frame, cleanup has already run — don't start a zombie
+    // interval that would re-leak the slot.
+    await sendEvents();
+    if (!cleaned) interval = setInterval(sendEvents, 3000);
   });
 
   // Security-enhanced auth routes

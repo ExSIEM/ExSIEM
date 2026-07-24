@@ -7472,6 +7472,43 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "aiOutputValidator.ts: extractJsonString balanced scan must be string-aware (skip brackets inside strings)");
 }
 
+// ── 587. threat-map SSE registers teardown before the awaited first frame (no slot-leak DoS) (Round 347/348) ──
+{
+  // GET /api/stream/threat-map incremented the per-tenant slot counter, then ran
+  // an AWAITED first frame (GROUP BY + up to 100 reputation lookups, seconds) and
+  // only registered the close/error cleanup handlers AFTER it. A disconnect during
+  // that await fired before any listener existed (EventEmitter doesn't buffer
+  // 'close'), so the slot leaked permanently — after THREAT_MAP_MAX_SSE such leaks
+  // every threat-map stream for the tenant 429s until restart (trivially
+  // weaponizable: N connect-then-abort requests). Handlers must attach BEFORE the
+  // await, and the interval must not start if cleanup already ran. Runtime-proven
+  // (6/6): the fixed ordering releases the slot on mid-await disconnect; the old
+  // ordering leaks all 50 slots.
+  // Raw read (not stripComments): the ordering being asserted is code-only, and
+  // stripComments collapses this span of routes.ts.
+  const rt = read("server/routes.ts");
+  const s = rt.indexOf('"/api/stream/threat-map"');
+  const slice = rt.slice(s, rt.indexOf("authUserHandler", s)); // code anchor after the route
+  const attachIdx = slice.indexOf('req.on("close", cleanup)');
+  const awaitIdx = slice.indexOf("await sendEvents()");
+  ok(attachIdx > 0 && awaitIdx > 0 && attachIdx < awaitIdx,
+    "routes.ts: threat-map SSE must register close/error cleanup BEFORE the awaited first frame");
+  ok(/if \(!cleaned\) interval = setInterval\(sendEvents, 3000\)/.test(slice),
+    "routes.ts: threat-map SSE interval must not start if the client already disconnected");
+}
+
+// ── 588. Go parsePaloAltoCSV level/category matches Node parsePaloAlto (THREAT → error/threat) (Round 348) ──
+{
+  // The Go firehose and the TS pipeline can each ingest the SAME raw PAN-OS line;
+  // Go mapped THREAT → warn/firewall while Node maps THREAT → error/threat, so a
+  // detected vulnerability/malware event under-alerted on any level-keyed
+  // retention/alert gate whenever the Go lane parsed it. Go-tested
+  // (TestPaloAltoThreatLevelParity) + verified against Node source.
+  const vg = read("go-processor/internal/parser/vendors.go");
+  ok(/if f\[3\] == "THREAT" \{\s*level = "error"\s*category = "threat"/.test(stripComments(vg)),
+    "vendors.go: parsePaloAltoCSV must map THREAT → level error / category threat (Node parity)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

@@ -213,13 +213,20 @@ func parsePaloAltoCSV(line string) *ParsedLog {
 	if len(f) < 31 || (f[3] != "TRAFFIC" && f[3] != "THREAT") {
 		return nil
 	}
+	// Level + category MUST match Node's parsePaloAlto (logParsers.ts) — the
+	// Go firehose and the TS pipeline may each ingest the SAME raw line, and a
+	// THREAT record (detected vulnerability/malware) that normalizes to a lower
+	// level in one lane under-alerts on any retention/alert gate keyed on level.
+	// Node: THREAT → error/threat, TRAFFIC → info/firewall.
 	level := "info"
+	category := "firewall"
 	if f[3] == "THREAT" {
-		level = "warn"
+		level = "error"
+		category = "threat"
 	}
 	p := &ParsedLog{
 		Timestamp: time.Now().UTC(), Source: "paloalto", Hostname: f[2],
-		Level: level, Category: "firewall",
+		Level: level, Category: category,
 		Message:  "PAN-OS " + f[3] + "/" + f[4] + ": " + f[len(f)-1],
 		SourceIP: f[7], DestIP: f[8], User: f[12],
 		Protocol: f[29], Action: f[30],
