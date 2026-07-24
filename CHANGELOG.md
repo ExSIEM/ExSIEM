@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.518.0] - 2026-07-24
+
+### Added (single-process supervision advisory — warn at boot when a crash would go un-restarted)
+The in-process self-healing harness — crash-respawn, heap recycle (2.x), and the hung-worker watchdog (2.496.0) — lives in the **cluster primary** and only exists when `CLUSTER_WORKERS>1`. A **single-process** run (dev default, or `CLUSTER_WORKERS=1`) has no supervisor at all: a fatal crash exits the one process and nothing brings it back. Self-healing then depends entirely on an **external** supervisor. A bare `node dist/index.js` in production with no supervisor turns any crash into silent, permanent downtime — while the operator reasonably believes the platform self-heals, because it does under clustering.
+- **`server/cluster.ts`**: new pure, exported `assessSupervision({ env, workerCount })` detects the common supervisor signals — systemd (`INVOCATION_ID`/`NOTIFY_SOCKET`/`JOURNAL_STREAM`), kubernetes (`KUBERNETES_SERVICE_HOST`), pm2 (`PM2_HOME`/`pm_id`), nomad (`NOMAD_ALLOC_ID`), supervisord (`SUPERVISOR_ENABLED`). In a **production single-process** run with **no** signal detected, `startCluster()` logs a loud, actionable warning naming both fixes: run under a supervisor that restarts on exit (systemd `Restart=always`, a k8s liveness probe + `restartPolicy: Always`, `docker run --restart=always`), **or** set `CLUSTER_WORKERS>1` so the cluster primary supervises and respawns crashed workers.
+- Advisory only — it never blocks startup (best-effort detection: `docker run --restart` leaves no env marker, so absence only downgrades to the warning). When a supervisor *is* detected it logs an info note that crash-restart is delegated. Silence with `SUPERVISION_ADVISORY=off` once external supervision is confirmed.
+
+### Verified
+- **`tests/supervision-advisory.test.ts`** (21/21): the advisory fires only for production + single-process + no-supervisor + not-silenced; each supervisor signal suppresses it and is named; cluster mode, development, unset `NODE_ENV`, and the silence flag all stay quiet; `pm_id` is a presence check (empty-but-set still detects pm2). tsc clean; security gate 1,190/1,190.
+
 ## [2.517.0] - 2026-07-24
 
 ### Added (crash-time ingest durability — drain in-memory batches to the spool on a fatal crash)
