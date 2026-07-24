@@ -8135,6 +8135,13 @@ Be specific, actionable, and concise. Use security terminology.`;
       const type = String((report as any).type ?? "").toLowerCase();
       let rows: any[] = [];
       let columns: string[] = [];
+      // Whether the underlying fetch hit its row cap (more rows exist than were
+      // materialized). Surfaced to the caller below via X-Export-Truncated /
+      // X-Export-Row-Count + a JSON `truncated` flag — matching the backup-export
+      // pattern (backupService/backupRoutes). Without this a compliance/incident
+      // export silently delivered a capped subset as HTTP 200 with no signal, so an
+      // auditor read a truncated evidence set as the complete period.
+      let truncated = false;
 
       // `weekly`/`monthly` are period report types (the scheduler keys its window
       // on them), `threat` is the UI's "Threat Summary" type, and `compliance` is
@@ -8144,6 +8151,8 @@ Be specific, actionable, and concise. Use security terminology.`;
       // Map these period/summary/compliance types to offenses (the evidence set).
       if (/incident|summary|offense|executive|weekly|monthly|threat|compliance/.test(type)) {
         const offenses = await storage.getOffenses(tenantId);
+        truncated = (offenses as any[]).length >= 500; // getOffenses default cap
+
         if (validRange) {
           // Compare numeric timestamps once instead of building two Date
           // objects per offense per filter evaluation. The prior
@@ -8174,15 +8183,18 @@ Be specific, actionable, and concise. Use security terminology.`;
           LIMIT 5000
         `);
         rows = ((alertResult as any).rows ?? alertResult) as any[];
+        truncated = rows.length >= 5000; // LIMIT 5000 above
         columns = ["id", "title", "severity", "category", "status", "sourceIp", "createdAt"];
       } else if (/log/.test(type)) {
         const logs = await storage.getSecurityLogs(tenantId, 5000);
+        truncated = logs.length >= 5000;
         rows = validRange
           ? logs.filter((l: any) => l.timestamp && new Date(l.timestamp) >= fromDt! && new Date(l.timestamp) <= toDt!)
           : logs;
         columns = ["id", "timestamp", "source", "level", "message", "sourceIp", "user", "category"];
       } else if (/ioc/.test(type)) {
         const iocs = await storage.getIocEntries(tenantId);
+        truncated = (iocs as any[]).length >= 5000; // getIocEntries default cap
         rows = iocs;
         columns = ["id", "type", "value", "threatLevel", "confidence", "source", "firstSeen", "lastSeen"];
       } else {
@@ -8194,6 +8206,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
 
       const filename = `${(report as any).title || "report"}.${ext}`.replace(/[^a-zA-Z0-9._\-]/g, "_");
+
+      // Surface truncation on BOTH the CSV and JSON paths (mirrors backupRoutes) so a
+      // capped export can never masquerade as the complete evidence set.
+      res.setHeader("X-Export-Truncated", String(truncated));
+      res.setHeader("X-Export-Row-Count", String(rows.length));
 
       if (ext === "json") {
         // Project each row to the SAME explicit `columns` the CSV branch emits, so
@@ -8207,6 +8224,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         return res.send(JSON.stringify({
           report,
           rowCount: projected.length,
+          truncated,
           data: projected,
         }, null, 2));
       }

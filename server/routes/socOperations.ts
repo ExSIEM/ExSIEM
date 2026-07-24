@@ -21,7 +21,7 @@ import {
 } from "@shared/schema";
 import { eq, and, or, desc, sql, ilike, inArray, gte } from "drizzle-orm";
 import { isAuthenticated } from "../auth";
-import { enforceTenantIsolation, apiLimiter } from "../security";
+import { enforceTenantIsolation, apiLimiter, auditLog, SecurityEvents } from "../security";
 import { batchLogWriter } from "../batchLogWriter";
 import { parseLogLine } from "../logParsers";
 import { gateLog } from "../logGate";
@@ -398,6 +398,10 @@ router.get("/iocs/export", isAuthenticated, enforceTenantIsolation, async (req: 
       .orderBy(desc(iocEntries.createdAt))
       .limit(100_000);
 
+    // Bulk data egress is audit-critical everywhere else (backup/forensic routes);
+    // this dumps the tenant's entire active IOC set, so it must leave an audit trail.
+    auditLog(SecurityEvents.DATA_EXPORT, { action: "iocs_exported", format, rowCount: iocs.length, tenantId }, req);
+
     if (format === "csv") {
       // Escape EVERY field: IOC values are feed/attacker-controlled and routinely
       // contain commas (URLs), which shifted every downstream column, and a value
@@ -532,6 +536,10 @@ router.get("/offenses/:id/export", isAuthenticated, enforceTenantIsolation, asyn
     const [offense] = await db.select().from(offenses)
       .where(and(eq(offenses.id, offenseId), eq(offenses.tenantId, tenantId)));
     if (!offense) return res.status(404).json({ error: "Offense not found" });
+
+    // Bulk evidence egress (offense + linked alerts + anomalies + IOC matches) —
+    // audit it like the backup/forensic export paths do.
+    auditLog(SecurityEvents.DATA_EXPORT, { action: "offense_evidence_exported", offenseId, tenantId }, req);
 
     // Pull all related data in parallel. The 3 fetches (linked alerts +
     // BLADE anomalies for the entity IPs + IOC matches for those IPs) are

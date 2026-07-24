@@ -2,6 +2,32 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.483.0] - 2026-07-24
+
+### Fixed (Round 340 — report-export truncation surfacing + bulk-export audit events)
+Fresh audit of the data-export / forensics / audit-integrity lane (forensic-bundle
+HMAC, chain-of-custody, CSV formula-injection defang, and audit dual-write verified
+intact; the attack-path/MITRE lane traced fully clean). Two export-integrity gaps:
+
+- **Report export silently truncated evidence and returned 200 (MEDIUM-HIGH).**
+  `GET /api/reports/:id/download[.csv|.json]` caps its row sets (offenses 500 via
+  `getOffenses` default, alerts/logs/IOCs 5000) but surfaced the cap nowhere — a
+  compliance/incident/executive report with more rows than the cap returned a capped
+  subset as HTTP 200 with no indication (a tenant with 800 offenses got exactly 500
+  rows, 300 silently absent), so a truncated evidence set read as the complete
+  period. Fixed by detecting the cap-hit per branch and surfacing it via
+  `X-Export-Truncated` / `X-Export-Row-Count` response headers and a JSON `truncated`
+  flag — mirroring the backup-export path (`backupRoutes`).
+- **Bulk IOC/offense-evidence exports emitted no audit event (MEDIUM).** The
+  tenant-wide IOC export (`/iocs/export`, up to 100k indicators) and the
+  offense-evidence export (`/offenses/:id/export`) are bulk egress points but wrote
+  zero `security_audit_events` rows — unlike every backup and forensic export, which
+  the code explicitly comments as "bulk exfiltration points." An insider could dump
+  the full IOC set or an incident's evidence bundle with no queryable trail. Fixed by
+  emitting a `DATA_EXPORT` audit event on both routes (`socOperations.ts`), matching
+  the established precedent.
+- tsc clean; new invariants **#576/#577**; security gate **1,096/1,096**.
+
 ## [2.482.0] - 2026-07-24
 
 ### Fixed (Round 339 — ExQL `entity:` searches failed with a SQL column error)

@@ -7295,6 +7295,33 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "exqlEngine.ts: normalizeField must map `entity` to the real `user` column, not the phantom `username`");
 }
 
+// ── 576. Report download surfaces truncation (no capped export masquerades as complete) (Round 340) ──
+{
+  // GET /api/reports/:id/download caps its row sets (offenses 500, alerts/logs/iocs
+  // 5000) but surfaced the cap NOWHERE — a compliance/incident export delivered a
+  // capped subset as HTTP 200 with no signal, so an auditor read it as the complete
+  // period. Surface truncation via X-Export-Truncated / X-Export-Row-Count + a JSON
+  // `truncated` flag (mirrors backupRoutes).
+  const rt = stripComments(read("server/routes.ts"));
+  ok(/res\.setHeader\("X-Export-Truncated", String\(truncated\)\)/.test(rt) &&
+     /res\.setHeader\("X-Export-Row-Count", String\(rows\.length\)\)/.test(rt),
+    "routes.ts: report download must surface truncation via X-Export-Truncated/X-Export-Row-Count headers");
+  ok(/truncated = \(offenses as any\[\]\)\.length >= 500;/.test(rt) &&
+     /rowCount: projected\.length,\s*truncated,/.test(rt),
+    "routes.ts: report download must compute truncation from the fetch cap and include it in the JSON body");
+}
+
+// ── 577. Bulk IOC / offense-evidence exports emit a DATA_EXPORT audit event (Round 340) ──
+{
+  // The tenant-wide IOC export and the offense-evidence export are bulk egress
+  // points but left NO audit trail, unlike every other bulk export (backup/forensic).
+  const so = stripComments(read("server/routes/socOperations.ts"));
+  ok(/auditLog\(SecurityEvents\.DATA_EXPORT, \{ action: "iocs_exported"/.test(so),
+    "socOperations.ts: GET /iocs/export must emit a DATA_EXPORT audit event");
+  ok(/auditLog\(SecurityEvents\.DATA_EXPORT, \{ action: "offense_evidence_exported"/.test(so),
+    "socOperations.ts: GET /offenses/:id/export must emit a DATA_EXPORT audit event");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
