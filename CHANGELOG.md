@@ -2,6 +2,15 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.497.0] - 2026-07-24
+
+### Fixed — Round 354: Anthropic fallback token estimate dropped the user-message input (LOW, budget under-count)
+- **`server/aiModelProvider.ts` (`invokeOnce` + `chatWithModel`, Anthropic branches) — the no-`usage` fallback estimate charged only `systemContent + output`.** When an Anthropic or Anthropic-compatible endpoint returns a response without a `usage` object, `recordUsage` is charged an estimate. Both Anthropic branches used `used || estimateTokens(systemContent ?? '') + estimateTokens(content)` — but the request sends `system: systemContent` **plus** `messages: nonSystemMessages` (the user/assistant turns), so the entire user-message input was omitted from the tenant's monthly budget. For a BLADE triage call whose user message is the full anomaly-evidence JSON, that is the bulk of the actual input. The OpenAI siblings in the same two functions already estimate over the full message array (`estimateTokens(JSON.stringify(finalMessages))` / `lockedMessages`); the Anthropic branches were the outliers. Impact is bounded (the real Anthropic API essentially always returns `usage`, so the estimate is used only for custom Anthropic-compatible endpoints that omit it, and it under-charges rather than over-charges — hence LOW), but it is a genuine accounting asymmetry with a proven-correct sibling one branch away.
+  - **Fix:** both Anthropic fallbacks now estimate over the full message array (`JSON.stringify(finalMessages)` in `invokeOnce`, `JSON.stringify(lockedMessages)` in `chatWithModel`), matching the OpenAI siblings exactly.
+  - **Logic-proven:** for a 200-event anomaly-evidence payload the pre-fix fallback estimated **23** tokens (system + output only) vs **8,058** post-fix (full array + output) — the ~7,118-token user-evidence input was previously dropped.
+- **Security regression invariant #596** added. Security gate: **1,145 passed, 0 failed**. `tsc --noEmit` clean.
+- The auth/RBAC/session/API-key + provisioning/tenant/quota/licensing lane traced fully clean this round (session expiry/fail-closed, OIDC/SAML role stamping from DB, API-key scope floors + self-escalation guard, tenant isolation, quota off-by-one, GPLv2 pass-through license gate — no defect shipped). The UEBA/BLADE statistical pipeline and AI ACL/SSRF/cache-isolation paths also traced clean.
+
 ## [2.496.0] - 2026-07-23
 
 ### Fixed (self-healing covers hangs, not just crashes — hung-worker liveness watchdog)

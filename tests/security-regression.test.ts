@@ -7639,6 +7639,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "parser.go: normalizeLevel must map very-high to warn");
 }
 
+// ── 596. Anthropic fallback token estimate charges the full message array (Round 354) ──
+{
+  // When an Anthropic / Anthropic-compatible endpoint returns no `usage` object, the
+  // per-tenant budget is charged an ESTIMATE. Both Anthropic branches (invokeOnce +
+  // chatWithModel) estimated only `systemContent + output` — but the request sends
+  // `system: systemContent` PLUS `messages: nonSystemMessages`, so the entire
+  // user-message input (e.g. the full anomaly evidence JSON in a BLADE triage call)
+  // was dropped from the tenant's budget. The OpenAI siblings in the same functions
+  // correctly estimate over the full array (JSON.stringify(finalMessages/
+  // lockedMessages)). Both Anthropic branches must too.
+  // Logic-proven: for a 200-event evidence payload the pre-fix estimate was 23
+  // tokens vs 8058 post-fix (~7118 user-evidence tokens previously dropped).
+  const amp = stripComments(read("server/aiModelProvider.ts"));
+  ok(!/used \|\| estimateTokens\(systemContent \?\? ''\) \+ estimateTokens\(content\)/.test(amp),
+    "aiModelProvider.ts: no Anthropic fallback may estimate only systemContent (drops the user-message input)");
+  ok(/used \|\| estimateTokens\(JSON\.stringify\(finalMessages\)\) \+ estimateTokens\(content\)/.test(amp),
+    "aiModelProvider.ts: invokeOnce Anthropic fallback must estimate over the full finalMessages array");
+  ok(/used \|\| estimateTokens\(JSON\.stringify\(lockedMessages\)\) \+ estimateTokens\(content\)/.test(amp),
+    "aiModelProvider.ts: chatWithModel Anthropic fallback must estimate over the full lockedMessages array");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

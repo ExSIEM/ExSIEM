@@ -544,7 +544,13 @@ export class AIModelProvider {
       if (options?.tenantId) {
         const u = (response as any).usage;
         const used = (Number(u?.input_tokens) || 0) + (Number(u?.output_tokens) || 0);
-        recordUsage(options.tenantId, used || estimateTokens(systemContent ?? '') + estimateTokens(content)).catch(() => {});
+        // Estimate over the FULL message array (system + every user/assistant turn),
+        // matching the OpenAI sibling below. The Anthropic request sends `system:
+        // systemContent` PLUS `messages: nonSystemMessages`, so charging only
+        // systemContent dropped the entire user-message input (e.g. the full anomaly
+        // evidence JSON in a BLADE triage call) from the tenant's budget whenever a
+        // custom Anthropic-compatible endpoint returned no `usage` object.
+        recordUsage(options.tenantId, used || estimateTokens(JSON.stringify(finalMessages)) + estimateTokens(content)).catch(() => {});
       }
       return content;
     }
@@ -845,7 +851,11 @@ export class AIModelProvider {
       if (options?.tenantId) {
         const u = (response as any).usage;
         const used = (Number(u?.input_tokens) || 0) + (Number(u?.output_tokens) || 0);
-        recordUsage(options.tenantId, used || estimateTokens(systemContent ?? '') + estimateTokens(content)).catch(() => {});
+        // Estimate over the FULL message array (system + every user/assistant turn),
+        // matching the OpenAI sibling below. Charging only systemContent dropped the
+        // entire user-message input from the tenant's budget whenever a custom
+        // Anthropic-compatible endpoint returned no `usage` object.
+        recordUsage(options.tenantId, used || estimateTokens(JSON.stringify(lockedMessages)) + estimateTokens(content)).catch(() => {});
       }
       return { content, modelUsed: model.displayName ?? model.name };
     }
