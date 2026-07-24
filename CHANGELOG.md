@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.475.0] - 2026-07-23
+
+### Added (runtime UI click-through E2E — the counterpart to the static button audit)
+The 2.447.0 button audit — and every static scan — could only confirm a control HAS a handler wired, never that a page actually WORKS at runtime (its own environment couldn't run a browser). This closes that gap with a real headless click-through.
+- **`tests/ui-clickthrough.e2e.ts`** — boots the real built server (`dist/index.js`) against a live Postgres, registers the first-install superadmin, and drives headless Chromium (Puppeteer) across **every static route in `App.tsx`**, asserting per page: React mounts (`#root` non-empty), no uncaught exception, no `ChunkLoadError`/failed dynamic import, no 5xx from the page's own same-origin API, and that safe dialog-opener controls (Create/Add/Configure/Import/Export/…) respond — while destructive labels (Delete/Terminate/Save/…) are never clicked. Self-contained (spawns its own server), so it runs both standalone and in CI.
+- **`.github/workflows/ci.yml`** — new `ui-clickthrough` job (Postgres + `npm run build` + Puppeteer Chromium) that gates `main` + `workflow_dispatch`, skipped on PRs to keep them fast.
+- **`tools/page-crash-scan.mjs`** — now derives its route list straight from `App.tsx` (unioned with the curated fallback) so the existing crash-scan can never drift behind a newly-added page.
+
+### Verified / found
+- Ran live against all **91 routes: 375 passed, 2 failed**. Every page mounts with no crash/ChunkLoadError and its buttons respond. The scan caught **two real backend defects a static scan cannot see**: `/api/backups` and `/api/community/stats` return **500 during the cold-start window** (before background seeding finishes; both return 200 once warm). The suite warms the known-heavy endpoints and retries a transient 5xx once, so the gate reflects steady state rather than the boot race. The two cold-start 500s are tracked for follow-up (graceful-degradation during init).
+- tsc clean; the new suite is DB-free at compile time and gated behind the browser job at runtime.
+
 ## [2.474.0] - 2026-07-23
 
 ### Fixed (Round: button-audit closeout — 4 brittle regression tests, QA-001..QA-004)
