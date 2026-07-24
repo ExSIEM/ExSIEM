@@ -7454,6 +7454,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "routes.ts: user mutations must invalidate the users-list cache via deletePattern('^users:')");
 }
 
+// ── 586. AI output JSON extraction skips leading bracketed prose (no false-invalid) (Round 347) ──
+{
+  // extractJsonString took the FIRST `[`/`{` and paired it with the LAST matching
+  // closer, so a model reply prefixed with a bracketed citation — e.g.
+  // `Mapped to [T1059]: {…}` — captured `[ … ]` through a `]` inside the real
+  // object, JSON.parse threw, and a valid reply was rejected → needless
+  // escalation + schema retry (and, if the model keeps citing brackets, ultimately
+  // failed validation of good output). The extractor must scan each opener and
+  // return the first STRING-AWARE balanced span that actually parses. Runtime-proven
+  // via validateOutput (10/10): `[T1059] … {json}` now validates; the pre-fix code
+  // rejected it; a bracket-only reply with no JSON stays invalid (no false-accept).
+  const av = stripComments(read("server/aiOutputValidator.ts"));
+  ok(/try \{ JSON\.parse\(candidate\); return candidate; \} catch/.test(av),
+    "aiOutputValidator.ts: extractJsonString must return the first opener whose balanced span parses as JSON");
+  ok(/if \(c === '"'\) \{ inStr = true; continue; \}/.test(av),
+    "aiOutputValidator.ts: extractJsonString balanced scan must be string-aware (skip brackets inside strings)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

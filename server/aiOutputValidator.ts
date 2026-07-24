@@ -293,17 +293,51 @@ function validateJson(
   };
 }
 
-// Strip markdown code fences and find the first JSON object/array
+// Strip markdown code fences and find the first JSON object/array embedded in prose.
 function extractJsonString(raw: string): string {
   // Remove ```json ... ``` fences
   const fenceMatch = raw.match(/```(?:json)?\s*([\s\S]*?)```/);
   if (fenceMatch) return fenceMatch[1].trim();
 
-  // Find first { or [
+  // Models routinely prefix the JSON with prose that itself contains brackets —
+  // e.g. a MITRE citation `Mapped to [T1059]: {…}` or a bracketed severity tag.
+  // The old heuristic took the FIRST `[`/`{` and paired it with the LAST matching
+  // closer, so a leading `[T1059]` captured `[ … ]` all the way to a `]` *inside*
+  // the real object → JSON.parse threw and a perfectly valid reply was rejected
+  // (needless escalation + schema retry). Instead, scan each candidate opener and
+  // return the first whose STRING-AWARE balanced span actually parses as JSON.
+  for (let i = 0; i < raw.length; i++) {
+    const openChar = raw[i];
+    if (openChar !== "{" && openChar !== "[") continue;
+    const closeChar = openChar === "{" ? "}" : "]";
+    let depth = 0, inStr = false, esc = false;
+    for (let j = i; j < raw.length; j++) {
+      const c = raw[j];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (c === "\\") esc = true;
+        else if (c === '"') inStr = false;
+        continue;
+      }
+      if (c === '"') { inStr = true; continue; }
+      // Only count brackets of the opener's own type — a nested array inside an
+      // object (or vice-versa) doesn't affect this structure's depth.
+      if (c === openChar) depth++;
+      else if (c === closeChar) {
+        depth--;
+        if (depth === 0) {
+          const candidate = raw.slice(i, j + 1);
+          try { JSON.parse(candidate); return candidate; } catch { /* not JSON — try next opener */ }
+          break;
+        }
+      }
+    }
+  }
+
+  // Fallback: original first-bracket / last-closer heuristic — keeps prior
+  // behavior for genuinely malformed replies that never parse cleanly.
   const start = raw.search(/[\[{]/);
   if (start === -1) return raw;
-
-  // Find matching close by scanning from the end
   const openChar = raw[start];
   const closeChar = openChar === "{" ? "}" : "]";
   const end = raw.lastIndexOf(closeChar);

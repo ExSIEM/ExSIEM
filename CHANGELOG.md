@@ -2,6 +2,15 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.489.0] - 2026-07-24
+
+### Fixed — Round 347: valid AI model reply rejected as invalid JSON when prose cites a bracketed token (MEDIUM, needless escalation)
+- **`server/aiOutputValidator.ts` — `extractJsonString` mis-extracted JSON preceded by a bracketed citation.** The function took the **first** `[`/`{` (`raw.search(/[\[{]/)`) and paired it with `raw.lastIndexOf(closeChar)` of that same bracket type. A model reply that prefixes the JSON with prose containing brackets — ubiquitous in this SIEM's prompts: MITRE technique citations `Mapped to [T1059]: {…}`, `[高]`-style severity tags, array-style references — landed `start` on the citation's `[`, then `end` on a `]` **inside** the real JSON object. `slice(start, end+1)` produced `[T1059] … ["T1059"]` (prose + a fragment of the object), `JSON.parse` threw, and `validateJson` returned `valid:false` with `requiresEscalation` on a perfectly valid reply — triggering a needless one-shot schema retry and model escalation, and (if the model kept citing brackets) ultimately failing validation of good output.
+  - **Fix:** scan each candidate opener with a **string-aware balanced-span** scanner (a `}`/`]` inside a JSON string literal no longer closes the structure early; only the opener's own bracket type affects its depth) and return the first span that **actually `JSON.parse`s**. A leading `[T1059]` that isn't valid JSON is skipped and the real object is extracted; genuinely-malformed replies still parse-fail (no false-accept); the original first-bracket/last-closer heuristic is retained as a fallback.
+  - **Runtime-proven end-to-end via `validateOutput` (10/10):** `Mapped to [T1059] tactics: {"tactics":["execution"],"techniques":["T1059"],"confidence":0.9}` now validates and parses to the real object (confidence 0.9); the pre-fix code rejected the same input (confirmed by re-running the proof against the stashed original); plain object, object-with-trailing-prose, brackets-inside-strings, top-level-array, and ```json-fenced replies are all unchanged; a bracket-only reply with no JSON stays invalid.
+- **Security regression invariant #586** added. Security gate: **1,122 passed, 0 failed**. `tsc --noEmit` clean.
+- The client React + REST-validation lane traced fully clean this round (16 client/server contract pairs — alerts/cases/offenses/correlation/suppression/IOC/SLA/log-source/saved-search/netflow/users vocab and query-key handling — all verified consistent; no defect shipped for it).
+
 ## [2.488.0] - 2026-07-24
 
 ### Fixed — Round 345: Telegram alert-delivery loss on Windows-path text + stale admin user list
