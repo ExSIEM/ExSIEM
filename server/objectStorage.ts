@@ -13,6 +13,18 @@ import {
 
 const OBJECT_STORAGE_ENDPOINT = process.env.OBJECT_STORAGE_ENDPOINT || "http://127.0.0.1:1106";
 
+// Bound the sign-URL request. This is the object-storage control-plane call every
+// upload/download/delete makes; the default target is the local sidecar, but
+// OBJECT_STORAGE_ENDPOINT is env-overridable to a remote host, at which point a
+// bare fetch with no timeout would hang the request (and its handler's socket)
+// indefinitely if the endpoint stalls. A finite timeout self-heals a stuck call
+// into a clean error the caller already handles. Configurable; 0 disables.
+const OBJECT_STORAGE_TIMEOUT_MS = (() => {
+  const raw = process.env.OBJECT_STORAGE_TIMEOUT_MS;
+  const n = raw === undefined ? 15_000 : Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : 15_000;
+})();
+
 // The object storage client is used to interact with the object storage service.
 export const objectStorageClient = new Storage({
   credentials: {
@@ -290,16 +302,30 @@ async function signObjectURL({
     method,
     expires_at: new Date(Date.now() + ttlSec * 1000).toISOString(),
   };
-  const response = await fetch(
-    `${OBJECT_STORAGE_ENDPOINT}/object-storage/signed-object-url`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(request),
+  let response: globalThis.Response;
+  try {
+    response = await fetch(
+      `${OBJECT_STORAGE_ENDPOINT}/object-storage/signed-object-url`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(request),
+        // Never hang forever on a stalled endpoint. AbortSignal.timeout aborts the
+        // in-flight request; 0 (disabled) falls back to an un-timed fetch.
+        signal: OBJECT_STORAGE_TIMEOUT_MS > 0 ? AbortSignal.timeout(OBJECT_STORAGE_TIMEOUT_MS) : undefined,
+      }
+    );
+  } catch (e: any) {
+    if (e?.name === "TimeoutError" || e?.name === "AbortError") {
+      throw new Error(
+        `Object storage sign request timed out after ${OBJECT_STORAGE_TIMEOUT_MS}ms — ` +
+          `check OBJECT_STORAGE_ENDPOINT reachability`
+      );
     }
-  );
+    throw e;
+  }
   if (!response.ok) {
     throw new Error(
       `Failed to sign object URL, errorcode: ${response.status}, ` +
