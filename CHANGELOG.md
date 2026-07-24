@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.496.0] - 2026-07-23
+
+### Fixed (self-healing covers hangs, not just crashes — hung-worker liveness watchdog)
+The cluster manager respawned CRASHED workers (with exponential back-off, crash-loop protection, and pre-OOM heap recycling), but not HANGS. `cluster.on("exit")` only fires when a worker process exits; a worker whose **event loop is blocked** (a runaway sync operation, a pathological regex, a deadlocked await) stays alive to the OS, keeps its `SO_REUSEPORT` socket, and black-holes its share of incoming connections — but never emits `exit`, so it was never respawned. The 5-second `WORKER_STATS` heartbeat (`reportWorkerStats`, sent unconditionally) already flowed to the primary, which used its `lastSeen` only to filter stale workers out of EPS stats — never to act on one.
+- **`server/cluster.ts`**: adds a primary-side liveness watchdog. Every 15 s it checks each live worker; if one that has heartbeated at least once (so it cleared the loop-busy startup) then goes silent past `WORKER_LIVENESS_TIMEOUT_MS` (default 60 s, floored at 20 s), it `SIGKILL`s it — a blocked loop can't run a SIGTERM handler — which lands on the existing exit→respawn path (SIGKILL is neither SIGTERM nor code 0, so the worker is respawned with the normal back-off). The decision is a pure, unit-tested helper (`isWorkerHung`); a worker that has NEVER reported is never judged, so a slow boot can't be mistaken for a hang. On by default; `WORKER_LIVENESS_WATCHDOG=off` disables it.
+- Single-process mode has no primary to run the watchdog — there a wedged process still needs external supervision (systemd `Restart=`, Docker/K8s liveness probe), inherent to running without the cluster manager.
+
+### Verified
+- **`tests/worker-liveness-watchdog.test.ts`** (10/10): behavioural coverage of the never-reported / healthy / silent-past-timeout / boundary cases, plus source invariants that the watchdog `SIGKILL`s, is gated + configurable, lands on the respawn path, and that the heartbeat feeding it is unconditional every 5 s.
+- tsc clean; security gate green.
+
 ## [2.495.0] - 2026-07-24
 
 ### Fixed — Round 353: two Go↔Node parser-parity defects (HIGH source/category mislabel + MEDIUM top-severity collapse)
