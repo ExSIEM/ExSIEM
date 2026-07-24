@@ -291,11 +291,44 @@ const AI_ACTION_RE = /(investigate|\/analyze|\/ask\b|ai-analysis|\/summarize)/i;
 // /api/soar/check-triggers. Anchored so /executions (read listing) is NOT matched.
 const SOAR_TRIGGER_RE = /\/(execute|check-triggers)(\/|$)/i;
 
+// Read-via-POST search endpoints. ExQL log search and saved-search execution are
+// READS whose query lives in the request BODY, so they are exposed over POST — but
+// the write floor governs every POST, and these paths prefix-match the `/api/logs`
+// ingestion write rule (scope write:logs). Consequences, both wrong: (1) a key
+// scoped read:logs / read:search (advertised "Search and read security logs" /
+// "Execute ExQL queries and run saved searches") is DENIED here — the read scopes
+// are dead for their whole purpose (search is POST-only); (2) a write:logs
+// ingest/forwarder key ("Push log events into the pipeline") is ALLOWED, so it can
+// read/exfiltrate every log in the tenant via the search endpoint — a confused
+// deputy. Fix: recognize these read-via-POST paths and authorize them against the
+// SEARCH READ scopes, not the write floor. Saved-search matches ONLY the `/:id/run`
+// execute sub-path — creating/deleting a saved search stays a write.
+const READ_VIA_POST_SEARCH_PATHS = new Set([
+  "/api/logs/ai-search", "/api/logs/search", "/api/log-search",
+  "/api/siem/logs/search", "/api/siem/search",
+]);
+const SAVED_SEARCH_RUN_RE = /^\/api\/(?:siem\/)?saved-searches\/[^/]+\/run$/;
+const SEARCH_READ_SCOPES = new Set(["read:logs", "read:search", "manage:search"]);
+
+/** Whether a path is an ExQL/saved-search READ exposed over POST (query in body). */
+export function isReadViaPostSearchPath(path: string): boolean {
+  const p = (path || "").toLowerCase();
+  return READ_VIA_POST_SEARCH_PATHS.has(p) || SAVED_SEARCH_RUN_RE.test(p);
+}
+
 export function keyAllowsWriteToPath(scopes: string[] | null | undefined, path: string): boolean {
   if (!scopes || scopes.length === 0) return true; // unrestricted key — owner role governs
   if (scopes.includes("admin")) return true;
   const held = new Set(scopes.map(String));
   const p = (path || "").toLowerCase();
+  // Search reads exposed over POST are authorized by read scopes, not the write
+  // floor (a write:logs ingest key must NOT read logs via search; a read:logs /
+  // read:search key MUST be able to search). Checked before the write rules so the
+  // `/api/logs` ingestion rule can't capture `/api/logs/ai-search`.
+  if (isReadViaPostSearchPath(p)) {
+    for (const s of held) if (SEARCH_READ_SCOPES.has(s)) return true;
+    return false;
+  }
   for (const rule of WRITE_PATH_RULES) {
     if (rule.prefixes.some((pre) => p === pre || p.startsWith(pre + "/") || p.startsWith(pre))) {
       const accepted = new Set(rule.scopes);

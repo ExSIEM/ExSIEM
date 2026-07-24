@@ -7856,6 +7856,32 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "integrationRoutes.ts: PATCH must restore a resubmitted masked webhookUrl/apiEndpoint sentinel from the stored row");
 }
 
+// ── 607. ExQL/saved-search reads exposed over POST are read-scope governed, not write floor (Round 365) ──
+{
+  // ExQL log search (/api/logs/ai-search + the /api/logs/search, /api/log-search,
+  // /api/siem/logs/search aliases that 307→it) and saved-search execution
+  // (/api/saved-searches/:id/run) are READS whose query is in the POST body. The
+  // API-key write floor governs every POST and these prefix-match the /api/logs
+  // ingestion write rule (write:logs). So read:logs/read:search keys were DENIED
+  // (their advertised purpose — search is POST-only — was dead) while a write:logs
+  // ingest key was ALLOWED to read/exfiltrate every log via search (confused deputy).
+  // Fix: keyAllowsWriteToPath recognizes these read-via-POST paths and authorizes
+  // them against SEARCH read scopes (read:logs/read:search/manage:search), checked
+  // BEFORE the write rules so the ingestion rule can't capture the search path.
+  const ak = stripComments(read("server/apiKeyService.ts"));
+  ok(/function isReadViaPostSearchPath\(/.test(ak) &&
+     /\/api\/logs\/ai-search/.test(ak) &&
+     /saved-searches\\\/\[\^\/\]\+\\\/run/.test(ak),
+    "apiKeyService.ts: must recognize ExQL/saved-search reads exposed over POST (ai-search + /:id/run)");
+  ok(/SEARCH_READ_SCOPES = new Set\(\["read:logs", "read:search", "manage:search"\]\)/.test(ak),
+    "apiKeyService.ts: search reads must be authorized by read:logs/read:search/manage:search");
+  // The carve-out must run inside keyAllowsWriteToPath before the WRITE_PATH_RULES loop.
+  const body = ak.slice(ak.indexOf("export function keyAllowsWriteToPath"));
+  ok(body.indexOf("isReadViaPostSearchPath(p)") !== -1 &&
+     body.indexOf("isReadViaPostSearchPath(p)") < body.indexOf("for (const rule of WRITE_PATH_RULES)"),
+    "apiKeyService.ts: the read-via-POST search carve-out must precede the write-path rules (else /api/logs captures the search path)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");

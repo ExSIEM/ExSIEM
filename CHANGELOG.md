@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.507.0] - 2026-07-24
+
+### Fixed — Round 365: API-key search reads were governed by the write floor (MEDIUM, broken read scopes + ingest-key log-read over-grant)
+- **`server/apiKeyService.ts` + `server/auth.ts` — ExQL/saved-search reads exposed over POST were judged by the per-key write floor.** ExQL log search (`POST /api/logs/ai-search`, plus the `/api/logs/search`, `/api/log-search`, `/api/siem/logs/search` aliases that 307-redirect to it) and saved-search execution (`POST /api/saved-searches/:id/run`) are **reads** whose query lives in the request body, so they use POST. But the write floor at `auth.ts` runs for every `POST/PUT/PATCH/DELETE` and calls `keyAllowsWriteToPath`, where these paths prefix-match the `/api/logs` **ingestion** rule (scope `write:logs`). The read floor (`keyAllowsReadToPath`) runs only for `GET/HEAD`. Two consequences, both wrong:
+  - **(1) Read scopes were dead.** A key scoped `read:logs` ("Search and read security logs") or `read:search` ("Execute ExQL queries and run saved searches") did not hold `write:logs`, so `keyAllowsWriteToPath` returned false → **403 `insufficient_scope`** on the very endpoints those scopes advertise. Search is POST-only, so the granular read scopes were non-functional end-to-end.
+  - **(2) Ingest keys could read all logs (confused deputy).** A `write:logs` ingest/forwarder key ("Push log events into the pipeline") matched the `/api/logs` rule → allowed → full ExQL log-search results. An ingest-only credential could read/exfiltrate every log in the tenant.
+- **Fix:** `keyAllowsWriteToPath` now recognizes these read-via-POST search paths (`isReadViaPostSearchPath` — the exact search endpoints plus a `/api/(siem/)?saved-searches/:id/run` regex) and authorizes them against the **search read scopes** (`read:logs`/`read:search`/`manage:search`), checked BEFORE the `WRITE_PATH_RULES` loop so the ingestion rule can't capture the search path. The saved-search match is anchored to the `/:id/run` execute sub-path, so creating/deleting a saved search stays a write; log ingestion stays write-governed.
+- **Proven** with the real `keyAllowsWriteToPath` export: `read:search`/`read:logs`/`manage:search` now run ExQL search and saved searches (pre-fix 403); `write:logs` is denied search (over-grant closed); `write:logs` still ingests (`/api/logs/ingest/batch`) and `read:*` cannot ingest — search and ingest now diverge for a `write:logs` key (identical pre-fix); `admin`/unrestricted keys pass everything.
+- **Security regression invariant #607** added. Security gate: **1,174 passed, 0 failed**; `tsc --noEmit` clean.
+- Lane A (correlation compile-vs-interpret operator parity, threshold/window, dedup/re-fire, offense/case lifecycle + MTTR/tenant scoping) and the rest of Lane B (auth/session/SAML/RBAC core, IOC IPv4/IPv6 matching, threat-intel enrichment, detection_count) traced clean.
+
 ## [2.506.0] - 2026-07-24
 
 ### Fixed — Round 364: integration-config PATCH full-replaced the config jsonb, silently wiping the stored webhook URL (MEDIUM, notification delivery loss)
