@@ -2,6 +2,15 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.512.0] - 2026-07-24
+
+### Fixed — Round 371: single-alert close never stamped resolvedAt, dropping it from MTTR and over-counting SLA breaches (MEDIUM, metrics/SLA integrity)
+- **`server/routes/productionSiem.ts` (`PATCH /api/alerts/:id`) — a direct close left `resolvedAt` NULL.** The handler stamped `resolvedAt` only on `status='resolved'` (`existingAlert.status !== 'resolved'`), and on `status='closed'` it set `closedAt` but never `resolvedAt`; `alertUpdateSchema` permits closing directly with no state machine forcing `resolved` first. The alert SLA/MTTR aggregation computes `avgResMin` and per-severity resolve-compliance from `resolvedAt − createdAt` (same file), so an alert moved from `new`/`acknowledged`/`investigating` straight to `closed` was silently excluded from MTTR, and the compliance report's `breached` (`resolvedAt IS NULL AND age > threshold`) counted it as an SLA breach even when it was closed within SLA — the same action via the bulk path produced different data.
+- **Fix:** stamp `resolvedAt = existingAlert.resolvedAt ?? new Date()` on resolve **or** close (COALESCE-preserving any earlier first-resolution), mirroring `bulkUpdateAlerts` (`routes.ts`, whose comment already noted the single PATCH must match) and the offense single/bulk paths (fixed in Round 355). The reopen branch still clears `resolvedAt`.
+- **Proven:** a `new→closed` transition leaves `resolvedAt` NULL pre-fix (dropped from MTTR / counted as breach) and stamps it post-fix (true 30-min MTTR); closing an already-resolved alert preserves the first resolution (COALESCE); reopening (`closed→investigating`) clears `resolvedAt`.
+- **Security regression invariant #612** added. Security gate: **1,185 passed, 0 failed**; `tsc --noEmit` clean.
+- The rest of Lane A (SmartScore alert-less/blade guards + no lastUpdated bump, offense MTTR single/bulk COALESCE, log_count/artifact_count/ioc_count unique-mapping dedup, severity-enum validation, note/artifact/evidence tenant scoping, case SLA-countdown terminal states) and Lane B (client React contracts + REST validation) traced clean. A LOW lifecycle item (escalate-and-close spawning a phantom open/SLA case for an already-closed offense) was deferred to backlog.
+
 ## [2.511.0] - 2026-07-24
 
 ### Fixed — Round 370: three more Go firehose parsers mis-claimed category/level/source vs the Node lane (MED, Go↔Node parity)

@@ -1518,14 +1518,21 @@ router.patch("/alerts/:id", isAuthenticated, requireAnalyst, enforceTenantIsolat
     if (validation.data.status === 'acknowledged' && existingAlert.status === 'new') {
       updateData.acknowledgedAt = new Date();
     }
-    if (validation.data.status === 'resolved' && existingAlert.status !== 'resolved') {
-      updateData.resolvedAt = new Date();
+    // Stamp resolvedAt on resolve OR close, preserving any earlier first-resolution
+    // time. The alert SLA/MTTR aggregation computes avgResMin and per-severity
+    // resolve-compliance from `resolvedAt − createdAt` (productionSiem.ts), so a
+    // direct new/acknowledged/investigating → closed transition that left resolvedAt
+    // NULL dropped the alert from MTTR and — past its resolve window — counted it as
+    // an SLA breach, even though it was closed on time. The bulk path
+    // (bulkUpdateAlerts) already COALESCE-stamps on close; mirror it here (the `??`
+    // preserves an existing resolution, matching COALESCE(resolvedAt, now())).
+    if (validation.data.status === 'resolved' || validation.data.status === 'closed') {
+      updateData.resolvedAt = existingAlert.resolvedAt ?? new Date();
     }
-    // Reopening (resolved → investigating/new/…) must CLEAR resolvedAt — otherwise
-    // the stale resolve time keeps counting the now-open alert as "resolved within
-    // SLA" and corrupts MTTR (the SLA aggregation keys purely on resolved_at IS NOT
-    // NULL). Mirrors the offense reopen fix in routes.ts.
-    if (validation.data.status && validation.data.status !== 'resolved' && validation.data.status !== 'closed') {
+    // Reopening (resolved/closed → investigating/new/…) must CLEAR resolvedAt —
+    // otherwise the stale resolve time keeps counting the now-open alert as
+    // "resolved within SLA" and corrupts MTTR. Mirrors the offense reopen fix.
+    else if (validation.data.status) {
       updateData.resolvedAt = null;
     }
     if (validation.data.status === 'closed') {

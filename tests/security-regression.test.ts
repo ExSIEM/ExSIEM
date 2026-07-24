@@ -7965,6 +7965,21 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "vendors.go: parseCiscoIOS must derive category from facility/mnemonic family (auth/routing/network_link) — Node parity");
 }
 
+// ── 612. Single-alert PATCH stamps resolvedAt on close (COALESCE-preserving) for MTTR (Round 371) ──
+{
+  // The single-alert PATCH (productionSiem.ts) stamped resolvedAt only on
+  // status='resolved' and set closedAt (not resolvedAt) on 'closed'. Since the alert
+  // SLA/MTTR aggregation computes avgResMin + per-severity resolve-compliance from
+  // resolvedAt − createdAt, a direct new→closed transition left resolvedAt NULL,
+  // dropping the alert from MTTR and — past its window — counting it as an SLA breach
+  // despite being closed on time. The bulk path (bulkUpdateAlerts) already
+  // COALESCE-stamps on close; the single path must too (`existingAlert.resolvedAt ??
+  // new Date()`), while a reopen still clears it.
+  const ps = stripComments(read("server/routes/productionSiem.ts"));
+  ok(/if \(validation\.data\.status === 'resolved' \|\| validation\.data\.status === 'closed'\) \{\s*\n\s*updateData\.resolvedAt = existingAlert\.resolvedAt \?\? new Date\(\);/.test(ps),
+    "productionSiem.ts: single-alert PATCH must stamp resolvedAt on resolve OR close, preserving the first resolution (COALESCE)");
+}
+
 console.log("\n═══════════════════════════════════════════════════");
 console.log(`  Security regression gate: ${passed} passed, ${failed} failed`);
 console.log("═══════════════════════════════════════════════════");
