@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.533.0] - 2026-07-25
+
+### Fixed (deleteSecureBackup reported success while the file physically persisted — false erasure attestation)
+An adversarial retention/deletion audit confirmed the storage-tiering purge path is sound (`purgeObjectReferencesOlderThan`, `retentionEngine`, `deleteArchivedLogs` all erase the object *before* dropping the DB reference, gated on the bytes actually being gone), and surfaced one conditional deletion-integrity defect in `server/secureBackupService.ts`.
+- A "secure" backup holds **plaintext** offenses/alerts/logs/audit/user records (only credential fields are encrypted). `deleteSecureBackup` did `try { unlink } catch {}` — swallow any unlink error — then deleted the `backup_records` row (the **only** reference) unconditionally and returned `true`. So on any non-`ENOENT` unlink failure (`EACCES`/`EIO`/`EPERM`/read-only or failed mount) the plaintext-PII file physically survived, now **orphaned** — no row referenced it, so it was invisible to history and unreachable by any later cleanup or retry — while the operator was told the backup was deleted. For a right-to-erasure / retention deletion that is a false erasure attestation, the exact anti-pattern the tiering purge explicitly guards against ("never fake destruction — a GDPR/PCI right-to-erasure attestation must be truthful").
+- **Fix**: erase the bytes first and gate the DB-row delete on the file actually being gone (the same object-then-reference ordering as `purgeObjectReferencesOlderThan`). Only `ENOENT` counts as already-deleted; on any other unlink error, log it, retain the row, and return `false` so the file stays reachable for a retry.
+
+### Verified
+- **`tests/secure-backup-delete-honesty.test.ts`** (6/6, db-simulation CI job): proven **live against real Postgres** — with `storage_path` pointing at an un-unlinkable path, `deleteSecureBackup` now returns `false` and retains the record + its history entry (pre-fix it returned `true`, deleted the row, and dropped it from history while the file persisted); an already-absent file (`ENOENT`) still deletes idempotently. tsc clean.
+
 ## [2.532.0] - 2026-07-25
 
 ### Fixed (SOC bulk-export routes bypassed the read scope their list-read siblings enforce)
