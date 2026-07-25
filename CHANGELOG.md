@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.558.0] - 2026-07-25
+
+### Fixed (an empty-string-tenant custom parser would parse EVERY tenant's log stream)
+An adversarial multi-tenant CRUD/isolation audit (parsers, gate/detection/correlation/threat/UEBA/suppression/sigma rules, reference-sets, saved searches, dashboards, SOAR playbooks, notification/integration configs, retention policies, API keys — every CREATE/UPDATE/DELETE/toggle handler confirmed tenant-scoped via `and(eq(id), eq(tenantId))` / `assertTenantAccess` / tenant-scoped storage; no cross-tenant write IDOR) found one tenant-confusion hazard in the custom-parser engine (`server/customParserEngine.ts`).
+- `tryCustomParsers` applies the `parsersGlobal` bucket to **every** tenant's log line, and `refreshCustomParsers` routed any **falsy** `tenantId` into that bucket via `if (p.tenantId)`. Custom parsers intentionally support a NULL-tenant global parser, but a row with `tenant_id = ''` (empty string) is malformed and — being falsy — also landed in the global bucket, so it would parse every tenant's stream. This is the same hazard `refreshCorrelationRules` was explicitly hardened against (`isNotNull` + `ne(tenantId, "")`), which the parser engine lacked. Not tenant-user-exploitable (the create route forces a concrete `tenantId`, and the `tenant_id → tenants.id` FK makes an empty string hard to reach) — a defense-in-depth parity gap.
+- **Fix**: exclude only the empty-string case in the bucketing loop (`if (p.tenantId === "") continue;`), keeping the intentional NULL-tenant parser global and concrete-tenant parsers scoped to their tenant.
+
+### Verified
+- **`tests/custom-parser-empty-tenant-isolation.test.ts`** (6/6, live DB in the `db-simulation` CI job): drives the real `refreshCustomParsers` + `tryCustomParsers` — a NULL-tenant parser still matches any tenant's line, an empty-string-tenant parser matches **no** tenant, and a concrete-tenant parser is scoped to its own tenant. Reverting the guard reproduces the cross-tenant contamination. tsc clean; full security-regression gate green.
+
 ## [2.557.0] - 2026-07-25
 
 ### Fixed (federated peer API-key decryption failed open on GCM tamper — falling back to a broken XOR "cipher")
