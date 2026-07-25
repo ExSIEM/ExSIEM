@@ -9,6 +9,7 @@ import { batchLogWriter } from "../batchLogWriter";
 import { normalizeLog } from "../logNormalizer";
 import { CacheService } from "../cacheService";
 import { pollSourceById, validateCloudApiEndpoint, isAllowedCloudApiUrl, encryptPollCredentials, decryptPollCredentials, mergePollCredentialSecrets } from "../cloudApiPoller";
+import { guardedFetch } from "../lib/ssrfGuard";
 
 const siemLog = createChildLogger("siem-routes");
 import { enforceTenantIsolation, configTenantId, auditLog, SecurityEvents, apiLimiter, aiSearchLimiter } from "../security";
@@ -3532,12 +3533,17 @@ router.post("/integrations/:id/test", isAuthenticated, requireAdmin, enforceTena
       try {
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), 5000);
-        // redirect:"error" is load-bearing: isAllowedCloudApiUrl only checks the FIRST
-        // hop, so without this a validated public host could 302 to an internal/metadata
-        // address (169.254.169.254, 10.x) and the server would follow it — blind SSRF.
-        // Matches the sibling outbound fetches in cloudApiPoller.
-        const resp = await fetch(testUrl, { method: "HEAD", redirect: "error", signal: ctrl.signal }).catch(() =>
-          fetch(testUrl, { method: "GET", redirect: "error", signal: ctrl.signal })
+        // Use guardedFetch, NOT raw global fetch: the pre-flight isAllowedCloudApiUrl
+        // does a one-shot dns.lookup and returns, but Node's global fetch re-resolves
+        // the host at connect time — so a low-TTL name can answer the pre-check with a
+        // public IP and then rebind to an internal/metadata address (169.254.169.254,
+        // 10.x) for the actual request: a DNS-rebinding TOCTOU SSRF. guardedFetch
+        // installs the guard's resolver as the socket's OWN lookup, so the connected IP
+        // IS the checked IP (private/loopback/metadata refused), and it never follows a
+        // 3xx to an internal host. Mirrors the sibling senders in cloudApiPoller /
+        // integrationService, which all deliver through the pinned guard.
+        const resp = await guardedFetch(testUrl, { method: "HEAD", signal: ctrl.signal }).catch(() =>
+          guardedFetch(testUrl, { method: "GET", signal: ctrl.signal })
         );
         clearTimeout(timer);
         // A revoked/invalid webhook token (401/403) or wrong URL (404) must NOT

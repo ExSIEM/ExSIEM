@@ -81,6 +81,8 @@ jobs:
         run: npx tsx tests/export-scope-gate.test.ts
       - name: API-key read floor (SOAR playbooks + security/audit surface confined to their read scopes)
         run: npx tsx tests/apikey-read-floor-soar-audit.test.ts
+      - name: SSRF test-connection rebind guard (integration test route fetches through the IP-pinned guard)
+        run: npx tsx tests/ssrf-test-connection-rebind.test.ts
       - name: Parser completeness
         run: npx tsx tests/parser-completeness.test.ts
       - name: PRI-prefixed syslog auth normalization (sshd Failed/Accepted → user/action, F-006)
