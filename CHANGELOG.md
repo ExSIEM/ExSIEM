@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.557.0] - 2026-07-25
+
+### Fixed (federated peer API-key decryption failed open on GCM tamper — falling back to a broken XOR "cipher")
+An adversarial crypto / secrets-handling audit (field encryption, cold-tier envelope + KEK, secure-backup PBKDF2, MFA/TOTP + backup codes, agent/API-key hashing, and all `createCipheriv` sites confirmed to use AES-256-GCM with random IVs and verified auth tags — no IV reuse / ECB / CBC-without-HMAC anywhere) found one real defect in `decryptApiKey` (`server/federatedSearch.ts`).
+- `encryptApiKey` writes AES-256-GCM, but `decryptApiKey` caught the auth-tag failure from `decipher.final()` and **fell through to a repeating-key XOR fallback that always returns a value**. So a tampered GCM ciphertext was never rejected — the integrity failure was silently masked as "legacy data," nullifying the AEAD tamper guarantee. Separately, the XOR fallback provides no confidentiality (for any two blobs `c1 ⊕ c2 = p1 ⊕ p2`, and federated API keys have guessable structure), so an attacker with read access to `federated_instances` could recover legacy-stored peer credentials with known-plaintext analysis — defeating the exact at-rest threat model.
+- **Fix**: tag GCM blobs with a 4-byte `EFK1` magic so decrypt identifies them unambiguously — a magic-tagged blob is decrypted with the auth tag verified and **any failure THROWS** (no fallback). An AEAD failure now never produces output. Pre-magic rows (older unmarked GCM, and the original XOR) are still read for migration only when the blob is not a valid magic-GCM blob, and are re-written under the magic format on the next save.
+
+### Verified
+- **`tests/federated-apikey-crypto-failopen.test.ts`** (8/8): round-trip, the `EFK1` prefix, and — the headline — a tampered ciphertext / IV / auth-tag byte and a wrong key all **throw** (no silent XOR garbage), while a legacy XOR-stored key still decrypts (migration compatibility). Reverting the magic/throw reproduces the fail-open. tsc clean; full security-regression gate green.
+
 ## [2.556.0] - 2026-07-25
 
 ### Fixed (report export bypassed granular API-key read scopes — a read:analytics key could exfiltrate raw logs/offenses)
