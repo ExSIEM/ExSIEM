@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.561.0] - 2026-07-25
+
+### Fixed (report-template PATCH allowed mass-assignment of server-managed columns)
+An adversarial prototype-pollution / unsafe-deserialization / mass-assignment audit (deep-merge helpers in `agentConfig`, Sigma import, `customParserEngine`, `logNormalizer` `_DANGEROUS_KEYS`, and the user/role/dashboard/rule PATCH handlers all confirmed to use Zod `.strict()`/partial or explicit allow-lists) found one update handler that used a **blacklist** instead: `PATCH /api/report-templates/:id` (`server/routes.ts`).
+- The handler took the raw request body, stripped only `tenantId` and `createdBy`, and spread everything else straight into `db.update(reportTemplates).set()`. So any analyst-role user could **mass-assign** the server-managed columns `insertReportTemplateSchema` deliberately omits: reassign the primary key `id` (row collision / orphaned references), forge the `generationCount` / `lastGenerated` usage counters, and overwrite `createdAt`/`updatedAt`. The CREATE path validates via that schema and rejects those fields; the PATCH path bypassed it entirely. (Not prototype pollution — object-rest carries a JSON `__proto__` as a plain data key that Drizzle drops as a non-column.)
+- **Fix**: validate the body with the same schema, `insertReportTemplateSchema.omit({ tenantId, createdBy }).partial().safeParse(...)`, so forbidden + unknown keys are stripped and PATCH's all-optional semantics are preserved — mirroring the create path and every sibling update handler.
+
+### Verified
+- **`tests/report-template-mass-assignment.test.ts`** (15/15): the real allow-list schema strips `id`/`generationCount`/`lastGenerated`/`createdAt`/`updatedAt`/`tenantId`/`createdBy` and unknown keys while keeping legitimate fields; the old blacklist (replicated) retained them. A source invariant pins the schema parse; reverting reproduces the raw spread. tsc clean; full security-regression gate green.
+
 ## [2.560.0] - 2026-07-25
 
 ### Fixed (correlation-rule test endpoint ran an uncapped attacker-supplied string through a regex — ReDoS / event-loop DoS)
