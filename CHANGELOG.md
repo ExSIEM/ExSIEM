@@ -2,6 +2,19 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.544.0] - 2026-07-25
+
+### Added (durable CASE_DELETED audit event — chain-of-custody accountability on case deletion)
+An adversarial audit of the case-management / investigation / evidence / forensic-bundle subsystem confirmed it is well-hardened — no cross-tenant IDOR (every by-id route enforces `row.tenantId === req.tenantId` and returns a uniform 404; sub-resource queries scope by both `caseId` and `tenantId`; assignment/link FKs are validated against the caller's tenant), forensic bundles sign the full envelope and verify it with `crypto.timingSafeEqual`, and case fields are escaped on export — and surfaced one accountability gap.
+- `DELETE /api/cases/:id` is a **hard, irreversible** removal of the case together with **all** its curated evidence (`case_evidence`) and the **entire** chain-of-custody activity timeline (`case_activities`). Every sibling investigation-record delete (offense / alert / ioc / user / dashboard) emits an explicit domain deletion event that dual-writes to the queryable `security_audit_events` trail, but case delete emitted **none** beyond the generic middleware `DELETE 200` line — so the destroyed forensic material left no domain accountability record.
+- **Fix** (`server/security.ts`, `server/caseRoutes.ts`): new `SecurityEvents.CASE_DELETED` (added to `DURABLE_AUDIT_EVENTS` so it's queryable), emitted from the delete handler with the **evidence + activity counts** (computed from the actual deletes via `.returning()`), after the deletes and before the response. Scope is accountability only — the authz tier (`requireAnalyst`) and the hard-vs-soft delete are deliberately **unchanged** (product decisions; tightening them would break analysts managing their own cases).
+
+### Verified
+- **`tests/case-delete-audit.test.ts`** (7/7): the event is defined and durable, the handler emits it with real evidence/activity counts, and it fires after the deletes and before the response. tsc clean; security gate 1,207/1 (the remaining item is unrelated in-flight OTLP agent-config work).
+
+### Changed (test infrastructure)
+- Realigned three security-regression invariants with the shipped 2.540/2.541/2.543 refactors (the EDR shared-regex rename, the report `first_seen` SQL window, and the SSE `tick` wrapper) so the gate asserts the new, correct behavior rather than the superseded shapes.
+
 ## [2.543.0] - 2026-07-25
 
 ### Fixed (EDR collector extraConfig secrets were masked in responses but stored in cleartext at rest)
