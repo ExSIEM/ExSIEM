@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.543.0] - 2026-07-25
+
+### Fixed (EDR collector extraConfig secrets were masked in responses but stored in cleartext at rest)
+An adversarial audit of the cloud/EDR collector path confirmed cursor/dedup, tenant-binding, and the cloud `pollCredentials` merge/encrypt are all sound, and surfaced one secrets-at-rest defect in `server/edrCollectors.ts`.
+- `extraConfig` is a free-form JSONB bag carrying live external-service credentials for providers that authenticate via it. The **at-rest encryption** regex (`EXTRA_SECRET_KEY_RE = /secret|password|token|privatekey|priv[_-]?key/`) was a strict **subset** of the **response-masking** regex (`/secret|token|password|passphrase|credential|private[_-]?key|access[_-]?key|api[_-]?key/`). So `private_key` / `private-key` (the canonical GCP/PKCS8 service-account field), `api_key` / `apiKey`, `passphrase`, `credential`, and `access_key` were shown as `"***"` in every API response — leading the operator to believe they were protected — while being written to `edr_collectors.extra_config` in **cleartext**, bypassing the AES-256-GCM-at-rest protection and exposed to every DB reader, read replica, and backup. (Only keys containing `secret`/`password`/`token`, e.g. `awsSecretAccessKey`, happened to encrypt.)
+- **Fix**: one **shared exported** `EXTRA_CONFIG_SECRET_KEY_RE` (the full secret-key set) used by **both** `encryptExtraConfig` and the response `redactExtraConfig` (`routes.ts`), so the mask and the encryption can never drift again. `decryptExtraConfig` decrypts by value (`isEncrypted`), not key name, so pre-existing cleartext passes through unchanged and a round-trip through PUT re-encrypts it going forward. (A one-time backfill re-encrypt of existing cleartext `extra_config` values is a recommended follow-up.)
+
+### Verified
+- **`tests/edr-extraconfig-encryption.test.ts`** (42/42): every masked secret key (`private_key`/`private-key`/`api_key`/`apiKey`/`passphrase`/`credential`/`access_key`/…) now encrypts at rest and round-trips back to plaintext on read; non-secret keys pass through; already-encrypted values aren't double-encrypted; and both call sites share the one constant. tsc clean.
+
 ## [2.542.0] - 2026-07-25
 
 ### Added — OTLP detection egress is now observable on `/metrics`
