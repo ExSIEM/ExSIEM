@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.530.0] - 2026-07-25
+
+### Added (opt-in per-destination circuit breaker for notification delivery)
+Follow-up to the outbound-integration resilience audit (2.519.0): every notification sender already carries a per-request timeout, but a persistently-down endpoint still gets re-hit on **every** alert and eats the full timeout each time — burning delivery latency and connections on a destination already known to be dead. Only the AI paths, HIBP, and SOAR auto-response had breakers; the notification/poller senders did not.
+- **`server/lib/circuitBreaker.ts`** (new): a generic, key-keyed `CircuitBreaker` + registry. `N` consecutive failures **open** it (calls skipped instantly), a cooldown later a single **half-open** probe either **closes** it (endpoint recovered) or **re-opens** it (still down). It's deterministic and side-effect-free — every method takes `now`, so the whole state machine is unit-testable with a virtual clock — and reusable by cloud pollers / feed fetchers later.
+- **`server/integrationService.ts`**: `sendNotificationToAllIntegrations` wraps its per-connector dispatch in a breaker keyed by `connector.id`. When open, the delivery is skipped and recorded as an error instead of hitting the endpoint, so a dead third party stops dragging down every alert's latency.
+- **`server/routes/metrics.ts`**: `exsiem_outbound_breakers{state="open|half_open"}` exposes how many destinations are actively short-circuiting, so a tripped breaker (an integration endpoint that's down) is alertable.
+- **Opt-in, default OFF**: `breakerEnabled()` reads `OUTBOUND_BREAKER_ENABLED`, so wiring it in is byte-for-byte no-op until an operator turns it on — a breaker that wrongly opens must never be able to silence alerting without an explicit choice.
+
+### Verified
+- **`tests/circuit-breaker.test.ts`** (28/28): the full state machine on a virtual clock (trip / block / probe-after-cooldown / re-open-on-failed-probe / close-on-recovery / interleaved-success streak reset / threshold clamp), the opt-in gate for every truthy/falsy value, and the registry + observability accessors. tsc clean; security gate 1,190/1,190.
+
 ## [2.529.0] - 2026-07-25
 
 ### Added — OTLP egress: in-process retry with exponential backoff (no more silent drop on a blip)
