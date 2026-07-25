@@ -469,6 +469,16 @@ export async function refreshCustomParsers(): Promise<number> {
     const globalBucket: CompiledParser[] = [];
     const tenantBucket = new Map<string, CompiledParser[]>();
     for (const p of compiled) {
+      // A parser with tenant_id = '' (empty string) is malformed: it is neither a
+      // valid tenant scope nor the intentional NULL-tenant "global" parser this
+      // engine supports. Because the dispatch (tryCustomParsers) applies the global
+      // bucket to EVERY tenant's log line, and the `if (p.tenantId)` test treats an
+      // empty string as falsy, such a row would silently parse every tenant's stream
+      // — the exact tenant-confusion hazard refreshCorrelationRules was hardened
+      // against (realtimePipeline.ts: isNotNull + ne(tenantId, "")). Custom parsers
+      // DO support a legitimate NULL-tenant global parser, so we exclude only the
+      // empty-string case (drop it entirely), keeping NULL as global.
+      if (p.tenantId === "") continue;
       if (p.tenantId) {
         const list = tenantBucket.get(p.tenantId);
         if (list) list.push(p);
