@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.555.0] - 2026-07-25
+
+### Fixed (SOC analyst score/counter updates were a non-atomic read-modify-write — concurrent actions were lost)
+An adversarial concurrency / TOCTOU / atomicity audit (SOAR dedup+cooldown advisory locks, offense `ON CONFLICT (fingerprint)` + advisory-locked create, cloud-poller cursor-gate, `FOR UPDATE SKIP LOCKED` queue drains, and the atomic token/api-key counters all confirmed sound) found one real lost-update in `POST /api/soc-metrics/record` (`server/socGamificationRoutes.ts`).
+- The handler recomputed **every** counter as an ABSOLUTE value from the row it read (`score = read + points`, `streakDays = read + 1`, the MTTR running average, the badges JSONB merge) and wrote it back with a blind `.set(updates)` — no transaction, no row lock, no atomic SQL increment. Two concurrent record calls for the **same** analyst (the bulk-triage UI firing actions in parallel, or two cluster workers) both read the same starting value and the second write silently clobbered the first, so N actions worth of points/counters landed as 1. The rest of the codebase already uses atomic SQL increments for exactly this shape (`apiKeyService`, `aiTokenBudget`, `cloudApiPoller`, `realtimePipeline`); this endpoint was the one read-then-write-absolute outlier.
+- **Fix**: re-read the metrics row `.for("update")` inside a `db.transaction` and run the UPDATE + achievement inserts on the transaction handle, so concurrent calls serialize — the second blocks until the first commits, then reads the already-incremented value. All existing badge / MTTR-average / rank logic is preserved unchanged, just moved inside the lock.
+
+### Verified
+- **`tests/gamification-score-lost-update.test.ts`**: a source invariant pins the fix (the handler wraps its read-modify-write in `db.transaction` + `.for("update")` with no un-locked `db.update`; reverting reproduces the failure), plus a **deterministic two-client interleaving** on the real `soc_analyst_metrics` table proving that without the lock two concurrent increments collapse to one (score 10) and with `SELECT … FOR UPDATE` both survive (score 20) — registered in the live-Postgres `db-simulation` CI job. tsc clean; full security-regression gate green.
+
 ## [2.554.0] - 2026-07-25
 
 ### Fixed (compliance-report schedule permanently drifted its anchor day — "last day of month" collapsed to the 28th forever)
