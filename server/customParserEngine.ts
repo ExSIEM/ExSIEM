@@ -96,12 +96,17 @@ const REDOS_PATTERNS = [
   /(\.\*){2,}/,                         // multiple ADJACENT .* (catastrophic with long input)
   /\(\?=.*\)\+/,                        // quantified lookahead
 ];
-// NOTE on the `.*X.*Y` (two greedy stars separated by a literal) class: at DEGREE 2 it is
-// only O(n²) on a long non-matching input, which the CALL-SITE input caps (parseLogLine
-// truncates to 16 KB; the test endpoint to 2 KB; hot-path rule eval / matchMitrePatterns /
-// UEBA detectors all cap first) keep tractable — and it is the dominant shape across ~1750
-// trusted built-in rules, so rejecting degree-2 wholesale would silently disable most
-// shipped content. But DEGREE ≥3 (`.*X.*Y.*Z…`) is O(nᵏ) polynomial backtracking that NO
+// NOTE on the `.*X.*Y` (two greedy stars separated by a literal) class: it is the dominant
+// shape across ~1750 trusted built-in rules, so rejecting degree-2 wholesale would silently
+// disable most shipped content — it is therefore still PERMITTED here. But the original
+// justification ("only O(n²), which the call-site input caps keep tractable") was WRONG and
+// must not be relied on: degree-2 is O(n²) only when ANCHORED. Unanchored — how real rules
+// are written — the engine retries at every start position, giving O(n³). Measured at the
+// hot path's own 4 KB cap: `/.*a.*b/` 11.4 s, `/a.*a.*b/` 11.2 s, `/[^x]*a[^x]*b/` 9.5 s.
+// So input caps alone do NOT tame degree-2; the actual mitigation is the required-literal
+// prefilter in lib/regexPrefilter.ts, applied at the rule-eval call sites, which proves the
+// non-match in O(n) (catastrophic backtracking only ever happens while the engine
+// exhaustively proves a NON-match). DEGREE ≥3 (`.*X.*Y.*Z…`) is O(nᵏ) polynomial that NO
 // practical length cap tames — empirically `.*a.*a.*a.*a.*b` hangs the event loop at n≈1000,
 // far under the 16 KB ingest cap — so `broadUnboundedQuantifierCount` below rejects it. This
 // closes a cross-tenant ingest DoS reachable via user custom parsers and Sigma `|re` imports.

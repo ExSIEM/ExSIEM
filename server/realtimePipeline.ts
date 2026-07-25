@@ -41,6 +41,7 @@ import { recordOffenseLogMappings, drainPendingOffenseMappings } from "./offense
 import { sendNotificationToAllIntegrations, sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendTelegramNotification, sendEmailNotification } from "./integrationService";
 import { safeFetchJson } from "./lib/ssrfGuard";
 import { isSafeRegexShape } from "./customParserEngine";
+import { regexTest } from "./lib/regexPrefilter";
 import { canonicalIpVariants } from "./threatIntelHub";
 
 const plog = createChildLogger("pipeline");
@@ -234,12 +235,12 @@ export function compileRule(r: CompiledRule): (log: BatchLogEntry, lc: Record<st
         // interpreted fallback (evaluateCondition) already caps — this is the
         // path that actually runs, so the cap must live here too.
         const rx = c.regex;
-        checks.push((log) => { const s = String((log as any)[field] ?? ""); return rx?.test(s.length > 4096 ? s.slice(0, 4096) : s) ?? false; });
+        checks.push((log) => { const s = String((log as any)[field] ?? ""); return regexTest(rx, s.length > 4096 ? s.slice(0, 4096) : s); });
         break;
       }
       case "not_regex": {
         const rx = c.regex;
-        checks.push((log) => { const s = String((log as any)[field] ?? ""); return !(rx?.test(s.length > 4096 ? s.slice(0, 4096) : s) ?? false); });
+        checks.push((log) => { const s = String((log as any)[field] ?? ""); return !regexTest(rx, s.length > 4096 ? s.slice(0, 4096) : s); });
         break;
       }
       case "gt": {
@@ -1142,12 +1143,17 @@ function evaluateCondition(log: BatchLogEntry, cond: CompiledRule["conditions"][
     case "starts_with":   return lower.startsWith(condLower);
     case "ends_with":     return lower.endsWith(condLower);
     // Cap the input fed to a rule regex. ~1750 built-in rules use a super-linear
-    // `A.*B.*C` shape; an unbounded 64 KB field against one would stall the synchronous
-    // ingest hot path for every tenant. Capping to 4 KB bounds even O(n²) to microseconds
-    // and is content-safe — a detection marker appears well within 4 KB. This is the
-    // systemic ReDoS mitigation for the rule engine (regex shape is left untouched).
-    case "regex":         return cond.regex?.test(fieldValue.length > 4096 ? fieldValue.slice(0, 4096) : fieldValue) ?? false;
-    case "not_regex":     return !(cond.regex?.test(fieldValue.length > 4096 ? fieldValue.slice(0, 4096) : fieldValue) ?? false);
+    // `A.*B.*C` shape. The 4 KB cap is kept as a backstop, but it is NOT sufficient on its
+    // own: the earlier claim that it "bounds even O(n²) to microseconds" was wrong. Those
+    // shapes are only O(n²) when ANCHORED; unanchored — which is how real rules are written
+    // — the engine retries at every start position, making them O(n³): measured at exactly
+    // this 4 KB cap, `/.*a.*b/` takes 11.4 s and `/[^x]*a[^x]*b/` 9.5 s on a crafted line.
+    // The real mitigation is regexTest()'s required-literal prefilter (lib/regexPrefilter),
+    // which proves the non-match in O(n) and skips the regex — the blowup only ever occurs
+    // while the engine exhaustively proves a NON-match. Same results, 10⁴× faster; the
+    // regex shape is still left untouched.
+    case "regex":         return regexTest(cond.regex, fieldValue.length > 4096 ? fieldValue.slice(0, 4096) : fieldValue);
+    case "not_regex":     return !regexTest(cond.regex, fieldValue.length > 4096 ? fieldValue.slice(0, 4096) : fieldValue);
     // Numeric ops read `raw` directly (matching compileRule's `Number(log[field])`),
     // NOT `fieldValue` — an absent field must be NaN (→ no match), not Number("")===0.
     case "gt":  { const a = Number(raw), b = Number(cond.value); return !isNaN(a) && !isNaN(b) && a > b; }

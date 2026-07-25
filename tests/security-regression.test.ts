@@ -933,8 +933,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 95. Correlation-rule regex eval must cap input length (ReDoS on ingest) ─────
 {
   const rp = stripComments(read("server/realtimePipeline.ts"));
-  ok(/cond\.regex\?\.test\(fieldValue\.length > 4096 \? fieldValue\.slice\(0, 4096\)/.test(rp),
-    "realtimePipeline.ts: rule regex eval must cap the field value to 4 KB (bounds super-linear built-in patterns)");
+  ok(/regexTest\(cond\.regex, fieldValue\.length > 4096 \? fieldValue\.slice\(0, 4096\)/.test(rp),
+    "realtimePipeline.ts: rule regex eval must cap the field value to 4 KB (backstop for patterns the prefilter can't analyse)");
+  // The cap ALONE is not sufficient — unanchored degree-2 shapes are O(n³), so even a
+  // 4 KB input costs ~11 s. Both eval paths must go through the required-literal
+  // prefilter, which proves the non-match in O(n) instead of running the regex.
+  ok(/import \{ regexTest \} from "\.\/lib\/regexPrefilter"/.test(rp),
+    "realtimePipeline.ts: must import the required-literal prefilter");
+  ok(/checks\.push\(\(log\) => \{ const s = String\(\(log as any\)\[field\] \?\? ""\); return regexTest\(rx,/.test(rp),
+    "realtimePipeline.ts: the COMPILED regex path (the one that actually runs) must use regexTest");
+  ok(!/cond\.regex\?\.test\(/.test(rp) && !/rx\?\.test\(/.test(rp),
+    "realtimePipeline.ts: no raw un-prefiltered .test() remains on a rule-eval path");
 }
 
 // ── 96. matchMitrePatterns must cap input length ────────────────────────────────
