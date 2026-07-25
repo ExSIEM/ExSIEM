@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.560.0] - 2026-07-25
+
+### Fixed (correlation-rule test endpoint ran an uncapped attacker-supplied string through a regex — ReDoS / event-loop DoS)
+An adversarial ReDoS / parse-DoS audit (the custom-parser `isSafeRegex` complexity analysis, ExQL `makeresults`/`repeat`/`split`/`mvexpand` caps, `parseTimestampWithFormat` bounds, Sigma import, and the ingest hot path's 4 KB regex cap all confirmed sound) found one call-site that broke the "cap input at every regex site" invariant: `POST /api/siem/correlation-rules/:id/test` (`server/routes/productionSiem.ts`).
+- `safeRegex`/`isSafeRegex` intentionally **permit** degree-2 greedy patterns (e.g. `.*a.*b`) on the assumption that call-sites bound input length. An unanchored `.*a.*b` against `"a".repeat(n)` is **O(n³)** (n start positions × O(n²) backtracking — measured 2048→2.4 s, 4096→18.8 s). The rule-test endpoint fed `sampleLog.message` (attacker-supplied, up to the ~10 MB body limit) straight into `cond.regex.test(fieldValue)` with **no cap**, so a stored `.*a.*b` rule + a multi-MB body froze the shared event loop for minutes — a whole-process DoS affecting every tenant. The ingest hot path (`realtimePipeline.ts`) caps this at 4096; the test endpoint did not.
+- **Fix**: slice `fieldValue` to 4096 before `.test()` for the regex/not_regex cases, mirroring the hot path. This **decouples the cost from the attacker-controlled request size** (a 10 MB body and a 5 KB body now do the identical fixed 4 KB evaluation).
+- **Note (systemic, flagged for follow-up)**: 4096 bounds the cost to a constant, but for this O(n³) class that constant is still non-trivial — the shared `isSafeRegex` + 4096 convention carries the same limitation across the whole rule engine, which would benefit from a stronger mitigation (re2 or a regex-execution timeout).
+
+### Verified
+- **`tests/correlation-rule-test-redos.test.ts`** (10/10): proves the cap makes the regex input length constant regardless of request size (10 MB and 5 KB bodies both slice to exactly 4096), demonstrates the O(n³) growth at small safe `n`, and pins the cap with a source invariant. Reverting reproduces the uncapped form. tsc clean; full security-regression gate green.
+
 ## [2.559.0] - 2026-07-25
 
 ### Fixed (log-gate AI classifier had a tenant-driven SSRF — bypassed the shared guard with a lexical private-IP check)
