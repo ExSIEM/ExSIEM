@@ -2427,7 +2427,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // POST /api/logs/ocsf/import — body: an OCSF event or an array (or {events:[…]}).
-  app.post("/api/logs/ocsf/import", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
+  app.post("/api/logs/ocsf/import", apiLimiter, isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res) => {
     try {
       const tenantId = req.tenantId;
       const body = req.body;

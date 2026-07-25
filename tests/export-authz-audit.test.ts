@@ -49,6 +49,23 @@ for (const r of EXPORT_ROUTES) {
   ok(/requireAnalyst/.test(line), `${r} is gated with requireAnalyst`);
 }
 
+console.log("\nLog-DATA WRITE routes require analyst+ (a read-only viewer must not persist telemetry):");
+
+// POST /api/logs/ocsf/import persists rows into the tenant's security_logs via
+// processIngestedLogs — the same analyst+ gate its /export sibling and the
+// /api/soc/logs/ingest/batch sibling carry. Without it a `viewer` could fabricate
+// telemetry (skewing dashboards / compliance evidence) and inject events that fire
+// alert_based correlation rules → auto-run SOAR response actions.
+const WRITE_ROUTES = [
+  '"/api/logs/ocsf/import"',
+];
+for (const r of WRITE_ROUTES) {
+  const idx = routes.indexOf(`app.post(${r}`);
+  ok(idx !== -1, `write route ${r} located`);
+  const line = routes.slice(idx, routes.indexOf("async", idx));
+  ok(/requireAnalyst/.test(line), `${r} is gated with requireAnalyst (viewer cannot write log data)`);
+}
+
 console.log("\nBulk-export/backup routes emit a DATA_EXPORT audit event (backupRoutes.ts):");
 
 // The module imports auditLog + SecurityEvents.
