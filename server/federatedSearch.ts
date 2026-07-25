@@ -140,17 +140,33 @@ export interface FederatedResult {
 }
 
 // ── Encryption helpers (AES-256-GCM) ─────────────────────────────────────────
-// Format: base64( 12-byte IV || 16-byte auth tag || ciphertext )
-// Falls back to XOR-decryption for legacy data during migration.
+// Current format: base64( "EFK1" magic || 12-byte IV || 16-byte auth tag || ct ).
+// The 4-byte magic lets decrypt UNAMBIGUOUSLY identify a GCM blob, so an auth-tag
+// failure is treated as TAMPERING (throw) instead of silently falling through to the
+// legacy path — which would nullify the AEAD integrity guarantee (fail-open) and hand
+// the caller a bogus value. Pre-magic rows (older unmarked GCM, and the original
+// repeating-key XOR) are still read for migration, but ONLY when the blob is not a
+// valid magic-GCM blob; they are re-written under the magic format on the next save.
 
 const AES_ALG = "aes-256-gcm";
 const IV_LEN = 12;
 const TAG_LEN = 16;
+// A 4-byte magic prefix collides with a random IV (old unmarked-GCM) or an XOR
+// keystream byte only with probability 2^-32, so classification is effectively exact.
+const GCM_MAGIC = Buffer.from("EFK1", "ascii");
 
 function getEncryptionKey(): Buffer {
   const raw = process.env.FIELD_ENCRYPTION_KEY ?? process.env.SESSION_SECRET;
   if (!raw) throw new Error("FIELD_ENCRYPTION_KEY or SESSION_SECRET required for federated API key encryption");
   return createHash("sha256").update(raw).digest();
+}
+
+function gcmDecrypt(key: Buffer, iv: Buffer, tag: Buffer, ciphertext: Buffer): string {
+  const decipher = createDecipheriv(AES_ALG, key, iv);
+  decipher.setAuthTag(tag);
+  // .final() throws on any auth-tag mismatch (tampering / wrong key). We let it
+  // propagate for magic-tagged blobs — an AEAD failure MUST NOT produce output.
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
 }
 
 export function encryptApiKey(plain: string): string {
@@ -159,23 +175,37 @@ export function encryptApiKey(plain: string): string {
   const cipher = createCipheriv(AES_ALG, key, iv);
   const ciphertext = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
   const tag = cipher.getAuthTag();
-  return Buffer.concat([iv, tag, ciphertext]).toString("base64");
+  return Buffer.concat([GCM_MAGIC, iv, tag, ciphertext]).toString("base64");
 }
 
 export function decryptApiKey(enc: string): string {
   const key = getEncryptionKey();
   const buf = Buffer.from(enc, "base64");
+
+  // Magic-tagged GCM (everything written by the current encryptApiKey): an auth-tag
+  // failure is tampering and MUST throw — never fall through to a value-returning path.
+  if (buf.length >= GCM_MAGIC.length + IV_LEN + TAG_LEN + 1 && buf.subarray(0, GCM_MAGIC.length).equals(GCM_MAGIC)) {
+    const body = buf.subarray(GCM_MAGIC.length);
+    const iv = body.subarray(0, IV_LEN);
+    const tag = body.subarray(IV_LEN, IV_LEN + TAG_LEN);
+    const ciphertext = body.subarray(IV_LEN + TAG_LEN);
+    return gcmDecrypt(key, iv, tag, ciphertext); // throws on tamper — no fallback
+  }
+
+  // Transitional: rows written by the previous UNMARKED GCM format. Try GCM; only a
+  // genuinely pre-GCM (XOR) blob is expected to fail here and fall through. This
+  // branch disappears once federated instances are re-saved under the magic format.
   if (buf.length >= IV_LEN + TAG_LEN + 1) {
     try {
       const iv = buf.subarray(0, IV_LEN);
       const tag = buf.subarray(IV_LEN, IV_LEN + TAG_LEN);
       const ciphertext = buf.subarray(IV_LEN + TAG_LEN);
-      const decipher = createDecipheriv(AES_ALG, key, iv);
-      decipher.setAuthTag(tag);
-      return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
-    } catch { /* legacy XOR fallback below */ }
+      return gcmDecrypt(key, iv, tag, ciphertext);
+    } catch { /* fall through to legacy XOR (pre-GCM data only) */ }
   }
-  // Legacy XOR path — only reached for data encrypted before this fix
+
+  // Legacy repeating-key XOR (deprecated — no confidentiality). Pre-GCM data only;
+  // retained solely so a not-yet-migrated row is still readable during rollout.
   const out = Buffer.alloc(buf.length);
   for (let i = 0; i < buf.length; i++) out[i] = buf[i] ^ key[i % key.length];
   return out.toString("utf8");

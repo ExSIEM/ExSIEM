@@ -109,6 +109,8 @@ jobs:
         run: npx tsx tests/compliance-schedule-anchor-drift.test.ts
       - name: Report export scope enforcement (read:analytics key can't exfiltrate logs/offenses via report download)
         run: npx tsx tests/report-export-scope-enforcement.test.ts
+      - name: Federated API-key crypto fail-open (GCM tamper throws, no XOR fallback)
+        run: npx tsx tests/federated-apikey-crypto-failopen.test.ts
       - name: Parser completeness
         run: npx tsx tests/parser-completeness.test.ts
       - name: PRI-prefixed syslog auth normalization (sshd Failed/Accepted → user/action, F-006)
