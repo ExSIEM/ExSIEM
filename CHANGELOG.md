@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.547.0] - 2026-07-25
+
+### Fixed (note-attachment upload allowlist was non-functional — MIME/extension combined with OR)
+An adversarial audit of every file-upload / import / parse path confirmed they are systematically hardened (no zip-slip or path traversal — upload filenames are sanitized and the MaxMind zip loader confines extraction to `GEOIP_IMPORT_DIR` with per-entry regex; no XXE — there is no XML parser dependency and threat-intel import is JSON; imports override `tenantId` from the session; prototype-pollution is guarded) and surfaced one broken control.
+- The note-attachment upload `fileFilter` (`server/routes.ts`) combined its MIME allowlist and its extension allowlist with `||` (OR), while the primary `upload` config uses `&&` (AND). Both `file.mimetype` and `file.originalname` are attacker-controlled multipart labels, so the OR made the allowlist **non-functional**: a part declaring an allowed MIME (`image/png`) could carry any extension (`payload.html`), and vice-versa, and the bytes were stored in the tenant evidence store and later served by the download route with the attacker-declared `Content-Type`. (Stored-XSS is already neutralized there by `Content-Disposition: attachment` + `X-Content-Type-Options: nosniff`; the residual harm is the defeated type/extension policy — arbitrary types stored and redistributed within the SOC.)
+- **Fix**: `||` → `&&`, requiring **both** an allowed MIME and an allowed extension, matching the sibling `fileFilter`.
+
+### Verified
+- **`tests/attachment-filefilter-and.test.ts`** (3/3): no upload `fileFilter` ORs the allowlists and both AND them (reverting one to `||` reproduces the failure). tsc clean; security gate 1,207/1.
+
 ## [2.546.0] - 2026-07-25
 
 ### Fixed (backlog #175) — a long-range ExQL `tail N` returned the N NEWEST rows, i.e. exactly `head N`
