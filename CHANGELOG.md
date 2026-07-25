@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.526.0] - 2026-07-25
+
+### Added — per-tenant OTLP drains: a managed data-export destination for OTLP egress
+- **Why:** 2.525.0 shipped the OTLP exporter as a single **env**-configured endpoint (one collector for the whole install). This promotes it to a first-class, **per-tenant** data-export destination — a "drain" managed through the API alongside the existing webhook and Splunk-HEC drains — so each tenant can forward its detections to its own OTEL collector, with a per-drain minimum-severity floor.
+- **`server/otlpExporter.ts` generalized to a destination model.** The exporter now fans an alert out to **all** matching destinations — the env endpoint (if configured) plus every per-tenant drain whose min-severity floor the alert clears — each with its own bounded buffer, endpoint, headers, and timeout. `resolveTargets(alert)`, `setOtlpDestinations()`/`setAllOtlpDestinations()`, and per-destination flush are pure/injectable and unit-tested. The hot path is unchanged (cheap `isOtlpExportActive()` + enqueue; best-effort, non-blocking, drop-and-count).
+- **`data_export_otlp` table + `/api/data-export/otlp` CRUD/test routes** (`server/dataExportRoutes.ts`), mirroring the webhook/HEC drains: admin-only, per-tenant, capped at 20 drains/tenant. `endpoint` is validated as a public http(s) URL (shared SSRF allowlist — private/metadata/decimal-IP forms blocked); optional `headers` (e.g. an auth token) are stored **encrypted at rest** and **never returned** (the list/get responses expose only a `has_headers` boolean, like the webhook `secret`). `min_severity ∈ {info,low,medium,high,critical}`. A `/:id/test` route sends one sample OTLP log through the SSRF-guarded `safeFetchJson` and reports success/status/latency.
+- **In-process cache, refreshed per worker.** A loader reads all enabled drains, groups them by tenant, and pushes them into the exporter on **every** worker (each worker's realtime pipeline fans out independently) — on a 60s interval and immediately after any create/update/delete, tolerant of the table-not-yet-created boot race. Delivery stays SSRF-guarded (`safeFetchJson`).
+- **Verified:** `tests/otlp-exporter.test.ts` extended to **23 passed, 0 failed** — adds destination resolution (env + per-tenant, min-severity floor, tenant scoping, drain add/remove) and multi-destination fan-out (a high-severity alert reaches env + drain; a low one only env; env delivers 2 while the drain delivers 1). `tsc --noEmit` clean; smoke **13,882/0** (routes register and the app boots). The CRUD routes reuse the hardened webhook/HEC drain pattern (admin-gate, SSRF allowlist, at-rest encryption, secret-never-returned).
+- **Scope:** server-side (API + delivery); a client UI for OTLP drains and durable retry are follow-ons.
+
 ## [2.525.0] - 2026-07-25
 
 ### Added — OTLP exporter (egress): forward detection alerts to an external OTEL collector

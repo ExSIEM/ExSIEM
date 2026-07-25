@@ -66,6 +66,8 @@ effective_cache_size = 12GB    # 75% of RAM
 | `OTLP_EXPORT_BATCH_MAX` | `100` | Flush when this many alerts are buffered. |
 | `OTLP_EXPORT_FLUSH_MS` | `2000` | Also flush on this interval. Delivery is SSRF-guarded (private/metadata hosts blocked) and best-effort (overflow/failed batches drop + count; no back-pressure on ingest). |
 
+Beyond the single env destination above, **per-tenant OTLP drains** can be managed at runtime via `POST/PUT/DELETE /api/data-export/otlp` (admin-only) — each drain has its own endpoint, optional (encrypted) headers, and a `min_severity` floor. Alerts fan out to the env destination plus every matching per-tenant drain.
+
 To receive on the standard syslog port 514 on Ubuntu, either:
 1. Run ExSIEM as root (not recommended), or
 2. Use `iptables` to redirect port 514 → 5514:

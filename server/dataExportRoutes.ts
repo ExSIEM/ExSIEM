@@ -16,6 +16,7 @@ import { requireAdmin } from "./rbac";
 import { isAllowedWebhookUrl } from "./integrationService";
 import { safeFetchJson } from "./lib/ssrfGuard";
 import { encryptField, decryptField, isEncrypted } from "./security";
+import { setAllOtlpDestinations, isValidExportEndpoint, severityNumber, alertsToOtlpLogs, type OtlpDestination } from "./otlpExporter";
 
 // Decrypt a secret read from the DB, tolerating legacy plaintext rows written
 // before at-rest encryption (mirrors LogStorageService.dec). encryptField is
@@ -88,6 +89,55 @@ async function ensureTables(): Promise<void> {
       created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
+
+  // Per-tenant OTLP egress drains — forward detection alerts to an external
+  // OpenTelemetry collector as OTLP/HTTP logs (see server/otlpExporter.ts). The
+  // optional `headers` column stores an encrypted JSON object (auth tokens etc.).
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS data_export_otlp (
+      id            UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+      tenant_id     TEXT        NOT NULL,
+      name          TEXT        NOT NULL,
+      endpoint      TEXT        NOT NULL,
+      headers       TEXT,
+      min_severity  TEXT        NOT NULL DEFAULT 'info'
+                      CHECK (min_severity IN ('info','low','medium','high','critical')),
+      enabled       BOOLEAN     NOT NULL DEFAULT TRUE,
+      created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+}
+
+// Load all enabled OTLP drains from the DB, grouped by tenant, into the exporter's
+// in-process destination cache. Runs on EVERY worker (each worker's realtime
+// pipeline fans out independently), refreshed on an interval + after every CRUD
+// write. Tolerant of the table not existing yet (early-boot race with ensureTables).
+async function refreshOtlpDrains(): Promise<void> {
+  try {
+    const rows = await db.execute(
+      sql`SELECT id, tenant_id, endpoint, headers, min_severity FROM data_export_otlp WHERE enabled = TRUE`,
+    );
+    const byTenant = new Map<string, OtlpDestination[]>();
+    for (const r of rows.rows as any[]) {
+      let headers: Record<string, string> = {};
+      if (r.headers) {
+        try { const dec = decSecret(r.headers); const parsed = dec ? JSON.parse(dec) : {}; if (parsed && typeof parsed === "object") headers = parsed; }
+        catch { /* malformed headers → send with none */ }
+      }
+      const dest: OtlpDestination = {
+        id: String(r.id), tenantId: String(r.tenant_id), endpoint: String(r.endpoint),
+        headers, timeoutMs: 5000, minSeverityNumber: severityNumber(String(r.min_severity)),
+      };
+      const list = byTenant.get(dest.tenantId!) ?? [];
+      list.push(dest);
+      byTenant.set(dest.tenantId!, list);
+    }
+    setAllOtlpDestinations(byTenant);
+  } catch (err: unknown) {
+    // Missing table pre-DDL, or a transient DB error — keep the last-known cache.
+    const message = err instanceof Error ? err.message : String(err);
+    log.debug?.(`OTLP drain refresh skipped: ${message}`);
+  }
 }
 
 /* ─── Helpers ────────────────────────────────────────────────── */
@@ -190,6 +240,12 @@ export function registerDataExportRoutes(
       log.warn(`data_export table init skipped: ${message}`);
     });
   }
+
+  // Load per-tenant OTLP drains into the exporter's in-process cache on EVERY
+  // worker, then refresh on an interval (the table-missing race is tolerated).
+  // A short initial delay lets worker 1's ensureTables win first.
+  setTimeout(() => { void refreshOtlpDrains(); }, 2_000);
+  setInterval(() => { void refreshOtlpDrains(); }, 60_000).unref?.();
 
   /* ── Webhooks ── */
 
@@ -456,6 +512,143 @@ export function registerDataExportRoutes(
       const message = err instanceof Error ? err.message : String(err);
       log.error(`POST /api/data-export/hec/test failed: ${message}`);
       res.status(500).json({ error: "HEC test failed" });
+    }
+  });
+
+  /* ── OTLP drains (egress to an OpenTelemetry collector) ── */
+
+  const OTLP_SEVERITIES = ["info", "low", "medium", "high", "critical"];
+  const MAX_OTLP_PER_TENANT = 20;
+
+  // List — never returns the (encrypted) headers value; exposes only whether
+  // custom headers are set, so a stored auth token can't be read back.
+  app.get("/api/data-export/otlp", ...mw, async (req: any, res: any) => {
+    try {
+      const tenantId: string = (req as any).tenantId;
+      const rows = await db.execute(
+        sql`SELECT id, tenant_id, name, endpoint, (headers IS NOT NULL) AS has_headers, min_severity, enabled, created_at
+            FROM data_export_otlp WHERE tenant_id = ${tenantId} ORDER BY created_at DESC`,
+      );
+      res.json({ otlp: rows.rows });
+    } catch (err: unknown) {
+      log.error(`GET /api/data-export/otlp failed: ${err instanceof Error ? err.message : String(err)}`);
+      res.status(500).json({ error: "Failed to fetch OTLP drains" });
+    }
+  });
+
+  // Create
+  app.post("/api/data-export/otlp", ...mw, async (req: any, res: any) => {
+    try {
+      const tenantId: string = (req as any).tenantId;
+      const { name, endpoint, headers, minSeverity = "info", enabled = true } = req.body as {
+        name?: string; endpoint?: string; headers?: Record<string, string>; minSeverity?: string; enabled?: boolean;
+      };
+      if (!name || !endpoint) return res.status(400).json({ error: "name and endpoint are required" });
+      if (!isValidExportEndpoint(endpoint) || !isAllowedExportUrl(endpoint)) {
+        return res.status(400).json({ error: "endpoint must be a public http(s) OTLP logs URL (e.g. https://collector/v1/logs)" });
+      }
+      if (!OTLP_SEVERITIES.includes(minSeverity)) return res.status(400).json({ error: `minSeverity must be one of ${OTLP_SEVERITIES.join(", ")}` });
+      if (headers != null && (typeof headers !== "object" || Array.isArray(headers))) return res.status(400).json({ error: "headers must be a JSON object" });
+      const countRes = await db.execute(sql`SELECT COUNT(*)::int AS n FROM data_export_otlp WHERE tenant_id = ${tenantId}`);
+      if (Number((countRes.rows?.[0] as any)?.n ?? 0) >= MAX_OTLP_PER_TENANT) {
+        return res.status(409).json({ error: `OTLP drain limit reached (${MAX_OTLP_PER_TENANT} per tenant); delete an existing one first` });
+      }
+      const headersEnc = headers && Object.keys(headers).length ? encryptField(JSON.stringify(headers)) : null;
+      const result = await db.execute(sql`
+        INSERT INTO data_export_otlp (tenant_id, name, endpoint, headers, min_severity, enabled)
+        VALUES (${tenantId}, ${name}, ${endpoint}, ${headersEnc}, ${minSeverity}, ${!!enabled})
+        RETURNING id, tenant_id, name, endpoint, (headers IS NOT NULL) AS has_headers, min_severity, enabled, created_at
+      `);
+      await refreshOtlpDrains();
+      res.status(201).json({ otlp: result.rows[0] });
+    } catch (err: unknown) {
+      log.error(`POST /api/data-export/otlp failed: ${err instanceof Error ? err.message : String(err)}`);
+      res.status(500).json({ error: "Failed to create OTLP drain" });
+    }
+  });
+
+  // Update (partial). Headers only change when the key is present in the body.
+  app.put("/api/data-export/otlp/:id", ...mw, async (req: any, res: any) => {
+    try {
+      const tenantId: string = (req as any).tenantId;
+      const { id } = req.params as { id: string };
+      const { name, endpoint, headers, minSeverity, enabled } = req.body as {
+        name?: string; endpoint?: string; headers?: Record<string, string> | null; minSeverity?: string; enabled?: boolean;
+      };
+      if (endpoint !== undefined && (!isValidExportEndpoint(endpoint) || !isAllowedExportUrl(endpoint))) {
+        return res.status(400).json({ error: "endpoint must be a public http(s) OTLP logs URL" });
+      }
+      if (minSeverity !== undefined && !OTLP_SEVERITIES.includes(minSeverity)) {
+        return res.status(400).json({ error: `minSeverity must be one of ${OTLP_SEVERITIES.join(", ")}` });
+      }
+      if (headers !== undefined && headers !== null && (typeof headers !== "object" || Array.isArray(headers))) {
+        return res.status(400).json({ error: "headers must be a JSON object or null" });
+      }
+      const headersProvided = headers !== undefined;
+      const headersEnc = headers && Object.keys(headers).length ? encryptField(JSON.stringify(headers)) : null;
+      const result = await db.execute(sql`
+        UPDATE data_export_otlp SET
+          name         = COALESCE(${name ?? null}, name),
+          endpoint     = COALESCE(${endpoint ?? null}, endpoint),
+          headers      = CASE WHEN ${headersProvided}::boolean THEN ${headersEnc} ELSE headers END,
+          min_severity = COALESCE(${minSeverity ?? null}, min_severity),
+          enabled      = COALESCE(${enabled ?? null}, enabled)
+        WHERE id = ${id} AND tenant_id = ${tenantId}
+        RETURNING id, tenant_id, name, endpoint, (headers IS NOT NULL) AS has_headers, min_severity, enabled, created_at
+      `);
+      if (result.rows.length === 0) return res.status(404).json({ error: "OTLP drain not found" });
+      await refreshOtlpDrains();
+      res.json({ otlp: result.rows[0] });
+    } catch (err: unknown) {
+      log.error(`PUT /api/data-export/otlp/:id failed: ${err instanceof Error ? err.message : String(err)}`);
+      res.status(500).json({ error: "Failed to update OTLP drain" });
+    }
+  });
+
+  // Delete
+  app.delete("/api/data-export/otlp/:id", ...mw, async (req: any, res: any) => {
+    try {
+      const tenantId: string = (req as any).tenantId;
+      const { id } = req.params as { id: string };
+      const result = await db.execute(sql`DELETE FROM data_export_otlp WHERE id = ${id} AND tenant_id = ${tenantId} RETURNING id`);
+      if (result.rows.length === 0) return res.status(404).json({ error: "OTLP drain not found" });
+      await refreshOtlpDrains();
+      res.json({ deleted: true });
+    } catch (err: unknown) {
+      log.error(`DELETE /api/data-export/otlp/:id failed: ${err instanceof Error ? err.message : String(err)}`);
+      res.status(500).json({ error: "Failed to delete OTLP drain" });
+    }
+  });
+
+  // Test — send one sample OTLP log to the configured endpoint (uses the stored,
+  // decrypted headers) via the SSRF-guarded fetch and reports the result.
+  app.post("/api/data-export/otlp/:id/test", ...mw, async (req: any, res: any) => {
+    const start = Date.now();
+    try {
+      const tenantId: string = (req as any).tenantId;
+      const { id } = req.params as { id: string };
+      const rows = await db.execute(
+        sql`SELECT endpoint, headers FROM data_export_otlp WHERE id = ${id} AND tenant_id = ${tenantId} LIMIT 1`,
+      );
+      if (rows.rows.length === 0) return res.status(404).json({ error: "OTLP drain not found" });
+      const row = rows.rows[0] as { endpoint: string; headers: string | null };
+      let headers: Record<string, string> = {};
+      if (row.headers) { try { const dec = decSecret(row.headers); const parsed = dec ? JSON.parse(dec) : {}; if (parsed && typeof parsed === "object") headers = parsed; } catch { /* ignore */ } }
+      const payload = alertsToOtlpLogs([{
+        ruleName: "ExSIEM OTLP drain test", severity: "info", source: "data-export",
+        message: "Test event from ExSIEM OTLP drain", timestamp: new Date().toISOString(), tenantId,
+      }]);
+      const result = await safeFetchJson(row.endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify(payload),
+        timeoutMs: 5_000,
+      });
+      res.json({ success: result.ok, status: result.status, ms: Date.now() - start });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      log.warn(`OTLP drain test failed: ${message}`);
+      res.status(200).json({ success: false, status: 0, ms: Date.now() - start });
     }
   });
 }

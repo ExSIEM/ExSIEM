@@ -1,7 +1,8 @@
 /**
  * OTLP exporter (egress) — server/otlpExporter.ts. Unit test for the pure
- * alert→OTLP-logs converter and the non-blocking buffer/flush/stats behavior,
- * using the injected test sender (no env, no real network).
+ * alert→OTLP-logs converter, destination resolution (env + per-tenant drains with
+ * a min-severity floor), and the non-blocking per-destination buffer/flush/stats,
+ * using injected test hooks (no env, no real network, no DB).
  *
  * Usage: npx tsx tests/otlp-exporter.test.ts   (no DB required)
  */
@@ -9,8 +10,10 @@ if (!process.env.DATABASE_URL) process.env.DATABASE_URL = "postgres://ci:ci@127.
 if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "test-secret-novalue";
 
 import {
-  alertToLogRecord, alertsToOtlpLogs, exportAlert, flushOtlpExport,
-  getOtlpExportStats, isOtlpExportActive, __setSenderForTest, __configureForTest, __resetForTest,
+  alertToLogRecord, alertsToOtlpLogs, severityNumber, resolveTargets, setOtlpDestinations,
+  exportAlert, flushOtlpExport, getOtlpExportStats, isOtlpExportActive,
+  __setSenderForTest, __configureEnvForTest, __setBatchMaxForTest, __resetForTest,
+  type OtlpDestination,
 } from "../server/otlpExporter";
 
 let pass = 0, fail = 0; const fails: string[] = [];
@@ -23,64 +26,86 @@ const rec = alertToLogRecord({
 });
 check(rec.severityNumber === 21 && rec.severityText === "CRITICAL", "critical → severityNumber 21", String(rec.severityNumber));
 check(rec.body.stringValue === "5 failed logins", "body = message");
-// 2023-11-14T22:13:20Z = 1700000000000 ms → *1e6 ns, full precision (no 2^53 loss).
 check(rec.timeUnixNano === "1700000000000000000", "timeUnixNano is BigInt-precise", rec.timeUnixNano);
 const attrKeys = rec.attributes.map((a: any) => a.key);
 check(["exsiem.rule.id", "exsiem.rule.name", "exsiem.source", "exsiem.tenant_id"].every((k) => attrKeys.includes(k)),
   "rule/source/tenant attributes present", JSON.stringify(attrKeys));
+check(severityNumber("high") === 17 && severityNumber("medium") === 13 && severityNumber("low") === 9 && severityNumber("x") === 9,
+  "severity mapping high/medium/low/unknown");
+check(alertToLogRecord({}).body.stringValue === "ExSIEM detection", "fallback body");
 
-check(alertToLogRecord({ severity: "high" }).severityNumber === 17, "high → 17");
-check(alertToLogRecord({ severity: "medium" }).severityNumber === 13, "medium → 13");
-check(alertToLogRecord({ severity: "low" }).severityNumber === 9, "low → 9");
-check(alertToLogRecord({}).severityNumber === 9 && alertToLogRecord({}).body.stringValue === "ExSIEM detection",
-  "unknown severity → INFO + fallback body");
-
-// batch envelope shape
 const payload = alertsToOtlpLogs([{ ruleName: "x", severity: "low" }, { ruleName: "y", severity: "high" }]);
 const rl = payload.resourceLogs?.[0];
 check(rl?.resource?.attributes?.some((a: any) => a.key === "service.name" && a.value.stringValue === "exsiem"),
   "resource service.name = exsiem");
-check(rl?.scopeLogs?.[0]?.scope?.name === "exsiem.detection" && rl.scopeLogs[0].logRecords.length === 2,
-  "scope + 2 log records");
+check(rl?.scopeLogs?.[0]?.scope?.name === "exsiem.detection" && rl.scopeLogs[0].logRecords.length === 2, "scope + 2 records");
 
-// ── 2. buffer / flush / stats with an injected sender ──────────────────────────
+// ── 2. destination resolution: env + per-tenant drains + min-severity floor ────
+function drain(id: string, tenantId: string, minSeverityNumber: number): OtlpDestination {
+  return { id, tenantId, endpoint: `https://c.test/${id}`, headers: {}, timeoutMs: 5000, minSeverityNumber };
+}
+__resetForTest();
+check(resolveTargets({ severity: "high", tenantId: "t1" }).length === 0, "no destinations → no targets");
+
+__configureEnvForTest({ minSeverityNumber: 0 }); // env takes everything
+setOtlpDestinations("t1", [drain("d-high", "t1", severityNumber("high"))]); // t1 drain: high+
+check(resolveTargets({ severity: "low", tenantId: "t1" }).map((d) => d.id).sort().join(",") === "env",
+  "low t1 → env only (below drain floor)", JSON.stringify(resolveTargets({ severity: "low", tenantId: "t1" }).map(d => d.id)));
+check(resolveTargets({ severity: "critical", tenantId: "t1" }).map((d) => d.id).sort().join(",") === "d-high,env",
+  "critical t1 → env + drain");
+check(resolveTargets({ severity: "critical", tenantId: "t2" }).map((d) => d.id).join(",") === "env",
+  "other tenant → env only (drain is t1-scoped)");
+setOtlpDestinations("t1", []); // removing drains
+check(resolveTargets({ severity: "critical", tenantId: "t1" }).map((d) => d.id).join(",") === "env", "drain removal takes effect");
+
+// ── 3. per-destination buffer / flush / fan-out / stats with injected sender ───
 async function runtime() {
   __resetForTest();
   check(isOtlpExportActive() === false, "inactive before configure");
-  // enqueue while inactive → no-op
-  exportAlert({ ruleName: "ignored" });
-  check(getOtlpExportStats().enqueued === 0, "enqueue is a no-op when inactive");
+  exportAlert({ ruleName: "ignored", severity: "high" });
+  check(getOtlpExportStats().enqueued === 0, "enqueue is a no-op with no destinations");
 
-  const sent: any[] = [];
-  __configureForTest({ batchMax: 3 });
-  __setSenderForTest(async (p) => { sent.push(p); return true; });
+  const sent: Array<{ dest: string; count: number }> = [];
+  __configureEnvForTest({ minSeverityNumber: 0 });
+  setOtlpDestinations("t1", [drain("d1", "t1", severityNumber("high"))]);
+  __setBatchMaxForTest(3);
+  __setSenderForTest(async (p, dest) => { sent.push({ dest: dest.id, count: p.resourceLogs[0].scopeLogs[0].logRecords.length }); return true; });
   check(isOtlpExportActive() === true, "active after configure");
 
-  // Two alerts stay buffered (below batchMax=3).
-  exportAlert({ ruleName: "a", severity: "low" });
-  exportAlert({ ruleName: "b", severity: "high" });
-  check(getOtlpExportStats().queued === 2 && sent.length === 0, "buffered below batchMax", `q=${getOtlpExportStats().queued}`);
+  // A high-severity t1 alert fans out to BOTH env and the t1 drain (2 buffers).
+  exportAlert({ ruleName: "a", severity: "high", tenantId: "t1" });
+  check(getOtlpExportStats().queued === 2, "fan-out enqueues into 2 buffers", String(getOtlpExportStats().queued));
 
-  // Third crosses batchMax → auto-flush delivers all three in one request.
-  exportAlert({ ruleName: "c", severity: "critical" });
-  await new Promise((r) => setTimeout(r, 20)); // let the async flush run
-  check(sent.length === 1 && sent[0].resourceLogs[0].scopeLogs[0].logRecords.length === 3,
-    "auto-flush at batchMax → one request, 3 records", `sent=${sent.length}`);
-  const s1 = getOtlpExportStats();
-  check(s1.delivered === 3 && s1.queued === 0, "delivered=3, queue drained", JSON.stringify(s1));
+  // A low-severity alert only reaches env (drain floor is high).
+  exportAlert({ ruleName: "b", severity: "low", tenantId: "t1" });
+  check(getOtlpExportStats().queued === 3, "low alert → env buffer only", String(getOtlpExportStats().queued));
 
-  // Delivery failure → dropped + counted, not retried into oblivion.
-  __setSenderForTest(async () => false);
-  exportAlert({ ruleName: "d" }); exportAlert({ ruleName: "e" }); exportAlert({ ruleName: "f" });
-  await new Promise((r) => setTimeout(r, 20));
-  const s2 = getOtlpExportStats();
-  check(s2.droppedDelivery === 3 && s2.failures >= 1, "failed delivery drops + counts", JSON.stringify(s2));
-
-  // A throwing sender is caught (best-effort, no crash).
-  __setSenderForTest(async () => { throw new Error("boom"); });
-  exportAlert({ ruleName: "g" });
+  // Flush everything; env got 2, drain got 1.
   await flushOtlpExport();
-  check(getOtlpExportStats().droppedDelivery === 4, "throwing sender caught + counted", JSON.stringify(getOtlpExportStats()));
+  const envSent = sent.find((s) => s.dest === "env");
+  const drainSent = sent.find((s) => s.dest === "d1");
+  check(envSent?.count === 2 && drainSent?.count === 1, "env delivered 2, drain delivered 1", JSON.stringify(sent));
+  const s1 = getOtlpExportStats();
+  check(s1.delivered === 3 && s1.queued === 0, "delivered=3, queues drained", JSON.stringify(s1));
+
+  // batchMax auto-flush: 3 alerts to env cross the threshold and flush automatically.
+  sent.length = 0; setOtlpDestinations("t1", []); // env-only now
+  exportAlert({ ruleName: "c", severity: "high" }); exportAlert({ ruleName: "d", severity: "high" }); exportAlert({ ruleName: "e", severity: "high" });
+  await new Promise((r) => setTimeout(r, 20));
+  check(sent.length === 1 && sent[0].dest === "env" && sent[0].count === 3, "auto-flush at batchMax", JSON.stringify(sent));
+
+  // Delivery failure → dropped + counted (no retry storm).
+  __setSenderForTest(async () => false);
+  exportAlert({ ruleName: "f", severity: "high" });
+  await flushOtlpExport();
+  const s2 = getOtlpExportStats();
+  check(s2.droppedDelivery === 1 && s2.failures >= 1, "failed delivery drops + counts", JSON.stringify(s2));
+
+  // Throwing sender is caught.
+  __setSenderForTest(async () => { throw new Error("boom"); });
+  exportAlert({ ruleName: "g", severity: "high" });
+  await flushOtlpExport();
+  check(getOtlpExportStats().droppedDelivery === 2, "throwing sender caught + counted");
 
   __resetForTest();
 }

@@ -1,44 +1,31 @@
 /**
- * OTLP exporter (egress) — forward ExSIEM detection **alerts** OUT to an external
- * OpenTelemetry collector/backend as OTLP/HTTP **logs** (JSON). The mirror image
- * of the OTLP receivers: with this on, ExSIEM becomes a *source* in an OTEL
- * pipeline (Grafana/Loki, Tempo, a downstream Collector, a managed observability
- * backend), so detections land next to the rest of an org's telemetry.
+ * OTLP exporter (egress) — forward ExSIEM detection **alerts** OUT to external
+ * OpenTelemetry collectors/backends as OTLP/HTTP **logs**. The mirror of the OTLP
+ * receivers: with this on, ExSIEM becomes a *source* in an OTEL pipeline
+ * (Grafana/Loki, Tempo, a downstream Collector, a managed backend), so detections
+ * land next to the rest of an org's telemetry.
  *
- * BEST-EFFORT + NON-BLOCKING. Alerts enqueue into a bounded in-memory buffer and
- * a timer flushes them as ONE `ExportLogsServiceRequest` — the detection hot path
- * (realtimePipeline's RULE_MATCH_IMMEDIATE) only does a cheap enqueue and never
- * blocks on the network. On buffer overflow or a delivery failure the batch is
- * dropped and counted (no retry in this increment — at-least-once delivery with a
- * durable spool is a follow-on), so a slow/broken collector can never back-pressure
- * or grow memory without bound.
+ * TWO WAYS TO CONFIGURE A DESTINATION:
+ *   1. A single **env** destination (ENABLE_OTLP_EXPORT + OTLP_EXPORT_ENDPOINT …)
+ *      — simplest, one collector for the whole install.
+ *   2. Per-tenant **drains** stored in the `data_export_otlp` table and managed via
+ *      /api/data-export/otlp (see dataExportRoutes). Loaded into this module by a
+ *      refresher that calls setOtlpDestinations() — so this file stays free of a
+ *      db import (and unit-testable). Each drain has its own endpoint, headers,
+ *      and a minimum-severity floor.
+ * Both fan out from the same live tap (realtimePipeline's RULE_MATCH_IMMEDIATE).
+ *
+ * BEST-EFFORT + NON-BLOCKING. Alerts enqueue into per-destination bounded buffers
+ * and a timer flushes each as one `ExportLogsServiceRequest`. The detection hot
+ * path only does a cheap enqueue and never touches the network; a slow/broken
+ * collector can't back-pressure ingest or grow memory (overflow/failed batches
+ * drop + count; no retry — durable at-least-once is a follow-on).
  *
  * SSRF-SAFE. Delivery goes through `safeFetchJson` (pins the guard-resolved IP,
- * refuses 3xx redirects, blocks private/loopback/metadata hosts) — the same guard
- * the data-export webhooks use.
- *
- * OFF BY DEFAULT, env-gated (per-tenant DB config is a deliberate follow-on):
- *   ENABLE_OTLP_EXPORT=true
- *   OTLP_EXPORT_ENDPOINT=https://collector.example.com/v1/logs
- *   OTLP_EXPORT_HEADERS={"authorization":"Bearer <token>"}   (JSON object, optional)
- *   OTLP_EXPORT_TIMEOUT_MS=5000   OTLP_EXPORT_BATCH_MAX=100   OTLP_EXPORT_FLUSH_MS=2000
- *
- * Scope: this increment forwards the streaming single-event detection alerts
- * (the live RULE_MATCH_IMMEDIATE signal). Threshold/batch-created alerts and
- * per-tenant destination config are follow-ons.
+ * refuses 3xx redirects, blocks private/loopback/metadata hosts).
  */
 import { safeFetchJson } from "./lib/ssrfGuard";
 import { createChildLogger } from "./logger";
-
-// Lightweight startup validation — reject an obviously-bad endpoint early with a
-// clear log. The REAL SSRF enforcement (private/metadata-host block, IP pinning,
-// redirect refusal) happens per-request inside safeFetchJson, so this only checks
-// the URL is well-formed http(s) — no need to pull in the db-backed integration
-// allowlist here.
-function isValidExportEndpoint(raw: string): boolean {
-  try { const u = new URL(raw); return u.protocol === "https:" || u.protocol === "http:"; }
-  catch { return false; }
-}
 
 const expLog = createChildLogger("otlp-export");
 
@@ -52,30 +39,26 @@ export interface ExportableAlert {
   tenantId?: string;
 }
 
-// ── config (read at start) ──────────────────────────────────────────────────────
-let cfg: {
+/** A resolved delivery target. `env` (the install-wide endpoint) or a tenant drain. */
+export interface OtlpDestination {
+  id: string;                 // "env" or the data_export_otlp row id
+  tenantId?: string;          // undefined for the env destination (applies to all)
   endpoint: string;
   headers: Record<string, string>;
   timeoutMs: number;
-  batchMax: number;
-  flushMs: number;
-} | null = null;
+  minSeverityNumber: number;  // only alerts at/above this OTLP severity are sent
+}
 
-// ── bounded buffer + stats ──────────────────────────────────────────────────────
-const MAX_QUEUE = 10_000; // hard memory bound; excess is dropped + counted
-let queue: ExportableAlert[] = [];
-let timer: NodeJS.Timeout | null = null;
-let flushing = false;
-const stats = { enqueued: 0, delivered: 0, droppedOverflow: 0, droppedDelivery: 0, failures: 0 };
+// Lightweight startup validation — the REAL SSRF enforcement happens per-request
+// inside safeFetchJson, so this only checks the URL is well-formed http(s).
+export function isValidExportEndpoint(raw: string): boolean {
+  try { const u = new URL(raw); return u.protocol === "https:" || u.protocol === "http:"; }
+  catch { return false; }
+}
 
-// A pluggable sender so tests can assert the payload without real egress. Defaults
-// to the SSRF-guarded fetch. Returns whether the batch was accepted (2xx).
-type Sender = (payload: any) => Promise<boolean>;
-let sender: Sender | null = null;
-
-// ── severity mapping: ExSIEM rule severity → OTLP severityNumber ────────────────
+// ── severity mapping: ExSIEM severity → OTLP severityNumber ─────────────────────
 // OTLP bands: TRACE 1-4, DEBUG 5-8, INFO 9-12, WARN 13-16, ERROR 17-20, FATAL 21-24.
-function severityNumber(sev?: string): number {
+export function severityNumber(sev?: string): number {
   switch (String(sev ?? "").toLowerCase()) {
     case "critical": return 21; // FATAL band — highest
     case "high": return 17;     // ERROR band
@@ -125,98 +108,158 @@ export function alertsToOtlpLogs(alerts: ExportableAlert[]): any {
   };
 }
 
-/** Is the exporter active (enabled + configured)? Cheap boolean for the hot path. */
-export function isOtlpExportActive(): boolean { return cfg !== null; }
+// ── destinations ────────────────────────────────────────────────────────────────
+let envDest: OtlpDestination | null = null;                       // from env (id "env")
+const tenantDests = new Map<string, OtlpDestination[]>();          // tenantId → drains
 
-/** Enqueue one alert for export. Non-blocking; drops + counts on overflow. */
-export function exportAlert(alert: ExportableAlert): void {
-  if (!cfg) return;
-  if (queue.length >= MAX_QUEUE) { stats.droppedOverflow++; return; }
-  queue.push(alert);
-  stats.enqueued++;
-  if (queue.length >= cfg.batchMax) { void flushOtlpExport(); }
+/** Replace the per-tenant OTLP drains for one tenant (called by the DB refresher). */
+export function setOtlpDestinations(tenantId: string, dests: OtlpDestination[]): void {
+  if (dests.length) tenantDests.set(tenantId, dests);
+  else tenantDests.delete(tenantId);
+}
+/** Replace ALL per-tenant drains at once (full refresh). */
+export function setAllOtlpDestinations(byTenant: Map<string, OtlpDestination[]>): void {
+  tenantDests.clear();
+  for (const [t, d] of byTenant) if (d.length) tenantDests.set(t, d);
 }
 
-/** Flush the current buffer as one OTLP export request. Best-effort. */
-export async function flushOtlpExport(): Promise<void> {
-  if (!cfg || flushing || queue.length === 0) return;
-  flushing = true;
-  // Cap a single request at the receiver's per-request record limit.
-  const batch = queue.splice(0, Math.min(queue.length, 10_000));
+/** Which destinations should receive this alert? env (always) + matching drains. Pure. */
+export function resolveTargets(alert: ExportableAlert): OtlpDestination[] {
+  const out: OtlpDestination[] = [];
+  const sev = severityNumber(alert.severity);
+  if (envDest && sev >= envDest.minSeverityNumber) out.push(envDest);
+  const drains = tenantDests.get(alert.tenantId ?? "") ?? []; // only enabled drains are loaded
+  for (const d of drains) if (sev >= d.minSeverityNumber) out.push(d);
+  return out;
+}
+
+/** Active if there's an env destination OR any per-tenant drain. Cheap for the hot path. */
+export function isOtlpExportActive(): boolean { return envDest !== null || tenantDests.size > 0; }
+
+// ── per-destination bounded buffers + flush ─────────────────────────────────────
+const MAX_QUEUE = 10_000;   // hard memory bound across ALL destination buffers
+const buffers = new Map<string, { dest: OtlpDestination; alerts: ExportableAlert[] }>();
+let queuedTotal = 0;
+let timer: NodeJS.Timeout | null = null;
+let batchMax = 100;
+let flushMs = 2000;
+const flushingIds = new Set<string>();
+const stats = { enqueued: 0, delivered: 0, droppedOverflow: 0, droppedDelivery: 0, failures: 0 };
+
+// A pluggable sender so tests can assert payloads without real egress. Defaults to
+// the SSRF-guarded fetch against the destination's endpoint. Returns 2xx-ness.
+type Sender = (payload: any, dest: OtlpDestination) => Promise<boolean>;
+let sender: Sender | null = null;
+
+/** Enqueue one alert for export. Non-blocking; fans out to matching destinations. */
+export function exportAlert(alert: ExportableAlert): void {
+  const targets = resolveTargets(alert);
+  if (targets.length === 0) return;
+  for (const dest of targets) {
+    if (queuedTotal >= MAX_QUEUE) { stats.droppedOverflow++; continue; }
+    let buf = buffers.get(dest.id);
+    if (!buf) { buf = { dest, alerts: [] }; buffers.set(dest.id, buf); }
+    else { buf.dest = dest; } // refresh in case endpoint/headers changed
+    buf.alerts.push(alert);
+    queuedTotal++;
+    stats.enqueued++;
+    if (buf.alerts.length >= batchMax) { void flushDestination(dest.id); }
+  }
+}
+
+async function flushDestination(destId: string): Promise<void> {
+  if (flushingIds.has(destId)) return;
+  const buf = buffers.get(destId);
+  if (!buf || buf.alerts.length === 0) return;
+  flushingIds.add(destId);
+  const batch = buf.alerts.splice(0, Math.min(buf.alerts.length, 10_000)); // receiver per-request cap
+  queuedTotal -= batch.length;
   try {
     const payload = alertsToOtlpLogs(batch);
-    const ok = sender ? await sender(payload) : await defaultSend(payload);
+    const ok = sender ? await sender(payload, buf.dest) : await defaultSend(payload, buf.dest);
     if (ok) stats.delivered += batch.length;
     else { stats.droppedDelivery += batch.length; stats.failures++; }
   } catch (e: any) {
     stats.droppedDelivery += batch.length; stats.failures++;
-    // Rate-limited by the logger's own dedupe; a slow collector shouldn't spam.
-    expLog.warn(`OTLP export flush failed (dropped ${batch.length}): ${e?.message ?? String(e)}`);
+    expLog.warn(`OTLP export to ${buf.dest.id} failed (dropped ${batch.length}): ${e?.message ?? String(e)}`);
   } finally {
-    flushing = false;
+    flushingIds.delete(destId);
   }
 }
 
-async function defaultSend(payload: any): Promise<boolean> {
-  const res = await safeFetchJson(cfg!.endpoint, {
+/** Flush every destination buffer (best-effort). */
+export async function flushOtlpExport(): Promise<void> {
+  await Promise.all([...buffers.keys()].map((id) => flushDestination(id)));
+}
+
+async function defaultSend(payload: any, dest: OtlpDestination): Promise<boolean> {
+  const res = await safeFetchJson(dest.endpoint, {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...cfg!.headers },
+    headers: { "Content-Type": "application/json", ...dest.headers },
     body: JSON.stringify(payload),
-    timeoutMs: cfg!.timeoutMs,
+    timeoutMs: dest.timeoutMs,
   });
   return res.ok;
 }
 
-/** Start the exporter (no-op unless ENABLE_OTLP_EXPORT=true + a valid endpoint). */
-export function startOtlpExporter(): void {
-  if (cfg) return; // idempotent
-  if (process.env.ENABLE_OTLP_EXPORT !== "true") return;
-
-  const endpoint = process.env.OTLP_EXPORT_ENDPOINT ?? "";
-  if (!endpoint || !isValidExportEndpoint(endpoint)) {
-    expLog.warn(`OTLP export enabled but OTLP_EXPORT_ENDPOINT is missing or not a valid http(s) URL — exporter NOT started`);
-    return;
-  }
-  let headers: Record<string, string> = {};
-  const rawHeaders = process.env.OTLP_EXPORT_HEADERS;
-  if (rawHeaders) {
-    try {
-      const parsed = JSON.parse(rawHeaders);
-      if (parsed && typeof parsed === "object") {
-        for (const [k, v] of Object.entries(parsed)) headers[String(k)] = String(v);
-      }
-    } catch { expLog.warn("OTLP_EXPORT_HEADERS is not valid JSON — ignoring"); }
-  }
-  cfg = {
-    endpoint,
-    headers,
-    timeoutMs: Math.max(1000, parseInt(process.env.OTLP_EXPORT_TIMEOUT_MS ?? "5000", 10) || 5000),
-    batchMax: Math.max(1, parseInt(process.env.OTLP_EXPORT_BATCH_MAX ?? "100", 10) || 100),
-    flushMs: Math.max(250, parseInt(process.env.OTLP_EXPORT_FLUSH_MS ?? "2000", 10) || 2000),
-  };
-  timer = setInterval(() => { void flushOtlpExport(); }, cfg.flushMs);
+function ensureTimer(): void {
+  if (timer) return;
+  timer = setInterval(() => { void flushOtlpExport(); }, flushMs);
   timer.unref?.();
-  expLog.info(`OTLP exporter → ${endpoint} (batch ${cfg.batchMax}/${cfg.flushMs}ms, forwarding detection alerts as OTLP logs)`);
 }
 
-/** Stop the exporter and flush what remains (best-effort). */
+/** Start the exporter: read the env destination (if any) and begin the flush timer. */
+export function startOtlpExporter(): void {
+  batchMax = Math.max(1, parseInt(process.env.OTLP_EXPORT_BATCH_MAX ?? "100", 10) || 100);
+  flushMs = Math.max(250, parseInt(process.env.OTLP_EXPORT_FLUSH_MS ?? "2000", 10) || 2000);
+
+  if (process.env.ENABLE_OTLP_EXPORT === "true") {
+    const endpoint = process.env.OTLP_EXPORT_ENDPOINT ?? "";
+    if (!endpoint || !isValidExportEndpoint(endpoint)) {
+      expLog.warn(`OTLP export enabled but OTLP_EXPORT_ENDPOINT is missing or not a valid http(s) URL — env destination NOT configured`);
+    } else {
+      let headers: Record<string, string> = {};
+      const raw = process.env.OTLP_EXPORT_HEADERS;
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object") for (const [k, v] of Object.entries(parsed)) headers[String(k)] = String(v);
+        } catch { expLog.warn("OTLP_EXPORT_HEADERS is not valid JSON — ignoring"); }
+      }
+      envDest = {
+        id: "env", endpoint, headers,
+        timeoutMs: Math.max(1000, parseInt(process.env.OTLP_EXPORT_TIMEOUT_MS ?? "5000", 10) || 5000),
+        minSeverityNumber: 0,
+      };
+      expLog.info(`OTLP exporter env destination → ${endpoint}`);
+    }
+  }
+  // The timer runs even with only per-tenant drains (added later via the DB
+  // refresher); it's a cheap unref'd no-op when all buffers are empty.
+  ensureTimer();
+}
+
+/** Stop the exporter, flush what remains (best-effort), and clear all state. */
 export function stopOtlpExporter(): void {
   if (timer) { clearInterval(timer); timer = null; }
-  const wasActive = cfg !== null;
-  if (wasActive) { void flushOtlpExport(); }
-  cfg = null;
-  queue = [];
+  void flushOtlpExport();
+  envDest = null;
+  tenantDests.clear();
 }
 
-export function getOtlpExportStats() { return { ...stats, queued: queue.length, active: cfg !== null }; }
+export function getOtlpExportStats() {
+  return { ...stats, queued: queuedTotal, destinations: (envDest ? 1 : 0) + tenantDests.size, active: isOtlpExportActive() };
+}
 
-// Test hooks — configure the exporter and inject a sender without env/network.
+// ── test hooks — configure without env/network ──────────────────────────────────
 export function __setSenderForTest(fn: Sender | null): void { sender = fn; }
-export function __configureForTest(overrides?: Partial<NonNullable<typeof cfg>>): void {
-  cfg = { endpoint: "https://collector.test/v1/logs", headers: {}, timeoutMs: 5000, batchMax: 100, flushMs: 2000, ...overrides };
+export function __configureEnvForTest(overrides?: Partial<OtlpDestination>): void {
+  envDest = { id: "env", endpoint: "https://collector.test/v1/logs", headers: {}, timeoutMs: 5000, minSeverityNumber: 0, ...overrides };
 }
+export function __setBatchMaxForTest(n: number): void { batchMax = n; }
 export function __resetForTest(): void {
   if (timer) { clearInterval(timer); timer = null; }
-  cfg = null; queue = []; sender = null; flushing = false;
+  envDest = null; tenantDests.clear(); buffers.clear(); queuedTotal = 0; sender = null; flushingIds.clear();
+  batchMax = 100; flushMs = 2000;
   stats.enqueued = stats.delivered = stats.droppedOverflow = stats.droppedDelivery = stats.failures = 0;
 }
