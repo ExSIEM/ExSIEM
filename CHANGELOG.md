@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.552.0] - 2026-07-25
+
+### Fixed (non-numeric `?limit` on the UEBA user-profiles list returned a 500 — NaN poisoned the SQL LIMIT)
+An adversarial pagination/limit/offset audit across the REST API (~40 list endpoints in `routes.ts`, `securityRoutes.ts`, `mobileRoutes.ts`, `caseRoutes.ts`, `productionSiem.ts`, etc. — all confirmed to clamp their upper bound and NaN-guard their `limit`) found one outlier: the UEBA user-profiles handler (`GET /api/ueba/user-profiles` and `/api/ueba/profiles`, `server/routes.ts`).
+- Its `limit` was `Math.min(Math.max(parseInt(req.query.limit || "500", 10), 1), 2000)`. The `|| "500"` fallback sits *before* `parseInt`, so it only fires when the param is missing/empty. A present-but-non-numeric value like `?limit=abc` gives `parseInt("abc", 10)` → `NaN`, and `Math.max(NaN, 1)`/`Math.min(NaN, 2000)` → `NaN`. That `NaN` flowed straight into `storage.getUebaUserProfiles(... limit ...)` → Drizzle `.limit(NaN)` → Postgres `invalid input syntax for type bigint: "NaN"`, turning a malformed client request into a **500** (log noise, masked errors, broken for any client forwarding a stray non-numeric `limit`). The sibling `offset` line on the very same handler already guarded with `|| 0`.
+- **Fix**: add the matching `|| 500` NaN fallback so `limit` stays within `[1, 2000]` for any input (mirrors the offset guard and the `Number.isFinite` pattern in `caseRoutes.ts`).
+
+### Verified
+- **`tests/ueba-profiles-limit-nan.test.ts`** (21/21): extracts the **real** `limit` expression from `routes.ts` source and evaluates it against hostile inputs (`abc`, `null`, `%20`, `NaN`, `1,000`) plus legitimate values; asserts every result is finite and within `[1, 2000]`. Reverting the `|| 500` reproduces the `NaN`. tsc clean.
+
 ## [2.551.0] - 2026-07-25
 
 ### Fixed (Go firehose and Node pipeline normalized log level differently — non-deterministic severity)
