@@ -125,8 +125,11 @@ export function scheduleReport(sched: any): void {
 
   if (!sched.is_active) return;
 
-  if (!cron.validate(sched.schedule)) {
-    log.warn("Invalid cron expression — report not scheduled", {
+  // Use the cadence-floored validator (not raw cron.validate): a stored sub-hourly
+  // schedule (e.g. a row that predates the floor, or a direct DB write) must NOT be
+  // registered as a runaway per-minute/per-second cron task.
+  if (!validateCronExpression(sched.schedule)) {
+    log.warn("Invalid or too-frequent cron expression — report not scheduled", {
       id,
       schedule: sched.schedule,
     });
@@ -209,7 +212,22 @@ export function scheduleReport(sched: any): void {
 }
 
 export function validateCronExpression(expr: string): boolean {
-  return cron.validate(expr);
+  if (!cron.validate(expr)) return false;
+  // Cadence floor. A scheduled report runs a full tenant offense/alert scan +
+  // PDF generation + a persisted `reports` artifact (730-day default retention) +
+  // an email to up to MAX_REPORT_RECIPIENTS on EVERY fire. node-cron accepts both
+  // `* * * * *` (every minute) and the 6-field `* * * * * *` (every second) as valid
+  // syntax, so a syntax-only check let an analyst set a sub-minute cadence — a
+  // mail-bomb / DB-load DoS that also defeats the 50s cross-replica dedup CAS below
+  // (which is explicitly built on the assumption that reports are never sub-minute).
+  // Require a 5-field expression with a FIXED minute (no `*` / `*/N` step), so a
+  // report fires at most a few times an hour. Reports are daily/weekly/monthly by
+  // design; sub-hourly cadence is not a supported use.
+  const fields = String(expr).trim().split(/\s+/);
+  if (fields.length !== 5) return false;                       // 6-field = per-second
+  const minute = fields[0];
+  if (minute === "*" || minute.includes("*/")) return false;   // every-minute / every-N-minute
+  return true;
 }
 
 // Scheduled reports email the tenant's executive PDF (offense/alert data) to every
