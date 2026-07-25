@@ -12,6 +12,7 @@
  */
 
 import { Request, Response } from "express";
+import { timingSafeEqual } from "crypto";
 import { getIngestMetrics, getCapacityState } from "../capacityMonitor";
 import { batchLogWriter } from "../batchLogWriter";
 import { getIngestQueueStats } from "../ingestQueue";
@@ -159,8 +160,14 @@ export function prometheusMetrics(req: Request, res: Response): void {
   if (!metricsEnabled()) { res.status(404).end(); return; }
   const token = process.env.METRICS_TOKEN;
   if (token) {
-    const auth = req.headers.authorization;
-    if (auth !== `Bearer ${token}`) { res.status(401).end(); return; }
+    // Constant-time compare: METRICS_TOKEN gates scrapers on an untrusted network, so a
+    // plain `!==` (which short-circuits at the first differing byte, over the public
+    // fixed "Bearer " prefix) leaks how many leading token bytes a guess matched — a
+    // byte-by-byte token-recovery timing side-channel. Mirror every other secret compare
+    // in the codebase (updateService/nodeRegistry/…): length-guard, then timingSafeEqual.
+    const expected = Buffer.from(`Bearer ${token}`);
+    const got = Buffer.from(String(req.headers.authorization ?? ""));
+    if (got.length !== expected.length || !timingSafeEqual(got, expected)) { res.status(401).end(); return; }
   }
   res.setHeader("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
   res.status(200).send(renderPrometheus());
