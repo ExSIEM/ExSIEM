@@ -968,10 +968,19 @@ export async function sendEmailNotification(
     // stall the whole notification dispatch loop (every other dispatch in this
     // file goes through safeFetchJson, which enforces a timeoutMs). Race it
     // against a hard 15s cap.
+    // Recipients are a configured distribution list. Passing the array as `to` makes
+    // SendGrid build one personalization whose visible To header discloses every
+    // recipient's address to all the others — e.g. an external MSSP analyst and every
+    // SOC member seeing each other on every alert. For >1 recipient, hide them in bcc
+    // behind the neutral visible From — mirroring the maintenance-alert and
+    // scheduled-report senders (emailService.ts), which fix this exact leak. A single
+    // recipient stays in To (nothing to disclose).
+    const fromAddr = (typeof fromValue === "string" && fromValue) ? fromValue : 'alerts@exsiem.io';
+    const envelope = toAddresses.length > 1 ? { to: fromAddr, bcc: toAddresses } : { to: toAddresses };
     await Promise.race([
       mailService.send({
-        to: toAddresses,
-        from: (typeof fromValue === "string" && fromValue) ? fromValue : 'alerts@exsiem.io',
+        ...envelope,
+        from: fromAddr,
         subject: `[${payload.severity.toUpperCase()}] ${payload.title.replace(/[\r\n]/g, ' ').substring(0, 200)}`,
         html: htmlBody,
       }),
