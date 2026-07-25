@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.565.0] - 2026-07-25
+
+### Fixed (AI-model creation logged custom auth headers in cleartext)
+An adversarial information-disclosure / secret-leak audit (EDR collectors, webhooks, integrations, notification channels, threat-intel feeds, API keys, log sources, storage buckets, SOAR steps, federated instances, cluster nodes, users, backups — every stored-secret response path confirmed redacted) found one cleartext secret leak to the log sink: `POST /api/ai-models` (`server/routes.ts`).
+- The handler logged the request body (minus `apiKey`) as winston metadata, which the logger serializes verbatim into the persisted log line. `headers` is the model's custom outbound-auth object and routinely carries live credentials (`Authorization` / `X-Api-Key` / bearer tokens under operator-chosen names) — the exact reason the **response** masks it via `maskModel`/`maskModelHeaders`. The log line masked `apiKey` but **forgot `headers`**, writing per-tenant gateway/provider secrets in cleartext for anyone with log access (SIEM operators, the log-aggregation pipeline, lower-privilege staff). The response for the same object was correctly masked — a clear asymmetry, not a design choice.
+- **Fix**: redact `headers` before logging too, reusing the in-scope `maskModelHeaders` helper so the log mirrors the response masking.
+
+### Verified
+- **`tests/ai-model-create-header-log-redaction.test.ts`** (7/7): demonstrates the mask hides a `Bearer`/`X-Api-Key` value, and a source invariant pins that the create log line masks headers (not the raw body). Reverting to the raw-body log reproduces the leak. tsc clean; full security-regression gate green.
+
 ## [2.564.0] - 2026-07-25
 
 ### Fixed (a syslog source IP claimed by two tenants routed one tenant's logs into the other's partition)
