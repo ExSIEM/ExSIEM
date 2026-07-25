@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.556.0] - 2026-07-25
+
+### Fixed (report export bypassed granular API-key read scopes — a read:analytics key could exfiltrate raw logs/offenses)
+An adversarial file-download / report-export / artifact-retrieval audit (cross-tenant IDOR, path traversal, and inline-content stored-XSS all confirmed comprehensively guarded across evidence/attachment/forensic/backup/cold-tier/static-file paths) found one real broken-function-level-authorization defect in `GET /api/reports/:id/download[.csv|.json]` (`server/routes.ts`).
+- API keys carry **granular per-namespace read scopes** enforced by a URL-prefix read-floor (`apiKeyService.keyAllowsReadToPath`): `/api/logs` needs `read:logs`, `/api/offenses` needs `read:offenses`, `/api/alerts` needs `read:alerts`, `/api/iocs` needs `read:ioc` — but `/api/reports` needs only `read:analytics`. The report-download handler materializes **raw cross-namespace rows** (up to 5000 offenses / alerts / security logs / IOCs, selected by the report `type`) and returned them gated **only** by the coarse `/api/reports` floor. So a key scoped to `["read:analytics"]` (the advertised "reports read-only" key) — correctly `403`'d on `/api/logs` and `/api/offenses` — could pull the full logs/offenses/alerts/IOC tables through a report id: a confused-deputy exfiltration of exactly the data its scope was denied, within-tenant.
+- **Fix**: require the matching granular read scope for API-key auth **before** materializing — offense/compliance/incident/executive/weekly/monthly/threat → `read:offenses`, alert → `read:alerts`, log → `read:logs`|`manage:search`, ioc → `read:ioc`|`write:ioc`|`manage:threat-intel`. Session-cookie requests have no `req.apiKey` and are governed by role (unaffected); `keyHasScope` returns true for unrestricted/admin keys; the metadata fallback (unknown type) exposes no raw namespace data and is unchanged.
+
+### Verified
+- **`tests/report-export-scope-enforcement.test.ts`** (29/29): uses the **real** `keyAllowsReadToPath` + `keyHasScope` to demonstrate the bypass (a `read:analytics` key passes the `/api/reports` floor but is denied on `/api/logs`, `/api/offenses`, `/api/alerts`, `/api/iocs`) and that the per-type check blocks each data type while legitimate `read:offenses`/`read:logs`/`manage:search`/`manage:threat-intel`/admin/unrestricted keys pass; a source invariant pins the check **before** the offenses SELECT. Reverting reproduces the exfiltration. tsc clean; full security-regression gate green.
+
 ## [2.555.0] - 2026-07-25
 
 ### Fixed (SOC analyst score/counter updates were a non-atomic read-modify-write — concurrent actions were lost)
