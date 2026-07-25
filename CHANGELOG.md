@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.563.0] - 2026-07-25
+
+### Fixed (read-only `viewer` could write log telemetry via the OCSF import endpoint)
+An adversarial RBAC / privilege-escalation audit (user/tenant/rule/API-key/integration/offense/SOAR management, IdP-role provisioning, and the whole `viewer < analyst < content_developer < admin < superadmin` ladder all confirmed correctly gated) found one endpoint that breaks the read-only-viewer contract: `POST /api/logs/ocsf/import` (`server/routes.ts`).
+- It was gated only by `isAuthenticated` + `enforceTenantIsolation` — **no role check** — while its `GET /api/logs/ocsf/export` sibling and the `/api/soc/logs/ingest/batch` ingest path both require `requireAnalyst`. So a `viewer` (read-only by definition in `rbac.ts`) could POST OCSF events that `processIngestedLogs` **persists into the tenant's `security_logs`**: fabricating telemetry (skewing dashboards + the compliance evidence counts), and injecting events crafted to satisfy `alert_based` correlation rules — which auto-fire SOAR response playbooks (isolate-host / block-ip) — despite never holding analyst rights.
+- **Fix**: add `requireAnalyst` to the chain, matching the export and batch-ingest siblings.
+
+### Verified
+- **`tests/export-authz-audit.test.ts`** (13/13): extended with a log-DATA WRITE section asserting `POST /api/logs/ocsf/import` carries `requireAnalyst` (a viewer cannot persist telemetry); reverting drops it back to a viewer-writable 200. tsc clean; full security-regression gate green (1210/0).
+
 ## [2.562.0] - 2026-07-25
 
 ### Fixed (agent OTLP receiver config keys were rejected by the server; stale ExQL gate invariant)
