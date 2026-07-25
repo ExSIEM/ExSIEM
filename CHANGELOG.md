@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.566.0] - 2026-07-25
+
+### Fixed (Prometheus `/metrics` bearer token compared with a non-constant-time `!==` — timing side-channel)
+An adversarial inbound-auth / HMAC-signature audit (log-source webhook tokens, OTLP HTTP/gRPC ingest auth, agent Bearer auth, action/query callback HMACs, self-update + addon manifest signing, federated inbound, cluster key + per-node secret, mTLS cert pin, SAML, forensic-bundle HMAC, license verify, MFA backup codes — every one confirmed constant-time / hash-lookup) found the single non-constant-time secret compare: the Prometheus metrics gate (`server/routes/metrics.ts`).
+- `prometheusMetrics` gated on `auth !== `Bearer ${token}``. `METRICS_TOKEN` guards scrapers on an untrusted network (per the module's own docstring), but a plain `!==` short-circuits at the first differing byte over the public fixed `Bearer ` prefix — a classic **byte-by-byte token-recovery timing side-channel**. An attacker who can measure response latency recovers `METRICS_TOKEN` and then scrapes internal operational telemetry (ingest EPS, drop/spool counters, replica health, circuit-breaker state, audit-write-failure counts). Every other secret compare in the codebase already uses `crypto.timingSafeEqual`; this was the lone inconsistency.
+- **Fix**: length-guard then `timingSafeEqual`, mirroring the sibling checks (`updateService`/`nodeRegistry`/…).
+
+### Verified
+- **`tests/metrics-token-constant-time.test.ts`** (9/9): drives the real handler for correct / wrong / same-length-wrong / absent tokens (200 vs 401), and a source invariant pins the `timingSafeEqual` path. Reverting to `!==` reproduces the defect. tsc clean; full security-regression gate green.
+
 ## [2.565.0] - 2026-07-25
 
 ### Fixed (AI-model creation logged custom auth headers in cleartext)
