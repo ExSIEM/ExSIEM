@@ -505,6 +505,8 @@ jobs:
         run: npx tsx tests/detection-threshold-precision.test.ts
       - name: IOC IPv6-variant dedup (all canonical spellings of one indicator dedup to a single alert)
         run: npx tsx tests/ioc-dedup-ipv6-variant.test.ts
+      - name: Secure-backup delete honesty (unlink failure retains the record, never fakes erasure)
+        run: npx tsx tests/secure-backup-delete-honesty.test.ts
       - name: Round 246 sweep (EXQL mvexpand OOM cap, cross-tenant offense-log guard)
         run: npx tsx tests/sweep-r246-fixes.test.ts
       - name: Session cookie over plain HTTP (Quick Start login returns Set-Cookie; secure='auto')

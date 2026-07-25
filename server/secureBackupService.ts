@@ -516,7 +516,23 @@ export async function deleteSecureBackup(backupId: string, tenantId?: string): P
   const row = (res.rows as any[])[0];
   if (!row) return false;
   if (row.storage_path) {
-    try { await fs.unlink(row.storage_path as string); } catch {}
+    // Erase the bytes BEFORE dropping the DB row, and gate the row delete on the
+    // file actually being gone — the same object-then-reference ordering the tiering
+    // purge uses so a deletion attestation is never faked. A secure backup holds
+    // PLAINTEXT offenses/alerts/logs/audit/user records (only credential fields are
+    // encrypted), so a swallowed unlink error that still deletes the row would leave
+    // an ORPHANED plaintext-PII file on disk — unreachable by history or any later
+    // cleanup — while the operator is told the backup (e.g. a right-to-erasure
+    // request) was erased. Treat only ENOENT as already-gone; on any other error keep
+    // the row and report failure so the file stays reachable for a retry.
+    try {
+      await fs.unlink(row.storage_path as string);
+    } catch (e: any) {
+      if (e?.code !== "ENOENT") {
+        secureLog.error(`deleteSecureBackup: failed to erase ${row.storage_path} — record retained (backup NOT deleted): ${e?.message ?? String(e)}`);
+        return false;
+      }
+    }
   }
   await db.execute(sql`
     DELETE FROM backup_records WHERE id=${backupId} AND kind='secure'
