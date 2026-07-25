@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.545.0] - 2026-07-25
+
+### Fixed (multi-recipient alert emails disclosed every recipient's address to the others)
+An adversarial audit of the notification/alerting **delivery** subsystem confirmed routing, dedup, rate-cap, and severity-threshold logic are all correct and tenant-scoped (the rate-limit and fingerprint keys carry `tenantId`; channel/suppression lookups filter by tenant), and surfaced one privacy defect.
+- `sendEmailNotification` (`server/integrationService.ts`) — the email sender for **both** alert-delivery paths (the `email` channel in `realtimePipeline` and the `email_smtp` connector) — passed a multi-recipient distribution list straight to SendGrid as `to:`. SendGrid builds a single personalization, so the visible `To` header listed **every** recipient: an external MSSP analyst and every SOC member saw each other's addresses on every alert email — a standing PII disclosure / cross-org leak. Both sibling email senders (`emailService.ts` maintenance alerts and scheduled reports) already fix exactly this by BCC-ing a >1-recipient list; the primary alert path never got the treatment.
+- **Fix**: mirror the siblings — for >1 recipient, send `{ to: <neutral From>, bcc: recipients }`; a single recipient stays in `To` (nothing to disclose).
+
+### Verified
+- **`tests/email-notification-bcc.test.ts`** (7/7): a 3-recipient comma list and an array-form list both put every address in **BCC** behind a neutral visible `To` (reverting reproduces the disclosure); a single recipient stays in `To` with no BCC. tsc clean; security gate 1,207/1.
+
 ## [2.544.0] - 2026-07-25
 
 ### Added (durable CASE_DELETED audit event — chain-of-custody accountability on case deletion)
