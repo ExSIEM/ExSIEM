@@ -2,6 +2,15 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.531.0] - 2026-07-25
+
+### Fixed (IOC-match alert dedup keyed on the log spelling, not the canonical indicator — duplicate alerts for one IPv6 IOC)
+An adversarial detection-runtime audit found that `fireIocAlert` (`server/realtimePipeline.ts`) built its dedup fingerprint from `hitValue` — the address exactly as it appeared in the **log** — while the IOC matcher indexes an IPv6 indicator under **every** canonical variant (compressed *and* expanded, via `canonicalIpVariants`). So two logs spelling the same indicator differently both matched the one indicator, but produced **different** fingerprints in the same 5-minute window, defeated the `ON CONFLICT (fingerprint)` dedup, and **double-fired a single indicator hit as two separate alerts** (also double-incrementing `alertsCreated` and splitting the evidence/notifications). The exact dual-stack scenario the variant indexing exists to support — a firewall emitting `2001:db8::1` and an app emitting `2001:db8:0:0:0:0:0:1` for the same address — was the scenario that broke dedup.
+- **`server/realtimePipeline.ts`**: key the fingerprint on `matchedIoc.value` (the indicator row's single lowercased spelling) instead of `hitValue`, so all variant spellings collapse to one fingerprint. This is the same canonical value the adjacent `detection_count` UPDATE already uses — with a comment spelling out this very IPv6 divergence; the corrective pattern simply hadn't been applied to the fingerprint. Domains are indexed under a single key, so `hitValue === matchedIoc.value` there and behavior is unchanged.
+
+### Verified
+- **`tests/ioc-dedup-ipv6-variant.test.ts`** (3/3, db-simulation CI job): proven **live against real Postgres** — two logs spelling one IPv6 indicator as `2001:db8::1` and `2001:db8:0:0:0:0:0:1` in the same window now produce **ONE** alert with `duplicate_count=2`; reverting the fix reproduces the two-separate-rows double-fire, so the test is a real regression guard. tsc clean.
+
 ## [2.530.0] - 2026-07-25
 
 ### Added (opt-in per-destination circuit breaker for notification delivery)
