@@ -53,6 +53,7 @@ let _cidrs: Array<{ base: number; mask: number; cfg: ResolvedSourceConfig }> = [
 let _timer: NodeJS.Timeout | null = null;
 let _lastRefresh = 0;
 let _refreshing = false;
+let _ambiguous = 0; // count of device IPs / identical CIDRs claimed by >1 tenant (refused)
 
 function ipv4ToInt(ip: string): number | null {
   const m = ip.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
@@ -84,6 +85,58 @@ function toResolved(row: any): ResolvedSourceConfig {
   };
 }
 
+/**
+ * Build the exact-IP map + CIDR list from Log Source rows, REFUSING to route a device
+ * IP (or an identical CIDR) that is claimed by more than one tenant. A raw syslog
+ * packet carries only its source IP, so this cache is what ASSIGNS the tenant — a plain
+ * last-wins map would let two tenants that register the same sourceIp (shared NAT
+ * egress, or one tenant claiming another's device IP — nothing enforces uniqueness)
+ * silently route one tenant's traffic into the OTHER's partition, a cross-tenant data
+ * exposure. A cross-tenant collision is dropped entirely so lookupSourceConfig returns
+ * undefined and the ingest path falls back to its normal tenant resolution (or a
+ * SYSLOG_REQUIRE_SOURCE_MATCH drop) instead of misattributing. Same-tenant duplicate
+ * IPs keep the first entry (unchanged). NOTE: only exact-IP and identical-CIDR
+ * collisions are detected; overlapping-but-different CIDRs across tenants are a rarer
+ * misconfiguration left to source-registration validation.
+ */
+function buildIpIndex(rows: any[]): { byIp: Map<string, ResolvedSourceConfig>; cidrs: typeof _cidrs; ambiguous: number } {
+  const byIp = new Map<string, ResolvedSourceConfig>();
+  const ipOwner = new Map<string, string>();      // exact ip -> first-claiming tenantId
+  const ambiguousIps = new Set<string>();
+  const cidrOwner = new Map<string, string>();     // "normBase/mask" -> first-claiming tenantId
+  const ambiguousCidrs = new Set<string>();
+  const cidrs: typeof _cidrs = [];
+  for (const row of rows) {
+    const sip = (row as any).sourceIp?.trim();
+    if (!sip) continue; // no device address → nothing to route by
+    const cfg = toResolved(row);
+    const slash = sip.indexOf("/");
+    if (slash === -1) {
+      if (ambiguousIps.has(sip)) continue; // already a known cross-tenant collision
+      const owner = ipOwner.get(sip);
+      if (owner === undefined) { ipOwner.set(sip, cfg.tenantId); byIp.set(sip, cfg); }
+      else if (owner !== cfg.tenantId) { ambiguousIps.add(sip); byIp.delete(sip); }
+      // else: same tenant re-claiming the IP → keep the first entry
+      continue;
+    }
+    if (cidrs.length >= MAX_CIDR_ENTRIES) continue;
+    const base = ipv4ToInt(sip.slice(0, slash));
+    const bits = parseInt(sip.slice(slash + 1), 10);
+    if (base === null || !Number.isFinite(bits) || bits < 0 || bits > 32) continue;
+    const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
+    const norm = (base & mask) >>> 0;
+    const key = `${norm}/${mask}`;
+    if (ambiguousCidrs.has(key)) continue;
+    const owner = cidrOwner.get(key);
+    if (owner === undefined) { cidrOwner.set(key, cfg.tenantId); cidrs.push({ base: norm, mask, cfg }); }
+    else if (owner !== cfg.tenantId) {
+      ambiguousCidrs.add(key);
+      for (let i = cidrs.length - 1; i >= 0; i--) if (cidrs[i].base === norm && cidrs[i].mask === mask) cidrs.splice(i, 1);
+    }
+  }
+  return { byIp, cidrs, ambiguous: ambiguousIps.size + ambiguousCidrs.size };
+}
+
 export async function refreshSourceConfigs(): Promise<void> {
   if (_refreshing) return;
   _refreshing = true;
@@ -91,26 +144,13 @@ export async function refreshSourceConfigs(): Promise<void> {
     const rows = await db.select().from(logIngestionSources)
       .where(eq(logIngestionSources.isEnabled, true))
       .limit(10_000);
-    const byIp = new Map<string, ResolvedSourceConfig>();
-    const cidrs: typeof _cidrs = [];
-    for (const row of rows) {
-      const sip = (row as any).sourceIp?.trim();
-      if (!sip) continue; // no device address → nothing to route by
-      const cfg = toResolved(row);
-      const slash = sip.indexOf("/");
-      if (slash === -1) {
-        byIp.set(sip, cfg);
-        continue;
-      }
-      if (cidrs.length >= MAX_CIDR_ENTRIES) continue;
-      const base = ipv4ToInt(sip.slice(0, slash));
-      const bits = parseInt(sip.slice(slash + 1), 10);
-      if (base === null || !Number.isFinite(bits) || bits < 0 || bits > 32) continue;
-      const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
-      cidrs.push({ base: (base & mask) >>> 0, mask, cfg });
-    }
+    const { byIp, cidrs, ambiguous } = buildIpIndex(rows as any[]);
     _byIp = byIp;
     _cidrs = cidrs;
+    if (ambiguous !== _ambiguous && ambiguous > 0) {
+      scLog.warn(`source-config: ${ambiguous} device IP/CIDR(s) claimed by more than one tenant — refusing to route them (falling back to default tenant resolution) to prevent cross-tenant log misattribution`);
+    }
+    _ambiguous = ambiguous;
     _lastRefresh = Date.now();
   } catch (err: any) {
     // Fail-open: keep serving the previous snapshot.
@@ -152,24 +192,15 @@ export function stopSourceConfigCache(): void {
 }
 
 export function getSourceConfigCacheStats() {
-  return { exactIps: _byIp.size, cidrs: _cidrs.length, lastRefresh: _lastRefresh ? new Date(_lastRefresh).toISOString() : null };
+  return { exactIps: _byIp.size, cidrs: _cidrs.length, ambiguous: _ambiguous, lastRefresh: _lastRefresh ? new Date(_lastRefresh).toISOString() : null };
 }
 
-/** Test hook: inject a snapshot without a DB. */
+/** Test hook: inject a snapshot without a DB. Uses the SAME collision-aware builder
+ * as refreshSourceConfigs so tests exercise the real routing/ambiguity logic. */
 export function _setSourceConfigsForTest(rows: any[]): void {
-  _byIp = new Map();
-  _cidrs = [];
-  for (const row of rows) {
-    const sip = row.sourceIp?.trim();
-    if (!sip) continue;
-    const cfg = toResolved(row);
-    const slash = sip.indexOf("/");
-    if (slash === -1) { _byIp.set(sip, cfg); continue; }
-    const base = ipv4ToInt(sip.slice(0, slash));
-    const bits = parseInt(sip.slice(slash + 1), 10);
-    if (base === null || bits < 0 || bits > 32) continue;
-    const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
-    _cidrs.push({ base: (base & mask) >>> 0, mask, cfg });
-  }
+  const { byIp, cidrs, ambiguous } = buildIpIndex(rows);
+  _byIp = byIp;
+  _cidrs = cidrs;
+  _ambiguous = ambiguous;
   _lastRefresh = Date.now();
 }

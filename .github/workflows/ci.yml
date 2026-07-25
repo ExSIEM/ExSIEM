@@ -119,6 +119,8 @@ jobs:
         run: npx tsx tests/report-template-mass-assignment.test.ts
       - name: Agent OTLP config schema (updateAgentConfigSchema accepts the agent's OTLP receiver keys)
         run: npx tsx tests/agent-otlp-config-schema.test.ts
+      - name: Source-config cross-tenant IP (a device IP claimed by two tenants is refused, not last-wins routed)
+        run: npx tsx tests/source-config-cross-tenant-ip.test.ts
       - name: Parser completeness
         run: npx tsx tests/parser-completeness.test.ts
       - name: PRI-prefixed syslog auth normalization (sshd Failed/Accepted → user/action, F-006)
