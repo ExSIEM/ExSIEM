@@ -393,7 +393,7 @@ router.post("/iocs/bulk/import", isAuthenticated, requireContentDev, enforceTena
 });
 
 // Export all active IOCs
-router.get("/iocs/export", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.get("/iocs/export", isAuthenticated, requireScope("read:ioc"), enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const format = req.query.format as string || "json";
@@ -532,7 +532,7 @@ export default router;
 // OFFENSE EXPORT — Generate complete incident report as JSON
 // ══════════════════════════════════════════════════════════════════════════════
 
-router.get("/offenses/:id/export", isAuthenticated, enforceTenantIsolation, async (req: Request, res: Response) => {
+router.get("/offenses/:id/export", isAuthenticated, requireScope("read:offenses"), enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
     const offenseId = req.params.id;

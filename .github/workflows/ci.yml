@@ -77,6 +77,8 @@ jobs:
         run: npx tsx tests/object-storage-timeout.test.ts
       - name: Outbound circuit breaker (open on repeated failure, half-open probe, opt-in)
         run: npx tsx tests/circuit-breaker.test.ts
+      - name: SOC export scope gate (bulk export enforces the same read scope as the list reads)
+        run: npx tsx tests/export-scope-gate.test.ts
       - name: Parser completeness
         run: npx tsx tests/parser-completeness.test.ts
       - name: PRI-prefixed syslog auth normalization (sshd Failed/Accepted → user/action, F-006)
