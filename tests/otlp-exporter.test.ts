@@ -12,7 +12,7 @@ if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "test-secret-noval
 import {
   alertToLogRecord, alertsToOtlpLogs, severityNumber, resolveTargets, setOtlpDestinations,
   exportAlert, flushOtlpExport, getOtlpExportStats, isOtlpExportActive,
-  __setSenderForTest, __configureEnvForTest, __setBatchMaxForTest, __resetForTest,
+  __setSenderForTest, __configureEnvForTest, __setBatchMaxForTest, __setRetryConfigForTest, __setNowForTest, __resetForTest,
   type OtlpDestination,
 } from "../server/otlpExporter";
 
@@ -94,18 +94,41 @@ async function runtime() {
   await new Promise((r) => setTimeout(r, 20));
   check(sent.length === 1 && sent[0].dest === "env" && sent[0].count === 3, "auto-flush at batchMax", JSON.stringify(sent));
 
-  // Delivery failure → dropped + counted (no retry storm).
+  // Delivery failure → NOT dropped; scheduled for an in-process retry (backoff).
+  // Drive a controllable clock so a scheduled retry is due only on a LATER flush
+  // (real backoff is >0; a base-0 shortcut would make the retry due same-call).
+  let t = 0; __setNowForTest(() => t);
+  __setRetryConfigForTest({ maxAttempts: 2, baseMs: 1000 });
   __setSenderForTest(async () => false);
   exportAlert({ ruleName: "f", severity: "high" });
-  await flushOtlpExport();
-  const s2 = getOtlpExportStats();
-  check(s2.droppedDelivery === 1 && s2.failures >= 1, "failed delivery drops + counts", JSON.stringify(s2));
+  await flushOtlpExport(); // initial send fails → schedule retry (nextAt = t + 1000)
+  let s = getOtlpExportStats();
+  check(s.droppedDelivery === 0 && s.retryScheduled === 1 && s.retrying === 1, "failure schedules a retry (not dropped)", JSON.stringify(s));
 
-  // Throwing sender is caught.
-  __setSenderForTest(async () => { throw new Error("boom"); });
-  exportAlert({ ruleName: "g", severity: "high" });
+  // Not yet due: flushing before the backoff elapses leaves it pending.
   await flushOtlpExport();
-  check(getOtlpExportStats().droppedDelivery === 2, "throwing sender caught + counted");
+  check(getOtlpExportStats().retrying === 1, "retry stays pending before backoff elapses", JSON.stringify(getOtlpExportStats()));
+
+  // Recovery: advance past the backoff, collector comes back → pending retry delivers.
+  t = 1000; __setSenderForTest(async () => true);
+  await flushOtlpExport();
+  s = getOtlpExportStats();
+  check(s.retrying === 0 && s.droppedDelivery === 0, "retry recovers when the collector returns", JSON.stringify(s));
+
+  // Exhaustion: a persistently-failing collector drops after maxAttempts retries.
+  t = 2000; __setSenderForTest(async () => false);
+  exportAlert({ ruleName: "g", severity: "high" });
+  await flushOtlpExport();          // initial fail → retry #1 (due at 3000)
+  t = 3000; await flushOtlpExport(); // retry #1 fail → retry #2 (due at 5000)
+  t = 5000; await flushOtlpExport(); // retry #2 fail → attempts exhausted → dropped
+  s = getOtlpExportStats();
+  check(s.droppedDelivery === 1 && s.retrying === 0, "exhausted retries drop + count", JSON.stringify(s));
+
+  // A throwing sender is caught (no crash) and also routed to retry.
+  __setSenderForTest(async () => { throw new Error("boom"); });
+  exportAlert({ ruleName: "h", severity: "high" });
+  await flushOtlpExport();
+  check(getOtlpExportStats().retrying === 1, "throwing sender caught + scheduled for retry", JSON.stringify(getOtlpExportStats()));
 
   __resetForTest();
 }

@@ -2,6 +2,15 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.529.0] - 2026-07-25
+
+### Added — OTLP egress: in-process retry with exponential backoff (no more silent drop on a blip)
+- **Why:** the OTLP exporter (2.525.0–2.528.0) was fire-and-forget — a batch whose delivery failed (collector down, network blip, non-2xx) was **dropped and counted**, with no second attempt. A brief collector restart meant lost detections. This adds a bounded, in-process **retry queue** so a transient failure recovers instead of losing data.
+- **Fix — `server/otlpExporter.ts` retry queue.** A batch that fails delivery (send returns non-2xx **or** throws) is no longer dropped; it's re-queued with an attempt count and a not-before time (`nextAt`). `flushOtlpExport()` now flushes buffers **then** processes any retry entries whose backoff has elapsed. Backoff is exponential — `retryBaseMs · 2^(attempt-1)`, capped at 60s — and a batch is dropped + counted only after `retryMaxAttempts` retries are exhausted. The retry queue shares the exporter's `MAX_QUEUE` memory bound (a persistently-down collector can't grow memory unbounded — over-bound batches are dropped + counted as overflow).
+- **Config (env):** `OTLP_EXPORT_RETRY_MAX` (default **5**; `0` disables retry — back to drop-on-failure) and `OTLP_EXPORT_RETRY_BASE_MS` (default **2000**). `getOtlpExportStats()` gains `retryScheduled` (batches queued for retry) and `retrying` (alerts currently pending in the retry queue) alongside the existing `droppedDelivery`.
+- **Scope — honest bound:** this is **in-process** durability (survives a transient collector outage), **not** restart-durable — a process restart still loses the in-memory retry queue. A disk-backed spool is noted as a follow-on.
+- **Verified:** `tests/otlp-exporter.test.ts` → **26 passed, 0 failed** (adds retry scheduling, a controllable-clock backoff gate, recovery when the collector returns, exhaustion-drops-after-maxAttempts, and a throwing-sender-caught-and-retried case, via an injectable `nowFn` clock for deterministic timing). `tsc --noEmit` clean; smoke **13,882/0**.
+
 ## [2.528.0] - 2026-07-25
 
 ### Added — client UI for OTLP drains (Settings → Data Export → OTLP Drains)

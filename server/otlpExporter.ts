@@ -18,8 +18,14 @@
  * BEST-EFFORT + NON-BLOCKING. Alerts enqueue into per-destination bounded buffers
  * and a timer flushes each as one `ExportLogsServiceRequest`. The detection hot
  * path only does a cheap enqueue and never touches the network; a slow/broken
- * collector can't back-pressure ingest or grow memory (overflow/failed batches
- * drop + count; no retry — durable at-least-once is a follow-on).
+ * collector can't back-pressure ingest or grow memory.
+ *
+ * RETRY WITH BACKOFF. A failed batch is re-queued with exponential backoff (not
+ * dropped on the first miss), so a transient collector outage — a network blip or
+ * a brief 5xx — doesn't lose detections. Retries are bounded by the shared memory
+ * cap and by a max-attempt count, after which the batch is dropped + counted.
+ * NOTE: this is IN-PROCESS retry — it survives transient failures, NOT a process
+ * restart; a restart-durable disk spool is a further follow-on.
  *
  * SSRF-SAFE. Delivery goes through `safeFetchJson` (pins the guard-resolved IP,
  * refuses 3xx redirects, blocks private/loopback/metadata hosts).
@@ -136,20 +142,31 @@ export function resolveTargets(alert: ExportableAlert): OtlpDestination[] {
 /** Active if there's an env destination OR any per-tenant drain. Cheap for the hot path. */
 export function isOtlpExportActive(): boolean { return envDest !== null || tenantDests.size > 0; }
 
-// ── per-destination bounded buffers + flush ─────────────────────────────────────
-const MAX_QUEUE = 10_000;   // hard memory bound across ALL destination buffers
+// ── per-destination bounded buffers + retry queue + flush ───────────────────────
+const MAX_QUEUE = 10_000;   // hard memory bound across buffers AND the retry queue
 const buffers = new Map<string, { dest: OtlpDestination; alerts: ExportableAlert[] }>();
-let queuedTotal = 0;
+let queuedTotal = 0;        // alerts across ALL live buffers AND the retry queue
 let timer: NodeJS.Timeout | null = null;
 let batchMax = 100;
 let flushMs = 2000;
 const flushingIds = new Set<string>();
-const stats = { enqueued: 0, delivered: 0, droppedOverflow: 0, droppedDelivery: 0, failures: 0 };
+
+// Retry queue: a batch that fails delivery is re-queued here with an attempt
+// count and a not-before time (exponential backoff), instead of being dropped.
+interface RetryEntry { dest: OtlpDestination; alerts: ExportableAlert[]; attempts: number; nextAt: number; }
+const retryQueue: RetryEntry[] = [];
+let retryMaxAttempts = 5;      // max retry attempts after the initial send (0 disables retry)
+let retryBaseMs = 2000;        // backoff base; delay = base * 2^(attempt-1), capped below
+const RETRY_MAX_BACKOFF_MS = 60_000;
+let nowFn: () => number = () => Date.now(); // injectable clock for deterministic retry tests
+
+const stats = { enqueued: 0, delivered: 0, droppedOverflow: 0, droppedDelivery: 0, failures: 0, retryScheduled: 0 };
 
 // A pluggable sender so tests can assert payloads without real egress. Defaults to
 // the SSRF-guarded fetch against the destination's endpoint. Returns 2xx-ness.
 type Sender = (payload: any, dest: OtlpDestination) => Promise<boolean>;
 let sender: Sender | null = null;
+const send = (payload: any, dest: OtlpDestination) => (sender ? sender(payload, dest) : defaultSend(payload, dest));
 
 /** Enqueue one alert for export. Non-blocking; fans out to matching destinations. */
 export function exportAlert(alert: ExportableAlert): void {
@@ -167,6 +184,18 @@ export function exportAlert(alert: ExportableAlert): void {
   }
 }
 
+// Re-queue a failed batch for a later retry (exponential backoff). Drops + counts
+// when retries are exhausted (attempts > retryMaxAttempts) or the shared memory
+// bound would be exceeded — so a persistently-down collector can't grow memory.
+function scheduleRetry(dest: OtlpDestination, batch: ExportableAlert[], attempts: number): void {
+  if (attempts > retryMaxAttempts) { stats.droppedDelivery += batch.length; return; }
+  if (queuedTotal + batch.length > MAX_QUEUE) { stats.droppedOverflow += batch.length; return; }
+  const backoff = Math.min(retryBaseMs * Math.pow(2, attempts - 1), RETRY_MAX_BACKOFF_MS);
+  retryQueue.push({ dest, alerts: batch, attempts, nextAt: nowFn() + backoff });
+  queuedTotal += batch.length;
+  stats.retryScheduled++;
+}
+
 async function flushDestination(destId: string): Promise<void> {
   if (flushingIds.has(destId)) return;
   const buf = buffers.get(destId);
@@ -175,21 +204,45 @@ async function flushDestination(destId: string): Promise<void> {
   const batch = buf.alerts.splice(0, Math.min(buf.alerts.length, 10_000)); // receiver per-request cap
   queuedTotal -= batch.length;
   try {
-    const payload = alertsToOtlpLogs(batch);
-    const ok = sender ? await sender(payload, buf.dest) : await defaultSend(payload, buf.dest);
+    const ok = await send(alertsToOtlpLogs(batch), buf.dest);
     if (ok) stats.delivered += batch.length;
-    else { stats.droppedDelivery += batch.length; stats.failures++; }
+    else { stats.failures++; scheduleRetry(buf.dest, batch, 1); }
   } catch (e: any) {
-    stats.droppedDelivery += batch.length; stats.failures++;
-    expLog.warn(`OTLP export to ${buf.dest.id} failed (dropped ${batch.length}): ${e?.message ?? String(e)}`);
+    stats.failures++;
+    expLog.warn(`OTLP export to ${buf.dest.id} failed (will retry): ${e?.message ?? String(e)}`);
+    scheduleRetry(buf.dest, batch, 1);
   } finally {
     flushingIds.delete(destId);
   }
 }
 
-/** Flush every destination buffer (best-effort). */
+// Re-attempt retry entries whose backoff has elapsed — one attempt per entry per
+// call; on renewed failure the attempt count grows (longer backoff) until it
+// exhausts and the batch is dropped + counted.
+async function processRetries(): Promise<void> {
+  if (retryQueue.length === 0) return;
+  const now = nowFn();
+  const due: RetryEntry[] = [];
+  for (let i = retryQueue.length - 1; i >= 0; i--) {
+    if (retryQueue[i].nextAt <= now) { due.push(retryQueue[i]); retryQueue.splice(i, 1); }
+  }
+  for (const entry of due) {
+    queuedTotal -= entry.alerts.length;
+    try {
+      const ok = await send(alertsToOtlpLogs(entry.alerts), entry.dest);
+      if (ok) stats.delivered += entry.alerts.length;
+      else { stats.failures++; scheduleRetry(entry.dest, entry.alerts, entry.attempts + 1); }
+    } catch {
+      stats.failures++;
+      scheduleRetry(entry.dest, entry.alerts, entry.attempts + 1);
+    }
+  }
+}
+
+/** Flush every destination buffer, then process any due retries (best-effort). */
 export async function flushOtlpExport(): Promise<void> {
   await Promise.all([...buffers.keys()].map((id) => flushDestination(id)));
+  await processRetries();
 }
 
 async function defaultSend(payload: any, dest: OtlpDestination): Promise<boolean> {
@@ -212,6 +265,10 @@ function ensureTimer(): void {
 export function startOtlpExporter(): void {
   batchMax = Math.max(1, parseInt(process.env.OTLP_EXPORT_BATCH_MAX ?? "100", 10) || 100);
   flushMs = Math.max(250, parseInt(process.env.OTLP_EXPORT_FLUSH_MS ?? "2000", 10) || 2000);
+  const rMax = parseInt(process.env.OTLP_EXPORT_RETRY_MAX ?? "5", 10);
+  retryMaxAttempts = Number.isFinite(rMax) && rMax >= 0 ? rMax : 5; // 0 disables retry
+  const rBase = parseInt(process.env.OTLP_EXPORT_RETRY_BASE_MS ?? "2000", 10);
+  retryBaseMs = Number.isFinite(rBase) && rBase >= 0 ? rBase : 2000;
 
   if (process.env.ENABLE_OTLP_EXPORT === "true") {
     const endpoint = process.env.OTLP_EXPORT_ENDPOINT ?? "";
@@ -245,10 +302,12 @@ export function stopOtlpExporter(): void {
   void flushOtlpExport();
   envDest = null;
   tenantDests.clear();
+  retryQueue.length = 0;
 }
 
 export function getOtlpExportStats() {
-  return { ...stats, queued: queuedTotal, destinations: (envDest ? 1 : 0) + tenantDests.size, active: isOtlpExportActive() };
+  const retrying = retryQueue.reduce((n, e) => n + e.alerts.length, 0);
+  return { ...stats, queued: queuedTotal, retrying, destinations: (envDest ? 1 : 0) + tenantDests.size, active: isOtlpExportActive() };
 }
 
 // ── test hooks — configure without env/network ──────────────────────────────────
@@ -257,9 +316,15 @@ export function __configureEnvForTest(overrides?: Partial<OtlpDestination>): voi
   envDest = { id: "env", endpoint: "https://collector.test/v1/logs", headers: {}, timeoutMs: 5000, minSeverityNumber: 0, ...overrides };
 }
 export function __setBatchMaxForTest(n: number): void { batchMax = n; }
+export function __setRetryConfigForTest(cfg: { maxAttempts?: number; baseMs?: number }): void {
+  if (cfg.maxAttempts !== undefined) retryMaxAttempts = cfg.maxAttempts;
+  if (cfg.baseMs !== undefined) retryBaseMs = cfg.baseMs;
+}
+export function __setNowForTest(fn: (() => number) | null): void { nowFn = fn ?? (() => Date.now()); }
 export function __resetForTest(): void {
   if (timer) { clearInterval(timer); timer = null; }
   envDest = null; tenantDests.clear(); buffers.clear(); queuedTotal = 0; sender = null; flushingIds.clear();
+  retryQueue.length = 0; retryMaxAttempts = 5; retryBaseMs = 2000; nowFn = () => Date.now();
   batchMax = 100; flushMs = 2000;
-  stats.enqueued = stats.delivered = stats.droppedOverflow = stats.droppedDelivery = stats.failures = 0;
+  stats.enqueued = stats.delivered = stats.droppedOverflow = stats.droppedDelivery = stats.failures = stats.retryScheduled = 0;
 }
