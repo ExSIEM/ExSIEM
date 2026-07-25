@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.554.0] - 2026-07-25
+
+### Fixed (compliance-report schedule permanently drifted its anchor day — "last day of month" collapsed to the 28th forever)
+An adversarial retention / date-arithmetic / TTL audit (retention purge, hot→warm→cold tiering, epoch parsing, TTLs all confirmed unit-correct and correctly signed) found one real defect in the compliance-report scheduler's month-boundary arithmetic (`server/complianceReportScheduler.ts`).
+- `addMonthsUTC` re-derived the day-of-month from the **previous** (already-clamped) run on every advance. Once February clamped a day-29/30/31 monthly schedule down to the 28th, every later month re-used 28 and the schedule **permanently collapsed to the 28th** — a "last day of month" compliance report firing 2-3 days early every month and drifting out of its intended reporting window. The drift was persisted to the DB via `sweep`/`backfill`, compounding across cycles (`Jan 31 → Feb 28 → Mar 28 → Apr 28 …` instead of `Feb 28 → Mar 31 → Apr 30 …`). The schema already carried the intended anchor in `schedule_day_of_month` (1-31), but the scheduler ignored it.
+- **Fix**: thread the anchor day through `addMonthsUTC`/`advance`/`computeNext` and read `schedule_day_of_month` in both `sweep` and `backfill`, so February still clamps to 28 but March **re-expands to 31**. When `schedule_day_of_month` is NULL the day is derived from the base date exactly as before (legacy behavior preserved); `daily`/`weekly` are unaffected. No schema migration — an existing column that was already persisted but never read.
+
+### Verified
+- **`tests/compliance-schedule-anchor-drift.test.ts`** (21/21): walks a day-31 monthly schedule through a full year (including a leap February → Feb 29) and asserts it hits the last day of every month with no collapse to the 28th; also covers quarterly/annual anchoring, `validAnchorDay` bounds, and the NULL-anchor backward-compat path. Reverting the anchor threading reproduces the drift. tsc clean; full security-regression gate green.
+
 ## [2.553.0] - 2026-07-25
 
 ### Fixed (login account-lockout leaked a password-confirmation oracle and provided no cross-IP brute-force throttle)
