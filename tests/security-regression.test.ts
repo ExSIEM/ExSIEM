@@ -5542,10 +5542,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // which was persisted in cleartext — bypassing the AES-256-GCM-at-rest the client_secret/
   // api_token columns get. Secret-named extraConfig keys must be encrypted on write and
   // decrypted on read.
-  ok(/const EXTRA_SECRET_KEY_RE = \/secret\|password\|token\|privatekey\|priv\[_-\]\?key\/i;/.test(ec),
-    "edrCollectors: must define EXTRA_SECRET_KEY_RE to encrypt secret-named extraConfig keys");
-  ok(/EXTRA_SECRET_KEY_RE\.test\(k\) && typeof v === "string" && v && !isEncrypted\(v\)\) \? encryptField\(v\) : v/.test(ec),
+  // The at-rest encryption key-set must be the SHARED, exported EXTRA_CONFIG_SECRET_KEY_RE
+  // and must be the FULL secret set (identical to the response mask) — the old narrow
+  // /secret|password|token|privatekey/ left private_key/api_key/passphrase/credential/
+  // access_key masked-but-cleartext. routes.ts's redactExtraConfig imports this same const.
+  ok(/export const EXTRA_CONFIG_SECRET_KEY_RE = \/secret\|token\|password\|passphrase\|credential\|private\[_-\]\?key\|access\[_-\]\?key\|api\[_-\]\?key\/i;/.test(ec),
+    "edrCollectors: must export the shared, full-secret-set EXTRA_CONFIG_SECRET_KEY_RE");
+  ok(/EXTRA_CONFIG_SECRET_KEY_RE\.test\(k\) && typeof v === "string" && v && !isEncrypted\(v\)\) \? encryptField\(v\) : v/.test(ec),
     "edrCollectors encryptExtraConfig: secret-named keys must be encryptField'd (non-secret keys pass through)");
+  const rtEc = stripLineComments(read("server/routes.ts"));
+  ok(/EXTRA_CONFIG_SECRET_KEY_RE\.test\(k\)/.test(rtEc),
+    "routes.ts redactExtraConfig must mask via the SAME shared EXTRA_CONFIG_SECRET_KEY_RE (mask/encrypt can't drift)");
   ok(/JSON\.stringify\(encryptExtraConfig\(data\.extraConfig\)\)/.test(ec) &&
      /extra_config = \$\$\{vals\.push\(JSON\.stringify\(encryptExtraConfig\(data\.extraConfig\)\)\)\}::jsonb/.test(ec),
     "edrCollectors: both create and update must encrypt extraConfig before persisting");
@@ -7332,7 +7339,11 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/res\.setHeader\("X-Export-Truncated", String\(truncated\)\)/.test(rt) &&
      /res\.setHeader\("X-Export-Row-Count", String\(rows\.length\)\)/.test(rt),
     "routes.ts: report download must surface truncation via X-Export-Truncated/X-Export-Row-Count headers");
-  ok(/truncated = \(offenses as any\[\]\)\.length >= 500;/.test(rt) &&
+  // The offense branch now windows on first_seen in SQL (LIMIT 5000) instead of
+  // fetching getOffenses() (500 by last_updated) and JS-filtering — so truncation is
+  // computed from that 5000 cap. (Fix: a >500-offense tenant's monthly/compliance
+  // report silently dropped in-period offenses that fell outside the last_updated page.)
+  ok(/truncated = rows\.length >= 5000;/.test(rt) &&
      /rowCount: projected\.length,\s*truncated,/.test(rt),
     "routes.ts: report download must compute truncation from the fetch cap and include it in the JSON body");
 }
@@ -7523,7 +7534,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const awaitIdx = slice.indexOf("await sendEvents()");
   ok(attachIdx > 0 && awaitIdx > 0 && attachIdx < awaitIdx,
     "routes.ts: threat-map SSE must register close/error cleanup BEFORE the awaited first frame");
-  ok(/if \(!cleaned\) interval = setInterval\(sendEvents, 3000\)/.test(slice),
+  // The interval callback is now `tick` (wraps sendEvents + a periodic session
+  // revalidation so a revoked/deactivated user's stream stops); the !cleaned guard —
+  // the property this invariant protects — is unchanged.
+  ok(/if \(!cleaned\) interval = setInterval\(tick, 3000\)/.test(slice),
     "routes.ts: threat-map SSE interval must not start if the client already disconnected");
 }
 
