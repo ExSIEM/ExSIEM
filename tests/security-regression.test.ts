@@ -7679,8 +7679,14 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/\/\^\(warn\|warning\|notice\|notification\|high\|very-high\|7\|6\|5\|4\)\$\//.test(lp),
     "logParsers.ts: normalizeLevel warn-tier regex must include very-high (lockstep with Go)");
   const gp2 = read("go-processor/internal/parser/parser.go");
-  ok(/case "warn", "warning", "notice", "high", "very-high":/.test(gp2),
-    "parser.go: normalizeLevel must map very-high to warn");
+  // Go warn-case must include very-high AND notification (FortiOS/syslog sev-5) —
+  // notification was `warn` in Node but fell through to `info` in the Go firehose, so
+  // the same FortiGate line was leveled differently depending on which lane claimed it.
+  ok(/case "warn", "warning", "notice", "notification", "high", "very-high":/.test(gp2),
+    "parser.go: normalizeLevel must map very-high AND notification to warn (lockstep with Node)");
+  // panic (Go/kernel/app fatal) must be error in BOTH — Go had it, Node didn't.
+  ok(/case "error",[^:]*"panic":/.test(gp2) && /emerg\|emergency\|alert\|crit\|critical\|error\|err\|fatal\|panic\|/.test(lp),
+    "normalizeLevel: panic must map to error in both Go and Node");
 }
 
 // ── 596. Anthropic fallback token estimate charges the full message array (Round 354) ──

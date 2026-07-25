@@ -854,8 +854,13 @@ func normalizeLevel(s string) string {
 	// Matches inferLevel's reError (which maps alert) and priToLevel (alert/emerg→error).
 	case "error", "err", "critical", "crit", "fatal", "emerg", "emergency", "alert", "panic":
 		return "error"
-	case "warn", "warning", "notice", "high", "very-high":
+	case "warn", "warning", "notice", "notification", "high", "very-high":
 		// CEF string severities High/Very-High map to warn (Low/Medium/Unknown → info).
+		// `notification` is FortiOS/syslog severity 5 — the same tier as `notice`/PRI-5,
+		// which map to warn everywhere else — so it must warn here too, matching the Node
+		// normalizeLevel (logParsers.ts). Without it a routine FortiGate `level=notification`
+		// line was `info` in the Go firehose but `warn` in Node, so a `level>=warn` gate
+		// fired non-deterministically depending on which lane claimed the line.
 		return "warn"
 	case "debug", "trace", "verbose":
 		return "debug"

@@ -163,7 +163,10 @@ function normalizeLevel(level: string): "error" | "warn" | "info" | "debug" {
   // Include the full-word forms (emergency/notification) alongside the abbrevs —
   // the anchored regex otherwise let a vendor's HIGHEST-severity "emergency" fall
   // through to the default "info", below the routine "warn" floor.
-  if (/^(emerg|emergency|alert|crit|critical|error|err|fatal|10|9|8)$/.test(l)) return "error";
+  // `panic` (Go/kernel/app fatal) is top-severity → error. The Go normalizeLevel
+  // (parser.go) already maps panic → error; keep the two in lockstep so a `level=panic`
+  // line is not `error` in the Go firehose but `info` in Node.
+  if (/^(emerg|emergency|alert|crit|critical|error|err|fatal|panic|10|9|8)$/.test(l)) return "error";
   // `very-high` is the TOP CEF/ArcSight string severity (above `high`); without it
   // the highest string severity fell through to the default "info", below the warn
   // floor — exactly the class this function guards against. The Go normalizeLevel
