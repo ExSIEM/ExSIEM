@@ -1,13 +1,24 @@
 /**
- * Auth login-flow hardening (two LOW findings in server/localAuth.ts):
+ * Auth login-flow hardening in server/localAuth.ts.
  *
- * 1) Account enumeration + timing oracle on /api/auth/login. The locked and
- *    deactivated gates ran BEFORE the password check and, unlike every other
- *    branch, skipped the dummy-bcrypt compare — so an attacker with NO password
- *    got a distinct "Account locked" / 403 "deactivated" response ~100ms faster,
- *    confirming which addresses exist / are deactivated. Fix: those gates now run
- *    AFTER verifyPassword, so the distinct responses only ever reach a caller who
+ * 1) DEACTIVATED enumeration + timing oracle on /api/auth/login. The deactivated
+ *    gate ran BEFORE the password check and skipped the dummy-bcrypt compare — so
+ *    an attacker with NO password got a distinct 403 "deactivated" ~100ms faster,
+ *    confirming which addresses are deactivated. Fix: the deactivated gate runs
+ *    AFTER verifyPassword, so its distinct 403 only ever reaches a caller who
  *    already proved they know the password; everyone else gets the generic 401.
+ *
+ * 1b) LOCKOUT password-confirmation oracle + lost brute-force throttle. A later
+ *    revision moved the LOCKED gate after verifyPassword too, which closed
+ *    enumeration but reopened a worse hole: a correct guess against a LOCKED
+ *    account returned a DISTINCT "Account locked" while wrong guesses (still fully
+ *    processed during the lock) returned the generic 401. A multi-IP attacker
+ *    beating the per-IP limiter could thus guess unlimited candidates during a lock
+ *    window AND get positive confirmation of the correct one — the lockout provided
+ *    no throttle and leaked the password. Fix: enforce an active lock BEFORE verify,
+ *    returning the SAME generic 401 (+ timing-equalizing bcrypt) for correct AND
+ *    wrong passwords, so a locked account is indistinguishable from a wrong password
+ *    — enumeration stays closed and the confirmation oracle/throttle bypass is gone.
  *
  * 2) /api/auth/change-password had no account lockout on a wrong current password
  *    — an unthrottled current-password oracle for a session hijacker (rotate IPs
@@ -16,7 +27,7 @@
  *    on success (parity with login).
  *
  * These are DB/session-bound route handlers; the ORDER + wiring that make the fix
- * correct are pinned with source invariants, and the enumeration property is
+ * correct are pinned with source invariants, and the no-oracle property is
  * additionally proven by a faithful simulation of the branch order.
  */
 if (!process.env.DATABASE_URL) process.env.DATABASE_URL = "postgres://ci:ci@127.0.0.1:5432/ci_novalue";
@@ -37,9 +48,14 @@ function ok(cond: boolean, msg: string) {
 
 /**
  * Faithful model of the FIXED login branch order. Returns the response an
- * attacker observes. The security property: for a wrong password, the observable
- * response is identical regardless of whether the account exists / is locked /
- * is deactivated — no enumeration signal.
+ * attacker observes. Security properties:
+ *  - For a wrong password, the observable response is identical regardless of
+ *    whether the account exists / is locked / is deactivated — no enumeration.
+ *  - For a LOCKED account, the response is identical whether the password is
+ *    correct or wrong — no password-confirmation oracle, and a correct guess is
+ *    never confirmed during a lock window.
+ * The lock gate runs BEFORE verify (with a timing-equalizing bcrypt); the
+ * deactivated gate runs AFTER verify.
  */
 function loginResponse(acct: {
   exists: boolean; locked?: boolean; deactivated?: boolean; ssoOnly?: boolean;
@@ -47,9 +63,9 @@ function loginResponse(acct: {
   const GENERIC = "401:Invalid email or password";
   if (!acct.exists) return GENERIC;               // + dummy bcrypt
   if (acct.ssoOnly) return GENERIC;               // + dummy bcrypt
-  if (!passwordCorrect) return GENERIC;           // wrong password (any account state)
-  // Password is correct from here — distinct states may now be revealed.
-  if (acct.locked) return "401:Account locked";
+  if (acct.locked) return GENERIC;                // lock BEFORE verify: + dummy bcrypt, generic for correct AND wrong
+  if (!passwordCorrect) return GENERIC;           // wrong password (unlocked account)
+  // Password is correct AND the account is unlocked from here.
   if (acct.deactivated) return "403:deactivated";
   return "ok:proceed";
 }
@@ -68,12 +84,21 @@ console.log("\n=== enumeration: a wrong-password attacker sees ONE response for 
   ok([...responses][0] === "401:Invalid email or password", "that response is the generic 401");
 }
 
-console.log("\n=== correct-password holder still gets accurate, actionable status ===");
+console.log("\n=== no lockout oracle: a LOCKED account looks identical for correct and wrong passwords ===");
 {
-  ok(loginResponse({ exists: true, locked: true }, true) === "401:Account locked", "locked is revealed to the password holder");
-  ok(loginResponse({ exists: true, deactivated: true }, true) === "403:deactivated", "deactivated is revealed to the password holder");
-  ok(loginResponse({ exists: true }, true) === "ok:proceed", "a healthy account proceeds");
+  const lockedCorrect = loginResponse({ exists: true, locked: true }, true);
+  const lockedWrong = loginResponse({ exists: true, locked: true }, false);
+  ok(lockedCorrect === lockedWrong, `locked account: correct vs wrong password are indistinguishable (${lockedCorrect} === ${lockedWrong})`);
+  ok(lockedCorrect === "401:Invalid email or password", "a correct guess against a locked account returns the generic 401 (no confirmation oracle)");
+  ok(lockedCorrect !== "401:Account locked", "a locked account no longer reveals lock status on login (that was the oracle)");
   ok(loginResponse({ exists: true, locked: true }, true) !== "ok:proceed", "a correct password NEVER logs a locked account in");
+}
+
+console.log("\n=== deactivated status still revealed only to the password holder ===");
+{
+  ok(loginResponse({ exists: true, deactivated: true }, true) === "403:deactivated", "deactivated is revealed to the password holder");
+  ok(loginResponse({ exists: true, deactivated: true }, false) === "401:Invalid email or password", "deactivated is NOT revealed to a wrong-password attacker");
+  ok(loginResponse({ exists: true }, true) === "ok:proceed", "a healthy account proceeds");
   ok(loginResponse({ exists: true, deactivated: true }, true) !== "ok:proceed", "a correct password NEVER logs a deactivated account in");
 }
 
@@ -81,15 +106,24 @@ console.log("\n=== source invariants: localAuth.ts login order ===");
 {
   const src = read("server/localAuth.ts");
   const loginStart = src.indexOf("app.post('/api/auth/login'");
-  const login = src.slice(loginStart, loginStart + 5000);
+  const login = src.slice(loginStart, loginStart + 6000);
   const verifyIdx = login.indexOf("verifyPassword(password, passwordHash)");
   const lockedIdx = login.indexOf("user.lockedUntil");
   const deactIdx = login.indexOf("isActive === false");
-  ok(verifyIdx > 0 && lockedIdx > verifyIdx, "the locked gate comes AFTER verifyPassword (not before)");
-  ok(deactIdx > verifyIdx, "the deactivated gate comes AFTER verifyPassword");
-  // The unknown-email and SSO-only branches keep their dummy-bcrypt timing equalizer.
-  ok((login.match(/bcrypt\.compare\(password, DUMMY_HASH\)/g) || []).length >= 2,
-    "unknown-email and SSO-only paths still run the dummy-bcrypt timing equalizer");
+  ok(verifyIdx > 0 && lockedIdx > 0 && lockedIdx < verifyIdx, "the locked gate comes BEFORE verifyPassword (closes the confirmation oracle + restores the throttle)");
+  ok(deactIdx > verifyIdx, "the deactivated gate comes AFTER verifyPassword (no deactivated-account enumeration)");
+  // The locked-account branch must return the GENERIC 401, not a distinct "Account
+  // locked" message — that distinct message was the password-confirmation oracle.
+  const lockedBlock = login.slice(lockedIdx, verifyIdx);
+  ok(/return res\.status\(401\)\.json\(\{ message: 'Invalid email or password' \}\)/.test(lockedBlock),
+    "a locked account returns the generic 401 (no distinct 'Account locked' oracle)");
+  ok(!/Account locked\. Try again/.test(lockedBlock),
+    "the distinct 'Account locked. Try again in N minutes' response is gone from the login path");
+  ok(/bcrypt\.compare\(password, DUMMY_HASH\)/.test(lockedBlock),
+    "the locked branch runs a timing-equalizing bcrypt so a locked account is timing-indistinguishable from a wrong password");
+  // The unknown-email, SSO-only, and now locked branches keep their dummy-bcrypt equalizer.
+  ok((login.match(/bcrypt\.compare\(password, DUMMY_HASH\)/g) || []).length >= 3,
+    "unknown-email, SSO-only and locked paths all run the dummy-bcrypt timing equalizer");
 }
 
 console.log("\n=== source invariants: change-password lockout ===");

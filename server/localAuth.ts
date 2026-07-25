@@ -241,6 +241,29 @@ export function setupLocalAuth(app: Express) {
         return res.status(401).json({ message: 'Invalid email or password' });
       }
 
+      // Enforce an active account lockout BEFORE verifying the password, returning
+      // the SAME generic 401 as a wrong password (with a timing-equalizing bcrypt)
+      // whether or not the submitted password is correct. This keeps TWO oracles
+      // closed at once:
+      //   1) Account enumeration — a no-password attacker still sees only the generic
+      //      401 with uniform timing. (The old pre-verify check that skipped bcrypt
+      //      and returned a distinct "Account locked" is what leaked existence; a
+      //      later fix moved it AFTER verify, which closed enumeration but reopened #2.)
+      //   2) Password-confirmation + brute-force throttle — because a locked account
+      //      never runs the REAL verify and never returns a distinct message, a
+      //      correct guess against a locked account is indistinguishable from a wrong
+      //      one. An attacker rotating IPs (beating the per-IP authLimiter) can
+      //      therefore neither confirm a guessed password during the lock window nor
+      //      keep guessing for free — the lockout is the cross-IP backstop the per-IP
+      //      limiter can't provide, matching change-password / mfa-login-verify.
+      // Guesses during a lock are deliberately NOT counted (no registerAuthFailure)
+      // so a botnet can't extend a victim's lock indefinitely (self-inflicted DoS).
+      if (user.lockedUntil && new Date() < user.lockedUntil) {
+        await bcrypt.compare(password, DUMMY_HASH); // constant-time: match the verify path
+        storage.createSecurityAuditEvent({ eventType: 'login_failure', severity: 'high', source: 'authentication', description: `Login attempt for locked account: ${email}`, details: { userId: user.id, email, ip }, userId: user.id, tenantId: (user as any).tenantId || "", ipAddress: ip, userAgent, outcome: 'failure' }).catch((err: any) => authLog.error(`Failed to record login_failure audit event: ${err?.message ?? String(err)}`));
+        return res.status(401).json({ message: 'Invalid email or password' });
+      }
+
       const valid = await verifyPassword(password, passwordHash);
       if (!valid) {
         // Atomic increment + conditional lock (see storage.registerAuthFailure): a
@@ -250,24 +273,12 @@ export function setupLocalAuth(app: Express) {
         return res.status(401).json({ message: 'Invalid email or password' });
       }
 
-      // Locked / deactivated gates run AFTER the password is confirmed valid, so
-      // these DISTINCT responses only ever reach a caller who has already proved
-      // they know the password — closing the account-enumeration + timing oracle a
-      // pre-verify check exposed (a locked account returned "Account locked" and a
-      // deactivated one returned 403 "deactivated", both skipping the dummy bcrypt,
-      // so an attacker with NO password could confirm which addresses exist / are
-      // deactivated and distinguish them by ~100ms). An attacker who lacks the
-      // password now gets the same generic 401 as any wrong-password attempt above.
-      // A correct password never logs a locked or deactivated account in.
-      if (user.lockedUntil && new Date() < user.lockedUntil) {
-        const mins = Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60000);
-        storage.createSecurityAuditEvent({ eventType: 'login_failure', severity: 'high', source: 'authentication', description: `Login attempt for locked account: ${email}`, details: { userId: user.id, email, ip }, userId: user.id, tenantId: (user as any).tenantId || "", ipAddress: ip, userAgent, outcome: 'failure' }).catch((err: any) => authLog.error(`Failed to record login_failure audit event: ${err?.message ?? String(err)}`));
-        return res.status(401).json({ message: `Account locked. Try again in ${mins} minutes.` });
-      }
-
-      // Deactivated accounts cannot log in (admin "deactivate user"). Fail closed
-      // on an explicit `false` only — a null/undefined (pre-migration row) stays
-      // enabled so a partially-migrated DB can't lock everyone out.
+      // Deactivated gate stays AFTER verifyPassword so its distinct 403 only ever
+      // reaches a caller who already proved the password (no deactivated-account
+      // enumeration for a no-password attacker). A correct password never logs a
+      // deactivated account in. Fail closed on an explicit `false` only — a
+      // null/undefined (pre-migration row) stays enabled so a partially-migrated DB
+      // can't lock everyone out.
       if ((user as any).isActive === false) {
         storage.createSecurityAuditEvent({ eventType: 'login_failure', severity: 'high', source: 'authentication', description: `Login attempt for deactivated account: ${email}`, details: { userId: user.id, email, ip }, userId: user.id, tenantId: (user as any).tenantId || "", ipAddress: ip, userAgent, outcome: 'failure' }).catch((err: any) => authLog.error(`Failed to record login_failure audit event: ${err?.message ?? String(err)}`));
         return res.status(403).json({ message: 'Account is deactivated. Contact your administrator.' });
