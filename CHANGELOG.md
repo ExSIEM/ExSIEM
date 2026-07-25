@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.551.0] - 2026-07-25
+
+### Fixed (Go firehose and Node pipeline normalized log level differently — non-deterministic severity)
+An adversarial audit of the Go high-throughput firehose (`go-processor`, the 500K-EPS lane) vs the Node pipeline confirmed PAN-OS CSV bounds, CEF/LEEF numeric severity, and syslog PRI leveling are already in parity, and found one token-set drift in the two hand-maintained `normalizeLevel` functions.
+- FortiGate `level=notification` (FortiOS/syslog severity 5, the same tier as `notice`/PRI-5) mapped to `warn` in Node (`server/logParsers.ts`) but fell through to `info` in Go (`go-processor/internal/parser/parser.go`); and `level=panic` (Go/kernel/app fatal) mapped to `error` in Go but `info` in Node. So the **same raw line got a different severity depending on which lane claimed it**, and any `level >= warn` alert / retention / correlation gate fired non-deterministically — the exact inconsistency the firehose↔Node parity contract exists to prevent. The parity harness (`tools/parity-go-node.mjs`) only diffed identity fields (ip/port/user), so level drift was invisible to CI.
+- **Fix**: add `notification` to the Go warn case and `panic` to the Node error regex, putting the two token sets in lockstep (both semantically correct: notification = sev 5 = warn; panic = fatal = error).
+
+### Verified
+- **`tests/loglevel-go-node-parity.test.ts`** (23/23): extracts **both** `normalizeLevel` classifiers from source and asserts they agree over the FortiOS/syslog/CEF level vocabulary — closing the harness's level-parity blind spot; reverting either side reproduces the mismatch. Go build OK; tsc clean; security-regression invariant realigned.
+
 ## [2.550.0] - 2026-07-25
 
 ### Fixed (scheduled-report cron accepted sub-minute cadence — mail-bomb / DB-load DoS)
