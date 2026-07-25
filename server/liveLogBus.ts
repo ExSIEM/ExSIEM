@@ -26,6 +26,32 @@ export interface LiveLogEntry {
 // Per-tenant emitters — avoids cross-tenant data leakage
 const tenantEmitters = new Map<string, EventEmitter>();
 
+// SSE session revalidation. An SSE stream is a single long-lived HTTP request, so
+// `isAuthenticated` runs ONCE at connect and never again — a logged-out / deactivated
+// / session-revoked user would keep receiving their tenant's live feed until they
+// close the tab. The WebSocket layer already re-checks the backing session on its
+// heartbeat (websocket.ts revalidateSession); this is the SSE analog so the two
+// channels enforce session revocation identically. Bounds stale exposure to one
+// heartbeat interval.
+export interface SseAuth { sessionId?: string; userId?: string; sessionStore?: any }
+
+/** Re-check an SSE stream's backing session, then branch. Calls onValid when the
+ *  session still exists and (if a connect-time userId was captured) still maps to the
+ *  same user; onInvalid when it's gone / no longer authenticated / user changed. With
+ *  no recoverable session id or store (e.g. dev without a session store) it can't
+ *  revalidate, so it fails OPEN to onValid — matching the WS path, which no-ops the
+ *  same case. A transient store error also keeps the stream open (don't drop on a blip). */
+export function withSseSessionCheck(auth: SseAuth | undefined, onValid: () => void, onInvalid: () => void): void {
+  const store = auth?.sessionStore, sid = auth?.sessionId;
+  if (!store || !sid || typeof store.get !== "function") { onValid(); return; }
+  store.get(sid, (err: any, sess: any) => {
+    if (err) { onValid(); return; }                       // transient blip → keep open
+    const uid = sess && (sess.user?.id || sess.nativeUserId);
+    if (!sess || !uid || (auth!.userId && uid !== auth!.userId)) onInvalid();
+    else onValid();
+  });
+}
+
 // Per-tenant SSE connection cap (the WS layer caps at 50/tenant; the SSE layer had
 // no equivalent, so one user could hold hundreds of long-lived /api/logs/live streams
 // — each an interval + up to 8 MB of buffer — amplifying memory/timers on the shared
@@ -55,7 +81,8 @@ export function publishLog(tenantId: string, entry: LiveLogEntry): void {
 export function subscribeLiveLogs(
   tenantId: string,
   res: Response,
-  opts: { levelFilter?: string; categoryFilter?: string; searchFilter?: string }
+  opts: { levelFilter?: string; categoryFilter?: string; searchFilter?: string },
+  auth?: SseAuth
 ): () => void {
   // Enforce the per-tenant connection cap before committing to an SSE stream.
   const current = sseCountByTenant.get(tenantId) ?? 0;
@@ -78,7 +105,10 @@ export function subscribeLiveLogs(
   // throw EPIPE out of the timer. res.end() cascades to the route's close handler
   // (unsubscribe → clearInterval).
   const heartbeat = setInterval(() => {
-    try { res.write(": heartbeat\n\n"); } catch { try { res.end(); } catch { /* already closing */ } }
+    const write = () => { try { res.write(": heartbeat\n\n"); } catch { try { res.end(); } catch { /* already closing */ } } };
+    // Revalidate the session each heartbeat: if it was revoked/deactivated, end the
+    // stream instead of keeping the tenant's live log tail flowing to an ex-user.
+    withSseSessionCheck(auth, write, () => { try { res.end(); } catch { /* already closing */ } });
   }, 15_000);
 
   // Outbound backpressure. publishLog fires on every flushed log (100K+ EPS by

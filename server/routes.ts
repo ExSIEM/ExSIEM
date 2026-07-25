@@ -136,7 +136,7 @@ import { resolveAgentConfig, effectiveConfigUpdatedAt } from './agentConfig';
 import { buildAgentVersionManifest } from './agentVersion';
 import { buildAgentAddonsManifest, ADDON_DOWNLOADABLES } from './agentAddons';
 import { assembleDetectionRuleBlock, validateDetectionRule } from './predetect';
-import { subscribeLiveLogs, liveSubscriberCount } from './liveLogBus';
+import { subscribeLiveLogs, liveSubscriberCount, withSseSessionCheck } from './liveLogBus';
 import { seedCloudDetectionRules } from './cloudDetectionRules';
 import { seedDefaultRoles } from './seedDefaultRoles';
 import { listRoutes } from './routeInventory';
@@ -2850,11 +2850,30 @@ export async function registerRoutes(app: Express): Promise<Server> {
     res.on("close", cleanup);
     res.on("error", cleanup);
 
+    // An SSE stream authenticates once at connect; revalidate the backing session
+    // periodically so a revoked/deactivated user's threat-map feed stops instead of
+    // streaming forever (mirrors the WS revalidateSession and the /api/logs/live
+    // heartbeat). Reuse the existing 3s interval — recheck every ~15s (5 ticks) to
+    // avoid a session-store hit on every frame.
+    const _sseAuth = {
+      sessionId: req.sessionID,
+      userId: (req.session as any)?.user?.id || (req.session as any)?.nativeUserId,
+      sessionStore: req.sessionStore,
+    };
+    let _tick = 0;
+    const tick = () => {
+      if (++_tick % 5 === 0) {
+        withSseSessionCheck(_sseAuth, () => { void sendEvents(); }, () => { cleanup(); try { res.end(); } catch { /* already closing */ } });
+      } else {
+        void sendEvents();
+      }
+    };
+
     // Send immediately, then every 3 seconds. If the client already went away
     // during the first frame, cleanup has already run — don't start a zombie
     // interval that would re-leak the slot.
     await sendEvents();
-    if (!cleaned) interval = setInterval(sendEvents, 3000);
+    if (!cleaned) interval = setInterval(tick, 3000);
   });
 
   // Security-enhanced auth routes
@@ -6248,11 +6267,19 @@ Be specific, actionable, and concise. Use security terminology.`;
     const categoryFilter = (req.query.category as string) || undefined;
     const searchFilter   = (req.query.search   as string) || undefined;
 
+    // Capture the backing session so the SSE heartbeat can revalidate it — an SSE
+    // request authenticates once at connect, so without this a revoked/deactivated
+    // user keeps streaming the tenant log tail. Mirrors the WS revalidateSession.
+    const auth = {
+      sessionId: req.sessionID,
+      userId: (req.session as any)?.user?.id || (req.session as any)?.nativeUserId,
+      sessionStore: req.sessionStore,
+    };
     const unsubscribe = subscribeLiveLogs(tenantId, res, {
       levelFilter,
       categoryFilter,
       searchFilter,
-    });
+    }, auth);
 
     // Both req.close and res.close can fire depending on how the connection drops.
     // Also unsubscribe on `error` (EPIPE/ECONNRESET) — an abrupt drop surfaces as an

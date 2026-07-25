@@ -87,6 +87,8 @@ jobs:
         run: npx tsx tests/soar-dryrun-redaction.test.ts
       - name: Syslog multiline start-pattern ReDoS guard (hot-path regex gated by isSafeRegex)
         run: npx tsx tests/syslog-multiline-redos.test.ts
+      - name: SSE session revalidation (live streams drop on session revocation, like the WS path)
+        run: npx tsx tests/sse-session-revalidation.test.ts
       - name: Parser completeness
         run: npx tsx tests/parser-completeness.test.ts
       - name: PRI-prefixed syslog auth normalization (sshd Failed/Accepted → user/action, F-006)
