@@ -15426,8 +15426,18 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!template) return res.status(404).json({ message: "Report template not found" });
       if (!assertTenantAccess(req, res, (template as any).tenantId, "Template")) return;
 
-      const { tenantId: _, createdBy: __, ...updateData } = req.body;
-      const updated = await storage.updateReportTemplate(req.params.id, updateData);
+      // Allow-list the update via the same schema the create path uses, instead of
+      // a blacklist that only stripped tenantId/createdBy and spread everything else
+      // straight into the DB .set(). The blacklist let a caller mass-assign the
+      // server-managed columns insertReportTemplateSchema deliberately omits —
+      // reassigning the primary key `id` (row collision / orphaned refs), forging the
+      // `generationCount`/`lastGenerated` usage counters, and flipping `isShared` —
+      // none of which the create path permits. .partial() keeps PATCH semantics;
+      // Zod strips id/generationCount/lastGenerated/createdAt/updatedAt (omitted) plus
+      // any unknown key, and .omit() also blocks tenantId/createdBy reassignment.
+      const _parsed = insertReportTemplateSchema.omit({ tenantId: true, createdBy: true }).partial().safeParse(req.body);
+      if (!_parsed.success) return res.status(400).json({ message: "Validation failed", details: _parsed.error.errors });
+      const updated = await storage.updateReportTemplate(req.params.id, _parsed.data);
       res.json(updated);
     } catch (error: any) {
       routeLog.error(`Error updating report template: ${error?.message ?? String(error)}`, { stack: error?.stack });

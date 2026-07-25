@@ -115,6 +115,8 @@ jobs:
         run: npx tsx tests/loggate-ai-ssrf-guard.test.ts
       - name: Correlation-rule test ReDoS cap (regex input bounded to 4KB, decoupled from request size)
         run: npx tsx tests/correlation-rule-test-redos.test.ts
+      - name: Report-template PATCH mass-assignment (allow-list, no forging id/generationCount/lastGenerated)
+        run: npx tsx tests/report-template-mass-assignment.test.ts
       - name: Parser completeness
         run: npx tsx tests/parser-completeness.test.ts
       - name: PRI-prefixed syslog auth normalization (sshd Failed/Accepted → user/action, F-006)
