@@ -7616,8 +7616,14 @@ Be specific, actionable, and concise. Use security terminology.`;
           !(await isPublicFetchUrlSafe(req.body.endpoint))) {
         return res.status(400).json({ message: "Endpoint URL is not allowed (resolves to a non-public address)." });
       }
-      const { apiKey: _redacted, ...loggableBody } = req.body;
-      routeLog.info("Creating AI model", loggableBody);
+      // Redact BOTH apiKey and headers before logging. Custom headers routinely carry
+      // outbound-auth credentials (Authorization / X-Api-Key / bearer tokens) under
+      // operator-chosen names — the same reason maskModel masks them in the RESPONSE
+      // (line ~7568). Logging the raw body leaked those live gateway/provider secrets
+      // in cleartext to anyone with log access. Mask every header value, mirroring the
+      // response path.
+      const { apiKey: _redacted, headers: _rawHeaders, ...loggableBody } = req.body;
+      routeLog.info("Creating AI model", { ...loggableBody, headers: maskModelHeaders(req.body.headers) });
       // Accept common field aliases so curl / integration callers don't have
       // to know the exact internal column names. Two-way mirroring between
       // displayName↔name keeps both populated; provider→modelType handles
