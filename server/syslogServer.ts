@@ -29,6 +29,7 @@ import { batchLogWriter } from "./batchLogWriter";
 import { gateLog, gateLogSync, getTenantRulesCached } from "./logGate";
 import { storage } from "./storage";
 import { lookupSourceConfig, startSourceConfigCache, getSourceConfigCacheStats } from "./sourceConfigCache";
+import { isSafeRegex } from "./customParserEngine";
 import Piscina from "piscina";
 import type { WorkerEntry } from "./syslogWorker";
 import { DEFAULT_TENANT_ID } from "@shared/schema";
@@ -319,12 +320,24 @@ const _ML_DEFAULT_START = /^(?:<\d{1,3}>|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\
 const _mlStartCache = new Map<string, RegExp>();
 const _mlPending = new Map<string, { lines: string[]; bytes: number; timer: NodeJS.Timeout }>();
 
-function _mlStartRe(cfg: import("./sourceConfigCache").ResolvedSourceConfig): RegExp {
+// Exported for tests/syslog-multiline-redos.test.ts (ReDoS-guard regression).
+export function _mlStartRe(cfg: import("./sourceConfigCache").ResolvedSourceConfig): RegExp {
   const pat = cfg.multiline?.startPattern;
   if (!pat) return _ML_DEFAULT_START;
   let re = _mlStartCache.get(pat);
   if (!re) {
-    try { re = new RegExp(pat.slice(0, 512)); } catch { re = _ML_DEFAULT_START; }
+    // Gate the source-supplied start pattern through the canonical ReDoS guard
+    // before compiling — this regex runs against EVERY incoming syslog line on the
+    // ingest hot path, so a catastrophic-backtracking pattern would stall the
+    // receiver. It's the one regex-compile path that skipped isSafeRegex (every
+    // sibling — parser engine, gate rules, ExQL, sigma import — gates it); an unsafe
+    // (or uncompilable) pattern falls back to the safe built-in start heuristic.
+    const src = pat.slice(0, 512);
+    if (isSafeRegex(src)) {
+      try { re = new RegExp(src); } catch { re = _ML_DEFAULT_START; }
+    } else {
+      re = _ML_DEFAULT_START;
+    }
     if (_mlStartCache.size > 1000) _mlStartCache.clear();
     _mlStartCache.set(pat, re);
   }
