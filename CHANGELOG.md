@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.535.0] - 2026-07-25
+
+### Fixed (DNS-rebinding TOCTOU SSRF in the integration "test connection" route)
+An adversarial SSRF audit of the outbound guard and its callers confirmed the guard (`server/lib/ssrfGuard.ts`) and every notification/poller/feed sender are solid — they pre-check the URL *and* deliver through `safeFetchJson`/`guardedFetch`, which install the guard's resolver as the socket's own lookup so the connected IP is the checked IP (private/loopback/metadata refused, redirects not followed). It surfaced one caller that broke the pattern.
+- **`server/routes/productionSiem.ts`** (connector test-connection route): it validated a **tenant-supplied** endpoint URL with a one-shot pre-flight DNS check (`isAllowedCloudApiUrl`) and then issued the actual request with Node's **global** `fetch`, which re-resolves the host at connect time. A low-TTL attacker name could answer the pre-check with a public IP and **rebind** to `169.254.169.254` (cloud metadata) / `10.x` / `127.0.0.1` for the real request — a blind SSRF returning an internal reachability + HTTP-status oracle and issuing attacker-chosen GETs at internal/metadata endpoints. `redirect:"error"` only closed the 3xx-to-internal vector, not the re-resolution.
+- **Fix**: route the request through `guardedFetch`, whose resolver **is** the socket's lookup, so the connected IP is the guard-checked IP (private/loopback/metadata refused, including IPv4-mapped IPv6) and no redirect is followed to an internal host — the same TOCTOU-closed path the sibling senders already use. Reachability semantics (HEAD then GET fallback, status thresholds) are unchanged; the pre-flight check stays as cheap defense-in-depth.
+
+### Verified
+- **`tests/ssrf-test-connection-rebind.test.ts`** (10/10): the route uses `guardedFetch` and no raw `fetch(testUrl …)`; `guardedFetch` refuses every internal target a rebind lands on (metadata, loopback v4/v6, RFC1918, `::ffff:169.254.169.254`) while a public literal is not SSRF-blocked. tsc clean.
+
 ## [2.534.0] - 2026-07-25
 
 ### Fixed (API-key read-scope floor left SOAR playbooks and the security/audit surface unconfined)
