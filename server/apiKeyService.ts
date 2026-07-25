@@ -381,8 +381,12 @@ const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }>
   // ── Admin surface ──────────────────────────────────────────────────────────
   // Users / roles / access-control — user directory + grants.
   { prefixes: ["/api/users", "/api/roles", "/api/access-control", "/api/user-management"], scopes: ["read:users", "manage:users"] },
-  // Security audit trail / access history.
-  { prefixes: ["/api/audit", "/api/security-audit", "/api/audit-logs", "/api/siem/audit", "/api/security-audit-logs"], scopes: ["read:audit", "manage:config"] },
+  // Security audit trail / access history. `/api/security` covers the securityRoutes
+  // surface (audit-events, login-events, active sessions, lockouts, security
+  // dashboard) — all admin/audit-sensitive; the `pre + "/"` match below means it does
+  // NOT capture `/api/security-logs` (raw log data, gated by read:logs). `/api/audit-events`
+  // is the same trail aliased from the mapped `/api/audit-logs`.
+  { prefixes: ["/api/audit", "/api/security-audit", "/api/audit-logs", "/api/audit-events", "/api/siem/audit", "/api/security-audit-logs", "/api/security"], scopes: ["read:audit", "manage:config"] },
   // Tenants (multi-tenant administration) — no read:tenants scope exists.
   { prefixes: ["/api/tenants"], scopes: ["manage:tenants"] },
   // API keys — reading key metadata (prefixes, scopes, owners) is sensitive.
@@ -394,6 +398,12 @@ const READ_SENSITIVE_PATH_RULES: Array<{ prefixes: string[]; scopes: string[] }>
   { prefixes: ["/api/alerts", "/api/siem/alerts"], scopes: ["read:alerts"] },
   { prefixes: ["/api/offenses", "/api/siem/offenses"], scopes: ["read:offenses"] },
   { prefixes: ["/api/cases", "/api/siem/cases"], scopes: ["read:cases"] },
+  // SOAR playbooks — definitions embed api_call/webhook step configs (endpoint URLs,
+  // auth headers/tokens) and script bodies, so reading them is sensitive. The WRITE
+  // floor already confines /api/soar to manage:soar; the read floor mirrors it with
+  // the granular read:soar scope (manage:soar implies read). Without this a key scoped
+  // e.g. read:logs read every playbook — a confused-deputy the read scope never granted.
+  { prefixes: ["/api/soar", "/api/playbooks", "/api/mobile/playbooks"], scopes: ["read:soar", "manage:soar"] },
   { prefixes: ["/api/iocs", "/api/ioc", "/api/soc/iocs", "/api/soc/ioc", "/api/v1/iocs", "/api/v1/ioc"], scopes: ["read:ioc", "write:ioc", "manage:threat-intel"] },
   { prefixes: ["/api/threat-intel", "/api/misp", "/api/dark-web", "/api/darkweb", "/api/community", "/api/taxii", "/api/stix"], scopes: ["read:threat-intel", "manage:threat-intel"] },
   { prefixes: ["/api/ueba"], scopes: ["read:ueba", "manage:ueba"] },
