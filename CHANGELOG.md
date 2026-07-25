@@ -2,6 +2,19 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.568.0] - 2026-07-25
+
+### Fixed (systemic rule-engine ReDoS: the degree-2 regex exemption rested on a wrong complexity claim)
+`isSafeRegex` deliberately **permits** "degree-2" broad-unbounded shapes (`.*X.*Y`) because they dominate the ~1750 shipped correlation rules. That exemption was justified — in comments in both `customParserEngine.ts` and `realtimePipeline.ts` — by the claim that degree-2 is "only O(n²)", which the call-site input caps "keep tractable" / "bound to microseconds". **Measurement disproves it.**
+- Degree-2 is O(n²) only when **anchored**. Unanchored — which is how real rules are written — the engine retries the whole match at every start position, making it **O(n³)**. Measured *at the ingest hot path's own 4 KB cap*: `/.*a.*b/` **11.4 s**, `/a.*a.*b/` **11.2 s**, `/[^x]*a[^x]*b/` **9.5 s** — versus **2.1 ms** for the anchored `/^.*a.*b/`. So the 4 KB cap does **not** tame these, and a single crafted log line stalls the synchronous ingest path for **every tenant in the process**. Because the wrong claim was written into the comments, the gap was invisible to review.
+- **Key observation**: catastrophic backtracking only ever occurs while the engine exhaustively proves a **non-match**. New `server/lib/regexPrefilter.ts` extracts a conservative **CNF requirement** from a pattern — clauses that must all hold, each satisfied by ≥1 of its literals — and skips the regex when a clause is unsatisfiable: **O(n) instead of O(n³)**, with identical results. Wired into **both** rule-eval paths (the compiled one that actually runs on ingest, and the interpreted fallback). The 4 KB cap remains as a backstop for patterns the prefilter cannot analyse. **No rule is rewritten, rejected, or disabled.**
+- **Soundness is the whole point** — a wrong "skip" would be a *missed detection* — so the extractor returns "cannot prefilter" (always run the regex) for anything it does not fully model: lookarounds (a negative lookaround **inverts** a requirement), backreferences, character classes, shorthands, hex/unicode escapes, and every optional construct.
+- Measured **end-to-end through `compileRule()`**: a crafted 4 KB line went **11,319 ms → 0.08 ms** (~140,000×), while genuinely matching lines still fire.
+
+### Verified
+- **`tests/regex-prefilter-redos.test.ts`** (32/32): 12 bail cases; extraction correctness; soundness by **exhaustive brute force** over every string ≤6 chars (39,348 checks / 14,220 skips / **zero false negatives**) plus a 12,000-case randomized fuzz (**zero false negatives**); effectiveness at the 4 KB cap; and the end-to-end compiled-rule proof. Reverting the prefilter reproduces the 11.3 s stall. Security-gate invariant #95 extended to require the prefilter on both eval paths. Gate **1213/0**; tsc clean.
+- Also realigns `VERSION` with `package.json` (2.567.0 bumped `package.json` but not `VERSION`, which the gate flags as a release-integrity mismatch).
+
 ## [2.567.0] - 2026-07-25
 
 ### Fixed (backlog #226) — Data Export webhooks and Splunk HEC were configured, tested green, and never delivered a single live event
