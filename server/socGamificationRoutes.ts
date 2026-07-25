@@ -695,119 +695,138 @@ export function registerSOCGamificationRoutes(app: Express): void {
       const { action, metadata = {} } = req.body as { action: AnalystAction; metadata?: any };
       const points = ACTION_POINTS[action] ?? 0;
 
-      // Get or create all-time record
-      const record = await getOrCreateAllTimeRecord(userId, tenantId);
-      const metrics = rowToMetrics(record);
+      // Ensure the all-time record exists (its own, pre-existing create path), then
+      // do the whole read-modify-write UNDER A ROW LOCK inside a transaction. This
+      // endpoint recomputes every counter as an ABSOLUTE value from the row it read
+      // (score = read + points, streakDays = read + 1, the MTTR running average, the
+      // badges JSONB merge) — so two concurrent record calls for the same analyst
+      // (bulk-triage UI firing in parallel, or two cluster workers) both read the
+      // same starting value and the second write silently clobbers the first (lost
+      // update). Re-selecting the row `.for("update")` serializes them: the second
+      // txn blocks until the first commits, then reads the already-incremented value.
+      const base = await getOrCreateAllTimeRecord(userId, tenantId);
 
-      // Apply increments
-      const updates: any = {
-        score: (metrics.score || 0) + points,
-        updatedAt: new Date(),
-      };
+      const { newScore, newRank, newAchievements, rankInfo } = await db.transaction(async (tx: any) => {
+        const [record] = await tx
+          .select()
+          .from(socAnalystMetrics)
+          .where(and(eq(socAnalystMetrics.id, base.id), eq(socAnalystMetrics.tenantId, tenantId)))
+          .for("update");
+        if (!record) throw new Error("all-time metrics row not found under lock");
+        const metrics = rowToMetrics(record);
 
-      switch (action) {
-        case "alert_triaged":
-          updates.alertsTriaged = (metrics.alertsTriaged || 0) + 1;
-          break;
-        case "alert_correctly_closed":
-          updates.alertsCorrectlyClosed = (metrics.alertsCorrectlyClosed || 0) + 1;
-          break;
-        case "false_positive_identified":
-          // A correctly-identified FP is GOOD work — count it in its own column,
-          // not `falsePositives` (which the team-summary treats as analyst-produced
-          // noise and flags "review detection rules" on). Conflating them made good
-          // work inflate the FP-rate weakness.
-          updates.falsePositivesIdentified = (metrics.falsePositivesIdentified || 0) + 1;
-          break;
-        case "offense_resolved":
-          updates.offensesResolved = (metrics.offensesResolved || 0) + 1;
-          {
-            // Clamp the client-reported MTTR to a finite, non-negative value. A negative
-            // value would both earn the fast-MTTR bonus and drag the running average
-            // below zero; a NaN/Infinity would permanently corrupt meanTimeToResolve.
-            const rawMttr = Number(metadata?.mttrMinutes);
-            const mttrMinutes = Number.isFinite(rawMttr) && rawMttr >= 0 ? rawMttr : undefined;
-            if (mttrMinutes !== undefined) {
-              // Weight by the count of resolutions that actually carried an MTTR,
-              // NOT offensesResolved — the latter includes resolutions recorded
-              // without an mttrMinutes, which were folding in as 0-minute samples
-              // and dragging the running average toward zero.
-              const measured = metrics.mttrSampleCount || 0;
-              const newMttr = measured === 0
-                ? mttrMinutes
-                : (metrics.meanTimeToResolve * measured + mttrMinutes) / (measured + 1);
-              updates.meanTimeToResolve = newMttr;
-              updates.mttrSampleCount = measured + 1;
+        // Apply increments
+        const updates: any = {
+          score: (metrics.score || 0) + points,
+          updatedAt: new Date(),
+        };
 
-              // Bonus for fast MTTR
-              if (mttrMinutes < 5) {
-                updates.score += ACTION_POINTS["mttr_under_5min"];
-              } else if (mttrMinutes < 30) {
-                updates.score += ACTION_POINTS["mttr_under_30min"];
+        switch (action) {
+          case "alert_triaged":
+            updates.alertsTriaged = (metrics.alertsTriaged || 0) + 1;
+            break;
+          case "alert_correctly_closed":
+            updates.alertsCorrectlyClosed = (metrics.alertsCorrectlyClosed || 0) + 1;
+            break;
+          case "false_positive_identified":
+            // A correctly-identified FP is GOOD work — count it in its own column,
+            // not `falsePositives` (which the team-summary treats as analyst-produced
+            // noise and flags "review detection rules" on). Conflating them made good
+            // work inflate the FP-rate weakness.
+            updates.falsePositivesIdentified = (metrics.falsePositivesIdentified || 0) + 1;
+            break;
+          case "offense_resolved":
+            updates.offensesResolved = (metrics.offensesResolved || 0) + 1;
+            {
+              // Clamp the client-reported MTTR to a finite, non-negative value. A negative
+              // value would both earn the fast-MTTR bonus and drag the running average
+              // below zero; a NaN/Infinity would permanently corrupt meanTimeToResolve.
+              const rawMttr = Number(metadata?.mttrMinutes);
+              const mttrMinutes = Number.isFinite(rawMttr) && rawMttr >= 0 ? rawMttr : undefined;
+              if (mttrMinutes !== undefined) {
+                // Weight by the count of resolutions that actually carried an MTTR,
+                // NOT offensesResolved — the latter includes resolutions recorded
+                // without an mttrMinutes, which were folding in as 0-minute samples
+                // and dragging the running average toward zero.
+                const measured = metrics.mttrSampleCount || 0;
+                const newMttr = measured === 0
+                  ? mttrMinutes
+                  : (metrics.meanTimeToResolve * measured + mttrMinutes) / (measured + 1);
+                updates.meanTimeToResolve = newMttr;
+                updates.mttrSampleCount = measured + 1;
+
+                // Bonus for fast MTTR
+                if (mttrMinutes < 5) {
+                  updates.score += ACTION_POINTS["mttr_under_5min"];
+                } else if (mttrMinutes < 30) {
+                  updates.score += ACTION_POINTS["mttr_under_30min"];
+                }
               }
             }
-          }
-          break;
-        case "offense_created_from_hunt":
-          updates.offensesCreated = (metrics.offensesCreated || 0) + 1;
-          break;
-        case "playbook_executed":
-          updates.playbooksExecuted = (metrics.playbooksExecuted || 0) + 1;
-          break;
-        case "threat_hunt_completed":
-          updates.threatHuntsCompleted = (metrics.threatHuntsCompleted || 0) + 1;
-          break;
-        case "true_positive_found":
-          updates.truePositivesFound = (metrics.truePositivesFound || 0) + 1;
-          break;
-        case "streak_day":
-          updates.streakDays = (metrics.streakDays || 0) + 1;
-          break;
-      }
-
-      // Update rank
-      const rankInfo = getRankForScore(updates.score);
-      updates.rank = rankInfo.name;
-
-      // Update record
-      const updatedMetrics = { ...metrics, ...updates };
-      const newAchievements = checkAchievements(updatedMetrics as AnalystMetrics);
-
-      if (newAchievements.length > 0) {
-        const badgesToAdd = newAchievements.map(id => ({
-          badge: id,
-          earnedAt: new Date().toISOString(),
-        }));
-        updates.badges = [...(metrics.badges || []), ...badgesToAdd];
-
-        // Batch insert all new achievement records (N inserts → 1)
-        const achievementRows = newAchievements
-          .map(achievementId => ALL_ACHIEVEMENTS.find(a => a.achievementId === achievementId))
-          .filter(Boolean)
-          .map(achievementDef => ({
-            id: randomUUID(),
-            tenantId,
-            userId,
-            achievementId: achievementDef!.achievementId,
-            achievementName: achievementDef!.achievementName,
-            description: achievementDef!.description,
-            iconEmoji: achievementDef!.iconEmoji,
-            earnedAt: new Date(),
-          }));
-        if (achievementRows.length > 0) {
-          await db.insert(socAchievements).values(achievementRows).onConflictDoNothing();
+            break;
+          case "offense_created_from_hunt":
+            updates.offensesCreated = (metrics.offensesCreated || 0) + 1;
+            break;
+          case "playbook_executed":
+            updates.playbooksExecuted = (metrics.playbooksExecuted || 0) + 1;
+            break;
+          case "threat_hunt_completed":
+            updates.threatHuntsCompleted = (metrics.threatHuntsCompleted || 0) + 1;
+            break;
+          case "true_positive_found":
+            updates.truePositivesFound = (metrics.truePositivesFound || 0) + 1;
+            break;
+          case "streak_day":
+            updates.streakDays = (metrics.streakDays || 0) + 1;
+            break;
         }
-      }
 
-      await db
-        .update(socAnalystMetrics)
-        .set(updates)
-        .where(and(eq(socAnalystMetrics.id, record.id), eq(socAnalystMetrics.tenantId, tenantId)));
+        // Update rank
+        const rank = getRankForScore(updates.score);
+        updates.rank = rank.name;
+
+        // Update record
+        const updatedMetrics = { ...metrics, ...updates };
+        const achievements = checkAchievements(updatedMetrics as AnalystMetrics);
+
+        if (achievements.length > 0) {
+          const badgesToAdd = achievements.map(id => ({
+            badge: id,
+            earnedAt: new Date().toISOString(),
+          }));
+          updates.badges = [...(metrics.badges || []), ...badgesToAdd];
+
+          // Batch insert all new achievement records (N inserts → 1)
+          const achievementRows = achievements
+            .map(achievementId => ALL_ACHIEVEMENTS.find(a => a.achievementId === achievementId))
+            .filter(Boolean)
+            .map(achievementDef => ({
+              id: randomUUID(),
+              tenantId,
+              userId,
+              achievementId: achievementDef!.achievementId,
+              achievementName: achievementDef!.achievementName,
+              description: achievementDef!.description,
+              iconEmoji: achievementDef!.iconEmoji,
+              earnedAt: new Date(),
+            }));
+          if (achievementRows.length > 0) {
+            await tx.insert(socAchievements).values(achievementRows).onConflictDoNothing();
+          }
+        }
+
+        await tx
+          .update(socAnalystMetrics)
+          .set(updates)
+          .where(and(eq(socAnalystMetrics.id, record.id), eq(socAnalystMetrics.tenantId, tenantId)));
+
+        return { newScore: updates.score, newRank: updates.rank, newAchievements: achievements, rankInfo: rank };
+      });
 
       res.json({
         pointsEarned: points,
-        newScore: updates.score,
-        newRank: updates.rank,
+        newScore,
+        newRank,
         newAchievements,
         rankInfo,
       });

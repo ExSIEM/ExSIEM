@@ -551,6 +551,8 @@ jobs:
         run: npx tsx tests/soar-step-params-alias.test.ts
       - name: Ingestion capacity benchmark (COPY-writer throughput, no silent loss)
         run: npx tsx tests/ingestion-load.bench.ts 20000 5000
+      - name: Gamification score lost-update (analyst counters serialized under a row lock)
+        run: npx tsx tests/gamification-score-lost-update.test.ts
 
   # ── Booted-server HTTP integration test ────────────────────────────────────
   # Builds the REAL production artifact and drives it over HTTP: first-admin
