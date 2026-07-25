@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.564.0] - 2026-07-25
+
+### Fixed (a syslog source IP claimed by two tenants routed one tenant's logs into the other's partition)
+An adversarial cross-tenant cache / shared-in-memory-state audit (every tenant-specific query-result / report / IOC / UEBA / enrichment / permission / compiled-rule cache confirmed keyed by `tenantId`) found one shared structure keyed without a tenant: the per-source config cache (`server/sourceConfigCache.ts`).
+- A raw syslog packet carries only its source IP, so this cache is what **assigns** the tenant (`syslogServer.ts`: `tenantId = srcCfg?.tenantId || getOrResolveTenantId()`). The `_byIp` map was keyed by source IP alone with **last-wins**, and nothing enforces `sourceIp` uniqueness across tenants — so if tenant A registers a Log Source at `10.0.0.5` and tenant B also registers `10.0.0.5` (shared NAT egress, or B claiming A's device IP), `refreshSourceConfigs` kept only the last row. Every packet from `10.0.0.5` then resolved to that tenant, so **tenant A's raw logs were ingested into tenant B's partition** (search / dashboards / offenses) — a cross-tenant data exposure — and A's per-source parser/timezone/rate config was applied to the wrong tenant.
+- **Fix**: detect a device IP (or identical CIDR) claimed by more than one distinct tenant during the index build and **refuse to route it** — `lookupSourceConfig` returns `undefined`, so ingest falls back to its normal tenant resolution (or a `SYSLOG_REQUIRE_SOURCE_MATCH` drop) instead of silently misattributing. Same-tenant duplicate IPs are unchanged (keep the first); collisions are counted in the cache stats and logged once per change. (Overlapping-but-different CIDRs across tenants remain for source-registration validation to enforce.)
+
+### Verified
+- **`tests/source-config-cross-tenant-ip.test.ts`** (10/10): single-tenant IPs still resolve; a two-tenant IP resolves to **neither** (order-independent); same-tenant duplicates still resolve and aren't flagged; identical cross-tenant CIDRs are refused. The collision logic is shared by the refresh and the test hook, so the test drives the real routing; reverting to last-wins reproduces the misrouting. tsc clean; full security-regression gate green (1210/0).
+
 ## [2.563.0] - 2026-07-25
 
 ### Fixed (read-only `viewer` could write log telemetry via the OCSF import endpoint)
