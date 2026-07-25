@@ -447,8 +447,18 @@ export function fireIocAlert(log: any, tenantId: string, hitValue: string, kind:
   pipelineStats.correlationMatches++;
   const iocTs = new Date((log as any).timestamp ?? Date.now()).getTime();
   const iocBucket = Math.floor(iocTs / (5 * 60_000));
+  // Dedup on the MATCHED IOC's canonical stored value, NOT hitValue. hitValue is the
+  // address as it appeared in the LOG; for an IPv6 indicator the matcher indexes
+  // every canonical variant (compressed/expanded — canonicalIpVariants), so two logs
+  // spelling the SAME indicator differently (e.g. "2001:db8::1" vs
+  // "2001:db8:0:0:0:0:0:1") both match but would hash to DIFFERENT fingerprints,
+  // defeating the ON CONFLICT dedup and double-firing one indicator hit. matchedIoc.value
+  // is the row's single (lowercased) spelling, so all variants collapse to one
+  // fingerprint. (Same rationale as the detection_count UPDATE below; domains index
+  // under one key so hitValue === matchedIoc.value there — no behavior change.)
+  const iocDedupValue = (matchedIoc.value || hitValue || "").toLowerCase();
   const iocFingerprint = createHash("sha256")
-    .update(`${tenantId}:ioc:${hitValue}:${iocBucket}`)
+    .update(`${tenantId}:ioc:${iocDedupValue}:${iocBucket}`)
     .digest("hex").slice(0, 32);
   db.execute(sql`
     INSERT INTO alerts (
