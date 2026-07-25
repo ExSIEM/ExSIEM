@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.546.0] - 2026-07-25
+
+### Fixed (backlog #175) — a long-range ExQL `tail N` returned the N NEWEST rows, i.e. exactly `head N`
+- **Why it mattered:** `head N` and `tail N` select from **opposite ends** of a result. The single-tier path was corrected earlier, but the moment a query is long-range enough to fan out to the **ClickHouse / cold-Parquet** tiers, the merge path took over — and it was head-oriented end to end: every tier was **read** newest-first, and all three tier merges kept `.slice(0, N)`. So `logs last 90d | tail 20` silently returned the same 20 rows as `head 20`. That's the case a `tail` is *most often* asked for (the oldest rows are precisely what lives in the historical tiers), and it failed **silently** — no error, no partial-result warning, just the wrong end of the range.
+- **Fix — both halves, because either alone is insufficient:**
+  1. **Read each tier from the tail-side end.** ClickHouse's `orderDir` now flips for a tail (`tierReadsOldestFirst`, an XOR of "is a tail" and "display order is ascending", so `tail` + `sort … asc` correctly flips *back*), and `searchColdTier` gained an `order: "newest" | "oldest"` input that walks `log_object_references` by `partitionDate` **ascending** so a limit-truncated cold scan reaches the genuinely-oldest partitions.
+  2. **Cut the tail-side N at the merge.** All three merge sites (`hot+CH`, the CH→cold gap-fill, and the cold-only branch) now go through `sliceTierEnd`, which takes the **last** N of the display-sorted pool for a tail and the first N for a head.
+  - Also corrected the cold-tier **fetch gate**: `requestedLimit - rows.length > 0` is a fill-the-page test that assumes the already-merged rows win — true for `head`, but **inverted** for `tail`, where cold holds the oldest rows and can displace every merged row. In tail mode the cold tier is always consulted, for the full N.
+- **Unchanged for `head`/default/`sort`:** the flags are byte-for-byte no-ops outside tail mode (`tierReadsOldestFirst(false, asc) === asc`, `sliceTierEnd(arr, n, false) === arr.slice(0, n)`), and the pre-existing `sort timestamp asc` ascending-fetch behaviour is preserved.
+- **Verified:** new **`tests/exql-tail-fanout.test.ts` (20/20**, wired into CI): both pure helpers across every head/tail × asc/desc combination, plus an **end-to-end simulation** of a two-tier `tail 3` that returns the 3 oldest (`[3,2,1]`) where `head 3` returns `[10,9,8]` — and a guard proving a *cut-only* fix still returns the wrong rows (`[6,5,4]`), because the ascending tier **read** is what puts the right rows in the pool at all. `tsc --noEmit` clean; smoke **13,882/0**; `exql-count-fanout` 19/19 and `exql-aggregation-coverage` 11/11 unchanged.
+- **Scope note:** `tests/exql-search.test.ts` (the live-Postgres ExQL job) was not run locally — this container has no Postgres; CI runs it.
+
 ## [2.545.0] - 2026-07-25
 
 ### Fixed (multi-recipient alert emails disclosed every recipient's address to the others)

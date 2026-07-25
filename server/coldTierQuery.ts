@@ -16,7 +16,7 @@
  */
 import { db } from "./db";
 import { logObjectReferences } from "@shared/schema";
-import { and, eq, gte, lte, desc, inArray, sql } from "drizzle-orm";
+import { and, eq, gte, lte, asc, desc, inArray, sql } from "drizzle-orm";
 import { gunzipSync } from "node:zlib";
 import path from "node:path";
 import fs from "node:fs/promises";
@@ -44,6 +44,14 @@ export interface ColdSearchInput {
   columns?: string[];
   /** Max files to inspect — guard against an unbounded scan. */
   maxFiles?: number;
+  /**
+   * Which END of the time range to scan first when `limit` truncates the read.
+   * "newest" (default) walks partitions newest-first — right for `head N`.
+   * "oldest" walks oldest-first, which is what an ExQL `tail N` needs: the
+   * genuinely-oldest rows are in the OLDEST partitions, and a newest-first scan
+   * that fills `limit` would never reach them.
+   */
+  order?: "newest" | "oldest";
 }
 
 export interface ColdSearchResult {
@@ -132,7 +140,9 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
   // share the same Parquet/NDJSON encoding and are queried identically.
   const refs = await db.select().from(logObjectReferences)
     .where(and(...conds))
-    .orderBy(desc(logObjectReferences.partitionDate))
+    .orderBy(input.order === "oldest"
+      ? asc(logObjectReferences.partitionDate)
+      : desc(logObjectReferences.partitionDate))
     .limit(maxFiles);
 
   // ── 2. Resolve each ref to a local path ──────────────────────────────

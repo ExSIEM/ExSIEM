@@ -3702,7 +3702,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         const useDistinctOnDedup = dedupPipeAhead && dedupIsDbField && !eventstatsBeforeDedup;
         const dedupCol = useDistinctOnDedup ? (securityLogs as any)[dedupField!] : null;
 
-        // ── `tail N` end-selection fix (single-tier / non-fan-out path) ──────────
+        // ── `tail N` end-selection ───────────────────────────────────────────────
         // A plain `... | tail N` (no head, not pooled, not aggregated) must return the
         // OLDEST N rows — the opposite end from `head N`. The fetch below limits to N in
         // the natural newest-first order, so the later `slice(-N)` (line ~3840) is a
@@ -3710,11 +3710,15 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // `head N`. Reverse the DB fetch order so it returns the oldest N directly
         // (bounded at N — no full-table scan); rows are restored to newest-first in
         // memory after post-processing so output ordering matches head / the pooled-tail
-        // path (line ~3741). When the query is long-range enough to fan out to the
-        // ClickHouse / cold Parquet tiers, multi-tier tail reversal is NOT yet supported
-        // (those merges are head-oriented), so keep the existing behavior for that rare
-        // combination rather than mix tiers incorrectly — this guard also keeps the
-        // head/default and fan-out paths byte-identical.
+        // path (line ~3741).
+        //
+        // This also holds across the ClickHouse / cold-Parquet FAN-OUT: each tier is
+        // fetched from the tail-side end (CH `orderDir` flipped, cold scanned
+        // oldest-partition-first) and the merges take the tail-side N — see
+        // `sliceTierSelection` below. Generalizing it matters most exactly there: the
+        // fan-out window is the historical data a `tail N` is usually asking for, and
+        // the head-oriented merge returned the N NEWEST rows for a query that asked
+        // for the oldest.
         // Allow a `tail` optionally FOLLOWED by head/tail pipes (e.g. `tail N | head M`).
         // Only a `head` BEFORE the tail forces the display-order path: that case
         // (`head M | tail N`) already fetches the correct newest-M pool. Without this,
@@ -3725,20 +3729,15 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         const firstTailIdx = parsed.pipes.findIndex(p => p.type === "tail");
         const headBeforeTail = firstTailIdx >= 0 &&
           parsed.pipes.some((p, i) => p.type === "head" && i < firstTailIdx);
-        let tailOnlyPlain = !needsPool && !aggPipe && !skipDbAgg
+        const tailOnlyPlain = !needsPool && !aggPipe && !skipDbAgg
           && firstTailIdx >= 0
           && !headBeforeTail;
-        if (tailOnlyPlain && clickhouse.isEnabled && parsed.timeRange?.start) {
-          let boundaryDays = CH_FANOUT_DAYS;
-          try {
-            if (tenantId) {
-              const { getWarmRetentionDays } = await import("./storageTieringEngine");
-              boundaryDays = Math.min(CH_FANOUT_DAYS, await getWarmRetentionDays(tenantId));
-            }
-          } catch { /* keep CH_FANOUT_DAYS on error */ }
-          const longRange = (Date.now() - parsed.timeRange.start.getTime()) > boundaryDays * 86_400_000;
-          if (longRange || _CH_PRIMARY_ON) tailOnlyPlain = false; // fan-out would engage
-        }
+
+        const sliceTierSelection = (arr: any[], n: number): any[] => sliceTierEnd(arr, n, tailOnlyPlain);
+        // Historical tiers must be READ from the tail-side end too, or the merge can
+        // only ever choose among rows from the wrong end of the range.
+        const tierFetchOldestFirst = tierReadsOldestFirst(tailOnlyPlain, tierSortAsc);
+        const coldFetchOrder: "newest" | "oldest" = tierFetchOldestFirst ? "oldest" : "newest";
         const plainOrderCol = !tailOnlyPlain ? orderCol
           : sortPipe?.type === "timeline" ? asc(securityLogs.timestamp)
           : (sortPipe && sortFieldIsDB) ? (sortPipe.args.direction === "asc"
@@ -3933,7 +3932,9 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // `tail N | head M` return the newest-M of the oldest-N region (not the M
         // globally-newest rows), while leaving plain `tail N` byte-identical (reversing
         // an N-row array before vs after a `tail N` no-op yields the same result).
-        // (Guarded to the non-fan-out path — see tailOnlyPlain above; fan-out never sets it.)
+        // Applies to the fan-out path too: the tier merges below re-sort into display
+        // order and take the tail-side N (sliceTierSelection), so PG's contribution has
+        // to enter that merge in display order like every other tier's.
         if (tailOnlyPlain) rows.reverse();
         // Apply head/tail pipes in pipe order (supports chaining: | head 50 | tail 20)
         for (const pipe of parsed.pipes) {
@@ -3995,6 +3996,13 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           const _srcIpEq = parsed.filters.find(f => f.field === "sourceIp" && f.operator === "=");
           const _dstIpEq = parsed.filters.find(f => f.field === "destinationIp" && f.operator === "=");
           const _ipEitherPair = !!_srcIpEq && !!_dstIpEq && _srcIpEq.value === _dstIpEq.value;
+          // How many rows to ask the cold tier for. `requestedLimit - rows.length` is a
+          // fill-the-page test: it assumes the already-merged rows win, so a full page
+          // needs no cold read. That holds for `head` (PG/CH hold the newest) but
+          // INVERTS for `tail`, where the cold tier holds the oldest rows — exactly the
+          // ones a `tail N` selects. So in tail mode always consult cold, for the full N
+          // (cold rows can displace every merged row, not just top up the page).
+          const coldOnlyWanted = tailOnlyPlain ? requestedLimit : Math.max(0, requestedLimit - rows.length);
           if (useFanout) {
             // Extract simple filter values that ClickHouse understands
             const _levelPipe = parsed.pipes.find(p => p.type === "where" && (p.args as any).field === "level" && (p.args as any).operator === "=");
@@ -4031,7 +4039,10 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 // Fetch oldest-first when the effective sort is `timestamp asc`, so
                 // the genuinely-oldest cold rows are retrieved (not the newest N that
                 // a fixed DESC would return and the asc re-sort could never recover).
-                orderDir: (tierSortAsc && sortField === "timestamp") ? "ASC" : "DESC",
+                // A `tail N` selects from the OPPOSITE end of the display order, so it
+                // flips this: without the flip CH hands back its N newest rows and the
+                // merge below can only choose the newest — `tail` returning `head`.
+                orderDir: (tierFetchOldestFirst && sortField === "timestamp") ? "ASC" : "DESC",
               }),
             ]);
 
@@ -4084,7 +4095,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // in memory — CH only received level/source/sourceIp/search, so without this
             // a long-range `action:denied` returned every historical row unfiltered.
             const chFiltered = filterTierRows(chFresh, tierResidualFilters);
-            rows = sortMergedTierRows(rows.concat(chFiltered)).slice(0, queryLimit);
+            rows = sliceTierSelection(sortMergedTierRows(rows.concat(chFiltered)), queryLimit);
             // CH's count() only applied the pushed-down predicates (level/source/
             // sourceIp/search), so when residual filters are present (action/port/
             // user/protocol/`| where`) chTotal counts the UNFILTERED window — grossly
@@ -4116,7 +4127,10 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             // CH (≤ horizon) and cold (> horizon) never overlap — no double count —
             // and id-dedup against the already-merged rows is belt-and-suspenders.
             const chHorizon = new Date(Date.now() - CH_RAW_TTL_DAYS * 86_400_000);
-            if (tenantId && since != null && since < chHorizon && requestedLimit - rows.length > 0) {
+            // Same fill-the-page vs. tail-mode reasoning as coldOnlyWanted above, but
+            // recomputed here because the CH merge has since changed rows.length.
+            const coldGapWanted = tailOnlyPlain ? requestedLimit : Math.max(0, requestedLimit - rows.length);
+            if (tenantId && since != null && since < chHorizon && coldGapWanted > 0) {
               try {
                 const { searchColdTier } = await import("./coldTierQuery");
                 const qEnd = parsed.timeRange?.end ?? null;
@@ -4132,7 +4146,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                   tenantId,
                   startTime: since,
                   endTime: coldEnd,
-                  limit: Math.max(0, requestedLimit - rows.length),
+                  limit: coldGapWanted,
+                  order: coldFetchOrder,
                   textContains: gSearch as string | undefined,
                   filters: {
                     level: gLevel as string | undefined,
@@ -4164,7 +4179,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                   }));
                 const gapFiltered = filterTierRows(gapNorm, tierResidualFilters);
                 if (gapFiltered.length > 0) {
-                  rows = sortMergedTierRows(rows.concat(gapFiltered)).slice(0, requestedLimit);
+                  rows = sliceTierSelection(sortMergedTierRows(rows.concat(gapFiltered)), requestedLimit);
                   totalCount += gapFiltered.length;
                   (fanoutMeta as any) = {
                     ...(fanoutMeta as any),
@@ -4181,12 +4196,15 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 log.warn(`cold-tier gap-fill after CH fan-out failed: ${String(gapErr)}`);
               }
             }
-          } else if (isLongRange && tenantId && requestedLimit - rows.length > 0) {
+          } else if (isLongRange && tenantId && coldOnlyWanted > 0) {
             // Cold-tier (Parquet / gzip-NDJSON) fan-out for long-range queries
             // when ClickHouse isn't available. Skipped when PG already filled the
             // page (remaining ≤ 0): searchColdTier floors a 0 limit up to 1, so the
             // old code did a needless cold scan that returned 1 row (dropped by the
-            // slice) yet still bumped totalCount by 1. Reads from log_object_references
+            // slice) yet still bumped totalCount by 1. (In `tail` mode the page-full
+            // test doesn't apply — the cold tier holds the OLDEST rows, the ones a
+            // tail selects — so it asks for the full N; see coldGapWanted above.)
+            // Reads from log_object_references
             // with file-level skipping by tenant + time-range, then streams
             // each file through the format-appropriate decoder.
             try {
@@ -4202,7 +4220,8 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                 tenantId,
                 startTime: since,
                 endTime: parsed.timeRange?.end ?? null,
-                limit: Math.max(0, requestedLimit - rows.length),
+                limit: coldOnlyWanted,
+                order: coldFetchOrder,
                 textContains: searchFilter as string | undefined,
                 filters: {
                   level: levelFilter as string | undefined,
@@ -4246,7 +4265,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               const pgIds = new Set(rows.map((r: any) => r.id).filter((v: any) => v != null));
               const coldDeduped = coldFiltered.filter((r: any) => r.id == null || !pgIds.has(r.id));
               // concat instead of spread — see fanout merge above for rationale.
-              rows = sortMergedTierRows(rows.concat(coldDeduped)).slice(0, requestedLimit);
+              rows = sliceTierSelection(sortMergedTierRows(rows.concat(coldDeduped)), requestedLimit);
               totalCount += coldDeduped.length;
               fanoutMeta = {
                 enabled: true,
@@ -7438,6 +7457,29 @@ const AGG_FIELD_TO_CH_COL: Record<string, string> = {
   user: "user", action: "action", protocol: "protocol",
   port: "port", hostname: "hostname", application: "application",
 };
+
+// ── multi-tier `head` / `tail` end-selection (exported for tests) ──────────────
+// A merged tier pool is re-sorted into DISPLAY order before it's cut down to N.
+// `head N` takes the first N of that order; `tail N` takes the last N. Getting the
+// cut right is only half of it — each tier must also be READ from the same end, or
+// the pool never contains the rows the cut is supposed to choose from.
+
+/** Take N from the correct end of a display-sorted pool: head = first N, tail = last N. */
+export function sliceTierEnd<T>(arr: T[], n: number, tailMode: boolean): T[] {
+  if (n <= 0) return [];
+  return tailMode ? arr.slice(-n) : arr.slice(0, n);
+}
+
+/**
+ * Which end each historical tier (ClickHouse / cold Parquet) must be READ from.
+ * XOR of "this is a tail" and "display order is ascending": a `tail` on the default
+ * newest-first display needs the OLDEST rows, while a `tail` on `sort … asc` needs
+ * the newest. Reading the wrong end makes the merge structurally unable to return
+ * the right answer — the rows simply aren't in the pool.
+ */
+export function tierReadsOldestFirst(tailMode: boolean, displayAsc: boolean): boolean {
+  return tailMode !== displayAsc;
+}
 
 /** Extract CH-pushable equality filters; ok:false if ANY filter can't be represented. Exported for tests. */
 export function extractPushableCountFilters(parsed: ParsedQuery): { ok: boolean; level?: string; source?: string; sourceIp?: string; category?: string; search?: string } {
