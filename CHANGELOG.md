@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.542.0] - 2026-07-25
+
+### Added — OTLP detection egress is now observable on `/metrics`
+- **Why:** the exporter's retry (2.529.0) + restart-durable spool (2.539.0) produced health stats (`delivered`, `droppedDelivery`, `droppedOverflow`, `failures`, `retryScheduled`, `retrying`, `spoolActive`) but **nothing exposed them** — an operator relying on OTLP egress to feed a central SOC pipeline had no way to alert on "detections are being lost from egress." This wires those stats into the Prometheus endpoint, the mirror of the ingest SLO series.
+- **Fix — `server/routes/metrics.ts`** now emits an `exsiem_otlp_export_*` block (behind the existing `METRICS_ENABLED`/`METRICS_TOKEN` gate) alongside the ingest and outbound-breaker series:
+  - **`exsiem_otlp_export_dropped_total{reason="delivery"|"overflow"}`** — the SLO series. `delivery` = detections undeliverable after retries were exhausted (**target 0**); `overflow` = shed at the memory/queue bound.
+  - **`exsiem_otlp_export_delivered_total`**, **`_failures_total`** (attempts that failed then retried), **`_retry_scheduled_total`** — lifetime counters.
+  - **`exsiem_otlp_export_queued`** / **`_retrying`** gauges — a rising `retrying` with **`exsiem_otlp_export_spool_active` = 1** means a collector is down but the batches are safely queued/durable (expected, not loss), which distinguishes a recoverable outage from actual drops.
+  - **`exsiem_otlp_export_active`** / **`_destinations`** — whether the exporter has an env endpoint and/or tenant drains.
+- No behaviour change to the exporter itself — purely reads `getOtlpExportStats()`. The series always exist (zeros when unconfigured) so alerts can bind before egress is enabled.
+- **Verified:** `tests/otlp-export-metrics.test.ts` (10/10, wired into CI): the series are declared and zero when unconfigured; after driving a permanently-failing collector through retry exhaustion, `exsiem_otlp_export_dropped_total{reason="delivery"}` reflects the lost detection and the counters/gauges emit correctly. `tsc --noEmit` clean; smoke **13,882/0**.
+
 ## [2.541.0] - 2026-07-25
 
 ### Fixed (offense/compliance report exports silently dropped in-period incidents)

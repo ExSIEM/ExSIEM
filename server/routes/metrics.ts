@@ -20,6 +20,7 @@ import { isReplicaConfigured, isReplicaHealthy } from "../db";
 import { getDurableAuditWriteFailures } from "../security";
 import { getWorkerRecycles } from "../cluster";
 import { trippedBreakerCount } from "../lib/circuitBreaker";
+import { getOtlpExportStats } from "../otlpExporter";
 
 export function metricsEnabled(): boolean {
   return process.env.METRICS_ENABLED === "true";
@@ -92,6 +93,36 @@ export function renderPrometheus(): string {
   out += "# TYPE exsiem_outbound_breakers gauge\n";
   out += `exsiem_outbound_breakers{state="open"} ${tb.open}\n`;
   out += `exsiem_outbound_breakers{state="half_open"} ${tb.halfOpen}\n`;
+
+  // ── OTLP detection egress (opt-in exporter: env endpoint and/or tenant drains) ─
+  // The mirror of ingest: detections forwarded OUT to external OTEL collectors. The
+  // SLO series is `exsiem_otlp_export_dropped_total{reason="delivery"}` — detections
+  // that could NOT be forwarded even after retries were exhausted (target: 0). A
+  // rising `retrying` gauge with `spool_active=1` says a collector is down but the
+  // batches are safely queued/durable; a rising delivery-drop says they're being lost.
+  const ox = getOtlpExportStats();
+  out += line("exsiem_otlp_export_active",
+    "1 when the OTLP detection exporter has at least one destination (env endpoint or tenant drain).",
+    "gauge", ox.active ? 1 : 0);
+  out += line("exsiem_otlp_export_destinations",
+    "Configured OTLP export destinations (env endpoint + per-tenant drains).", "gauge", ox.destinations);
+  out += line("exsiem_otlp_export_delivered_total",
+    "Detections successfully forwarded to an OTLP collector.", "counter", ox.delivered);
+  out += "# HELP exsiem_otlp_export_dropped_total Detections dropped from egress by reason. delivery=undeliverable after retries exhausted (SLO target 0); overflow=shed at the memory/queue bound.\n";
+  out += "# TYPE exsiem_otlp_export_dropped_total counter\n";
+  out += `exsiem_otlp_export_dropped_total{reason="delivery"} ${ox.droppedDelivery}\n`;
+  out += `exsiem_otlp_export_dropped_total{reason="overflow"} ${ox.droppedOverflow}\n`;
+  out += line("exsiem_otlp_export_failures_total",
+    "Failed delivery attempts (each is retried with backoff before any drop).", "counter", ox.failures);
+  out += line("exsiem_otlp_export_retry_scheduled_total",
+    "Batches enqueued for a backoff retry after a failed send.", "counter", ox.retryScheduled);
+  out += line("exsiem_otlp_export_queued",
+    "Detections currently buffered for export (live buffers + pending retries).", "gauge", ox.queued);
+  out += line("exsiem_otlp_export_retrying",
+    "Detections currently awaiting a backoff retry (a non-zero value with a down collector is expected, not loss).",
+    "gauge", ox.retrying);
+  out += line("exsiem_otlp_export_spool_active",
+    "1 when the restart-durable retry spool (OTLP_EXPORT_SPOOL_DIR) is enabled.", "gauge", ox.spoolActive ? 1 : 0);
 
   // ── Capacity state (one series per state, active = 1) ────────────────────
   const state = getCapacityState();
