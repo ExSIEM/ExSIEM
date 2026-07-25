@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.532.0] - 2026-07-25
+
+### Fixed (SOC bulk-export routes bypassed the read scope their list-read siblings enforce)
+An adversarial cross-tenant/authorization audit of the data-egress paths found the isolation model itself clean (no IDOR, no dropped tenant predicate — every export resolves the tenant from the session and `body.tenantId`/`query.tenantId` overrides are all `isSuperAdmin`-gated), but surfaced one within-tenant **scope-enforcement** gap on the SOC bulk-export routes (`server/routes/socOperations.ts`).
+- `requireScope(...)` is how an operator restricts a tenant API key, and it is enforced **only** for API-key auth. The list reads gate on it — `GET /api/iocs` requires `read:ioc`, `GET /api/offenses` requires `read:offenses` — but `GET /iocs/export` (which dumps up to 100k active IOCs: value, type, threatLevel, confidence, source, description) and `GET /offenses/:id/export` were mounted with only `isAuthenticated` + `enforceTenantIsolation`. So a key scoped **without** the read scope (e.g. `write:ioc` only) was refused by `GET /api/iocs` (`403 insufficient_scope`) yet could still dump the tenant's entire IOC set through the export route — a silent scope bypass on the highest-volume egress path, also reachable at the `/api/soc` and `/api/v1` mounts. The query is correctly tenant-scoped, so this is an authorization-enforcement gap, **not** a cross-tenant leak.
+- **Fix**: gate both export routes on the same scope as their read siblings — `requireScope("read:ioc")` and `requireScope("read:offenses")`. `requireScope` is already imported and used throughout the file (`respond:actions` on the response routes).
+
+### Verified
+- **`tests/export-scope-gate.test.ts`** (7/7): both export routes carry their scope gate, and the list reads still gate on the matching scope so export and read stay in lock-step (reverting either gate reproduces the failure). tsc clean.
+
 ## [2.531.0] - 2026-07-25
 
 ### Fixed (IOC-match alert dedup keyed on the log spelling, not the canonical indicator — duplicate alerts for one IPv6 IOC)
