@@ -16234,7 +16234,13 @@ Be specific, actionable, and concise. Use security terminology.`;
           onSuccess: s.onSuccess,
           onFailure: s.onFailure,
           timeoutSeconds: s.timeoutSeconds,
-          resolvedConfig,
+          // Redact secret-keyed fields before returning, exactly like every other
+          // route that emits a step's actionConfig (create/update/list). This dry-run
+          // preview was the one read path that skipped it; redacting the RESOLVED
+          // config masks a secret whether it sits in the stored config or a template
+          // resolved one in from context. (unresolvedTemplates is computed above from
+          // the un-redacted copy so template detection is unaffected.)
+          resolvedConfig: redactActionConfigSecrets(resolvedConfig),
           unresolvedTemplates: unresolved,
           wouldExecute: true,
         };
