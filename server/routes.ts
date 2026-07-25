@@ -162,7 +162,7 @@ import { resolve as pathResolve, dirname as pathDirname, sep as pathSep } from '
 import { existsSync, readFileSync } from 'fs';
 import { generateInstaller, INSTALLER_OS_LIST, AGENT_VERSION, RUNTIME_JS, NODE_DIST_VERSION, type InstallerOs, type RuntimeFile } from './agentInstaller';
 import { fileURLToPath } from 'url';
-import { loadAllCollectors, loadCollectorById, createCollector, updateCollector, deleteCollector, testCollectorConnectivity, runCollectorPoll } from './edrCollectors';
+import { loadAllCollectors, loadCollectorById, createCollector, updateCollector, deleteCollector, testCollectorConnectivity, runCollectorPoll, EXTRA_CONFIG_SECRET_KEY_RE } from './edrCollectors';
 import * as maxmind from './maxmindService';
 import { applySecurityMiddleware } from './securityHardening';
 import { syslogDropStats, getSyslogFairnessStats } from './syslogServer';
@@ -19322,11 +19322,13 @@ Be specific, actionable, and concise. Use security terminology.`;
     // cleartext. Mask secret-ish keys inside extraConfig on every response; PUT
     // restores placeholders from the stored row so a round-trip can't wipe a secret.
     const EDR_MASK = "***";
-    const EDR_SECRET_KEY_RE = /secret|token|password|passphrase|credential|private[_-]?key|access[_-]?key|api[_-]?key/i;
+    // Same secret-key set as the at-rest encryption (edrCollectors.EXTRA_CONFIG_SECRET_KEY_RE).
+    // Shared so masking and encryption can't drift — a key masked here but not encrypted
+    // there would be stored in cleartext while the operator sees a mask.
     const redactExtraConfig = (e: any) =>
       e && typeof e === "object" && !Array.isArray(e)
         ? Object.fromEntries(Object.entries(e).map(([k, v]) =>
-            [k, EDR_SECRET_KEY_RE.test(k) && v != null && v !== "" ? EDR_MASK : v]))
+            [k, EXTRA_CONFIG_SECRET_KEY_RE.test(k) && v != null && v !== "" ? EDR_MASK : v]))
         : e;
     const redactCollector = (c: any) => ({
       ...c,

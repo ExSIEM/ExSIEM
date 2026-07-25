@@ -226,13 +226,21 @@ function safeDecrypt(value: string | null | undefined): string | null {
 // (secret/password/token/privatekey) at write, decrypt at read — mirroring
 // cloudApiPoller.encryptPollCredentials for customHeaders. Non-secret keys (region,
 // zoneId, org, projectId, …) pass through untouched.
-const EXTRA_SECRET_KEY_RE = /secret|password|token|privatekey|priv[_-]?key/i;
+// SINGLE source of truth for "this extraConfig key names a secret". Used by BOTH the
+// at-rest encryption (encryptExtraConfig, below) AND the response masking
+// (redactExtraConfig in routes.ts, which imports this). They MUST be identical: a key
+// masked in responses but not encrypted at rest is written to the DB in cleartext while
+// the operator sees "***" and reasonably believes it's protected. This list was
+// previously narrower than the mask list (`/secret|password|token|privatekey|priv[_-]?key/`),
+// so `private_key`/`private-key` (canonical GCP/PKCS8 field), `api_key`/`apiKey`,
+// `passphrase`, `credential`, and `access_key` were masked-but-cleartext at rest.
+export const EXTRA_CONFIG_SECRET_KEY_RE = /secret|token|password|passphrase|credential|private[_-]?key|access[_-]?key|api[_-]?key/i;
 
 export function encryptExtraConfig(cfg: Record<string, string> | null | undefined): Record<string, string> {
   if (!cfg || typeof cfg !== "object") return {};
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(cfg)) {
-    out[k] = (EXTRA_SECRET_KEY_RE.test(k) && typeof v === "string" && v && !isEncrypted(v)) ? encryptField(v) : v;
+    out[k] = (EXTRA_CONFIG_SECRET_KEY_RE.test(k) && typeof v === "string" && v && !isEncrypted(v)) ? encryptField(v) : v;
   }
   return out;
 }
