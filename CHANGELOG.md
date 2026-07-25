@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.541.0] - 2026-07-25
+
+### Fixed (offense/compliance report exports silently dropped in-period incidents)
+An adversarial audit of the reporting/compliance/executive-metrics path confirmed it is otherwise sound (compliance evidence queries are tenant-scoped and fail-closed, MTTR excludes reopened items correctly, CSV formula-injection is defanged, the failed-login ILIKE group is properly parenthesised) and surfaced one correctness defect in the report export.
+- The offense branch of `GET /api/reports/:id/download[.csv|.json]` fetched `storage.getOffenses()` — the **500 most-recently-updated** offenses (`ORDER BY last_updated DESC LIMIT 500`) — and **then** filtered by `firstSeen` in JS. So for a tenant with >500 offenses, or one whose recent bulk status/assignment updates bumped older offenses' `last_updated` into the top 500, in-period offenses fell outside the fetched page and were silently omitted: a monthly / compliance / executive report rendered **"0 incidents"** (HTTP 200, row-count 0, `truncated=true`) for a period that actually had incidents — corrupting the most important evidence type, while the sibling **alert** branch already windowed correctly in SQL.
+- **Fix** (`server/routes.ts`): replace the `getOffenses()`-then-JS-filter with a tenant-scoped SQL query that windows on `first_seen`, orders by `first_seen DESC`, and caps at 5000 — mirroring the alert branch and preserving the exact output columns.
+
+### Verified
+- **`tests/report-offense-window.test.ts`** (3/3, db-simulation CI job): proven **live against real Postgres** — with 501 recently-updated out-of-period offenses crowding the top-500 page plus 3 in-period offenses carrying an old `last_updated`, the old page-then-JS-filter approach returns **0** in-period rows (the bug) while the new SQL window returns all **3**. tsc clean.
+
 ## [2.540.0] - 2026-07-25
 
 ### Fixed (SSE live streams never re-validated the session — revocation/deactivation bypassed)
