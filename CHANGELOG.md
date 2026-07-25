@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.534.0] - 2026-07-25
+
+### Fixed (API-key read-scope floor left SOAR playbooks and the security/audit surface unconfined)
+An adversarial audit of the authentication/session/API-key/MFA surface confirmed the primary auth is well-hardened (every secret compare uses `crypto.timingSafeEqual` with a length pre-check, tokens use CSPRNG `randomBytes`/`randomUUID`, API keys are SHA-256-hashed and looked up by hash, MFA is required and replay-protected, sessions regenerate on every privilege transition) and surfaced one remaining confused-deputy gap of the same class as the 2.532.0 export fix.
+- `keyAllowsReadToPath` (`server/apiKeyService.ts`) gates sensitive read namespaces so a scoped key can't inherit the owner role's full read surface, but it returns **allow** for any namespace it doesn't list. Two sensitive surfaces were **unmapped**: `GET /api/soar/playbooks` (playbook definitions embed `api_call`/`webhook` step configs — endpoint URLs, auth headers/tokens — and script bodies) and the `/api/security` audit surface (`audit-events` / `login-events` / active `sessions` / `lockouts`, plus the `/api/audit-events` alias). So a key an operator scoped to e.g. `read:logs` was correctly refused `GET /api/audit` (needs `read:audit`) yet still returned **200** for `/api/soar/playbooks` and the `/api/security` audit trail — a read the key's advertised scope never granted.
+- **Fix**: add both to `READ_SENSITIVE_PATH_RULES` — `/api/soar` + `/api/playbooks` + `/api/mobile/playbooks` require `read:soar`/`manage:soar` (mirroring the write floor), and the audit rule now covers `/api/security` + `/api/audit-events` (`read:audit`/`manage:config`). The prefix match uses `pre + "/"`, so `/api/security` does **not** capture `/api/security-logs` (raw log data stays under `read:logs`).
+
+### Verified
+- **`tests/apikey-read-floor-soar-audit.test.ts`** (27/27): a `read:logs` key is denied the SOAR and security/audit surfaces while `read:soar`/`read:audit` are allowed; raw log data (`/api/security-logs`, `/api/logs`) and unmapped long-tail routes are **not** over-restricted; empty-scope and `admin`-scope keys still bypass; and every scope the rule names is a real catalog scope. tsc clean.
+
 ## [2.533.0] - 2026-07-25
 
 ### Fixed (deleteSecureBackup reported success while the file physically persisted — false erasure attestation)
