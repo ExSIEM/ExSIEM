@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.562.0] - 2026-07-25
+
+### Fixed (agent OTLP receiver config keys were rejected by the server; stale ExQL gate invariant)
+Restored the shared `security-regression` gate to green (1210/0) by closing two long-standing failures whose code and invariant halves had drifted apart in earlier partial work.
+- **Agent↔server config contract drift**: `agent/exsiem-agent.js` lists `enableOtlp`/`otlpPort`/`otlpBind`/`otlpMaxBodyMb` in `REMOTE_CONFIG_KEYS` (server-pushable) and runs an OTLP/HTTP receiver from them, but `updateAgentConfigSchema` (which is `.strict()` on the push path) never defined them — so a config push that enabled the receiver **failed validation**, and an operator could not remotely configure it. Added the four keys with types/bounds matching the agent's own usage (`otlpPort` 1–65535 default 4318; `otlpBind` string, loopback default; `otlpMaxBodyMb` 1–1024 default 16; `enableOtlp` boolean).
+- **Stale invariant**: ExQL's cold-tier fan-out ordering was refined from the raw `tierSortAsc` to `tierFetchOldestFirst = tierReadsOldestFirst(tailOnlyPlain, tierSortAsc)` (correctly handling tail queries), but the gate still pinned the old expression. The code is *more* correct — a plain `timestamp asc` sort still fetches ClickHouse rows oldest-first — so the invariant was updated to the current expression (plus the `tierReadsOldestFirst` wiring), not the code.
+
+### Verified
+- **`tests/agent-otlp-config-schema.test.ts`** (15/15): `updateAgentConfigSchema` accepts a valid OTLP config, enforces the port/body bounds, and covers every OTLP key the agent advertises in `REMOTE_CONFIG_KEYS`; reverting the schema keys re-breaks it. Full `security-regression` gate: **1210 passed, 0 failed**. tsc clean.
+
 ## [2.561.0] - 2026-07-25
 
 ### Fixed (report-template PATCH allowed mass-assignment of server-managed columns)
