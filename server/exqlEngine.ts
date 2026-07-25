@@ -7233,9 +7233,15 @@ function buildCondition(table: any, filter: Filter): any {
       const sep = raw.includes("|") ? "|" : ",";
       const terms = raw.split(sep).map(t => t.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
       if (terms.length === 0) return sql`1=1`;
-      // If all terms are numeric, use exact integer IN list (avoids ILIKE on numeric columns)
+      // If all terms are numeric, use exact integer IN list (avoids ILIKE on numeric
+      // columns) — but NOT for `message`: it holds full log lines, so an integer IN
+      // list against it compiles to `message IN ('4624','4625')` (exact string
+      // equality on a whole line), which can never hit → a silent 0-row false
+      // negative for a realistic hunt like `message in 4624,4625` (Windows Event IDs)
+      // or `message in 22,3389` (ports named in raw text). Route `message` to the
+      // substring branch below regardless of term shape.
       const nums = terms.map(Number);
-      if (nums.every(n => !isNaN(n) && isFinite(n))) {
+      if (validField !== "message" && nums.every(n => !isNaN(n) && isFinite(n))) {
         return inArray(col as any, nums);
       }
       // The free-text `message` column stores full log lines, so an IN list of
