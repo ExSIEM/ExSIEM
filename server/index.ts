@@ -921,6 +921,11 @@ async function startServer(): Promise<void> {
     // Start syslog receiver (UDP + TCP, SO_REUSEPORT allows all workers to bind)
     startSyslogServer();
 
+    // Start OTLP exporter (egress) — forwards detection alerts to an external
+    // OTEL collector as OTLP logs. No-op unless ENABLE_OTLP_EXPORT=true.
+    try { const { startOtlpExporter } = await import("./otlpExporter"); startOtlpExporter(); }
+    catch (e: any) { startLog.warn(`OTLP exporter start failed: ${e?.message ?? String(e)}`); }
+
     // Report this worker's batch-writer stats to the cluster primary every 5 seconds
     setInterval(() => {
       const s = batchLogWriter.getStats();
@@ -1006,6 +1011,10 @@ async function startServer(): Promise<void> {
         const { stopOtlpGrpcServer } = await import("./otlpGrpc");
         stopOtlpGrpcServer();
       } catch (e: any) { log(`otlpGrpc stop failed: ${e?.message}`); }
+      try {
+        const { stopOtlpExporter } = await import("./otlpExporter");
+        stopOtlpExporter();
+      } catch (e: any) { log(`otlpExporter stop failed: ${e?.message}`); }
 
       // Stop WebSocket server and ingest forwarder before log writer
       try { wsManager.shutdown(); } catch (e: any) { log(`wsManager shutdown failed: ${e?.message}`); }

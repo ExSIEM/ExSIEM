@@ -2,6 +2,26 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.525.0] - 2026-07-25
+
+### Added — OTLP exporter (egress): forward detection alerts to an external OTEL collector
+- **Why:** the OTLP work so far was all *ingest* (receivers). This adds the mirror direction — ExSIEM as a *source* in an OTEL pipeline. With it on, every streaming detection alert is forwarded to an external OpenTelemetry collector/backend (Grafana/Loki, Tempo, a downstream Collector, a managed observability platform) as an OTLP/HTTP **log**, so detections land next to the rest of an org's telemetry. (This is the exporter half of the request that the receivers covered; it also lays the groundwork for backlog #226's broader live-delivery.)
+- **`server/otlpExporter.ts` (new).** Converts an alert → an OTLP `ExportLogsServiceRequest` (`service.name=exsiem`, scope `exsiem.detection`; severity mapped to the OTLP band — critical→FATAL 21, high→ERROR 17, medium→WARN 13, low/info→INFO 9; rule id/name, source, tenant as record attributes; the alert message as the log body). Timestamps use **BigInt** nanoseconds so `ms×1e6` doesn't lose precision past 2^53 (mirrors the receiver).
+- **Non-blocking + best-effort.** Alerts enqueue into a **bounded** in-memory buffer (10k cap; overflow drops + counts) and a timer flushes them as one batched request — the detection hot path (`realtimePipeline`'s `RULE_MATCH_IMMEDIATE`) only does a cheap `isOtlpExportActive()` boolean + enqueue, never touching the network. A slow/broken collector can't back-pressure ingest or grow memory; failed batches are dropped + counted (at-least-once with a durable spool is a follow-on).
+- **SSRF-safe.** Delivery goes through `safeFetchJson` — the same guard the data-export webhooks use — which pins the guard-resolved IP, refuses 3xx redirects, and blocks private/loopback/metadata hosts.
+- **Opt-in, env-gated** (per-tenant DB config is a deliberate follow-on): `ENABLE_OTLP_EXPORT=true`, `OTLP_EXPORT_ENDPOINT=…/v1/logs`, optional `OTLP_EXPORT_HEADERS` (JSON, e.g. auth), `OTLP_EXPORT_TIMEOUT_MS` (5s), `OTLP_EXPORT_BATCH_MAX` (100), `OTLP_EXPORT_FLUSH_MS` (2000). Started from boot alongside the other telemetry listeners; flushed + stopped in graceful shutdown.
+- **Verified:** `tests/otlp-exporter.test.ts` (new, **18 passed, 0 failed**) — severity mapping, BigInt-precise `timeUnixNano`, attribute/envelope shape, no-op when inactive, buffer-below-threshold, auto-flush at `batchMax` (one request, all records), drained-queue stats, and failed/throwing-sender drop-and-count (no crash, no retry storm). Registered in CI; `tsc --noEmit` clean; smoke **13,882/0** (pipeline still boots with the tap wired but disabled by default).
+- **Scope:** forwards streaming single-event alerts (the live `RULE_MATCH_IMMEDIATE` signal). Threshold/batch-created alerts, per-tenant destinations, and durable retry are follow-ons.
+
+## [2.524.0] - 2026-07-24
+
+### Added — OTLP/gRPC health check + reflection (`grpc.health.v1.Health`, `list_services`)
+- **Why:** the OTLP/gRPC endpoint (`:4317`, shipped 2.523.0) served only the three `Export` methods. Two standard gRPC infrastructure services make it *deployable* and *discoverable*: a **health check** (so k8s liveness/readiness probes and gRPC load balancers can tell if it's serving) and **server reflection** (so `grpcurl … list` can enumerate the services without a local `.proto`). Both are added to `server/otlpGrpc.ts` — still **no `@grpc/grpc-js`**, hand-rolled on Node `http2`.
+- **`grpc.health.v1.Health/Check`** → responds `HealthCheckResponse{ status = SERVING }`. The process answering means it's up, so a probe against `:4317` now succeeds. Requires no auth (it's liveness, not ingest).
+- **`grpc.reflection.v1.ServerReflection/ServerReflectionInfo`** (and `v1alpha`) → answers a `list_services` request with all advertised services (the three OTLP `Export` services + health + reflection), so `grpcurl -plaintext host:4317 list` works. File-descriptor lookups (`grpcurl describe`/dynamic call) are intentionally **not** provided — OTLP collectors don't need them and it would mean shipping compiled descriptors; those requests get a clean `ErrorResponse{ UNIMPLEMENTED }`.
+- Both are single-message responses that reuse the existing gRPC framing/trailer path; unknown methods still return `UNIMPLEMENTED`. The boot log now notes `+ health/reflection`.
+- **Verified:** `tests/otlp-grpc.test.ts` extended to **16 passed, 0 failed** — Health/Check → SERVING (no auth), reflection `list_services` returns the service list, and a file-descriptor request returns the error response. tsc clean.
+
 ## [2.523.0] - 2026-07-24
 
 ### Added — OTLP/gRPC receiver on :4317 — the last piece of native OTEL ingest (increment 4 of N, feature complete)

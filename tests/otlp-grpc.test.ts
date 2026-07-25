@@ -141,6 +141,23 @@ async function run() {
     check(r8.status === "0" && ingested.length === 0, "metrics method routes; empty → OK no ingest", `${r8.status} ${ingested.length}`);
     const r9 = await grpcCall("/opentelemetry.proto.collector.trace.v1.TraceService/Export", grpcFrame(Buffer.alloc(0)), { "x-api-key": "goodkey" });
     check(r9.status === "0", "traces method routes; empty → OK", r9.status);
+
+    // 9. Health check (no auth needed) → OK + HealthCheckResponse status=SERVING(1).
+    const r10 = await grpcCall("/grpc.health.v1.Health/Check", grpcFrame(Buffer.alloc(0)), {});
+    check(r10.status === "0" && r10.body.length === 7 && r10.body[5] === 0x08 && r10.body[6] === 0x01,
+      "Health/Check → SERVING", `${r10.status} ${r10.body.toString("hex")}`);
+
+    // 10. Reflection list_services (field 6) → our service names in the response.
+    const listReq = grpcFrame(Buffer.concat([tag(6, 2), vint(0)])); // list_services = ""
+    const r11 = await grpcCall("/grpc.reflection.v1.ServerReflection/ServerReflectionInfo", listReq, {});
+    check(r11.status === "0" && r11.body.includes(Buffer.from("LogsService")) && r11.body.includes(Buffer.from("grpc.health.v1.Health")),
+      "reflection list_services → service list", `${r11.status} ${r11.body.toString("utf8").replace(/[^\x20-\x7e]/g, ".")}`);
+
+    // 11. Reflection non-list (file_containing_symbol, field 4) → error_response.
+    const fileReq = grpcFrame(Buffer.concat([tag(4, 2), vint(3), Buffer.from("foo")]));
+    const r12 = await grpcCall("/grpc.reflection.v1.ServerReflection/ServerReflectionInfo", fileReq, {});
+    check(r12.status === "0" && r12.body.includes(Buffer.from("only list_services")),
+      "reflection file lookup → error_response", `${r12.status} len=${r12.body.length}`);
   } finally {
     stopOtlpGrpcServer();
   }

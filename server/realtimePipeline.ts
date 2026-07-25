@@ -29,6 +29,7 @@ import { storage } from "./storage";
 import { scanLogForHoneyTokens, startHoneyTokenScanner } from "./deceptionEngine";
 import { createHash } from "crypto";
 import { wsManager } from "./websocket";
+import { isOtlpExportActive, exportAlert } from "./otlpExporter";
 import { checkPlaybookTriggers } from "./soarEngine";
 import { db } from "./db";
 import { correlationRules, alerts, offenses, iocEntries, aiInsights as aiInsightsTable } from "@shared/schema";
@@ -1221,15 +1222,27 @@ function evaluateLogImmediate(entry: BatchLogEntry): void {
     pipelineStats.correlationMatches++;
 
     // Immediate WebSocket broadcast — UI shows alert before DB write
+    const _alertTs = (entry.timestamp instanceof Date ? entry.timestamp : new Date()).toISOString();
     wsManager.broadcastToTenant(tenantId, "RULE_MATCH_IMMEDIATE", {
       ruleId: rule.id,
       ruleName: rule.name,
       severity: rule.severity,
       message: entry.message?.substring(0, 300) ?? "",
       source: entry.source ?? "unknown",
-      timestamp: (entry.timestamp instanceof Date ? entry.timestamp : new Date()).toISOString(),
+      timestamp: _alertTs,
       tenantId,
     });
+
+    // OTLP egress: forward this detection to an external OTEL collector as an OTLP
+    // log (off by default; cheap boolean when disabled). Non-blocking best-effort
+    // enqueue — never touches the network on the hot path.
+    if (isOtlpExportActive()) {
+      exportAlert({
+        ruleId: rule.id, ruleName: rule.name, severity: rule.severity,
+        message: entry.message?.substring(0, 300) ?? "", source: entry.source ?? "unknown",
+        timestamp: _alertTs, tenantId,
+      });
+    }
 
       // Async DB write — rate-limited to prevent pool exhaustion under burst traffic.
       // Skipped checks are handled by the batch correlation path in processLogBatch().

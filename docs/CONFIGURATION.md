@@ -59,6 +59,12 @@ effective_cache_size = 12GB    # 75% of RAM
 | `OTLP_GRPC_PORT` | `4317` | Port for the OTLP/gRPC receiver (the OTLP gRPC standard). |
 | `OTLP_GRPC_BIND` | `0.0.0.0` | Bind address for the OTLP/gRPC receiver. |
 | `OTLP_GRPC_MAX_BODY_MB` | `16` | Max decoded size of a single OTLP/gRPC message. Binds **h2c** (cleartext HTTP/2) — terminate TLS at a proxy or use the exporter's `tls.insecure: true`. |
+| `ENABLE_OTLP_EXPORT` | `false` | Set `true` to forward detection alerts OUT to an external OpenTelemetry collector as OTLP/HTTP logs (ExSIEM as an OTEL source). |
+| `OTLP_EXPORT_ENDPOINT` | — | The collector's OTLP/HTTP logs URL, e.g. `https://collector.example.com/v1/logs`. Required when export is enabled. |
+| `OTLP_EXPORT_HEADERS` | — | Optional JSON object of extra request headers, e.g. `{"authorization":"Bearer <token>"}`. |
+| `OTLP_EXPORT_TIMEOUT_MS` | `5000` | Per-request delivery timeout. |
+| `OTLP_EXPORT_BATCH_MAX` | `100` | Flush when this many alerts are buffered. |
+| `OTLP_EXPORT_FLUSH_MS` | `2000` | Also flush on this interval. Delivery is SSRF-guarded (private/metadata hosts blocked) and best-effort (overflow/failed batches drop + count; no back-pressure on ingest). |
 
 To receive on the standard syslog port 514 on Ubuntu, either:
 1. Run ExSIEM as root (not recommended), or

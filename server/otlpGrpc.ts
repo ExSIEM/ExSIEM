@@ -103,6 +103,74 @@ function grpcFrame(msg: Buffer): Buffer {
   return Buffer.concat([header, msg]);
 }
 
+const lenField = (field: number, body: Buffer) => Buffer.concat([tag(field, 2), varint(body.length), body]);
+const strField = (field: number, s: string) => lenField(field, Buffer.from(s, "utf8"));
+
+// ── standard gRPC infrastructure services (health + reflection) ─────────────────
+// So the endpoint is deployable behind k8s/gRPC load balancers (Check) and
+// discoverable with `grpcurl … list` (reflection list_services). Full
+// file-descriptor reflection (grpcurl describe/call) is intentionally not
+// provided — OTLP collectors don't need it, and it would require shipping
+// compiled descriptors.
+const HEALTH_CHECK_PATH = "/grpc.health.v1.Health/Check";
+const REFLECTION_PATHS = new Set([
+  "/grpc.reflection.v1.ServerReflection/ServerReflectionInfo",
+  "/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo",
+]);
+
+// grpc.health.v1 HealthCheckResponse { ServingStatus status = 1 }; 1 = SERVING.
+function encodeHealthResponse(): Buffer { return Buffer.concat([tag(1, 0), varint(1)]); }
+
+// The service names we advertise via reflection: the three OTLP services (derived
+// from the method paths) plus health + reflection itself.
+const ADVERTISED_SERVICES = [
+  ...Object.keys(SERVICES).map((p) => p.slice(1, p.lastIndexOf("/"))),
+  "grpc.health.v1.Health",
+  "grpc.reflection.v1.ServerReflection",
+];
+
+// ServerReflectionResponse { ListServiceResponse list_services_response = 6 }
+//   ListServiceResponse { repeated ServiceResponse service = 1 }
+//     ServiceResponse { string name = 1 }
+function encodeReflectionListResponse(): Buffer {
+  const list = Buffer.concat(ADVERTISED_SERVICES.map((name) => lenField(1, strField(1, name))));
+  return lenField(6, list);
+}
+// ServerReflectionResponse { ErrorResponse error_response = 7 }
+//   ErrorResponse { int32 error_code = 1; string error_message = 2 }
+function encodeReflectionError(): Buffer {
+  const err = Buffer.concat([tag(1, 0), varint(GRPC.UNIMPLEMENTED), strField(2, "only list_services is supported")]);
+  return lenField(7, err);
+}
+
+// Does the FIRST gRPC message frame in `raw` carry protobuf top-level field `field`?
+// Used to detect a ServerReflectionRequest.list_services (field 6) without a full
+// decoder. Tolerant of a malformed frame (returns false).
+function firstFrameHasField(raw: Buffer, field: number): boolean {
+  if (raw.length < 5) return false;
+  const len = raw.readUInt32BE(1);
+  const msg = raw.subarray(5, Math.min(5 + len, raw.length));
+  let p = 0;
+  const readVarint = (): number => {
+    let shift = 0, val = 0, b: number;
+    do { if (p >= msg.length) throw new Error("eof"); b = msg[p++]; val += (b & 0x7f) * Math.pow(2, shift); shift += 7; } while (b & 0x80);
+    return val;
+  };
+  try {
+    while (p < msg.length) {
+      const t = readVarint();
+      const f = Math.floor(t / 8), w = t & 7;
+      if (f === field) return true;
+      if (w === 0) readVarint();
+      else if (w === 2) { const l = readVarint(); p += l; }
+      else if (w === 1) p += 8;
+      else if (w === 5) p += 4;
+      else return false;
+    }
+  } catch { return false; }
+  return false;
+}
+
 // ── server singleton ────────────────────────────────────────────────────────────
 let server: http2.Http2Server | null = null;
 
@@ -151,7 +219,9 @@ export function startOtlpGrpcServer(deps: OtlpGrpcDeps): void {
     if (!ctype.startsWith("application/grpc")) { reply(stream, GRPC.INVALID_ARGUMENT, "expected content-type application/grpc"); return; }
     if (ctype.includes("+json")) { reply(stream, GRPC.UNIMPLEMENTED, "only application/grpc+proto is supported"); return; }
     const svc = SERVICES[path];
-    if (!svc) { reply(stream, GRPC.UNIMPLEMENTED, `unknown gRPC method: ${path}`); return; }
+    const kind: "otlp" | "health" | "reflection" | null =
+      svc ? "otlp" : (path === HEALTH_CHECK_PATH ? "health" : REFLECTION_PATHS.has(path) ? "reflection" : null);
+    if (!kind) { reply(stream, GRPC.UNIMPLEMENTED, `unknown gRPC method: ${path}`); return; }
 
     const chunks: Buffer[] = [];
     let size = 0;
@@ -167,6 +237,19 @@ export function startOtlpGrpcServer(deps: OtlpGrpcDeps): void {
       if (aborted) return;
       try {
         const raw = Buffer.concat(chunks, size);
+
+        // Health check: liveness/readiness probes send HealthCheckRequest (service
+        // name optional). The process is up if we're here → SERVING.
+        if (kind === "health") { reply(stream, GRPC.OK, undefined, encodeHealthResponse()); return; }
+
+        // Reflection: answer `list_services` (grpcurl list) with our service list;
+        // any other request kind (file-descriptor lookup) → an ErrorResponse.
+        if (kind === "reflection") {
+          const body = firstFrameHasField(raw, 6) ? encodeReflectionListResponse() : encodeReflectionError();
+          reply(stream, GRPC.OK, undefined, body);
+          return;
+        }
+
         // One length-prefixed frame: [flag][uint32 BE len][message].
         if (raw.length < 5) { reply(stream, GRPC.INVALID_ARGUMENT, "truncated gRPC frame"); return; }
         const compressed = raw[0] === 1;
@@ -180,6 +263,8 @@ export function startOtlpGrpcServer(deps: OtlpGrpcDeps): void {
           catch { reply(stream, GRPC.UNIMPLEMENTED, "unsupported gRPC compression (only gzip)"); return; }
           if (message.length > maxBody) { reply(stream, GRPC.RESOURCE_EXHAUSTED, "decompressed OTLP message too large"); return; }
         }
+
+        if (!svc) { reply(stream, GRPC.INTERNAL, "no OTLP service"); return; } // unreachable: kind==='otlp' ⇒ svc set
 
         let body: any;
         try { body = svc.decode(message); }
@@ -225,7 +310,7 @@ export function startOtlpGrpcServer(deps: OtlpGrpcDeps): void {
 
   // reusePort so every cluster worker can bind :4317 (matches the main server).
   srv.listen({ port, host: bind, reusePort: true }, () => {
-    grpcLog.info(`OTLP/gRPC receiver on ${bind}:${port} (h2c — terminate TLS upstream or use exporter tls.insecure)`);
+    grpcLog.info(`OTLP/gRPC receiver on ${bind}:${port} (h2c — terminate TLS upstream or use exporter tls.insecure; + health/reflection)`);
   });
   server = srv;
 }
