@@ -113,6 +113,8 @@ jobs:
         run: npx tsx tests/federated-apikey-crypto-failopen.test.ts
       - name: Log-gate AI SSRF guard (tenant model endpoint routes through guardedFetch, encoded/metadata blocked)
         run: npx tsx tests/loggate-ai-ssrf-guard.test.ts
+      - name: Correlation-rule test ReDoS cap (regex input bounded to 4KB, decoupled from request size)
+        run: npx tsx tests/correlation-rule-test-redos.test.ts
       - name: Parser completeness
         run: npx tsx tests/parser-completeness.test.ts
       - name: PRI-prefixed syslog auth normalization (sshd Failed/Accepted → user/action, F-006)

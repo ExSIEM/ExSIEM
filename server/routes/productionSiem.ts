@@ -1083,8 +1083,15 @@ router.post("/correlation-rules/:id/test", isAuthenticated, enforceTenantIsolati
         case "not_equals":   matched = fieldValue !== cond.value; break;
         case "starts_with":  matched = lower.startsWith(condLower); break;
         case "ends_with":    matched = lower.endsWith(condLower); break;
-        case "regex":        matched = cond.regex?.test(fieldValue) ?? false; break;
-        case "not_regex":    matched = !(cond.regex?.test(fieldValue) ?? false); break;
+        // Cap the regex input at 4 KB, mirroring the ingest hot path
+        // (realtimePipeline.ts). safeRegex/isSafeRegex intentionally PERMITS degree-2
+        // greedy patterns (e.g. `.*a.*b`) because the call-site is expected to bound
+        // input length — that O(n^2) is super-quadratic on a ~10 MB attacker-supplied
+        // sampleLog.message, freezing the shared event loop for every tenant. This
+        // test endpoint never capped, breaking the invariant; a detection marker
+        // appears well within 4 KB.
+        case "regex":        matched = cond.regex?.test(fieldValue.length > 4096 ? fieldValue.slice(0, 4096) : fieldValue) ?? false; break;
+        case "not_regex":    matched = !(cond.regex?.test(fieldValue.length > 4096 ? fieldValue.slice(0, 4096) : fieldValue) ?? false); break;
         case "gt":           matched = Number(fieldValue) > Number(cond.value); break;
         case "lt":           matched = Number(fieldValue) < Number(cond.value); break;
         case "gte":          matched = Number(fieldValue) >= Number(cond.value); break;
