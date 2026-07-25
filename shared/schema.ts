@@ -2097,6 +2097,16 @@ export const updateAgentConfigSchema = z.object({
   enableSyslog: z.boolean().optional(),
   syslogPort: z.number().int().min(1).max(65535).optional(),
   enableProcessMonitor: z.boolean().optional(),
+  // OTLP/HTTP receiver on the agent (an `otlphttp` exporter target for local
+  // apps/collectors). OFF BY DEFAULT — opt-in per agent. Binds loopback by default
+  // (otlpBind); a non-loopback bind exposes the port off-host. otlpPort defaults to
+  // 4318 (the OTLP/HTTP standard); otlpMaxBodyMb caps a single request body (default
+  // 16 MB). These are in the agent's REMOTE_CONFIG_KEYS, so the .strict() schema must
+  // accept them or an operator can't remotely enable/configure the receiver.
+  enableOtlp: z.boolean().optional(),
+  otlpPort: z.number().int().min(1).max(65535).optional(),
+  otlpBind: z.string().max(64).optional(),
+  otlpMaxBodyMb: z.number().int().min(1).max(1024).optional(),
   // Process-execution telemetry + process-tree lineage (auditd / /proc poll /
   // Windows 4688+Sysmon / macOS ps). OFF BY DEFAULT — opt-in per agent.
   // procExecPollSecs drives the /proc + ps fallbacks and floors at 2s.

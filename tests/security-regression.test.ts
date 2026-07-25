@@ -7203,8 +7203,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "exqlEngine.ts: must define sortMergedTierRows to re-order the PG+tier merge");
   ok((eq.match(/sortMergedTierRows\(rows\.concat\(/g) || []).length >= 3,
     "exqlEngine.ts: all three tier merge sites (CH, gap-fill, cold) must re-sort before slicing");
-  ok(/orderDir: \(tierSortAsc && sortField === "timestamp"\) \? "ASC" : "DESC"/.test(eq),
-    "exqlEngine.ts: CH fan-out must fetch oldest-first for a timestamp-ascending sort");
+  ok(/orderDir: \(tierFetchOldestFirst && sortField === "timestamp"\) \? "ASC" : "DESC"/.test(eq),
+    "exqlEngine.ts: CH fan-out must fetch oldest-first for a timestamp-ascending sort (via tierFetchOldestFirst)");
+  ok(/const tierFetchOldestFirst = tierReadsOldestFirst\(tailOnlyPlain, tierSortAsc\)/.test(eq),
+    "exqlEngine.ts: tierFetchOldestFirst = tierReadsOldestFirst(tailOnlyPlain, tierSortAsc) — reads oldest-first for a plain timestamp-asc sort, correctly refined for tail queries");
 }
 
 // ── 568. Correlation threshold recount matches the compiled trigger on absent fields (Round 331) ──
