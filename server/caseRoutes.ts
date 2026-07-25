@@ -4,7 +4,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { randomUUID } from "crypto";
 import { isAuthenticated } from "./auth";
-import { enforceTenantIsolation, getEffectiveTenantId } from "./security";
+import { enforceTenantIsolation, getEffectiveTenantId, auditLog, SecurityEvents } from "./security";
 import { db } from "./db";
 import { safeDate } from "./lib/dates";
 import { tenants, users, offenses } from "@shared/schema";
@@ -589,11 +589,25 @@ export function registerCaseRoutes(app: any) {
       if (!c) return;
       const tenantId = c.tenantId;
 
-      await db.delete(caseEvidence).where(and(eq(caseEvidence.caseId, id), eq(caseEvidence.tenantId, tenantId)));
-      await db.delete(caseActivities).where(and(eq(caseActivities.caseId, id), eq(caseActivities.tenantId, tenantId)));
+      // Capture how much forensic material this destroys — a case delete is a hard,
+      // irreversible removal of curated evidence + the chain-of-custody timeline. Emit
+      // an explicit, queryable CASE_DELETED audit event recording the counts (every
+      // sibling investigation-record delete — offense/alert/ioc — has one, and it
+      // dual-writes to security_audit_events), so the destroyed evidence leaves a
+      // domain accountability record, not just a generic "DELETE 200" middleware line.
+      const evDeleted = await db.delete(caseEvidence).where(and(eq(caseEvidence.caseId, id), eq(caseEvidence.tenantId, tenantId))).returning();
+      const acDeleted = await db.delete(caseActivities).where(and(eq(caseActivities.caseId, id), eq(caseActivities.tenantId, tenantId))).returning();
       await db.delete(cases).where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)));
 
-      res.json({ message: "Case deleted" });
+      auditLog(SecurityEvents.CASE_DELETED, {
+        caseId: id,
+        caseTitle: (c as any).title,
+        evidenceDeleted: evDeleted.length,
+        activitiesDeleted: acDeleted.length,
+        description: `Case ${id} deleted (${evDeleted.length} evidence item(s) + ${acDeleted.length} activity record(s) destroyed)`,
+      }, req);
+
+      res.json({ message: "Case deleted", evidenceDeleted: evDeleted.length, activitiesDeleted: acDeleted.length });
     } catch (error: any) {
       caseLog.error(`DELETE /api/cases/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to delete case" });

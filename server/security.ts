@@ -485,6 +485,7 @@ export function getDurableAuditWriteFailures(): number { return durableAuditWrit
 const DURABLE_AUDIT_EVENTS: ReadonlySet<string> = new Set([
   'user_created', 'user_updated', 'user_deleted',
   'offense_created', 'offense_updated', 'offense_deleted',
+  'case_deleted',
   'alert_created', 'alert_updated', 'alert_deleted',
   'ioc_created', 'ioc_updated', 'ioc_deleted',
   'dashboard_created', 'dashboard_updated', 'dashboard_deleted', 'dashboard_shared',
@@ -642,6 +643,7 @@ export const SecurityEvents = {
   OFFENSE_CREATED: 'offense_created',
   OFFENSE_UPDATED: 'offense_updated',
   OFFENSE_DELETED: 'offense_deleted',
+  CASE_DELETED: 'case_deleted',
   CONFIG_CHANGED: 'config_changed',
   CONFIG_CHANGE: 'config_change',
   AI_CONFIG_CHANGE: 'ai_config_change',
