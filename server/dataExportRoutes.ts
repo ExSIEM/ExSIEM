@@ -16,7 +16,7 @@ import { requireAdmin } from "./rbac";
 import { isAllowedWebhookUrl } from "./integrationService";
 import { safeFetchJson } from "./lib/ssrfGuard";
 import { encryptField, decryptField, isEncrypted } from "./security";
-import { setAllOtlpDestinations, isValidExportEndpoint, severityNumber, alertsToOtlpLogs, type OtlpDestination } from "./otlpExporter";
+import { setAllOtlpDestinations, isValidExportEndpoint, severityNumber, alertsToOtlpLogs, type OtlpDestination, type WebhookFormat } from "./otlpExporter";
 
 // Decrypt a secret read from the DB, tolerating legacy plaintext rows written
 // before at-rest encryption (mirrors LogStorageService.dec). encryptField is
@@ -108,36 +108,111 @@ async function ensureTables(): Promise<void> {
   `);
 }
 
-// Load all enabled OTLP drains from the DB, grouped by tenant, into the exporter's
-// in-process destination cache. Runs on EVERY worker (each worker's realtime
-// pipeline fans out independently), refreshed on an interval + after every CRUD
-// write. Tolerant of the table not existing yet (early-boot race with ensureTables).
-async function refreshOtlpDrains(): Promise<void> {
+// The live detection tap publishes `alert.created`. A webhook drain that selected
+// ONLY other event types isn't served by this tap — say so out loud rather than
+// leaving the operator to wonder why nothing arrives.
+const DETECTION_EVENT = "alert.created";
+const UNWIRED_EVENTS = new Set(["offense.created", "log.critical", "log.warning"]);
+
+/**
+ * Load every enabled export drain (OTLP + webhook + Splunk HEC) into the
+ * exporter. All three ride the same delivery path; only `kind` differs.
+ *
+ * Runs on EVERY worker (each worker's realtime pipeline fans out independently)
+ * on an interval and immediately after any CRUD write.
+ */
+async function refreshExportDrains(): Promise<void> {
+  const byTenant = new Map<string, OtlpDestination[]>();
+  const push = (d: OtlpDestination) => {
+    const list = byTenant.get(d.tenantId!) ?? [];
+    list.push(d);
+    byTenant.set(d.tenantId!, list);
+  };
+  let anyTableRead = false;
+
+  // ── OTLP drains ──
   try {
     const rows = await db.execute(
       sql`SELECT id, tenant_id, endpoint, headers, min_severity FROM data_export_otlp WHERE enabled = TRUE`,
     );
-    const byTenant = new Map<string, OtlpDestination[]>();
+    anyTableRead = true;
     for (const r of rows.rows as any[]) {
       let headers: Record<string, string> = {};
       if (r.headers) {
         try { const dec = decSecret(r.headers); const parsed = dec ? JSON.parse(dec) : {}; if (parsed && typeof parsed === "object") headers = parsed; }
         catch { /* malformed headers → send with none */ }
       }
-      const dest: OtlpDestination = {
-        id: String(r.id), tenantId: String(r.tenant_id), endpoint: String(r.endpoint),
+      push({
+        id: String(r.id), kind: "otlp", tenantId: String(r.tenant_id), endpoint: String(r.endpoint),
         headers, timeoutMs: 5000, minSeverityNumber: severityNumber(String(r.min_severity)),
-      };
-      const list = byTenant.get(dest.tenantId!) ?? [];
-      list.push(dest);
-      byTenant.set(dest.tenantId!, list);
+      });
     }
-    setAllOtlpDestinations(byTenant);
   } catch (err: unknown) {
-    // Missing table pre-DDL, or a transient DB error — keep the last-known cache.
-    const message = err instanceof Error ? err.message : String(err);
-    log.debug?.(`OTLP drain refresh skipped: ${message}`);
+    log.debug?.(`OTLP drain refresh skipped: ${err instanceof Error ? err.message : String(err)}`);
   }
+
+  // ── Webhook drains ──
+  try {
+    const rows = await db.execute(
+      sql`SELECT id, tenant_id, url, secret, format, events FROM data_export_webhooks WHERE enabled = TRUE`,
+    );
+    anyTableRead = true;
+    for (const r of rows.rows as any[]) {
+      const events: string[] = Array.isArray(r.events) ? r.events.map(String) : [];
+      // Empty selection = "everything this tap produces". A non-empty selection
+      // must include the detection event or the drain isn't for us.
+      if (events.length > 0 && !events.includes(DETECTION_EVENT)) {
+        if (events.every((e) => UNWIRED_EVENTS.has(e))) {
+          log.warn(
+            `data-export webhook ${r.id} subscribes only to [${events.join(", ")}], which have no live tap yet ` +
+            `(only ${DETECTION_EVENT} is published) — it will receive nothing`,
+          );
+        }
+        continue;
+      }
+      const fmt = String(r.format ?? "json").toLowerCase();
+      push({
+        id: String(r.id), kind: "webhook", tenantId: String(r.tenant_id), endpoint: String(r.url),
+        headers: {},
+        secret: decSecret(r.secret) ?? undefined,
+        webhookFormat: (fmt === "cef" || fmt === "leef" ? fmt : "json") as WebhookFormat,
+        timeoutMs: 5000,
+        minSeverityNumber: 0, // webhook drains filter by event type, not severity
+      });
+    }
+  } catch (err: unknown) {
+    log.debug?.(`webhook drain refresh skipped: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  // ── Splunk HEC drains ──
+  try {
+    const rows = await db.execute(
+      sql`SELECT id, tenant_id, splunk_url, hec_token, index_name, source_type FROM data_export_hec WHERE enabled = TRUE`,
+    );
+    anyTableRead = true;
+    for (const r of rows.rows as any[]) {
+      const token = decSecret(r.hec_token);
+      if (!token) { log.warn(`data-export HEC ${r.id} has no readable token — skipping`); continue; }
+      push({
+        id: String(r.id), kind: "hec", tenantId: String(r.tenant_id),
+        // Store the fully-qualified collector path so the exporter just POSTs `endpoint`.
+        endpoint: `${String(r.splunk_url).replace(/\/$/, "")}/services/collector/event`,
+        // The HEC token rides in headers, so it reuses the exporter's existing
+        // "credentials are rehydrated by id, never spooled" handling.
+        headers: { Authorization: `Splunk ${token}` },
+        hecIndex: String(r.index_name ?? "main"),
+        hecSourceType: String(r.source_type ?? "exsiem"),
+        timeoutMs: 5000, minSeverityNumber: 0,
+      });
+    }
+  } catch (err: unknown) {
+    log.debug?.(`HEC drain refresh skipped: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  // Only publish when at least one table was actually readable. If every read
+  // failed (pre-DDL boot, or the DB briefly down) publishing an empty map would
+  // silently DISABLE every live drain until the next tick.
+  if (anyTableRead) setAllOtlpDestinations(byTenant);
 }
 
 /* ─── Helpers ────────────────────────────────────────────────── */
@@ -244,8 +319,8 @@ export function registerDataExportRoutes(
   // Load per-tenant OTLP drains into the exporter's in-process cache on EVERY
   // worker, then refresh on an interval (the table-missing race is tolerated).
   // A short initial delay lets worker 1's ensureTables win first.
-  setTimeout(() => { void refreshOtlpDrains(); }, 2_000);
-  setInterval(() => { void refreshOtlpDrains(); }, 60_000).unref?.();
+  setTimeout(() => { void refreshExportDrains(); }, 2_000);
+  setInterval(() => { void refreshExportDrains(); }, 60_000).unref?.();
 
   /* ── Webhooks ── */
 
@@ -559,7 +634,7 @@ export function registerDataExportRoutes(
         VALUES (${tenantId}, ${name}, ${endpoint}, ${headersEnc}, ${minSeverity}, ${!!enabled})
         RETURNING id, tenant_id, name, endpoint, (headers IS NOT NULL) AS has_headers, min_severity, enabled, created_at
       `);
-      await refreshOtlpDrains();
+      await refreshExportDrains();
       res.status(201).json({ otlp: result.rows[0] });
     } catch (err: unknown) {
       log.error(`POST /api/data-export/otlp failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -597,7 +672,7 @@ export function registerDataExportRoutes(
         RETURNING id, tenant_id, name, endpoint, (headers IS NOT NULL) AS has_headers, min_severity, enabled, created_at
       `);
       if (result.rows.length === 0) return res.status(404).json({ error: "OTLP drain not found" });
-      await refreshOtlpDrains();
+      await refreshExportDrains();
       res.json({ otlp: result.rows[0] });
     } catch (err: unknown) {
       log.error(`PUT /api/data-export/otlp/:id failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -612,7 +687,7 @@ export function registerDataExportRoutes(
       const { id } = req.params as { id: string };
       const result = await db.execute(sql`DELETE FROM data_export_otlp WHERE id = ${id} AND tenant_id = ${tenantId} RETURNING id`);
       if (result.rows.length === 0) return res.status(404).json({ error: "OTLP drain not found" });
-      await refreshOtlpDrains();
+      await refreshExportDrains();
       res.json({ deleted: true });
     } catch (err: unknown) {
       log.error(`DELETE /api/data-export/otlp/:id failed: ${err instanceof Error ? err.message : String(err)}`);

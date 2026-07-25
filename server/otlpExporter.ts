@@ -1,37 +1,47 @@
 /**
- * OTLP exporter (egress) — forward ExSIEM detection **alerts** OUT to external
- * OpenTelemetry collectors/backends as OTLP/HTTP **logs**. The mirror of the OTLP
- * receivers: with this on, ExSIEM becomes a *source* in an OTEL pipeline
- * (Grafana/Loki, Tempo, a downstream Collector, a managed backend), so detections
- * land next to the rest of an org's telemetry.
+ * Detection egress exporter — forward ExSIEM detection **alerts** OUT to external
+ * systems. (Filename is historical: this started as the OTLP exporter and now
+ * carries every outbound detection drain, since they need identical delivery
+ * guarantees and it would be a mistake to run three parallel delivery stacks.)
  *
- * TWO WAYS TO CONFIGURE A DESTINATION:
+ * THREE WIRE FORMATS, ONE DELIVERY PATH (`kind`):
+ *   otlp    — OTLP/HTTP logs. ExSIEM becomes a *source* in an OTEL pipeline
+ *             (Grafana/Loki, Tempo, a downstream Collector, a managed backend),
+ *             so detections land next to the rest of an org's telemetry.
+ *   webhook — a JSON batch, optionally HMAC-SHA256 signed (X-ExSIEM-Signature).
+ *   hec     — Splunk HTTP Event Collector (newline-delimited events, `Splunk`
+ *             token auth carried in the destination's headers).
+ * Only the payload shape and auth differ; buffering, retry, spool, severity
+ * floors, SSRF guarding and metrics are shared.
+ *
+ * WHERE DESTINATIONS COME FROM:
  *   1. A single **env** destination (ENABLE_OTLP_EXPORT + OTLP_EXPORT_ENDPOINT …)
- *      — simplest, one collector for the whole install.
- *   2. Per-tenant **drains** stored in the `data_export_otlp` table and managed via
- *      /api/data-export/otlp (see dataExportRoutes). Loaded into this module by a
- *      refresher that calls setOtlpDestinations() — so this file stays free of a
- *      db import (and unit-testable). Each drain has its own endpoint, headers,
- *      and a minimum-severity floor.
- * Both fan out from the same live tap (realtimePipeline's RULE_MATCH_IMMEDIATE).
+ *      — simplest, one collector for the whole install. Always kind=otlp.
+ *   2. Per-tenant **drains** in `data_export_otlp` / `data_export_webhooks` /
+ *      `data_export_hec`, managed via /api/data-export/* (see dataExportRoutes).
+ *      Loaded here by a refresher that calls setAllOtlpDestinations() — so this
+ *      file stays free of a db import (and unit-testable). Each drain has its own
+ *      endpoint, credentials, and minimum-severity floor.
+ * All fan out from the same live tap (realtimePipeline's createAlertFromRule).
  *
  * BEST-EFFORT + NON-BLOCKING. Alerts enqueue into per-destination bounded buffers
- * and a timer flushes each as one `ExportLogsServiceRequest`. The detection hot
- * path only does a cheap enqueue and never touches the network; a slow/broken
- * collector can't back-pressure ingest or grow memory.
+ * and a timer flushes each as one batch. The detection hot path only does a cheap
+ * enqueue and never touches the network; a slow/broken destination can't
+ * back-pressure ingest or grow memory.
  *
  * RETRY WITH BACKOFF. A failed batch is re-queued with exponential backoff (not
- * dropped on the first miss), so a transient collector outage — a network blip or
- * a brief 5xx — doesn't lose detections. Retries are bounded by the shared memory
- * cap and by a max-attempt count, after which the batch is dropped + counted.
+ * dropped on the first miss), so a transient outage — a network blip or a brief
+ * 5xx — doesn't lose detections. Retries are bounded by the shared memory cap and
+ * by a max-attempt count, after which the batch is dropped + counted.
  *
  * RESTART-DURABLE SPOOL (optional). With OTLP_EXPORT_SPOOL_DIR set, each pending
  * retry batch is also mirrored to a file in that directory and replayed on the
- * next startup — so a process restart *during* a collector outage doesn't lose
- * the in-flight batches (without the spool, retry is in-process only). The spool
- * stores the batch + routing metadata but NEVER the destination's auth headers;
- * headers are rehydrated from the live destination (by id) at delivery time, so
- * no secrets are written to disk and rotated tokens are picked up automatically.
+ * next startup — so a process restart *during* an outage doesn't lose the
+ * in-flight batches (without the spool, retry is in-process only). The spool
+ * stores the batch + routing metadata but NEVER a destination's CREDENTIALS (auth
+ * headers, webhook signing secret); those are rehydrated from the live
+ * destination by id at delivery time, so nothing sensitive is written to disk and
+ * a rotated token/secret is picked up automatically.
  * Best-effort: a crash mid-write loses at most the one batch being written (the
  * detection itself is still in the DB — egress is only a mirror).
  *
@@ -40,6 +50,7 @@
  */
 import { mkdirSync, writeFileSync, renameSync, readdirSync, readFileSync, unlinkSync } from "fs";
 import { join } from "path";
+import { createHmac } from "crypto";
 import { safeFetchJson } from "./lib/ssrfGuard";
 import { createChildLogger } from "./logger";
 
@@ -55,12 +66,36 @@ export interface ExportableAlert {
   tenantId?: string;
 }
 
+/**
+ * Wire format a destination speaks. All three ride the SAME buffering, retry,
+ * spool and metrics machinery — only the payload shape and auth differ.
+ *   otlp    — OTLP/HTTP logs (the env endpoint + data_export_otlp drains)
+ *   webhook — a JSON batch with an optional HMAC signature (data_export_webhooks)
+ *   hec     — Splunk HTTP Event Collector, newline-delimited events (data_export_hec)
+ */
+export type ExportKind = "otlp" | "webhook" | "hec";
+
+/** Wire encoding for a webhook drain (data_export_webhooks.format). */
+export type WebhookFormat = "json" | "cef" | "leef";
+
 /** A resolved delivery target. `env` (the install-wide endpoint) or a tenant drain. */
 export interface OtlpDestination {
-  id: string;                 // "env" or the data_export_otlp row id
+  id: string;                 // "env" or the drain row id
+  kind?: ExportKind;          // defaults to "otlp" (the original destination type)
   tenantId?: string;          // undefined for the env destination (applies to all)
   endpoint: string;
   headers: Record<string, string>;
+  /**
+   * webhook only — HMAC-SHA256 signing secret. A credential, so it is handled
+   * exactly like `headers`: never written to the disk spool, rehydrated from the
+   * live destination by id at delivery time.
+   */
+  secret?: string;
+  /** webhook only — body encoding (json object, or CEF/LEEF text records). */
+  webhookFormat?: WebhookFormat;
+  /** hec only — Splunk target index / sourcetype (non-secret routing metadata). */
+  hecIndex?: string;
+  hecSourceType?: string;
   timeoutMs: number;
   minSeverityNumber: number;  // only alerts at/above this OTLP severity are sent
 }
@@ -124,6 +159,107 @@ export function alertsToOtlpLogs(alerts: ExportableAlert[]): any {
   };
 }
 
+/** One alert → the flat event shape the webhook + HEC drains publish. Pure. */
+export function alertToExportEvent(a: ExportableAlert): Record<string, unknown> {
+  return {
+    type: "detection",
+    ruleId: a.ruleId ?? null,
+    ruleName: a.ruleName ?? null,
+    severity: String(a.severity ?? "info").toLowerCase(),
+    message: a.message || a.ruleName || "ExSIEM detection",
+    source: a.source ?? null,
+    tenantId: a.tenantId ?? null,
+    timestamp: a.timestamp ?? new Date(0).toISOString(),
+  };
+}
+
+/** ExSIEM severity → CEF severity (0–10). */
+export function cefSeverity(sev?: string): number {
+  switch (String(sev ?? "").toLowerCase()) {
+    case "critical": return 10;
+    case "high": return 8;
+    case "medium": return 5;
+    case "low": return 3;
+    default: return 1;
+  }
+}
+
+// CEF escaping: `\` and `|` in header fields; `\` and `=` in extension values.
+// Newlines would split the record, so they're escaped too.
+const cefHeader = (v: string) => String(v).replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/[\r\n]+/g, " ");
+const cefExt = (v: string) => String(v).replace(/\\/g, "\\\\").replace(/=/g, "\\=").replace(/[\r\n]+/g, " ");
+// LEEF attributes are tab-delimited, so a literal tab in a value would corrupt
+// the record's field boundaries.
+const leefVal = (v: string) => String(v).replace(/[\t\r\n]+/g, " ");
+
+/** One alert → a CEF:0 record. Pure + exported for tests. */
+export function alertToCef(a: ExportableAlert): string {
+  const e = alertToExportEvent(a);
+  const head = ["CEF:0", "ExSIEM", "ExSIEM", "1.0",
+    cefHeader(String(e.ruleId ?? "detection")), cefHeader(String(e.ruleName ?? "ExSIEM detection")),
+    String(cefSeverity(a.severity))].join("|");
+  const ext = [
+    `rt=${cefExt(String(e.timestamp))}`,
+    `msg=${cefExt(String(e.message))}`,
+    e.source ? `cs1Label=source cs1=${cefExt(String(e.source))}` : "",
+    e.tenantId ? `cs2Label=tenant cs2=${cefExt(String(e.tenantId))}` : "",
+    `cs3Label=severity cs3=${cefExt(String(e.severity))}`,
+  ].filter(Boolean).join(" ");
+  return `${head}|${ext}`;
+}
+
+/** One alert → a LEEF:1.0 record (tab-delimited attributes). Pure + exported for tests. */
+export function alertToLeef(a: ExportableAlert): string {
+  const e = alertToExportEvent(a);
+  const head = ["LEEF:1.0", "ExSIEM", "ExSIEM", "1.0", leefVal(String(e.ruleId ?? "detection"))].join("|");
+  const attrs = [
+    `devTime=${leefVal(String(e.timestamp))}`,
+    `sev=${cefSeverity(a.severity)}`,
+    `cat=${leefVal(String(e.severity))}`,
+    `msg=${leefVal(String(e.message))}`,
+    e.source ? `src=${leefVal(String(e.source))}` : "",
+    e.tenantId ? `tenant=${leefVal(String(e.tenantId))}` : "",
+    e.ruleName ? `ruleName=${leefVal(String(e.ruleName))}` : "",
+  ].filter(Boolean).join("\t");
+  return `${head}|${attrs}`;
+}
+
+/**
+ * A batch of alerts → a webhook body in the drain's configured format.
+ * `json` returns an object (serialized by the sender); `cef`/`leef` return
+ * newline-delimited text records. Pure + exported for tests.
+ */
+export function alertsToWebhookPayload(alerts: ExportableAlert[], format: WebhookFormat = "json"): any {
+  if (format === "cef") return alerts.map(alertToCef).join("\n");
+  if (format === "leef") return alerts.map(alertToLeef).join("\n");
+  return { source: "exsiem", count: alerts.length, events: alerts.map(alertToExportEvent) };
+}
+
+/**
+ * A batch of alerts → a Splunk HEC body: newline-delimited event objects (NOT a
+ * JSON array — HEC's /services/collector/event endpoint reads concatenated
+ * objects, and sending an array makes it reject the whole batch).
+ * Pure + exported for tests.
+ */
+export function alertsToHecPayload(alerts: ExportableAlert[], index: string, sourceType: string): string {
+  return alerts.map((a) => JSON.stringify({
+    time: Math.floor(Date.parse(a.timestamp ?? "") / 1000) || Math.floor(Date.now() / 1000),
+    host: "exsiem",
+    sourcetype: sourceType,
+    index,
+    event: alertToExportEvent(a),
+  })).join("\n");
+}
+
+/** Build the wire payload a destination expects. Pure dispatch on `kind`. */
+export function buildExportPayload(dest: OtlpDestination, alerts: ExportableAlert[]): any {
+  switch (dest.kind ?? "otlp") {
+    case "webhook": return alertsToWebhookPayload(alerts, dest.webhookFormat ?? "json");
+    case "hec": return alertsToHecPayload(alerts, dest.hecIndex ?? "main", dest.hecSourceType ?? "exsiem");
+    default: return alertsToOtlpLogs(alerts);
+  }
+}
+
 // ── destinations ────────────────────────────────────────────────────────────────
 let envDest: OtlpDestination | null = null;                       // from env (id "env")
 const tenantDests = new Map<string, OtlpDestination[]>();          // tenantId → drains
@@ -173,7 +309,7 @@ let nowFn: () => number = () => Date.now(); // injectable clock for deterministi
 // ── restart-durable spool (optional) ────────────────────────────────────────────
 // Persisted form of a retry entry. Carries a LEAN dest (no auth headers — those are
 // rehydrated by id at send time) so no secrets are written to disk.
-interface LeanDest { id: string; tenantId?: string; endpoint: string; timeoutMs: number; minSeverityNumber: number; }
+interface LeanDest { id: string; kind?: ExportKind; tenantId?: string; endpoint: string; timeoutMs: number; minSeverityNumber: number; webhookFormat?: WebhookFormat; hecIndex?: string; hecSourceType?: string; }
 export interface SpooledEntry { spoolId: string; dest: LeanDest; alerts: ExportableAlert[]; attempts: number; nextAt: number; }
 export interface SpoolStore {
   append(entry: SpooledEntry): void;  // persist (or replace) one entry by spoolId
@@ -184,15 +320,22 @@ let spool: SpoolStore | null = null;
 let spoolSeq = 0;              // monotonic id source; seeded past any replayed ids to avoid collisions
 
 const leanDest = (d: OtlpDestination): LeanDest =>
-  ({ id: d.id, tenantId: d.tenantId, endpoint: d.endpoint, timeoutMs: d.timeoutMs, minSeverityNumber: d.minSeverityNumber });
+  ({ id: d.id, kind: d.kind, tenantId: d.tenantId, endpoint: d.endpoint, timeoutMs: d.timeoutMs,
+    minSeverityNumber: d.minSeverityNumber, webhookFormat: d.webhookFormat,
+    hecIndex: d.hecIndex, hecSourceType: d.hecSourceType });
 
-// Rehydrate the current auth headers for a destination by id (env or a live tenant
-// drain). Returns undefined if the destination no longer exists (removed by the
-// operator) — the caller then drops the batch rather than looping on a dead target.
-function currentHeadersFor(dest: OtlpDestination): Record<string, string> | undefined {
-  if (dest.id === "env") return envDest?.headers;
-  const drains = tenantDests.get(dest.tenantId ?? "") ?? [];
-  return drains.find((d) => d.id === dest.id)?.headers;
+// Rehydrate a destination's CREDENTIALS by id (env or a live tenant drain): the
+// auth headers and, for a webhook, the HMAC signing secret. Neither is ever written
+// to the spool, so a replayed batch picks these up here — which also means a rotated
+// token/secret is used automatically. Returns undefined if the destination no longer
+// exists (operator removed it) — the caller then drops the batch rather than looping
+// on a dead target.
+function currentCredsFor(dest: OtlpDestination): { headers: Record<string, string>; secret?: string } | undefined {
+  const live = dest.id === "env"
+    ? envDest
+    : (tenantDests.get(dest.tenantId ?? "") ?? []).find((d) => d.id === dest.id);
+  if (!live) return undefined;
+  return { headers: live.headers, secret: live.secret };
 }
 
 const stats = { enqueued: 0, delivered: 0, droppedOverflow: 0, droppedDelivery: 0, failures: 0, retryScheduled: 0 };
@@ -255,7 +398,7 @@ async function flushDestination(destId: string): Promise<void> {
   const batch = buf.alerts.splice(0, Math.min(buf.alerts.length, 10_000)); // receiver per-request cap
   queuedTotal -= batch.length;
   try {
-    const ok = await send(alertsToOtlpLogs(batch), buf.dest);
+    const ok = await send(buildExportPayload(buf.dest, batch), buf.dest);
     if (ok) stats.delivered += batch.length;
     else { stats.failures++; scheduleRetry(buf.dest, batch, 1); }
   } catch (e: any) {
@@ -282,9 +425,9 @@ async function processRetries(): Promise<void> {
     // Rehydrate current auth headers by id (a replayed entry has none on disk; a
     // live one may have had its token rotated). A missing destination means the
     // operator removed it — drop the batch rather than loop on a dead target.
-    const headers = currentHeadersFor(entry.dest);
-    if (headers === undefined) { stats.droppedDelivery += entry.alerts.length; removeFromSpool(entry.spoolId); continue; }
-    const dest = { ...entry.dest, headers };
+    const creds = currentCredsFor(entry.dest);
+    if (creds === undefined) { stats.droppedDelivery += entry.alerts.length; removeFromSpool(entry.spoolId); continue; }
+    const dest = { ...entry.dest, headers: creds.headers, secret: creds.secret };
     try {
       const ok = await send(alertsToOtlpLogs(entry.alerts), dest);
       if (ok) { stats.delivered += entry.alerts.length; removeFromSpool(entry.spoolId); }
@@ -349,10 +492,22 @@ export async function flushOtlpExport(): Promise<void> {
 }
 
 async function defaultSend(payload: any, dest: OtlpDestination): Promise<boolean> {
+  // HEC bodies are already newline-delimited JSON text; the others serialize here.
+  const body = typeof payload === "string" ? payload : JSON.stringify(payload);
+  const isText = (dest.kind ?? "otlp") === "webhook" && (dest.webhookFormat ?? "json") !== "json";
+  const headers: Record<string, string> = {
+    "Content-Type": isText ? "text/plain; charset=utf-8" : "application/json",
+    ...dest.headers,
+  };
+  // A webhook batch is signed over the EXACT bytes on the wire, so the HMAC is
+  // computed here (after serialization) rather than at payload-build time.
+  if ((dest.kind ?? "otlp") === "webhook" && dest.secret) {
+    headers["X-ExSIEM-Signature"] = `sha256=${createHmac("sha256", dest.secret).update(body).digest("hex")}`;
+  }
   const res = await safeFetchJson(dest.endpoint, {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...dest.headers },
-    body: JSON.stringify(payload),
+    headers,
+    body,
     timeoutMs: dest.timeoutMs,
   });
   return res.ok;

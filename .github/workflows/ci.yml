@@ -491,6 +491,8 @@ jobs:
         run: npx tsx tests/otlp-exporter.test.ts
       - name: OTLP export observability — exsiem_otlp_export_* series on /metrics
         run: npx tsx tests/otlp-export-metrics.test.ts
+      - name: Data Export webhook + Splunk HEC live delivery (JSON/CEF/LEEF, HEC NDJSON, secret never spooled)
+        run: npx tsx tests/data-export-live-delivery.test.ts
       - name: Recent-fixes regression guards (installer TLS, parser, IOC gate, groupBy, redaction)
         run: npx tsx tests/recent-fixes-regression.test.ts
       - name: Round-48 regression guards (rule-regex cap, non-cached negation, SOAR condition DSL)
