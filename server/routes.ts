@@ -8219,25 +8219,26 @@ Be specific, actionable, and concise. Use security terminology.`;
       // single row of report-table metadata instead of the tenant's incident data.
       // Map these period/summary/compliance types to offenses (the evidence set).
       if (/incident|summary|offense|executive|weekly|monthly|threat|compliance/.test(type)) {
-        const offenses = await storage.getOffenses(tenantId);
-        truncated = (offenses as any[]).length >= 500; // getOffenses default cap
-
-        if (validRange) {
-          // Compare numeric timestamps once instead of building two Date
-          // objects per offense per filter evaluation. The prior
-          // `new Date(o.firstSeen) >= fromDt && new Date(o.firstSeen) <= toDt`
-          // constructed two Date objects per offense on an N-offense list.
-          const fromMs = fromDt!.getTime();
-          const toMs = toDt!.getTime();
-          rows = [];
-          for (const o of offenses as any[]) {
-            if (!o.firstSeen) continue;
-            const ms = new Date(o.firstSeen).getTime();
-            if (ms >= fromMs && ms <= toMs) rows.push(o);
-          }
-        } else {
-          rows = offenses;
-        }
+        // Push the report's date window into SQL, ordered by the SAME column the
+        // window filters (first_seen). The prior code fetched getOffenses() — capped
+        // at the 500 most-recently-UPDATED rows — and then JS-filtered by firstSeen,
+        // so a tenant with >500 offenses (or one whose recent bulk-updates bumped old
+        // offenses' lastUpdated into the top 500) silently omitted, or entirely
+        // missed, in-period offenses: a monthly/compliance report would read "0
+        // incidents" for a period that actually had them. Mirrors the correct,
+        // date-windowed alert branch below.
+        const offRes = await db.execute(sql`
+          SELECT id, title, severity, status, category,
+                 risk_score AS "riskScore", assigned_to AS "assignedTo",
+                 first_seen AS "firstSeen", last_updated AS "lastUpdated", resolved_at AS "resolvedAt"
+          FROM offenses
+          WHERE tenant_id = ${tenantId}
+          ${validRange ? sql`AND first_seen >= ${fromDt} AND first_seen <= ${toDt}` : sql``}
+          ORDER BY first_seen DESC
+          LIMIT 5000
+        `);
+        rows = ((offRes as any).rows ?? offRes) as any[];
+        truncated = rows.length >= 5000;
         columns = ["id", "title", "severity", "status", "category", "riskScore", "assignedTo", "firstSeen", "lastUpdated", "resolvedAt"];
       } else if (/alert/.test(type)) {
         // storage has no list-alerts method — use a tenant-scoped raw query

@@ -519,6 +519,8 @@ jobs:
         run: npx tsx tests/secure-backup-delete-honesty.test.ts
       - name: ExQL IN on message with numeric terms (substring-match, not silent 0-row exact equality)
         run: npx tsx tests/exql-in-message-numeric.test.ts
+      - name: Offense/compliance report date-window (SQL first_seen window, no dropped in-period incidents)
+        run: npx tsx tests/report-offense-window.test.ts
       - name: Round 246 sweep (EXQL mvexpand OOM cap, cross-tenant offense-log guard)
         run: npx tsx tests/sweep-r246-fixes.test.ts
       - name: Session cookie over plain HTTP (Quick Start login returns Set-Cookie; secure='auto')
