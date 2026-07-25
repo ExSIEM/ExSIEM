@@ -19,10 +19,24 @@ const FREQ_PERIOD_DAYS: Record<string, number> = {
   daily: 1, weekly: 7, monthly: 30, quarterly: 90, annually: 365,
 };
 
+// A valid day-of-month anchor (1-31) or null. schedule_day_of_month is the user's
+// intended run day; anything out of range is ignored.
+function validAnchorDay(v: any): number | null {
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 1 && n <= 31 ? n : null;
+}
+
 // Add n months in UTC, clamping the day to the target month's last day so a schedule
 // anchored on the 31st doesn't overflow (Jan 31 + 1mo → Feb 28/29, not Mar 3).
-function addMonthsUTC(from: Date, n: number): Date {
-  const day = from.getUTCDate();
+//
+// anchorDay is the STABLE intended day-of-month. Passing it is what prevents permanent
+// drift: without it the day is re-derived from `from` (the previous, already-clamped
+// run), so once February clamps a day-31 schedule down to the 28th every later month
+// re-uses 28 and the schedule collapses to the 28th forever. With the anchor, February
+// still clamps to 28 but March re-expands to 31. When anchorDay is null (no configured
+// schedule_day_of_month) we fall back to `from`'s day — the legacy behavior.
+function addMonthsUTC(from: Date, n: number, anchorDay?: number | null): Date {
+  const day = anchorDay ?? from.getUTCDate();
   const x = new Date(from.getTime());
   x.setUTCDate(1);
   x.setUTCMonth(x.getUTCMonth() + n);
@@ -32,25 +46,27 @@ function addMonthsUTC(from: Date, n: number): Date {
 }
 
 // Advance a date by one interval of the given frequency using calendar arithmetic (UTC),
-// not fixed millisecond addition, so month/quarter/year boundaries don't drift.
-function advance(from: Date, freq: string): Date {
+// not fixed millisecond addition, so month/quarter/year boundaries don't drift. anchorDay
+// (schedule_day_of_month) keeps month-based advances pinned to the intended day.
+function advance(from: Date, freq: string, anchorDay?: number | null): Date {
   const d = new Date(from.getTime());
   switch (freq) {
     case "daily": d.setUTCDate(d.getUTCDate() + 1); return d;
     case "weekly": d.setUTCDate(d.getUTCDate() + 7); return d;
-    case "monthly": return addMonthsUTC(from, 1);
-    case "quarterly": return addMonthsUTC(from, 3);
-    case "annually": return addMonthsUTC(from, 12);
-    default: return addMonthsUTC(from, 1); // default monthly
+    case "monthly": return addMonthsUTC(from, 1, anchorDay);
+    case "quarterly": return addMonthsUTC(from, 3, anchorDay);
+    case "annually": return addMonthsUTC(from, 12, anchorDay);
+    default: return addMonthsUTC(from, 1, anchorDay); // default monthly
   }
 }
 
 // Next run STRICTLY in the future — loops past any slots missed during downtime so a
 // long outage fires the report once (catching up to the next future slot), not N times.
-function computeNext(from: Date, freq: string, now: Date): Date {
-  let d = advance(from, freq);
+// anchorDay is threaded through every step so the catch-up loop can't drift either.
+function computeNext(from: Date, freq: string, now: Date, anchorDay?: number | null): Date {
+  let d = advance(from, freq, anchorDay);
   let guard = 0;
-  while (d.getTime() <= now.getTime() && guard++ < 10_000) d = advance(d, freq);
+  while (d.getTime() <= now.getTime() && guard++ < 10_000) d = advance(d, freq, anchorDay);
   return d;
 }
 
@@ -60,12 +76,12 @@ function computeNext(from: Date, freq: string, now: Date): Date {
 async function backfillNextRuns(): Promise<void> {
   try {
     const rows: any = await db.execute(sql`
-      SELECT id, schedule_frequency FROM compliance_reports
+      SELECT id, schedule_frequency, schedule_day_of_month FROM compliance_reports
       WHERE is_scheduled = true AND next_scheduled_run IS NULL AND schedule_frequency IS NOT NULL
     `);
     const now = new Date();
     for (const r of (rows.rows ?? [])) {
-      const next = computeNext(now, r.schedule_frequency, now);
+      const next = computeNext(now, r.schedule_frequency, now, validAnchorDay(r.schedule_day_of_month));
       await db.execute(sql`UPDATE compliance_reports SET next_scheduled_run = ${next} WHERE id = ${r.id}`);
     }
     if ((rows.rows ?? []).length > 0) clog.info(`Backfilled next-run for ${(rows.rows).length} scheduled compliance report(s)`);
@@ -79,7 +95,7 @@ async function sweep(): Promise<void> {
     // Candidates that are due. We claim each atomically below so a second leader/tick
     // can't double-fire.
     const due: any = await db.execute(sql`
-      SELECT id, tenant_id, name, framework, schedule_frequency,
+      SELECT id, tenant_id, name, framework, schedule_frequency, schedule_day_of_month,
              email_recipients, export_format, next_scheduled_run
       FROM compliance_reports
       WHERE is_scheduled = true AND next_scheduled_run IS NOT NULL AND next_scheduled_run <= NOW()
@@ -88,7 +104,7 @@ async function sweep(): Promise<void> {
     const now = new Date();
     for (const r of (due.rows ?? [])) {
       const freq = r.schedule_frequency || "monthly";
-      const next = computeNext(new Date(r.next_scheduled_run), freq, now);
+      const next = computeNext(new Date(r.next_scheduled_run), freq, now, validAnchorDay(r.schedule_day_of_month));
       // Atomic claim: advance next_scheduled_run only if it's STILL due. If another
       // node already advanced it, this matches 0 rows → skip (no double-send).
       const claimed: any = await db.execute(sql`
@@ -150,4 +166,4 @@ export function stopComplianceReportScheduler(): void {
 }
 
 // Exported for tests.
-export const __test = { advance, computeNext, backfillNextRuns, sweep };
+export const __test = { advance, computeNext, addMonthsUTC, validAnchorDay, backfillNextRuns, sweep };

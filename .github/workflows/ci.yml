@@ -105,6 +105,8 @@ jobs:
         run: npx tsx tests/loglevel-go-node-parity.test.ts
       - name: UEBA profiles limit NaN guard (non-numeric ?limit must not poison SQL LIMIT)
         run: npx tsx tests/ueba-profiles-limit-nan.test.ts
+      - name: Compliance schedule anchor drift (day-31 monthly stays pinned, no collapse to 28th)
+        run: npx tsx tests/compliance-schedule-anchor-drift.test.ts
       - name: Parser completeness
         run: npx tsx tests/parser-completeness.test.ts
       - name: PRI-prefixed syslog auth normalization (sshd Failed/Accepted → user/action, F-006)
