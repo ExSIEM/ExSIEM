@@ -10380,11 +10380,16 @@ Be specific, actionable, and concise. Use security terminology.`;
       ];
       
       const hasValidMimeType = allowedTypes.includes(file.mimetype);
-      const hasValidExtension = allowedExtensions.some((ext: any) => 
+      const hasValidExtension = allowedExtensions.some((ext: any) =>
         file.originalname.toLowerCase().endsWith(ext)
       );
-      
-      if (hasValidMimeType || hasValidExtension) {
+
+      // Require BOTH the declared MIME and the extension to be on the allowlist —
+      // matching the primary `upload` fileFilter (routes.ts:186). Both are
+      // attacker-controlled multipart labels, so an OR here made the allowlist
+      // non-functional: a part declaring an allowed MIME (image/png) could carry any
+      // extension (payload.html), and vice-versa, and the file was stored anyway.
+      if (hasValidMimeType && hasValidExtension) {
         cb(null, true);
       } else {
         cb(new Error(`File type not allowed. Supported: images, PDFs, documents, logs, PCAP files`));
