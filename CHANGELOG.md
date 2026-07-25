@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.559.0] - 2026-07-25
+
+### Fixed (log-gate AI classifier had a tenant-driven SSRF — bypassed the shared guard with a lexical private-IP check)
+An adversarial SSRF / outbound-egress audit (SOAR, notifications/webhooks/HEC, MISP/TAXII, cloud pollers, federated search, data-export, OTLP, EDR collectors, object store, and the sibling AI-analysis path in `aiService.ts` all confirmed to route through the shared `guardedFetch`/`safeFetchJson` guard) found one un-guarded outbound sink: `classifyBatchWithAI` in `server/logGate.ts`.
+- The batch AI log-classifier fetched a **tenant-configured** `model.endpoint` (the `aiModels` table, set via `POST /api/ai-models`) with a raw `fetch()`, guarded only by a hand-rolled **lexical** private-IP regex list. That list matched a few dotted RFC1918 / `127.` / `169.254.` prefixes on the hostname string and **never resolved the host**, so it missed decimal/hex/octal IP encodings (`http://2130706433` = 127.0.0.1), IPv4-mapped IPv6 (`[::ffff:169.254.169.254]`), cloud-metadata hostnames (`metadata.google.internal`), CGNAT/Alibaba metadata (`100.100.100.200`), and any DNS name that resolves (or rebinds) to an internal address. A tenant admin could thus drive an ingest-time **blind SSRF** to internal / cloud-metadata targets.
+- **Fix**: replace the inline check + raw fetch with `guardedFetch`, which resolves the host and **pins the socket to the checked IP** (blocking private/metadata/encoded hosts and DNS-rebinding). A self-hosted local LLM stays reachable only via the OPERATOR-set (not tenant-set) allowlist (`OLLAMA_BASE_URL` / `AI_ALLOWED_LOCAL_HOSTS`), mirroring `aiService`; cloud metadata stays blocked even then. A blocked/unreachable endpoint fails safe (keep unknowns, never drop logs).
+
+### Verified
+- **`tests/loggate-ai-ssrf-guard.test.ts`** (22/22): the old lexical list missed the encoded / metadata / CGNAT / mapped-IPv6 vectors that the shared `isPrivateHost` catches; `guardedFetch` rejects each before connecting; a source invariant pins the guarded path. Reverting to raw `fetch` reproduces the gap. tsc clean; full security-regression gate green.
+
 ## [2.558.0] - 2026-07-25
 
 ### Fixed (an empty-string-tenant custom parser would parse EVERY tenant's log stream)
