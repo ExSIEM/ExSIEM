@@ -1221,28 +1221,18 @@ function evaluateLogImmediate(entry: BatchLogEntry): void {
     streamingMatchCount++;
     pipelineStats.correlationMatches++;
 
-    // Immediate WebSocket broadcast — UI shows alert before DB write
-    const _alertTs = (entry.timestamp instanceof Date ? entry.timestamp : new Date()).toISOString();
+    // Immediate WebSocket broadcast — UI shows alert before DB write. (OTLP egress
+    // is NOT tapped here — it fires from createAlertFromRule, the single alert-
+    // creation point, so threshold detections export too and nothing double-sends.)
     wsManager.broadcastToTenant(tenantId, "RULE_MATCH_IMMEDIATE", {
       ruleId: rule.id,
       ruleName: rule.name,
       severity: rule.severity,
       message: entry.message?.substring(0, 300) ?? "",
       source: entry.source ?? "unknown",
-      timestamp: _alertTs,
+      timestamp: (entry.timestamp instanceof Date ? entry.timestamp : new Date()).toISOString(),
       tenantId,
     });
-
-    // OTLP egress: forward this detection to an external OTEL collector as an OTLP
-    // log (off by default; cheap boolean when disabled). Non-blocking best-effort
-    // enqueue — never touches the network on the hot path.
-    if (isOtlpExportActive()) {
-      exportAlert({
-        ruleId: rule.id, ruleName: rule.name, severity: rule.severity,
-        message: entry.message?.substring(0, 300) ?? "", source: entry.source ?? "unknown",
-        timestamp: _alertTs, tenantId,
-      });
-    }
 
       // Async DB write — rate-limited to prevent pool exhaustion under burst traffic.
       // Skipped checks are handled by the batch correlation path in processLogBatch().
@@ -1645,6 +1635,21 @@ async function createAlertFromRule(rule: CompiledRule, triggerLog: BatchLogEntry
     if (!alert) return;
 
     pipelineStats.alertsCreated++;
+
+    // OTLP egress: forward this detection to configured OTLP drains (off by default;
+    // cheap boolean when inactive; non-blocking best-effort enqueue). This is the
+    // single alert-creation point, so BOTH single-event and threshold detections
+    // export, exactly once, and only after suppression has passed. Drill/simulated
+    // (purple-team) alerts are skipped — a coverage test must not egress as a real
+    // detection.
+    if (!isSimulated && isOtlpExportActive()) {
+      exportAlert({
+        ruleId: rule.id, ruleName: rule.name, severity: rule.severity,
+        message: (triggerLog.message ?? "").substring(0, 300), source: triggerLog.source ?? "unknown",
+        timestamp: (triggerLog.timestamp instanceof Date ? triggerLog.timestamp : new Date()).toISOString(),
+        tenantId,
+      });
+    }
 
     // Broadcast to WebSocket
     try {

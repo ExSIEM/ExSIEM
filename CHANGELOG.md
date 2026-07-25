@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.527.0] - 2026-07-25
+
+### Changed — OTLP egress now exports ALL detections (threshold alerts too), from the canonical alert-creation point
+- **Why:** the OTLP exporter (2.525.0) tapped `RULE_MATCH_IMMEDIATE` in `realtimePipeline` — the streaming path that only fires for **single-event** rules (`threshold === 1`). **Multi-event / threshold detections never exported** (they're created by the batch/threshold path, which doesn't hit that broadcast), so an OTEL backend saw only part of the detection stream.
+- **Fix — moved the export tap to `createAlertFromRule`**, the single point where *every* rule alert is persisted (single-event and threshold alike). This makes the egress:
+  - **complete** — threshold detections now export too;
+  - **exactly-once** — `createAlertFromRule` is dedup-guarded by group cooldown, so an alert can't double-send (the old tap could, in principle, fire separately from the DB write);
+  - **correct** — it runs *after* rule-level and alert-level **suppression**, so suppressed alerts are no longer egressed; and it **skips simulated (purple-team drill) alerts**, which must never leave as real detections.
+- No config or API change; the drains, buffering, SSRF guard, and severity floors are unchanged. `tests/otlp-exporter.test.ts` stays **23/23** (the exporter contract is unchanged — only the call site moved); `tsc --noEmit` clean; smoke **13,882/0**.
+
 ## [2.526.0] - 2026-07-25
 
 ### Added — per-tenant OTLP drains: a managed data-export destination for OTLP egress
