@@ -2,6 +2,49 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.570.0] - 2026-07-25
+
+### Fixed (deeper adversarial hunt over the egress/ExQL/cold-tier code: 4 parallel reviewers, 15 defects fixed)
+Four independent adversarial reviews (exporter internals, drain loader + live tap, ExQL tier fan-out, cold-tier remote reads) surfaced and this release fixes:
+
+**Egress exporter (`server/otlpExporter.ts`)**
+- **HIGH — retries and spool replays sent the OTLP envelope to EVERY destination kind.** The first attempt dispatches on `kind` (`buildExportPayload`), but `processRetries` hardcoded `alertsToOtlpLogs` — so a Splunk-HEC batch that failed once (transient 503) retried with a body HEC rejects on *every* attempt until it burned out and was dropped, and a CEF/LEEF webhook got OTLP JSON with a *valid* HMAC over the wrong bytes. The retry/spool durability machinery was broken for exactly the two kinds 2.567.0 added. Retries now rehydrate the **live destination** and build the payload it expects.
+- **MED — retries kept the endpoint captured at failure time.** Credential rehydration was already live, but the target URL wasn't: an operator who moved a drain off a decommissioned (or compromised) host had pending retries POSTing the fresh token to the old URL. Retries now go to the drain's current endpoint/format/config.
+- **MED — unbounded deferral could starve healthy destinations.** A drain kind whose table never becomes readable deferred its spooled batches forever, pinning the shared MAX_QUEUE budget until healthy drains hit `droppedOverflow`. Deferral is now bounded (`OTLP_EXPORT_DEFER_MAX_MS`, default 15 min): past the window the batch is evicted from memory but its **spool file is kept** for the next restart (only counted dropped when no spool is configured).
+- **MED — shutdown nulled the spool while the final flush was in flight**: a batch failing late couldn't persist (lost despite the spool), one succeeding late couldn't remove its file (re-delivered next boot). Stop now keeps the spool reference; also decrements `queuedTotal` for cleared queues/buffers, resets kind-warmth (a replayed batch must not orphan-drop against a still-warm kind from the previous run), and a double-start no longer replays the spool twice.
+- **LOW ×3** — LEEF header now escapes `|`/`\` (an unescaped pipe in a rule id injected extra header fields); `OTLP_EXPORT_RETRY_BASE_MS` is floored at 100ms (0 burned two attempts per tick with zero spacing); corrupt spool `.json` and crash-orphaned `.tmp` files are deleted at load instead of being re-skipped every boot forever.
+
+**Drain loader + routes (`server/dataExportRoutes.ts`)**
+- **HIGH — one undecryptable secret row froze a whole drain kind forever.** `decryptField` throws on GCM auth failure (key rotation, one corrupt row); the throw aborted the kind's entire refresh every 60s tick, freezing `lastGoodDrains` — an admin who then deleted or disabled a webhook saw success in the UI while the drain **kept receiving all tenant alerts indefinitely** — and after a restart the kind never loaded, deferring spooled batches forever. Secrets now decrypt per-row (a bad row skips that drain only), and the per-kind refresh-failure logs are `warn` (they were `debug` — invisible in production).
+- **MED — webhook/HEC CRUD didn't trigger a refresh** (only the OTLP routes did): a deleted/disabled webhook kept receiving events for up to 60s; a new one delivered nothing while its test button said success. All webhook/HEC writes now refresh immediately.
+- **MED — the webhook Test button sent a hand-rolled JSON body regardless of the drain's format.** A CEF/LEEF endpoint could pass the test and reject every live batch. Tests now use the SAME builders/content-type as live delivery (HMAC over the same bytes).
+- **MED — a HEC config could not be disabled or deleted through the product** (upsert forces `enabled=TRUE`; no DELETE route existed): once configured, the tenant's full alert stream flowed to Splunk until someone overwrote the URL. Added `DELETE /api/data-export/hec/config` + a "Remove Config" button.
+- **MED — API-created drains with legacy event names (`all`, `alert`) were silently inert** — accepted by validation, then filtered out by the loader with no warning. Both now count as detection-wired; the once-per-drain unwired warning also no longer requires every event to be a known-unwired name, and warn-marks are pruned when drains disappear.
+- **LOW ×2** — overlapping refresh ticks can no longer publish stale data over newer data (in-flight guard); the initial 2s refresh timer is unref'd.
+
+**ExQL tier fan-out (`server/exqlEngine.ts`)**
+- **HIGH — transformed rows flowed into the tier fan-out.** The fan-out block's comment claimed aggregations had already returned — true only for the SQL-agg/timechart paths. The skipDbAgg in-memory aggregations, pooled `dedup`/`transaction`/`multistats`, `makeresults`, and `ioclookup` enrichment all fall through — so a long-range `stats count by …` could return ~60 bucket rows **concatenated with up to 1000 raw tier rows**, and a long-range `dedup` re-introduced duplicates from the cold tier. Fan-out is now gated on rows still being raw log rows; a long-range query whose shape can't fan out gets an explicit queryPlan warning ("results may be incomplete for the older window") instead of a corrupt merge.
+- **HIGH — `sort timestamp asc | head N` skipped the cold tier exactly when cold holds the winning rows.** The cold-consultation predicates keyed on `tailOnlyPlain`, but the correct predicate is `tierFetchOldestFirst` (tail XOR asc): an ascending head-query selects from the OLD end too, yet the fill-the-page shortcut let PG's 7-day warm window "fill the page" while months of genuinely older cold rows were never consulted (both the CH-off cold path and the beyond-CH-TTL gap-fill).
+- **MED — `| risk | sort riskScore desc | tail 5` returned the wrong end**: the unconditional tail-mode `rows.reverse()` ran AFTER the in-memory computed-field sort, flipping the requested order. The reverse now skips when a computed sort already re-ordered the rows.
+- **MED — CH and cold could read OPPOSITE time-ends for non-timestamp DB-field sorts** (CH's orderDir guard had a `sortField === "timestamp"` condition that cold's fetch order lacked). Both now use the same predicate.
+- **MED — cold-only fan-out per-tier counts were arithmetically wrong** (`rows.length - coldDeduped.length` computed after `rows` was replaced by the sliced pool; could go negative). Counts now reflect what actually survived the merge.
+
+**Cold-tier remote reads (`server/coldTierQuery.ts` + call sites)**
+- **HIGH — remote failure/truncation was computed and then dropped by every caller.** `remoteFilesFailed`/`remoteTruncated` never reached the queryPlan: revoked S3 credentials made every remote object fail while the plan said "using Parquet cold tier" with normal-looking metadata — the exact "partial answer that looks complete" the module documents as impossible. Both exqlEngine call sites now surface per-tier remote counts and an explicit "results may be incomplete" warning (including the zero-row full-failure case).
+- **MED — undecryptable remote objects weren't counted as failures** (wrong/rotated KEK reported `remoteFilesFailed=0` with zero rows) and the iv/auth-tag validity check ran after the download, wasting the transfer and a cap slot. Decrypt failures on remote refs now count; metadata is validated pre-download.
+- **MED — crash-orphaned staging dirs were never swept**: an OOM-kill mid-scan left decrypted plaintext of encrypted-at-rest data in /tmp indefinitely. New `sweepStaleQueryTmp()` (dirs older than 1h) runs at storage-engine startup alongside the existing write-side sweep.
+- **LOW ×3** — the bucket row cache (credentials/endpoint, including negative lookups) now expires after 5 min instead of process lifetime (rotated credentials / late-created buckets are picked up; a DB blip mid-query falls back to the stale entry); day-granular `partitionDate` ordering gains a `minTimestamp`/`maxTimestamp` tiebreak so the maxFiles/limit cut inside a boundary day is deterministic; a `COLD_REMOTE_MAX_FILES` above the 5000 ceiling now logs that it's clamped.
+
+### Verified
+- `tests/data-export-live-delivery.test.ts` **41/41** (+6): the retry body for a failed HEC batch is HEC text (not an OTLP envelope), retries POST to the drain's rotated endpoint, and a never-loading kind's batch parks to the spool (memory evicted, file kept, not counted dropped).
+- `tests/cold-tier-remote-read.test.ts` **21/21** (+1): bucket-cache TTL (incl. negative entries) pinned.
+- Gate invariants #523/#546/#582 realigned to the intentionally-changed lines (raw-rows fan-out gate, computed-sort reverse exception, new reverse-site string) — each realignment pins the fix. Gate **1214/0**; `exql-tail-fanout` 27/27, `otlp-exporter` 36/36, `otlp-export-metrics` 10/10, cold-tier suites green; tsc clean; smoke **13,882/0**.
+
+### Deferred to backlog (documented, not fixed here)
+- Cross-tier pagination: `offset` applies only to the PG fetch (CH/cold re-serve their newest rows on page 2) — needs an offset/cursor design across tiers.
+- Cold decoder scheduling: 4 concurrent parquet workers fill the shared row limit in completion order (a small low-priority file can crowd out a higher-priority one), and parquet always drains before NDJSON; remote objects are buffered whole in memory (no per-object size guard).
+- Fan-out metadata reflects the pre-chain pool for the CH branch (`tail 50 | head 10` reports up to 50 pool rows while returning 10) — observability only.
+
 ## [2.569.0] - 2026-07-25
 
 ### Fixed (full self-review of the egress/ExQL/cold-tier work: 8 defects, worst first)

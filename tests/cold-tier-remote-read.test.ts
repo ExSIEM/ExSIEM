@@ -66,8 +66,12 @@ async function main() {
   ok(!/skipping non-local backend ref/.test(src), "non-local refs are no longer skipped outright");
   ok(/getRawObject\(bucket, \(ref as any\)\.objectKey\)/.test(src),
     "remote bytes come from LogStorageService.getRawObject (the same path the tiering engine uses)");
-  ok(/resolveBucketRow/.test(src) && /const bucketCache = new Map<string, any \| null>/.test(src),
+  ok(/resolveBucketRow/.test(src) && /const bucketCache = new Map<string, \{ v: any \| null; at: number \}>/.test(src),
     "the bucket cache holds the full row (backend/endpoint/credentials), not just basePath");
+  // The cache must EXPIRE (including negative entries): a forever-cache kept
+  // using rotated-away credentials and never noticed a since-created bucket row.
+  ok(/BUCKET_CACHE_TTL_MS/.test(src) && /Date\.now\(\) - hit\.at < BUCKET_CACHE_TTL_MS/.test(src),
+    "bucket rows (and negative lookups) are re-read after a TTL, not cached for process lifetime");
 
   console.log("\n=== wiring: cost + honesty guards ===");
   // Bloom pruning must happen BEFORE the download, or a pruned remote object

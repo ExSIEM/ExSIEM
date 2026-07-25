@@ -6321,8 +6321,12 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // only WIDEN the trigger to time-bounded queries (never un-time-bounded), and
   // CH-served rows must be labeled with their real storage tier.
   const ex = read("server/exqlEngine.ts");
-  ok(/const useFanout = \(isLongRange \|\| \(_CH_PRIMARY_ON && since != null\)\) && clickhouse\.isEnabled;/.test(ex),
-    "exqlEngine: fan-out gate = (long-range OR CH-primary-with-time-bound) AND clickhouse.isEnabled");
+  // Since 2.570.0 the gate is additionally guarded by rowsAreRawLogRows: fan-out
+  // is only sound while `rows` still holds raw log rows (skipDbAgg in-memory
+  // aggregations / pooled dedup / ioclookup transform rows and used to fall
+  // through here, concatenating raw tier rows onto aggregate buckets).
+  ok(/const useFanout = rowsAreRawLogRows && \(isLongRange \|\| \(_CH_PRIMARY_ON && since != null\)\) && clickhouse\.isEnabled;/.test(ex),
+    "exqlEngine: fan-out gate = raw-rows AND (long-range OR CH-primary-with-time-bound) AND clickhouse.isEnabled");
   ok(/storageTier: r\.storage_tier \?\? r\.storageTier \?\? "clickhouse",/.test(ex),
     "exqlEngine: CH-tier rows default storageTier to \"clickhouse\" (honest provenance in the UI)");
   ok(/const _CH_PRIMARY_ON = \/\^\(1\|on\|true\)\$\/i\.test\(process\.env\.EXQL_CH_PRIMARY \?\? ""\);/.test(ex),
@@ -6876,8 +6880,11 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "exqlEngine.ts: the tail-only-plain end-selection branch must exist");
   ok(/orderBy\(plainOrderCol,\s*plainTiebreak\)/.test(eq),
     "exqlEngine.ts: the plain logs fetch must use the tail-aware plainOrderCol/plainTiebreak");
-  ok(/if\s*\(tailOnlyPlain\)\s*rows\.reverse\(\)/.test(eq),
-    "exqlEngine.ts: the tail-only fetch must restore newest-first ordering after slicing");
+  // Since 2.570.0 the reverse is skipped when an in-memory computed-field sort
+  // already re-ordered the rows into the REQUESTED order (reversing then would
+  // flip `| risk | sort riskScore desc | tail 5` into ascending order).
+  ok(/if\s*\(tailOnlyPlain && !\(sortPipe && !sortFieldIsDB && rawSortField\)\)\s*rows\.reverse\(\)/.test(eq),
+    "exqlEngine.ts: the tail-only fetch must restore newest-first ordering after slicing (except after a computed-field sort)");
 }
 
 // ── 547. Batch threshold dedup resolves the group with the SAME resolver as the count (Round 316) ──
@@ -7465,7 +7472,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // returned up to 50 rows), so assert ordering by position, not adjacency:
   // reverse < all tier merges < the single head/tail application loop.
   {
-    const revIdx = eng.indexOf("if (tailOnlyPlain) rows.reverse();");
+    const revIdx = eng.indexOf("if (tailOnlyPlain && !(sortPipe && !sortFieldIsDB && rawSortField)) rows.reverse();");
     const loopRe = /for \(const pipe of parsed\.pipes\) \{\s*if \(pipe\.type === "head"\)/g;
     const loops = [...eng.matchAll(loopRe)].map(m => m.index ?? -1);
     const lastMergeIdx = eng.lastIndexOf("sliceTierSelection(sortMergedTierRows(");

@@ -3737,7 +3737,13 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // Historical tiers must be READ from the tail-side end too, or the merge can
         // only ever choose among rows from the wrong end of the range.
         const tierFetchOldestFirst = tierReadsOldestFirst(tailOnlyPlain, tierSortAsc);
-        const coldFetchOrder: "newest" | "oldest" = tierFetchOldestFirst ? "oldest" : "newest";
+        // Same predicate as the ClickHouse orderDir below (tierFetchOldestFirst AND
+        // the effective sort is time): tier pools are always SELECTED by time, so for
+        // a non-timestamp DB-field sort neither time-end is "correct" — but CH and
+        // cold must at least read the SAME end, or the merged pool mixes opposite
+        // time-windows of the range.
+        const coldFetchOrder: "newest" | "oldest" =
+          (tierFetchOldestFirst && sortField === "timestamp") ? "oldest" : "newest";
         const plainOrderCol = !tailOnlyPlain ? orderCol
           : sortPipe?.type === "timeline" ? asc(securityLogs.timestamp)
           : (sortPipe && sortFieldIsDB) ? (sortPipe.args.direction === "asc"
@@ -3935,7 +3941,11 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // Applies to the fan-out path too: the tier merges below re-sort into display
         // order and take the tail-side N (sliceTierSelection), so PG's contribution has
         // to enter that merge in display order like every other tier's.
-        if (tailOnlyPlain) rows.reverse();
+        // EXCEPT when an in-memory computed-field sort (above) already re-ordered the
+        // rows into the REQUESTED order: reversing then would flip e.g.
+        // `| risk | sort riskScore desc | tail 5` into ascending order and hand the
+        // tail pipe the wrong end.
+        if (tailOnlyPlain && !(sortPipe && !sortFieldIsDB && rawSortField)) rows.reverse();
         // NOTE: the head/tail pipe chain is applied AFTER the fan-out block below,
         // not here. Applying it before the tier merge trimmed PG's contribution
         // prematurely (e.g. `tail 50 | head 10` cut PG to 10 rows before tier rows
@@ -3947,6 +3957,18 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // which have already returned above via executeAggregation/executeTimechart).
         {
           const since = parsed.timeRange?.start;
+          // Fan-out is ONLY sound while `rows` still holds RAW log rows. The
+          // header comment above ("aggregations have already returned") is true
+          // for the SQL-agg and timechart paths, but the skipDbAgg in-memory
+          // aggregations, pooled dedup/transaction/multistats, makeresults, and
+          // ioclookup enrichment all REPLACE or transform `rows` and then fall
+          // through to here — concatenating raw CH/cold rows onto aggregate
+          // buckets (or un-deduped/un-enriched rows onto a deduped/enriched
+          // result) corrupts the result. Those query shapes stay hot/warm-only
+          // and the plan says so honestly below.
+          const rowsAreRawLogRows = !aggPipe && !preMultistatsPipeAhead && !dedupPipeAhead &&
+            !txPipeAhead && !multistatsPipeAhead && !inMemStatsPipeAhead &&
+            !makeResultsPipeAhead && !iocPipeAhead && computedWheres.length === 0;
           // Fan-out boundary: PG physically retains only ~warmRetentionDays of logs
           // (warm→cold DELETEs older rows), so a query starting older than that MUST
           // consult the cold/ClickHouse tier or it silently misses the
@@ -3971,7 +3993,7 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           // sees everything. Merge semantics are unchanged: PG rows win on id
           // overlap, residual filters re-apply, so turning this on can only ADD
           // rows PG no longer retains — never change or drop a PG-served row.
-          const useFanout = (isLongRange || (_CH_PRIMARY_ON && since != null)) && clickhouse.isEnabled;
+          const useFanout = rowsAreRawLogRows && (isLongRange || (_CH_PRIMARY_ON && since != null)) && clickhouse.isEnabled;
           // Residual filters re-applied to historical-tier rows in memory. The
           // fan-out pushes only a few equality fields down to CH/cold, so without
           // this a long-range query's `action:`/`port:`/etc. base filters AND its
@@ -3998,11 +4020,14 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           const _ipEitherPair = !!_srcIpEq && !!_dstIpEq && _srcIpEq.value === _dstIpEq.value;
           // How many rows to ask the cold tier for. `requestedLimit - rows.length` is a
           // fill-the-page test: it assumes the already-merged rows win, so a full page
-          // needs no cold read. That holds for `head` (PG/CH hold the newest) but
-          // INVERTS for `tail`, where the cold tier holds the oldest rows — exactly the
-          // ones a `tail N` selects. So in tail mode always consult cold, for the full N
-          // (cold rows can displace every merged row, not just top up the page).
-          const coldOnlyWanted = tailOnlyPlain ? requestedLimit : Math.max(0, requestedLimit - rows.length);
+          // needs no cold read. That holds whenever the selection end is the NEW end
+          // (PG/CH hold the newest) but INVERTS whenever it's the OLD end — which is
+          // `tierFetchOldestFirst` (tail XOR `sort asc`), not tail alone: a
+          // `sort timestamp asc | head N` selects the OLDEST N too, and the fill-page
+          // shortcut let PG's 7-day warm window "fill the page" while 80+ days of
+          // genuinely older cold rows were never consulted. In old-end mode always
+          // consult cold for the full N (cold rows can displace every merged row).
+          const coldOnlyWanted = tierFetchOldestFirst ? requestedLimit : Math.max(0, requestedLimit - rows.length);
           if (useFanout) {
             // Extract simple filter values that ClickHouse understands
             const _levelPipe = parsed.pipes.find(p => p.type === "where" && (p.args as any).field === "level" && (p.args as any).operator === "=");
@@ -4129,7 +4154,10 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             const chHorizon = new Date(Date.now() - CH_RAW_TTL_DAYS * 86_400_000);
             // Same fill-the-page vs. tail-mode reasoning as coldOnlyWanted above, but
             // recomputed here because the CH merge has since changed rows.length.
-            const coldGapWanted = tailOnlyPlain ? requestedLimit : Math.max(0, requestedLimit - rows.length);
+            // Same old-end inversion as coldOnlyWanted above: `sort asc | head` selects
+            // from the old end just like `tail`, so the fill-the-page shortcut must not
+            // skip the beyond-CH-TTL gap window for it.
+            const coldGapWanted = tierFetchOldestFirst ? requestedLimit : Math.max(0, requestedLimit - rows.length);
             if (tenantId && since != null && since < chHorizon && coldGapWanted > 0) {
               try {
                 const { searchColdTier } = await import("./coldTierQuery");
@@ -4189,14 +4217,26 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
                     coldMs: gapCold.ms,
                   };
                   queryPlan.tiers = ["hot_warm", "clickhouse", "cold_parquet"];
-                  queryPlan.perTier.push({ tier: "cold_parquet", rows: gapFiltered.length });
+                  queryPlan.perTier.push({ tier: "cold_parquet", rows: gapFiltered.length,
+                    ...(gapCold.remoteFilesFetched ? { remoteFilesFetched: gapCold.remoteFilesFetched } : {}),
+                    ...(gapCold.remoteFilesFailed ? { remoteFilesFailed: gapCold.remoteFilesFailed } : {}) });
                   queryPlan.reason += `; +cold tier for the (${CH_RAW_TTL_DAYS}d, retention] window CH's TTL no longer covers`;
+                }
+                // A failed/truncated remote read means the cold contribution may be
+                // INCOMPLETE — say so in the plan instead of presenting a partial
+                // answer as a complete one (runs outside the rows>0 gate: a fully
+                // failed remote read yields zero rows and still must be surfaced).
+                if ((gapCold.remoteFilesFailed ?? 0) > 0) {
+                  queryPlan.reason += `; WARNING: ${gapCold.remoteFilesFailed} remote cold object(s) could not be read — results may be incomplete`;
+                }
+                if (gapCold.remoteTruncated) {
+                  queryPlan.reason += `; WARNING: remote cold read truncated at the per-query file cap (COLD_REMOTE_MAX_FILES) — results may be incomplete`;
                 }
               } catch (gapErr) {
                 log.warn(`cold-tier gap-fill after CH fan-out failed: ${String(gapErr)}`);
               }
             }
-          } else if (isLongRange && tenantId && coldOnlyWanted > 0) {
+          } else if (rowsAreRawLogRows && isLongRange && tenantId && coldOnlyWanted > 0) {
             // Cold-tier (Parquet / gzip-NDJSON) fan-out for long-range queries
             // when ClickHouse isn't available. Skipped when PG already filled the
             // page (remaining ≤ 0): searchColdTier floors a 0 limit up to 1, so the
@@ -4267,22 +4307,33 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
               // concat instead of spread — see fanout merge above for rationale.
               rows = sliceTierSelection(sortMergedTierRows(rows.concat(coldDeduped)), requestedLimit);
               totalCount += coldDeduped.length;
+              // Per-tier counts must reflect what SURVIVED the merge slice, not the
+              // pre-merge fetch sizes: computing "pg = rows.length - coldDeduped.length"
+              // after `rows` was replaced by the sliced pool went negative/wrong
+              // whenever the slice dropped cold rows (e.g. tail mode with a full pool).
+              const coldKept = rows.reduce((n: number, r: any) => n + ((r.id == null || !pgIds.has(r.id)) ? 1 : 0), 0);
+              const pgKept = rows.length - coldKept;
               fanoutMeta = {
                 enabled: true,
-                pgRows: rows.length - coldDeduped.length,
-                chRows: coldDeduped.length, // surfaces under the same UI counter
-                coldRows: coldDeduped.length,
+                pgRows: pgKept,
+                chRows: coldKept, // surfaces under the same UI counter
+                coldRows: coldKept,
                 coldFilesScanned: cold.filesScanned,
                 coldBytesRead: cold.bytesRead,
                 coldMs: cold.ms,
               } as any;
               const filesPruned = Math.max(0, cold.filesEligible - cold.filesScanned);
+              const remoteWarn =
+                ((cold.remoteFilesFailed ?? 0) > 0 ? `; WARNING: ${cold.remoteFilesFailed} remote cold object(s) could not be read — results may be incomplete` : "") +
+                (cold.remoteTruncated ? `; WARNING: remote cold read truncated at the per-query file cap (COLD_REMOTE_MAX_FILES) — results may be incomplete` : "");
               queryPlan = {
                 tiers: ["hot_warm", "cold_parquet"],
-                reason: `time range crosses the ${fanoutBoundaryDays}d warm-retention boundary; ClickHouse off — using Parquet cold tier${filesPruned ? ` (${filesPruned} files pruned via column_stats/bloom)` : ""}`,
+                reason: `time range crosses the ${fanoutBoundaryDays}d warm-retention boundary; ClickHouse off — using Parquet cold tier${filesPruned ? ` (${filesPruned} files pruned via column_stats/bloom)` : ""}${remoteWarn}`,
                 perTier: [
-                  { tier: "hot_warm", rows: rows.length - coldDeduped.length },
-                  { tier: "cold_parquet", rows: coldDeduped.length, ms: cold.ms, filesScanned: cold.filesScanned, filesPruned, bytesRead: cold.bytesRead },
+                  { tier: "hot_warm", rows: pgKept },
+                  { tier: "cold_parquet", rows: coldKept, ms: cold.ms, filesScanned: cold.filesScanned, filesPruned, bytesRead: cold.bytesRead,
+                    ...(cold.remoteFilesFetched ? { remoteFilesFetched: cold.remoteFilesFetched } : {}),
+                    ...(cold.remoteFilesFailed ? { remoteFilesFailed: cold.remoteFilesFailed } : {}) },
                 ],
               };
             } catch (err: any) {
@@ -4301,6 +4352,17 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
           for (const pipe of parsed.pipes) {
             if (pipe.type === "head") rows = rows.slice(0, pipe.args.n);
             else if (pipe.type === "tail") rows = pipe.args.n > 0 ? rows.slice(-pipe.args.n) : [];
+          }
+
+          // A long-range query whose rows were transformed (aggregated, deduped,
+          // enriched, …) got NO historical-tier read — the plan must say so, or
+          // a 60-day `stats` result quietly covers only the warm week.
+          if (!queryPlan && !rowsAreRawLogRows && isLongRange) {
+            queryPlan = {
+              tiers: ["hot_warm"],
+              reason: `time range crosses the ${fanoutBoundaryDays}d warm-retention boundary, but post-processing pipes (stats/dedup/transaction/ioclookup/eval-where/…) limit this query to the hot/warm tier — historical-tier rows cannot be merged into a transformed result; results may be incomplete for the older window`,
+              perTier: [{ tier: "hot_warm", rows: rows.length }],
+            };
           }
 
           // No-fanout case: only hot/warm Postgres was queried. Still

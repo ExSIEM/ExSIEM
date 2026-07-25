@@ -159,11 +159,16 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
 
   // We don't restrict tier="cold" here on purpose: frozen-tier objects
   // share the same Parquet/NDJSON encoding and are queried identically.
+  // Secondary sort on minTimestamp: partitionDate is day-granular, so many
+  // files share a date and the maxFiles/limit cut inside the boundary day would
+  // otherwise be nondeterministic — the same tail query could return different
+  // rows run-to-run, and a mid-day file could fill the row limit while a
+  // genuinely-older same-day file is never read.
   const refs = await db.select().from(logObjectReferences)
     .where(and(...conds))
-    .orderBy(input.order === "oldest"
-      ? asc(logObjectReferences.partitionDate)
-      : desc(logObjectReferences.partitionDate))
+    .orderBy(...(input.order === "oldest"
+      ? [asc(logObjectReferences.partitionDate), asc(logObjectReferences.minTimestamp)]
+      : [desc(logObjectReferences.partitionDate), desc(logObjectReferences.maxTimestamp)]))
     .limit(maxFiles);
 
   // ── 2. Resolve each ref to a readable local path ─────────────────────
@@ -207,6 +212,18 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
 
     const backend = (ref as any).storageBackend ?? "local";
     const isRemote = backend !== "local";
+
+    // Validate encryption metadata BEFORE any download: a ref marked encrypted
+    // but missing its iv/auth_tag can never be decrypted, so downloading the
+    // object first would waste the whole transfer (and burn a slot in the
+    // remote-files cap) on a file that is guaranteed to be skipped.
+    const encAlgo = (ref as any).encryptionAlgorithm as string | null | undefined;
+    const encIvHex = (ref as any).encryptionIv as string | null | undefined;
+    const encTagHex = (ref as any).encryptionAuthTag as string | null | undefined;
+    if (encAlgo && (!encIvHex || !encTagHex)) {
+      clog.warn(`ref ${ref.id} marked encrypted but missing iv/auth_tag — skipping`);
+      continue;
+    }
 
     // Obtain the object's bytes (remote) or its on-disk path (local).
     let localPath: string | null = null;   // set for local refs
@@ -253,14 +270,7 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
     // unchanged. A downloaded remote object always lands in tmp too, because
     // the decoders below take file paths, not buffers.
     let readPath = localPath!;
-    const encAlgo = (ref as any).encryptionAlgorithm as string | null | undefined;
     if (encAlgo) {
-      const ivHex = (ref as any).encryptionIv as string | null | undefined;
-      const tagHex = (ref as any).encryptionAuthTag as string | null | undefined;
-      if (!ivHex || !tagHex) {
-        clog.warn(`ref ${ref.id} marked encrypted but missing iv/auth_tag — skipping`);
-        continue;
-      }
       try {
         const { decryptColdBlobAuto } = await import("./coldTierEncryption");
         const ciphertext = remoteBytes ?? await fs.readFile(localPath!);
@@ -271,13 +281,17 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
         // Envelope-encrypted blobs (algorithm aes-256-gcm-env) carry a wrapped DEK in
         // encryption_key_id; decryptColdBlobAuto unwraps it, direct blobs ignore it.
         const wrappedKey = (ref as any).encryptionKeyId as string | null | undefined;
-        const plaintext = decryptColdBlobAuto(ciphertext, Buffer.from(ivHex, "hex"), Buffer.from(tagHex, "hex"), encAlgo, wrappedKey, blobAad);
+        const plaintext = decryptColdBlobAuto(ciphertext, Buffer.from(encIvHex!, "hex"), Buffer.from(encTagHex!, "hex"), encAlgo, wrappedKey, blobAad);
         // Tmp path is process-scoped and torn down at end of query; we
         // intentionally don't cache decrypted plaintext on disk between
         // queries — defeats the point of encryption-at-rest.
         readPath = await writeQueryTmp(tmpDecryptDirs, (ref as any).objectKey, plaintext);
       } catch (err: any) {
         clog.error(`decrypt failed for ref ${ref.id}: ${err?.message ?? String(err)} — skipping`);
+        // A downloaded-but-undecryptable remote object is a FAILED remote read:
+        // without this a wrong/rotated KEK reports remoteFilesFetched=N,
+        // remoteFilesFailed=0 while returning zero rows.
+        if (isRemote) remoteFailed++;
         continue;
       }
     } else if (remoteBytes) {
@@ -394,6 +408,12 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
 // cold tier lives entirely in object storage.
 const REMOTE_MAX_FILES_DEFAULT = (() => {
   const n = parseInt(process.env.COLD_REMOTE_MAX_FILES ?? "", 10);
+  if (Number.isFinite(n) && n > 5_000) {
+    // The truncation warning tells operators to raise COLD_REMOTE_MAX_FILES;
+    // say out loud that values past the safety ceiling have no effect instead
+    // of silently clamping.
+    clog.warn(`COLD_REMOTE_MAX_FILES=${n} exceeds the 5000 ceiling — using 5000`);
+  }
   return Number.isFinite(n) && n > 0 ? n : 200;
 })();
 
@@ -413,23 +433,61 @@ export async function writeQueryTmp(tmpDirs: string[], objectKey: string, data: 
   return p;
 }
 
+/**
+ * Sweep query-tmp dirs (`exsiem-cold-*` under os.tmpdir()) that a crashed or
+ * OOM-killed process orphaned: the per-query `finally` teardown never ran, so
+ * decrypted plaintext of encrypted-at-rest cold data (and downloaded remote
+ * objects) would otherwise persist in /tmp indefinitely and accrete across
+ * crashes. Only dirs older than `olderThanMs` are removed so a concurrent
+ * live query's staging dirs are never yanked out from under its decoders.
+ * Called on storage-engine startup. Exported for tests.
+ */
+export async function sweepStaleQueryTmp(olderThanMs = 60 * 60_000): Promise<number> {
+  const base = os.tmpdir();
+  let removed = 0;
+  try {
+    const entries = await fs.readdir(base);
+    const cutoff = Date.now() - olderThanMs;
+    for (const name of entries) {
+      if (!name.startsWith("exsiem-cold-")) continue;
+      const dir = path.join(base, name);
+      try {
+        const st = await fs.stat(dir);
+        if (!st.isDirectory() || st.mtimeMs > cutoff) continue;
+        await fs.rm(dir, { recursive: true, force: true });
+        removed++;
+      } catch { /* raced with a concurrent cleanup — fine */ }
+    }
+  } catch { /* tmpdir unreadable — nothing to sweep */ }
+  if (removed > 0) clog.warn(`cold-tier query-tmp sweep removed ${removed} orphaned staging dir(s) (crash residue with decrypted plaintext)`);
+  return removed;
+}
+
 // Caches the WHOLE bucket row, not just basePath: a remote (S3/GCS/MinIO) read
 // needs the bucket's backend/name/endpoint/region/credentials to fetch an object.
-const bucketCache = new Map<string, any | null>();
+// TTL'd (including negative entries): rotated credentials, a changed basePath,
+// or a bucket row created after a first miss must be observed without a process
+// restart — a stale forever-cache kept using old credentials (every remote read
+// failing) or kept counting a since-created bucket's refs as failures.
+const BUCKET_CACHE_TTL_MS = 5 * 60_000;
+const bucketCache = new Map<string, { v: any | null; at: number }>();
 async function resolveBucketRow(bucketId: string | null): Promise<any | null> {
   if (!bucketId) return null;
-  if (bucketCache.has(bucketId)) return bucketCache.get(bucketId) ?? null;
+  const hit = bucketCache.get(bucketId);
+  if (hit && Date.now() - hit.at < BUCKET_CACHE_TTL_MS) return hit.v;
   try {
     const { logStorageBuckets } = await import("@shared/schema");
     const [b] = await db.select().from(logStorageBuckets)
       .where(eq(logStorageBuckets.id, bucketId))
       .limit(1);
     const v = b ?? null;
-    bucketCache.set(bucketId, v);
+    bucketCache.set(bucketId, { v, at: Date.now() });
     return v;
   } catch (err: any) {
     clog.warn(`bucket lookup failed for ${bucketId}: ${err?.message ?? String(err)}`);
-    return null;
+    // On a lookup ERROR, fall back to the stale entry if we have one — a DB
+    // blip mid-query shouldn't fail every remote object in the scan.
+    return hit ? hit.v : null;
   }
 }
 async function resolveBucketBasePath(bucketId: string | null): Promise<string | null> {

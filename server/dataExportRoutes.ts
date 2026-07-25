@@ -16,7 +16,7 @@ import { requireAdmin } from "./rbac";
 import { isAllowedWebhookUrl } from "./integrationService";
 import { safeFetchJson } from "./lib/ssrfGuard";
 import { encryptField, decryptField, isEncrypted } from "./security";
-import { setAllOtlpDestinations, markDrainKindsLoaded, isValidExportEndpoint, severityNumber, alertsToOtlpLogs, type OtlpDestination, type WebhookFormat, type ExportKind } from "./otlpExporter";
+import { setAllOtlpDestinations, markDrainKindsLoaded, isValidExportEndpoint, severityNumber, alertsToOtlpLogs, alertsToWebhookPayload, type OtlpDestination, type WebhookFormat, type ExportKind, type ExportableAlert } from "./otlpExporter";
 
 // Decrypt a secret read from the DB, tolerating legacy plaintext rows written
 // before at-rest encryption (mirrors LogStorageService.dec). encryptField is
@@ -129,7 +129,19 @@ const lastGoodDrains: Record<ExportKind, OtlpDestination[]> = { otlp: [], webhoo
  * Runs on EVERY worker (each worker's realtime pipeline fans out independently)
  * on an interval and immediately after any CRUD write.
  */
-async function refreshExportDrains(): Promise<void> {
+// In-flight guard: the 60s interval fire-and-forgets, and a slow DB could let an
+// older tick's reads finish AFTER a newer tick (or a CRUD-triggered refresh)
+// published — republishing stale lists. One refresh at a time; a request that
+// arrives mid-refresh awaits the running one.
+let refreshInFlight: Promise<void> | null = null;
+
+function refreshExportDrains(): Promise<void> {
+  if (refreshInFlight) return refreshInFlight;
+  refreshInFlight = doRefreshExportDrains().finally(() => { refreshInFlight = null; });
+  return refreshInFlight;
+}
+
+async function doRefreshExportDrains(): Promise<void> {
   let anyTableRead = false;
   const loadedKinds: ExportKind[] = [];
 
@@ -155,7 +167,7 @@ async function refreshExportDrains(): Promise<void> {
     lastGoodDrains.otlp = list;
     loadedKinds.push("otlp");
   } catch (err: unknown) {
-    log.debug?.(`OTLP drain refresh skipped (keeping last-known drains): ${err instanceof Error ? err.message : String(err)}`);
+    log.warn(`OTLP drain refresh failed (keeping last-known drains): ${err instanceof Error ? err.message : String(err)}`);
   }
 
   // ── Webhook drains ──
@@ -166,12 +178,18 @@ async function refreshExportDrains(): Promise<void> {
     anyTableRead = true;
     const list: OtlpDestination[] = [];
     const push = (d: OtlpDestination) => list.push(d);
+    const liveIds = new Set<string>();
     for (const r of rows.rows as any[]) {
+      liveIds.add(String(r.id));
       const events: string[] = Array.isArray(r.events) ? r.events.map(String) : [];
       // Empty selection = "everything this tap produces". A non-empty selection
-      // must include the detection event or the drain isn't for us.
-      if (events.length > 0 && !events.includes(DETECTION_EVENT)) {
-        if (events.every((e) => UNWIRED_EVENTS.has(e)) && !warnedUnwiredDrains.has(String(r.id))) {
+      // must include the detection event or the drain isn't for us. The REST API
+      // historically accepted broader names ("all", "alert") — honor them as
+      // detection-wired rather than silently dead-lettering API-created drains.
+      const wired = events.length === 0 ||
+        events.includes(DETECTION_EVENT) || events.includes("all") || events.includes("alert");
+      if (!wired) {
+        if (!warnedUnwiredDrains.has(String(r.id))) {
           warnedUnwiredDrains.add(String(r.id)); // once per drain, not every refresh
           log.warn(
             `data-export webhook ${r.id} subscribes only to [${events.join(", ")}], which have no live tap yet ` +
@@ -180,20 +198,30 @@ async function refreshExportDrains(): Promise<void> {
         }
         continue;
       }
+      // Per-row secret decryption: one undecryptable row (key rotation, a corrupt
+      // record) must skip THAT drain, not abort the whole kind's refresh — an
+      // aborted refresh freezes lastGoodDrains, so a drain the operator later
+      // deletes would keep receiving events indefinitely.
+      let secret: string | undefined;
+      try { secret = decSecret(r.secret) ?? undefined; }
+      catch { log.warn(`data-export webhook ${r.id}: secret decryption failed — skipping this drain`); continue; }
       const fmt = String(r.format ?? "json").toLowerCase();
       push({
         id: String(r.id), kind: "webhook", tenantId: String(r.tenant_id), endpoint: String(r.url),
         headers: {},
-        secret: decSecret(r.secret) ?? undefined,
+        secret,
         webhookFormat: (fmt === "cef" || fmt === "leef" ? fmt : "json") as WebhookFormat,
         timeoutMs: 5000,
         minSeverityNumber: 0, // webhook drains filter by event type, not severity
       });
     }
+    // Drop warn-marks for drains that no longer exist (or were fixed), so a
+    // recreated drain with the same problem warns again.
+    for (const id of [...warnedUnwiredDrains]) if (!liveIds.has(id)) warnedUnwiredDrains.delete(id);
     lastGoodDrains.webhook = list;
     loadedKinds.push("webhook");
   } catch (err: unknown) {
-    log.debug?.(`webhook drain refresh skipped (keeping last-known drains): ${err instanceof Error ? err.message : String(err)}`);
+    log.warn(`webhook drain refresh failed (keeping last-known drains): ${err instanceof Error ? err.message : String(err)}`);
   }
 
   // ── Splunk HEC drains ──
@@ -205,7 +233,11 @@ async function refreshExportDrains(): Promise<void> {
     const list: OtlpDestination[] = [];
     const push = (d: OtlpDestination) => list.push(d);
     for (const r of rows.rows as any[]) {
-      const token = decSecret(r.hec_token);
+      // Same per-row isolation as the webhook block: decryptField THROWS on a
+      // GCM auth failure, and an uncaught throw here would abort the whole
+      // kind's refresh on every tick.
+      let token: string | null = null;
+      try { token = decSecret(r.hec_token); } catch { /* fall through to the skip below */ }
       if (!token) { log.warn(`data-export HEC ${r.id} has no readable token — skipping`); continue; }
       push({
         id: String(r.id), kind: "hec", tenantId: String(r.tenant_id),
@@ -222,7 +254,7 @@ async function refreshExportDrains(): Promise<void> {
     lastGoodDrains.hec = list;
     loadedKinds.push("hec");
   } catch (err: unknown) {
-    log.debug?.(`HEC drain refresh skipped (keeping last-known drains): ${err instanceof Error ? err.message : String(err)}`);
+    log.warn(`HEC drain refresh failed (keeping last-known drains): ${err instanceof Error ? err.message : String(err)}`);
   }
 
   // Only publish when at least one table was actually readable. If every read
@@ -258,12 +290,20 @@ async function sendWebhookTest(
   url: string,
   secret: string | null | undefined,
   tenantId: string,
+  format: WebhookFormat = "json",
 ): Promise<{ success: boolean; status: number; ms: number }> {
-  const payload = JSON.stringify({
-    event: "test",
-    timestamp: new Date().toISOString(),
-    tenantId,
-  });
+  // Build the test body with the SAME builders live delivery uses, in the
+  // drain's configured format — a hand-rolled JSON test that a CEF/LEEF
+  // endpoint happily accepts (or a JSON endpoint content-type-rejects) proves
+  // nothing about whether live batches will land.
+  const testAlert: ExportableAlert = {
+    ruleId: "exsiem-test", ruleName: "ExSIEM webhook test", severity: "info",
+    message: "ExSIEM webhook connectivity test", source: "exsiem",
+    timestamp: new Date().toISOString(), tenantId,
+  };
+  const built = alertsToWebhookPayload([testAlert], format);
+  const payload = typeof built === "string" ? built : JSON.stringify(built);
+  const contentType = format === "json" ? "application/json" : "text/plain; charset=utf-8";
 
   const start = Date.now();
   try {
@@ -274,7 +314,7 @@ async function sendWebhookTest(
     const res = await safeFetchJson(url, {
       method: "POST",
       headers: {
-        "Content-Type": "application/json",
+        "Content-Type": contentType,
         ...buildSignatureHeader(secret, payload),
       },
       body: payload,
@@ -350,7 +390,8 @@ export function registerDataExportRoutes(
   // Load per-tenant OTLP drains into the exporter's in-process cache on EVERY
   // worker, then refresh on an interval (the table-missing race is tolerated).
   // A short initial delay lets worker 1's ensureTables win first.
-  setTimeout(() => { void refreshExportDrains(); }, 2_000);
+  const initialRefresh = setTimeout(() => { void refreshExportDrains(); }, 2_000);
+  (initialRefresh as any).unref?.();
   setInterval(() => { void refreshExportDrains(); }, 60_000).unref?.();
 
   /* ── Webhooks ── */
@@ -414,6 +455,7 @@ export function registerDataExportRoutes(
         VALUES (${tenantId}, ${name}, ${url}, ${secret ? encryptField(secret) : null}, ${format}, ${sql`ARRAY[${sql.join(safeEvents.map(e => sql`${e}`), sql`, `)}]::text[]`})
         RETURNING id, tenant_id, name, url, format, events, enabled, created_at
       `);
+      await refreshExportDrains(); // live delivery starts now, not at the next 60s tick
       res.status(201).json({ webhook: result.rows[0] });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
@@ -488,6 +530,7 @@ export function registerDataExportRoutes(
         WHERE id = ${id} AND tenant_id = ${tenantId}
         RETURNING id, tenant_id, name, url, format, events, enabled, created_at
       `);
+      await refreshExportDrains(); // a disabled/edited drain must stop/change delivery immediately
       res.json({ webhook: result.rows[0] });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
@@ -505,6 +548,7 @@ export function registerDataExportRoutes(
       await db.execute(
         sql`DELETE FROM data_export_webhooks WHERE id = ${id} AND tenant_id = ${tenantId}`,
       );
+      await refreshExportDrains(); // a deleted drain must stop receiving events immediately
       res.status(204).send();
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
@@ -520,14 +564,16 @@ export function registerDataExportRoutes(
       const { id } = req.params as { id: string };
 
       const existing = await db.execute(
-        sql`SELECT url, secret FROM data_export_webhooks WHERE id = ${id} AND tenant_id = ${tenantId}`,
+        sql`SELECT url, secret, format FROM data_export_webhooks WHERE id = ${id} AND tenant_id = ${tenantId}`,
       );
       if (existing.rows.length === 0) {
         return res.status(404).json({ error: "Webhook not found" });
       }
 
-      const row = existing.rows[0] as { url: string; secret: string | null };
-      const result = await sendWebhookTest(row.url, decSecret(row.secret), tenantId);
+      const row = existing.rows[0] as { url: string; secret: string | null; format: string | null };
+      const fmt = String(row.format ?? "json").toLowerCase();
+      const result = await sendWebhookTest(row.url, decSecret(row.secret), tenantId,
+        (fmt === "cef" || fmt === "leef" ? fmt : "json") as WebhookFormat);
       res.json(result);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
@@ -584,11 +630,29 @@ export function registerDataExportRoutes(
           enabled     = TRUE
         RETURNING id, tenant_id, splunk_url, index_name, source_type, enabled, created_at
       `);
+      await refreshExportDrains(); // live delivery starts now, not at the next 60s tick
       res.json({ config: result.rows[0] });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       log.error(`POST /api/data-export/hec/config failed: ${message}`);
       res.status(500).json({ error: "Failed to save HEC config" });
+    }
+  });
+
+  // DELETE /api/data-export/hec/config — without this, a tenant that configured
+  // HEC forwarding had NO way to stop it through the product (the upsert forces
+  // enabled=TRUE and no delete/toggle route existed): the full alert stream kept
+  // flowing to Splunk until someone overwrote the URL with a dead endpoint.
+  app.delete("/api/data-export/hec/config", ...mw, async (req: any, res: any) => {
+    try {
+      const tenantId: string = (req as any).tenantId;
+      await db.execute(sql`DELETE FROM data_export_hec WHERE tenant_id = ${tenantId}`);
+      await refreshExportDrains(); // forwarding stops immediately
+      res.status(204).send();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      log.error(`DELETE /api/data-export/hec/config failed: ${message}`);
+      res.status(500).json({ error: "Failed to delete HEC config" });
     }
   });
 

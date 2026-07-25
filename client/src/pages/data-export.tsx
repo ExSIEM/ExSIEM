@@ -473,6 +473,18 @@ function HecTab() {
     },
   });
 
+  const deleteMutation = useMutation({
+    mutationFn: () => apiJson<null>("/api/data-export/hec/config", "DELETE"),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/data-export/hec/config"] });
+      setSplunkUrl(""); setHecToken(""); setIndexName("main"); setSourceType("exsiem"); setLastTest(null);
+      toast({ title: "HEC config removed", description: "Event forwarding to Splunk has stopped." });
+    },
+    onError: (err: any) => {
+      toast({ title: "Failed to remove HEC config", description: err.message, variant: "destructive" });
+    },
+  });
+
   async function handleTest() {
     setTesting(true);
     setLastTest(null);
@@ -619,6 +631,22 @@ function HecTab() {
                   ) : (
                     <><Play className="h-4 w-4 mr-2" />Test Connection</>
                   )}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    if (window.confirm("Remove the HEC config? Event forwarding to Splunk stops immediately.")) {
+                      deleteMutation.mutate();
+                    }
+                  }}
+                  disabled={deleteMutation.isPending || !existingConfig}
+                  className="border-red-800 text-red-400 hover:bg-red-900/30 hover:text-red-300"
+                  title={!existingConfig ? "No saved config" : "Stop forwarding and remove the config"}
+                >
+                  {deleteMutation.isPending ? (
+                    <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Removing…</>
+                  ) : "Remove Config"}
                 </Button>
               </div>
             </form>

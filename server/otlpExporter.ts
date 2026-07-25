@@ -191,6 +191,9 @@ const cefExt = (v: string) => String(v).replace(/\\/g, "\\\\").replace(/=/g, "\\
 // LEEF attributes are tab-delimited, so a literal tab in a value would corrupt
 // the record's field boundaries.
 const leefVal = (v: string) => String(v).replace(/[\t\r\n]+/g, " ");
+// LEEF HEADER fields are pipe-delimited (like CEF's): an unescaped `|` in the
+// rule id would inject extra header fields and shift the attribute section.
+const leefHeader = (v: string) => String(v).replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/[\t\r\n]+/g, " ");
 
 /** One alert → a CEF:0 record. Pure + exported for tests. */
 export function alertToCef(a: ExportableAlert): string {
@@ -212,7 +215,7 @@ export function alertToCef(a: ExportableAlert): string {
 /** One alert → a LEEF:1.0 record (tab-delimited attributes). Pure + exported for tests. */
 export function alertToLeef(a: ExportableAlert): string {
   const e = alertToExportEvent(a);
-  const head = ["LEEF:1.0", "ExSIEM", "ExSIEM", "1.0", leefVal(String(e.ruleId ?? "detection"))].join("|");
+  const head = ["LEEF:1.0", "ExSIEM", "ExSIEM", "1.0", leefHeader(String(e.ruleId ?? "detection"))].join("|");
   const attrs = [
     a.timestamp ? `devTime=${leefVal(a.timestamp)}` : "",
     a.timestamp ? `devTimeFormat=yyyy-MM-dd'T'HH:mm:ss.SSS'Z'` : "",
@@ -301,11 +304,12 @@ const flushingIds = new Set<string>();
 
 // Retry queue: a batch that fails delivery is re-queued here with an attempt
 // count and a not-before time (exponential backoff), instead of being dropped.
-interface RetryEntry { dest: OtlpDestination; alerts: ExportableAlert[]; attempts: number; nextAt: number; spoolId: string; }
+interface RetryEntry { dest: OtlpDestination; alerts: ExportableAlert[]; attempts: number; nextAt: number; spoolId: string; deferredSince?: number; }
 const retryQueue: RetryEntry[] = [];
 let retryMaxAttempts = 5;      // max retry attempts after the initial send (0 disables retry)
 let retryBaseMs = 2000;        // backoff base; delay = base * 2^(attempt-1), capped below
 const RETRY_MAX_BACKOFF_MS = 60_000;
+let deferMaxMs = 15 * 60_000;  // max time a batch may defer waiting for its drain kind to load
 let nowFn: () => number = () => Date.now(); // injectable clock for deterministic retry tests
 
 // ── restart-durable spool (optional) ────────────────────────────────────────────
@@ -346,12 +350,15 @@ export function markDrainKindsLoaded(kinds: ExportKind[]): void {
   for (const k of kinds) loadedDrainKinds.add(k);
 }
 
-function currentCredsFor(dest: OtlpDestination): { headers: Record<string, string>; secret?: string } | undefined {
-  const live = dest.id === "env"
-    ? envDest
+// Returns the LIVE destination object, not just its credentials: a retried batch
+// must go to the drain's CURRENT endpoint/format/config, not the copy captured at
+// failure time — an operator who moves a drain off a decommissioned (or
+// compromised) host must not have pending retries keep posting the fresh token
+// to the old URL.
+function currentLiveDest(dest: OtlpDestination): OtlpDestination | undefined {
+  return dest.id === "env"
+    ? (envDest ?? undefined)
     : (tenantDests.get(dest.tenantId ?? "") ?? []).find((d) => d.id === dest.id);
-  if (!live) return undefined;
-  return { headers: live.headers, secret: live.secret };
 }
 
 const stats = { enqueued: 0, delivered: 0, droppedOverflow: 0, droppedDelivery: 0, failures: 0, retryScheduled: 0 };
@@ -438,30 +445,47 @@ async function processRetries(): Promise<void> {
   }
   for (const entry of due) {
     queuedTotal -= entry.alerts.length;
-    // Rehydrate current auth headers by id (a replayed entry has none on disk; a
-    // live one may have had its token rotated). A missing destination means the
-    // operator removed it — drop the batch rather than loop on a dead target.
-    const creds = currentCredsFor(entry.dest);
-    if (creds === undefined) {
+    // Rehydrate the LIVE destination by id (a replayed entry has no headers on
+    // disk; a live one may have had its token or endpoint rotated). A missing
+    // destination means the operator removed it — drop the batch rather than
+    // loop on a dead target.
+    const live = currentLiveDest(entry.dest);
+    if (live === undefined) {
       // Distinguish "drain removed by the operator" (drop) from "drain cache not
       // warm yet" (defer). Orphan-dropping while the cache is cold destroys the
       // spooled batches a restart is supposed to preserve — and deletes their
-      // durable copies. Deferral does not burn an attempt.
+      // durable copies. Deferral does not burn an attempt — but it IS bounded:
+      // a kind whose table never becomes readable would otherwise pin these
+      // entries in the shared MAX_QUEUE budget forever and starve healthy
+      // destinations into droppedOverflow. Past the deferral window the entry
+      // is evicted from memory; its spool file is KEPT (not removed) so a later
+      // restart — after the operator fixes the table — still replays it.
       if (entry.dest.id !== "env" && !loadedDrainKinds.has(entry.dest.kind ?? "otlp")) {
-        retryQueue.push({ ...entry, nextAt: now + Math.max(retryBaseMs, 1000) });
-        queuedTotal += entry.alerts.length;
+        const since = entry.deferredSince ?? now;
+        if (now - since <= deferMaxMs) {
+          retryQueue.push({ ...entry, deferredSince: since, nextAt: now + Math.max(retryBaseMs, 1000) });
+          queuedTotal += entry.alerts.length;
+        } else if (spool) {
+          expLog.warn(`OTLP export: drain kind "${entry.dest.kind ?? "otlp"}" never loaded after ${Math.round(deferMaxMs / 1000)}s — parking batch ${entry.spoolId} to the durable spool (will replay on restart)`);
+        } else {
+          stats.droppedDelivery += entry.alerts.length;
+          expLog.warn(`OTLP export: drain kind "${entry.dest.kind ?? "otlp"}" never loaded after ${Math.round(deferMaxMs / 1000)}s and no spool is configured — dropping batch ${entry.spoolId}`);
+        }
         continue;
       }
       stats.droppedDelivery += entry.alerts.length; removeFromSpool(entry.spoolId); continue;
     }
-    const dest = { ...entry.dest, headers: creds.headers, secret: creds.secret };
+    // Send with the live destination and the payload IT expects: dispatching on
+    // the live `kind` here (not a hardcoded OTLP envelope) is what keeps a
+    // webhook/HEC batch retryable at all — an OTLP body POSTed at a Splunk HEC
+    // endpoint is rejected on every attempt until the batch burns out.
     try {
-      const ok = await send(alertsToOtlpLogs(entry.alerts), dest);
+      const ok = await send(buildExportPayload(live, entry.alerts), live);
       if (ok) { stats.delivered += entry.alerts.length; removeFromSpool(entry.spoolId); }
-      else { stats.failures++; scheduleRetry(dest, entry.alerts, entry.attempts + 1, entry.spoolId); }
+      else { stats.failures++; scheduleRetry(live, entry.alerts, entry.attempts + 1, entry.spoolId); }
     } catch {
       stats.failures++;
-      scheduleRetry(dest, entry.alerts, entry.attempts + 1, entry.spoolId);
+      scheduleRetry(live, entry.alerts, entry.attempts + 1, entry.spoolId);
     }
   }
 }
@@ -503,9 +527,13 @@ function createFsSpoolStore(dir: string): SpoolStore {
     loadAll() {
       const out: SpooledEntry[] = [];
       for (const f of readdirSync(dir)) {
+        // A crash between writeFileSync and renameSync orphans a `.tmp`; a
+        // corrupt `.json` can never be replayed. Both would otherwise be
+        // re-read and re-skipped on every boot forever — delete them.
+        if (f.endsWith(".tmp")) { try { unlinkSync(join(dir, f)); } catch { /* best-effort */ } continue; }
         if (!f.endsWith(".json")) continue;
         try { const e = JSON.parse(readFileSync(join(dir, f), "utf8")); if (e && Array.isArray(e.alerts)) out.push(e); }
-        catch { /* skip a corrupt/partial file rather than crash on boot */ }
+        catch { try { unlinkSync(join(dir, f)); } catch { /* best-effort */ } }
       }
       return out;
     },
@@ -546,14 +574,26 @@ function ensureTimer(): void {
   timer.unref?.();
 }
 
+let exporterStarted = false;
+
 /** Start the exporter: read the env destination (if any) and begin the flush timer. */
 export function startOtlpExporter(): void {
+  // Guard the spool replay: a double-start without an intervening stop would
+  // replay every spool file a second time (duplicate retry entries + inflated
+  // queuedTotal). Config re-reads are harmless; the replay is not.
+  const firstStart = !exporterStarted;
+  exporterStarted = true;
   batchMax = Math.max(1, parseInt(process.env.OTLP_EXPORT_BATCH_MAX ?? "100", 10) || 100);
   flushMs = Math.max(250, parseInt(process.env.OTLP_EXPORT_FLUSH_MS ?? "2000", 10) || 2000);
   const rMax = parseInt(process.env.OTLP_EXPORT_RETRY_MAX ?? "5", 10);
   retryMaxAttempts = Number.isFinite(rMax) && rMax >= 0 ? rMax : 5; // 0 disables retry
+  // Floor at 100ms: base 0 would make a failed batch due again within the SAME
+  // flush call (flushDestination fails → processRetries re-attempts), burning two
+  // attempts per tick and hammering a down endpoint with no spacing.
   const rBase = parseInt(process.env.OTLP_EXPORT_RETRY_BASE_MS ?? "2000", 10);
-  retryBaseMs = Number.isFinite(rBase) && rBase >= 0 ? rBase : 2000;
+  retryBaseMs = Number.isFinite(rBase) && rBase >= 100 ? rBase : 2000;
+  const dMax = parseInt(process.env.OTLP_EXPORT_DEFER_MAX_MS ?? "", 10);
+  deferMaxMs = Number.isFinite(dMax) && dMax >= 1000 ? dMax : 15 * 60_000;
 
   if (process.env.ENABLE_OTLP_EXPORT === "true") {
     const endpoint = process.env.OTLP_EXPORT_ENDPOINT ?? "";
@@ -579,7 +619,7 @@ export function startOtlpExporter(): void {
   // Restart-durable spool (opt-in). When a dir is set and retry is enabled, mirror
   // pending retry batches to disk and replay whatever a prior process left behind.
   const spoolDir = process.env.OTLP_EXPORT_SPOOL_DIR;
-  if (spoolDir && retryMaxAttempts > 0) {
+  if (spoolDir && retryMaxAttempts > 0 && firstStart) {
     try { spool = createFsSpoolStore(spoolDir); loadSpool(); expLog.info(`OTLP export spool → ${spoolDir}`); }
     catch (e: any) { spool = null; expLog.warn(`OTLP export spool init failed (${spoolDir}): ${e?.message ?? String(e)} — continuing in-memory only`); }
   }
@@ -594,8 +634,24 @@ export function stopOtlpExporter(): void {
   void flushOtlpExport();
   envDest = null;
   tenantDests.clear();
+  // Account for what we're discarding from memory — clearing the queue without
+  // decrementing would leak `queuedTotal` and shrink the MAX_QUEUE budget for
+  // any in-process restart.
+  for (const e of retryQueue) queuedTotal -= e.alerts.length;
   retryQueue.length = 0;
-  spool = null; // drop the reference but LEAVE spool files on disk for the next process to replay
+  for (const b of buffers.values()) queuedTotal -= b.alerts.length;
+  buffers.clear();
+  flushingIds.clear();
+  // Reset kind-warmth: after a restart the drain cache is cold again, and a
+  // still-warm kind would let replayed spool batches orphan-drop before the DB
+  // refresher repopulates the drains — the exact race the warmth gate prevents.
+  loadedDrainKinds.clear();
+  exporterStarted = false;
+  // The spool reference is deliberately KEPT (not nulled): the shutdown flush
+  // above is still in flight, and a batch that succeeds late must remove its
+  // spool file (else the next process re-delivers it), while one that fails
+  // late must persist (else it's lost despite the spool being configured).
+  // Undelivered files remain on disk for the next process to replay.
 }
 
 export function getOtlpExportStats() {
@@ -611,9 +667,10 @@ export function __configureEnvForTest(overrides?: Partial<OtlpDestination>): voi
   envDest = { id: "env", endpoint: "https://collector.test/v1/logs", headers: {}, timeoutMs: 5000, minSeverityNumber: 0, ...overrides };
 }
 export function __setBatchMaxForTest(n: number): void { batchMax = n; }
-export function __setRetryConfigForTest(cfg: { maxAttempts?: number; baseMs?: number }): void {
+export function __setRetryConfigForTest(cfg: { maxAttempts?: number; baseMs?: number; deferMaxMs?: number }): void {
   if (cfg.maxAttempts !== undefined) retryMaxAttempts = cfg.maxAttempts;
   if (cfg.baseMs !== undefined) retryBaseMs = cfg.baseMs;
+  if (cfg.deferMaxMs !== undefined) deferMaxMs = cfg.deferMaxMs;
 }
 export function __setNowForTest(fn: (() => number) | null): void { nowFn = fn ?? (() => Date.now()); }
 export function __setSpoolForTest(store: SpoolStore | null): void { spool = store; }
@@ -622,7 +679,7 @@ export function __resetForTest(): void {
   if (timer) { clearInterval(timer); timer = null; }
   envDest = null; tenantDests.clear(); buffers.clear(); queuedTotal = 0; sender = null; flushingIds.clear();
   retryQueue.length = 0; retryMaxAttempts = 5; retryBaseMs = 2000; nowFn = () => Date.now();
-  spool = null; spoolSeq = 0; loadedDrainKinds.clear();
+  spool = null; spoolSeq = 0; loadedDrainKinds.clear(); exporterStarted = false; deferMaxMs = 15 * 60_000;
   batchMax = 100; flushMs = 2000;
   stats.enqueued = stats.delivered = stats.droppedOverflow = stats.droppedDelivery = stats.failures = stats.retryScheduled = 0;
 }

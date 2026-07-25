@@ -1048,6 +1048,10 @@ export function startStorageTiering(): void {
 
   // Clear any plaintext tmp export files a prior crash left behind (data-at-rest hygiene).
   sweepColdTmp().catch((e) => tlog.warn(`cold-tier tmp sweep failed: ${e?.message ?? e}`));
+  // Same hygiene for READ-side staging: a crash mid-query orphans exsiem-cold-*
+  // dirs in /tmp holding decrypted plaintext + downloaded remote objects.
+  import("./coldTierQuery").then(({ sweepStaleQueryTmp }) => sweepStaleQueryTmp())
+    .catch((e) => tlog.warn(`cold-tier query-tmp sweep failed: ${e?.message ?? e}`));
 
   // First run after 10 minutes (let system stabilize, indexes build)
   setTimeout(runTieringCycle, 10 * 60 * 1000).unref();

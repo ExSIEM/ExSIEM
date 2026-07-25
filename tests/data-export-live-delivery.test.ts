@@ -172,6 +172,64 @@ async function main() {
   ds = getOtlpExportStats();
   ok(ds.retrying === 0 && ds.droppedDelivery === 1 && removed.includes("5-0"),
     "with the kind warm and the drain removed, the batch drops and the spool file is cleaned", JSON.stringify(ds));
+
+  console.log("\n=== retries send the payload the destination's KIND expects ===");
+  // The first attempt dispatches on kind (buildExportPayload); the retry path
+  // used to hardcode the OTLP envelope — so a HEC batch that failed once
+  // retried with a body Splunk rejects on every attempt until it burned out,
+  // and a CEF webhook got OTLP JSON with a *valid* HMAC over the wrong bytes.
+  __resetForTest();
+  t = 10_000; __setNowForTest(() => t);
+  __setRetryConfigForTest({ maxAttempts: 5, baseMs: 1000 });
+  const hecDrain: OtlpDestination = { id: "hec-2", kind: "hec", tenantId: "t1", endpoint: "https://s.test/services/collector/event", headers: { Authorization: "Splunk tok" }, hecIndex: "idx", hecSourceType: "st", timeoutMs: 5000, minSeverityNumber: 0 };
+  setOtlpDestinations("t1", [hecDrain]);
+  markDrainKindsLoaded(["hec"]);
+  const payloads: any[] = [];
+  let failFirst = true;
+  __setSenderForTest(async (p) => { payloads.push(p); if (failFirst) { failFirst = false; return false; } return true; });
+  exportAlert(ALERT);
+  await flushOtlpExport();          // attempt 1: fails
+  t += 5_000;
+  await flushOtlpExport();          // retry: must be HEC-shaped
+  ok(payloads.length === 2, `one initial send + one retry (got ${payloads.length})`);
+  ok(typeof payloads[1] === "string" && payloads[1].includes('"sourcetype":"st"'),
+    "the RETRY body is newline-delimited HEC text, not an OTLP envelope", String(payloads[1]).slice(0, 80));
+  ok(!(typeof payloads[1] === "object" && payloads[1]?.resourceLogs), "no resourceLogs envelope on the retry");
+
+  console.log("\n=== retries go to the drain's CURRENT endpoint (not the one captured at failure) ===");
+  __resetForTest();
+  t = 10_000; __setNowForTest(() => t);
+  __setRetryConfigForTest({ maxAttempts: 5, baseMs: 1000 });
+  const endpoints: string[] = [];
+  let failOnce = true;
+  __setSenderForTest(async (_p, dest) => { endpoints.push(dest.endpoint); if (failOnce) { failOnce = false; return false; } return true; });
+  setOtlpDestinations("t1", [{ ...drains[1] }]); // webhook at https://w.test/hook
+  markDrainKindsLoaded(["webhook"]);
+  exportAlert(ALERT);
+  await flushOtlpExport();          // fails against the old endpoint
+  // Operator moves the drain off the old host before the retry fires.
+  setOtlpDestinations("t1", [{ ...drains[1], endpoint: "https://w2.test/hook" }]);
+  t += 5_000;
+  await flushOtlpExport();
+  ok(endpoints.length === 2 && endpoints[0] === "https://w.test/hook" && endpoints[1] === "https://w2.test/hook",
+    "the retry POSTs to the rotated endpoint", JSON.stringify(endpoints));
+
+  console.log("\n=== bounded deferral: a never-loading kind parks to the spool instead of pinning memory ===");
+  __resetForTest();
+  t = 10_000; __setNowForTest(() => t);
+  __setRetryConfigForTest({ maxAttempts: 5, baseMs: 1000, deferMaxMs: 4_000 });
+  removed.length = 0;
+  __setSpoolForTest({ append: () => {}, remove: (id) => removed.push(id), loadAll: () => [{ ...replayEntry, alerts: [ALERT] }] });
+  __loadSpoolForTest();
+  __setSenderForTest(async () => true);
+  await flushOtlpExport();          // defer 1 (cache cold, inside the window)
+  ok(getOtlpExportStats().retrying === 1, "still deferring inside the window");
+  t += 10_000;                      // past deferMaxMs
+  await flushOtlpExport();
+  ds = getOtlpExportStats();
+  ok(ds.retrying === 0 && removed.length === 0 && ds.droppedDelivery === 0,
+    "past the window the batch is EVICTED from memory but its spool file is KEPT for the next restart (not counted dropped)",
+    JSON.stringify(ds));
   __resetForTest();
 }
 
