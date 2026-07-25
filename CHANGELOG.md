@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.538.0] - 2026-07-25
+
+### Fixed (syslog multiline start-pattern was the one regex-compile path skipping the ReDoS guard)
+An adversarial DoS/resource-exhaustion audit confirmed the request surface is bounded — every request-supplied `limit`/`pageSize`/`days` is clamped with a `Math.min` ceiling or zod `.max()`, every server-side `new RegExp`/`~*` sink runs behind `isSafeRegex`, the body cap is 10 MB with a depth-64 sanitizer, and bulk arrays are capped — and surfaced one latent hot-path gap.
+- **`server/syslogServer.ts`** (`_mlStartRe`): a Log Source's `multiline.startPattern` is compiled with `new RegExp(...)` and tested against **every incoming syslog line**, but it was the lone regex-compile path in the server that skipped the canonical `isSafeRegex` guard every sibling uses (custom parser engine, gate rules, ExQL, sigma import). A catastrophic-backtracking pattern would stall the receiver on the ingest hot path. It is **not reachable via the API today** (the source create/update zod schemas strip `parserConfig.multiline`; only the internal seeder sets it), but this closes the gap as defense-in-depth before any future route exposes `parserConfig`.
+- **Fix**: gate the source-supplied pattern through `isSafeRegex` before compiling; an unsafe **or** uncompilable pattern falls back to the safe built-in start heuristic instead of being compiled and run.
+
+### Verified
+- **`tests/syslog-multiline-redos.test.ts`** (8/8): a benign custom pattern is compiled and used, while a catastrophic (`(a+)+$`) or uncompilable pattern falls back to the default heuristic (proven by the default not matching the catastrophic input); reverting the guard reproduces the failures. tsc clean.
+
 ## [2.537.0] - 2026-07-25
 
 ### Fixed (SOAR dry-run preview was the one read route that didn't redact step secrets)
