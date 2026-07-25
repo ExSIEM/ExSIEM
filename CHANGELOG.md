@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.550.0] - 2026-07-25
+
+### Fixed (scheduled-report cron accepted sub-minute cadence — mail-bomb / DB-load DoS)
+An adversarial audit of the scheduling/cron/background-job subsystem confirmed the retention, tiering, and poller jobs are per-tenant-scoped, atomically claimed, and interval-clamped, and surfaced one unbounded-cadence gap.
+- `validateCronExpression` (`server/reportScheduler.ts`) checked cron **syntax only** (`cron.validate`), so an analyst could set `* * * * *` (every minute) or the 6-field `* * * * * *` (every second) on a scheduled report. Each fire runs a full tenant offense/alert scan + PDF generation + a persisted `reports` artifact (730-day retention) + an email to up to `MAX_REPORT_RECIPIENTS` (50) — so a sub-minute cadence is a **mail-bomb / DB-load DoS**, and it also defeats the 50s cross-replica dedup CAS, which is explicitly built on the assumption that reports are never sub-minute. Every other user-configurable cadence in the codebase clamps a minimum (cloud poll `min(1)`, threat-feed `max(5,…)`, EDR `max(60s)`); the report path was the outlier.
+- **Fix**: add a cadence floor to `validateCronExpression` — require a 5-field expression with a **fixed minute** (reject the 6-field per-second form and any every-minute / every-N-minute `*` or `*/N` minute field), so a report fires at most a few times an hour (reports are daily/weekly/monthly by design). `scheduleReport` now gates task registration on the floored validator too, so a stored/legacy sub-hourly row can't register a runaway per-minute cron.
+
+### Verified
+- **`tests/report-cron-cadence-floor.test.ts`** (15/15): every-minute/second/step schedules are rejected; hourly/daily/weekly/monthly/fixed-minute are accepted; garbage is rejected; and `scheduleReport` is wired to the floor. tsc clean.
+
 ## [2.549.0] - 2026-07-25
 
 ### Fixed (upload/log AI paths persisted RAW model output and drove offense creation off it)
