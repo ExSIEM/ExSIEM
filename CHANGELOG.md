@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.536.0] - 2026-07-25
+
+### Fixed (ExQL `message in <numbers>` silently returned zero rows — detection-evasion false negative)
+An adversarial audit of the search/query/parser layer confirmed it is solid on injection and tenant-isolation (the SQL/ClickHouse/cold paths are parameterized and every branch prepends the tenant predicate; raw-interpolated field/column names flow through allowlists) and surfaced one query-correctness defect in `server/exqlEngine.ts`.
+- In `buildCondition`'s `in` operator, an all-numeric short-circuit (`inArray(col, [4624,…])`) ran **before** the free-text `message` substring branch. `message` holds whole log lines, so for an all-numeric term list it compiled to `message IN ('4624','4625')` — exact string equality against a full log line, which can never hit → **0 rows, `totalCount` 0, no error**. A realistic hunt like `message in 4624,4625,4634` (Windows Event IDs) or `message in 22,3389` (ports named in raw text) silently returned nothing, so the analyst's search looked clean while it was broken. The dedicated `message` substring branch that handles this correctly sat right below, unreachable whenever every term was numeric.
+- **Fix**: guard the numeric short-circuit with `validField !== "message"` so `message` always routes to the substring branch (tsvector for single tokens, ILIKE otherwise), regardless of term shape. Real numeric columns (`port`, `threat_score`, …) still use the exact integer IN list.
+
+### Verified
+- **`tests/exql-in-message-numeric.test.ts`** (5/5, db-simulation CI job): proven **live against real Postgres** — `message in 4624,4625,4634` now matches the 3 lines mentioning those Event IDs (pre-fix: 0), a single numeric term substring-matches, an absent value still matches nothing, and `port in 22,3389` still exact-matches the numeric-port rows. tsc clean.
+
 ## [2.535.0] - 2026-07-25
 
 ### Fixed (DNS-rebinding TOCTOU SSRF in the integration "test connection" route)
