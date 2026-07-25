@@ -20,6 +20,17 @@ const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
 const stripComments = (s: string) =>
   s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1"); // block + line comments (keep http://)
 
+// Line-comment-only strip. Unlike stripComments' block-comment regex, this can never
+// over-strip: a naive `/* … */` regex mis-pairs when a stray `/*` sits inside a
+// string/regex literal (routes.ts has several — SSE payloads, regex sources), and can
+// delete hundreds of KB of genuine code, producing false-negative invariant failures.
+// For checks that look for a concrete code string (a thrown-error message, a SQL
+// fragment, a call argument) — which never legitimately appear commented-out — line-
+// only stripping is both safe (per-line, no span) and sufficient. Use this for the
+// large, literal-heavy routes.ts protection checks; keep full stripComments elsewhere.
+const stripLineComments = (s: string) =>
+  s.replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+
 let passed = 0, failed = 0;
 const fails: string[] = [];
 function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; fails.push(msg); console.log("  ❌ " + msg); } }
@@ -305,7 +316,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const lg = stripComments(read("server/logGate.ts"));
   ok(/isSafeRegex/.test(lg) && !/const REDOS_CHECKS =/.test(lg),
     "logGate.ts: gate-rule regex compile must use canonical isSafeRegex, not a local REDOS_CHECKS");
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripLineComments(read("server/routes.ts"));
   ok(/not a safe regex \(ReDoS risk/.test(rt),
     "routes.ts: POST /api/gate-rules must reject unsafe regex fields at write time");
 }
@@ -335,7 +346,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 
 // ── 32. Bulk offense update must honor the terminal-state guard ───────────────
 {
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripLineComments(read("server/routes.ts"));
   ok(/bulkUpdateOffenses[\s\S]{0,600}NOT IN \('closed','false_positive'\)/.test(rt),
     "routes.ts: bulkUpdateOffenses must exclude terminal offenses (no reopen via bulk)");
   const soc = stripComments(read("server/routes/socOperations.ts"));
@@ -5556,7 +5567,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
 // ── 472. Admin AI probe-endpoint must connect-time-pin (guardedFetch) — DNS-rebind close ─
 {
   const ld = stripComments(read("server/localAiDiscovery.ts"));
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripLineComments(read("server/routes.ts"));
   // /api/ai/probe-endpoint pre-flight-validates the user URL with isPublicFetchUrlSafe, then
   // fetched with unpinned global fetch — a DNS-rebind between the resolve and the fetch could
   // reach loopback/metadata (internal read-oracle). probeAnyEndpoint takes a guardPublic opt
@@ -7693,7 +7704,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // Both bulk helpers must COALESCE to keep the first resolution.
   // Runtime-proven vs live Postgres: a resolved-at-10:30 offense bulk-closed at 14:00
   // keeps 10:30 (MTTR 30m) under COALESCE vs 14:00 (MTTR 240m) under the old now().
-  const rt = stripComments(read("server/routes.ts"));
+  const rt = stripLineComments(read("server/routes.ts"));
   ok(/resolvedAt: \(status === "resolved" \|\| status === "closed"\) \? sql`COALESCE\(\$\{offensesTable\.resolvedAt\}, now\(\)\)` : null/.test(rt),
     "routes.ts: bulkUpdateOffenses must COALESCE(resolvedAt, now()) on resolve/close (preserve first resolution)");
   ok(/resolvedAt: \(status === "resolved" \|\| status === "closed"\) \? sql`COALESCE\(\$\{alertsTable\.resolvedAt\}, now\(\)\)` : null/.test(rt),
