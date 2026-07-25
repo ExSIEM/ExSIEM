@@ -882,14 +882,18 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "otlpIngest.ts: anyValueToJs must cap recursion depth (a deeply-nested payload must not stack-overflow)");
 }
 
-// ── 91. Cloud-API integration test fetch must refuse redirects (SSRF) ───────────
+// ── 91. Cloud-API integration test fetch must use the IP-pinned SSRF guard ───────
 {
   const ps = stripComments(read("server/routes/productionSiem.ts"));
-  // The DNS guard only sees the first hop; the reachability fetch must set
-  // redirect:"error" or a public host can 302 to an internal/metadata target.
-  ok(!/fetch\(testUrl, \{ method: "HEAD", signal:/.test(ps) &&
-     /fetch\(testUrl, \{ method: "HEAD", redirect: "error"/.test(ps),
-    "productionSiem.ts: the integration-test reachability fetch must set redirect:'error' (SSRF via redirect)");
+  // The reachability fetch must go through guardedFetch, NOT raw global fetch. The
+  // pre-flight isAllowedCloudApiUrl does a one-shot DNS lookup and returns, so a raw
+  // global fetch re-resolves at connect time and a low-TTL name can rebind to an
+  // internal/metadata target between check and connect (DNS-rebinding TOCTOU).
+  // guardedFetch installs the guard's resolver as the socket's own lookup (connected
+  // IP == checked IP) and never follows a redirect to an internal host — strictly
+  // stronger than the old redirect:"error" on a rebindable raw fetch.
+  ok(/guardedFetch\(\s*testUrl\s*,/.test(ps) && !/[^.\w]fetch\(\s*testUrl\b/.test(ps),
+    "productionSiem.ts: the integration-test reachability fetch must use guardedFetch (IP-pinned, no raw fetch — closes DNS-rebind SSRF)");
 }
 
 // ── 92. OIDC per-request auth must re-stamp role/tenant from the DB (fail-closed) ─
