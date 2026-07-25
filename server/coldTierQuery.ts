@@ -181,6 +181,17 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
   const tmpDecryptDirs: string[] = [];
   let bloomPruned = 0;
   let remoteFetched = 0, remoteFailed = 0, remoteSkippedOverCap = 0, remoteBytesFetched = 0;
+  // One storage-service instance per query, created lazily on the first remote
+  // ref — not one per object (each construction pulls in the storage layer).
+  let remoteReader: any = null;
+  const getRemoteReader = async () => {
+    if (!remoteReader) {
+      const { LogStorageService } = await import("./logStorageService");
+      const { DatabaseStorage } = await import("./storage");
+      remoteReader = new (LogStorageService as any)(new DatabaseStorage());
+    }
+    return remoteReader;
+  };
   for (const ref of refs) {
     // Bloom filter check on the message column — short-circuit whole
     // files where the search term cannot be present. False positives
@@ -208,9 +219,7 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
         remoteFailed++; continue;
       }
       try {
-        const { LogStorageService } = await import("./logStorageService");
-        const { DatabaseStorage } = await import("./storage");
-        const service = new (LogStorageService as any)(new DatabaseStorage());
+        const service = await getRemoteReader();
         // getRawObject validates objectKey (no "..", no leading "/") and routes
         // to the per-backend reader that holds the credentials — the same path
         // the tiering engine's re-hydration/restore already uses.

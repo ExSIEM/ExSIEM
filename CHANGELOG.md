@@ -2,6 +2,25 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.569.0] - 2026-07-25
+
+### Fixed (full self-review of the egress/ExQL/cold-tier work: 8 defects, worst first)
+A start-to-finish adversarial review of this session's own shipped code (exporter retry/spool, live drain delivery, multi-tier `tail`, remote cold reads) found and fixed eight defects:
+- **HIGH — the restart spool orphan-dropped tenant-drain batches on boot and on partial refresh.** The exporter starts at listen-time and replays the spool immediately; the drain loader runs 2 s later plus a DB round-trip. In that window `currentCredsFor` found no destination for a spooled tenant batch and treated it as "drain deleted" — **dropped the batch and deleted the spool file**, defeating the exact durability the spool exists for. Same story mid-flight if one drain table's read failed (that kind vanished for a tick) or after `markDrainKindsLoaded` didn't cover a kind. Fixed on both ends: the loader now (a) keeps **last-known-good drains per kind** when a table read fails instead of blanking that kind, and (b) signals which kinds have actually been loaded at least once (`markDrainKindsLoaded`); the retry path now **defers** (re-queues without burning an attempt, spool file kept) when creds are missing for a kind that has never been loaded, and only drops when the kind is warm — i.e. the drain is genuinely gone.
+- **MED — `tail N | head M` under tier fan-out returned up to N rows, not M.** The head/tail pipe chain ran on PG's rows *before* the ClickHouse/cold merges, whose own slice-to-N then overrode it. The chain now runs **after** the tier merges, on the merged display-ordered pool: `tail 50 | head 10` returns the newest 10 of the oldest-50 region. Single-pipe results are byte-identical on every path (the merge already bounds the pool from the correct end, so re-applying the first pipe is a no-op).
+- **MED — UI said "None" where the server delivers everything.** An empty `events[]` on a webhook drain means "deliver all events" server-side, but the Data Export table rendered `None` — an operator reading the table would believe the drain inert when it fires on every detection. The table now says `All events` and the form explains "Leave all unchecked to receive every event."
+- **LOW — `exsiem_otlp_export_destinations` counted tenants, not drains** (a tenant with 3 drains counted as 1). Now counts individual drains across all kinds; HELP texts updated to say the `exsiem_otlp_export_*` series cover ALL egress kinds (names kept — renaming published series breaks dashboards).
+- **LOW — unwired-events warning logged every 60 s refresh tick.** Now warned once per drain.
+- **LOW — CEF `rt=` sent ISO-8601 (spec wants epoch millis) and LEEF lacked `devTimeFormat`.** CEF consumers commonly fail to parse ISO in `rt=`; now epoch milliseconds, and LEEF declares `devTimeFormat=yyyy-MM-dd'T'HH:mm:ss.SSS'Z'`.
+- **LOW — missing alert timestamps exported as `1970-01-01T00:00:00Z`.** A null timestamp now exports as `null` (and the CEF/LEEF time fields are simply omitted) instead of a false epoch-0 claim.
+- **LOW — remote cold reads built a fresh `LogStorageService(new DatabaseStorage())` per object.** Now a lazy per-query singleton.
+
+### Verified
+- `tests/data-export-live-delivery.test.ts` **35/35** (+6): CEF `rt=` epoch-millis, LEEF `devTimeFormat`, and a new boot-race section proving a spool-replayed tenant batch **defers with the spool file intact** while the drain cache is cold, **delivers** once the loader marks the kind loaded and the drain is present, and **drops + cleans the spool** only when the kind is warm and the drain truly absent.
+- `tests/exql-tail-fanout.test.ts` **27/27** (+7): chained `tail 3 | head 2` → the newest 2 of the oldest 3 (the pre-fix bug returned 3 rows); `head 3 | tail 2` symmetric; single-pipe no-op re-application; wiring pins the chain **after** all three tier-merge sites.
+- OTLP path unchanged: `otlp-exporter` 36/36, `otlp-export-metrics` 10/10; cold tier: `cold-tier-remote-read` 20/20 + hardening/deferred suites green; `tsc --noEmit` clean; smoke **13,882/0**.
+- Security-regression gate invariant #582 realigned: it pinned the pipe loop *adjacent* to the `tailOnlyPlain` reverse; the intent (reverse before the loop) still holds — it now asserts by position (reverse < all tier merges < the single application loop), which also pins the fix itself. Gate **1214/0**.
+
 ## [2.568.0] - 2026-07-25
 
 ### Fixed (systemic rule-engine ReDoS: the degree-2 regex exemption rested on a wrong complexity claim)

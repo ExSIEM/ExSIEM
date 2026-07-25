@@ -7460,8 +7460,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "exqlEngine.ts: tailOnlyPlain must allow a tail followed by head (tail N | head M)");
   // The oldest-first fetch must be reversed to display order BEFORE the head/tail
   // loop, so `tail N | head M` head-selects within the correct (display) order.
-  ok(/if \(tailOnlyPlain\) rows\.reverse\(\);\s*for \(const pipe of parsed\.pipes\) \{\s*if \(pipe\.type === "head"\)/.test(eng),
-    "exqlEngine.ts: tailOnlyPlain reverse must precede the head/tail application loop");
+  // Since 2.569.0 the pipe loop lives AFTER the tier-merge fan-out (applying it
+  // before let the merge's slice-to-N override the chain — `tail 50 | head 10`
+  // returned up to 50 rows), so assert ordering by position, not adjacency:
+  // reverse < all tier merges < the single head/tail application loop.
+  {
+    const revIdx = eng.indexOf("if (tailOnlyPlain) rows.reverse();");
+    const loopRe = /for \(const pipe of parsed\.pipes\) \{\s*if \(pipe\.type === "head"\)/g;
+    const loops = [...eng.matchAll(loopRe)].map(m => m.index ?? -1);
+    const lastMergeIdx = eng.lastIndexOf("sliceTierSelection(sortMergedTierRows(");
+    ok(revIdx >= 0 && loops.length === 1,
+      "exqlEngine.ts: exactly one head/tail application loop (no premature pre-merge copy)");
+    ok(loops.length === 1 && revIdx < loops[0] && lastMergeIdx < loops[0],
+      "exqlEngine.ts: tailOnlyPlain reverse and all tier merges must precede the head/tail application loop");
+  }
 }
 
 // ── 583. parseDuo severity-maps Duo v2 lowercase result (failure/denied/fraud → warn) (Round 344) ──

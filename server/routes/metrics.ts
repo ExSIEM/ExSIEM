@@ -95,20 +95,22 @@ export function renderPrometheus(): string {
   out += `exsiem_outbound_breakers{state="open"} ${tb.open}\n`;
   out += `exsiem_outbound_breakers{state="half_open"} ${tb.halfOpen}\n`;
 
-  // ── OTLP detection egress (opt-in exporter: env endpoint and/or tenant drains) ─
-  // The mirror of ingest: detections forwarded OUT to external OTEL collectors. The
+  // ── Detection egress (env OTLP endpoint + tenant OTLP/webhook/Splunk-HEC drains) ─
+  // Series names keep the historical exsiem_otlp_export_* prefix (renaming published
+  // series breaks dashboards), but since 2.567.0 they cover ALL egress kinds.
+  // The mirror of ingest: detections forwarded OUT to external systems. The
   // SLO series is `exsiem_otlp_export_dropped_total{reason="delivery"}` — detections
   // that could NOT be forwarded even after retries were exhausted (target: 0). A
   // rising `retrying` gauge with `spool_active=1` says a collector is down but the
   // batches are safely queued/durable; a rising delivery-drop says they're being lost.
   const ox = getOtlpExportStats();
   out += line("exsiem_otlp_export_active",
-    "1 when the OTLP detection exporter has at least one destination (env endpoint or tenant drain).",
+    "1 when the detection egress exporter has at least one destination (env OTLP endpoint, or an OTLP/webhook/HEC tenant drain).",
     "gauge", ox.active ? 1 : 0);
   out += line("exsiem_otlp_export_destinations",
-    "Configured OTLP export destinations (env endpoint + per-tenant drains).", "gauge", ox.destinations);
+    "Configured egress destinations — individual drains across all kinds (env endpoint + every OTLP/webhook/HEC drain).", "gauge", ox.destinations);
   out += line("exsiem_otlp_export_delivered_total",
-    "Detections successfully forwarded to an OTLP collector.", "counter", ox.delivered);
+    "Detections successfully forwarded to an egress destination (any kind).", "counter", ox.delivered);
   out += "# HELP exsiem_otlp_export_dropped_total Detections dropped from egress by reason. delivery=undeliverable after retries exhausted (SLO target 0); overflow=shed at the memory/queue bound.\n";
   out += "# TYPE exsiem_otlp_export_dropped_total counter\n";
   out += `exsiem_otlp_export_dropped_total{reason="delivery"} ${ox.droppedDelivery}\n`;

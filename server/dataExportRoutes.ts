@@ -16,7 +16,7 @@ import { requireAdmin } from "./rbac";
 import { isAllowedWebhookUrl } from "./integrationService";
 import { safeFetchJson } from "./lib/ssrfGuard";
 import { encryptField, decryptField, isEncrypted } from "./security";
-import { setAllOtlpDestinations, isValidExportEndpoint, severityNumber, alertsToOtlpLogs, type OtlpDestination, type WebhookFormat } from "./otlpExporter";
+import { setAllOtlpDestinations, markDrainKindsLoaded, isValidExportEndpoint, severityNumber, alertsToOtlpLogs, type OtlpDestination, type WebhookFormat, type ExportKind } from "./otlpExporter";
 
 // Decrypt a secret read from the DB, tolerating legacy plaintext rows written
 // before at-rest encryption (mirrors LogStorageService.dec). encryptField is
@@ -113,6 +113,14 @@ async function ensureTables(): Promise<void> {
 // leaving the operator to wonder why nothing arrives.
 const DETECTION_EVENT = "alert.created";
 const UNWIRED_EVENTS = new Set(["offense.created", "log.critical", "log.warning"]);
+// Warn once per drain id, not on every 60s refresh.
+const warnedUnwiredDrains = new Set<string>();
+
+// Last successful read of each drain table. A transient failure reading ONE
+// table must not blank that kind's drains out of the published map — pending
+// retries for them would be orphan-dropped and their spooled copies deleted.
+// On failure we republish the kind's last-known-good list instead.
+const lastGoodDrains: Record<ExportKind, OtlpDestination[]> = { otlp: [], webhook: [], hec: [] };
 
 /**
  * Load every enabled export drain (OTLP + webhook + Splunk HEC) into the
@@ -122,13 +130,8 @@ const UNWIRED_EVENTS = new Set(["offense.created", "log.critical", "log.warning"
  * on an interval and immediately after any CRUD write.
  */
 async function refreshExportDrains(): Promise<void> {
-  const byTenant = new Map<string, OtlpDestination[]>();
-  const push = (d: OtlpDestination) => {
-    const list = byTenant.get(d.tenantId!) ?? [];
-    list.push(d);
-    byTenant.set(d.tenantId!, list);
-  };
   let anyTableRead = false;
+  const loadedKinds: ExportKind[] = [];
 
   // ── OTLP drains ──
   try {
@@ -136,6 +139,8 @@ async function refreshExportDrains(): Promise<void> {
       sql`SELECT id, tenant_id, endpoint, headers, min_severity FROM data_export_otlp WHERE enabled = TRUE`,
     );
     anyTableRead = true;
+    const list: OtlpDestination[] = [];
+    const push = (d: OtlpDestination) => list.push(d);
     for (const r of rows.rows as any[]) {
       let headers: Record<string, string> = {};
       if (r.headers) {
@@ -147,8 +152,10 @@ async function refreshExportDrains(): Promise<void> {
         headers, timeoutMs: 5000, minSeverityNumber: severityNumber(String(r.min_severity)),
       });
     }
+    lastGoodDrains.otlp = list;
+    loadedKinds.push("otlp");
   } catch (err: unknown) {
-    log.debug?.(`OTLP drain refresh skipped: ${err instanceof Error ? err.message : String(err)}`);
+    log.debug?.(`OTLP drain refresh skipped (keeping last-known drains): ${err instanceof Error ? err.message : String(err)}`);
   }
 
   // ── Webhook drains ──
@@ -157,12 +164,15 @@ async function refreshExportDrains(): Promise<void> {
       sql`SELECT id, tenant_id, url, secret, format, events FROM data_export_webhooks WHERE enabled = TRUE`,
     );
     anyTableRead = true;
+    const list: OtlpDestination[] = [];
+    const push = (d: OtlpDestination) => list.push(d);
     for (const r of rows.rows as any[]) {
       const events: string[] = Array.isArray(r.events) ? r.events.map(String) : [];
       // Empty selection = "everything this tap produces". A non-empty selection
       // must include the detection event or the drain isn't for us.
       if (events.length > 0 && !events.includes(DETECTION_EVENT)) {
-        if (events.every((e) => UNWIRED_EVENTS.has(e))) {
+        if (events.every((e) => UNWIRED_EVENTS.has(e)) && !warnedUnwiredDrains.has(String(r.id))) {
+          warnedUnwiredDrains.add(String(r.id)); // once per drain, not every refresh
           log.warn(
             `data-export webhook ${r.id} subscribes only to [${events.join(", ")}], which have no live tap yet ` +
             `(only ${DETECTION_EVENT} is published) — it will receive nothing`,
@@ -180,8 +190,10 @@ async function refreshExportDrains(): Promise<void> {
         minSeverityNumber: 0, // webhook drains filter by event type, not severity
       });
     }
+    lastGoodDrains.webhook = list;
+    loadedKinds.push("webhook");
   } catch (err: unknown) {
-    log.debug?.(`webhook drain refresh skipped: ${err instanceof Error ? err.message : String(err)}`);
+    log.debug?.(`webhook drain refresh skipped (keeping last-known drains): ${err instanceof Error ? err.message : String(err)}`);
   }
 
   // ── Splunk HEC drains ──
@@ -190,6 +202,8 @@ async function refreshExportDrains(): Promise<void> {
       sql`SELECT id, tenant_id, splunk_url, hec_token, index_name, source_type FROM data_export_hec WHERE enabled = TRUE`,
     );
     anyTableRead = true;
+    const list: OtlpDestination[] = [];
+    const push = (d: OtlpDestination) => list.push(d);
     for (const r of rows.rows as any[]) {
       const token = decSecret(r.hec_token);
       if (!token) { log.warn(`data-export HEC ${r.id} has no readable token — skipping`); continue; }
@@ -205,14 +219,31 @@ async function refreshExportDrains(): Promise<void> {
         timeoutMs: 5000, minSeverityNumber: 0,
       });
     }
+    lastGoodDrains.hec = list;
+    loadedKinds.push("hec");
   } catch (err: unknown) {
-    log.debug?.(`HEC drain refresh skipped: ${err instanceof Error ? err.message : String(err)}`);
+    log.debug?.(`HEC drain refresh skipped (keeping last-known drains): ${err instanceof Error ? err.message : String(err)}`);
   }
 
   // Only publish when at least one table was actually readable. If every read
   // failed (pre-DDL boot, or the DB briefly down) publishing an empty map would
-  // silently DISABLE every live drain until the next tick.
-  if (anyTableRead) setAllOtlpDestinations(byTenant);
+  // silently DISABLE every live drain until the next tick. Kinds whose read
+  // failed THIS tick were merged from lastGoodDrains above, so a one-table blip
+  // doesn't blank that kind either. markDrainKindsLoaded tells the exporter
+  // which kinds are warm — until then it defers (never orphan-drops) spooled
+  // retry batches for that kind.
+  if (anyTableRead) {
+    const byTenant = new Map<string, OtlpDestination[]>();
+    for (const kind of ["otlp", "webhook", "hec"] as const) {
+      for (const d of lastGoodDrains[kind]) {
+        const list = byTenant.get(d.tenantId!) ?? [];
+        list.push(d);
+        byTenant.set(d.tenantId!, list);
+      }
+    }
+    setAllOtlpDestinations(byTenant);
+    markDrainKindsLoaded(loadedKinds);
+  }
 }
 
 /* ─── Helpers ────────────────────────────────────────────────── */

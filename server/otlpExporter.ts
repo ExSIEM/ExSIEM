@@ -169,7 +169,7 @@ export function alertToExportEvent(a: ExportableAlert): Record<string, unknown> 
     message: a.message || a.ruleName || "ExSIEM detection",
     source: a.source ?? null,
     tenantId: a.tenantId ?? null,
-    timestamp: a.timestamp ?? new Date(0).toISOString(),
+    timestamp: a.timestamp ?? null,
   };
 }
 
@@ -198,8 +198,9 @@ export function alertToCef(a: ExportableAlert): string {
   const head = ["CEF:0", "ExSIEM", "ExSIEM", "1.0",
     cefHeader(String(e.ruleId ?? "detection")), cefHeader(String(e.ruleName ?? "ExSIEM detection")),
     String(cefSeverity(a.severity))].join("|");
+  const rtMs = a.timestamp ? Date.parse(a.timestamp) : NaN;
   const ext = [
-    `rt=${cefExt(String(e.timestamp))}`,
+    Number.isFinite(rtMs) ? `rt=${rtMs}` : "",
     `msg=${cefExt(String(e.message))}`,
     e.source ? `cs1Label=source cs1=${cefExt(String(e.source))}` : "",
     e.tenantId ? `cs2Label=tenant cs2=${cefExt(String(e.tenantId))}` : "",
@@ -213,7 +214,8 @@ export function alertToLeef(a: ExportableAlert): string {
   const e = alertToExportEvent(a);
   const head = ["LEEF:1.0", "ExSIEM", "ExSIEM", "1.0", leefVal(String(e.ruleId ?? "detection"))].join("|");
   const attrs = [
-    `devTime=${leefVal(String(e.timestamp))}`,
+    a.timestamp ? `devTime=${leefVal(a.timestamp)}` : "",
+    a.timestamp ? `devTimeFormat=yyyy-MM-dd'T'HH:mm:ss.SSS'Z'` : "",
     `sev=${cefSeverity(a.severity)}`,
     `cat=${leefVal(String(e.severity))}`,
     `msg=${leefVal(String(e.message))}`,
@@ -330,6 +332,20 @@ const leanDest = (d: OtlpDestination): LeanDest =>
 // token/secret is used automatically. Returns undefined if the destination no longer
 // exists (operator removed it) — the caller then drops the batch rather than looping
 // on a dead target.
+// Which kinds' DB-backed drains have been successfully loaded at least once this
+// process (the loader calls markDrainKindsLoaded after each table read succeeds).
+// Until a kind is warm, a retry entry whose destination can't be resolved is
+// DEFERRED, never orphan-dropped: the boot-time spool replay races the first
+// drain refresh (spool loads synchronously in startOtlpExporter; drains arrive
+// ≥2s later via an async DB read), and dropping in that window would destroy
+// exactly the batches the restart-durable spool exists to preserve. The env
+// destination is exempt — it is configured synchronously before any flush, so
+// "missing" genuinely means "operator disabled it".
+const loadedDrainKinds = new Set<ExportKind>();
+export function markDrainKindsLoaded(kinds: ExportKind[]): void {
+  for (const k of kinds) loadedDrainKinds.add(k);
+}
+
 function currentCredsFor(dest: OtlpDestination): { headers: Record<string, string>; secret?: string } | undefined {
   const live = dest.id === "env"
     ? envDest
@@ -426,7 +442,18 @@ async function processRetries(): Promise<void> {
     // live one may have had its token rotated). A missing destination means the
     // operator removed it — drop the batch rather than loop on a dead target.
     const creds = currentCredsFor(entry.dest);
-    if (creds === undefined) { stats.droppedDelivery += entry.alerts.length; removeFromSpool(entry.spoolId); continue; }
+    if (creds === undefined) {
+      // Distinguish "drain removed by the operator" (drop) from "drain cache not
+      // warm yet" (defer). Orphan-dropping while the cache is cold destroys the
+      // spooled batches a restart is supposed to preserve — and deletes their
+      // durable copies. Deferral does not burn an attempt.
+      if (entry.dest.id !== "env" && !loadedDrainKinds.has(entry.dest.kind ?? "otlp")) {
+        retryQueue.push({ ...entry, nextAt: now + Math.max(retryBaseMs, 1000) });
+        queuedTotal += entry.alerts.length;
+        continue;
+      }
+      stats.droppedDelivery += entry.alerts.length; removeFromSpool(entry.spoolId); continue;
+    }
     const dest = { ...entry.dest, headers: creds.headers, secret: creds.secret };
     try {
       const ok = await send(alertsToOtlpLogs(entry.alerts), dest);
@@ -573,7 +600,9 @@ export function stopOtlpExporter(): void {
 
 export function getOtlpExportStats() {
   const retrying = retryQueue.reduce((n, e) => n + e.alerts.length, 0);
-  return { ...stats, queued: queuedTotal, retrying, spoolActive: spool !== null, destinations: (envDest ? 1 : 0) + tenantDests.size, active: isOtlpExportActive() };
+  let drainCount = envDest ? 1 : 0;
+  for (const list of tenantDests.values()) drainCount += list.length;
+  return { ...stats, queued: queuedTotal, retrying, spoolActive: spool !== null, destinations: drainCount, active: isOtlpExportActive() };
 }
 
 // ── test hooks — configure without env/network ──────────────────────────────────
@@ -593,7 +622,7 @@ export function __resetForTest(): void {
   if (timer) { clearInterval(timer); timer = null; }
   envDest = null; tenantDests.clear(); buffers.clear(); queuedTotal = 0; sender = null; flushingIds.clear();
   retryQueue.length = 0; retryMaxAttempts = 5; retryBaseMs = 2000; nowFn = () => Date.now();
-  spool = null; spoolSeq = 0;
+  spool = null; spoolSeq = 0; loadedDrainKinds.clear();
   batchMax = 100; flushMs = 2000;
   stats.enqueued = stats.delivered = stats.droppedOverflow = stats.droppedDelivery = stats.failures = stats.retryScheduled = 0;
 }

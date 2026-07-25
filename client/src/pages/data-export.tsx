@@ -194,6 +194,7 @@ function AddWebhookDialog({ open, onClose }: AddWebhookDialogProps) {
           </div>
           <div className="space-y-2">
             <Label className="text-slate-300">Events</Label>
+            <p className="text-xs text-slate-500">Leave all unchecked to receive every event.</p>
             <div className="grid grid-cols-2 gap-2">
               {AVAILABLE_EVENTS.map((ev) => (
                 <div key={ev.id} className="flex items-center gap-2">
@@ -362,7 +363,7 @@ function WebhooksTab() {
                     <TableCell>
                       <div className="flex flex-wrap gap-1">
                         {(Array.isArray(wh.events) ? wh.events : []).length === 0 ? (
-                          <span className="text-slate-500 dark:text-slate-400 text-xs">None</span>
+                          <span className="text-slate-400 dark:text-slate-400 text-xs">All events</span>
                         ) : (
                           (Array.isArray(wh.events) ? wh.events : []).map((ev) => (
                             <Badge

@@ -24,7 +24,8 @@ if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "test-secret-noval
 import {
   alertToExportEvent, alertsToWebhookPayload, alertsToHecPayload, alertToCef, alertToLeef,
   cefSeverity, buildExportPayload, exportAlert, flushOtlpExport, setOtlpDestinations,
-  __setSenderForTest, __setSpoolForTest, __resetForTest,
+  markDrainKindsLoaded, getOtlpExportStats, __loadSpoolForTest,
+  __setSenderForTest, __setSpoolForTest, __setNowForTest, __setRetryConfigForTest, __resetForTest,
   type OtlpDestination, type SpoolStore, type SpooledEntry,
 } from "../server/otlpExporter";
 
@@ -54,6 +55,7 @@ async function main() {
   const cef = alertToCef(ALERT);
   ok(cef.startsWith("CEF:0|ExSIEM|ExSIEM|1.0|r-42|Brute force|10|"), `well-formed CEF header (${cef.slice(0, 46)}…)`);
   ok(cef.includes("msg=5 failed logins"), "message rides in the extension");
+  ok(cef.includes("rt=1700000000000"), "rt= is epoch MILLISECONDS (CEF spec), not ISO text");
   // A pipe in a header field, or an `=` in an extension value, would corrupt the record.
   const nastyCef = alertToCef({ ...ALERT, ruleName: "a|b", message: "k=v" });
   ok(nastyCef.includes("a\\|b"), `pipe escaped in the header (${nastyCef.split("|")[5]})`);
@@ -66,6 +68,7 @@ async function main() {
   const leef = alertToLeef(ALERT);
   ok(leef.startsWith("LEEF:1.0|ExSIEM|ExSIEM|1.0|r-42|"), `well-formed LEEF header (${leef.slice(0, 32)}…)`);
   ok(leef.includes("\t") && leef.includes("msg=5 failed logins"), "attributes are tab-delimited");
+  ok(leef.includes("devTimeFormat="), "devTime's format is declared so QRadar can parse it");
   ok(!alertToLeef({ ...ALERT, message: "a\tb" }).split("|")[5].split("\t").some((kv) => !kv.includes("=")),
     "a literal tab in a value can't fake a new attribute");
 
@@ -124,6 +127,51 @@ async function main() {
   ok((stored[0].dest as any).kind === "webhook" && (stored[0].dest as any).webhookFormat === "cef",
     "but it DOES keep the routing metadata needed to replay in the right format",
     JSON.stringify(stored[0].dest));
+
+  console.log("\n=== boot race: a replayed batch is DEFERRED, not orphan-dropped, until its kind loads ===");
+  // The spool replays synchronously at startup; DB drains arrive >=2s later. In
+  // that window a replayed batch's destination can't be resolved — dropping it
+  // there (and deleting its spool file) destroys exactly what the restart-durable
+  // spool exists to preserve.
+  __resetForTest();
+  let t = 10_000; __setNowForTest(() => t);
+  __setRetryConfigForTest({ maxAttempts: 5, baseMs: 1000 });
+  const removed: string[] = [];
+  const replayEntry: SpooledEntry = {
+    spoolId: "5-0",
+    dest: { id: "wh-9", kind: "webhook", tenantId: "t1", endpoint: "https://w.test/h", timeoutMs: 5000, minSeverityNumber: 0, webhookFormat: "json" } as any,
+    alerts: [ALERT], attempts: 1, nextAt: 0, // backoff elapsed during the downtime
+  };
+  __setSpoolForTest({ append: () => {}, remove: (id) => removed.push(id), loadAll: () => [replayEntry] });
+  __loadSpoolForTest();
+  ok(getOtlpExportStats().retrying === 1, "spool replayed the pending batch");
+  __setSenderForTest(async () => true);
+  await flushOtlpExport(); // due, but the webhook drain table hasn't loaded yet
+  let ds = getOtlpExportStats();
+  ok(ds.retrying === 1 && ds.droppedDelivery === 0 && removed.length === 0,
+    "cache-cold flush DEFERS the batch (kept in queue, spool file kept, no drop)", JSON.stringify(ds));
+
+  // The drain table loads and the drain exists → the deferred batch delivers.
+  setOtlpDestinations("t1", [{ id: "wh-9", kind: "webhook", tenantId: "t1", endpoint: "https://w.test/h", headers: {}, secret: "sh", timeoutMs: 5000, minSeverityNumber: 0, webhookFormat: "json" }]);
+  markDrainKindsLoaded(["webhook"]);
+  t += 2_000;
+  await flushOtlpExport();
+  ds = getOtlpExportStats();
+  ok(ds.retrying === 0 && ds.delivered === 1 && ds.droppedDelivery === 0,
+    "once the kind is loaded and the drain exists, the replayed batch DELIVERS", JSON.stringify(ds));
+
+  // And only a WARM cache may orphan-drop: kind loaded + drain genuinely absent.
+  __resetForTest();
+  t = 10_000; __setNowForTest(() => t);
+  __setRetryConfigForTest({ maxAttempts: 5, baseMs: 1000 });
+  removed.length = 0;
+  __setSpoolForTest({ append: () => {}, remove: (id) => removed.push(id), loadAll: () => [replayEntry] });
+  __loadSpoolForTest();
+  markDrainKindsLoaded(["webhook"]); // table read fine — the drain row is just gone
+  await flushOtlpExport();
+  ds = getOtlpExportStats();
+  ok(ds.retrying === 0 && ds.droppedDelivery === 1 && removed.includes("5-0"),
+    "with the kind warm and the drain removed, the batch drops and the spool file is cleaned", JSON.stringify(ds));
   __resetForTest();
 }
 

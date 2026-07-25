@@ -84,6 +84,35 @@ async function main() {
   ok(JSON.stringify(cutOnly) !== "[3,2,1]",
     `cut-only fix still returns the wrong rows (${JSON.stringify(cutOnly)}) — the ascending tier READ is required`);
 
+  console.log("\n=== chained pipes: `tail N | head M` selects WITHIN the tail region ===");
+  // The chain is applied to the merged display-ordered pool. `tail 3` picks the 3
+  // oldest ([3,2,1] in newest-first display order), then `head 2` picks the newest
+  // 2 of THAT region → [3,2]. The pre-fix engine applied the chain to PG's rows
+  // before the tier merge, whose slice-to-N then overrode it — a long-range
+  // `tail 3 | head 2` could return 3 rows, not 2.
+  const chain = (pipes: Array<{ type: string; n: number }>, tailMode: boolean) => {
+    const readOldest = tierReadsOldestFirst(tailMode, false);
+    const take = (rows: any[]) => (readOldest
+      ? [...rows].sort((a, b) => a.t - b.t).slice(0, N)
+      : [...rows].sort(byDisplay).slice(0, N));
+    // First pipe's N bounds the merge (as the engine does), then the chain re-applies.
+    let rows = sliceTierEnd(take(pgAll).concat(take(tierAll)).sort(byDisplay), N, tailMode);
+    for (const p of pipes) {
+      if (p.type === "head") rows = rows.slice(0, p.n);
+      else if (p.type === "tail") rows = p.n > 0 ? rows.slice(-p.n) : [];
+    }
+    return rows.map((r: any) => r.id);
+  };
+  const tailHead = chain([{ type: "tail", n: 3 }, { type: "head", n: 2 }], true);
+  ok(JSON.stringify(tailHead) === "[3,2]",
+    `tail 3 | head 2 → newest 2 of the oldest 3 (got ${JSON.stringify(tailHead)})`);
+  ok(tailHead.length === 2, "chained result honors the LAST pipe's bound (the pre-fix bug returned N, not M)");
+  const headTail = chain([{ type: "head", n: 3 }, { type: "tail", n: 2 }], false);
+  ok(JSON.stringify(headTail) === "[9,8]",
+    `head 3 | tail 2 → oldest 2 of the newest 3 (got ${JSON.stringify(headTail)})`);
+  const single = chain([{ type: "tail", n: 3 }], true);
+  ok(JSON.stringify(single) === "[3,2,1]", "re-applying a single pipe after the merge slice is a no-op");
+
   console.log("\n=== wiring: the engine + cold tier actually use these ===");
   const { readFileSync } = await import("fs");
   const engine = readFileSync(new URL("../server/exqlEngine.ts", import.meta.url), "utf8");
@@ -96,6 +125,16 @@ async function main() {
     "both cold-tier reads (gap-fill + cold-only) pass the fetch order");
   ok(/input\.order === "oldest"/.test(cold) && /asc\(logObjectReferences\.partitionDate\)/.test(cold),
     "coldTierQuery scans oldest-partition-first when asked");
+
+  // F3 wiring: the head/tail pipe chain runs AFTER the tier merges, inside the
+  // fan-out block — applying it before the merge let the merge's slice-to-N
+  // override the chain (`tail 50 | head 10` returned up to 50 rows).
+  const chainIdx = engine.indexOf("Apply the head/tail pipe chain in pipe order");
+  const lastMergeIdx = engine.lastIndexOf("sliceTierSelection(sortMergedTierRows(");
+  ok(chainIdx > 0, "the pipe-chain application site exists");
+  ok(chainIdx > lastMergeIdx, "the pipe chain is applied AFTER all 3 tier-merge sites (post-merge pool)");
+  ok(/applied AFTER the fan-out block below/.test(engine),
+    "the old pre-merge site documents where the chain moved (no second application)");
 }
 
 main().then(() => {

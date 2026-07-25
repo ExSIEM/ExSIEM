@@ -3936,11 +3936,11 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
         // order and take the tail-side N (sliceTierSelection), so PG's contribution has
         // to enter that merge in display order like every other tier's.
         if (tailOnlyPlain) rows.reverse();
-        // Apply head/tail pipes in pipe order (supports chaining: | head 50 | tail 20)
-        for (const pipe of parsed.pipes) {
-          if (pipe.type === "head") rows = rows.slice(0, pipe.args.n);
-          else if (pipe.type === "tail") rows = pipe.args.n > 0 ? rows.slice(-pipe.args.n) : [];
-        }
+        // NOTE: the head/tail pipe chain is applied AFTER the fan-out block below,
+        // not here. Applying it before the tier merge trimmed PG's contribution
+        // prematurely (e.g. `tail 50 | head 10` cut PG to 10 rows before tier rows
+        // could compete) and the merge's own slice-to-N then overrode the chain —
+        // a long-range `tail 50 | head 10` returned up to 50 rows, not 10.
 
         // ── ClickHouse fan-out: query cold data for long-range queries ──────
         // Fan-out only applies to plain log row queries (not aggregations/timecharts,
@@ -4288,6 +4288,19 @@ async function _executeExQLCore(query: string, tenantId: string | null, offset =
             } catch (err: any) {
               log.warn(`cold-tier fan-out failed: ${err?.message ?? String(err)}`);
             }
+          }
+
+          // Apply the head/tail pipe chain in pipe order (supports chaining:
+          // `| head 50 | tail 20`), AFTER any tier merge so the chain operates on
+          // the merged, display-ordered pool. The merge slices bounded the pool to
+          // the FIRST pipe's N from the correct end (head-side or tail-side), so
+          // re-applying that first pipe here is a no-op and the remaining pipes
+          // select within the correct region. Single-pipe head/tail results are
+          // byte-identical to the pre-move behavior on both the fan-out and
+          // no-fanout paths (nothing between the old and new site mutates rows).
+          for (const pipe of parsed.pipes) {
+            if (pipe.type === "head") rows = rows.slice(0, pipe.args.n);
+            else if (pipe.type === "tail") rows = pipe.args.n > 0 ? rows.slice(-pipe.args.n) : [];
           }
 
           // No-fanout case: only hot/warm Postgres was queried. Still
