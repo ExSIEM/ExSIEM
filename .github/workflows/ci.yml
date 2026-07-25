@@ -111,6 +111,8 @@ jobs:
         run: npx tsx tests/report-export-scope-enforcement.test.ts
       - name: Federated API-key crypto fail-open (GCM tamper throws, no XOR fallback)
         run: npx tsx tests/federated-apikey-crypto-failopen.test.ts
+      - name: Log-gate AI SSRF guard (tenant model endpoint routes through guardedFetch, encoded/metadata blocked)
+        run: npx tsx tests/loggate-ai-ssrf-guard.test.ts
       - name: Parser completeness
         run: npx tsx tests/parser-completeness.test.ts
       - name: PRI-prefixed syslog auth normalization (sshd Failed/Accepted → user/action, F-006)

@@ -21,6 +21,7 @@ import { aiModels, gateRules, customParsers } from '@shared/schema';
 import { eq, and, or, sql, isNull } from 'drizzle-orm';
 import { createChildLogger } from './logger';
 import { checkSourceRate } from './sourceRateLimiter';
+import { guardedFetch } from './lib/ssrfGuard';
 import { registerGateStats } from './gateStatsRegistry';
 import { decryptField, isEncrypted } from './security';
 
@@ -619,32 +620,54 @@ Return ONLY a JSON array, one object per log, same order:
 Logs:
 ${rawLogs.map((r, i) => `${i}: ${r.substring(0, 300)}`).join('\n')}`;
 
-  const base   = (model.endpoint ?? 'https://api.openai.com').replace(/\/v1\/?$/, '');
-  // SSRF guard: skip AI classification if the model endpoint is a private/loopback address
+  const base     = (model.endpoint ?? 'https://api.openai.com').replace(/\/v1\/?$/, '');
+  const endpoint = `${base}/v1/chat/completions`;
+
+  // SSRF: route the tenant-configured model endpoint through the shared guard the
+  // rest of the codebase uses (aiService, MISP, cloud pollers, webhooks, …) instead
+  // of the old hand-rolled lexical private-IP regex list + raw fetch. guardedFetch
+  // resolves the host and PINS the socket to the checked IP, so it blocks cloud
+  // metadata / link-local, private ranges, decimal/hex/octal and IPv4-mapped-IPv6
+  // encodings, AND DNS names that resolve (or rebind) to an internal address — none
+  // of which the old lexical `privateRanges` list caught (e.g. http://2130706433,
+  // http://[::ffff:169.254.169.254], metadata.google.internal, or any public name
+  // pointing at 169.254.169.254). A self-hosted local LLM is still reachable, but
+  // only via the OPERATOR-set (not tenant-set) allowlist — mirroring aiService —
+  // and cloud metadata stays blocked even then.
+  let trustedLocal = false;
   try {
-    const endpointUrl = new URL(`${base}/v1/chat/completions`);
-    const h = endpointUrl.hostname.toLowerCase();
-    const privateRanges = [/^10\./, /^172\.(1[6-9]|2\d|3[01])\./, /^192\.168\./, /^169\.254\./, /^127\./, /^0\.0\.0\.0$/, /^::1$/, /^localhost$/i];
-    if (privateRanges.some(p => p.test(h))) {
-      glog.warn('AI gate: skipping classify — endpoint resolves to private address', { base });
-      return rawLogs.map(() => ({ keep: true, reason: 'ssrf-blocked' }));
-    }
+    const h = new URL(endpoint).hostname.toLowerCase();
+    const trustedBase = (process.env.OLLAMA_BASE_URL || '').replace(/\/$/, '').toLowerCase();
+    const trustedHosts = new Set(
+      (process.env.AI_ALLOWED_LOCAL_HOSTS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean),
+    );
+    trustedLocal = (!!trustedBase && endpoint.toLowerCase().startsWith(trustedBase)) || trustedHosts.has(h);
   } catch {
     return rawLogs.map(() => ({ keep: true, reason: 'invalid-endpoint' }));
   }
+
   const apiKey = model.apiKey ?? process.env.OPENAI_API_KEY ?? process.env.ANTHROPIC_API_KEY ?? '';
 
-  const resp = await fetch(`${base}/v1/chat/completions`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
-    body: JSON.stringify({
-      model: model.name ?? 'gpt-4o-mini',
-      messages: [{ role: 'user', content: prompt }],
-      max_tokens: rawLogs.length * 60 + 50,
-      temperature: 0,
-    }),
-    signal: AbortSignal.timeout(AI_TIMEOUT_MS),
-  });
+  let resp: Response;
+  try {
+    resp = await guardedFetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
+      body: JSON.stringify({
+        model: model.name ?? 'gpt-4o-mini',
+        messages: [{ role: 'user', content: prompt }],
+        max_tokens: rawLogs.length * 60 + 50,
+        temperature: 0,
+      }),
+      signal: AbortSignal.timeout(AI_TIMEOUT_MS),
+    }, { allowPrivateExceptMetadata: trustedLocal });
+  } catch (e: any) {
+    // guardedFetch rejects a private / metadata / rebinding endpoint before it
+    // connects. Fail safe: never DROP logs because the classifier was blocked or
+    // unreachable — keep the unknowns (same as the old SSRF-skip behavior).
+    glog.warn('AI gate: model endpoint blocked by SSRF guard or unreachable — keeping unknowns', { base, err: e?.message ?? String(e) });
+    return rawLogs.map(() => ({ keep: true, reason: 'ssrf-blocked' }));
+  }
 
   if (!resp.ok) throw new Error(`AI gate HTTP ${resp.status}`);
   const data = await resp.json() as any;
