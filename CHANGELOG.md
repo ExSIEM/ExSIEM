@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.549.0] - 2026-07-25
+
+### Fixed (upload/log AI paths persisted RAW model output and drove offense creation off it)
+An adversarial audit of the AI/LLM integration confirmed the hot paths are largely hardened (`logGate` guards AI-produced regex with `isSafeRegex` and fails open; `aiStreamClassifier` clamps category/action/score; `agenticAI` gates side-effect tools behind `allowResponseActions` + tenant re-checks) and found one gap on the file-upload / log-analysis paths.
+- The three upload/log AI consumers in `server/routes.ts` (the live upload handler + `performRealTimeLogProcessing` + `performRealAIProcessing`) fed the **raw** model object straight into `createAiInsight` and the offense-creation decision — unlike the realtime pipeline sibling, which runs every model-produced threat through `normalizeAiThreat` first. Because model output is influenced by attacker-writable log/file content (the SIEM's core untrusted-input threat model), a hallucinated/injected `threatScore:"9999"` (or `"1e9"`) **blew past any tenant `autoOffenseThreshold`**, defeating a tenant's offense-suppression setting, and an out-of-enum severity plus unbounded / control-char `title`/`description`/`mispTags` were persisted verbatim into `ai_insights`/`offenses` and reached the UI and alert emails.
+- **Fix**: import the existing, exported `normalizeAiThreat` boundary and normalize each threat before persisting the insight and before the severity/threatScore offense decision, in all three consumers — clamping severity to the enum, `threatScore` to `[0,10]` (so the tenant threshold gates correctly), stripping control chars, and capping title/description/tag lengths.
+
+### Verified
+- **`tests/upload-ai-threat-clamp.test.ts`** (13/13): `threatScore`/severity/length clamping, the high-threshold gate restoration (a raw `9999` no longer passes a threshold of 100), and all three consumers wired to the boundary with no raw-threat offense decision remaining. tsc clean.
+
 ## [2.548.0] - 2026-07-25
 
 ### Fixed (backlog #178) — cold-tier reads SKIPPED every S3/GCS/MinIO-backed object, returning zero rows silently
