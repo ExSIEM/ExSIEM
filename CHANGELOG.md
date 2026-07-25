@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.537.0] - 2026-07-25
+
+### Fixed (SOAR dry-run preview was the one read route that didn't redact step secrets)
+An adversarial audit of the SOAR playbook **execution engine** confirmed it is well-hardened — every outbound sink (`api_call`/`webhook`/notifications/`disable_user`) goes through the SSRF-pinned `safeFetchJson` (no raw `fetch`), `run_script` uses `execFile` (no shell) with a validated name, interpolation is `{{…}}` string-replacement with no `eval`/`Function`, every executor DB read/write is scoped to the run's tenant, the condition DSL evaluates correctly and fails closed, and secrets are encrypted at rest + redacted on reads + decrypted only at the single execution point. It surfaced one defense-in-depth residual.
+- Every route that emits a step's `actionConfig` masks secret-keyed fields (`webhookUrl`/`apiKey`/`authToken`/…) via `redactActionConfigSecrets` — create/update/list all do. The **dry-run preview** (`POST /api/soar/playbooks/:id/test`) was the lone read path that returned the resolved config **without** redaction. Secrets are ciphertext at rest so nothing leaked in cleartext today, but it was the one gap in the "every emitted actionConfig is redacted" invariant — a secret template-resolved in from context, or any field not covered by encrypt-at-rest, would pass through.
+- **Fix**: wrap the returned `resolvedConfig` in `redactActionConfigSecrets` (the raw copy is still used just above to detect unresolved `{{templates}}`, so preview accuracy is unchanged).
+
+### Verified
+- **`tests/soar-dryrun-redaction.test.ts`** (8/8): `redactActionConfigSecrets` masks every secret key and sensitive header while preserving non-secret fields (no raw secret value survives the redaction), and the dry-run route now applies it. tsc clean.
+
 ## [2.536.0] - 2026-07-25
 
 ### Fixed (ExQL `message in <numbers>` silently returned zero rows — detection-evasion false negative)
