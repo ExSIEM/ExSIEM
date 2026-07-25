@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.540.0] - 2026-07-25
+
+### Fixed (SSE live streams never re-validated the session — revocation/deactivation bypassed)
+An adversarial audit of the real-time channel confirmed the WebSocket path is well-hardened (tenant-scoped broadcasts, authenticated + Origin-checked upgrade, `revalidateSession` on the heartbeat) and surfaced one gap on the SSE side.
+- An SSE stream is a single long-lived HTTP request, so `isAuthenticated` runs **once** at connect and never again. `GET /api/logs/live` (the full tenant log tail) and `GET /api/stream/threat-map` then streamed live tenant data for the life of the connection — a logged-out / **deactivated** / session-revoked user kept receiving it until they closed the tab, defeating session revocation and account deactivation (both of which delete the `sessions` rows) for the most sensitive real-time feed. The WebSocket path already re-checks the backing session on its heartbeat; the SSE path had no analog.
+- **Fix** (`server/liveLogBus.ts`, `server/routes.ts`): new `withSseSessionCheck` re-reads the backing session and **drops** the stream when it's gone / no longer authenticates a user / the user changed, and **fails open** (keeps streaming) on a transient store error or when no session id/store is recoverable — matching the WS path. Wired into the `/api/logs/live` 15 s heartbeat and the threat-map SSE interval (rechecked every ~15 s to avoid a per-frame store hit). The session id/store come from `req.sessionID` / `req.sessionStore` (server-side), never client input. Stale exposure is bounded to one interval instead of "until the client disconnects".
+
+### Verified
+- **`tests/sse-session-revalidation.test.ts`** (14/14): a revoked/deleted session, a user-id change, and a no-user session all drop the stream; a live same-user session, a transient store blip, and a missing store all keep it open; both SSE routes and the bus heartbeat are wired in. tsc clean.
+
 ## [2.539.0] - 2026-07-25
 
 ### Added — OTLP egress: restart-durable spool (retries survive a process restart)
