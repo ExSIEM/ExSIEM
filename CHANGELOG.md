@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.553.0] - 2026-07-25
+
+### Fixed (login account-lockout leaked a password-confirmation oracle and provided no cross-IP brute-force throttle)
+An adversarial rate-limiting / brute-force / lockout audit (all limiter key-generators, coverage, the DB-atomic account lockout, and MFA-verify throttling confirmed correct) found one real defect in `/api/auth/login` (`server/localAuth.ts`). To close an account-enumeration oracle, a prior fix had moved the `lockedUntil` gate to run **after** `verifyPassword` — but that reopened a worse hole:
+- A **correct** guess against a **locked** account returned a distinct `"Account locked. Try again in N minutes."`, while wrong guesses (still fully processed during the lock) returned the generic `"Invalid email or password"`. So an attacker rotating IPs to beat the per-IP `authLimiter` could keep guessing **unlimited** candidates during a lock window **and** get positive confirmation of the correct one — the lockout provided no cross-IP throttle and leaked the password. The sibling endpoints (`change-password`, `mfa-login-verify`) already check the lock **before** verify, which is exactly the cross-IP backstop login was missing.
+- **Fix**: enforce an active lock **before** `verifyPassword`, returning the **same** generic 401 (with a timing-equalizing `bcrypt.compare` against `DUMMY_HASH`) for correct **and** wrong passwords, so a locked account is indistinguishable from a wrong-password attempt. This closes the confirmation oracle, restores the lockout as a real throttle, and **keeps account enumeration closed** (no distinct message, uniform timing). Guesses during a lock are no longer counted, so a botnet can't extend a victim's lock indefinitely (self-inflicted DoS). The deactivated gate stays after verify (no deactivated-account enumeration). Trade-off (owner-approved): a legitimately-locked user entering correct credentials now sees the generic message rather than the lock notice.
+
+### Verified
+- **`tests/auth-login-hardening.test.ts`** (22/22): models the new branch order and asserts a locked account returns an **identical** response for correct vs wrong passwords (no oracle), with source invariants pinning the lock gate **before** verify, the generic message (no `"Account locked"` string on the login path), and the timing-equalizing bcrypt on the locked branch. tsc clean; full security-regression gate green.
+
 ## [2.552.0] - 2026-07-25
 
 ### Fixed (non-numeric `?limit` on the UEBA user-profiles list returned a 500 — NaN poisoned the SQL LIMIT)
