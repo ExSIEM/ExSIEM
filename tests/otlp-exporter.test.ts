@@ -12,8 +12,9 @@ if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "test-secret-noval
 import {
   alertToLogRecord, alertsToOtlpLogs, severityNumber, resolveTargets, setOtlpDestinations,
   exportAlert, flushOtlpExport, getOtlpExportStats, isOtlpExportActive,
-  __setSenderForTest, __configureEnvForTest, __setBatchMaxForTest, __setRetryConfigForTest, __setNowForTest, __resetForTest,
-  type OtlpDestination,
+  __setSenderForTest, __configureEnvForTest, __setBatchMaxForTest, __setRetryConfigForTest, __setNowForTest,
+  __setSpoolForTest, __loadSpoolForTest, __resetForTest,
+  type OtlpDestination, type SpoolStore, type SpooledEntry,
 } from "../server/otlpExporter";
 
 let pass = 0, fail = 0; const fails: string[] = [];
@@ -133,7 +134,77 @@ async function runtime() {
   __resetForTest();
 }
 
-runtime().then(() => {
+// ── 4. restart-durable spool: persist on schedule, replay after a simulated restart ──
+// An in-memory SpoolStore stands in for the on-disk directory (survives the "restart").
+function memSpool(): { store: SpoolStore; map: Map<string, SpooledEntry> } {
+  const map = new Map<string, SpooledEntry>();
+  const store: SpoolStore = {
+    append: (e) => { map.set(e.spoolId, JSON.parse(JSON.stringify(e))); }, // deep-copy like a real read-back
+    remove: (id) => { map.delete(id); },
+    loadAll: () => [...map.values()],
+  };
+  return { store, map };
+}
+
+async function spoolRuntime() {
+  // A failed batch is mirrored to the spool, header-less.
+  __resetForTest();
+  const spool = memSpool();
+  __setSpoolForTest(spool.store);
+  __configureEnvForTest({ minSeverityNumber: 0, headers: { authorization: "Bearer secret" } });
+  let t = 0; __setNowForTest(() => t);
+  __setRetryConfigForTest({ maxAttempts: 5, baseMs: 1000 });
+  __setSenderForTest(async () => false); // collector down
+  exportAlert({ ruleName: "spooled", severity: "high" });
+  await flushOtlpExport(); // initial send fails → schedule retry → persisted
+  check(spool.map.size === 1, "failed batch is persisted to the spool", String(spool.map.size));
+  const persisted = [...spool.map.values()][0];
+  check(!("headers" in (persisted.dest as any)), "spool entry omits auth headers (rehydrated at send time)", JSON.stringify(persisted.dest));
+  check(persisted.alerts.length === 1 && persisted.dest.id === "env", "spool entry carries the batch + routing metadata", JSON.stringify(persisted));
+
+  // Simulate a process restart: wipe in-memory state, keep the durable store, replay.
+  __resetForTest();
+  __setSpoolForTest(spool.store);
+  __configureEnvForTest({ minSeverityNumber: 0, headers: { authorization: "Bearer rotated" } }); // token even rotated
+  let t2 = 5000; __setNowForTest(() => t2); // backoff (nextAt=1000) already elapsed → immediately due
+  __setRetryConfigForTest({ maxAttempts: 5, baseMs: 1000 });
+  check(getOtlpExportStats().retrying === 0, "no in-memory retries immediately after restart", JSON.stringify(getOtlpExportStats()));
+  __loadSpoolForTest();
+  check(getOtlpExportStats().retrying === 1, "spool replays the pending batch into the retry queue", JSON.stringify(getOtlpExportStats()));
+
+  let sentHeaders: any = null;
+  __setSenderForTest(async (_p, dest) => { sentHeaders = dest.headers; return true; }); // collector back
+  await flushOtlpExport(); // due → delivers with rehydrated (current) headers
+  check(getOtlpExportStats().retrying === 0 && spool.map.size === 0, "replayed batch delivers and clears the spool", `retrying=${getOtlpExportStats().retrying} size=${spool.map.size}`);
+  check(sentHeaders?.authorization === "Bearer rotated", "delivery uses the CURRENT (rotated) headers, not a stale on-disk copy", JSON.stringify(sentHeaders));
+
+  // Orphan: if the destination is gone at replay time, the batch is dropped (not looped).
+  __resetForTest();
+  const spool2 = memSpool();
+  __setSpoolForTest(spool2.store);
+  __configureEnvForTest({ minSeverityNumber: 0 });
+  let t3 = 0; __setNowForTest(() => t3);
+  __setRetryConfigForTest({ maxAttempts: 5, baseMs: 1000 });
+  __setSenderForTest(async () => false);
+  exportAlert({ ruleName: "orphan", severity: "high" });
+  await flushOtlpExport(); // persisted
+  __resetForTest();                 // restart…
+  __setSpoolForTest(spool2.store);  // …with the env destination NOT reconfigured (operator removed it)
+  let t4 = 5000; __setNowForTest(() => t4);
+  __setRetryConfigForTest({ maxAttempts: 5, baseMs: 1000 });
+  __loadSpoolForTest();
+  await flushOtlpExport(); // due, but the destination no longer exists → drop + clear
+  const s = getOtlpExportStats();
+  check(s.droppedDelivery === 1 && s.retrying === 0 && spool2.map.size === 0,
+    "orphaned batch (dest removed before replay) is dropped and the spool cleared", JSON.stringify(s) + " size=" + spool2.map.size);
+
+  // spoolActive reflects whether durable spooling is on.
+  check(getOtlpExportStats().spoolActive === true, "spoolActive true when a store is configured");
+  __resetForTest();
+  check(getOtlpExportStats().spoolActive === false, "spoolActive false after reset (no store)");
+}
+
+runtime().then(() => spoolRuntime()).then(() => {
   console.log(`\notlp-exporter: ${pass} passed, ${fail} failed`);
   if (fail) { for (const f of fails) console.log("  ✗ " + f); process.exit(1); }
   process.exit(0);

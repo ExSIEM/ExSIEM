@@ -2,6 +2,15 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.539.0] - 2026-07-25
+
+### Added — OTLP egress: restart-durable spool (retries survive a process restart)
+- **Why:** the retry queue (2.529.0) recovers from a *transient* collector outage but is **in-memory** — a process restart (deploy, crash, OOM) *during* an outage lost every pending batch. For an install that relies on OTLP egress to land detections in a central SOC pipeline, that's a silent gap. This makes the retry queue optionally **restart-durable**.
+- **Fix — `server/otlpExporter.ts` disk spool.** With **`OTLP_EXPORT_SPOOL_DIR`** set, every pending retry batch is mirrored to a file in that directory (one file per batch, written via tmp-file + atomic rename) and **replayed into the retry queue on the next startup**. A batch's spool file is removed as soon as it's delivered, exhausted, or dropped. `nextAt` is stored as absolute wall-clock ms, so a batch whose backoff already elapsed during the downtime is immediately due on restart. Without the env var, behaviour is unchanged (in-memory retry only).
+- **No secrets on disk.** The spool stores the batch + routing metadata (endpoint, id, tenant, timeout, severity floor) but **never the destination's auth headers** — those are the same tokens the drains store *encrypted at rest and never return*. Instead, headers are **rehydrated from the live destination by id at delivery time**, so (a) nothing sensitive is written to disk, and (b) a **rotated token is picked up automatically** on the replayed batch. If the destination no longer exists at replay time (operator deleted the drain / disabled the env endpoint), the orphaned batch is **dropped + counted** rather than looped against a dead target. Spool files are written `0600` in a `0700` directory; a corrupt/partial file is skipped on boot rather than crashing startup.
+- **Config:** `OTLP_EXPORT_SPOOL_DIR` (unset = disabled). Honoured only when retry is enabled (`OTLP_EXPORT_RETRY_MAX > 0`). `getOtlpExportStats()` gains `spoolActive`. The spool shares the exporter's `MAX_QUEUE` bound, so replay can't blow past the memory cap (excess is dropped + counted as overflow).
+- **Verified:** `tests/otlp-exporter.test.ts` → **36 passed, 0 failed** (adds an injectable in-memory `SpoolStore`: a failed batch is persisted header-less; a simulated restart replays it and delivers with the *current* (rotated) headers, clearing the spool; a destination removed before replay drops the orphaned batch; `spoolActive` reflects config). `tsc --noEmit` clean; smoke **13,882/0**.
+
 ## [2.538.0] - 2026-07-25
 
 ### Fixed (syslog multiline start-pattern was the one regex-compile path skipping the ReDoS guard)
