@@ -2,6 +2,20 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.548.0] - 2026-07-25
+
+### Fixed (backlog #178) — cold-tier reads SKIPPED every S3/GCS/MinIO-backed object, returning zero rows silently
+- **Why it mattered:** `searchColdTier` resolved each candidate ref to a **local** path and `continue`d past any ref whose bucket used a remote backend, logging `remote read not wired in coldTierQuery yet`. Object storage is the normal production posture for a cold tier, so on those installs **every investigation read of the cold window returned zero rows from those objects** — not an error, not a partial-result warning, just "no results". The bytes were written correctly and were re-hydratable by the tiering engine; only the *query* path couldn't see them.
+- **Fix — read remote objects through the path that already exists.** The tiering engine's re-hydration/restore has long gone through `LogStorageService.getRawObject(bucket, objectKey)`, which holds the per-backend readers and credentials. `coldTierQuery` now uses the same call: a remote ref is downloaded, staged into the **existing per-query tmp lifecycle**, and handed to the same Parquet/NDJSON decoders as a local file. The bucket cache was widened from `basePath` to the **whole bucket row**, since a remote read needs backend/endpoint/region/credentials.
+- **Encryption is preserved end to end:** an encrypted remote object is decrypted **from its downloaded bytes** (`remoteBytes ?? await fs.readFile(...)`), with the same AAD tenant/key binding and envelope-DEK unwrap as the local path. Downloaded and decrypted blobs share one tmp lifecycle, wiped in the existing `finally` — plaintext never outlives the query.
+- **Cost + honesty guards (new, not in the original backlog note):**
+  - **Bloom pruning now runs BEFORE the fetch**, so an object the message-bloom rules out is never downloaded at all. (This also skips a `stat` on the local path — same results, less I/O.)
+  - A per-query remote-object cap, **`COLD_REMOTE_MAX_FILES`** (default 200), bounds network + tmp-disk cost. Hitting it logs loudly and sets **`remoteTruncated`** on the result — a partial cold answer must never look complete.
+  - A single unreachable object no longer fails the whole investigation, but it is **counted and logged** (`remoteFilesFailed`), never silently treated as empty.
+  - `remoteBytesFetched` tracks transfer volume **separately** from `bytesRead`, because the staged tmp copy is stat'd/read by the decoders and would otherwise be double-counted.
+- **Verified:** new **`tests/cold-tier-remote-read.test.ts` (20/20**, wired into CI): the tmp-staging helper round-trips bytes, keeps the object's basename, isolates each object in its own tmp dir, and — since an `objectKey` is remote-controlled metadata — a traversal-shaped key (`../../../../etc/passwd`) is reduced to a basename **inside** its tmp dir; plus wiring assertions for every element above (skip removed, `getRawObject` used, bloom-before-fetch ordering, cap + partial reporting, byte accounting, remote decryption). `tsc --noEmit` clean; smoke **13,882/0**; sibling cold-tier suites unchanged (`cold-tier-deferred` 15/15, `cold-tier-envelope-encryption` 24/24, `cold-tier-hardening` 20/20, `cold-frozen-purge` 12/12, `storage-tiering-purge` 32/32).
+- **Scope note — not runtime-proven:** the live S3/GCS/MinIO round-trip needs real object storage **and** a database; this container has neither, so the remote fetch itself is verified by contract/wiring rather than an end-to-end transfer. The call it delegates to is the same one the tiering engine's restore path already exercises in production.
+
 ## [2.547.0] - 2026-07-25
 
 ### Fixed (note-attachment upload allowlist was non-functional — MIME/extension combined with OR)

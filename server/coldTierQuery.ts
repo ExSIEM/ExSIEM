@@ -63,6 +63,22 @@ export interface ColdSearchResult {
   bytesRead: number;
   truncated: boolean;
   ms: number;
+  /** Remote (S3/GCS/MinIO) objects downloaded and scanned for this query. */
+  remoteFilesFetched?: number;
+  /** Remote objects that could NOT be read (missing bucket row, fetch error). */
+  remoteFilesFailed?: number;
+  /**
+   * Bytes transferred from object storage. Tracked separately from `bytesRead`
+   * (which counts bytes fed to the decoders) so the staged tmp copy of a remote
+   * object isn't counted twice.
+   */
+  remoteBytesFetched?: number;
+  /**
+   * True when eligible remote objects went unread because the per-query cap
+   * (COLD_REMOTE_MAX_FILES) was hit — the answer is PARTIAL. Distinct from
+   * `truncated`, which means the row `limit` was reached.
+   */
+  remoteTruncated?: boolean;
 }
 
 /**
@@ -105,6 +121,11 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
   // the defaults).
   const limit = Math.min(Math.max(1, input.limit ?? 10_000), 50_000);
   const maxFiles = Math.min(Math.max(1, input.maxFiles ?? 1000), 5_000);
+  // Remote objects cost a network round-trip + local disk each, so they get a
+  // tighter per-query cap than the local file cap. Truncation is logged loudly
+  // and reported on the result — never silent.
+  const remoteMaxFiles = Math.min(Math.max(1, REMOTE_MAX_FILES_DEFAULT), 5_000);
+  let bytesRead = 0;
 
   // ── 1. Pick candidate files using indexed columns ────────────────────
   const conds: any[] = [eq(logObjectReferences.tenantId, input.tenantId)];
@@ -145,48 +166,84 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
       : desc(logObjectReferences.partitionDate))
     .limit(maxFiles);
 
-  // ── 2. Resolve each ref to a local path ──────────────────────────────
-  // S3/GCS-backed buckets need a download step we haven't built yet;
-  // for now we only handle local-backed buckets and skip remote refs
-  // with a warning so a future PR can add them without changing the
-  // facade's contract.
+  // ── 2. Resolve each ref to a readable local path ─────────────────────
+  // Local-backed refs are read in place. Remote (S3/GCS/MinIO) refs are
+  // DOWNLOADED to a per-query tmp file and then read by the same decoders —
+  // previously they were skipped with a warning, which meant an install that
+  // tiers cold data to object storage got ZERO rows from those files on every
+  // investigation read: a silent, complete data loss on the cold tier that
+  // looked like "no results" rather than an error.
   const parquetFiles: string[] = [];
   const ndjsonRefs: typeof refs = [];
   // Track per-query tmp dirs so we can clean them up at the end. Plaintext
-  // decrypted files live on disk for the duration of the search only.
+  // decrypted files (and downloaded remote objects) live on disk for the
+  // duration of the search only.
   const tmpDecryptDirs: string[] = [];
   let bloomPruned = 0;
+  let remoteFetched = 0, remoteFailed = 0, remoteSkippedOverCap = 0, remoteBytesFetched = 0;
   for (const ref of refs) {
-    if ((ref.storageBackend ?? "local") !== "local") {
-      clog.warn(`skipping non-local backend ref ${ref.id} (backend=${ref.storageBackend}) — remote read not wired in coldTierQuery yet`);
-      continue;
-    }
-    const basePath = await resolveBucketBasePath(ref.bucketId);
-    const localPath = path.resolve(basePath || COLD_EXPORT_DIR, ref.objectKey);
-    // Path-traversal guard
-    const baseResolved = path.resolve(basePath || COLD_EXPORT_DIR);
-    if (!localPath.startsWith(baseResolved + path.sep) && localPath !== baseResolved) {
-      clog.warn(`skipping path-traversal candidate ${ref.objectKey}`);
-      continue;
-    }
-    try { await fs.access(localPath); } catch { continue; }
-
     // Bloom filter check on the message column — short-circuit whole
     // files where the search term cannot be present. False positives
     // are fine (we'll just scan a few extra files); false negatives
     // would silently drop results, which the bloom can't produce by
     // construction (we hash 4-grams of the message at write time).
+    // Done FIRST so a pruned remote object is never downloaded at all.
     if (input.textContains) {
       const bloomB64 = (ref as any).columnStats?._msg_bloom as string | undefined;
       const verdict = probeBloom(bloomB64, input.textContains);
       if (verdict === "miss") { bloomPruned++; continue; }
     }
 
+    const backend = (ref as any).storageBackend ?? "local";
+    const isRemote = backend !== "local";
+
+    // Obtain the object's bytes (remote) or its on-disk path (local).
+    let localPath: string | null = null;   // set for local refs
+    let remoteBytes: Buffer | null = null; // set for remote refs
+    if (isRemote) {
+      if (remoteFetched >= remoteMaxFiles) { remoteSkippedOverCap++; continue; }
+      const bucket = await resolveBucketRow((ref as any).bucketId);
+      if (!bucket) {
+        clog.warn(`ref ${ref.id} has backend=${backend} but its bucket row is missing — skipping`);
+        remoteFailed++; continue;
+      }
+      try {
+        const { LogStorageService } = await import("./logStorageService");
+        const { DatabaseStorage } = await import("./storage");
+        const service = new (LogStorageService as any)(new DatabaseStorage());
+        // getRawObject validates objectKey (no "..", no leading "/") and routes
+        // to the per-backend reader that holds the credentials — the same path
+        // the tiering engine's re-hydration/restore already uses.
+        remoteBytes = await service.getRawObject(bucket, (ref as any).objectKey);
+        remoteFetched++;
+        // Tracked separately from `bytesRead`: the staged tmp copy is stat'd/read
+        // by the decoders below, so folding transfer volume into bytesRead would
+        // double-count every remote object.
+        remoteBytesFetched += remoteBytes?.length ?? 0;
+      } catch (err: any) {
+        // A single unreachable object must not fail the whole investigation —
+        // but it IS surfaced (counted + logged), never silently treated as empty.
+        clog.warn(`remote cold read failed for ref ${ref.id} (backend=${backend}, key=${(ref as any).objectKey}): ${err?.message ?? String(err)} — skipping`);
+        remoteFailed++; continue;
+      }
+    } else {
+      const basePath = await resolveBucketBasePath((ref as any).bucketId);
+      localPath = path.resolve(basePath || COLD_EXPORT_DIR, ref.objectKey);
+      // Path-traversal guard
+      const baseResolved = path.resolve(basePath || COLD_EXPORT_DIR);
+      if (!localPath.startsWith(baseResolved + path.sep) && localPath !== baseResolved) {
+        clog.warn(`skipping path-traversal candidate ${ref.objectKey}`);
+        continue;
+      }
+      try { await fs.access(localPath); } catch { continue; }
+    }
+
     // Encryption-at-rest decryption. If the ref has encryption metadata,
-    // decrypt the file to a per-process tmp path and route the reader at
-    // the decrypted file. Plaintext refs (legacy + encryption-disabled
-    // buckets) go through unchanged.
-    let readPath = localPath;
+    // decrypt to a per-process tmp path and route the reader at the decrypted
+    // file. Plaintext refs (legacy + encryption-disabled buckets) go through
+    // unchanged. A downloaded remote object always lands in tmp too, because
+    // the decoders below take file paths, not buffers.
+    let readPath = localPath!;
     const encAlgo = (ref as any).encryptionAlgorithm as string | null | undefined;
     if (encAlgo) {
       const ivHex = (ref as any).encryptionIv as string | null | undefined;
@@ -197,7 +254,7 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
       }
       try {
         const { decryptColdBlobAuto } = await import("./coldTierEncryption");
-        const ciphertext = await fs.readFile(localPath);
+        const ciphertext = remoteBytes ?? await fs.readFile(localPath!);
         // AAD binds the blob to its owner tenant + object key (see encryptColdBlob).
         // A blob relocated into another tenant's ref row fails the auth check here.
         // Legacy (non-AAD) blobs ignore this arg.
@@ -209,25 +266,38 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
         // Tmp path is process-scoped and torn down at end of query; we
         // intentionally don't cache decrypted plaintext on disk between
         // queries — defeats the point of encryption-at-rest.
-        const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "exsiem-decrypt-"));
-        tmpDecryptDirs.push(tmpDir);
-        readPath = path.join(tmpDir, path.basename(localPath));
-        await fs.writeFile(readPath, plaintext);
+        readPath = await writeQueryTmp(tmpDecryptDirs, (ref as any).objectKey, plaintext);
       } catch (err: any) {
         clog.error(`decrypt failed for ref ${ref.id}: ${err?.message ?? String(err)} — skipping`);
         continue;
+      }
+    } else if (remoteBytes) {
+      // Unencrypted remote object — still needs a path for the decoders. Same
+      // per-query tmp lifecycle, so it's wiped in the `finally` below.
+      try {
+        readPath = await writeQueryTmp(tmpDecryptDirs, (ref as any).objectKey, remoteBytes);
+      } catch (err: any) {
+        clog.warn(`staging remote object failed for ref ${ref.id}: ${err?.message ?? String(err)} — skipping`);
+        remoteFailed++; continue;
       }
     }
 
     if (ref.fileFormat === "parquet") parquetFiles.push(readPath);
     else ndjsonRefs.push({ ...ref, _localPath: readPath } as any);
   }
+  if (remoteFetched > 0) {
+    clog.info(`cold tier: fetched ${remoteFetched} remote object(s), ${remoteBytesFetched} bytes (${remoteFailed} failed)`);
+  }
+  if (remoteSkippedOverCap > 0) {
+    // Never let a cap truncate silently — a partial cold answer that looks
+    // complete is the failure mode this whole tier is supposed to avoid.
+    clog.warn(`cold tier: ${remoteSkippedOverCap} remote object(s) NOT read — per-query cap of ${remoteMaxFiles} reached (raise COLD_REMOTE_MAX_FILES); results are PARTIAL`);
+  }
   if (bloomPruned > 0) {
     clog.info(`bloom pruned ${bloomPruned}/${refs.length} files for text="${input.textContains}"`);
   }
 
   let rows: ColdRow[] = [];
-  let bytesRead = 0;
 
   try {
   // ── 3a. Parquet reader — column-projected, bounded by limit ──────────
@@ -301,28 +371,60 @@ export async function searchColdTier(input: ColdSearchInput): Promise<ColdSearch
     bytesRead,
     truncated: rows.length >= limit,
     ms: Date.now() - startedAt,
+    remoteFilesFetched: remoteFetched,
+    remoteFilesFailed: remoteFailed,
+    remoteBytesFetched,
+    remoteTruncated: remoteSkippedOverCap > 0,
   };
 }
 
 // In-process LRU for bucket base paths — the same bucket gets hit
 // repeatedly within a single search, and bucket rows almost never change.
-const bucketCache = new Map<string, string | null>();
-async function resolveBucketBasePath(bucketId: string | null): Promise<string | null> {
+// Per-query ceiling on how many REMOTE cold objects a single search will pull
+// down (each is a network round-trip + a tmp file). Tunable for installs whose
+// cold tier lives entirely in object storage.
+const REMOTE_MAX_FILES_DEFAULT = (() => {
+  const n = parseInt(process.env.COLD_REMOTE_MAX_FILES ?? "", 10);
+  return Number.isFinite(n) && n > 0 ? n : 200;
+})();
+
+/**
+ * Stage a buffer (a decrypted blob, or a downloaded remote object) into a
+ * per-query tmp dir and return its path — the decoders take paths, not buffers.
+ * The dir is registered for teardown in the caller's `finally`, so plaintext
+ * never outlives the query. Exported for tests.
+ */
+export async function writeQueryTmp(tmpDirs: string[], objectKey: string, data: Buffer): Promise<string> {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "exsiem-cold-"));
+  tmpDirs.push(tmpDir);
+  // basename() only — an objectKey is a remote key, never a local path segment
+  // we want to honour (defense-in-depth against a traversal-shaped key).
+  const p = path.join(tmpDir, path.basename(objectKey) || "object.bin");
+  await fs.writeFile(p, data);
+  return p;
+}
+
+// Caches the WHOLE bucket row, not just basePath: a remote (S3/GCS/MinIO) read
+// needs the bucket's backend/name/endpoint/region/credentials to fetch an object.
+const bucketCache = new Map<string, any | null>();
+async function resolveBucketRow(bucketId: string | null): Promise<any | null> {
   if (!bucketId) return null;
   if (bucketCache.has(bucketId)) return bucketCache.get(bucketId) ?? null;
   try {
     const { logStorageBuckets } = await import("@shared/schema");
-    const [b] = await db.select({ basePath: logStorageBuckets.basePath })
-      .from(logStorageBuckets)
+    const [b] = await db.select().from(logStorageBuckets)
       .where(eq(logStorageBuckets.id, bucketId))
       .limit(1);
-    const v = b?.basePath ?? null;
+    const v = b ?? null;
     bucketCache.set(bucketId, v);
     return v;
   } catch (err: any) {
     clog.warn(`bucket lookup failed for ${bucketId}: ${err?.message ?? String(err)}`);
     return null;
   }
+}
+async function resolveBucketBasePath(bucketId: string | null): Promise<string | null> {
+  return (await resolveBucketRow(bucketId))?.basePath ?? null;
 }
 
 function scanNdjson(text: string, q: ColdSearchInput, max: number): ColdRow[] {
