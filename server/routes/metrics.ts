@@ -19,6 +19,7 @@ import { getIngestQueueDrainStats } from "../ingestQueueDrain";
 import { isReplicaConfigured, isReplicaHealthy } from "../db";
 import { getDurableAuditWriteFailures } from "../security";
 import { getWorkerRecycles } from "../cluster";
+import { trippedBreakerCount } from "../lib/circuitBreaker";
 
 export function metricsEnabled(): boolean {
   return process.env.METRICS_ENABLED === "true";
@@ -81,6 +82,16 @@ export function renderPrometheus(): string {
   out += `exsiem_worker_recycles_total{reason="crash"} ${rc.crash}\n`;
   out += `exsiem_worker_recycles_total{reason="heap_recycle"} ${rc.heapRecycle}\n`;
   out += `exsiem_worker_recycles_total{reason="hang"} ${rc.hangKill}\n`;
+
+  // ── Outbound circuit breakers (opt-in, OUTBOUND_BREAKER_ENABLED) ─────────────
+  // How many per-destination breakers are actively short-circuiting a failing
+  // third party. A non-zero open count means an integration endpoint is down and
+  // its deliveries are being skipped — alert on it.
+  const tb = trippedBreakerCount();
+  out += "# HELP exsiem_outbound_breakers Outbound integration circuit breakers by state (count).\n";
+  out += "# TYPE exsiem_outbound_breakers gauge\n";
+  out += `exsiem_outbound_breakers{state="open"} ${tb.open}\n`;
+  out += `exsiem_outbound_breakers{state="half_open"} ${tb.halfOpen}\n`;
 
   // ── Capacity state (one series per state, active = 1) ────────────────────
   const state = getCapacityState();

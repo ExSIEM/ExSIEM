@@ -1,6 +1,7 @@
 import { db } from './db';
 import { createChildLogger } from "./logger";
 import { isPublicFetchUrlSafe, safeFetchJson } from './lib/ssrfGuard';
+import { getBreaker, breakerEnabled } from './lib/circuitBreaker';
 import { createHash } from 'crypto';
 const intLog = createChildLogger("integrations");
 
@@ -1013,6 +1014,22 @@ export async function sendNotificationToAllIntegrations(
       const config = decryptConfigSecrets(connector.config as Record<string, any>);
       let result: IntegrationResult;
 
+      // Per-destination circuit breaker (opt-in, OUTBOUND_BREAKER_ENABLED). Every
+      // sender already has a request timeout, but a persistently-down endpoint
+      // still gets re-hit on every alert and eats the full timeout each time. When
+      // enabled, once a connector fails repeatedly its breaker OPENS and delivery
+      // is skipped instantly (recorded as an error) until a half-open probe after
+      // the cooldown — so a dead third party can't drag down every alert's latency.
+      const breaker = breakerEnabled() ? getBreaker(`notify:${connector.id}`) : null;
+      if (breaker && !breaker.allow()) {
+        result = { success: false, provider: connector.provider, error: 'circuit open — endpoint repeatedly failing, skipped until half-open probe' };
+        await db.update(integrationConnectors)
+          .set({ errorCount: sql`COALESCE(${integrationConnectors.errorCount}, 0) + 1`, lastError: result.error })
+          .where(and(eq(integrationConnectors.id, connector.id), eq(integrationConnectors.tenantId, tenantId)));
+        results.push(result);
+        continue;
+      }
+
       try {
         switch (connector.provider) {
           case 'slack':
@@ -1069,6 +1086,7 @@ export async function sendNotificationToAllIntegrations(
         }
 
         if (result.success) {
+          breaker?.onSuccess();
           await db.update(integrationConnectors)
             .set({
               // Atomic SQL increment, not read-modify-write on the loop's stale
@@ -1083,6 +1101,7 @@ export async function sendNotificationToAllIntegrations(
             })
             .where(and(eq(integrationConnectors.id, connector.id), eq(integrationConnectors.tenantId, tenantId)));
         } else {
+          breaker?.onFailure();
           await db.update(integrationConnectors)
             .set({
               errorCount: sql`COALESCE(${integrationConnectors.errorCount}, 0) + 1`,
@@ -1093,6 +1112,7 @@ export async function sendNotificationToAllIntegrations(
 
         results.push(result);
       } catch (error) {
+        breaker?.onFailure();
         results.push({ success: false, provider: connector.provider, error: error instanceof Error ? error.message : String(error) });
       }
     }
