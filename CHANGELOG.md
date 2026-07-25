@@ -2,6 +2,13 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.528.0] - 2026-07-25
+
+### Added — client UI for OTLP drains (Settings → Data Export → OTLP Drains)
+- **Why:** the per-tenant OTLP drains (2.526.0) were API-only. This adds the admin UI so operators can manage them without curl.
+- **`client/src/pages/data-export.tsx`** gains an **OTLP Drains** tab alongside Webhooks and Splunk HEC, mirroring the existing drain UX (admin-gated via the page's `RoleGuard`): a table of drains (name, endpoint, min-severity, whether auth headers are set, enabled toggle, test + delete actions) and an **Add OTLP Drain** dialog — name, OTLP logs endpoint, optional **headers** (JSON, e.g. an auth token; validated client-side and noted as "stored encrypted, never shown again"), and a **minimum-severity** selector (info→critical). Uses the existing `/api/data-export/otlp` CRUD + `/:id/test` routes; the test button surfaces the collector's status + latency via a toast.
+- No server change — purely the client surface for the routes shipped in 2.526.0. `tsc --noEmit` clean.
+
 ## [2.527.0] - 2026-07-25
 
 ### Changed — OTLP egress now exports ALL detections (threshold alerts too), from the canonical alert-creation point

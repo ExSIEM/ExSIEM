@@ -6,6 +6,7 @@ import { useToast } from "@/hooks/use-toast";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -629,6 +630,232 @@ function HecTab() {
 
 /* ─── Page ───────────────────────────────────────────────────── */
 
+/* ─── OTLP Drains ────────────────────────────────────────────── */
+
+interface OtlpDrain {
+  id: string;
+  tenant_id: string;
+  name: string;
+  endpoint: string;
+  has_headers: boolean;
+  min_severity: "info" | "low" | "medium" | "high" | "critical";
+  enabled: boolean;
+  created_at: string;
+}
+
+const SEVERITY_OPTIONS: Array<{ value: OtlpDrain["min_severity"]; label: string }> = [
+  { value: "info",     label: "Info (all)" },
+  { value: "low",      label: "Low" },
+  { value: "medium",   label: "Medium" },
+  { value: "high",     label: "High" },
+  { value: "critical", label: "Critical" },
+];
+
+function AddOtlpDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { toast } = useToast();
+  const [name, setName]             = useState("");
+  const [endpoint, setEndpoint]     = useState("");
+  const [headers, setHeaders]       = useState("");
+  const [minSeverity, setMinSeverity] = useState<OtlpDrain["min_severity"]>("info");
+
+  function reset() { setName(""); setEndpoint(""); setHeaders(""); setMinSeverity("info"); }
+
+  const createMutation = useMutation({
+    mutationFn: (payload: { name: string; endpoint: string; headers?: Record<string, string>; minSeverity: string }) =>
+      apiJson<{ otlp: OtlpDrain }>("/api/data-export/otlp", "POST", payload),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/data-export/otlp"] });
+      toast({ title: "OTLP drain created", description: "Detections will forward to this collector." });
+      reset(); onClose();
+    },
+    onError: (err: any) => toast({ title: "Failed to create OTLP drain", description: err.message, variant: "destructive" }),
+  });
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!name.trim() || !endpoint.trim()) {
+      toast({ title: "Validation error", description: "Name and endpoint are required.", variant: "destructive" });
+      return;
+    }
+    let parsedHeaders: Record<string, string> | undefined;
+    if (headers.trim()) {
+      try {
+        const obj = JSON.parse(headers);
+        if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw new Error("not an object");
+        parsedHeaders = obj;
+      } catch {
+        toast({ title: "Invalid headers", description: 'Headers must be a JSON object, e.g. {"authorization":"Bearer …"}', variant: "destructive" });
+        return;
+      }
+    }
+    createMutation.mutate({ name, endpoint, headers: parsedHeaders, minSeverity });
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(v) => { if (!v) { reset(); onClose(); } }}>
+      <DialogContent className="sm:max-w-lg bg-[#0d1829] border-slate-700 text-slate-100">
+        <DialogHeader>
+          <DialogTitle className="text-slate-100">Add OTLP Drain</DialogTitle>
+        </DialogHeader>
+        <form onSubmit={handleSubmit} className="space-y-4 mt-2">
+          <div className="space-y-1">
+            <Label htmlFor="otlp-name" className="text-slate-300">Name</Label>
+            <Input id="otlp-name" value={name} onChange={(e) => setName(e.target.value)}
+              placeholder="Grafana Cloud" className="bg-[#060e1a] border-slate-600 text-slate-100" />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="otlp-endpoint" className="text-slate-300">OTLP logs endpoint</Label>
+            <Input id="otlp-endpoint" type="url" value={endpoint} onChange={(e) => setEndpoint(e.target.value)}
+              placeholder="https://collector.example.com/v1/logs" className="bg-[#060e1a] border-slate-600 text-slate-100" />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="otlp-headers" className="text-slate-300">Headers (optional, JSON)</Label>
+            <Textarea id="otlp-headers" value={headers} onChange={(e) => setHeaders(e.target.value)}
+              placeholder={'{"authorization": "Bearer <token>"}'} rows={2}
+              className="bg-[#060e1a] border-slate-600 text-slate-100 font-mono text-xs" />
+            <p className="text-xs text-slate-500">Stored encrypted; never shown again after saving.</p>
+          </div>
+          <div className="space-y-1">
+            <Label className="text-slate-300">Minimum severity</Label>
+            <Select value={minSeverity} onValueChange={(v) => setMinSeverity(v as OtlpDrain["min_severity"])}>
+              <SelectTrigger className="bg-[#060e1a] border-slate-600 text-slate-100"><SelectValue /></SelectTrigger>
+              <SelectContent className="bg-[#0d1829] border-slate-700 text-slate-100">
+                {SEVERITY_OPTIONS.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value} className="text-slate-100 focus:bg-slate-700">{opt.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="ghost" onClick={() => { reset(); onClose(); }}
+              className="text-slate-400 hover:text-slate-100">Cancel</Button>
+            <Button type="submit" disabled={createMutation.isPending} className="bg-cyan-600 hover:bg-cyan-500 text-white">
+              {createMutation.isPending ? (<><Loader2 className="h-4 w-4 mr-2 animate-spin" />Creating…</>) : "Create Drain"}
+            </Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function OtlpTab() {
+  const { toast } = useToast();
+  const [showAddDialog, setShowAddDialog] = useState(false);
+  const [testingId, setTestingId] = useState<string | null>(null);
+
+  const { data, isLoading, isError } = useQuery<{ otlp: OtlpDrain[] }>({ queryKey: ["/api/data-export/otlp"] });
+  const drains = data?.otlp ?? [];
+
+  const toggleMutation = useMutation({
+    mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
+      apiJson<{ otlp: OtlpDrain }>(`/api/data-export/otlp/${id}`, "PUT", { enabled }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/data-export/otlp"] }),
+    onError: (err: any) => toast({ title: "Update failed", description: err.message, variant: "destructive" }),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => apiJson<null>(`/api/data-export/otlp/${id}`, "DELETE"),
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["/api/data-export/otlp"] }); toast({ title: "OTLP drain deleted" }); },
+    onError: (err: any) => toast({ title: "Delete failed", description: err.message, variant: "destructive" }),
+  });
+
+  async function handleTest(drain: OtlpDrain) {
+    setTestingId(drain.id);
+    try {
+      const result = await apiJson<TestResult>(`/api/data-export/otlp/${drain.id}/test`, "POST");
+      if (result.success) {
+        toast({ title: "OTLP test succeeded", description: `Collector returned ${result.status} in ${result.ms}ms.` });
+      } else {
+        toast({ title: "OTLP test failed", description: `Status ${result.status} after ${result.ms}ms.`, variant: "destructive" });
+      }
+    } catch (err: any) {
+      toast({ title: "OTLP test failed", description: err.message, variant: "destructive" });
+    } finally {
+      setTestingId(null);
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <div>
+          <h2 className="text-lg font-semibold text-slate-100">OTLP Drains</h2>
+          <p className="text-sm text-slate-400">
+            Forward detection alerts to an external OpenTelemetry collector as OTLP/HTTP logs.
+          </p>
+        </div>
+        <Button onClick={() => setShowAddDialog(true)} className="bg-cyan-600 hover:bg-cyan-500 text-white">
+          <Plus className="h-4 w-4 mr-2" />Add OTLP Drain
+        </Button>
+      </div>
+
+      <Card className="bg-[#0d1829] border-slate-700">
+        <CardContent className="p-0">
+          {isError ? (
+            <div className="flex items-center justify-center h-32 text-red-400"><XCircle className="h-6 w-6 mr-2" />Failed to load OTLP drains.</div>
+          ) : isLoading ? (
+            <div className="flex items-center justify-center h-32 text-slate-400"><Loader2 className="h-6 w-6 animate-spin mr-2" />Loading OTLP drains…</div>
+          ) : drains.length === 0 ? (
+            <div className="flex flex-col items-center justify-center h-40 text-slate-500 dark:text-slate-400 gap-2">
+              <Share2 className="h-8 w-8 opacity-40" />
+              <p className="text-sm">No OTLP drains configured. Add one to forward detections to a collector.</p>
+            </div>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow className="border-slate-700 hover:bg-transparent">
+                  <TableHead className="text-slate-400">Name</TableHead>
+                  <TableHead className="text-slate-400">Endpoint</TableHead>
+                  <TableHead className="text-slate-400">Min severity</TableHead>
+                  <TableHead className="text-slate-400">Auth</TableHead>
+                  <TableHead className="text-slate-400">Enabled</TableHead>
+                  <TableHead className="text-slate-400 text-right">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {drains.map((d) => (
+                  <TableRow key={d.id} className="border-slate-700 hover:bg-slate-800/30">
+                    <TableCell className="text-slate-200 font-medium">{d.name}</TableCell>
+                    <TableCell className="text-slate-400 max-w-[220px] truncate" title={d.endpoint}>{d.endpoint}</TableCell>
+                    <TableCell>
+                      <Badge variant="outline" className="border-slate-600 text-slate-300 uppercase text-xs">{d.min_severity}</Badge>
+                    </TableCell>
+                    <TableCell>
+                      {d.has_headers
+                        ? <Badge variant="secondary" className="bg-slate-700 text-slate-300 text-xs">headers set</Badge>
+                        : <span className="text-slate-500 dark:text-slate-400 text-xs">none</span>}
+                    </TableCell>
+                    <TableCell>
+                      <Switch checked={d.enabled}
+                        onCheckedChange={(checked) => toggleMutation.mutate({ id: d.id, enabled: checked })}
+                        className="data-[state=checked]:bg-cyan-600" />
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <div className="flex items-center justify-end gap-2">
+                        <Button size="sm" variant="ghost" onClick={() => handleTest(d)} disabled={testingId === d.id}
+                          className="text-slate-400 hover:text-cyan-400 hover:bg-slate-700" title="Send test log">
+                          {testingId === d.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={() => deleteMutation.mutate(d.id)} disabled={deleteMutation.isPending}
+                          className="text-slate-400 hover:text-red-400 hover:bg-slate-700" title="Delete drain">
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+
+      <AddOtlpDialog open={showAddDialog} onClose={() => setShowAddDialog(false)} />
+    </div>
+  );
+}
+
 export default function DataExportPage() {
   return (
     <RoleGuard minimum="admin" fallback="page">
@@ -657,6 +884,12 @@ export default function DataExportPage() {
           >
             Splunk HEC
           </TabsTrigger>
+          <TabsTrigger
+            value="otlp"
+            className="data-[state=active]:bg-slate-700 data-[state=active]:text-slate-100 text-slate-400"
+          >
+            OTLP Drains
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="webhooks">
@@ -665,6 +898,10 @@ export default function DataExportPage() {
 
         <TabsContent value="hec">
           <HecTab />
+        </TabsContent>
+
+        <TabsContent value="otlp">
+          <OtlpTab />
         </TabsContent>
       </Tabs>
     </div>
