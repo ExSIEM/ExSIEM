@@ -55,7 +55,7 @@ import { claudeService } from './claudeService';
 import { aiModelProvider } from './aiModelProvider';
 import { enqueueNarrativeGeneration } from './incidentNarrativeEngine';
 import { batchLogWriter } from './batchLogWriter';
-import { getPipelineStats } from './realtimePipeline';
+import { getPipelineStats, normalizeAiThreat } from './realtimePipeline';
 import { parseLogFile } from './logParsers';
 import { normalizeRelayedSyslog } from './syslogWorker';
 import { COMPREHENSIVE_THREAT_PROMPT } from './mitreAttackLibrary';
@@ -1093,15 +1093,19 @@ async function performFluentbitLogProcessing(uploadedFile: UploadedFile, tenant:
         const aiAnalysis = await callAIModel(model, logContent, uploadedFile.filename, tenant.id) as any;
 
         if (aiAnalysis.success && aiAnalysis.threats.length > 0) {
+          // Clamp raw model output through the shared boundary before persisting /
+          // deciding — see normalizeAiThreat. Blocks log-injected/hallucinated
+          // critical severity + out-of-range scores from auto-spawning offenses.
+          const normThreats = aiAnalysis.threats.map((t: any) => normalizeAiThreat(t));
           const newInsights = await Promise.all(
-            aiAnalysis.threats.map((threat: any) =>
+            normThreats.map((threat: any) =>
               storage.createAiInsight({ ...threat, aiModel: model.name, fileId: uploadedFile.id, tenantId: tenant.id, emailSent: false })
             )
           );
           insights.push(...newInsights);
           await Promise.all(newInsights.map((insight: any, idx: number) => {
-            const threat = aiAnalysis.threats[idx];
-            if (threat.severity === "critical" || (threat.threatScore && parseFloat(threat.threatScore) >= (tenant.autoOffenseThreshold || 8.0))) {
+            const threat = normThreats[idx];
+            if (threat.severity === "critical" || parseFloat(threat.threatScore) >= (tenant.autoOffenseThreshold || 8.0)) {
               return createAutomaticOffense(insight, tenant, uploadedFile);
             }
             return Promise.resolve();
@@ -1164,15 +1168,19 @@ async function performRealAIProcessing(uploadedFile: UploadedFile, tenant: Tenan
         const aiAnalysis = await callAIModel(model, content, uploadedFile.filename, tenant.id);
         
         if (aiAnalysis.success && aiAnalysis.threats.length > 0) {
+          // Clamp raw model output through the shared boundary before persisting /
+          // deciding — see normalizeAiThreat. Blocks log-injected/hallucinated
+          // critical severity + out-of-range scores from auto-spawning offenses.
+          const normThreats = aiAnalysis.threats.map((t: any) => normalizeAiThreat(t));
           const newInsights = await Promise.all(
-            aiAnalysis.threats.map((threat: any) =>
+            normThreats.map((threat: any) =>
               storage.createAiInsight({ ...threat, aiModel: model.name, fileId: uploadedFile.id, tenantId: tenant.id, emailSent: false })
             )
           );
           insights.push(...newInsights);
           await Promise.all(newInsights.map((insight: any, idx: number) => {
-            const threat = aiAnalysis.threats[idx];
-            if (threat.severity === "critical" || (threat.threatScore && parseFloat(threat.threatScore) >= (tenant.autoOffenseThreshold || 8.0))) {
+            const threat = normThreats[idx];
+            if (threat.severity === "critical" || parseFloat(threat.threatScore) >= (tenant.autoOffenseThreshold || 8.0)) {
               return createAutomaticOffense(insight, tenant, uploadedFile);
             }
             return Promise.resolve();
@@ -7995,23 +8003,32 @@ Be specific, actionable, and concise. Use security terminology.`;
               if (result.status !== "fulfilled" || !result.value.success) continue;
               const model = modelsToUse[i];
 
-              const newInsights = await Promise.all(result.value.threats.map((threat: any) =>
+              // Clamp raw model output through the shared output-validation boundary
+              // BEFORE persisting or letting it drive offense creation — the same
+              // boundary the realtime pipeline uses. Without this, a hallucinated (or
+              // log-injected) severity:"critical" / threatScore:"9999" auto-spawns
+              // critical offenses at will (attacker-triggered false-positive flood) and
+              // unbounded title/description/tags pollute the store.
+              const normThreats = (result.value.threats || []).map((t: any) => normalizeAiThreat(t));
+              const newInsights = await Promise.all(normThreats.map((threat: any) =>
                 storage.createAiInsight({ ...threat, aiModel: model.name, fileId: uploadedFile.id, tenantId, emailSent: false }).catch((e: any) => {
                   routeLog.error(`[Upload] Failed to save insight: ${e?.message ?? String(e)}`, { stack: e?.stack });
                   return null;
                 })
               ));
-              const savedInsights = newInsights.filter(Boolean);
-              insights.push(...savedInsights);
+              // Keep insight↔threat alignment: a failed insert is null but its index
+              // still maps to normThreats[idx] for the offense decision below.
               const threshold = tenant?.autoOffenseThreshold || 8.0;
-              await Promise.all(savedInsights.map((insight: any, idx: number) => {
-                const threat = result.value.threats[idx];
-                const score = parseFloat(threat?.threatScore || "0");
-                if (threat?.severity === "critical" || score >= threshold) {
-                  return storage.createOffense({ tenantId, title: `AI: ${threat.title}`, description: threat.description || `Detected in ${uploadedFile.filename}`, severity: threat.severity || "high", status: "open", source: `ai/${model.name}`, category: threat.category || "other", lastUpdated: new Date() } as any);
+              await Promise.all(newInsights.map((insight: any, idx: number) => {
+                if (!insight) return Promise.resolve();
+                const threat = normThreats[idx];
+                const score = parseFloat(threat.threatScore);   // clamped to [0,10]
+                if (threat.severity === "critical" || score >= threshold) {
+                  return storage.createOffense({ tenantId, title: `AI: ${threat.title}`, description: threat.description || `Detected in ${uploadedFile.filename}`, severity: threat.severity, status: "open", source: `ai/${model.name}`, category: threat.category, lastUpdated: new Date() } as any);
                 }
                 return Promise.resolve();
               }));
+              insights.push(...newInsights.filter(Boolean));
             }
           }
 
