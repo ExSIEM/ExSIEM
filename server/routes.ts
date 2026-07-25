@@ -8219,6 +8219,34 @@ Be specific, actionable, and concise. Use security terminology.`;
       const validRange = fromDt && toDt && !isNaN(+fromDt) && !isNaN(+toDt);
 
       const type = String((report as any).type ?? "").toLowerCase();
+
+      // API-key scope enforcement for the DATA this export actually materializes.
+      // The /api/reports read-floor only requires read:analytics, but a report
+      // download dumps raw rows from a specific data namespace (offenses / alerts /
+      // security logs / IOCs) — each of which has its own granular read scope that
+      // the direct routes enforce (read:offenses, read:alerts, read:logs, read:ioc).
+      // Without this a key scoped ONLY read:analytics could pull the full offenses /
+      // alert / log / IOC tables via a report id, exfiltrating exactly the data its
+      // scope was denied on /api/offenses, /api/logs, … (a confused-deputy / broken
+      // function-level authorization bypass). Require the matching granular read
+      // scope here too. Session-cookie requests have no req.apiKey and are governed
+      // by role — unaffected. keyHasScope returns true for unrestricted/admin keys.
+      const reqApiKey = (req as any).apiKey;
+      if (reqApiKey) {
+        let neededAny: string[] | null = null;
+        if (/incident|summary|offense|executive|weekly|monthly|threat|compliance/.test(type)) neededAny = ["read:offenses"];
+        else if (/alert/.test(type)) neededAny = ["read:alerts"];
+        else if (/log/.test(type)) neededAny = ["read:logs", "manage:search"];
+        else if (/ioc/.test(type)) neededAny = ["read:ioc", "write:ioc", "manage:threat-intel"];
+        if (neededAny && !neededAny.some((s) => keyHasScope(reqApiKey.scopes, s))) {
+          return res.status(403).json({
+            error: "insufficient_scope",
+            message: `Exporting a '${type}' report returns data that requires one of these scopes: ${neededAny.join(", ")}.`,
+            requiredScopes: neededAny,
+          });
+        }
+      }
+
       let rows: any[] = [];
       let columns: string[] = [];
       // Whether the underlying fetch hit its row cap (more rows exist than were

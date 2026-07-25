@@ -1,0 +1,128 @@
+/**
+ * Report-export must enforce the DATA namespace's granular read scope, not just the
+ * coarse /api/reports read-floor (server/routes.ts GET /api/reports/:id/download).
+ *
+ * The platform enforces per-namespace API-key read scopes via a URL-prefix read-floor
+ * (apiKeyService.keyAllowsReadToPath): /api/logs needs read:logs, /api/offenses needs
+ * read:offenses, /api/reports needs only read:analytics. But the report-download
+ * handler materializes RAW cross-namespace rows (up to 5000 offenses / alerts /
+ * security logs / IOCs) and returned them gated ONLY by the /api/reports floor. So a
+ * key scoped to ["read:analytics"] (the "reports read-only" key) — which is correctly
+ * 403'd on /api/logs and /api/offenses — could pull the full logs/offenses tables via
+ * a report id: a confused-deputy / broken-function-level-authorization exfiltration.
+ * Fix: in the handler, require the matching granular read scope (read:offenses /
+ * read:alerts / read:logs / read:ioc) for API-key auth before materializing.
+ *
+ * Part 1 uses the REAL keyAllowsReadToPath + keyHasScope to demonstrate the exact
+ * bypass and that the fix's per-type check closes it. Part 2 is a source invariant
+ * (revert-gate). Pure - no DB.
+ *
+ * Run: npx tsx tests/report-export-scope-enforcement.test.ts
+ */
+if (!process.env.DATABASE_URL) process.env.DATABASE_URL = "postgres://t:t@127.0.0.1:5432/t";
+if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = "7c1f9a4e2b6d80f35a9e1c47db02f68a3e5c7190a4bd2f86c0e93157a2d4b6f8";
+if (!process.env.FIELD_ENCRYPTION_KEY) process.env.FIELD_ENCRYPTION_KEY = "9d3b1e7a5c208f46b9e0d24c17a3f5089b6e42d1c78a0f395e6b1d84c2a70f53";
+
+import { readFileSync } from "fs";
+import { join } from "path";
+
+let passed = 0, failed = 0;
+const failures: string[] = [];
+function ok(c: any, m: string) { if (c) { passed++; console.log("  PASS", m); } else { failed++; failures.push(m); console.log("  FAIL", m); } }
+
+// Mirror of the handler's report-type → required-read-scopes mapping (kept in lockstep
+// with the source invariant in Part 2). Returns null for types that expose no raw
+// namespace data (metadata fallback).
+function neededScopesForType(type: string, keyHasScope: (s: any, r: string) => boolean, scopes: string[]): { needed: string[] | null; allowed: boolean } {
+  let needed: string[] | null = null;
+  if (/incident|summary|offense|executive|weekly|monthly|threat|compliance/.test(type)) needed = ["read:offenses"];
+  else if (/alert/.test(type)) needed = ["read:alerts"];
+  else if (/log/.test(type)) needed = ["read:logs", "manage:search"];
+  else if (/ioc/.test(type)) needed = ["read:ioc", "write:ioc", "manage:threat-intel"];
+  const allowed = !needed || needed.some((s) => keyHasScope(scopes, s));
+  return { needed, allowed };
+}
+
+async function main() {
+  const { keyAllowsReadToPath, keyHasScope } = await import("../server/apiKeyService");
+
+  console.log("=== the bypass exists at the read-floor (real keyAllowsReadToPath) ===");
+  {
+    const analyticsOnly = ["read:analytics"];
+    ok(keyAllowsReadToPath(analyticsOnly, "/api/reports/abc/download.csv") === true,
+      "read:analytics key passes the /api/reports read-floor (report download is reachable)");
+    ok(keyAllowsReadToPath(analyticsOnly, "/api/logs") === false,
+      "the same key is DENIED on /api/logs (needs read:logs)");
+    ok(keyAllowsReadToPath(analyticsOnly, "/api/offenses") === false,
+      "the same key is DENIED on /api/offenses (needs read:offenses)");
+    ok(keyAllowsReadToPath(analyticsOnly, "/api/alerts") === false,
+      "the same key is DENIED on /api/alerts (needs read:alerts)");
+    ok(keyAllowsReadToPath(analyticsOnly, "/api/iocs") === false,
+      "the same key is DENIED on /api/iocs (needs read:ioc)");
+    // => the ONLY thing that can stop a read:analytics key from exfiltrating logs/
+    //    offenses via a report export is the in-handler per-type scope check.
+  }
+
+  console.log("\n=== the fix: a read:analytics-only key is blocked per data type (real keyHasScope) ===");
+  {
+    const analyticsOnly = ["read:analytics"];
+    for (const t of ["compliance", "incident", "executive", "monthly", "threat"]) {
+      ok(neededScopesForType(t, keyHasScope, analyticsOnly).allowed === false,
+        `'${t}' report (offenses data) is BLOCKED for a read:analytics-only key`);
+    }
+    ok(neededScopesForType("alert-summary", keyHasScope, analyticsOnly).allowed === false,
+      "'alert' report is BLOCKED for a read:analytics-only key");
+    ok(neededScopesForType("log-review", keyHasScope, analyticsOnly).allowed === false,
+      "'log' report is BLOCKED for a read:analytics-only key");
+    ok(neededScopesForType("ioc-feed", keyHasScope, analyticsOnly).allowed === false,
+      "'ioc' report is BLOCKED for a read:analytics-only key");
+    // Metadata fallback (unknown type) exposes only report metadata — no namespace data.
+    ok(neededScopesForType("custom-widget", keyHasScope, analyticsOnly).allowed === true,
+      "an unknown-type report (metadata only) is still allowed (no raw namespace data)");
+  }
+
+  console.log("\n=== keys that legitimately hold the namespace scope are allowed ===");
+  {
+    ok(neededScopesForType("compliance", keyHasScope, ["read:analytics", "read:offenses"]).allowed === true,
+      "read:analytics + read:offenses → compliance/offense export allowed");
+    ok(neededScopesForType("log-review", keyHasScope, ["read:analytics", "read:logs"]).allowed === true,
+      "read:logs → log export allowed");
+    ok(neededScopesForType("log-review", keyHasScope, ["read:analytics", "manage:search"]).allowed === true,
+      "manage:search (implies log read) → log export allowed");
+    ok(neededScopesForType("ioc-feed", keyHasScope, ["manage:threat-intel"]).allowed === true,
+      "manage:threat-intel → IOC export allowed");
+    // Unrestricted (no scopes) and admin keys are governed by owner role — keyHasScope
+    // returns true, so the export is not additionally blocked.
+    ok(neededScopesForType("compliance", keyHasScope, []).allowed === true,
+      "an unrestricted key (no scopes) is not blocked (role governs)");
+    ok(neededScopesForType("log-review", keyHasScope, ["admin"]).allowed === true,
+      "an admin-scoped key is allowed");
+  }
+
+  console.log("\n=== source invariant: the handler enforces the per-type scope BEFORE materializing ===");
+  {
+    const src = readFileSync(join(process.cwd(), "server/routes.ts"), "utf8");
+    const start = src.indexOf('app.get("/api/reports/:id/download');
+    ok(start > 0, "found the report-download handler");
+    const handler = src.slice(start, start + 8000);
+    const checkIdx = handler.indexOf("insufficient_scope");
+    const offensesSelectIdx = handler.indexOf("FROM offenses");
+    ok(checkIdx > 0, "handler returns insufficient_scope for an unauthorized key");
+    ok(checkIdx > 0 && offensesSelectIdx > 0 && checkIdx < offensesSelectIdx,
+      "the scope check runs BEFORE the offenses SELECT materializes data");
+    ok(/req as any\)\.apiKey/.test(handler),
+      "the check is gated on req.apiKey (session/role auth unaffected)");
+    ok(/keyHasScope\(/.test(handler), "the handler uses keyHasScope for the per-type check");
+    for (const s of ["read:offenses", "read:alerts", "read:logs", "read:ioc"]) {
+      ok(handler.includes(s), `the handler references the ${s} scope`);
+    }
+  }
+
+  console.log("");
+  console.log("  Report export scope enforcement: " + passed + " passed, " + failed + " failed");
+  if (failed > 0) { console.log("Failures:\n  - " + failures.join("\n  - ")); process.exit(1); }
+  console.log("OK - report export requires the data namespace's granular read scope; no read:analytics-only exfiltration.");
+  process.exit(0);
+}
+
+main().catch((e) => { console.error("crash:", e); process.exit(2); });
