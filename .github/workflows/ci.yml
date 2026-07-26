@@ -463,6 +463,8 @@ jobs:
         run: npx tsx tests/soar-action-config-secrets.test.ts
       - name: Causality entity extraction (placeholder-IP scrub across all textual forms — no fabricated chains)
         run: npx tsx tests/causality-entities.test.ts
+      - name: AgenticAI IOC lookups scope to active indicators (a deactivated false-positive IOC can't resurface in AI investigation)
+        run: npx tsx tests/agentic-ai-ioc-active-filter.test.ts
       - name: Breach-likelihood window (every urgency tier reachable + monotonic; 'within 1 hour' dead-branch fixed)
         run: npx tsx tests/breach-window.test.ts
       - name: Attack-chain predictor (tactic mapping, kill-chain progress, confidence, next-move prediction)

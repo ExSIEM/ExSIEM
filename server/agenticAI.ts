@@ -88,7 +88,7 @@ reg({
     const recentLogs = await db.select().from(securityLogs)
       .where(and(eq(securityLogs.tenantId, ctx.tenantId), or(eq(securityLogs.sourceIp, ip), sql`${securityLogs.destinationIp} = ${ip}`)))
       .orderBy(desc(securityLogs.timestamp)).limit(20);
-    const iocs = await db.select().from(iocEntries).where(and(eq(iocEntries.tenantId, ctx.tenantId), eq(iocEntries.value, ip))).limit(10);
+    const iocs = await db.select().from(iocEntries).where(and(eq(iocEntries.tenantId, ctx.tenantId), eq(iocEntries.value, ip), eq(iocEntries.isActive, true))).limit(10);
     const [asset] = await db.select().from(networkAssets).where(and(eq(networkAssets.tenantId, ctx.tenantId), eq(networkAssets.ipAddress, ip)));
     const anomalies = await db.select().from(uebaAnomalies).where(and(eq(uebaAnomalies.tenantId, ctx.tenantId), eq(uebaAnomalies.sourceIp, ip))).orderBy(desc(uebaAnomalies.detectedAt)).limit(10);
     const relatedOffenses = await db.select().from(offenses).where(and(eq(offenses.tenantId, ctx.tenantId), ilike(offenses.description, `%${escapeLike(ip)}%`))).limit(5);
@@ -112,7 +112,7 @@ reg({
   parameters: "domain: string",
   execute: async (params, ctx) => {
     const t0 = Date.now(); const domain = params.domain;
-    const iocs = await db.select().from(iocEntries).where(and(eq(iocEntries.tenantId, ctx.tenantId), eq(iocEntries.value, domain))).limit(10);
+    const iocs = await db.select().from(iocEntries).where(and(eq(iocEntries.tenantId, ctx.tenantId), eq(iocEntries.value, domain), eq(iocEntries.isActive, true))).limit(10);
     const dnsLogs = await db.select().from(securityLogs).where(and(eq(securityLogs.tenantId, ctx.tenantId), ilike(securityLogs.message, `%${escapeLike(domain)}%`))).orderBy(desc(securityLogs.timestamp)).limit(20);
     return { actionName: "enrich_domain", success: true, duration: Date.now() - t0,
       summary: `Domain ${domain}: ${iocs.length} IOCs, ${dnsLogs.length} log entries`,
@@ -147,7 +147,7 @@ reg({
   execute: async (params, ctx) => {
     const t0 = Date.now(); const cve = params.cve.toUpperCase();
     const logs = await db.select().from(securityLogs).where(and(eq(securityLogs.tenantId, ctx.tenantId), ilike(securityLogs.message, `%${escapeLike(cve)}%`))).limit(20);
-    const iocs = await db.select().from(iocEntries).where(and(eq(iocEntries.tenantId, ctx.tenantId), eq(iocEntries.value, cve))).limit(10);
+    const iocs = await db.select().from(iocEntries).where(and(eq(iocEntries.tenantId, ctx.tenantId), eq(iocEntries.value, cve), eq(iocEntries.isActive, true))).limit(10);
     return { actionName: "enrich_cve", success: true, duration: Date.now() - t0,
       summary: `${cve}: ${logs.length} log hits, ${iocs.length} IOCs`, data: { cve, logHits: logs.length, iocMatches: iocs.length },
     };
@@ -438,7 +438,7 @@ reg({
     const t0 = Date.now();
     const value = params.indicator;
     const iocs = await db.select().from(iocEntries)
-      .where(and(eq(iocEntries.tenantId, ctx.tenantId), eq(iocEntries.value, value)))
+      .where(and(eq(iocEntries.tenantId, ctx.tenantId), eq(iocEntries.value, value), eq(iocEntries.isActive, true)))
       .limit(20);
     const isKnownThreat = iocs.length > 0;
     const highestThreat = iocs.reduce((max: string, i: any) => {
