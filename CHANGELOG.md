@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.576.0] - 2026-07-26
+
+### Fixed (grouped correlation rules coalesced replayed/backfilled distinct bursts into one alert — an event-time/wall-clock domain mismatch)
+A correlation-window/aggregation audit found that `fireIfThresholdMet()` (the "N events in M minutes" grouped-threshold engine in `realtimePipeline.ts`) mixed two time domains inside a single firing decision:
+- The window **COUNT** is anchored to the triggering log's **EVENT** time (`security_logs.timestamp` is source event time) — deliberately, so a batch that arrives late (ingestion lag/backpressure, spool replay, backfill, a lagged offline-agent flush) is counted over the window that actually surrounds those events instead of a wall-clock window that would return 0 and silently drop a genuine multi-event detection.
+- But the per-group **cooldown** that decides whether to even run that count (`isGroupOnCooldown` / `markGroupFired`) was measured with **`Date.now()`** — wall clock.
+- So the exact scenario the count was hardened for defeats itself: two genuinely distinct bursts for the same group **an hour apart in event time** but **replayed together in one wall-clock instant** (offline-agent flush, spool drain after an outage, cloud-poller paging a backlog) collapse into a **single alert** — burst 1 fires and stamps the group's cooldown at `Date.now()`, burst 2 (processed ms later in wall-clock) sees `now − lastFired < window` and is dropped **before its window is ever counted**. Two incidents — and the true attack scope/timeline — become one. An attacker who can induce ingestion lag (flood to trip backpressure/spooling, then let it drain) coalesces all their grouped-rule violations across a wide event-time span into one alert, masking the attack. The grouped fire path's only cooldown is this in-memory gate (its DB `UPDATE` gates on the count, not `last_triggered`), so the miss is entirely attributable to it.
+- **Fix:** key the per-group cooldown on the **event-time anchor** (`abs(evtMs − lastFiredEvtMs) < windowMs`; `abs()` so an out-of-order replay — a newer event processed before an older one — doesn't wrongly suppress the older burst), consistent with the count window and the event-time alert fingerprint bucket. A single `evtAnchorMs` is now reused by the count window and the cooldown so both agree on the same domain. For live traffic `evtMs ≈ now`, so steady-state behavior is byte-for-byte unchanged — only lagged/replayed data differs. (The **non-grouped** path's `last_triggered` cooldown stays wall-clock: it's a persisted DB column that also serves the multi-worker atomic fire gate, where wall-clock monotonicity is load-bearing — a broader design change, scoped out here.)
+
+### Verified
+- **`tests/correlation-group-cooldown-event-time.test.ts`** — behavioral, exercising the exported `isGroupOnCooldown`/`markGroupFired` directly: a within-window re-fire is still deduped; a burst an hour later in event time (marked in the same wall-clock instant, the replay condition) is **not** suppressed; an out-of-order earlier burst is not suppressed; groups stay independent. **5 passed**; reverting either accessor to `Date.now()` reproduces **2 failures**. CI-registered beside the event-time window test. tsc clean; gate **1219/0**.
+
 ## [2.575.0] - 2026-07-26
 
 ### Fixed (the one outbound integration that wasn't connect-time-pinned — Web-Push send left a DNS-rebinding SSRF)
