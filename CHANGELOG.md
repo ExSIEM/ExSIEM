@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.575.0] - 2026-07-26
+
+### Fixed (the one outbound integration that wasn't connect-time-pinned — Web-Push send left a DNS-rebinding SSRF)
+A notification/outbound-integration audit found that **every** outbound sender in the tree (integrationService, soarEngine, the realtimePipeline webhook channel, cloud pollers, AI custom endpoints) reaches the network through the connect-time-pinned helpers in `server/lib/ssrfGuard.ts` (`safeFetchJson` / `guardedFetch`) — so a public hostname later DNS-rebound to an internal/metadata IP is refused **at connect**. The **Web-Push** send path (`webPushService.ts` `broadcastToTenant` → `webPush.sendNotification`) was the lone exception.
+- It relied **solely** on the pre-flight `isPublicFetchUrlSafe` check performed **once**, at `POST /api/push/subscribe` (`pushRoutes.ts`), then let the `web-push` library re-resolve the endpoint host **itself** at send time with default Node DNS and **no IP pin** — exactly the resolve-then-send TOCTOU the guard module exists to close.
+- **Exploit:** the subscribe route is `isAuthenticated` + `enforceTenantIsolation` only (no admin role — even a read-only viewer qualifies). A tenant user subscribes an endpoint whose host currently resolves to a public IP (passes the subscribe-time check), then flips the DNS record to `169.254.169.254` (cloud metadata) or an internal service IP. The next high/critical offense broadcast (`createAutomaticOffense` → `broadcastToTenant`) then POSTs to that internal address — a **blind SSRF** primitive (the response is discarded and the body is ECDH/VAPID-encrypted, so its value is internal-network reachability/probing, not exfil).
+- **Fix:** export a guarded `https.Agent` (`guardedHttpsAgent`) whose socket resolver **is** `guardedLookup`, pass it to `sendNotification` so the connected IP is the checked IP (a rebind to a private/metadata address is refused at connect), **re-validate** the stored endpoint with `isPublicFetchUrlSafe` immediately before each send (fails closed on unresolvable / newly-private), and add a **send timeout** so a hung internal host can't stall the `Promise.allSettled` broadcast. This brings Web-Push to parity with every other sender.
+
+### Verified
+- **`tests/webpush-ssrf-pin.test.ts`** — behavioral (`guardedHttpsAgent`'s lookup actually **refuses** a loopback-resolving host, returning an `SSRF blocked` error) + source-invariants on the pinned/re-validated send wiring. **9 passed**; reverting the pin (agent lookup) or the send wiring reproduces **4 / 3 failures**. CI-registered next to the other SSRF-TOCTOU suites. tsc clean; gate **1219/0**.
+
 ## [2.574.0] - 2026-07-26
 
 ### Fixed (a compromised agent could rewrite its enrolled hostname on register, defeating the inventory host-binding fix)
