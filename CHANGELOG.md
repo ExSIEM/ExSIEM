@@ -2,6 +2,19 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.588.0] - 2026-07-26
+
+### Added (enterprise MFA/SSO provider setup + Mobile App route wired — FEAT-001..004; completes all nine audit FEAT items)
+The final four "incomplete feature" items from the 2.550.0 audit — dead placeholder/disabled controls that advertised unavailable features.
+- **FEAT-002 / 003 / 004 (Okta / Cisco Duo / Microsoft Azure AD):** the three "Configure" buttons on the Access page were disabled dead controls. Okta, Azure AD/Entra, and Duo all federate into ExSIEM as **SAML identity providers**, so their setup *is* the existing `/sso-config` surface — the audit itself recommends "wire to the existing SSO configuration surface" for Azure. The buttons now navigate to `/sso-config?provider=<okta|duo|azure>`, and `/sso-config` renders a **provider-specific setup banner** (how that IdP federates + which SAML fields to set) over the same configuration — a real, functional path rather than a duplicate per-provider OAuth wizard.
+- **FEAT-001 (Mobile App):** `/mobile-app` was a "Coming Soon" QR placeholder that couldn't complete its install workflow. A **complete PWA install flow already exists** in `mobile-install.tsx` — standalone-mode detection, a scan-to-install QR + link, iOS/Android add-to-home-screen instructions, and an already-installed state, backed by the real `manifest.json` + service worker. The route now renders that flow, so the "Mobile App" nav item leads somewhere that works.
+- The `/roles` control-honesty gate invariant (#544) now asserts these controls are **wired** (only `switch-totp-enabled` remains intentionally disabled).
+
+With this release **all nine `FEAT-00x` items are resolved**: session policy (2.586.0, FEAT-006..009), backup-code policy (2.587.0, FEAT-005), and enterprise MFA/SSO + Mobile App (this release, FEAT-001..004) — alongside the earlier accessibility (A11Y-001..035) and stale-CI (QA-002..005) remediation in 2.585.0. The audit's `DEF-001`/`QA-001`/`QA-006` were already fixed in prior releases; `ENV-001..007` are audit-sandbox infrastructure gaps, not code defects.
+
+### Verified
+- **`tests/enterprise-mfa-provider-wiring.test.ts`** (11) + **`tests/mobile-app-route-wired.test.ts`** (7) — source-invariants over the wired buttons, the provider-aware `/sso-config` banner, and the mobile route rendering the real install flow (with the PWA assets present). tsc clean; security-regression gate **1219/0**.
+
 ## [2.587.0] - 2026-07-26
 
 ### Added (org backup-code policy — FEAT-005: allow/disallow one-time MFA recovery codes)

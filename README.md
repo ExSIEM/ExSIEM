@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.587.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.588.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -63,7 +63,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 ---
 
 
-> **Latest (2.587.0) — org backup-code policy (audit FEAT-005): allow/disallow one-time MFA recovery codes.** Second audit FEAT item. The Access page's "Allow backup codes" switch was a disabled control that couldn't set anything; now it's a real per-tenant flag (`tenants.allowBackupCodes`, default true) on `/api/admin/mfa-policy`, **enforced at both issuance points** — MFA enrollment issues no backup codes when disallowed and the regenerate endpoint returns 403. UI switch fully wired. `tests/backup-code-policy.test.ts` (10 pass). Gate 1219/0; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
+> **Latest (2.588.0) — enterprise MFA/SSO + Mobile App wired; all nine audit FEAT items now resolved.** The last four "incomplete feature" placeholders: the Okta/Duo/Azure-AD "Configure" buttons (FEAT-002..004) — all three federate as SAML IdPs — now open the real `/sso-config` surface with a provider-specific setup banner (the audit's own recommendation), and the Mobile App route (FEAT-001) renders the existing complete PWA install flow (`mobile-install.tsx` + real `manifest.json`/service worker) instead of a "Coming Soon" placeholder. Combined with session policy (2.586.0), backup-code policy (2.587.0), and the 2.585.0 accessibility/stale-CI cleanup, the entire 2.550.0 feature/button audit is remediated. `tests/enterprise-mfa-provider-wiring.test.ts` (11) + `tests/mobile-app-route-wired.test.ts` (7). Gate 1219/0; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
+
+> **(2.587.0) — org backup-code policy (audit FEAT-005): allow/disallow one-time MFA recovery codes.** Second audit FEAT item. The Access page's "Allow backup codes" switch was a disabled control that couldn't set anything; now it's a real per-tenant flag (`tenants.allowBackupCodes`, default true) on `/api/admin/mfa-policy`, **enforced at both issuance points** — MFA enrollment issues no backup codes when disallowed and the regenerate endpoint returns 403. UI switch fully wired. `tests/backup-code-policy.test.ts` (10 pass). Gate 1219/0; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 
 > **(2.586.0) — tenant session-security policy: idle timeout, max concurrent sessions, IP binding (audit FEAT-006..009).** First of the audit's nine "incomplete feature" items to be built. The Roles-page Session Settings card advertised security controls that couldn't be saved (editable fields with no persistence, a disabled IP-binding switch + Save button — "false confidence"). Now a per-tenant policy store (`server/sessionPolicy.ts`, 60s-cached, secure-by-default no-op until configured, fails OPEN so a hiccup can't lock a tenant out) is persisted via admin-only `GET`/`PUT /api/security/session-policy` and **enforced** in `isAuthenticated`: IP-binding (destroy+401 on origin-IP change), idle timeout (destroy+401 on inactivity), and max-concurrent (revoke oldest sessions at login). The UI card is fully wired. `tests/session-policy.test.ts` (23 pass). Gate 1219/0; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 
