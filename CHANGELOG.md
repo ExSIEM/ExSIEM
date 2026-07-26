@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.572.0] - 2026-07-25
+
+### Fixed (unguarded numeric params reached the DB as NaN / a negative bound — 500s and wrong result windows)
+An adversarial numeric-parsing audit (the detection gt/lt/count builders, SOAR wait/condition math, netflow byte/port coercion, CIDR bit-shifts, `normalizeAiThreat` clamp, retention/quota parsing all confirmed guarded) found three handlers where a tenant-supplied numeric param flowed to the query unclamped, each with a properly-guarded sibling proving the divergence:
+- **`POST /api/detection-rules/:id/backtest`** `days` (`server/routes.ts`) was missing the `|| 7` its twin `POST /api/correlation-rules/:id/backtest` has. `?? "7"` only defaults null/undefined, so `{"days":"abc"}` → `parseInt` → `NaN` (which `Math.max`/`Math.min` do **not** clamp) → `new Date(Date.now() - NaN)` = **Invalid Date** → Postgres rejects the `"0NaN-NaN-…"` timestamp → **HTTP 500**, making the rule-tuning backtest unusable for any non-numeric input.
+- **`missingRoutes.ts`** `limit` had no NaN fallback **and** no lower bound: `?limit=abc` → `.limit(NaN)` → pg 500; `?limit=-1` → `.limit(-1)` → pg 500 (the sibling above uses `Math.max(parseInt(...)||50, 1)`).
+- **`purpleTeamRoutes.ts`** `limit`/`historyLimit` were NaN-guarded but had no lower bound: `?limit=-5` → `Math.min(-5, 50)` = `-5` → `getRecentRuns(..., -5)` → `slice(0, -5)` = **all-but-5** rows (wrong result window).
+- **Fix**: add the matching clamp to each (`|| default`, `Math.max(..., 1)`).
+
+### Verified
+- **`tests/numeric-limit-nan-guard.test.ts`** (25/25): extracts each REAL expression from source and evaluates it against hostile inputs (`abc`/`""`/`-1`/`-5`/`NaN`), asserting the result is finite, in range, and yields a valid since-date. Reverting any fix reproduces the NaN/negative. tsc clean; full security-regression gate green.
+
 ## [2.571.0] - 2026-07-25
 
 ### Fixed (Go firehose mis-extracted LEEF identity fields — Go↔Node parity break defeating detection per-lane)
