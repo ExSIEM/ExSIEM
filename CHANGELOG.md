@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.571.0] - 2026-07-25
+
+### Fixed (Go firehose mis-extracted LEEF identity fields — Go↔Node parity break defeating detection per-lane)
+An adversarial parser-correctness audit of the Go high-throughput firehose (`go-processor`, the 500K-EPS lane) against the Node reference (`server/logParsers.ts`) found two LEEF forms the Go lane extracted **differently** — silently corrupting `sourceIp`/`destIp`/`user` in the Go lane only, so any detection keyed on identity fields (IOC/blocklist, GeoIP, UEBA/brute-force) fired **non-deterministically depending on which lane claimed the line** — exactly what the firehose↔Node parity contract exists to prevent.
+- **LEEF 2.0 explicit delimiter** (6-header form, `LEEF:2.0|V|P|Ver|EID|<delim>|k=v<delim>…`): the Go 5-header regex folded the delimiter field into the extensions, and `extractKV` left it glued to every value — `src="203.0.113.7^"` instead of `203.0.113.7`. Node handles this (with a pinned regression, #413); the Go port never received it.
+- **LEEF 1.0 / 5-header pipe-delimited extensions**: `extractKV`'s `\b\w+=` boundary scan left the `|` glued (`src="203.0.113.13|"`) and mis-split values containing `=`. Node splits the 5-header form on tab-or-pipe.
+- **Fix** mirrors the Node reference exactly: add `reLEEF2` (6-header, version pinned to 2.x), decode the delimiter (literal char or hex escape `x09`/`0x09`), and split extensions on it via new `splitKVDelim`; the 5-header path now splits on tab-or-pipe (Node's rule) instead of `extractKV`. LEEF 1.0/2.0 tab-delimited and CEF are untouched.
+- Also **wires the parser-parity harness into CI for the first time** (new `parser-parity` job): the Go↔Node fidelity contract had a corpus + harness (`tools/parity-go-node.mjs`) but no CI step, so a parity regression like this could land silently.
+
+### Verified
+- **`go-processor/internal/parser/leef_delimiter_test.go`** (6 cases: caret / hex-tab / hex-pipe / empty delimiter + LEEF 1.0 pipe + 5-header 2.0), run under `go test ./...`; **3 corpus fixtures** added so the harness enforces it; **3 Go-source invariants** added to the security gate. Parity harness: **0 mis-claims over 683 corpus lines** (2 on revert). Gate 1217/0; `go build`/`vet`/`test` clean; tsc clean.
+
 ## [2.570.0] - 2026-07-25
 
 ### Fixed (deeper adversarial hunt over the egress/ExQL/cold-tier code: 4 parallel reviewers, 15 defects fixed)
