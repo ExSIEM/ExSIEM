@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.586.0] - 2026-07-26
+
+### Added (tenant session-security policy — FEAT-006..009: idle timeout, max concurrent sessions, IP binding)
+First of the 2.550.0-audit `FEAT` items to be implemented (owner elected to build all nine). The audit flagged the Roles/Access page's **Session Settings** card as advertising security controls that couldn't be saved — editable timeout / max-sessions fields with no persistence path, and a disabled IP-binding switch + Save button ("false confidence"). These are now real, persisted, and enforced.
+- **`server/sessionPolicy.ts`** (new): a per-tenant policy store (raw-DDL `tenant_session_policy`), 60 s in-memory cached so the auth hot path never reads the DB per request. **Secure-by-default / no-op until configured** — the default policy is idle 0 (no timeout), max 0 (unlimited), ipBinding false, byte-for-byte the pre-feature behavior. `clampPolicy` bounds every field (idle ≤ 1440 min, concurrent ≤ 100, ints ≥ 0, NaN→0) so a hand-edited row can't wedge the auth path; `getSessionPolicy` **fails OPEN** to the default on a store error so a policy hiccup can never lock a tenant out of their own SIEM.
+- **`server/auth.ts`** enforcement: per authenticated request (in `isAuthenticated`), **IP binding** stamps the session's origin IP on first use and destroys + 401s the session if the request IP later differs (`::ffff:` normalized); **idle timeout** destroys + 401s a session idle longer than the policy and refreshes `lastActivity` otherwise. Logout is exempt so a user can always end their own session. **Max concurrent** is enforced at login (`recordSessionCreation`): the user's oldest active sessions beyond the cap are revoked.
+- **`server/securityRoutes.ts`**: admin-only, tenant-scoped `GET`/`PUT /api/security/session-policy` with zod bounds; a successful `PUT` writes a `session_policy_updated` security-audit event.
+- **`client/src/pages/roles.tsx`**: the Session Settings card now loads the policy, binds both number inputs and the IP-binding switch to state (with 0 = disabled/unlimited hints), and Save `PUT`s it — no more dead disabled controls.
+
+### Verified
+- **`tests/session-policy.test.ts`** — behavioral (`clampPolicy` bounds incl. NaN/negative/fractional, `normalizeIp`, default no-op) + source-invariants across the auth enforcement, the admin/validated API, and the UI wiring. **23 passed**. The `/roles` control-honesty gate invariant (#544) was updated: the IP-binding switch and Save button move from "honestly disabled" to "wired". tsc clean; security-regression gate **1219/0**.
+
 ## [2.585.0] - 2026-07-26
 
 ### Fixed (2.550.0 feature/button audit remediation — accessibility A11Y-001..035 + stale CI QA-002..005)
