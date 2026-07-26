@@ -306,37 +306,46 @@ export async function suggestSuppressionRule(
   try {
     await ensureTable();
 
+    // The runtime alert-suppression check (realtimePipeline shouldSuppress) matches
+    // against the TRIGGER LOG's fields — it builds alertData.category from
+    // triggerLog.category, NOT the alert row. A correlation alert's own category column
+    // is the synthetic 'other' (createAlertFromRule hard-codes it), so a suggestion
+    // keyed on alerts.category could NEVER match at runtime — the suggested rule was
+    // dead. Derive the category from the alert's representative SOURCE LOG (the same
+    // taxonomy the runtime sees) so the proposed rule actually suppresses.
     const result = await db.execute(sql`
-      SELECT title, description, category
-        FROM alerts
-       WHERE id = ${alertId} AND tenant_id = ${tenantId}
+      SELECT a.category AS alert_category, sl.category AS log_category
+        FROM alerts a
+        LEFT JOIN security_logs sl ON sl.id = a.source_log_ids[1] AND sl.tenant_id = a.tenant_id
+       WHERE a.id = ${alertId} AND a.tenant_id = ${tenantId}
        LIMIT 1
     `);
     const rows: any[] = (result as any).rows ?? (result as any) ?? [];
     const alert = rows[0];
     if (!alert) return {};
 
+    // Prefer the trigger log's category; fall back to the alert's own only when it is a
+    // real (non-'other') category and there is no source log to read.
+    const suppressCategory: string | null =
+      alert.log_category || (alert.alert_category && alert.alert_category !== "other" ? alert.alert_category : null);
+    if (!suppressCategory) return {};
+
+    // Count FPs by the SAME log-category taxonomy (so the number matches what the rule
+    // will actually suppress), not by the alert row's synthetic category.
     const fpResult = await db.execute(sql`
-      SELECT COUNT(*) as cnt FROM alerts
-       WHERE tenant_id = ${tenantId}
-         AND category = ${alert.category}
-         AND status = 'false_positive'
+      SELECT COUNT(*)::int as cnt
+        FROM alerts a
+        JOIN security_logs sl ON sl.id = a.source_log_ids[1] AND sl.tenant_id = a.tenant_id
+       WHERE a.tenant_id = ${tenantId}
+         AND sl.category = ${suppressCategory}
+         AND a.status = 'false_positive'
     `);
     const fpRows: any[] = (fpResult as any).rows ?? (fpResult as any) ?? [];
-    const fpCount = fpRows[0]?.cnt ?? 0;
+    const fpCount = Number(fpRows[0]?.cnt ?? 0);
 
-    const conditions: SuppressionCondition[] = [];
-    if (alert.category) {
-      conditions.push({ field: "category", operator: "equals", value: alert.category });
-    }
-
-    return {
-      name: `Suppress ${alert.category || "alert"} (auto-suggested)`,
-      description: `Auto-suggested based on FP history. ${fpCount} previous FP(s) in this category.`,
-      conditions,
-      suppressDurationMinutes: 1440, // 24h default
-      reason: `False positive pattern detected in category: ${alert.category}`,
-    };
+    // Same shape the page-level suggester uses (buildCategorySuggestion), so both paths
+    // and the UI stay in lockstep.
+    return buildCategorySuggestion(suppressCategory, fpCount);
   } catch (err: any) {
     log.warn(`Failed to suggest suppression rule for alert ${alertId}: ${err?.message ?? String(err)}`, { stack: err?.stack });
     return {};
@@ -369,13 +378,19 @@ export async function suggestSuppressionRulesFromHistory(
   const MIN_FP = 2; // a single FP isn't a pattern worth a standing rule
   try {
     await ensureTable();
+    // Group FP alerts by their trigger LOG's category (via source_log_ids[1] → the
+    // representative source log), NOT alerts.category. The runtime suppression check
+    // compares against the log category, and correlation alerts all store the synthetic
+    // 'other' — so grouping by alerts.category proposed a single dead `category='other'`
+    // rule. Grouping by the source log's category proposes rules that actually match.
     const result = await db.execute(sql`
-      SELECT category, COUNT(*)::int AS fp_count
-        FROM alerts
-       WHERE tenant_id = ${tenantId}
-         AND status = 'false_positive'
-         AND category IS NOT NULL AND category <> ''
-       GROUP BY category
+      SELECT sl.category AS category, COUNT(*)::int AS fp_count
+        FROM alerts a
+        JOIN security_logs sl ON sl.id = a.source_log_ids[1] AND sl.tenant_id = a.tenant_id
+       WHERE a.tenant_id = ${tenantId}
+         AND a.status = 'false_positive'
+         AND sl.category IS NOT NULL AND sl.category <> ''
+       GROUP BY sl.category
       HAVING COUNT(*) >= ${MIN_FP}
        ORDER BY fp_count DESC
        LIMIT ${limit}

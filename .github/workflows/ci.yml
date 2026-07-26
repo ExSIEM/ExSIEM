@@ -659,6 +659,8 @@ jobs:
         run: npx tsx tests/exql-tail-fanout.test.ts
       - name: Suppression-rule suggestion contract (FP-history-wide suggest, UI-apply shape, route branch)
         run: npx tsx tests/suppression-suggest.test.ts
+      - name: Suppression suggestions match the runtime taxonomy (derive category from the source LOG, not the alert's synthetic 'other' — no dead rules)
+        run: npx tsx tests/suppression-suggestion-taxonomy.test.ts
       - name: AI-ExQL generation + active learning (mock model, validation, self-correction)
         run: npx tsx tests/exql-ai.test.ts
       - name: AI-ExQL adversarial/stress (injection, concurrency, tenant isolation, malformed LLM)
