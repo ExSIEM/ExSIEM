@@ -2,6 +2,14 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.587.0] - 2026-07-26
+
+### Added (org backup-code policy — FEAT-005: allow/disallow one-time MFA recovery codes)
+Second audit `FEAT` item. The Access page's **"Allow backup codes"** switch was a disabled control advertising a policy that couldn't be set. It is now a real per-tenant flag, `tenants.allowBackupCodes` (default **true** — allowed unless an admin turns it off), surfaced through the existing `/api/admin/mfa-policy` endpoint (GET returns it; POST accepts `mfaRequired` and/or `allowBackupCodes`, each optional, at least one required — so a backup-code-only save works) and **enforced at both issuance points**: MFA enrollment (`POST /api/auth/mfa-enable`) issues **no** backup codes when the org disallows them, and the regenerate endpoint (`POST /api/auth/mfa-backup-codes`) returns **403**. The UI switch is wired to the policy + mutation (the MFA-required switch's mutation now takes a `{mfaRequired?, allowBackupCodes?}` patch).
+
+### Verified
+- **`tests/backup-code-policy.test.ts`** — source-invariant over schema (the default-true column), the admin GET/POST wiring + validation, the two enforcement points (enrollment issues none / regenerate 403), and the wired UI switch. **10 passed**. The `/roles` control-honesty gate invariant (#544) now asserts the backup-codes switch is wired (was "honestly disabled"). tsc clean; gate **1219/0**.
+
 ## [2.586.0] - 2026-07-26
 
 ### Added (tenant session-security policy — FEAT-006..009: idle timeout, max concurrent sessions, IP binding)
