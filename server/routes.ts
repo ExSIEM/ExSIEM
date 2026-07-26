@@ -5128,8 +5128,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { hostname, platform, version, capabilities, nodeVersion, intervalSeconds, cloudMetadata } = req.body ?? {};
       const cloudMeta = sanitizeCloudMetadata(cloudMetadata);
 
+      // The enrolled hostname is the agent's AUTHORITATIVE identity — do NOT let the
+      // machine rewrite it here. The inventory handler (and the vuln reconcile, which
+      // keys on tenantId+hostname with no agentId FK) trusts agent.hostname to attribute
+      // findings; if register let a compromised agent set an arbitrary hostname, it could
+      // re-point itself at another host ("dc01"), then submit inventory to resolve that
+      // host's real CVE findings or forge new ones — host-identity forgery from a single
+      // foothold, defeating the inventory host-binding fix. Only adopt a body hostname
+      // when the agent has none yet (first check-in before an admin set one); once set, a
+      // differing report is logged and ignored — a genuine hostname change goes through
+      // the admin route POST/PATCH /api/agents/:id (session + requireAdmin).
+      let nextHostname = agent.hostname;
+      if (!agent.hostname && typeof hostname === "string" && hostname) {
+        nextHostname = hostname.slice(0, 253);
+      } else if (agent.hostname && typeof hostname === "string" && hostname && hostname.slice(0, 253) !== agent.hostname) {
+        routeLog.warn(`Agent ${agent.id} register reported hostname '${String(hostname).slice(0, 128)}' != enrolled '${agent.hostname}'; keeping enrolled identity`);
+      }
+
       await storage.updateAgent(agent.id, {
-        hostname: typeof hostname === "string" ? hostname.slice(0, 253) : agent.hostname,
+        hostname: nextHostname,
         operatingSystem: typeof platform === "string" ? platform.slice(0, 100) : agent.operatingSystem,
         agentVersion: typeof version === "string" ? version.slice(0, 50) : agent.agentVersion,
         config: {

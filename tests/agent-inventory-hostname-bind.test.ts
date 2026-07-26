@@ -69,5 +69,35 @@ ok(
   "targetHostname is never set directly from the raw body hostname",
 );
 
+// ── The register handler is the ANCHOR the inventory fix relies on ──────────────
+// The inventory fix trusts agent.hostname as authoritative, but POST /api/agents/register
+// previously OVERWROTE agent.hostname with any body value unconditionally
+// (hostname = typeof hostname === "string" ? hostname.slice(...) : agent.hostname). So a
+// compromised agent could just register a new hostname, then submit inventory — defeating
+// the F1 fix. The enrolled hostname must be immutable on the agent path too.
+console.log("\nRegister does NOT let the machine rewrite its enrolled hostname:");
+
+const rIdx = routes.indexOf('app.post("/api/agents/register"');
+ok(rIdx !== -1, "register handler located");
+const reg = routes.slice(rIdx, routes.indexOf("updateAgentLastSeen", rIdx));
+
+ok(
+  !/hostname:\s*typeof hostname === "string"\s*\?\s*hostname\.slice\(0, 253\)\s*:\s*agent\.hostname/.test(reg),
+  "the old unconditional body-hostname overwrite is removed from register",
+);
+ok(
+  /let nextHostname = agent\.hostname/.test(reg) &&
+  /if \(!agent\.hostname && typeof hostname === "string" && hostname\)/.test(reg),
+  "register only adopts a body hostname when the agent has NONE enrolled (else keeps the enrolled identity)",
+);
+ok(
+  /hostname:\s*nextHostname\b/.test(reg),
+  "the agent update writes the guarded nextHostname, not the raw body hostname",
+);
+ok(
+  /!= enrolled '\$\{agent\.hostname\}'; keeping enrolled identity/.test(reg),
+  "a differing register hostname is logged and ignored (change goes through the admin route)",
+);
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
