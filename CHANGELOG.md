@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.579.0] - 2026-07-26
+
+### Fixed (scheduled-report cadence floor bypassable by a minute range/list — self-sustaining report + mail-bomb DoS)
+A report/export-scoping audit found that `validateCronExpression` (`reportScheduler.ts`), the sole cadence gate on `POST`/`PUT /api/scheduled-reports` and inside `scheduleReport`, could be bypassed. Its contract is a **fixed-minute** cadence because each fire runs a full tenant offense/alert/log scan + report generation + a persisted `reports` artifact (730-day retention) + an email to up to 50 recipients — but it rejected only `*` and `*/N` in the minute field.
+- A minute **RANGE** (`0-59`) or a long comma **LIST** (`0,1,2,…,59`) also passes `cron.validate`, and node-cron expands **both to every-minute**. So an authenticated **analyst** could `POST /api/scheduled-reports {"schedule":"0-59 * * * *", "recipients":[50 external addresses], …}` and drive **~1440 fires/day** — ~1440 full report generations, ~1440 retained artifact rows/day (unbounded table growth), and up to **~72,000 emails/day** to arbitrary addresses. It **persists** (`rescheduleAll` re-registers it on every restart); the fires are 60 s apart so the 50 s cross-replica dedup CAS (built on "reports are never sub-minute") never collapses them; and the internal scheduler bypasses per-tenant API rate limits and quota middleware entirely.
+- **Fix:** require each minute token to be a bare 0-59 literal and cap the list length (`MAX_MINUTE_FIRES = 6`) — so a fixed set like `0,30` (twice-hourly) or `0,15,30,45` (quarter-hourly) stays valid, but `*`, `*/N` steps, ranges (`-`), and long lists are all rejected. A capped literal set floors the cadence at a few fires an hour regardless of the hour/day fields, matching the daily/weekly/monthly design.
+
+### Verified
+- **`tests/report-cron-cadence-floor.test.ts`** extended — behavioral against the exported `validateCronExpression`: the range (`0-59`), long list, range-in-fixed-hour, and range+step forms are now rejected; `0,30` / `0,15,30,45` / hourly / daily / weekly / monthly stay accepted. **20 passed**; reverting to the star/step-only check reproduces **4 failures**. Already CI-registered. tsc clean; gate **1219/0**.
+
 ## [2.578.0] - 2026-07-26
 
 ### Fixed (AI analyst re-surfaced deactivated false-positive IOCs — the one IOC matcher that ignored isActive)
