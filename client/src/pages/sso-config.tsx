@@ -31,10 +31,25 @@ const LDAP_ENV_VARS = [
   { name: "LDAP_BASE_DN",  description: "Base DN for user search" },
 ];
 
+// Enterprise IdPs the Roles/Access page links here to configure. Okta, Azure AD/Entra,
+// and Duo all federate into ExSIEM as SAML (or OIDC) identity providers, so the SAML_*
+// settings below ARE their setup — this surface, not a separate per-provider wizard.
+const PROVIDER_INFO: Record<string, { name: string; note: string }> = {
+  okta: { name: "Okta", note: "Okta connects to ExSIEM as a SAML identity provider. Create a SAML app integration in the Okta Admin console, then set the SAML_* settings below to Okta's SSO URL, issuer/audience, and signing certificate." },
+  azure: { name: "Microsoft Azure AD / Entra ID", note: "Azure AD / Entra ID connects as a SAML identity provider. Register an Enterprise Application (SAML-based sign-on) in Azure, then set the SAML_* settings below to the Azure login URL, identifier (Entity ID), and Base64 signing certificate." },
+  duo: { name: "Cisco Duo", note: "Duo Single Sign-On acts as a SAML identity provider with Duo MFA layered in. Create a SAML application in the Duo Admin Panel, then set the SAML_* settings below to Duo's SSO URL, entity ID, and certificate." },
+};
+
 export default function SsoConfig() {
   const [ldapDialogOpen, setLdapDialogOpen] = useState(false);
   const [ldapResult, setLdapResult] = useState<any>(null);
   const { toast } = useToast();
+
+  // Provider hint passed from the Access page's Configure Okta/Duo/Azure buttons
+  // (?provider=okta|azure|duo) — shows provider-specific setup guidance for the same
+  // SAML settings below.
+  const providerParam = (typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("provider") : "") || "";
+  const providerInfo = PROVIDER_INFO[providerParam.toLowerCase()];
 
   // Probe SAML state via a status endpoint that always returns 200. This
   // avoids the browser logging a cosmetic 404 for the metadata endpoint on
@@ -103,6 +118,20 @@ export default function SsoConfig() {
               Configure SAML single sign-on and LDAP directory sync for your deployment.
             </p>
           </div>
+
+          {providerInfo && (
+            <Card data-testid={`provider-banner-${providerParam.toLowerCase()}`} className="border-blue-300 dark:border-blue-700">
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  <Key className="h-5 w-5" />
+                  Configure {providerInfo.name}
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <p className="text-sm text-gray-600 dark:text-gray-300">{providerInfo.note}</p>
+              </CardContent>
+            </Card>
+          )}
 
           {/* SAML Status */}
           <Card>

@@ -6867,8 +6867,16 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/data-testid="button-save-session-settings"[\s\S]{0,200}onClick=\{\(\) => sessionPolicyMutation\.mutate/.test(rp)
      && /apiJson\("\/api\/security\/session-policy", "PUT"/.test(rp),
     "roles: Save Session Settings PUTs the real /api/security/session-policy");
+  // Enterprise IdP setup buttons route to the real SSO configuration surface
+  // (Okta/Azure/Duo all federate via SAML) with a provider hint (FEAT-002..004).
+  ok(/onClick=\{\(\) => setLocation\('\/sso-config\?provider=okta'\)\}[\s\S]{0,60}button-configure-okta/.test(rp),
+    "roles: Configure Okta opens /sso-config?provider=okta");
+  ok(/onClick=\{\(\) => setLocation\('\/sso-config\?provider=duo'\)\}[\s\S]{0,60}button-configure-duo/.test(rp),
+    "roles: Configure Duo opens /sso-config?provider=duo");
+  ok(/onClick=\{\(\) => setLocation\('\/sso-config\?provider=azure'\)\}[\s\S]{0,60}button-configure-azure/.test(rp),
+    "roles: Configure Azure AD opens /sso-config?provider=azure");
   // Honestly disabled where no backend exists yet (no longer deceptive):
-  for (const t of ["button-configure-okta", "button-configure-duo", "button-configure-azure", "switch-totp-enabled"]) {
+  for (const t of ["switch-totp-enabled"]) {
     ok(new RegExp(`disabled[\\s\\S]{0,120}${t.replace(/[-]/g, "\\-")}`).test(rp) || new RegExp(`${t}[\\s\\S]{0,4}disabled`).test(rp),
       `roles: ${t} is honestly disabled (no backend) rather than a dead control`);
   }

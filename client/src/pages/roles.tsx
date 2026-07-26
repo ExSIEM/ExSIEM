@@ -871,7 +871,7 @@ export default function RolesPage() {
                       Not Configured
                     </Badge>
                   </div>
-                  <Button variant="outline" className="w-full" disabled title="Okta integration setup is not yet available" data-testid="button-configure-okta">
+                  <Button variant="outline" className="w-full" onClick={() => setLocation('/sso-config?provider=okta')} data-testid="button-configure-okta">
                     <Settings className="h-4 w-4 mr-2" />
                     Configure Okta
                   </Button>
@@ -894,7 +894,7 @@ export default function RolesPage() {
                       Not Configured
                     </Badge>
                   </div>
-                  <Button variant="outline" className="w-full" disabled title="Duo integration setup is not yet available" data-testid="button-configure-duo">
+                  <Button variant="outline" className="w-full" onClick={() => setLocation('/sso-config?provider=duo')} data-testid="button-configure-duo">
                     <Settings className="h-4 w-4 mr-2" />
                     Configure Duo
                   </Button>
@@ -917,7 +917,7 @@ export default function RolesPage() {
                       Not Configured
                     </Badge>
                   </div>
-                  <Button variant="outline" className="w-full" disabled title="Azure AD integration setup is not yet available" data-testid="button-configure-azure">
+                  <Button variant="outline" className="w-full" onClick={() => setLocation('/sso-config?provider=azure')} data-testid="button-configure-azure">
                     <Settings className="h-4 w-4 mr-2" />
                     Configure Azure AD
                   </Button>
