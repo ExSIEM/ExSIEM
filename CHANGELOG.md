@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.580.0] - 2026-07-26
+
+### Fixed (any analyst could permanently destroy another analyst's case evidence + chain-of-custody — the sibling offense-delete is admin-gated)
+A case-management / evidence / audit-integrity audit found that destroying a case was gated only to the lowest write role. `DELETE /api/cases/:id` (`caseRoutes.ts`) hard-deletes the case, **every** attached `caseEvidence` row, and the **entire** `caseActivities` chain-of-custody timeline, with **no archive and no restore path** — while the parallel investigation-record delete `DELETE /api/offenses/:id` is `requireAdmin` **and** snapshots to an immutable `offenseDeletions` archive with a `restoreOffense` path.
+- Case delete (and the per-item `DELETE /api/cases/:id/evidence/:evidenceId`) were gated to `requireAnalyst`, and cases carry **no per-case ACL** — only tenant scoping. So any analyst, or a compromised analyst account, could permanently wipe **any** case's curated evidence and custody timeline across the whole tenant (including a case another analyst is working under legal hold). The `CASE_DELETED` audit event records only the counts of what was destroyed — an accountability record, not a preventative control or a means of recovery.
+- **Fix:** raise both destroy handlers to `requireAdmin`, matching the platform's own established pattern for irreversible investigation-record deletion. The non-destructive case ops (create/patch/assign) intentionally stay `requireAnalyst` — no over-tightening.
+- **Tracked (not in this change):** a durable case-deletion archive + restore giving cases full parity with `offenseDeletions` (snapshot on delete, `restoreCase`) is a larger, separate change and is deliberately deferred; this change closes the authorization gap now.
+
+### Verified
+- **`tests/case-delete-admin-gate.test.ts`** — source-invariant on `caseRoutes.ts`: both destroy handlers are `requireAdmin` (and no longer `requireAnalyst`); create/patch stay `requireAnalyst`. **7 passed**; reverting the gate reproduces **2 failures**. CI-registered beside the case-delete-audit suite. tsc clean; gate **1219/0**.
+
 ## [2.579.0] - 2026-07-26
 
 ### Fixed (scheduled-report cadence floor bypassable by a minute range/list — self-sustaining report + mail-bomb DoS)
