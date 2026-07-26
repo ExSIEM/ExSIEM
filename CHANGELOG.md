@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.582.0] - 2026-07-26
+
+### Fixed (auto-suggested suppression rules were dead for correlation alerts — a taxonomy mismatch between the suggester and the runtime check)
+The runtime alert-level suppression (`realtimePipeline` `shouldSuppress`) matches against the **trigger LOG's** fields — it builds `alertData.category` from `triggerLog.category` (the log parser's category, e.g. `authentication`). But a correlation alert's own `category` column is the synthetic **`'other'`** (`createAlertFromRule` hard-codes it). Both suppression suggesters (`suggestSuppressionRule` for a single alert, `suggestSuppressionRulesFromHistory` for the page-level "Suggest Rules") keyed their proposed `category=` condition on **`alerts.category`** — so for correlation alerts they proposed `category = 'other'`, a value the runtime **never sees**.
+- **Impact:** the suggested rule could never match. An analyst clicked "suppress this FP pattern", applied the suggestion, believed the noisy category was silenced — and the alerts kept firing. A silent detection-tuning failure that erodes trust in suppression and leaves analysts fighting the same false positives.
+- **Fix:** derive the suggested category from the alert's **representative source log** (`source_log_ids[1]` → `security_logs.category`) — the exact taxonomy the runtime evaluates — in both suggesters (the per-alert path reads the source log's category with a `LEFT JOIN`; the history path `JOIN`s and `GROUP BY`s the source log's category instead of `alerts.category`). The `buildCategorySuggestion` shape and the UI-apply contract are unchanged, so a suggested rule now actually suppresses.
+
+### Verified
+- **`tests/suppression-suggestion-taxonomy.test.ts`** — behavioral (`buildCategorySuggestion` + `shouldSuppress`, no DB): a suggestion built from the LOG category suppresses the runtime alert, while one built from the alert enum `'other'` does **not** (the old dead-rule bug) — plus source-invariants that both suggesters join `security_logs` and key on the log category. **7 passed**; reverting the grouping reproduces **2 failures**. The existing `suppression-suggest` contract test stays green (shape unchanged). tsc clean; gate **1219/0**.
+
 ## [2.581.0] - 2026-07-26
 
 ### Added (durable case-deletion archive + restore — chain-of-custody parity with offenses)
