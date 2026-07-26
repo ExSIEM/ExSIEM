@@ -6858,8 +6858,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/queryKey: \["\/api\/security\/sessions\/tenant"\]/.test(rp)
      && /\(activeSessions as any\[\]\)\.map/.test(rp),
     "roles: Active Sessions table renders the REAL tenant session list, not a users placeholder");
-  // Honestly disabled where no backend exists (no longer deceptive):
-  for (const t of ["switch-ip-binding", "button-save-session-settings", "button-configure-okta", "button-configure-duo", "button-configure-azure", "switch-backup-codes", "switch-totp-enabled"]) {
+  // Session policy card is now wired to the real /api/security/session-policy backend
+  // (FEAT-006..009): IP-binding switch + Save button invoke real actions.
+  ok(/<Switch checked=\{ipBinding\} onCheckedChange=\{setIpBinding\} data-testid="switch-ip-binding"/.test(rp),
+    "roles: IP-binding switch is wired to the session-policy state");
+  ok(/data-testid="button-save-session-settings"[\s\S]{0,200}onClick=\{\(\) => sessionPolicyMutation\.mutate/.test(rp)
+     && /apiJson\("\/api\/security\/session-policy", "PUT"/.test(rp),
+    "roles: Save Session Settings PUTs the real /api/security/session-policy");
+  // Honestly disabled where no backend exists yet (no longer deceptive):
+  for (const t of ["button-configure-okta", "button-configure-duo", "button-configure-azure", "switch-backup-codes", "switch-totp-enabled"]) {
     ok(new RegExp(`disabled[\\s\\S]{0,120}${t.replace(/[-]/g, "\\-")}`).test(rp) || new RegExp(`${t}[\\s\\S]{0,4}disabled`).test(rp),
       `roles: ${t} is honestly disabled (no backend) rather than a dead control`);
   }

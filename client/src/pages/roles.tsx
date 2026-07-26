@@ -164,6 +164,31 @@ export default function RolesPage() {
     queryClient.invalidateQueries({ queryKey: ["/api/security/sessions/tenant"] });
     queryClient.invalidateQueries({ queryKey: ["/api/users"] });
   };
+
+  // Tenant session-security policy (real backend: idle timeout, max concurrent, IP binding).
+  type SessionPolicy = { idleTimeoutMinutes: number; maxConcurrentSessions: number; ipBinding: boolean };
+  const { data: sessionPolicy } = useQuery<SessionPolicy>({
+    queryKey: ["/api/security/session-policy"],
+    retry: false,
+  });
+  const [idleTimeout, setIdleTimeout] = useState<number>(30);
+  const [maxSessions, setMaxSessions] = useState<number>(5);
+  const [ipBinding, setIpBinding] = useState<boolean>(false);
+  useEffect(() => {
+    if (sessionPolicy) {
+      setIdleTimeout(sessionPolicy.idleTimeoutMinutes ?? 0);
+      setMaxSessions(sessionPolicy.maxConcurrentSessions ?? 0);
+      setIpBinding(!!sessionPolicy.ipBinding);
+    }
+  }, [sessionPolicy]);
+  const sessionPolicyMutation = useMutation({
+    mutationFn: async (p: SessionPolicy) => apiJson("/api/security/session-policy", "PUT", p),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/security/session-policy"] });
+      toast({ title: "Session settings saved" });
+    },
+    onError: (e: any) => toast({ title: "Failed to save session settings", description: e?.message ?? String(e), variant: "destructive" }),
+  });
   const userNameById = (id: string) => {
     const u = (users as User[]).find((x) => x.id === id);
     return u ? `${u.firstName ?? ""} ${u.lastName ?? ""}`.trim() || (u as any).email || id : id;
@@ -1026,11 +1051,17 @@ export default function RolesPage() {
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <Label>Session Timeout (minutes)</Label>
-                    <Input type="number" defaultValue={30} className="mt-1" data-testid="input-session-timeout" />
+                    <Input type="number" min={0} max={1440} value={idleTimeout}
+                      onChange={(e) => setIdleTimeout(Math.max(0, Math.min(1440, parseInt(e.target.value, 10) || 0)))}
+                      className="mt-1" data-testid="input-session-timeout" />
+                    <p className="text-xs text-muted-foreground mt-1">0 = no idle timeout</p>
                   </div>
                   <div>
                     <Label>Max Concurrent Sessions</Label>
-                    <Input type="number" defaultValue={5} className="mt-1" data-testid="input-max-sessions" />
+                    <Input type="number" min={0} max={100} value={maxSessions}
+                      onChange={(e) => setMaxSessions(Math.max(0, Math.min(100, parseInt(e.target.value, 10) || 0)))}
+                      className="mt-1" data-testid="input-max-sessions" />
+                    <p className="text-xs text-muted-foreground mt-1">0 = unlimited</p>
                   </div>
                 </div>
                 <div className="flex items-center justify-between py-2 border-t">
@@ -1038,9 +1069,13 @@ export default function RolesPage() {
                     <p className="font-medium">Enforce session IP binding</p>
                     <p className="text-sm text-muted-foreground">Sessions are locked to the originating IP</p>
                   </div>
-                  <Switch disabled title="Session-policy configuration is not yet available" data-testid="switch-ip-binding" />
+                  <Switch checked={ipBinding} onCheckedChange={setIpBinding} data-testid="switch-ip-binding" />
                 </div>
-                <Button className="w-full" disabled title="Session-policy configuration is not yet available" data-testid="button-save-session-settings">Save Session Settings</Button>
+                <Button className="w-full" data-testid="button-save-session-settings"
+                  disabled={sessionPolicyMutation.isPending}
+                  onClick={() => sessionPolicyMutation.mutate({ idleTimeoutMinutes: idleTimeout, maxConcurrentSessions: maxSessions, ipBinding })}>
+                  {sessionPolicyMutation.isPending ? "Saving…" : "Save Session Settings"}
+                </Button>
               </CardContent>
             </Card>
           </TabsContent>

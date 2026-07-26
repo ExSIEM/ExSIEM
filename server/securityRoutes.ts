@@ -416,4 +416,52 @@ router.get('/dashboard-summary', isAuthenticated, async (req: any, res) => {
   }
 });
 
+// ── Tenant session-security policy (FEAT-006..009) ──────────────────────────
+// Admin-only, tenant-scoped. GET returns the effective policy (defaults when unset);
+// PUT validates + persists it. Enforced in server/auth.ts (idle timeout + IP binding
+// per request; max-concurrent at login).
+router.get('/session-policy', isAuthenticated, enforceTenantIsolation, requireAdmin, async (req: any, res) => {
+  try {
+    const { getSessionPolicy } = await import('./sessionPolicy');
+    const policy = await getSessionPolicy(req.tenantId);
+    res.json(policy);
+  } catch (error: any) {
+    secLog.error(`GET /session-policy failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: 'Failed to load session policy' });
+  }
+});
+
+const sessionPolicySchema = z.object({
+  idleTimeoutMinutes: z.number().int().min(0).max(1440),
+  maxConcurrentSessions: z.number().int().min(0).max(100),
+  ipBinding: z.boolean(),
+});
+
+router.put('/session-policy', securityMutationLimiter, isAuthenticated, enforceTenantIsolation, requireAdmin, async (req: any, res) => {
+  try {
+    const parsed = sessionPolicySchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid session policy', details: parsed.error.flatten() });
+    }
+    const { setSessionPolicy } = await import('./sessionPolicy');
+    const saved = await setSessionPolicy(req.tenantId, parsed.data, req.user?.claims?.sub);
+    await storage.createSecurityAuditEvent({
+      eventType: 'session_policy_updated',
+      severity: 'medium',
+      source: 'session_management',
+      description: `Session policy updated (idle ${saved.idleTimeoutMinutes}m, max ${saved.maxConcurrentSessions}, ipBinding ${saved.ipBinding})`,
+      details: saved,
+      userId: req.user?.claims?.sub,
+      tenantId: req.tenantId,
+      ipAddress: req.ip,
+      userAgent: req.get?.('User-Agent'),
+      outcome: 'success',
+    }).catch(() => {});
+    res.json(saved);
+  } catch (error: any) {
+    secLog.error(`PUT /session-policy failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+    res.status(500).json({ error: 'Failed to save session policy' });
+  }
+});
+
 export default router;

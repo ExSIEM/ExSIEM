@@ -141,6 +141,18 @@ async function recordSessionCreation(sessionId: string, userId: string, tenantId
       userAgent: req?.get?.('User-Agent') || 'unknown',
       deviceInfo: parseUserAgent(req?.get?.('User-Agent')),
     });
+    // Enforce the tenant's max-concurrent-sessions cap: revoke the user's oldest
+    // sessions beyond the cap (this new one is newest and is kept). No-op when the
+    // policy is unset/0. Best-effort — never blocks the login.
+    try {
+      const { getSessionPolicy, enforceMaxConcurrentSessions } = await import('./sessionPolicy');
+      const policy = await getSessionPolicy(tenantId);
+      if (policy.maxConcurrentSessions > 0) {
+        await enforceMaxConcurrentSessions(userId, policy.maxConcurrentSessions);
+      }
+    } catch (e: any) {
+      authLog.warn(`max-concurrent enforcement skipped: ${e?.message ?? String(e)}`);
+    }
   } catch (err) {
     authLog.error(`Failed to record session creation: ${(err as any)?.message ?? String(err)}`, { stack: (err as any)?.stack });
   }
@@ -696,6 +708,38 @@ export const isAuthenticated: RequestHandler = async (req, res, next) => {
               mfaSetupRequired: true,
               message: "Two-factor authentication is required by your organization. Please set up 2FA to continue.",
             });
+          }
+        }
+
+        // Tenant session-policy enforcement (idle timeout + IP binding). No-op unless an
+        // admin configured a policy (default idle 0 / ipBinding false). Exempt logout so a
+        // user whose session is idle/rebound can still explicitly end it. Fail OPEN on a
+        // policy-store error — a policy hiccup must never lock a tenant out.
+        if (!req.path.startsWith('/api/auth/logout')) {
+          try {
+            const { getSessionPolicy, normalizeIp } = await import('./sessionPolicy');
+            const policy = await getSessionPolicy((req as any).user.tenantId);
+            if (policy.ipBinding) {
+              const curIp = normalizeIp(req.ip);
+              const boundIp = (req.session as any).boundIp as string | undefined;
+              if (!boundIp) {
+                (req.session as any).boundIp = curIp; // first authenticated request binds the session
+              } else if (curIp && boundIp !== curIp) {
+                req.session.destroy(() => {});
+                return res.status(401).json({ message: "Session IP changed; please log in again.", sessionIpMismatch: true });
+              }
+            }
+            if (policy.idleTimeoutMinutes > 0) {
+              const idleMs = policy.idleTimeoutMinutes * 60_000;
+              const last = (req.session as any).lastActivity as number | undefined;
+              if (last && Date.now() - last > idleMs) {
+                req.session.destroy(() => {});
+                return res.status(401).json({ message: "Session timed out due to inactivity, please log in again.", sessionIdleTimeout: true });
+              }
+              (req.session as any).lastActivity = Date.now();
+            }
+          } catch (e: any) {
+            authLog.warn(`session-policy enforcement skipped: ${e?.message ?? String(e)}`);
           }
         }
 
