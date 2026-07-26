@@ -85,6 +85,25 @@ export const caseEvidence = pgTable("case_evidence", {
   index("idx_case_evidence_case").on(table.caseId),
 ]);
 
+// Immutable deletion archive — mirrors offense_deletions. A case bundles curated
+// evidence + the chain-of-custody timeline, so a delete snapshots the case row + all
+// its evidence + all its activities here BEFORE the hard delete, preserving
+// chain-of-custody and making the case restorable (recycle bin). The snapshot columns
+// are the real snake_case column names (captured via to_jsonb) so restore can
+// jsonb_populate_record them back into the exact row types.
+export const caseDeletions = pgTable("case_deletions", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  caseId: varchar("case_id").notNull(),
+  tenantId: varchar("tenant_id"),
+  snapshot: jsonb("snapshot").notNull(), // { case, evidence: [...], activities: [...] }
+  deletedBy: varchar("deleted_by"),
+  deletedAt: timestamp("deleted_at").defaultNow(),
+}, (table) => [
+  index("idx_case_deletions_tenant").on(table.tenantId, table.deletedAt),
+  index("idx_case_deletions_case").on(table.caseId),
+]);
+export type CaseDeletion = typeof caseDeletions.$inferSelect;
+
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 async function checkAndSetSlaBreached(caseId: string, tenantId: string) {
@@ -195,7 +214,19 @@ export function registerCaseRoutes(app: any) {
           created_at TIMESTAMP DEFAULT NOW()
         )
       `);
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS case_deletions (
+          id VARCHAR PRIMARY KEY DEFAULT gen_random_uuid(),
+          case_id VARCHAR NOT NULL,
+          tenant_id VARCHAR,
+          snapshot JSONB NOT NULL,
+          deleted_by VARCHAR,
+          deleted_at TIMESTAMP DEFAULT NOW()
+        )
+      `);
       // Indexes (best-effort, ignore if already exist)
+      await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_deletions_tenant ON case_deletions(tenant_id, deleted_at)`);
+      await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_case_deletions_case ON case_deletions(case_id)`);
       await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_cases_tenant ON cases(tenant_id)`);
       await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_cases_status ON cases(status)`);
       await db.execute(sql`CREATE INDEX IF NOT EXISTS idx_cases_priority ON cases(priority)`);
@@ -437,6 +468,32 @@ export function registerCaseRoutes(app: any) {
     }
   });
 
+  // ── GET /api/cases/deleted (recycle bin) ──────────────────────────────────
+  // Admin-only, tenant-scoped list of archived (deleted) cases available to restore.
+  // MUST be registered BEFORE GET /api/cases/:id so "deleted" isn't captured as an :id.
+  app.get("/api/cases/deleted", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      const tenantId = getEffectiveTenantId(req);
+      const limit = Math.min(Math.max(parseInt(String(req.query.limit ?? "200"), 10) || 200, 1), 500);
+      const rows = tenantId
+        ? await db.select().from(caseDeletions).where(eq(caseDeletions.tenantId, tenantId)).orderBy(desc(caseDeletions.deletedAt)).limit(limit)
+        : await db.select().from(caseDeletions).orderBy(desc(caseDeletions.deletedAt)).limit(limit);
+      // Surface a compact view (id/title/counts/deletedBy/deletedAt), not the full snapshot.
+      res.json(rows.map((r: any) => ({
+        caseId: r.caseId,
+        tenantId: r.tenantId,
+        title: r.snapshot?.case?.title ?? null,
+        evidenceCount: Array.isArray(r.snapshot?.evidence) ? r.snapshot.evidence.length : 0,
+        activityCount: Array.isArray(r.snapshot?.activities) ? r.snapshot.activities.length : 0,
+        deletedBy: r.deletedBy,
+        deletedAt: r.deletedAt,
+      })));
+    } catch (error: any) {
+      caseLog.error(`GET /api/cases/deleted failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Failed to list deleted cases" });
+    }
+  });
+
   // ── GET /api/cases/:id ────────────────────────────────────────────────────
   app.get("/api/cases/:id", isAuthenticated, enforceTenantIsolation, async (req: any, res: any) => {
     try {
@@ -594,29 +651,99 @@ export function registerCaseRoutes(app: any) {
       const c = await getCaseWithAccessCheck(req, res, id);
       if (!c) return;
       const tenantId = c.tenantId;
+      const deletedBy: string = req.user?.claims?.sub ?? req.user?.id ?? null;
 
-      // Capture how much forensic material this destroys — a case delete is a hard,
-      // irreversible removal of curated evidence + the chain-of-custody timeline. Emit
-      // an explicit, queryable CASE_DELETED audit event recording the counts (every
+      // Snapshot the case + ALL its evidence + ALL its activities into the immutable
+      // case_deletions archive BEFORE the hard delete, then delete — atomically, so a
+      // failure can't leave evidence destroyed with no archive. Chain-of-custody is
+      // preserved and the case is restorable (recycle bin), matching offense_deletions.
+      // Snapshots use to_jsonb so keys are the real snake_case column names, letting
+      // restore jsonb_populate_record them back into the exact row types.
+      const { evidenceDeleted, activitiesDeleted } = await db.transaction(async (tx: typeof db) => {
+        const caseRes: any = await tx.execute(sql`SELECT to_jsonb(c) AS j FROM cases c WHERE c.id = ${id} AND c.tenant_id = ${tenantId}`);
+        const caseJson = (caseRes.rows ?? caseRes)[0]?.j;
+        // getCaseWithAccessCheck already confirmed ownership; if the row vanished under a
+        // race, nothing to do.
+        if (!caseJson) return { evidenceDeleted: 0, activitiesDeleted: 0 };
+        const evRows = (await tx.execute(sql`SELECT to_jsonb(e) AS j FROM case_evidence e WHERE e.case_id = ${id} AND e.tenant_id = ${tenantId}`)).rows?.map((r: any) => r.j) ?? [];
+        const acRows = (await tx.execute(sql`SELECT to_jsonb(a) AS j FROM case_activities a WHERE a.case_id = ${id} AND a.tenant_id = ${tenantId}`)).rows?.map((r: any) => r.j) ?? [];
+        await tx.insert(caseDeletions).values({
+          caseId: id,
+          tenantId: caseJson.tenant_id ?? tenantId ?? null,
+          deletedBy,
+          snapshot: { case: caseJson, evidence: evRows, activities: acRows },
+        } as any);
+        await tx.delete(caseEvidence).where(and(eq(caseEvidence.caseId, id), eq(caseEvidence.tenantId, tenantId)));
+        await tx.delete(caseActivities).where(and(eq(caseActivities.caseId, id), eq(caseActivities.tenantId, tenantId)));
+        await tx.delete(cases).where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)));
+        return { evidenceDeleted: evRows.length, activitiesDeleted: acRows.length };
+      });
+
+      // Emit an explicit, queryable CASE_DELETED audit event recording the counts (every
       // sibling investigation-record delete — offense/alert/ioc — has one, and it
       // dual-writes to security_audit_events), so the destroyed evidence leaves a
       // domain accountability record, not just a generic "DELETE 200" middleware line.
-      const evDeleted = await db.delete(caseEvidence).where(and(eq(caseEvidence.caseId, id), eq(caseEvidence.tenantId, tenantId))).returning();
-      const acDeleted = await db.delete(caseActivities).where(and(eq(caseActivities.caseId, id), eq(caseActivities.tenantId, tenantId))).returning();
-      await db.delete(cases).where(and(eq(cases.id, id), eq(cases.tenantId, tenantId)));
-
       auditLog(SecurityEvents.CASE_DELETED, {
         caseId: id,
         caseTitle: (c as any).title,
-        evidenceDeleted: evDeleted.length,
-        activitiesDeleted: acDeleted.length,
-        description: `Case ${id} deleted (${evDeleted.length} evidence item(s) + ${acDeleted.length} activity record(s) destroyed)`,
+        evidenceDeleted,
+        activitiesDeleted,
+        restorable: true,
+        description: `Case ${id} deleted (${evidenceDeleted} evidence item(s) + ${activitiesDeleted} activity record(s) archived to case_deletions, restorable)`,
       }, req);
 
-      res.json({ message: "Case deleted", evidenceDeleted: evDeleted.length, activitiesDeleted: acDeleted.length });
+      res.json({ message: "Case deleted", evidenceDeleted, activitiesDeleted, restorable: true });
     } catch (error: any) {
       caseLog.error(`DELETE /api/cases/:id failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to delete case" });
+    }
+  });
+
+  // ── POST /api/cases/:id/restore (recycle bin) ─────────────────────────────
+  // Admin-only, tenant-scoped restore of a deleted case from case_deletions: re-inserts
+  // the case row (same id) + all its evidence + all its activities from the snapshot, then
+  // removes the archive row. jsonb_populate_record coerces every column from the snake_case
+  // snapshot back into the row type (a typed insert would choke on the stringified dates).
+  // Idempotent (ON CONFLICT DO NOTHING); refuses cleanly if the case's tenant is gone.
+  app.post("/api/cases/:id/restore", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res: any) => {
+    try {
+      const { id } = req.params;
+      const tenantId = getEffectiveTenantId(req);
+      const restored = await db.transaction(async (tx: typeof db) => {
+        const whereArchive = tenantId
+          ? and(eq(caseDeletions.caseId, id), eq(caseDeletions.tenantId, tenantId))
+          : eq(caseDeletions.caseId, id);
+        const [archived] = await tx.select().from(caseDeletions).where(whereArchive).orderBy(desc(caseDeletions.deletedAt)).limit(1);
+        if (!archived) return false;
+        const snap = (archived as any).snapshot ?? {};
+        const cs = snap.case;
+        if (!cs) return false;
+        // cases.tenant_id → tenants ON DELETE CASCADE, so the tenant may be gone; refuse
+        // cleanly rather than FK-abort the restore.
+        if (cs.tenant_id) {
+          const t: any = await tx.execute(sql`SELECT 1 FROM tenants WHERE id = ${cs.tenant_id} LIMIT 1`);
+          if (!((t.rows ?? t).length)) return false;
+        }
+        await tx.execute(sql`INSERT INTO cases SELECT * FROM jsonb_populate_record(NULL::cases, ${JSON.stringify(cs)}::jsonb) ON CONFLICT (id) DO NOTHING`);
+        for (const e of (snap.evidence ?? [])) {
+          await tx.execute(sql`INSERT INTO case_evidence SELECT * FROM jsonb_populate_record(NULL::case_evidence, ${JSON.stringify(e)}::jsonb) ON CONFLICT (id) DO NOTHING`);
+        }
+        for (const a of (snap.activities ?? [])) {
+          await tx.execute(sql`INSERT INTO case_activities SELECT * FROM jsonb_populate_record(NULL::case_activities, ${JSON.stringify(a)}::jsonb) ON CONFLICT (id) DO NOTHING`);
+        }
+        await tx.delete(caseDeletions).where(eq(caseDeletions.id, (archived as any).id));
+        return true;
+      });
+      if (!restored) return res.status(404).json({ error: "No restorable case found" });
+      auditLog(SecurityEvents.CASE_DELETED, {
+        caseId: id,
+        restored: true,
+        description: `Case ${id} restored from the deletion archive`,
+      }, req);
+      res.json({ message: "Case restored", caseId: id });
+    } catch (error: any) {
+      caseLog.error(`POST /api/cases/:id/restore failed: ${error?.message ?? String(error)}`, { stack: error?.stack });
+      res.status(500).json({ error: "Failed to restore case" });
     }
   });
 

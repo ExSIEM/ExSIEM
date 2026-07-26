@@ -95,6 +95,8 @@ jobs:
         run: npx tsx tests/case-delete-audit.test.ts
       - name: Case + evidence destruction is admin-gated (lowest write role can't permanently wipe another analyst's chain-of-custody)
         run: npx tsx tests/case-delete-admin-gate.test.ts
+      - name: Case deletion is archived + restorable (snapshot before hard delete, recycle bin + restore — chain-of-custody parity with offense_deletions)
+        run: npx tsx tests/case-deletion-archive-restore.test.ts
       - name: Alert email BCC privacy (multi-recipient alerts hide addresses, no cross-disclosure)
         run: npx tsx tests/email-notification-bcc.test.ts
       - name: Upload fileFilter AND-combinator (attachment allowlist requires MIME && extension)
