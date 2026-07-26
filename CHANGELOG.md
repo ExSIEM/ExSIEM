@@ -2,6 +2,20 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.584.0] - 2026-07-26
+
+### Added — launch readiness: a stranger can now find, understand, and install ExSIEM in 15 minutes
+The engineering was launch-grade; the front door wasn't. This release fixes the front door:
+- **README restructured as a product landing page.** What a visitor now sees first: what ExSIEM is (3 sentences), a measured-numbers table linking [BENCHMARKS.md](BENCHMARKS.md), what's in the box, and a **Quick Start** (one-command Ubuntu installer, or Docker via `scripts/quickstart.sh`) — instead of 4,600 lines of release notes before the first install instruction. The release-notes archive is preserved in full but collapsed behind a `<details>` block (the latest entry stays visible); nothing was deleted.
+- **`scripts/quickstart.sh`** — zero-prompt Docker bootstrap: generates a `.env` with fresh random secrets (mode 600, only if absent), validates the compose configuration, and starts the full stack. Re-running reuses your `.env`; an *incomplete* pre-existing `.env` now gets an actionable diagnosis (which variables are missing and how to generate them) instead of raw compose interpolation errors. `up`/`down`/`destroy` subcommands.
+- **[docs/DESIGN-PARTNERS.md](docs/DESIGN-PARTNERS.md)** — a one-page brief for SOC leads/MSSPs: what ExSIEM is, the measured numbers, what we ask of design partners (run it, break it, shape it — not money), what they get, a 15-minute try-it path, a suggested 30-minute demo walkthrough, and an **honest current-status section** (pre-1.0, zero production deployments, no third-party audit yet — run it in shadow mode and judge it on behavior).
+
+### Verified — the stranger path was RUN, not just documented
+- `npm run build` → production bundle boots against stock PostgreSQL 16 in **~14 s** to a healthy `/api/health`; the first-admin `/register` page serves (HTTP 200).
+- A raw syslog line UDP'd at port 5514 was parsed and persisted into `security_logs` — the demo's first wow-moment works on the built artifact, not just in dev mode.
+- `scripts/quickstart.sh` verified both ways: fresh run generates a valid `.env` and passes `docker compose config`; an incomplete `.env` produces the actionable message. (Full `docker compose up` could not complete in the CI container — Docker Hub's CDN is blocked by its egress proxy — so image pulls/first-boot-in-Docker remain to be confirmed on an unrestricted host.)
+- Docs-only round for the product code (no server/ changes): gate and smoke unchanged from 2.583.0.
+
 ## [2.583.0] - 2026-07-26
 
 ### Added — first published end-to-end benchmark ([BENCHMARKS.md](BENCHMARKS.md)): the full stack, runtime-proven, with reproducible cost + latency numbers

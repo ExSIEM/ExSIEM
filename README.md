@@ -9,9 +9,68 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.583.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.584.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
-> **Latest (2.583.0) — first published end-to-end benchmark ([BENCHMARKS.md](BENCHMARKS.md)) + a CRITICAL retention-lifecycle fix its FIRST run caught.** A single-command harness (`tools/bench-cross-tier.ts`) now stands up the whole data plane — real batch-writer ingest, ClickHouse dual-write, the REAL tiering cycle exporting AES-256-GCM-encrypted Parquet over SigV4 HTTP to an S3-compatible store, and real ExQL investigations across all three tiers. On a 4-vCPU VM: **19,025 events/s** sustained ingest (zero-loss verified), **17.6× compression / 41.4 bytes-per-event** cold, 95-day three-tier investigations (download+decrypt+decode+merge) at **719–745 ms p50**, and measured economics of **$0.95/month per BILLION events** retained on S3 Standard vs $52.41 hot in PG — searchable long-term retention decoupled from compute (honesty caveats documented in BENCHMARKS.md). The run's first hour also exposed what 1,214 source invariants never could: the batch writer's COPY path wrote `storage_tier` as NULL (COPY bypasses the column DEFAULT), and the tiering engine matches `'hot'` — so **every batch-ingested log was permanently exempt from the hot→warm→cold lifecycle** (no rawPayload strip, no cold export, no purge; PG grows unbounded). Fixed in both write paths, and the transition now treats NULL as hot so existing installs' backlogs heal on the next cycle — reproduced and verified by the benchmark itself (0 rows tiered before, 500k after). Gate 1214/0; smoke 13,882/0. See [CHANGELOG.md](CHANGELOG.md).
+ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
+generation of security platforms is converging on: **storage decoupled from
+compute**, with hot search in PostgreSQL, a ClickHouse long-range tier, and a
+columnar Parquet cold tier on S3-compatible object storage — so keeping **years
+of searchable logs costs dollars, not licenses**. No feature gates, no ingest
+pricing, no license key.
+
+**The receipts** ([full methodology + honesty caveats](BENCHMARKS.md), reproducible with one command):
+
+| | Measured |
+|---|---|
+| Sustained ingest (4-vCPU VM, zero-loss verified) | **19,025 events/s** (~1.6B events/day) |
+| Cold-tier footprint (encrypted Parquet, BROTLI) | **41.4 bytes/event · 17.6× compression** |
+| Cost of retaining **1 billion events for a month** (S3 list price) | **$0.95** (Glacier IR: $0.17) |
+| 95-day investigation across all three tiers (download + decrypt + merge) | **719–745 ms p50** |
+| Recent-window search | **4 ms p50** |
+
+**In the box:** 3,864 log parsers · 1,802+ detection rules mapped to MITRE ATT&CK ·
+400+ SOAR playbooks with a visual builder · UEBA/anomaly detection · agentic AI
+triage (bring your own model — local LLMs supported) · multi-tenancy with per-tenant
+isolation · Sigma import · OpenTelemetry in **and** out (OTLP receivers + egress) ·
+Splunk HEC / webhook / CEF / LEEF forwarding · compliance packs (SOC 2, ISO 27001,
+PCI, HIPAA) · AES-256-GCM encryption at rest · a 1,219-invariant security-regression
+gate run on every change.
+
+## Quick Start
+
+**Ubuntu 24.04+, one command** (installs and configures everything, including PostgreSQL):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Arkus626/ExSIEM-fixed/main/install.sh | sudo bash
+```
+
+**Docker Compose** (any host with Docker — generates secrets for you):
+
+```bash
+git clone https://github.com/Arkus626/ExSIEM-fixed.git && cd ExSIEM-fixed
+bash scripts/quickstart.sh        # writes .env with fresh secrets, then: docker compose up -d --build
+```
+
+Then open `http://localhost:5000`, register the first admin at `/register` (local
+network only, by design), and follow **[First Steps After Install](#first-steps-after-install)**
+to point a syslog source at port 5514 and watch detections fire.
+
+More: **[full Ubuntu / multi-node install](#install-on-ubuntu)** (manager/ingest/DB
+roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
+**[Benchmarks](BENCHMARKS.md)** · **[Become a design partner](docs/DESIGN-PARTNERS.md)** ·
+**[Changelog](CHANGELOG.md)**
+
+---
+
+
+> **Latest (2.584.0) — launch readiness: a stranger can now find, understand, and install ExSIEM in 15 minutes.** The README is now a product landing page (what it is → measured numbers → quick start) instead of 4,600 lines of release notes before the first install instruction (the full archive is preserved below, collapsed). New `scripts/quickstart.sh` bootstraps the Docker stack with fresh random secrets and diagnoses incomplete `.env`s with actionable messages; new [docs/DESIGN-PARTNERS.md](docs/DESIGN-PARTNERS.md) is a one-page brief for SOC leads/MSSPs — including an honest current-status section (pre-1.0, zero production deployments, no third-party audit yet). The stranger path was **run, not just documented**: production build boots to healthy in ~14 s against stock Postgres 16, `/register` serves, and a raw syslog line UDP'd at port 5514 was parsed and persisted on the built artifact. See [CHANGELOG.md](CHANGELOG.md).
+
+<details>
+<summary><b>Release-notes archive</b> — every release ships with a root-caused writeup; the most recent entry stays below, expand for the rest (they read like an engineering log, which is what they are)</summary>
+
+> **(2.583.0) — first published end-to-end benchmark ([BENCHMARKS.md](BENCHMARKS.md)) + a CRITICAL retention-lifecycle fix its FIRST run caught.** A single-command harness (`tools/bench-cross-tier.ts`) now stands up the whole data plane — real batch-writer ingest, ClickHouse dual-write, the REAL tiering cycle exporting AES-256-GCM-encrypted Parquet over SigV4 HTTP to an S3-compatible store, and real ExQL investigations across all three tiers. On a 4-vCPU VM: **19,025 events/s** sustained ingest (zero-loss verified), **17.6× compression / 41.4 bytes-per-event** cold, 95-day three-tier investigations (download+decrypt+decode+merge) at **719–745 ms p50**, and measured economics of **$0.95/month per BILLION events** retained on S3 Standard vs $52.41 hot in PG — searchable long-term retention decoupled from compute (honesty caveats documented in BENCHMARKS.md). The run's first hour also exposed what 1,214 source invariants never could: the batch writer's COPY path wrote `storage_tier` as NULL (COPY bypasses the column DEFAULT), and the tiering engine matches `'hot'` — so **every batch-ingested log was permanently exempt from the hot→warm→cold lifecycle** (no rawPayload strip, no cold export, no purge; PG grows unbounded). Fixed in both write paths, and the transition now treats NULL as hot so existing installs' backlogs heal on the next cycle — reproduced and verified by the benchmark itself (0 rows tiered before, 500k after). Gate 1214/0; smoke 13,882/0. See [CHANGELOG.md](CHANGELOG.md).
+>
+
 >
 > **(2.582.0) — auto-suggested suppression rules were dead for correlation alerts (suggester vs runtime taxonomy mismatch).** The runtime suppression check matches the trigger LOG's fields (`alertData.category` = `triggerLog.category`), but a correlation alert's own `category` is the synthetic `'other'`. Both suppression suggesters keyed their proposed `category=` condition on `alerts.category`, so they proposed `category='other'` — a value the runtime never sees, so the suggested rule could never match: analysts applied it, believed the FP pattern was suppressed, and the alerts kept firing. Fixed by deriving the suggested category from the alert's representative source log (`source_log_ids[1]` → `security_logs.category`) — the taxonomy the runtime actually evaluates — in both suggesters. `tests/suppression-suggestion-taxonomy.test.ts` (behavioral + source-invariant; 7 pass, revert → 2 fail). Gate 1219/0; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 
@@ -4616,6 +4675,9 @@
 > [CHANGELOG.md](CHANGELOG.md#220---2026-06-12).
 
 > **2.1.0 — Performance & correctness sweep (~40 PRs):** Parser pipeline median throughput nearly tripled — 28.5 → 10.3 µs/call (~35 k → ~97 k EPS/core) via the raw-line fast-path (skips the 1000-gate dispatch for clearly-unstructured lines, 40-50× win on noisy ingest) and the parseJSON generic-only fast-path (skips the 300-deep vendor chain when keys are all generic-log fields, 50× win on flat JSON). BLADE engine: `buildBaseline` rewritten as a single-pass O(n) routine — 30-88× faster at the operating range (n=100-10 000). Single shared baseline fetch replacing 3× `SELECT *` per cycle. 9 O(N×K) `logs.filter(l => l.user === user)` anti-patterns in detector loops collapsed to O(1) `byUser` Map lookups. 3 dead-code BLADE baselines (`failedAuthRate`, `errorRate`, `blockedRate`) wired with proper per-day/hour distributions instead of single-element arrays the z-score guard would always reject. ExQL: cached `ilike`/regex compilation on `Filter` (was rebuilt per row across million-row scans) — plus a follow-up correctness fix for field-vs-field comparisons. 7 `Math.min/max(...arr)` and `push(...arr)` spread sites switched to single-pass loops / `concat` — these stack-overflow at ~100 k elements which a busy SIEM hits routinely. N+1 seeder loops in deception engine, out-of-box rules, out-of-box playbooks, retention engine, and storage tiering engine collapsed to 2-query batch patterns (each was 2N round-trips at engine boot — on a 1000-tenant install, 2000 → 2). ~15 multi-pass `.filter(...).filter(...).reduce()` aggregations across `routes.ts`, `securityRoutes`, `socOperations`, `entityProfilingRoutes`, `emailService`, `soarEngine` collapsed to single-pass for-loops. 14 detection-engineering fields (`eventId`, `processName`, `commandLine`, `parentProcess`, `httpStatus`, `httpMethod`, `requestUrl`, `userAgent`, `fileName`, `filePath`, `targetUser`, `mitreTechniqueId`, `outcome`, `logonType`) now surfaced uniformly across all ~150 vendor parsers via a centralised post-parse extractor — correlation rules, BLADE, and ExQL can pivot on them without per-parser plumbing. Six vendor field-capture gaps closed (CrowdStrike `SHA256String` → `iocs[]`, Slack `_failed` actions → warn, Jira Cloud `remoteAddress` → `sourceIp`, OpenVPN distinctive on-wire syntax recognised, Zscaler ZIA uppercase NSS keys, Elastic ECS network flows). Smoke 13 632/13 632, parser-completeness 191/191, Microsoft 80/80, EDR mocks 116/116. See [CHANGELOG.md](CHANGELOG.md#210---2026-05-29) for the full list.
+
+
+</details>
 
 ExSIEM is a **free and open-source** (GPLv2) Security Information and Event Management platform built to rival commercial SIEMs like Splunk, QRadar, and Palo Alto XSIAM — run, modify, and redistribute it freely, with optional managed hosting and support available for teams that want them (see [§ License](#license)). It runs on anything from a single laptop to a multi-worker cluster processing millions of events per second.
 
