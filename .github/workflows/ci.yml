@@ -779,6 +779,34 @@ jobs:
       - name: Tests (parser routing + bench compile; CH integration skips without DSN)
         run: go test ./...
 
+  # ── Go↔Node parser parity: the firehose-lane fidelity contract ──────────────
+  # The Go fast lane must never MIS-CLAIM an identity field (src/dst IP, port,
+  # user) vs the Node vendor chain for the same line — a divergence makes
+  # detection non-deterministic per-lane. Enforces tests/fixtures/parser-corpus
+  # through BOTH parsers. Previously the harness (tools/parity-go-node.mjs) had
+  # no CI step, so a real parity regression (e.g. LEEF 2.0 explicit delimiter)
+  # could land silently.
+  parser-parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go-processor/go.mod
+          cache-dependency-path: go-processor/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build Go parity binary
+        run: (cd go-processor && go build -o /tmp/exsiem-parity ./cmd/parity)
+      - name: Bundle the Node reference parser
+        run: npx esbuild server/logParsers.ts --bundle --platform=node --format=esm --outfile=/tmp/parsers-standalone.mjs --log-level=error
+      - name: Go↔Node parser parity (zero mis-claims over the corpus)
+        run: node tools/parity-go-node.mjs
+
   # ── Installer / uninstaller shell scripts ───────────────────────────────────
   shell-scripts:
     runs-on: ubuntu-latest

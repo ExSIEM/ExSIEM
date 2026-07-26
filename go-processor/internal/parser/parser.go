@@ -52,8 +52,18 @@ var (
 	// severities Unknown|Low|Medium|High|Very-High (Microsoft/Imperva/some Palo Alto),
 	// which a \d+ group failed to match, dumping the whole line to the raw parser.
 	reCEF = regexp.MustCompile(`^CEF:\d+\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)$`)
-	// LEEF
+	// LEEF 1.0 / 2.0 (5-header form). Extensions are tab- or pipe-delimited and the
+	// kv boundaries are recovered by extractKV.
 	reLEEF = regexp.MustCompile(`^LEEF:(\d+\.\d+)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)$`)
+	// LEEF 2.0 with an EXPLICIT delimiter field (6-header form):
+	//   LEEF:2.0|Vendor|Product|Version|EventID|<delim>|k=v<delim>k=v...
+	// The delimiter (a literal char or a hex escape like x09 / 0x09) is a real header
+	// field, NOT part of the extensions — the 5-header regex above would fold it into
+	// the first value (src=1.2.3.4^ instead of src=1.2.3.4). Version is pinned to 2.x so
+	// LEEF 1.0 and 5-header 2.0 lines fall through to the form above. Mirrors the Node
+	// reference parser (server/logParsers.ts parseLEEF) so both lanes agree.
+	reLEEF2        = regexp.MustCompile(`^LEEF:(2(?:\.\d+)?)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)$`)
+	reLEEFHexDelim = regexp.MustCompile(`^0?[xX]([0-9a-fA-F]{2})$`)
 	// RFC 5424. SD (group 7) is either NILVALUE '-' or one-or-more bracketed elements
 	// whose params contain spaces and quotes; the old `(\S+)?` stopped at the first
 	// space and spilled the rest of the SD into the message field. Match the full SD
@@ -166,6 +176,26 @@ func extractKV(s string) map[string]string {
 	return m
 }
 
+// splitKVDelim splits a LEEF 2.0 extension string on an EXPLICIT delimiter char (from
+// the 6-header form), mirroring server/logParsers.ts parseLEEF byte-for-byte: split on
+// the delimiter, cap at 1000 fragments (a malformed line with 100k fragments must not
+// allocate unbounded), and take the first '=' per pair with a non-empty key. No
+// whitespace trim / quote strip here — the Node reference does not trim on this path, so
+// matching it keeps the two lanes in parity.
+func splitKVDelim(s, delim string) map[string]string {
+	m := make(map[string]string, 16)
+	parts := strings.Split(s, delim)
+	if len(parts) > 1000 {
+		parts = parts[:1000]
+	}
+	for _, pair := range parts {
+		if eq := strings.Index(pair, "="); eq > 0 {
+			m[pair[:eq]] = pair[eq+1:]
+		}
+	}
+	return m
+}
+
 // ── Parser Implementations ───────────────────────────────────────────────────
 
 func parseCEF(line string) *ParsedLog {
@@ -215,22 +245,52 @@ func atoiPort(s string) int {
 }
 
 func parseLEEF(line string) *ParsedLog {
-	m := reLEEF.FindStringSubmatch(line)
-	if m == nil {
-		return nil
+	var vendor, product, eventID string
+	var kv map[string]string
+	// LEEF 2.0 with an explicit delimiter field takes precedence: the delimiter is a
+	// header field, so the extensions must be split on IT, not recovered by extractKV
+	// (which would leave the delimiter glued to every value — src=1.2.3.4^). Mirrors
+	// server/logParsers.ts parseLEEF so the Go firehose and Node lanes extract the same
+	// sourceIp/user/action for an identical line.
+	if m2 := reLEEF2.FindStringSubmatch(line); m2 != nil {
+		vendor, product, eventID = m2[2], m2[3], m2[5]
+		delim := m2[6]
+		if delim == "" {
+			delim = "\t"
+		} else if hx := reLEEFHexDelim.FindStringSubmatch(delim); hx != nil {
+			if b, err := strconv.ParseInt(hx[1], 16, 32); err == nil {
+				delim = string(rune(b))
+			}
+		}
+		kv = splitKVDelim(m2[7], delim)
+	} else {
+		m := reLEEF.FindStringSubmatch(line)
+		if m == nil {
+			return nil
+		}
+		vendor, product, eventID = m[2], m[3], m[5]
+		// 5-header LEEF: extensions are TAB-delimited by default, but real LEEF 1.0
+		// emitters also use '|'. Detect the same way the Node reference does
+		// (tab if any tab is present, else pipe) and split on it — NOT via extractKV,
+		// whose \b\w+= boundary scan leaves the pipe glued to each value
+		// (src=1.2.3.4| instead of 1.2.3.4) and mis-splits values that contain '='.
+		delim := "\t"
+		if !strings.Contains(m[6], "\t") {
+			delim = "|"
+		}
+		kv = splitKVDelim(m[6], delim)
 	}
-	kv := extractKV(m[6])
 	// `msg` is a standard LEEF predefined attribute carrying the human-readable
-	// event text; prefer it over the header EventID (m[5]), mirroring parseCEF.
-	// Without this, every LEEF event's Message was the numeric event code and the
-	// descriptive text survived only in RawLine.
+	// event text; prefer it over the header EventID, mirroring parseCEF. Without this,
+	// every LEEF event's Message was the numeric event code and the descriptive text
+	// survived only in RawLine.
 	msg := kv["msg"]
 	if msg == "" {
-		msg = m[5]
+		msg = eventID
 	}
 	return &ParsedLog{
 		Timestamp:  time.Now().UTC(),
-		Source:     m[2] + "/" + m[3],
+		Source:     vendor + "/" + product,
 		Level:      kvLevel(kv),
 		Category:   "security",
 		Message:    msg,

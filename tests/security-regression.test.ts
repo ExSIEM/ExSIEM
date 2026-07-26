@@ -1838,6 +1838,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
      /FindAllStringSubmatchIndex/.test(gp) &&
      !/reKV = regexp\.MustCompile\(`\(\\w\+\)=\("/.test(gp),
     "go-processor parser.go: extractKV must slice values to the next key= boundary (key-position walk), not stop at the first space via \\S+");
+  // LEEF extension splitting must match the Node reference (server/logParsers.ts): a
+  // LEEF 2.0 line with an EXPLICIT delimiter field (6-header) splits on that delimiter,
+  // and 5-header extensions split on tab-or-pipe — NOT via extractKV, which would leave
+  // the delimiter glued to each value (src=1.2.3.4^ / src=1.2.3.4|) and diverge from
+  // Node on the firehose lane, silently defeating identity-field detection.
+  ok(/reLEEF2\s*=\s*regexp\.MustCompile\(`\^LEEF:\(2\(\?:\\\.\\d\+\)\?\)/.test(gp),
+    "parser.go: must define reLEEF2 (6-header LEEF 2.0 with explicit delimiter, version pinned to 2.x)");
+  ok(/func splitKVDelim\(/.test(gp) && /kv = splitKVDelim\(m2\[7\], delim\)/.test(gp),
+    "parser.go: parseLEEF must split the LEEF 2.0 extensions on the explicit delimiter via splitKVDelim");
+  ok(/if !strings\.Contains\(m\[6\], "\\t"\) \{\s*delim = "\|"/.test(gp),
+    "parser.go: the 5-header LEEF path must split extensions on tab-or-pipe (not extractKV), matching Node");
 }
 
 // ── 170. Sigma OR-collapse must expand contains_any members, not escape the JSON ──
