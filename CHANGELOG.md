@@ -2,6 +2,14 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.578.0] - 2026-07-26
+
+### Fixed (AI analyst re-surfaced deactivated false-positive IOCs — the one IOC matcher that ignored isActive)
+Follow-up from the IOC-enrichment audit. The documented convention (`realtimePipeline.ts` `refreshIocCache`) is that **only ACTIVE indicators may match** — an analyst deactivating a false-positive IOC (`PATCH` sets `isActive=false`) must stop it firing — and every other matcher (`threatIntelHub`, `alertEnrichmentPipeline`, `ipReputationEngine`, `exqlEngine`) already scopes to `isActive=true`. `agenticAI.ts`'s four IOC lookups — `enrich_ip`, `enrich_domain`, `enrich_cve`, and `check_ioc` — queried `iocEntries` by `(tenantId, value)` with **no `isActive` filter**, so an indicator an analyst had deactivated as a false positive still came back as a "match" in the AI analyst's investigation/enrichment context, contradicting the deactivation and diverging from every other matcher (a false positive re-injected into automated triage). **Fix:** add `eq(iocEntries.isActive, true)` to each of the four lookups.
+
+### Verified
+- **`tests/agentic-ai-ioc-active-filter.test.ts`** — source-invariant: every `iocEntries.value` lookup in `agenticAI.ts` carries the `isActive=true` constraint (named spot-checks for all four tools). **6 passed**; reverting any lookup reproduces **2 failures**. tsc clean; gate **1219/0**.
+
 ## [2.577.0] - 2026-07-26
 
 ### Fixed (IOC enrichment negative-cache poisoning — a transient VirusTotal/AbuseIPDB 429 pinned a "clean" verdict on a malicious indicator for an hour)
