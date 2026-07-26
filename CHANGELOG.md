@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.581.0] - 2026-07-26
+
+### Added (durable case-deletion archive + restore — chain-of-custody parity with offenses)
+Follow-up to the 2.580.0 case-delete admin gate. Case deletion still **hard-destroyed** the case + evidence + custody timeline with no way back; the sibling `offense_deletions` recycle bin (snapshot-on-delete + `restoreOffense`) proves the intended design that destroying an investigation record must preserve chain-of-custody and stay restorable. Cases now reach that parity:
+- New **`case_deletions`** archive table (+ `CREATE TABLE IF NOT EXISTS` in the case-routes `ensureTables`, since the case tables are created from raw DDL, not drizzle-kit).
+- `DELETE /api/cases/:id` now snapshots the case row + **all** its evidence + **all** its activities (via `to_jsonb`, so the keys are the real snake_case column names) into the archive **before** the hard delete, and does the archive + the three deletes in **one `db.transaction`** so a failure can't leave evidence destroyed with no archive. The response now returns `restorable: true`.
+- `GET /api/cases/deleted` (admin, tenant-scoped) lists the recycle bin — registered **before** `GET /api/cases/:id` so `"deleted"` isn't captured as an `:id`.
+- `POST /api/cases/:id/restore` (admin, tenant-scoped) re-inserts the case + evidence + activities via `jsonb_populate_record` (coercing every column back from the snapshot) and removes the archive row; it refuses cleanly if the case's tenant has since been deleted (no FK-abort) and is idempotent (`ON CONFLICT DO NOTHING`).
+
+### Verified
+- **`tests/case-deletion-archive-restore.test.ts`** — source-invariant (no live DB): the archive table + DDL exist; the delete snapshots case/evidence/activities and the archive **INSERT precedes** the `cases` DELETE inside a single transaction; the recycle-bin list is admin-gated and ordered before `:id`; restore is admin-gated, uses `jsonb_populate_record`, removes the archive row, and guards the vanished-tenant case. **20 passed**; the pre-change file (no `case_deletions`/`restore`) fails every assertion. CI-registered beside the case-delete gate. tsc clean; gate **1219/0**.
+
 ## [2.580.0] - 2026-07-26
 
 ### Fixed (any analyst could permanently destroy another analyst's case evidence + chain-of-custody — the sibling offense-delete is admin-gated)
