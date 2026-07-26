@@ -1,6 +1,6 @@
 import { lookup } from "dns";
 import { promisify } from "util";
-import { request as httpsRequest } from "https";
+import { request as httpsRequest, Agent as HttpsAgent } from "https";
 import { request as httpRequest } from "http";
 import { Readable } from "stream";
 import type { LookupFunction } from "net";
@@ -159,6 +159,19 @@ const guardedLookup: LookupFunction = (hostname, options, callback) => {
     return (callback as any)(null, address, family);
   });
 };
+
+/**
+ * A shared https.Agent whose socket DNS resolution is pinned to guardedLookup, so
+ * the connected IP is the checked IP. This is for outbound libraries that expose
+ * only an `agent` option (not a `lookup`/custom-`fetch`) — notably `web-push`'s
+ * sendNotification, whose endpoint is a tenant-user-supplied URL. Passing this agent
+ * makes that send refuse a connection to a private/loopback/metadata IP at connect
+ * time, closing the DNS-rebinding TOCTOU that a pre-flight resolve-then-send leaves
+ * open (the pre-flight check and the library's own later resolution can differ; the
+ * agent's lookup IS the socket's resolution). keepAlive stays off so every send
+ * re-resolves through the guard rather than reusing a pooled socket.
+ */
+export const guardedHttpsAgent = new HttpsAgent({ lookup: guardedLookup } as any);
 
 /**
  * Like guardedLookup but rejects ONLY metadata/link-local addresses (see

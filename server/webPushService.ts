@@ -2,6 +2,7 @@ import webPush from "web-push";
 import { db } from "./db";
 import { sql } from "drizzle-orm";
 import { createChildLogger } from "./logger";
+import { guardedHttpsAgent, isPublicFetchUrlSafe } from "./lib/ssrfGuard";
 
 const pushLog = createChildLogger("web-push");
 
@@ -88,10 +89,21 @@ export async function broadcastToTenant(tenantId: string, payload: PushPayload):
   await Promise.allSettled(
     subscriptions.map(async (sub) => {
       try {
+        // The stored endpoint is a tenant-user-supplied URL that this server POSTs
+        // to. The subscribe-time isPublicFetchUrlSafe check is a pre-flight resolve,
+        // so a public name whose DNS is later rebound to an internal/metadata IP
+        // would otherwise be reached here (blind SSRF). Re-validate now (fails closed
+        // on unresolvable / newly-private) AND pin the socket to the guarded resolver
+        // via guardedHttpsAgent so the connected IP is the checked IP at connect time
+        // — matching every other outbound sender (safeFetchJson / guardedFetch).
+        if (!(await isPublicFetchUrlSafe(sub.endpoint))) {
+          pushLog.warn(`Push endpoint failed SSRF re-validation, skipping: ${sub.endpoint.slice(0, 60)}`);
+          return;
+        }
         await webPush.sendNotification(
           { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
           notification,
-          { TTL: 86400 }
+          { TTL: 86400, agent: guardedHttpsAgent, timeout: 10000 }
         );
       } catch (err: any) {
         if (err?.statusCode === 410 || err?.statusCode === 404) {
