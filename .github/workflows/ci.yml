@@ -93,6 +93,8 @@ jobs:
         run: npx tsx tests/edr-extraconfig-encryption.test.ts
       - name: Case-delete audit accountability (durable CASE_DELETED event records destroyed evidence)
         run: npx tsx tests/case-delete-audit.test.ts
+      - name: Case + evidence destruction is admin-gated (lowest write role can't permanently wipe another analyst's chain-of-custody)
+        run: npx tsx tests/case-delete-admin-gate.test.ts
       - name: Alert email BCC privacy (multi-recipient alerts hide addresses, no cross-disclosure)
         run: npx tsx tests/email-notification-bcc.test.ts
       - name: Upload fileFilter AND-combinator (attachment allowlist requires MIME && extension)

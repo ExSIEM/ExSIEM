@@ -10,7 +10,7 @@ import { safeDate } from "./lib/dates";
 import { tenants, users, offenses } from "@shared/schema";
 import { createChildLogger } from "./logger";
 import { workerId } from "./cluster";
-import { requireAnalyst } from "./rbac";
+import { requireAnalyst, requireAdmin } from "./rbac";
 
 const caseLog = createChildLogger("case-routes");
 
@@ -582,7 +582,13 @@ export function registerCaseRoutes(app: any) {
   });
 
   // ── DELETE /api/cases/:id ─────────────────────────────────────────────────
-  app.delete("/api/cases/:id", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
+  // Destroying a case is a HARD, irreversible removal of curated evidence + the
+  // chain-of-custody timeline, so it is gated to admin — matching the sibling
+  // investigation-record delete DELETE /api/offenses/:id (requireAdmin), which the rest
+  // of the case surface (create/patch/assign) does NOT need. An analyst holds the lowest
+  // write role and can reach any case in the tenant (no per-case ACL), so leaving delete
+  // at requireAnalyst let the lowest role permanently wipe another analyst's evidence.
+  app.delete("/api/cases/:id", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const { id } = req.params;
       const c = await getCaseWithAccessCheck(req, res, id);
@@ -756,7 +762,9 @@ export function registerCaseRoutes(app: any) {
   });
 
   // ── DELETE /api/cases/:id/evidence/:evidenceId ────────────────────────────
-  app.delete("/api/cases/:id/evidence/:evidenceId", isAuthenticated, requireAnalyst, enforceTenantIsolation, async (req: any, res: any) => {
+  // Same rationale as the case delete above: destroying an evidence item is an
+  // irreversible chain-of-custody removal, so it is admin-gated, not analyst-gated.
+  app.delete("/api/cases/:id/evidence/:evidenceId", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: any, res: any) => {
     try {
       const userId: string = req.user?.claims?.sub ?? req.user?.id;
       const { id, evidenceId } = req.params;
