@@ -476,7 +476,10 @@ export default router;
 router.get("/audit-events", isAuthenticated, requireAdmin, enforceTenantIsolation, async (req: Request, res: Response) => {
   try {
     const tenantId = (req as any).tenantId;
-    const limit = Math.min(parseInt(String(req.query.limit || "100"), 10), 500);
+    // `|| 100` guards NaN (?limit=abc) and `Math.max(...,1)` guards a negative/zero
+    // bound (?limit=-1) — either reached `.limit()` raw and Postgres rejects NaN/-1
+    // with a 500. Mirrors the guarded sibling above.
+    const limit = Math.min(Math.max(parseInt(String(req.query.limit || "100"), 10) || 100, 1), 500);
     const events = await db.select().from(securityAuditEvents)
       .where(eq(securityAuditEvents.tenantId, tenantId))
       .orderBy(desc(securityAuditEvents.createdAt))

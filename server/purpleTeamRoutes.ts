@@ -372,7 +372,7 @@ export function registerPurpleTeamRoutes(
       try {
         const tenantId = getTenantId(req);
         const rawLimit = parseInt(req.query.limit as string ?? "20", 10);
-        const limit = isNaN(rawLimit) ? 20 : Math.min(rawLimit, 50);
+        const limit = isNaN(rawLimit) ? 20 : Math.min(Math.max(rawLimit, 1), 50); // lower-bound: ?limit=-5 must not slice(0,-5) → all-but-5
 
         const runs = getRecentRuns(tenantId, limit);
 
@@ -449,7 +449,7 @@ export function registerPurpleTeamRoutes(
       try {
         const tenantId = getTenantId(req);
         const rawLimit = parseInt(req.query.historyLimit as string ?? "10", 10);
-        const historyLimit = isNaN(rawLimit) ? 10 : Math.min(rawLimit, 50);
+        const historyLimit = isNaN(rawLimit) ? 10 : Math.min(Math.max(rawLimit, 1), 50); // lower-bound guard
 
         const recentRuns = getRecentRuns(tenantId, historyLimit);
         const matrix = buildCoverageMatrix(tenantId, recentRuns);

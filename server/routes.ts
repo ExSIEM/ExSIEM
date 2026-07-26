@@ -15237,7 +15237,11 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = (req as any).tenantId;
       const ruleId = req.params.id;
-      const days = Math.min(Math.max(parseInt(req.body?.days ?? "7", 10), 1), 90);
+      // `|| 7` neutralises NaN: the `?? "7"` default only fires for null/undefined, so a
+      // non-numeric body ({"days":"abc"}) reached parseInt→NaN, which Math.max/min do NOT
+      // clamp — days=NaN → `new Date(Date.now() - NaN)` = Invalid Date → pg rejects the
+      // "0NaN-NaN-..." timestamp → 500. Matches the guarded correlation-rules backtest.
+      const days = Math.min(Math.max(parseInt(req.body?.days ?? "7", 10) || 7, 1), 90);
 
       const rule = await storage.getDetectionRule(ruleId);
       if (!rule) return res.status(404).json({ message: "Detection rule not found" });
