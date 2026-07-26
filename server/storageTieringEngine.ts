@@ -128,12 +128,12 @@ async function transitionHotToWarm(tenantId: string, config: TierConfig): Promis
 
   while (batchMoved >= BATCH_SIZE) {
     const result = await db.execute(sql`
-      UPDATE security_logs 
+      UPDATE security_logs
       SET storage_tier = 'warm', raw_payload = NULL
       WHERE id IN (
-        SELECT id FROM security_logs 
-        WHERE tenant_id = ${tenantId} 
-          AND storage_tier = 'hot'
+        SELECT id FROM security_logs
+        WHERE tenant_id = ${tenantId}
+          AND (storage_tier = 'hot' OR storage_tier IS NULL)
           AND timestamp < ${cutoff}
         LIMIT ${BATCH_SIZE}
       )

@@ -2,6 +2,25 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.583.0] - 2026-07-26
+
+### Added — first published end-to-end benchmark ([BENCHMARKS.md](BENCHMARKS.md)): the full stack, runtime-proven, with reproducible cost + latency numbers
+A single-command harness (**`tools/bench-cross-tier.ts`** + `tools/bench-ingest-worker.ts` + `tools/s3-shim.mjs`) now stands up the whole data plane and measures it — the real batch writer, the real ClickHouse dual-write, the REAL storage tiering cycle (Parquet+BROTLI columnar export, AES-256-GCM encryption-at-rest, SigV4 HTTP upload to an S3-compatible store, PG delete), and real ExQL investigations fanning out across all three tiers. Headline numbers from the 600k-event run on a 4-vCPU VM (full tables, methodology, and prominent honesty caveats in BENCHMARKS.md):
+- **Ingest:** 19,025 events/s sustained (PG COPY path, zero-loss verified); dual-write 6.3–9.7k EPS *through the dev CH shim, a documented floor*.
+- **Tiering:** 500k rows → 100 encrypted Parquet objects, **17.6× compression, 41.4 bytes/event** on the object store; PG footprint 457.8 MB → 65.5 MB.
+- **Queries:** recent search 4 ms p50; 95-day PG+CH search 81 ms; full three-tier investigation (download + decrypt + decode + merge remote cold Parquet) 719–745 ms p50 — including the `tail`/`sort asc` oldest-first paths fixed in 2.570.0, observed pulling their rows from the cold tier.
+- **Economics (measured bytes × public list prices):** cold retention costs **$0.95/month per billion events** on S3 Standard ($0.17 on Glacier IR) vs $52.41 hot in PG on gp3 — a year of searchable cold retention for a 1B-events/month install is ~$11–12/month. Storage decoupled from compute; retention stops being a licensing decision.
+
+### Fixed (CRITICAL, found by the benchmark's FIRST run) — batch-ingested logs were permanently exempt from the retention lifecycle
+`createSecurityLogBatch`'s COPY fast path wrote `storage_tier` explicitly as NULL — and COPY writing the column means the schema's `DEFAULT 'hot'` **never applies**. The tiering engine's hot→warm transition matches `storage_tier = 'hot'`, so **every log ingested through the batch writer (the primary ingest path) was invisible to the entire hot→warm→cold lifecycle**: rawPayload never stripped, nothing ever exported to the cold tier, retention/purge never enforced — PG grows without bound while the operator believes tiering is on. None of the 1,214 source-level gate invariants could see it (unit tests seed tiers explicitly); the first REAL run of the pipeline surfaced it within the hour. Fixed:
+- Both write paths (COPY and the unnest fallback) now default `storageTier` to `'hot'`.
+- `transitionHotToWarm` additionally treats `storage_tier IS NULL` as hot, so **existing installs' NULL-tier backlogs heal on the next tiering cycle** with no migration.
+
+### Verified
+- The benchmark run itself is the verification for the fix: 500k historical batch-ingested rows cascaded hot→warm→cold in one cycle (before the fix: 0 rows moved, reproduced). Zero silent ingest loss across all 600k events (persisted == accepted at every stage).
+- Regression: security gate **1214/0**, smoke **13,882/0**, cold-frozen-purge + storage-tiering-purge suites green, tsc clean.
+- Benchmark scope caveats are documented in BENCHMARKS.md (chdb shim = ingest floor; local object store = no WAN latency; 4-vCPU corpus scale) — read them before quoting numbers.
+
 ## [2.582.0] - 2026-07-26
 
 ### Fixed (auto-suggested suppression rules were dead for correlation alerts — a taxonomy mismatch between the suggester and the runtime check)

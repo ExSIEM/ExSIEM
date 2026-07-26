@@ -1704,7 +1704,12 @@ export class DatabaseStorage implements IStorage {
           csvNum((l as any).threatScore ?? null),
           csvIocs(l.iocs),
           csvf((l as any).tenantId ?? null),
-          csvf((l as any).storageTier ?? null),
+          // 'hot', not null: COPY writes the column EXPLICITLY, so the schema's
+          // DEFAULT 'hot' never applies — a NULL here makes the row invisible to
+          // the storage tiering engine (its transitions match storage_tier='hot'),
+          // permanently exempting every batch-ingested log from the hot→warm→cold
+          // retention lifecycle (no rawPayload strip, no cold export, no purge).
+          csvf((l as any).storageTier ?? 'hot'),
           csvf((l as any).objectKey ?? null),
           csvf((l as any).encryptionKeyId ?? null),
           csvf((l as any).compressionFormat ?? null),
@@ -1774,7 +1779,9 @@ export class DatabaseStorage implements IStorage {
         l.iocs == null ? null : `{${(l.iocs as string[]).map(v => `"${String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`).join(',')}}`
       );
       const tenantIds    = logs.map(l => l.tenantId ?? null);
-      const storageTiers = logs.map(l => l.storageTier ?? null);
+      // 'hot', not null — same tiering-lifecycle reasoning as the COPY path above
+      // (unnest also inserts the column explicitly, bypassing the schema default).
+      const storageTiers = logs.map(l => l.storageTier ?? 'hot');
       const objectKeys   = logs.map(l => l.objectKey ?? null);
       const encKeyIds    = logs.map(l => l.encryptionKeyId ?? null);
       const compFmts     = logs.map(l => l.compressionFormat ?? null);
