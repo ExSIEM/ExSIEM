@@ -10,6 +10,12 @@
  * 6-field form and any every-minute / every-N-minute (star or step) minute field,
  * requiring a fixed minute so a report fires at most a few times an hour.
  *
+ * A follow-up closed two further bypasses that the star/step-only check missed: a
+ * minute RANGE ("0-59") and a long comma LIST ("0,1,2,...,59"), both of which pass
+ * cron.validate and expand to every-minute under node-cron. Each minute token must now
+ * be a bare 0-59 literal and the list is capped (a fixed set like "0,30" stays valid;
+ * "0-59" and a 60-entry list do not).
+ *
  * Pure/exported - no DB. Run: npx tsx tests/report-cron-cadence-floor.test.ts
  */
 if (!process.env.DATABASE_URL) process.env.DATABASE_URL = "postgresql://t:t@localhost:5432/t";
@@ -33,6 +39,10 @@ async function main() {
     ["*/5 * * * *", "every 5 minutes"],
     ["*/30 * * * *", "every 30 minutes (step)"],
     ["*/10 * * * * *", "6-field step"],
+    ["0-59 * * * *", "minute RANGE that expands to every-minute"],
+    ["0,1,2,3,4,5,6,7,8,9 * * * *", "long minute LIST that emulates every-minute"],
+    ["30-45 9 * * *", "minute range inside a fixed hour"],
+    ["0-30/2 * * * *", "range+step combo in the minute field"],
   ];
   for (const pair of rejected) {
     ok(validateCronExpression(pair[0]) === false, "rejects " + pair[0] + " (" + pair[1] + ")");
@@ -44,6 +54,7 @@ async function main() {
     ["30 8 * * 1", "weekly Monday 08:30"],
     ["0 0 1 * *", "monthly"],
     ["0,30 * * * *", "twice hourly (fixed minutes)"],
+    ["0,15,30,45 * * * *", "quarter-hourly fixed-minute list (at the cap)"],
     ["15 */6 * * *", "every 6 hours at :15"],
   ];
   for (const pair of accepted) {

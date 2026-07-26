@@ -220,13 +220,22 @@ export function validateCronExpression(expr: string): boolean {
   // syntax, so a syntax-only check let an analyst set a sub-minute cadence — a
   // mail-bomb / DB-load DoS that also defeats the 50s cross-replica dedup CAS below
   // (which is explicitly built on the assumption that reports are never sub-minute).
-  // Require a 5-field expression with a FIXED minute (no `*` / `*/N` step), so a
-  // report fires at most a few times an hour. Reports are daily/weekly/monthly by
-  // design; sub-hourly cadence is not a supported use.
+  // Require a 5-field expression whose minute field is a small set of FIXED literals, so
+  // a report fires at most a few times an hour. Reports are daily/weekly/monthly by
+  // design; sub-hourly bursts are not a supported use. Rejecting only `*` / `*/N` was
+  // insufficient: a minute RANGE (`0-59`) or a long LIST (`0,1,2,…,59`) also passes
+  // cron.validate and node-cron expands BOTH to every-minute — the same mail-bomb /
+  // DB-load DoS, still 60s apart so it defeats the 50s dedup CAS. Each minute token must
+  // be a bare 0-59 literal (rejects `*`, `*/N` steps, and ranges `-`), and the list is
+  // capped so a fixed set like "0,30" stays valid but a 60-entry list can't emulate
+  // every-minute. A capped literal set floors the cadence regardless of the hour/day
+  // fields.
   const fields = String(expr).trim().split(/\s+/);
   if (fields.length !== 5) return false;                       // 6-field = per-second
-  const minute = fields[0];
-  if (minute === "*" || minute.includes("*/")) return false;   // every-minute / every-N-minute
+  const MAX_MINUTE_FIRES = 6;                                  // at most a few times an hour
+  const tokens = fields[0].split(",");
+  if (tokens.length > MAX_MINUTE_FIRES) return false;          // long list ≈ every-minute
+  if (!tokens.every((t) => /^([0-9]|[1-5][0-9])$/.test(t))) return false; // `*` / step / range / non-literal
   return true;
 }
 
