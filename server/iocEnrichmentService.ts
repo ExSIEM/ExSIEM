@@ -37,6 +37,14 @@ export interface EnrichmentResult {
 
 const CACHE_MAX = 10_000;
 const CACHE_TTL_MS = 3_600_000; // 1 hour
+// A DEGRADED verdict — external feeds were configured but every call failed
+// transiently (429 rate-limit / 5xx / timeout), so the result is only the local
+// heuristic, NOT an authoritative feed answer — must NOT be pinned for the full hour.
+// queryVirusTotal/queryAbuseIPDB return null on failure (indistinguishable from
+// "clean"), so caching that fallback at CACHE_TTL_MS would report a genuinely
+// malicious indicator clean for an hour after a single 429. Cache it briefly so the
+// next lookup re-queries once the feed recovers.
+const DEGRADED_CACHE_TTL_MS = 60_000; // 1 minute
 
 interface CacheEntry {
   result: EnrichmentResult;
@@ -59,12 +67,12 @@ function cacheGet(key: string): EnrichmentResult | null {
   return entry.result;
 }
 
-function cacheSet(key: string, result: EnrichmentResult): void {
+function cacheSet(key: string, result: EnrichmentResult, ttlMs: number = CACHE_TTL_MS): void {
   // Evict oldest if at capacity
   if (enrichmentCache.size >= CACHE_MAX) {
     enrichmentCache.delete(enrichmentCache.keys().next().value!);
   }
-  enrichmentCache.set(key, { result, expiresAt: Date.now() + CACHE_TTL_MS });
+  enrichmentCache.set(key, { result, expiresAt: Date.now() + ttlMs });
 }
 
 // ── Semaphore (max 4 concurrent external API calls) ───────────────────────────
@@ -376,6 +384,13 @@ export async function enrichIndicator(indicator: string, tenantId?: string): Pro
     tags: [],
   };
 
+  // True when external feeds were CONFIGURED but every call failed transiently, so
+  // the verdict below is only the local heuristic — an unverified fallback that must
+  // not be pinned for the full hour (a single 429 would otherwise report a malicious
+  // indicator clean until the TTL expires). The no-keys-configured heuristic below is
+  // the INTENDED steady state, not degraded, so it keeps the full TTL.
+  let degraded = false;
+
   if (!hasVT && !hasAbuse) {
     // No external APIs configured — use local heuristics
     const heuristic = await localHeuristic(indicator, type, tenantId);
@@ -394,7 +409,12 @@ export async function enrichIndicator(indicator: string, tenantId?: string): Pro
       .filter((r): r is Partial<EnrichmentResult> => r !== null);
 
     if (successful.length === 0) {
-      // API calls all failed — fall back to heuristic
+      // Every configured feed call returned null (rate-limit / 5xx / timeout, or an
+      // authoritative 404 — the null return can't tell them apart). Fall back to the
+      // heuristic but mark the result degraded so it is cached only briefly and the
+      // next lookup re-queries the feed once it recovers, instead of pinning an
+      // unverified "clean" verdict for a full hour.
+      degraded = true;
       const heuristic = await localHeuristic(indicator, type, tenantId);
       merged = { ...merged, ...heuristic };
     } else {
@@ -429,7 +449,7 @@ export async function enrichIndicator(indicator: string, tenantId?: string): Pro
     cachedAt: new Date(),
   };
 
-  cacheSet(cacheKey, result);
+  cacheSet(cacheKey, result, degraded ? DEGRADED_CACHE_TTL_MS : CACHE_TTL_MS);
 
   // Update stats
   totalEnriched++;
@@ -443,6 +463,17 @@ export async function enrichIndicator(indicator: string, tenantId?: string): Pro
 /** Get cached enrichment without triggering new API calls (tenant-scoped key). */
 export function getEnrichment(indicator: string, tenantId?: string): EnrichmentResult | null {
   return cacheGet(`${tenantId ?? "global"}:${indicator}`);
+}
+
+/**
+ * Test-only: read the raw cache entry's remaining TTL (ms) so a test can assert that a
+ * DEGRADED verdict (feeds configured but all failed) is cached briefly, not for the
+ * full hour, without waiting for expiry. Returns null if absent. Not part of the
+ * public API — used by tests/ioc-enrichment-degraded-cache-ttl.test.ts.
+ */
+export function __peekCacheTtlMsForTest(indicator: string, tenantId?: string): number | null {
+  const entry = enrichmentCache.get(`${tenantId ?? "global"}:${indicator}`);
+  return entry ? entry.expiresAt - Date.now() : null;
 }
 
 /** Return snapshot of cache & API stats for the /api/ioc/enrichment-stats endpoint */

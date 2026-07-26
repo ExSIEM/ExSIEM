@@ -299,6 +299,8 @@ jobs:
         run: npx tsx tests/ueba-detectors.test.ts
       - name: Threat-intel audit — feed-poison filter, simulated-intel labeling, IOC-rep verdict, attribution ambiguity
         run: npx tsx tests/threat-intel-audit.test.ts
+      - name: IOC enrichment negative-cache — a transient feed 429/timeout gets a short TTL (no 1-hour "clean" pin on a malicious indicator)
+        run: npx tsx tests/ioc-enrichment-degraded-cache-ttl.test.ts
       - name: Storage disk tiers — IOPS-ranked hot/warm/cold tablespace designation (default-off no-op, validated DDL)
         run: npx tsx tests/storage-disk-tiers.test.ts
       - name: Cold-tier hardening — GCM tag/AAD, corrupt-gzip surfaced, federated dedup, NDJSON suffix, honest close attribution
