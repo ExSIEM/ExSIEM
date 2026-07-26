@@ -1849,6 +1849,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "parser.go: parseLEEF must split the LEEF 2.0 extensions on the explicit delimiter via splitKVDelim");
   ok(/if !strings\.Contains\(m\[6\], "\\t"\) \{\s*delim = "\|"/.test(gp),
     "parser.go: the 5-header LEEF path must split extensions on tab-or-pipe (not extractKV), matching Node");
+  // Suricata EVE alert level must bucket by alert.severity (Node parseSuricataEVE:
+  // <=1 error, ==2 warn, else/ABSENT info) — the old branch hard-coded warn for every
+  // alert, so a Priority-1 malware alert was error→warn and a severity-3/absent alert
+  // info→warn on the Go lane only. Must NOT reintroduce the blanket `level = "warn"`.
+  ok(/case sev <= 1:\s*level = "error"/.test(gp) && /case sev <= 2:\s*level = "warn"/.test(gp) &&
+     !/if et == "alert" \{\s*level = "warn"/.test(gp),
+    "parser.go: Suricata alert level must bucket by alert.severity, not hard-code warn (Go↔Node parity)");
+  ok(/Port: jsonNumField\(obj, "dest_port"\)/.test(gp),
+    "parser.go: Suricata must populate Port from dest_port (matches Node), not leave it 0");
 }
 
 // ── 170. Sigma OR-collapse must expand contains_any members, not escape the JSON ──

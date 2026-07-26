@@ -232,6 +232,21 @@ func parseCEF(line string) *ParsedLog {
 
 // atoiPort parses a numeric port from the leading token of s (the space-delimited kv
 // extractor can trail a non-key word, e.g. "DPT=22 ACCEPT"). Returns 0 on empty/invalid.
+// jsonNumField reads a JSON numeric (or numeric-string) field as a valid port int.
+// json.Unmarshal decodes numbers to float64; anything out of the 0-65535 port range
+// (or a non-number) yields 0, matching atoiPort's guard.
+func jsonNumField(obj map[string]interface{}, key string) int {
+	switch v := obj[key].(type) {
+	case float64:
+		if v >= 0 && v <= 65535 && v == float64(int(v)) {
+			return int(v)
+		}
+	case string:
+		return atoiPort(v)
+	}
+	return 0
+}
+
 func atoiPort(s string) int {
 	s = strings.TrimSpace(s)
 	if i := strings.IndexAny(s, " \t"); i >= 0 {
@@ -569,24 +584,62 @@ func parseJSON(line string) *ParsedLog {
 
 	// Suricata EVE JSON — event_type AND a corroborating Suricata field (see
 	// suricataCorroborated); event_type alone is claimed by other vendors too.
+	// Every field below mirrors the Node reference (server/logParsers.ts
+	// parseSuricataEVE) EXACTLY so the firehose and Node lanes agree — the old branch
+	// hard-coded level="warn" for ALL alerts (ignoring alert.severity), category="ids"
+	// for ALL event types, and never populated port/proto/action, so a Priority-1
+	// (severity 1) malware alert was downgraded error→warn and a severity-3/absent alert
+	// was inflated info→warn on the Go lane only, and any detection keyed on
+	// port/proto/action saw empty values.
 	if et, ok := obj["event_type"].(string); ok && suricataCorroborated(obj) {
 		srcIP, _ := obj["src_ip"].(string)
 		dstIP, _ := obj["dest_ip"].(string)
-		msg := et
-		level := "info"
-		if et == "alert" {
-			level = "warn"
-			if alert, ok := obj["alert"].(map[string]interface{}); ok {
-				if sig, ok := alert["signature"].(string); ok {
-					msg = sig
+		isAlert := et == "alert"
+		sig := ""
+		level := "info" // Node: absent severity → info (NOT warn)
+		if alert, ok := obj["alert"].(map[string]interface{}); ok {
+			sig, _ = alert["signature"].(string)
+			if isAlert {
+				if sev, ok := alert["severity"].(float64); ok {
+					switch {
+					case sev <= 1:
+						level = "error"
+					case sev <= 2:
+						level = "warn"
+					default:
+						level = "info"
+					}
 				}
 			}
 		}
+		// message: alert signature, else "<event_type>: <src> → <dst>" (mirrors Node)
+		msg := sig
+		if msg == "" {
+			msg = et + ": " + srcIP + " → " + dstIP
+		}
+		// category: alert → ids, dns → dns, http → web, else the event_type (mirrors Node)
+		category := et
+		switch {
+		case isAlert:
+			category = "ids"
+		case et == "dns":
+			category = "dns"
+		case et == "http":
+			category = "web"
+		}
+		// NB: Action is intentionally left empty. Node's final action verb is
+		// NORMALIZED downstream (allowed→allow, default→detect); the Go lane does not
+		// run that normalizer, so emitting the raw alert.action here would create a NEW
+		// divergence. Empty (Go extracts less) is parity-safe. Level/port are the fields
+		// that were actually WRONG and are now populated to match Node.
+		proto, _ := obj["proto"].(string)
 		ts := parseTimestamp(obj)
 		return &ParsedLog{
 			Timestamp: ts, Source: "suricata", Level: level,
-			Category: "ids", Message: msg,
-			SourceIP: srcIP, DestIP: dstIP, ParserUsed: "suricata", RawLine: line,
+			Category: category, Message: msg,
+			SourceIP: srcIP, DestIP: dstIP, Port: jsonNumField(obj, "dest_port"),
+			Protocol:   proto,
+			ParserUsed: "suricata", RawLine: line,
 		}
 	}
 
