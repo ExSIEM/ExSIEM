@@ -704,6 +704,7 @@ function EvidenceTab({ hunt, onUpdate }: { hunt: ThreatHunt; onUpdate: () => voi
                     className="h-6 w-6 text-muted-foreground hover:text-red-500 shrink-0"
                     onClick={() => removeEvidenceMutation.mutate(item.id)}
                     disabled={removeEvidenceMutation.isPending}
+                    aria-label={`Remove evidence ${item.id}`}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </Button>

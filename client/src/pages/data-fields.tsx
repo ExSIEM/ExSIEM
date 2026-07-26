@@ -602,6 +602,7 @@ export default function DataFields() {
                             onClick={() => openEditDialog(field)}
                             disabled={field.isBuiltIn}
                             className="text-slate-400 hover:text-white"
+                            aria-label={`Edit field ${field.id}`}
                             data-testid={`btn-edit-field-${field.id}`}
                           >
                             <Edit className="h-4 w-4" />
@@ -612,6 +613,7 @@ export default function DataFields() {
                             onClick={() => deleteMutation.mutate(field.id)}
                             disabled={field.isBuiltIn}
                             className="text-slate-400 hover:text-red-400"
+                            aria-label={`Delete field ${field.id}`}
                             data-testid={`btn-delete-field-${field.id}`}
                           >
                             <Trash2 className="h-4 w-4" />

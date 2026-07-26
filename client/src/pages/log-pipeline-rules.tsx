@@ -302,9 +302,11 @@ export default function LogPipelineRules() {
                           <Badge variant="outline">{r.priority}</Badge>
                           <Button variant="ghost" size="icon" className="h-6 w-6" disabled={i === 0}
                             onClick={() => priorityMutation.mutate({ id: r.id, priority: r.priority - 1 })}
+                            aria-label={`Move pipeline rule ${r.id} up`}
                             data-testid={`button-up-${r.id}`}><ArrowUp className="h-3 w-3" /></Button>
                           <Button variant="ghost" size="icon" className="h-6 w-6" disabled={i === sorted.length - 1}
                             onClick={() => priorityMutation.mutate({ id: r.id, priority: r.priority + 1 })}
+                            aria-label={`Move pipeline rule ${r.id} down`}
                             data-testid={`button-down-${r.id}`}><ArrowDown className="h-3 w-3" /></Button>
                         </TableCell>
                         <TableCell className="font-medium">{r.name}</TableCell>
@@ -314,7 +316,7 @@ export default function LogPipelineRules() {
                           <Switch checked={r.enabled} onCheckedChange={(enabled) => toggleMutation.mutate({ id: r.id, enabled })} data-testid={`switch-pr-${r.id}`} />
                         </TableCell>
                         <TableCell className="text-right">
-                          <Button variant="ghost" size="sm" onClick={() => deleteMutation.mutate(r.id)} data-testid={`button-delete-pr-${r.id}`}>
+                          <Button variant="ghost" size="sm" onClick={() => deleteMutation.mutate(r.id)} aria-label={`Delete pipeline rule ${r.id}`} data-testid={`button-delete-pr-${r.id}`}>
                             <Trash2 className="h-4 w-4 text-red-600" />
                           </Button>
                         </TableCell>

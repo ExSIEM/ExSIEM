@@ -826,6 +826,7 @@ function ThreatDetailView({ threat }: { threat: ThreatEvent }) {
                     <Button
                       size="sm"
                       variant="outline"
+                      aria-label={`Copy IOC value ${ioc.value}`}
                       onClick={() => copyToClipboard(ioc.value)}
                     >
                       <Copy className="h-3 w-3" />
@@ -855,6 +856,7 @@ function ThreatDetailView({ threat }: { threat: ThreatEvent }) {
                     <Button
                       size="sm"
                       variant="outline"
+                      aria-label={`View MITRE technique ${technique}`}
                       onClick={() => window.open(`https://attack.mitre.org/techniques/${technique}/`, '_blank')}
                     >
                       <ExternalLink className="h-3 w-3" />

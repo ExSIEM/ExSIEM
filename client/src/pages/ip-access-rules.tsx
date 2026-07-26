@@ -365,6 +365,7 @@ export default function IpAccessRules() {
                                 className="text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/30"
                                 onClick={() => deleteMutation.mutate(rule.id)}
                                 disabled={deleteMutation.isPending}
+                                aria-label={`Delete IP access rule ${rule.id}`}
                               >
                                 <Trash2 className="h-4 w-4" />
                               </Button>

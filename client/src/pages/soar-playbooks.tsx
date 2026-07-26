@@ -178,6 +178,7 @@ function TriggerNode({ data, id }: NodeProps) {
       <Handle type="source" position={Position.Bottom} className="!bg-green-400 !w-3 !h-3" />
       {d.onDelete && (
         <button
+          aria-label={`Delete trigger node ${id}`}
           onClick={() => d.onDelete!(id)}
           className="absolute -top-2 -right-2 bg-gray-800 border border-gray-600 rounded-full w-5 h-5 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-800 hover:border-red-600 z-10"
         >
@@ -207,6 +208,7 @@ function ActionNode({ data, id }: NodeProps) {
       <Handle type="source" position={Position.Bottom} className="!bg-blue-400 !w-3 !h-3" />
       {d.onDelete && (
         <button
+          aria-label={`Delete action node ${id}`}
           onClick={() => d.onDelete!(id)}
           className="absolute -top-2 -right-2 bg-gray-800 border border-gray-600 rounded-full w-5 h-5 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-800 hover:border-red-600 z-10"
         >
@@ -247,6 +249,7 @@ function ConditionNode({ data, id }: NodeProps) {
       </div>
       {d.onDelete && (
         <button
+          aria-label={`Delete condition node ${id}`}
           onClick={() => d.onDelete!(id)}
           className="absolute -top-2 -right-2 bg-gray-800 border border-gray-600 rounded-full w-5 h-5 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-800 hover:border-red-600 z-10"
         >
@@ -264,6 +267,7 @@ function EndNode({ data, id }: NodeProps) {
       <Handle type="target" position={Position.Top} className="!bg-red-400 !w-3 !h-3" />
       {d.onDelete && (
         <button
+          aria-label={`Delete end node ${id}`}
           onClick={() => d.onDelete!(id)}
           className="absolute -top-2 -right-2 bg-gray-800 border border-gray-600 rounded-full w-5 h-5 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-800 hover:border-red-600 z-10"
         >
@@ -537,6 +541,7 @@ function VisualBuilder({ playbook, steps, onStepsChange, onSave, isSaving }: Vis
                 <button
                   onClick={() => setSelectedStepId(null)}
                   className="text-gray-500 dark:text-gray-400 hover:text-gray-300"
+                  aria-label="Close step properties"
                 >
                   <X className="h-4 w-4" />
                 </button>

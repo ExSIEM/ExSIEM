@@ -314,6 +314,7 @@ export default function ExQLExplorer() {
                   <BookOpen className="h-4 w-4 text-cyan-400" /> ExQL Syntax Reference v{syntax.version}
                 </h3>
                 <Button variant="ghost" size="sm" className="h-6 w-6 p-0 text-slate-500 dark:text-slate-400 hover:text-slate-300"
+                  aria-label="Close syntax reference"
                   onClick={() => setShowHelp(false)}><X className="h-3.5 w-3.5" /></Button>
               </div>
 

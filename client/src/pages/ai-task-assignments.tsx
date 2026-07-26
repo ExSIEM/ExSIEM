@@ -819,6 +819,7 @@ export default function AiTaskAssignmentsPage() {
                                       variant="ghost"
                                       className="text-red-600 hover:text-red-700"
                                       onClick={() => deleteMutation.mutate(assignment.id)}
+                                      aria-label={`Delete task assignment ${task.id}`}
                                       data-testid={`button-delete-${task.id}`}
                                      disabled={deleteMutation.isPending}>
                                       <Trash2 className="h-4 w-4" />

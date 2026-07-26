@@ -2085,6 +2085,7 @@ export default function LogSources() {
                   POST {window.location.origin}/api/siem/log-sources/{newSourceToken?.id}/ingest
                 </code>
                 <Button size="icon" variant="outline" className="shrink-0"
+                  aria-label="Copy ingest endpoint URL"
                   onClick={() => { navigator.clipboard.writeText(`${window.location.origin}/api/siem/log-sources/${newSourceToken?.id}/ingest`); toast({ title: "Copied", description: "Endpoint URL copied." }); }}>
                   <Copy className="h-4 w-4" />
                 </Button>
@@ -2098,6 +2099,7 @@ export default function LogSources() {
                   {newSourceToken?.token}
                 </code>
                 <Button size="icon" variant="outline" className="shrink-0"
+                  aria-label="Copy API token"
                   onClick={() => { if (newSourceToken?.token) { navigator.clipboard.writeText(newSourceToken.token); toast({ title: "Copied", description: "API token copied to clipboard." }); } }}>
                   <Copy className="h-4 w-4" />
                 </Button>
@@ -2480,7 +2482,7 @@ function CustomParsersSection() {
                   <p className="text-xs text-muted-foreground font-mono mt-1">detect: {p.detectRegex?.substring(0, 60)}</p>
                   {p.matchCount > 0 && <p className="text-xs text-green-600 mt-0.5">{p.matchCount} matches</p>}
                 </div>
-                <Button size="sm" variant="ghost" onClick={() => { if (confirm("Delete this parser?")) deleteMutation.mutate(p.id); }} disabled={deleteMutation.isPending}>
+                <Button size="sm" variant="ghost" aria-label={`Delete parser ${p.id}`} onClick={() => { if (confirm("Delete this parser?")) deleteMutation.mutate(p.id); }} disabled={deleteMutation.isPending}>
                   <Trash2 className="h-4 w-4 text-red-500" />
                 </Button>
               </div>

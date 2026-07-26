@@ -1176,6 +1176,7 @@ export default function AgentsPage() {
                         variant="ghost"
                         size="sm"
                         onClick={() => copyToClipboard(opt.installCmd, "Install command")}
+                        aria-label="Copy install command"
                         data-testid="button-copy-install-cmd"
                       >
                         <Copy className="w-4 h-4" />
@@ -1796,6 +1797,7 @@ export default function AgentsPage() {
                         <Button
                           variant="ghost"
                           size="sm"
+                          aria-label={`Copy API key for agent ${agent.id}`}
                           onClick={() => copyToClipboard(agent.apiKey ?? "", "API Key")}
                         >
                           <Copy className="w-4 h-4" />

@@ -240,7 +240,7 @@ export default function AgentDetectionRules() {
                           />
                         </TableCell>
                         <TableCell className="text-right">
-                          <Button variant="ghost" size="sm" onClick={() => deleteMutation.mutate(r.id)} data-testid={`button-delete-${r.id}`}>
+                          <Button variant="ghost" size="sm" onClick={() => deleteMutation.mutate(r.id)} aria-label={`Delete detection rule ${r.id}`} data-testid={`button-delete-${r.id}`}>
                             <Trash2 className="h-4 w-4 text-red-600" />
                           </Button>
                         </TableCell>

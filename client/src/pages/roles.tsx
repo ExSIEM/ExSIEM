@@ -754,11 +754,11 @@ export default function RolesPage() {
                           </TableCell>
                           <TableCell className="text-right">
                             <div className="flex justify-end gap-2">
-                              <Button variant="ghost" size="sm" onClick={() => handleEditUser(user)} data-testid={`button-edit-user-${user.id}`}>
+                              <Button variant="ghost" size="sm" onClick={() => handleEditUser(user)} aria-label={`Edit user ${user.id}`} data-testid={`button-edit-user-${user.id}`}>
                                 <Edit className="h-4 w-4" />
                               </Button>
                               {user.id !== (currentUser as any)?.id && (
-                                <Button variant="ghost" size="sm" onClick={() => setDeletingUser(user)} data-testid={`button-delete-user-${user.id}`}>
+                                <Button variant="ghost" size="sm" onClick={() => setDeletingUser(user)} aria-label={`Delete user ${user.id}`} data-testid={`button-delete-user-${user.id}`}>
                                   <Trash2 className="h-4 w-4 text-destructive" />
                                 </Button>
                               )}

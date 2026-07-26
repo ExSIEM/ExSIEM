@@ -385,6 +385,7 @@ export default function Integrations() {
                                   deleteMutation.mutate(integration.id);
                                 }
                               }}
+                              aria-label={`Delete integration ${integration.id}`}
                               data-testid={`btn-delete-${integration.id}`}
                              disabled={deleteMutation.isPending}>
                               <Trash2 className="h-4 w-4" />

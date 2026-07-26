@@ -1875,6 +1875,7 @@ export default function OffensesPage() {
                                         <button
                                           onClick={() => deleteAttachmentMutation.mutate(attachment.id)}
                                           className="p-1 hover:bg-red-100 dark:hover:bg-red-900 rounded text-red-600"
+                                          aria-label={`Delete attachment ${attachment.id}`}
                                           data-testid={`button-delete-attachment-${attachment.id}`}
                                         >
                                           <X className="h-4 w-4" />

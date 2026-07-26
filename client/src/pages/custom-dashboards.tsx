@@ -220,6 +220,7 @@ function DashboardListView() {
                     size="sm"
                     variant="outline"
                     onClick={() => navigate(`/custom-dashboards/${dashboard.id}?edit=true`)}
+                    aria-label={`Edit dashboard ${dashboard.id}`}
                     data-testid={`button-edit-dashboard-${dashboard.id}`}
                   >
                     <Edit3 className="h-3 w-3" />

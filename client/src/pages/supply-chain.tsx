@@ -790,6 +790,7 @@ export default function SupplyChainPage() {
                                       size="sm"
                                       onClick={() => removeAllowlistMutation.mutate(entry.id)}
                                       className="h-7 w-7 p-0 text-red-500 hover:text-red-700 hover:bg-red-50"
+                                      aria-label={`Remove trusted source ${entry.hostname}`}
                                      disabled={removeAllowlistMutation.isPending}>
                                       <Trash2 className="h-3.5 w-3.5" />
                                     </Button>

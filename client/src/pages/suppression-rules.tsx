@@ -412,6 +412,7 @@ export default function SuppressionRules() {
                         variant="ghost"
                         size="icon"
                         className="text-red-500 hover:text-red-700 shrink-0"
+                        aria-label="Remove condition"
                         onClick={() => removeCondition(idx)}
                       >
                         <X className="h-4 w-4" />

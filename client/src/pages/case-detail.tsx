@@ -723,6 +723,7 @@ export default function CaseDetailPage() {
                       variant="ghost"
                       size="sm"
                       className="h-7 px-2"
+                      aria-label="Add evidence"
                       onClick={() => setAddEvidenceOpen(true)}
                     >
                       <Plus className="h-4 w-4" />
