@@ -2,6 +2,19 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.585.0] - 2026-07-26
+
+### Fixed (2.550.0 feature/button audit remediation — accessibility A11Y-001..035 + stale CI QA-002..005)
+Worked the actionable findings from the external "ExSIEM 2.550.0 – Complete Every Feature & Button Audit" (0 critical, 0 high; the tree is now 32 releases past the audited version, so several findings were already resolved).
+
+- **Accessibility (A11Y-001..035):** 35 icon-only `<Button>`/`<button>` controls (their only child is an icon — `Trash2`/`Pencil`/`Copy`/`ChevronUp`/etc., no visible text) exposed **no accessible name**, so a screen reader announced only "button". Each now carries a descriptive `aria-label` naming the action and, where in scope, the target — e.g. `Delete detection rule ${r.id}`, `"Copy install command"`, `Move pipeline rule ${r.id} up`, `Edit user ${user.id}`, `Delete attachment ${attachment.id}`, the four SOAR node-delete buttons, etc. No handler/behavior/styling changed. Pinned by **`tests/a11y-icon-button-labels.test.ts`** (34 label checks over 22 pages).
+- **Stale CI assertions (QA-002..005):** four source-invariant test files were producing **false red** because the code was refactored and the assertions weren't updated. Verified in each case that the **code is correct** and the **test was stale**, then refreshed the assertion (no production code changed): **QA-002** `ui-integration` now recognizes `lazyWithReload()`-bound route components (not only `lazy()`), so 92 routes stop reading as referencing an unimported component; **QA-003** `deception-path-collision` matches the current effective-post-update-path honeypot guard (`body.path !== undefined || willBeActive`) that closed a reactivation cross-tenant collision; **QA-004** `soar-trigger-cooldown` widened its guard slice window (7600→12000) so the `if (hasEntity)` recent-dup block — now ~8.2k chars into the lock-refactored guard — is in range again; **QA-005** `soar-wait` asserts the wait-timeout floor applies to **every** wait step (the seeder writes `timeoutSeconds=300`, so the old `&& !step.timeoutSeconds` gate never fired for shipped IR steps).
+- **Already resolved before this release (verified, no action):** **DEF-001** (OTLP remote-config schema — `enableOtlp`/`otlpPort`/`otlpBind`/`otlpMaxBodyMb` with bounds are present, fixed 2.562.0), **QA-001** (ExQL fan-out assertion → `tierFetchOldestFirst`), **QA-006** (session-secret strength gate test). The audit's `ENV-001..007` are audit-sandbox infrastructure gaps (no npm registry / Postgres / ClickHouse / browser in that environment), not code defects.
+- **Tracked (owner elected to implement):** the nine `FEAT-001..009` "incomplete feature" items (Mobile App route, Okta/Duo/Azure-AD MFA setup, backup-code policy, and the session-policy fields + Save) are being implemented as their own subsequent feature rounds.
+
+### Verified
+- **`tests/a11y-icon-button-labels.test.ts`** (new, CI-registered) + the four refreshed suites (`ui-integration`, `deception-path-collision`, `soar-trigger-cooldown`, `soar-wait`) all green. tsc clean; security-regression gate **1219/0**.
+
 ## [2.584.0] - 2026-07-26
 
 ### Added — launch readiness: a stranger can now find, understand, and install ExSIEM in 15 minutes
