@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.574.0] - 2026-07-26
+
+### Fixed (a compromised agent could rewrite its enrolled hostname on register, defeating the inventory host-binding fix)
+The vulnerability/asset reconcile (`vulnScanner.ts` `runAssetScan`/`runDependencyScan`/`runWindowsUpdateScan`) resolves and inserts findings keyed on `(tenantId, hostname)` with **no agentId FK**. The 2.55x inventory fix (F1) closed the direct forgery by attributing `POST /api/agents/inventory` to the agent's **enrolled** `agent.hostname` instead of the request body — but `POST /api/agents/register` still **unconditionally overwrote** `agent.hostname` from the body (`hostname = typeof hostname === "string" ? hostname.slice(0, 253) : agent.hostname`).
+- So the register path was an equivalent forge primitive: a compromised agent could `POST /api/agents/register {"hostname":"dc01"}` to rebind its enrolled identity to another host, then `POST /api/agents/inventory {"packages":[]}` to **resolve that host's real active CVE findings** (blinding the SIEM to genuine vulnerabilities across the tenant fleet from one foothold) or forge findings onto an arbitrary host. Tenant isolation held throughout; this was an **intra-tenant integrity** break — the exact hole the inventory fix was meant to seal, reachable one endpoint over.
+- **Fix** makes the enrolled hostname **immutable on the agent register path**: only an agent with **no** enrolled hostname adopts the body value (pinned once); an agent that already has one keeps it, and a differing body hostname is **logged and ignored** (`!= enrolled '…'; keeping enrolled identity`) rather than trusted — the same FQDN-vs-short-name tolerance the inventory handler uses. Legitimate hostname changes go through the authenticated admin route, not the machine's self-report.
+
+### Verified
+- **`tests/agent-inventory-hostname-bind.test.ts`** extended with a register section (`let nextHostname = agent.hostname`, the no-enrolled-hostname adopt guard, `hostname: nextHostname`, and the mismatch warn) — **11 passed**; reverting the register guard reproduces **4 failures**. tsc clean; gate **1219/0**; CI-registered.
+
 ## [2.573.0] - 2026-07-25
 
 ### Fixed (Go firehose ignored Suricata alert severity — a Priority-1 malware alert was downgraded on the Go lane)
