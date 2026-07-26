@@ -29,6 +29,10 @@ export const tenants = pgTable("tenants", {
   emailEnabled: boolean("email_enabled").default(true),
   autoOffenseThreshold: real("auto_offense_threshold").notNull().default(8.0), // 1-10 scale for automatic offense creation
   mfaRequired: boolean("mfa_required").default(false),
+  // Org policy: whether users may generate one-time MFA backup/recovery codes.
+  // Default true (backup codes allowed). When false, enrollment issues none and the
+  // regenerate endpoint is refused (FEAT-005).
+  allowBackupCodes: boolean("allow_backup_codes").default(true),
   // Per-tenant API quota in requests/minute. NULL → use TENANT_DEFAULT_QUOTA
   // env (default 1000/min). 0 → unlimited (trusted internal). Enforced by
   // tenantQuotaMiddleware on every /api request after tenant resolution.

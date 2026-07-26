@@ -6846,8 +6846,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // handler-less interactive control.
   const rp = read("client/src/pages/roles.tsx");
   // Wired to real backends / actions:
-  ok(/onCheckedChange=\{\(v\) => mfaPolicyMutation\.mutate\(v\)\}[\s\S]{0,90}switch-mfa-all-users/.test(rp),
+  ok(/onCheckedChange=\{\(v\) => mfaPolicyMutation\.mutate\(\{ mfaRequired: v \}\)\}[\s\S]{0,110}switch-mfa-all-users/.test(rp),
     "roles: MFA-required switch calls /api/admin/mfa-policy");
+  ok(/onCheckedChange=\{\(v\) => mfaPolicyMutation\.mutate\(\{ allowBackupCodes: v \}\)\}[\s\S]{0,110}switch-backup-codes/.test(rp),
+    "roles: backup-codes switch calls /api/admin/mfa-policy (allowBackupCodes)");
   ok(/onClick=\{exportAuditCsv\}[\s\S]{0,40}button-export-audit/.test(rp) && /const exportAuditCsv =/.test(rp),
     "roles: Export Log runs a real client-side CSV export");
   ok(/onClick=\{refreshSessions\}[\s\S]{0,40}button-refresh-sessions/.test(rp),
@@ -6866,7 +6868,7 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
      && /apiJson\("\/api\/security\/session-policy", "PUT"/.test(rp),
     "roles: Save Session Settings PUTs the real /api/security/session-policy");
   // Honestly disabled where no backend exists yet (no longer deceptive):
-  for (const t of ["button-configure-okta", "button-configure-duo", "button-configure-azure", "switch-backup-codes", "switch-totp-enabled"]) {
+  for (const t of ["button-configure-okta", "button-configure-duo", "button-configure-azure", "switch-totp-enabled"]) {
     ok(new RegExp(`disabled[\\s\\S]{0,120}${t.replace(/[-]/g, "\\-")}`).test(rp) || new RegExp(`${t}[\\s\\S]{0,4}disabled`).test(rp),
       `roles: ${t} is honestly disabled (no backend) rather than a dead control`);
   }

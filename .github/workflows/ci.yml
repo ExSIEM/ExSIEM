@@ -423,6 +423,8 @@ jobs:
         run: npx tsx tests/session-cookie-secret-hardening.test.ts
       - name: Tenant session policy — idle timeout / max concurrent / IP binding persisted + enforced (FEAT-006..009)
         run: npx tsx tests/session-policy.test.ts
+      - name: Org backup-code policy — allow/disallow one-time MFA recovery codes, enforced at both issuance points (FEAT-005)
+        run: npx tsx tests/backup-code-policy.test.ts
       - name: Bulk-export authz + audit trail (viewer can't export logs/OCSF/playbooks; backup create/download/table-export are DATA_EXPORT-audited)
         run: npx tsx tests/export-authz-audit.test.ts
       - name: custom_webhook nested-header secret hygiene (Authorization/X-Api-Key masked on read, encrypted at rest, decrypted at dispatch)

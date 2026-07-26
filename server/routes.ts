@@ -12907,7 +12907,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (!tenantId) return res.status(400).json({ error: "No tenant context" });
       const [tenant] = await db.select().from(tenantsTable).where(eq(tenantsTable.id, tenantId)).limit(1);
       if (!tenant) return res.status(404).json({ error: "Tenant not found" });
-      res.json({ mfaRequired: (tenant as any).mfaRequired || false });
+      res.json({
+        mfaRequired: (tenant as any).mfaRequired || false,
+        // Default true — backup codes are allowed unless an admin turned them off.
+        allowBackupCodes: (tenant as any).allowBackupCodes !== false,
+      });
     } catch (e: any) {
       routeLog.error(`MFA policy GET error: ${e?.message ?? String(e)}`, { stack: e?.stack });
       res.status(500).json({ error: "Failed to get MFA policy" });
@@ -12918,8 +12922,11 @@ Be specific, actionable, and concise. Use security terminology.`;
     try {
       const tenantId = req.tenantId || req.user?.tenantId;
       if (!tenantId) return res.status(400).json({ error: "No tenant context" });
-      const { mfaRequired } = req.body;
-      if (typeof mfaRequired !== 'boolean') return res.status(400).json({ error: "mfaRequired must be a boolean" });
+      const { mfaRequired, allowBackupCodes } = req.body;
+      // Both fields optional, but at least one must be present and, if present, boolean.
+      if (mfaRequired !== undefined && typeof mfaRequired !== 'boolean') return res.status(400).json({ error: "mfaRequired must be a boolean" });
+      if (allowBackupCodes !== undefined && typeof allowBackupCodes !== 'boolean') return res.status(400).json({ error: "allowBackupCodes must be a boolean" });
+      if (mfaRequired === undefined && allowBackupCodes === undefined) return res.status(400).json({ error: "Provide mfaRequired and/or allowBackupCodes" });
 
       // Lockout prevention: an admin who flips org-wide MFA on before they
       // have their own MFA set up would be unable to make any subsequent
@@ -12941,8 +12948,11 @@ Be specific, actionable, and concise. Use security terminology.`;
         }
       }
 
-      await db.update(tenantsTable).set({ mfaRequired } as any).where(eq(tenantsTable.id, tenantId));
-      auditLog(SecurityEvents.CONFIG_CHANGED, { setting: "mfaRequired", value: mfaRequired, tenantId });
+      const policyUpdate: Record<string, any> = {};
+      if (mfaRequired !== undefined) policyUpdate.mfaRequired = mfaRequired;
+      if (allowBackupCodes !== undefined) policyUpdate.allowBackupCodes = allowBackupCodes;
+      await db.update(tenantsTable).set(policyUpdate as any).where(eq(tenantsTable.id, tenantId));
+      auditLog(SecurityEvents.CONFIG_CHANGED, { setting: "mfaPolicy", value: policyUpdate, tenantId });
 
       // isAuthenticated gates on req.session.tenantMfaRequired, which is
       // snapshotted at LOGIN and never refreshed. So enabling org-wide MFA would
@@ -12964,7 +12974,7 @@ Be specific, actionable, and concise. Use security terminology.`;
         }
       }
 
-      res.json({ success: true, mfaRequired });
+      res.json({ success: true, ...policyUpdate });
     } catch (e: any) {
       routeLog.error(`MFA policy POST error: ${e?.message ?? String(e)}`, { stack: e?.stack });
       res.status(500).json({ error: "Failed to update MFA policy" });
@@ -13097,9 +13107,18 @@ Be specific, actionable, and concise. Use security terminology.`;
       }
       markTotpUsed(userId, code);
 
-      const plainCodes = Array.from({ length: 8 }, () =>
-        randomBytes(8).toString('hex').toUpperCase()
-      );
+      // Org backup-code policy (FEAT-005): only issue recovery codes when the tenant
+      // allows them; otherwise enroll TOTP with no backup codes.
+      const enTenantId = (user as any).tenantId || req.tenantId;
+      let backupAllowed = true;
+      if (enTenantId) {
+        const [enTenant] = await db.select().from(tenantsTable).where(eq(tenantsTable.id, enTenantId)).limit(1);
+        if (enTenant && (enTenant as any).allowBackupCodes === false) backupAllowed = false;
+      }
+
+      const plainCodes = backupAllowed
+        ? Array.from({ length: 8 }, () => randomBytes(8).toString('hex').toUpperCase())
+        : [];
       const hashedCodes = plainCodes.map(c => createHash('sha256').update(c).digest('hex'));
 
       await storage.updateUser(userId, {
@@ -13109,11 +13128,11 @@ Be specific, actionable, and concise. Use security terminology.`;
 
       // Audit: MFA state changes are security-relevant — this is a SIEM, so its own
       // correlation must be able to see a factor being enabled/disabled/rebound.
-      auditLog(SecurityEvents.MFA_CONFIGURATION, { action: "mfa_enabled", userId }, req);
+      auditLog(SecurityEvents.MFA_CONFIGURATION, { action: "mfa_enabled", userId, backupCodesIssued: plainCodes.length }, req);
 
       res.json({
         enabled: true,
-        backupCodes: plainCodes, // return plain codes once for user to save; store only hashes
+        backupCodes: plainCodes, // return plain codes once for user to save; store only hashes ([] when org-disabled)
         message: "MFA enabled successfully"
       });
     } catch (error: any) {
@@ -13192,6 +13211,16 @@ Be specific, actionable, and concise. Use security terminology.`;
       const user = await storage.getUser(userId);
       if (!user || !user.mfaEnabled) {
         return res.status(400).json({ message: "MFA is not enabled" });
+      }
+
+      // Org backup-code policy (FEAT-005): when the tenant disallows backup codes, the
+      // regenerate action is refused (the switch on the Access page controls this).
+      const bcTenantId = (user as any).tenantId || req.tenantId;
+      if (bcTenantId) {
+        const [bcTenant] = await db.select().from(tenantsTable).where(eq(tenantsTable.id, bcTenantId)).limit(1);
+        if (bcTenant && (bcTenant as any).allowBackupCodes === false) {
+          return res.status(403).json({ message: "Backup codes are disabled by your organization's policy." });
+        }
       }
 
       const plainCodes = Array.from({ length: 8 }, () =>

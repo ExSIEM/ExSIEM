@@ -132,16 +132,17 @@ export default function RolesPage() {
     retry: false,
   });
 
-  // Org-wide MFA policy (real backend: a single tenant `mfaRequired` flag).
-  const { data: mfaPolicy } = useQuery<{ mfaRequired: boolean }>({
+  // Org-wide MFA policy (real backend: tenant `mfaRequired` + `allowBackupCodes` flags).
+  const { data: mfaPolicy } = useQuery<{ mfaRequired: boolean; allowBackupCodes: boolean }>({
     queryKey: ["/api/admin/mfa-policy"],
     retry: false,
   });
   const mfaPolicyMutation = useMutation({
-    mutationFn: async (mfaRequired: boolean) => apiJson("/api/admin/mfa-policy", "POST", { mfaRequired }),
-    onSuccess: (_d, mfaRequired) => {
+    mutationFn: async (patch: { mfaRequired?: boolean; allowBackupCodes?: boolean }) => apiJson("/api/admin/mfa-policy", "POST", patch),
+    onSuccess: (_d, patch) => {
       queryClient.invalidateQueries({ queryKey: ["/api/admin/mfa-policy"] });
-      toast({ title: mfaRequired ? "MFA is now required for all users" : "Org-wide MFA requirement disabled" });
+      if (patch.mfaRequired !== undefined) toast({ title: patch.mfaRequired ? "MFA is now required for all users" : "Org-wide MFA requirement disabled" });
+      else if (patch.allowBackupCodes !== undefined) toast({ title: patch.allowBackupCodes ? "Backup codes allowed" : "Backup codes disabled org-wide" });
     },
     onError: (e: any) => toast({ title: "Failed to update MFA policy", description: e?.message ?? String(e), variant: "destructive" }),
   });
@@ -942,14 +943,14 @@ export default function RolesPage() {
                     <p className="font-medium">Require MFA for all users</p>
                     <p className="text-sm text-muted-foreground">All users must enable MFA on their accounts</p>
                   </div>
-                  <Switch checked={!!mfaPolicy?.mfaRequired} onCheckedChange={(v) => mfaPolicyMutation.mutate(v)} disabled={mfaPolicyMutation.isPending} data-testid="switch-mfa-all-users" />
+                  <Switch checked={!!mfaPolicy?.mfaRequired} onCheckedChange={(v) => mfaPolicyMutation.mutate({ mfaRequired: v })} disabled={mfaPolicyMutation.isPending} data-testid="switch-mfa-all-users" />
                 </div>
                 <div className="flex items-center justify-between py-2">
                   <div>
                     <p className="font-medium">Allow backup codes</p>
                     <p className="text-sm text-muted-foreground">Users can generate one-time backup codes</p>
                   </div>
-                  <Switch defaultChecked disabled title="Backup-code policy is not yet configurable" data-testid="switch-backup-codes" />
+                  <Switch checked={mfaPolicy?.allowBackupCodes !== false} onCheckedChange={(v) => mfaPolicyMutation.mutate({ allowBackupCodes: v })} disabled={mfaPolicyMutation.isPending} data-testid="switch-backup-codes" />
                 </div>
               </CardContent>
             </Card>
