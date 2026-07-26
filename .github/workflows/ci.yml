@@ -291,6 +291,8 @@ jobs:
         run: npx tsx tests/auth-login-hardening.test.ts
       - name: Detection threshold window counts by event time (no ingestion-lag miss) + grouped-rule empty-group skip
         run: npx tsx tests/detection-threshold-window.test.ts
+      - name: Grouped-rule per-group cooldown is event-time (replayed/backfilled distinct bursts aren't coalesced into one alert)
+        run: npx tsx tests/correlation-group-cooldown-event-time.test.ts
       - name: Detection unknown rule operator fails loud + closed (no silent field-blind contains)
         run: npx tsx tests/detection-unknown-operator.test.ts
       - name: UEBA detectors — password spraying detected; credential-dumping/log-clearing FPs fixed + coverage

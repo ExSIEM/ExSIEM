@@ -702,26 +702,40 @@ const ruleCounters = new Map<string, { windowStart: number }>();
 // is global to the rule row, so when rule.groupByField is set it would suppress
 // all groups after the first one fires within the time window. This in-memory map
 // tracks per-group cooldowns so host A firing doesn't suppress host B.
-// Map key: `${ruleId}:${groupValue}`, value: timestamp of last fire.
-// Entries expire after rule.timeWindowMs; the map is bounded to 10k entries.
+// Map key: `${ruleId}:${groupValue}`, value: the EVENT-time timestamp of the last
+// fire (not wall clock — see isGroupOnCooldown). The map is bounded to 10k entries.
+// Exported (with the two accessors) for tests/correlation-group-cooldown-event-time.test.ts.
 const groupLastFired = new Map<string, number>();
 const GROUP_LAST_FIRED_MAX = 10_000;
 
-function isGroupOnCooldown(ruleId: string, groupValue: string, windowMs: number): boolean {
+// The count window is anchored to the triggering event's EVENT time (see the backfill/
+// replay/lag rationale in fireIfThresholdMet), so the per-group re-fire gate MUST be
+// event-time too. A wall-clock `Date.now()` gate defeats that anchoring: two genuinely
+// distinct bursts for the same group that are an hour apart in EVENT time but arrive in
+// the same wall-clock instant on spool replay / backfill / a lagged agent flush would
+// have the second suppressed before its window is ever counted — collapsing two
+// incidents into one alert and masking the true scope/timeline (an evasion an attacker
+// can induce by forcing ingestion lag). `evtMs` is the event-time anchor; abs() so an
+// out-of-order replay (a newer event processed before an older one) doesn't wrongly
+// suppress the older burst. For live traffic evtMs ≈ now, so this is identical to the
+// old wall-clock behavior — the change only affects lagged/replayed data.
+function isGroupOnCooldown(ruleId: string, groupValue: string, windowMs: number, evtMs: number): boolean {
   const key = `${ruleId}:${groupValue}`;
   const lastFired = groupLastFired.get(key);
-  return lastFired !== undefined && Date.now() - lastFired < windowMs;
+  return lastFired !== undefined && Math.abs(evtMs - lastFired) < windowMs;
 }
 
-function markGroupFired(ruleId: string, groupValue: string): void {
+function markGroupFired(ruleId: string, groupValue: string, evtMs: number): void {
   const key = `${ruleId}:${groupValue}`;
   if (groupLastFired.size >= GROUP_LAST_FIRED_MAX) {
     // Evict the oldest entry to bound memory usage
     const oldest = groupLastFired.keys().next().value;
     if (oldest) groupLastFired.delete(oldest);
   }
-  groupLastFired.set(key, Date.now());
+  groupLastFired.set(key, evtMs);
 }
+
+export { isGroupOnCooldown, markGroupFired };
 
 // Map a condition field to its security_logs column, with a numeric flag.
 // Fields that aren't real columns (e.g. bytesOut lives in JSONB) return undefined
@@ -981,7 +995,10 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
   // `windowStart` above still gates the rule's last_triggered cooldown, which is a
   // wall-clock concept.)
   const evtMs = new Date((log as any).timestamp ?? Date.now()).getTime();
-  const countWindowStart = new Date((Number.isNaN(evtMs) ? Date.now() : evtMs) - rule.timeWindowMs);
+  // Single event-time anchor reused by the count window AND the per-group cooldown, so
+  // both agree on the same time domain (the whole point of the anchoring below).
+  const evtAnchorMs = Number.isNaN(evtMs) ? Date.now() : evtMs;
+  const countWindowStart = new Date(evtAnchorMs - rule.timeWindowMs);
 
   // The window count is now computed by evaluating the COMPLETE rule against the
   // candidate rows in memory (see below), not by an approximate single-condition
@@ -1008,8 +1025,9 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
     // attributed to a group, FAIL CLOSED (don't fire) — never count tenant-wide.
     groupVal = resolveEntryField(log, rule.groupByField);
     if (!groupVal) return;
-    // Per-group cooldown (the rule's global last_triggered can't express it).
-    if (isGroupOnCooldown(rule.id, groupVal, rule.timeWindowMs)) return;
+    // Per-group cooldown (the rule's global last_triggered can't express it),
+    // measured in EVENT time so replayed/backfilled distinct bursts aren't coalesced.
+    if (isGroupOnCooldown(rule.id, groupVal, rule.timeWindowMs, evtAnchorMs)) return;
     usePerGroup = true;
     // When the group maps to a real column, narrow the candidate fetch in SQL as a
     // pure optimization; the authoritative grouping is done in memory below.
@@ -1020,7 +1038,7 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
   // Cap the count window at the trigger event's own time (see the backfill note in
   // the fetch below): for live traffic evtMs ≈ now, so this is a no-op; it only
   // fences off backfill/replay/clock-skew over-counts.
-  const evtEnd = new Date(Number.isNaN(evtMs) ? Date.now() : evtMs);
+  const evtEnd = new Date(evtAnchorMs);
 
   // ── Accurate window count via in-memory FULL-rule evaluation ────────────────
   // F-001: the old SQL count built a predicate from ONLY the first condition and
@@ -1107,7 +1125,7 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
     // of truth and only counts a real INSERT (after rule/alert suppression and the
     // ON-CONFLICT dedup gate). Counting on the threshold-fire double-counted genuine
     // alerts and over-counted every suppressed/deduped fire.
-    if (usePerGroup && groupVal) markGroupFired(rule.id, groupVal);
+    if (usePerGroup && groupVal) markGroupFired(rule.id, groupVal, evtAnchorMs);
 
     // F-001/F-008 (evidence completeness + accuracy): the offense/alert preserves
     // EVERY contributing event as evidence — and it is now the EXACT set of in-memory
