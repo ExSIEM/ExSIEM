@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.573.0] - 2026-07-25
+
+### Fixed (Go firehose ignored Suricata alert severity — a Priority-1 malware alert was downgraded on the Go lane)
+Continuing the Go↔Node parser-parity audit of the 500K-EPS firehose (`go-processor`) against the Node reference (`server/logParsers.ts`), the **Suricata EVE** alert `level` was found to diverge: Go hard-coded `level="warn"` for **every** alert and never read `alert.severity`, while Node buckets `severity <= 1 → error`, `== 2 → warn`, else / **absent → info**.
+- So a **Priority-1 (severity 1) alert** — a Cobalt Strike beacon / exploit, the whole point of IDS — was downgraded **error → warn** on the Go lane only, and a severity-3 / severity-absent alert was inflated **info → warn**. Any `level >= error` alerting / retention / routing gate fired **non-deterministically depending on which lane claimed the line**. The parity harness only diffs src/dst/port/user, and the single corpus Suricata alert happened to be severity 2 (the one value that coincidentally agreed), so CI was blind to it.
+- Go also never populated `port`/`protocol` (Node sets `dest_port`/`proto`) and used a blanket `category="ids"` for all event types (Node: alert→ids, dns→dns, http→web).
+- **Fix** mirrors Node exactly: bucket `level` by `alert.severity` (absent → info, not warn), set per-event-type category, populate `Port` from `dest_port` and `Protocol` from `proto`, and build the message as signature-or-arrow-form. `Action` is intentionally left empty — Node's final action verb is **normalized downstream** (`allowed→allow`, default→`detect`) and the Go lane doesn't run that normalizer, so emitting the raw action would create a *new* divergence; empty is parity-safe. Verified field-by-field against the **actual bundled Node parser** across severity 1/2/3/absent + dns/http events.
+
+### Verified
+- **`go-processor/internal/parser/suricata_level_test.go`** (5 severity cases + 3 event-type cases) under `go test ./...`; **2 corpus fixtures** (severity 1 + 3) so the parity harness enforces `port`; **2 Go-source gate invariants**. Parity harness **0 mis-claims**; gate **1219/0**; `go build`/`vet`/`test` clean; tsc clean. Reverting the bucketing reproduces the blanket `warn`.
+
 ## [2.572.0] - 2026-07-25
 
 ### Fixed (unguarded numeric params reached the DB as NaN / a negative bound — 500s and wrong result windows)
