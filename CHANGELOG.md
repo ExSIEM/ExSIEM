@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.577.0] - 2026-07-26
+
+### Fixed (IOC enrichment negative-cache poisoning — a transient VirusTotal/AbuseIPDB 429 pinned a "clean" verdict on a malicious indicator for an hour)
+A threat-intel / IOC-enrichment audit found that `iocEnrichmentService.ts` cached a **degraded** verdict with the same authoritative TTL as a real one.
+- `queryVirusTotal` / `queryAbuseIPDB` return **`null`** (a *fulfilled* value) on **every** non-success — HTTP 429 rate-limit, 5xx, and network/timeout — not just a real 404. So a rate-limited or timed-out call is **indistinguishable from "clean."** When external feeds are configured but every call fails (`successful.length === 0`), `enrichIndicator` falls back to `localHeuristic` (which returns `{malicious:false, confidence:0}` for an ordinary public IP) and then cached that fallback **unconditionally at the full 1-hour `CACHE_TTL_MS`**.
+- **Impact:** VirusTotal's free tier allows only ~4 requests/min, so 429s are routine under any real ingest load. A genuinely malicious IP (botnet C2) enriched during a 429 → `null` → heuristic `{malicious:false}` → cached "clean" for **an hour**. For that hour every read (`getEnrichment`, analyst triage UI, alert enrichment) served the pinned clean verdict **without ever re-querying** the feed — the real "malicious" answer never fetched. The code never distinguished "the API authoritatively said clean" from "the API was unreachable."
+- **Fix:** mark the feeds-configured-but-all-failed result **degraded** and cache it with a short **`DEGRADED_CACHE_TTL_MS` (1 min)** so the next lookup re-queries once the feed recovers, instead of pinning an unverified verdict for the hour. An **authoritative** verdict (a feed answered) and the **no-keys-configured** heuristic (the intended steady state, explicitly *not* degraded) keep the full 1-hour TTL. `cacheSet` now takes an optional `ttlMs`. (The `null`-return contract also can't tell an authoritative 404 from a transient failure; short-TTLing that case too errs safe — a slightly sooner re-query, never a pinned wrong verdict.)
+
+### Verified
+- **`tests/ioc-enrichment-degraded-cache-ttl.test.ts`** — behavioral: mocks `global.fetch` (no DB — `enrichIndicator` is called without a tenantId, so the heuristic never queries `security_logs`) and reads the applied cache TTL via a test-only peek. A 429 → the degraded verdict carries a **short** TTL (≤ 5 min, measured 60 s); a real VirusTotal detection → **malicious** with the **long** TTL (≥ 30 min, measured 1 h); degraded strictly shorter than authoritative. **6 passed**; reverting to the full TTL on the degraded path reproduces **2 failures** (the degraded entry carries ~1 h). tsc clean; gate **1219/0**.
+
 ## [2.576.0] - 2026-07-26
 
 ### Fixed (grouped correlation rules coalesced replayed/backfilled distinct bursts into one alert — an event-time/wall-clock domain mismatch)
