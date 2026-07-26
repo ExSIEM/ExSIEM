@@ -424,7 +424,11 @@ while ((m = importRe.exec(appTsx)) !== null) {
   }
 }
 // Also detect lazy()-bound components: `const Foo = lazy(() => import("..."))`
-const lazyRe = /(?:const|let|var)\s+(\w+)\s*=\s*lazy\s*\(/g;
+// App.tsx binds routes via lazyWithReload() (a lazy() wrapper that retries a failed
+// dynamic import once), so match both lazy( and lazyWithReload( — otherwise every
+// lazyWithReload-bound page reads as "unimported" and every route referencing it
+// falsely fails (QA-002).
+const lazyRe = /(?:const|let|var)\s+(\w+)\s*=\s*lazy(?:WithReload)?\s*\(/g;
 while ((m = lazyRe.exec(appTsx)) !== null) imported.add(m[1]);
 // Components defined locally in App.tsx (small inline wrappers) count as
 // available too.

@@ -44,8 +44,12 @@ ok(/await assertHoneypotPathAvailable\(data\.path, data\.tenantId\)/.test(eng),
 
 const patch = routes.slice(routes.indexOf('app.patch("/api/deception/honeypots/:id"'),
                            routes.indexOf('app.delete("/api/deception/honeypots/:id"'));
-ok(/if \(body\.path !== undefined\)\s*\{\s*await assertHoneypotPathAvailable\(body\.path, tenantId\)/.test(patch),
-  "PATCH runs the guard when a path change is requested (no bypass)");
+// The guard now runs on the EFFECTIVE post-update path: a path change OR a
+// reactivation ({isActive:true} with no path) must be checked, since reactivating a
+// decoy onto a path another tenant has since taken is the cross-tenant collision this
+// guard prevents. (Old test expected the weaker body.path-only form — QA-003.)
+ok(/if \(body\.path !== undefined \|\| willBeActive\)\s*\{\s*await assertHoneypotPathAvailable\(effectivePath, tenantId\)/.test(patch),
+  "PATCH runs the guard on the effective path when a path change OR reactivation is requested (no bypass)");
 ok(patch.indexOf("assertHoneypotPathAvailable") < patch.indexOf("db\n") ||
    patch.indexOf("assertHoneypotPathAvailable") < patch.indexOf(".update(honeypots)"),
   "the PATCH guard runs before the update");

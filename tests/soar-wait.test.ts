@@ -141,8 +141,12 @@ console.log("\n=== source invariants: the real engine matches ===");
 {
   const eng = read("server/soarEngine.ts");
   ok(/const MAX_WAIT_MS = 300_000;/.test(eng), "MAX_WAIT_MS constant defined (5 min)");
-  ok(/if \(step\.actionType === "wait" && !step\.timeoutSeconds\)/.test(eng),
-    "wait steps with no explicit timeout get a floored step timeout");
+  // The floor applies to EVERY wait step, not only those with no timeoutSeconds: the
+  // seeder writes timeoutSeconds=300 for wait steps that omit it, so the old
+  // `&& !step.timeoutSeconds` gate never fired for the shipped IR wait steps and their
+  // intentional pause raced the 300s step-timeout and was recorded as failed (QA-005).
+  ok(/if \(step\.actionType === "wait"\) \{/.test(eng),
+    "EVERY wait step floors its step timeout to the (capped) wait duration");
   ok(/stepTimeoutMs = Math\.max\(stepTimeoutMs, waitMs \+ 5_000\)/.test(eng),
     "the floor = capped wait + 5s margin");
   ok(/signal\?\.addEventListener\("abort", \(\) => \{ clearTimeout\(t\); resolve\(\); \}/.test(eng),

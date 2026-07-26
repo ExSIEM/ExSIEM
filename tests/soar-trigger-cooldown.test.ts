@@ -89,7 +89,11 @@ console.log("\n=== source invariants: the real engine matches ===");
 {
   const eng = read("server/soarEngine.ts");
   const guardStart = eng.indexOf("let dedupExecutionId: string | null = null;");
-  const guard = eng.slice(guardStart, guardStart + 7600);
+  // Window must span the whole dedup guard through the `if (hasEntity)` recent-dup
+  // block. The lock-refactor grew the guard past the old 7600-char window, so the
+  // hasEntity block (now ~8.2k chars in) fell outside the slice and its two assertions
+  // failed spuriously (QA-004). 12000 comfortably covers it.
+  const guard = eng.slice(guardStart, guardStart + 12000);
   ok(guardStart > 0, "found the dedup guard");
   ok(!/let dedupExecutionId: string \| null = null;\s*if \(entity\.id\)/.test(eng),
     "the guard is NO LONGER gated on `if (entity.id)`");
