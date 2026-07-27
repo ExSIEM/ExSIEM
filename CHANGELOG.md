@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.592.0] - 2026-07-26
+
+### Fixed (CEF parser field-injection — attacker forged sourceIp/user via data embedded in a value)
+A log-parser audit found `parseCEF` (`server/logParsers.ts`) located extension field boundaries with `\b(\w+)=` — **every** `word=` substring anywhere in the extension string — with no CEF value-escaping and no space delimiting. CEF extensions are **space-delimited** `key=value` pairs, and a WAF/proxy that emits CEF typically places the raw HTTP request URL (query string included) into `request=`.
+- **Exploit:** an attacker sends a request *through a trusted appliance* and chooses the URL: `request=http://site/login?u=x&src=10.0.0.1&suser=root act=blocked`. The tokenizer found `&src=` and `&suser=` (the `&`/`?` form `\b` word boundaries) and promoted them to `extensions.src`/`suser`, so the security event got **`sourceIp = 10.0.0.1`** and **`user = root`** — attacker-chosen — and the real `request` URL was truncated at the first embedded `key=`. `sourceIp`/`user` feed detection/suppression/SOAR keying (`COUNT_CLAUSE_COL`), so the attacker could **frame an innocent host** (SOAR auto-blocks the wrong IP), **evade a brute-force/scan threshold** by varying `src` per request so no real IP reaches the count, or **spoof `user`** for a suppression/allowlist match.
+- **Fix:** require an extension key boundary to be preceded by **whitespace (or the start)** — `/(?:^|\s)(\w+)=/` — matching CEF's actual space-delimited format. `&src=`/`?u=` inside a value are preceded by `&`/`?`, so they stay part of the value; the genuine space-delimited keys still parse (and the real `request` URL is preserved whole, fixing the truncation too).
+
+### Verified
+- **`tests/cef-extension-injection.test.ts`** — behavioral through the exported `parseLogLine`: the malicious WAF `request=` line no longer forges `sourceIp`/`user`; a legitimate space-delimited CEF line still parses `src`/`dst`/`suser`/`dpt`/`act` correctly; a value containing an un-spaced `=` (a URL) stays whole. **10 passed**; reverting to `\b(\w+)=` reproduces the `user=root` forgery. tsc clean; security-regression gate **1219/0**.
+
 ## [2.591.0] - 2026-07-26
 
 ### Fixed (native logins were never recorded in session_audit — max-concurrent cap inert + sessions invisible on the default install)
