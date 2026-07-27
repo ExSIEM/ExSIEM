@@ -105,7 +105,7 @@ export function isAllowedWebhookUrl(raw: string): boolean {
 import { integrationConnectors } from '@shared/schema';
 import { eq, and, sql } from 'drizzle-orm';
 import { MailService } from '@sendgrid/mail';
-import { isEncrypted, decryptField } from './security';
+import { isEncrypted, decryptField, decryptWebhookEndpoint } from './security';
 
 const mailService = new MailService();
 if (process.env.SENDGRID_API_KEY) {
@@ -125,6 +125,11 @@ export const INTEGRATION_SECRET_KEYS = [
   // (unlike every other provider secret) — now encrypted at rest on write / decrypted
   // at the dispatch boundary like the rest.
   'authToken',
+  // A chat webhook's config.webhookUrl embeds an unguessable bearer token (posting to
+  // it IS the credential). It was masked on read but persisted PLAINTEXT — now encrypted
+  // at rest / decrypted at the dispatch boundary like every other secret. (The top-level
+  // apiEndpoint COLUMN, an alternate delivery target, is handled by encryptWebhookEndpoint.)
+  'webhookUrl',
 ];
 // A custom_webhook's free-form `config.headers` is an escape hatch for secrets:
 // an operator can put `Authorization: Bearer …` / `X-Api-Key: …` there instead of
@@ -1021,6 +1026,10 @@ export async function sendNotificationToAllIntegrations(
 
       // Decrypt credential sub-keys once here so every sender below gets plaintext.
       const config = decryptConfigSecrets(connector.config as Record<string, any>);
+      // The apiEndpoint column is a bearer secret for webhook providers and is encrypted
+      // at rest — decrypt it here so the senders below fetch the real URL (dual-read: a
+      // legacy plaintext value passes through).
+      const apiEndpoint = decryptWebhookEndpoint(connector.apiEndpoint);
       let result: IntegrationResult;
 
       // Per-destination circuit breaker (opt-in, OUTBOUND_BREAKER_ENABLED). Every
@@ -1042,22 +1051,22 @@ export async function sendNotificationToAllIntegrations(
       try {
         switch (connector.provider) {
           case 'slack':
-            result = await sendSlackNotification(connector.apiEndpoint || config.webhookUrl, payload);
+            result = await sendSlackNotification(apiEndpoint || config.webhookUrl, payload);
             break;
           case 'discord':
-            result = await sendDiscordNotification(connector.apiEndpoint || config.webhookUrl, payload);
+            result = await sendDiscordNotification(apiEndpoint || config.webhookUrl, payload);
             break;
           case 'teams':
-            result = await sendTeamsNotification(connector.apiEndpoint || config.webhookUrl, payload);
+            result = await sendTeamsNotification(apiEndpoint || config.webhookUrl, payload);
             break;
           case 'telegram':
             result = await sendTelegramNotification(config.botToken, config.chatId, payload);
             break;
           case 'mattermost':
-            result = await sendMattermostNotification(connector.apiEndpoint || config.webhookUrl, payload);
+            result = await sendMattermostNotification(apiEndpoint || config.webhookUrl, payload);
             break;
           case 'custom_webhook':
-            result = await sendCustomWebhook(connector.apiEndpoint || config.webhookUrl, payload, config);
+            result = await sendCustomWebhook(apiEndpoint || config.webhookUrl, payload, config);
             break;
           case 'email_smtp':
             result = await sendEmailNotification(config as any, payload);
@@ -1078,7 +1087,7 @@ export async function sendNotificationToAllIntegrations(
             result = await sendNtfyNotification(config as any, payload);
             break;
           case 'google_chat':
-            result = await sendGoogleChatNotification(connector.apiEndpoint || config.webhookUrl, payload);
+            result = await sendGoogleChatNotification(apiEndpoint || config.webhookUrl, payload);
             break;
           case 'victorops':
           case 'splunk_on_call':
@@ -1148,7 +1157,8 @@ export async function testIntegrationConnection(
   };
 
   // Decrypt credential sub-keys once so the per-provider reads below get plaintext.
-  connector = { ...connector, config: decryptConfigSecrets(connector.config) };
+  // Includes the apiEndpoint bearer secret for webhook providers (dual-read).
+  connector = { ...connector, apiEndpoint: decryptWebhookEndpoint(connector.apiEndpoint), config: decryptConfigSecrets(connector.config) };
 
   switch (connector.provider) {
     case 'slack':

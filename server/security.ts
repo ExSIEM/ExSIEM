@@ -738,6 +738,35 @@ export function isEncrypted(value: string): boolean {
   return /^[0-9a-f]{32}:[0-9a-f]{24}:[0-9a-f]{32}:[0-9a-f]+$/.test(value);
 }
 
+// Chat/webhook providers whose top-level `apiEndpoint` column is itself a BEARER SECRET
+// — a Slack/Discord/Teams/Mattermost/custom incoming-webhook URL embeds an unguessable
+// token, so possession of the URL = the ability to post. These endpoints must be
+// encrypted at rest like every other integration secret (they were previously stored
+// plaintext while being masked on read — a DB/backup/replica leak exposed them). Kept in
+// lockstep with the WEBHOOK_SECRET_PROVIDERS masking sets in integrationRoutes/productionSiem.
+export const WEBHOOK_SECRET_PROVIDERS = new Set(['slack', 'discord', 'teams', 'mattermost', 'custom_webhook']);
+
+/**
+ * Encrypt a connector's `apiEndpoint` at rest ONLY for webhook-secret providers (a
+ * generic REST base URL for other providers is not a credential). Idempotent
+ * (already-ciphertext passes through) and a no-op for empty/non-webhook values, so it is
+ * safe to call on every write. Callers must have already restored a resubmitted
+ * "••••••••" mask sentinel and run the SSRF check on the plaintext before calling this.
+ */
+export function encryptWebhookEndpoint(provider: string | null | undefined, value: any): any {
+  if (typeof value !== 'string' || value.length === 0) return value;
+  if (!provider || !WEBHOOK_SECRET_PROVIDERS.has(provider)) return value;
+  if (isEncrypted(value)) return value;
+  return encryptField(value);
+}
+
+/** Dual-read companion: decrypt an `apiEndpoint` if it is ciphertext, else pass legacy
+ * plaintext through unchanged — so existing plaintext rows keep dispatching while new
+ * writes are encrypted. Call at every network read of a connector's apiEndpoint. */
+export function decryptWebhookEndpoint(value: any): any {
+  return (typeof value === 'string' && isEncrypted(value)) ? decryptField(value) : value;
+}
+
 // Dual-read for the TOTP seed at rest: new secrets are stored via encryptField
 // (AES-256-GCM), but rows written before encryption hold a raw base32 seed. Return
 // the decrypted base32 when the stored value is ciphertext, else pass the legacy

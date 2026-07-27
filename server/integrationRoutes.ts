@@ -8,13 +8,16 @@ import { integrationConnectors, insertIntegrationConnectorSchema } from '@shared
 import { eq, and, desc } from 'drizzle-orm';
 import { z } from 'zod';
 import { testIntegrationConnection, sendNotificationToAllIntegrations, isAllowedWebhookUrl, INTEGRATION_SECRET_KEYS, isSensitiveHeaderName } from './integrationService';
-import { encryptField, isEncrypted } from './security';
+import { encryptField, isEncrypted, encryptWebhookEndpoint } from './security';
 
 // Encrypt credential sub-keys in a connector `config` at rest. Idempotent: a value
 // already in ciphertext form (isEncrypted) is left as-is, so re-saving a masked/
 // unchanged config never double-encrypts. Mirrors decryptConfigSecrets on the read
-// side (integrationService). webhookUrl/apiEndpoint are URLs (SSRF-checked, used as
-// fetch targets) and are intentionally NOT in the secret-key set.
+// side (integrationService). config.webhookUrl IS now in INTEGRATION_SECRET_KEYS (a chat
+// webhook URL embeds a bearer token), and the top-level apiEndpoint COLUMN is encrypted
+// separately via encryptWebhookEndpoint for webhook providers — both were previously
+// stored plaintext while masked on read. SSRF/mask-restore run on plaintext first, then
+// encryption is the last step before persistence.
 export function encryptConfigSecrets(
   config: Record<string, any> | null | undefined,
   existingConfig?: Record<string, any> | null | undefined,
@@ -171,7 +174,9 @@ router.post('/', isAuthenticated, requireAdmin, async (req: Request, res: Respon
         connectorType: data.connectorType,
         provider: data.provider,
         isEnabled: data.isEnabled,
-        apiEndpoint: data.apiEndpoint,
+        // Encrypt the apiEndpoint bearer secret for webhook providers (SSRF-checked on
+        // plaintext above); non-webhook endpoints pass through unchanged.
+        apiEndpoint: encryptWebhookEndpoint(data.provider, data.apiEndpoint),
         config: encryptConfigSecrets(data.config) as any,
         status: 'configuring',
       })
@@ -226,13 +231,22 @@ router.patch('/:id', isAuthenticated, requireAdmin, async (req: Request, res: Re
       validation.data.apiEndpoint = (existing as any)?.apiEndpoint;
     }
 
-    // Validate any webhook URL / apiEndpoint stored at write time
+    // Validate any webhook URL / apiEndpoint stored at write time. A resubmitted-masked
+    // value was already restored above to the stored (now ENCRYPTED) value — skip the
+    // SSRF re-check on ciphertext (it was validated as plaintext at its original write;
+    // isAllowedWebhookUrl on a ciphertext blob would 400 every unchanged edit).
     const patchWebhookUrl = (validation.data.config as any)?.webhookUrl;
-    if (patchWebhookUrl && !isAllowedWebhookUrl(String(patchWebhookUrl))) {
+    if (patchWebhookUrl && !isEncrypted(String(patchWebhookUrl)) && !isAllowedWebhookUrl(String(patchWebhookUrl))) {
       return res.status(400).json({ error: 'Webhook URL in config is not allowed (private/loopback addresses blocked)' });
     }
-    if (validation.data.apiEndpoint && !isAllowedWebhookUrl(String(validation.data.apiEndpoint))) {
+    if (validation.data.apiEndpoint && !isEncrypted(String(validation.data.apiEndpoint)) && !isAllowedWebhookUrl(String(validation.data.apiEndpoint))) {
       return res.status(400).json({ error: 'apiEndpoint URL is not allowed (private/loopback addresses blocked)' });
+    }
+    // Encrypt a CHANGED apiEndpoint (plaintext) for webhook providers before persisting;
+    // an unchanged (mask-restored, already-encrypted) value passes through (idempotent).
+    if (validation.data.apiEndpoint !== undefined) {
+      const prov = (validation.data as any).provider ?? (existing as any).provider;
+      validation.data.apiEndpoint = encryptWebhookEndpoint(prov, validation.data.apiEndpoint);
     }
 
     // MERGE the config jsonb over the stored one — never full-replace it. A blind

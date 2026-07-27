@@ -4,6 +4,7 @@ import { workerId } from "../cluster";
 import { isAuthenticated } from "../auth";
 import { requireContentDev, requireAdmin, requireAnalyst } from "../rbac";
 import { createChildLogger } from "../logger";
+import { encryptWebhookEndpoint, decryptWebhookEndpoint } from "../security";
 import { isSafeRegex } from "../customParserEngine";
 import { batchLogWriter } from "../batchLogWriter";
 import { normalizeLog } from "../logNormalizer";
@@ -3481,8 +3482,16 @@ router.post("/integrations", isAuthenticated, requireAdmin, enforceTenantIsolati
       return res.status(400).json({ error: "Validation failed", details: validation.error.errors });
     }
     
+    // Encrypt the webhook bearer secrets (apiEndpoint column + config.webhookUrl) at rest
+    // for webhook providers; other fields pass through. Mirrors integrationRoutes.
+    const cfgIn = (validation.data as any).config;
+    const encConfig = (cfgIn && typeof cfgIn === 'object')
+      ? { ...cfgIn, ...(typeof cfgIn.webhookUrl === 'string' ? { webhookUrl: encryptWebhookEndpoint((validation.data as any).provider, cfgIn.webhookUrl) } : {}) }
+      : cfgIn;
     const [connector] = await db.insert(integrationConnectors).values({
       ...validation.data,
+      apiEndpoint: encryptWebhookEndpoint((validation.data as any).provider, (validation.data as any).apiEndpoint),
+      config: encConfig,
       tenantId,
       createdBy: userId
     }).returning();
@@ -3528,8 +3537,10 @@ router.post("/integrations/:id/test", isAuthenticated, requireAdmin, enforceTena
     // ONLY configuring→active promotion and the dispatcher sends only to 'active'
     // connectors — could never receive a single alert.
     const config = (connector.config as Record<string, string>) ?? {};
-    const testUrl = config.webhookUrl || config.instanceUrl || config.hecUrl || config.elasticsearchUrl
-      || (connector.apiEndpoint as string | undefined) || config.baseUrl || config.url || config.endpoint || config.host;
+    // webhookUrl / apiEndpoint are bearer secrets encrypted at rest — decrypt (dual-read:
+    // legacy plaintext passes through) before probing reachability.
+    const testUrl = decryptWebhookEndpoint(config.webhookUrl) || config.instanceUrl || config.hecUrl || config.elasticsearchUrl
+      || decryptWebhookEndpoint(connector.apiEndpoint) || config.baseUrl || config.url || config.endpoint || config.host;
     let reachable = false;
     let reachError = "";
 
@@ -3625,8 +3636,21 @@ router.patch("/integrations/:id", isAuthenticated, requireAdmin, enforceTenantIs
       return res.status(404).json({ error: "Integration not found" });
     }
     const patchData: any = { ...validation.data };
+    const provForEnc = patchData.provider ?? (existing as any).provider;
+    // A resubmitted masked apiEndpoint / config.webhookUrl ("••••••••") means "unchanged":
+    // restore the stored value so the sentinel doesn't clobber the real secret, then
+    // encrypt a genuinely-changed value (idempotent on an already-encrypted/restored one).
+    if (patchData.apiEndpoint === '••••••••') patchData.apiEndpoint = (existing as any).apiEndpoint;
     if (validation.data.config !== undefined) {
       patchData.config = { ...(existing.config as Record<string, unknown> ?? {}), ...(validation.data.config as Record<string, unknown>) };
+      const exCfg = (existing.config as Record<string, any>) ?? {};
+      if ((patchData.config as any).webhookUrl === '••••••••') (patchData.config as any).webhookUrl = exCfg.webhookUrl;
+      if (typeof (patchData.config as any).webhookUrl === 'string') {
+        (patchData.config as any).webhookUrl = encryptWebhookEndpoint(provForEnc, (patchData.config as any).webhookUrl);
+      }
+    }
+    if (patchData.apiEndpoint !== undefined) {
+      patchData.apiEndpoint = encryptWebhookEndpoint(provForEnc, patchData.apiEndpoint);
     }
 
     const [connector] = await db.update(integrationConnectors)

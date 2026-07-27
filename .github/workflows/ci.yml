@@ -465,6 +465,8 @@ jobs:
         run: npx tsx tests/sso-email-rebind-guard.test.ts
       - name: Cloud-side SSRF TOCTOU migration (CSV import/testAiModel/Okta/Duo/aiService now connect-time-pinned via guardedFetch)
         run: npx tsx tests/ssrf-toctou-guardedfetch.test.ts
+      - name: Webhook URLs are encrypted at rest (Slack/Discord/Teams/Mattermost bearer secrets — both surfaces, dual-read)
+        run: npx tsx tests/webhook-secret-at-rest.test.ts
       - name: Web-Push send is connect-time-pinned (guardedHttpsAgent) + re-validated, closing the one un-guarded outbound SSRF/rebind target
         run: npx tsx tests/webpush-ssrf-pin.test.ts
       - name: Cloud log-source PATCH preserves stored pollCredentials secrets (blank/masked resubmit doesn't wipe the credential)

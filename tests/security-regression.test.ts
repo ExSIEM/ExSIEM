@@ -438,7 +438,9 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // apiEndpoint webhook secret), not the raw {...row, config: sanitizeConfig(...)}.
   ok(!/json\(\{\s*\.\.\.(?:connector|updated),\s*config:\s*sanitizeConfig\(/.test(ir),
     "integrationRoutes.ts: create/patch/toggle must use sanitizeConnector (raw ...row spread leaks the apiEndpoint webhook secret)");
-  ok(/data\.apiEndpoint && !isAllowedWebhookUrl\(/.test(ir) && /validation\.data\.apiEndpoint && !isAllowedWebhookUrl\(/.test(ir),
+  // PATCH now guards the SSRF re-check with !isEncrypted (an unchanged, mask-restored
+  // apiEndpoint is ciphertext at rest — validated as plaintext at its original write).
+  ok(/data\.apiEndpoint && !isAllowedWebhookUrl\(/.test(ir) && /validation\.data\.apiEndpoint && !isEncrypted\(String\(validation\.data\.apiEndpoint\)\) && !isAllowedWebhookUrl\(/.test(ir),
     "integrationRoutes.ts: apiEndpoint must be public-URL validated at write time (SSRF defense-in-depth)");
 }
 
@@ -2817,7 +2819,10 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // PATCH full-replaced the config jsonb, and the edit form sends config:{} on a
   // name-only change, wiping stored webhookUrl/apiKey/etc. Test must check the provider
   // URL keys; PATCH must MERGE config onto the existing row.
-  ok(/const testUrl = config\.webhookUrl \|\| config\.instanceUrl \|\| config\.hecUrl \|\| config\.elasticsearchUrl/.test(ps) &&
+  // webhookUrl / apiEndpoint are bearer secrets encrypted at rest, so the Test read now
+  // wraps them in decryptWebhookEndpoint (dual-read) — the per-provider key resolution is
+  // unchanged otherwise.
+  ok(/const testUrl = decryptWebhookEndpoint\(config\.webhookUrl\) \|\| config\.instanceUrl \|\| config\.hecUrl \|\| config\.elasticsearchUrl/.test(ps) &&
      /patchData\.config = \{ \.\.\.\(existing\.config as Record<string, unknown> \?\? \{\}\), \.\.\.\(validation\.data\.config as Record<string, unknown>\) \}/.test(ps),
     "productionSiem.ts: integration Test must resolve the per-provider URL keys (webhookUrl/instanceUrl/hecUrl/elasticsearchUrl) so webhook connectors can activate, and PATCH must MERGE the config jsonb (not full-replace, which wipes credentials on a name-only edit)");
 }
