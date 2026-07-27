@@ -2,6 +2,28 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.624.0] - 2026-07-27
+
+### Fixed (local privilege escalation to root: the update/rollback helpers kept their state in a path the service user owns)
+`exsiem-update` and `exsiem-rollback` both run as **root** and both read and write inside their snapshot dir. That dir was `${INSTALL_DIR}-backups` — which `install.sh` chowns to `SERVICE_USER`. So the deliberately sandboxed `exsiem` account (`User=exsiem`, `NoNewPrivileges=true`, `ProtectSystem=strict`) held a root-write primitive against the very boundary that unit asserts. Three distinct legs:
+- **Source.** Owning the **parent** grants rename/delete on its children regardless of who created them, so the service user could swap in its own `pre-update-<ts>` directory between root's `mkdir -p` and its copies, or pre-seed `schema.sql` / `git-commit.txt` as symlinks that root's `>` redirects then wrote through.
+- **Destination.** `cp "$BACKUP_DIR/.env" "$INSTALL_DIR/.env"` runs on **every** update and **every** rollback. `INSTALL_DIR` is service-user owned, so `$INSTALL_DIR/.env` can be replaced with a symlink to any root-owned file; GNU `cp` follows an existing destination symlink and preserves the target's mode. Pointed at `/etc/cron.hourly/exsiem-logrotate` — a root-owned, mode-755 script `install.sh` itself creates and cron runs as root hourly — the next routine `sudo exsiem-update` becomes **root code execution**.
+- **Steering.** `TIMESTAMP="${1:-$(cat /tmp/exsiem-last-update-timestamp)}"`. After a reboot clears `/tmp` any local user could seed that file, and the value was pasted straight into a path with no validation, so `../../..` walked `BACKUP_DIR` anywhere on disk.
+
+**Changes:**
+- A root-only `UPDATE_STATE_DIR` (default `/var/backups/exsiem`), created `root:root 0700`, is where both helpers now keep their snapshots. The service-user-owned `${INSTALL_DIR}-backups` is **untouched** — it belongs to the in-app `/api/backups` endpoint and is a different thing.
+- `_assert_root_only_dir` — both helpers refuse a snapshot root that is a symlink, not owned by root, or group/other-accessible.
+- `_safe_restore` — unlinks the destination before copying, so a restore can never write **through** a planted destination symlink.
+- The rollback timestamp must match exactly `^[0-9]{8}_[0-9]{6}$`.
+- The "last update" pointer moves out of world-writable `/tmp` into the root-only snapshot root.
+- `uninstall.sh` removes the new dir, honouring `--keep-backups` like its siblings.
+
+**Upgrade note:** snapshots taken before this change live under the old service-user-writable path and are deliberately **not** restorable. Rollback detects them, explains why it refuses, and prints the exact command an administrator can run to move one in by hand after reviewing it.
+- **Guard (`tests/update-rollback-root-state.test.sh`, in CI):** 36 assertions — it extracts the **real** guard functions from the generated helpers and runs them: a non-root-owned, symlinked, or 0755 snapshot root is refused while a genuine `root:root 0700` one is accepted; `_safe_restore` leaves a symlink's target intact and still restores the contents, with a **control** proving a plain `cp` *does* write through the same fixture; plus the timestamp grammar (`../../etc`, unpadded, spaced, `$(id)` all refused). Reverting `install.sh` fails 15 of them. Six `security-regression` invariants added.
+
+### Verified
+- `tests/update-rollback-root-state.test.sh` 36/36; `uninstaller-safety` 24/24; `bash -n` and `shellcheck -S error` clean on both scripts. `npx tsc --noEmit` clean. Full `security-regression` gate 1,244/0. (`installer-source` shows 2 failures in this container only — it needs `rsync`, which isn't installed here; identical on pristine HEAD.)
+
 ## [2.623.0] - 2026-07-27
 
 ### Fixed (the artifact purge destroyed forensic evidence for tenants under LEGAL HOLD)
