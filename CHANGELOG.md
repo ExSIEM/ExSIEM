@@ -2,6 +2,15 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.591.0] - 2026-07-26
+
+### Fixed (native logins were never recorded in session_audit — max-concurrent cap inert + sessions invisible on the default install)
+A rate-limit/abuse-prevention audit found the deeper half of the max-concurrent gap (the 2.589.0 fix corrected the store-destroy; this wires the enforcement hook itself). The tenant **max-concurrent-sessions cap**, the admin **active-sessions list** (`/api/security/sessions/tenant`), and the **bulk-revoke** endpoint all key off the `session_audit` table, which is populated by `recordSessionCreation` — and that was called **only from the OIDC callback** (`auth.ts`). Native username/password login and MFA-verify (`localAuth.ts`) never called it. OIDC is gated behind `OIDC_DOMAINS`, so on the **default native-auth install every session was absent from `session_audit`**: `enforceMaxConcurrentSessions` read `getActiveSessions` (empty) and had nothing to revoke — the cap was **entirely inert** — and native sessions were **invisible** in the admin session list and **un-revocable** via bulk-revoke. Idle-timeout and IP-binding (enforced directly off `req.session` in `isAuthenticated`) *did* work, so an admin saw two of the three Session-Settings controls apply and reasonably assumed the third did too.
+- **Fix:** export `recordSessionCreation` and call it (via a `recordNativeSession` helper that **dynamic-imports** it to avoid the `auth.ts`↔`localAuth.ts` cycle) on all three native full-auth paths — **register-login, password login, and MFA-verify**. The partial "MFA still required" response does **not** record a session (the user isn't fully authenticated). Best-effort so a bookkeeping failure never breaks a login. Native sessions are now audited, capped, listed, and revocable exactly like OIDC ones.
+
+### Verified
+- **`tests/native-session-audit-recording.test.ts`** — source-invariant: `recordSessionCreation` is exported; the cycle-safe helper dynamic-imports it and records the current session; all **three** full-auth paths call it; the partial MFA-required branch does not. **6 passed**. tsc clean; security-regression gate **1219/0**.
+
 ## [2.590.0] - 2026-07-26
 
 ### Fixed (SOAR enrichment IOC lookup — LIKE-pattern injection from an attacker-controlled indicator)
