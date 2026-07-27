@@ -42,7 +42,7 @@ import { soarPlaybooks, soarPlaybookSteps, soarPlaybookExecutions, alerts, offen
 import { eq, and, ne, desc, sql, asc, inArray } from "drizzle-orm";
 import { sendSlackNotification, sendDiscordNotification, sendTeamsNotification, sendNotificationToAllIntegrations, isSensitiveHeaderName } from "./integrationService";
 import { encryptField, decryptField, isEncrypted } from "./security";
-import { storage } from "./storage";
+import { storage, escapeLike } from "./storage";
 
 // ── Playbook-step action_config secret hygiene ───────────────────────────────
 // A step's action_config (jsonb) routinely carries live secrets — a ticketing/IdP
@@ -538,12 +538,17 @@ async function executeStep(step: any, context: Record<string, any>, signal?: Abo
         const fieldTarget = config.field ? context.triggerData?.[config.field] : undefined;
         const ioc = resolvedTarget(config.ioc) || fieldTarget || context.triggerData?.sourceIp || context.triggerData?.hostname;
         if (!ioc) throw new Error("No IOC specified for enrichment");
-        // Query local IOC database for matching entries
+        // Query local IOC database for matching entries. escapeLike: `ioc` comes from
+        // attacker-controllable parsed log fields (triggerData.hostname/sourceIp/user via
+        // realtimePipeline), so an unescaped LIKE pattern like '%' would match EVERY IOC
+        // (found:true for a benign indicator → flips playbook branches / picks a wrong
+        // block target). Escaping the wildcards makes ILIKE a case-insensitive exact
+        // lookup, as every other ILIKE call site in the codebase already does.
         const iocRows = await db.execute(sql`
           SELECT value, type, threat_level, description, source, confidence, tags, first_seen, last_seen
           FROM ioc_entries
           WHERE (tenant_id = ${context.tenantId} OR tenant_id IS NULL)
-            AND value ILIKE ${ioc}
+            AND value ILIKE ${escapeLike(String(ioc))}
           ORDER BY confidence DESC
           LIMIT 5
         `).catch(() => ({ rows: [] }));
