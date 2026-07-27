@@ -393,6 +393,35 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     `every tests/agent-*.test.ts must be registered in .github/workflows/ci.yml (unregistered: ${missing.join(", ") || "none"})`);
 }
 
+// ── 30c. Threat-intel feeds must really be fetched, with the key encrypted ───
+// pollFeed never fetched anything: it re-correlated pre-existing IOCs and wrote
+// back status "active" with iocCount = <existing count>, returning that same
+// number as `ingested`. The three parsers were dead code and the stored per-feed
+// apiKey — the only integration credential kept in PLAINTEXT — was never sent.
+{
+  const ti = read("server/threatIntelHub.ts");
+  ok(/const body = await \(deps\.fetchBody \?\? fetchFeedBody\)\(feed\);/.test(ti) &&
+     /const parsed = parseFeedBody\(feed, body\);/.test(ti),
+    "threatIntelHub: pollFeed must fetch the feed URL and parse the response");
+  ok(!/this would fetch the actual feed URL/.test(ti),
+    "threatIntelHub: the 'would fetch the actual feed URL' placeholder must be gone");
+  for (const fn of ["parseSTIXBundle", "parseAbuseCHCSV", "parseOTXPulse"]) {
+    ok((ti.match(new RegExp(`\\b${fn}\\(`, "g")) || []).length >= 2,
+      `threatIntelHub: ${fn} must actually be called, not dead code`);
+  }
+  ok(/if \(!isAllowedFetchUrl\(feed\.url\)\)/.test(ti),
+    "threatIntelHub: the SSRF guard must be re-applied at FETCH time, not only at registration");
+  ok(/apiKey: feed\.apiKey \? encryptField\(feed\.apiKey\) : null/.test(ti) &&
+     /function safeDecryptKey\(/.test(ti) && /async function migratePlaintextKeys\(/.test(ti),
+    "threatIntelHub: the feed apiKey must be encrypted at rest, decrypted on read, and legacy plaintext rows migrated");
+  ok(/isOffline\(\)/.test(ti) && /Not polled: EXSIEM_OFFLINE=true/.test(ti),
+    "threatIntelHub: an air-gapped install must report that feeds were not polled, never 'active'");
+  ok(/FEED_MAX_BYTES/.test(ti) && /FEED_FETCH_TIMEOUT_MS/.test(ti) && /FEED_MAX_IOCS/.test(ti),
+    "threatIntelHub: the feed fetch must be bounded by a timeout, a body-size cap and a per-poll indicator cap");
+  ok(/function isPlausibleIndicator\(/.test(ti),
+    "threatIntelHub: parsed indicators must be sanity-filtered so a broken feed cannot inject bogus IOCs");
+}
+
 // ── 31. Log-source webhook tokens must be hashed at rest ─────────────────────
 {
   const ps = stripComments(read("server/routes/productionSiem.ts"));

@@ -23,7 +23,7 @@ import { iocEntries, securityLogs, alerts, tenants, threatIntelFeeds } from "@sh
 import { eq, and, desc, sql, gte, inArray, notInArray, ilike, or } from "drizzle-orm";
 import { createChildLogger } from "./logger";
 import { wsManager } from "./websocket";
-import { isAllowedFetchUrl } from "./security";
+import { isAllowedFetchUrl, encryptField, decryptField, isEncrypted } from "./security";
 import ipaddr from "ipaddr.js";
 
 // Every canonical textual form of an IP, so an IPv6 IOC matches a log regardless of
@@ -207,6 +207,199 @@ function parseOTXPulse(pulse: any, feedName: string): NormalizedIOC[] {
   }
 
   return iocs;
+}
+
+// ── Feed fetch + ingest ──────────────────────────────────────────────────────
+//
+// pollFeed used to never fetch anything. It re-correlated IOCs that were ALREADY
+// in the database, then wrote back `status: "active"` with
+// `iocCount = <existing IOC count>` and returned that same number as `ingested` —
+// so a configured feed reported healthy, freshly-ingested intelligence while no
+// byte was ever fetched from its URL. The three parsers below (STIX, abuse.ch
+// CSV, OTX) were dead code, and the stored per-feed apiKey was never sent
+// anywhere. An operator adding the abuse.ch feeds saw "active, N ingested" and
+// reasonably believed they had live threat intel.
+
+const FEED_FETCH_TIMEOUT_MS = 30_000;
+const FEED_MAX_BYTES = 20 * 1024 * 1024;   // hard cap on a feed response body
+const FEED_MAX_IOCS = 100_000;             // hard cap on indicators taken per poll
+const IOC_UPSERT_CHUNK = 500;
+
+/** Air-gapped installs configure EXSIEM_OFFLINE=true (same flag updateService uses). */
+function isOffline(): boolean {
+  return process.env.EXSIEM_OFFLINE === "true";
+}
+
+/** Auth headers for a feed. Each provider family expects a different shape. */
+export function feedAuthHeaders(type: ThreatFeed["type"], apiKey?: string): Record<string, string> {
+  const h: Record<string, string> = { Accept: "application/json, text/csv, text/plain;q=0.9, */*;q=0.8" };
+  if (!apiKey) return h;
+  if (type === "otx") h["X-OTX-API-KEY"] = apiKey;
+  else if (type === "misp") h["Authorization"] = apiKey;   // MISP takes the raw key
+  else h["Authorization"] = `Bearer ${apiKey}`;
+  return h;
+}
+
+/**
+ * Fetch a feed body with a timeout and a hard size cap. The SSRF guard is
+ * re-applied HERE, not just at registration: a row can predate the guard, and the
+ * URL is polled on a schedule long after it was accepted.
+ */
+export async function fetchFeedBody(feed: ThreatFeed): Promise<string> {
+  if (!isAllowedFetchUrl(feed.url)) {
+    throw new Error("Feed URL is not allowed (must be a public HTTP/HTTPS URL)");
+  }
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), FEED_FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(feed.url, { headers: feedAuthHeaders(feed.type, feed.apiKey), signal: ac.signal, redirect: "follow" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+    // Stream with a byte budget so a hostile/huge feed can't exhaust memory.
+    const reader = (res.body as any)?.getReader?.();
+    if (!reader) {
+      const text = await res.text();
+      if (text.length > FEED_MAX_BYTES) throw new Error(`Feed body exceeds ${FEED_MAX_BYTES} bytes`);
+      return text;
+    }
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > FEED_MAX_BYTES) { try { await reader.cancel(); } catch { } throw new Error(`Feed body exceeds ${FEED_MAX_BYTES} bytes`); }
+      chunks.push(value);
+    }
+    return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString("utf8");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** abuse.ch feeds are single-purpose; infer the indicator type from the URL. */
+function abuseChTypeHint(url: string): NormalizedIOC["type"] {
+  const u = String(url || "").toLowerCase();
+  if (u.includes("urlhaus")) return "url";
+  if (u.includes("domain")) return "domain";
+  if (u.includes("hash") || u.includes("malwarebazaar")) return "hash_sha256";
+  return "ip";
+}
+
+/**
+ * Last line of defence before untrusted feed content becomes an IOC: the value
+ * must independently classify as the type it claims. parseAbuseCHCSV falls back
+ * to a per-feed type HINT for anything detectIOCType cannot classify, which is
+ * right for a known single-purpose abuse.ch list but would happily turn an HTML
+ * error page or a truncated body into a pile of bogus indicators now that real
+ * network content flows through here.
+ */
+function isPlausibleIndicator(i: NormalizedIOC): boolean {
+  if (!i || typeof i.value !== "string") return false;
+  const v = i.value.trim();
+  if (!v || v.length > 2048) return false;
+  const detected = detectIOCType(v);
+  if (detected) return true;
+  // A hinted URL is the one case detectIOCType is legitimately stricter than the
+  // feed (URLhaus serves scheme-less entries); require a host-ish shape.
+  return i.type === "url" && /^[a-z0-9.-]+\.[a-z]{2,}(\/|$)/i.test(v);
+}
+
+/** Dispatch a fetched body to the right parser. Never throws on shape. */
+export function parseFeedBody(feed: Pick<ThreatFeed, "type" | "url" | "name">, body: string): NormalizedIOC[] {
+  const text = String(body || "");
+  if (!text.trim()) return [];
+
+  if (feed.type === "abusech" || feed.type === "csv") {
+    return parseAbuseCHCSV(text, feed.name, abuseChTypeHint(feed.url)).filter(isPlausibleIndicator);
+  }
+
+  let doc: any;
+  try { doc = JSON.parse(text); } catch {
+    // A JSON/STIX/OTX feed that does not serve JSON is misconfigured or broken.
+    // Do NOT fall back to line parsing: parseAbuseCHCSV forces the hinted type on
+    // anything it cannot classify, so an HTML error page would be ingested as a
+    // pile of bogus "IP" indicators. Return nothing; pollFeed marks the feed
+    // error with "parsed 0 indicators — check the feed type/format".
+    return [];
+  }
+
+  if (feed.type === "otx") {
+    // OTX subscribed-pulses returns { results: [pulse, ...] }; a single pulse
+    // endpoint returns the pulse itself.
+    const pulses: any[] = Array.isArray(doc?.results) ? doc.results : [doc];
+    return pulses.flatMap((p) => parseOTXPulse(p, feed.name)).filter(isPlausibleIndicator);
+  }
+
+  if (doc?.type === "bundle" || Array.isArray(doc?.objects)) return parseSTIXBundle(doc, feed.name).filter(isPlausibleIndicator);
+  if (Array.isArray(doc?.results)) return doc.results.flatMap((p: any) => parseOTXPulse(p, feed.name)).filter(isPlausibleIndicator);
+
+  // Generic JSON: an array of strings, or of { value | indicator | ioc } objects.
+  const rows: any[] = Array.isArray(doc) ? doc : Array.isArray(doc?.data) ? doc.data : [];
+  const out: NormalizedIOC[] = [];
+  for (const r of rows) {
+    const value = typeof r === "string" ? r : String(r?.value ?? r?.indicator ?? r?.ioc ?? "");
+    if (!value) continue;
+    const type = detectIOCType(value);
+    if (!type) continue;
+    out.push({
+      type, value, threatLevel: "medium", source: feed.type, feedName: feed.name,
+      tags: Array.isArray(r?.tags) ? r.tags.map(String) : [], confidence: 60,
+      description: typeof r?.description === "string" ? r.description.substring(0, 200) : undefined,
+    });
+  }
+  return out.filter(isPlausibleIndicator);
+}
+
+// NormalizedIOC types are finer-grained than the ioc_entries enum.
+const IOC_TYPE_TO_DB: Record<NormalizedIOC["type"], "IP" | "Domain" | "URL" | "Hash" | "Email" | null> = {
+  ip: "IP", cidr: "IP", domain: "Domain", url: "URL",
+  hash_md5: "Hash", hash_sha1: "Hash", hash_sha256: "Hash",
+  email: "Email", cve: null, // ioc_entries has no CVE class — skip rather than mislabel
+};
+
+/**
+ * Persist normalized IOCs for a tenant. Returns the number of GENUINELY NEW
+ * indicators — `ingested` used to report the count of rows that already existed.
+ * ON CONFLICT DO NOTHING against ioc_entries_tenant_type_value_unique, then one
+ * bulk last_seen refresh so re-seen indicators still age correctly.
+ */
+async function upsertIOCs(iocs: NormalizedIOC[], tenantId: string): Promise<number> {
+  let inserted = 0;
+  const seen = new Set<string>();
+  const rows: any[] = [];
+  for (const i of iocs) {
+    const dbType = IOC_TYPE_TO_DB[i.type];
+    if (!dbType || !i.value) continue;
+    const k = `${dbType}|${i.value}`;
+    if (seen.has(k)) continue;          // dedupe within the batch — ON CONFLICT
+    seen.add(k);                         // cannot arbitrate twice in one statement
+    rows.push({
+      tenantId, type: dbType, value: i.value,
+      confidence: Math.max(0, Math.min(100, Math.round(i.confidence ?? 50))),
+      source: i.source || i.feedName || "threat-intel",
+      tags: Array.isArray(i.tags) ? i.tags.slice(0, 20).map(String) : [],
+      description: i.description ? String(i.description).substring(0, 500) : null,
+      threatLevel: i.threatLevel || "medium",
+      isActive: true,
+      firstSeen: i.firstSeen instanceof Date ? i.firstSeen : new Date(),
+      lastSeen: new Date(),
+    });
+    if (rows.length >= FEED_MAX_IOCS) break;
+  }
+
+  for (let i = 0; i < rows.length; i += IOC_UPSERT_CHUNK) {
+    const chunk = rows.slice(i, i + IOC_UPSERT_CHUNK);
+    const got = await db.insert(iocEntries).values(chunk as any)
+      .onConflictDoNothing({ target: [iocEntries.tenantId, iocEntries.type, iocEntries.value] })
+      .returning({ id: iocEntries.id });
+    inserted += got.length;
+    // Refresh last_seen for the ones that already existed.
+    await db.update(iocEntries)
+      .set({ lastSeen: new Date() })
+      .where(and(eq(iocEntries.tenantId, tenantId), inArray(iocEntries.value, chunk.map((c) => c.value))));
+  }
+  return inserted;
 }
 
 // ── IOC → Log Correlation ────────────────────────────────────────────────────
@@ -429,13 +622,20 @@ export const DEFAULT_FEEDS: Array<Omit<ThreatFeed, "id" | "iocCount" | "status" 
   },
 ];
 
+/** Feed API keys are stored encrypted; tolerate legacy plaintext rows on read. */
+function safeDecryptKey(value: string | null | undefined): string | undefined {
+  if (!value) return undefined;
+  try { return isEncrypted(value) ? decryptField(value) : value; }
+  catch { return undefined; }   // key rotation — the feed will fail auth loudly
+}
+
 function rowToFeed(row: any): ThreatFeed {
   return {
     id: row.id,
     name: row.name,
     type: row.type,
     url: row.url,
-    apiKey: row.apiKey ?? undefined,
+    apiKey: safeDecryptKey(row.apiKey),
     isEnabled: !!row.isEnabled,
     pollIntervalMinutes: row.pollIntervalMinutes ?? 60,
     lastPollAt: row.lastPollAt ?? undefined,
@@ -503,6 +703,26 @@ async function seedDefaultsIfEmpty(tenantId: string): Promise<void> {
   _defaultsSeeded.add(tenantId);
 }
 
+/**
+ * Opportunistically encrypt any legacy PLAINTEXT api_key in place. Rows written
+ * before feed keys were encrypted would otherwise stay plaintext forever — there
+ * is no updateFeed path that would rewrite them. Best-effort: a failure here must
+ * never break a listing or a poll cycle.
+ */
+async function migratePlaintextKeys(rows: Array<{ id: string; apiKey: string | null }>): Promise<void> {
+  for (const r of rows) {
+    if (!r.apiKey || isEncrypted(r.apiKey)) continue;
+    try {
+      await db.update(threatIntelFeeds)
+        .set({ apiKey: encryptField(r.apiKey), updatedAt: new Date() })
+        .where(eq(threatIntelFeeds.id, r.id));
+      log.info(`Encrypted a legacy plaintext threat-feed api_key at rest (feed ${r.id})`);
+    } catch (e: any) {
+      log.warn(`Could not encrypt legacy threat-feed api_key (feed ${r.id}): ${e?.message ?? String(e)}`);
+    }
+  }
+}
+
 export async function getFeeds(tenantId: string): Promise<ThreatFeed[]> {
   await ensureTable(); // table lives here, not shared/schema.ts — self-heal if the staggered hub hasn't started yet
   await seedDefaultsIfEmpty(tenantId);
@@ -510,6 +730,7 @@ export async function getFeeds(tenantId: string): Promise<ThreatFeed[]> {
     .where(eq(threatIntelFeeds.tenantId, tenantId))
     .orderBy(desc(threatIntelFeeds.createdAt))
     .limit(500);
+  await migratePlaintextKeys(rows as any);
   return rows.map(rowToFeed);
 }
 
@@ -524,7 +745,7 @@ export async function addFeed(tenantId: string, feed: Omit<ThreatFeed, "id" | "i
     name: feed.name,
     type: feed.type,
     url: feed.url,
-    apiKey: feed.apiKey ?? null,
+    apiKey: feed.apiKey ? encryptField(feed.apiKey) : null,
     isEnabled: feed.isEnabled,
     pollIntervalMinutes: feed.pollIntervalMinutes,
     status: feed.isEnabled ? "active" as const : "disabled" as const,
@@ -539,57 +760,89 @@ export async function removeFeed(tenantId: string, id: string): Promise<boolean>
   return result.length > 0;
 }
 
-export async function pollFeed(feed: ThreatFeed, tenantId: string): Promise<{ ingested: number; matched: number }> {
+/**
+ * Injectable seam for tests. Production always uses the real fetchFeedBody, which
+ * re-applies the SSRF guard — the guard is NOT bypassable from a request, only by
+ * a caller inside the process (i.e. the test harness), which is the same
+ * dependency-injection shape the agent modules use.
+ */
+export interface PollFeedDeps { fetchBody?: (feed: ThreatFeed) => Promise<string> }
+
+export async function pollFeed(feed: ThreatFeed, tenantId: string, deps: PollFeedDeps = {}): Promise<{ ingested: number; matched: number }> {
+  // Air-gapped installs cannot poll. Say so instead of reporting "active" —
+  // a feed that is never fetched must never look healthy.
+  if (isOffline()) {
+    await db.update(threatIntelFeeds)
+      .set({
+        status: "error", lastPollAt: new Date(), updatedAt: new Date(),
+        lastError: "Not polled: EXSIEM_OFFLINE=true (air-gapped install — feeds cannot be fetched)",
+      })
+      .where(eq(threatIntelFeeds.id, feed.id))
+      .catch(() => {});
+    return { ingested: 0, matched: 0 };
+  }
+
   try {
     log.info(`Polling feed: ${feed.name}`, { url: feed.url, type: feed.type });
 
-    // Note: In production with network enabled, this would fetch the actual feed URL.
-    // For now, we process any data that's already been imported.
-    // The correlation engine runs against whatever IOCs exist in the database.
+    const body = await (deps.fetchBody ?? fetchFeedBody)(feed);
+    const parsed = parseFeedBody(feed, body);
+    if (parsed.length === 0) {
+      // A reachable feed that yields nothing parseable is NOT a healthy feed.
+      await db.update(threatIntelFeeds)
+        .set({
+          status: "error", lastPollAt: new Date(), iocCount: 0, updatedAt: new Date(),
+          lastError: `Fetched ${body.length} bytes but parsed 0 indicators — check the feed type/format`,
+        })
+        .where(eq(threatIntelFeeds.id, feed.id));
+      return { ingested: 0, matched: 0 };
+    }
 
-    // Run correlation against existing IOCs
-    const existingIOCs = await db.select().from(iocEntries)
-      .where(and(eq(iocEntries.tenantId, tenantId), eq(iocEntries.isActive, true)))
-      .limit(5000);
+    const capped = parsed.slice(0, FEED_MAX_IOCS);
+    if (parsed.length > capped.length) {
+      log.warn(`Feed ${feed.name}: ${parsed.length} indicators exceeded the ${FEED_MAX_IOCS} per-poll cap — ${parsed.length - capped.length} not taken this cycle`);
+    }
 
-    const normalized: NormalizedIOC[] = existingIOCs.map((ioc: any) => ({
-      type: ioc.type || detectIOCType(ioc.value) || "ip",
-      value: ioc.value,
-      threatLevel: ioc.threatLevel || "medium",
-      source: ioc.source || "manual",
-      feedName: ioc.source || "ExSIEM",
-      tags: [],
-      confidence: 80,
-    }));
+    // `ingested` is now the count of GENUINELY NEW indicators, not a restatement
+    // of how many were already in the table.
+    const ingested = await upsertIOCs(capped, tenantId);
 
-    const matched = await correlateIOCsWithLogs(normalized, tenantId);
+    // Correlate the freshly fetched set against recent logs — that is where new
+    // signal comes from. (Previously this ran over every pre-existing IOC.)
+    //
+    // Correlation failing must NOT erase an ingest that already succeeded: those
+    // indicators are durably in ioc_entries, and reporting `ingested: 0` with a
+    // failed feed would be exactly the kind of untrue status this whole change
+    // exists to remove. Surface it as a warning on an otherwise-successful poll.
+    let matched = 0;
+    let correlationError: string | null = null;
+    try {
+      matched = await correlateIOCsWithLogs(capped, tenantId);
+    } catch (e: any) {
+      correlationError = String(e?.message ?? e).substring(0, 300);
+      log.error(`Feed ${feed.name}: ingested ${ingested} indicator(s) but correlation failed: ${correlationError}`, { stack: e?.stack });
+    }
 
-    feed.lastPollAt = new Date();
-    feed.iocCount = normalized.length;
-    feed.status = "active";
-    feed.lastError = undefined;
-
-    // Persist updated stats back to the row
     await db.update(threatIntelFeeds)
       .set({
-        lastPollAt: feed.lastPollAt,
-        iocCount: feed.iocCount,
+        lastPollAt: new Date(),
+        iocCount: capped.length,
         status: "active",
-        lastError: null,
+        lastError: correlationError ? `Ingested ${ingested} indicator(s); log correlation failed: ${correlationError}` : null,
         updatedAt: new Date(),
       })
       .where(eq(threatIntelFeeds.id, feed.id));
 
-    return { ingested: normalized.length, matched };
+    log.info(`Feed ${feed.name}: ${capped.length} indicators, ${ingested} new, ${matched} matched`);
+    return { ingested, matched };
   } catch (err: any) {
-    feed.status = "error";
-    log.error(`Feed poll error: ${err?.message ?? String(err)}`, { stack: err?.stack, feedId: feed.id });
-    feed.lastError = "Feed poll failed";
+    // Never let a feed URL or credential reach the persisted error string.
+    const reason = String(err?.name === "AbortError" ? `timed out after ${FEED_FETCH_TIMEOUT_MS}ms` : (err?.message ?? err));
+    log.error(`Feed poll failed: ${feed.name}: ${reason}`, { stack: err?.stack, feedId: feed.id });
     await db.update(threatIntelFeeds)
-      .set({ status: "error", lastError: "Feed poll failed", updatedAt: new Date() })
+      .set({ status: "error", lastPollAt: new Date(), lastError: `Feed poll failed: ${reason}`.substring(0, 500), updatedAt: new Date() })
       .where(eq(threatIntelFeeds.id, feed.id))
       .catch(() => {});
-    log.error(`Feed poll failed: ${feed.name}: ${err?.message ?? String(err)}`, { stack: err?.stack });
     return { ingested: 0, matched: 0 };
   }
 }
@@ -615,6 +868,7 @@ export async function runThreatIntelCycle(tenantIdFilter?: string): Promise<{ fe
       const feedRows = await db.select().from(threatIntelFeeds)
         .where(and(eq(threatIntelFeeds.tenantId, tenant.id), eq(threatIntelFeeds.isEnabled, true)))
         .limit(200);
+      await migratePlaintextKeys(feedRows as any);
       const feeds = feedRows.map(rowToFeed);
 
       for (const feed of feeds) {

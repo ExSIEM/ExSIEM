@@ -635,6 +635,8 @@ jobs:
         run: npx tsx tests/artifact-retention-legalhold-gate.test.ts
       - name: alerts.offense_id is indexed (unindexed FK — the migrations defining it never run, since db:push/db:migrate are a schema diff)
         run: npx tsx tests/alerts-offense-index.test.ts
+      - name: Threat-intel feeds are actually fetched (no fabricated "active"/ingested counts; API key encrypted at rest and sent on the wire; SSRF guard re-applied at poll time)
+        run: npx tsx tests/threat-intel-feed-fetch.test.ts
       - name: Agent poll batch storage (markAgentActionsSent/markAgentQueriesSent bulk UPDATE, getUsersByIds bulk SELECT)
         run: npx tsx tests/agent-poll-batch.test.ts
       - name: SOC-gamification metrics-race (getOrCreate is ON CONFLICT + unique-indexed — no duplicate all-time rows under concurrency)
