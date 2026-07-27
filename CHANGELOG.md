@@ -2,6 +2,23 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.613.0] - 2026-07-27
+
+### Fixed (a server-pushable toggle defeated the agent's own anti-RCE integrity pin — fleet-wide root RCE)
+An adversarial audit of the agent's self-update / server-directed surface found a bypass of an invariant the codebase **states in a comment and enforces in a regression test**. `agent/exsiem-agent.js` documents that `kernelTelemetrySidecarPath` and `kernelTelemetrySidecarSha256` must never be remote-pushable, because *"accepting the path AND its expected hash from the same server the gate is meant to distrust would let that server re-point the sidecar at an arbitrary on-disk binary and supply a matching hash."*
+- **The bypass:** `kernelTelemetryAutoProvision` was listed on the very next line as remote-pushable, which handed the server that same capability **by proxy** — a stronger version of it, since the binary is fetched too:
+  1. server pushes `{enableKernelTelemetry: true, kernelTelemetryAutoProvision: true}` to `GET /api/agents/config`;
+  2. `provisionKTelemetry()` fetches the server's `/api/agents/addons` manifest;
+  3. it writes the manifest's path + sha256 straight into `config.kernelTelemetrySidecarPath` / `.kernelTelemetrySidecarSha256` — the two fields the invariant forbids;
+  4. `exsiem-ktelemetry` verifies the binary against that **attacker-supplied** pin (passes by construction) and spawns it **as root**.
+- **Why nothing stopped it:** the only remaining integrity check is `pick.sha256` taken from the *same manifest the attacker wrote* (self-referential), because manifest signature verification is **opt-in** — with no `updateVerifyToken` configured (default `null`), `exsiem-ktelfetch.js` skips it entirely (`if (token && !verifyManifestSignature(...))`). Net effect: a rogue or compromised SIEM server (or a malicious tenant admin) serves its own ELF and obtains **root code execution on every monitored endpoint**, with no operator action, persisting across restarts via `agent-runtime-config.json`.
+- **Fix:** drop `kernelTelemetryAutoProvision` from `REMOTE_CONFIG_KEYS`. Enabling zero-touch root-binary delivery is now a **local** decision (env / `agent-config.json`). It already defaults to `false`, so this removes a remote lever, not a local feature — no deployment that opted in locally is affected. `enableKernelTelemetry` stays pushable: on its own it only starts the consumer against the **local** pin and delivers no server-chosen binary.
+- **Guard:** `security-regression` invariant #11 extended to assert the key is absent — its existing three assertions were defeated by this indirection. Verified the guard reproduces the bug: re-adding the key drops the gate to **1221/1**; removing it restores **1222/0**.
+- **Tracked, deliberately NOT changed here (a policy call with operational impact):** `exsiem-ktelfetch.js` treats manifest signature verification as optional, so even a locally-enabled auto-provision accepts an **unsigned** manifest. Failing closed without a token would disable auto-provisioning for operators who never set `UPDATE_VERIFY_TOKEN`, so it warrants an explicit decision rather than a silent break.
+
+### Verified
+- `security-regression` gate 1,222/0 (one new invariant; revert-repro confirmed at 1221/1). `agent-config-resolve`, `agent-ktelfetch`, `agent-ktelemetry`, `agent-connection` suites all pass unchanged. `npx tsc --noEmit` clean.
+
 ## [2.612.0] - 2026-07-27
 
 ### Fixed (`mkfifo ~/.bashrc` froze the entire root agent — permanent EDR blackout — and a symlink leaked `/etc/shadow`)
