@@ -2,6 +2,21 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.618.0] - 2026-07-27
+
+### Fixed (the agent's OTLP receiver could be opened to the network, unauthenticated, by the server)
+Anything the agent's OTLP receiver accepts becomes SIEM telemetry **attributed to this host**, so an unauthenticated listener reachable off-box lets anyone on the network inject forged events — log injection, detection poisoning, spoofed provenance.
+- **Impact:** the receiver had **no authentication of any kind**, and a non-loopback bind was merely **warned** about *after* listening. Worse, `otlpBind` was a `REMOTE_CONFIG_KEY`, so a rogue/compromised server could set `0.0.0.0` and open that ingress on the customer's host **with no operator involvement**.
+- **Policy now:**
+  - loopback + no token → listens unauthenticated (the normal OTLP posture; local exporters keep working, so **the default deployment is unchanged**);
+  - non-loopback + no token → **refuses to listen**, naming `otlpAuthToken` / `OTLP_AUTH_TOKEN` (fail closed — no receiver is strictly better than an open one);
+  - any bind + token → every request must present it via `Authorization: Bearer` or `x-api-key`, compared with `crypto.timingSafeEqual`; 401 otherwise.
+- **`otlpBind` is removed from `REMOTE_CONFIG_KEYS`:** it is the network-**exposure** lever for a listener on the customer's host, so a server able to set it would be widening that host's attack surface on its own authority (the same principle as `kernelTelemetryAutoProvision` in 2.613.0). `otlpAuthToken` is local-only for the same reason — a server must not set the credential that gates it.
+- **Guard (`tests/agent-otlp-auth.test.ts`, in CI):** 16 assertions — loopback+no-token still serves and ingests; non-loopback+no-token is **not listening** and says so naming the setting; non-loopback+token serves for both header forms and returns 401 for absent, wrong, and near-miss credentials with **nothing ingested**; plus source-invariants for the fail-closed branch, the constant-time compare, and both keys' absence from `REMOTE_CONFIG_KEYS`. `agent-otlp-config-schema`'s parity assertion is inverted to require `otlpBind` **not** be advertised (it encoded the old exposure-widening contract).
+
+### Verified
+- `tests/agent-otlp-auth.test.ts` 16/16; `agent-otlp-config-schema`, `agent-otlp-record-cap`, `otlp-agent-parity`, `agent-config-resolve` all pass. `npx tsc --noEmit` clean. Full `security-regression` gate 1,224/0.
+
 ## [2.617.0] - 2026-07-27
 
 ### Fixed (the agent accepted an UNSIGNED add-ons manifest by default — unsigned root-binary delivery)
