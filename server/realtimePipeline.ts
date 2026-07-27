@@ -932,6 +932,23 @@ function resolveEntryField(entry: any, field: string): string {
   return "";
 }
 
+// Case-folded group/threshold key. Threshold rules count "N events sharing an entity"
+// (user/host/source/…) and the entities we group by are case-INSENSITIVE in AD, DNS and
+// most IdPs — `admin`, `Admin`, `ADMIN` are ONE account. The rule CONDITION matcher
+// already folds case, but the grouping used the raw value, an asymmetry an attacker
+// exploits: sprucing the sprayed username's casing lands each attempt in a distinct
+// count-1 group, so a brute-force / password-spray / port-scan threshold rule
+// (groupBy user/host — the overwhelming majority of shipped threshold rules) NEVER
+// reaches its threshold and silently never fires. Folding the group key makes it agree
+// with the condition matcher, so case rotation can no longer split the count. Merging
+// two genuinely case-distinct values only ever makes a threshold MORE likely to fire —
+// the safe direction for a detector. Used everywhere a group key is derived so the SQL
+// candidate narrow (lower(col)), the in-memory grouping, the per-group cooldown, and the
+// alert fingerprint discriminator all agree.
+export function resolveGroupKey(entry: any, field: string): string {
+  return resolveEntryField(entry, field).toLowerCase();
+}
+
 // Hydrate a raw security_logs row (snake_case, from db.execute) into the flat
 // BatchLogEntry shape the in-memory rule evaluator reads, preserving the nested
 // normalizedPayload/rawPayload exactly as the trigger entry carries them — so
@@ -1023,16 +1040,18 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
     // field fell through to an UNGROUPED tenant-wide count, combining unrelated
     // hosts/entities into one false offense (F-002). Now: if the event can't be
     // attributed to a group, FAIL CLOSED (don't fire) — never count tenant-wide.
-    groupVal = resolveEntryField(log, rule.groupByField);
+    groupVal = resolveGroupKey(log, rule.groupByField); // case-folded (see resolveGroupKey)
     if (!groupVal) return;
     // Per-group cooldown (the rule's global last_triggered can't express it),
     // measured in EVENT time so replayed/backfilled distinct bursts aren't coalesced.
     if (isGroupOnCooldown(rule.id, groupVal, rule.timeWindowMs, evtAnchorMs)) return;
     usePerGroup = true;
     // When the group maps to a real column, narrow the candidate fetch in SQL as a
-    // pure optimization; the authoritative grouping is done in memory below.
+    // pure optimization; the authoritative grouping is done in memory below. Fold the
+    // column with lower() so the narrow matches the case-folded groupVal (else it would
+    // exclude the mixed-case rows the in-memory filter counts → undercount).
     const col = SECURITY_LOG_COLUMN_MAP[rule.groupByField];
-    if (col) groupByClause = sql`AND ${sql.raw(col)} = ${groupVal}`;
+    if (col) groupByClause = sql`AND lower(${sql.raw(col)}) = ${groupVal}`;
   }
 
   // Cap the count window at the trigger event's own time (see the backfill note in
@@ -1055,7 +1074,7 @@ export async function fireIfThresholdMet(rule: CompiledRule, log: BatchLogEntry)
     const capHit = rows.length >= THRESHOLD_CANDIDATE_CAP;
     const survivors = rows.map(hydrateThresholdRow).filter((c) => evaluateRule(c, rule));
     const inScope = rule.groupByField
-      ? survivors.filter((c) => resolveEntryField(c, rule.groupByField!) === groupVal)
+      ? survivors.filter((c) => resolveGroupKey(c, rule.groupByField!) === groupVal)
       : survivors;
     const count = rule.uniqueField
       ? new Set(inScope.map((c) => resolveEntryField(c, rule.uniqueField!)).filter(Boolean)).size
@@ -1436,7 +1455,7 @@ async function processFlushBatch(batch: BatchLogEntry[], priority: LogPriority):
         // second host's qualifying burst in the same flush (e.g. the ransomware
         // mass-rename rule, groupBy:host) produced NO alert. Column-grouped rules
         // (sourceIp/user/source) were unaffected because those are flat fields.
-        const groupVal = m.rule.groupByField ? resolveEntryField(m.log, m.rule.groupByField) : "";
+        const groupVal = m.rule.groupByField ? resolveGroupKey(m.log, m.rule.groupByField) : "";
         const key = `${m.rule.id}|${groupVal}`;
         const prev = dedup.get(key);
         if (!prev || ts(m) > ts(prev)) dedup.set(key, m);

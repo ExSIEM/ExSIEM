@@ -4224,10 +4224,15 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "realtimePipeline: the fire gate must consume the accurate in-memory decision (thresholdMet), not an SQL count subquery");
   // F-002: the group value must be resolved from a column OR the payload, and a rule
   // that can't attribute the event to a group must FAIL CLOSED (never count tenant-wide).
-  ok(/groupVal = resolveEntryField\(log, rule\.groupByField\);\s*\n\s*if \(!groupVal\) return;/.test(rp),
-    "realtimePipeline: payload/column group value resolved via resolveEntryField; unresolvable → fail closed (F-002)");
-  ok(/const inScope = rule\.groupByField\s*\n?\s*\? survivors\.filter\(\(c\) => resolveEntryField\(c, rule\.groupByField!\) === groupVal\)/.test(rp),
-    "realtimePipeline: survivors are grouped by the resolved group value (per-group count, not tenant-wide)");
+  // The group value is resolved via resolveGroupKey (resolveEntryField + case-fold — a
+  // case-rotated username must not split a brute-force/spray threshold count), and an
+  // unresolvable group still FAILS CLOSED (never a tenant-wide count).
+  ok(/groupVal = resolveGroupKey\(log, rule\.groupByField\);[^\n]*\n\s*if \(!groupVal\) return;/.test(rp),
+    "realtimePipeline: payload/column group value resolved via resolveGroupKey (case-folded); unresolvable → fail closed (F-002)");
+  ok(/export function resolveGroupKey\(entry: any, field: string\): string \{\s*\n\s*return resolveEntryField\(entry, field\)\.toLowerCase\(\);/.test(rp),
+    "realtimePipeline: resolveGroupKey folds case over resolveEntryField (the payload/column resolver)");
+  ok(/const inScope = rule\.groupByField\s*\n?\s*\? survivors\.filter\(\(c\) => resolveGroupKey\(c, rule\.groupByField!\) === groupVal\)/.test(rp),
+    "realtimePipeline: survivors are grouped by the case-folded group value (per-group count, not tenant-wide)");
   // F-002 must NOT reintroduce the old ungrouped tenant-wide count-all fallback.
   ok(!/fall back to an UNGROUPED tenant-wide count-all/.test(rp),
     "realtimePipeline: the old payload-only 'ungrouped tenant-wide count-all' fallback must be gone");
@@ -6939,8 +6944,8 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // the newest-timestamp group survives — a second host's ransomware burst in the
   // same flush produced NO alert.
   const rp = stripComments(read("server/realtimePipeline.ts"));
-  ok(/groupVal = m\.rule\.groupByField \? resolveEntryField\(m\.log, m\.rule\.groupByField\)/.test(rp),
-    "realtimePipeline.ts: batch threshold dedup must resolve the group via resolveEntryField, not a flat m.log[field] read");
+  ok(/groupVal = m\.rule\.groupByField \? resolveGroupKey\(m\.log, m\.rule\.groupByField\)/.test(rp),
+    "realtimePipeline.ts: batch threshold dedup must resolve the group via resolveGroupKey (payload-aware + case-folded), not a flat m.log[field] read");
 }
 
 // ── 548. Batch ingest honors the writer's backpressure/drop signal (Round 316) ──
