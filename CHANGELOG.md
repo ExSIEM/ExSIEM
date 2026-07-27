@@ -2,6 +2,19 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.597.0] - 2026-07-27
+
+### Fixed (unbounded suppression `hours` could 500 the API or suppress a detection rule effectively forever)
+An adversarial numeric-input sweep found that `POST /api/siem/correlation-rules/:id/suppress` read `hours` from the body and validated only `typeof hours === "number" && hours > 0` — **no upper bound, no finiteness check** — then computed `new Date(Date.now() + hours * 3_600_000)`:
+- `hours = 1e16` pushed the timestamp past the JS `Date` max (8.64e15 ms) → an **Invalid Date** whose `.toISOString()` throws `RangeError` → a **reproducible HTTP 500**, and the suppression never lands.
+- `hours = 1e9` wrote a valid **year-~116000** `suppressedUntil` → the correlation rule was suppressed **effectively forever** — a silent detection blind spot exactly the field is meant to bound.
+- **Severity:** the endpoint is `requireContentDev`-gated, so this is not an unauthenticated DoS — impact is bounded to content-dev-role callers — but it is a real robustness/correctness defect.
+- **Fix:** cap `hours` at one year (`MAX_SUPPRESS_HOURS = 8760`) and reject `NaN`/`Infinity` before computing `suppressedUntil`.
+- **Guard (`tests/suppress-hours-bound.test.ts`, in CI):** proves the overflow vector is real (`1e16` → `.toISOString()` throws; `1e9` → year 116106), the clamp rejects `1e16`/`1e9`/`±Infinity`/`NaN`/`0`/negatives/over-cap/non-numbers and accepts `1`–`8760`h (each yielding a valid `Date`), and the handler carries the bound.
+
+### Verified
+- `tests/suppress-hours-bound.test.ts` 23/23. `npx tsc --noEmit` clean. Full `security-regression` gate 1,219/0.
+
 ## [2.596.0] - 2026-07-27
 
 ### Fixed (a SOC-metrics concurrency race created duplicate analyst rows that fragmented scores and defeated the row lock)
