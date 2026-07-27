@@ -46,6 +46,13 @@ interface TierConfig {
   warmRetentionDays: number;
   coldRetentionDays: number;
   frozenRetentionDays: number; // 0 = unlimited
+  // Destructive-purge gate, mirroring the retention engine. autoDelete defaults false
+  // (a tenant that set retention windows for tiering/planning but left Auto-Delete OFF
+  // must have NOTHING erased); legalHold (complianceMode legal_hold/worm/hold) overrides
+  // everything and blocks all destructive erasure. Only purgeFrozenData is destructive —
+  // the hot/warm/cold transitions are non-destructive moves and are NOT gated on these.
+  autoDelete: boolean;
+  legalHold: boolean;
 }
 
 const DEFAULT_CONFIG: TierConfig = {
@@ -53,6 +60,10 @@ const DEFAULT_CONFIG: TierConfig = {
   warmRetentionDays: 7,
   coldRetentionDays: 180,
   frozenRetentionDays: 0,
+  // Fail-safe: no policy → never purge (matches the retention engine's "no policy and
+  // no auto-delete default → nothing purged").
+  autoDelete: false,
+  legalHold: false,
 };
 
 const BATCH_SIZE = 5000;
@@ -867,7 +878,14 @@ export async function deleteFromBucket(bucket: any, objectKey: string): Promise<
 
 // ── Get tenant tier config from retention policies ───────────────────────────
 
-async function getTierConfig(tenantId: string, defaultPolicy?: any, preloadedPolicy?: any): Promise<TierConfig> {
+// Destructive-purge decision, exported + pure so the legal-hold / auto-delete gate is
+// unit-testable. Only purge frozen bytes when Auto-Delete is explicitly on AND no
+// legal/WORM hold is active — identical to the retention engine's gate.
+export function shouldPurgeFrozen(config: Pick<TierConfig, "autoDelete" | "legalHold">): boolean {
+  return config.autoDelete === true && config.legalHold !== true;
+}
+
+export async function getTierConfig(tenantId: string, defaultPolicy?: any, preloadedPolicy?: any): Promise<TierConfig> {
   // Caller can preload the per-tenant policy from a bulk fetch — see
   // runTieringCycle. Falls back to a single-tenant SELECT if not provided.
   const policy = preloadedPolicy
@@ -888,6 +906,12 @@ async function getTierConfig(tenantId: string, defaultPolicy?: any, preloadedPol
       warmRetentionDays: pos((effective as any).warmRetentionDays, DEFAULT_CONFIG.warmRetentionDays),
       coldRetentionDays: pos((effective as any).coldRetentionDays, DEFAULT_CONFIG.coldRetentionDays),
       frozenRetentionDays: nonNeg((effective as any).frozenRetentionDays, DEFAULT_CONFIG.frozenRetentionDays),
+      // Same destructive-purge gate the retention engine applies (resolveRetention).
+      autoDelete: (effective as any).autoDeleteEnabled === true,
+      legalHold: (() => {
+        const cm = String((effective as any).complianceMode ?? "").trim().toLowerCase().replace(/-/g, "_");
+        return cm === "legal_hold" || cm === "worm" || cm === "hold";
+      })(),
     };
   }
 
@@ -977,8 +1001,18 @@ async function _runTieringCycleInner(): Promise<void> {
       // Cold → Frozen (move to frozen bucket/path)
       const coldToFrozen = await transitionColdToFrozen(tenant.id, config);
 
-      // Purge expired frozen data
-      const purged = await purgeFrozenData(tenant.id, config);
+      // Purge expired frozen data — DESTRUCTIVE (irreversible byte erasure), so it is
+      // gated on the SAME flags the retention engine enforces: skip entirely under a
+      // legal/WORM hold, and only run when Auto-Delete is explicitly enabled. Without
+      // this the tiering cycle was a second purge path that erased frozen logs past
+      // frozenRetentionDays regardless of hold/opt-in — destroying evidence a tenant
+      // under litigation hold (or one that never consented to auto-delete) still needed.
+      let purged = 0;
+      if (config.legalHold) {
+        tlog.info(`[Tiering] ${tenant.id}: frozen purge SKIPPED — complianceMode legal-hold/WORM active`);
+      } else if (shouldPurgeFrozen(config)) {
+        purged = await purgeFrozenData(tenant.id, config);
+      }
 
       if (hotToWarm + warmToCold + coldToFrozen + purged > 0) {
         tlog.info(
