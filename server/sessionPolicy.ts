@@ -142,6 +142,14 @@ export async function enforceMaxConcurrentSessions(userId: string, max: number, 
       if (sid) {
         await (storage as any).revokeSession?.(sid, revokedBy, "Max concurrent sessions exceeded")
           .catch(() => {});
+        // The audit revoke above only stamps sessionAudit.revokedAt; the native auth
+        // path authenticates off the express-session STORE, not that table, so the cap
+        // would be a no-op without actually terminating the session. Destroy it in the
+        // store too (matches the securityRoutes /sessions/:id/revoke pattern).
+        try {
+          const { getSessionStore } = await import("./auth");
+          getSessionStore().destroy(sid, () => {});
+        } catch { /* best-effort — never block a login */ }
       }
     }
     if (toRevoke.length) {

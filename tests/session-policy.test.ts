@@ -60,6 +60,13 @@ ok(/if \(policy\.idleTimeoutMinutes > 0\)[\s\S]{0,300}?Date\.now\(\) - last > id
   "idle-timeout expiry destroys the session and 401s");
 ok(/enforceMaxConcurrentSessions\(userId, policy\.maxConcurrentSessions\)/.test(auth),
   "max-concurrent cap is enforced at session creation");
+
+// The cap must ACTUALLY terminate over-cap sessions, not just stamp the audit row:
+// the native auth path authenticates off the express-session STORE, not sessionAudit,
+// so enforceMaxConcurrentSessions must destroy the session in the store too.
+const sp = readFileSync(join(ROOT, "server", "sessionPolicy.ts"), "utf8");
+ok(/getSessionStore\(\)\.destroy\(sid/.test(sp),
+  "enforceMaxConcurrentSessions destroys the revoked session in the store (cap is not a no-op)");
 ok(/req\.path\.startsWith\('\/api\/auth\/logout'\)/.test(auth), "logout is exempt (a user can always end their session)");
 
 console.log("\nAPI is admin-gated + validated (server/securityRoutes.ts):");
