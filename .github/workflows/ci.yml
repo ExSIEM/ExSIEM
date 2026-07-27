@@ -537,6 +537,8 @@ jobs:
         run: npx tsx tests/exql-streamstats-perf.test.ts
       - name: Storage-tiering frozen purge honors legal-hold / auto-delete (no destructive erasure under hold or without opt-in)
         run: npx tsx tests/tiering-purge-legalhold-gate.test.ts
+      - name: Per-tenant quota bucket map is bounded (no unbounded per-tenant memory leak on tenant churn)
+        run: npx tsx tests/tenant-quota-bucket-cap.test.ts
       - name: WebSocket revalidation re-checks current tenant + active status (suspend/re-tenant a live user drops its stale feed)
         run: npx tsx tests/ws-revalidate-tenant-active.test.ts
       - name: Agent-installer GET is CSRF-guarded (state-changing key rotation refuses cross-site requests, mirrors /api/logout)

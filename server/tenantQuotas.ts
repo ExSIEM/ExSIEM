@@ -56,6 +56,19 @@ interface TenantBucket {
 
 const _buckets = new Map<string, TenantBucket>();
 const LIMIT_CACHE_TTL_MS = 5 * 60_000;
+// Cap the map so it can't grow without bound. Without this, every distinct tenantId
+// that ever issued a request left a PERMANENT entry — including deleted tenants — so on
+// a high-churn multi-tenant deployment (self-service signup/delete) the map leaked one
+// bucket per ever-seen tenant until the long-lived worker OOM'd. Mirrors the sibling
+// limiter apiKeyService.keyRateBuckets (cap + clear-on-overflow). Env-overridable for
+// tests. On overflow we first evict fully-idle windows (a bucket whose window has
+// elapsed carries no live count), then hard-reset if still full.
+const MAX_BUCKETS = Math.max(1, parseInt(process.env.TENANT_QUOTA_MAX_BUCKETS || "50000", 10) || 50000);
+function evictIfFull(now: number): void {
+  if (_buckets.size < MAX_BUCKETS) return;
+  for (const [k, b] of _buckets) if (now - b.windowStart >= WINDOW_MS) _buckets.delete(k);
+  if (_buckets.size >= MAX_BUCKETS) _buckets.clear();
+}
 
 // Lazy ensure for the new column on installs that haven't run drizzle-kit push.
 let _quotaColEnsured = false;
@@ -95,6 +108,7 @@ export function tenantQuotaMiddleware(req: Request, res: Response, next: NextFun
   const now = Date.now();
   let bucket = _buckets.get(tenantId);
   if (!bucket) {
+    evictIfFull(now); // bound the map before adding a new tenant's bucket
     bucket = { windowStart: now, count: 0, limit: DEFAULT_QUOTA, limitFetchedAt: 0 };
     _buckets.set(tenantId, bucket);
   }
