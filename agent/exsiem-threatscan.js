@@ -275,8 +275,28 @@ function validateYaraRule(rule) {
       // against up to maxBytes of file content with no execution timeout (JS
       // has no regex preemption), so a nested-quantifier rule like `(a+)+$`
       // would hang the FIM-driven scan for minutes on a matching file.
-      if (/(\([^)]*[+*][^)]*\)|\{\d+,?\d*\})\s*[+*{]/.test(s.regex) || /[+*]\s*[+*]/.test(s.regex)) {
+      // Kept in LOCKSTEP with exsiem-logpipe.js's guard. threatscan previously carried
+      // only the first two checks, so an alternation-group quantifier such as
+      // `^([\s\S]|[\s\S])+ZZZZ$` — no quantifier INSIDE the parens and no adjacent pair,
+      // so both checks pass — validated fine and then backtracked forever: verified to
+      // hang indefinitely on a 40-BYTE subject, and these rules are server-pushed
+      // (threatYaraRules) and .test()'d against file content on the root agent's single
+      // event loop with no preemption. One rule = a permanently frozen EDR agent.
+      if (/(\([^)]*[+*][^)]*\)|\{\d+,?\d*\})\s*[+*{]/.test(s.regex) || /[+*]\s*[+*]/.test(s.regex)
+          || /\([^)]*\|[^)]*\)\s*[+*{]/.test(s.regex)) {   // alternation-group quantifier, e.g. (a|a)+
         return { ok: false, reason: `string ${s.id}: regex risks catastrophic backtracking (nested quantifier)` };
+      }
+      // Adjacent SAME-set unbounded quantifiers with no separating literal (\d+\d+,
+      // \w+\w+, \S+\S+, .*.*) — polynomial backtracking the checks above miss because an
+      // atom sits between the two quantifiers.
+      if (/(\\[dwsSDW])[+*]\1[+*]/.test(s.regex) || /\.[*+]\.[*+]/.test(s.regex)
+          || /(\[[^\]]*\])[+*]\1[+*]/.test(s.regex)) {   // identical adjacent class, e.g. [a-z]+[a-z]+
+        return { ok: false, reason: `string ${s.id}: regex risks catastrophic backtracking (adjacent overlapping quantifiers)` };
+      }
+      // Polynomial degree >=3: three or more broad greedy runs (.* .+ \S* \S+ [^..]*)
+      // give O(n^k) that no file-size cap tames (e.g. .*a.*a.*b).
+      if ((s.regex.match(/(\.\s*[*+]|\\[SDW]\s*[*+]|\[\^[^\]]*\]\s*[*+])/g) || []).length >= 3) {
+        return { ok: false, reason: `string ${s.id}: regex risks catastrophic backtracking (polynomial greedy degree)` };
       }
       try { new RegExp(s.regex, s.nocase ? "i" : ""); }
       catch (e) { return { ok: false, reason: `string ${s.id}: invalid regex — ${e.message}` }; }

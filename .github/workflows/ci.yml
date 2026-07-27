@@ -195,6 +195,8 @@ jobs:
         run: npx tsx tests/agent-live-query-reason.test.ts
       - name: Agent threat scanning (known-bad hash + YARA-subset engine, FIM piggyback)
         run: npx tsx tests/agent-threatscan.test.ts
+      - name: Agent YARA regex ReDoS guard is in lockstep with logpipe (a server-pushed rule can't freeze the root agent)
+        run: npx tsx tests/agent-threatscan-redos-parity.test.ts
       - name: Threat-rules server (YARA-JSON validator, config-pull assembly, RBAC)
         run: npx tsx tests/threat-rules-api.test.ts
       - name: Agent pre-detection (local offline detection engine, thresholds, built-ins)
