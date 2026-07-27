@@ -2,6 +2,16 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.589.0] - 2026-07-26
+
+### Fixed (the 2.586.0 max-concurrent-sessions cap was a silent no-op — over-cap sessions kept authenticating)
+An adversarial self-review of the just-shipped session-policy feature caught a defect in its own enforcement. `enforceMaxConcurrentSessions` (`server/sessionPolicy.ts`) revoked the oldest over-cap sessions via `storage.revokeSession(sid)`, which **only stamps `sessionAudit.revokedAt`** — it never removes the session from the express-session **store**. The native auth path (`isAuthenticated`) authenticates off the store, not the audit table, so a "revoked" over-cap session **kept authenticating** until its absolute/rolling TTL. With `maxConcurrentSessions=1`, device A stayed live after device B logged in — the cap enforced nothing.
+- **Fix:** destroy the session in the store too — `getSessionStore().destroy(sid)` alongside the audit revoke — matching the established `POST /api/security/sessions/:id/revoke` pattern (which already does both). Best-effort so a store hiccup never blocks a login.
+- The same review confirmed the rest of the session-policy + backup-code code is sound: IP binding (first-request bind + destroy-on-mismatch, `req.ip` under the bounded `trust proxy`), idle timeout (correct first-request skip, no fail-open off-by-one), the per-tenant 60 s cache (keyed + invalidated correctly, no cross-tenant bleed, fail-open not weaponizable), the admin/tenant-scoped `/session-policy` API, and both backup-code enforcement points.
+
+### Verified
+- **`tests/session-policy.test.ts`** extended: `enforceMaxConcurrentSessions` must call `getSessionStore().destroy(sid)` (not just the audit revoke). **24 passed**; reverting the store-destroy reproduces **1 failure**. tsc clean; security-regression gate **1219/0**.
+
 ## [2.588.0] - 2026-07-26
 
 ### Added (enterprise MFA/SSO provider setup + Mobile App route wired — FEAT-001..004; completes all nine audit FEAT items)

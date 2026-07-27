@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.588.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.589.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -63,7 +63,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 ---
 
 
-> **Latest (2.588.0) — enterprise MFA/SSO + Mobile App wired; all nine audit FEAT items now resolved.** The last four "incomplete feature" placeholders: the Okta/Duo/Azure-AD "Configure" buttons (FEAT-002..004) — all three federate as SAML IdPs — now open the real `/sso-config` surface with a provider-specific setup banner (the audit's own recommendation), and the Mobile App route (FEAT-001) renders the existing complete PWA install flow (`mobile-install.tsx` + real `manifest.json`/service worker) instead of a "Coming Soon" placeholder. Combined with session policy (2.586.0), backup-code policy (2.587.0), and the 2.585.0 accessibility/stale-CI cleanup, the entire 2.550.0 feature/button audit is remediated. `tests/enterprise-mfa-provider-wiring.test.ts` (11) + `tests/mobile-app-route-wired.test.ts` (7). Gate 1219/0; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
+> **Latest (2.589.0) — the 2.586.0 max-concurrent-sessions cap was a silent no-op (self-caught).** An adversarial review of the just-shipped session-policy feature found `enforceMaxConcurrentSessions` revoked over-cap sessions only in the `sessionAudit` table — never in the express-session store — while the native auth path reads the store, so a "revoked" session kept authenticating (with `maxConcurrentSessions=1`, device A stayed live after device B logged in). Fixed by also destroying the session in the store (`getSessionStore().destroy(sid)`), matching the existing `/sessions/:id/revoke` pattern. The rest of the session-policy/backup-code code was confirmed sound. `tests/session-policy.test.ts` (24 pass, revert → 1 fail). Gate 1219/0; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
+
+> **(2.588.0) — enterprise MFA/SSO + Mobile App wired; all nine audit FEAT items now resolved.** The last four "incomplete feature" placeholders: the Okta/Duo/Azure-AD "Configure" buttons (FEAT-002..004) — all three federate as SAML IdPs — now open the real `/sso-config` surface with a provider-specific setup banner (the audit's own recommendation), and the Mobile App route (FEAT-001) renders the existing complete PWA install flow (`mobile-install.tsx` + real `manifest.json`/service worker) instead of a "Coming Soon" placeholder. Combined with session policy (2.586.0), backup-code policy (2.587.0), and the 2.585.0 accessibility/stale-CI cleanup, the entire 2.550.0 feature/button audit is remediated. `tests/enterprise-mfa-provider-wiring.test.ts` (11) + `tests/mobile-app-route-wired.test.ts` (7). Gate 1219/0; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 
 > **(2.587.0) — org backup-code policy (audit FEAT-005): allow/disallow one-time MFA recovery codes.** Second audit FEAT item. The Access page's "Allow backup codes" switch was a disabled control that couldn't set anything; now it's a real per-tenant flag (`tenants.allowBackupCodes`, default true) on `/api/admin/mfa-policy`, **enforced at both issuance points** — MFA enrollment issues no backup codes when disallowed and the regenerate endpoint returns 403. UI switch fully wired. `tests/backup-code-policy.test.ts` (10 pass). Gate 1219/0; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 
