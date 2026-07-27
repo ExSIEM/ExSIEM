@@ -28,6 +28,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -120,19 +121,62 @@ func procExe(pid uint32) string {
 	return ""
 }
 
+// uid→name memoization for resolveUser.
+//
+// resolveUser is called on EVERY decoded event, from all six decode branches, and it
+// runs synchronously inside the single-threaded ring-buffer drain loop. It used to
+// os.ReadFile + strings.Split the WHOLE of /etc/passwd per event. That handed any
+// unprivileged local user an EDR-blinding primitive: the signal probe fires on a plain
+// kill(child, SIGSTOP) (~1 µs per syscall), so a tight kill loop produces events far
+// faster than the drain loop — now bottlenecked on a full file parse per event — can
+// consume them. The 16 MB ring buffer fills, bpf_ringbuf_reserve starts returning NULL,
+// and the attacker's REAL exec/connect/ptrace/setuid events are silently discarded.
+// (Secondary: on a host with a large flattened /etc/passwd this also drove multi-GB/s
+// allocation churn inside a root process.)
+//
+// The parse is cached for userCacheTTL and refreshed as a WHOLE — never per-miss — so a
+// uid absent from /etc/passwd (LDAP/SSSD users, which resolve to the numeric fallback)
+// cannot reintroduce a per-event re-read. Keyed by the uid STRING so lookup semantics are
+// byte-for-byte identical to the old linear scan (first matching line wins). Cost per
+// event drops from an O(file) parse to one map lookup under an uncontended mutex. A user
+// created mid-window resolves numerically for at most userCacheTTL — an acceptable trade
+// against silent telemetry loss.
+const userCacheTTL = 60 * time.Second
+
+var (
+	userMu      sync.Mutex
+	userCache   map[string]string // uid (decimal string) → username
+	userCacheAt time.Time
+)
+
 func resolveUser(uid uint32) string {
-	// Cheap /etc/passwd scan; avoids cgo. Falls back to the numeric uid.
-	data, err := os.ReadFile("/etc/passwd")
-	if err == nil {
-		want := strconv.FormatUint(uint64(uid), 10)
-		for _, line := range strings.Split(string(data), "\n") {
-			parts := strings.Split(line, ":")
-			if len(parts) >= 3 && parts[2] == want {
-				return parts[0]
+	want := strconv.FormatUint(uint64(uid), 10)
+
+	userMu.Lock()
+	if userCache == nil || time.Since(userCacheAt) >= userCacheTTL {
+		m := make(map[string]string)
+		if data, err := os.ReadFile("/etc/passwd"); err == nil {
+			for _, line := range strings.Split(string(data), "\n") {
+				parts := strings.Split(line, ":")
+				if len(parts) >= 3 {
+					if _, dup := m[parts[2]]; !dup { // first match wins, as the old scan did
+						m[parts[2]] = parts[0]
+					}
+				}
 			}
 		}
+		// Cache even on read failure so a persistently unreadable /etc/passwd degrades to
+		// the numeric fallback at one attempt per TTL, not one per event.
+		userCache = m
+		userCacheAt = time.Now()
 	}
-	return strconv.FormatUint(uint64(uid), 10)
+	name, ok := userCache[want]
+	userMu.Unlock()
+
+	if ok {
+		return name
+	}
+	return want
 }
 
 func emit(w *bufio.Writer, l ktelLine) {
