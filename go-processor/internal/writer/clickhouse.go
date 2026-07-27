@@ -55,6 +55,29 @@ type BatchWriter struct {
 	lastFlush time.Time
 }
 
+// insertSettings are the ClickHouse session settings for the ingest connection.
+//
+// wait_for_async_insert MUST be 1. With async_insert=1 and wait_for_async_insert=0 the
+// server ACKs the INSERT the moment rows land in its in-memory async buffer — BEFORE
+// they are flushed to the security_logs MergeTree — so batch.Send() returns nil for
+// rows that are not yet durable. A ClickHouse restart or a deferred async-flush failure
+// (disk full, parts-limit, a row rejected at merge) then drops those rows server-side,
+// AFTER the client already saw success. The 3-attempt retry loop in insertBatch can only
+// react to errors that surface before Send() returns, so it is bypassed entirely for
+// that dominant failure class, and the lost rows are tallied as `inserted` (never
+// `dropped`) — a silent, unrecoverable loss of security logs that the stats actively
+// hide (and the Kafka offset auto-commits past them). Setting it to 1 makes Send() block
+// until the async insert is durably flushed, so real write errors surface to the retry
+// loop and the drop accounting, restoring the zero-drop guarantee. The writer already
+// batches client-side (flushSize), so async_insert's server-side coalescing is retained
+// without sacrificing durability.
+var insertSettings = clickhouse.Settings{
+	"async_insert":                 1,
+	"wait_for_async_insert":        1,
+	"async_insert_max_data_size":   10_000_000,
+	"async_insert_busy_timeout_ms": 200,
+}
+
 func NewBatchWriter(dsn, cfgUser, cfgPass, cfgDB string, flushSize int, flushTimeoutMs int) (*BatchWriter, error) {
 	// Resolve auth from the dedicated CLICKHOUSE_USER/PASSWORD/DB config (a common
 	// pattern when the DSN is kept credential-free), but let a DSN that actually
@@ -77,12 +100,7 @@ func NewBatchWriter(dsn, cfgUser, cfgPass, cfgDB string, flushSize int, flushTim
 			Username: user,
 			Password: pass,
 		},
-		Settings: clickhouse.Settings{
-			"async_insert":              1,
-			"wait_for_async_insert":     0,
-			"async_insert_max_data_size": 10_000_000,
-			"async_insert_busy_timeout_ms": 200,
-		},
+		Settings: insertSettings,
 		Compression: &clickhouse.Compression{Method: clickhouse.CompressionLZ4},
 		MaxOpenConns:     8,
 		MaxIdleConns:     4,
