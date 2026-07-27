@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.607.0] - 2026-07-27
+
+### Fixed (closing an offense from mobile overwrote its resolution time — inflated MTTR / false SLA breach)
+An adversarial scoring/SLA-integrity sweep found that the mobile offense-status PATCH (`server/mobileRoutes.ts`) stamped `resolvedAt = new Date()` **unconditionally** on every resolve/close.
+- **Impact:** its terminal-state guard blocks only `closed`/`false_positive`, so a `resolved → closed` transition is allowed — and it **overwrote** the original resolution timestamp with the (later) close time. MTTR and SLA-resolution compliance are computed as `resolved_at − created_at` (`reportGenerator.ts`, `routes.ts:17174`), so an offense created 10:00, resolved 10:30 (30 min, within a 60-min SLA), then closed 14:00 via mobile reported an MTTR of **240 min** and a **false SLA breach**. This systematically inflated MTTR and mis-reported on-time resolutions as breaches whenever the resolved→closed lifecycle passed through the mobile app — corrupting the metrics and breach counts SOC managers rely on. Every **other** status-write path (single PATCH, bulk, SOC-ops bulk) already preserves the first resolution time via `COALESCE(resolved_at, now())`; the mobile path was the lone outlier (its own comment even falsely claimed parity).
+- **Fix:** `resolvedAt = COALESCE(offenses.resolvedAt, now())` when resolving (preserve the first time), `null` on reopen — matching the sibling paths, no extra read.
+- **Guard (`tests/mobile-offense-resolvedat-preserve.test.ts`, in CI):** 9 assertions modeling OLD vs NEW over the "resolved 10:30 → closed 14:00" scenario (OLD → 240 min → false breach; NEW → 30 min preserved → within SLA), reopen clears, a first-time resolve stamps `now()`; source-invariant for the `COALESCE` wiring.
+
+### Verified
+- `tests/mobile-offense-resolvedat-preserve.test.ts` 9/9. `npx tsc --noEmit` clean. Full `security-regression` gate 1,221/0.
+
 ## [2.606.0] - 2026-07-27
 
 ### Fixed (the correlation pipeline and the stitching engine could each create an offense for one incident — duplicate/split offense)
