@@ -376,9 +376,21 @@ func main() {
 		}
 	}()
 
-	// Health check HTTP server
+	// Health check HTTP server. This is the ONLY raw TCP listener in the process
+	// (ingest is via Kafka), so it is the sole surface an attacker can open TCP
+	// connections to directly — it MUST carry read/idle timeouts. A bare
+	// http.ListenAndServe builds a server with ZERO timeouts, and net/http spawns one
+	// goroutine per accepted connection, so a Slowloris client (headers a byte at a
+	// time, or a request line that never completes) pins a blocked goroutine + fd
+	// indefinitely; enough of them exhaust the fd RLIMIT and then the Kafka readers and
+	// ClickHouse pool can't open sockets → full ingest DoS from the liveness endpoint.
+	// newHealthServer sets ReadHeaderTimeout (the key Slowloris guard) + friends; a
+	// private mux avoids DefaultServeMux global-registration foot-guns; and the
+	// ListenAndServe error is surfaced instead of swallowed (a bind failure no longer
+	// leaves the process "healthy" with no health server).
 	go func() {
-		http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 			uptime := time.Since(startTime).Seconds()
 			stats := chWriter.Stats()
 			json.NewEncoder(w).Encode(map[string]any{
@@ -391,7 +403,10 @@ func main() {
 				"ch_dropped":  stats["dropped"],
 			})
 		})
-		http.ListenAndServe(":8090", nil)
+		srv := newHealthServer(":8090", mux)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			fmt.Fprintf(os.Stderr, "health server exited: %v\n", err)
+		}
 	}()
 
 	// Graceful shutdown
@@ -411,4 +426,20 @@ func nonEmpty(s string) []string {
 		return []string{}
 	}
 	return []string{s}
+}
+
+// newHealthServer builds the liveness HTTP server with explicit timeouts.
+// ReadHeaderTimeout closes the Slowloris vector (a client that never finishes the
+// request headers can't hold a goroutine/fd forever); IdleTimeout bounds kept-alive
+// idle connections; Read/WriteTimeout bound a full request. Extracted so the timeout
+// configuration is unit-testable (a zero ReadHeaderTimeout is the bug this guards).
+func newHealthServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 }
