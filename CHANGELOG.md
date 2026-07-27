@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.596.0] - 2026-07-27
+
+### Fixed (a SOC-metrics concurrency race created duplicate analyst rows that fragmented scores and defeated the row lock)
+An adversarial concurrency/TOCTOU sweep found that `getOrCreateAllTimeRecord` in the SOC-gamification module used a **check-then-insert** (`SELECT` → if-missing `INSERT`) with **no unique key and no `ON CONFLICT`**. Under concurrency — two parallel `POST /api/soc-metrics/record` calls for the same analyst (the bulk-triage UI firing in parallel, or two cluster workers handling the analyst's actions) — both callers saw "no row" and both `INSERT`ed, producing **duplicate all-time rows**.
+- **Why it mattered:** the `/record` handler deliberately wraps its read-modify-write in `SELECT … FOR UPDATE` to prevent lost updates, but it locks the id returned by `getOrCreateAllTimeRecord`. With two rows (different ids), the two transactions lock **different** rows and never serialize — so the analyst's score fragments across the copies and subsequent requests non-deterministically pick whichever row the planner returns first. The lock was fully defeated by the un-atomic getOrCreate in front of it. (The achievement-award path had the same shape: it called `onConflictDoNothing()` but had no unique key to conflict on, so repeat awards accumulated duplicate badge rows.)
+- **Fix:** a unique index on `soc_analyst_metrics (tenant_id, user_id, period_type)` and on `soc_achievements (tenant_id, user_id, achievement_id)` (in both the Drizzle table def and the runtime DDL); `getOrCreateAllTimeRecord` now inserts **`ON CONFLICT DO NOTHING`** then re-selects, so concurrent first-time callers converge on **one** canonical row for the `FOR UPDATE` lock to serialize on; and `ensureTables()` **consolidates any pre-existing duplicate rows** (keeping the most-progressed / earliest row) before creating each index, so the migration is safe on databases already carrying corruption from the bug (idempotent, leader-gated). The demo-seed and achievement inserts now name explicit `ON CONFLICT` targets.
+- **Guard (`tests/soc-gamification-metrics-race.test.ts`, db-simulation CI job, real Postgres):** drives the real exported functions — 25 concurrent `getOrCreate` calls yield exactly one row and all callers agree on the id; the unique indexes exist and reject a raw duplicate `INSERT`; the dedup SQL collapses seeded duplicates to the highest-score row; a repeat achievement award persists one row. Reverting the index or the `ON CONFLICT` fails the deterministic index/enforcement/dedup assertions.
+
+### Verified
+- `tests/soc-gamification-metrics-race.test.ts` 9/9 against a live Postgres (25-way concurrent getOrCreate → 1 row; unique indexes enforce; dedup keeps score=99 winner; achievement award idempotent). `npx tsc --noEmit` clean. Full `security-regression` gate 1,219/0.
+
 ## [2.595.0] - 2026-07-27
 
 ### Fixed (a shipped detection rule was a 22-second event-loop-hang ReDoS reachable by any log source)
