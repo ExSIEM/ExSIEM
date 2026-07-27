@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.608.0] - 2026-07-27
+
+### Fixed (the Go firehose could silently lose security logs on a ClickHouse restart — zero-drop violation)
+An adversarial audit of the Go firehose (`go-processor`) found that the ClickHouse writer opened its connection with `async_insert=1` **and** `wait_for_async_insert=0` (`internal/writer/clickhouse.go`).
+- **Impact:** with that pair, ClickHouse ACKs the INSERT the instant rows land in its **in-memory async buffer** — before they are flushed to the `security_logs` MergeTree — so `batch.Send()` returns `nil` (success) for rows that are **not yet durable**. If the ClickHouse node then restarts, or the deferred async-flush fails (disk full, parts-limit, a row rejected at merge), those rows are dropped **server-side, after the client already saw success**. The 3-attempt retry loop in `insertBatch` can only react to errors that surface *before* `Send()` returns, so it was **bypassed entirely** for that dominant failure class; the lost rows were tallied as `inserted` (never `dropped`) and the Kafka offset auto-committed past them — **silent, unrecoverable loss of security logs** that the stats actively hid, directly violating the platform's zero-drop ingest guarantee.
+- **Fix:** `wait_for_async_insert=1` so `batch.Send()` blocks until the async insert is **durably flushed**, surfacing real write errors to the retry loop and the drop accounting. `async_insert` stays enabled — the writer already batches client-side (`flushSize`), so server-side coalescing is retained without sacrificing durability. Settings extracted to a package var for testing.
+- **Guard (`internal/writer/clickhouse_settings_test.go`, auto-run by the `go-processor` CI job):** asserts `wait_for_async_insert == 1` (reverting to 0 re-opens the loss and fails the test) and that `async_insert` stays enabled.
+
+### Verified
+- `go test ./...` green (incl. the new writer test); `go vet ./...` + `go build ./...` clean. TS `security-regression` gate 1,221/0 (unaffected — Go-only change).
+
 ## [2.607.0] - 2026-07-27
 
 ### Fixed (closing an offense from mobile overwrote its resolution time — inflated MTTR / false SLA breach)
