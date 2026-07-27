@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.599.0] - 2026-07-27
+
+### Fixed (an OTLP/gRPC decompression bomb could OOM the ingest listener pre-authentication)
+An adversarial file-import/upload sweep found a decompression-bomb DoS in the native OTLP/gRPC log-ingest receiver (`server/otlpGrpc.ts`). The compressed-frame path called `zlib.gunzipSync(message)` with **no `maxOutputLength`**, and the decompressed-size check ran **after** the inflate.
+- **Impact:** gzip's ratio reaches ~1032:1, so a single frame within the ~16 MB body cap inflates toward ~16 GB. `gunzipSync` (synchronous) allocates up to Node's ~2 GiB buffer limit **before** the post-inflate size check can reject it — stalling the event loop and OOM-killing the process. The inflate runs **before `resolveTenant`**, so it is an **unauthenticated** memory-exhaustion DoS on the `:4317` listener; a few concurrent bomb frames kill a normally-sized container. Reachable when `ENABLE_OTLP_GRPC=true` (the opt-in native OTEL ingest listener).
+- **Fix:** `zlib.gunzipSync(message, { maxOutputLength: maxBody })` — zlib aborts with `ERR_BUFFER_TOO_LARGE` the instant the inflated size would exceed the cap, **before** the large allocation. The catch maps a too-large inflate to `RESOURCE_EXHAUSTED` and a genuine non-gzip payload to `UNIMPLEMENTED`; the prior post-inflate size check is kept as a defensive backstop.
+- **Guard (`tests/otlp-grpc-decompression-bomb.test.ts`, in CI):** a real HTTP/2 client sends a 64 MB→64 KB gzip bomb under a 1 MB cap → rejected with `grpc-status 8` and the server keeps serving (no OOM); a legitimate small gzip frame still decodes; a non-gzip `flag=1` payload is `UNIMPLEMENTED`; source-invariant that the inflate is output-bounded.
+
+### Verified
+- `tests/otlp-grpc-decompression-bomb.test.ts` 7/7. `npx tsc --noEmit` clean. Full `security-regression` gate 1,219/0.
+
 ## [2.598.0] - 2026-07-27
 
 ### Fixed (a live WebSocket kept an admin-suspended / re-tenanted user's real-time security feed flowing)
