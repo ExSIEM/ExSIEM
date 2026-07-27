@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.595.0] - 2026-07-27
+
+### Fixed (a shipped detection rule was a 22-second event-loop-hang ReDoS reachable by any log source)
+An adversarial ReDoS sweep of the shipped correlation content found that the seeded **"Service Version Enumeration Scan"** rule carried the regex alternative `[0-9]+.*ports.*scanned.*version`. Its **unanchored leading `[0-9]+`** matched at every position of an all-digit log line and, combined with the trailing `.*` chain over literals absent from that input, backtracked **O(n³)** — testing a single crafted 4 KB `message` took **~22 seconds**, freezing the single-threaded ingest worker. Because logs are attacker-controllable, any source able to emit one long numeric log line could stall detection and ingest **platform-wide** (an event-loop-hang denial of service).
+- **Why it slipped the gates:** seeded rules bypass the write-time strict ReDoS gate (`isSafeRegex`), and the runtime correlation gate (`isSafeRegexShape`, `server/realtimePipeline.ts`) **deliberately** omits the strict quantifier-count / adjacent-overlap limits — applying them false-rejects ~1,700 legitimate multi-anchor vendor rules (`.*a.*b.*c`, safe at the 4 KB cap) and would cause a silent detection blackout. So this one pathological seeded pattern reached the hot path with only the weaker shape gate in front of it.
+- **Fix:** bound the leading count (`[0-9]{1,6}`) and replace the greedy `.*` gaps with bounded `.{0,N}` gaps. Worst-case match drops from **~22,000 ms to ~7 ms**; the pattern now also passes the strict gate; detection intent is preserved (still matches "1024 ports scanned … version", including "1024 open ports scanned").
+- **Systemic guard (`tests/redos-shipped-rules.test.ts`, in CI):** extracts **every** shipped regex-condition value across all server seeders (1,873 patterns), compiles each through the real runtime gate, and asserts none exceeds a 500 ms budget on a 4 KB adversarial battery — reproducing the bug on revert and catching any future seeded rule of the same class before it ships. A self-validation assertion confirms the pre-fix pattern still blows the budget so the guard can't silently rot.
+
+### Verified
+- `tests/redos-shipped-rules.test.ts` 9/9 (1,872 runtime-accepted shipped regexes timed, 0 over budget; pre-fix pattern confirmed catastrophic; detection preserved). `npx tsc --noEmit` clean. Full `security-regression` gate 1,219/0.
+
 ## [2.593.0] - 2026-07-27
 
 ### Added — the founder story: who builds this, and how
