@@ -385,6 +385,8 @@ jobs:
         run: npx tsx tests/api-key-read-scope-floor.test.ts
       - name: Fleet/API-key wave-2 hardening (shared node SSRF guard on ping+alerts; rotate refuses a revoked/expired source key)
         run: npx tsx tests/fleet-apikey-hardening.test.ts
+      - name: API-key rotate grace window may only SHORTEN the retired secret's life (never extends a key whose policy expiry falls inside the window)
+        run: npx tsx tests/apikey-rotate-grace-no-extend.test.ts
       - name: Saved-search hardening (run-history evicted only after ownership-confirmed delete — no cross-tenant eviction; query length-capped)
         run: npx tsx tests/saved-search-hardening.test.ts
       - name: Supply-chain route hardening (all routes carry apiLimiter+enforceTenantIsolation — IP-gate/quota enforced; POST /scan per-tenant in-flight guard)

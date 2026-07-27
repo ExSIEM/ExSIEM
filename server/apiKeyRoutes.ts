@@ -23,6 +23,30 @@ function isValidIpOrCidr(s: string): boolean {
   } catch { return false; }
 }
 
+/**
+ * When a key is rotated with a grace window, the OLD secret is retired by
+ * setting its expiresAt. That window may only SHORTEN the old secret's life,
+ * never extend it.
+ *
+ * Rotation previously overwrote expiresAt with `now + graceHours`
+ * unconditionally, which turned a containment action into a lifetime EXTENSION
+ * for any key whose policy expiry fell inside the requested window: a key
+ * expiring in one hour, rotated with graceHours=168, kept working for another
+ * seven days — while the audit record still reported a 168h retirement, so the
+ * extension was invisible. Take whichever instant comes first.
+ */
+export function rotationRetireAt(
+  existingExpiresAt: Date | string | null | undefined,
+  graceHours: number,
+  nowMs: number = Date.now(),
+): Date {
+  const graceEnd = new Date(nowMs + graceHours * 3600_000);
+  if (existingExpiresAt === null || existingExpiresAt === undefined || existingExpiresAt === "") return graceEnd;
+  const existing = new Date(existingExpiresAt as any);
+  if (isNaN(existing.getTime())) return graceEnd;
+  return existing.getTime() < graceEnd.getTime() ? existing : graceEnd;
+}
+
 // Is the caller an admin (sees/manages all tenant keys vs only their own)?
 function isAdminReq(req: any): boolean {
   return ["admin", "superadmin"].includes(req.user?.role) || req.isSuperAdmin === true;
@@ -232,17 +256,27 @@ export function registerApiKeyRoutes(app: any, isAuthenticated: any, enforceTena
       } as any).returning();
 
       // Retire the old secret: immediately, or let it expire after the grace window.
+      // Grace may only shorten the old secret's life — never push its expiry out.
+      let retireAt: Date | null = null;
       if (graceHours > 0) {
-        await db.update(apiKeys).set({ expiresAt: new Date(Date.now() + graceHours * 3600_000) }).where(eq(apiKeys.id, row.id));
+        retireAt = rotationRetireAt(row.expiresAt as any, graceHours);
+        await db.update(apiKeys).set({ expiresAt: retireAt }).where(eq(apiKeys.id, row.id));
       } else {
         await db.update(apiKeys).set({ isActive: false, revokedAt: new Date(), revokedBy: callerId(req) }).where(eq(apiKeys.id, row.id));
       }
 
+      // Record the instant the old secret actually dies, not just the requested
+      // window — when the source key's own expiry lands sooner, `graceHours`
+      // alone overstates how long the retired secret stays usable.
       auditLog(SecurityEvents.CONFIG_CHANGED, {
         action: "api_key_rotated", oldKeyId: row.id, newKeyId: created.id, graceHours,
+        oldKeyRetiresAt: retireAt ? retireAt.toISOString() : "immediate",
         userId: callerId(req), tenantId: req.tenantId,
       }, req);
-      res.status(201).json({ ...toSafeApiKey(created), rawKey, graceHours });
+      res.status(201).json({
+        ...toSafeApiKey(created), rawKey, graceHours,
+        oldKeyRetiresAt: retireAt ? retireAt.toISOString() : null,
+      });
     } catch (error: any) {
       apiKeyLog.error(`Error rotating API key: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ error: "Failed to rotate API key" });

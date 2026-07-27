@@ -4486,6 +4486,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/expiresAt: safeDate\(expiresAt\)/.test(ak) && /expiresAt: safeDate\(expiresAt\) \}/.test(ak) &&
      !/expiresAt ? \? new Date\(expiresAt\)/.test(ak) && !/expiresAt \? new Date\(expiresAt\)/.test(ak),
     "apiKeyRoutes ip-access-rule expiresAt (create+update) must use safeDate, not an unguarded new Date");
+  // Rotation grace window may only SHORTEN the retired secret's life. Overwriting
+  // expiresAt with an unconditional now+graceHours EXTENDED any source key whose
+  // policy expiry fell inside the window (1h key + graceHours=168 → six extra days),
+  // turning a containment action into a silent credential-lifetime grant.
+  ok(/export function rotationRetireAt/.test(ak) && /rotationRetireAt\(\s*row\.expiresAt/.test(ak) &&
+     !/expiresAt:\s*new Date\(Date\.now\(\)\s*\+\s*graceHours/.test(ak),
+    "apiKeyRoutes rotate must retire the old secret via rotationRetireAt (min of policy expiry and grace end), never an unconditional now+graceHours");
   const rt = read("server/routes.ts");
   ok(/updateData\.resolvedAt\s+= safeDate\(resolvedAt\)/.test(rt) &&
      /updateData\.firstSeen   = safeDate\(firstSeen\)/.test(rt) &&
