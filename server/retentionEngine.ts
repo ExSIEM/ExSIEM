@@ -83,6 +83,45 @@ function resolveRetention(policy: any): ResolvedRetention {
   };
 }
 
+/**
+ * The platform-wide destructive-purge gate, in ONE place so every engine agrees:
+ * purge only when auto-delete is explicitly opted into AND no legal-hold/WORM
+ * mode is active. Mirrors `shouldPurgeFrozen` in storageTieringEngine.
+ *
+ * `artifactLifecycle` used to bypass this entirely — it deleted offense_artifacts
+ * (the IPs, domains, URLs, hashes and email addresses attached to each offense,
+ * i.e. the forensic evidence) with no tenant lookup at all. So a tenant under
+ * litigation hold saw `runRetentionEnforcement` log "purge SKIPPED — legal-hold
+ * active" and `runTieringCycle` log "frozen purge SKIPPED", while the artifact
+ * job silently destroyed that same tenant's evidence in the same hour.
+ */
+export function purgeAllowedForPolicy(policy: any): boolean {
+  const ret = resolveRetention(policy);
+  return ret.autoDelete === true && ret.legalHold !== true;
+}
+
+/**
+ * Tenant ids whose data MAY be destructively purged this cycle, resolved with the
+ * same tenant-policy-else-default precedence `runRetentionEnforcement` uses.
+ * Shared so a purge in another engine cannot drift out of agreement with this one.
+ */
+export async function purgeableTenantIds(): Promise<string[]> {
+  const allTenants = await db.select({ id: tenants.id }).from(tenants).limit(5000);
+  const ids = allTenants.map((t: { id: string }) => t.id).filter(Boolean) as string[];
+  if (ids.length === 0) return [];
+
+  const [defaultPolicy] = await db.select().from(retentionPolicies)
+    .where(eq(retentionPolicies.isDefault, true))
+    .limit(1);
+  const defaultAllowed = purgeAllowedForPolicy(defaultPolicy);
+
+  const rows = await db.select().from(retentionPolicies).where(inArray(retentionPolicies.tenantId, ids));
+  const byTenant = new Map<string, any>();
+  for (const p of rows as Array<{ tenantId: string | null }>) if (p.tenantId) byTenant.set(p.tenantId, p);
+
+  return ids.filter((id) => (byTenant.has(id) ? purgeAllowedForPolicy(byTenant.get(id)) : defaultAllowed));
+}
+
 async function enforceRetentionForTenant(tenantId: string, ret: ResolvedRetention): Promise<RetentionResult[]> {
   if (!tenantId || typeof tenantId !== 'string') {
     throw new Error(`enforceRetentionForTenant: invalid tenantId: ${tenantId}`);

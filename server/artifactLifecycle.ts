@@ -33,6 +33,7 @@ import {
   offenseArtifacts, offenses, offenseActivities,
 } from "@shared/schema";
 import { eq, and, desc, sql, lt, isNull, ne, inArray } from "drizzle-orm";
+import { purgeableTenantIds } from "./retentionEngine";
 
 // ── Relevance Decay Curve ────────────────────────────────────────────────────
 
@@ -232,40 +233,101 @@ async function correlateArtifactsAcrossCases(): Promise<{ correlated: number; of
 
 // ── Job 3: Artifact Retention & Cleanup ──────────────────────────────────────
 
-async function enforceArtifactRetention(): Promise<{ expired: number; expiresSet: number }> {
+// Batch size per DELETE, and a per-cycle ceiling so one run can't hold locks on
+// offense_artifacts indefinitely. The loop DRAINS: a single 1000-row batch per
+// hour could never keep up with the 60s stitching cycle that creates one artifact
+// row per distinct IOC per offense, so the expiry queue grew monotonically and
+// the configured retention window was never actually enforced.
+const ARTIFACT_PURGE_BATCH = 1000;
+const ARTIFACT_PURGE_MAX_BATCHES = 50; // ≤ 50k rows per path per cycle
+
+async function enforceArtifactRetention(): Promise<{ expired: number; expiresSet: number; skippedTenants: number }> {
   let expired = 0;
   let expiresSet = 0;
+  let skippedTenants = 0;
 
   try {
-    // Set expiresAt on artifacts that don't have it
+    // Destructive purge is opt-in per tenant and always yields to a legal hold.
+    // offense_artifacts are forensic EVIDENCE (attacker IPs, domains, URLs, file
+    // hashes, email addresses attached to an offense), and this job used to
+    // delete them with no tenant lookup whatsoever — so a tenant under
+    // litigation hold had retentionEngine log "purge SKIPPED — legal-hold
+    // active" and storageTieringEngine log "frozen purge SKIPPED" while this job
+    // destroyed that same tenant's evidence in the same hour, hourly, for the
+    // life of the hold. One shared gate now decides for every engine.
+    const allowedTenants = await purgeableTenantIds();
+    const totalTenants = (await db.select({ id: offenseArtifacts.tenantId })
+      .from(offenseArtifacts).groupBy(offenseArtifacts.tenantId)).length;
+    skippedTenants = Math.max(0, totalTenants - allowedTenants.length);
+
+    // expires_at is a derived retention DATE, not a deletion — stamping it is
+    // non-destructive and stays unconditional so the column is populated for
+    // every tenant (the UI and the purge both read it). Only the DELETEs below
+    // are gated.
     const setResult = await db.execute(sql`
-      UPDATE offense_artifacts 
+      UPDATE offense_artifacts
       SET expires_at = created_at + (COALESCE(retention_days, 365) || ' days')::interval
       WHERE expires_at IS NULL
     `);
     expiresSet = (setResult as any).rowCount || 0;
 
-    // Delete expired artifacts in batches to avoid lock escalation on large tables
-    const deleteResult = await db.execute(sql`
+    if (allowedTenants.length === 0) {
+      if (skippedTenants > 0) {
+        alog.info(`Artifact retention purge SKIPPED for all ${skippedTenants} tenant(s) — auto-delete not enabled, or legal-hold/WORM active`);
+      }
+      return { expired, expiresSet, skippedTenants };
+    }
+
+    // A JS array cannot be bound to `= ANY($1)` through drizzle's sql template
+    // (the parameter arrives untyped and the comparison errors), so the eligible
+    // tenant set travels as ONE json parameter and is expanded server-side. Still
+    // fully parameterised — no identifier is ever interpolated into the text.
+    const tenantIn = (col: string) => sql`${sql.raw(col)} IN (SELECT value FROM json_array_elements_text(${JSON.stringify(allowedTenants)}::json))`;
+
+    // Offences that actually lost an artifact, so the artifact_count refresh can
+    // be scoped to them. The old code re-derived artifact_count for EVERY offense
+    // with artifact_count > 0 across ALL tenants, one correlated subquery per
+    // row, every hour anything expired — a recurring full-table rewrite of a hot
+    // table that runs concurrently with the 60s stitching cycle's INSERT/UPDATE
+    // traffic and retentionEngine's batched offense DELETEs.
+    const touchedOffenses = new Set<string>();
+
+    const drain = async (label: string, build: () => any) => {
+      for (let i = 0; i < ARTIFACT_PURGE_MAX_BATCHES; i++) {
+        const res: any = await db.execute(build());
+        const rows: any[] = res.rows ?? res ?? [];
+        for (const r of rows) if (r?.offense_id) touchedOffenses.add(String(r.offense_id));
+        const n = rows.length;
+        expired += n;
+        if (n < ARTIFACT_PURGE_BATCH) return;
+        if (i === ARTIFACT_PURGE_MAX_BATCHES - 1) {
+          alog.warn(`Artifact retention (${label}): hit the ${ARTIFACT_PURGE_MAX_BATCHES}-batch per-cycle ceiling (${ARTIFACT_PURGE_MAX_BATCHES * ARTIFACT_PURGE_BATCH} rows) — backlog remains, continuing next cycle`);
+        }
+      }
+    };
+
+    // Path 1 — genuinely expired artifacts, for purge-eligible tenants only.
+    await drain("expired", () => sql`
       DELETE FROM offense_artifacts
       WHERE id IN (
         SELECT id FROM offense_artifacts
         WHERE expires_at IS NOT NULL AND expires_at < NOW()
-        LIMIT 1000
+          AND ${tenantIn("tenant_id")}
+        LIMIT ${ARTIFACT_PURGE_BATCH}
       )
+      RETURNING offense_id
     `);
-    expired = (deleteResult as any).rowCount || 0;
 
-    // Also purge stale zero-relevance artifacts — but ONLY once genuinely
-    // expired. relevance_score is a prioritization/decay signal, not the
-    // retention authority, and the decay curve hard-caps at 365 days (ELSE 0),
-    // so EVERY single-offense artifact past a year reads relevance 0 regardless
-    // of its configured retention. Without the expiry guard this deleted
-    // artifacts with a long retention (e.g. a 730-day legal-hold/evidence item)
-    // ~330 days before expires_at — silent evidence loss. Gate on expires_at so
-    // this can never remove an unexpired artifact (Path 1 above is the real
-    // retention delete; this stays a safe subset of it).
-    const zeroRelevanceResult = await db.execute(sql`
+    // Path 2 — stale zero-relevance artifacts, but ONLY once genuinely expired.
+    // relevance_score is a prioritization/decay signal, not the retention
+    // authority, and the decay curve hard-caps at 365 days (ELSE 0), so EVERY
+    // single-offense artifact past a year reads relevance 0 regardless of its
+    // configured retention. Without the expiry guard this deleted artifacts with
+    // a long retention (e.g. a 730-day evidence item) ~330 days before
+    // expires_at — silent evidence loss. Gate on expires_at so this can never
+    // remove an unexpired artifact (Path 1 is the real retention delete; this
+    // stays a safe subset of it).
+    await drain("zero-relevance", () => sql`
       DELETE FROM offense_artifacts
       WHERE id IN (
         SELECT id FROM offense_artifacts
@@ -273,27 +335,40 @@ async function enforceArtifactRetention(): Promise<{ expired: number; expiresSet
           AND created_at < NOW() - INTERVAL '365 days'
           AND expires_at IS NOT NULL
           AND expires_at < NOW()
-        LIMIT 1000
+          AND ${tenantIn("tenant_id")}
+        LIMIT ${ARTIFACT_PURGE_BATCH}
       )
+      RETURNING offense_id
     `);
-    expired += (zeroRelevanceResult as any).rowCount || 0;
 
-    // Update artifact counts on offenses after deletions
-    if (expired > 0) {
-      await db.execute(sql`
-        UPDATE offenses o SET artifact_count = (
-          SELECT count(*) FROM offense_artifacts a WHERE a.offense_id = o.id
-        )
-        WHERE o.artifact_count > 0
-      `);
+    // Refresh artifact_count on exactly the offenses that lost an artifact.
+    if (touchedOffenses.size > 0) {
+      const ids = [...touchedOffenses];
+      for (let i = 0; i < ids.length; i += 500) {
+        const chunk = ids.slice(i, i + 500);
+        await db.execute(sql`
+          UPDATE offenses o SET artifact_count = (
+            SELECT count(*) FROM offense_artifacts a WHERE a.offense_id = o.id
+          )
+          WHERE o.id IN (SELECT value FROM json_array_elements_text(${JSON.stringify(chunk)}::json))
+        `);
+      }
+    }
+
+    if (skippedTenants > 0) {
+      alog.info(`Artifact retention purge SKIPPED for ${skippedTenants} tenant(s) — auto-delete not enabled, or legal-hold/WORM active`);
     }
   } catch (err: any) {
     const _cause2 = (err as any)?.cause?.message ?? '';
     alog.error(` Retention error: ${err?.message ?? String(err)}${_cause2 ? ` | cause: ${_cause2}` : ''}`, { stack: err?.stack });
   }
 
-  return { expired, expiresSet };
+  return { expired, expiresSet, skippedTenants };
 }
+
+/** Test-only entry point for the retention job (behavioural coverage of the
+ *  legal-hold / auto-delete gate against a real database). */
+export const _enforceArtifactRetentionForTest = enforceArtifactRetention;
 
 // ── Combined Cycle ───────────────────────────────────────────────────────────
 

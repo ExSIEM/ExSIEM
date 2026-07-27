@@ -2956,6 +2956,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
      /UPDATE ueba_anomalies SET linked_offense_id = NULL/.test(re) &&
      /UPDATE cases SET offense_id = NULL WHERE offense_id IN/.test(re),
     "retentionEngine.ts: offense retention must detach alerts/ueba_anomalies/cases (non-cascade FKs) before deleting the offense, else the purge FK-violates");
+
+  // EVERY destructive engine must agree on the same two gates: auto-delete opted
+  // in AND no legal-hold/WORM. artifactLifecycle deleted offense_artifacts — the
+  // forensic evidence attached to each offense — with no tenant lookup at all, so
+  // a tenant under litigation hold had two engines log "purge SKIPPED, data
+  // retained" while a third destroyed its evidence in the same hour.
+  ok(/export function purgeAllowedForPolicy\(/.test(re) &&
+     /ret\.autoDelete === true && ret\.legalHold !== true/.test(re) &&
+     /export async function purgeableTenantIds\(/.test(re),
+    "retentionEngine.ts: must export the shared purge gate (auto-delete AND no legal hold) so no engine can drift out of agreement");
+  const alc = stripComments(read("server/artifactLifecycle.ts"));
+  ok(/const allowedTenants = await purgeableTenantIds\(\);/.test(alc),
+    "artifactLifecycle.ts: the artifact purge must resolve its eligible tenants from the shared gate");
+  const artifactDeletes = alc.match(/DELETE FROM offense_artifacts[\s\S]*?LIMIT/g) || [];
+  ok(artifactDeletes.length >= 2 && artifactDeletes.every((d) => /tenantIn\("tenant_id"\)/.test(d)),
+    "artifactLifecycle.ts: EVERY offense_artifacts DELETE must be scoped to purge-eligible tenants (forensic evidence under legal hold must survive)");
+  ok(!/WHERE o\.artifact_count > 0/.test(alc),
+    "artifactLifecycle.ts: artifact_count must not be re-derived for every offense in every tenant on each cycle");
 }
 
 // ── 251. Custom-parser timestampFormat must actually be used to parse event times ─
