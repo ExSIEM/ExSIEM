@@ -125,6 +125,8 @@ jobs:
         run: npx tsx tests/report-template-mass-assignment.test.ts
       - name: Agent OTLP config schema (updateAgentConfigSchema accepts the agent's OTLP receiver keys)
         run: npx tsx tests/agent-otlp-config-schema.test.ts
+      - name: Agent OTLP record-count cap (a small body of millions of tiny records can't block the agent's event loop)
+        run: npx tsx tests/agent-otlp-record-cap.test.ts
       - name: Source-config cross-tenant IP (a device IP claimed by two tenants is refused, not last-wins routed)
         run: npx tsx tests/source-config-cross-tenant-ip.test.ts
       - name: AI-model create header-log redaction (custom auth headers masked before logging)

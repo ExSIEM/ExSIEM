@@ -791,7 +791,11 @@ function signalForPath(pathname) {
  * @param {(m:string)=>void} [deps.log]  Logger (defaults to console).
  * @param {number} [deps.port=4318]      OTLP/HTTP port.
  * @param {string} [deps.bind="127.0.0.1"] Bind address. Non-loopback is warned.
- * @param {number} [deps.maxBodyBytes=16*1024*1024] Per-request body cap.
+ * @param {number} [deps.maxBodyBytes=16*1024*1024] Per-request body cap (bytes).
+ * @param {number} [deps.maxRecords=10000] Per-request record cap. Bytes alone are not a
+ *        bound: an OTLP record can be ~2 bytes, so a body inside maxBodyBytes can still
+ *        flatten to millions of entries and block the agent's event loop. Mirrors the
+ *        server's MAX_LOGS_PER_REQUEST.
  */
 function createOtlpReceiver(deps) {
   const {
@@ -801,6 +805,7 @@ function createOtlpReceiver(deps) {
     port = 4318,
     bind = "127.0.0.1",
     maxBodyBytes = 16 * 1024 * 1024,
+    maxRecords = 10_000,
   } = deps || {};
 
   if (typeof enqueue !== "function") throw new Error("createOtlpReceiver requires an enqueue function");
@@ -895,6 +900,24 @@ function createOtlpReceiver(deps) {
         stats.bad++;
         res.writeHead(400, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ message: `Malformed OTLP ${signal} payload: ${e?.message ?? String(e)}` }));
+        return;
+      }
+
+      // Cap the RECORD COUNT, not just the byte size. maxBodyBytes bounds the payload,
+      // but OTLP records can be ~2 bytes each (an empty LogRecord), so a body within the
+      // 16 MB cap still flattens to MILLIONS of entries — and the loop below runs
+      // synchronously on the agent's single event loop (enqueue + local detection feed
+      // per entry), blocking it for tens of seconds and driving a fatal OOM. The
+      // server-side equivalent already enforces exactly this (MAX_LOGS_PER_REQUEST =
+      // 10_000, 413 "split into smaller batches" — server/routes.ts); the agent port
+      // dropped it. Reject rather than truncate so the sender learns to batch instead of
+      // silently losing the tail.
+      if (entries.length > maxRecords) {
+        stats.bad++;
+        res.writeHead(413, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          message: `Too many OTLP ${signal} records (${entries.length}); cap is ${maxRecords} per request. Split into smaller batches.`,
+        }));
         return;
       }
 
