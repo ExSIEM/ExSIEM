@@ -2972,6 +2972,22 @@ export const alerts = pgTable("alerts", {
   // Tracked in the schema so 'drizzle-kit push --force' doesn't drop it on
   // every redeploy. The CREATE EXTENSION runs in migrations/0010_*.sql.
   index("idx_alerts_description_trgm").using("gin", sql`description gin_trgm_ops`),
+  // alerts.offense_id is a FOREIGN KEY, and Postgres does NOT auto-index FK columns.
+  // Every other offense_id FK in this schema is indexed; alerts — by far the
+  // highest-churn of them — was the lone exception, and the two migrations that
+  // defined it (0001_performance.sql, 0004_alert_stitching_indexes.sql) are inert:
+  // db:push and db:migrate both run `drizzle-kit push`, a diff against THIS file,
+  // and _journal.json registers only 0000. Without it the 60-second stitching
+  // cycle's `offenses o JOIN alerts a ON a.offense_id = o.id` had to scan alerts —
+  // untenanted, since only the offenses side is tenant-filtered — up to 400 times a
+  // minute, inside the advisory lock that serialises stitching against
+  // realtimePipeline.createOffenseFromAlert. Also serves the per-request
+  // `tenant_id = ? AND offense_id = ?` lookups in socOperations,
+  // incidentNarrativeEngine and forensicExporter. Name matches the runtime CREATE
+  // in server/dbOptimize.ts so that guard is a no-op.
+  index("idx_alerts_offense_tenant")
+    .on(table.offenseId, table.tenantId)
+    .where(sql`${table.offenseId} IS NOT NULL`),
 ]);
 
 // Alert notes and activity log

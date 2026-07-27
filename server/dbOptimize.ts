@@ -182,6 +182,14 @@ const CRITICAL_INDEXES = [
   // did a per-page sort of the tenant's offenses. This composite serves it directly.
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_offenses_tenant_updated ON offenses (tenant_id, last_updated DESC, id DESC)`,
 
+  // alerts — alerts.offense_id is an unindexed FK (Postgres does not auto-index
+  // them). The alert-stitching cycle joins `offenses o JOIN alerts a ON
+  // a.offense_id = o.id` every 60s inside an advisory lock, and socOperations /
+  // incidentNarrativeEngine / forensicExporter all filter `tenant_id = ? AND
+  // offense_id = ?`. Name matches the declaration in shared/schema.ts so a
+  // drizzle-pushed database makes this a no-op.
+  `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_alerts_offense_tenant ON alerts (offense_id, tenant_id) WHERE offense_id IS NOT NULL`,
+
   // attack_paths — getAttackPaths(offenseId) is WHERE offense_id=? ORDER BY
   // created_at DESC (no index on offense_id previously → seq scan of the table).
   `CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_attack_paths_offense ON attack_paths (offense_id, created_at DESC) WHERE offense_id IS NOT NULL`,

@@ -633,6 +633,8 @@ jobs:
         run: npx tsx tests/auth-replay-guard-shared.test.ts
       - name: Artifact retention honours legal hold + auto-delete opt-in (forensic evidence is never purged for a held or opted-out tenant; purge drains; artifact_count refresh is scoped)
         run: npx tsx tests/artifact-retention-legalhold-gate.test.ts
+      - name: alerts.offense_id is indexed (unindexed FK — the migrations defining it never run, since db:push/db:migrate are a schema diff)
+        run: npx tsx tests/alerts-offense-index.test.ts
       - name: Agent poll batch storage (markAgentActionsSent/markAgentQueriesSent bulk UPDATE, getUsersByIds bulk SELECT)
         run: npx tsx tests/agent-poll-batch.test.ts
       - name: SOC-gamification metrics-race (getOrCreate is ON CONFLICT + unique-indexed — no duplicate all-time rows under concurrency)

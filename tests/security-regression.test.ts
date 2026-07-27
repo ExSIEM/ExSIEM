@@ -2946,6 +2946,20 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
      /iocDays: posDays\(policy\?\.iocRetentionDays/.test(re) &&
      /reportDays: posDays\(policy\?\.reportRetentionDays/.test(re),
     "retentionEngine.ts: resolveRetention must read offense/ioc/report retention days from the policy (they were configurable but never read)");
+  // alerts.offense_id is a FOREIGN KEY and Postgres does NOT auto-index FK columns.
+  // Every other offense_id FK in the schema is indexed; alerts — the highest-churn
+  // of them — was the exception, and the two migrations that defined it are inert
+  // because db:push AND db:migrate both run `drizzle-kit push` (a diff against
+  // shared/schema.ts), with _journal.json registering only 0000.
+  {
+    const sch = read("shared/schema.ts");
+    const alertsIdx = sch.slice(sch.indexOf('index("idx_alerts_tenant_status")'), sch.indexOf("export const alertNotes"));
+    ok(/index\("idx_alerts_offense_tenant"\)[\s\S]{0,120}\.on\(table\.offenseId, table\.tenantId\)/.test(alertsIdx),
+      "shared/schema.ts: alerts must declare idx_alerts_offense_tenant — an unindexed offense_id FK seq-scans alerts for every offense-scoped lookup");
+    const dbopt = read("server/dbOptimize.ts");
+    ok(/CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_alerts_offense_tenant ON alerts \(offense_id, tenant_id\)/.test(dbopt),
+      "dbOptimize.ts: must create idx_alerts_offense_tenant under the SAME name for databases that never ran db:push");
+  }
   ok(/DELETE FROM offenses[\s\S]{0,200}status IN \('resolved', 'closed', 'false_positive'\)/.test(re) &&
      /DELETE FROM ioc_entries[\s\S]{0,120}is_active = false/.test(re) &&
      /DELETE FROM reports[\s\S]{0,120}generated_at < /.test(re),
