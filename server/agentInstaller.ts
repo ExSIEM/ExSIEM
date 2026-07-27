@@ -315,6 +315,55 @@ $ExsiemUrl = "${psDq(url)}"
 $ExsiemApiKey = "${psDq(opts.apiKey)}"
 $InstallDir = "C:\\ExSIEM-Agent"
 
+# Harden the install directory BEFORE anything is written into it.
+#
+# A directory created directly under C:\\ inherits the drive-root DACL, which
+# grants BUILTIN\\Users read+execute AND create-folders. So a STANDARD USER can
+# create C:\\ExSIEM-Agent before an admin ever runs this installer, becoming
+# CREATOR OWNER with inherited Full Control; the elevated installer would then
+# populate that user-owned folder and register a scheduled task that runs
+# exsiem-agent.js from it as SYSTEM at startup. Overwriting exsiem-agent.js --
+# or node\\node.exe, which Ensure-Node adopts unverified whenever it already
+# exists -- is then a straight path to SYSTEM. Even without the pre-creation
+# trick, the inherited Users:(OI)(CI)(RX) made agent-config.json (which holds
+# the enrollment apiKey) readable by every local user, while the Linux, macOS
+# and .deb paths all chmod 600 it.
+function Initialize-SecureInstallDir($path) {
+  $sysSid   = "S-1-5-18"      # NT AUTHORITY\\SYSTEM
+  $adminSid = "S-1-5-32-544"  # BUILTIN\\Administrators
+  if (Test-Path $path) {
+    $owner = (Get-Acl $path).Owner
+    $ownerSid = $owner
+    try {
+      $ownerSid = (New-Object System.Security.Principal.NTAccount($owner)).Translate([System.Security.Principal.SecurityIdentifier]).Value
+    } catch { }
+    # Trusted owners: SYSTEM, the Administrators group, the elevated operator
+    # running this installer (the usual owner after a previous run, since modern
+    # Windows makes the object CREATOR the owner), or any member of the local
+    # Administrators group. Anything else means an unprivileged account got there
+    # first, and adopting its directory is what hands away SYSTEM.
+    $meSid = ([System.Security.Principal.WindowsIdentity]::GetCurrent()).User.Value
+    $trusted = ($ownerSid -eq $sysSid -or $ownerSid -eq $adminSid -or $ownerSid -eq $meSid)
+    if (-not $trusted) {
+      try {
+        foreach ($m in (Get-LocalGroupMember -SID $adminSid -ErrorAction Stop)) {
+          if ($m.SID.Value -eq $ownerSid) { $trusted = $true }
+        }
+      } catch { }
+    }
+    if (-not $trusted) {
+      throw "$path already exists and is owned by '$owner', which is not SYSTEM, an administrator, or you. An unprivileged user may have pre-created it to capture the SYSTEM agent. Inspect and remove it, then re-run this installer."
+    }
+  } else {
+    New-Item -ItemType Directory -Force -Path $path | Out-Null
+  }
+  # Explicit, inheritance-free DACL: SYSTEM + Administrators only. Well-known
+  # SIDs rather than localized names, so this works on any language of Windows.
+  & icacls $path /inheritance:r /grant:r ("*" + $sysSid + ":(OI)(CI)F") ("*" + $adminSid + ":(OI)(CI)F") | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "Failed to secure $path (icacls exit $LASTEXITCODE)" }
+}
+Initialize-SecureInstallDir $InstallDir
+
 # Ensure a usable Node 18+. Prefer one already on PATH; otherwise download the
 # official prebuilt Node for Windows from nodejs.org into the install dir and
 # use that node.exe — the operator no longer has to install Node by hand.
@@ -386,6 +435,9 @@ foreach ($f in @(${RUNTIME_JS.map((f) => JSON.stringify(f)).join(", ")})) {
 try { Invoke-WebRequest -UseBasicParsing -Uri "$ExsiemUrl/downloads/agent/${RUNTIME_POLICY}" -OutFile "$InstallDir\\sca-policies\\linux-baseline.json" } catch {}
 
 $config = @{ url = $ExsiemUrl; apiKey = $ExsiemApiKey; tlsVerify = ${url.startsWith("https://") ? "$true" : "$false"} } | ConvertTo-Json
+# Inherits the SYSTEM+Administrators-only DACL applied by
+# Initialize-SecureInstallDir above -- the Windows equivalent of the chmod 600
+# the Linux/macOS/.deb paths apply to this same file. It holds the apiKey.
 Set-Content -Path "$InstallDir\\agent-config.json" -Value $config -Encoding UTF8
 
 $action = New-ScheduledTaskAction -Execute $nodePath -Argument "$InstallDir\\exsiem-agent.js" -WorkingDirectory $InstallDir

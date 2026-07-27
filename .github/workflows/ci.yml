@@ -277,6 +277,8 @@ jobs:
         run: npx tsx tests/agent-addons.test.ts
       - name: Agent installer generation (identity embed, Node auto-download server-first + checksum, shell bash -n, Windows escaping, injection resistance, .deb)
         run: npx tsx tests/agent-installer.test.ts
+      - name: Windows agent installer ACL (install dir is locked to SYSTEM+Administrators BEFORE any write; a pre-created unprivileged-owned dir is refused)
+        run: npx tsx tests/agent-installer-windows-acl.test.ts
       - name: Agent connection-state (SLA-tied Online/Stale/Offline/Never boundaries, clock skew, clamp)
         run: npx tsx tests/agent-connection.test.ts
       - name: Agent version compare (lenient semver, v-prefix/prerelease, numeric-not-lexical, outdated flag)

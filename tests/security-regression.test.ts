@@ -4933,6 +4933,24 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
      (inst.match(/^_assert_root_only_dir "\$BACKUP_ROOT"/gm) || []).length === 2,
     "install.sh: both root helpers must define AND call _assert_root_only_dir before touching the snapshot root");
 
+  // The generated Windows agent installer registers a SYSTEM scheduled task that
+  // runs exsiem-agent.js out of C:\ExSIEM-Agent. A dir created directly under C:\
+  // inherits the drive-root DACL (Users get RX + create-folders, CREATOR OWNER
+  // gets F), so a standard user can pre-create it and own the SYSTEM agent — and
+  // agent-config.json, which holds the apiKey, was world-readable. Linux/macOS/
+  // .deb all chmod 600 that same file; Windows had no equivalent.
+  const ains = read("server/agentInstaller.ts");
+  ok(/function Initialize-SecureInstallDir\(\$path\)/.test(ains) &&
+     /^Initialize-SecureInstallDir \$InstallDir$/m.test(ains),
+    "agentInstaller.ts: the Windows installer must define AND call Initialize-SecureInstallDir");
+  ok(/icacls \$path \/inheritance:r \/grant:r/.test(ains) &&
+     /\$sysSid\s*=\s*"S-1-5-18"/.test(ains) && /\$adminSid\s*=\s*"S-1-5-32-544"/.test(ains),
+    "agentInstaller.ts: the install dir DACL must break inheritance and grant only SYSTEM+Administrators, by well-known SID");
+  ok(ains.indexOf("Initialize-SecureInstallDir $InstallDir") < ains.indexOf("$nodePath = Ensure-Node"),
+    "agentInstaller.ts: the install dir must be hardened BEFORE anything is written into it");
+  ok(/throw "\$path already exists and is owned by/.test(ains),
+    "agentInstaller.ts: a pre-created directory owned by an unprivileged account must be refused, not adopted");
+
   // FIND-12: the regression test must terminate cleanly (exit 0 on success), not hang.
   const rf = read("tests/recent-fixes-regression.test.ts");
   ok(/main\(\)\.then\(\(\) => process\.exit\(0\)\)/.test(rf),
