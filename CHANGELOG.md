@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.615.0] - 2026-07-27
+
+### Fixed (a 147 KB OTLP payload could block the agent's event loop — record-count cap missing)
+The agent's OTLP receiver (`agent/exsiem-otlp.js`) capped the request **body** (`maxBodyBytes`, 16 MB default) but then iterated the flattened entries with **no count limit**.
+- **Impact:** an OTLP `LogRecord` can be ~2 bytes (`{}` in JSON), so bytes are not a bound on record count — **measured: 50,000 records is only 147 KB**, and millions fit inside the 16 MB cap. The per-entry loop (enqueue + local detection feed) runs **synchronously on the agent's single event loop**, so such a payload blocked the root agent for tens of seconds and could drive a fatal OOM — from a listener that performs **no authentication**. The server-side equivalent already enforces exactly this bound (`MAX_LOGS_PER_REQUEST = 10_000` → 413 "split into smaller batches", `server/routes.ts:4981`); the agent port dropped it.
+- **Fix:** a `maxRecords` dep (default `10_000`, matching the server) checked immediately after `flatten` and **before** the per-entry loop, rejecting with the same 413 + guidance. Rejecting rather than truncating, so a sender learns to batch instead of silently losing the tail.
+- **Guard (`tests/agent-otlp-record-cap.test.ts`, in CI):** 9 assertions — starts the **real** receiver; shows a 50 k-record payload is only 147 KB (bytes alone are not a bound); asserts it is rejected **413 in ~100 ms with NOTHING enqueued** (the 50 k-entry loop never runs); and that a 5-record payload is still accepted and fully enqueued; plus source-invariants that the default is `10_000` and the check precedes the loop.
+- **Tracked, not changed here:** the receiver performs no authentication and `otlpBind` is remote-pushable to `0.0.0.0` (warned, not refused) — a broader exposure decision.
+
+### Verified
+- `tests/agent-otlp-record-cap.test.ts` 9/9; existing `agent-otlp-config-schema` (15) and `otlp-agent-parity` (21) suites pass unchanged. `npx tsc --noEmit` clean. Full `security-regression` gate 1,222/0.
+
 ## [2.614.0] - 2026-07-27
 
 ### Fixed (a server-pushed YARA rule could permanently freeze the root agent — ReDoS guard bypass)
