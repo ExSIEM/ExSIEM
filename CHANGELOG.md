@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.609.0] - 2026-07-27
+
+### Fixed (the Go firehose health endpoint had no read timeouts — Slowloris → fd/goroutine exhaustion → ingest DoS)
+The Go firehose's health HTTP server (`go-processor/main.go`) is the **only raw TCP listener** in the process (ingest itself is via Kafka), so it is the sole surface an attacker can open TCP connections to directly — and it used a bare `http.ListenAndServe(":8090", nil)`, which builds an `http.Server` with **zero timeouts** (gosec G114).
+- **Impact:** `net/http` spawns **one goroutine per accepted connection**, and with no `ReadHeaderTimeout` it waits forever for a request that never completes. A Slowloris client (headers a byte at a time, or a request line that never finishes) pins a blocked goroutine + an open fd **indefinitely**; enough half-open connections exhaust the process's fd `RLIMIT_NOFILE`, after which the **Kafka readers and the ClickHouse connection pool can no longer open sockets** — escalating a liveness-endpoint hole into a **full ingest DoS**. The `ListenAndServe` error was also discarded, so a bind failure (port in use) left the process reporting healthy with no health server at all.
+- **Fix:** `newHealthServer` builds an explicit `http.Server` with `ReadHeaderTimeout` (the key Slowloris guard) plus `ReadTimeout`/`WriteTimeout`/`IdleTimeout`; a private `ServeMux` avoids `DefaultServeMux` global-registration foot-guns; and the `ListenAndServe` error is surfaced to stderr instead of swallowed.
+- **Guard (`go-processor/health_server_test.go`, auto-run by the `go-processor` CI job):** asserts `newHealthServer` sets a positive `ReadHeaderTimeout` and read/write/idle timeouts and wires the addr/handler; reverting to a bare zero-timeout server fails the test.
+
+### Verified
+- `go test ./...` green (incl. the new health-server test); `go vet ./...` + `go build ./...` clean. TS `security-regression` gate 1,221/0 (unaffected — Go-only change).
+
 ## [2.608.0] - 2026-07-27
 
 ### Fixed (the Go firehose could silently lose security logs on a ClickHouse restart — zero-drop violation)
