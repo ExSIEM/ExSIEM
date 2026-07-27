@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.605.0] - 2026-07-27
+
+### Fixed (a case-rotated username evaded every brute-force / password-spray threshold rule — a detection false negative)
+An adversarial detection-evasion sweep found a false-negative in the correlation engine's threshold path. Threshold rules count "N events sharing an entity" (`groupBy` user/host/source), but the group value was resolved with the raw, **case-preserved** field value at every site — the SQL candidate narrow (`col = groupVal`), the authoritative in-memory grouping (`=== groupVal`), the per-group cooldown key, and the alert fingerprint discriminator — while the rule **condition** matcher already folds case.
+- **Impact:** Windows AD and most IdPs are case-insensitive on the account name, so `admin`, `Admin`, `ADMIN`, `aDmin` all authenticate the **same** account. An attacker password-sprays one account rotating the username casing: every failed-login still matches the rule condition (case-insensitive), but each attempt lands in a **distinct count-1 group**, so a threshold rule (e.g. 5 failed logins / 5 min, `groupBy: user` — 92 shipped rules group by `user`, 13 by `host`) **never reaches its threshold and silently never fires**. This blinds the entire threshold-correlation detection class — brute-force, password-spray, port-scan — an evasion an attacker triggers trivially. (Discovered before any real bypass; no known exploitation.)
+- **Fix:** `resolveGroupKey(entry, field) = resolveEntryField(entry, field).toLowerCase()`, used at every group-key derivation (trigger resolve, in-memory grouping, in-flush dedup key, and via them the cooldown key + alert fingerprint), with `lower(col)` in the SQL candidate narrow so the fetch can't exclude the mixed-case rows the in-memory filter counts. The grouping now agrees with the already-case-insensitive condition matcher, so case rotation can no longer split the count. Merging two genuinely case-distinct entities only ever makes a threshold **more** likely to fire — the safe direction for a detector — and `groupVal` only ever feeds matching/dedup keys (never a displayed entity), so no analyst-visible output changes.
+- **Guard (`tests/threshold-groupby-casefold.test.ts`, in CI):** 15 assertions — `resolveGroupKey` folds case (letters) and leaves letterless values (IPs) intact; a 5-attempt spray rotating the casing now counts as ONE group that meets the threshold (fires) where the old case-sensitive grouping counted 1 (never fired); source-invariants that every group-key site and the SQL narrow fold case. Invariants F-002 and the batch-dedup guard updated to the `resolveGroupKey` wiring.
+
+### Verified
+- `tests/threshold-groupby-casefold.test.ts` 15/15. `npx tsc --noEmit` clean. Full `security-regression` gate 1,221/0.
+
 ## [2.604.0] - 2026-07-27
 
 ### Fixed (write-request bodies leaked plaintext secrets into the 365-day audit log)
