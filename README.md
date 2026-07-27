@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.619.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.620.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -83,7 +83,7 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 ---
 
 
-> **Latest (2.619.0) — a captured TOTP code or SAML assertion could be replayed against a different worker.** Both single-use guards were **per-process in-memory Maps**, but ExSIEM runs multi-worker and can run multi-node — so a still-valid code (~90 s) or assertion (~10 min) replayed against another worker hit a cold cache and was **accepted**. Load balancing makes that the common case, not a corner case. The old `check … then mark` shape was also a TOCTOU: two concurrent requests with the same code both passed the check before either marked it. Both now use one atomic `INSERT … ON CONFLICT` claim in a shared table, so exactly **one** caller can ever win — across workers, nodes and concurrent requests — while an expired window stays reclaimable. On a DB error it falls back to the in-process guard and logs (a DB outage already fails the login anyway). Gate 1226/0. See [CHANGELOG.md](CHANGELOG.md).
+> **Latest (2.620.0) — API-key rotation's grace window could *extend* the retired secret's life.** Rotate retires the old secret after a caller-chosen grace window (0-168h), but it did so by **overwriting** the key's expiry with `now + graceHours` — which only retires a key whose expiry is further out. A key expiring in **1 hour**, rotated with `graceHours=168`, kept authenticating for another **six days** past its policy expiry, while the audit record still read `graceHours: 168`. Retirement now takes whichever instant comes **first**, so grace can only ever shorten, and both the response and the audit record carry `oldKeyRetiresAt` — when the old secret actually dies. Gate 1227/0. See [CHANGELOG.md](CHANGELOG.md).
 >
 > **(2.618.0) — the agent's OTLP receiver could be opened to the network, unauthenticated, by the server.** Anything it accepts becomes SIEM telemetry *attributed to this host*, and it had **no authentication at all** — while a non-loopback bind was merely *warned* about after listening, and `otlpBind` was **server-pushable**, so a rogue server could set `0.0.0.0` and open that ingress on a customer host with no operator involvement (forged events, detection poisoning, spoofed provenance). Now: loopback + no token still serves unauthenticated (local exporters keep working — the default deployment is unchanged); **non-loopback + no token refuses to listen**, naming the setting; and when a token is set every request must present it (`Bearer`/`x-api-key`, constant-time compared). `otlpBind` and `otlpAuthToken` are both local-only. Gate 1224/0. See [CHANGELOG.md](CHANGELOG.md).
 >

@@ -2,6 +2,20 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.620.0] - 2026-07-27
+
+### Fixed (API-key rotation's grace window could EXTEND the retired secret's life)
+`POST /api/api-keys/:id/rotate` mints a fresh secret and retires the old one, either immediately or after a caller-chosen grace window (0-168h) so callers can roll over. Retirement was an unconditional overwrite of the source key's expiry:
+```ts
+expiresAt: new Date(Date.now() + graceHours * 3600_000)
+```
+- **Impact:** that is only a *retirement* when the source key has **no** expiry, or one further out than the window. When the source key's policy expiry fell **inside** the window, the overwrite moved it **later** — a key expiring in **1 hour**, rotated with `graceHours=168`, kept authenticating for another **six days** past the expiry its policy set. Rotation is a containment action; here it silently granted extra credential lifetime. The auth path honours `expiresAt`, so those were real usable days, not a cosmetic field — and the audit record still read `graceHours: 168`, leaving the extension indistinguishable from a normal rotation.
+- **Fix:** `rotationRetireAt(existingExpiresAt, graceHours)` takes whichever instant comes **first**, so grace can only ever **shorten**. A missing/unparseable source expiry falls back to the grace end (never `NaN`). The rotate response and the audit record now carry `oldKeyRetiresAt` — the instant the old secret actually dies — instead of only the requested window.
+- **Guard (`tests/apikey-rotate-grace-no-extend.test.ts`, in CI):** 24 assertions — the headline 1h/168h case plus several scales; grace still bites when it is the shorter of the two (30d key + 24h grace → 24h); `null`/`undefined`/`""`/unparseable expiries; ISO-string parity; result is always a valid `Date`; and source-invariants that the route uses the helper, no longer overwrites unconditionally, and records `oldKeyRetiresAt`. One `security-regression` invariant added.
+
+### Verified
+- `tests/apikey-rotate-grace-no-extend.test.ts` 24/24; `fleet-apikey-hardening`, `api-key-read-scope-floor`, `api-key-strict-write-floor`, `apikey-read-scope-tenant` all pass. `npx tsc --noEmit` clean. Full `security-regression` gate 1,227/0.
+
 ## [2.619.0] - 2026-07-27
 
 ### Fixed (TOTP codes and SAML assertions were single-use per PROCESS, not per fleet — replay across workers)
