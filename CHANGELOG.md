@@ -13,6 +13,18 @@ The launch assets had receipts and a quickstart, but no human. This release adds
 ### Verified
 - Docs-only release (README, docs/DESIGN-PARTNERS.md, CHANGELOG, version); no product-code changes — gate and smoke unchanged from 2.592.0.
 
+## [2.594.0] - 2026-07-27
+
+### Fixed (webhook URLs — bearer secrets — were stored plaintext at rest across both integration surfaces)
+A field-encryption / secret-at-rest audit found that Slack/Discord/Teams/Mattermost/custom-webhook **incoming-webhook URLs** were stored **plaintext at rest** (both the `apiEndpoint` column and `config.webhookUrl`) while **masked on read**. Such a URL embeds an unguessable token — possession of the URL *is* the credential (post spoofed SOC alerts / phishing into the channel) — so this was a real at-rest exposure: any DB dump, read replica, backup, or low-privilege DB role yielded every tenant's live webhook URLs verbatim, while **every other** integration secret in the same row (botToken/apiKey/authToken/password…) was AES-256-GCM encrypted. An explicit code comment claimed the exclusion was intentional ("URLs, SSRF-checked"), but egress-safety is orthogonal to confidentiality, and the read-side already masks these values and even calls `apiEndpoint` "the webhook secret."
+- **Fix:** shared `encryptWebhookEndpoint`/`decryptWebhookEndpoint` helpers in `server/security.ts` (encrypt **only** webhook-provider endpoints; `isEncrypted()` **dual-read** so pre-existing plaintext rows keep dispatching and only new writes are encrypted), wired across **both** integration surfaces:
+  - `config.webhookUrl` added to `INTEGRATION_SECRET_KEYS` — encrypted by `encryptConfigSecrets` on write, decrypted at the dispatch/test boundary.
+  - the `apiEndpoint` **column** encrypted on create/PATCH (`integrationRoutes` + `productionSiem`) and decrypted at **every** network read (`integrationService` dispatch + test, `productionSiem` test probe). SSRF validation still runs on the plaintext first; PATCH restores a resubmitted `"••••••••"` mask sentinel before encrypting (also fixing `productionSiem`'s pre-existing mask-clobber on `apiEndpoint`/`webhookUrl`), and skips the SSRF re-check on an unchanged (already-encrypted) value. GET responses still mask both.
+
+### Verified
+- **`tests/webhook-secret-at-rest.test.ts`** — behavioral encrypt→decrypt round-trip (webhook provider encrypts + decrypts to the original; non-webhook passes through; idempotent; legacy plaintext dual-read) + `config.webhookUrl` round-trip through the config secret set + source-invariants at every write/read point on both surfaces. **19 passed.** Two stale source-invariants (the PATCH SSRF check now `isEncrypted`-guarded; the productionSiem test-URL now `decryptWebhookEndpoint`-wrapped) were updated to match. tsc clean; security-regression gate **1219/0**.
+- Note: `productionSiem` stores the rest of `config` unencrypted by a separate long-standing design choice; that broader item is tracked independently — this change closes the webhook-URL exposure specifically.
+
 ## [2.592.0] - 2026-07-26
 
 ### Fixed (CEF parser field-injection — attacker forged sourceIp/user via data embedded in a value)
