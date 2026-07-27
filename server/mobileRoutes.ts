@@ -198,10 +198,20 @@ router.patch('/offenses/:id/status', isAuthenticated, requireAnalyst, async (req
     if (terminalStatuses.includes(existing.status ?? '') && existing.status !== status) {
       return res.status(400).json({ error: `Offense is ${existing.status} and cannot be transitioned` });
     }
-    const resolvedAt = (status === 'resolved' || status === 'closed') ? new Date() : null;
+    // Preserve the FIRST resolution time, exactly like the single-PATCH / bulk /
+    // socOps paths (COALESCE). The old `new Date()` stamped resolvedAt UNCONDITIONALLY,
+    // so a later resolved→closed transition (allowed — `resolved` isn't terminal above)
+    // overwrote it with the close time. MTTR / SLA compliance is computed as
+    // (resolved_at − created_at), so that overwrite inflates MTTR and mis-reports a
+    // within-SLA resolution as a breach. Reopen (any non-resolving status) clears it.
+    const isResolving = status === 'resolved' || status === 'closed';
 
     const updated = await db.update(offenses)
-      .set({ status, lastUpdated: new Date(), resolvedAt })
+      .set({
+        status,
+        lastUpdated: new Date(),
+        resolvedAt: isResolving ? sql`COALESCE(${offenses.resolvedAt}, now())` : null,
+      })
       .where(and(eq(offenses.id, id), eq(offenses.tenantId, tenantId)))
       .returning({ id: offenses.id });
 

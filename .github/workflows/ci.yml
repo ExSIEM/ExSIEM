@@ -543,6 +543,8 @@ jobs:
         run: npx tsx tests/audit-secret-redaction.test.ts
       - name: Threshold-rule groupBy is case-insensitive (username-casing rotation can't split a brute-force/spray count)
         run: npx tsx tests/threshold-groupby-casefold.test.ts
+      - name: Mobile offense close preserves first resolution time (resolved→closed doesn't inflate MTTR / fake an SLA breach)
+        run: npx tsx tests/mobile-offense-resolvedat-preserve.test.ts
       - name: WebSocket revalidation re-checks current tenant + active status (suspend/re-tenant a live user drops its stale feed)
         run: npx tsx tests/ws-revalidate-tenant-active.test.ts
       - name: Agent-installer GET is CSRF-guarded (state-changing key rotation refuses cross-site requests, mirrors /api/logout)
