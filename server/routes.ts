@@ -5274,6 +5274,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // body (never a URL), over a no-store response.
   app.get("/api/agents/:id/installer", isAuthenticated, apiLimiter, requireContentDev, enforceTenantIsolation, async (req, res) => {
     try {
+      // CSRF guard. This GET is STATE-CHANGING — it rotates the agent's API key below
+      // ("latest installer wins") — so it is reachable via CSRF: SameSite=Lax still
+      // sends connect.sid on a cross-site top-level navigation, so evil.com could set
+      // `location = /api/agents/<id>/installer?os=linux` while a content-dev/admin is
+      // logged in and silently rotate that agent's key — locking the DEPLOYED agent out
+      // and taking its telemetry/detections dark (a blinding/availability attack).
+      // Refuse cross-site requests (browsers set Sec-Fetch-Site un-spoofably); genuine
+      // same-origin fetches and direct navigations/bookmarks (same-origin/same-site/none)
+      // still work. Mirrors the /api/logout guard; fails open only for pre-Fetch-Metadata
+      // clients, which cannot mount the cross-site attack anyway.
+      if (req.get("sec-fetch-site") === "cross-site") {
+        return res.status(403).json({ message: "Cross-site request refused" });
+      }
       const { id } = req.params;
       const os = String(req.query.os || "").toLowerCase();
       if (!INSTALLER_OS_LIST.includes(os as InstallerOs)) {

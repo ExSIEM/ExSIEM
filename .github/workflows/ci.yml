@@ -535,6 +535,8 @@ jobs:
         run: npx tsx tests/suppress-hours-bound.test.ts
       - name: WebSocket revalidation re-checks current tenant + active status (suspend/re-tenant a live user drops its stale feed)
         run: npx tsx tests/ws-revalidate-tenant-active.test.ts
+      - name: Agent-installer GET is CSRF-guarded (state-changing key rotation refuses cross-site requests, mirrors /api/logout)
+        run: npx tsx tests/installer-csrf-guard.test.ts
       - name: Recent-fixes regression guards (installer TLS, parser, IOC gate, groupBy, redaction)
         run: npx tsx tests/recent-fixes-regression.test.ts
       - name: Round-48 regression guards (rule-regex cap, non-cached negation, SOAR condition DSL)
