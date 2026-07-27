@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.602.0] - 2026-07-27
+
+### Fixed (the storage-tiering engine erased frozen logs under legal hold / without opt-in — compliance violation + data loss)
+An adversarial retention/time-correctness sweep found a **second destructive purge path** in the storage-tiering engine that bypassed the legal-hold / auto-delete gate. `purgeFrozenData` (`server/storageTieringEngine.ts`) **permanently and irreversibly erases** frozen archived logs (bytes then reference) whose batch is older than `frozenRetentionDays` — but `_runTieringCycleInner` called it gated **only** on `frozenRetentionDays > 0`, and `getTierConfig` never read `autoDeleteEnabled` or `complianceMode`.
+- **Impact:** the retention engine treats those two columns as the authoritative destructive-purge gate (legal/WORM hold → skip all purge regardless of window; `autoDeleteEnabled` defaults **false** → a tenant that set windows for tiering/planning but never opted into deletion must have **nothing** erased). The tiering engine ignored both, so on any tenant with tiering configured (`frozenRetentionDays > 0`) the hourly cycle deleted every frozen log past the window — **even under an active litigation/regulatory hold, and even when the tenant never enabled Auto-Delete**. Silent, irreversible, and recurring. (The hot→warm / warm→cold / cold→frozen steps are non-destructive moves — the data survives in the next tier — so only `purgeFrozenData` was affected.)
+- **Fix:** `getTierConfig` now derives `autoDelete`/`legalHold` from the policy exactly as the retention engine's `resolveRetention` does (`autoDeleteEnabled === true`; `complianceMode` normalized to `legal_hold`/`worm`/`hold`), `DEFAULT_CONFIG` fails safe (both false → no policy never purges), and the cycle skips the purge under a hold and otherwise runs it only when `shouldPurgeFrozen(config)` (Auto-Delete on **and** no hold). The decision is a pure exported helper for unit-testing.
+- **Guard (`tests/tiering-purge-legalhold-gate.test.ts`, in CI):** 24 assertions — the `shouldPurgeFrozen` truth table, `getTierConfig` deriving the gate across many policy shapes (including the two bug scenarios: `{auto-delete on, legal hold}` and `{365d window, no auto-delete opt-in}` both BLOCK the purge), and a source-invariant that the cycle is wired to the gate.
+
+### Verified
+- `tests/tiering-purge-legalhold-gate.test.ts` 24/24. `npx tsc --noEmit` clean. Full `security-regression` gate 1,220/0.
+
 ## [2.601.0] - 2026-07-27
 
 ### Fixed (ExQL `streamstats` was O(n²) — an authenticated event-loop-stall DoS)
