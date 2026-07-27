@@ -2,6 +2,19 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.616.0] - 2026-07-27
+
+### Hardened (correlation regexes are execution-budgeted at compile time — the durable fix for the ReDoS class a static gate can't close)
+This closes a long-tracked gap. The runtime correlation gate (`server/realtimePipeline.ts`) deliberately uses the weaker `isSafeRegexShape` rather than the strict `isSafeRegex`, because the strict quantitative limits **false-reject ~1,700 shipped vendor rules** — `regex` undefined → `rx?.test() ?? false` → the rule silently never fires, a detection blackout. That trade left a real hole: the shape gate permits multi-anchor greedy patterns *by design*, and one shipped rule in that family (`[0-9]+.*ports.*scanned.*version`) took **~22 seconds** on a crafted 4 KB line — an event-loop freeze reachable by any log source (point-patched in 2.595.0). It shipped because **seeded/migrated rules bypass the write-time strict validation entirely**, so no static gate in the write path could have caught it.
+- **Fix:** close the gap **empirically** instead of statically. Every regex that clears the shape gate is now **measured** against an adversarial battery (six homogeneous/structured 512-char inputs) and rejected if it exceeds a wall-clock budget (default **25 ms**, tunable via `CORRELATION_REGEX_BUDGET_MS`), with a loud error naming the pattern. This catches slow patterns **however they entered the DB**, while leaving the legitimate corpus untouched — the false-rejection problem that made the strict gate unusable is avoided because legit rules measure ~0 ms.
+- **Why probing is safe:** the shape gate runs **first** and rejects the nested/alternation-group shapes whose cost is **exponential** in input length (verified: `(a+)+$`, `(a|a)+$`, `([\s\S]|[\s\S])+ZZZZ$`, `(x+x+)+y` are all refused), so only **polynomial**-cost patterns ever reach the probe and their runtime at 512 chars is bounded. Probing an exponential pattern would itself hang; probing a polynomial one cannot.
+- **Why it is affordable:** `safeRegex` runs at **rule-compile time** (`refreshRules`, every `RULES_REFRESH_INTERVAL` = 120 s), never per event, and each distinct pattern is measured once and cached — **452 ms for the entire 1,837-pattern shipped corpus**, once, then map lookups.
+- **Measured discrimination:** the pre-fix 22-second pattern is **rejected** (152 ms, over budget); its bounded 2.595.0 replacement is **accepted** (3.2 ms); a legitimate multi-anchor vendor rule is **accepted** (0.2 ms). The probe would have caught the original bug automatically.
+- **Guard (`tests/correlation-regex-execution-budget.test.ts`, in CI):** 17 assertions — the shape gate **accepts** the catastrophic pattern (proving a static gate was insufficient) while the budget **rejects** it; the 2.595.0 replacement and representative vendor rules are accepted; **all 1,837 shipped patterns pass with zero disabled** (the exact regression that blocked the strict gate); exponential shapes are refused before the probe; plus source-invariants that the budget follows the shape gate, runs on the compile path, and caches per pattern.
+
+### Verified
+- `tests/correlation-regex-execution-budget.test.ts` 17/17; companion `redos-shipped-rules` 9/9 and `threshold-groupby-casefold` 15/15 pass unchanged. `npx tsc --noEmit` clean. Full `security-regression` gate 1,222/0.
+
 ## [2.615.0] - 2026-07-27
 
 ### Fixed (a 147 KB OTLP payload could block the agent's event loop — record-count cap missing)
