@@ -98,9 +98,50 @@ function decodeHexAddress(hex) {
       const be = word.slice(6, 8) + word.slice(4, 6) + word.slice(2, 4) + word.slice(0, 2);
       groups.push(be.slice(0, 4), be.slice(4, 8));
     }
-    return groups.map((g) => g.replace(/^0+(?=.)/, "").toLowerCase()).join(":");
+    const g = groups.map((x) => x.toLowerCase());
+    // IPv4-MAPPED (::ffff:a.b.c.d) carries a real IPv4 peer. Dual-stack listeners
+    // (sshd, nginx, anything bound to ::) put EVERY IPv4 client in /proc/net/tcp6
+    // in exactly this shape, so leaving it as "0:0:0:0:0:ffff:7f00:1" both hid the
+    // address from the SIEM and — because classifyIp only inspects the FIRST group,
+    // always "0" here — classified loopback and RFC1918 peers as `external`.
+    // Render the embedded IPv4. (The deprecated IPv4-COMPATIBLE form ::a.b.c.d is
+    // deliberately NOT folded: the kernel does not produce it for dual-stack
+    // sockets, and doing so would reinterpret ordinary low IPv6 addresses.)
+    const v4 = mappedGroupsToIpv4(g);
+    if (v4) return v4;
+    return g.map((x) => x.replace(/^0+(?=.)/, "")).join(":");
   }
   return h;
+}
+
+/**
+ * Eight hex groups -> the dotted quad of an IPv4-MAPPED address (first five
+ * groups zero, sixth ffff), else null.
+ */
+function mappedGroupsToIpv4(g) {
+  if (!Array.isArray(g) || g.length !== 8) return null;
+  for (let i = 0; i < 5; i++) if (!/^0+$/.test(g[i])) return null;
+  if (!/^0*ffff$/.test(g[5])) return null;
+  const hi = parseInt(g[6], 16), lo = parseInt(g[7], 16);
+  if (!Number.isFinite(hi) || !Number.isFinite(lo)) return null;
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
+
+/**
+ * If `s` is an IPv4-mapped IPv6 address in any textual form we can receive —
+ * "::ffff:1.2.3.4" (Node / Windows netstat / macOS), or the decoded group form
+ * "0:0:0:0:0:ffff:102:304" — return the embedded dotted-quad IPv4, else null.
+ * Kept separate from decodeHexAddress so addresses arriving from the netstat
+ * paths are classified identically to those from /proc.
+ */
+function embeddedIpv4(s) {
+  const t = String(s || "").toLowerCase().replace(/%[^:]*$/, ""); // drop any zone id
+  const dotted = t.match(/^(?:0{1,4}:){5}f{4}:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$|^::f{4}:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
+  if (dotted) {
+    const quad = dotted[1] || dotted[2];
+    return quad.split(".").every((o) => Number(o) >= 0 && Number(o) <= 255) ? quad : null;
+  }
+  return mappedGroupsToIpv4(t.split(":"));
 }
 
 /**
@@ -112,6 +153,14 @@ function classifyIp(ip) {
   if (!ip) return "unknown";
   const s = String(ip).toLowerCase();
   if (s.indexOf(":") !== -1) {
+    // IPv4-mapped/compatible first: an IPv4 peer reached through a dual-stack
+    // socket must classify by its IPv4 scope. Without this the group-form
+    // "0:0:0:0:0:ffff:7f00:1" (= 127.0.0.1) falls past every guard below —
+    // which only inspect the FIRST group, always "0" here — and lands on
+    // `external`, so localhost and RFC1918 peers of any listener bound to ::
+    // (sshd, nginx, most servers) were reported as new EXTERNAL connections.
+    const v4 = embeddedIpv4(s);
+    if (v4) return classifyIp(v4);
     // IPv6 (decoded groups, leading zeros stripped per group)
     if (s === "0:0:0:0:0:0:0:1" || s === "::1") return "loopback";
     if (s === "::" || /^0(:0)*$/.test(s)) return "unspecified";
@@ -718,6 +767,7 @@ module.exports = {
   createNetMon,
   // Pure helpers exported for unit tests + reuse.
   decodeHexAddress,
+  embeddedIpv4,
   classifyIp,
   isExternalIp,
   shouldReportRemote,

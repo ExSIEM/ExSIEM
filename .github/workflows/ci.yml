@@ -239,6 +239,8 @@ jobs:
         run: npx tsx tests/log-pipeline-api.test.ts
       - name: Agent network monitor (proc/net parsing, inode→pid, new-connection baseline, C2 beaconing, connection rules)
         run: npx tsx tests/agent-netmon.test.ts
+      - name: Agent netmon IPv4-mapped IPv6 scope (dual-stack localhost/RFC1918 peers are NOT "new external connections"; sensor cannot be flooded blind via ::ffff:127.0.0.1)
+        run: npx tsx tests/agent-netmon-v4mapped.test.ts
       - name: Agent container monitor (runtime detection/fallback, ps+inspect parsing, risky-config flags, once-per-risk suppression, lifecycle diff, container rules)
         run: npx tsx tests/agent-container.test.ts
       - name: Agent config resolution (group template ⊕ agent override deep-merge, max configUpdatedAt)

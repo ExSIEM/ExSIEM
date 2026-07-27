@@ -357,6 +357,16 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   const lp = read("agent/exsiem-logpipe.js");
   ok(/catastrophic backtracking/.test(lp),
     "exsiem-logpipe.js: server-pushed pipeline regex must be backtracking-guarded");
+  // IPv4-mapped IPv6 (::ffff:a.b.c.d) is how the kernel presents EVERY IPv4 peer
+  // of a dual-stack listener. classifyIp's IPv6 branch only inspects the first
+  // group ("0" here), so without an explicit fold, loopback/RFC1918 peers scored
+  // `external` — inverting the module's contract and handing a local user a
+  // sensor-flooding primitive against the per-cycle new-connection cap.
+  const nmon = read("agent/exsiem-netmon.js");
+  ok(/function embeddedIpv4\(/.test(nmon) && /const v4 = embeddedIpv4\(s\);/.test(nmon),
+    "exsiem-netmon.js: classifyIp must fold IPv4-mapped IPv6 before the IPv6 scope guards");
+  ok(/function mappedGroupsToIpv4\(/.test(nmon) && /const v4 = mappedGroupsToIpv4\(g\);/.test(nmon),
+    "exsiem-netmon.js: decodeHexAddress must render the embedded IPv4 of a mapped address");
 }
 
 // ── 31. Log-source webhook tokens must be hashed at rest ─────────────────────
