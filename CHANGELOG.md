@@ -2,6 +2,27 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.627.0] - 2026-07-27
+
+### Fixed (threat-intel feeds were never actually fetched — and reported themselves healthy anyway)
+`pollFeed` never fetched anything. It re-correlated IOCs that were **already in the database** and then wrote back `status: "active"`, `iocCount: <count of PRE-EXISTING IOCs>`, `lastError: null`, and returned that same pre-existing count as `ingested` — with a comment conceding it: *"In production with network enabled, this would fetch the actual feed URL. For now, we process any data that's already been imported."*
+- **Impact:** a configured feed reported healthy, freshly-ingested intelligence while **not one byte** was ever fetched from its URL. An operator who added the abuse.ch feeds saw *"active — N indicators ingested"* and reasonably believed they had live threat intel. They had none. Corroborating that this was unfinished rather than intended: the three parsers in the module (`parseSTIXBundle`, `parseAbuseCHCSV`, `parseOTXPulse`) were **dead code** called from nowhere, and the stored per-feed `apiKey` was never sent in any request.
+- **`pollFeed` now fetches, parses, ingests and reports honestly:**
+  - `fetchFeedBody` re-applies `isAllowedFetchUrl` at **fetch** time, not only at registration — a row can predate the guard, and the URL is polled on a schedule long after it was accepted. Bounded by a 30 s timeout, a **20 MB streamed body cap**, and a **100k-indicator** per-poll cap; hitting the cap logs what was left.
+  - `parseFeedBody` dispatches by feed type. A JSON/STIX/OTX feed that does **not** serve JSON returns **nothing** rather than falling back to line parsing — `parseAbuseCHCSV` forces its hinted type on anything it cannot classify, so an HTML error page would otherwise be ingested as a pile of bogus `"IP"` indicators. `isPlausibleIndicator` filters every parser's output for the same reason.
+  - `ingested` is now the count of **genuinely new** indicators (`ON CONFLICT DO NOTHING` against `ioc_entries_tenant_type_value_unique`), with a bulk `last_seen` refresh so re-seen indicators still age correctly.
+  - `status` is `"active"` **only** after a real successful fetch. An HTTP error, a reachable feed that parses to zero indicators, an SSRF-rejected URL, and an air-gapped install (`EXSIEM_OFFLINE=true`) each set `"error"` with a specific reason instead of looking healthy.
+  - A **correlation** failure no longer erases an ingest that already succeeded — those indicators are durably persisted, and reporting `ingested: 0` for them would be the same class of untruth this change removes.
+
+### Fixed (the feed API key was the last plaintext credential — and was never used)
+`threat_intel_feeds.api_key` was the only integration credential in the codebase stored in **plaintext**; every sibling goes through `encryptField` (AES-256-GCM): `edr_collectors.client_secret`/`api_token`, `data_export_hec.token`, `data_export_webhooks.secret`, the cloud-poller creds, the MaxMind key, and all object-storage keys. A DB/backup/replica at-rest exposure — the HTTP responses did mask the value.
+- Written encrypted, decrypted on read, and **legacy plaintext rows migrated in place** on the next read (there is no `updateFeed` path that would otherwise ever rewrite them).
+- It is now also **actually sent**, shaped per provider: `X-OTX-API-KEY` for OTX, the raw key for MISP, `Bearer` otherwise.
+- **Guard (`tests/threat-intel-feed-fetch.test.ts`, db-simulation CI job, real Postgres + a real local HTTP server):** 41 assertions — the URL is actually requested; 3 new indicators ingested and a re-poll of identical content ingests **0** with no duplicates; HTTP 500, empty-parse, SSRF-rejected and offline feeds each report `error` with a reason; an HTML error page yields zero indicators on **both** JSON and CSV feeds; the key is ciphertext at rest, round-trips, reaches the wire, and a legacy plaintext row is migrated. Ten `security-regression` invariants added.
+
+### Verified
+- `tests/threat-intel-feed-fetch.test.ts` 41/41 against a live Postgres; `threat-intel-audit`, `threat-intel-matching`, `threat-intel-privacy` all pass unchanged. `npx tsc --noEmit` clean. Full `security-regression` gate 1,260/0.
+
 ## [2.626.0] - 2026-07-27
 
 ### Fixed (`alerts.offense_id` was an unindexed foreign key on the highest-churn table)
