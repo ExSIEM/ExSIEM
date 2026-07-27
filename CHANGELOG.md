@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.614.0] - 2026-07-27
+
+### Fixed (a server-pushed YARA rule could permanently freeze the root agent — ReDoS guard bypass)
+`threatYaraRules` are **server-pushed**, and each string's `regex` is `.test()`'d against file content on the root agent's **single event loop with no execution timeout** (JS regexes are not preemptible — the module's own comment notes there is no way to recover). `agent/exsiem-threatscan.js` carried only **2 of the 5** catastrophic-backtracking checks that its deliberately-lockstep partner `agent/exsiem-logpipe.js` performs.
+- **The bypass:** a pattern like `^([\s\S]|[\s\S])+ZZZZ$` is an *alternation-group* quantifier — it has no quantifier **inside** the parens and no adjacent quantifier pair, so it passes both checks threatscan had. It then backtracks forever: **verified to hang indefinitely on a 40-byte subject** (the process had to be killed). One such rule permanently freezes the EDR agent on every endpoint it is pushed to — no heartbeat, no telemetry, no kill-switch — while the process still appears to be running.
+- **Fix:** restore parity with `logpipe` — add the alternation-group check, the adjacent same-set quantifier check (`\d+\d+`, `.*.*`, `[a-z]+[a-z]+`), and the polynomial greedy-degree (≥3) check.
+- **Guard (`tests/agent-threatscan-redos-parity.test.ts`, in CI):** 25 assertions — all five checks present in **both** modules (lockstep enforced); five catastrophic patterns rejected, **each also asserted to have been accepted by the old 2-check guard** (proving the closed bypass); and five legitimate YARA-style patterns still accepted (no over-blocking).
+
+### Verified
+- `tests/agent-threatscan-redos-parity.test.ts` 25/25; existing `agent-threatscan` and `agent-logpipe` suites pass unchanged. `npx tsc --noEmit` clean. Full `security-regression` gate 1,222/0.
+
 ## [2.613.0] - 2026-07-27
 
 ### Fixed (a server-pushable toggle defeated the agent's own anti-RCE integrity pin — fleet-wide root RCE)
