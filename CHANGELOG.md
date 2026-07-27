@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.604.0] - 2026-07-27
+
+### Fixed (write-request bodies leaked plaintext secrets into the 365-day audit log)
+An adversarial secret-exposure sweep found that the global `auditMiddleware` logs every write (POST/PUT/PATCH/DELETE) request body into the audit log via `sanitizeRequestBody` (`server/middleware/audit.ts`), and that sanitizer redacted only `password`/`currentPassword`/`newPassword`/`apiKey`/`accessToken` at the **top level**.
+- **Impact:** every other secret field reached `ExSIEM-audit-*.log` (365-day retention) and `ExSIEM.log` in **plaintext** — `token` (Splunk HEC bearer, `POST /api/data-export/hec/config`), `secret` (webhook HMAC signing key, `POST/PUT /api/data-export/webhooks`), `authToken`, `clientSecret`, and the cloud-storage credentials `awsSecretAccessKey`/`azureClientSecret`/`minioSecretKey`/`gcpServiceAccountJson`/`connectionString` (`POST /api/storage/config`) — plus any secret nested inside a `config` object. The routes encrypt/mask these at rest and never return them, but the raw body was logged on the way in, so anyone with log-file read access, a log-forwarding pipeline, or the SIEM's own log ingestion recovered live credentials. (A recursive `sanitizeObject` that redacts `password`/`token`/`secret`/`key` keys already existed but was wired only to the response path.)
+- **Fix:** `sanitizeRequestBody` now delegates to the recursive `sanitizeObject`, and that predicate is broadened to also redact key names containing none of password/token/secret/key — `connectionString`, `serviceAccount` (catches `gcpServiceAccountJson`), and `webhookUrl` (a bearer-secret URL). Redaction now applies at **every depth**. Over-redaction in an audit trail is the safe direction.
+- **Guard (`tests/audit-secret-redaction.test.ts`, in CI):** 20 assertions — the real `sanitizeRequestBody` redacts `token`/`secret`/`authToken`/`clientSecret`/`aws|minio` secret keys/`gcpServiceAccountJson`/`connectionString`/`webhookUrl` (top-level and nested) while preserving non-secret fields and not mutating the caller's body; source-invariants for the delegation and the broadened predicate.
+
+### Verified
+- `tests/audit-secret-redaction.test.ts` 20/20. `npx tsc --noEmit` clean. Full `security-regression` gate 1,220/0.
+
 ## [2.603.0] - 2026-07-27
 
 ### Fixed (the per-tenant rate-limit bucket map leaked memory without bound on tenant churn)
