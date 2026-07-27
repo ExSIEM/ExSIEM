@@ -5238,8 +5238,15 @@ router.post("/correlation-rules/:id/suppress", isAuthenticated, requireContentDe
     const userId = (req.user as any)?.id;
     const { hours, reason } = req.body;
 
-    if (typeof hours !== "number" || hours <= 0) {
-      return res.status(400).json({ error: "hours (positive number) is required" });
+    // Bound `hours`: the old check accepted any positive number. `hours = 1e16`
+    // pushed `Date.now() + hours*3.6e6` past the JS Date max (8.64e15 ms) → an
+    // Invalid Date whose .toISOString() throws (reproducible 500); a merely-large
+    // value like 1e9 wrote a year-116000 suppressedUntil → the rule was suppressed
+    // effectively forever (a silent detection blind spot the field exists to bound).
+    // Cap at one year and reject NaN/Infinity.
+    const MAX_SUPPRESS_HOURS = 24 * 365; // 8760h = 1 year
+    if (typeof hours !== "number" || !Number.isFinite(hours) || hours <= 0 || hours > MAX_SUPPRESS_HOURS) {
+      return res.status(400).json({ error: `hours must be a positive number ≤ ${MAX_SUPPRESS_HOURS}` });
     }
     if (!reason || typeof reason !== "string") {
       return res.status(400).json({ error: "reason (string) is required" });

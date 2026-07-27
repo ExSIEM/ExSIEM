@@ -529,6 +529,8 @@ jobs:
         run: npx tsx tests/data-export-live-delivery.test.ts
       - name: Shipped correlation-rule regexes are ReDoS-safe (every seeded rule under budget on a 4 KB adversarial input)
         run: npx tsx tests/redos-shipped-rules.test.ts
+      - name: Correlation-rule suppression hours are bounded (no Date-overflow 500 / effectively-permanent suppression)
+        run: npx tsx tests/suppress-hours-bound.test.ts
       - name: Recent-fixes regression guards (installer TLS, parser, IOC gate, groupBy, redaction)
         run: npx tsx tests/recent-fixes-regression.test.ts
       - name: Round-48 regression guards (rule-regex cap, non-cached negation, SOAR condition DSL)
