@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.590.0] - 2026-07-26
+
+### Fixed (SOAR enrichment IOC lookup — LIKE-pattern injection from an attacker-controlled indicator)
+A SOAR action-execution audit found the `enrichment` action's IOC lookup (`soarEngine.ts`) used an **unescaped** `ILIKE` pattern: `SELECT … FROM ioc_entries WHERE … AND value ILIKE ${ioc}`. The `ioc` value resolves from **attacker-controllable parsed log fields** — `triggerData.hostname` / `sourceIp` / `user` / `config.field`, built by `realtimePipeline` straight from the raw log line the attacker sent. It was passed as a bound parameter (so not classic SQLi), but interpreted as a raw **LIKE pattern**.
+- **Exploit:** an attacker sends a log whose parsed host/source is `%` (or `10.%`, `admin_`). `value ILIKE '%'` then matches **every** IOC in the tenant's (and global) `ioc_entries`, `ORDER BY confidence DESC LIMIT 5`. So the enrichment reports `found: true` (and a high `maxThreatLevel`) for a **benign** indicator — deterministically flipping the playbook's `found`/threat-level condition into (or away from) its escalate/containment branch, and letting a downstream `block_ip` with `source: enrichment_result` act on `matches[0].value` — an entity the attacker selected indirectly via the wildcard over-match, not the real indicator. Automated response, steered by a crafted log field.
+- **Fix:** escape the indicator with `escapeLike()` before the `ILIKE`, making it a case-insensitive exact lookup — matching **every other `ILIKE` call site** in the codebase (`threatHuntingRoutes`, `zeroTrustEngine`, `storage`, `threatIntelHub`, `socOperations`), which already escape. This was the lone outlier.
+- The same review confirmed the rest of the SOAR executor is sound: all outbound `api_call`/webhook/notification actions go through the connect-time-pinned SSRF guard (`safeFetchJson`/`guardedLookup` + pre-flight `isAllowedSoarUrl`); interpolation is single-pass `String(...)` with header CRLF stripping; `run_script` uses `execFile` (no shell) with an allowlisted name + leading-dash arg-injection guard; every action is tenant-scoped; approvals use a CAS + separation-of-duties.
+
+### Verified
+- **`tests/soar-enrichment-like-injection.test.ts`** — behavioral (`escapeLike` neutralizes `%`/`_`/`\` while leaving a normal indicator an exact lookup) + source-invariant that the enrichment sink escapes the indicator and the raw `ILIKE ${ioc}` is gone. **8 passed**. tsc clean; security-regression gate **1219/0**.
+
 ## [2.589.0] - 2026-07-26
 
 ### Fixed (the 2.586.0 max-concurrent-sessions cap was a silent no-op — over-cap sessions kept authenticating)
