@@ -107,6 +107,8 @@ jobs:
         run: npx tsx tests/report-cron-cadence-floor.test.ts
       - name: Go/Node log-level parity (firehose and pipeline normalize level identically)
         run: npx tsx tests/loglevel-go-node-parity.test.ts
+      - name: CEF extension parsing is space-delimited (attacker query-string data in request= can't forge sourceIp/user)
+        run: npx tsx tests/cef-extension-injection.test.ts
       - name: UEBA profiles limit NaN guard (non-numeric ?limit must not poison SQL LIMIT)
         run: npx tsx tests/ueba-profiles-limit-nan.test.ts
       - name: Compliance schedule anchor drift (day-31 monthly stays pinned, no collapse to 28th)

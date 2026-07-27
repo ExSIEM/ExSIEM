@@ -538,10 +538,19 @@ function parseCEF(line: string): NormalizedLog | null {
   const extStr = m[8];
   // Parse CEF extension key=value pairs.
   // Strategy: find all "key=" positions, then slice the value between them.
-  // This correctly handles values that contain spaces, special chars, or "=" signs
-  // as long as they're not followed by another word= boundary.
+  // CEF extensions are SPACE-DELIMITED key=value pairs, so a new key boundary must be
+  // preceded by whitespace (or the start of the extension string) — NOT any `\b\w+=`
+  // anywhere. The old `\b(\w+)=` promoted every `word=` substring found INSIDE a value
+  // to a top-level field: a WAF/proxy that emits CEF puts the raw request URL into
+  // `request=`, so an attacker-chosen query string
+  // (`request=http://site/login?u=x&src=10.0.0.1&suser=root act=blocked`) had its
+  // `&src=`/`&suser=` promoted to extensions.src/suser and forged sourceIp/user — which
+  // feed detection/suppression/SOAR keying (frame a host, evade a brute-force threshold
+  // by varying src, spoof user for allowlist match). Requiring a whitespace boundary
+  // makes `&src=`/`?u=` inside a value stay part of that value (also stops the real
+  // `request` URL being truncated).
   const keyPositions: Array<{ key: string; start: number }> = [];
-  const keyRe = /\b(\w+)=/g;
+  const keyRe = /(?:^|\s)(\w+)=/g;
   let km: RegExpExecArray | null;
   while ((km = keyRe.exec(extStr)) !== null) {
     keyPositions.push({ key: km[1], start: km.index + km[0].length });
