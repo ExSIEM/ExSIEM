@@ -329,7 +329,7 @@ class WebSocketManager {
    *  no recoverable session id (e.g. dev without SESSION_SECRET). */
   private revalidateSession(client: WebSocketClient): void {
     if (!this.sessionStore || !client.authenticated || !client.sessionId) return;
-    this.sessionStore.get(client.sessionId, (err: any, session: any) => {
+    this.sessionStore.get(client.sessionId, async (err: any, session: any) => {
       // Transient store error (e.g. DB blip): don't kill the socket on a blip.
       if (err) return;
       if (!session) { this.dropClient(client, "Session ended"); return; }
@@ -337,6 +337,17 @@ class WebSocketManager {
       const userId = data?.user?.id || data?.nativeUserId;
       if (!userId) { this.dropClient(client, "Session no longer authenticated"); return; }
       if (client.userId && userId !== client.userId) { this.dropClient(client, "Session user changed"); return; }
+      // The socket's tenantId and authorization are fixed at connect. Re-derive the
+      // user's CURRENT active-status and tenant from the DB every revalidation, so an
+      // admin who SUSPENDS or RE-TENANTS a still-logged-in user (without revoking their
+      // session) doesn't leave the socket streaming its ORIGINAL tenant's live security
+      // feed until it happens to disconnect. Mirrors the connect-time isActive/tenant
+      // derivation in authenticateFromSession. A transient DB error is not a drop signal.
+      try {
+        const dbUser = await storage.getUser(client.userId!);
+        const reason = socketDropReasonForUserState(client, dbUser, DEFAULT_TENANT_ID);
+        if (reason) this.dropClient(client, reason);
+      } catch { /* transient DB blip — leave the socket for the next window */ }
     });
   }
 
@@ -612,6 +623,28 @@ class WebSocketManager {
     }
     this.wss?.close();
   }
+}
+
+/**
+ * Decide whether a live authenticated socket must be dropped given the user's CURRENT
+ * db state, compared to the (userId, tenantId) fixed on the socket at connect time.
+ * Pure + exported so the tenant/active-status re-validation policy is unit-testable
+ * without a live WebSocket or DB. Returns a drop reason, or null to keep the socket.
+ *   - user row gone          → drop (deleted)
+ *   - isActive === false     → drop (suspended; a suspended user must not keep the feed)
+ *   - current tenant changed  → drop (re-tenanted; else it streams the OLD tenant's feed)
+ * A NULL db tenant resolves to defaultTenantId, matching authenticateFromSession.
+ */
+export function socketDropReasonForUserState(
+  client: { userId?: string; tenantId?: string },
+  dbUser: { id?: string; isActive?: boolean | null; tenantId?: string | null } | null | undefined,
+  defaultTenantId: string,
+): string | null {
+  if (!dbUser) return "User no longer exists";
+  if (dbUser.isActive === false) return "User deactivated";
+  const currentTenant = dbUser.tenantId || defaultTenantId;
+  if (client.tenantId && currentTenant !== client.tenantId) return "User re-tenanted";
+  return null;
 }
 
 export const wsManager = new WebSocketManager();
