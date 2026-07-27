@@ -72,6 +72,50 @@ const RATE_SUMMARY_MIN_INTERVAL_MS = 10_000;
 const MAX_DETAIL_LEN = 1024;           // per-record detail field cap
 const MAX_HOME_DIRS = 512;             // per-user surface enumeration cap
 const MAX_WIN_EVENTS_PER_POLL = 40;    // wevtutil /c: cap per channel query
+const MAX_SAFE_READ_BYTES = 4 * 1024 * 1024; // cap on any single attacker-influenced file
+
+/**
+ * Hardened replacement for fs.readFileSync on paths an unprivileged user controls.
+ *
+ * This module runs as ROOT and reads ~/.ssh/authorized_keys out of user-owned home
+ * directories. A plain fs.readFileSync there is two local attacks:
+ *
+ *  1. DoS / EDR blackout — `mkfifo ~/.ssh/authorized_keys`. open(2) on a FIFO with no
+ *     writer blocks FOREVER and readFileSync never returns, so the caller's try/catch
+ *     never runs. The poll is driven synchronously on the agent's single event loop, so
+ *     one mkfifo froze the entire root agent (no heartbeat, no log shipping, no other
+ *     collectors, no kill-switch) while the process still looked alive. O_NONBLOCK makes
+ *     such an open return immediately and the S_ISREG check refuses the FIFO.
+ *  2. Root-privileged arbitrary read — `ln -sf /etc/shadow ~/.ssh/authorized_keys`. Root
+ *     followed the symlink and the contents were parsed and emitted into the log stream.
+ *     O_NOFOLLOW refuses a symlinked final component.
+ *
+ * Returns null on any refusal, matching the previous failure contract exactly.
+ */
+function safeReadTextSync(p) {
+  let fd = null;
+  try {
+    // O_NOFOLLOW → ELOOP on a symlinked final component; O_NONBLOCK → never block on a
+    // FIFO/device. (O_NONBLOCK is a no-op for regular files.)
+    fd = fs.openSync(p, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    const st = fs.fstatSync(fd);
+    // Refuse anything that is not a regular file: FIFO, device, socket, directory.
+    if (!st.isFile()) return null;
+    if (st.size > MAX_SAFE_READ_BYTES) return null;
+    const buf = Buffer.alloc(Number(st.size));
+    let off = 0;
+    while (off < buf.length) {
+      const n = fs.readSync(fd, buf, off, buf.length - off, off);
+      if (n <= 0) break; // short read (file truncated under us) — return what we got
+      off += n;
+    }
+    return buf.subarray(0, off).toString("utf8");
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) { try { fs.closeSync(fd); } catch { /* already gone */ } }
+  }
+}
 
 // Privileged Linux groups whose membership grants elevated (often root-
 // equivalent) access. `docker` and `adm` are less obvious but still dangerous:
@@ -429,7 +473,10 @@ function createIdentity(options = {}) {
         return (e && typeof e.stdout === "string") ? e.stdout : "";
       }
     }),
-    readFileSync: options.readFileSync || ((p) => fs.readFileSync(p, "utf8")),
+    // Default reader is symlink-/FIFO-hardened (see safeReadTextSync): this module reads
+    // ~/.ssh/authorized_keys out of user-owned home directories as root. An injected
+    // reader (tests) is used as-is.
+    readFileSync: options.readFileSync || ((p) => safeReadTextSync(p)),
     readdirSync: options.readdirSync || ((p) => fs.readdirSync(p)),
     existsSync: options.existsSync || ((p) => fs.existsSync(p)),
   };
@@ -455,7 +502,13 @@ function createIdentity(options = {}) {
 
   // ── Safe fs helpers (never throw) ──
   function readText(p) {
-    try { return String(deps.readFileSync(p)); } catch { return null; }
+    // The hardened default reader signals refusal by RETURNING null (it does not throw),
+    // so null must pass through as null — String(null) would yield the literal "null" and
+    // be treated as real file content by every caller's `text == null` check.
+    try {
+      const v = deps.readFileSync(p);
+      return v == null ? null : String(v);
+    } catch { return null; }
   }
   function listDir(p) {
     try { const l = deps.readdirSync(p); return Array.isArray(l) ? l : []; } catch { return []; }
