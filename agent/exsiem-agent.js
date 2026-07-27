@@ -303,6 +303,12 @@ function loadConfig() {
     // host's os/arch into INSTALL_DIR, verifies its sha256, and auto-wires the
     // verified path + pin — no manual binary placement. Off by default.
     kernelTelemetryAutoProvision: getBool("KERNEL_TELEMETRY_AUTO_PROVISION", "kernelTelemetryAutoProvision", false),
+    // Explicit, informed waiver of the add-ons manifest signature requirement. Default
+    // false = auto-provisioning refuses an unsigned manifest (the binary it names runs as
+    // root). Local-only by design — see the REMOTE_CONFIG_KEYS note on updateVerifyToken.
+    kernelTelemetryAllowUnsignedManifest: getBool(
+      "KERNEL_TELEMETRY_ALLOW_UNSIGNED_MANIFEST", "kernelTelemetryAllowUnsignedManifest", false,
+    ),
     fimPaths,
     fimIntervalSecs: parseInt(get("FIM_INTERVAL_SECS", "fimIntervalSecs", "300"), 10),
     enableFim: getBool("ENABLE_FIM", "enableFim", true),
@@ -2120,6 +2126,9 @@ const sidecarProvisioner = createSidecarProvisioner({
   platform: PLATFORM,
   enabled: () => !!(config.enableKernelTelemetry && config.kernelTelemetryAutoProvision),
   verifyToken: () => config.updateVerifyToken,
+  // Local-only (never a REMOTE_CONFIG_KEY, like updateVerifyToken itself): a server that
+  // could set this would be waiving the very check that protects against it.
+  allowUnsignedManifest: () => config.kernelTelemetryAllowUnsignedManifest,
   fetchAddonsManifest: async () => {
     const res = await sendWithRetry(`${config.url}/api/agents/addons`, "GET", {});
     return JSON.parse(res.body || "{}");

@@ -87,6 +87,11 @@ function makeProv(opts: {
     arch: opts.arch || "x64",
     enabled: opts.enabled !== undefined ? opts.enabled : true,
     verifyToken: opts.verifyToken,
+    // A manifest signature is now REQUIRED by default (the manifest names a binary that
+    // runs as root). These cases exercise download/hash/install MECHANICS rather than
+    // signature policy, so unless a case says otherwise they stand in for a deployment
+    // that has knowingly waived it. The policy itself is covered by its own section.
+    allowUnsignedManifest: opts.allowUnsignedManifest !== undefined ? opts.allowUnsignedManifest : true,
     fetchAddonsManifest: async () => opts.manifest,
     downloadAddon: async (_name: string, dest: string) => {
       if (opts.downloadThrows) throw new Error("net down");
@@ -190,6 +195,7 @@ section("ensure — idempotent 'current' when hash already matches");
   // Wrap downloadAddon to detect any (unwanted) download.
   const prov = createSidecarProvisioner({
     fs: m.ff.api, installDir: "/opt/exsiem", platform: "linux", arch: "x64", enabled: true,
+    allowUnsignedManifest: true, // this case is about idempotency, not signature policy
     fetchAddonsManifest: async () => linuxAmd64(name, content),
     downloadAddon: async () => { downloaded = true; },
     sha256File: (p: string) => sha(m.ff.files.get(p) || ""),
@@ -198,6 +204,46 @@ section("ensure — idempotent 'current' when hash already matches");
   assertEq(r.status, "current", "current: already provisioned");
   assertEq(r.sha256, sha(content), "current: returns sha256");
   assert(!downloaded, "current: does NOT re-download (idempotent)");
+}
+
+section("ensure — FAIL CLOSED when no manifest verification token is configured");
+{
+  // The manifest names a binary that will be spawned AS ROOT, and its sha256 comes from
+  // the same source as the binary — self-referential, so it cannot substitute for a
+  // signature. An unconfigured token must therefore REFUSE, not silently accept unsigned
+  // delivery (which was the previous default).
+  const name = "exsiem-ktel-ebpf-linux-amd64";
+  const content = "ROGUE-SERVER-BINARY";
+  const m = makeProv({
+    manifest: linuxAmd64(name, content),
+    content,
+    allowUnsignedManifest: false, // the shipped default
+    // verifyToken deliberately absent
+  });
+  const r = await m.prov.ensure();
+  assertEq(r.status, "verify-failed", "no-token: refuses to provision");
+  assertEq(r.reason, "no-verify-token", "no-token: reason names the missing token");
+  assert(!m.ff.files.has("/opt/exsiem/" + name), "no-token: NOTHING is installed");
+  const ev = m.events.find((e: any) => e?.metadata?.event === "verify-failure");
+  assert(!!ev, "no-token: emits a verify-failure event (the refusal is loud, not silent)");
+  assert(/UPDATE_VERIFY_TOKEN/.test(String(ev?.message || "")),
+    "no-token: the message names the exact setting to configure");
+  assert(/kernelTelemetryAllowUnsignedManifest/.test(String(ev?.message || "")),
+    "no-token: the message names the explicit opt-out");
+}
+
+section("ensure — explicit opt-out permits unsigned delivery, loudly");
+{
+  // An operator may knowingly accept unsigned delivery; that must be an explicit local
+  // choice AND must still announce itself.
+  const name = "exsiem-ktel-ebpf-linux-amd64";
+  const content = "OPERATOR-ACCEPTED-BINARY";
+  const m = makeProv({ manifest: linuxAmd64(name, content), content, allowUnsignedManifest: true });
+  const r = await m.prov.ensure();
+  assertEq(r.status, "installed", "opt-out: provisioning proceeds");
+  const warn = m.events.find((e: any) => e?.metadata?.event === "verify-skipped");
+  assert(!!warn, "opt-out: emits a verify-skipped warning");
+  assertEq(warn?.level, "warn", "opt-out: the waiver is surfaced at warn level");
 }
 
 section("ensure — FAIL CLOSED on sha256 mismatch (tamper/corruption)");

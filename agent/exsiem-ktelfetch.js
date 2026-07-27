@@ -94,6 +94,7 @@ function verifyManifestSignature(manifest, token) {
  *   arch?: string,                      // defaults to process.arch
  *   enabled?: boolean | (() => boolean),
  *   verifyToken?: string | (() => string|null),
+ *   allowUnsignedManifest?: boolean | (() => boolean), // default false; see ensure()
  *   fetchAddonsManifest: () => Promise<object>, // GET /api/agents/addons
  *   downloadAddon: (name: string, destAbsPath: string) => Promise<void>,
  *   sha256File?: (p: string) => string,
@@ -113,6 +114,10 @@ function createSidecarProvisioner(opts = {}) {
 
   const isEnabled = typeof opts.enabled === "function" ? opts.enabled : () => !!opts.enabled;
   const verifyToken = () => (typeof opts.verifyToken === "function" ? opts.verifyToken() : opts.verifyToken) || null;
+  // Explicit, informed opt-out from the required manifest signature (see ensure()).
+  // Local-only and default false: absent configuration must never mean "accept unsigned".
+  const allowUnsigned = () =>
+    !!(typeof opts.allowUnsignedManifest === "function" ? opts.allowUnsignedManifest() : opts.allowUnsignedManifest);
   const fetchAddonsManifest = opts.fetchAddonsManifest;
   const downloadAddon = opts.downloadAddon;
   const sha256File = typeof opts.sha256File === "function"
@@ -161,9 +166,42 @@ function createSidecarProvisioner(opts = {}) {
         return { status: "invalid-manifest" };
       }
 
-      // Optional end-to-end signature verification (pre-shared token path).
+      // End-to-end signature verification (pre-shared token path) — REQUIRED by default.
+      //
+      // This manifest names a binary that will be downloaded and SPAWNED AS ROOT, and the
+      // only other integrity check is the manifest's own sha256 — i.e. a hash supplied by
+      // the same party that supplied the binary, which is self-referential and worth
+      // nothing against a rogue/compromised server or a spoofed download host. Treating
+      // the signature as optional therefore meant the default configuration accepted
+      // UNSIGNED root-binary delivery.
+      //
+      // Failing closed is the correct posture, but it must not silently disable a working
+      // deployment: refusing with no explanation would look like auto-provisioning simply
+      // stopped. So an absent token is refused LOUDLY, naming the exact setting to
+      // configure, and an operator who knowingly accepts unsigned delivery can opt out
+      // explicitly via allowUnsignedManifest (local-only, default false) — an informed
+      // choice rather than an invisible default.
       const token = verifyToken();
-      if (token && !verifyManifestSignature(manifest, token)) {
+      if (!token) {
+        if (!allowUnsigned()) {
+          emitEvent(
+            "Sidecar provisioning ABORTED: no manifest verification token configured. This manifest selects a binary " +
+            "that would run as root, and its sha256 comes from the same source as the binary, so it cannot stand in " +
+            "for a signature. Set UPDATE_VERIFY_TOKEN (agent) to the server's signing secret, or — if you accept " +
+            "unsigned delivery — set kernelTelemetryAllowUnsignedManifest=true locally.",
+            "error",
+            { event: "verify-failure", reason: "no-verify-token" },
+          );
+          return { status: "verify-failed", reason: "no-verify-token" };
+        }
+        emitEvent(
+          "Sidecar provisioning proceeding WITHOUT manifest signature verification " +
+          "(kernelTelemetryAllowUnsignedManifest=true): the downloaded binary runs as root and is trusted on the " +
+          "server's word alone.",
+          "warn",
+          { event: "verify-skipped", reason: "unsigned-allowed" },
+        );
+      } else if (!verifyManifestSignature(manifest, token)) {
         emitEvent("Sidecar provisioning ABORTED: manifest signature verification failed", "error",
           { event: "verify-failure", reason: "signature" });
         return { status: "verify-failed", reason: "signature" };

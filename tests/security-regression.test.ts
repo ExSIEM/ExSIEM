@@ -163,6 +163,16 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // (fleet-wide root RCE), defeating the three assertions above by indirection.
   ok(keysMatch && !/kernelTelemetryAutoProvision/.test(keysBlock),
     "exsiem-agent.js: kernelTelemetryAutoProvision must NOT be a REMOTE_CONFIG_KEY (it writes the sidecar path+pin from a server-supplied manifest — the pin bypass, by proxy)");
+  // The waiver of the manifest-signature requirement is the same class as
+  // updateVerifyToken: a server able to set it would be waiving the very check that
+  // exists to protect against that server.
+  ok(keysMatch && !/kernelTelemetryAllowUnsignedManifest/.test(keysBlock),
+    "exsiem-agent.js: kernelTelemetryAllowUnsignedManifest must NOT be a REMOTE_CONFIG_KEY (a server could waive its own signature check)");
+  // …and the requirement must actually be enforced: an absent token fails closed.
+  const ktf = stripComments(read("agent/exsiem-ktelfetch.js"));
+  ok(/if \(!token\) \{\s*\n\s*if \(!allowUnsigned\(\)\) \{/.test(ktf)
+    && /return \{ status: "verify-failed", reason: "no-verify-token" \};/.test(ktf),
+    "exsiem-ktelfetch.js: a missing manifest verification token must FAIL CLOSED (unsigned root-binary delivery is not a default)");
 }
 
 // ── 12. Agent active-response NAME_RE must reject mid-string $ (shell expansion) ─
