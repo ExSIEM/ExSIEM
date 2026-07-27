@@ -2,6 +2,21 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.625.0] - 2026-07-27
+
+### Fixed (Windows endpoints: a standard user could capture the SYSTEM agent, and every local user could read the enrollment key)
+`buildWindowsPs1` installs to `C:\ExSIEM-Agent` and registers a scheduled task that runs `node.exe C:\ExSIEM-Agent\exsiem-agent.js` as **SYSTEM** at startup — but it called **no `icacls` and no `Set-Acl` anywhere**. A directory created directly under `C:\` inherits the drive-root DACL, which grants `BUILTIN\Users:(OI)(CI)(RX)` **and** `BUILTIN\Users:(CI)(AD)` (create-folders), with `CREATOR OWNER:(OI)(CI)(IO)(F)` inherited on top.
+- **Impact:** a **standard user** can create `C:\ExSIEM-Agent` *before* an admin ever runs the installer, becoming CREATOR OWNER with inherited Full Control. The elevated installer then populates that user-owned folder and points a SYSTEM scheduled task at it. Overwriting `exsiem-agent.js` — or `node\node.exe`, which `Ensure-Node` adopts with **no verification** whenever it already exists (`if (Test-Path $localNode) { return $localNode }`) — yields **SYSTEM**.
+- **Second impact:** even without the pre-creation trick, the inherited `Users:(OI)(CI)(RX)` left `agent-config.json` readable by **every local user**. That file holds the enrollment `apiKey`, and the asymmetry is the proof it is meant to be secret — the Linux, macOS and `.deb` generators all `chmod 600` that exact same file. Only Windows had no equivalent.
+- **Fix:** `Initialize-SecureInstallDir` runs **before anything is written into the directory** (before `Ensure-Node`, the downloads, the config write and the task registration):
+  - if the directory already exists, its owner must be SYSTEM, the Administrators group, the elevated operator running the installer, or a member of the local Administrators group — anything else **throws** rather than adopting an unprivileged user's directory. Trusting the operator's own SID and group membership keeps ordinary re-runs and upgrades working, since modern Windows makes the object **creator** the owner;
+  - the DACL is then reset with `icacls /inheritance:r /grant:r`, granting only SYSTEM and Administrators, addressed by **well-known SID** (`*S-1-5-18`, `*S-1-5-32-544`) rather than localized account names so it works on any language of Windows. An `icacls` failure is fatal.
+  - `agent-config.json` inherits that DACL — the Windows equivalent of the `chmod 600` applied on the other platforms.
+- **Guard (`tests/agent-installer-windows-acl.test.ts`, in CI):** 35 assertions against the **actual generated PowerShell**, including **ordering** — hardening must precede `Ensure-Node`, the `sca-policies` mkdir, every `-OutFile` download, the config write and `Register-ScheduledTask`, because a hardening step that runs after the first write is not a hardening step. Also pins the SID form, that exactly **one** grant exists and names no Users/Everyone/Authenticated principal, the ownership refusal, and that the four non-Windows generators are unchanged. Reverting the module fails 16 of them.
+
+### Verified
+- `tests/agent-installer-windows-acl.test.ts` 35/35; `agent-installer` 91/91 unchanged. `npx tsc --noEmit` clean. Full `security-regression` gate 1,248/0.
+
 ## [2.624.0] - 2026-07-27
 
 ### Fixed (local privilege escalation to root: the update/rollback helpers kept their state in a path the service user owns)
