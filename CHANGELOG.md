@@ -2,6 +2,21 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.622.0] - 2026-07-27
+
+### Fixed (a ufw rule with an explicit destination parsed the wrong port — and a newly-added inbound allow rule emitted NO event)
+`ufw allow proto tcp to 10.0.0.5 port 8080` renders in `ufw status verbose` as a "To" column of `10.0.0.5 8080/tcp`. The port was extracted with an **unanchored** match, `to.match(/(\d+(?::\d+)?)/)`, which matches greedily from the left — returning **`10`**, the first IP octet, not `8080`.
+- **Wrong data:** the event said `tcp/10` and shipped `metadata.port: "10"` for a rule that actually opened 4444, so any server-side detection keyed on port was wrong too.
+- **Missed detection (the serious half):** the rule key was `direction|proto|port|source`, so **every** dest-IP tcp rule on a 10.x host produced the identical key `in|allow|tcp|10|any`. With one such rule already in the baseline, an attacker running `ufw allow proto tcp to 10.0.0.9 port 4444` produced a **colliding** key — `enumerate()`'s `if (seen.has(r.key)) continue` discarded it before it reached the state, `diffFirewall` saw identical key sets, and `poll()` emitted **nothing**. The module whose entire purpose is catching "a new inbound allow rule appeared" (T1562.004) missed it silently. ufw is the **preferred** Linux backend (`collectLinux` tries it first and returns as soon as it reports a status), so this is the default path on a ufw host.
+- **Fix:** `parseUfwTo()` anchors the port to the **last** whitespace-separated token of the "To" column, after stripping any `on <iface>` qualifier, and returns the destination alongside it. An IPv4 destination has dots and an IPv6 destination has non-digits, so neither can be mistaken for a port spec. The destination is carried into the rule key and into the event metadata/message, so distinct destinations stay distinct and the SIEM sees **which address** was opened. App profiles (`OpenSSH`, `Nginx Full`) now key distinctly too, instead of collapsing onto one portless key. The baseline is in-memory and seeded on the first poll, so the key-format change re-seeds silently with **no churn**.
+- **Guard (`tests/agent-fwmon-ufw-dest-port.test.ts`, in CI):** 47 assertions — the full To-column grammar (dest+port, ranges, IPv6 dest, `on eth0`, bare port, app profile, `Anywhere`); that no IP octet is ever taken as a port; destination in the key; and the headline end-to-end case where `diffFirewall` now reports **one** rule added (was: **zero**). Reverting the module fails 37 of them.
+
+### Fixed (seven agent test suites existed but were never run by CI)
+`tests/agent-fwmon.test.ts` — the suite that owns the code above — along with `agent-dnsmon`, `agent-usbmon`, `agent-identity`, `agent-persist`, `agent-detection-alerts` and `agent-poll-batch`, were present in the tree but **not referenced by the workflow**. Coverage CI does not run is not coverage; that gap is why the parser defect shipped. All seven are now registered (`agent-poll-batch` into the **db-simulation** job, since it drives a real Postgres), and a new invariant enumerates `tests/agent-*.test.ts` and fails if any is absent from `ci.yml`, so the gap cannot silently reopen.
+
+### Verified
+- `tests/agent-fwmon-ufw-dest-port.test.ts` 47/47; `agent-fwmon` 163/163 (10 assertions updated for the new 6-field key shape, intent preserved); all six newly-registered pure agent suites pass. `npx tsc --noEmit` clean. Full `security-regression` gate 1,234/0.
+
 ## [2.621.0] - 2026-07-27
 
 ### Fixed (agent netmon reported every localhost/LAN peer of a dual-stack listener as a "new EXTERNAL connection")

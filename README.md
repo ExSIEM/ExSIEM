@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.621.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.622.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -83,7 +83,7 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 ---
 
 
-> **Latest (2.621.0) — the endpoint agent called every localhost/LAN peer of a dual-stack listener a *new external connection*.** `/proc/net/tcp6` presents IPv4 clients as IPv4-**mapped** addresses (`0:0:0:0:0:ffff:7f00:1` = `127.0.0.1`), but `classifyIp` only inspected the **first** group — always `"0"` — so they fell past every scope guard and scored `external`. Listeners bound to `::` are the norm, so this inverted the module's contract. It was also a **sensor-blinding primitive**: an unprivileged local user flooding `::ffff:127.0.0.1:<port>` exhausts the 50-per-cycle new-connection cap *inside the flood*, so real external connections later in the cycle vanish with no event and no counter, while FIFO eviction of the beacon map drops the longest-tracked destination — the implant closest to a verdict. Mapped addresses now decode to a usable IPv4 and classify by its scope. Gate 1229/0. See [CHANGELOG.md](CHANGELOG.md).
+> **Latest (2.622.0) — adding an inbound firewall rule could produce no alert at all.** ufw shows a rule with an explicit destination as `10.0.0.5 8080/tcp`, but the agent matched the port **unanchored**, so it took the first IP octet — `10` — as the port. Every dest-IP rule on a 10.x host therefore collapsed onto one key: with one already in the baseline, an attacker's `ufw allow proto tcp to 10.0.0.9 port 4444` was **deduped away before it reached the state**, and the module built to catch exactly that (T1562.004) emitted nothing. The port is now anchored to the last token and the destination rides the key. Related: seven agent test suites — including the fwmon suite that owns this code — existed but were never run by CI; all are now registered, with an invariant that fails if any `tests/agent-*.test.ts` is left out. Gate 1234/0. See [CHANGELOG.md](CHANGELOG.md).
 >
 > **(2.618.0) — the agent's OTLP receiver could be opened to the network, unauthenticated, by the server.** Anything it accepts becomes SIEM telemetry *attributed to this host*, and it had **no authentication at all** — while a non-loopback bind was merely *warned* about after listening, and `otlpBind` was **server-pushable**, so a rogue server could set `0.0.0.0` and open that ingress on a customer host with no operator involvement (forged events, detection poisoning, spoofed provenance). Now: loopback + no token still serves unauthenticated (local exporters keep working — the default deployment is unchanged); **non-loopback + no token refuses to listen**, naming the setting; and when a token is set every request must present it (`Bearer`/`x-api-key`, constant-time compared). `otlpBind` and `otlpAuthToken` are both local-only. Gate 1224/0. See [CHANGELOG.md](CHANGELOG.md).
 >
