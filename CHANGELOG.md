@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.601.0] - 2026-07-27
+
+### Fixed (ExQL `streamstats` was O(n²) — an authenticated event-loop-stall DoS)
+An adversarial expensive-operation sweep found that the ExQL `streamstats` post-processor re-ran the shared `computeStatValue` aggregator over the **whole growing per-group window on every row** — O(n²), and O(n² log n) for `median`/percentiles (a fresh sort each row).
+- **Impact:** with no `by` field every row lands in a single window, and an authenticated **analyst** (not admin) can (a) raise the fetch cap to 50,000 rows by adding an `eventstats` pipe and (b) persist an arbitrary ExQL query as a saved hunt (`POST /api/hunts`, `requireAnalyst`; the field is only length-capped). Running it (`POST /api/hunts/:id/run`) as `logs | eventstats count as c | streamstats median(threatScore) as m` then does ~50,000² · log(50,000) ≈ 3×10¹⁰ operations **synchronously**, freezing the single Node worker for many seconds and stalling **all** requests/tenants on it — repeatable within the rate limit. Only `apiLimiter` guarded this path; there was no per-user cost cap. (Every other ExQL post-processor — `transaction`/`join`/`dedup`/`stats`/`eventstats`/`multistats`/`delta`/`accum` — is O(n)/O(n log n); `streamstats` was the sole offender.)
+- **Fix:** `computeStreamStats` computes each running value **incrementally**: O(1) exact cumulative accumulators for `count`/`sum`/`sumsq`/`avg`/`min`/`max`/`range`/`dc`/`mode`/`first`/`last` (bit-for-bit identical to the old output) and `stddev`/`variance` via Welford's online algorithm (population variance, equal to 4 decimals); `median`/`pN` use a **bounded sorted sliding window** (O(W) insert/evict, no per-row re-sort) and `values`/`list` a bounded raw window. Total cost is O(n) (+O(n·W) for the four window functions), never O(n². Only `median`/`pN`/`values`/`list` change semantics — from cumulative to a most-recent-256-event window; every other function stays cumulative and exact. `median` over 20k rows dropped from minutes to **28 ms**.
+- **Guard (`tests/exql-streamstats-perf.test.ts`, in CI):** 37 assertions — exact equivalence with the old per-row algorithm within the window cap, cumulative functions still exact past the cap, the windowed `median` matches `computeStatValue` over the last-W values, and `median` over 20,000 rows completes in < 1500 ms. Invariant #592 updated to the new wiring (delegates to `computeStreamStats`; real statistic per function, no count-masquerade).
+
+### Verified
+- `tests/exql-streamstats-perf.test.ts` 37/37 (`median`/20k in ~28 ms). `npx tsc --noEmit` clean. Full `security-regression` gate 1,220/0.
+
 ## [2.600.0] - 2026-07-27
 
 ### Fixed (a state-changing GET let a cross-site page rotate an agent's API key — CSRF → agent lockout / detection blinding)
