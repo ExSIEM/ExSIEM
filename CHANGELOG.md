@@ -2,6 +2,25 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.626.0] - 2026-07-27
+
+### Fixed (`alerts.offense_id` was an unindexed foreign key on the highest-churn table)
+`alerts.offense_id` is declared as a FOREIGN KEY, and Postgres does **not** auto-index FK columns. Every other `offense_id` FK in `shared/schema.ts` carries an index; `alerts` — by far the highest-churn of them — was the lone exception.
+- **Why the migrations didn't save it:** the two files that *do* define this index (`migrations/0001_performance.sql`, `migrations/0004_alert_stitching_indexes.sql`) are **inert**. `db:push` **and** `db:migrate` both run `node tools/db-push.cjs`, which ends in `drizzle-kit push` — a diff against `shared/schema.ts`, never `drizzle-kit migrate` — and `migrations/meta/_journal.json` registers only `0000`. Sibling indexes from 0008/0010 *were* back-ported into `schema.ts` (with a comment saying exactly why push would otherwise drop them); this pair was missed. `dbOptimize.ts` didn't have it either — though it *does* `DROP INDEX … idx_alerts_dashboard`, i.e. it actively reconciles other leftovers from that same 0001 file.
+- **Fix:** declared in **both** `shared/schema.ts` and `server/dbOptimize.ts` under the same name, per the `idx_alerts_fingerprint_uniq` precedent — so a drizzle-pushed database makes the runtime `CREATE` a no-op, and a database that never runs `db:push` still gets it.
+- **Measured** against a real planner (60k alerts / 200 offenses):
+  - `WHERE tenant_id = ? AND offense_id = ?` — the per-request lookup in `socOperations`, `incidentNarrativeEngine` and `forensicExporter` — had no usable index; it now takes a bitmap index scan.
+  - `WHERE offense_id IN (<50 ids>)` — the alert-stitching engine's batched update, `LIMIT 25000` — was a **full seq scan** of `alerts`; likewise.
+- **Deliberately not claimed:** that this fixes the stitching **JOIN**. It does not, and the test pins that rather than papering over it. Those queries are driven by `a.source_log_ids && …` and `a.correlation_rule_id = …`, neither of which this index covers, and with `LIMIT 1` the planner's mis-estimated `&&` selectivity makes it prefer a seq scan regardless. Forcing the choice *does* show a merge join driven by this index (**139 ms** seq scan vs **13 ms** indexed at 600k alerts), so it is the join path the planner reaches for — but that seq-scan preference is a **separate, unfixed** issue. A GIN index on `source_log_ids` was built and measured; the planner did not choose it, so **none was shipped**.
+- **Guard (`tests/alerts-offense-index.test.ts`, db-simulation CI job, real Postgres):** 16 assertions — `EXPLAIN`s both query shapes before and after creating the index; pins that the stitching join is *not* fixed by it; checks the partial predicate still covers every stitched alert while leaving unstitched ones out; and verifies `pg_indexes` reports the declared shape. Two `security-regression` invariants added.
+
+### Known (tracked, not fixed)
+- **`migrations/*.sql` are not applied by anything.** Both npm scripts route to `drizzle-kit push`, so any DDL that lives only in a migration file — 0001 through 0013 — never runs. This defect was one symptom; the schema-vs-migration drift is systemic and wants a deliberate decision (adopt `drizzle-kit migrate`, or fold the remaining migration DDL into `schema.ts`/`dbOptimize.ts` and delete the files).
+- **The alert-stitching join prefers a seq scan** because Postgres cannot estimate `text[] && text[]` selectivity, and `LIMIT 1` makes the scan look cheap. Measured at 139 ms per call at 600k alerts, run up to 400×/minute inside the advisory lock that serialises stitching. Fixing it properly means changing the query shape, not adding an index.
+
+### Verified
+- `tests/alerts-offense-index.test.ts` 16/16 against a live Postgres. `npx tsc --noEmit` clean. Full `security-regression` gate 1,250/0.
+
 ## [2.625.0] - 2026-07-27
 
 ### Fixed (Windows endpoints: a standard user could capture the SYSTEM agent, and every local user could read the enrollment key)
