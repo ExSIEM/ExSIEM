@@ -2,6 +2,21 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.621.0] - 2026-07-27
+
+### Fixed (agent netmon reported every localhost/LAN peer of a dual-stack listener as a "new EXTERNAL connection")
+`/proc/net/tcp6` presents every IPv4 client of a dual-stack listener as an **IPv4-mapped** address, which `decodeHexAddress` rendered as `0:0:0:0:0:ffff:7f00:1` (= `127.0.0.1`). `classifyIp`'s IPv6 branch only ever inspected `s.split(":")[0]` — always `"0"` for these — so the address fell past the loopback / unspecified / link-local / ULA / multicast guards and returned `external`.
+- **Impact:** listeners bound to `::` (sshd, nginx, essentially any server) are the common case on Linux, so **every** localhost and RFC1918 client of those services was reported as a new external connection — the exact inverse of the module's contract that loopback/RFC1918/link-local are skipped unless include-internal is set.
+- **Not just noise — a sensor-blinding primitive.** An **unprivileged local user** loops connections to `::ffff:127.0.0.1:<port>` across a few hundred ports. Each is a distinct `remoteIp:remotePort:pid` tuple, so each is a separate new-external event, and:
+  - `maxNewPerCycle` (50) is exhausted **inside the flood**, and rows are iterated in `/proc` order (`tcp`, `tcp6`, `udp`, `udp6`) — so genuine external connections later in the cycle are **dropped with no event and no counter**;
+  - each flood tuple also inserts into `beaconState`, whose eviction is **FIFO by insertion**, so sustained flooding evicts the **longest-tracked** destination — precisely the implant closest to a beacon verdict — and its tracker restarts empty, never reaching `minObservations`;
+  - `seenTuples` churns past `maxBaseline`, so known-good external destinations re-alert as "new", burying the real signal further.
+- **Fix:** `decodeHexAddress` renders the embedded IPv4 (so the SIEM sees a usable address and tuple keys are correct), and `classifyIp` folds the mapped form in every textual shape — `::ffff:1.2.3.4`, `0:0:0:0:0:ffff:102:304`, zero-padded, with a zone id — **before** the IPv6 guards. The deprecated IPv4-**compatible** form `::a.b.c.d` is deliberately **not** folded: the kernel does not emit it for dual-stack sockets and folding it would reinterpret ordinary low IPv6 addresses.
+- **Guard (`tests/agent-netmon-v4mapped.test.ts`, in CI):** 64 assertions — the decode; all eight scope classes in three textual shapes; `shouldReportRemote` with and without include-internal (private stays opt-in visible, loopback never); the helper's reject cases; unchanged real-IPv6 classification; and an end-to-end **80-socket localhost/LAN flood plus one genuine public peer** that now emits **exactly one** event while all 81 sockets stay enumerated — visibility is not reduced, only the classification corrected. Reverting the module fails 32 of them. Two `security-regression` invariants added.
+
+### Verified
+- `tests/agent-netmon-v4mapped.test.ts` 64/64; `agent-netmon` 67/67 and `agent-rootcheck` 83/83 (its sibling hex decoder is display-only — no scope classification — so it needs no change) both unchanged. `npx tsc --noEmit` clean. Full `security-regression` gate 1,229/0.
+
 ## [2.620.0] - 2026-07-27
 
 ### Fixed (API-key rotation's grace window could EXTEND the retired secret's life)
