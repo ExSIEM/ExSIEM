@@ -514,7 +514,20 @@ const REMOTE_CONFIG_KEYS = [
   // from the same server the gate is meant to distrust would let that server
   // re-point the sidecar at an arbitrary on-disk binary and supply a matching
   // hash. They must come only from local env / agent-config.json.
-  "enableKernelTelemetry", "kernelTelemetryEvents", "kernelTelemetryAutoProvision",
+  //
+  // kernelTelemetryAutoProvision is NOT remote-pushable for the SAME reason, by
+  // proxy: turning it on makes provisionKTelemetry() fetch the addons manifest from
+  // that same server and write the manifest's path + sha256 straight into the two
+  // fields above (see provisionKTelemetry), then spawn the result as root. Leaving
+  // it server-settable therefore handed the server exactly the capability the pin is
+  // meant to deny — a stronger version of it, since the binary is fetched too — so a
+  // rogue/compromised server could push {enableKernelTelemetry, kernelTelemetryAutoProvision}
+  // and serve its own ELF for fleet-wide root RCE, with no operator action. Enabling
+  // zero-touch root-binary delivery must be a LOCAL decision (env / agent-config.json);
+  // it already defaults to false, so this removes a remote lever, not a local feature.
+  // (enableKernelTelemetry stays pushable: on its own it only starts the consumer
+  // against the LOCAL pin, and delivers no server-chosen binary.)
+  "enableKernelTelemetry", "kernelTelemetryEvents",
   "enableSca", "scaIntervalSecs", "scaPolicies",
   "enableInventory", "inventoryIntervalSecs", "queueMaxDiskMb",
   "enableDepScan", "depScanPaths",

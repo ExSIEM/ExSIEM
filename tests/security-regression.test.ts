@@ -156,6 +156,13 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "exsiem-agent.js: kernelTelemetrySidecarSha256 integrity pin must NOT be a REMOTE_CONFIG_KEY");
   ok(keysMatch && !/kernelTelemetrySidecarPath/.test(keysBlock),
     "exsiem-agent.js: kernelTelemetrySidecarPath must NOT be a REMOTE_CONFIG_KEY");
+  // …and NOT by proxy either. kernelTelemetryAutoProvision was pushable, and turning it
+  // on makes provisionKTelemetry() fetch the server's addons manifest and write ITS
+  // path + sha256 into the two pinned fields above, then spawn the result as root — so a
+  // server that could set this flag obtained exactly the capability the pin denies
+  // (fleet-wide root RCE), defeating the three assertions above by indirection.
+  ok(keysMatch && !/kernelTelemetryAutoProvision/.test(keysBlock),
+    "exsiem-agent.js: kernelTelemetryAutoProvision must NOT be a REMOTE_CONFIG_KEY (it writes the sidecar path+pin from a server-supplied manifest — the pin bypass, by proxy)");
 }
 
 // ── 12. Agent active-response NAME_RE must reject mid-string $ (shell expansion) ─
