@@ -259,8 +259,24 @@ export function startOtlpGrpcServer(deps: OtlpGrpcDeps): void {
         if (compressed) {
           // Flag=1 → the message-encoding named in grpc-encoding (gzip is the
           // only widely-used one); decompress before decoding.
-          try { message = zlib.gunzipSync(message); }
-          catch { reply(stream, GRPC.UNIMPLEMENTED, "unsupported gRPC compression (only gzip)"); return; }
+          //
+          // BOUND THE OUTPUT: without maxOutputLength, gunzipSync fully inflates a
+          // decompression bomb (gzip ratio up to ~1032:1, so a ~16 MB frame → ~16 GB)
+          // in ONE synchronous allocation before the post-inflate size check below can
+          // reject it — an unauthenticated (this runs before resolveTenant) memory-
+          // exhaustion + event-loop-stall DoS. maxOutputLength makes zlib abort with
+          // ERR_BUFFER_TOO_LARGE the moment the inflated size would exceed the cap,
+          // before the large allocation happens. A genuine non-gzip payload throws a
+          // different error → still reported as unsupported compression.
+          try { message = zlib.gunzipSync(message, { maxOutputLength: maxBody }); }
+          catch (e: any) {
+            if (e?.code === "ERR_BUFFER_TOO_LARGE" || e instanceof RangeError) {
+              reply(stream, GRPC.RESOURCE_EXHAUSTED, "decompressed OTLP message too large"); return;
+            }
+            reply(stream, GRPC.UNIMPLEMENTED, "unsupported gRPC compression (only gzip)"); return;
+          }
+          // Redundant now that maxOutputLength caps the inflate, but kept as a
+          // defensive backstop in case the zlib bound ever regresses.
           if (message.length > maxBody) { reply(stream, GRPC.RESOURCE_EXHAUSTED, "decompressed OTLP message too large"); return; }
         }
 

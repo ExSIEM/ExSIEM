@@ -521,6 +521,8 @@ jobs:
         run: npx tsx tests/otlp-agent-parity.test.ts
       - name: OTLP/gRPC receiver (:4317 unary Export, framing/trailers, auth, status mapping)
         run: npx tsx tests/otlp-grpc.test.ts
+      - name: OTLP/gRPC decompression-bomb guard (gunzip output-bounded — a gzip bomb can't OOM the pre-auth ingest listener)
+        run: npx tsx tests/otlp-grpc-decompression-bomb.test.ts
       - name: OTLP exporter (egress) — alert→OTLP-logs converter + non-blocking buffer/flush
         run: npx tsx tests/otlp-exporter.test.ts
       - name: OTLP export observability — exsiem_otlp_export_* series on /metrics
