@@ -233,7 +233,16 @@ func parsePaloAltoCSV(line string) *ParsedLog {
 	if !strings.Contains(line, ",TRAFFIC,") && !strings.Contains(line, ",THREAT,") {
 		return nil
 	}
-	f := strings.Split(line, ",")
+	// SplitN caps the fragment count: a plain strings.Split on an attacker line that
+	// merely CONTAINS the ",TRAFFIC,"/",THREAT," marker (the only gate above) allocates
+	// an N+1-element slice for N commas — a ~10 MB line (the Kafka MaxBytes limit) of
+	// commas explodes to ~180 MB of transient headers per line, per worker → GC thrash /
+	// OOM. Real PAN-OS TRAFFIC/THREAT records have far fewer than 256 CSV fields (the
+	// highest position read is f[30], plus f[len(f)-1]), so the 256 cap preserves every
+	// parsed field for genuine logs while folding a pathological tail into the last
+	// element (a substring of the input, not a new N-element array). Same discipline as
+	// splitKVDelim's 1000-fragment cap.
+	f := strings.SplitN(line, ",", 256)
 	if len(f) < 31 || (f[3] != "TRAFFIC" && f[3] != "THREAT") {
 		return nil
 	}
