@@ -533,6 +533,8 @@ jobs:
         run: npx tsx tests/redos-shipped-rules.test.ts
       - name: Correlation-rule suppression hours are bounded (no Date-overflow 500 / effectively-permanent suppression)
         run: npx tsx tests/suppress-hours-bound.test.ts
+      - name: ExQL streamstats is O(n) incremental (no O(n²) per-row rescan — authenticated event-loop-stall DoS closed)
+        run: npx tsx tests/exql-streamstats-perf.test.ts
       - name: WebSocket revalidation re-checks current tenant + active status (suspend/re-tenant a live user drops its stale feed)
         run: npx tsx tests/ws-revalidate-tenant-active.test.ts
       - name: Agent-installer GET is CSRF-guarded (state-changing key rotation refuses cross-site requests, mirrors /api/logout)

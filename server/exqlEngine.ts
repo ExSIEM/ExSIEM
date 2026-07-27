@@ -5462,26 +5462,13 @@ function applyPostProcessing(rows: any[], pipes: Pipe[], lateWheres?: Filter[]):
     });
   }
 
-  // streamstats — running statistic per group, added to each row
+  // streamstats — running statistic per group, added to each row. Delegated to the
+  // O(n) incremental computeStreamStats (was an O(n²)/O(n² log n) per-row rescan — an
+  // authenticated event-loop-stall DoS; see computeStreamStats for the full rationale).
   for (const pipe of pipes) {
     if ((pipe.type as string) === "streamstats") {
       const { fn, fnField, as: asName, byField } = pipe.args;
-      // Running WINDOW of raw values per group. Route through the shared
-      // computeStatValue at each row so dc/median/stddev/variance/pN/values/list/
-      // mode compute the real running statistic. The old switch handled only
-      // sum/avg/min/max and fell through to the running ROW COUNT for everything
-      // else (a running `dc`/median masquerading as a count). computeStatValue's
-      // internal numeric filter preserves the prior null-handling (nulls excluded
-      // from sum/avg/min/max) for those four fns.
-      const running = new Map<string, any[]>();
-      result = result.map(r => {
-        const key = byField ? String(r[byField] ?? "_") : "_all";
-        const arr = running.get(key) ?? [];
-        arr.push(fnField !== undefined ? r[fnField] : r);
-        running.set(key, arr);
-        const v = computeStatValue(fn || "count", arr);
-        return { ...r, [asName]: typeof v === "number" ? parseFloat(v.toFixed(4)) : v };
-      });
+      result = computeStreamStats(result, { fn, fnField, as: asName, byField });
     }
   }
 
@@ -6741,7 +6728,7 @@ function percentileCont(sorted: number[], p: number): number {
 // let every other fn (dc/distinct/median/stddev/variance/range/sumsq/values/list/first/
 // last/mode/pN) fall through to a GROUP ROW COUNT — a median silently masquerading as a
 // count. Mirrors the multistats switch exactly. Returns number | string | null.
-function computeStatValue(fn: string, arr: any[]): number | string | null {
+export function computeStatValue(fn: string, arr: any[]): number | string | null {
   const nums = arr
     .filter((v: any) => v !== null && v !== undefined && String(v).trim() !== "" && Number.isFinite(Number(v)))
     .map((v: any) => Number(v));
@@ -6787,6 +6774,115 @@ function computeStatValue(fn: string, arr: any[]): number | string | null {
       return pm ? percentileCont(sorted, Math.min(1, Math.max(0, Number(pm[1]) / 100))) : arr.length;
     }
   }
+}
+
+// ── streamstats: O(n) running statistic per group ────────────────────────────
+// The old streamstats re-ran computeStatValue over the GROWING per-group window on
+// EVERY row — O(n²), and O(n² log n) for median/percentiles (a fresh sort each row).
+// With no `by` field all rows fall in one window, so an authenticated analyst could
+// freeze the single Node worker for 10s+ with a saved hunt like
+// `logs | eventstats count as c | streamstats median(x) as m` over a ~50k-row window
+// (eventstats raises the fetch cap to 50k). This computes each running value
+// INCREMENTALLY: O(1) exact/cumulative accumulators for the streaming-friendly
+// functions (count/sum/sumsq/avg/min/max/range/stddev/variance/dc/mode/first/last),
+// and a bounded SLIDING window for the order-statistic / string functions
+// (median, pN, values, list) that genuinely need the window — so total cost is
+// O(n) (plus O(n·W) for those four), never O(n²). stddev/variance use Welford's online
+// algorithm (population variance, matching computeStatValue to 4 decimals). Only
+// median/pN/values/list change semantics — from cumulative to a most-recent-W window;
+// every other function stays cumulative and bit-for-bit identical to the old output.
+export const STREAMSTATS_WINDOW = 256;
+const STREAMSTATS_STRING_FNS = new Set(["values", "list"]);
+function round4(n: number): number { return parseFloat(n.toFixed(4)); }
+// Same numeric predicate computeStatValue uses to build `nums`.
+function streamIsNum(v: any): boolean {
+  return v !== null && v !== undefined && String(v).trim() !== "" && Number.isFinite(Number(v));
+}
+// Insert into / remove from an ascending array, keeping it sorted (binary search).
+function sortedInsert(arr: number[], x: number): void {
+  let lo = 0, hi = arr.length;
+  while (lo < hi) { const mid = (lo + hi) >>> 1; if (arr[mid] < x) lo = mid + 1; else hi = mid; }
+  arr.splice(lo, 0, x);
+}
+function sortedRemove(arr: number[], x: number): void {
+  let lo = 0, hi = arr.length;
+  while (lo < hi) { const mid = (lo + hi) >>> 1; if (arr[mid] < x) lo = mid + 1; else hi = mid; }
+  if (arr[lo] === x) arr.splice(lo, 1);
+}
+export function computeStreamStats(
+  rows: any[],
+  opts: { fn?: string; fnField?: string; as: string; byField?: string },
+): any[] {
+  const { fn = "count", fnField, as: asName, byField } = opts;
+  const pMatch = /^p(\d{1,3})$/.exec(fn);
+  const isOrderStat = fn === "median" || pMatch !== null;      // needs sorted window
+  const isStringFn = STREAMSTATS_STRING_FNS.has(fn);           // needs raw window
+  const pFrac = fn === "median" ? 0.5 : pMatch ? Math.min(1, Math.max(0, Number(pMatch[1]) / 100)) : 0;
+  interface Acc {
+    n: number; numCount: number; sum: number; sumSq: number; min: number; max: number;
+    mean: number; m2: number; distinct: Set<string>; freq: Map<string, number>;
+    modeVal: any; modeN: number; firstVal: any; hasFirst: boolean; lastVal: any;
+    rawWindow: any[]; sortedNums: number[];
+  }
+  const groups = new Map<string, Acc>();
+  return rows.map((r) => {
+    const key = byField ? String(r[byField] ?? "_") : "_all";
+    let a = groups.get(key);
+    if (!a) { a = { n: 0, numCount: 0, sum: 0, sumSq: 0, min: Infinity, max: -Infinity, mean: 0, m2: 0, distinct: new Set(), freq: new Map(), modeVal: null, modeN: -1, firstVal: null, hasFirst: false, lastVal: null, rawWindow: [], sortedNums: [] }; groups.set(key, a); }
+    const raw = fnField !== undefined ? r[fnField] : r;
+    a.n++;
+    if (!a.hasFirst) { a.firstVal = raw; a.hasFirst = true; }
+    a.lastVal = raw;
+    // O(1) cumulative numeric accumulators (same predicate as computeStatValue).
+    if (streamIsNum(raw)) {
+      const x = Number(raw);
+      a.numCount++; a.sum += x; a.sumSq += x * x;
+      if (x < a.min) a.min = x;
+      if (x > a.max) a.max = x;
+      const delta = x - a.mean; a.mean += delta / a.numCount; a.m2 += delta * (x - a.mean); // Welford
+    }
+    if (raw != null) {
+      const k = String(raw);
+      a.distinct.add(k);
+      const f = (a.freq.get(k) ?? 0) + 1; a.freq.set(k, f);
+      if (f > a.modeN) { a.modeN = f; a.modeVal = raw; }
+    }
+    // Bounded sliding window for the functions that genuinely need one. median/pN keep
+    // a sorted array of the window's numerics (O(W) insert/evict, no per-row re-sort);
+    // values/list keep the raw window. Both cap at STREAMSTATS_WINDOW so cost is O(n·W).
+    if (isOrderStat || isStringFn) {
+      a.rawWindow.push(raw);
+      if (isOrderStat && streamIsNum(raw)) sortedInsert(a.sortedNums, Number(raw));
+      if (a.rawWindow.length > STREAMSTATS_WINDOW) {
+        const evicted = a.rawWindow.shift();
+        if (isOrderStat && streamIsNum(evicted)) sortedRemove(a.sortedNums, Number(evicted));
+      }
+    }
+
+    let v: number | string | null;
+    switch (fn) {
+      case "count": v = a.n; break;
+      case "sum": v = a.sum; break;
+      case "sumsq": v = a.sumSq; break;
+      case "avg": case "mean": v = a.numCount ? round4(a.sum / a.numCount) : 0; break;
+      case "min": v = a.numCount ? a.min : 0; break;
+      case "max": v = a.numCount ? a.max : 0; break;
+      case "range": v = a.numCount ? a.max - a.min : 0; break;
+      case "stddev": case "std": v = a.numCount ? round4(Math.sqrt(a.m2 / a.numCount)) : 0; break;
+      case "variance": v = a.numCount ? round4(a.m2 / a.numCount) : 0; break;
+      case "dc": case "distinct": v = a.distinct.size; break;
+      case "mode": v = a.modeVal; break;
+      case "first": v = a.n ? a.firstVal : null; break;
+      case "last": v = a.n ? a.lastVal : null; break;
+      case "values": case "list": v = computeStatValue(fn, a.rawWindow); break;
+      default:
+        // median / pN over the sorted window; any unknown fn → row count (matches
+        // computeStatValue's default for non-percentile names).
+        v = isOrderStat ? percentileCont(a.sortedNums, pFrac) : a.n;
+        break;
+    }
+    return { ...r, [asName]: typeof v === "number" ? round4(v) : v };
+  });
 }
 
 // Apply a single Filter condition against an in-memory row (post-enrichment filtering)

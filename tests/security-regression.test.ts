@@ -7698,12 +7698,25 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "exqlEngine.ts: eventstats must route through computeStatValue (not an inline sum/avg/min/max-only switch)");
   ok(!/case "sum":\s+stat = vals\.reduce/.test(esRegion),
     "exqlEngine.ts: eventstats must not carry the old inline switch that fell through to the group row count");
+  // streamstats now delegates to the INCREMENTAL computeStreamStats (Round: ReDoS/DoS
+  // hardening) — the old code re-ran computeStatValue over the growing per-group window
+  // every row (O(n²)/O(n² log n), an authenticated event-loop-stall DoS). The real
+  // statistic per fn must still be computed (no count-masquerade); computeStreamStats
+  // keeps O(1) exact accumulators for the cumulative fns and a bounded sorted/raw window
+  // for median/pN/values/list.
   const ssIdx = eng.indexOf('(pipe.type as string) === "streamstats"');
-  const ssRegion = eng.slice(ssIdx, ssIdx + 900);
-  ok(/computeStatValue\(fn \|\| "count", arr\)/.test(ssRegion),
-    "exqlEngine.ts: streamstats must route through computeStatValue over the running raw-value window");
-  ok(!/case "sum":\s+stat = next\.sum/.test(ssRegion),
-    "exqlEngine.ts: streamstats must not carry the old inline switch that fell through to the running row count");
+  const ssRegion = eng.slice(ssIdx, ssIdx + 400);
+  ok(/result = computeStreamStats\(result, \{ fn, fnField, as: asName, byField \}\)/.test(ssRegion),
+    "exqlEngine.ts: streamstats must delegate to the incremental computeStreamStats (not an O(n²) per-row rescan)");
+  ok(!/const running = new Map<string, any\[\]>\(\)/.test(ssRegion),
+    "exqlEngine.ts: streamstats must not carry the old per-row growing-window rescan loop");
+  const csIdx = eng.indexOf('export function computeStreamStats');
+  const csRegion = eng.slice(csIdx, csIdx + 3200);
+  ok(/case "dc": case "distinct": v = a\.distinct\.size/.test(csRegion)
+    && /case "stddev": case "std":/.test(csRegion)
+    && /case "values": case "list": v = computeStatValue\(fn, a\.rawWindow\)/.test(csRegion)
+    && /percentileCont\(a\.sortedNums, pFrac\)/.test(csRegion),
+    "exqlEngine.ts: computeStreamStats computes the real statistic for dc/stddev/values/list/median|pN (no fall-through to row count)");
 }
 
 // ── 593. false_positive offenses are treated as a terminal SLA state in the client (Round 352) ──
