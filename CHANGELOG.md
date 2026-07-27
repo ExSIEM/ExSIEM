@@ -2,6 +2,22 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.623.0] - 2026-07-27
+
+### Fixed (the artifact purge destroyed forensic evidence for tenants under LEGAL HOLD)
+`offense_artifacts` holds forensic **evidence** — the attacker IPs, domains, URLs, file hashes and email addresses attached to each offense. `enforceArtifactRetention` (hourly, from `startArtifactLifecycle`) deleted from that table with **no tenant lookup of any kind**: no `legalHold` gate, no `autoDelete` gate, no tenant filter.
+- **Impact:** every sibling destructive job gates on exactly those two flags — `retentionEngine` (`"retention purge SKIPPED — complianceMode legal-hold/WORM active"`, then `if (!ret.autoDelete) continue`) and `storageTieringEngine.shouldPurgeFrozen(autoDelete === true && legalHold !== true)`. So a tenant placed under litigation hold saw the platform log **"purge SKIPPED, data retained"** from two engines while a third **destroyed that tenant's evidence in the same hour** — and silently: the only output was an aggregate count with no tenant attribution and, unlike `retentionEngine`, **no `retention_purge_executed` audit event**. Artifacts auto-extracted at offense creation are stamped `retentionDays: 90`, so destruction began 90 days in and repeated **hourly for the life of the hold**. Verified against a real Postgres: the old statement deleted all 9 seeded artifacts across all three tenants — including the held one — leaving **zero survivors**.
+- **Fix:** `purgeAllowedForPolicy` / `purgeableTenantIds` put that decision in **one** exported place so no engine can drift out of agreement, and every artifact `DELETE` is scoped to the eligible tenant set. The `expires_at` **stamp** is non-destructive and stays unconditional, so the column is still populated for every tenant.
+- **Behaviour change worth knowing:** artifact purging now follows the same opt-in the rest of the platform already required — a tenant with `auto_delete_enabled` false (the default) no longer has artifacts deleted. Artifacts still disappear with their offense via `ON DELETE CASCADE` when `retentionEngine` purges offenses, so this is not unbounded growth; it is the operator's explicit setting finally being honoured.
+
+### Fixed (same function: the purge could never drain, and it rewrote every offense row hourly)
+- **No drain.** A single `DELETE … LIMIT 1000` per hourly cycle capped the purge at **1000 rows/hour**, while the 60-second stitching cycle creates one artifact row per distinct IOC per offense. Past ~1000/hour the expiry queue grew monotonically and the configured retention window was **never actually enforced**. The purge now drains in a bounded loop (50 batches per path per cycle) and **logs** when it hits the ceiling rather than truncating silently.
+- **Unscoped hot-table rewrite.** The `artifact_count` refresh ran `UPDATE offenses SET artifact_count = (correlated subquery) WHERE artifact_count > 0` — no tenant filter, no `LIMIT`, **every offense in every tenant**, every hour anything expired, concurrently with the stitching cycle's INSERT/UPDATE traffic and `retentionEngine`'s batched offense DELETEs. It is now scoped to the offenses that actually lost an artifact, via `DELETE … RETURNING offense_id`, chunked at 500.
+- **Guard (`tests/artifact-retention-legalhold-gate.test.ts`, db-simulation CI job, real Postgres):** 38 assertions — the pure gate across every hold spelling (`legal_hold`/`legal-hold`/`WORM`/`hold`, case- and hyphen-tolerant); a held tenant and an auto-delete-off tenant **keep** all their expired artifacts while a purge-enabled tenant's **are** deleted; `artifact_count` corrected only where artifacts were lost; an unexpired artifact and a zero-relevance **730-day** evidence item both survive; **2,300** expired rows drain in **one** cycle; and a tenant with no policy follows the default, with its own policy still overriding it. Five `security-regression` invariants added.
+
+### Verified
+- `tests/artifact-retention-legalhold-gate.test.ts` 38/38 against a live Postgres; `tiering-purge-legalhold-gate` 24/24 unchanged. `npx tsc --noEmit` clean. Full `security-regression` gate 1,238/0.
+
 ## [2.622.0] - 2026-07-27
 
 ### Fixed (a ufw rule with an explicit destination parsed the wrong port — and a newly-added inbound allow rule emitted NO event)
