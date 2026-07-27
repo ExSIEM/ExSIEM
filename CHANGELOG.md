@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.606.0] - 2026-07-27
+
+### Fixed (the correlation pipeline and the stitching engine could each create an offense for one incident — duplicate/split offense)
+An adversarial alert/offense concurrency sweep found two independent find-or-create-offense paths that didn't share a lock. `realtimePipeline.createOffenseFromAlert` (runs on **every** worker) serializes on a `pg_advisory_xact_lock` keyed on `(tenant, source-log)` then `(tenant, rule)`; `alertStitchingEngine.stitchAlerts` (leader, every 60 s) create-new branch ran a **lock-free** check-then-insert.
+- **Impact:** `createAlertFromRule` commits the alert row with `offense_id` NULL and only **then** calls `createOffenseFromAlert` in a **separate** transaction, so between those commits the alert is visible to the stitcher as unlinked. In the interleaving where the stitcher reads it unlinked → the pipeline creates+links an offense → the stitcher then inserts, **both** create a new offense for one incident. The `offenses` table has no unique index on any correlation identity, so nothing at the DB level prevents it: a duplicate/split offense, double `offense_created` broadcasts, two AI-narrative jobs, double SLA timers, and an orphan offense that fragments the investigation. The window widens under advisory-lock contention (brute-force/spray bursts all queued on the rule lock), GC pauses, or DB load — exactly when offense volume is highest.
+- **Fix:** the stitcher's create-new branch now takes the **same** advisory lock(s) in the **same** order (source-log before rule — deadlock-free) and re-runs the **same** existing-open-offense lookups the pipeline uses; if an offense already exists it links the alert to it (severity rolled up, mirroring the pipeline) and skips the insert. The lock-key derivation is byte-identical to the pipeline's, so both engines block on the same lock and exactly one offense is created per incident.
+- **Guard (`tests/offense-stitch-dedup-race.test.ts`, db-simulation CI job, real Postgres):** two concurrent creators for one `(tenant, rule)` make TWO offenses without the lock (reproduces the race) and exactly ONE with the shared lock (8-way concurrency too); source-invariants that the stitcher shares the pipeline's lock formula, takes both locks in order, and links under the lock instead of inserting.
+
+### Verified
+- `tests/offense-stitch-dedup-race.test.ts` 7/7 against a live Postgres. `npx tsc --noEmit` clean. Full `security-regression` gate 1,221/0.
+
 ## [2.605.0] - 2026-07-27
 
 ### Fixed (a case-rotated username evaded every brute-force / password-spray threshold rule — a detection false negative)
