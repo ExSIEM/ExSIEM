@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.610.0] - 2026-07-27
+
+### Fixed (a comma-heavy log line could OOM the Go firehose — memory-amplification DoS)
+The Go firehose's Palo Alto CSV parser (`go-processor/internal/parser/vendors.go`, `parsePaloAltoCSV`) gated only on `strings.Contains(line, ",TRAFFIC,"/",THREAT,")` and then ran a plain `strings.Split(line, ",")`, which allocates an N+1-element slice for N commas.
+- **Impact:** an attacker log line that merely *contains* the marker followed by a long run of commas — reachable because such a line has no `<PRI>`/JSON/CEF/LEEF shape and falls through to the vendor chain, and Kafka intake allows lines up to `MaxBytes = 10 MB` — explodes to **~180 MB of transient string headers per line, per worker**, independent of the later `len(f) < 31` rejection (the allocation already happened). With `WorkerCount` workers each fed such a line, peak allocation is `workers × ~180 MB` → GC thrash / OOM of the firehose. (Measured: a 5 MB comma line allocated 90 MB.) The author applied exactly this discipline elsewhere — `splitKVDelim` caps at 1000 fragments — but not here.
+- **Fix:** `strings.SplitN(line, ",", 256)`. Real PAN-OS TRAFFIC/THREAT records have far fewer than 256 CSV fields (the highest position read is `f[30]`, plus `f[len(f)-1]`), so the cap preserves every parsed field for genuine logs while folding a pathological tail into the last element (a substring of the input, not a new N-element array).
+- **Guard (`internal/parser/paloalto_split_cap_test.go`, auto-run by the `go-processor` CI job):** asserts a 4 MB comma line allocates `< 1 MB` (reverting to `strings.Split` → tens of MB fails it, measured via cumulative `TotalAlloc`), and that a realistic 40-field TRAFFIC/THREAT line still parses every field (src/dst IP, user, port, protocol, action, level/category, message tail).
+
+### Verified
+- `go test ./...` green (incl. the new bound + parity tests); `go vet ./...` + `go build ./...` clean; parser-parity binary builds. TS `security-regression` gate 1,221/0 (unaffected — Go-only change).
+
 ## [2.609.0] - 2026-07-27
 
 ### Fixed (the Go firehose health endpoint had no read timeouts — Slowloris → fd/goroutine exhaustion → ingest DoS)

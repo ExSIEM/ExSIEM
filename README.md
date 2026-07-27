@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.609.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.610.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -83,7 +83,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 ---
 
 
-> **Latest (2.609.0) — the Go firehose health endpoint had no read timeouts (Slowloris → ingest DoS).** The health server — the only raw TCP listener in the process — used a bare `http.ListenAndServe(":8090", nil)` with zero timeouts, and `net/http` spawns one goroutine per connection, so a Slowloris client could pin unbounded goroutines + file descriptors and exhaust the fd limit, after which the Kafka readers and ClickHouse pool could no longer open sockets — a liveness endpoint escalating into a full ingest DoS. Fixed with an explicit `http.Server` carrying `ReadHeaderTimeout` (+ read/write/idle), a private mux, and surfaced bind errors. New Go CI test pins the timeouts. Gate 1221/0; Go build/vet/test green. See [CHANGELOG.md](CHANGELOG.md).
+> **Latest (2.610.0) — a comma-heavy log line could OOM the Go firehose (memory-amplification DoS).** The Palo Alto CSV parser gated only on the line *containing* `,TRAFFIC,`/`,THREAT,` and then ran a plain `strings.Split(line, ",")`, allocating an N+1-element slice for N commas. A 10 MB line (the Kafka limit) of commas exploded to ~180 MB of transient headers per line, per worker → GC thrash / OOM. Fixed with `strings.SplitN(line, ",", 256)` — real PAN-OS records have far fewer than 256 fields, so parsing is unchanged while a pathological tail folds into one substring. New Go CI test asserts a 4 MB comma line allocates < 1 MB and that real 40-field lines still parse every field. Gate 1221/0; Go build/vet/test green. See [CHANGELOG.md](CHANGELOG.md).
+>
+> **(2.609.0) — the Go firehose health endpoint had no read timeouts (Slowloris → ingest DoS).** The health server — the only raw TCP listener in the process — used a bare `http.ListenAndServe(":8090", nil)` with zero timeouts, and `net/http` spawns one goroutine per connection, so a Slowloris client could pin unbounded goroutines + file descriptors and exhaust the fd limit, after which the Kafka readers and ClickHouse pool could no longer open sockets — a liveness endpoint escalating into a full ingest DoS. Fixed with an explicit `http.Server` carrying `ReadHeaderTimeout` (+ read/write/idle), a private mux, and surfaced bind errors. New Go CI test pins the timeouts. Gate 1221/0; Go build/vet/test green. See [CHANGELOG.md](CHANGELOG.md).
 >
 > **(2.608.0) — the Go firehose could silently lose security logs on a ClickHouse restart.** The writer opened its ClickHouse connection with `async_insert=1` **and** `wait_for_async_insert=0`, so `batch.Send()` returned success the instant rows landed in the server's in-memory async buffer — before they were flushed to the `security_logs` MergeTree. A ClickHouse restart or a deferred async-flush failure then dropped those rows server-side after the client saw success — invisible to the 3-attempt retry loop, tallied as `inserted` (not `dropped`), with the Kafka offset auto-committing past them: silent, unrecoverable log loss that violated the zero-drop guarantee. Fixed with `wait_for_async_insert=1` so `Send()` blocks until durable and real errors reach the retry loop. New Go CI test pins the setting. Gate 1221/0; Go build/vet/test green. See [CHANGELOG.md](CHANGELOG.md).
 >
