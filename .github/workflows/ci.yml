@@ -537,6 +537,8 @@ jobs:
         run: npx tsx tests/data-export-live-delivery.test.ts
       - name: Shipped correlation-rule regexes are ReDoS-safe (every seeded rule under budget on a 4 KB adversarial input)
         run: npx tsx tests/redos-shipped-rules.test.ts
+      - name: Correlation regexes are execution-budgeted at compile time (catastrophic patterns rejected; zero vendor-rule regression)
+        run: npx tsx tests/correlation-regex-execution-budget.test.ts
       - name: Correlation-rule suppression hours are bounded (no Date-overflow 500 / effectively-permanent suppression)
         run: npx tsx tests/suppress-hours-bound.test.ts
       - name: ExQL streamstats is O(n) incremental (no O(n²) per-row rescan — authenticated event-loop-stall DoS closed)

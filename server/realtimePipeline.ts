@@ -683,6 +683,67 @@ async function refreshCorrelationRules(): Promise<void> {
 // 4 KB-capped input where even a degree-3/4 multi-anchor rule stays under a few ms, and
 // applying the strict gate here false-rejected ~1,700 shipped vendor rules — regex
 // undefined → `rx?.test() ?? false` → rule never fires — a silent detection blackout.
+//
+// The shape gate alone is NOT sufficient: it deliberately permits multi-anchor greedy
+// patterns (`.*a.*b.*c`), and one shipped rule in that family
+// (`[0-9]+.*ports.*scanned.*version`) took ~22 SECONDS on a crafted 4 KB line — an
+// event-loop freeze reachable by any log source. So every regex that clears the shape
+// gate is additionally MEASURED against an adversarial battery and rejected if it
+// exceeds a wall-clock budget (below). That is what makes the weaker shape gate safe to
+// keep: the false-rejection problem of the strict gate is avoided (legit vendor rules
+// measure ~0 ms), while genuinely slow patterns are caught empirically no matter how
+// they entered the DB — including seeded/migrated rules, which bypass the write-time
+// strict validation entirely (exactly how the 22 s rule shipped).
+//
+// Probing is safe here precisely BECAUSE the shape gate runs first: it rejects the
+// nested/alternation-group shapes whose cost is EXPONENTIAL in input length (verified:
+// `(a+)+$`, `(a|a)+$`, `([\s\S]|[\s\S])+ZZZZ$`, `(x+x+)+y` are all rejected by it), so
+// only polynomial-cost patterns ever reach the probe and their runtime at the probe
+// length is bounded (the 22 s rule measures ~67 ms at 512 chars). Probing an exponential
+// pattern would itself hang; probing a polynomial one cannot.
+//
+// Cost: this runs at RULE-COMPILE time (refreshRules, every RULES_REFRESH_INTERVAL =
+// 120 s), never per event, and each distinct pattern is measured once and cached — so
+// steady-state refreshes pay only map lookups.
+export const REDOS_PROBE_LEN = 512;
+export const REDOS_PROBE_BUDGET_MS = Math.max(
+  1, Number(process.env.CORRELATION_REGEX_BUDGET_MS) || 25,
+);
+// Homogeneous fills across disjoint character categories plus a couple of structured
+// mixes. Homogeneous input maximises backtracking for greedy runs, and the absence of
+// the pattern's literal anchors forces the full failing search — the shape that made the
+// 22 s rule pathological.
+const REDOS_PROBE_INPUTS: string[] = [
+  "0".repeat(REDOS_PROBE_LEN),
+  "a".repeat(REDOS_PROBE_LEN),
+  " ".repeat(REDOS_PROBE_LEN),
+  "/".repeat(REDOS_PROBE_LEN),
+  ("0a. /".repeat(REDOS_PROBE_LEN)).slice(0, REDOS_PROBE_LEN),
+  ("A1_-".repeat(REDOS_PROBE_LEN)).slice(0, REDOS_PROBE_LEN),
+];
+const redosProbeCache = new Map<string, boolean>();
+const REDOS_PROBE_CACHE_MAX = 20_000;
+
+/**
+ * True when `re` stays inside the wall-clock budget across the adversarial battery.
+ * Exported (with the constants) for tests/correlation-regex-execution-budget.test.ts.
+ */
+export function withinExecutionBudget(re: RegExp, source: string): boolean {
+  const cached = redosProbeCache.get(source);
+  if (cached !== undefined) return cached;
+  let totalMs = 0;
+  let ok = true;
+  for (const input of REDOS_PROBE_INPUTS) {
+    const t0 = process.hrtime.bigint();
+    try { re.test(input); } catch { /* engine error is a correctness issue, not a timing one */ }
+    totalMs += Number(process.hrtime.bigint() - t0) / 1e6;
+    if (totalMs > REDOS_PROBE_BUDGET_MS) { ok = false; break; } // abort early; don't finish a slow battery
+  }
+  if (redosProbeCache.size >= REDOS_PROBE_CACHE_MAX) redosProbeCache.clear();
+  redosProbeCache.set(source, ok);
+  return ok;
+}
+
 function safeRegex(pattern: string): RegExp | undefined {
   if (!pattern) return undefined;
   // Strip PCRE/Python inline flags ((?i), (?m), (?s), (?x)) — JS uses flags arg instead
@@ -691,7 +752,18 @@ function safeRegex(pattern: string): RegExp | undefined {
     plog.warn("Correlation rule regex rejected (potential ReDoS)", { pattern: cleaned.substring(0, 80) });
     return undefined;
   }
-  try { return new RegExp(cleaned, "i"); } catch { return undefined; }
+  let re: RegExp;
+  try { re = new RegExp(cleaned, "i"); } catch { return undefined; }
+  // Empirical backstop for the polynomial patterns the shape gate permits by design.
+  if (!withinExecutionBudget(re, cleaned)) {
+    plog.error(
+      `Correlation rule regex rejected: exceeded the ${REDOS_PROBE_BUDGET_MS}ms execution budget on an adversarial ` +
+      `${REDOS_PROBE_LEN}-char input — it would stall the ingest event loop. The rule will NOT fire; fix or remove the pattern.`,
+      { pattern: cleaned.substring(0, 120) },
+    );
+    return undefined;
+  }
+  return re;
 }
 
 // Unused after DB-backed threshold counting replaced per-worker Map.
