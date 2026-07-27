@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.592.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.593.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -35,6 +35,26 @@ isolation · Sigma import · OpenTelemetry in **and** out (OTLP receivers + egre
 Splunk HEC / webhook / CEF / LEEF forwarding · compliance packs (SOC 2, ISO 27001,
 PCI, HIPAA) · AES-256-GCM encryption at rest · a 1,219-invariant security-regression
 gate run on every change.
+
+## Why ExSIEM exists
+
+ExSIEM is designed and maintained by a SIEM practitioner and threat researcher —
+someone who spent years inside the consoles and invoices this project replaces,
+watching teams drop log sources to make renewal math work and learning that
+"search last quarter" is a budget question before it's a technical one. ExSIEM is
+the SIEM I always wished I had in front of me during an investigation: judged on
+investigation workflows rather than feature checklists, retention priced like
+object storage instead of a license, detection content treated as first-class,
+and egress (OTLP/HEC/CEF/LEEF) built so it can run in shadow mode beside your
+current SIEM — so you can judge it on behavior, not slides.
+
+**How it gets built:** practitioner-designed, AI-accelerated, adversarially
+verified. Development uses AI assistance heavily, under a process most
+hand-written software never gets: 500+ adversarially reviewed pull requests, a
+1,219-invariant security-regression gate on every change, reproducible published
+benchmarks, and a public changelog where every defect found is root-caused in
+writing — including the embarrassing ones. Don't take the process on faith
+either: the receipts are all in this repo.
 
 ## Quick Start
 
@@ -63,7 +83,9 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 ---
 
 
-> **Latest (2.592.0) — CEF parser field-injection let an attacker forge `sourceIp`/`user` via data embedded in a value.** `parseCEF` split extension fields on any `\b(\w+)=`, so a WAF's `request=<attacker URL>` (`…?u=x&src=10.0.0.1&suser=root`) had its `&src=`/`&suser=` promoted to top-level fields — forging the event's source IP and user (which feed detection/suppression/SOAR keying: frame a host, evade a brute-force threshold by varying `src`, spoof `user` for allowlist match). Fixed by requiring an extension key boundary to be preceded by whitespace (CEF is space-delimited), so `&src=`/`?u=` inside a value stay part of the value. `tests/cef-extension-injection.test.ts` (10 pass, revert → forgery returns). Gate 1219/0; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
+> **Latest (2.593.0) — the founder story: who builds this, and how.** The launch assets had receipts and a quickstart, but no human. New README section **"Why ExSIEM exists"**: ExSIEM is designed and maintained by a SIEM practitioner and threat researcher, and the design bets — retention priced like object storage, shadow-mode coexistence via egress, detection content as first-class — are practitioner decisions, not a feature matrix. Its companion, **"How it gets built,"** answers the AI question on our terms before it's asked: practitioner-designed, AI-accelerated, adversarially verified (500+ reviewed PRs, the 1,219-invariant gate, reproducible benchmarks, a public root-caused changelog). The same story lands as a **"Who's behind it"** section in [docs/DESIGN-PARTNERS.md](docs/DESIGN-PARTNERS.md). Docs-only release; no product-code changes. See [CHANGELOG.md](CHANGELOG.md).
+
+> **(2.592.0) — CEF parser field-injection let an attacker forge `sourceIp`/`user` via data embedded in a value.** `parseCEF` split extension fields on any `\b(\w+)=`, so a WAF's `request=<attacker URL>` (`…?u=x&src=10.0.0.1&suser=root`) had its `&src=`/`&suser=` promoted to top-level fields — forging the event's source IP and user (which feed detection/suppression/SOAR keying: frame a host, evade a brute-force threshold by varying `src`, spoof `user` for allowlist match). Fixed by requiring an extension key boundary to be preceded by whitespace (CEF is space-delimited), so `&src=`/`?u=` inside a value stay part of the value. `tests/cef-extension-injection.test.ts` (10 pass, revert → forgery returns). Gate 1219/0; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 
 > **(2.591.0) — native logins were never recorded in `session_audit`, so the max-concurrent cap was inert and native sessions were invisible/un-revocable on the default install.** `recordSessionCreation` (which writes `session_audit` and applies the cap) was called only from the OIDC callback; native username/password login and MFA-verify never called it. OIDC is gated behind `OIDC_DOMAINS`, so on a default native-auth install every session was absent from `session_audit` — `enforceMaxConcurrentSessions` had nothing to revoke, and the admin active-sessions list / bulk-revoke couldn't see native sessions. Fixed by recording the session on all three native full-auth paths (register/login/MFA-verify) via a cycle-safe helper. Completes the 2.586.0 max-concurrent feature (2.589.0 was the store-destroy half). `tests/native-session-audit-recording.test.ts` (6 pass). Gate 1219/0; tsc clean. See [CHANGELOG.md](CHANGELOG.md).
 

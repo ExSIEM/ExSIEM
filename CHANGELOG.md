@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.593.0] - 2026-07-27
+
+### Added — the founder story: who builds this, and how
+The launch assets had receipts and a quickstart, but no human. This release adds the missing narrative piece, stated the way the project states everything — honestly:
+- **README "Why ExSIEM exists"** — ExSIEM is designed and maintained by a SIEM practitioner and threat researcher; the design bets (retention priced like object storage, shadow-mode coexistence via egress, detection content as first-class, investigation-workflow-first) are practitioner decisions, not a feature matrix. Placed above Quick Start so a visitor meets the "why" before the "how".
+- **README "How it gets built"** — the AI question answered on our terms, before it's asked: practitioner-designed, AI-accelerated, adversarially verified. AI assistance is used heavily, under a process most hand-written software never gets (500+ adversarially reviewed PRs, the 1,219-invariant gate on every change, reproducible benchmarks, a public root-caused changelog). No hedging, no hiding — the receipts are the answer.
+- **docs/DESIGN-PARTNERS.md "Who's behind it"** — the same story, one paragraph, in the brief that gets sent ahead of outreach conversations; ends with the standing offer: ask anything about how it's built, get a straight answer.
+
+### Verified
+- Docs-only release (README, docs/DESIGN-PARTNERS.md, CHANGELOG, version); no product-code changes — gate and smoke unchanged from 2.592.0.
+
 ## [2.592.0] - 2026-07-26
 
 ### Fixed (CEF parser field-injection — attacker forged sourceIp/user via data embedded in a value)

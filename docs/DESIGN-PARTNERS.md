@@ -14,6 +14,18 @@ stops being a licensing decision.
 There is no ingest-based pricing, no feature gating, and no license key. Every
 feature works on a bare install.
 
+## Who's behind it
+
+ExSIEM is designed and maintained by a SIEM practitioner and threat researcher —
+it's the tool built from years of living inside the incumbents' consoles and
+invoices, not a product-manager's feature matrix. The design bets (retention on
+object storage, shadow-mode coexistence, detection content as a first-class
+citizen) are practitioner decisions. Development is AI-accelerated and
+adversarially verified — 500+ reviewed PRs, a 1,219-invariant regression gate on
+every change, reproducible benchmarks, and a public root-caused changelog — and
+every line is open for audit. Ask anything about how it's built; you'll get a
+straight answer.
+
 ## Why it's worth an hour of your time
 
 **Measured, reproducible numbers** — not marketing (methodology and honesty caveats
