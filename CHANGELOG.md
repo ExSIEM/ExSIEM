@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.611.0] - 2026-07-27
+
+### Fixed (an unprivileged local user could blind the eBPF kernel sensor with a `kill()` loop)
+An adversarial audit of the kernel-telemetry sidecars found that `resolveUser` (`agent-addons/ebpf-linux/main.go`) ran `os.ReadFile` + `strings.Split` over the **whole of `/etc/passwd` on every decoded kernel event**. It is called from all six decode branches and runs **synchronously inside the single-threaded ring-buffer drain loop**, so the drain loop's per-event cost was an O(`/etc/passwd`) parse.
+- **Impact:** this handed any **unprivileged local user** an EDR-blinding primitive. The `signal_generate` probe fires on a plain `kill(child, SIGSTOP)` — a ~1 µs syscall — so a tight kill loop mints ring-buffer records far faster than the (now file-parse-bound) drain loop can consume them. The 16 MB ring buffer fills, `bpf_ringbuf_reserve` starts returning NULL, and the attacker's **real exec / connect / ptrace / setuid events are silently discarded** while the flood runs — a cheap, deliberate way to go dark on the host while the sidecar still reports healthy. Secondary effect: multi-GB/s allocation churn inside a **root** process (far worse on hosts with a large LDAP-flattened `/etc/passwd`), which also made the sidecar expensive on any busy host with no attacker at all.
+- **Fix:** parse `/etc/passwd` once per 60 s TTL into a uid→name map behind a mutex. The map is refreshed as a **whole**, never per-miss, so a uid absent from `/etc/passwd` (LDAP/SSSD users, which resolve to the numeric fallback) cannot reintroduce a per-event re-read — precisely the case an attacker controls by minting events under a fresh uid. Keyed by the uid **string** so lookup semantics are byte-for-byte identical to the old linear scan (first matching line wins). Per-event cost drops from an O(file) parse to one map lookup under an uncontended mutex.
+- **Guard (`agent-addons/ebpf-linux/resolveuser_cache_test.go`, auto-run by the `agent-addons` CI job):** 10k cache **hits** and 10k cache **misses** must not move the parse timestamp (the miss case is the key regression); 20k cached calls must allocate `< 4 MB` — the old per-call parse allocates **68 MB** for the same 20k calls even on a small container `/etc/passwd`, a 16× discriminating margin; and every uid must resolve identically to the old linear scan.
+- **Tracked separately (not this fix):** the BPF probes carry no ring-buffer drop counter, so overflow loss is invisible from the Go side. Surfacing it (and rate-limiting the cheap `signal` branch) would make any residual blinding observable rather than silent.
+
+### Verified
+- `go test ./...` green (incl. the three new cache tests); `go vet ./...` + `go build ./...` clean against the real clang-compiled BPF object. TS `security-regression` gate 1,221/0 (unaffected — Go-only change).
+
 ## [2.610.0] - 2026-07-27
 
 ### Fixed (a comma-heavy log line could OOM the Go firehose — memory-amplification DoS)
