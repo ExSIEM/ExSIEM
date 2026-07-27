@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.619.0] - 2026-07-27
+
+### Fixed (TOTP codes and SAML assertions were single-use per PROCESS, not per fleet — replay across workers)
+Both replay guards were **per-process in-memory Maps** (`_totpUsed` in `server/localAuth.ts`, `seenAssertionIds` in `server/samlAuth.ts`). ExSIEM runs multi-worker (`cluster.ts`) and can run multi-node.
+- **Impact:** a captured-but-still-valid TOTP code (~90 s window) or SAML assertion (~10 min window) replayed against a **different worker** hit a cold cache and was **accepted** — the single-use guarantee held per process, not per fleet, which is exactly what a replay attack defeats. With load balancing, landing on another worker is the common case rather than a corner case. The old shape was additionally a **check-then-mark TOCTOU** (`if (isReplayed(x)) reject; … markUsed(x)`): two concurrent requests carrying the same code both pass the check before either marks it, so even a single process could accept one code twice.
+- **Fix:** new `server/authReplayGuard.ts` exposes `claimOnce(key, ttlMs)` — a single `INSERT … ON CONFLICT DO UPDATE … WHERE expires_at <= now() RETURNING key` against a shared `auth_replay_guard` table. Postgres serialises the conflicting writers, so **exactly one caller can ever win** (across workers, nodes and concurrent requests), while an **expired** row is reclaimable so codes are never blocked forever. Expired rows are swept opportunistically. `isTotpReplayed`/`markTotpUsed` collapse into a single atomic `claimTotpCode()`, and `samlAssertionIsReplay` becomes async; all 8 call sites await. Claiming runs only for a code that already validated (`delta !== null`), so the backup-code path is unaffected.
+- **Failure policy:** on a DB error the guard falls back to the in-process map and logs. Failing the login outright would be pointless — every auth path already needs the DB to load the user, so a DB outage fails the login anyway — and the fallback still blocks the same-worker replay it always did.
+- **Guard (`tests/auth-replay-guard-shared.test.ts`, db-simulation CI job, real Postgres):** 9 assertions — a second use is refused; a worker with a **cold** local cache still refuses (the cross-worker case that used to succeed); **exactly one of 12 concurrent claims wins** (the TOCTOU); an expired window is reclaimable; distinct users/codes do not collide. Two `security-regression` invariants assert both modules use the shared guard and no longer declare the per-process Maps.
+
+### Verified
+- `tests/auth-replay-guard-shared.test.ts` 9/9 against a live Postgres; `saml-replay-deactivated` 7/7 (updated to await; its injected-clock TTL assertion is superseded by the real-DB expiry case), `saml-session-shape`, `auth-login-hardening`, `mfa-audit-and-failclosed`, `oidc-jit-saml-loginevent`, `sso-email-rebind-guard`, `session-policy` all pass. `npx tsc --noEmit` clean. Full `security-regression` gate 1,226/0.
+
 ## [2.618.0] - 2026-07-27
 
 ### Fixed (the agent's OTLP receiver could be opened to the network, unauthenticated, by the server)
