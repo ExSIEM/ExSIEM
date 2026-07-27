@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.600.0] - 2026-07-27
+
+### Fixed (a state-changing GET let a cross-site page rotate an agent's API key — CSRF → agent lockout / detection blinding)
+An adversarial CSRF/CORS/error-disclosure sweep found that `GET /api/agents/:id/installer` **rotates the agent's API key** as a side effect ("latest installer wins" — the plaintext key is never stored, so each installer download mints a fresh key and overwrites the stored hash). The endpoint is authenticated **only** by the session cookie, which is `SameSite=Lax` — and Lax **still sends the cookie on a cross-site top-level GET navigation**.
+- **Impact:** a logged-in `content_developer`/`admin`/`superadmin` who visits an attacker page containing `location = "https://siem/api/agents/<id>/installer?os=linux"` triggers the rotation server-side under their own session. The **deployed agent's** current key immediately stops working → the agent goes offline → the SIEM stops receiving that host's telemetry and its detections go dark. Repeatable per agent id (a genuine availability / detection-blinding CSRF; the attacker need not read the response). The sibling state-changing GET `/api/logout` already refuses cross-site requests via `Sec-Fetch-Site`; the installer GET was the single mutating GET that was missed. (All other state-changing endpoints are POST/PUT/PATCH/DELETE, which Lax protects; CORS uses a fixed allowlist with no origin reflection; error handlers return generic messages — all confirmed clean.)
+- **Fix:** refuse requests whose `Sec-Fetch-Site` is `cross-site` (browsers set this header un-spoofably) **before** the key rotation, mirroring the `/api/logout` guard. Genuine same-origin fetches and direct navigations/bookmarked downloads (`same-origin`/`same-site`/`none`, or header absent on pre-Fetch-Metadata clients that cannot mount the attack) still work, so the UI and normal installer downloads are unaffected.
+- **Guard (`tests/installer-csrf-guard.test.ts`, in CI):** over a real Express pipeline — a `cross-site` request → 403 with the rotation NOT running; `same-origin`/`same-site`/`none`/absent → 200 with the rotation running; source-invariant that the real handler refuses cross-site **before** `rotateAgentApiKey`.
+
+### Verified
+- `tests/installer-csrf-guard.test.ts` 9/9. `npx tsc --noEmit` clean. Full `security-regression` gate 1,219/0.
+
 ## [2.599.0] - 2026-07-27
 
 ### Fixed (an OTLP/gRPC decompression bomb could OOM the ingest listener pre-authentication)
