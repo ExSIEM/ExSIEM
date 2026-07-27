@@ -1,5 +1,5 @@
 import {
-  pgTable, text, varchar, timestamp, jsonb, integer, real, boolean, index,
+  pgTable, text, varchar, timestamp, jsonb, integer, real, boolean, index, uniqueIndex,
 } from "drizzle-orm/pg-core";
 import { sql, eq, and, desc, asc, gte, lte, inArray, count } from "drizzle-orm";
 import { randomUUID } from "crypto";
@@ -56,6 +56,12 @@ export const socAnalystMetrics = pgTable("soc_analyst_metrics", {
   index("idx_soc_metrics_user").on(table.userId),
   index("idx_soc_metrics_period_type").on(table.periodType),
   index("idx_soc_metrics_score").on(table.score),
+  // One metrics row per analyst per period. Without this, getOrCreateAllTimeRecord's
+  // check-then-insert raced under concurrency (two parallel /record calls or two
+  // cluster workers) into DUPLICATE all-time rows, fragmenting the analyst's score
+  // across them and defeating the /record handler's SELECT … FOR UPDATE (which locks
+  // whichever duplicate id it happened to read). Backstops the ON CONFLICT below.
+  uniqueIndex("soc_analyst_metrics_tenant_user_period_uniq").on(table.tenantId, table.userId, table.periodType),
 ]);
 
 export const socAchievements = pgTable("soc_achievements", {
@@ -70,6 +76,10 @@ export const socAchievements = pgTable("soc_achievements", {
 }, (table) => [
   index("idx_soc_achievements_user").on(table.userId),
   index("idx_soc_achievements_tenant").on(table.tenantId),
+  // One row per analyst per achievement. The award path (below) inserts with
+  // onConflictDoNothing() but had no unique key to conflict on, so an analyst could
+  // accumulate duplicate rows for the same badge on repeated qualifying actions.
+  uniqueIndex("soc_achievements_tenant_user_achievement_uniq").on(table.tenantId, table.userId, table.achievementId),
 ]);
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -301,7 +311,7 @@ function checkAchievements(metrics: AnalystMetrics): string[] {
 
 // ─── Seed Table Helper ────────────────────────────────────────────────────────
 
-async function ensureTables(): Promise<void> {
+export async function ensureTables(): Promise<void> {
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS soc_analyst_metrics (
       id varchar PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -347,26 +357,74 @@ async function ensureTables(): Promise<void> {
       earned_at timestamp DEFAULT now()
     )
   `);
+
+  // ── Uniqueness backstop for the check-then-insert / onConflict paths ──────────
+  // getOrCreateAllTimeRecord and the achievement-award insert both assumed a unique
+  // key that never existed, so concurrency produced duplicate rows. Consolidate any
+  // pre-existing duplicates (created before this index shipped) to one canonical row
+  // per group, THEN add the unique index so the ON CONFLICT below is enforceable.
+  // Idempotent + leader-gated (ensureTables runs only under workerId() <= 1).
+  //
+  // Metrics: keep the most-progressed row per (tenant,user,period) — highest score,
+  // then most-recently-updated — and drop the rest (a duplicate is fragmentation of
+  // one analyst's history; the winner is the fullest copy).
+  await db.execute(sql`
+    DELETE FROM soc_analyst_metrics a USING (
+      SELECT id, ROW_NUMBER() OVER (
+        PARTITION BY tenant_id, user_id, period_type
+        ORDER BY score DESC NULLS LAST, updated_at DESC NULLS LAST, id
+      ) AS rn
+      FROM soc_analyst_metrics
+      WHERE tenant_id IS NOT NULL AND user_id IS NOT NULL
+    ) d
+    WHERE a.id = d.id AND d.rn > 1
+  `).catch((e: any) => gamLog.warn(`metrics dedup skipped: ${e?.message ?? String(e)}`));
+  await db.execute(sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS soc_analyst_metrics_tenant_user_period_uniq
+      ON soc_analyst_metrics (tenant_id, user_id, period_type)
+  `).catch((e: any) => gamLog.warn(`metrics unique index skipped: ${e?.message ?? String(e)}`));
+
+  // Achievements: keep the earliest earned row per (tenant,user,achievement).
+  await db.execute(sql`
+    DELETE FROM soc_achievements a USING (
+      SELECT id, ROW_NUMBER() OVER (
+        PARTITION BY tenant_id, user_id, achievement_id
+        ORDER BY earned_at ASC NULLS LAST, id
+      ) AS rn
+      FROM soc_achievements
+      WHERE tenant_id IS NOT NULL AND user_id IS NOT NULL
+    ) d
+    WHERE a.id = d.id AND d.rn > 1
+  `).catch((e: any) => gamLog.warn(`achievements dedup skipped: ${e?.message ?? String(e)}`));
+  await db.execute(sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS soc_achievements_tenant_user_achievement_uniq
+      ON soc_achievements (tenant_id, user_id, achievement_id)
+  `).catch((e: any) => gamLog.warn(`achievements unique index skipped: ${e?.message ?? String(e)}`));
 }
 
 // ─── All-Time Record Helpers ──────────────────────────────────────────────────
 
-async function getOrCreateAllTimeRecord(userId: string, tenantId: string): Promise<any> {
-  const [existing] = await db
-    .select()
-    .from(socAnalystMetrics)
-    .where(and(
+export async function getOrCreateAllTimeRecord(userId: string, tenantId: string): Promise<any> {
+  const selectRow = () =>
+    db.select().from(socAnalystMetrics).where(and(
       eq(socAnalystMetrics.userId, userId),
       eq(socAnalystMetrics.tenantId, tenantId),
       eq(socAnalystMetrics.periodType, "all_time"),
     ));
 
+  const [existing] = await selectRow();
   if (existing) return existing;
 
   const epoch = new Date("2020-01-01");
   const far = new Date("2099-12-31");
 
-  const [created] = await db.insert(socAnalystMetrics).values({
+  // Atomic insert-or-ignore. The old check-then-insert (SELECT → if-missing INSERT)
+  // let two concurrent first-time callers both see "no row" and both INSERT, creating
+  // duplicate all-time rows that fragmented the analyst's score and broke the caller's
+  // FOR UPDATE serialization (it locked whichever duplicate id it read). ON CONFLICT on
+  // the (tenant,user,period) unique index makes the loser a no-op; we then re-select so
+  // both winner and loser return the ONE canonical row for the caller's row lock.
+  await db.insert(socAnalystMetrics).values({
     id: randomUUID(),
     tenantId,
     userId,
@@ -388,9 +446,12 @@ async function getOrCreateAllTimeRecord(userId: string, tenantId: string): Promi
     score: 0,
     rank: "Intern",
     badges: [],
-  }).returning();
+  }).onConflictDoNothing({
+    target: [socAnalystMetrics.tenantId, socAnalystMetrics.userId, socAnalystMetrics.periodType],
+  });
 
-  return created;
+  const [row] = await selectRow();
+  return row;
 }
 
 function rowToMetrics(row: any): AnalystMetrics {
@@ -480,7 +541,9 @@ async function seedDemoAnalysts(tenantId: string): Promise<void> {
     }));
 
   if (newRows.length > 0) {
-    await db.insert(socAnalystMetrics).values(newRows).onConflictDoNothing();
+    await db.insert(socAnalystMetrics).values(newRows).onConflictDoNothing({
+      target: [socAnalystMetrics.tenantId, socAnalystMetrics.userId, socAnalystMetrics.periodType],
+    });
   }
 }
 
@@ -811,7 +874,9 @@ export function registerSOCGamificationRoutes(app: Express): void {
               earnedAt: new Date(),
             }));
           if (achievementRows.length > 0) {
-            await tx.insert(socAchievements).values(achievementRows).onConflictDoNothing();
+            await tx.insert(socAchievements).values(achievementRows).onConflictDoNothing({
+              target: [socAchievements.tenantId, socAchievements.userId, socAchievements.achievementId],
+            });
           }
         }
 
