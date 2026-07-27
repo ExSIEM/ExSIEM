@@ -39,12 +39,15 @@ const mod = await import("../server/samlAuth.ts");
 const { samlAssertionIsReplay } = mod as any;
 
 console.log("F1 — assertion single-use replay guard (behavioral):");
-const t0 = 1_000_000;
-ok(samlAssertionIsReplay("assertion-abc", t0) === false, "first sighting of an assertion ID is accepted");
-ok(samlAssertionIsReplay("assertion-abc", t0 + 1000) === true, "the SAME assertion ID within the window is a replay");
-ok(samlAssertionIsReplay("assertion-xyz", t0 + 2000) === false, "a different assertion ID is accepted");
-// After the TTL (10 min) the id is no longer cached (it would re-insert, not replay).
-ok(samlAssertionIsReplay("assertion-abc", t0 + 11 * 60 * 1000) === false, "past the TTL the id is expired (not a replay)");
+// The guard is now backed by the shared store (authReplayGuard) so single-use holds
+// across workers/nodes, not just in-process — it is therefore async and takes its
+// expiry from real time rather than an injected clock. TTL-expiry behaviour is covered
+// behaviourally against a real DB in tests/auth-replay-guard-shared.test.ts (case 4);
+// here we pin the single-use semantics themselves. Unique ids keep runs independent.
+const uid = `${process.pid}-${Date.now()}`;
+ok((await samlAssertionIsReplay(`assertion-abc-${uid}`)) === false, "first sighting of an assertion ID is accepted");
+ok((await samlAssertionIsReplay(`assertion-abc-${uid}`)) === true, "the SAME assertion ID within the window is a replay");
+ok((await samlAssertionIsReplay(`assertion-xyz-${uid}`)) === false, "a different assertion ID is accepted");
 
 console.log("\nF1/F2 — guards wired into the verify callbacks (source):");
 ok(

@@ -8,6 +8,7 @@ import { users } from "@shared/schema";
 import { eq } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { createChildLogger } from "./logger";
+import { claimOnce } from "./authReplayGuard";
 
 const log = createChildLogger("saml");
 
@@ -35,19 +36,19 @@ export function isSamlEnabled(): boolean { return SAML_ENABLED && !!SAML_ENTRY_P
 // in-memory InResponseTo cache) so a replayed assertion is rejected regardless of
 // whether it is solicited. TTL comfortably exceeds a typical 2-5 min assertion
 // validity plus clock skew.
-const seenAssertionIds = new Map<string, number>(); // assertionId -> expiry ms
 const ASSERTION_REPLAY_TTL_MS = 10 * 60 * 1000;
-const ASSERTION_CACHE_MAX = 50_000;
-export function samlAssertionIsReplay(id: string, nowMs: number = Date.now()): boolean {
-  // Opportunistic sweep to bound memory.
-  if (seenAssertionIds.size > ASSERTION_CACHE_MAX) {
-    for (const [k, exp] of seenAssertionIds) if (exp <= nowMs) seenAssertionIds.delete(k);
-    if (seenAssertionIds.size > ASSERTION_CACHE_MAX) seenAssertionIds.clear();
-  }
-  const prev = seenAssertionIds.get(id);
-  if (prev && prev > nowMs) return true; // already used within its window → replay
-  seenAssertionIds.set(id, nowMs + ASSERTION_REPLAY_TTL_MS);
-  return false;
+/**
+ * True when this assertion ID has already been consumed inside its replay window.
+ *
+ * Backed by the shared store (authReplayGuard) rather than a per-process Map: ExSIEM runs
+ * multi-worker/multi-node, so an assertion captured from a proxy/browser log could be
+ * POSTed to a DIFFERENT worker and hit a cold cache — the single-use guarantee held per
+ * process, not per fleet, which is precisely what an assertion replay defeats. The claim
+ * is atomic, so concurrent POSTs of the same assertion cannot both win.
+ */
+export async function samlAssertionIsReplay(id: string): Promise<boolean> {
+  const first = await claimOnce(`saml:${id}`, ASSERTION_REPLAY_TTL_MS);
+  return !first;
 }
 
 function extractAssertionId(profile: any): string | undefined {
@@ -81,7 +82,7 @@ export function registerSamlStrategy() {
         // Reject a replayed assertion (covers the IdP-initiated/unsolicited path
         // that carries no InResponseTo and so bypasses node-saml's request cache).
         const assertionId = extractAssertionId(profile);
-        if (assertionId && samlAssertionIsReplay(assertionId)) {
+        if (assertionId && await samlAssertionIsReplay(assertionId)) {
           log.warn("SAML assertion replay rejected", { assertionId });
           return done(new Error("SAML assertion already used"));
         }
@@ -165,7 +166,7 @@ export function registerSamlStrategy() {
     async (profile: any, done: any) => {
       try {
         const assertionId = extractAssertionId(profile);
-        if (assertionId && samlAssertionIsReplay(assertionId)) {
+        if (assertionId && await samlAssertionIsReplay(assertionId)) {
           log.warn("SAML assertion replay rejected (idp-initiated path)", { assertionId });
           return done(new Error("SAML assertion already used"));
         }

@@ -166,6 +166,17 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   // The waiver of the manifest-signature requirement is the same class as
   // updateVerifyToken: a server able to set it would be waiving the very check that
   // exists to protect against that server.
+  // TOTP/SAML single-use must be backed by the SHARED store, not a per-process Map:
+  // ExSIEM runs multi-worker/multi-node, so an in-memory guard lets a captured code or
+  // assertion be replayed against a different worker inside its validity window.
+  {
+    const la = stripComments(read("server/localAuth.ts"));
+    const sa = stripComments(read("server/samlAuth.ts"));
+    ok(/claimOnce\(`totp:/.test(la) && !/const _totpUsed = new Map/.test(la),
+      "localAuth.ts: TOTP single-use must use the shared claimOnce guard, not a per-process Map");
+    ok(/claimOnce\(`saml:/.test(sa) && !/const seenAssertionIds = new Map/.test(sa),
+      "samlAuth.ts: SAML assertion single-use must use the shared claimOnce guard, not a per-process Map");
+  }
   ok(keysMatch && !/kernelTelemetryAllowUnsignedManifest/.test(keysBlock),
     "exsiem-agent.js: kernelTelemetryAllowUnsignedManifest must NOT be a REMOTE_CONFIG_KEY (a server could waive its own signature check)");
   // …and the requirement must actually be enforced: an absent token fails closed.

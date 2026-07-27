@@ -30,7 +30,7 @@ function reportKafkaPublishDrop(err: any, batchLen: number): void {
     _kafkaDropCount = 0;
   }
 }
-import { setupLocalAuth, hashPassword, verifyPassword, isTotpReplayed, markTotpUsed } from "./localAuth";
+import { setupLocalAuth, hashPassword, verifyPassword, claimTotpCode } from "./localAuth";
 import { healthCheck, readinessCheck, livenessCheck } from "./routes/health";
 import { prometheusMetrics } from "./routes/metrics";
 import productionSiemRoutes from "./routes/productionSiem";
@@ -13115,10 +13115,9 @@ Be specific, actionable, and concise. Use security terminology.`;
       });
 
       const delta = totp.validate({ token: code, window: 1 });
-      if (delta === null || isTotpReplayed(userId, code)) {
+      if (delta === null || await claimTotpCode(userId, code)) {
         return res.status(400).json({ message: "Invalid verification code" });
       }
-      markTotpUsed(userId, code);
 
       // Org backup-code policy (FEAT-005): only issue recovery codes when the tenant
       // allows them; otherwise enroll TOTP with no backup codes.
@@ -13189,12 +13188,11 @@ Be specific, actionable, and concise. Use security terminology.`;
       });
 
       const delta = totp.validate({ token: code, window: 1 });
-      if (delta === null || isTotpReplayed(userId, code)) {
+      if (delta === null || await claimTotpCode(userId, code)) {
         await storage.registerAuthFailure(userId); // atomic increment + conditional lock
         auditLog(SecurityEvents.MFA_CONFIGURATION, { action: "mfa_disable_failed", userId, reason: "invalid_code" }, req);
         return res.status(400).json({ message: "Invalid verification code" });
       }
-      markTotpUsed(userId, code);
 
       await storage.updateUser(userId, {
         mfaEnabled: false,

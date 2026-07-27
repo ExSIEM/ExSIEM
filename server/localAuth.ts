@@ -1,5 +1,6 @@
 import { Express, Request, Response } from 'express';
 import { createChildLogger } from "./logger";
+import { claimOnce } from "./authReplayGuard";
 const authLog = createChildLogger("local-auth");
 import bcrypt from 'bcrypt';
 import * as OTPAuth from 'otpauth';
@@ -35,23 +36,24 @@ const SALT_ROUNDS = 12;
 // TOTP replay prevention: track used codes for 90 seconds (3 × 30s windows).
 // Key: `${userId}:${code}`, value: expiry timestamp.
 // Without this, a valid code can be replayed for the entire valid window (~90s).
-const _totpUsed = new Map<string, number>();
 const TOTP_REPLAY_TTL_MS = 90_000;
 
-export function isTotpReplayed(userId: string, code: string): boolean {
-  const key = `${userId}:${code}`;
-  const exp = _totpUsed.get(key);
-  return exp !== undefined && Date.now() < exp;
-}
-
-export function markTotpUsed(userId: string, code: string): void {
-  const key = `${userId}:${code}`;
-  _totpUsed.set(key, Date.now() + TOTP_REPLAY_TTL_MS);
-  // Evict expired entries to bound memory (one entry ≈ 60 bytes, 10k cap ≈ 600KB)
-  if (_totpUsed.size > 10_000) {
-    const now = Date.now();
-    for (const [k, exp] of _totpUsed) { if (now >= exp) _totpUsed.delete(k); }
-  }
+/**
+ * Atomically consume a TOTP code. Returns true when the code was ALREADY used inside its
+ * validity window (a replay → reject), false when this is its first use.
+ *
+ * Backed by the shared store (authReplayGuard), not a per-process Map: ExSIEM runs
+ * multi-worker/multi-node, so the old in-memory cache let a captured code be replayed
+ * against a different worker within its ~90s window — the single-use guarantee held per
+ * process, not per fleet. The claim also merges the previous check-then-mark pair, which
+ * was itself a TOCTOU (two concurrent requests with the same code both passed the check
+ * before either marked it).
+ *
+ * Call this ONLY for a code that already validated (delta !== null); claiming consumes it.
+ */
+export async function claimTotpCode(userId: string, code: string): Promise<boolean> {
+  const first = await claimOnce(`totp:${userId}:${code}`, TOTP_REPLAY_TTL_MS);
+  return !first;
 }
 
 // Pre-computed dummy hash used to run bcrypt.compare() even when user not found,
@@ -430,7 +432,7 @@ export function setupLocalAuth(app: Express) {
         } as any).catch((err: any) => authLog.error(`Failed to record MFA audit event: ${err?.message ?? String(err)}`));
       };
 
-      if (delta !== null && isTotpReplayed(user.id, cleanCode)) {
+      if (delta !== null && await claimTotpCode(user.id, cleanCode)) {
         await registerMfaFailure();
         mfaAudit('failure', 'totp_replayed', 'high');
         return res.status(401).json({ message: 'TOTP code already used' });
@@ -466,7 +468,7 @@ export function setupLocalAuth(app: Express) {
       }
 
       // Mark TOTP code as consumed so it cannot be replayed within the 90s window
-      if (!backupCodeUsed) markTotpUsed(user.id, cleanCode);
+      // (the TOTP code was already consumed atomically by claimTotpCode above)
 
       // Lazy backfill: a legacy row still holding a plaintext base32 seed is
       // re-encrypted at rest on the first successful verify, so pre-encryption
