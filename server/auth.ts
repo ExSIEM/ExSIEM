@@ -131,7 +131,7 @@ export async function recordLoginEvent(claims: any, success: boolean, req?: Requ
   }
 }
 
-async function recordSessionCreation(sessionId: string, userId: string, tenantId: string, req?: Request) {
+export async function recordSessionCreation(sessionId: string, userId: string, tenantId: string, req?: Request) {
   try {
     await storage.createSessionAudit({
       sessionId,

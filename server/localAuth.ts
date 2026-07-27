@@ -14,6 +14,22 @@ import { seedOutOfBoxPlaybooks } from './outOfBoxPlaybooks';
 import { seedDefaultRoles } from './seedDefaultRoles';
 import { scheduleRegistrationPing } from './registrationPing';
 
+// Record a freshly-established NATIVE session in the session-audit table and apply the
+// tenant's max-concurrent-sessions cap — the same treatment the OIDC callback gets via
+// recordSessionCreation. Without this, native logins (the default when OIDC is off)
+// created no session_audit row, so they were invisible in the admin active-sessions
+// list, un-revocable via the bulk-revoke endpoint, and exempt from the max-concurrent
+// cap. Dynamic import avoids the auth.ts <-> localAuth.ts import cycle; best-effort so a
+// bookkeeping failure never breaks a login.
+async function recordNativeSession(req: Request, user: any): Promise<void> {
+  try {
+    const { recordSessionCreation } = await import('./auth');
+    await recordSessionCreation(req.sessionID, user.id, (user as any).tenantId || "", req);
+  } catch (e: any) {
+    authLog.warn(`recordSessionCreation (native) failed: ${e?.message ?? String(e)}`);
+  }
+}
+
 const SALT_ROUNDS = 12;
 
 // TOTP replay prevention: track used codes for 90 seconds (3 × 30s windows).
@@ -189,6 +205,7 @@ export function setupLocalAuth(app: Express) {
       (req.session as any).nativeUserId = user.id;
       (req.session as any).loginAt = Date.now();
       await new Promise<void>((resolve) => req.session.save(() => resolve()));
+      await recordNativeSession(req, user);
 
       // Seed default RBAC roles, out-of-box correlation rules, and SOAR
       // playbooks for the new tenant. Without the role seed, /api/roles returns
@@ -328,6 +345,7 @@ export function setupLocalAuth(app: Express) {
       // Full (single-factor) success — safe to clear the failed-attempt counter now.
       await storage.updateUser(user.id, { lastLoginAt: new Date(), loginAttempts: 0, lockedUntil: null as any });
       await new Promise<void>((resolve) => req.session.save(() => resolve()));
+      await recordNativeSession(req, user);
 
       storage.createSecurityAuditEvent({ eventType: 'login_success', severity: 'low', source: 'authentication', description: `User ${email} logged in successfully`, details: { userId: user.id, email, ip }, userId: user.id, tenantId: (user as any).tenantId || "", ipAddress: ip, userAgent, outcome: 'success' }).catch((err: any) => authLog.error(`Failed to record login_success audit event: ${err?.message ?? String(err)}`));
 
@@ -472,6 +490,7 @@ export function setupLocalAuth(app: Express) {
       }
       await storage.updateUser(user.id, { lastLoginAt: new Date(), loginAttempts: 0 });
       await new Promise<void>((resolve) => req.session.save(() => resolve()));
+      await recordNativeSession(req, user);
 
       mfaAudit('success', backupCodeUsed ? 'backup_code' : 'totp', 'low');
 

@@ -425,6 +425,8 @@ jobs:
         run: npx tsx tests/session-cookie-secret-hardening.test.ts
       - name: Tenant session policy — idle timeout / max concurrent / IP binding persisted + enforced (FEAT-006..009)
         run: npx tsx tests/session-policy.test.ts
+      - name: Native login records a session_audit row (max-concurrent cap applies; session visible/revocable — parity with OIDC)
+        run: npx tsx tests/native-session-audit-recording.test.ts
       - name: Org backup-code policy — allow/disallow one-time MFA recovery codes, enforced at both issuance points (FEAT-005)
         run: npx tsx tests/backup-code-policy.test.ts
       - name: Enterprise MFA/SSO provider buttons wired to the SSO config surface (Okta/Duo/Azure — FEAT-002..004)
