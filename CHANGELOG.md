@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.612.0] - 2026-07-27
+
+### Fixed (`mkfifo ~/.bashrc` froze the entire root agent — permanent EDR blackout — and a symlink leaked `/etc/shadow`)
+An adversarial local-privilege audit of the endpoint agent found that `exsiem-persist.js` reads shell init files inside **user-owned** home directories (`~/.bashrc`, `~/.bash_profile`, `~/.profile`, `~/.zshrc`) and `exsiem-identity.js` reads `~/.ssh/authorized_keys` — both **as root**, both via a plain `fs.readFileSync` with no `O_NOFOLLOW`, no regular-file check and no size cap. An unprivileged local user owns those paths, which gave them two attacks:
+1. **Permanent EDR blackout.** `mkfifo ~/.bashrc` — `open(2)` on a FIFO with no writer blocks **forever**, so `fs.readFileSync` never returns and the caller's `try/catch` never runs (verified in this environment: the read had to be killed by `timeout`). These collectors are driven **synchronously on the agent's single event loop**, so **one `mkfifo` froze the whole root agent**: no heartbeat, no log shipping, no spool flush, no other collectors, no remote config or kill-switch. The attacker then operates on a host whose EDR is silently dead while the process still reports as running.
+2. **Root-privileged arbitrary read.** `ln -sf /etc/shadow ~/.bashrc` — root followed the symlink and the contents were emitted into the persistence record and shipped to the SIEM (readable by anyone with console access).
+- **Fix:** the **default** reader dep in both modules is now `safeReadTextSync` — `O_NOFOLLOW` (refuse a symlinked final component) + `O_NONBLOCK` (never block on a FIFO/device) + an `fstat` `S_ISREG` check (refuse FIFO/device/socket/dir) + a 4 MB cap — returning `null` on refusal. An **injected** reader (tests) is still used as-is, preserving the injectable-deps shape. `readText` in both modules now passes a `null` refusal **through** instead of `String()`-ing it: the hardened reader signals refusal by *returning* null rather than throwing, and `String(null)` would have yielded the literal `"null"` and been recorded as real file content by every caller's `text == null` check.
+- **Guard (`tests/agent-safe-file-read.test.ts`, in CI):** 20 assertions — evaluates the **real** modules and exercises a **real FIFO** (refused; returns in ~0 ms instead of hanging), a **real symlink** (refused; the target's contents are not read), a directory and a missing path (refused), and confirms a normal regular file still reads correctly; plus source-invariants for the null passthrough and the `O_NOFOLLOW`/`O_NONBLOCK`/`S_ISREG` guards.
+
+### Verified
+- `tests/agent-safe-file-read.test.ts` 20/20; existing `agent-persist` (92) and `agent-identity` (164) suites pass unchanged. `npx tsc --noEmit` clean. Full `security-regression` gate 1,221/0.
+
 ## [2.611.0] - 2026-07-27
 
 ### Fixed (an unprivileged local user could blind the eBPF kernel sensor with a `kill()` loop)
