@@ -587,6 +587,8 @@ jobs:
         run: bash tests/installer-source.test.sh
       - name: Uninstaller destructive-path safety guard
         run: bash tests/uninstaller-safety.test.sh
+      - name: exsiem-update/rollback root-state safety (snapshot root is root-only, timestamp validated, restores never follow a destination symlink)
+        run: bash tests/update-rollback-root-state.test.sh
 
   # ── Full install simulation against a real PostgreSQL ──────────────────────
   # Uses the runner's preinstalled PostgreSQL instead of a Docker Hub service

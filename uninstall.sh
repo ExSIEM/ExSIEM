@@ -652,6 +652,19 @@ remove_application() {
         fi
     fi
 
+    # Remove the root-only update/rollback snapshot root (install.sh's
+    # UPDATE_STATE_DIR). Same --keep-backups courtesy as the other backup dirs:
+    # these snapshots contain .env copies and DB schema dumps.
+    local _update_state_dir="${EXSIEM_UPDATE_STATE_DIR:-/var/backups/exsiem}"
+    if [[ -d "$_update_state_dir" ]]; then
+        if [[ "$KEEP_BACKUPS" == true ]]; then
+            print_info "Keeping update/rollback snapshots ($_update_state_dir) per --keep-backups"
+        else
+            rm -rf "$_update_state_dir"
+            print_info "Removed $_update_state_dir"
+        fi
+    fi
+
     # Remove .pgpass credential file written by install.sh
     local pgpass_home="/home/${SERVICE_USER}/.pgpass"
     local pgpass_root="${INSTALL_DIR}/.pgpass"

@@ -4912,6 +4912,27 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
   ok(/Offline mode: no compatible Node\.js 22\+ found and network installation is disabled/.test(inst),
     "install.sh install_nodejs: must fail fast (no network download) in offline mode");
 
+  // exsiem-update / exsiem-rollback run as ROOT. Their snapshot root must never be
+  // a path the (deliberately sandboxed) service user can write: owning the parent
+  // grants rename/delete on children, so the exsiem account could swap in its own
+  // snapshot dir or pre-seed files as symlinks that root's redirects write through.
+  ok(/^UPDATE_STATE_DIR="\$\{EXSIEM_UPDATE_STATE_DIR:-\/var\/backups\/exsiem\}"/m.test(inst) &&
+     /chown root:root "\$UPDATE_STATE_DIR"/.test(inst) && /chmod 700 "\$UPDATE_STATE_DIR"/.test(inst),
+    "install.sh: update/rollback snapshots must live in a root-only UPDATE_STATE_DIR (root:root 0700)");
+  ok(!/BACKUP_ROOT="\\?\$\{INSTALL_DIR%\/\}-backups"/.test(inst) &&
+     (inst.match(/BACKUP_ROOT="\$\{UPDATE_STATE_DIR\}"/g) || []).length === 2,
+    "install.sh: neither root helper may derive BACKUP_ROOT from the service-user-writable INSTALL_DIR");
+  ok(!/\/tmp\/exsiem-last-update-timestamp/.test(inst),
+    "install.sh: the rollback pointer must not live in world-writable /tmp (any local user could steer a bare `sudo exsiem-rollback`)");
+  ok(/TIMESTAMP" =~ \^\[0-9\]\{8\}_\[0-9\]\{6\}\$/.test(inst),
+    "install.sh: exsiem-rollback must validate the timestamp before pasting it into a path (traversal otherwise)");
+  ok(!/cp "\$BACKUP_DIR\/\.env" "\$INSTALL_DIR\/\.env"/.test(inst) &&
+     (inst.match(/_safe_restore "\$BACKUP_DIR\/\.env" "\$INSTALL_DIR\/\.env"/g) || []).length === 2,
+    "install.sh: .env restores must go through _safe_restore — a plain cp follows a destination symlink the service user can plant in INSTALL_DIR");
+  ok((inst.match(/^_assert_root_only_dir\(\) \{/gm) || []).length === 2 &&
+     (inst.match(/^_assert_root_only_dir "\$BACKUP_ROOT"/gm) || []).length === 2,
+    "install.sh: both root helpers must define AND call _assert_root_only_dir before touching the snapshot root");
+
   // FIND-12: the regression test must terminate cleanly (exit 0 on success), not hang.
   const rf = read("tests/recent-fixes-regression.test.ts");
   ok(/main\(\)\.then\(\(\) => process\.exit\(0\)\)/.test(rf),

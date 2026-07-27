@@ -30,6 +30,9 @@ BLUE='\033[0;34m'; BOLD='\033[1m'; NC='\033[0m'
 INSTALL_DIR="${EXSIEM_INSTALL_DIR:-/opt/exsiem}"
 APP_PORT="${EXSIEM_PORT:-5000}"
 SERVICE_USER="${EXSIEM_SERVICE_USER:-exsiem}"
+# Root-only state for exsiem-update / exsiem-rollback. MUST NOT live under
+# INSTALL_DIR or any path the service user can write — see create_update_script.
+UPDATE_STATE_DIR="${EXSIEM_UPDATE_STATE_DIR:-/var/backups/exsiem}"
 DB_NAME="${EXSIEM_DB_NAME:-exsiem_db}"
 DB_USER="${EXSIEM_DB_USER:-exsiem_user}"
 # Validate DB identifier format (prevents SQL injection in heredocs below)
@@ -2535,6 +2538,21 @@ setup_backup() {
     chown "$SERVICE_USER":"$SERVICE_USER" "$_runtime_backup_dir"
     chmod 750 "$_runtime_backup_dir"
 
+    # Update/rollback snapshots live in a ROOT-ONLY dir, deliberately separate
+    # from the service-user-writable "${INSTALL_DIR}-backups" above.
+    #
+    # exsiem-update and exsiem-rollback both run as root and both read and write
+    # inside their snapshot dir (cp .env back into place, redirect pg_dump and
+    # git rev-parse output into it). Rooting that dir under a path the service
+    # user owns handed the (deliberately sandboxed, NoNewPrivileges) exsiem
+    # account a root-write primitive: owning the PARENT grants rename/delete on
+    # children regardless of who created them, so the account could swap in its
+    # own pre-update-<ts> directory, or pre-seed schema.sql / git-commit.txt as
+    # symlinks that root then writes through.
+    mkdir -p "$UPDATE_STATE_DIR"
+    chown root:root "$UPDATE_STATE_DIR"
+    chmod 700 "$UPDATE_STATE_DIR"
+
     # Use an unquoted heredoc so DB_NAME / INSTALL_DIR / SERVICE_USER expand into the script
     cat > "$_backup_dir/backup.sh" <<EOF
 #!/bin/bash
@@ -2577,9 +2595,13 @@ set -euo pipefail
 SVC_USER="${SERVICE_USER}"
 INSTALL_DIR="\${EXSIEM_INSTALL_DIR:-${INSTALL_DIR}}"
 SERVICE="exsiem"
-# BACKUP_ROOT must be derived from INSTALL_DIR so non-default --dir installs
-# don't write update snapshots into /opt/ on disks they may not own.
-BACKUP_ROOT="\${INSTALL_DIR%/}-backups"
+# BACKUP_ROOT is a ROOT-ONLY directory, deliberately NOT under INSTALL_DIR.
+# This script runs as root and both reads and writes inside it; when it lived at
+# "\${INSTALL_DIR}-backups" the service user owned the parent, and owning a parent
+# grants rename/delete on its children — so the sandboxed exsiem account could
+# swap in its own snapshot dir or pre-seed files as symlinks that root then
+# wrote through. Baked in at install time; never derived from a writable path.
+BACKUP_ROOT="${UPDATE_STATE_DIR}"
 # APP_PORT must be expanded at install time — it's referenced inside the
 # single-quoted UPDATEEOF heredoc below, which doesn't expand vars at runtime.
 # Without this the health-check URL becomes 'http://127.0.0.1:/api/health'
@@ -2597,6 +2619,36 @@ die()  { echo -e "${RED}[FAIL]${NC}  $*" >&2; exit 1; }
 
 [[ $EUID -ne 0 ]] && die "Run as root: sudo exsiem-update"
 [[ -d "$INSTALL_DIR" ]] || die "ExSIEM not found at $INSTALL_DIR"
+
+# Refuse to operate on a snapshot root that is not a root-owned, root-only
+# directory. Belt-and-braces for an install that predates the root-only state
+# dir, or a host where someone has loosened it: writing into (or restoring
+# from) a directory an unprivileged account controls is a root-write primitive.
+_assert_root_only_dir() {
+    local d="$1"
+    [[ -L "$d" ]] && die "$d is a symlink — refusing to use it as the snapshot root"
+    [[ -d "$d" ]] || return 0
+    local owner perms
+    owner=$(stat -c '%u' "$d" 2>/dev/null || echo 1)
+    perms=$(stat -c '%a' "$d" 2>/dev/null || echo 777)
+    [[ "$owner" == "0" ]] || die "$d is not owned by root (uid $owner) — refusing to use it as the snapshot root"
+    [[ "${perms: -2}" == "00" ]] || die "$d is group/other-accessible (mode $perms) — run: chown root:root '$d' && chmod 700 '$d'"
+}
+
+# cp that can never write THROUGH an existing destination symlink. INSTALL_DIR is
+# owned by the service user, so it can replace $INSTALL_DIR/.env with a symlink to
+# any root-owned file (e.g. a root cron script) — GNU cp follows an existing
+# destination symlink and preserves its target's mode, so the plain `cp` here was
+# an arbitrary-root-file-write for the sandboxed exsiem account.
+_safe_restore() {
+    local src="$1" dst="$2"
+    [[ -e "$src" ]] || return 0
+    rm -f -- "$dst"
+    cp --no-dereference --remove-destination -- "$src" "$dst"
+}
+
+_assert_root_only_dir "$BACKUP_ROOT"
+mkdir -p "$BACKUP_ROOT"; chown root:root "$BACKUP_ROOT"; chmod 700 "$BACKUP_ROOT"
 
 # Update from a locally-downloaded source tree instead of GitHub. Required when
 # the repository is private/unreachable: download the new release, extract it,
@@ -2641,7 +2693,11 @@ if [[ -n "$DB_NAME" ]]; then
 fi
 
 log "Rollback point saved. To roll back: sudo exsiem-rollback $TIMESTAMP"
-echo "$TIMESTAMP" > /tmp/exsiem-last-update-timestamp
+# The "last update" pointer must live in the root-only snapshot root, not in
+# world-writable /tmp: after a reboot clears /tmp, ANY local user could seed
+# that file and steer a bare `sudo exsiem-rollback` at a directory of their
+# choosing.
+echo "$TIMESTAMP" > "$BACKUP_ROOT/last-update-timestamp"
 
 # ── Step 2: Bring in new code without touching customer files ──────────────────
 if [[ -n "$SRC_DIR" ]]; then
@@ -2703,7 +2759,7 @@ else
 fi
 
 # Restore .env (never let either path overwrite it) and fix ownership
-cp "$BACKUP_DIR/.env" "$INSTALL_DIR/.env" 2>/dev/null || true
+_safe_restore "$BACKUP_DIR/.env" "$INSTALL_DIR/.env"
 chown -R "$SVC_USER":"$SVC_USER" "$INSTALL_DIR" 2>/dev/null || true
 log ".env configuration preserved"
 
@@ -2813,20 +2869,68 @@ UPDATEEOF
 set -euo pipefail
 SVC_USER="${SERVICE_USER}"
 INSTALL_DIR="\${EXSIEM_INSTALL_DIR:-${INSTALL_DIR}}"
-BACKUP_ROOT="\${INSTALL_DIR%/}-backups"
+# Root-only snapshot dir — see the note in exsiem-update.
+BACKUP_ROOT="${UPDATE_STATE_DIR}"
 SERVICE="exsiem"
 APP_PORT="${APP_PORT}"
 EOF
     cat >> /usr/local/bin/exsiem-rollback <<'ROLLBACKEOF'
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BOLD='\033[1m'; NC='\033[0m'
 
+die() { echo -e "${RED}[FAIL]${NC}  $*" >&2; exit 1; }
+
 [[ $EUID -ne 0 ]] && { echo "Run as root: sudo exsiem-rollback <timestamp>"; exit 1; }
 
-TIMESTAMP="${1:-$(cat /tmp/exsiem-last-update-timestamp 2>/dev/null)}"
+# Refuse to restore FROM a snapshot root that is not root-owned and root-only —
+# restoring .env and a git commit out of a directory an unprivileged account can
+# write is a root-code-execution primitive, not a recovery step.
+_assert_root_only_dir() {
+    local d="$1"
+    [[ -L "$d" ]] && die "$d is a symlink — refusing to restore from it"
+    [[ -d "$d" ]] || die "Snapshot root not found: $d"
+    local owner perms
+    owner=$(stat -c '%u' "$d" 2>/dev/null || echo 1)
+    perms=$(stat -c '%a' "$d" 2>/dev/null || echo 777)
+    [[ "$owner" == "0" ]] || die "$d is not owned by root (uid $owner) — refusing to restore from it"
+    [[ "${perms: -2}" == "00" ]] || die "$d is group/other-accessible (mode $perms) — run: chown root:root '$d' && chmod 700 '$d'"
+}
+
+# Never write THROUGH an existing destination symlink: INSTALL_DIR is owned by
+# the service user, so $INSTALL_DIR/.env can be a symlink to any root-owned file
+# and GNU cp would follow it, preserving the target's mode.
+_safe_restore() {
+    local src="$1" dst="$2"
+    [[ -e "$src" ]] || return 0
+    rm -f -- "$dst"
+    cp --no-dereference --remove-destination -- "$src" "$dst"
+}
+
+_assert_root_only_dir "$BACKUP_ROOT"
+
+TIMESTAMP="${1:-$(cat "$BACKUP_ROOT/last-update-timestamp" 2>/dev/null)}"
 [[ -z "$TIMESTAMP" ]] && { echo "Usage: sudo exsiem-rollback <timestamp>"; ls "$BACKUP_ROOT/" 2>/dev/null; exit 1; }
 
+# The timestamp is a positional argument and is pasted straight into a path, so
+# it must match the exact shape exsiem-update mints (date +%Y%m%d_%H%M%S) and
+# nothing else. Unvalidated, "../../etc" walked BACKUP_DIR anywhere on the disk.
+[[ "$TIMESTAMP" =~ ^[0-9]{8}_[0-9]{6}$ ]] || die "Invalid timestamp '$TIMESTAMP' (expected YYYYMMDD_HHMMSS)"
+
 BACKUP_DIR="${BACKUP_ROOT}/pre-update-${TIMESTAMP}"
-[[ -d "$BACKUP_DIR" ]] || { echo -e "${RED}Backup not found: $BACKUP_DIR${NC}"; exit 1; }
+[[ -L "$BACKUP_DIR" ]] && die "Snapshot $BACKUP_DIR is a symlink — refusing to restore from it"
+if [[ ! -d "$BACKUP_DIR" ]]; then
+    echo -e "${RED}Backup not found: $BACKUP_DIR${NC}"
+    # Snapshots taken before the move to a root-only state dir live under the
+    # service-user-writable "${INSTALL_DIR}-backups". Point at them, but do NOT
+    # restore from there: an unprivileged account can write that directory, and
+    # restoring .env + a git commit out of it is root code execution.
+    _legacy="${INSTALL_DIR%/}-backups"
+    if [[ -d "$_legacy" ]] && compgen -G "$_legacy/pre-update-*" >/dev/null 2>&1; then
+        echo -e "${YELLOW}Snapshots from before this version exist in $_legacy, but that directory is writable by the service user, so restoring from it is not safe and is refused.${NC}"
+        echo -e "${YELLOW}If you trust them, an administrator can move one in by hand:${NC}"
+        echo "    sudo cp -a '$_legacy/pre-update-$TIMESTAMP' '$BACKUP_ROOT/' && sudo chown -R root:root '$BACKUP_DIR'"
+    fi
+    exit 1
+fi
 
 echo -e "${BOLD}Rolling back to $TIMESTAMP...${NC}"
 
@@ -2856,8 +2960,8 @@ if [[ -n "$COMMIT" ]]; then
     git checkout "$COMMIT" 2>/dev/null || echo -e "${YELLOW}Warning: could not restore git state${NC}"
 fi
 
-# Restore .env
-cp "$BACKUP_DIR/.env" "$INSTALL_DIR/.env"
+# Restore .env (symlink-safe — see _safe_restore)
+_safe_restore "$BACKUP_DIR/.env" "$INSTALL_DIR/.env"
 
 # Rebuild from old code. Same NODE_EXTRA_CA_CERTS dance as install.sh /
 # exsiem-update so TLS-intercepting proxies don't break the rebuild.
