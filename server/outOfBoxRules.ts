@@ -3823,7 +3823,20 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     description: "Detects service and version enumeration scans using Nmap -sV or similar tools that probe for running services.",
     ruleType: "threshold",
     conditions: [
-      { field: "message", operator: "regex", value: "(?i)(nmap.*-sV|version.*scan|service.*enum|banner.*grab.*bulk|[0-9]+.*ports.*scanned.*version)" },
+      // ReDoS-hardened: the old `[0-9]+.*ports.*scanned.*version` alternative began
+      // with an UNANCHORED unbounded quantifier — on a crafted all-digit log line it
+      // matched at every position and, combined with the following `.*` chain over
+      // absent literals, backtracked O(n³) → ~22 s to test a single 4 KB message,
+      // freezing the ingest worker (event-loop hang = platform-wide DoS, reachable by
+      // any source that can emit a long numeric log line). Bounding the leading count
+      // (`{1,6}`) and replacing the greedy `.*` gaps with bounded `.{0,N}` gaps keeps
+      // the same detection intent ("N ports scanned … version", incl. "1024 open
+      // ports scanned") while capping the match at a few ms. The runtime correlation
+      // gate (isSafeRegexShape) intentionally omits the strict quantifier limits to
+      // avoid false-rejecting ~1,700 legit multi-anchor vendor rules, so a seeded rule
+      // like this one bypassed that check — the redos-shipped-rules test now guards
+      // every shipped rule against an adversarial 4 KB battery.
+      { field: "message", operator: "regex", value: "(?i)(nmap.*-sV|version.*scan|service.*enum|banner.*grab.*bulk|[0-9]{1,6}.{0,40}ports.{0,60}scanned.{0,60}version)" },
     ],
     ruleLogic: { threshold: 5, groupBy: "source_ip" },
     timeWindowMinutes: 10,
