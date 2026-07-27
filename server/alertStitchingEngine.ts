@@ -22,6 +22,7 @@ import {
   correlationRules, securityLogs,
 } from "@shared/schema";
 import { eq, and, asc, desc, sql, gte, inArray } from "drizzle-orm";
+import { createHash } from "crypto";
 import { extractIOCs, MITRE_TACTICS } from "./mitreAttackLibrary";
 import { wsManager } from "./websocket";
 import { createChildLogger } from "./logger";
@@ -34,6 +35,12 @@ const log = createChildLogger("alert-stitching");
 const STITCH_WINDOW_MS = 30 * 60 * 1000;  // 30-minute stitching window
 const STITCH_CYCLE_MS = 60 * 1000;         // Run stitching every 60 seconds
 const MAX_ALERTS_PER_OFFENSE = 500;        // Cap to prevent mega-offenses
+
+// pg advisory-lock key derivation — MUST stay byte-identical to realtimePipeline's
+// createOffenseFromAlert (same seed strings, same hash/slice/mod) so the two engines
+// serialize on the SAME lock and never double-create an offense for one incident.
+const stitchAdvisoryLock = (seed: string): number =>
+  parseInt(createHash("sha256").update(seed).digest("hex").slice(0, 15), 16) % 9007199254740991;
 
 // Ordinal severity ranking, so an offense's severity can only ever be rolled UP
 // when a higher-severity alert is stitched onto it (never silently downgraded).
@@ -436,6 +443,53 @@ async function stitchAlerts(): Promise<{ stitched: number; newOffenses: number; 
               });
               return [null];
             }
+
+            // ── Cross-engine serialization with the correlation pipeline ──────────
+            // realtimePipeline.createOffenseFromAlert find-or-creates the offense under a
+            // pg_advisory_xact_lock keyed on (tenant, source-log) then (tenant, rule). This
+            // engine ran a LOCK-FREE find-or-create, so an alert visible here with
+            // offense_id NULL could be given a brand-new offense by BOTH engines
+            // concurrently → duplicate/split offense for one incident (double SLA timers,
+            // double AI-narrative jobs, an orphan offense). Take the SAME locks in the SAME
+            // order (log before rule — deadlock-free) and re-run the SAME existing-open-
+            // offense lookups here; if one already exists, link to it and skip the insert.
+            const stTenant = alert.tenantId;
+            const stLogIds = (alert as any).sourceLogIds as string[] | null;
+            const stPrimaryLogId = Array.isArray(stLogIds) && stLogIds.length > 0 ? stLogIds[0] : null;
+            const stRank = alert.severity === "critical" ? 4 : alert.severity === "high" ? 3
+              : alert.severity === "medium" ? 2 : alert.severity === "low" ? 1 : 0;
+            const linkToExisting = async (existingId: string) => {
+              // Roll the existing offense's severity UP (never down) + refresh last_updated,
+              // then re-point this alert — mirrors the pipeline's stitch branches.
+              await tx.execute(sql`
+                UPDATE offenses SET
+                  severity = CASE
+                    WHEN (CASE severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END) >= ${stRank}
+                    THEN severity ELSE ${alert.severity} END,
+                  last_updated = NOW()
+                WHERE id = ${existingId} AND status IN ('open', 'investigating')`);
+              await tx.execute(sql`UPDATE alerts SET offense_id = ${existingId} WHERE id = ${alert.id}`);
+              for (const k of keys) stitchIndex.set(k, { offenseId: existingId, lastSeen: now });
+            };
+            if (stPrimaryLogId) {
+              await tx.execute(sql`SELECT pg_advisory_xact_lock(${stitchAdvisoryLock(`offense:${stTenant}:log:${stPrimaryLogId}`)})`);
+              const s = await tx.execute(sql`
+                SELECT o.id FROM offenses o JOIN alerts a ON a.offense_id = o.id
+                WHERE o.tenant_id = ${stTenant} AND a.source_log_ids && ${sql`ARRAY[${stPrimaryLogId}]::text[]`}
+                  AND o.status IN ('open','investigating') AND o.last_updated >= NOW() - INTERVAL '15 minutes' LIMIT 1`);
+              const sr = (s as any).rows ?? (s as any) ?? [];
+              if (sr.length > 0) { await linkToExisting(sr[0].id); return [null]; }
+            }
+            if (alert.correlationRuleId) {
+              await tx.execute(sql`SELECT pg_advisory_xact_lock(${stitchAdvisoryLock(`offense:${stTenant}:${alert.correlationRuleId}`)})`);
+              const e = await tx.execute(sql`
+                SELECT o.id FROM offenses o JOIN alerts a ON a.offense_id = o.id
+                WHERE o.tenant_id = ${stTenant} AND a.correlation_rule_id = ${alert.correlationRuleId}
+                  AND o.status IN ('open','investigating') AND o.last_updated >= NOW() - INTERVAL '24 hours' LIMIT 1`);
+              const er = (e as any).rows ?? (e as any) ?? [];
+              if (er.length > 0) { await linkToExisting(er[0].id); return [null]; }
+            }
+
             const [newOffense] = await tx.insert(offenses).values({
               title: alert.title,
               description: buildOffenseNarrative(alert),
