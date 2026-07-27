@@ -2,6 +2,18 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.617.0] - 2026-07-27
+
+### Fixed (the agent accepted an UNSIGNED add-ons manifest by default — unsigned root-binary delivery)
+`agent/exsiem-ktelfetch.js` treated manifest signature verification as **optional** (`if (token && !verifyManifestSignature(...))`), and `updateVerifyToken` defaults to `null`, so **the default configuration accepted an unsigned manifest**.
+- **Impact:** that manifest names a binary which is downloaded and **spawned as root**, and the only other integrity check is the manifest's own `sha256` — a hash supplied by the same party that supplied the binary, so it is self-referential and worth nothing against a rogue/compromised server or a spoofed download host. This is the residual half of the 2.613.0 RCE: that change stopped a **server** from switching auto-provisioning on; this one stops **unsigned delivery** once an operator has switched it on locally.
+- **Fix:** an absent token now **fails closed**. Because silently disabling a working deployment would look like auto-provisioning had simply stopped, the refusal is **loud** — it emits a `verify-failure` event naming `UPDATE_VERIFY_TOKEN` *and* the opt-out. An operator who knowingly accepts unsigned delivery can waive the requirement explicitly via `kernelTelemetryAllowUnsignedManifest` (local-only, default `false`), which still emits a **warn**-level `verify-skipped` event on every provision. Informed choice, never an invisible default.
+- **The waiver is deliberately NOT a `REMOTE_CONFIG_KEY`:** a server able to set it would be waiving the very check that protects against that server (the same class as `updateVerifyToken`).
+- **Guards:** `agent-ktelfetch` gains two sections — no-token refuses, installs nothing, and emits a message naming both the setting and the opt-out; the explicit opt-out provisions but announces itself at warn level. The 14 pre-existing cases that implicitly relied on the old unsigned-by-default behaviour now opt in explicitly (they exercise download/hash/install **mechanics**, not signature policy). Two `security-regression` invariants added: the waiver must not be remote-pushable, and the no-token path must fail closed.
+
+### Verified
+- `agent-ktelfetch` 53/53 (9 new policy assertions); `agent-config-resolve` passes unchanged. `npx tsc --noEmit` clean. Full `security-regression` gate 1,224/0.
+
 ## [2.616.0] - 2026-07-27
 
 ### Hardened (correlation regexes are execution-budgeted at compile time — the durable fix for the ReDoS class a static gate can't close)
