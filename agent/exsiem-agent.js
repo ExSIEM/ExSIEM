@@ -150,6 +150,9 @@ function loadConfig() {
     otlpPort: Math.max(1, parseInt(get("OTLP_PORT", "otlpPort", "4318"), 10) || 4318),
     otlpBind: get("OTLP_BIND", "otlpBind", "127.0.0.1"),
     otlpMaxBodyMb: Math.max(1, parseInt(get("OTLP_MAX_BODY_MB", "otlpMaxBodyMb", "16"), 10) || 16),
+    // Credential for the local OTLP receiver. Local-only (never a REMOTE_CONFIG_KEY):
+    // it is the control that makes an off-host bind safe, so the server must not set it.
+    otlpAuthToken: get("OTLP_AUTH_TOKEN", "otlpAuthToken", null),
     enableProcessMonitor: getBool("ENABLE_PROCESS_MONITOR", "enableProcessMonitor", true),
     // Process-EXECUTION telemetry + process-tree lineage (see exsiem-proctree.js).
     // Unlike enableProcessMonitor (which SAMPLES the live process list on the
@@ -504,7 +507,11 @@ let mtls = null;
 const REMOTE_CONFIG_KEYS = [
   "fimPaths", "fimIntervalSecs", "enableFim", "intervalSecs", "logSources",
   "enableSyslog", "syslogPort", "enableProcessMonitor",
-  "enableOtlp", "otlpPort", "otlpBind", "otlpMaxBodyMb",
+  // otlpBind is deliberately NOT remote-pushable: it is the network-EXPOSURE lever for a
+  // listener running on the customer's host, so a server that could set it to 0.0.0.0
+  // would be widening that host's attack surface on its own authority (same principle as
+  // kernelTelemetryAutoProvision). It must come only from local env / agent-config.json.
+  "enableOtlp", "otlpPort", "otlpMaxBodyMb",
   "enableProcessExec", "procExecPollSecs",
   "enableCredentialGuard", "credGuardPollSecs", "credSignatures", "credLsassWhitelist",
   "enablePersistence", "persistPollSecs",
@@ -1463,6 +1470,7 @@ function startOtlpReceiver() {
     port: config.otlpPort,
     bind: config.otlpBind,
     maxBodyBytes: config.otlpMaxBodyMb * 1024 * 1024,
+    authToken: config.otlpAuthToken,
   });
   otlpReceiver.start();
 }

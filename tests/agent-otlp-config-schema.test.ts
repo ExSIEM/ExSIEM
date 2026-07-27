@@ -37,11 +37,17 @@ function main() {
   const m = agent.match(/REMOTE_CONFIG_KEYS\s*=\s*\[([\s\S]*?)\]/);
   ok(!!m, "found the agent REMOTE_CONFIG_KEYS array");
   const keys = m ? Array.from(m[1].matchAll(/"([^"]+)"/g)).map((x) => x[1]) : [];
-  for (const k of ["enableOtlp", "otlpPort", "otlpBind", "otlpMaxBodyMb"]) {
+  for (const k of ["enableOtlp", "otlpPort", "otlpMaxBodyMb"]) {
     ok(keys.includes(k), `agent REMOTE_CONFIG_KEYS advertises '${k}'`);
-    ok(updateAgentConfigSchema.safeParse({ [k]: k === "enableOtlp" ? true : (k === "otlpBind" ? "0.0.0.0" : 8) }).success,
+    ok(updateAgentConfigSchema.safeParse({ [k]: k === "enableOtlp" ? true : 8 }).success,
       `updateAgentConfigSchema accepts '${k}'`);
   }
+  // otlpBind is the network-EXPOSURE lever for a listener on the customer's host: a
+  // server able to set it to 0.0.0.0 would widen that host's attack surface on its own
+  // authority. It is deliberately local-only (env / agent-config.json). The server schema
+  // may still accept the field (older agents), but the agent must not honour it remotely.
+  ok(!keys.includes("otlpBind"),
+    "agent REMOTE_CONFIG_KEYS must NOT advertise 'otlpBind' (a server cannot widen this host's exposure)");
 
   console.log("");
   console.log("  Agent OTLP config schema: " + passed + " passed, " + failed + " failed");

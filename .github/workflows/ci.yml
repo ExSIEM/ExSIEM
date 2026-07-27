@@ -127,6 +127,8 @@ jobs:
         run: npx tsx tests/agent-otlp-config-schema.test.ts
       - name: Agent OTLP record-count cap (a small body of millions of tiny records can't block the agent's event loop)
         run: npx tsx tests/agent-otlp-record-cap.test.ts
+      - name: Agent OTLP auth policy (off-host bind fails closed without a token; otlpBind/token are not server-pushable)
+        run: npx tsx tests/agent-otlp-auth.test.ts
       - name: Source-config cross-tenant IP (a device IP claimed by two tenants is refused, not last-wins routed)
         run: npx tsx tests/source-config-cross-tenant-ip.test.ts
       - name: AI-model create header-log redaction (custom auth headers masked before logging)

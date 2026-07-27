@@ -26,6 +26,22 @@
  * default (like the syslog forwarder) — a non-loopback bind is opt-in and warned.
  */
 const http = require("http");
+const crypto = require("crypto");
+
+/** Loopback binds are reachable only from this host; anything else is off-host exposure. */
+function isLoopbackBind(b) {
+  const s = String(b || "").trim().toLowerCase();
+  return s === "127.0.0.1" || s === "localhost" || s === "::1" || s === "[::1]" || s.startsWith("127.");
+}
+
+/** Constant-time compare of a presented credential against the configured one. */
+function tokenMatches(presented, expected) {
+  if (typeof presented !== "string" || typeof expected !== "string" || !presented || !expected) return false;
+  const a = Buffer.from(presented);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return false; // length is not secret here; avoids a throw
+  return crypto.timingSafeEqual(a, b);
+}
 
 // ────────────────────────────────────────────────────────────────────────────
 // PART 1 — OTLP/HTTP protobuf reader (port of server/otlpProtobuf.ts).
@@ -806,7 +822,17 @@ function createOtlpReceiver(deps) {
     bind = "127.0.0.1",
     maxBodyBytes = 16 * 1024 * 1024,
     maxRecords = 10_000,
+    authToken = null,
   } = deps || {};
+
+  // Anything this receiver accepts becomes SIEM telemetry attributed to this host, so an
+  // unauthenticated off-host listener lets the whole network inject forged events (log
+  // injection / detection poisoning / spoofed provenance). On loopback the sender is
+  // already a local process, which is the normal OTLP posture and is left unauthenticated
+  // so existing local exporters keep working. Off loopback, a token is REQUIRED — start()
+  // refuses to listen without one rather than merely warning.
+  const bindIsLoopback = isLoopbackBind(bind);
+  const requireAuth = !!authToken;
 
   if (typeof enqueue !== "function") throw new Error("createOtlpReceiver requires an enqueue function");
 
@@ -835,6 +861,21 @@ function createOtlpReceiver(deps) {
   }
 
   function handle(req, res) {
+    // Credential check first — cheapest rejection, and it must not depend on the request
+    // being otherwise well-formed. Accepts either `Authorization: Bearer <t>` or
+    // `x-api-key: <t>` (the two shapes OTLP exporters commonly support).
+    if (requireAuth) {
+      const auth = String(req.headers["authorization"] || "");
+      const presented = auth.toLowerCase().startsWith("bearer ")
+        ? auth.slice(7).trim()
+        : String(req.headers["x-api-key"] || "");
+      if (!tokenMatches(presented, authToken)) {
+        stats.bad++;
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ message: "OTLP receiver requires a valid token" }));
+        return;
+      }
+    }
     // OTLP is POST-only. A GET (e.g. a health probe hitting the port) → 405.
     if (req.method !== "POST") {
       res.writeHead(405, { "Content-Type": "application/json", Allow: "POST" });
@@ -950,6 +991,19 @@ function createOtlpReceiver(deps) {
 
   function start() {
     if (server) return; // idempotent (defense-in-depth double-start guard)
+    // FAIL CLOSED on off-host exposure without a credential. Previously this was only a
+    // post-listen WARNING, so an unauthenticated port could sit open to the network and
+    // accept forged telemetry attributed to this host. Refusing to listen is the safe
+    // direction: no receiver is strictly better than an open one, and the message names
+    // exactly what to set.
+    if (!bindIsLoopback && !requireAuth) {
+      log(
+        `REFUSING to start: bind ${bind} is not loopback and no otlpAuthToken is configured. An off-host OTLP port ` +
+        `without a credential lets anyone on the network inject telemetry attributed to this host. Set otlpAuthToken ` +
+        `(OTLP_AUTH_TOKEN), or bind to 127.0.0.1.`,
+      );
+      return;
+    }
     server = http.createServer(handle);
     server.on("error", (err) => {
       log(`HTTP server error: ${err.message}`);
