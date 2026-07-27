@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.603.0] - 2026-07-27
+
+### Fixed (the per-tenant rate-limit bucket map leaked memory without bound on tenant churn)
+An adversarial unbounded-memory sweep found that `tenantQuotaMiddleware` (`server/tenantQuotas.ts`) — which runs on **every authenticated non-superadmin request** — kept a module-scope `_buckets` Map keyed by `tenantId` that was **only ever `.set()`** and never evicted (no `.delete`, no size cap, no TTL, no sweep). Every distinct tenant that ever issued a request left a **permanent** entry, **including tenants later deleted**.
+- **Impact:** on a high-churn multi-tenant deployment (self-service org signup/delete, trial lifecycle), the map accumulated one never-reclaimed bucket per ever-seen tenant, a slow-burn memory leak trending the long-lived worker toward OOM. It was the **one** rate-limit/cooldown map in the codebase lacking the bound its siblings enforce (`apiKeyService.keyRateBuckets` cap 50k + clear, `samlAuth.seenAssertionIds` cap + TTL sweep, `realtimePipeline.groupLastFired` 10k FIFO).
+- **Fix:** cap the map at `MAX_BUCKETS` (env-overridable via `TENANT_QUOTA_MAX_BUCKETS`, default 50,000); on overflow, first evict fully-idle windows (a bucket whose window has elapsed carries no live count) and hard-reset if still full — mirroring `keyRateBuckets`. The eviction runs before inserting a new tenant's bucket, so the map can never exceed the cap.
+- **Guard (`tests/tenant-quota-bucket-cap.test.ts`, in CI):** with a tiny cap, driving the real middleware with 1000 distinct tenants leaves the map bounded (≤ 100); the quota is still enforced (the 1001st request in a window → 429); source-invariants for the cap + pre-insert eviction.
+
+### Verified
+- `tests/tenant-quota-bucket-cap.test.ts` 7/7. `npx tsc --noEmit` clean. Full `security-regression` gate 1,220/0.
+
 ## [2.602.0] - 2026-07-27
 
 ### Fixed (the storage-tiering engine erased frozen logs under legal hold / without opt-in — compliance violation + data loss)
