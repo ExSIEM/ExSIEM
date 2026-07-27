@@ -122,10 +122,10 @@ section("Pure parser: parseUfwStatus");
   assertEq(ssh.action, "allow", "ufw: action normalized to allow");
   assertEq(ssh.direction, "in", "ufw: To/From table direction is in");
   assertEq(ssh.source, null, "ufw: Anywhere source -> null");
-  assertEq(ssh.key, "in|allow|tcp|22|any", "ufw: stable key");
+  assertEq(ssh.key, "in|allow|tcp|22|any|any", "ufw: stable key");
   const sub = r.rules.find((x: any) => x.port === "8080");
   assertEq(sub.source, "192.168.1.0/24", "ufw: non-Anywhere source captured");
-  assertEq(sub.key, "in|allow|tcp|8080|192.168.1.0/24", "ufw: source rides the key");
+  assertEq(sub.key, "in|allow|tcp|8080|192.168.1.0/24|any", "ufw: source rides the key");
 
   // Verbose form (with the Default deny/allow line that must NOT become a rule) +
   // "ALLOW IN" direction token + a proto-less port + an IPv6 duplicate row.
@@ -147,7 +147,7 @@ section("Pure parser: parseUfwStatus");
   const anyPort = v.rules.find((x: any) => x.port === "443");
   assertEq(anyPort.proto, "any", "ufw-verbose: proto-less port -> proto any");
   const uniqueKeys = new Set(v.rules.map((x: any) => x.key));
-  assert(uniqueKeys.has("in|allow|tcp|22|any"), "ufw-verbose: IPv6 dup row collapses to the same key");
+  assert(uniqueKeys.has("in|allow|tcp|22|any|any"), "ufw-verbose: IPv6 dup row collapses to the same key");
 
   assertEq(parseUfwStatus("Status: inactive\n").enabled, false, "ufw: Status inactive -> enabled false");
   assertEq(parseUfwStatus("Status: inactive\n").rules.length, 0, "ufw: inactive -> no rules");
@@ -177,7 +177,7 @@ section("Pure parser: parseIptablesSave");
   const ssh = r.rules.find((x: any) => x.port === "22");
   assertEq(ssh.proto, "tcp", "iptables: proto tcp");
   assertEq(ssh.direction, "in", "iptables: INPUT chain -> direction in");
-  assertEq(ssh.key, "in|allow|tcp|22|any", "iptables: stable key");
+  assertEq(ssh.key, "in|allow|tcp|22|any|any", "iptables: stable key");
   const web = r.rules.find((x: any) => x.port === "80");
   assertEq(web.source, "10.0.0.0/8", "iptables: -s source captured");
 
@@ -280,7 +280,7 @@ section("Pure parser: parseNetshRules");
   assertEq(ssh.proto, "tcp", "netsh-rules: Protocol lower-cased");
   assertEq(ssh.direction, "in", "netsh-rules: direction in");
   assertEq(ssh.source, null, "netsh-rules: RemoteIP Any -> source null");
-  assertEq(ssh.key, "in|allow|tcp|22|any", "netsh-rules: stable key");
+  assertEq(ssh.key, "in|allow|tcp|22|any|any", "netsh-rules: stable key");
   assertEq(ssh.name, "Allow SSH", "netsh-rules: rule name carried");
   const subnet = rules.find((x: any) => x.port === "445");
   assertEq(subnet.source, "10.0.0.0/8", "netsh-rules: non-Any RemoteIP -> source");
@@ -309,7 +309,7 @@ section("Pure parser: parseSocketfilterState + parsePfRules");
   ].join("\n");
   const rules = parsePfRules(pf);
   assertEq(rules.length, 2, "pf: only 'pass in ... port N' rules (block + pass out ignored)");
-  assertEq(keys(rules), ["in|allow|tcp|22|any", "in|allow|udp|53|any"], "pf: tcp/22 + udp/53 parsed");
+  assertEq(keys(rules), ["in|allow|tcp|22|any|any", "in|allow|udp|53|any|any"], "pf: tcp/22 + udp/53 parsed");
   assertEq(parsePfRules("").length, 0, "pf: empty -> []");
   assertEq(parsePfRules(null as any).length, 0, "pf: null -> [] (no throw)");
 }
@@ -323,14 +323,14 @@ section("Helpers: makeRule / techniqueFamily");
   assertEq(r.action, "allow", "makeRule: action always allow");
   assertEq(r.direction, "in", "makeRule: default direction in");
   assertEq(r.source, null, "makeRule: missing source -> null");
-  assertEq(r.key, "in|allow|tcp|22|any", "makeRule: stable key");
+  assertEq(r.key, "in|allow|tcp|22|any|any", "makeRule: stable key");
   const bare = makeRule({});
   assertEq(bare.proto, "any", "makeRule: missing proto -> any");
   assertEq(bare.port, null, "makeRule: missing port -> null");
-  assertEq(bare.key, "in|allow|any|any|any", "makeRule: all-any key");
+  assertEq(bare.key, "in|allow|any|any|any|any", "makeRule: all-any key");
   const out = makeRule({ direction: "out", proto: "udp", port: "53", source: "10.0.0.0/8" });
   assertEq(out.direction, "out", "makeRule: explicit out direction");
-  assertEq(out.key, "out|allow|udp|53|10.0.0.0/8", "makeRule: direction + source in key");
+  assertEq(out.key, "out|allow|udp|53|10.0.0.0/8|any", "makeRule: direction + source in key");
   assertEq(makeRule(null as any).proto, "any", "makeRule: null -> defaults (no throw)");
   assertEq(techniqueFamily("T1562.004"), "T1562", "techniqueFamily: sub -> family");
   assertEq(techniqueFamily("T1562"), "T1562", "techniqueFamily: family unchanged");
@@ -544,7 +544,7 @@ section("Windows netsh: enumeration + profile disable");
   assertEq(st.backend, "netsh", "windows: backend netsh");
   assertEq(st.profiles, { Domain: true, Private: true, Public: true }, "windows: all profiles ON");
   assertEq(st.rules.length, 1, "windows: one inbound allow rule enumerated");
-  assertEq(st.rules[0].key, "in|allow|tcp|22|any", "windows: rule normalized to a stable key");
+  assertEq(st.rules[0].key, "in|allow|tcp|22|any|any", "windows: rule normalized to a stable key");
 
   h.p.poll(); // baseline
   // Flip Public OFF -> DISABLED (error) for that profile.

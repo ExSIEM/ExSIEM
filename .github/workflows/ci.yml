@@ -241,6 +241,20 @@ jobs:
         run: npx tsx tests/agent-netmon.test.ts
       - name: Agent netmon IPv4-mapped IPv6 scope (dual-stack localhost/RFC1918 peers are NOT "new external connections"; sensor cannot be flooded blind via ::ffff:127.0.0.1)
         run: npx tsx tests/agent-netmon-v4mapped.test.ts
+      - name: Agent firewall monitor (ufw/iptables/firewalld/netsh/pf parsing, posture + inbound-allow diff, rate limiting)
+        run: npx tsx tests/agent-fwmon.test.ts
+      - name: Agent fwmon ufw destination rules (port is the LAST token, never an IP octet; distinct destinations do not collide onto one key)
+        run: npx tsx tests/agent-fwmon-ufw-dest-port.test.ts
+      - name: Agent DNS monitor (query/response parsing, tunneling + DGA heuristics, bounds)
+        run: npx tsx tests/agent-dnsmon.test.ts
+      - name: Agent USB monitor (device enumeration, mount/eject diff, once-per-device suppression)
+        run: npx tsx tests/agent-usbmon.test.ts
+      - name: Agent identity monitor (local user/group/sudoers drift, safe file reads)
+        run: npx tsx tests/agent-identity.test.ts
+      - name: Agent durable persistence (spool/state round-trip, safe reads, corruption tolerance)
+        run: npx tsx tests/agent-persist.test.ts
+      - name: Agent detection alerts (server-side agent detection alerting path)
+        run: npx tsx tests/agent-detection-alerts.test.ts
       - name: Agent container monitor (runtime detection/fallback, ps+inspect parsing, risky-config flags, once-per-risk suppression, lifecycle diff, container rules)
         run: npx tsx tests/agent-container.test.ts
       - name: Agent config resolution (group template ⊕ agent override deep-merge, max configUpdatedAt)
@@ -613,6 +627,8 @@ jobs:
         run: npx tsx tests/cold-start-ddl-race.test.ts
       - name: Auth replay guard is fleet-wide (TOTP/SAML single-use survives a cold worker cache; one winner under concurrency)
         run: npx tsx tests/auth-replay-guard-shared.test.ts
+      - name: Agent poll batch storage (markAgentActionsSent/markAgentQueriesSent bulk UPDATE, getUsersByIds bulk SELECT)
+        run: npx tsx tests/agent-poll-batch.test.ts
       - name: SOC-gamification metrics-race (getOrCreate is ON CONFLICT + unique-indexed — no duplicate all-time rows under concurrency)
         run: npx tsx tests/soc-gamification-metrics-race.test.ts
       - name: Offense stitch/pipeline dedup race (both engines share the advisory lock — no duplicate offense for one incident)

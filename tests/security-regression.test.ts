@@ -9,7 +9,7 @@
  *
  * Run:  npx tsx tests/security-regression.test.ts
  */
-import { readFileSync, existsSync } from "fs";
+import { readFileSync, existsSync, readdirSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import { otlpLogsToEntries, otlpMetricsToEntries, otlpTracesToEntries, countOtlpMetricDataPoints, countOtlpSpans } from "../server/otlpIngest";
@@ -367,6 +367,30 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     "exsiem-netmon.js: classifyIp must fold IPv4-mapped IPv6 before the IPv6 scope guards");
   ok(/function mappedGroupsToIpv4\(/.test(nmon) && /const v4 = mappedGroupsToIpv4\(g\);/.test(nmon),
     "exsiem-netmon.js: decodeHexAddress must render the embedded IPv4 of a mapped address");
+  // ufw's "To" column is `[<dest> ]<port>[/<proto>][ on <iface>]`. An unanchored
+  // port match returned the first IP octet for a dest-IP rule (10.0.0.5 8080/tcp
+  // -> port "10"), collapsing every such rule onto one key so a newly-added
+  // inbound allow rule was deduped away and emitted NO event.
+  const fw = read("agent/exsiem-fwmon.js");
+  ok(/function parseUfwTo\(/.test(fw) && /const \{ proto, port, dest \} = parseUfwTo\(to\);/.test(fw),
+    "exsiem-fwmon.js: the ufw To column must be split by parseUfwTo, not an unanchored port regex");
+  ok(!/const portM = to\.match\(/.test(fw),
+    "exsiem-fwmon.js: the unanchored ufw port match must not return");
+  ok(/\$\{rec\.source \|\| "any"\}\|\$\{rec\.dest \|\| "any"\}/.test(fw),
+    "exsiem-fwmon.js: the rule key must include the destination so distinct destinations do not collide");
+}
+
+// ── 30b. Every agent test suite must be wired into CI ────────────────────────
+// tests/agent-fwmon.test.ts existed but was never registered, so a parser defect
+// in a shipped agent module went uncaught. Coverage that CI does not run is not
+// coverage — assert the whole family is referenced by the workflow.
+{
+  const ci = read(".github/workflows/ci.yml");
+  const suites = readdirSync(join(ROOT, "tests")).filter((f) => /^agent-.*\.test\.ts$/.test(f));
+  const missing = suites.filter((f) => !ci.includes(`tests/${f}`));
+  ok(suites.length > 40, `found the agent test family (${suites.length} suites)`);
+  ok(missing.length === 0,
+    `every tests/agent-*.test.ts must be registered in .github/workflows/ci.yml (unregistered: ${missing.join(", ") || "none"})`);
 }
 
 // ── 31. Log-source webhook tokens must be hashed at rest ─────────────────────

@@ -104,14 +104,16 @@ function clampField(s) {
 /**
  * Build a normalized inbound-allow rule record. proto is lower-cased (tcp/udp/
  * any); port is a string ("22", "6000:6010") or null (any port); source is null
- * for an "anywhere" source. A STABLE key (direction|proto|port|source) lets the
- * SAME rule re-poll without churning as add+remove. Never throws.
+ * for an "anywhere" source; dest is null for an unrestricted destination. A
+ * STABLE key (direction|proto|port|source|dest) lets the SAME rule re-poll
+ * without churning as add+remove. Never throws.
  */
 function makeRule(fields) {
   const f = fields || {};
   const proto = clampField(f.proto);
   const port = clampField(f.port);
   const source = clampField(f.source);
+  const dest = clampField(f.dest);
   const direction = f.direction === "out" ? "out" : "in";
   const rec = {
     proto: proto ? String(proto).toLowerCase() : "any",
@@ -119,13 +121,58 @@ function makeRule(fields) {
     action: "allow",
     direction,
     source: source || null,
+    dest: dest || null,
   };
-  rec.key = `${rec.direction}|allow|${rec.proto}|${rec.port || "any"}|${rec.source || "any"}`;
+  // The DESTINATION is part of a rule's identity: "allow tcp/8080 to 10.0.0.5"
+  // and "allow tcp/8080 to 10.0.0.9" are different exposures. Leaving it out of
+  // the key made them collide, so `enumerate()`'s dedupe silently discarded the
+  // second and diffFirewall saw no change — a newly-added inbound allow rule
+  // produced no event at all.
+  rec.key = `${rec.direction}|allow|${rec.proto}|${rec.port || "any"}|${rec.source || "any"}|${rec.dest || "any"}`;
   if (f.name != null) rec.name = clampField(f.name);
   return rec;
 }
 
 // ── Pure parsing helpers (exported for tests) ─────────────────────────────────
+
+/**
+ * Split a ufw "To" column into { proto, port, dest }.
+ *
+ * The column is `[<destination> ]<port>[/<proto>][ on <iface>]`, or a bare
+ * destination / app-profile name with no port at all ("Anywhere", "OpenSSH").
+ * The port must therefore be anchored to the LAST whitespace-separated token,
+ * not matched anywhere in the string: `to.match(/(\d+(?::\d+)?)/)` on
+ * "10.0.0.5 8080/tcp" returns the first IP octet, **10**, so every dest-IP rule
+ * on a 10.x host parsed as port 10 and collapsed onto one key — a newly-added
+ * inbound allow rule was deduped away and emitted no event — while the events
+ * that did fire reported the wrong port to the SIEM.
+ */
+function parseUfwTo(to) {
+  let t = String(to || "").trim();
+  // "22/tcp on eth0" — the interface qualifier is not part of the destination.
+  const ifM = t.match(/\s+on\s+\S+$/i);
+  if (ifM) t = t.slice(0, t.length - ifM[0].length).trim();
+
+  const parts = t.split(/\s+/).filter(Boolean);
+  let proto = "any", port = null, dest = null;
+  if (parts.length) {
+    const last = parts[parts.length - 1];
+    // A port spec is digits, optionally a range, optionally /tcp|/udp — nothing
+    // else. An IPv4 dest ("10.0.0.5") has dots and an IPv6 dest ("2001:db8::1")
+    // has non-digits, so neither can be mistaken for one.
+    const pm = last.match(/^(\d{1,5}(?::\d{1,5})?)(?:\/(tcp|udp))?$/i);
+    if (pm) {
+      port = pm[1];
+      if (pm[2]) proto = pm[2].toLowerCase();
+      parts.pop();
+    }
+    if (parts.length) {
+      const d = parts.join(" ");
+      if (!/^anywhere$/i.test(d)) dest = d;
+    }
+  }
+  return { proto, port, dest };
+}
 
 /**
  * Parse `ufw status` / `ufw status verbose` / `ufw status numbered` text into
@@ -155,13 +202,10 @@ function parseUfwStatus(text) {
     if (direction !== "in") continue;
     const to = m[1].replace(/\(v6\)/i, "").trim();
     const from = m[4].replace(/\(v6\)/i, "").trim();
-    const protoM = to.match(/\/(tcp|udp)\b/i);
-    const portM = to.match(/(\d+(?::\d+)?)/);
-    const proto = protoM ? protoM[1].toLowerCase() : "any";
-    const port = portM ? portM[1] : null;
+    const { proto, port, dest } = parseUfwTo(to);
     // "Anywhere" (and "Anywhere (v6)") means no source restriction.
     const source = /^anywhere\b/i.test(from) || from === "" ? null : from;
-    rules.push(makeRule({ proto, port, source, direction: "in" }));
+    rules.push(makeRule({ proto, port, source, dest, direction: "in" }));
   }
   return { enabled, rules };
 }
@@ -570,7 +614,7 @@ function createFwMon(options = {}) {
     const added = rec.changeType === "rule-added";
     const level = added ? "warning" : (flushed ? "warning" : "info");
     const verb = added ? "added" : "removed";
-    const portLabel = `${rec.proto}/${rec.port || "any"}${rec.source ? ` from ${rec.source}` : ""}`;
+    const portLabel = `${rec.proto}/${rec.port || "any"}${rec.dest ? ` to ${rec.dest}` : ""}${rec.source ? ` from ${rec.source}` : ""}`;
     const note = added ? " — may expose a listener" : (flushed ? " — protective ruleset flushed" : "");
     const metadata = {
       backend: rec.backend,
@@ -579,6 +623,7 @@ function createFwMon(options = {}) {
       action: rec.action,
       direction: rec.direction,
       source: rec.source,
+      dest: rec.dest || null,
       key: rec.key,
       changeType: rec.changeType,
       techniqueId: DEFAULT_TECHNIQUE_ID,
@@ -666,6 +711,7 @@ module.exports = {
   DEFAULT_TECHNIQUE_ID,
   DEFAULT_MAX_EVENTS_PER_SEC,
   // Pure helpers exported for unit tests
+  parseUfwTo,
   parseUfwStatus,
   parseIptablesSave,
   parseNetshProfiles,
