@@ -2,6 +2,17 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.598.0] - 2026-07-27
+
+### Fixed (a live WebSocket kept an admin-suspended / re-tenanted user's real-time security feed flowing)
+An adversarial WebSocket authorization sweep found a stale-authorization gap in the real-time feed. A socket authenticates once at handshake, fixing its `(userId, tenantId)` for the socket's lifetime. The periodic `revalidateSession` re-checked that the backing session still existed and still mapped to the same `userId` — but **not** the user's *current* `tenantId` or `isActive`.
+- **Impact:** an admin who **suspends** or **re-tenants** a still-logged-in user (without also revoking their session) left the socket streaming its **original tenant's** live alert/offense/metric feed until the socket happened to disconnect — bounded to one ~5-min revalidation window, or indefinitely if the session never changed. A suspended (e.g. compromised/insider) user keeps watching detections fire; a re-tenanted user keeps receiving the previous tenant's alerts. The connect-time path (`authenticateFromSession`) already guarded `isActive`/tenant; the revalidation path did not. (Admin-triggered rather than client-triggered, so not a client-exploitable leak — a real tenant-isolation / authorization gap nonetheless.)
+- **Fix:** on each revalidation, re-derive the user's current DB row and **drop** the socket when the user is gone, `isActive === false`, or the current tenant no longer matches the socket's. The decision is factored into a pure, exported `socketDropReasonForUserState()` so the policy is unit-testable without a live WebSocket/DB. A transient DB error is not treated as a drop signal (consistent with the existing store-error handling).
+- **Guard (`tests/ws-revalidate-tenant-active.test.ts`, in CI):** 12 assertions — the policy keeps an active same-tenant user, drops suspended / re-tenanted / deleted users, resolves a NULL DB tenant to the default tenant, prioritizes suspension over a tenant change, and (source-invariant) `revalidateSession` wires the DB-lookup + drop.
+
+### Verified
+- `tests/ws-revalidate-tenant-active.test.ts` 12/12. `npx tsc --noEmit` clean. Full `security-regression` gate 1,219/0.
+
 ## [2.597.0] - 2026-07-27
 
 ### Fixed (unbounded suppression `hours` could 500 the API or suppress a detection rule effectively forever)
