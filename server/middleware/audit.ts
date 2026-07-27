@@ -239,39 +239,16 @@ function sanitizeHeaders(headers: any): any {
 }
 
 // Sanitize request body to remove sensitive information
-function sanitizeRequestBody(body: any, path: string): any {
+export function sanitizeRequestBody(body: any, _path: string): any {
   if (!body) return body;
-
-  const sanitized = { ...body };
-
-  // Always remove passwords
-  if (sanitized.password) {
-    sanitized.password = '[REDACTED]';
-  }
-  
-  if (sanitized.currentPassword) {
-    sanitized.currentPassword = '[REDACTED]';
-  }
-  
-  if (sanitized.newPassword) {
-    sanitized.newPassword = '[REDACTED]';
-  }
-
-  // Remove API keys and tokens
-  if (sanitized.apiKey) {
-    sanitized.apiKey = '[REDACTED]';
-  }
-  
-  if (sanitized.accessToken) {
-    sanitized.accessToken = '[REDACTED]';
-  }
-
-  // Remove sensitive AI model configuration
-  if (path.includes('/ai-models') && sanitized.apiKey) {
-    sanitized.apiKey = '[REDACTED]';
-  }
-
-  return sanitized;
+  // Delegate to the recursive, substring-based sanitizer (the same one the response
+  // path uses). The old hand-rolled list redacted only password/currentPassword/
+  // newPassword/apiKey/accessToken at the TOP LEVEL, so every OTHER secret field —
+  // `token` (Splunk HEC), `secret` (webhook HMAC), `authToken`, `clientSecret`,
+  // `awsSecretAccessKey`/`minioSecretKey`/`gcpServiceAccountJson` (cloud creds),
+  // `connectionString` — and anything nested reached the 365-day audit log in
+  // plaintext. sanitizeObject redacts every secret-bearing key at every depth.
+  return sanitizeObject(body);
 }
 
 // Sanitize query parameters
@@ -320,10 +297,21 @@ function sanitizeObject(obj: any): any {
   Object.keys(sanitized).forEach(key => {
     const lowerKey = key.toLowerCase();
     
-    if (lowerKey.includes('password') || 
-        lowerKey.includes('token') || 
+    // Substring match against the secret-bearing key names. `key` is broad by design
+    // (apiKey/privateKey/secretKey…). The extra terms catch secrets whose key name
+    // contains NONE of password/token/secret/key — notably `connectionString` and
+    // `gcpServiceAccountJson` (cloud-storage creds) and `webhookUrl` (a bearer-secret
+    // URL) — which otherwise slipped through into the 365-day audit log in plaintext.
+    if (lowerKey.includes('password') ||
+        lowerKey.includes('passwd') ||
+        lowerKey.includes('token') ||
         lowerKey.includes('secret') ||
-        lowerKey.includes('key')) {
+        lowerKey.includes('key') ||
+        lowerKey.includes('credential') ||
+        lowerKey.includes('connectionstring') ||
+        lowerKey.includes('serviceaccount') ||
+        lowerKey.includes('webhookurl') ||
+        lowerKey === 'authorization') {
       sanitized[key] = '[REDACTED]';
     } else if (typeof sanitized[key] === 'object') {
       sanitized[key] = sanitizeObject(sanitized[key]);

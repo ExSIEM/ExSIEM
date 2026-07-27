@@ -539,6 +539,8 @@ jobs:
         run: npx tsx tests/tiering-purge-legalhold-gate.test.ts
       - name: Per-tenant quota bucket map is bounded (no unbounded per-tenant memory leak on tenant churn)
         run: npx tsx tests/tenant-quota-bucket-cap.test.ts
+      - name: Audit-log request bodies redact every secret field (token/secret/connectionString/cloud-creds, incl. nested)
+        run: npx tsx tests/audit-secret-redaction.test.ts
       - name: WebSocket revalidation re-checks current tenant + active status (suspend/re-tenant a live user drops its stale feed)
         run: npx tsx tests/ws-revalidate-tenant-active.test.ts
       - name: Agent-installer GET is CSRF-guarded (state-changing key rotation refuses cross-site requests, mirrors /api/logout)
