@@ -2,6 +2,15 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.640.0] - 2026-07-28
+
+### Docs (where the support key is actually entered)
+2.639.0 removed the activation wall, which was previously the only thing that led anyone to the key-entry screen. Nothing in the client links to it — the whole `client/src` tree references `/license` exactly twice, in the route registration and the page itself, and `AppShell.tsx`'s PLATFORM nav has no entry for it. That is the right call (a running deployment never needs the page), but it means the URL has to be written down, and the README only said "activate it on the **Support Access** page in the UI" without saying where that is.
+
+Both docs now give `https://<your-host>/license`, state plainly that there is deliberately no sidebar link and why, note that activation is **superadmin-only** (`POST /api/license/activate`), and give the `EXSIEM_LICENSE_KEY` env alternative alongside it. The README also now states the precedence rule correctly: a DB-activated key beats a stale or expired env key, but a *valid* env key wins.
+
+`tests/license-support-only.test.ts` grows to 51 assertions, pinning the pair that can silently rot: the `/license` route must stay registered (or the documented URL 404s), and the docs must keep matching the code on the URL, the absence of a nav link, the superadmin gate, and the env alternative.
+
 ## [2.639.0] - 2026-07-28
 
 ### Changed (support access is optional, and the commercial-tier machinery is gone)

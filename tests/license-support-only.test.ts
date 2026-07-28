@@ -97,6 +97,31 @@ ok(/ExSIEM Cloud/.test(licDoc) && !/- \*\*Support subscriptions\*\*/.test(licDoc
 ok(/\*\*Nothing in the product\s*\n?ever read those fields\*\*/.test(licDoc),
   "…and is honest that the removed entitlement fields were never read");
 
+console.log("\n=== the ONE place a key is entered is documented and reachable ===");
+{
+  // There is deliberately no sidebar link (a running deployment never needs the
+  // page), so the route registration and the docs are the only way anyone finds
+  // it. If the route is dropped, the documented URL silently 404s.
+  const app = readFileSync(join(root, "client", "src", "App.tsx"), "utf8");
+  const shell = readFileSync(join(root, "client", "src", "components", "AppShell.tsx"), "utf8");
+  const routes = readFileSync(join(root, "server", "licenseRoutes.ts"), "utf8");
+  const readme = readFileSync(join(root, "README.md"), "utf8");
+
+  ok(/<Route path="\/license" component=\{LicensePage\} \/>/.test(app),
+    "the /license page is routed (the docs send people straight to this URL)");
+  ok(!/href: "\/license"/.test(shell),
+    "…and there is no sidebar link, which is why the URL must be written down");
+  ok(/\/license`? page[\s\S]{0,200}no sidebar link/.test(licDoc),
+    "LICENSING.md gives the /license URL and says there is no sidebar link");
+  ok(/`https:\/\/<your-host>\/license`/.test(readme) && /no sidebar link/.test(readme),
+    "README gives the full URL and says the same");
+  ok(/license\/activate"[\s\S]{0,120}requireRole\("superadmin"\)/.test(routes) &&
+     /superadmin-only/.test(readme) && /requires superadmin/.test(licDoc),
+    "activation is superadmin-only in code, and both docs say so");
+  ok(/EXSIEM_LICENSE_KEY/.test(readme) && /EXSIEM_LICENSE_KEY/.test(licDoc),
+    "the env-var alternative is documented in both");
+}
+
 console.log("\n=== behavioural: verification accepts only support grants ===");
 // Mint against a throwaway keypair and swap the module's verifier public key by
 // re-implementing the exact shipped verification, so the RULE is exercised.

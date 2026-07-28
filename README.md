@@ -9,7 +9,7 @@
 > longer accepted** — the license system was refactored to Ed25519-signed
 > tokens (`EXS2-…`) and no hardcoded support key exists in the code any more.)
 
-**Version 2.639.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
+**Version 2.640.0** | Free & Open Source | Enterprise-Grade Security | **3,864 Log Parsers · 1,802+ Detection Rules · 50+ Cloud Rules · 400+ SOAR Playbooks** | **[Benchmarks](BENCHMARKS.md)**
 
 ExSIEM is a **free, open-source (GPLv2) SIEM** built on the architecture the next
 generation of security platforms is converging on: **storage decoupled from
@@ -82,6 +82,8 @@ roles, air-gapped mode, TLS) · **[Development setup](#development-setup)** ·
 
 ---
 
+
+> **Latest (2.640.0) — documented where the support key is actually entered.** 2.639.0 removed the activation wall, which was the only thing that ever led anyone to the key-entry screen. Nothing links to it — the whole `client/src` tree references `/license` exactly twice, in the route registration and the page itself, and the PLATFORM nav has no entry. That's the right call for a page a running deployment never needs, but it means the URL has to be written down, and the README only said "activate it on the **Support Access** page in the UI." Both docs now give `https://<your-host>/license`, say there is deliberately no sidebar link and why, note that activation is **superadmin-only**, and give the `EXSIEM_LICENSE_KEY` env alternative — plus the correct precedence: a DB-activated key beats a stale or expired env key, a *valid* env key wins. Pinned by 6 new assertions so the route can't be dropped out from under the documented URL. Gate 1299/0. See [CHANGELOG.md](CHANGELOG.md).
 
 > **Latest (2.639.0) — support access is now optional, and the commercial-tier machinery is gone.** ExSIEM has always been GPLv2 and fully functional with no key, but the licensing code still carried a full tier apparatus the product never honoured — `enterprise`/`professional`/`starter`/`airgap` plus `features[]`, `maxTenants`, `maxEps`, **none of which anything ever read** — and the install still presented an activation screen as though it did. Removed, along with `EXSIEM_STATIC_KEY` (an operator string that validated as a perpetual "enterprise" license **with no signature check at all**) and the legacy `EXS1-` HMAC scheme (whose verifying secret was also its signing secret). What's left is exactly one key: a short-lived, Ed25519-signed, audit-logged **support-access grant** that unlocks nothing — the only paid ExSIEM offering is managed hosting on ExSIEM Cloud. A pre-existing key of a removed type still verifies as authentic but now reports honestly as *no active support grant*, which is what it always was. Verification is no weaker: tampered payloads, foreign signatures, expired grants and non-support types are all refused. Gate 1299/0. See [CHANGELOG.md](CHANGELOG.md).
 
@@ -4992,10 +4994,17 @@ If you are given one, add it any time:
 EXSIEM_LICENSE_KEY=EXS2-eyJ0eXBlIj…
 ```
 
-…or activate it on the **Support Access** page in the UI. Activated keys are
-persisted in `system_settings.license_key` and override the env value.
-Restart with `systemctl restart exsiem`. When it expires — or if you remove
-it — nothing changes about how the product runs.
+…or activate it on the **Support Access** page in the UI, at
+`https://<your-host>/license`. Navigate there directly — there is deliberately
+**no sidebar link**, because the page is not something a running deployment
+ever needs. Activation is **superadmin-only** (`POST /api/license/activate`);
+any authenticated user can read the resulting status for the banner, but only
+an admin sees the `company` label on it.
+
+Activated keys are persisted in `system_settings.license_key` and take
+precedence over a stale or expired `EXSIEM_LICENSE_KEY`; a *valid* env key wins.
+Restart with `systemctl restart exsiem`. When the grant expires — or if you
+remove it — nothing changes about how the product runs.
 
 #### What was removed, and why
 
