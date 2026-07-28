@@ -395,6 +395,8 @@ jobs:
         run: npx tsx tests/vuln-scan-authz-severity.test.ts
       - name: Deception trap-response XSS guard (honeypot responseTemplate served with CSP sandbox + nosniff + content-type allowlist — no script exec on the shared origin)
         run: npx tsx tests/deception-trap-response-xss.test.ts
+      - name: Client auth cache isolation (the React Query cache is dropped on every identity change, so one analyst's tenant cannot be served to the next on a shared workstation)
+        run: npx tsx tests/client-auth-cache-isolation.test.ts
       - name: Scheduled-report recipient validation (analyst-set recipients must be well-formed + bounded — no exfil/spam channel; PG array literal safe)
         run: npx tsx tests/report-recipient-validation.test.ts
       - name: Asset-discovery tenant scope (background sweep fans out per tenant — no global-budget starvation; manual trigger requireAdmin + tenant-scoped)

@@ -393,6 +393,29 @@ function ok(cond: any, msg: string) { if (cond) { passed++; } else { failed++; f
     `every tests/agent-*.test.ts must be registered in .github/workflows/ci.yml (unregistered: ${missing.join(", ") || "none"})`);
 }
 
+// ── 30e. Client cache must not outlive an authenticated identity ─────────────
+// The QueryClient is a module singleton above the auth gate and every cache key is
+// the request URL alone — no user, no tenant. Login only invalidated
+// ["/api/auth/user"] and pushState'd, so on a shared workstation the next analyst
+// signing in was served the previous one's tenant data from cache with no network
+// request (staleTime 5m, refetchOnWindowFocus false) — and could export it.
+{
+  const qc = read("client/src/lib/queryClient.ts");
+  const ua = read("client/src/hooks/useAuth.ts");
+  ok(/export function syncAuthIdentity\(/.test(qc) && /export function identityOf\(/.test(qc),
+    "queryClient.ts: must expose an identity-change cache reset");
+  ok(/syncAuthIdentity\(user \?\? null\)/.test(ua),
+    "useAuth: must report every auth observation so an identity change drops the cache");
+  const setTenant = qc.slice(qc.indexOf("export function setSelectedTenant"), qc.indexOf("/** Adds the selected-tenant header"));
+  ok(/queryClient\.clear\(\);/.test(setTenant) && !/queryClient\.invalidateQueries\(\);/.test(setTenant),
+    "queryClient.ts: a superadmin tenant switch must CLEAR the cache, not invalidate (invalidation keeps rendering the old tenant's rows)");
+  // Logout must land before the document navigation, or session.destroy never runs.
+  const eula = read("client/src/components/EulaModal.tsx");
+  ok(/await fetch\("\/api\/auth\/logout", \{ method: "POST" \}\)/.test(eula) &&
+     eula.indexOf('await fetch("/api/auth/logout"') < eula.indexOf('window.location.href = "/"'),
+    "EulaModal: Decline & Logout must await the logout BEFORE navigating (an un-awaited fetch is cancelled on unload)");
+}
+
 // ── 30d. AI inference-time SSRF: trust the ENDPOINT, never the modelType ─────
 // callAIForAnalysis passed allowPrivateExceptMetadata to guardedFetch whenever the
 // stored modelType was ollama/vllm/local/…, regardless of hostname — re-opening

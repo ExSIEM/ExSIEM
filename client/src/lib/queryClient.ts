@@ -16,8 +16,13 @@ export function setSelectedTenant(value: string): void {
     if (value) localStorage.setItem(SELECTED_TENANT_KEY, value);
     else localStorage.removeItem(SELECTED_TENANT_KEY);
   } catch { /* ignore */ }
-  // Re-fetch everything under the newly selected tenant scope.
-  queryClient.invalidateQueries();
+  // DROP everything under the previous tenant scope, don't merely invalidate.
+  // invalidateQueries marks entries stale but KEEPS their data, so every mounted
+  // component keeps rendering the OLD tenant's rows until each refetch lands —
+  // cache keys are the request URL alone and carry no tenant, so the same key
+  // means different data after a switch. clear() removes the entries outright, so
+  // the UI shows a loading state instead of another tenant's records.
+  queryClient.clear();
 }
 
 /** Adds the selected-tenant header to a header bag when a non-default scope is set. */
@@ -181,6 +186,53 @@ export const getQueryFn: <T>(options: {
     }
     return await res.json();
   };
+
+// ── Identity-scoped cache lifecycle ──────────────────────────────────────────
+// The QueryClient below is a MODULE SINGLETON, mounted above the auth gate in
+// App.tsx, and every cache key is the request URL alone — no user id, no tenant.
+// Nothing in the app ever cleared it: login only ran
+// `invalidateQueries({ queryKey: ["/api/auth/user"] })` and then a wouter
+// `setLocation` (a pushState, not a document load).
+//
+// On a shared SOC workstation that leaked one analyst's tenant to the next. When a
+// session ends server-side (idle/absolute expiry, a restart dropping the session
+// store, an admin killing sessions), the next navigation refetches
+// `["/api/auth/user"]`, gets 401 → null, and the login card renders IN PLACE with
+// the entire cache intact. The next analyst signs in on that same tab and, with
+// staleTime 5m and refetchOnWindowFocus false, AppShell's `["/api/branding"]` and
+// `["/api/offenses"]` and any page they open are served from the previous
+// analyst's cache with no network request at all — and are exportable under the
+// new session (log-search and the audit log both serialise cached rows to a file).
+//
+// So: drop every cached response the moment the authenticated identity CHANGES —
+// including on the transition to logged-out, which is the earliest safe point.
+let observedIdentity: string | null | undefined = undefined; // undefined = not yet observed
+
+/** Stable identity string for a /api/auth/user payload, or null when signed out. */
+export function identityOf(user: any): string | null {
+  if (!user) return null;
+  const id = user.id ?? user.claims?.sub ?? user.userId ?? "";
+  const tenant = user.tenantId ?? user.tenant?.id ?? "";
+  return `${id}|${tenant}`;
+}
+
+/**
+ * Called on every observation of the auth query. Clears the cache whenever the
+ * identity differs from the last one seen. The FIRST observation only seeds —
+ * there is nothing to leak yet, and clearing would cancel the initial page load's
+ * in-flight queries. A same-user re-authentication also clears, because role and
+ * tenant membership may have changed while the session was gone.
+ */
+export function syncAuthIdentity(user: any): void {
+  const next = identityOf(user);
+  if (observedIdentity === undefined) { observedIdentity = next; return; }
+  if (observedIdentity === next) return;
+  observedIdentity = next;
+  queryClient.clear();
+}
+
+/** Test hook — forget the observed identity so the next call re-seeds. */
+export function _resetObservedIdentity(): void { observedIdentity = undefined; }
 
 export const queryClient = new QueryClient({
   defaultOptions: {

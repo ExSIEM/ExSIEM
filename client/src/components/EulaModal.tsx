@@ -131,10 +131,15 @@ export function EulaModal({ open, onAccepted }: EulaModalProps) {
 
         <DialogFooter className="mt-4 gap-2">
           <Button
-            onClick={() => {
+            onClick={async () => {
+              // Await the logout BEFORE navigating. Starting the document
+              // navigation first cancelled the un-awaited, non-keepalive fetch on
+              // unload, so req.session.destroy() and clearCookie never ran: the
+              // user was bounced to "/" still authenticated and just saw the EULA
+              // again — which reads as "the logout worked". Matches the ordering
+              // the sidebar logout in AppShell.tsx already uses.
+              await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
               window.location.href = "/";
-              fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
-              setTimeout(() => window.location.reload(), 500);
             }}
             variant="outline"
             className="border-[#1e3a5f] text-gray-400 hover:bg-[#1e3a5f]"
