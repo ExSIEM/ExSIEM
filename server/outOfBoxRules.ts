@@ -28115,6 +28115,137 @@ const OUT_OF_BOX_RULES: SeedRule[] = [
     mitreTactics: ["TA0043"],
     mitreTechniqueIds: ["T1566.003"],
   },
+
+  // ── Purple-team coverage closure (backlog #171) ─────────────────────────────
+  // Single-event (threshold:1) detections for attack techniques that previously had
+  // NO out-of-box rule capable of firing on the purple-team simulator's telemetry
+  // shape — leaving those scenarios permanently "missed" and understating coverage.
+  // Each regex is a tight, high-fidelity signature keyed on fields the technique's
+  // own log carries (RC4 4769, NTLM KeyLength 0, euid=0 SUID syscall, Sysmon 8
+  // CreateRemoteThread, MACE-time edits, CLI file upload, mail-to-webmail+attachment,
+  // scripted O365 UserLoginFailed). threshold:1 (not groupBy) because the injected
+  // telemetry has NULL sourceIp/user, so a grouped-by-entity threshold can never
+  // reach count — and each signature is independently alert-worthy on one event.
+  {
+    name: "Office 365 Password Spray - Repeated Failed Cloud Logins",
+    description: "Detects automated/scripted failed Microsoft 365 sign-ins (UserLoginFailed with InvalidPassword from a scripted HTTP client such as python-requests/curl) characteristic of a cloud password-spray tool.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)UserLoginFailed.{0,160}InvalidPassword.{0,160}(python-requests|curl/|go-http|okhttp|libwww|powershell|axios|Faraday)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Credential Attack",
+    alertTitle: "Office 365 Password Spray Detected",
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1110.003"],
+  },
+  {
+    name: "Kerberoasting - RC4 Service Ticket Request (Event 4769)",
+    description: "Detects a Kerberos TGS (Event 4769) service-ticket request using weak RC4 (0x17) encryption for an SPN — the hallmark of a Kerberoasting attack that cracks the extracted ticket offline.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)\"?EventID\"?\\s*[:=]\\s*\"?4769\"?.{0,200}TicketEncryptionType\"?\\s*[:=]\\s*\"?0x17" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 10,
+    outputSeverity: "high",
+    outputCategory: "Credential Access",
+    alertTitle: "Kerberoasting RC4 Ticket Request",
+    mitreTactics: ["TA0006"],
+    mitreTechniqueIds: ["T1558.003"],
+  },
+  {
+    name: "SUID Binary Privilege Escalation to Root (euid=0)",
+    description: "Detects a Linux auditd SYSCALL in which a non-root user (uid>0) obtains an effective root context (euid=0), indicating abuse of a misconfigured SUID/setuid binary to escalate to root.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)type=SYSCALL.{0,200}\\buid=[1-9]\\d*\\b.{0,60}\\beuid=0\\b" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Privilege Escalation",
+    alertTitle: "SUID Privilege Escalation to Root",
+    mitreTactics: ["TA0004"],
+    mitreTechniqueIds: ["T1548.001"],
+  },
+  {
+    name: "Timestomping - File Timestamp Modification via PowerShell",
+    description: "Detects modification of a file's MACE timestamps (CreationTime/LastWriteTime/LastAccessTime) via PowerShell or SetFileTime — a timestomping anti-forensics technique used to blend malicious files with legitimate ones.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(Get-Item|Set-ItemProperty|SetFileTime).{0,120}(CreationTime|LastWriteTime|LastAccessTime)\\s*=\\s*['\"]?\\d" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "medium",
+    outputCategory: "Defense Evasion",
+    alertTitle: "Timestomping Detected",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1070.006"],
+  },
+  {
+    name: "Process Injection via CreateRemoteThread (Sysmon Event 8)",
+    description: "Detects a cross-process CreateRemoteThread (Sysmon Event 8) where a source process starts a thread at a raw start address inside a different target process — a classic code-injection / process-hollowing primitive.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)\"?EventID\"?\\s*[:=]\\s*\"?8\"?.{0,200}SourceImage.{0,200}TargetImage.{0,200}StartAddress" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Defense Evasion",
+    alertTitle: "Process Injection (CreateRemoteThread)",
+    mitreTactics: ["TA0005"],
+    mitreTechniqueIds: ["T1055.001"],
+  },
+  {
+    name: "Pass-the-Hash - NTLM Network Logon with Zero Key Length",
+    description: "Detects an NTLM network logon (Event 4624, LogonType 3) reporting KeyLength 0 — the signature of a pass-the-hash authentication that reuses a stolen NTLM hash rather than the plaintext password.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)\"?AuthenticationPackageName\"?\\s*[:=]\\s*\"?NTLM\"?.{0,200}\"?KeyLength\"?\\s*[:=]\\s*\"?0\"?" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 10,
+    outputSeverity: "high",
+    outputCategory: "Lateral Movement",
+    alertTitle: "Pass-the-Hash NTLM Logon",
+    mitreTactics: ["TA0008"],
+    mitreTechniqueIds: ["T1550.002"],
+  },
+  {
+    name: "Data Exfiltration - Outbound File Upload via curl/wget",
+    description: "Detects command-line HTTP(S) file uploads (curl -F/-T, wget --post-file, Invoke-WebRequest/RestMethod) pushing an archive or file to an external endpoint — a common hands-on-keyboard data-exfiltration pattern.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)\\b(curl|wget|Invoke-WebRequest|Invoke-RestMethod)\\b.{0,120}(-F\\s+file=@|--upload-file|--data-binary|--post-file|-T\\s|-X\\s+POST).{0,200}(https?://|\\.zip|\\.tar|\\.gz|\\.7z|\\.rar)" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Data Exfiltration",
+    alertTitle: "Outbound File Upload — Possible Data Exfiltration",
+    mitreTactics: ["TA0010"],
+    mitreTechniqueIds: ["T1041"],
+  },
+  {
+    name: "Email Exfiltration - Sensitive Attachments to External Personal Account",
+    description: "Detects internal mail sent to an external personal/webmail account (gmail, yahoo, outlook, proton, etc.) carrying attachments — a data-loss / exfiltration-over-email pattern.",
+    ruleType: "pattern_match",
+    conditions: [
+      { field: "message", operator: "regex", value: "(?i)(SendMail|\"to\"\\s*:).{0,120}@(gmail|yahoo|outlook|hotmail|protonmail|icloud|aol|gmx|mail)\\.(com|ru|net).{0,200}attachment" },
+    ],
+    ruleLogic: { threshold: 1 },
+    timeWindowMinutes: 5,
+    outputSeverity: "high",
+    outputCategory: "Data Exfiltration",
+    alertTitle: "Email Exfiltration to External Account",
+    mitreTactics: ["TA0010"],
+    mitreTechniqueIds: ["T1048.003"],
+  },
 ];
 
 

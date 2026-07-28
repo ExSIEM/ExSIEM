@@ -3445,7 +3445,11 @@ export const soarPlaybookSteps = pgTable("soar_playbook_steps", {
   retryCount: integer("retry_count").default(0),
   retryDelaySeconds: integer("retry_delay_seconds").default(30),
   timeoutSeconds: integer("timeout_seconds").default(300),
-  isParallel: boolean("is_parallel").default(false), // Can run in parallel with next step
+  // Stored/accepted but NOT YET honored by the execution engine, which runs steps
+  // strictly sequentially (cooperative cancel, goto_step jumps, retry and shared
+  // context all assume ordering). The step routes surface this as a `warnings`
+  // entry so authors aren't misled into designing for concurrency that never runs.
+  isParallel: boolean("is_parallel").default(false),
   conditionLogic: jsonb("condition_logic"), // Conditional execution logic
   // Visual-builder canvas coordinates. The editor let users drag step nodes but
   // never persisted the layout, so a custom arrangement snapped back to the default

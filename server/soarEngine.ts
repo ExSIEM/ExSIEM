@@ -942,6 +942,15 @@ export async function executePlaybook(
 
   if (steps.length === 0) throw new Error("Playbook has no steps");
 
+  // isParallel is stored but NOT honored — the step loop below is strictly
+  // sequential by design (cooperative cancel re-reads, goto_step jumps, retry and
+  // the shared mutable context all assume ordering). Note it once per run so an
+  // operator wondering why "parallel" steps ran one-by-one finds the answer here;
+  // the step create/update routes surface the same warning to authors.
+  if (steps.some((s: any) => s.isParallel)) {
+    slog.debug(`Playbook "${playbook.name}" contains isParallel steps; executing sequentially (isParallel is not yet honored)`);
+  }
+
   // Approval gate — enforced here so EVERY trigger path respects it. The manual
   // /execute route gates itself, but the auto-trigger (alert_based) and
   // AI-analyst paths call executePlaybook directly; without this a
@@ -1326,11 +1335,19 @@ export async function executePlaybook(
       .where(and(eq(soarPlaybookExecutions.id, execution.id), ne(soarPlaybookExecutions.status, "cancelled")));
   }
 
-  // Update playbook stats
+  // Update playbook stats. A CANCELLED run counts toward execution_count (it ran,
+  // consumed its slot, and stays visible to the cooldown throttle) but toward
+  // NEITHER success_count NOR failure_count — an analyst aborting a run says
+  // nothing about whether the playbook works, and /api/soar/metrics already
+  // buckets 'cancelled' as neither successful nor failed, so routing it through
+  // failure_count made the per-playbook counters disagree with the metrics
+  // endpoint (and inflated exql's "failing playbooks" signal on operator action).
   await db.execute(sql`
-    UPDATE soar_playbooks SET 
+    UPDATE soar_playbooks SET
       execution_count = COALESCE(execution_count, 0) + 1,
-      ${finalStatus === "completed" ? sql`success_count = COALESCE(success_count, 0) + 1,` : sql`failure_count = COALESCE(failure_count, 0) + 1,`}
+      ${finalStatus === "completed" ? sql`success_count = COALESCE(success_count, 0) + 1,`
+        : finalStatus === "cancelled" ? sql``
+        : sql`failure_count = COALESCE(failure_count, 0) + 1,`}
       last_executed_at = NOW()
     WHERE id = ${playbookId}
   `);
@@ -1593,6 +1610,33 @@ export async function checkPlaybookTriggers(
   } catch (err: any) {
     slog.error(` checkPlaybookTriggers error: ${err?.message ?? String(err)}`, { stack: err?.stack });
   }
+}
+
+// ── Cooldown parity for out-of-engine trigger paths ──────────────────────────
+// The auto-trigger path (checkPlaybookTriggers) enforces playbook.cooldownMinutes
+// under an advisory lock inside its dedup transaction. The manual
+// POST /api/soar/check-triggers route (routes.ts checkAndTriggerPlaybooks) calls
+// executePlaybook directly, which previously let a caller re-fire a playbook at
+// will, bypassing the anti-storm cooldown entirely. This helper is that route's
+// enforcement point. It deliberately uses the SAME terminal-status set as the
+// in-transaction cooldown query above (running, completed, completed_with_errors,
+// failed, cancelled — every one of those runs consumed the slot and may have fired
+// partial containment) so the two paths cannot diverge on what counts as "the
+// playbook last ran". Keep the status list here and in checkPlaybookTriggers in
+// lockstep — tests/soar-check-triggers-cooldown.test.ts pins them equal.
+export async function playbookCooldownActive(
+  playbookId: string,
+  cooldownMinutes: number | null | undefined,
+  executor: { execute: (q: any) => Promise<any> } = db,
+): Promise<boolean> {
+  if (!cooldownMinutes || cooldownMinutes <= 0) return false;
+  const coolRes = await executor.execute(sql`
+    SELECT MAX(created_at) AS last_exec FROM soar_playbook_executions
+    WHERE playbook_id = ${playbookId}
+      AND status IN ('running', 'completed', 'completed_with_errors', 'failed', 'cancelled')
+  `);
+  const lastExec = (coolRes as any).rows?.[0]?.last_exec;
+  return !!lastExec && (Date.now() - new Date(lastExec as string).getTime()) < cooldownMinutes * 60_000;
 }
 
 /**

@@ -130,13 +130,14 @@ export default function BillingDashboard() {
     }),
   });
 
-  const { data: systemStatus, isError: systemStatusError } = useQuery<any>({
-    queryKey: ["/api/system-status"],
-  });
-
-  // Derive chart data from real system metrics (no mock data)
-  const usageHistory = systemStatus ? [
-    { month: "Current", logs: systemStatus.totalLogs || 0, storage: Math.round((systemStatus.diskUsed || 0) / 1073741824), ai: systemStatus.aiInsights || 0, cost: 0 },
+  // Derive chart data from the billing usage endpoint (no mock data).
+  // Previously this read totalLogs/diskUsed/aiInsights from /api/system-status,
+  // fields that endpoint has never returned (it returns systemStatus,
+  // aiModelsActive/Total, pipeline, ingestion, recentAlerts, threatScore) —
+  // so every usage chart rendered a permanently-zero bar. /api/billing/usage
+  // (already fetched above as usageMetrics) carries the real 30-day counts.
+  const usageHistory = usageMetrics ? [
+    { month: "Current", logs: usageMetrics.logsProcessed || 0, storage: usageMetrics.storageUsedGb || 0, ai: usageMetrics.aiQueriesUsed || 0, cost: 0 },
   ] : [];
 
   const costBreakdown = [

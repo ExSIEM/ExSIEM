@@ -2,6 +2,28 @@
 
 All notable changes to ExSIEM will be documented in this file.
 
+## [2.637.0] - 2026-07-28
+
+### Added — 8 new out-of-box detection rules: every Purple Team scenario is now genuinely detectable (backlog #171 closed)
+A runtime-accurate inventory of all 31 Purple Team scenarios found **8 whose attack technique had NO enabled rule capable of firing** on their injected telemetry — the scenarios' `expectedRulePatterns` were fine; the detection *content* was missing. Root mechanism (runtime-proven): injected logs carry only `source/level/category/message`, so grouped threshold rules (`groupBy sourceIp/user`) can never reach count on them — detection must come from single-event signatures, which these techniques lacked:
+- **Office 365 Password Spray** (T1110.003) · **Kerberoasting — RC4 service ticket, Event 4769** (T1558.003) · **SUID binary privilege escalation to euid=0** (T1548.001) · **Timestomping via PowerShell** (T1070.006) · **Process injection via CreateRemoteThread, Sysmon 8** (T1055.001) · **Pass-the-Hash — NTLM network logon, zero key length** (T1550.002) · **Outbound file-upload exfiltration via curl/wget** (T1041) · **Email exfiltration of sensitive attachments to personal accounts** (T1048.003).
+- Each is a tight single-event signature validated through the engine's ReDoS shape gate; seeding is idempotent (dedup by name) so existing tenants get topped up on next boot. **5 representative scenarios runtime-proven end-to-end** (live Postgres + real correlation pipeline: rule fires → alert attributable via `source_log_ids` → scenario scores `detected`). `tests/purple-team-coverage.test.ts` (97 with DB / 62 without): a satisfiability pin for every scenario — a future scenario can never ship inert again.
+
+### Fixed — the six Round-306 LOW findings, all verified real (backlog #173 closed)
+- **SOAR cancel counted as failure:** cancelled executions now increment execution count only — neither success nor failure — matching the metrics API's buckets. (`soar-cancel-metrics`, 13)
+- **`isParallel` accepted but never honored:** wiring real parallelism is unsafe under the step loop's ordering assumptions (cancel/goto/retry/shared context), so honesty shipped instead — step create/update responses warn the flag is stored but not honored, with a tripwire test that forces removing the warning if parallelism is ever implemented. (`soar-isparallel-honest`, 11)
+- **`/check-triggers` bypassed playbook cooldowns:** the manual endpoint now consults the same cooldown predicate (same status set) the engine enforces. (`soar-check-triggers-cooldown`, 18)
+- **Alert-trends series vs summary disagreed:** the window straddled a partial calendar day the summary counted but the series dropped; window now aligns to whole UTC days and the summary is built FROM the series — consistent by construction, response shape unchanged. (`alert-trends-consistency`, 12)
+- **UEBA double-count:** lateral-hopping and abnormal-remote-access fired on the identical signal (one user → many remote-service hosts), doubling the risk delta; the absolute-threshold detector is suppressed when the baseline-aware one fires for the same entity in the same cycle — cold-start coverage intact. (`ueba-remote-overlap-dedup`, 12)
+- **Login-hours 0.5h stddev floor punished the most regular users:** whole-hour quantization makes a perfectly regular user's stddev ≈ 0, so a lunch-return login 3h off pattern scored CRITICAL and opened a BLADE offense. Floor raised to 1.0h: ±2h jitter quiet, ≥6h opposite-shift still critical. (`ueba-login-hours-floor`, 9)
+
+### Fixed — billing dashboard usage charts were permanently zero (client↔server contract drift hunt)
+`billing-dashboard.tsx` built its Cost Trends / Log Volume / AI Query Usage charts from `/api/system-status` fields (`totalLogs`, `diskUsed`, `aiInsights`) that endpoint has **never returned** — every tenant saw zero bars. Charts now derive from the real 30-day `/api/billing/usage` data the page already fetches. (`billing-usage-chart-contract`, 29.) The hunt also cross-checked ~30 other client↔server surfaces mechanically and by hand — all matched; four cosmetic/dead-code items triaged, not fixed (ExQL-explorer page-window UX quirk, admin-only fleet-policy probe from an analyst page, two dead WebSocket vocabularies).
+
+### Verified
+- New suites: purple-team-coverage 97 · billing-usage-chart-contract 29 · soar-check-triggers-cooldown 18 · soar-cancel-metrics 13 · alert-trends-consistency 12 · ueba-remote-overlap-dedup 12 · soar-isparallel-honest 11 · ueba-login-hours-floor 9 — behavioral fixes revert-proven; all registered in CI.
+- Integrated (post-rebase onto 2.636.0): security gate **1288/0** · `tsc --noEmit` 0 errors · purple-team-safety 12 · blade-detectors 44 · ueba-detectors 41 · the full SOAR suite battery green (see agent runs: goto-step 21, timeout-retry 18, wait 18, condition-expr 21, autoresponse-breaker 23, and siblings).
+
 ## [2.636.0] - 2026-07-28
 
 ### Fixed (a newly created honeypot fired on ~1 in 8 touches — while the UI reported it active)

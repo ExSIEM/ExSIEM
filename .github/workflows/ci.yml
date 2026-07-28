@@ -313,6 +313,8 @@ jobs:
         run: npx tsx tests/soar-timeout-retry.test.ts
       - name: SOAR run that continued past a failed step is completed_with_errors, not a false success
         run: npx tsx tests/soar-completed-with-errors.test.ts
+      - name: SOAR isParallel honestly surfaced as stored-but-not-honored (step routes warn; engine still strictly sequential)
+        run: npx tsx tests/soar-isparallel-honest.test.ts
       - name: SOAR wait step elapses fully (not killed at 30s default), reports truncation loudly, cancels on abort
         run: npx tsx tests/soar-wait.test.ts
       - name: SOAR condition DSL handles interpolated literal LHS + real falsy values (no dead trueAction branch)
@@ -689,6 +691,16 @@ jobs:
         run: npx tsx tests/gamification-score-lost-update.test.ts
       - name: Custom-parser empty-tenant isolation (tenant_id='' parser must not parse every tenant's stream)
         run: npx tsx tests/custom-parser-empty-tenant-isolation.test.ts
+      - name: SOAR cancelled run counts neither success nor failure (per-playbook counters agree with /api/soar/metrics)
+        run: npx tsx tests/soar-cancel-metrics.test.ts
+      - name: SOAR /check-triggers honors playbook cooldown (same predicate + status set as the auto-trigger path)
+        run: npx tsx tests/soar-check-triggers-cooldown.test.ts
+      - name: Alert-trends per-day series and summary totals agree (UTC-day-aligned window, summary built from the series)
+        run: npx tsx tests/alert-trends-consistency.test.ts
+      - name: UEBA lateral_hopping/abnormal_remote_access overlap gated (one behavior → one anomaly; cold-start coverage intact)
+        run: npx tsx tests/ueba-remote-overlap-dedup.test.ts
+      - name: UEBA login-hours stddev floor 1.0h (tight baselines tolerate ±2h jitter; 3h+ still fires at sane severity)
+        run: npx tsx tests/ueba-login-hours-floor.test.ts
 
   # ── Booted-server HTTP integration test ────────────────────────────────────
   # Builds the REAL production artifact and drives it over HTTP: first-admin
@@ -724,6 +736,8 @@ jobs:
           npx drizzle-kit push --force
       - name: Detection engine end-to-end (grouped-spray → N alerts, single-event numeric, NULL-inclusive negation, reserved-word column)
         run: npx tsx tests/detection-e2e.test.ts
+      - name: Purple-team coverage (#171 — no scenario ships inert; new coverage rules fire on real telemetry via the live evaluator)
+        run: npx tsx tests/purple-team-coverage.test.ts
       - name: Build the production artifact (client + server)
         run: npm run build
       - name: HTTP integration (boots dist/index.js, drives it over HTTP)

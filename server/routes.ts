@@ -104,7 +104,7 @@ import { getClusterStats } from './cluster';
 import { gateRules, insertGateRuleSchema, offenseArtifacts, offenseActivities, offenseNotes as offenseNotesTable, logOffenseMapping } from '@shared/schema';
 import { TACTIC_META, tacticMeta, tacticsForTechniques, tacticForCategory } from './lib/killChain';
 import { investigate as agenticInvestigate, getAvailableActions } from './agenticAI';
-import { executePlaybook, checkPlaybookTriggers, encryptActionConfigSecrets, decryptActionConfigSecrets, redactActionConfigSecrets, mergeActionConfigSecrets } from './soarEngine';
+import { executePlaybook, checkPlaybookTriggers, playbookCooldownActive, encryptActionConfigSecrets, decryptActionConfigSecrets, redactActionConfigSecrets, mergeActionConfigSecrets } from './soarEngine';
 // Redact each step's action_config secrets for a GET response so a webhook/API
 // token in a playbook step is never returned in cleartext to a tenant user.
 const _redactSteps = (steps: any[]): any[] => (Array.isArray(steps) ? steps.map(s => ({ ...s, actionConfig: redactActionConfigSecrets((s as any).actionConfig) })) : steps);
@@ -16199,6 +16199,15 @@ Be specific, actionable, and concise. Use security terminology.`;
   // ── SOAR playbook steps (used by visual builder) ─────────────────────────
   // Tenant ownership is enforced by checking the parent playbook on every call.
 
+  // isParallel is accepted and persisted (import/export round-trips it) but the
+  // execution engine deliberately runs steps strictly sequentially — cancel
+  // re-checks, goto_step jumps, per-step retry and the shared mutable context all
+  // assume ordering, so honoring it is a redesign, not a flag flip. Until then the
+  // step create/update responses carry this warning so the limitation is explicit
+  // instead of silently ignored.
+  const ISPARALLEL_NOT_HONORED =
+    "isParallel is stored but not yet honored: the execution engine runs steps strictly sequentially in stepOrder.";
+
   app.get("/api/soar/playbooks/:id/steps", apiLimiter, isAuthenticated, enforceTenantIsolation, async (req: any, res) => {
     try {
       const playbook = await storage.getSoarPlaybook(req.params.id);
@@ -16242,7 +16251,15 @@ Be specific, actionable, and concise. Use security terminology.`;
         positionX: Number.isFinite(positionX) ? Math.max(-100000, Math.min(100000, Math.round(Number(positionX)))) : null,
         positionY: Number.isFinite(positionY) ? Math.max(-100000, Math.min(100000, Math.round(Number(positionY)))) : null,
       });
-      res.status(201).json({ ...step, actionConfig: redactActionConfigSecrets((step as any).actionConfig) });
+      res.status(201).json({
+        ...step,
+        actionConfig: redactActionConfigSecrets((step as any).actionConfig),
+        // Honesty note: isParallel is persisted but the execution engine runs steps
+        // strictly SEQUENTIALLY (see shared/schema.ts soarPlaybookSteps.isParallel).
+        // Without this warning an author designing a fan-out believes it runs
+        // concurrently when it never does.
+        ...((step as any).isParallel ? { warnings: [ISPARALLEL_NOT_HONORED] } : {}),
+      });
     } catch (error: any) {
       routeLog.error(`Error creating playbook step: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to create playbook step" });
@@ -16289,7 +16306,12 @@ Be specific, actionable, and concise. Use security terminology.`;
       if (positionX !== undefined && Number.isFinite(positionX)) allowed.positionX = Math.max(-100000, Math.min(100000, Math.round(Number(positionX))));
       if (positionY !== undefined && Number.isFinite(positionY)) allowed.positionY = Math.max(-100000, Math.min(100000, Math.round(Number(positionY))));
       const updated = await storage.updateSoarPlaybookStep(req.params.stepId, allowed);
-      res.json({ ...updated, actionConfig: redactActionConfigSecrets((updated as any).actionConfig) });
+      res.json({
+        ...updated,
+        actionConfig: redactActionConfigSecrets((updated as any).actionConfig),
+        // Same honesty note as the create route: isParallel is stored, not executed.
+        ...((updated as any).isParallel ? { warnings: [ISPARALLEL_NOT_HONORED] } : {}),
+      });
     } catch (error: any) {
       routeLog.error(`Error updating playbook step: ${error?.message ?? String(error)}`, { stack: error?.stack });
       res.status(500).json({ message: "Failed to update playbook step" });
@@ -16590,6 +16612,16 @@ Be specific, actionable, and concise. Use security terminology.`;
           (conditions.alertTitle ? evLc.includes(String(conditions.alertTitle).toLowerCase()) : false);
 
         if (matchesSeverity && matchesType) {
+          // Cooldown parity with the engine's auto-trigger path: checkPlaybookTriggers
+          // (soarEngine.ts) enforces playbook.cooldownMinutes before firing, but this
+          // route-driven path called executePlaybook directly — so any caller of
+          // POST /api/soar/check-triggers could re-fire a playbook at will, bypassing
+          // the anti-storm throttle (repeated block_ip/isolate_host/webhook actions).
+          // playbookCooldownActive uses the same terminal-status set as the engine.
+          if (await playbookCooldownActive(playbook.id, (playbook as any).cooldownMinutes)) {
+            routeLog.info(`Skipping playbook ${playbook.name} for event ${eventType}: cooldown (${(playbook as any).cooldownMinutes}m) still active`);
+            continue;
+          }
           routeLog.info(`Auto-triggering playbook ${playbook.name} for event ${eventType}`);
           executePlaybook(
             playbook.id,

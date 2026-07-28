@@ -4054,8 +4054,14 @@ router.get("/metrics/alert-trends", isAuthenticated, enforceTenantIsolation, asy
     
     const days = Math.min(Math.max(parseInt(req.query.days as string) || 7, 1), 365);
     const now = new Date();
-    
-    const startDate = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+
+    // Align the window to whole UTC days: the series below keys `days` calendar
+    // dates ending today (UTC), so the query must cover exactly those dates. The
+    // old `now - days*24h` window straddled a PARTIAL extra calendar day at the
+    // start — its rows were counted by the summary (built from trendRows) but
+    // silently dropped from the per-day series (its DATE key wasn't initialised),
+    // so trends and summary.totalAlerts disagreed on every request.
+    const startDate = new Date(Date.parse(now.toISOString().split('T')[0]) - (days - 1) * 24 * 60 * 60 * 1000);
 
     // Single SQL aggregation — avoids loading every alert row into memory
     const trendRows = await db.select({
@@ -4083,13 +4089,19 @@ router.get("/metrics/alert-trends", isAuthenticated, enforceTenantIsolation, asy
       }
     }
 
-    const totalAlerts = trendRows.reduce((s: number, r: typeof trendRows[0]) => s + r.total, 0);
+    // Build the summary FROM the filled series (not from trendRows) so the two
+    // views are consistent by construction — a row whose DATE key ever fell
+    // outside the series (the old partial-day bug, or any future keying skew)
+    // can no longer be counted by one and dropped by the other.
+    const seriesDays = Object.values(dailyTrends);
+    let totalAlerts = 0;
     const severityCounts = { critical: 0, high: 0, medium: 0, low: 0 };
-    for (const row of trendRows) {
-      severityCounts.critical += row.critical;
-      severityCounts.high += row.high;
-      severityCounts.medium += row.medium;
-      severityCounts.low += row.low;
+    for (const d of seriesDays) {
+      totalAlerts += d.total;
+      severityCounts.critical += d.critical;
+      severityCounts.high += d.high;
+      severityCounts.medium += d.medium;
+      severityCounts.low += d.low;
     }
     const mostCommonSeverity = (Object.entries(severityCounts).sort((a, b) => b[1] - a[1])[0]?.[0]) || 'none';
 

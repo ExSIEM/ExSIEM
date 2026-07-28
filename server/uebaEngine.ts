@@ -358,7 +358,7 @@ function circularHourDistance(a: number, b: number): number {
 // exactly 1 IP → mean 1, stddev 0) turned a 1-unit deviation into z in the thousands
 // → forced `critical` on a mild signal (alert fatigue + spurious offenses/risk). A
 // count-scale floor (~1.0) makes a single-unit deviation score ~1σ, matching the
-// login-hour detector's existing `Math.max(stddev, 0.5)` guard. Default 0 preserves
+// login-hour detector's existing `Math.max(stddev, 1.0)` guard. Default 0 preserves
 // behavior for callers that don't pass one.
 function zScore(value: number, baseline: Baseline, minStddev = 0): number {
   const stddev = Math.max(baseline.stddev, minStddev);
@@ -1721,12 +1721,21 @@ function detectUnusualLoginHours(tenantId: string, logs: any[]): DetectedAnomaly
     // not 23h — linear scoring produced ~23σ false positives for night-shift and
     // around-midnight users.
     if (baseline.stddev <= 0 || !isFinite(baseline.stddev)) continue;
-    // Floor the login-hour stddev at 0.5h. A user whose logins cluster in one
-    // integer hour yields a circular stddev floored to ~0.001, so a benign login
-    // one hour off scored z = 1/0.001 = 1000 → a CRITICAL anomaly + BLADE offense
-    // every day. 0.5h keeps a real 3–4h deviation anomalous without flagging the
-    // normal ±1h jitter of a regular-schedule user.
-    const stddevHours = Math.max(baseline.stddev, 0.5);
+    // Floor the login-hour stddev at 1.0h. A user whose logins cluster in one
+    // integer hour yields a circular stddev of ~0.001, so a benign login one hour
+    // off scored z = 1/0.001 = 1000 → a CRITICAL anomaly + BLADE offense every
+    // day; hence a floor. But the earlier 0.5h floor was itself too low for
+    // tight baselines: login hours are QUANTIZED to whole hours (getHours(), and
+    // the baseline is built from the same integer samples), so for a
+    // perfectly-regular user (stddev ≈ 0, floored) a login just 1.25h off mean
+    // fired (z ≥ 2.5), 2h off read "high" (z 4) and a lunch-return 3h off read
+    // CRITICAL (z 6) — recurring false anomalies for exactly the most regular
+    // users. With a 1.0h floor and the same thresholds, a tight-baseline user
+    // fires only from 2.5h off (medium), 4h reads high and ≥6h (opposite-shift
+    // territory) reads critical — real off-schedule access still lands, ±2h of
+    // ordinary human jitter no longer pages anyone. Users with genuinely wide
+    // baselines (stddev > 1h) are untouched by the floor, as before.
+    const stddevHours = Math.max(baseline.stddev, 1.0);
     const z = circularHourDistance(hour, baseline.mean) / stddevHours;
 
     if (z >= CONFIG.ANOMALY_ZSCORE_THRESHOLD) {
@@ -1981,6 +1990,27 @@ function detectOffHoursPrivilegedAccess(tenantId: string, logs: any[]): Detected
   return anomalies;
 }
 
+// ── Detector-overlap gate (exported for tests) ───────────────────────────────
+// detectAbnormalRemoteAccess (baseline z-score) and detectLateralHopping
+// (absolute ≥5-distinct-host threshold) both count the SAME underlying behavior:
+// one user reaching many distinct hosts over remote services (ssh/rdp/smb/winrm/
+// wmi/psexec) in the analysis window — both emit entityType:"user" + T1021. When
+// both fire for one user in one cycle, that single behavior lands as TWO anomaly
+// rows → two risk-score deltas, two alert/offense candidates. Precedent: the
+// detectUnusualOutboundVolume/detectConnectionSpike overlap was fixed by
+// differentiating their signals (bytes vs connection count); these two measure the
+// IDENTICAL signal, so instead the baseline-aware detector wins and the
+// absolute-threshold twin is suppressed for that entity. lateral_hopping still
+// fires alone for entities WITHOUT a usable remote-access baseline (cold start /
+// <10 baseline buckets — where abnormal_remote_access structurally cannot fire),
+// so detection coverage is unchanged.
+export function suppressOverlappingAnomalies(anomalies: DetectedAnomaly[]): DetectedAnomaly[] {
+  const remoteAccessEntities = new Set(
+    anomalies.filter(a => a.detectorName === "abnormal_remote_access").map(a => a.entityId),
+  );
+  return anomalies.filter(a => !(a.detectorName === "lateral_hopping" && remoteAccessEntities.has(a.entityId)));
+}
+
 // ══════════════════════════════════════════════════════════════════════════════
 // ALL DETECTORS REGISTRY
 // ══════════════════════════════════════════════════════════════════════════════
@@ -2161,6 +2191,16 @@ async function runAnalysisCycle(onlyTenantId?: string): Promise<{ anomaliesFound
         } catch (err: any) {
           log.error(`Detector ${detector.name} failed: ${err?.message ?? String(err)}`, { stack: err?.stack, tenantId });
         }
+      }
+
+      // One behavior must not be counted twice: drop the absolute-threshold
+      // lateral_hopping anomaly for any entity where the baseline-aware
+      // abnormal_remote_access detector fired this same cycle (both are T1021
+      // distinct-remote-host counters — see suppressOverlappingAnomalies).
+      {
+        const gated = suppressOverlappingAnomalies(allAnomalies);
+        allAnomalies.length = 0;
+        allAnomalies.push(...gated);
       }
 
       // Phase 3b: configurable ueba_risk_rules — evaluate the tenant's authored rules
